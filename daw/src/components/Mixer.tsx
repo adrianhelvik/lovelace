@@ -1,5 +1,5 @@
 import { Index, Show, createSignal, type JSX } from "solid-js";
-import type { Bus, Duck, EffectSpec, MasterMixEntry, Track } from "../types";
+import type { Bus, Duck, EffectSpec, MasterMixEntry, Send, Track } from "../types";
 import Meter, { MeterBarV } from "./Meter";
 import { formatGainDb, gainToDb } from "../units";
 import { menuItem, menuSeparator, menuSwatches, openContextMenu } from "../contextMenu";
@@ -12,6 +12,10 @@ import { showToast } from "../toasts";
 import BusRouteChip from "./BusRouteChip";
 import BusStrip from "./BusStrip";
 import { busLevelDb, busesFedBy } from "../busRouting";
+import { ducksOnTrack } from "../trackDucks";
+import { duckWhenPlaysItem } from "../trackDuckMenu";
+import TrackDuckChip from "./TrackDuckChip";
+import TrackSends from "./TrackSends";
 
 const VOL_MAX = 1.5; // matches the track-header / master sliders
 
@@ -203,6 +207,16 @@ interface Props {
   onOpenBusEffects?: (busId: number) => void;
   /** Set a bus's level in the master mix, in dB. */
   onChangeBusLevel?: (busName: string, gainDb: number) => void;
+  /** Make track `targetId` quieter while track `triggerId` plays. */
+  onAddDuck?: (targetId: number, triggerId: number) => void;
+  /** Change the duck at `index` in the song's duck list. */
+  onChangeDuck?: (index: number, patch: Partial<Pick<Duck, "amount_db" | "attack_ms" | "release_ms">>) => void;
+  /** Remove the duck at `index` in the song's duck list. */
+  onRemoveDuck?: (index: number) => void;
+  /** Replace a track's sends. Without it the strips show no sends. */
+  onChangeTrackSends?: (trackId: number, sends: Send[]) => void;
+  /** Add a new bus and send the track to it, in one undo step. */
+  onSendToNewBus?: (trackId: number) => void;
   onClose: () => void;
 }
 
@@ -538,6 +552,8 @@ export default function Mixer(props: Props): JSX.Element {
                             menuSeparator,
                             menuItem(track().muted ? "Unmute" : "Mute", () => props.onToggleMute(track().id)),
                             menuItem(track().solo ? "Unsolo" : "Solo", () => props.onToggleSolo(track().id)),
+                            props.onAddDuck && duckWhenPlaysItem(track(), props.tracks, props.ducks ?? [],
+                              { x: e.clientX, y: e.clientY }, (triggerId) => props.onAddDuck!(track().id, triggerId)),
                             menuSeparator,
                             menuSwatches("Colour", CLIP_COLORS, track().color, (c) => props.onChangeColor(track().id, c), { clearLabel: "Auto colour" }),
                             menuSeparator,
@@ -669,14 +685,34 @@ export default function Mixer(props: Props): JSX.Element {
                       </button>
                     </Show>
 
-                    {/* The buses this track plays through. */}
+                    {/* The buses this track plays through. A bus it only sends to
+                        shows with its send below, when the strip shows sends. */}
                     <Show when={props.onOpenBusEffects}>
-                      <Index each={busesFedBy(track(), props.buses ?? [])}>
+                      <Index each={busesFedBy(track(), props.buses ?? []).filter((bus) =>
+                        !(props.onChangeTrackSends && props.onSendToNewBus) || (bus.inputs ?? []).includes(track().id))}>
                         {(bus) => (
-                          <BusRouteChip bus={bus()} ducks={props.ducks ?? []} wrap class="w-full"
+                          <BusRouteChip bus={bus()} ducks={props.ducks ?? []} tracks={props.tracks} wrap class="w-full"
                             onOpen={() => props.onOpenBusEffects!(bus().id)} />
                         )}
                       </Index>
+                    </Show>
+
+                    {/* The ducks that lower this track, in words. */}
+                    <Show when={props.onChangeDuck}>
+                      <Index each={ducksOnTrack(track(), props.ducks ?? [])}>
+                        {(entry) => (
+                          <TrackDuckChip duck={entry().duck} tracks={props.tracks} wrap class="w-full"
+                            onChange={(patch) => props.onChangeDuck!(entry().index, patch)}
+                            onRemove={() => props.onRemoveDuck?.(entry().index)} />
+                        )}
+                      </Index>
+                    </Show>
+
+                    <Show when={props.onChangeTrackSends && props.onSendToNewBus}>
+                      <TrackSends track={track()} buses={props.buses ?? []}
+                        onChangeSends={(sends) => props.onChangeTrackSends!(track().id, sends)}
+                        onSendToNewBus={() => props.onSendToNewBus!(track().id)}
+                        onOpenBus={props.onOpenBusEffects} />
                     </Show>
 
                     {/* pan — dims when an automation curve overrides the

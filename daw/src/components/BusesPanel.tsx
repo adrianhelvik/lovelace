@@ -3,6 +3,7 @@ import { closeOnEscape } from "../escapeDismiss";
 import type { Bus, Duck, MasterMixEntry, Send, Session } from "../types";
 import DecimalInput from "./DecimalInput";
 import { formatDb } from "../units";
+import { duckEndLabel, duckNameFor } from "../trackDucks";
 
 interface Props {
   session: Session;
@@ -72,8 +73,20 @@ export default function BusesPanel(props: Props): JSX.Element {
   const ducks = () => props.session.ducks ?? [];
   /** All routing target names: buses (preferred) then tracks. */
   const busNames = () => buses().map((b) => b.name);
-  /** All names a duck can reference (buses + tracks). */
-  const routableNames = () => [...busNames(), ...tracks().map((t) => t.name)];
+  /** Every end a duck can have: the buses by name, then the tracks by
+   *  `t_<id>`, which stays right when a track is renamed. */
+  const duckEnds = () => [
+    ...busNames().map((name) => ({ value: name, label: name })),
+    ...tracks().map((t) => ({ value: duckNameFor(t), label: t.name })),
+  ];
+  /** The choices for one duck end. A duck that names a track by its track
+   *  name keeps that name as a choice, so the field shows what it holds. */
+  const duckEndChoices = (current: string) => {
+    const ends = duckEnds();
+    return ends.some((end) => end.value === current)
+      ? ends
+      : [...ends, { value: current, label: duckEndLabel(current, tracks()) }];
+  };
 
   function addSend(trackId: number) {
     const t = props.session.tracks.find((x) => x.id === trackId);
@@ -94,7 +107,7 @@ export default function BusesPanel(props: Props): JSX.Element {
 
   // --- Ducks (Tier 3.3) --------------------------------------------------
   function addDuck() {
-    const names = routableNames();
+    const names = duckEnds().map((end) => end.value);
     if (names.length < 1) return;
     props.onChangeDucks([
       ...ducks(),
@@ -265,7 +278,7 @@ export default function BusesPanel(props: Props): JSX.Element {
           <div class="mt-4 border-t border-(--color-border) pt-3">
             <div class="flex items-center gap-2 mb-1">
               <span class="text-xs font-semibold text-(--color-text)">Sidechain ducking</span>
-              <button class="ml-auto chip-button hover:chip-button-hover px-1.5" onClick={addDuck} disabled={routableNames().length === 0} title="add a sidechain duck rule">+ Add duck</button>
+              <button class="ml-auto chip-button hover:chip-button-hover px-1.5" onClick={addDuck} disabled={duckEnds().length === 0} title="add a sidechain duck rule">+ Add duck</button>
             </div>
             <Show
               when={ducks().length > 0}
@@ -277,11 +290,11 @@ export default function BusesPanel(props: Props): JSX.Element {
                     <div class="flex flex-wrap items-center gap-1.5 text-[11px] font-mono">
                       <span class="text-(--color-text-muted)">trigger</span>
                       <select class="bg-(--color-panel) border border-(--color-border) rounded px-1 text-(--color-text)" value={d.trigger} onChange={(e) => updateDuck(i(), { trigger: e.currentTarget.value })}>
-                        <For each={routableNames()}>{(nm) => <option value={nm}>{nm}</option>}</For>
+                        <For each={duckEndChoices(d.trigger)}>{(end) => <option value={end.value} selected={end.value === d.trigger}>{end.label}</option>}</For>
                       </select>
                       <span class="text-(--color-text-muted)">→ ducks</span>
                       <select class="bg-(--color-panel) border border-(--color-border) rounded px-1 text-(--color-text)" value={d.target} onChange={(e) => updateDuck(i(), { target: e.currentTarget.value })}>
-                        <For each={routableNames()}>{(nm) => <option value={nm}>{nm}</option>}</For>
+                        <For each={duckEndChoices(d.target)}>{(end) => <option value={end.value} selected={end.value === d.target}>{end.label}</option>}</For>
                       </select>
                       <DecimalInput  step="0.5" class="w-14 bg-(--color-panel) border border-(--color-border) rounded px-1 text-right tabular" value={d.amount_db} title="gain reduction (dB)" onChange={(e) => { const v = Number(e.currentTarget.value); if (Number.isFinite(v)) updateDuck(i(), { amount_db: v }); }} />
                       <span class="text-(--color-text-muted)">dB</span>

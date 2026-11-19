@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { busChipLabel, busLevelDb, busesFedBy, tracksFeeding } from "./busRouting";
+import { busChipLabel, busLevelDb, busRouteDescription, busesFedBy, tracksFeeding } from "./busRouting";
 import type { Bus, Track } from "./types";
 
 const kick: Track = { id: 1, name: "Kick", instrument: "sine()", clips: [] };
@@ -27,5 +27,13 @@ describe("bus routing", () => {
   it("reads a bus with no master mix entry as 0 dB", () => {
     expect(busLevelDb(kickBus, [])).toBe(0);
     expect(busLevelDb(verb, [{ bus: "verb", gain_db: -3 }])).toBe(-3);
+  });
+});
+
+describe("a bus duck that names a track", () => {
+  it("says the track by its name", () => {
+    const lines = busRouteDescription(verb, [{ trigger: "t_1", target: "verb", amount_db: -6 }, { trigger: "verb", target: "t_5", amount_db: -3 }], [kick, lead]);
+    expect(lines).toContain("Kick ducks verb by −6 dB when it plays.");
+    expect(lines).toContain("verb ducks Lead by −3 dB.");
   });
 });

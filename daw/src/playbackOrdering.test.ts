@@ -9,7 +9,7 @@ import { createTrackPreview } from "./preview";
 import { migrateSessionToProject, projectSongSession } from "./projectDocument";
 import { createTransport } from "./transport";
 import { loopOffset } from "./testing/fakeEngine";
-import type { ProjectDocument, Session } from "./types";
+import type { ProjectDocument, Session, TempoChange } from "./types";
 
 // The playback owner runs through the real transport and phrase player
 // against a fake engine. Every reply and every state event waits until the
@@ -128,6 +128,11 @@ function createHarness() {
       /** A tempo change, and the re-render that App asks for once it settles. */
       setTempo(bpm: number) {
         setProject((current) => ({ ...current, songs: current.songs.map((song) => ({ ...song, bpm })) }) as ProjectDocument);
+        void playback.retimeSong(session()!);
+      },
+      /** A tempo-change edit, and the re-render that App asks for once it settles. */
+      setTempoChanges(tempoChanges: TempoChange[]) {
+        setProject((current) => ({ ...current, songs: current.songs.map((song) => ({ ...song, tempo_changes: tempoChanges })) }) as ProjectDocument);
         void playback.retimeSong(session()!);
       },
       /** A note edit, and the swap that App asks for once it settles while a loop spins. */
@@ -259,6 +264,37 @@ describe("orderings the reviewer found in the seventh round", () => {
   });
 });
 
+describe("a song with tempo changes", () => {
+  it("loops over the samples its tempo map gives, and again after the changes move while it plays", async () => {
+    const h = await harness();
+    h.app.setTempoChanges([{ bar: 2, bpm: 60 }]);
+    h.transport.setLoopRegion(4, 12);
+    void h.playback.play(h.song);
+    await drainAll();
+    expect(fake.songSounds()).toBe(true);
+    expect(fake.engine.loop).toEqual({ enabled: true, start: loopOffset(4, h.session()!), end: loopOffset(12, h.session()!) });
+    // The end lies after the change, so a loop at one tempo would end elsewhere.
+    expect(fake.engine.loop.end).not.toBe(loopOffset(12, h.session()!.bpm));
+
+    h.app.setTempoChanges([{ bar: 1, bpm: 90 }]);
+    await drainAll();
+    expect(fake.songSounds()).toBe(true);
+    expect(fake.engine.loop).toEqual({ enabled: true, start: loopOffset(4, h.session()!), end: loopOffset(12, h.session()!) });
+    expect(fake.engine.staleLoopStarts).toBe(0);
+    h.dispose();
+  });
+
+  it("reads the playhead through its tempo map", async () => {
+    const h = await harness();
+    h.app.setTempoChanges([{ bar: 2, bpm: 60 }]);
+    void h.playback.playFromRuler(h.song, 12);
+    await drainAll();
+    expect(fake.songSounds()).toBe(true);
+    expect(h.transport.positionBeats(h.session()!)).toBeCloseTo(12, 6);
+    h.dispose();
+  });
+});
+
 describe("orderings the reviewer found in the sixth round", () => {
   it("plays from the beat of a ruler click that came before the page's subscription took effect", async () => {
     const h = await harness({ subscribed: false });
@@ -315,7 +351,7 @@ describe("orderings the reviewer found in the fifth round", () => {
     expect(fake.waiting("play")).toBe(1);
     // A marker click seeks past the owner, and the engine runs it while the
     // song renders.
-    void h.transport.seek(4, 120);
+    void h.transport.seek(4, h.session()!);
     await settle();
     while (fake.execute());
     h = await reload(h);
@@ -792,11 +828,11 @@ async function runSequence(seed: number): Promise<{ steps: string[]; broken: str
   // A page that never heard the engine does not believe anything yet.
   if (h.transport.known() && h.transport.state() !== fake.engine.state) broken.add(`the frontend believes ${h.transport.state()} while the engine is ${fake.engine.state}`);
   if (endedSincePress && fake.songSounds()) broken.add("a song that ended by itself started again without a press");
-  if (fake.engine.staleLoopStarts > excusedStaleLoopStarts) broken.add("a song started with its loop set for another tempo");
+  if (fake.engine.staleLoopStarts > excusedStaleLoopStarts) broken.add("a song started with its loop set for another tempo or tempo map");
   if (fake.engine.lateStarts > 0) broken.add("a start the page asked for before a Stop or a Pause played after it");
   const region = h.transport.loopRegion();
-  const bpm = h.session()!.bpm;
-  const shownLoop = { enabled: h.transport.loopEnabled() && region != null, start: region ? loopOffset(region[0], bpm) : 0, end: region ? loopOffset(region[1], bpm) : 0 };
+  const timing = h.session()!;
+  const shownLoop = { enabled: h.transport.loopEnabled() && region != null, start: region ? loopOffset(region[0], timing) : 0, end: region ? loopOffset(region[1], timing) : 0 };
   if (!failedSincePress && JSON.stringify(fake.engine.loop) !== JSON.stringify(shownLoop)) {
     broken.add(shownLoop.enabled === fake.engine.loop.enabled ? "the engine loops over other samples than the UI shows" : `the engine's loop is ${fake.engine.loop.enabled ? "on" : "off"} where the UI shows it ${shownLoop.enabled ? "on" : "off"}`);
   }

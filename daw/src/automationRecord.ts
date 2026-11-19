@@ -14,26 +14,9 @@ import type { AutoPoint } from "./types";
 
 /** One timestamped control reading captured during a gesture. */
 export interface RecSample {
+  /** The song beat, read from the transport through the song's tempo map. */
   beat: number;
   value: number;
-}
-
-/**
- * Convert a raw playback cursor (in interleaved samples) to a beat position.
- * Mirrors `samplesToBeats` in transport.ts — duplicated here as a pure,
- * dependency-free function so the beat-timestamping math is unit-tested. A
- * gesture sample's beat is `sampleToBeat(positionSamples, …)` at pointer-move
- * time.
- */
-export function sampleToBeat(
-  positionSamples: number,
-  channels: number,
-  sampleRate: number,
-  bpm: number,
-): number {
-  if (channels <= 0 || sampleRate <= 0 || bpm <= 0) return 0;
-  const samplesPerBeat = sampleRate * (60 / bpm);
-  return positionSamples / channels / samplesPerBeat;
 }
 
 /**

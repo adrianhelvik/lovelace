@@ -1,6 +1,5 @@
 import { describe, it, expect } from "vitest";
 import {
-  sampleToBeat,
   thinSamples,
   dedupeByBeat,
   spliceCurveRange,
@@ -8,27 +7,6 @@ import {
   type RecSample,
 } from "./automationRecord";
 import type { AutoPoint } from "./types";
-
-describe("sampleToBeat", () => {
-  it("converts interleaved stereo samples to beats at 120bpm", () => {
-    // 120bpm ⇒ 0.5s/beat ⇒ 44100*0.5 = 22050 samples/beat/channel.
-    // 2 channels ⇒ 44100 interleaved samples per beat.
-    expect(sampleToBeat(44100, 2, 44100, 120)).toBeCloseTo(1, 9);
-    expect(sampleToBeat(88200, 2, 44100, 120)).toBeCloseTo(2, 9);
-    expect(sampleToBeat(0, 2, 44100, 120)).toBe(0);
-  });
-
-  it("scales with tempo — faster bpm ⇒ more beats per sample", () => {
-    expect(sampleToBeat(44100, 2, 44100, 240)).toBeCloseTo(2, 9);
-    expect(sampleToBeat(44100, 2, 44100, 60)).toBeCloseTo(0.5, 9);
-  });
-
-  it("guards degenerate params", () => {
-    expect(sampleToBeat(44100, 0, 44100, 120)).toBe(0);
-    expect(sampleToBeat(44100, 2, 0, 120)).toBe(0);
-    expect(sampleToBeat(44100, 2, 44100, 0)).toBe(0);
-  });
-});
 
 describe("thinSamples", () => {
   it("keeps 0/1/2-length inputs unchanged", () => {

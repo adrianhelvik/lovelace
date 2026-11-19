@@ -1,6 +1,6 @@
 import { installArrangementErase } from "../arrangementErase";
 import { For, Show, createEffect, createMemo, createSignal, onMount, onCleanup, type JSX } from "solid-js";
-import type { AutoPoint, EffectSpec, Marker, Section, Session, TempoChange, Track, AudioPeaks } from "../types";
+import type { AutoPoint, Duck, EffectSpec, Marker, Section, Session, TempoChange, Track, AudioPeaks } from "../types";
 import { sessionLengthBeats } from "../types";
 import { SNAP_OPTIONS } from "../snap";
 import type { LaneMove } from "../clipDrag";
@@ -108,6 +108,12 @@ interface Props {
   onOpenEffectRack: (trackId: number) => void;
   /** Open a bus's effect rack from the bus chip on a track header. */
   onOpenBusEffects?: (busId: number) => void;
+  /** Make track `targetId` quieter while track `triggerId` plays. */
+  onAddDuck?: (targetId: number, triggerId: number) => void;
+  /** Change the duck at `index` in the song's duck list. */
+  onChangeDuck?: (index: number, patch: Partial<Pick<Duck, "amount_db" | "attack_ms" | "release_ms">>) => void;
+  /** Remove the duck at `index` in the song's duck list. */
+  onRemoveDuck?: (index: number) => void;
   onChangeVolume: (trackId: number, volume: number) => void;
   onChangePan: (trackId: number, pan: number) => void;
   onChangeTranspose: (trackId: number, semitones: number) => void;
@@ -645,6 +651,10 @@ export default function Arrangement(props: Props): JSX.Element {
                         buses={props.session.buses}
                         ducks={props.session.ducks}
                         onOpenBusEffects={props.onOpenBusEffects}
+                        tracks={props.session.tracks}
+                        onAddDuck={props.onAddDuck ? (triggerId) => props.onAddDuck!(track().id, triggerId) : undefined}
+                        onChangeDuck={props.onChangeDuck}
+                        onRemoveDuck={props.onRemoveDuck}
                         onChangeVolume={(v) => props.onChangeVolume(track().id, v)}
                         onChangePan={(p) => props.onChangePan(track().id, p)}
                         onChangeTranspose={(st) => props.onChangeTranspose(track().id, st)}

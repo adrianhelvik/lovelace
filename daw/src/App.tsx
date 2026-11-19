@@ -18,6 +18,8 @@ import { listen } from "@tauri-apps/api/event";
 import type { AutoPoint, Bus, Clip, Duck, EffectChain, EffectSpec, GraphSynth, Macro, Marker, MasterMixEntry, Note, Pattern, Section, Send, ProjectDocument, Session, TempoChange, Track, AudioPeaks } from "./types";
 import { effectiveClipNotes, sessionLengthBeats } from "./types";
 import { createTransport } from "./transport";
+import { sameTiming, tempoMapOf, type SongTiming } from "./tempoMap";
+import { ducksWithoutTracks, withDuckChanged, withTrackDuck } from "./trackDucks";
 import { recordIntoCurve, type RecSample } from "./automationRecord";
 import { createTrackMeters } from "./trackMeters";
 import { createSongNavigation } from "./createSongNavigation";
@@ -258,10 +260,20 @@ const DEFAULT_INSTRUMENTS = [
 export default function App() {
   const workspace = createProjectWorkspace();
   const history = workspace.history;
-  /** The vocal editor counts seconds from the start of the clip, and the
-   *  transport counts beats. */
-  const editorBeatsToSeconds = (beats: number) => beats * 60 / Math.max(1, bpm());
-  const editorSecondsToBeats = (seconds: number) => seconds * Math.max(1, bpm()) / 60;
+  /** The vocal editor counts seconds from the start of its clip, and the
+   *  transport counts beats. A clip in the song follows the song's tempo map
+   *  from its start beat. A phrase heard by itself plays at the song's
+   *  starting tempo from beat 0. */
+  const editorTempoMap = (inSong: boolean) =>
+    tempoMapOf(inSong ? songTiming() : { bpm: bpm(), time_signature: [4, 4] });
+  const editorBeatsToSeconds = (beat: number, startBeat: number, inSong: boolean) => {
+    const map = editorTempoMap(inSong);
+    return map.secondsAt(beat) - map.secondsAt(startBeat);
+  };
+  const editorSecondsToBeats = (seconds: number, startBeat: number, inSong: boolean) => {
+    const map = editorTempoMap(inSong);
+    return map.beatAt(map.secondsAt(startBeat) + seconds);
+  };
   /** Waveform peaks of the audio files shown on canvas cards, by path. Each
    *  file is read once. */
   const [cardPeaks, setCardPeaks] = createSignal<Record<string, readonly number[]>>({});
@@ -907,7 +919,7 @@ export default function App() {
           kind: "sustain",
           note: 0,
           velocity: ev.value,
-          beat: transport.positionBeats(bpm()),
+          beat: transport.positionBeats(songTiming()),
         });
       }
       return;
@@ -969,7 +981,7 @@ export default function App() {
         kind: ev.kind,
         note: ev.note,
         velocity: ev.velocity,
-        beat: transport.positionBeats(bpm()),
+        beat: transport.positionBeats(songTiming()),
       });
     }
   }
@@ -1023,7 +1035,7 @@ export default function App() {
       if (progress.opened) void abandonTake(byPress ? TAKE_CANCELLED : undefined);
     });
     waitingTake = take;
-    const startBeat = transport.positionBeats(bpm());
+    const startBeat = transport.positionBeats(songTiming());
     // A MIDI take shares the same origin as the mic take (the count-in
     // boundary); reset the capture buffer so a previous take doesn't leak in.
     midiTakeStartBeat = startBeat;
@@ -1143,7 +1155,7 @@ export default function App() {
     }
     // Freeze the take's end beat and MIDI buffer *before* the awaits below (the
     // transport keeps rolling; a late event mustn't slip into the next take).
-    const endBeat = transport.positionBeats(bpm());
+    const endBeat = transport.positionBeats(songTiming());
     const takeEvents = midiTakeEvents;
     midiTakeEvents = [];
     setRecording(false);
@@ -1208,7 +1220,7 @@ export default function App() {
     }
     if (result && result.duration_secs > 0) {
       const audioId = nextId([...existingIds, ...clipsToAdd.map((c) => c.id)]);
-      clipsToAdd.push(recordedClip(audioId, result, s.bpm, bpb));
+      clipsToAdd.push(recordedClip(audioId, result, s));
       selectIds.push(audioId);
     }
 
@@ -2456,7 +2468,7 @@ export default function App() {
         // region yet, drop a fresh 1-bar region starting at the playhead.
         if (editorTarget() == null) {
           e.preventDefault();
-          const cur = transport.positionBeats(bpm());
+          const cur = transport.positionBeats(songTiming());
           const r = transport.loopRegion();
           const bpb = beatsPerBar();
           if (r) {
@@ -2474,7 +2486,7 @@ export default function App() {
         // one bar earlier (clamped at 0).
         if (editorTarget() == null) {
           e.preventDefault();
-          const cur = transport.positionBeats(bpm());
+          const cur = transport.positionBeats(songTiming());
           const r = transport.loopRegion();
           const bpb = beatsPerBar();
           if (r) {
@@ -2511,7 +2523,7 @@ export default function App() {
         // ⌘C is the copy shortcut and is handled above.
         if (editorTarget() == null && arrangementScrollEl) {
           e.preventDefault();
-          const playheadPx = transport.positionBeats(bpm()) * pixelsPerBeat();
+          const playheadPx = transport.positionBeats(songTiming()) * pixelsPerBeat();
           const TRACK_HEADER_WIDTH = 200;
           const visW = arrangementScrollEl.clientWidth - TRACK_HEADER_WIDTH;
           arrangementScrollEl.scrollLeft = Math.max(0, playheadPx - visW / 2);
@@ -2574,10 +2586,10 @@ export default function App() {
         // clamp to bar 0; the engine handles past-end on its own.
         if (editorTarget() == null) {
           e.preventDefault();
-          const cur = transport.positionBeats(bpm());
+          const cur = transport.positionBeats(songTiming());
           const dir = e.key === "," ? -1 : 1;
           const next = Math.max(0, cur + dir * beatsPerBar());
-          void transport.seek(next, bpm());
+          void transport.seek(next, songTiming());
         }
       } else if (!mod && e.shiftKey && (e.key === "b" || e.key === "B")) {
         // Shift-B — toggle the browser sidebar. Lets the keyboardist open the
@@ -2593,7 +2605,7 @@ export default function App() {
         // bar boundary). Standard arrangement-navigation gesture.
         if (editorTarget() == null) {
           e.preventDefault();
-          const bar = Math.floor(transport.positionBeats(bpm()) / beatsPerBar());
+          const bar = Math.floor(transport.positionBeats(songTiming()) / beatsPerBar());
           handleAddMarker(bar);
         }
       } else if (!mod && (e.key === "p" || e.key === "P")) {
@@ -2637,7 +2649,7 @@ export default function App() {
           const targetBeats = e.key === "["
             ? Math.min(...sel.map((c) => c.start_bars)) * bpb
             : Math.max(...sel.map((c) => c.start_bars + c.length_bars)) * bpb;
-          void transport.seek(Math.max(0, targetBeats), bpm());
+          void transport.seek(Math.max(0, targetBeats), songTiming());
         }
       } else if (!mod && (e.key === "Home" || e.key === "r" || e.key === "R")) {
         // Home / R — rewind to bar 0. The "R" alias is a nod to FL's
@@ -2645,7 +2657,7 @@ export default function App() {
         // primary cluster of a small / TKL keyboard.
         if (editorTarget() == null) {
           e.preventDefault();
-          void transport.seek(0, bpm());
+          void transport.seek(0, songTiming());
         }
       } else if (!mod && e.key === "End") {
         // End — seek to the last clip's right edge (or bar 0 if empty).
@@ -2655,7 +2667,7 @@ export default function App() {
           const lastBars = s
             ? s.tracks.flatMap((t) => t.clips).reduce((m, c) => Math.max(m, c.start_bars + c.length_bars), 0)
             : 0;
-          void transport.seek(lastBars * beatsPerBar(), bpm());
+          void transport.seek(lastBars * beatsPerBar(), songTiming());
         }
       } else if (!mod && (e.key === "s" || e.key === "S")) {
         // S — solo selected tracks (intent fan-out). No clip-level solo, so
@@ -2702,7 +2714,7 @@ export default function App() {
         if (raw == null) return;
         const beats = parseBarPosition(raw, bpb);
         if (beats == null) return;
-        void transport.seek(beats, bpm());
+        void transport.seek(beats, songTiming());
       } else if (!mod && e.key === "Enter" && editorTarget() == null && selectedClipIds().size === 1) {
         // Enter on a single-selected clip → open it in the piano roll.
         // Mirrors the double-click gesture for keyboard navigators (and
@@ -2790,6 +2802,12 @@ export default function App() {
 
   const beatsPerBar = createMemo(() => session()?.time_signature[0] ?? 4);
   const bpm = createMemo(() => session()?.bpm ?? 120);
+  /** Where the beats of the active song fall in time: its tempo, tempo
+   *  changes and meter. The transport reads and moves the playhead with it. */
+  const songTiming = createMemo<SongTiming>(() => {
+    const current = session();
+    return { bpm: bpm(), time_signature: current?.time_signature ?? [4, 4], tempo_changes: current?.tempo_changes };
+  }, { bpm: 120, time_signature: [4, 4] }, { equals: sameTiming });
 
   // --- Automation recording (sprint 577) -----------------------------------
   // "Automation write" arms live-gesture capture. When armed AND the transport
@@ -2862,7 +2880,7 @@ export default function App() {
       finalizeAutoGesture();
       autoRecGesture = { key, target, samples: [] };
     }
-    autoRecGesture.samples.push({ beat: transport.positionBeats(bpm()), value });
+    autoRecGesture.samples.push({ beat: transport.positionBeats(songTiming()), value });
     // Pointer-up is the real gesture end; this idle timer is a safety net for
     // native <input> sliders whose pointer-up we don't observe directly.
     if (autoRecIdleTimer !== undefined) clearTimeout(autoRecIdleTimer);
@@ -3295,7 +3313,7 @@ export default function App() {
   }
 
   async function handleSeek(beat: number) {
-    await transport.seek(beat, bpm());
+    await transport.seek(beat, songTiming());
   }
 
   /** A click on the ruler of an open editor. */
@@ -4655,7 +4673,7 @@ export default function App() {
   }
 
   function creationStartBar(current: Session): number {
-    const raw = transport.positionBeats(current.bpm) /
+    const raw = transport.positionBeats(current) /
       Math.max(1, current.time_signature[0]);
     return snapToGrid(raw, clipSnapBars() || DEFAULT_SNAP_BARS);
   }
@@ -5307,7 +5325,7 @@ export default function App() {
     const sorted = [...markers()].sort((a, b) => a.bar - b.bar);
     const m = sorted[index1Based - 1];
     if (!m) return;
-    void transport.seek(m.bar * beatsPerBar(), bpm());
+    void transport.seek(m.bar * beatsPerBar(), songTiming());
   }
 
   /** Seek to the marker just before / after the playhead (sorted by bar). If
@@ -5316,19 +5334,19 @@ export default function App() {
   function handleJumpToAdjacentMarker(direction: -1 | 1) {
     const ms = markers();
     if (ms.length === 0) {
-      if (direction === -1) void transport.seek(0, bpm());
+      if (direction === -1) void transport.seek(0, songTiming());
       return;
     }
     const sorted = [...ms].sort((a, b) => a.bar - b.bar);
     const bpb = beatsPerBar();
-    const here = transport.positionBeats(bpm()) / bpb;
+    const here = transport.positionBeats(songTiming()) / bpb;
     const EPS = 1e-4;
     if (direction === -1) {
       const prev = [...sorted].reverse().find((m) => m.bar < here - EPS);
-      void transport.seek((prev ? prev.bar : 0) * bpb, bpm());
+      void transport.seek((prev ? prev.bar : 0) * bpb, songTiming());
     } else {
       const next = sorted.find((m) => m.bar > here + EPS);
-      if (next) void transport.seek(next.bar * bpb, bpm());
+      if (next) void transport.seek(next.bar * bpb, songTiming());
     }
   }
 
@@ -5779,6 +5797,7 @@ export default function App() {
         tracks: s.tracks
           .filter((t) => !idSet.has(t.id))
           .map((t) => (t.group_id != null && idSet.has(t.group_id) ? { ...t, group_id: undefined } : t)),
+        ...(s.ducks ? { ducks: ducksWithoutTracks(s.ducks, s.tracks, idSet, s.buses ?? []) } : {}),
       };
       const editedClipId = clipIdForEditor(editorTarget());
       if (editedClipId != null && removedClipIds.has(editedClipId)) setEditorTarget(null);
@@ -6731,6 +6750,47 @@ export default function App() {
     setSession((s) => (s ? { ...s, ducks } : s));
   }
 
+  /** Make track `targetId` quieter while track `triggerId` plays. The duck
+   *  names both tracks directly, so it needs no bus. One undo step. */
+  function handleAddTrackDuck(targetId: number, triggerId: number) {
+    const s = session();
+    const target = s?.tracks.find((track) => track.id === targetId);
+    const trigger = s?.tracks.find((track) => track.id === triggerId);
+    if (!s || !target || !trigger) return;
+    handleChangeDucks(withTrackDuck(s.ducks ?? [], target, trigger));
+  }
+
+  function handleChangeDuck(index: number, patch: Partial<Pick<Duck, "amount_db" | "attack_ms" | "release_ms">>) {
+    const ducks = session()?.ducks ?? [];
+    if (index < 0 || index >= ducks.length) return;
+    handleChangeDucks(withDuckChanged(ducks, index, patch));
+  }
+
+  function handleRemoveDuck(index: number) {
+    const ducks = session()?.ducks ?? [];
+    if (index < 0 || index >= ducks.length) return;
+    handleChangeDucks(ducks.filter((_, at) => at !== index));
+  }
+
+  /** Add a bus and send track `trackId` to it, in one undo step. */
+  function handleSendToNewBus(trackId: number) {
+    history.beginTransaction();
+    setSession((s) => {
+      if (!s) return s;
+      const buses = s.buses ?? [];
+      const id = buses.reduce((max, bus) => Math.max(max, bus.id), 0) + 1;
+      let name = `bus_${id}`;
+      while (buses.some((bus) => bus.name === name)) name += "_";
+      return {
+        ...s,
+        buses: [...buses, { id, name, inputs: [], effects: [], modified: true }],
+        tracks: s.tracks.map((track) => track.id === trackId
+          ? { ...track, sends: [...(track.sends ?? []), { bus: name, gain_db: 0, modified: true }] }
+          : track),
+      };
+    });
+  }
+
   // --- Tier 4.1: graph synths --------------------------------------------
   function handleChangeGraphSynths(graphSynths: GraphSynth[]) {
     history.beginTransaction();
@@ -6812,7 +6872,7 @@ export default function App() {
     if (!scopeIsCurrent() || blocked()) return;
     const secPerBeat = 60 / bpm();
     const lengthBars = secs > 0 ? Math.max(0.25, secs / (secPerBeat * bpb)) : 1;
-    const startBars = Math.max(0, transport.positionBeats(bpm()) / bpb);
+    const startBars = Math.max(0, transport.positionBeats(songTiming()) / bpb);
     const slash = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
     const base = (slash >= 0 ? path.slice(slash + 1) : path).replace(/\.[^.]+$/, "");
     const newId = nextId(cur.tracks.flatMap((t) => t.clips.map((c) => c.id)));
@@ -7314,7 +7374,7 @@ export default function App() {
     const snapBeats = 0.25 * bpb; // a quarter-bar in beats
     const clipStartBeats = clip.start_bars * bpb;
     const clipLenBeats = clip.length_bars * bpb;
-    const rel = transport.positionBeats(s.bpm) - clipStartBeats;
+    const rel = transport.positionBeats(s) - clipStartBeats;
     const splitBeats = Math.round(rel / snapBeats) * snapBeats;
     if (splitBeats <= 1e-6 || splitBeats >= clipLenBeats - 1e-6) return; // playhead must be strictly inside
     const splitBars = splitBeats / bpb;
@@ -7402,7 +7462,7 @@ export default function App() {
     if (!s) return 0;
     const bpb = s.time_signature[0];
     const snapBeats = 0.25 * bpb;
-    return Math.round(transport.positionBeats(s.bpm) / snapBeats) * snapBeats;
+    return Math.round(transport.positionBeats(s) / snapBeats) * snapBeats;
   }
 
   /** True when at least one selected clip strictly contains the snapped
@@ -7509,7 +7569,7 @@ export default function App() {
     if (!buf || buf.length === 0 || !s || s.tracks.length === 0) return;
     const minBar = Math.min(...buf.map((it) => it.clip.start_bars));
     const bpb = s.time_signature[0];
-    const playheadBars = transport.positionBeats(s.bpm) / bpb;
+    const playheadBars = transport.positionBeats(s) / bpb;
     const anchor = snapToGrid(playheadBars, clipSnapBars() || DEFAULT_SNAP_BARS);
     let nextClipId = nextId(s.tracks.flatMap((t) => t.clips.map((c) => c.id)));
     const additions = new Map<number, Clip[]>();
@@ -7935,7 +7995,7 @@ export default function App() {
         }}
         state={playback.playState()}
         positionBeats={phrasePlayback.active() != null ? phrasePositionBeats()
-          : playbackTarget()?.kind === "phrase" ? playback.phrasePlayheadBeats(playbackTarget()!.id) : transport.positionBeats(bpm())}
+          : playbackTarget()?.kind === "phrase" ? playback.phrasePlayheadBeats(playbackTarget()!.id) : transport.positionBeats(songTiming())}
         totalBeats={transportTotalBeats()}
         beatsPerBar={beatsPerBar()}
         bpm={bpm()}
@@ -7998,7 +8058,7 @@ export default function App() {
         onChangeTimeSignature={handleChangeTimeSignature}
         onSeekBeat={handleSeek}
         markers={markers()}
-        onSelectMarkerBar={(bar) => void transport.seek(bar * beatsPerBar(), bpm())}
+        onSelectMarkerBar={(bar) => void transport.seek(bar * beatsPerBar(), songTiming())}
         onClearAllMarkers={() => {
           history.beginTransaction();
           setMarkers([]);
@@ -8185,10 +8245,10 @@ export default function App() {
                   fitInitialView={fitInitialCanvasView()}
                   onAuditionSong={(id) => { void playback.playOrStop({ kind: "song", id }); }}
                   auditioningSongId={((sound) => sound?.kind === "song" ? sound.id : null)(playback.sounding())}
-                  songPositionBars={workspace.activeSongId() != null ? { [workspace.activeSongId()!]: transport.positionBeats(bpm()) / beatsPerBar() } : {}}
+                  songPositionBars={workspace.activeSongId() != null ? { [workspace.activeSongId()!]: transport.positionBeats(songTiming()) / beatsPerBar() } : {}}
                   onCreateSong={createCanvasSong} onOpenSong={(id, options) => { void openSong(id, options); }}
                   onFocusSong={(id) => { void focusCanvasSong(id); }}
-                  onSeekSong={(id, bars) => { void (async () => { await focusCanvasSong(id); const song = workspace.project()?.songs.find((item) => item.id === id); if (song) await transport.seek(bars * song.time_signature[0], song.bpm); })(); }}
+                  onSeekSong={(id, bars) => { void (async () => { await focusCanvasSong(id); const song = workspace.project()?.songs.find((item) => item.id === id); if (song) await transport.seek(bars * song.time_signature[0], song); })(); }}
                   onTransferPlacement={transferCanvasOccurrence}
                   onEditSongPlacement={(songId, _trackId, clipId) => { void (async () => { if (await focusCanvasSong(songId)) handleOpenClip(clipId); })(); }}
                   onAuditionPlacement={(source) => { void auditionCanvasPlacement(source); }}
@@ -8292,7 +8352,7 @@ export default function App() {
                   songExitProgress *= factor;
                   if (songExitProgress < .72) { songExitProgress = 1; closeSong(); }
                 }}
-                positionBeats={transport.positionBeats(bpm())}
+                positionBeats={transport.positionBeats(songTiming())}
                 isPlaying={transport.state() === "playing"}
                 trackLevel={trackMeters.level}
                 selectedClipIds={selectedClipIds()}
@@ -8341,6 +8401,9 @@ export default function App() {
                 onToggleRecordArm={handleToggleRecordArm}
                 onOpenEffectRack={(trackId) => setEffectRackTrackId(trackId)}
                 onOpenBusEffects={(busId) => setBusRackId(busId)}
+                onAddDuck={handleAddTrackDuck}
+                onChangeDuck={handleChangeDuck}
+                onRemoveDuck={handleRemoveDuck}
                 onChangeVolume={handleChangeVolume}
                 onChangePan={handleChangePan}
                 onChangeTranspose={handleChangeTranspose}
@@ -8499,11 +8562,12 @@ export default function App() {
                       onOpenUndoStep={() => history.openStep()}
                       onCloseUndoStep={() => history.closeStep()}
                       onClose={handlePianoRollClose}
-                      playheadSeconds={editorBeatsToSeconds(info().target.kind === "phrase"
-                        ? playback.phrasePlayheadBeats(info().clip.id)
-                        : transport.positionBeats(bpm()) - info().clip.start_bars * beatsPerBar())}
-                      onSeekSeconds={(seconds) => void playFromEditorRuler(
-                        (info().target.kind === "phrase" ? 0 : info().clip.start_bars * beatsPerBar()) + editorSecondsToBeats(seconds))}
+                      playheadSeconds={info().target.kind === "phrase"
+                        ? editorBeatsToSeconds(playback.phrasePlayheadBeats(info().clip.id), 0, false)
+                        : editorBeatsToSeconds(transport.positionBeats(songTiming()), info().clip.start_bars * beatsPerBar(), true)}
+                      onSeekSeconds={(seconds) => void playFromEditorRuler(info().target.kind === "phrase"
+                        ? editorSecondsToBeats(seconds, 0, false)
+                        : editorSecondsToBeats(seconds, info().clip.start_bars * beatsPerBar(), true))}
                     />
                   }>
                   <PianoRoll
@@ -8567,7 +8631,7 @@ export default function App() {
                     scaleName={scaleName()}
                     chordName={chordName()}
                     playheadBeats={
-                      info().target.kind === "phrase" ? phrasePositionBeats() : transport.positionBeats(bpm()) - info().clip.start_bars * beatsPerBar()
+                      info().target.kind === "phrase" ? phrasePositionBeats() : transport.positionBeats(songTiming()) - info().clip.start_bars * beatsPerBar()
                     }
                     isPlaying={playback.sounding() != null && sameSounding(playback.sounding(), editorSubject())}
                     onChangeGrid={setGridSubdivisions}
@@ -8894,6 +8958,11 @@ export default function App() {
                   masterMix={s().master_mix}
                   onOpenBusEffects={(busId) => setBusRackId(busId)}
                   onChangeBusLevel={handleChangeBusLevel}
+                  onAddDuck={handleAddTrackDuck}
+                  onChangeDuck={handleChangeDuck}
+                  onRemoveDuck={handleRemoveDuck}
+                  onChangeTrackSends={handleChangeTrackSends}
+                  onSendToNewBus={handleSendToNewBus}
                   onClose={() => setShowMixer(false)}
                 />
               </Show>

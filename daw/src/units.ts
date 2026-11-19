@@ -40,7 +40,13 @@ export function formatGainDb(gain: number): string {
 
 /** Decibels as "+3 dB" or "−1.5 dB". */
 export function formatDb(db: number): string {
-  return `${signed(formatDecimal(db, 1), db)} dB`;
+  return `${formatDbNumber(db)} dB`;
+}
+
+/** Decibels as a signed number without the unit, "+3" or "−1.5", for a
+ *  narrow readout whose label or tooltip gives the unit. */
+export function formatDbNumber(db: number): string {
+  return signed(formatDecimal(db, 1), db);
 }
 
 const plural = (value: number, one: string, many: string) => `${formatDecimal(value)} ${value === 1 ? one : many}`;

@@ -1,5 +1,6 @@
 import { For, Show, type JSX } from "solid-js";
 import { activeEffectCount, ducksFrom, ducksOn, effectList, tracksFeeding } from "../busRouting";
+import { duckEndLabel } from "../trackDucks";
 import type { Bus, Duck, Track } from "../types";
 import { formatDb, parseDecimal } from "../units";
 import DecimalInput from "./DecimalInput";
@@ -58,15 +59,15 @@ export default function BusStrip(props: {
         </Show>
         <For each={ducking()}>
           {(duck) => (
-            <span class="text-(--color-warning)" title={`When ${props.bus.name} plays, ${duck.target} gets ${formatDb(duck.amount_db)} quieter.`}>
-              ducks {duck.target} {formatDb(duck.amount_db)}
+            <span class="text-(--color-warning)" title={`When ${props.bus.name} plays, ${duckEndLabel(duck.target, props.tracks)} gets ${formatDb(duck.amount_db)} quieter.`}>
+              ducks {duckEndLabel(duck.target, props.tracks)} {formatDb(duck.amount_db)}
             </span>
           )}
         </For>
         <For each={duckedBy()}>
           {(duck) => (
-            <span class="text-(--color-warning)" title={`When ${duck.trigger} plays, ${props.bus.name} gets ${formatDb(duck.amount_db)} quieter.`}>
-              ducked by {duck.trigger} {formatDb(duck.amount_db)}
+            <span class="text-(--color-warning)" title={`When ${duckEndLabel(duck.trigger, props.tracks)} plays, ${props.bus.name} gets ${formatDb(duck.amount_db)} quieter.`}>
+              ducked by {duckEndLabel(duck.trigger, props.tracks)} {formatDb(duck.amount_db)}
             </span>
           )}
         </For>

@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createPlayback } from "./playback";
 import type { PhrasePlayback, PhraseSound } from "./phrasePlayback";
 import { createSong, migrateSessionToProject, projectSongSession } from "./projectDocument";
+import type { SongTiming } from "./tempoMap";
 import type { EngineLoop } from "./transport";
 import type { PlayState, ProjectDocument, Session } from "./types";
 
@@ -31,10 +32,11 @@ function setup() {
   } as unknown as PhrasePlayback & { play: ReturnType<typeof vi.fn> };
   const [ended] = createSignal(0);
   // The engine has the loop the UI shows, so the owner does not send it.
-  let loopTold: EngineLoop | null = { enabled: false, startBeat: 0, endBeat: 0, bpm: 120 };
+  let loopTold: EngineLoop | null = { enabled: false, startBeat: 0, endBeat: 0, bpm: 120, tempoChanges: [], timeSignature: [4, 4] };
   const transport = {
     state, ended, reports: () => 1, known: () => true, unanswered: () => false, loopRegion: () => null, loopEnabled: () => false,
-    loopFor: (bpm: number): EngineLoop => ({ enabled: false, startBeat: 0, endBeat: 0, bpm }),
+    loopFor: (timing: SongTiming): EngineLoop => ({ enabled: false, startBeat: 0, endBeat: 0, bpm: timing.bpm,
+      tempoChanges: timing.tempo_changes ?? [], timeSignature: timing.time_signature }),
     engineLoop: () => loopTold,
     sendLoop: vi.fn(async (loop: EngineLoop) => { loopTold = loop; return true; }),
     // A held Play renders in the background, as `transport_play` does, and

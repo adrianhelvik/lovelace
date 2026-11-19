@@ -4,6 +4,7 @@
 
 import { effectLabel } from "./effects";
 import type { Bus, Duck, EffectSpec, MasterMixEntry, Track } from "./types";
+import { duckEndLabel } from "./trackDucks";
 import { formatDb } from "./units";
 
 /** The buses that a track's sound passes through, in bus order. */
@@ -50,16 +51,17 @@ export function busChipLabel(bus: Bus): string {
   return count > 0 ? `→ ${bus.name} · ${count} fx` : `→ ${bus.name}`;
 }
 
-/** Plain sentences that say what a bus does to a track that feeds it. */
-export function busRouteDescription(bus: Bus, ducks: readonly Duck[]): string {
+/** Plain sentences that say what a bus does to a track that feeds it. A duck
+ *  end that is a track is said by the track's name. */
+export function busRouteDescription(bus: Bus, ducks: readonly Duck[], tracks: readonly Track[] = []): string {
   const lines = [`This track plays through ${bus.name}.`];
   const effects = effectList(bus.effects);
   lines.push(effects ? `Effects on ${bus.name}: ${effects}.` : `${bus.name} has no effects.`);
   for (const duck of ducksOn(bus.name, ducks)) {
-    lines.push(`${duck.trigger} ducks ${bus.name} by ${formatDb(duck.amount_db)} when it plays.`);
+    lines.push(`${duckEndLabel(duck.trigger, tracks)} ducks ${bus.name} by ${formatDb(duck.amount_db)} when it plays.`);
   }
   for (const duck of ducksFrom(bus.name, ducks)) {
-    lines.push(`${bus.name} ducks ${duck.target} by ${formatDb(duck.amount_db)}.`);
+    lines.push(`${bus.name} ducks ${duckEndLabel(duck.target, tracks)} by ${formatDb(duck.amount_db)}.`);
   }
   lines.push("Click to open its effects.");
   return lines.join("\n");

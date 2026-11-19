@@ -3,6 +3,7 @@
 //! in isolation — the same reason `audioTrim.ts` exists.
 
 import type { RecordResult } from "./project";
+import { tempoMapOf, type SongTiming } from "./tempoMap";
 import type { Clip, Session } from "./types";
 
 /** Escape a filesystem path for embedding inside a `file("…")` Lovelace
@@ -24,9 +25,9 @@ export function baseName(path: string): string {
 }
 
 /** Build the audio clip for a finished capture: it starts at the transport
- *  beat where recording began (converted to bars) and is exactly as long as
- *  the recorded audio, so its waveform fills the clip — matching how an
- *  imported WAV clip is sized.
+ *  beat where recording began (converted to bars) and ends at the beat where
+ *  the recorded audio ends, so its waveform fills the clip. Both go through
+ *  the song's tempo map, so a take across a tempo change still fits.
  *
  *  Latency: `start_beat` is taken verbatim from the transport clock at the
  *  moment recording started; `latency_hint_ms` (currently 0) is subtracted
@@ -36,16 +37,14 @@ export function baseName(path: string): string {
 export function recordedClip(
   id: number,
   result: RecordResult,
-  bpm: number,
-  beatsPerBar: number,
+  timing: SongTiming,
 ): Clip {
-  const secPerBeat = bpm > 0 ? 60 / bpm : 0.5;
-  const latencyBeats =
-    secPerBeat > 0 ? (result.latency_hint_ms / 1000) / secPerBeat : 0;
-  const startBeat = Math.max(0, result.start_beat - latencyBeats);
+  const map = tempoMapOf(timing);
+  const beatsPerBar = timing.time_signature[0];
+  const startSeconds = Math.max(0, map.secondsAt(result.start_beat) - result.latency_hint_ms / 1000);
+  const startBeat = map.beatAt(startSeconds);
+  const lengthBeats = map.beatAt(startSeconds + result.duration_secs) - startBeat;
   const startBars = beatsPerBar > 0 ? startBeat / beatsPerBar : 0;
-  const lengthBeats =
-    secPerBeat > 0 ? result.duration_secs / secPerBeat : 0;
   const lengthBars =
     beatsPerBar > 0 ? Math.max(0.25, lengthBeats / beatsPerBar) : 1;
   return {
@@ -77,12 +76,7 @@ export function attachRecoveredRecording(
         track.clips.reduce((clipMax, clip) => Math.max(clipMax, clip.id), max),
       0,
     ) + 1;
-  const clip = recordedClip(
-    id,
-    result,
-    session.bpm,
-    session.time_signature[0],
-  );
+  const clip = recordedClip(id, result, session);
   return {
     session: {
       ...session,

@@ -1,6 +1,7 @@
 import { Show, type JSX } from "solid-js";
 import { activeEffectCount, busRouteDescription, ducksOn } from "../busRouting";
-import type { Bus, Duck } from "../types";
+import { duckEndLabel } from "../trackDucks";
+import type { Bus, Duck, Track } from "../types";
 import { formatDb } from "../units";
 import UiIcon from "./UiIcon";
 
@@ -10,6 +11,8 @@ import UiIcon from "./UiIcon";
 export default function BusRouteChip(props: {
   bus: Bus;
   ducks: readonly Duck[];
+  /** The song's tracks, to say a duck from a track by the track's name. */
+  tracks?: readonly Track[];
   onOpen: () => void;
   /** Extra classes for the button, such as a width limit. */
   class?: string;
@@ -29,7 +32,7 @@ export default function BusRouteChip(props: {
       classList={{ "h-5": !props.wrap, "flex-wrap justify-center py-0.5": !!props.wrap }}
       data-bus-route={props.bus.name}
       aria-label={`Open ${props.bus.name} effects`}
-      title={busRouteDescription(props.bus, props.ducks)}
+      title={busRouteDescription(props.bus, props.ducks, props.tracks)}
       onClick={(event) => {
         event.stopPropagation();
         props.onOpen();
@@ -53,7 +56,7 @@ export default function BusRouteChip(props: {
         <span
           class="shrink-0 text-(--color-warning)"
           role="img"
-          aria-label={`Ducked by ${duckedBy().map((duck) => `${duck.trigger} ${formatDb(duck.amount_db)}`).join(", ")}`}
+          aria-label={`Ducked by ${duckedBy().map((duck) => `${duckEndLabel(duck.trigger, props.tracks ?? [])} ${formatDb(duck.amount_db)}`).join(", ")}`}
         >
           <UiIcon name="duck" size={11} />
         </span>

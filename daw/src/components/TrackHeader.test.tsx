@@ -9,7 +9,17 @@ afterEach(() => { cleanup(); closeContextMenu(); });
 
 const noop = () => {};
 
-function renderHeader(track: Track, routing: { buses?: Bus[]; ducks?: Duck[]; onOpenBusEffects?: (busId: number) => void } = {}) {
+interface Routing {
+  buses?: Bus[];
+  ducks?: Duck[];
+  onOpenBusEffects?: (busId: number) => void;
+  tracks?: Track[];
+  onAddDuck?: (triggerId: number) => void;
+  onChangeDuck?: (index: number, patch: Partial<Duck>) => void;
+  onRemoveDuck?: (index: number) => void;
+}
+
+function renderHeader(track: Track, routing: Routing = {}) {
   return render(() => (
     <TrackHeader
       track={track}
@@ -27,6 +37,7 @@ function renderHeader(track: Track, routing: { buses?: Bus[]; ducks?: Duck[]; on
       onSelectAllClipsOnTrack={noop} mutedClipCount={0} onUnmuteAllClipsOnTrack={noop} onClearAllClipsOnTrack={noop}
       onDuplicateAsTemplate={noop} trackNumber={1} onChangeNotes={noop} onChangeIcon={noop}
       buses={routing.buses} ducks={routing.ducks} onOpenBusEffects={routing.onOpenBusEffects}
+      tracks={routing.tracks} onAddDuck={routing.onAddDuck} onChangeDuck={routing.onChangeDuck} onRemoveDuck={routing.onRemoveDuck}
     />
   ));
 }
@@ -85,5 +96,81 @@ describe("track header bus chip", () => {
   it("shows no chip on a track that feeds no bus", () => {
     renderHeader({ id: 5, name: "Lead", instrument: "saw()", clips: [] }, { buses: [padBus], ducks: [duck], onOpenBusEffects: vi.fn() });
     expect(document.querySelector("[data-bus-route]")).toBeNull();
+  });
+});
+
+/** The clickable row of the open menu with `label`. */
+function menuRow(label: string) {
+  const row = contextMenu()?.items.find((entry) => entry.type === "item" && entry.label === label);
+  return row?.type === "item" ? row : undefined;
+}
+
+describe("ducking a track from its header", () => {
+  const kick: Track = { id: 1, name: "Kick", instrument: "kick()", clips: [] };
+  const pad: Track = { id: 3, name: "Pad", instrument: "saw()", clips: [] };
+  const folder: Track = { id: 9, name: "Drums", instrument: "", clips: [], is_group: true };
+
+  it("picks the track that makes this one quieter from a second menu", () => {
+    const onAddDuck = vi.fn();
+    renderHeader(pad, { tracks: [kick, pad, folder], ducks: [], onAddDuck, onChangeDuck: vi.fn() });
+    fireEvent.click(screen.getByRole("button", { name: "track actions for Pad" }));
+    menuRow("Duck when another track plays…")!.onSelect();
+    // The second menu lists the other tracks, not the track itself or a folder.
+    expect(menuRow("Pad plays")).toBeUndefined();
+    expect(menuRow("Drums plays")).toBeUndefined();
+    menuRow("Kick plays")!.onSelect();
+    expect(onAddDuck).toHaveBeenCalledWith(1);
+  });
+
+  it("offers no second duck from a track that already ducks this one", () => {
+    renderHeader(pad, { tracks: [kick, pad], ducks: [{ trigger: "t_1", target: "t_3", amount_db: -8 }], onAddDuck: vi.fn(), onChangeDuck: vi.fn() });
+    fireEvent.click(screen.getByRole("button", { name: "track actions for Pad" }));
+    menuRow("Duck when another track plays…")!.onSelect();
+    expect(menuRow("Kick plays")?.disabled).toBe(true);
+  });
+
+  it("shows a duck that targets the track directly as a chip in words", () => {
+    renderHeader(pad, { tracks: [kick, pad], ducks: [{ trigger: "t_1", target: "t_3", amount_db: -8 }], onChangeDuck: vi.fn() });
+    const chip = screen.getByRole("button", { name: "ducked by Kick −8 dB. Open the duck settings." });
+    // The duck icon stands for "ducked by" where the header has little room.
+    expect(chip.textContent).toBe("Kick−8");
+  });
+
+  it("shows no duck chip on the track that triggers the duck", () => {
+    renderHeader(kick, { tracks: [kick, pad], ducks: [{ trigger: "t_1", target: "t_3", amount_db: -8 }], onChangeDuck: vi.fn() });
+    expect(document.querySelector("[data-track-duck]")).toBeNull();
+  });
+
+  it("sets the amount, attack and release, and removes the duck, from the chip's popover", () => {
+    const onChangeDuck = vi.fn();
+    const onRemoveDuck = vi.fn();
+    const ducks: Duck[] = [
+      { trigger: "kick_bus", target: "pad_bus", amount_db: -8 },
+      { trigger: "t_1", target: "t_3", amount_db: -8, attack_ms: 5, release_ms: 150 },
+    ];
+    renderHeader(pad, { tracks: [kick, pad], ducks, onChangeDuck, onRemoveDuck });
+    fireEvent.click(screen.getByRole("button", { name: /^ducked by Kick/ }));
+    const popover = screen.getByRole("dialog", { name: "Duck from Kick" });
+    expect(popover.textContent).toContain("While Kick plays, Pad gets quieter.");
+
+    const amount = screen.getByRole("spinbutton", { name: "Amount of the duck from Kick, in dB" }) as HTMLInputElement;
+    expect(amount.value).toBe("-8");
+    amount.value = "-12";
+    fireEvent.change(amount);
+    expect(onChangeDuck).toHaveBeenLastCalledWith(1, { amount_db: -12 });
+
+    const release = screen.getByRole("spinbutton", { name: "Release of the duck from Kick, in ms" }) as HTMLInputElement;
+    release.value = "220";
+    fireEvent.change(release);
+    expect(onChangeDuck).toHaveBeenLastCalledWith(1, { release_ms: 220 });
+
+    const attack = screen.getByRole("spinbutton", { name: "Attack of the duck from Kick, in ms" }) as HTMLInputElement;
+    attack.value = "-3";
+    fireEvent.change(attack);
+    expect(onChangeDuck).not.toHaveBeenCalledWith(1, { attack_ms: -3 });
+
+    fireEvent.click(screen.getByRole("button", { name: "Remove duck" }));
+    expect(onRemoveDuck).toHaveBeenCalledWith(1);
+    expect(screen.queryByRole("dialog", { name: "Duck from Kick" })).toBeNull();
   });
 });

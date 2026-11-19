@@ -5,6 +5,8 @@ import {
   formatSeconds,
   formatBarsAndBeats,
   formatBeats,
+  formatDb,
+  formatDbNumber,
   formatDecimal,
   formatGainDb,
   formatHz,
@@ -97,6 +99,15 @@ describe("other units use one spacing rule", () => {
     expect(formatSemitones(-2)).toBe("−2 st");
     expect(formatSemitones(0)).toBe("0 st");
     expect(formatPercent(0.62)).toBe("62%");
+  });
+});
+
+describe("decibels", () => {
+  it("writes a signed amount with the unit, or without it for a narrow readout", () => {
+    expect(formatDb(-8)).toBe("−8 dB");
+    expect(formatDb(3)).toBe("+3 dB");
+    expect(formatDbNumber(-1.5)).toBe("−1.5");
+    expect(formatDbNumber(0)).toBe("0");
   });
 });
 

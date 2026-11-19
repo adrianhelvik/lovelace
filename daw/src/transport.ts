@@ -5,18 +5,8 @@ import { listen } from "@tauri-apps/api/event";
 import { keepBarAndBeat } from "./barPosition";
 import { mixViewOf } from "./mixView";
 import { removeOnCleanup } from "./subscription";
-import type { PlayState, Session, TransportStateEvent } from "./types";
-
-export function samplesToBeats(
-  samples: number,
-  channels: number,
-  sampleRate: number,
-  bpm: number,
-): number {
-  if (channels === 0 || sampleRate === 0 || bpm === 0) return 0;
-  const samplesPerBeat = sampleRate * (60 / bpm);
-  return samples / channels / samplesPerBeat;
-}
+import { beatAtSample, sameTiming, tempoMapOf, type SongTiming } from "./tempoMap";
+import type { PlayState, Session, TempoChange, TransportStateEvent } from "./types";
 
 export function formatBBT(beats: number, beatsPerBar: number): string {
   const totalSubBeats = Math.floor(beats * 24);
@@ -28,11 +18,32 @@ export function formatBBT(beats: number, beatsPerBar: number): string {
 }
 
 /** A loop setting as the engine receives it. The engine turns its beats into
- *  samples with `bpm`, so the setting is right only for a song at that tempo. */
-export interface EngineLoop { enabled: boolean; startBeat: number; endBeat: number; bpm: number }
+ *  samples through the tempo map of `bpm`, `tempoChanges` and
+ *  `timeSignature`, so the setting is right only for a song with that timing. */
+export interface EngineLoop {
+  enabled: boolean;
+  startBeat: number;
+  endBeat: number;
+  bpm: number;
+  tempoChanges: TempoChange[];
+  timeSignature: [number, number];
+}
+
+/** The song timing the engine converts a loop with. */
+const loopTiming = (loop: EngineLoop): SongTiming =>
+  ({ bpm: loop.bpm, time_signature: loop.timeSignature, tempo_changes: loop.tempoChanges });
 
 export const sameLoop = (a: EngineLoop | null, b: EngineLoop | null) =>
-  a === b || (a != null && b != null && a.enabled === b.enabled && a.startBeat === b.startBeat && a.endBeat === b.endBeat && a.bpm === b.bpm);
+  a === b || (a != null && b != null && a.enabled === b.enabled && a.startBeat === b.startBeat && a.endBeat === b.endBeat
+    && sameTiming(loopTiming(a), loopTiming(b)));
+
+/** The arguments `transport_seek` and `transport_set_loop` take to turn beats
+ *  into samples the way the render places them. */
+const engineTimingArgs = (timing: SongTiming) => ({
+  bpm: timing.bpm,
+  tempoChanges: timing.tempo_changes ?? [],
+  timeSignature: timing.time_signature,
+});
 
 export interface TransportApi {
   /** What the engine does, as the newest state event that reflects every
@@ -50,8 +61,10 @@ export interface TransportApi {
   totalSamples: () => number;
   sampleRate: () => number;
   channels: () => number;
-  positionBeats: (bpm: number) => number;
-  totalBeats: (bpm: number) => number;
+  /** The playhead in beats of a song with `timing`. */
+  positionBeats: (timing: SongTiming) => number;
+  /** The length of the engine's song in beats of a song with `timing`. */
+  totalBeats: (timing: SongTiming) => number;
   error: () => string | null;
   /** Counts the times the song reached its end by itself. */
   ended: () => number;
@@ -59,8 +72,8 @@ export interface TransportApi {
   loopEnabled: () => boolean;
   /** `[startBeat, endBeat]` of the loop the UI shows, or `null` if none is set. */
   loopRegion: () => [number, number] | null;
-  /** The loop the UI shows, as the engine needs it for a song at `bpm`. */
-  loopFor: (bpm: number) => EngineLoop;
+  /** The loop the UI shows, as the engine needs it for a song with `timing`. */
+  loopFor: (timing: SongTiming) => EngineLoop;
   /** The loop the engine was last told, or null when unknown, as when a page
    *  starts. */
   engineLoop: () => EngineLoop | null;
@@ -86,13 +99,13 @@ export interface TransportApi {
    *  nothing while stopped: the next Play carries them. "Playing" starts with
    *  the Play's reply, so a mix sent right after it is not lost. */
   setMix: (session: Session) => Promise<void>;
-  /** Re-render `session` while playing, after a tempo or time-signature
-   *  change. Resolves the beat to seek to so the playhead keeps its bar and
+  /** Re-render `session` while playing, after a tempo, tempo-change or
+   *  time-signature change. Resolves the beat to seek to so the playhead keeps its bar and
    *  beat, or null when the engine is not playing a song render (then it does
    *  nothing) or the re-render did not play. */
   retime: (session: Session) => Promise<number | null>;
-  /** True while the engine plays a song render whose tempo, bar length or
-   *  swing differ from `session`. Such an edit needs `retime`, wherever it
+  /** True while the engine plays a song render whose tempo, tempo changes,
+   *  bar length or swing differ from `session`. Such an edit needs `retime`, wherever it
    *  came from: a control, undo or redo. */
   needsRetime: (session: Session) => boolean;
   pause: () => Promise<void>;
@@ -100,7 +113,8 @@ export interface TransportApi {
   resume: () => Promise<boolean>;
   /** Resolves true once the engine ran the Stop. */
   stop: () => Promise<boolean>;
-  seek: (beat: number, bpm: number) => Promise<void>;
+  /** Moves the playhead to `beat` of a song with `timing`. */
+  seek: (beat: number, timing: SongTiming) => Promise<void>;
   /** Toggle the metronome; if currently playing, re-render and restart. */
   toggleMetronome: (session: Session) => Promise<void>;
   /** Set the loop region (beats) and turn the loop on. The playback owner
@@ -139,7 +153,8 @@ export function createTransport(): TransportApi {
   const loopRegion = (): [number, number] | null =>
     hasRegion() ? [loopStart(), loopEnd()] : null;
 
-  const loopFor = (bpm: number): EngineLoop => ({ enabled: loopEnabled() && hasRegion(), startBeat: loopStart(), endBeat: loopEnd(), bpm });
+  const loopFor = (timing: SongTiming): EngineLoop =>
+    ({ enabled: loopEnabled() && hasRegion(), startBeat: loopStart(), endBeat: loopEnd(), ...engineTimingArgs(timing) });
   const [engineLoop, setEngineLoop] = createSignal<EngineLoop | null>(null);
 
   /** Tells the engine `loop`. The loop command has no number: the engine
@@ -298,18 +313,21 @@ export function createTransport(): TransportApi {
   // Any edit produces a fresh session object, which forces a re-render here.
   let lastRenderedSession: Session | null = null;
   let lastRenderedMetro = false;
-  // Tempo, bar length and swing of the song render in the engine. Tempo and
-  // bar length turn the playhead's sample position into beats. Null when the
-  // engine holds no song render (see `invalidateRender`).
-  let engineTiming: { bpm: number; beatsPerBar: number; swing: number } | null = null;
+  // Tempo, tempo changes, bar length and swing of the song render in the
+  // engine. All but swing turn the playhead's sample position into beats.
+  // Null when the engine holds no song render (see `invalidateRender`).
+  let engineTiming: (SongTiming & { swing: number }) | null = null;
   const timingOf = (session: Session) => ({
     bpm: session.bpm,
-    beatsPerBar: session.time_signature[0],
+    time_signature: session.time_signature,
+    tempo_changes: session.tempo_changes,
     swing: session.swing ?? 0,
   });
+  const positionIn = (samples: number, timing: SongTiming) =>
+    beatAtSample(tempoMapOf(timing), samples, channels(), sampleRate());
 
-  async function seek(beat: number, bpm: number) {
-    await numbered("transport_seek", { beat, bpm });
+  async function seek(beat: number, timing: SongTiming) {
+    await numbered("transport_seek", { beat, ...engineTimingArgs(timing) });
   }
 
   /** Plays `session`. A re-render of the playing song sets `onlyIfPlaying`,
@@ -344,9 +362,9 @@ export function createTransport(): TransportApi {
     lastRenderedMetro = metronome;
     engineTiming = timingOf(session);
     const queued = numbered("transport_play", { session, metronome, onlyIfPlaying, serial });
-    // The engine turns the loop into samples with the tempo it receives. A
-    // render at another tempo needs it again, before the render's start.
-    const loop = loopFor(session.bpm);
+    // The engine turns the loop into samples with the tempo map it receives.
+    // A render with another timing needs it again, before the render's start.
+    const loop = loopFor(session);
     if (!sameLoop(loop, engineLoop())) await sendLoop(loop);
     return queued;
   }
@@ -360,10 +378,8 @@ export function createTransport(): TransportApi {
     totalSamples,
     sampleRate,
     channels,
-    positionBeats: (bpm) =>
-      samplesToBeats(positionSamples(), channels(), sampleRate(), bpm),
-    totalBeats: (bpm) =>
-      samplesToBeats(totalSamples(), channels(), sampleRate(), bpm),
+    positionBeats: (timing) => positionIn(positionSamples(), timing),
+    totalBeats: (timing) => positionIn(totalSamples(), timing),
     error,
     ended,
     loopEnabled,
@@ -416,8 +432,8 @@ export function createTransport(): TransportApi {
     retime: async (session) => {
       const from = engineTiming;
       if (state() !== "playing" || !from) return null;
-      const beat = samplesToBeats(positionSamples(), channels(), sampleRate(), from.bpm);
-      const target = keepBarAndBeat(beat, from.beatsPerBar, session.time_signature[0]);
+      const beat = positionIn(positionSamples(), from);
+      const target = keepBarAndBeat(beat, from.time_signature[0], session.time_signature[0]);
       // The engine keeps its sample position across a re-render, so the
       // caller seeks to `target` afterwards, if it still wants the song. The
       // re-render also sends the loop region at the new tempo.
@@ -428,7 +444,7 @@ export function createTransport(): TransportApi {
       const from = engineTiming;
       if (state() !== "playing" || !from) return false;
       const to = timingOf(session);
-      return to.bpm !== from.bpm || to.beatsPerBar !== from.beatsPerBar || to.swing !== from.swing;
+      return !sameTiming(to, from) || to.swing !== from.swing;
     },
     seek,
     setLoopRegion: (startBeat, endBeat) => {

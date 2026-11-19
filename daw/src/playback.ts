@@ -28,10 +28,11 @@ import type { PlayState, ProjectDocument, Session } from "./types";
 //   reply from an older wish cannot undo a newer one. `pump` also runs when
 //   the engine's state changes outside a command of the owner.
 // - The loop is part of the wish, like the mix. The engine turns a loop's
-//   beats into samples with the tempo it receives, so the owner sends the loop
-//   the UI shows at the session's tempo whenever the engine was told another
-//   one, or nothing yet, as when a page starts. While the engine plays a render
-//   at another tempo, the loop waits for the re-render, which carries it.
+//   beats into samples with the tempo map it receives (tempo, tempo changes
+//   and meter), so the owner sends the loop the UI shows with the session's
+//   timing whenever the engine was told another one, or nothing yet, as when a
+//   page starts. While the engine plays a render with another timing, the loop
+//   waits for the re-render, which carries it.
 // - A Stop moves the playhead to the start. Any Stop the owner sends while the
 //   song is wished from a beat sends that seek again.
 // - When the engine does not answer a command in time, the transport says so.
@@ -61,6 +62,9 @@ import type { PlayState, ProjectDocument, Session } from "./types";
 //   song plays. A press while the song is on its way replaces the wish like
 //   any press: the take is cancelled, and the press does what it asks. A Stop
 //   while the take records ends the take and keeps it.
+
+/** A timing that makes `loopFor` read only the loop region the UI shows. */
+const LOOP_REGION_ONLY = { bpm: 0, time_signature: [4, 4] as [number, number] };
 
 /** What sounds now: the song, a phrase, or one clip heard by itself. */
 export type Sounding = PlaybackTarget | Extract<PhraseSound, { kind: "region" }>;
@@ -348,7 +352,7 @@ export function createPlayback(deps: PlaybackDependencies) {
     }
     // The loop goes before a start, so the song never plays a moment without it.
     if (session && !untrack(() => transport.needsRetime(session))) {
-      const loop = untrack(() => transport.loopFor(session.bpm));
+      const loop = untrack(() => transport.loopFor(session));
       const refused = loopRefused != null && loopRefused.asks === asks && sameLoop(loop, loopRefused.loop);
       if (!sameLoop(loop, untrack(transport.engineLoop)) && !refused) {
         send("loop", () => transport.sendLoop(loop), (sent) => { loopRefused = sent ? null : { loop, asks }; });
@@ -377,7 +381,7 @@ export function createPlayback(deps: PlaybackDependencies) {
       if (current.seekTo != null) {
         const beat = current.seekTo;
         current.seekTo = null;
-        send("seek", () => transport.seek(Math.max(0, beat), session.bpm));
+        send("seek", () => transport.seek(Math.max(0, beat), session));
         return;
       }
       if (current.restart && playedFor !== current && state !== "stopped") {
@@ -471,7 +475,7 @@ export function createPlayback(deps: PlaybackDependencies) {
   // An edit changes the session, and with it maybe the mix or the tempo the
   // loop needs. The loop the UI shows changes without an edit too.
   createEffect(on(deps.session, () => pump(), { defer: true }));
-  createEffect(on(() => transport.loopFor(0), () => pump(), { defer: true }));
+  createEffect(on(() => transport.loopFor(LOOP_REGION_ONLY), () => pump(), { defer: true }));
   // The song that reached its end by itself is no longer wished, whatever is
   // in flight. A take that recorded with it ends and is kept. A press whose
   // Resume has not reached the engine yet came after the end, and it wins.

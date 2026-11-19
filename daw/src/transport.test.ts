@@ -3,7 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { createRoot } from "solid-js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { createTransport, type TransportApi } from "./transport";
+import { createTransport, sameLoop, type TransportApi } from "./transport";
 import type { PlayState, Session, TransportStateEvent } from "./types";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(), isTauri: () => true }));
@@ -66,6 +66,69 @@ async function playingAt(played: Session, beat: number): Promise<TransportApi> {
 }
 
 const calls = () => vi.mocked(invoke).mock.calls.map(([name, args]) => [name, args]);
+
+/** 4/4 at 120 BPM, then 60 BPM from bar 2 (beat 8, 4 seconds in). */
+const slowsAtBar2 = (): Session => ({ ...session(120), tempo_changes: [{ bar: 2, bpm: 60 }] });
+
+describe("the playhead and the transport commands follow the song's tempo changes", () => {
+  it("reads the playhead after a tempo change through the tempo map", async () => {
+    const transport = await started();
+    // 8 seconds in: 8 beats in the first 4 seconds, then 4 beats at 60 BPM.
+    report("stopped", 8 * SAMPLE_RATE * 2);
+    expect(transport.positionBeats(slowsAtBar2())).toBeCloseTo(12, 9);
+    expect(transport.positionBeats(session(120))).toBeCloseTo(16, 9);
+  });
+
+  it("reads the song length through the tempo map", async () => {
+    const transport = await started();
+    // `report` gives a length of 1e9 interleaved samples.
+    report("stopped");
+    const seconds = 1e9 / 2 / SAMPLE_RATE;
+    expect(transport.totalBeats(slowsAtBar2())).toBeCloseTo(8 + (seconds - 4), 6);
+  });
+
+  it("sends the tempo changes and the time signature with a seek", async () => {
+    const transport = await started();
+    await transport.seek(12, slowsAtBar2());
+    expect(calls()).toContainEqual(["transport_seek", { beat: 12, bpm: 120, tempoChanges: [{ bar: 2, bpm: 60 }], timeSignature: [4, 4] }]);
+  });
+
+  it("sends the tempo changes and the time signature with the loop", async () => {
+    const transport = await started();
+    transport.setLoopRegion(4, 12);
+    await transport.sendLoop(transport.loopFor(slowsAtBar2()));
+    expect(calls()).toContainEqual(["transport_set_loop",
+      { enabled: true, startBeat: 4, endBeat: 12, bpm: 120, tempoChanges: [{ bar: 2, bpm: 60 }], timeSignature: [4, 4] }]);
+  });
+
+  it("tells a loop for another tempo map apart from the one the engine has", async () => {
+    const transport = await started();
+    transport.setLoopRegion(4, 12);
+    await transport.sendLoop(transport.loopFor(session(120)));
+    expect(sameLoop(transport.loopFor(slowsAtBar2()), transport.engineLoop())).toBe(false);
+    expect(sameLoop(transport.loopFor(session(120)), transport.engineLoop())).toBe(true);
+  });
+
+  it("needs a re-render when only the tempo changes of the playing song differ", async () => {
+    const transport = await playingAt(session(120), 0);
+    expect(transport.needsRetime(session(120))).toBe(false);
+    expect(transport.needsRetime(slowsAtBar2())).toBe(true);
+  });
+
+  it("keeps the bar and beat through a re-render that adds a tempo change", async () => {
+    const transport = await playingAt(session(120), 12);
+    expect(await transport.retime(slowsAtBar2())).toBe(12);
+  });
+
+  it("measures the position for a re-render with the tempo map the engine plays", async () => {
+    const transport = await playingAt(session(120), 0);
+    await transport.retime(slowsAtBar2());
+    // 8 seconds into the slowed song is beat 12.
+    report("playing", 8 * SAMPLE_RATE * 2);
+    vi.mocked(invoke).mockClear();
+    expect(await transport.retime(session(120))).toBeCloseTo(12, 9);
+  });
+});
 
 describe("retime keeps playing from the same bar and beat", () => {
   it("re-renders at the new tempo, and gives the same beat for the owner's seek", async () => {
@@ -239,14 +302,14 @@ describe("the engine's state", () => {
   it("sends the loop again with a render at another tempo, and not with a render at the same one", async () => {
     const transport = await playingAt(session(120), 0);
     transport.setLoopRegion(4, 8);
-    await transport.sendLoop(transport.loopFor(120));
+    await transport.sendLoop(transport.loopFor(session(120)));
     vi.mocked(invoke).mockClear();
 
     await transport.retime(session(150));
     await transport.toggleMetronome(session(150));
 
     const loops = calls().filter(([name]) => name === "transport_set_loop");
-    expect(loops).toEqual([["transport_set_loop", { enabled: true, startBeat: 4, endBeat: 8, bpm: 150 }]]);
+    expect(loops).toEqual([["transport_set_loop", { enabled: true, startBeat: 4, endBeat: 8, bpm: 150, tempoChanges: [], timeSignature: [4, 4] }]]);
   });
 
   it("waits for every reply, so an older event does not undo a newer command", async () => {

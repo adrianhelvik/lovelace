@@ -1,4 +1,4 @@
-import { Show, createSignal, type JSX } from "solid-js";
+import { Index, Show, createSignal, type JSX } from "solid-js";
 import type { MenuItem } from "../contextMenu";
 import type { UserEffectChain } from "../effects";
 import type { Bus, Duck, EffectSpec, Track } from "../types";
@@ -35,7 +35,10 @@ import { MeterBarV } from "./Meter";
 import UiIcon from "./UiIcon";
 import TrackMixPad from "./TrackMixPad";
 import BusRouteChip from "./BusRouteChip";
+import TrackDuckChip from "./TrackDuckChip";
 import { busesFedBy } from "../busRouting";
+import { ducksOnTrack } from "../trackDucks";
+import { duckWhenPlaysItem } from "../trackDuckMenu";
 import { formatDb, formatMs, formatPercent, formatSemitones } from "../units";
 
 interface Props {
@@ -192,10 +195,20 @@ interface Props {
   onChangeIcon: (icon: string | undefined) => void;
   /** The song's buses. A bus that this track feeds shows as a chip on the header. */
   buses?: readonly Bus[];
-  /** The song's ducks, for the duck mark on the bus chip. */
+  /** The song's ducks, for the duck mark on the bus chip and the chips of
+   *  the ducks that lower this track. */
   ducks?: readonly Duck[];
   /** Open a bus's effect rack. Without it the header shows no bus chip. */
   onOpenBusEffects?: (busId: number) => void;
+  /** The song's tracks, for the duck menu and the duck chips. */
+  tracks?: readonly Track[];
+  /** Make this track quieter while track `triggerId` plays. Without it the
+   *  menu has no duck row and the header shows no duck chip. */
+  onAddDuck?: (triggerId: number) => void;
+  /** Change the duck at `index` in the song's duck list. */
+  onChangeDuck?: (index: number, patch: Partial<Pick<Duck, "amount_db" | "attack_ms" | "release_ms">>) => void;
+  /** Remove the duck at `index` in the song's duck list. */
+  onRemoveDuck?: (index: number) => void;
 }
 
 export default function TrackHeader(props: Props): JSX.Element {
@@ -216,6 +229,7 @@ export default function TrackHeader(props: Props): JSX.Element {
 
   const collapsed = () => !!props.track.collapsed;
   const routedBuses = () => (props.onOpenBusEffects ? busesFedBy(props.track, props.buses ?? []) : []);
+  const ducksOnThis = () => (props.onChangeDuck ? ducksOnTrack(props.track, props.ducks ?? []) : []);
   /** A track is "sample-based" when its instrument expression starts with
    *  `file(` — the shape produced by 'Load sample…'. The header swaps the
    *  generic chip for a sample mark and the menu offers 'Replace sample…'
@@ -458,6 +472,8 @@ export default function TrackHeader(props: Props): JSX.Element {
               : (props.track.solo ? "Unsolo" : "Solo"),
         () => props.onToggleSolo(),
       ),
+      !multi && props.onAddDuck && duckWhenPlaysItem(props.track, props.tracks ?? [], props.ducks ?? [],
+        { x: e.clientX, y: e.clientY }, props.onAddDuck),
       !multi && menuItem(
         "Isolate (mute others)",
         () => props.onIsolate(),
@@ -809,7 +825,7 @@ export default function TrackHeader(props: Props): JSX.Element {
               the track name does. */}
           <Show when={routedBuses()[0]}>
             {(bus) => (
-              <BusRouteChip bus={bus()} ducks={props.ducks ?? []} compact class="max-w-[70%]"
+              <BusRouteChip bus={bus()} ducks={props.ducks ?? []} tracks={props.tracks} compact class="max-w-[70%]"
                 onOpen={() => props.onOpenBusEffects?.(bus().id)} />
             )}
           </Show>
@@ -910,6 +926,14 @@ export default function TrackHeader(props: Props): JSX.Element {
             <span class="truncate">{instrumentName()}</span>
             <Show when={props.soundLabel}><span class="shrink-0 text-(--color-accent)" title="Shared by phrases"><UiIcon name="link" size={10} /></span></Show>
           </button>
+          {/* The ducks that lower this track. */}
+          <Index each={ducksOnThis()}>
+            {(entry) => (
+              <TrackDuckChip duck={entry().duck} tracks={props.tracks ?? []} compact class="max-w-[75%]"
+                onChange={(patch) => props.onChangeDuck?.(entry().index, patch)}
+                onRemove={() => props.onRemoveDuck?.(entry().index)} />
+            )}
+          </Index>
           <button
             class={`${quietButton} relative`}
             classList={{

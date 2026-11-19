@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { closeContextMenu, contextMenu } from "../contextMenu";
 import type { Bus, Duck, Track } from "../types";
 import Mixer from "./Mixer";
 
-afterEach(cleanup);
+afterEach(() => { cleanup(); closeContextMenu(); });
 
 const dbToGain = (db: number) => 10 ** (db / 20);
 
@@ -254,5 +255,110 @@ describe("Mixer bus strips", () => {
     expect(kickLevel.value).toBe("0");
     fireEvent.change(kickLevel, { target: { value: "-4.5" } });
     expect(change).toHaveBeenCalledWith("kick_bus", -4.5);
+  });
+});
+
+/** The clickable row of the open menu with `label`. */
+function menuRow(label: string) {
+  const row = contextMenu()?.items.find((entry) => entry.type === "item" && entry.label === label);
+  return row?.type === "item" ? row : undefined;
+}
+
+describe("Mixer track ducks", () => {
+  const kick: Track = { id: 1, name: "Kick", instrument: "sine", clips: [] };
+  const pad: Track = { id: 3, name: "Pad", instrument: "saw", clips: [] };
+
+  it("picks the track that makes this one quieter from the strip's menu", () => {
+    const onAddDuck = vi.fn();
+    setup({ tracks: [kick, pad], routing: { ducks: [], onAddDuck, onChangeDuck: vi.fn() } });
+    const padStrip = screen.getByRole("slider", { name: "Pad volume" }).closest("div.w-\\[88px\\]")!;
+    fireEvent.contextMenu(padStrip);
+    menuRow("Duck when another track plays…")!.onSelect();
+    menuRow("Kick plays")!.onSelect();
+    expect(onAddDuck).toHaveBeenCalledWith(3, 1);
+  });
+
+  it("shows a duck that targets a track on that track's strip, in words", () => {
+    const onChangeDuck = vi.fn();
+    setup({ tracks: [kick, pad], routing: { ducks: [{ trigger: "t_1", target: "t_3", amount_db: -8 }], onChangeDuck, onRemoveDuck: vi.fn() } });
+    const chips = document.querySelectorAll("[data-track-duck]");
+    expect(chips).toHaveLength(1);
+    expect(chips[0]!.getAttribute("aria-label")).toBe("ducked by Kick −8 dB. Open the duck settings.");
+    const padStrip = screen.getByRole("slider", { name: "Pad volume" }).closest("div.w-\\[88px\\]")!;
+    expect(padStrip.contains(chips[0]!)).toBe(true);
+    fireEvent.click(chips[0]!);
+    const amount = screen.getByRole("spinbutton", { name: "Amount of the duck from Kick, in dB" }) as HTMLInputElement;
+    fireEvent.change(amount, { target: { value: "-4" } });
+    expect(onChangeDuck).toHaveBeenCalledWith(0, { amount_db: -4 });
+  });
+});
+
+describe("Mixer track sends", () => {
+  const verb: Bus = { id: 1, name: "verb", inputs: [], effects: [] };
+  const delay: Bus = { id: 2, name: "delay", inputs: [], effects: [] };
+  const withSends = (track: Track, extra: Record<string, unknown> = {}) => {
+    const onChangeTrackSends = vi.fn();
+    const onSendToNewBus = vi.fn();
+    setup({ tracks: [track], routing: { buses: [verb, delay], ducks: [], onChangeTrackSends, onSendToNewBus, ...extra } });
+    return { onChangeTrackSends, onSendToNewBus };
+  };
+
+  it("shows one compact add control on a track with no sends", () => {
+    withSends({ id: 7, name: "Bass", instrument: "sine", clips: [] });
+    const group = screen.getByRole("group", { name: "Bass sends" });
+    expect(group.querySelectorAll("button")).toHaveLength(1);
+    expect(group.textContent).toBe("+ send");
+  });
+
+  it("shows each send with its bus and level, and sets the level in place", () => {
+    const { onChangeTrackSends } = withSends({ id: 7, name: "Bass", instrument: "sine", clips: [],
+      sends: [{ bus: "verb", gain_db: -6 }, { bus: "delay" }] });
+    const group = screen.getByRole("group", { name: "Bass sends" });
+    expect(group.textContent).toContain("verb");
+    expect(group.textContent).toContain("delay");
+    const verbLevel = screen.getByRole("spinbutton", { name: "Send level from Bass to verb, in dB" }) as HTMLInputElement;
+    expect(verbLevel.value).toBe("-6");
+    expect((screen.getByRole("spinbutton", { name: "Send level from Bass to delay, in dB" }) as HTMLInputElement).value).toBe("0");
+    fireEvent.change(verbLevel, { target: { value: "-9.5" } });
+    expect(onChangeTrackSends).toHaveBeenCalledWith(7, [{ bus: "verb", gain_db: -9.5, modified: true }, { bus: "delay" }]);
+  });
+
+  it("removes a send", () => {
+    const { onChangeTrackSends } = withSends({ id: 7, name: "Bass", instrument: "sine", clips: [],
+      sends: [{ bus: "verb", gain_db: -6 }, { bus: "delay" }] });
+    fireEvent.click(screen.getByRole("button", { name: "Remove the send from Bass to verb" }));
+    expect(onChangeTrackSends).toHaveBeenCalledWith(7, [{ bus: "delay" }]);
+  });
+
+  it("lists the buses to send to, without the ones the track sends to, and offers a new bus", () => {
+    const { onChangeTrackSends, onSendToNewBus } = withSends({ id: 7, name: "Bass", instrument: "sine", clips: [],
+      sends: [{ bus: "verb", gain_db: -6 }] });
+    fireEvent.click(screen.getByRole("button", { name: "Add a send from Bass" }));
+    expect(menuRow("verb")?.disabled).toBe(true);
+    menuRow("delay")!.onSelect();
+    expect(onChangeTrackSends).toHaveBeenCalledWith(7, [{ bus: "verb", gain_db: -6 }, { bus: "delay", gain_db: 0, modified: true }]);
+    fireEvent.click(screen.getByRole("button", { name: "Add a send from Bass" }));
+    menuRow("New bus")!.onSelect();
+    expect(onSendToNewBus).toHaveBeenCalledWith(7);
+  });
+
+  it("offers no send to a bus the track already plays through", () => {
+    const bass: Track = { id: 7, name: "Bass", instrument: "sine", clips: [] };
+    const low: Bus = { id: 3, name: "low", inputs: [7], effects: [] };
+    setup({ tracks: [bass], routing: { buses: [verb, low], ducks: [], onChangeTrackSends: vi.fn(), onSendToNewBus: vi.fn() } });
+    fireEvent.click(screen.getByRole("button", { name: "Add a send from Bass" }));
+    expect(menuRow("low")?.disabled).toBe(true);
+    expect(menuRow("verb")?.disabled).toBeFalsy();
+  });
+
+  it("shows a bus the track only sends to once, as its send, which opens the bus's effects", () => {
+    const open = vi.fn();
+    const low: Bus = { id: 3, name: "low", inputs: [7], effects: [] };
+    setup({ tracks: [{ id: 7, name: "Bass", instrument: "sine", clips: [], sends: [{ bus: "verb", gain_db: -6 }] }],
+      routing: { buses: [verb, low], ducks: [], onChangeTrackSends: vi.fn(), onSendToNewBus: vi.fn(), onOpenBusEffects: open } });
+    expect([...document.querySelectorAll("[data-bus-route]")].map((chip) => chip.getAttribute("data-bus-route"))).toEqual(["low"]);
+    const sends = screen.getByRole("group", { name: "Bass sends" });
+    fireEvent.click(sends.querySelector("button[aria-label='Open verb effects']")!);
+    expect(open).toHaveBeenCalledWith(1);
   });
 });

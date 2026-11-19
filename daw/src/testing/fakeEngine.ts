@@ -1,6 +1,7 @@
 import { vi } from "vitest";
 import { mixViewOf, type MixView } from "../mixView";
-import type { Session } from "../types";
+import { sameTiming, tempoMapOf, type SongTiming } from "../tempoMap";
+import type { Session, TempoChange } from "../types";
 
 type Handler = (event: { payload: unknown }) => unknown;
 
@@ -17,11 +18,23 @@ interface Queued { name: string; serial?: number; run: () => void }
  *  false when the command can no longer be refused. */
 interface Held { act: () => unknown; reply: (value: unknown) => void; fail: (error: Error) => void; refuse: () => boolean; orphan: boolean }
 
-/** A loop end in interleaved samples, as `transport_set_loop` converts it:
- *  with the tempo it receives, and to sample zero when that tempo is 0. */
-export function loopOffset(beat: number, bpm: number) {
-  const framesPerBeat = bpm > 0 ? 44100 * 60 / bpm : 0;
-  return Math.round(Math.max(0, beat) * framesPerBeat) * 2;
+/** A song at `bpm` in 4/4 without tempo changes. */
+const steady = (bpm: number): SongTiming => ({ bpm, time_signature: [4, 4] });
+
+/** A position in interleaved samples, as `transport_seek` and
+ *  `transport_set_loop` convert a beat: through the tempo map of the timing
+ *  they receive. A number is a song at that tempo without tempo changes. */
+export function loopOffset(beat: number, timing: SongTiming | number) {
+  return tempoMapOf(typeof timing === "number" ? steady(timing) : timing).frameAt(beat, 44100) * 2;
+}
+
+/** The song timing a seek or loop command carries. */
+function timingArgs(args: Record<string, unknown>): SongTiming {
+  return {
+    bpm: args.bpm as number,
+    tempo_changes: (args.tempoChanges as TempoChange[] | undefined) ?? [],
+    time_signature: (args.timeSignature as [number, number] | undefined) ?? [4, 4],
+  };
 }
 
 /** Where the playhead goes after `beats` more beats, as the song player moves
@@ -126,9 +139,9 @@ export function createFakeEngine() {
     /** The loop region in interleaved samples, as the last loop command that
      *  ran set it. */
     loop: { enabled: false, start: 0, end: 0 },
-    /** The tempo the last loop command converted with. */
-    loopBpm: 0,
-    /** Starts that ran while the loop was on and set for another tempo than
+    /** The song timing the last loop command converted with. */
+    loopTiming: null as SongTiming | null,
+    /** Starts that ran while the loop was on and set for another timing than
      *  the song's. */
     staleLoopStarts: 0,
     /** The newest command index of a Stop or a Pause that ran. */
@@ -149,15 +162,15 @@ export function createFakeEngine() {
   /** The loop region in beats of the song the engine holds. */
   const activeLoop = () => {
     if (!engine.loop.enabled || engine.loop.end <= engine.loop.start) return null;
-    const samplesPerBeat = 44100 * 60 / (engine.rendered?.bpm ?? 120) * 2;
-    return { start: engine.loop.start / samplesPerBeat, end: engine.loop.end / samplesPerBeat };
+    const map = tempoMapOf(engine.rendered ?? steady(120));
+    return { start: map.beatAt(engine.loop.start / 2 / 44100), end: map.beatAt(engine.loop.end / 2 / 44100) };
   };
   /** Where the song sounds from when it starts at the cursor. */
   const heardAt = (beat: number) => advanced(beat, 0, activeLoop());
 
   const emitState = () => events.push({ name: "transport://state", to: [...listeners.get("transport://state") ?? []], payload: {
     state: engine.state,
-    position_samples: Math.round(engine.cursor * 44100 * 60 / (engine.rendered?.bpm ?? 120)) * 2,
+    position_samples: tempoMapOf(engine.rendered ?? steady(120)).frameAt(engine.cursor, 44100) * 2,
     total_samples: 44100 * 2 * 600, sample_rate: 44100, channels: 2, rendering: false,
     serial: engine.serial, ended: engine.ended,
   } });
@@ -194,7 +207,7 @@ export function createFakeEngine() {
   function started(sentAt: number, orderAt = sentAt) {
     if (orderAt < engine.silencedAt) engine.lateStarts++;
     engine.startLog.push(orderAt);
-    if (engine.loop.enabled && engine.loopBpm !== engine.rendered?.bpm) engine.staleLoopStarts++;
+    if (engine.loop.enabled && !(engine.loopTiming && engine.rendered && sameTiming(engine.loopTiming, engine.rendered))) engine.staleLoopStarts++;
     engine.state = "playing";
     engine.ended = false;
     engine.starts++;
@@ -292,9 +305,9 @@ export function createFakeEngine() {
         return later("seek", () => serial, unqueue(item));
       }
       case "transport_set_loop": {
-        const bpm = args!.bpm as number;
-        const loop = { enabled: args!.enabled as boolean, start: loopOffset(args!.startBeat as number, bpm), end: loopOffset(args!.endBeat as number, bpm) };
-        const item = enqueue("loop", undefined, () => { engine.loop = loop; engine.loopBpm = bpm; return false; });
+        const timing = timingArgs(args!);
+        const loop = { enabled: args!.enabled as boolean, start: loopOffset(args!.startBeat as number, timing), end: loopOffset(args!.endBeat as number, timing) };
+        const item = enqueue("loop", undefined, () => { engine.loop = loop; engine.loopTiming = timing; return false; });
         return later("loop", () => undefined, unqueue(item));
       }
       case "transport_set_mix":
@@ -427,7 +440,7 @@ export function createFakeEngine() {
       freshStarts.clear();
       Object.assign(engine, {
         state: "stopped", loaded: false, hasSong: false, rendered: null, mix: null, issued: 0, serial: 0, silenced: 0, ended: false,
-        starts: 0, lastStartSentAt: -1, cursor: 0, loop: { enabled: false, start: 0, end: 0 }, loopBpm: 0, staleLoopStarts: 0,
+        starts: 0, lastStartSentAt: -1, cursor: 0, loop: { enabled: false, start: 0, end: 0 }, loopTiming: null, staleLoopStarts: 0,
         silencedAt: -1, lateStarts: 0, startLog: [], commands: [],
       });
       engine.desired.clear();

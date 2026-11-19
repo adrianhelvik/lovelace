@@ -114,6 +114,18 @@ export function openContextMenu(
   setOpenMenu({ x: e.clientX, y: e.clientY, items: tidied });
 }
 
+/** Open a context menu at a screen point, such as where an earlier menu
+ *  stood. A menu row uses this to open a second menu with its choices. */
+export function openContextMenuAt(
+  x: number,
+  y: number,
+  items: Array<MenuItem | false | null | undefined>,
+): void {
+  const tidied = tidy(items);
+  if (tidied.length === 0) return;
+  setOpenMenu({ x, y, items: tidied });
+}
+
 export function closeContextMenu(): void {
   setOpenMenu(null);
 }
