@@ -61,6 +61,7 @@ function gestureDrop(gesture: "vibrato" | "tremolo" | "rise" | "fall") {
 
 function renderRoll(initial: Clip, options: {
   phraseMode?: boolean;
+  onChangePhraseLength?: (bars: number) => void;
   onSeekBeat?: (beat: number) => void;
   onAudition?: () => void;
   onBeginNoteEdit?: () => void;
@@ -89,6 +90,7 @@ function renderRoll(initial: Clip, options: {
   const rendered = render(() => (
     <PianoRoll
       phraseMode={options.phraseMode}
+      onChangePhraseLength={options.onChangePhraseLength}
       onAudition={options.onAudition}
       onBeginNoteEdit={options.onBeginNoteEdit}
       onOpenUndoStep={options.onOpenUndoStep}
@@ -249,6 +251,20 @@ describe("PianoRoll pointer gestures", () => {
     expect(clip().length_bars).toBe(4);
     expect(screen.queryByLabelText("Clip settings")).toBeNull();
     expect(screen.queryByLabelText("Loop clip")).toBeNull();
+  });
+
+  it("sets the phrase length from a clip that repeats its phrase", () => {
+    const changePhraseLength = vi.fn();
+    renderRoll({ id: 1, pattern_id: 3, loop_unit_beats: 4, notes: [], start_bars: 0, length_bars: 4 }, { onChangePhraseLength: changePhraseLength });
+    const length = screen.getByLabelText("Phrase length in bars") as HTMLInputElement;
+    expect(Number(length.value)).toBe(1);
+    fireEvent.input(length, { target: { value: "4" } });
+    expect(changePhraseLength).toHaveBeenCalledWith(4);
+  });
+
+  it("shows no phrase length for a clip that plays no phrase", () => {
+    renderRoll({ id: 1, notes: [], start_bars: 0, length_bars: 4 }, { onChangePhraseLength: vi.fn() });
+    expect(screen.queryByLabelText("Phrase length in bars")).toBeNull();
   });
 
   it("resizes all selected notes from their original lengths and leaves other notes alone", () => {

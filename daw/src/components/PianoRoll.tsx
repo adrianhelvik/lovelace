@@ -162,6 +162,9 @@ export const GRID_OPTIONS: Array<{ value: number; label: string }> = [
 interface Props {
   /** Independent phrases expose note content, not placement transforms. */
   phraseMode?: boolean;
+  /** Sets the length of the phrase a clip plays. The length field shows for
+   *  such a clip when this is given. */
+  onChangePhraseLength?: (bars: number) => void;
   onAudition?: () => void;
   clip: Clip;
   beatsPerBar: number;
@@ -2211,6 +2214,15 @@ export default function PianoRoll(props: Props): JSX.Element {
     setColorOpen(false);
   }
 
+  /** Length in bars of the phrase being edited, or null for a clip that plays
+   *  no phrase. In phrase mode the clip is the phrase. */
+  const phraseLengthBars = (): number | null => {
+    if (props.phraseMode) return props.clip.length_bars;
+    if (!props.onChangePhraseLength || props.clip.pattern_id == null) return null;
+    const beats = props.clip.loop_unit_beats;
+    return beats != null && beats > 1e-9 ? beats / props.beatsPerBar : null;
+  };
+
   const looping = () => !!props.clip.loop;
   const toggleLoop = () =>
     emitClipChange({ ...props.clip, loop: looping() ? undefined : true });
@@ -2915,17 +2927,18 @@ export default function PianoRoll(props: Props): JSX.Element {
               }
             />
           </h2>
-          <Show when={props.phraseMode}>
-            <label class="flex items-center gap-0.5 text-[10px] text-(--color-text-muted)" title="Phrase length in bars">
+          <Show when={phraseLengthBars() != null}>
+            <label class="flex items-center gap-1 text-[10px] text-(--color-text-muted)" title="Phrase length in bars. A clip longer than its phrase repeats it.">
               <DecimalInput aria-label="Phrase length in bars" min="0.25" step="0.25"
                 class="w-11 rounded bg-(--color-bg) px-1 py-1 font-mono text-(--color-text-dim)"
-                value={props.clip.length_bars}
+                value={phraseLengthBars()!}
                 onFocus={() => props.onBeginNoteEdit?.()}
                 onInput={(event) => {
                   const bars = Number(event.currentTarget.value);
                   if (!Number.isFinite(bars) || bars < .25) return;
-                  emitClipChange({ ...props.clip, length_bars: bars });
-                }} /><span>b</span>
+                  if (props.phraseMode) emitClipChange({ ...props.clip, length_bars: bars });
+                  else props.onChangePhraseLength?.(bars);
+                }} /><span>bars</span>
             </label>
           </Show>
           <span class="sr-only">{props.clip.notes.length} notes · {pitchRange()}</span>

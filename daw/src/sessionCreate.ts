@@ -5,6 +5,11 @@ export function nextId(existing: readonly number[]): number {
   return existing.length === 0 ? 1 : Math.max(...existing) + 1;
 }
 
+/** Length in bars of a new, empty melodic phrase. */
+export const NEW_PHRASE_BARS = 4;
+/** Length in bars of a new, empty drum phrase: one bar of steps that loops. */
+export const NEW_DRUM_PHRASE_BARS = 1;
+
 export interface AddedInstrumentTrack {
   session: Session;
   trackId: number;
@@ -20,6 +25,7 @@ export interface InstrumentTrackOptions {
   name?: string;
   drumView?: boolean;
   icon?: string;
+  lengthBars?: number;
 }
 
 export interface AddedAudioTrack {
@@ -28,7 +34,7 @@ export interface AddedAudioTrack {
 }
 
 /** Add the smallest useful instrument workspace: one selected destination and
- * one empty one-bar clip. Sound browsing and note entry can begin immediately;
+ * one empty clip. Sound browsing and note entry can begin immediately;
  * naming, routing, and arrangement structure remain optional. */
 export function appendInstrumentTrack(
   session: Session,
@@ -49,7 +55,7 @@ export function appendInstrumentTrack(
       {
         id: clipId,
         start_bars: Math.max(0, options.startBars ?? 0),
-        length_bars: 1,
+        length_bars: options.lengthBars ?? NEW_PHRASE_BARS,
         notes: [],
       },
     ],
@@ -72,6 +78,7 @@ export function appendDrumTrack(
     startBars,
     drumView: true,
     icon: "🥁",
+    lengthBars: NEW_DRUM_PHRASE_BARS,
   });
 }
 
@@ -94,7 +101,7 @@ export function appendAudioTrack(session: Session): AddedAudioTrack {
 }
 
 /** Begin the blank-project instrument journey with every piece of immediate
- * composing context: one destination, one editable bar, and that bar already
+ * composing context: one destination, one empty clip, and that clip already
  * armed as the transport loop. Ordinary later track additions deliberately
  * keep using `appendInstrumentTrack` so they do not replace the user's loop. */
 export function startInstrumentSketch(
@@ -124,8 +131,9 @@ export function clipAddBlockedReason(track: Track | undefined): string | null {
   return null;
 }
 
-/** Adds an empty one-bar clip to `trackId` at `startBars`. Returns null when
- *  the track does not exist or takes no new clips. */
+/** Adds an empty clip to `trackId` at `startBars`. The clip stops where the
+ *  next clip on the track starts, but is never shorter than one bar. Returns
+ *  null when the track does not exist or takes no new clips. */
 export function addEmptyClip(
   session: Session,
   trackId: number,
@@ -134,9 +142,12 @@ export function addEmptyClip(
   const track = session.tracks.find((t) => t.id === trackId);
   if (!track || clipAddBlockedReason(track) != null) return null;
   const clipId = nextId(session.tracks.flatMap((t) => t.clips.map((c) => c.id)));
+  const wanted = track.drum_view ? NEW_DRUM_PHRASE_BARS : NEW_PHRASE_BARS;
+  const nextStart = Math.min(...track.clips.map((c) => c.start_bars).filter((start) => start > startBars + 1e-9));
+  const lengthBars = Math.max(1, Math.min(wanted, nextStart - startBars));
   const tracks = session.tracks.map((t) =>
     t.id === trackId
-      ? { ...t, clips: [...t.clips, { id: clipId, start_bars: startBars, length_bars: 1, notes: [] }] }
+      ? { ...t, clips: [...t.clips, { id: clipId, start_bars: startBars, length_bars: lengthBars, notes: [] }] }
       : t,
   );
   return { session: { ...session, tracks }, clipId };

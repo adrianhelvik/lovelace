@@ -3,6 +3,7 @@ import { effectiveClipNotes, type Note, type Session } from "./types";
 import {
   assignPhraseInstrument,
   createOrReuseInstrument,
+  createPhrase,
   createPhraseVariation,
   createPrivateInstrumentVariation,
   duplicatePlacement,
@@ -146,6 +147,32 @@ describe("shared phrase authority", () => {
       && clip.audio === audio && clip.loop_unit_beats === 8)).toBe(true);
   });
 
+  it("grows a clip that plays the phrase once, and leaves a looped clip alone", () => {
+    let session = normalizePhraseWorkspace(legacy());
+    const phraseId = session.tracks[1].clips[0].pattern_id!;
+    session = placePhrase(session, phraseId, { trackId: 8, startBars: 8, lengthBars: 3 }).session;
+    const updated = updatePhraseContent(session, phraseId, { lengthBeats: 16 });
+    const [once, looped] = placementsForPhrase(updated, phraseId).map(({ clip }) => clip);
+    expect(once).toMatchObject({ start_bars: 0, length_bars: 4, loop_unit_beats: 16 });
+    expect(looped).toMatchObject({ start_bars: 8, length_bars: 3, loop_unit_beats: 16 });
+  });
+
+  it("stops a growing clip where the next clip on its track starts", () => {
+    const session = normalizePhraseWorkspace(legacy());
+    const first = session.tracks[0].clips[0];
+    const updated = updatePhraseContent(session, first.pattern_id!, { lengthBeats: 16 });
+    expect(updated.tracks[0].clips[0]).toMatchObject({ start_bars: 0, length_bars: 2 });
+    expect(updated.tracks[0].clips[1]).toMatchObject({ start_bars: 2, length_bars: 1 });
+  });
+
+  it("shrinks a clip that plays the phrase once", () => {
+    let session = normalizePhraseWorkspace(legacy());
+    const phraseId = session.tracks[1].clips[0].pattern_id!;
+    session = updatePhraseContent(session, phraseId, { lengthBeats: 16 });
+    const updated = updatePhraseContent(session, phraseId, { lengthBeats: 8 });
+    expect(updated.tracks[1].clips[0]).toMatchObject({ length_bars: 2, loop_unit_beats: 8 });
+  });
+
   it("can clear phrase audio and linked audio caches explicitly", () => {
     const session = normalizePhraseWorkspace(legacy());
     const phraseId = session.patterns![0].id;
@@ -216,6 +243,20 @@ describe("shared phrase authority", () => {
   it("keeps legacy note-derived repeat units when no phrase unit is cached", () => {
     const clip = { id: 1, start_bars: 0, length_bars: 3, notes: [note(60)], loop: true };
     expect(effectiveClipNotes(clip, 4).map(({ start_beats }) => start_beats)).toEqual([0, 4, 8]);
+  });
+});
+
+describe("a new phrase", () => {
+  it("is four bars long", () => {
+    const session = normalizePhraseWorkspace(legacy());
+    const created = createPhrase(session, { instrumentId: session.instruments![0].id, canvasPosition: { x: 0, y: 0 } });
+    expect(created.session.patterns!.find(({ id }) => id === created.phraseId)!.length_beats).toBe(16);
+  });
+
+  it("is one bar long for a drum kit", () => {
+    const kit = createOrReuseInstrument(normalizePhraseWorkspace(legacy()), { name: "Kit", expression: "drum_kit()", kind: "drums" });
+    const created = createPhrase(kit.session, { instrumentId: kit.instrumentId, canvasPosition: { x: 0, y: 0 } });
+    expect(created.session.patterns!.find(({ id }) => id === created.phraseId)!.length_beats).toBe(4);
   });
 });
 

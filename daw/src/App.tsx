@@ -139,6 +139,7 @@ import {
   appendDrumTrack,
   appendInstrumentTrack,
   clipAddBlockedReason,
+  NEW_PHRASE_BARS,
   nextId,
   startInstrumentSketch,
 } from "./sessionCreate";
@@ -3579,7 +3580,7 @@ export default function App() {
           );
           updatedTracks[idx] = {
             ...updatedTracks[idx]!,
-            clips: [{ id: clipId, start_bars: 0, length_bars: 1, notes: [] }],
+            clips: [{ id: clipId, start_bars: 0, length_bars: NEW_PHRASE_BARS, notes: [] }],
           };
         }
       }
@@ -4825,7 +4826,7 @@ export default function App() {
         id: trackId,
         name: newTrackName(s.tracks, soundName(instrument)),
         instrument,
-        clips: [{ id: clipId, start_bars: 0, length_bars: 1, notes: [] }],
+        clips: [{ id: clipId, start_bars: 0, length_bars: NEW_PHRASE_BARS, notes: [] }],
         group_id: target.group_id,
       };
       const tracks = [...s.tracks];
@@ -4849,7 +4850,7 @@ export default function App() {
         id: trackId,
         name: newTrackName(s.tracks, soundName(instrument)),
         instrument,
-        clips: [{ id: clipId, start_bars: 0, length_bars: 1, notes: [] }],
+        clips: [{ id: clipId, start_bars: 0, length_bars: NEW_PHRASE_BARS, notes: [] }],
         group_id: groupId,
       };
       // Insert after the last contiguous member of this group (or right after
@@ -4922,7 +4923,7 @@ export default function App() {
         ? src.clips.map((c) => ({ ...c, id: nextClipId++, notes: c.notes.map((n) => ({ ...n })) }))
         : src.is_group
           ? []
-          : [{ id: nextClipId++, start_bars: 0, length_bars: 1, notes: [] }],
+          : [{ id: nextClipId++, start_bars: 0, length_bars: NEW_PHRASE_BARS, notes: [] }],
     }));
     history.beginTransaction();
     setSession((cur) => {
@@ -8467,6 +8468,10 @@ export default function App() {
                     soundUsageCount={editingSharedSound() ? workspace.project()?.patterns.filter((phrase) => phrase.instrument_id === editingSharedSound()!.id).length : 0}
                     onMakeSoundPrivate={info().clip.pattern_id == null ? undefined : () => mutateWorkspace((current) => createPrivateInstrumentVariation(current, info().clip.pattern_id!).session)}
                     phraseMode={info().target.kind === "phrase"}
+                    onChangePhraseLength={info().target.kind === "phrase" || info().clip.pattern_id == null ? undefined
+                      : (bars) => mutateWorkspace((current) => updatePhraseContent(current, info().clip.pattern_id!, {
+                        lengthBeats: bars * Math.max(1, current.time_signature[0]),
+                      }), false)}
                     onAudition={info().target.kind === "phrase"
                       ? () => auditionCanvasPhrase(phraseIdForEditor(info().target)!)
                       : undefined}

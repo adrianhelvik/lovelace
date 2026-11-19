@@ -27,11 +27,11 @@ describe("blank project to first instrument", () => {
 
     expect(added.session.tracks).toHaveLength(1);
     expect(added.session.tracks[0]?.clips).toEqual([
-      { id: 1, start_bars: 0, length_bars: 1, notes: [] },
+      { id: 1, start_bars: 0, length_bars: 4, notes: [] },
     ]);
     expect(added.trackId).toBe(1);
     expect(added.clipId).toBe(1);
-    expect(added.loopRegion).toEqual([0, 4]);
+    expect(added.loopRegion).toEqual([0, 16]);
   });
 
   it("builds honest drum and audio destinations without setup prompts", () => {

@@ -1,3 +1,4 @@
+import { NEW_DRUM_PHRASE_BARS, NEW_PHRASE_BARS } from "./sessionCreate";
 import { newTrackName, soundName } from "./trackNames";
 import type {
   Clip,
@@ -231,11 +232,13 @@ export function createPhrase(
 ): { session: Session; phraseId: number } {
   const patterns = session.patterns ?? [];
   const phraseId = nextId(patterns.map(({ id }) => id));
+  const drums = session.instruments?.find(({ id }) => id === input.instrumentId)?.kind === "drums";
+  const newPhraseBeats = (drums ? NEW_DRUM_PHRASE_BARS : NEW_PHRASE_BARS) * beatsPerBar(session);
   const phrase: Pattern = {
     id: phraseId,
     name: input.name ?? `Phrase ${phraseId}`,
     notes: input.notes ?? [],
-    length_beats: Math.max(0.25, input.lengthBeats ?? beatsPerBar(session)),
+    length_beats: Math.max(0.25, input.lengthBeats ?? newPhraseBeats),
     instrument_id: input.instrumentId,
     canvas_position: input.canvasPosition,
     audio: input.audio,
@@ -259,7 +262,11 @@ export function refusesNoteEdit(next: Pick<Clip, "notes" | "audio">, previous?: 
 
 /** Update phrase authority and every denormalised placement cache atomically.
  *  A patch that gives notes to a phrase that holds audio is refused, and the
- *  session comes back unchanged. */
+ *  session comes back unchanged.
+ *
+ *  When the patch changes the phrase's length, a clip that played the phrase
+ *  exactly once follows the new length. A clip that grows stops where the
+ *  next clip on its track starts. Looped and trimmed clips keep their length. */
 export function updatePhraseContent(
   session: Session,
   phraseId: number,
@@ -270,13 +277,22 @@ export function updatePhraseContent(
   const hasAudio = Object.prototype.hasOwnProperty.call(patch, "audio");
   if (patch.notes && refusesNoteEdit({ notes: patch.notes, audio: hasAudio ? patch.audio : original.audio }, original)) return session;
   const hasName = Object.prototype.hasOwnProperty.call(patch, "name");
+  const barBeats = beatsPerBar(session);
+  const lengthBeats = patch.lengthBeats === undefined ? undefined : Math.max(0.25, patch.lengthBeats);
   const patterns = session.patterns!.map((phrase) => phrase.id === phraseId ? {
     ...phrase,
     ...(patch.notes === undefined ? {} : { notes: patch.notes }),
     ...(hasAudio ? { audio: patch.audio } : {}),
-    ...(patch.lengthBeats === undefined ? {} : { length_beats: Math.max(0.25, patch.lengthBeats) }),
+    ...(lengthBeats === undefined ? {} : { length_beats: lengthBeats }),
     ...(hasName ? { name: patch.name } : {}),
   } : phrase);
+  const followedLength = (track: Track, clip: Clip): { length_bars?: number } => {
+    if (lengthBeats === undefined || lengthBeats === original.length_beats) return {};
+    if (Math.abs(clip.length_bars * barBeats - original.length_beats) > 1e-6) return {};
+    const nextStart = Math.min(...track.clips.map((other) => other.start_bars).filter((start) => start > clip.start_bars + 1e-9));
+    const room = Math.max(clip.length_bars, nextStart - clip.start_bars);
+    return { length_bars: Math.min(lengthBeats / barBeats, room) };
+  };
   const tracks = session.tracks.map((track) => ({
     ...track,
     clips: track.clips.map((clip) =>
@@ -285,7 +301,8 @@ export function updatePhraseContent(
         ...(hasName && (clip.name == null || clip.name === original.name) ? { name: patch.name } : {}),
         ...(patch.notes === undefined ? {} : { notes: patch.notes }),
         ...(hasAudio ? { audio: patch.audio } : {}),
-        ...(patch.lengthBeats === undefined ? {} : { loop_unit_beats: Math.max(0.25, patch.lengthBeats) }),
+        ...(lengthBeats === undefined ? {} : { loop_unit_beats: lengthBeats }),
+        ...followedLength(track, clip),
       } : clip,
     ),
   }));

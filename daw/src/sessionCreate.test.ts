@@ -11,11 +11,22 @@ function session(track: Partial<Track> = {}): Session {
 }
 
 describe("addEmptyClip", () => {
-  it("adds a one-bar clip where the user asked", () => {
+  it("adds a four-bar clip where the user asked", () => {
     const result = addEmptyClip(session(), 1, 2);
     expect(result?.session.tracks[0]!.clips).toEqual([
-      { id: result!.clipId, start_bars: 2, length_bars: 1, notes: [] },
+      { id: result!.clipId, start_bars: 2, length_bars: 4, notes: [] },
     ]);
+  });
+
+  it("stops the new clip where the next clip on the track starts", () => {
+    const later = { id: 5, start_bars: 4, length_bars: 2, notes: [] };
+    const result = addEmptyClip(session({ clips: [later] }), 1, 2);
+    expect(result?.session.tracks[0]!.clips.find((clip) => clip.id === result!.clipId)).toMatchObject({ start_bars: 2, length_bars: 2 });
+  });
+
+  it("adds a one-bar clip to a drum track", () => {
+    const result = addEmptyClip(session({ drum_view: true }), 1, 2);
+    expect(result?.session.tracks[0]!.clips[0]).toMatchObject({ length_bars: 1 });
   });
 
   it("leaves a locked track unchanged", () => {
