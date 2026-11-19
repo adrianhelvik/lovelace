@@ -434,13 +434,16 @@ pub(crate) mod tests {
     }
 
     /// Bounce through the `bounce_session` command and read the WAV back.
+    /// The file is 32-bit float, so the samples are the mix exactly, with no
+    /// dither noise.
     pub(crate) fn bounce(session: &Session) -> Vec<f32> {
         let path = std::env::temp_dir().join(format!(
             "lovelace_mixdown_{}_{:?}.wav",
             std::process::id(),
             std::thread::current().id()
         ));
-        crate::bounce_session(session.clone(), path.to_string_lossy().into_owned(), 0.0, 0.0)
+        let float = crate::export::ExportOptions { format: crate::export::ExportFormat::Wav32Float, normalize: None };
+        crate::bounce_session(session.clone(), path.to_string_lossy().into_owned(), 0.0, 0.0, Some(float))
             .expect("bounce");
         let wav = lovelace::audio::sample::SampleData::load_wav(&path).expect("read bounce");
         let _ = std::fs::remove_file(&path);

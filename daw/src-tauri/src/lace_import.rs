@@ -229,6 +229,9 @@ struct Importer<'a> {
     /// Verbatim source for `.lace` constructs the Session model can't represent
     /// yet (Phase 0.1/0.3). Re-emitted character-for-character on save.
     preserved: PreservedLace,
+    /// The source offset of each entry in `preserved.regions`, in the same
+    /// order, so regions added later can be placed in source order.
+    region_offsets: Vec<usize>,
     /// Tier 4.1: structured graph-form synth bodies. Each `synth NAME { node…;
     /// out = … }` becomes one [`crate::session::GraphSynth`] (node/mod names +
     /// value source-text + out), populated alongside the verbatim preserved
@@ -277,6 +280,7 @@ impl<'a> Importer<'a> {
             materialised_patterns: Vec::new(),
             pattern_ids: HashMap::new(),
             preserved: PreservedLace::default(),
+            region_offsets: Vec::new(),
             graph_synths: Vec::new(),
             base_dir: None,
             beats_per_bar: 4.0,
@@ -402,8 +406,91 @@ impl<'a> Importer<'a> {
                         }
                     }
                     self.preserved.regions.push(PreservedRegion { kind, source, label });
+                    self.region_offsets.push(span.start.offset);
                 }
             }
+        }
+    }
+
+    /// Keeps every top-level declaration that verbatim emitted text still refers
+    /// to by its own name.
+    ///
+    /// Instrument strings, graph synths and preserved regions are copied from
+    /// the source as text, so an identifier inside them must still resolve
+    /// after emit. The emitter writes patterns, tracks and sections under
+    /// generated names and drops reducible consts, functions and similar
+    /// declarations. When `synth Pad = … len(chords_open) …` keeps its text,
+    /// `pattern chords_open` must therefore be kept as well, verbatim, so the
+    /// identifier still means the same pattern.
+    ///
+    /// The search follows references: a kept pattern that refers to a const
+    /// keeps that const too. Kept declarations join the preserved regions in
+    /// source order, so a declaration is still emitted before its users. The
+    /// rule finds the same declarations again when the emitted program is
+    /// imported, so a second round trip emits the same text.
+    fn keep_referenced_decls(&mut self, program: &'a Program, tracks: &[Track]) {
+        // `const BPM` is the one name the emitter writes itself.
+        const EMITTED_NAMES: &[&str] = &["BPM"];
+        let mut droppable: HashMap<&str, (usize, usize)> = HashMap::new();
+        for item in &program.items {
+            let name = match &item.node {
+                Item::Const(d) if self.consts.contains_key(&d.name.node) => &d.name.node,
+                Item::Let(d) => &d.name.node,
+                Item::Var(d) => &d.name.node,
+                Item::Fn(d) => &d.name.node,
+                Item::Pattern(d) => &d.name.node,
+                Item::Drums(d) => &d.name.node,
+                Item::Effect(d) => &d.name.node,
+                Item::Instrument(d) => &d.name.node,
+                _ => continue,
+            };
+            if !EMITTED_NAMES.contains(&name.as_str()) {
+                droppable.insert(name.as_str(), (item.span.start.offset, item.span.end.offset));
+            }
+        }
+        if droppable.is_empty() {
+            return;
+        }
+
+        let mut pending: Vec<String> = tracks.iter().map(|t| t.instrument.clone()).collect();
+        pending.extend(self.preserved.regions.iter().map(|r| r.source.clone()));
+        for graph in &self.graph_synths {
+            pending.extend(graph.source.iter().cloned());
+            pending.extend(graph.nodes.iter().map(|n| n.value.clone()));
+            pending.extend(graph.mods.iter().map(|m| m.value.clone()));
+            pending.push(graph.out.clone());
+        }
+
+        let mut kept: Vec<(usize, String, String)> = Vec::new();
+        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+        while let Some(text) = pending.pop() {
+            for token in lovelace::Lexer::new(&text).tokenize() {
+                let lovelace::TokenKind::Ident(ident) = token.kind else { continue };
+                let Some(&(start, end)) = droppable.get(ident.as_str()) else { continue };
+                if !seen.insert(ident.clone()) {
+                    continue;
+                }
+                let Some(source) = self.source_slice(start, end) else { continue };
+                pending.push(source.to_string());
+                kept.push((start, source.to_string(), ident));
+            }
+        }
+        if kept.is_empty() {
+            return;
+        }
+
+        let mut regions: Vec<(usize, PreservedRegion)> = self
+            .region_offsets
+            .drain(..)
+            .zip(self.preserved.regions.drain(..))
+            .collect();
+        regions.extend(kept.into_iter().map(|(offset, source, label)| {
+            (offset, PreservedRegion { kind: PreservedKind::Other, source, label: Some(label) })
+        }));
+        regions.sort_by_key(|(offset, _)| *offset);
+        for (offset, region) in regions {
+            self.region_offsets.push(offset);
+            self.preserved.regions.push(region);
         }
     }
 
@@ -1020,6 +1107,8 @@ impl<'a> Importer<'a> {
         // Tier 3.3: build the first-class duck model from the parsed `duck { … }`
         // decls, IN PARALLEL with the verbatim Duck preserved regions.
         let ducks = self.build_ducks(program);
+
+        self.keep_referenced_decls(program, &daw_tracks);
 
         let (master_volume, master_muted, master_automation) = self.master_fader_model();
         Ok(Session {
@@ -4255,6 +4344,62 @@ play(s)
     //       the per-track note content is stable across import → emit →
     //       re-import (AST-normalised note multiset compare).
     // -------------------------------------------------------------------------
+
+    /// A synth that reads a pattern and a const by name. The pattern is three
+    /// beats long and reaches `chords` only through `lifted`, so the ramp
+    /// length depends on the whole chain of declarations.
+    const SYNTH_READS_PATTERN: &str = "const BPM = 120\n\
+        const CUT = 1800hz\n\
+        pattern chords = { C3:1/4 >> E3:1/4 >> G3:1/4 }\n\
+        pattern lifted = chords |> fade_in(1beats)\n\
+        synth Pad = saw(220hz) -> lpf_mod(0hz, ramp(300hz, 4000hz, len(lifted), \"linear\"), 1.0, 0.20) -> lpf(CUT, 0.1)\n\
+        pattern melody = { C4:1/2 >> G4:1/2 }\n\
+        track pad { Pad plays melody }\n\
+        section a { pad }\n\
+        song s {\n  ctx tempo = BPM\n  ctx time = 4/4\n  a\n}\n\
+        play(s)\n";
+
+    fn render_for_compare(source: &str) -> Vec<f32> {
+        lovelace::render_to_samples_capped(
+            source,
+            &lovelace::RenderConfig { sample_rate: 44100.0, duration_seconds: 2.0, channels: 2, rng_seed: Some(7) },
+        )
+        .unwrap_or_else(|e| panic!("render: {e}\n--- source ---\n{source}"))
+    }
+
+    #[test]
+    fn a_pattern_and_const_a_synth_reads_keep_their_meaning_after_import_and_emit() {
+        let session = import_lace_source(SYNTH_READS_PATTERN, None).unwrap();
+        let emitted = session.to_lace().unwrap();
+
+        for decl in [
+            "const CUT = 1800hz",
+            "pattern chords = { C3:1/4 >> E3:1/4 >> G3:1/4 }",
+            "pattern lifted = chords |> fade_in(1beats)",
+        ] {
+            assert!(emitted.contains(decl), "missing `{decl}` in:\n{emitted}");
+        }
+        assert!(emitted.contains("len(lifted)"), "the synth text changed:\n{emitted}");
+
+        let original = render_for_compare(SYNTH_READS_PATTERN);
+        let round_trip = render_for_compare(&emitted);
+        let peak = original.iter().fold(0f32, |m, s| m.max(s.abs()));
+        assert!(peak > 0.01, "the original rendered silent");
+        let len = original.len().min(round_trip.len());
+        let diff = original[..len]
+            .iter()
+            .zip(&round_trip[..len])
+            .fold(0f32, |m, (a, b)| m.max((a - b).abs()));
+        assert!(diff < 1e-4, "the round trip sounds different: max difference {diff}\n{emitted}");
+    }
+
+    #[test]
+    fn a_second_round_trip_keeps_the_declarations_a_synth_reads_once() {
+        let first = import_lace_source(SYNTH_READS_PATTERN, None).unwrap().to_lace().unwrap();
+        let second = import_lace_source(&first, None).unwrap().to_lace().unwrap();
+        assert_eq!(first, second);
+        assert_eq!(second.matches("pattern chords =").count(), 1, "{second}");
+    }
 
     /// Corpus: every sketch plus the two routing-heavy stress files.
     const CORPUS: &[&str] = &[

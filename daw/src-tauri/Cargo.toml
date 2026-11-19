@@ -24,9 +24,11 @@ lovelace = { path = "../.." }
 lovelace-vocal = { path = "../../crates/vocal", features = ["serde"] }
 
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
+flacenc = { version = "0.5", default-features = false }
 
 [dev-dependencies]
 tauri = { version = "2", features = ["test"] }
+symphonia = { version = "0.5", default-features = false, features = ["wav", "pcm", "flac"] }
 
 [[test]]
 # Native menus can only be built on the main thread, so this test runs

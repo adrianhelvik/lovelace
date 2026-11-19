@@ -1,6 +1,8 @@
 mod audio;
+mod export;
 mod lace_import;
 mod live;
+mod loudness;
 pub mod menu;
 mod midi;
 mod mixdown;
@@ -530,45 +532,82 @@ async fn audition_lace(path: String, serial: u64, engine: State<'_, AudioEngine>
     engine.load_and_play(samples, SAMPLE_RATE, CHANNELS, serial)
 }
 
-/// Render the session to a WAV file through the mixer, as playback hears it.
-/// When `start_beat`/`end_beat` describe a valid range (`end_beat > start_beat
-/// >= 0`, both finite) only those bars are written — the whole song is still
-/// rendered, then sliced, so the audio inside the region is bit-for-bit the
-/// same. Pass `0.0`/`0.0` (or any empty/negative range) for the whole song.
+/// The mix of `session` as playback hears it. When `start_beat`/`end_beat`
+/// describe a valid range (`end_beat > start_beat >= 0`, both finite), only
+/// those bars are kept. The whole song is still rendered, then cut, so the
+/// audio inside the range is bit-for-bit the same.
+fn render_session_range(session: &Session, start_beat: f64, end_beat: f64) -> Result<Vec<f32>, String> {
+    let mut samples = mixdown::render_mix(session, &plugins::plugins_dir(), None)?;
+    let region = end_beat.is_finite()
+        && start_beat.is_finite()
+        && start_beat >= 0.0
+        && end_beat > start_beat;
+    if region {
+        let tempo = TempoMap::of(session);
+        let lo = song_offset_at(start_beat, &tempo).min(samples.len());
+        let hi = song_offset_at(end_beat, &tempo).min(samples.len()).max(lo);
+        samples.truncate(hi);
+        samples.drain(..lo);
+    }
+    Ok(samples)
+}
+
+/// Render the session through the mixer and write it to `path`. Pass
+/// `0.0`/`0.0` (or any empty or negative range) for the whole song, or a beat
+/// range for only those bars. `options` picks the format and an optional
+/// loudness target. Without it the file is a dithered 16-bit WAV. Returns
+/// what was written, with its loudness and true peak after any gain.
 #[tauri::command]
 fn bounce_session(
     mut session: Session,
     path: String,
     start_beat: f64,
     end_beat: f64,
-) -> Result<(), String> {
+    options: Option<export::ExportOptions>,
+) -> Result<export::ExportReport, String> {
     apply_plugin_imports(&mut session);
-    let region = end_beat.is_finite()
-        && start_beat.is_finite()
-        && start_beat >= 0.0
-        && end_beat > start_beat;
-    let samples = mixdown::render_mix(&session, &plugins::plugins_dir(), None)
-        .map_err(|e| format!("bounce: {e}"))?;
-    if !region {
-        return lovelace::write_wav(&path, &samples, SAMPLE_RATE, CHANNELS)
-            .map_err(|e| format!("bounce: {e}"));
-    }
-    let tempo = TempoMap::of(&session);
-    let lo = song_offset_at(start_beat, &tempo).min(samples.len());
-    let hi = song_offset_at(end_beat, &tempo).min(samples.len());
-    lovelace::write_wav(&path, &samples[lo..hi.max(lo)], SAMPLE_RATE, CHANNELS)
-        .map_err(|e| format!("bounce: {e}"))?;
-    Ok(())
+    let samples = render_session_range(&session, start_beat, end_beat).map_err(|e| format!("bounce: {e}"))?;
+    export::write_audio(std::path::Path::new(&path), &samples, SAMPLE_RATE, CHANNELS, &options.unwrap_or_default())
 }
 
-/// Render every (non-folder) track to a separate WAV in `dir`, named after the
+/// Measure the loudness of the session's mix, rendered offline as an export
+/// would write it. A beat range works as in `bounce_session`.
+#[tauri::command]
+async fn measure_session_loudness(
+    mut session: Session,
+    start_beat: Option<f64>,
+    end_beat: Option<f64>,
+) -> Result<loudness::LoudnessReport, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        apply_plugin_imports(&mut session);
+        let samples = render_session_range(&session, start_beat.unwrap_or(0.0), end_beat.unwrap_or(0.0))
+            .map_err(|e| format!("loudness: {e}"))?;
+        Ok(loudness::measure(&samples, CHANNELS as usize, SAMPLE_RATE))
+    })
+    .await
+    .map_err(|e| format!("loudness join: {e}"))?
+}
+
+/// Render every (non-folder) track to its own file in `dir`, named after the
 /// track. Each stem is that track alone through the mixer: its fader, pan,
 /// sends, the buses it feeds and the master chain. Its own mute and solo are
-/// ignored, so every stem has audio. Returns the written paths.
-#[tauri::command]
-fn export_stems(mut session: Session, dir: String) -> Result<Vec<String>, String> {
-    apply_plugin_imports(&mut session);
-    let dir = std::path::PathBuf::from(dir);
+/// ignored, so every stem has audio.
+///
+/// With a loudness target, every stem gets the gain that normalises the full
+/// mix, so the stems still add up to the normalised mix.
+fn write_stems(
+    session: &Session,
+    dir: &std::path::Path,
+    options: &export::ExportOptions,
+) -> Result<Vec<export::ExportReport>, String> {
+    let (gain_db, ceiling_limited) = match &options.normalize {
+        Some(normalize) => {
+            let mix = mixdown::render_mix(session, &plugins::plugins_dir(), None)
+                .map_err(|e| format!("stems: {e}"))?;
+            export::normalization_of(&mix, CHANNELS, SAMPLE_RATE, normalize)
+        }
+        None => (0.0, false),
+    };
     let mut written = Vec::new();
     let mut used_names: std::collections::HashSet<String> = std::collections::HashSet::new();
     for track in session.tracks.iter().filter(|t| !t.is_group) {
@@ -589,14 +628,45 @@ fn export_stems(mut session: Session, dir: String) -> Result<Vec<String>, String
             name = format!("{base} ({n})");
             n += 1;
         }
-        let path = dir.join(format!("{name}.wav"));
-        let samples = mixdown::render_mix(&session, &plugins::plugins_dir(), Some(track.id))
+        let path = dir.join(format!("{name}.{}", options.format.extension()));
+        let samples = mixdown::render_mix(session, &plugins::plugins_dir(), Some(track.id))
             .map_err(|e| format!("stem {name}: {e}"))?;
-        lovelace::write_wav(&path, &samples, SAMPLE_RATE, CHANNELS)
-            .map_err(|e| format!("stem {name}: {e}"))?;
-        written.push(path.to_string_lossy().into_owned());
+        let report = export::write_audio_at_gain(
+            &path,
+            &samples,
+            SAMPLE_RATE,
+            CHANNELS,
+            options.format,
+            gain_db,
+            ceiling_limited,
+        )
+        .map_err(|e| format!("stem {name}: {e}"))?;
+        written.push(report);
     }
     Ok(written)
+}
+
+/// Write the stems (see `write_stems`) and return the written paths.
+#[tauri::command]
+fn export_stems(
+    mut session: Session,
+    dir: String,
+    options: Option<export::ExportOptions>,
+) -> Result<Vec<String>, String> {
+    apply_plugin_imports(&mut session);
+    let reports = write_stems(&session, std::path::Path::new(&dir), &options.unwrap_or_default())?;
+    Ok(reports.into_iter().map(|r| r.path).collect())
+}
+
+/// Write the stems (see `write_stems`) and return what each file holds.
+#[tauri::command]
+fn export_stems_report(
+    mut session: Session,
+    dir: String,
+    options: Option<export::ExportOptions>,
+) -> Result<Vec<export::ExportReport>, String> {
+    apply_plugin_imports(&mut session);
+    write_stems(&session, std::path::Path::new(&dir), &options.unwrap_or_default())
 }
 
 fn estimate_duration_seconds(session: &Session) -> f64 {
@@ -896,7 +966,9 @@ pub fn run() {
             preview_stop_all,
             preview_dispose,
             bounce_session,
+            measure_session_loudness,
             export_stems,
+            export_stems_report,
             export_midi,
             import_midi,
             audition_lace,
@@ -963,12 +1035,91 @@ mod tests {
     fn a_range_export_after_a_tempo_change_starts_at_the_range() {
         let session = song_that_slows_down();
         let path = std::env::temp_dir().join(format!("lovelace_range_{}.wav", std::process::id()));
-        bounce_session(session, path.to_string_lossy().into_owned(), 12.0, 13.0).unwrap();
+        bounce_session(session, path.to_string_lossy().into_owned(), 12.0, 13.0, None).unwrap();
         let wav = lovelace::audio::sample::SampleData::load_wav(&path).unwrap();
         let _ = std::fs::remove_file(&path);
         let one_beat_at_60 = SAMPLE_RATE as usize * CHANNELS as usize;
         assert!(wav.buffer.len().abs_diff(one_beat_at_60) <= 2, "the range is {} samples long", wav.buffer.len());
         assert!(first_sound(&wav.buffer) < 64, "the note starts {} samples into the range", first_sound(&wav.buffer));
+    }
+
+    /// Two sine tracks, each holding one long note for two bars.
+    fn two_track_song() -> Session {
+        let note = |pitch: u8| serde_json::json!([{ "pitch": pitch, "start_beats": 0.0, "length_beats": 8.0, "velocity": 0.8 }]);
+        let mut session = mixdown::tests::session(vec![
+            mixdown::tests::track(1, "sine(@pitch)", note(69)),
+            mixdown::tests::track(2, "sine(@pitch)", note(76)),
+        ]);
+        for track in &mut session.tracks {
+            track.clips[0].length_bars = 2.0;
+        }
+        session
+    }
+
+    fn export_dir(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("lovelace_cmd_{tag}_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_bounce_without_options_writes_a_16_bit_wav_and_reports_its_loudness() {
+        let session = two_track_song();
+        let path = export_dir("bounce_plain").join("mix.wav");
+        let report = bounce_session(session.clone(), path.to_string_lossy().into_owned(), 0.0, 0.0, None).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!(&bytes[..4], b"RIFF");
+        assert_eq!(u16::from_le_bytes([bytes[34], bytes[35]]), 16, "bits per sample");
+        assert_eq!(report.format, export::ExportFormat::Wav16);
+        assert_eq!(report.gain_db, 0.0);
+        let mix = mixdown::render_mix(&session, &plugins::plugins_dir(), None).unwrap();
+        let expected = loudness::measure(&mix, 2, SAMPLE_RATE);
+        let close = |a: Option<f64>, b: Option<f64>| (a.unwrap() - b.unwrap()).abs() < 0.01;
+        assert!(close(report.integrated_lufs, expected.integrated_lufs), "{report:?} vs {expected:?}");
+        assert!(close(report.true_peak_dbtp, expected.true_peak_dbtp), "{report:?} vs {expected:?}");
+        assert!((report.duration_seconds - expected.duration_seconds).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_bounce_with_a_loudness_target_writes_flac_at_that_loudness() {
+        let path = export_dir("bounce_target").join("mix.flac");
+        let options = export::ExportOptions {
+            format: export::ExportFormat::Flac24,
+            normalize: Some(export::Normalize { target_lufs: -30.0, ceiling_dbtp: -1.0 }),
+        };
+        let report = bounce_session(two_track_song(), path.to_string_lossy().into_owned(), 0.0, 0.0, Some(options)).unwrap();
+        assert!((report.integrated_lufs.unwrap() + 30.0).abs() <= 0.1, "{report:?}");
+        assert!(!report.ceiling_limited);
+        assert!(std::fs::read(&path).unwrap().starts_with(b"fLaC"));
+    }
+
+    #[test]
+    fn stems_with_a_loudness_target_all_get_the_gain_of_the_mix() {
+        let session = two_track_song();
+        let normalize = export::Normalize { target_lufs: -20.0, ceiling_dbtp: -1.0 };
+        let options = export::ExportOptions { format: export::ExportFormat::Wav24, normalize: Some(normalize) };
+        let dir = export_dir("stems_target");
+        let reports = write_stems(&session, &dir, &options).unwrap();
+        assert_eq!(reports.len(), 2);
+        let mix = mixdown::render_mix(&session, &plugins::plugins_dir(), None).unwrap();
+        let (mix_gain, _) = export::normalization_of(&mix, CHANNELS, SAMPLE_RATE, &normalize);
+        for report in &reports {
+            assert!(report.path.ends_with(".wav"), "{report:?}");
+            assert!((report.gain_db - mix_gain).abs() < 1e-9, "{report:?} vs the mix gain {mix_gain}");
+        }
+        let paths = export_stems(session, dir.to_string_lossy().into_owned(), None).unwrap();
+        assert_eq!(paths, reports.iter().map(|r| r.path.clone()).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn the_loudness_command_measures_the_offline_mix() {
+        let session = two_track_song();
+        let report = tauri::async_runtime::block_on(measure_session_loudness(session.clone(), None, None)).unwrap();
+        let mix = mixdown::render_mix(&session, &plugins::plugins_dir(), None).unwrap();
+        assert_eq!(report, loudness::measure(&mix, 2, SAMPLE_RATE));
+        assert!(report.integrated_lufs.is_some());
+        let first_bar = tauri::async_runtime::block_on(measure_session_loudness(session, Some(0.0), Some(4.0))).unwrap();
+        assert!((first_bar.duration_seconds - 2.0).abs() < 0.01, "{first_bar:?}");
     }
 
     #[test]

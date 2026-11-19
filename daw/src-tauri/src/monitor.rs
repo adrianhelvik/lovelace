@@ -107,6 +107,22 @@ impl SpscRing {
         true
     }
 
+    /// Push every sample of `block`, or none of them when they do not all
+    /// fit. Never blocks, never allocates. Producer side only. A block of
+    /// whole frames therefore keeps the channels of the ring aligned.
+    pub fn push_all_or_none(&self, block: &[f32]) -> bool {
+        let head = self.head.load(Ordering::Relaxed);
+        let used = head.wrapping_sub(self.tail.load(Ordering::Acquire)) & self.mask;
+        if block.len() > self.mask - used {
+            return false;
+        }
+        for (i, &sample) in block.iter().enumerate() {
+            self.buf[(head + i) & self.mask].store(sample.to_bits(), Ordering::Relaxed);
+        }
+        self.head.store((head + block.len()) & self.mask, Ordering::Release);
+        true
+    }
+
     /// Pop one sample, or `None` if empty. Consumer side only.
     pub fn pop(&self) -> Option<f32> {
         let tail = self.tail.load(Ordering::Relaxed);

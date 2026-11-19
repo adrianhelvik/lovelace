@@ -13,7 +13,8 @@ use tauri::{AppHandle, Emitter};
 
 use crate::live::{Load, LivePlayer, LoopRegion, Retired, SongCache};
 use crate::mixdown::MixView;
-use crate::monitor::{MonitorBus, MonitorReader};
+use crate::loudness::{finite, LoudnessMeter};
+use crate::monitor::{MonitorBus, MonitorReader, SpscRing};
 
 const STATE_STOPPED: u8 = 0;
 const STATE_PAUSED: u8 = 1;
@@ -26,6 +27,12 @@ const SOURCE_SONG: u8 = 1;
 
 const POSITION_HZ: u64 = 30;
 const POSITION_INTERVAL_MS: u64 = 1000 / POSITION_HZ;
+/// Loudness events go out on every third position tick, ten times a second.
+const LOUDNESS_EVERY_TICKS: u64 = 3;
+/// Room for the output the reporting thread has not measured yet: about
+/// 0.7 s of stereo at 44.1 kHz. A block that does not fit is left out of the
+/// measurement, and playback never waits for room.
+const LOUDNESS_TAP_CAPACITY: usize = 1 << 16;
 
 pub const SAMPLE_RATE: u32 = 44_100;
 pub const CHANNELS: u16 = 2;
@@ -654,6 +661,15 @@ pub struct LevelEvent {
     pub r: f32,
 }
 
+/// Loudness of the master output after BS.1770-4, in LUFS. `null` is silence.
+#[derive(Clone, Copy, Debug, Serialize, PartialEq)]
+pub struct LoudnessEvent {
+    /// The last 400 ms.
+    pub momentary_lufs: Option<f64>,
+    /// The last 3 s.
+    pub short_term_lufs: Option<f64>,
+}
+
 /// Per-callback decay applied to the held peak so the meter falls back smoothly.
 const LEVEL_DECAY: f32 = 0.82;
 
@@ -677,6 +693,9 @@ struct Shared {
     /// Held output peak per channel (f32 bits), updated by the audio callback.
     level_l: AtomicU32,
     level_r: AtomicU32,
+    /// Every block of the final output, for the loudness meter. The audio
+    /// callback pushes whole blocks, the position thread measures them.
+    loudness_tap: SpscRing,
     /// `SOURCE_BUFFER` or `SOURCE_SONG`.
     source: AtomicU8,
     /// Bumped by every seek and stop, so the song player knows to jump to
@@ -714,6 +733,7 @@ impl Default for Shared {
             loop_end: AtomicUsize::new(0),
             level_l: AtomicU32::new(0),
             level_r: AtomicU32::new(0),
+            loudness_tap: SpscRing::with_capacity(LOUDNESS_TAP_CAPACITY),
             source: AtomicU8::new(SOURCE_BUFFER),
             seek_gen: AtomicU64::new(0),
             song_total: AtomicUsize::new(0),
@@ -1357,13 +1377,56 @@ fn finalize_output(shared: &Shared, data: &mut [f32]) {
     }
     update_level(&shared.level_l, peak_l);
     update_level(&shared.level_r, peak_r);
+    shared.loudness_tap.push_all_or_none(data);
+}
+
+/// The loudness of the master output. It runs on the position thread and
+/// reads what the audio callback left in `Shared::loudness_tap`, so the
+/// filtering never runs inside the callback.
+struct LiveLoudness {
+    meter: LoudnessMeter,
+    /// Samples taken from the tap and not measured yet. Sized once for a full
+    /// tap.
+    pending: Vec<f32>,
+}
+
+impl LiveLoudness {
+    fn new() -> Self {
+        Self {
+            meter: LoudnessMeter::new(CHANNELS as usize, SAMPLE_RATE, false),
+            pending: Vec::with_capacity(LOUDNESS_TAP_CAPACITY),
+        }
+    }
+
+    /// Measures everything the tap holds, in whole frames.
+    fn drain(&mut self, tap: &SpscRing) {
+        while let Some(sample) = tap.pop() {
+            self.pending.push(sample);
+        }
+        let channels = self.meter.channels();
+        let whole = self.pending.len() - self.pending.len() % channels;
+        self.meter.push(&self.pending[..whole]);
+        self.pending.drain(..whole);
+    }
+
+    fn event(&self) -> LoudnessEvent {
+        LoudnessEvent {
+            momentary_lufs: finite(self.meter.momentary()),
+            short_term_lufs: finite(self.meter.short_term()),
+        }
+    }
 }
 
 fn position_loop(shared: Arc<Shared>, app: AppHandle) {
     let interval = Duration::from_millis(POSITION_INTERVAL_MS);
     let mut last_state = shared.state.load(Ordering::Relaxed);
+    let mut loudness = LiveLoudness::new();
+    let mut tick: u64 = 0;
     loop {
         std::thread::sleep(interval);
+        tick += 1;
+        // Drained while stopped too, so the tap never fills with old audio.
+        loudness.drain(&shared.loudness_tap);
         let state = shared.state.load(Ordering::Relaxed);
         if state != last_state {
             emit_state(&app, &shared);
@@ -1379,6 +1442,9 @@ fn position_loop(shared: Arc<Shared>, app: AppHandle) {
                     r: f32::from_bits(shared.level_r.load(Ordering::Relaxed)),
                 },
             );
+            if tick % LOUDNESS_EVERY_TICKS == 0 {
+                let _ = app.emit("transport://loudness", loudness.event());
+            }
             if shared.source.load(Ordering::Relaxed) == SOURCE_SONG {
                 let ids = shared.strip_ids.lock().map(|ids| ids.clone()).unwrap_or_default();
                 let levels = shared.strip_levels.lock().map(|l| l.clone()).unwrap_or_default();
@@ -1970,5 +2036,60 @@ mod tests {
         assert!(run_command(&s, Cmd::Pause { serial: 1 }));
         assert_eq!(s.state.load(Ordering::Acquire), STATE_STOPPED);
         assert!(s.ended.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn the_live_meter_reads_the_loudness_of_the_output_blocks() {
+        let shared = Shared::default();
+        let mut live = LiveLoudness::new();
+        let sine = crate::loudness::tests::stereo_sine(997.0, -23.0, 4.0, SAMPLE_RATE);
+        // 512-frame callbacks, measured every 16 callbacks as a 30 Hz
+        // position thread would.
+        for (i, block) in sine.chunks(1024).enumerate() {
+            let mut data = block.to_vec();
+            finalize_output(&shared, &mut data);
+            if i % 16 == 0 {
+                live.drain(&shared.loudness_tap);
+            }
+        }
+        live.drain(&shared.loudness_tap);
+        let event = live.event();
+        let momentary = event.momentary_lufs.unwrap();
+        let short_term = event.short_term_lufs.unwrap();
+        assert!((momentary + 23.0).abs() <= 0.1, "{event:?}");
+        assert!((short_term + 23.0).abs() <= 0.1, "{event:?}");
+    }
+
+    #[test]
+    fn the_live_meter_reads_silence_as_null() {
+        let shared = Shared::default();
+        let mut live = LiveLoudness::new();
+        let mut data = vec![0.0f32; 1024];
+        for _ in 0..200 {
+            finalize_output(&shared, &mut data);
+            live.drain(&shared.loudness_tap);
+        }
+        assert_eq!(live.event(), LoudnessEvent { momentary_lufs: None, short_term_lufs: None });
+    }
+
+    #[test]
+    fn a_full_loudness_tap_drops_whole_blocks_and_keeps_left_and_right_apart() {
+        let shared = Shared::default();
+        // Three samples per block, so a split frame would shift every later
+        // frame by one channel.
+        let block = [0.5f32, -0.25, 0.5, -0.25, 0.5, -0.25];
+        let mut pushed = 0;
+        for _ in 0..LOUDNESS_TAP_CAPACITY {
+            if shared.loudness_tap.push_all_or_none(&block) {
+                pushed += 1;
+            }
+        }
+        assert!(pushed < LOUDNESS_TAP_CAPACITY, "the tap never filled");
+        let mut popped = Vec::new();
+        while let Some(sample) = shared.loudness_tap.pop() {
+            popped.push(sample);
+        }
+        assert_eq!(popped.len(), pushed * block.len());
+        assert!(popped.chunks_exact(2).all(|frame| frame == [0.5, -0.25]));
     }
 }
