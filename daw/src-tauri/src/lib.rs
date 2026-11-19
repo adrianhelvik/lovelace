@@ -15,6 +15,7 @@ mod recording;
 mod recovery;
 mod session;
 mod sound_search;
+mod tempo_map;
 mod vocal;
 
 use audio::{AudioEngine, CHANNELS, SAMPLE_RATE};
@@ -27,6 +28,7 @@ use recording::{
 use serde::Serialize;
 use session::Session;
 use std::sync::Arc;
+use tempo_map::TempoMap;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 /// Resolve and stamp the session's plugin imports in place, so the subsequent
@@ -243,41 +245,50 @@ fn transport_stop(engine: State<'_, AudioEngine>) -> Result<u64, String> {
     engine.stop()
 }
 
-/// Move the playhead to `beat`. Works whether stopped, paused, or playing
-/// (when stopped before the first render the position is just remembered, and
-/// `transport_play` resumes from it). Rounds to a whole sample frame so the
-/// L/R channels stay aligned.
-#[tauri::command]
-fn transport_seek(beat: f64, bpm: f64, engine: State<'_, AudioEngine>) -> Result<u64, String> {
-    let frames_per_beat = if bpm > 0.0 {
-        SAMPLE_RATE as f64 * 60.0 / bpm
-    } else {
-        0.0
-    };
-    let pos = ((beat.max(0.0) * frames_per_beat).round() as usize) * CHANNELS as usize;
-    engine.seek(pos)
+/// The song's tempo map from the tempo arguments of a transport command.
+/// `bpm` is the starting tempo. A caller that leaves out `tempo_changes` gets
+/// one constant tempo, and one that leaves out `time_signature` gets 4/4.
+fn transport_tempo(bpm: f64, tempo_changes: Option<Vec<session::TempoChange>>, time_signature: Option<(u8, u8)>) -> TempoMap {
+    let beats_per_bar = time_signature.map_or(4.0, |(numerator, _)| numerator as f64);
+    TempoMap::new(bpm, beats_per_bar, &tempo_changes.unwrap_or_default())
 }
 
-/// Set (or clear) the playback loop region, in beats. Mirrors `transport_seek`'s
-/// beats→samples conversion but rounds to whole sample frames so the L/R
-/// channels stay aligned when playback wraps.
+/// The interleaved sample offset where `beat` sounds in the rendered song.
+/// It is a whole sample frame, so the L/R channels stay aligned.
+fn song_offset_at(beat: f64, tempo: &TempoMap) -> usize {
+    tempo.frame_at(beat, SAMPLE_RATE).saturating_mul(CHANNELS as usize)
+}
+
+/// Move the playhead to `beat`. Works whether stopped, paused, or playing
+/// (when stopped before the first render the position is just remembered, and
+/// `transport_play` resumes from it). `bpm`, `tempo_changes` and
+/// `time_signature` are the song's own, so a beat after a tempo change lands
+/// where the render plays it.
+#[tauri::command]
+fn transport_seek(
+    beat: f64,
+    bpm: f64,
+    tempo_changes: Option<Vec<session::TempoChange>>,
+    time_signature: Option<(u8, u8)>,
+    engine: State<'_, AudioEngine>,
+) -> Result<u64, String> {
+    engine.seek(song_offset_at(beat, &transport_tempo(bpm, tempo_changes, time_signature)))
+}
+
+/// Set (or clear) the playback loop region, in beats. The tempo arguments
+/// work as in `transport_seek`.
 #[tauri::command]
 fn transport_set_loop(
     enabled: bool,
     start_beat: f64,
     end_beat: f64,
     bpm: f64,
+    tempo_changes: Option<Vec<session::TempoChange>>,
+    time_signature: Option<(u8, u8)>,
     engine: State<'_, AudioEngine>,
 ) -> Result<(), String> {
-    let frames_per_beat = if bpm > 0.0 {
-        SAMPLE_RATE as f64 * 60.0 / bpm
-    } else {
-        0.0
-    };
-    let to_offset = |beat: f64| -> usize {
-        ((beat.max(0.0) * frames_per_beat).round() as usize) * CHANNELS as usize
-    };
-    engine.set_loop(enabled, to_offset(start_beat), to_offset(end_beat))
+    let tempo = transport_tempo(bpm, tempo_changes, time_signature);
+    engine.set_loop(enabled, song_offset_at(start_beat, &tempo), song_offset_at(end_beat, &tempo))
 }
 
 /// Compile the selected track into the same persistent native graph used by
@@ -542,10 +553,9 @@ fn bounce_session(
         return lovelace::write_wav(&path, &samples, SAMPLE_RATE, CHANNELS)
             .map_err(|e| format!("bounce: {e}"));
     }
-    let frames_per_beat = SAMPLE_RATE as f64 * 60.0 / session.bpm.max(1.0);
-    let ch = CHANNELS as usize;
-    let lo = ((start_beat * frames_per_beat).round() as usize * ch).min(samples.len());
-    let hi = ((end_beat * frames_per_beat).round() as usize * ch).min(samples.len());
+    let tempo = TempoMap::of(&session);
+    let lo = song_offset_at(start_beat, &tempo).min(samples.len());
+    let hi = song_offset_at(end_beat, &tempo).min(samples.len());
     lovelace::write_wav(&path, &samples[lo..hi.max(lo)], SAMPLE_RATE, CHANNELS)
         .map_err(|e| format!("bounce: {e}"))?;
     Ok(())
@@ -600,7 +610,7 @@ fn estimate_duration_seconds(session: &Session) -> f64 {
         .unwrap_or(1)
         .max(1) as f64;
     let total_beats = max_bars * beats_per_bar;
-    let secs = total_beats * 60.0 / session.bpm;
+    let secs = TempoMap::of(session).seconds_at(total_beats);
     secs + 0.5 // small tail for envelope releases
 }
 
@@ -923,6 +933,43 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A song at 120 BPM that slows to 60 BPM at bar 2, with one note at beat
+    /// 12. The note sounds 8 seconds in: 8 beats at 120 BPM, then 4 at 60.
+    fn song_that_slows_down() -> Session {
+        let notes = serde_json::json!([{ "pitch": 69, "start_beats": 12.0, "length_beats": 1.0, "velocity": 0.8 }]);
+        let mut session = mixdown::tests::session(vec![mixdown::tests::track(1, "sine(@pitch)", notes)]);
+        session.tracks[0].clips[0].length_bars = 4.0;
+        session.tempo_changes = vec![session::TempoChange { bar: 2.0, bpm: 60.0, time_signature: None }];
+        session
+    }
+
+    fn first_sound(samples: &[f32]) -> usize {
+        samples.iter().position(|s| s.abs() > 0.01).expect("the render has sound")
+    }
+
+    #[test]
+    fn seeking_to_a_beat_after_a_tempo_change_lands_where_the_render_plays_it() {
+        let session = song_that_slows_down();
+        let rendered = mixdown::render_mix(&session, &plugins::plugins_dir(), None).unwrap();
+        let onset = first_sound(&rendered);
+        let eight_seconds = 8 * SAMPLE_RATE as usize * CHANNELS as usize;
+        assert!(onset.abs_diff(eight_seconds) < 64, "the render plays the note at sample {onset}");
+        let offset = song_offset_at(12.0, &TempoMap::of(&session));
+        assert!(offset.abs_diff(onset) < 64, "seek to beat 12 lands at sample {offset}, the note sounds at {onset}");
+    }
+
+    #[test]
+    fn a_range_export_after_a_tempo_change_starts_at_the_range() {
+        let session = song_that_slows_down();
+        let path = std::env::temp_dir().join(format!("lovelace_range_{}.wav", std::process::id()));
+        bounce_session(session, path.to_string_lossy().into_owned(), 12.0, 13.0).unwrap();
+        let wav = lovelace::audio::sample::SampleData::load_wav(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        let one_beat_at_60 = SAMPLE_RATE as usize * CHANNELS as usize;
+        assert!(wav.buffer.len().abs_diff(one_beat_at_60) <= 2, "the range is {} samples long", wav.buffer.len());
+        assert!(first_sound(&wav.buffer) < 64, "the note starts {} samples into the range", first_sound(&wav.buffer));
+    }
 
     #[test]
     fn phrase_preview_command_prepares_migrated_midi_payload() {

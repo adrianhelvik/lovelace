@@ -182,24 +182,8 @@ impl MixView {
         }
     }
 
-    /// Seconds from the song start at `beat`, through the tempo map.
-    fn seconds_at(&self, beat: f64) -> f64 {
-        let beats_per_bar = self.time_signature.0.max(1) as f64;
-        let mut changes: Vec<&TempoChange> = self.tempo_changes.iter().filter(|c| c.bar > 0.0).collect();
-        changes.sort_by(|a, b| a.bar.total_cmp(&b.bar));
-        let mut seconds = 0.0;
-        let mut at = 0.0;
-        let mut bpm = self.bpm.max(1.0);
-        for change in changes {
-            let start = change.bar * beats_per_bar;
-            if start >= beat {
-                break;
-            }
-            seconds += (start - at) * 60.0 / bpm;
-            at = start;
-            bpm = change.bpm.max(1.0);
-        }
-        seconds + (beat.max(0.0) - at).max(0.0) * 60.0 / bpm
+    fn tempo(&self) -> crate::tempo_map::TempoMap {
+        crate::tempo_map::TempoMap::new(self.bpm, self.time_signature.0 as f64, &self.tempo_changes)
     }
 
     fn curve(&self, points: Option<&Vec<AutoPoint>>, scale: f64) -> Option<Automation> {
@@ -217,7 +201,8 @@ impl MixView {
                 CurveKind::Step => Some(EnvCurve::Step),
             })
             .unwrap_or(EnvCurve::Linear);
-        let pairs = sorted.iter().map(|p| (self.seconds_at(p.beat), p.value * scale)).collect();
+        let tempo = self.tempo();
+        let pairs = sorted.iter().map(|p| (tempo.seconds_at(p.beat), p.value * scale)).collect();
         Some(Automation::new(pairs, easing))
     }
 
@@ -233,10 +218,11 @@ impl MixView {
             return None;
         }
         ranges.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let tempo = self.tempo();
         let mut points = vec![(0.0, default)];
         for (start, end, v) in ranges {
-            points.push((self.seconds_at(start), v));
-            points.push((self.seconds_at(end), default));
+            points.push((tempo.seconds_at(start), v));
+            points.push((tempo.seconds_at(end), default));
         }
         Some(Automation::new(points, EnvCurve::Step))
     }

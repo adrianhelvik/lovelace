@@ -1,4 +1,7 @@
-use std::path::Path;
+use std::fs::File;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 
@@ -20,12 +23,15 @@ pub enum ProjectError {
     Json(serde_json::Error),
     UnsupportedVersion(u32),
     InvalidDocument(String),
+    /// A save that did not complete. The message says which file and why.
+    Save(String),
 }
 
 impl std::fmt::Display for ProjectError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             ProjectError::InvalidDocument(error) => write!(f, "invalid project: {error}"),
+            ProjectError::Save(message) => f.write_str(message),
             ProjectError::Io(e) => write!(f, "io: {e}"),
             ProjectError::Json(e) => write!(f, "json: {e}"),
             ProjectError::UnsupportedVersion(v) => {
@@ -57,16 +63,20 @@ impl ProjectFile {
         }
     }
 
+    /// Writes the project to `path` so that a crash or a full disk never
+    /// leaves a damaged file. See [`replace_project_file`].
     pub fn save(&self, path: impl AsRef<Path>) -> Result<(), ProjectError> {
         self.project.validate().map_err(ProjectError::InvalidDocument)?;
         let json = serde_json::to_string_pretty(self)?;
-        std::fs::write(path, json)?;
-        Ok(())
+        replace_project_file(path.as_ref(), json.as_bytes(), |file, contents| file.write_all(contents))
     }
 
     pub fn load(path: impl AsRef<Path>) -> Result<Self, ProjectError> {
-        let raw = std::fs::read_to_string(path)?;
-        let value: serde_json::Value = serde_json::from_str(&raw)?;
+        Self::from_json(&std::fs::read_to_string(path)?)
+    }
+
+    fn from_json(raw: &str) -> Result<Self, ProjectError> {
+        let value: serde_json::Value = serde_json::from_str(raw)?;
         let version = value.get("version").and_then(|value| value.as_u64())
             .ok_or_else(|| ProjectError::InvalidDocument("missing project version".into()))?;
         let project = match version {
@@ -80,6 +90,149 @@ impl ProjectFile {
         };
         project.project.validate().map_err(ProjectError::InvalidDocument)?;
         Ok(project)
+    }
+}
+
+/// The file that holds the previous version of a project: `song.lvld.bak`
+/// next to `song.lvld`. Only a complete project that loads is ever kept
+/// there, so the user can rename it back by hand after a bad save.
+pub fn backup_path(path: &Path) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".bak");
+    path.with_file_name(name)
+}
+
+/// Replaces the file at `path` with `contents`, which `write` puts into an
+/// open file.
+///
+/// 1. `write` fills a new file in the same folder, which is then flushed to disk.
+/// 2. When the file at `path` is a complete project that differs from
+///    `contents`, it is copied to [`backup_path`] the same way.
+/// 3. The new file is renamed over `path`. On one volume the rename is
+///    atomic: a reader sees the old file or the new one, never a part.
+/// 4. The folder is flushed to disk, so the rename survives a crash.
+///
+/// When a step fails, the file at `path` is unchanged and no new file stays behind.
+fn replace_project_file(
+    path: &Path,
+    contents: &[u8],
+    write: impl FnOnce(&mut File, &[u8]) -> std::io::Result<()>,
+) -> Result<(), ProjectError> {
+    let failed = |reason: String| {
+        ProjectError::Save(format!(
+            "Lovelace could not save {}, because {reason}. The project file on disk is unchanged.",
+            path.display()
+        ))
+    };
+    if path.file_name().is_none() {
+        return Err(failed("it is a folder path, not a file path".into()));
+    }
+    // A link stays a link: the save replaces the file it points to.
+    let is_link = std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink());
+    let path = if is_link {
+        std::fs::canonicalize(path).map_err(|e| failed(format!("the file it links to cannot be found: {e}")))?
+    } else {
+        path.to_path_buf()
+    };
+
+    let mut staged = StagedFile::create(&path)
+        .map_err(|e| failed(format!("it could not create a new file in that folder: {e}")))?;
+    write(staged.file(), contents)
+        .and_then(|()| staged.file().sync_all())
+        .map_err(|e| failed(format!("writing the new version failed: {e}")))?;
+    if let Ok(meta) = std::fs::metadata(&path) {
+        // The new file gets the permissions the old one had.
+        let _ = staged.file().set_permissions(meta.permissions());
+    }
+
+    keep_previous_version(&path, contents).map_err(failed)?;
+
+    staged
+        .rename_over(&path)
+        .map_err(|e| failed(format!("it could not replace the file with the new version: {e}")))?;
+    sync_folder(&path).map_err(|e| {
+        ProjectError::Save(format!(
+            "Lovelace saved {}, but could not flush its folder to disk: {e}. A crash now could undo the save.",
+            path.display()
+        ))
+    })
+}
+
+/// Copies the project at `path` to [`backup_path`], unless it is missing, is
+/// already `contents`, or is not a complete project. A damaged file never
+/// replaces the backup, because the backup is the last version that loads.
+/// The error says why the copy failed.
+fn keep_previous_version(path: &Path, contents: &[u8]) -> Result<(), String> {
+    let previous = match std::fs::read(path) {
+        Ok(previous) => previous,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("it could not read the previous version to keep as a backup: {e}")),
+    };
+    if previous == contents {
+        return Ok(());
+    }
+    let loads = std::str::from_utf8(&previous).is_ok_and(|text| ProjectFile::from_json(text).is_ok());
+    if !loads {
+        return Ok(());
+    }
+    let backup = backup_path(path);
+    let failed = |e: std::io::Error| format!("it could not write the backup {}: {e}", backup.display());
+    let mut staged = StagedFile::create(&backup).map_err(failed)?;
+    staged.file().write_all(&previous).and_then(|()| staged.file().sync_all()).map_err(failed)?;
+    staged.rename_over(&backup).map_err(failed)
+}
+
+/// Flushes the folder that holds `path`, so a rename in it reaches the disk.
+/// Only Unix can open a folder to flush it.
+fn sync_folder(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        let folder = path.parent().filter(|folder| !folder.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        File::open(folder)?.sync_all()?;
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
+
+/// A new file next to `target`, written in full before it is renamed over
+/// `target`. Its name starts with a dot and is unique to this save. When it
+/// is dropped before the rename, the file is removed.
+struct StagedFile {
+    path: PathBuf,
+    file: Option<File>,
+}
+
+impl StagedFile {
+    fn create(target: &Path) -> std::io::Result<Self> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let mut name = std::ffi::OsString::from(".");
+        name.push(target.file_name().unwrap_or_default());
+        name.push(format!(".saving-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        let path = target.with_file_name(name);
+        let file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path)?;
+        Ok(Self { path, file: Some(file) })
+    }
+
+    fn file(&mut self) -> &mut File {
+        self.file.as_mut().expect("the staged file is open until the rename")
+    }
+
+    fn rename_over(mut self, target: &Path) -> std::io::Result<()> {
+        // Windows cannot rename a file that is still open.
+        drop(self.file.take());
+        std::fs::rename(&self.path, target)?;
+        self.path = PathBuf::new();
+        Ok(())
+    }
+}
+
+impl Drop for StagedFile {
+    fn drop(&mut self) {
+        drop(self.file.take());
+        if !self.path.as_os_str().is_empty() {
+            let _ = std::fs::remove_file(&self.path);
+        }
     }
 }
 
@@ -430,6 +583,132 @@ mod tests {
             id,
             PROJECT_EXTENSION
         ))
+    }
+
+    /// An empty folder of its own, so a test can see every file a save leaves.
+    fn empty_folder() -> std::path::PathBuf {
+        let folder = unique_path().with_extension("folder");
+        std::fs::create_dir_all(&folder).unwrap();
+        folder
+    }
+
+    fn files_in(folder: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(folder).unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    fn project_titled(title: &str) -> ProjectFile {
+        let mut session = blank_session();
+        session.title = Some(title.into());
+        ProjectFile::new(session)
+    }
+
+    #[test]
+    fn saving_over_a_project_keeps_the_previous_version_as_the_backup() {
+        let folder = empty_folder();
+        let path = folder.join("song.lvld");
+        project_titled("first").save(&path).unwrap();
+        let first = std::fs::read(&path).unwrap();
+        assert_eq!(files_in(&folder), ["song.lvld"], "a first save has nothing to back up");
+
+        project_titled("second").save(&path).unwrap();
+        assert_eq!(std::fs::read(backup_path(&path)).unwrap(), first);
+        assert_eq!(ProjectFile::load(&path).unwrap().project.title.as_deref(), Some("second"));
+
+        // Saving the same project again must not turn the backup into a copy of it.
+        project_titled("second").save(&path).unwrap();
+        assert_eq!(std::fs::read(backup_path(&path)).unwrap(), first);
+        assert_eq!(files_in(&folder), ["song.lvld", "song.lvld.bak"]);
+        std::fs::remove_dir_all(folder).ok();
+    }
+
+    #[test]
+    fn a_save_that_fails_midway_leaves_the_project_unchanged_and_no_new_file() {
+        let folder = empty_folder();
+        let path = folder.join("song.lvld");
+        project_titled("first").save(&path).unwrap();
+        project_titled("second").save(&path).unwrap();
+        let (saved, backup) = (std::fs::read(&path).unwrap(), std::fs::read(backup_path(&path)).unwrap());
+
+        let json = serde_json::to_string_pretty(&project_titled("third")).unwrap();
+        let disk_fills_up = |file: &mut File, contents: &[u8]| {
+            file.write_all(&contents[..contents.len() / 2])?;
+            Err(std::io::Error::other("No space left on device"))
+        };
+        let error = replace_project_file(&path, json.as_bytes(), disk_fills_up).unwrap_err().to_string();
+
+        assert!(error.contains("song.lvld") && error.contains("No space left on device"), "{error}");
+        assert_eq!(std::fs::read(&path).unwrap(), saved);
+        assert_eq!(std::fs::read(backup_path(&path)).unwrap(), backup);
+        assert_eq!(files_in(&folder), ["song.lvld", "song.lvld.bak"]);
+        std::fs::remove_dir_all(folder).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_save_into_a_read_only_folder_fails_and_leaves_the_project_unchanged() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = empty_folder();
+        let path = folder.join("song.lvld");
+        project_titled("first").save(&path).unwrap();
+        let saved = std::fs::read(&path).unwrap();
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o555)).unwrap();
+
+        let result = project_titled("second").save(&path);
+
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains("could not create a new file"), "{error}");
+        assert_eq!(std::fs::read(&path).unwrap(), saved);
+        assert_eq!(files_in(&folder), ["song.lvld"]);
+        std::fs::remove_dir_all(folder).ok();
+    }
+
+    #[test]
+    fn a_damaged_project_never_replaces_the_backup() {
+        let folder = empty_folder();
+        let path = folder.join("song.lvld");
+        project_titled("first").save(&path).unwrap();
+        project_titled("second").save(&path).unwrap();
+        let backup = std::fs::read(backup_path(&path)).unwrap();
+        std::fs::write(&path, b"{\"version\": 2, \"project\": {\"sche").unwrap();
+
+        project_titled("third").save(&path).unwrap();
+
+        assert_eq!(std::fs::read(backup_path(&path)).unwrap(), backup);
+        assert_eq!(ProjectFile::load(&path).unwrap().project.title.as_deref(), Some("third"));
+        std::fs::remove_dir_all(folder).ok();
+    }
+
+    #[test]
+    fn a_saved_project_loads_back_equal() {
+        let folder = empty_folder();
+        let path = folder.join("song.lvld");
+        let project = ProjectFile::new(default_session());
+        project.save(&path).unwrap();
+        let loaded = ProjectFile::load(&path).unwrap();
+        assert_eq!(serde_json::to_value(&loaded).unwrap(), serde_json::to_value(&project).unwrap());
+        std::fs::remove_dir_all(folder).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saving_through_a_link_replaces_the_file_it_points_to() {
+        let folder = empty_folder();
+        let real = folder.join("real.lvld");
+        let link = folder.join("link.lvld");
+        project_titled("first").save(&real).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+
+        project_titled("second").save(&link).unwrap();
+
+        assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert_eq!(ProjectFile::load(&real).unwrap().project.title.as_deref(), Some("second"));
+        assert_eq!(files_in(&folder), ["link.lvld", "real.lvld", "real.lvld.bak"]);
+        std::fs::remove_dir_all(folder).ok();
     }
 
     #[test]
