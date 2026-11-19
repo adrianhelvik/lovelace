@@ -59,8 +59,8 @@ export default function RecoveryDialog(props: Props): JSX.Element {
             <span class="font-semibold text-(--color-text)">
               {fileName(props.draft.project_path)}
             </span>
-            . Recovering opens it as unsaved work; your last explicit save stays
-            untouched until you choose Save.
+            . Recovering opens it as unsaved work. Your saved file stays as it is
+            until you choose Save.
           </p>
 
           <div class="mt-4 rounded-lg border border-(--color-border) bg-(--color-bg)/70 px-4 py-3">
