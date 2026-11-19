@@ -119,6 +119,7 @@ pub const ACTIONS: &[&str] = &[
     "delete",
     "select-all",
     "view-mixer",
+    "view-patch",
     "view-sounds",
     "view-shortcuts",
     "view-source",
@@ -171,6 +172,7 @@ pub fn menu_spec(app_name: &str, recents: &[String], text_editing: bool) -> Vec<
         "View",
         vec![
             action("view-mixer", "Mixer", None),
+            action("view-patch", "Patch Canvas", None),
             action("view-sounds", "Sounds", None),
             action("view-source", "Source", Some("CmdOrCtrl+Shift+L")),
             Item::Separator,

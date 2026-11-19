@@ -100,8 +100,11 @@ fn stability_amplitude_consistency() {
     let samples = render(source, 8.0);
     assert_audible_no_clip(&samples, "amplitude consistency");
 
+    // The render goes on past the loop while the reverb tail rings out. The
+    // tail decays on purpose, so only the 8 s loop is measured.
+    let loop_len = ((8.0 * SR) as usize * 2).min(samples.len());
     let window = (0.5 * SR) as usize * 2; // stereo
-    let window_rms: Vec<f32> = samples
+    let window_rms: Vec<f32> = samples[..loop_len]
         .chunks(window)
         .filter(|c| c.len() == window)
         .map(|c| rms(c))

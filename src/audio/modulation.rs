@@ -52,6 +52,7 @@ impl Processor for TimelineParamProcessor {
     }
 
     fn set_param(&mut self, name: &str, value: f32) { self.inner.set_param(name, value); }
+    fn latency(&self, sample_rate: f64) -> usize { self.inner.latency(sample_rate) }
     fn reset(&mut self) { self.inner.reset(); }
     fn rate(&self) -> ProcessingRate { self.inner.rate() }
     fn debug_name(&self) -> &'static str { self.inner.debug_name() }
@@ -116,7 +117,8 @@ impl Processor for ModulatedProcessor {
         // The inner processor runs once per block, so apply each modulated
         // parameter once using the most recent modulation sample in this block.
         if let Some(mod_sources) = ctx.mod_sources {
-            let sample_idx = output.len().saturating_sub(1);
+            // Modulation buffers hold one value per frame.
+            let sample_idx = (output.len() / ctx.channels.max(1)).saturating_sub(1);
             for (param_name, mod_param) in &self.param_mods {
                 if let Some(mod_buffer) = mod_sources.get(&mod_param.source) {
                     let mod_value = mod_buffer.get(sample_idx).copied().unwrap_or(0.0) as f64;
@@ -141,6 +143,10 @@ impl Processor for ModulatedProcessor {
 
     fn reset(&mut self) {
         self.inner.reset();
+    }
+
+    fn latency(&self, sample_rate: f64) -> usize {
+        self.inner.latency(sample_rate)
     }
 
     fn rate(&self) -> ProcessingRate {
@@ -220,7 +226,9 @@ impl Processor for GraphParamModulator {
             if let Some(mod_source) = self.mod_source.as_mut() {
                 // Voice-pool path: mod signal comes from the embedded source;
                 // all of `inputs` are audio inputs (no mod channel in the slice).
-                self.mod_buffer.resize(ctx.block_size.max(1), 0.0);
+                // The source writes interleaved frames, so the buffer holds
+                // every channel of the block.
+                self.mod_buffer.resize(ctx.block_size.max(1) * ctx.channels.max(1), 0.0);
                 mod_source.process(ctx, &[], &mut self.mod_buffer);
                 let sample = self.mod_buffer.first().copied().unwrap_or(0.0) as f64;
                 (sample, inputs)
@@ -262,6 +270,10 @@ impl Processor for GraphParamModulator {
 
     fn rate(&self) -> ProcessingRate {
         self.inner.rate()
+    }
+
+    fn latency(&self, sample_rate: f64) -> usize {
+        self.inner.latency(sample_rate)
     }
 
     fn debug_name(&self) -> &'static str {

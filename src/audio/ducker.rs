@@ -190,9 +190,9 @@ impl Processor for Ducker {
 /// Applies the per-frame gain envelope computed by the L-channel [`Ducker`] to
 /// the R channel of a bus.
 ///
-/// Lives in `AudioEngine::bus_fx_right` and is invoked immediately after
-/// `graph.process()`, so the shared `envelope` buffer is guaranteed to contain
-/// the current block's L-channel gains when `process` runs here.
+/// Sits in the graph on the bus's right output, with a dependency edge from the
+/// ducker, so the shared `envelope` buffer holds the current block's L-channel
+/// gains when `process` runs here.
 ///
 /// This gives true stereo ducking without a second trigger connection: the
 /// R channel gain mirrors the L channel's envelope follower exactly.  For
@@ -206,7 +206,7 @@ pub struct DuckerSlave {
 
 impl Processor for DuckerSlave {
     fn process(&mut self, _ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
-        // apply_master_effects runs with channels = 1 so every index is a frame.
+        // The graph runs with one channel, so every index is a frame.
         let gains = match self.envelope.lock() {
             Ok(g) => g.clone(),
             Err(_) => {

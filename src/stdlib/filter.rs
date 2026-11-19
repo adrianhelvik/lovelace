@@ -23,6 +23,62 @@ fn key_tracked_freq(base_freq: f64, note: f64, amount: f64, root_note: f64) -> f
     (base_freq * 2.0_f64.powf((note - root_note) * amount / 12.0)).clamp(20.0, 20000.0)
 }
 
+/// Number of channels that get their own filter state. Channel 0 is left and
+/// channel 1 is right. Any further channel receives the mean of the two.
+const FILTER_CHANNELS: usize = 2;
+
+/// Reads one input sample as `f64`. A missing input or a short buffer reads as
+/// silence.
+#[inline]
+fn input_sample(input: &[f32], idx: usize) -> f64 {
+    input.get(idx).copied().unwrap_or(0.0) as f64
+}
+
+/// Writes the mean of channels 0 and 1 to every channel after them in one
+/// frame. A frame with two channels or fewer is left as is.
+#[inline]
+fn fill_extra_channels(frame: &mut [f32]) {
+    if frame.len() > FILTER_CHANNELS {
+        let mean = (frame[0] + frame[1]) * 0.5;
+        for sample in &mut frame[FILTER_CHANNELS..] {
+            *sample = mean;
+        }
+    }
+}
+
+/// Averages the channels of one frame of a control signal, such as a cutoff
+/// modulation input.
+#[inline]
+fn control_value(signal: &[f32], base: usize, channels: usize) -> f64 {
+    let mut sum = 0.0_f64;
+    for ch in 0..channels {
+        sum += signal.get(base + ch).copied().unwrap_or(0.0) as f64;
+    }
+    sum / channels as f64
+}
+
+/// Memory of one channel of a direct-form-I biquad: the last two inputs and
+/// the last two outputs.
+#[derive(Debug, Clone, Copy, Default)]
+struct BiquadState {
+    x1: f64,
+    x2: f64,
+    y1: f64,
+    y2: f64,
+}
+
+impl BiquadState {
+    #[inline]
+    fn process(&mut self, x: f64, a0: f64, a1: f64, a2: f64, b1: f64, b2: f64) -> f64 {
+        let y = a0 * x + a1 * self.x1 + a2 * self.x2 - b1 * self.y1 - b2 * self.y2;
+        self.x2 = self.x1;
+        self.x1 = x;
+        self.y2 = self.y1;
+        self.y1 = y;
+        y
+    }
+}
+
 /// Filter mode for SVF.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FilterMode {
@@ -60,11 +116,8 @@ pub struct Lpf {
     keytrack: f64,
     root_note: f64,
     note: f64,
-    // State variables
-    x1: f64,
-    x2: f64,
-    y1: f64,
-    y2: f64,
+    /// Filter memory, one per channel.
+    state: [BiquadState; FILTER_CHANNELS],
     // Coefficients
     a0: f64,
     a1: f64,
@@ -98,10 +151,7 @@ impl Lpf {
             keytrack: 0.0,
             root_note: 60.0,
             note: 60.0,
-            x1: 0.0,
-            x2: 0.0,
-            y1: 0.0,
-            y2: 0.0,
+            state: [BiquadState::default(); FILTER_CHANNELS],
             a0: 0.0,
             a1: 0.0,
             a2: 0.0,
@@ -186,9 +236,12 @@ impl Processor for Lpf {
             self.needs_update = true;
         }
 
-        // Process embedded modulation source (voice pool path)
+        let channels = ctx.channels.max(1);
+
+        // Process embedded modulation source (voice pool path). It writes
+        // interleaved frames like any other processor.
         if self.mod_source.is_some() && self.mod_depth != 0.0 {
-            self.mod_buffer.resize(ctx.block_size, 0.0);
+            self.mod_buffer.resize(ctx.block_size * channels, 0.0);
             self.mod_source.as_mut().unwrap().process(ctx, &[], &mut self.mod_buffer);
         }
 
@@ -210,47 +263,27 @@ impl Processor for Lpf {
             self.update_coefficients();
         }
 
-        let channels = ctx.channels.max(1);
+        let filtered = channels.min(FILTER_CHANNELS);
         let frames = output.len() / channels;
         for frame_idx in 0..frames {
             let base = frame_idx * channels;
+            // One cutoff per frame, shared by every channel.
             if has_modulation {
                 let mod_val = if let Some(gm) = graph_mod {
-                    let mut sum = 0.0_f64;
-                    for ch in 0..channels {
-                        sum += gm.get(base + ch).copied().unwrap_or(0.0) as f64;
-                    }
-                    sum / channels as f64
+                    control_value(gm, base, channels)
                 } else {
-                    self.mod_buffer.get(frame_idx).copied().unwrap_or(0.0) as f64
+                    self.mod_buffer.get(base).copied().unwrap_or(0.0) as f64
                 };
                 let modulated_freq = self.freq + mod_val * self.mod_depth;
                 self.update_coefficients_for_freq(modulated_freq);
             }
 
-            // Downmix input to mono for per-frame filter state.
-            let x = if input.is_empty() {
-                0.0_f64
-            } else {
-                let mut sum = 0.0_f64;
-                for ch in 0..channels {
-                    sum += input.get(base + ch).copied().unwrap_or(0.0) as f64;
-                }
-                sum / channels as f64
-            };
-
-            let y = self.a0 * x + self.a1 * self.x1 + self.a2 * self.x2
-                - self.b1 * self.y1 - self.b2 * self.y2;
-
-            self.x2 = self.x1;
-            self.x1 = x;
-            self.y2 = self.y1;
-            self.y1 = y;
-
-            let wet = y as f32;
-            for ch in 0..channels {
-                output[base + ch] = wet;
+            for ch in 0..filtered {
+                let x = input_sample(input, base + ch);
+                let y = self.state[ch].process(x, self.a0, self.a1, self.a2, self.b1, self.b2);
+                output[base + ch] = y as f32;
             }
+            fill_extra_channels(&mut output[base..base + channels]);
         }
     }
 
@@ -294,10 +327,7 @@ impl Processor for Lpf {
     }
 
     fn reset(&mut self) {
-        self.x1 = 0.0;
-        self.x2 = 0.0;
-        self.y1 = 0.0;
-        self.y2 = 0.0;
+        self.state = [BiquadState::default(); FILTER_CHANNELS];
     }
 
     fn debug_name(&self) -> &'static str {
@@ -331,11 +361,8 @@ pub struct Hpf {
     root_note: f64,
     note: f64,
     resonance: f64,
-    // State variables
-    x1: f64,
-    x2: f64,
-    y1: f64,
-    y2: f64,
+    /// Filter memory, one per channel.
+    state: [BiquadState; FILTER_CHANNELS],
     // Coefficients
     a0: f64,
     a1: f64,
@@ -355,10 +382,7 @@ impl Hpf {
             root_note: 60.0,
             note: 60.0,
             resonance: resonance.clamp(0.0, 1.0),
-            x1: 0.0,
-            x2: 0.0,
-            y1: 0.0,
-            y2: 0.0,
+            state: [BiquadState::default(); FILTER_CHANNELS],
             a0: 0.0,
             a1: 0.0,
             a2: 0.0,
@@ -412,32 +436,17 @@ impl Processor for Hpf {
 
         let input = inputs.first().map(|i| *i).unwrap_or(&[]);
         let channels = ctx.channels.max(1);
+        let filtered = channels.min(FILTER_CHANNELS);
         let frames = output.len() / channels;
 
         for frame_idx in 0..frames {
             let base = frame_idx * channels;
-            let x = if input.is_empty() {
-                0.0_f64
-            } else {
-                let mut sum = 0.0_f64;
-                for ch in 0..channels {
-                    sum += input.get(base + ch).copied().unwrap_or(0.0) as f64;
-                }
-                sum / channels as f64
-            };
-
-            let y = self.a0 * x + self.a1 * self.x1 + self.a2 * self.x2
-                - self.b1 * self.y1 - self.b2 * self.y2;
-
-            self.x2 = self.x1;
-            self.x1 = x;
-            self.y2 = self.y1;
-            self.y1 = y;
-
-            let wet = y as f32;
-            for ch in 0..channels {
-                output[base + ch] = wet;
+            for ch in 0..filtered {
+                let x = input_sample(input, base + ch);
+                let y = self.state[ch].process(x, self.a0, self.a1, self.a2, self.b1, self.b2);
+                output[base + ch] = y as f32;
             }
+            fill_extra_channels(&mut output[base..base + channels]);
         }
     }
 
@@ -460,10 +469,7 @@ impl Processor for Hpf {
     }
 
     fn reset(&mut self) {
-        self.x1 = 0.0;
-        self.x2 = 0.0;
-        self.y1 = 0.0;
-        self.y2 = 0.0;
+        self.state = [BiquadState::default(); FILTER_CHANNELS];
     }
 
     fn debug_name(&self) -> &'static str {
@@ -484,11 +490,8 @@ pub struct Bpf {
     root_note: f64,
     note: f64,
     q: f64,
-    // State variables
-    x1: f64,
-    x2: f64,
-    y1: f64,
-    y2: f64,
+    /// Filter memory, one per channel.
+    state: [BiquadState; FILTER_CHANNELS],
     // Coefficients
     a0: f64,
     a1: f64,
@@ -508,10 +511,7 @@ impl Bpf {
             root_note: 60.0,
             note: 60.0,
             q: q.max(0.1),
-            x1: 0.0,
-            x2: 0.0,
-            y1: 0.0,
-            y2: 0.0,
+            state: [BiquadState::default(); FILTER_CHANNELS],
             a0: 0.0,
             a1: 0.0,
             a2: 0.0,
@@ -564,32 +564,17 @@ impl Processor for Bpf {
 
         let input = inputs.first().map(|i| *i).unwrap_or(&[]);
         let channels = ctx.channels.max(1);
+        let filtered = channels.min(FILTER_CHANNELS);
         let frames = output.len() / channels;
 
         for frame_idx in 0..frames {
             let base = frame_idx * channels;
-            let x = if input.is_empty() {
-                0.0_f64
-            } else {
-                let mut sum = 0.0_f64;
-                for ch in 0..channels {
-                    sum += input.get(base + ch).copied().unwrap_or(0.0) as f64;
-                }
-                sum / channels as f64
-            };
-
-            let y = self.a0 * x + self.a1 * self.x1 + self.a2 * self.x2
-                - self.b1 * self.y1 - self.b2 * self.y2;
-
-            self.x2 = self.x1;
-            self.x1 = x;
-            self.y2 = self.y1;
-            self.y1 = y;
-
-            let wet = y as f32;
-            for ch in 0..channels {
-                output[base + ch] = wet;
+            for ch in 0..filtered {
+                let x = input_sample(input, base + ch);
+                let y = self.state[ch].process(x, self.a0, self.a1, self.a2, self.b1, self.b2);
+                output[base + ch] = y as f32;
             }
+            fill_extra_channels(&mut output[base..base + channels]);
         }
     }
 
@@ -612,10 +597,7 @@ impl Processor for Bpf {
     }
 
     fn reset(&mut self) {
-        self.x1 = 0.0;
-        self.x2 = 0.0;
-        self.y1 = 0.0;
-        self.y2 = 0.0;
+        self.state = [BiquadState::default(); FILTER_CHANNELS];
     }
 
     fn debug_name(&self) -> &'static str {
@@ -630,14 +612,17 @@ impl Processor for Bpf {
 
 /// Comb filter (short feedback delay).
 pub struct CombFilter {
-    buffer: Vec<f32>,
+    /// Delay line, one per channel. Every line has the same length.
+    buffers: [Vec<f32>; FILTER_CHANNELS],
+    /// Write position, shared by every delay line.
     write_pos: usize,
     delay_samples: usize,
     delay_time: f64, // seconds
     feedback: f64,   // -0.99..0.99
     damping: f64,    // 0..1 (high values are darker)
     mix: f64,
-    feedback_state: f32,
+    /// Damping filter memory, one per channel.
+    feedback_state: [f32; FILTER_CHANNELS],
     sample_rate: f64,
 }
 
@@ -649,14 +634,14 @@ impl CombFilter {
         let max_samples = Self::max_delay_samples(sample_rate).max(2);
         let delay_samples = Self::clamp_delay_samples(delay_time, sample_rate, max_samples);
         Self {
-            buffer: vec![0.0; max_samples],
+            buffers: std::array::from_fn(|_| vec![0.0; max_samples]),
             write_pos: 0,
             delay_samples,
             delay_time: delay_time.clamp(0.001, Self::MAX_DELAY_SECONDS),
             feedback: feedback.clamp(-0.99, 0.99),
             damping: damping.clamp(0.0, 1.0),
             mix: mix.clamp(0.0, 1.0),
-            feedback_state: 0.0,
+            feedback_state: [0.0; FILTER_CHANNELS],
             sample_rate,
         }
     }
@@ -673,8 +658,8 @@ impl CombFilter {
 
     fn rebuild_buffer_for_sample_rate(&mut self, sample_rate: f64) {
         let new_len = Self::max_delay_samples(sample_rate).max(2);
-        if self.buffer.len() != new_len {
-            self.buffer = vec![0.0; new_len];
+        if self.buffers[0].len() != new_len {
+            self.buffers = std::array::from_fn(|_| vec![0.0; new_len]);
             self.write_pos = 0;
         } else if self.write_pos >= new_len {
             self.write_pos = 0;
@@ -685,7 +670,7 @@ impl CombFilter {
         self.delay_samples = Self::clamp_delay_samples(
             self.delay_time,
             self.sample_rate,
-            self.buffer.len(),
+            self.buffers[0].len(),
         );
     }
 }
@@ -700,37 +685,32 @@ impl Processor for CombFilter {
 
         let input = inputs.first().map(|i| *i).unwrap_or(&[]);
         let channels = ctx.channels.max(1);
+        let filtered_channels = channels.min(FILTER_CHANNELS);
         let frames = output.len() / channels;
+        let len = self.buffers[0].len();
 
         for frame_idx in 0..frames {
             let base = frame_idx * channels;
-            // Downmix input to mono
-            let dry = if input.is_empty() {
-                0.0_f32
-            } else {
-                let mut sum = 0.0_f32;
-                for ch in 0..channels {
-                    sum += input.get(base + ch).copied().unwrap_or(0.0);
-                }
-                sum / channels as f32
-            };
-
             let read_pos = if self.write_pos >= self.delay_samples {
                 self.write_pos - self.delay_samples
             } else {
-                self.buffer.len() - self.delay_samples + self.write_pos
+                len - self.delay_samples + self.write_pos
             };
-            let delayed = self.buffer[read_pos];
-            let filtered = delayed * (1.0 - self.damping as f32) + self.feedback_state * self.damping as f32;
-            self.feedback_state = filtered;
 
-            self.buffer[self.write_pos] = dry + filtered * self.feedback as f32;
-            self.write_pos = (self.write_pos + 1) % self.buffer.len();
+            for ch in 0..filtered_channels {
+                let dry = input.get(base + ch).copied().unwrap_or(0.0);
+                let buffer = &mut self.buffers[ch];
+                let delayed = buffer[read_pos];
+                let filtered = delayed * (1.0 - self.damping as f32)
+                    + self.feedback_state[ch] * self.damping as f32;
+                self.feedback_state[ch] = filtered;
+                buffer[self.write_pos] = dry + filtered * self.feedback as f32;
 
-            let wet = dry * (1.0 - self.mix as f32) + delayed * self.mix as f32;
-            for ch in 0..channels {
-                output[base + ch] = wet;
+                output[base + ch] = dry * (1.0 - self.mix as f32) + delayed * self.mix as f32;
             }
+            fill_extra_channels(&mut output[base..base + channels]);
+
+            self.write_pos = (self.write_pos + 1) % len;
         }
     }
 
@@ -748,9 +728,11 @@ impl Processor for CombFilter {
     }
 
     fn reset(&mut self) {
-        self.buffer.fill(0.0);
+        for buffer in &mut self.buffers {
+            buffer.fill(0.0);
+        }
         self.write_pos = 0;
-        self.feedback_state = 0.0;
+        self.feedback_state = [0.0; FILTER_CHANNELS];
     }
 
     fn debug_name(&self) -> &'static str {
@@ -772,9 +754,8 @@ pub struct Svf {
     freq: f64,
     resonance: f64,
     mode: FilterMode,
-    // State variables
-    ic1eq: f64,
-    ic2eq: f64,
+    /// Integrator memory `[ic1eq, ic2eq]`, one pair per channel.
+    state: [[f64; 2]; FILTER_CHANNELS],
     sample_rate: f64,
 }
 
@@ -784,8 +765,7 @@ impl Svf {
             freq,
             resonance: resonance.clamp(0.0, 1.0),
             mode,
-            ic1eq: 0.0,
-            ic2eq: 0.0,
+            state: [[0.0; 2]; FILTER_CHANNELS],
             sample_rate: 44100.0,
         }
     }
@@ -820,38 +800,31 @@ impl Processor for Svf {
 
         let input = inputs.first().map(|i| *i).unwrap_or(&[]);
         let channels = ctx.channels.max(1);
+        let filtered = channels.min(FILTER_CHANNELS);
         let frames = output.len() / channels;
 
         for frame_idx in 0..frames {
             let base = frame_idx * channels;
-            let v0 = if input.is_empty() {
-                0.0_f64
-            } else {
-                let mut sum = 0.0_f64;
-                for ch in 0..channels {
-                    sum += input.get(base + ch).copied().unwrap_or(0.0) as f64;
-                }
-                sum / channels as f64
-            };
+            for ch in 0..filtered {
+                let v0 = input_sample(input, base + ch);
+                let [ic1eq, ic2eq] = &mut self.state[ch];
 
-            let v3 = v0 - self.ic2eq;
-            let v1 = a1 * self.ic1eq + a2 * v3;
-            let v2 = self.ic2eq + a2 * self.ic1eq + a3 * v3;
+                let v3 = v0 - *ic2eq;
+                let v1 = a1 * *ic1eq + a2 * v3;
+                let v2 = *ic2eq + a2 * *ic1eq + a3 * v3;
 
-            self.ic1eq = 2.0 * v1 - self.ic1eq;
-            self.ic2eq = 2.0 * v2 - self.ic2eq;
+                *ic1eq = 2.0 * v1 - *ic1eq;
+                *ic2eq = 2.0 * v2 - *ic2eq;
 
-            let out = match self.mode {
-                FilterMode::Lowpass => v2,
-                FilterMode::Highpass => v0 - k * v1 - v2,
-                FilterMode::Bandpass => v1,
-                FilterMode::Notch => v0 - k * v1,
-            };
-
-            let wet = out as f32;
-            for ch in 0..channels {
-                output[base + ch] = wet;
+                let out = match self.mode {
+                    FilterMode::Lowpass => v2,
+                    FilterMode::Highpass => v0 - k * v1 - v2,
+                    FilterMode::Bandpass => v1,
+                    FilterMode::Notch => v0 - k * v1,
+                };
+                output[base + ch] = out as f32;
             }
+            fill_extra_channels(&mut output[base..base + channels]);
         }
     }
 
@@ -876,8 +849,7 @@ impl Processor for Svf {
     }
 
     fn reset(&mut self) {
-        self.ic1eq = 0.0;
-        self.ic2eq = 0.0;
+        self.state = [[0.0; 2]; FILTER_CHANNELS];
     }
 
     fn debug_name(&self) -> &'static str {
@@ -908,10 +880,10 @@ pub struct LadderFilter {
     drive: f64,
     /// Modulation depth for cutoff.
     mod_depth: f64,
-    /// 4 filter stages state variables.
-    stage: [f64; 4],
-    /// Delayed samples for feedback compensation.
-    delay: [f64; 4],
+    /// 4 filter stages state variables, one set per channel.
+    stage: [[f64; 4]; FILTER_CHANNELS],
+    /// Delayed samples for feedback compensation, one set per channel.
+    delay: [[f64; 4]; FILTER_CHANNELS],
     /// Last frequency for coefficient caching.
     last_freq: f64,
     /// Cached filter coefficient.
@@ -940,8 +912,8 @@ impl LadderFilter {
             resonance: resonance.clamp(0.0, 1.25),
             drive: 0.0,
             mod_depth: 0.0,
-            stage: [0.0; 4],
-            delay: [0.0; 4],
+            stage: [[0.0; 4]; FILTER_CHANNELS],
+            delay: [[0.0; 4]; FILTER_CHANNELS],
             last_freq: 0.0,
             g: 0.0,
             sample_rate: 44100.0,
@@ -1003,9 +975,12 @@ impl Processor for LadderFilter {
             self.last_freq = 0.0; // Force coefficient recalculation
         }
 
-        // Process embedded modulation source (voice pool path)
+        let channels = ctx.channels.max(1);
+
+        // Process embedded modulation source (voice pool path). It writes
+        // interleaved frames like any other processor.
         if self.mod_source.is_some() && self.mod_depth != 0.0 {
-            self.mod_buffer.resize(ctx.block_size, 0.0);
+            self.mod_buffer.resize(ctx.block_size * channels, 0.0);
             self.mod_source.as_mut().unwrap().process(ctx, &[], &mut self.mod_buffer);
         }
 
@@ -1027,69 +1002,59 @@ impl Processor for LadderFilter {
         // 4.0 is the theoretical maximum for Moog ladder, but we allow >1.0 for self-oscillation
         let k = self.resonance * 4.0;
 
-        let channels = ctx.channels.max(1);
+        let filtered = channels.min(FILTER_CHANNELS);
         let frames = output.len() / channels;
 
         for frame_idx in 0..frames {
             let base = frame_idx * channels;
-            // Apply cutoff modulation if present
+            // Apply cutoff modulation if present. One cutoff per frame, shared
+            // by every channel.
             if has_modulation {
                 let mod_val = if let Some(gm) = graph_mod {
-                    let mut sum = 0.0_f64;
-                    for ch in 0..channels {
-                        sum += gm.get(base + ch).copied().unwrap_or(0.0) as f64;
-                    }
-                    sum / channels as f64
+                    control_value(gm, base, channels)
                 } else {
-                    self.mod_buffer.get(frame_idx).copied().unwrap_or(0.0) as f64
+                    self.mod_buffer.get(base).copied().unwrap_or(0.0) as f64
                 };
                 let modulated_freq = self.freq + mod_val * self.mod_depth;
                 self.update_coefficients(modulated_freq);
             }
 
-            // Downmix input to mono for the shared filter state
-            let x = if input.is_empty() {
-                0.0_f64
-            } else {
-                let mut sum = 0.0_f64;
-                for ch in 0..channels {
-                    sum += input.get(base + ch).copied().unwrap_or(0.0) as f64;
-                }
-                sum / channels as f64
-            };
-
-            let driven = if self.drive > 0.0 {
-                Self::fast_tanh(x * (1.0 + self.drive * 4.0))
-            } else {
-                x
-            };
-
-            let feedback = self.delay[3];
-            let input_stage = driven - k * feedback;
             let g = self.g;
             let g1 = g / (1.0 + g);
 
-            let v1 = g1 * (Self::fast_tanh(input_stage) - self.delay[0]);
-            self.stage[0] = v1 + self.delay[0];
-            self.delay[0] = self.stage[0] + v1;
+            for ch in 0..filtered {
+                let x = input_sample(input, base + ch);
+                let driven = if self.drive > 0.0 {
+                    Self::fast_tanh(x * (1.0 + self.drive * 4.0))
+                } else {
+                    x
+                };
 
-            let v2 = g1 * (Self::fast_tanh(self.stage[0]) - self.delay[1]);
-            self.stage[1] = v2 + self.delay[1];
-            self.delay[1] = self.stage[1] + v2;
+                let stage = &mut self.stage[ch];
+                let delay = &mut self.delay[ch];
 
-            let v3 = g1 * (Self::fast_tanh(self.stage[1]) - self.delay[2]);
-            self.stage[2] = v3 + self.delay[2];
-            self.delay[2] = self.stage[2] + v3;
+                let feedback = delay[3];
+                let input_stage = driven - k * feedback;
 
-            let v4 = g1 * (Self::fast_tanh(self.stage[2]) - self.delay[3]);
-            self.stage[3] = v4 + self.delay[3];
-            self.delay[3] = self.stage[3] + v4;
+                let v1 = g1 * (Self::fast_tanh(input_stage) - delay[0]);
+                stage[0] = v1 + delay[0];
+                delay[0] = stage[0] + v1;
 
-            let out = self.stage[3];
-            let wet = Self::fast_tanh(out) as f32;
-            for ch in 0..channels {
-                output[base + ch] = wet;
+                let v2 = g1 * (Self::fast_tanh(stage[0]) - delay[1]);
+                stage[1] = v2 + delay[1];
+                delay[1] = stage[1] + v2;
+
+                let v3 = g1 * (Self::fast_tanh(stage[1]) - delay[2]);
+                stage[2] = v3 + delay[2];
+                delay[2] = stage[2] + v3;
+
+                let v4 = g1 * (Self::fast_tanh(stage[2]) - delay[3]);
+                stage[3] = v4 + delay[3];
+                delay[3] = stage[3] + v4;
+
+                output[base + ch] = Self::fast_tanh(stage[3]) as f32;
             }
+            fill_extra_channels(&mut output[base..base + channels]);
         }
     }
 
@@ -1117,8 +1082,8 @@ impl Processor for LadderFilter {
     }
 
     fn reset(&mut self) {
-        self.stage = [0.0; 4];
-        self.delay = [0.0; 4];
+        self.stage = [[0.0; 4]; FILTER_CHANNELS];
+        self.delay = [[0.0; 4]; FILTER_CHANNELS];
     }
 
     fn debug_name(&self) -> &'static str {
@@ -1162,8 +1127,8 @@ const VOWEL_TABLE: [VowelFormant; 5] = [
 pub struct FormantFilter {
     /// Biquad coefficients per formant band [b0, b1, b2, a1, a2].
     bands: [[f64; 5]; 3],
-    /// Biquad state per band (transposed direct form II).
-    states: [[f64; 2]; 3],
+    /// Biquad state per band (transposed direct form II), one set per channel.
+    states: [[[f64; 2]; 3]; FILTER_CHANNELS],
     /// Per-band interpolated gain.
     gains: [f64; 3],
     /// Current morph position 0.0–1.0.
@@ -1188,7 +1153,7 @@ impl FormantFilter {
     pub fn new(morph: f64, mod_depth: f64) -> Self {
         let mut filter = Self {
             bands: [[0.0; 5]; 3],
-            states: [[0.0; 2]; 3],
+            states: [[[0.0; 2]; 3]; FILTER_CHANNELS],
             gains: [1.0, 0.5, 0.25],
             morph: morph.clamp(0.0, 1.0),
             mod_depth,
@@ -1256,9 +1221,12 @@ impl Processor for FormantFilter {
             self.last_morph = -1.0; // Force recalculation
         }
 
-        // Process embedded modulation source
+        let channels = ctx.channels.max(1);
+
+        // Process embedded modulation source. It writes interleaved frames
+        // like any other processor.
         if self.mod_source.is_some() && self.mod_depth != 0.0 {
-            self.mod_buffer.resize(ctx.block_size, 0.0);
+            self.mod_buffer.resize(ctx.block_size * channels, 0.0);
             self.mod_source.as_mut().unwrap().process(ctx, &[], &mut self.mod_buffer);
         }
 
@@ -1275,46 +1243,33 @@ impl Processor for FormantFilter {
             self.update_coefficients(self.morph);
         }
 
-        let channels = ctx.channels.max(1);
+        let filtered = channels.min(FILTER_CHANNELS);
         let frames = output.len() / channels;
 
         for frame_idx in 0..frames {
             let base = frame_idx * channels;
+            // One vowel position per frame, shared by every channel.
             if has_modulation {
                 let mod_val = if let Some(gm) = graph_mod {
-                    let mut s = 0.0_f64;
-                    for ch in 0..channels {
-                        s += gm.get(base + ch).copied().unwrap_or(0.0) as f64;
-                    }
-                    s / channels as f64
+                    control_value(gm, base, channels)
                 } else {
-                    self.mod_buffer.get(frame_idx).copied().unwrap_or(0.0) as f64
+                    self.mod_buffer.get(base).copied().unwrap_or(0.0) as f64
                 };
                 let effective_morph = (self.morph + mod_val * self.mod_depth).clamp(0.0, 1.0);
                 self.update_coefficients(effective_morph);
             }
 
-            let x = if input.is_empty() {
-                0.0_f64
-            } else {
-                let mut s = 0.0_f64;
-                for ch in 0..channels {
-                    s += input.get(base + ch).copied().unwrap_or(0.0) as f64;
+            for ch in 0..filtered {
+                let x = input_sample(input, base + ch);
+                let mut sum = 0.0;
+                for band in 0..3 {
+                    let coeffs = &self.bands[band];
+                    let y = Self::process_biquad(x, &mut self.states[ch][band], coeffs);
+                    sum += y * self.gains[band];
                 }
-                s / channels as f64
-            };
-
-            let mut sum = 0.0;
-            for band in 0..3 {
-                let coeffs = &self.bands[band];
-                let y = Self::process_biquad(x, &mut self.states[band], coeffs);
-                sum += y * self.gains[band];
+                output[base + ch] = sum as f32;
             }
-
-            let wet = sum as f32;
-            for ch in 0..channels {
-                output[base + ch] = wet;
-            }
+            fill_extra_channels(&mut output[base..base + channels]);
         }
     }
 
@@ -1332,7 +1287,7 @@ impl Processor for FormantFilter {
     }
 
     fn reset(&mut self) {
-        self.states = [[0.0; 2]; 3];
+        self.states = [[[0.0; 2]; 3]; FILTER_CHANNELS];
     }
 
     fn debug_name(&self) -> &'static str {
@@ -1782,5 +1737,255 @@ mod tests {
             .map(|(a, b)| (a - b).abs())
             .sum();
         assert!(diff > 0.01, "cloned formant filter should preserve mod_source, diff={}", diff);
+    }
+
+    // ---- Per-channel filter state ----
+
+    const STEREO_BLOCK: usize = 256;
+    const STEREO_BLOCKS: usize = 4;
+
+    fn make_ctx_with_channels(channels: usize) -> ProcessContext<'static> {
+        let mut ctx = make_ctx(44100.0, STEREO_BLOCK);
+        ctx.channels = channels;
+        ctx
+    }
+
+    /// Deterministic white noise in -1..1 from a 32-bit LCG.
+    fn noise(seed: u32, len: usize) -> Vec<f32> {
+        let mut state = seed;
+        (0..len)
+            .map(|_| {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (state >> 8) as f32 / (1u32 << 23) as f32 - 1.0
+            })
+            .collect()
+    }
+
+    fn interleave(left: &[f32], right: &[f32]) -> Vec<f32> {
+        left.iter().zip(right).flat_map(|(l, r)| [*l, *r]).collect()
+    }
+
+    fn channel(interleaved: &[f32], ch: usize) -> Vec<f32> {
+        interleaved.iter().skip(ch).step_by(2).copied().collect()
+    }
+
+    /// Runs `input` through `filter` block by block and returns the output.
+    fn run(filter: &mut dyn Processor, channels: usize, input: &[f32]) -> Vec<f32> {
+        let ctx = make_ctx_with_channels(channels);
+        let block_len = STEREO_BLOCK * channels;
+        let mut output = vec![0.0f32; input.len()];
+        for (inp, out) in input.chunks(block_len).zip(output.chunks_mut(block_len)) {
+            filter.process(&ctx, &[inp], out);
+        }
+        output
+    }
+
+    fn max_diff(a: &[f32], b: &[f32]) -> f32 {
+        assert_eq!(a.len(), b.len());
+        a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0, f32::max)
+    }
+
+    /// With different signals on left and right, each output channel must
+    /// equal what a fresh filter produces from that channel alone in mono.
+    fn assert_channels_filter_independently(label: &str, make: impl Fn() -> Box<dyn Processor>) {
+        let frames = STEREO_BLOCK * STEREO_BLOCKS;
+        let left = noise(1, frames);
+        let right = noise(2, frames);
+
+        let mut stereo = make();
+        let out = run(stereo.as_mut(), 2, &interleave(&left, &right));
+
+        let mut mono_left = make();
+        let mut mono_right = make();
+        let expected_left = run(mono_left.as_mut(), 1, &left);
+        let expected_right = run(mono_right.as_mut(), 1, &right);
+
+        let diff_left = max_diff(&channel(&out, 0), &expected_left);
+        let diff_right = max_diff(&channel(&out, 1), &expected_right);
+        assert!(
+            diff_left < 1e-6 && diff_right < 1e-6,
+            "{label}: each stereo channel must match its own mono run: left diff={diff_left}, right diff={diff_right}",
+        );
+    }
+
+    /// With the same signal on both channels, each output channel must equal
+    /// the mono output exactly.
+    fn assert_same_signal_matches_mono(label: &str, make: impl Fn() -> Box<dyn Processor>) {
+        let frames = STEREO_BLOCK * STEREO_BLOCKS;
+        let signal = noise(3, frames);
+
+        let mut stereo = make();
+        let out = run(stereo.as_mut(), 2, &interleave(&signal, &signal));
+
+        let mut mono = make();
+        let expected = run(mono.as_mut(), 1, &signal);
+
+        assert_eq!(channel(&out, 0), expected, "{label}: left channel must equal the mono output");
+        assert_eq!(channel(&out, 1), expected, "{label}: right channel must equal the mono output");
+    }
+
+    fn lpf() -> Box<dyn Processor> { Box::new(Lpf::new(1200.0, 0.6)) }
+    fn hpf() -> Box<dyn Processor> { Box::new(Hpf::new(800.0, 0.4)) }
+    fn bpf() -> Box<dyn Processor> { Box::new(Bpf::new(1000.0, 2.0)) }
+    fn comb() -> Box<dyn Processor> { Box::new(CombFilter::new(0.003, 0.6, 0.3, 0.5)) }
+    fn ladder() -> Box<dyn Processor> { Box::new(LadderFilter::new(900.0, 0.7).with_drive(0.3)) }
+    fn formant() -> Box<dyn Processor> { Box::new(FormantFilter::new(0.3, 0.0)) }
+    fn svf_modes() -> [(&'static str, FilterMode); 4] {
+        [
+            ("svf lowpass", FilterMode::Lowpass),
+            ("svf highpass", FilterMode::Highpass),
+            ("svf bandpass", FilterMode::Bandpass),
+            ("svf notch", FilterMode::Notch),
+        ]
+    }
+
+    fn lfo_modulated_lpf() -> Box<dyn Processor> {
+        use crate::audio::modulation::{Lfo, LfoShape};
+        let mut filter = Lpf::new(600.0, 0.6).with_mod_depth(1500.0);
+        filter.set_mod_source(Box::new(Lfo::new(7.0, LfoShape::Sine)));
+        Box::new(filter)
+    }
+
+    fn lfo_modulated_ladder() -> Box<dyn Processor> {
+        use crate::audio::modulation::{Lfo, LfoShape};
+        let mut filter = LadderFilter::new(600.0, 0.6).with_mod_depth(1500.0);
+        filter.set_mod_source(Box::new(Lfo::new(7.0, LfoShape::Sine)));
+        Box::new(filter)
+    }
+
+    fn lfo_modulated_formant() -> Box<dyn Processor> {
+        use crate::audio::modulation::{Lfo, LfoShape};
+        let mut filter = FormantFilter::new(0.5, 0.5);
+        filter.set_mod_source(Box::new(Lfo::new(7.0, LfoShape::Sine)));
+        Box::new(filter)
+    }
+
+    #[test]
+    fn lpf_filters_left_and_right_independently() {
+        assert_channels_filter_independently("lpf", lpf);
+    }
+
+    #[test]
+    fn lpf_with_the_same_signal_on_both_channels_matches_mono() {
+        assert_same_signal_matches_mono("lpf", lpf);
+    }
+
+    #[test]
+    fn hpf_filters_left_and_right_independently() {
+        assert_channels_filter_independently("hpf", hpf);
+    }
+
+    #[test]
+    fn hpf_with_the_same_signal_on_both_channels_matches_mono() {
+        assert_same_signal_matches_mono("hpf", hpf);
+    }
+
+    #[test]
+    fn bpf_filters_left_and_right_independently() {
+        assert_channels_filter_independently("bpf", bpf);
+    }
+
+    #[test]
+    fn bpf_with_the_same_signal_on_both_channels_matches_mono() {
+        assert_same_signal_matches_mono("bpf", bpf);
+    }
+
+    #[test]
+    fn comb_filters_left_and_right_independently() {
+        assert_channels_filter_independently("comb", comb);
+    }
+
+    #[test]
+    fn comb_with_the_same_signal_on_both_channels_matches_mono() {
+        assert_same_signal_matches_mono("comb", comb);
+    }
+
+    #[test]
+    fn svf_filters_left_and_right_independently_in_every_mode() {
+        for (label, mode) in svf_modes() {
+            assert_channels_filter_independently(label, || Box::new(Svf::new(1000.0, 0.5, mode)));
+        }
+    }
+
+    #[test]
+    fn svf_with_the_same_signal_on_both_channels_matches_mono_in_every_mode() {
+        for (label, mode) in svf_modes() {
+            assert_same_signal_matches_mono(label, || Box::new(Svf::new(1000.0, 0.5, mode)));
+        }
+    }
+
+    #[test]
+    fn ladder_filters_left_and_right_independently() {
+        assert_channels_filter_independently("ladder", ladder);
+    }
+
+    #[test]
+    fn ladder_with_the_same_signal_on_both_channels_matches_mono() {
+        assert_same_signal_matches_mono("ladder", ladder);
+    }
+
+    #[test]
+    fn formant_filters_left_and_right_independently() {
+        assert_channels_filter_independently("formant", formant);
+    }
+
+    #[test]
+    fn formant_with_the_same_signal_on_both_channels_matches_mono() {
+        assert_same_signal_matches_mono("formant", formant);
+    }
+
+    #[test]
+    fn lfo_modulated_filters_sweep_the_same_in_stereo_and_mono() {
+        assert_same_signal_matches_mono("lfo lpf", lfo_modulated_lpf);
+        assert_same_signal_matches_mono("lfo ladder", lfo_modulated_ladder);
+        assert_same_signal_matches_mono("lfo formant", lfo_modulated_formant);
+    }
+
+    #[test]
+    fn lfo_modulated_filters_filter_left_and_right_independently() {
+        assert_channels_filter_independently("lfo lpf", lfo_modulated_lpf);
+        assert_channels_filter_independently("lfo ladder", lfo_modulated_ladder);
+        assert_channels_filter_independently("lfo formant", lfo_modulated_formant);
+    }
+
+    #[test]
+    fn channels_after_the_second_carry_the_mean_of_left_and_right() {
+        let channels = 3;
+        let frames = STEREO_BLOCK;
+        let left = noise(4, frames);
+        let right = noise(5, frames);
+        let input: Vec<f32> = left.iter().zip(&right).flat_map(|(l, r)| [*l, *r, 0.0]).collect();
+
+        let mut filter = Lpf::new(1200.0, 0.6);
+        let out = run(&mut filter, channels, &input);
+        for frame in out.chunks(channels) {
+            assert_eq!(frame[2], (frame[0] + frame[1]) * 0.5);
+        }
+
+        let mut mono_left = Lpf::new(1200.0, 0.6);
+        let expected_left = run(&mut mono_left, 1, &left);
+        let got_left: Vec<f32> = out.iter().step_by(channels).copied().collect();
+        assert!(max_diff(&got_left, &expected_left) < 1e-6);
+    }
+
+    #[test]
+    fn reset_clears_the_state_of_every_channel() {
+        let frames = STEREO_BLOCK;
+        let input = interleave(&noise(6, frames), &noise(7, frames));
+        let filters: [(&str, fn() -> Box<dyn Processor>); 6] = [
+            ("lpf", lpf), ("hpf", hpf), ("bpf", bpf),
+            ("comb", comb), ("ladder", ladder), ("formant", formant),
+        ];
+        for (label, make) in filters {
+            let mut used = make();
+            run(used.as_mut(), 2, &input);
+            used.reset();
+            let mut fresh = make();
+            assert_eq!(
+                run(used.as_mut(), 2, &input),
+                run(fresh.as_mut(), 2, &input),
+                "{label}: a reset filter must behave like a fresh one",
+            );
+        }
     }
 }

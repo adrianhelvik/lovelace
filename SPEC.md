@@ -464,6 +464,56 @@ effect name(params...) {
 }
 ```
 
+#### 4.6.1 Effects Run in Stereo
+
+Every effect chain processes stereo: the effects after a synth's `adsr` stage,
+a track's effects, a bus's effects, the master chain and a clip's track
+inserts. A wide source, such as a spread `supersaw` or notes at different pans,
+keeps its width through all of them.
+
+- Filters, EQ, delay, drive, saturate, bitcrush and the other per-sample effects
+  run the left and the right channel separately, each with its own state. A
+  mono source sounds exactly as it does through one channel.
+- `compress`, `limit`, `gate`, `transient` and `deess` measure both channels
+  together (the louder one) and apply one gain to both, so the image does not
+  move.
+- `reverb` and `chorus` give the left and the right channel different signals
+  on purpose, so even a mono source comes out wide.
+
+A plain signal expression played on its own, such as `play(saw(220) ->
+reverb(0.5))`, runs in one channel and plays the left side of its effects.
+
+#### 4.6.2 Built-in Effects
+
+`reverb(size, damping, mix)` is a feedback delay network: input diffusion, eight
+delay lines of mutually prime lengths with slow modulation, a damping filter per
+line, and decorrelated left and right outputs. `size` sets the decay time to
+-60 dB, from 0.3 s at 0.1 to 8 s at 1.0 on an exponential curve. Values above
+1.0 stay at 8 s. `damping` (0 to 1) makes high frequencies decay faster. Every
+parameter changes smoothly while the tail rings, without a click and without
+clearing the tail. `diffusion` and `predelay` are optional named parameters.
+
+`chorus(rate, depth, mix)` runs three voices per channel, with LFO phases 120°
+apart and centre delays of 17, 20 and 23 ms. `depth` is the sweep in
+milliseconds. The right channel's LFOs run a quarter cycle ahead of the left's.
+
+`limit(ceiling, release)` looks 5 ms ahead and smooths its gain over that
+window, so the output never exceeds the ceiling and a steady tone stays clean.
+The lookahead delays the signal by 5 ms (220 samples at 44.1 kHz). A render
+skips the delay of the master chain, so a rendered song stays on its timeline.
+Live playback hears the master 5 ms late. A limiter on a track or a bus makes
+that track or bus 5 ms late against the others, because nothing delays the
+rest of the mix to match.
+
+`compress(threshold, ratio, attack, release, makeup)` follows the louder
+channel with an envelope and takes the top of that envelope over the last
+12 ms as the level, so a low note does not make the gain wobble within each
+cycle. It applies a 6 dB soft knee and smooths the gain reduction in decibels
+with the attack and release times.
+
+`saturate(amount)` passes the signal unchanged at `amount` 0. Its tape mode is
+asymmetric, so a DC blocker follows it. `drive` is symmetric and adds no DC.
+
 ### 4.7 Patterns
 
 ```
@@ -517,6 +567,11 @@ piece name {
   layers...
 }
 ```
+
+A full render of a song keeps going after the song's last note while the
+output still sounds, so release and reverb tails are not cut. It ends once the
+output has stayed below -72 dBFS for 0.1 s, and at most 10 s after the last
+note. A render capped to a duration returns exactly that duration.
 
 ### 4.11 Audio Files
 
@@ -723,6 +778,8 @@ duck {
   release: 100ms
 }
 ```
+
+The duck applies one gain to both sides of the target bus.
 
 ---
 

@@ -86,7 +86,7 @@ fn test_track_pan_transform_routes_signal_left_and_right() {
 /// The sprint-591 `set_track_pan`-at-note-on shim it replaced collapsed
 /// simultaneous divergent pans to the last note's pan; that no longer happens
 /// (see `test_simultaneous_divergent_pans_do_not_collapse`). The shim survives
-/// only for bus-routed synths (mono bus feed can't carry the width) and drums.
+/// only for drums, which have no voice pool.
 #[test]
 fn test_per_note_pan_sweeps_left_to_right() {
     let source = r#"
@@ -222,9 +222,7 @@ fn side_mid_db(samples: &[f32]) -> f64 {
 }
 
 /// A supersaw pad, rendered either straight to master or routed through a bus.
-/// Sprint 593: the bus route must preserve the pool's native-stereo width
-/// (dual-inject) instead of collapsing it to mono as the pre-593 mono bus split
-/// did.
+/// The bus route must preserve the pool's native-stereo width.
 fn render_supersaw(bus_routed: bool) -> Vec<f32> {
     let bus = if bus_routed {
         "\nbus pad_bus {\n  inputs: [padtrk]\n}\n"
@@ -266,11 +264,9 @@ play(sng)
 
 #[test]
 fn bus_routed_supersaw_keeps_its_width() {
-    // The last chamber of the width hole (sprint 593): a bare spread supersaw
-    // measured −6.47 dB side/mid direct to master but −∞ dB (fully mono) once
-    // bus-routed, because the graph is mono-per-node and the bus split fed the
-    // pool's mono downmix into both L and R. The dual-inject fix must land the
-    // bus route within 1 dB of the direct measurement.
+    // A bare spread supersaw is wide direct to master. Routed to a bus, the
+    // pool's two lanes reach the bus's two sums, so the bus route must land
+    // within 1 dB of the direct measurement.
     let direct = render_supersaw(false);
     let bussed = render_supersaw(true);
 
@@ -296,9 +292,9 @@ fn bus_routed_supersaw_keeps_its_width() {
 #[test]
 fn centred_bus_routed_synth_is_level_compatible() {
     // A centred (mono) voice-pool track routed to a bus must render at the same
-    // level and stay centred (L ≈ R) — the dual-inject mid/side sum has side = 0
-    // for centred voices, so out = mid·cp·vol, byte-compatible with the pre-593
-    // mono bus split (only genuinely-wide sources gain side energy).
+    // level and stay centred (L ≈ R). The bus sends place the mid with the
+    // constant-power pan law and the side is 0 for centred voices, so only
+    // genuinely-wide sources gain side energy.
     let render = |bus_routed: bool| -> Vec<f32> {
         let bus = if bus_routed {
             "\nbus b {\n  inputs: [t]\n}\n"
@@ -363,10 +359,10 @@ play(sng)
 
 #[test]
 fn duck_scales_both_sides_without_shifting_the_image() {
-    // Sprint 593 task 2: a wide pad on a bus, ducked by a kick, must pump in
-    // LEVEL while its stereo IMAGE (side/mid) stays put — the duck is a shared
-    // per-frame gain applied identically to L (Ducker) and R (DuckerSlave), and
-    // the dual-inject feeds both bus channels, so ducking can't collapse width.
+    // A wide pad on a bus, ducked by a kick, must pump in LEVEL while its
+    // stereo IMAGE (side/mid) stays put. The duck is a shared per-frame gain
+    // applied identically to L (Ducker) and R (DuckerSlave), and the pool feeds
+    // both bus sums, so ducking can't collapse width.
     let render = |duck: bool| -> Vec<f32> {
         let duck_block = if duck {
             "\nduck {\n  trigger: kick_bus\n  target: pad_bus\n  amount: -8.0db\n  attack: 4.0ms\n  release: 190.0ms\n}\n"

@@ -140,6 +140,10 @@ fn source_to_chunk(source: &str, base_path: Option<PathBuf>) -> Result<Chunk, Re
 /// bouncing and exporting — you want the whole song, and `duration_seconds`
 /// only guarantees a minimum for sources with no scheduled tail (a bare drone).
 ///
+/// After that, a song keeps rendering while its release and effect tails
+/// still sound: the render ends once the output has stayed below -72 dBFS for
+/// 0.1 s, and at most 10 s after the song's last event.
+///
 /// It is the wrong default when you only want to *sample* a song — a test
 /// asserting "this renders non-silent" pays for the entire tail. Use
 /// [`render_to_samples_capped`] for that; it honours `duration_seconds` exactly.
@@ -368,6 +372,41 @@ fn select_render_output_node(audio: &mut AudioEngine) {
     }
 }
 
+/// The longest a full render runs past the song's last event.
+const SONG_TAIL_MAX_SECONDS: f64 = 10.0;
+/// A full render ends once the output has stayed under
+/// [`SONG_TAIL_QUIET_LEVEL`] for this long.
+const SONG_TAIL_QUIET_SECONDS: f64 = 0.1;
+/// -72 dBFS.
+const SONG_TAIL_QUIET_LEVEL: f32 = 2.511_886_4e-4;
+
+/// Tracks how long the rendered output has stayed under
+/// [`SONG_TAIL_QUIET_LEVEL`].
+struct TailWatch {
+    quiet_frames: usize,
+    needed: usize,
+}
+
+impl TailWatch {
+    fn new(needed: usize) -> Self {
+        Self { quiet_frames: 0, needed: needed.max(1) }
+    }
+
+    fn push(&mut self, block: &[f32], channels: usize) {
+        for frame in block.chunks(channels) {
+            if frame.iter().any(|v| v.abs() >= SONG_TAIL_QUIET_LEVEL) {
+                self.quiet_frames = 0;
+            } else {
+                self.quiet_frames += 1;
+            }
+        }
+    }
+
+    fn is_quiet(&self) -> bool {
+        self.quiet_frames >= self.needed
+    }
+}
+
 /// Shared: run a compiled chunk through the audio engine and emit interleaved blocks.
 fn render_chunk_with_callback<F>(
     chunk: &Chunk,
@@ -407,13 +446,48 @@ where
         } else {
             requested_samples
         };
+        // A full render of a song keeps going after its last event while the
+        // output still sounds, up to a limit.
+        let tail_limit = if include_scheduled_tail {
+            audio.song_last_event_samples.map(|last| {
+                let limit = last as usize + (SONG_TAIL_MAX_SECONDS * config.sample_rate) as usize;
+                limit.max(total_samples)
+            })
+        } else {
+            None
+        };
 
         select_render_output_node(audio);
-        for offset in (0..total_samples * config.channels).step_by(block_len.max(1)) {
-            let len = (total_samples * config.channels - offset).min(block_len);
-            let mut block = vec![0.0f32; len];
+        let channels = config.channels;
+        if channels == 0 {
+            return Ok(());
+        }
+        // The master chain's lookahead delays the mix. Skipping that many
+        // frames at the start keeps the render on the timeline.
+        let mut skip = audio.master_latency_samples();
+        let mut tail = TailWatch::new((SONG_TAIL_QUIET_SECONDS * config.sample_rate) as usize);
+        let mut block = vec![0.0f32; block_len];
+        let mut rendered = 0usize;
+        loop {
+            let wanted = if rendered < total_samples {
+                total_samples - rendered
+            } else {
+                match tail_limit {
+                    Some(limit) if rendered < limit && !tail.is_quiet() => limit - rendered,
+                    _ => break,
+                }
+            };
             audio.process(&mut block);
-            if !on_block(&block) {
+            let start = skip.min(block_size);
+            skip -= start;
+            let frames = (block_size - start).min(wanted);
+            if frames == 0 {
+                continue;
+            }
+            let out = &block[start * channels..(start + frames) * channels];
+            tail.push(out, channels);
+            rendered += frames;
+            if !on_block(out) {
                 break;
             }
         }

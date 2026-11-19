@@ -13,6 +13,7 @@ pub mod modulation;
 pub mod mp3;
 pub mod sample;
 pub mod scheduler;
+pub mod stereo;
 pub mod synth_voice;
 pub mod vocal;
 pub mod voice;
@@ -71,12 +72,13 @@ pub struct TrackState {
     /// don't support `clone_processor`). Empty once effects have been
     /// migrated to graph nodes — see `effect_nodes` and `track_output_node`.
     pub effects: Vec<Box<dyn graph::Processor>>,
-    /// Per-track effect chain as graph node IDs (source → sink). Populated by
-    /// `migrate_effects_to_graph` once a graph-based voice source exists; the
-    /// chain is wired voice_node → effect_nodes[0] → effect_nodes[1] → … .
-    /// When this is non-empty, `effects` is empty and the engine reads track
-    /// audio from `track_output_node` instead of running the legacy effect
-    /// loop. This is what lets per-track FX participate in bus/master routing.
+    /// Per-track effect chain as graph nodes. Populated by
+    /// `migrate_effects_to_graph` once a graph-based voice source exists: one
+    /// two-lane `StereoFxNode` that runs the whole chain in stereo, fed by the
+    /// track's source. When this is non-empty, `effects` is empty and the
+    /// engine reads track audio from `track_output_node` instead of running
+    /// the legacy effect loop. This is what lets per-track FX participate in
+    /// bus/master routing.
     pub effect_nodes: Vec<graph::NodeId>,
     /// Track volume (linear, 0.0-1.0).
     pub volume: f32,
@@ -90,8 +92,9 @@ pub struct TrackState {
     /// Signal graph output node for monophonic synth chains.
     pub synth_output_node: Option<graph::NodeId>,
     /// The track's final audio output node in the graph (effect chain tail, or
-    /// the voice/synth node when the chain is empty or unmigrated). `None`
-    /// means the track is on the legacy non-graph rendering path
+    /// the voice/synth node when the chain is empty or unmigrated). It has one
+    /// lane (a mono source) or two (a voice pool, a stereo effect chain).
+    /// `None` means the track is on the legacy non-graph rendering path
     /// (VoiceManager voices + alternating-buffer effects).
     pub track_output_node: Option<graph::NodeId>,
     /// True when this track has been wired to a named bus via `wire_track_to_bus`.
@@ -99,29 +102,21 @@ pub struct TrackState {
     /// the final mix by the bus output read in the post-track loop, so its output
     /// is skipped during the per-track direct-accumulation step to avoid doubling.
     pub routed_to_bus: bool,
-    /// All LEFT-channel `GainNode`s (gain = vol × pan_l) inserted between this
-    /// track's output and each bus's L summing node.  One entry per bus the
-    /// track is wired to (via `wire_track_to_bus`).  Using a `Vec` rather than a
-    /// single `Option` lets a track route to multiple buses simultaneously without
-    /// the second bus overwriting the first bus's gain-node reference — which
-    /// previously broke `set_track_volume` / `set_track_pan` for multi-bus tracks.
+    /// The left-side `TrackSend` node between this track's output and each
+    /// bus's left sum, one per bus the track is wired to (via
+    /// `wire_track_to_bus`). `set_track_volume` and `set_track_pan` update
+    /// every one of them.
     pub bus_send_gain_nodes: Vec<graph::NodeId>,
-    /// All RIGHT-channel `GainNode`s (gain = vol × pan_r) paired with the
-    /// corresponding entries in `bus_send_gain_nodes`.
+    /// The right-side `TrackSend` nodes, paired with `bus_send_gain_nodes`.
     pub bus_send_gain_nodes_r: Vec<graph::NodeId>,
+    /// Whether the track's voice pool had an active voice after the previous
+    /// block.
+    pub source_was_active: bool,
     /// NodeId of the `InjectableNode` used by DrumSynth tracks that are
     /// bus-routed.  Before each `graph.process()` call the engine renders the
     /// track's VoiceManager drums and writes them here so the graph can route
     /// the audio through bus effects.  `None` for all other track types.
     pub injectable_node: Option<graph::NodeId>,
-    /// Dual-inject stereo bus feed (sprint 593). For a *pure* voice-pool track
-    /// (graph output IS the pool node — no post-pool FX) routed to one or more
-    /// buses, each entry is `(inject_l, inject_r, send_level)`: the two
-    /// `InjectableNode`s that carry the pool's mid/side-panned L/R into that
-    /// bus's separate L/R summing nodes. The engine drives the pool pre-graph
-    /// and injects here so per-voice pan and native-stereo (super-saw) width
-    /// survive the mono-per-node graph. Empty ⇒ the legacy mono bus split.
-    pub stereo_bus_inject: Vec<(graph::NodeId, graph::NodeId, f32)>,
 }
 
 /// Audio engine state.
@@ -151,15 +146,15 @@ pub struct AudioEngine {
     track_mix_left_buffer: Vec<f32>,
     /// Reusable stereo right track-mix buffer for stereo output mode.
     track_mix_right_buffer: Vec<f32>,
-    /// Reusable per-track processing buffer.
+    /// Reusable per-track processing buffer. Holds a mono track, or the left
+    /// side of a stereo track.
     track_buffer: Vec<f32>,
-    /// Reusable pre-graph stereo-synth injection buffers (sprint 593): the
-    /// mid/side-panned L/R a bus-routed pure voice-pool track injects into its
-    /// bus's separate L/R summing nodes. `_scaled` holds a per-bus send-scaled
-    /// copy when a send level ≠ 1.0.
-    synth_inject_l: Vec<f32>,
-    synth_inject_r: Vec<f32>,
-    synth_inject_scaled: Vec<f32>,
+    /// The right side of a stereo track.
+    track_buffer_right: Vec<f32>,
+    /// Interleaved stereo frames and scratch for effect chains the engine
+    /// runs itself (master, clip inserts, unmigrated track effects).
+    stereo_frames: Vec<f32>,
+    stereo_scratch: Vec<f32>,
     /// Reusable untracked-voice buffer.
     untracked_buffer: Vec<f32>,
     /// Reusable sorted list of active voice track IDs for this block.
@@ -191,34 +186,22 @@ pub struct AudioEngine {
     pub mod_registry: ModulationRegistry,
     /// Explicit master output node (set by play()).
     pub master_output: Option<graph::NodeId>,
-    /// Owned master FX chain applied to the LEFT channel post-mix. Lives
-    /// outside the graph (the graph nodes that originated this chain are
-    /// cloned, identical to how `track.effects` owns per-track FX). Empty
-    /// when the user defined no `master { … -> fx }` block. Each Processor
-    /// sees `channels: 1`. Stereo-aware FX (mid/side, wideners) get a
-    /// per-channel approximation, matching how per-track FX work today.
+    /// Owned master FX chain, applied to the stereo mix after the tracks are
+    /// summed. The processors are clones of the graph nodes the `master { … }`
+    /// block built. The chain runs on interleaved stereo with `channels = 2`,
+    /// so each effect keeps its own state per channel and linked dynamics see
+    /// both sides. With mono output it runs with `channels = 1`.
     pub master_effects: Vec<Box<dyn graph::Processor>>,
-    /// Parallel chain for the RIGHT channel, cloned from `master_effects`
-    /// at `set_master_effects()` so stateful processors (delay, reverb,
-    /// compressors) don't share internal state across channels — running
-    /// one chain twice (once per channel) leaks L's delay-line / envelope
-    /// state into R. Empty when cloning failed for any FX in the chain;
-    /// in that case the engine falls back to sharing `master_effects`
-    /// across both channels (matches pre-fix behaviour).
-    master_effects_right: Vec<Box<dyn graph::Processor>>,
-    /// Reusable mono buffer the per-channel master FX chain processes
-    /// into / out of.
+    /// Reusable mono buffer the one-channel effect chains process into and
+    /// out of.
     master_effect_buffer: Vec<f32>,
-    /// Per-bus owned R-channel effect processors. Cloned from the bus's L-chain
-    /// by `SetBusEffects` so bus dynamics (compressor, EQ) run on L and R with
-    /// independent stateful processors but identical parameters — matching the
-    /// `master_effects_right` pattern for the master bus.
-    pub bus_fx_right: HashMap<String, Vec<Box<dyn graph::Processor>>>,
-    /// Reusable scratch buffer for per-bus R-channel effect processing.
-    /// Sized to `block_size`; resized lazily if the block size changes.
-    bus_fx_buffer: Vec<f32>,
-    /// Song duration in samples (computed from scheduled events).
+    /// Song duration in samples (computed from scheduled events): the last
+    /// event plus a short release allowance.
     pub song_duration_samples: Option<u64>,
+    /// The sample of the song's last scheduled event (its last note-off or
+    /// the end of its last clip). A full render keeps going past it while the
+    /// output still sounds.
+    pub song_last_event_samples: Option<u64>,
     /// Linear one-shot sample voices scheduled via `sample x = …; x at beat(n)`.
     /// Unlike the per-note sampler path, each plays its buffer once, start to
     /// end, at its recorded pitch, beginning at `start_sample`. This is what
@@ -291,14 +274,12 @@ pub struct SectionTiming {
     pub tempo: f64,
 }
 
-/// A per-clip channel strip resolved for rendering: an independent insert
-/// chain per stereo channel (so stateful FX don't leak L state into R),
-/// plus the track's volume and pan. Sprint 565.
+/// A per-clip channel strip resolved for rendering: the track's insert chain,
+/// run in stereo, plus the track's volume and pan. Sprint 565.
 struct ClipStrip {
     volume: f32,
     pan: f32,
-    insert_l: Vec<Box<dyn graph::Processor>>,
-    insert_r: Vec<Box<dyn graph::Processor>>,
+    inserts: Vec<Box<dyn graph::Processor>>,
 }
 
 impl AudioEngine {
@@ -330,9 +311,9 @@ impl AudioEngine {
             track_mix_left_buffer: vec![0.0; block_size],
             track_mix_right_buffer: vec![0.0; block_size],
             track_buffer: vec![0.0; block_size],
-            synth_inject_l: vec![0.0; block_size],
-            synth_inject_r: vec![0.0; block_size],
-            synth_inject_scaled: vec![0.0; block_size],
+            track_buffer_right: vec![0.0; block_size],
+            stereo_frames: vec![0.0; 2 * block_size],
+            stereo_scratch: vec![0.0; 2 * block_size],
             untracked_buffer: vec![0.0; block_size],
             active_track_ids: Vec::new(),
             active_track_flags: Vec::new(),
@@ -344,11 +325,9 @@ impl AudioEngine {
             mod_registry: ModulationRegistry::new(),
             master_output: None,
             master_effects: Vec::new(),
-            master_effects_right: Vec::new(),
             master_effect_buffer: vec![0.0; block_size],
-            bus_fx_right: HashMap::new(),
-            bus_fx_buffer: vec![0.0; block_size],
             song_duration_samples: None,
+            song_last_event_samples: None,
             oneshots: Vec::new(),
             oneshot_buffer: vec![0.0; block_size],
             oneshot_buffer_right: vec![0.0; block_size],
@@ -442,24 +421,12 @@ impl AudioEngine {
             let start_sample = beat_to_sample(beat);
             let len_samples = sample.length_samples as u64;
             end = end.max(start_sample + len_samples);
-            // Resolve the channel strip: give each stereo channel its own
-            // insert chain so stateful FX keep independent L/R state (mirrors
-            // master_effects / master_effects_right). If any processor can't be
-            // cloned we drop the inserts on BOTH channels rather than run an
-            // asymmetric chain — volume + pan still apply.
-            let strip = strip_spec.map(|spec| {
-                let insert_l: Vec<_> =
-                    spec.inserts.iter().filter_map(|p| p.clone_processor()).collect();
-                let insert_r: Vec<_> =
-                    spec.inserts.iter().filter_map(|p| p.clone_processor()).collect();
-                let (insert_l, insert_r) = if insert_l.len() == spec.inserts.len()
-                    && insert_r.len() == spec.inserts.len()
-                {
-                    (insert_l, insert_r)
-                } else {
-                    (Vec::new(), Vec::new())
-                };
-                ClipStrip { volume: spec.volume, pan: spec.pan, insert_l, insert_r, }
+            // The strip's inserts run as one stereo chain, so each effect keeps
+            // its own state per channel.
+            let strip = strip_spec.map(|spec| ClipStrip {
+                volume: spec.volume,
+                pan: spec.pan,
+                inserts: spec.inserts,
             });
             self.oneshots.push(ScheduledSample {
                 sampler: crate::stdlib::Sampler::new(sample),
@@ -476,36 +443,49 @@ impl AudioEngine {
     /// `OpCode::RegisterMasterFX` after the codegen for a `master { … -> fx }`
     /// block. The processors are owned (already cloned from graph nodes) so
     /// the engine can call them outside the graph's topological process pass.
-    ///
-    /// Also clones a parallel chain for the right channel so stateful FX
-    /// (delay, reverb, compressor) maintain independent state per channel —
-    /// without this, running one chain twice (L then R) leaks state across.
-    /// If any Processor in the chain doesn't support `clone_processor` the
-    /// right chain is left empty and the engine falls back to sharing the
-    /// single chain across both channels.
     pub fn set_master_effects(&mut self, processors: Vec<Box<dyn graph::Processor>>) {
-        self.master_effects_right = processors
-            .iter()
-            .map(|p| p.clone_processor())
-            .collect::<Option<Vec<_>>>()
-            .unwrap_or_default();
         self.master_effects = processors;
     }
 
-    /// Register the R-channel effect processors for a named bus.
-    ///
-    /// Called from `SetBusEffects` dispatch after the L-chain is wired in the
-    /// graph. The R processors are cloned from the L chain (same parameters,
-    /// fresh state) so bus dynamics (compressor, EQ) maintain independent
-    /// stateful state per channel — preventing L state from leaking into R.
-    ///
-    /// Replaces any existing R chain for the bus.
-    pub fn set_bus_fx_right(
-        &mut self,
-        bus_name: &str,
-        procs: Vec<Box<dyn graph::Processor>>
+    /// How many frames the master effect chain delays the mix (a lookahead
+    /// limiter delays it by its lookahead). An offline render skips this many
+    /// frames at the start, so the output lines up with the timeline.
+    pub fn master_latency_samples(&self) -> usize {
+        self.master_effects
+            .iter()
+            .map(|p| p.latency(self.config.sample_rate))
+            .sum()
+    }
+
+    /// Run an effect chain on a left and a right buffer in place, as
+    /// interleaved stereo with `channels = 2`.
+    #[allow(clippy::too_many_arguments)]
+    fn apply_stereo_effects(
+        processors: &mut [Box<dyn graph::Processor>],
+        frames_buf: &mut Vec<f32>,
+        scratch: &mut Vec<f32>,
+        left: &mut [f32],
+        right: &mut [f32],
+        clock: stereo::BlockClock,
+        buffers: &mut BufferPool,
     ) {
-        self.bus_fx_right.insert(bus_name.to_string(), procs);
+        if processors.is_empty() {
+            return;
+        }
+        let frames = left.len().min(right.len());
+        if frames_buf.len() < 2 * frames {
+            frames_buf.resize(2 * frames, 0.0);
+        }
+        let buf = &mut frames_buf[..2 * frames];
+        for i in 0..frames {
+            buf[2 * i] = left[i];
+            buf[2 * i + 1] = right[i];
+        }
+        stereo::run_chain_interleaved(processors, clock, buffers, buf, scratch);
+        for i in 0..frames {
+            left[i] = buf[2 * i];
+            right[i] = buf[2 * i + 1];
+        }
     }
 
     /// Apply the master FX chain to a single mono channel buffer in place.
@@ -635,86 +615,6 @@ impl AudioEngine {
             self.graph.inject_audio(injectable_id, &self.track_buffer[..block_size]);
         }
 
-        // Pre-graph stereo synth injection (sprint 593): a *pure* voice-pool
-        // track routed to a bus renders its pool HERE, pre-graph, and dual-
-        // injects the pool's genuine L/R — mid/side-panned exactly like the
-        // direct-to-master fast path — into the bus's separate L/R summing
-        // nodes. This carries per-voice pan and native-stereo (super-saw) width
-        // through the mono-per-node graph, and because both sides land in the
-        // in-graph bus the duck scales them coherently (no image shift).
-        //   mid  D = (L + R)·√½   — exactly the old mono downmix
-        //   side S = (L − R)·½    — 0 when every voice is centred
-        //   out_l = (D·cpₗ + S)·vol ,  out_r = (D·cpᵣ − S)·vol   (× send)
-        // For a centred voice S = 0 ⇒ out = D·cp·vol, byte-compatible with the
-        // pre-593 mono bus split; only genuinely-wide sources gain side energy.
-        // Runs for mono output too: the mono bus read sums (L+R)·½, in which the
-        // side term cancels and the mid term reproduces the pre-593 mono level.
-        {
-            const FRAC_1_SQRT_2: f32 = std::f32::consts::FRAC_1_SQRT_2;
-            for track_idx in 0..self.tracks.len() {
-                if self.tracks[track_idx].stereo_bus_inject.is_empty() {
-                    continue;
-                }
-                let voice_node = match self.tracks[track_idx].voice_node {
-                    Some(v) => v,
-                    None => continue,
-                };
-                let vol = self.tracks[track_idx].volume;
-                let (cp_l, cp_r) = Self::constant_power_pan_gains(self.tracks[track_idx].pan);
-                self.synth_inject_l.resize(block_size, 0.0);
-                self.synth_inject_r.resize(block_size, 0.0);
-                {
-                    let ctx = ProcessContext {
-                        sample_rate,
-                        block_size,
-                        channels: 1,
-                        buffers: &mut self.buffers,
-                        time_samples: self.time_samples,
-                        tempo: self.tempo,
-                        time_sig: self.time_sig,
-                        mod_sources: mod_sources_opt,
-                    };
-                    let rendered = self
-                        .graph
-                        .get_node_mut(voice_node)
-                        .and_then(|node| node.processor.render_external_stereo(&ctx));
-                    if let Some((pl, pr)) = rendered {
-                        let len = block_size.min(pl.len()).min(pr.len());
-                        for i in 0..len {
-                            let mid = (pl[i] + pr[i]) * FRAC_1_SQRT_2;
-                            let side = (pl[i] - pr[i]) * 0.5;
-                            self.synth_inject_l[i] = (mid * cp_l + side) * vol;
-                            self.synth_inject_r[i] = (mid * cp_r - side) * vol;
-                        }
-                        for i in len..block_size {
-                            self.synth_inject_l[i] = 0.0;
-                            self.synth_inject_r[i] = 0.0;
-                        }
-                    } else {
-                        self.synth_inject_l[..block_size].fill(0.0);
-                        self.synth_inject_r[..block_size].fill(0.0);
-                    }
-                }
-                let dests = self.tracks[track_idx].stereo_bus_inject.clone();
-                for (inj_l, inj_r, send) in dests {
-                    if (send - 1.0).abs() < 1e-6 {
-                        self.graph.inject_audio(inj_l, &self.synth_inject_l[..block_size]);
-                        self.graph.inject_audio(inj_r, &self.synth_inject_r[..block_size]);
-                    } else {
-                        self.synth_inject_scaled.resize(block_size, 0.0);
-                        for i in 0..block_size {
-                            self.synth_inject_scaled[i] = self.synth_inject_l[i] * send;
-                        }
-                        self.graph.inject_audio(inj_l, &self.synth_inject_scaled[..block_size]);
-                        for i in 0..block_size {
-                            self.synth_inject_scaled[i] = self.synth_inject_r[i] * send;
-                        }
-                        self.graph.inject_audio(inj_r, &self.synth_inject_scaled[..block_size]);
-                    }
-                }
-            }
-        }
-
         // Routed one-shots must enter their lane bus before graph processing so
         // they share its aggregate insert chain with MIDI voices.
         if self.oneshots.iter().any(|one| one.bus_name.is_some()) {
@@ -757,32 +657,21 @@ impl AudioEngine {
                     &mut self.oneshot_buffer_right[local..local + sub_len],
                 );
                 if let Some(strip) = os.strip.as_mut() {
-                    if !strip.insert_l.is_empty() {
-                        Self::apply_master_effects(
-                            &mut strip.insert_l,
-                            &mut self.master_effect_buffer,
-                            &mut self.oneshot_buffer[..block_size],
+                    Self::apply_stereo_effects(
+                        &mut strip.inserts,
+                        &mut self.stereo_frames,
+                        &mut self.stereo_scratch,
+                        &mut self.oneshot_buffer[..block_size],
+                        &mut self.oneshot_buffer_right[..block_size],
+                        stereo::BlockClock {
                             sample_rate,
-                            self.time_samples,
-                            self.tempo,
-                            self.time_sig,
-                            &mut self.buffers,
-                            None,
-                        );
-                    }
-                    if !strip.insert_r.is_empty() {
-                        Self::apply_master_effects(
-                            &mut strip.insert_r,
-                            &mut self.master_effect_buffer,
-                            &mut self.oneshot_buffer_right[..block_size],
-                            sample_rate,
-                            self.time_samples,
-                            self.tempo,
-                            self.time_sig,
-                            &mut self.buffers,
-                            None,
-                        );
-                    }
+                            time_samples: self.time_samples,
+                            tempo: self.tempo,
+                            time_sig: self.time_sig,
+                            mod_sources: None,
+                        },
+                        &mut self.buffers,
+                    );
                     let (pan_l, pan_r) = Self::stereo_balance_gains(strip.pan);
                     for value in &mut self.oneshot_buffer {
                         *value *= strip.volume * pan_l;
@@ -824,10 +713,18 @@ impl AudioEngine {
                 mod_sources: mod_sources_opt,
             };
             if let Some(graph_out) = self.graph.process(&mut ctx) {
-                let len = graph_out.len().min(self.graph_output_buffer.len());
-                self.graph_output_buffer[..len].copy_from_slice(&graph_out[..len]);
-                if len < self.graph_output_buffer.len() {
-                    self.graph_output_buffer[len..].fill(0.0);
+                if graph_out.len() >= 2 * block_size {
+                    // A two-lane output node: play the mid of its two lanes.
+                    let (l, r) = graph_out.split_at(block_size);
+                    for i in 0..block_size {
+                        self.graph_output_buffer[i] = (l[i] + r[i]) * 0.5;
+                    }
+                } else {
+                    let len = graph_out.len().min(self.graph_output_buffer.len());
+                    self.graph_output_buffer[..len].copy_from_slice(&graph_out[..len]);
+                    if len < self.graph_output_buffer.len() {
+                        self.graph_output_buffer[len..].fill(0.0);
+                    }
                 }
             } else {
                 self.graph_output_buffer.fill(0.0);
@@ -845,15 +742,21 @@ impl AudioEngine {
         // active_track_flags already computed above.
         let has_global_effects = !self.active_effects.is_empty();
 
+        self.track_buffer_right.resize(block_size, 0.0);
+        let clock = stereo::BlockClock {
+            sample_rate,
+            time_samples: self.time_samples,
+            tempo: self.tempo,
+            time_sig: self.time_sig,
+            mod_sources: mod_sources_opt,
+        };
+
         for track_idx in 0..self.tracks.len() {
             let track_id = self.tracks[track_idx].track_id;
             let voice_node = self.tracks[track_idx].voice_node;
-            let synth_output = self.tracks[track_idx].synth_output_node;
             let has_track_effects = !self.tracks[track_idx].effects.is_empty();
-            let migrated_output = self.tracks[track_idx].track_output_node;
-            let routed_to_bus = self.tracks[track_idx].routed_to_bus;
 
-            if routed_to_bus {
+            if self.tracks[track_idx].routed_to_bus {
                 // This track's audio is wired into a bus summing node via the
                 // graph (set up by wire_track_to_bus). graph.process() above has
                 // already pushed the track's audio through the bus effects chain.
@@ -862,165 +765,95 @@ impl AudioEngine {
                 continue;
             }
 
-            // Stereo voice-sum fast-path (sprint 592). A direct-to-master synth
-            // track whose graph output IS its voice pool (no post-pool effects —
-            // `track_output_node == voice_node`, no owned mono effect chain) reads
-            // the pool's genuine L/R sum, which carries per-voice pan and
-            // native-stereo (super-saw) width the mono graph-node buffer folds
-            // away.
-            //
-            // Track pan must remain a *constant-power placement of the whole
-            // track* (unchanged from pre-592) while the source's intrinsic width
-            // survives. A mid/side split achieves both and is byte-compatible for
-            // centred voices:
-            //   mid  D = (L + R)·√½   — exactly the old mono track sample
-            //   side S = (L − R)·½    — 0 when every voice is centred
-            //   out_l = D·cpₗ + S ,  out_r = D·cpᵣ − S   (× volume)
-            // For a centred track S = 0 so `out = D·cp`, i.e. the pre-592 render
-            // sample-for-sample; a hard-panned voice (L=m,R=0, track centred)
-            // yields out_l=m, out_r=0 — a true hard placement. Anything with
-            // post-pool FX, a bus route, or a mono master falls through to the
-            // mono paths below (also byte-compatible).
-            if stereo_output
-                && !has_track_effects
-                && voice_node.is_some()
-                && migrated_output == voice_node
-            {
-                let voice_node_id = voice_node.unwrap();
-                let active = self
-                    .graph
-                    .get_node(voice_node_id)
-                    .map(|n| n.processor.active_count())
-                    .unwrap_or(0);
-                if active == 0 {
-                    continue;
-                }
-                let vol = self.tracks[track_idx].volume;
-                let (cp_l, cp_r) = Self::constant_power_pan_gains(self.tracks[track_idx].pan);
-                const FRAC_1_SQRT_2: f32 = std::f32::consts::FRAC_1_SQRT_2;
-                if let Some(node) = self.graph.get_node(voice_node_id) {
-                    if let Some((pl, pr)) = node.processor.stereo_out() {
-                        let len = self
-                            .track_mix_left_buffer
-                            .len()
-                            .min(pl.len())
-                            .min(pr.len());
-                        for i in 0..len {
-                            let mid = (pl[i] + pr[i]) * FRAC_1_SQRT_2;
-                            let side = (pl[i] - pr[i]) * 0.5;
-                            self.track_mix_left_buffer[i] += (mid * cp_l + side) * vol;
-                            self.track_mix_right_buffer[i] += (mid * cp_r - side) * vol;
-                        }
+            // The track's graph output: its effect chain, its voice pool or its
+            // mono synth. A two-lane output fills both track buffers.
+            let source = self.tracks[track_idx]
+                .track_output_node
+                .or(voice_node)
+                .or(self.tracks[track_idx].synth_output_node);
+            let mut is_stereo = false;
+            if let Some(node_id) = source {
+                // A voice pool with nothing after it is silent once its last
+                // voice has ended. The block in which that voice ends still
+                // holds its last samples, so it is read. Effects keep running
+                // so their tails ring out.
+                if Some(node_id) == voice_node && !has_track_effects {
+                    let active = self
+                        .graph
+                        .get_node(node_id)
+                        .map(|n| n.processor.active_count())
+                        .unwrap_or(0);
+                    let was_active =
+                        std::mem::replace(&mut self.tracks[track_idx].source_was_active, active > 0);
+                    if active == 0 && !was_active {
+                        continue;
                     }
                 }
+                match self.graph.get_node_output(node_id) {
+                    Some(out) if out.len() >= 2 * block_size => {
+                        self.track_buffer[..block_size].copy_from_slice(&out[..block_size]);
+                        self.track_buffer_right[..block_size]
+                            .copy_from_slice(&out[block_size..2 * block_size]);
+                        is_stereo = true;
+                    }
+                    Some(out) => {
+                        let len = block_size.min(out.len());
+                        self.track_buffer[..len].copy_from_slice(&out[..len]);
+                        self.track_buffer[len..].fill(0.0);
+                    }
+                    None => self.track_buffer.fill(0.0),
+                }
+            } else if self.active_track_flags[track_idx] {
+                // Voice-based path: process voices tagged with this track_id.
+                self.voices.process_track(track_id, block_size, sample_rate, &mut self.track_buffer);
+            } else if !has_track_effects {
                 continue;
-            }
-
-            if let Some(output_id) = migrated_output {
-                // Fast path: voice + effect chain live in the graph already
-                // (migrated by migrate_effects_to_graph). graph.process() above
-                // has produced the tail's output. Read it; skip the legacy
-                // alternating-buffer effect loop entirely. Always read — even
-                // for silent voices — so stateful FX tails (reverb, delay)
-                // continue to evolve.
-                if let Some(node_output) = self.graph.get_node_output(output_id) {
-                    let len = self.track_buffer.len().min(node_output.len());
-                    self.track_buffer[..len].copy_from_slice(&node_output[..len]);
-                    if len < self.track_buffer.len() {
-                        self.track_buffer[len..].fill(0.0);
-                    }
-                } else {
-                    self.track_buffer.fill(0.0);
-                }
-            } else if let Some(voice_node_id) = voice_node {
-                // Polyphonic synth path: the VoicePoolNode is a graph node and
-                // has already been processed by graph.process() above. Read its
-                // mixed output directly. Skip silent tracks unless they have
-                // effects whose tails still need to ring out.
-                let active = self
-                    .graph
-                    .get_node(voice_node_id)
-                    .map(|n| n.processor.active_count())
-                    .unwrap_or(0);
-
-                if active > 0 {
-                    if let Some(node_output) = self.graph.get_node_output(voice_node_id) {
-                        let len = self.track_buffer.len().min(node_output.len());
-                        self.track_buffer[..len].copy_from_slice(&node_output[..len]);
-                        if len < self.track_buffer.len() {
-                            self.track_buffer[len..].fill(0.0);
-                        }
-                    } else {
-                        self.track_buffer.fill(0.0);
-                    }
-                } else if !has_track_effects {
-                    continue;
-                } else {
-                    self.track_buffer.fill(0.0);
-                }
-            } else if let Some(output_node) = synth_output {
-                // Monophonic synth path: read this track's output directly
-                // from the signal graph (already processed above).
-                if let Some(node_output) = self.graph.get_node_output(output_node) {
-                    let len = self.track_buffer.len().min(node_output.len());
-                    self.track_buffer[..len].copy_from_slice(&node_output[..len]);
-                    if len < self.track_buffer.len() {
-                        self.track_buffer[len..].fill(0.0);
-                    }
-                } else {
-                    self.track_buffer.fill(0.0);
-                }
             } else {
-                // Voice-based path: process voices tagged with this track_id
-                if self.active_track_flags[track_idx] {
-                    self.voices.process_track(track_id, block_size, sample_rate, &mut self.track_buffer,);
-                } else if !has_track_effects {
-                    continue;
-                } else {
-                    // No active voices, but keep processing effects for tails.
-                    self.track_buffer.fill(0.0);
-                }
+                // No active voices, but keep processing effects for tails.
+                self.track_buffer.fill(0.0);
             }
 
-            // Apply this track's effect chain (owned processors)
+            // Effects that stayed outside the graph run here, in stereo. A mono
+            // source enters them on both sides.
             if has_track_effects {
-                let block_size = self.track_buffer.len();
-                self.effect_buffer.resize(block_size, 0.0);
-
-                let ctx = ProcessContext {
-                    sample_rate,
-                    block_size,
-                    channels: 1,
-                    buffers: &mut self.buffers,
-                    time_samples: self.time_samples,
-                    tempo: self.tempo,
-                    time_sig: self.time_sig,
-                    mod_sources: mod_sources_opt,
-                };
-
-                let mut src_is_track = true;
-                for proc in &mut self.tracks[track_idx].effects {
-                    if src_is_track {
-                        let inputs: &[&[f32]] = &[&self.track_buffer];
-                        proc.process(&ctx, inputs, &mut self.effect_buffer);
-                    } else {
-                        let inputs: &[&[f32]] = &[&self.effect_buffer];
-                        proc.process(&ctx, inputs, &mut self.track_buffer);
-                    }
-                    src_is_track = !src_is_track;
+                if !is_stereo {
+                    self.track_buffer_right[..block_size].copy_from_slice(&self.track_buffer[..block_size]);
+                    is_stereo = true;
                 }
-
-                // If the final output ended up in effect_buffer, copy once back.
-                if !src_is_track {
-                    self.track_buffer.copy_from_slice(&self.effect_buffer);
-                }
+                Self::apply_stereo_effects(
+                    &mut self.tracks[track_idx].effects,
+                    &mut self.stereo_frames,
+                    &mut self.stereo_scratch,
+                    &mut self.track_buffer[..block_size],
+                    &mut self.track_buffer_right[..block_size],
+                    clock,
+                    &mut self.buffers,
+                );
             }
 
-            // Accumulate into track mix with volume and optional stereo pan.
+            // Accumulate into the track mix with volume and pan. A stereo track
+            // keeps its own width around the pan position.
             let vol = self.tracks[track_idx].volume;
-            if stereo_output {
-                let (pan_left, pan_right) =
-                    Self::constant_power_pan_gains(self.tracks[track_idx].pan);
+            let (pan_left, pan_right) = Self::constant_power_pan_gains(self.tracks[track_idx].pan);
+            if is_stereo {
+                if stereo_output {
+                    for i in 0..block_size {
+                        let (l, r) = stereo::place_stereo(
+                            self.track_buffer[i],
+                            self.track_buffer_right[i],
+                            pan_left,
+                            pan_right,
+                        );
+                        self.track_mix_left_buffer[i] += l * vol;
+                        self.track_mix_right_buffer[i] += r * vol;
+                    }
+                } else {
+                    for i in 0..block_size {
+                        self.track_mix_buffer[i] +=
+                            (self.track_buffer[i] + self.track_buffer_right[i]) * 0.5 * vol;
+                    }
+                }
+            } else if stereo_output {
                 for ((out_l, out_r), &src) in self
                     .track_mix_left_buffer
                     .iter_mut()
@@ -1041,17 +874,10 @@ impl AudioEngine {
         // Collect bus outputs from the signal graph and add them to the track
         // mix. Tracks routed to buses via wire_track_to_bus were skipped above;
         // their audio flowed through the bus summing nodes inside graph.process().
-        //
-        // Dual-summing stereo bus (sprint 399):
-        //   L channel → bus.effect_chain tail (or summing_node if no FX)
-        //   R channel → summing_node_r, then bus_fx_right[name] applied
-        //
-        // This gives each track its own stereo position even when multiple tracks
-        // share the same bus and its effects chain.
+        // Each bus has a left and a right output node: its effect chain's two
+        // lane taps, a duck, or its two sums when it has no effects.
         {
-            // Phase 1: collect (l_output_id, r_summing_id, master_gain, bus_name)
-            // while holding an immutable borrow of self.graph.
-            let bus_info: Vec<(graph::NodeId, graph::NodeId, f32, String)> = {
+            let bus_info: Vec<(graph::NodeId, graph::NodeId, f32)> = {
                 let levels = self.graph.master_levels();
                 self.graph
                     .bus_entries()
@@ -1065,82 +891,27 @@ impl AudioEngine {
                             return None;
                         }
                         let l_output_id = bus_node.effect_chain.unwrap_or(bus_node.summing_node);
-                        let r_summing_id = bus_node.effect_chain_r.unwrap_or(bus_node.summing_node_r);
+                        let r_output_id = bus_node.effect_chain_r.unwrap_or(bus_node.summing_node_r);
                         let level_db = levels.get(name).copied().unwrap_or(0.0);
                         let master_gain = Self::db_to_linear(level_db) as f32;
-                        Some((l_output_id, r_summing_id, master_gain, name.to_string()))
+                        Some((l_output_id, r_output_id, master_gain))
                     })
                     .collect()
             };
 
-            // Phase 2: read L and R outputs and accumulate into the mix buffers.
-            // L is already processed by the graph (effects chain ran during
-            // graph.process()).  R is read raw from summing_node_r, then any
-            // owned R-effects (bus_fx_right) are applied in-place before mixing.
-            for (l_output_id, r_summing_id, master_gain, bus_name) in bus_info {
-                // --- L channel ---
-                if let Some(l_out) = self.graph.get_node_output(l_output_id) {
-                    let len = l_out.len().min(block_size);
+            for (l_output_id, r_output_id, master_gain) in bus_info {
+                for (node_id, right) in [(l_output_id, false), (r_output_id, true)] {
+                    let Some(out) = self.graph.get_node_output(node_id) else { continue };
+                    let len = out.len().min(block_size);
                     if stereo_output {
+                        let mix = if right { &mut self.track_mix_right_buffer } else { &mut self.track_mix_left_buffer };
                         for i in 0..len {
-                            self.track_mix_left_buffer[i] += l_out[i] * master_gain;
+                            mix[i] += out[i] * master_gain;
                         }
                     } else {
-                        // Mono: L contributes half the bus power (R adds the other half).
+                        // Mono: each side contributes half.
                         for i in 0..len {
-                            self.track_mix_buffer[i] += l_out[i] * master_gain * 0.5;
-                        }
-                    }
-                }
-
-                // --- R channel ---
-                if stereo_output {
-                    // Copy R output from the graph into our scratch buffer so we
-                    // can apply R-effects in place without holding a graph borrow.
-                    let r_len = self
-                        .graph
-                        .get_node_output(r_summing_id)
-                        .map(|s| s.len().min(block_size))
-                        .unwrap_or(0);
-                    self.bus_fx_buffer.resize(r_len.max(1), 0.0);
-                    if r_len > 0 {
-                        let r_raw = self.graph.get_node_output(r_summing_id).unwrap();
-                        self.bus_fx_buffer[..r_len].copy_from_slice(&r_raw[..r_len]);
-                    } else {
-                        self.bus_fx_buffer.fill(0.0);
-                    }
-                    // Apply owned R effects chain if registered by SetBusEffects.
-                    if self
-                        .graph
-                        .get_bus(&bus_name)
-                        .and_then(|bus| bus.effect_chain_r)
-                        .is_none()
-                    {
-                        if let Some(r_procs) = self.bus_fx_right.get_mut(&bus_name) {
-                            if !r_procs.is_empty() {
-                                Self::apply_master_effects(
-                                    r_procs,
-                                    &mut self.master_effect_buffer,
-                                    &mut self.bus_fx_buffer,
-                                    sample_rate,
-                                    self.time_samples,
-                                    self.tempo,
-                                    self.time_sig,
-                                    &mut self.buffers,
-                                    None,
-                                );
-                            }
-                        }
-                    }
-                    for i in 0..r_len {
-                        self.track_mix_right_buffer[i] += self.bus_fx_buffer[i] * master_gain;
-                    }
-                } else {
-                    // Mono: R contributes half (matches L above).
-                    if let Some(r_out) = self.graph.get_node_output(r_summing_id) {
-                        let len = r_out.len().min(block_size);
-                        for i in 0..len {
-                            self.track_mix_buffer[i] += r_out[i] * master_gain * 0.5;
+                            self.track_mix_buffer[i] += out[i] * master_gain * 0.5;
                         }
                     }
                 }
@@ -1187,38 +958,26 @@ impl AudioEngine {
                 );
 
                 // Track-strip routing (sprint 565): a clip that belongs to a
-                // track gets that track's inserts (per channel), volume, and
-                // pan before it is summed. Inserts run independently on L/R so
-                // the stereo image survives; pan is a constant-power balance,
-                // not a mono collapse. A clip with no strip keeps the legacy
-                // straight-to-master behaviour (identical output).
+                // track gets that track's inserts, volume, and pan before it is
+                // summed. The inserts run in stereo, so the image survives, and
+                // pan is a balance of the two sides. A clip with no strip goes
+                // straight to the master.
                 let (vol_l, vol_r) = if let Some(strip) = os.strip.as_mut() {
-                    if !strip.insert_l.is_empty() {
-                        Self::apply_master_effects(
-                            &mut strip.insert_l,
-                            &mut self.master_effect_buffer,
-                            &mut self.oneshot_buffer[..sub_len],
+                    Self::apply_stereo_effects(
+                        &mut strip.inserts,
+                        &mut self.stereo_frames,
+                        &mut self.stereo_scratch,
+                        &mut self.oneshot_buffer[..sub_len],
+                        &mut self.oneshot_buffer_right[..sub_len],
+                        stereo::BlockClock {
                             sample_rate,
-                            self.time_samples,
-                            self.tempo,
-                            self.time_sig,
-                            &mut self.buffers,
-                            None,
-                        );
-                    }
-                    if !strip.insert_r.is_empty() {
-                        Self::apply_master_effects(
-                            &mut strip.insert_r,
-                            &mut self.master_effect_buffer,
-                            &mut self.oneshot_buffer_right[..sub_len],
-                            sample_rate,
-                            self.time_samples,
-                            self.tempo,
-                            self.time_sig,
-                            &mut self.buffers,
-                            None,
-                        );
-                    }
+                            time_samples: self.time_samples,
+                            tempo: self.tempo,
+                            time_sig: self.time_sig,
+                            mod_sources: None,
+                        },
+                        &mut self.buffers,
+                    );
                     let (pan_l, pan_r) = Self::stereo_balance_gains(strip.pan);
                     (strip.volume * pan_l, strip.volume * pan_r)
                 } else {
@@ -1266,8 +1025,8 @@ impl AudioEngine {
         self.untracked_buffer = untracked_buffer;
 
         // Master FX chain — applied to the pre-output mix, post per-track
-        // panning and untracked-voice summing. Runs on each channel buffer
-        // independently with `channels: 1`, matching how per-track FX work.
+        // panning and untracked-voice summing. Runs on interleaved stereo, so
+        // linked dynamics see both sides.
         if !self.master_effects.is_empty() {
             // Pre-sum the untracked voices into the same mix the listener
             // will hear, so master FX sees the full pre-output signal.
@@ -1283,36 +1042,20 @@ impl AudioEngine {
                     left[i] += g + u;
                     right[i] += g + u;
                 }
-                Self::apply_master_effects(
+                Self::apply_stereo_effects(
                     &mut self.master_effects,
-                    &mut self.master_effect_buffer,
-                    &mut left,
-                    sample_rate,
-                    self.time_samples,
-                    self.tempo,
-                    self.time_sig,
+                    &mut self.stereo_frames,
+                    &mut self.stereo_scratch,
+                    &mut left[..block_size],
+                    &mut right[..block_size],
+                    stereo::BlockClock {
+                        sample_rate,
+                        time_samples: self.time_samples,
+                        tempo: self.tempo,
+                        time_sig: self.time_sig,
+                        mod_sources: None,
+                    },
                     &mut self.buffers,
-                    None,
-                );
-                // Use the cloned right-channel chain when available so
-                // stateful FX keep independent state per channel. Falls
-                // back to the L chain (the pre-fix behaviour) when a
-                // processor in the chain couldn't be cloned.
-                let right_chain = if self.master_effects_right.is_empty() {
-                    &mut self.master_effects
-                } else {
-                    &mut self.master_effects_right
-                };
-                Self::apply_master_effects(
-                    right_chain,
-                    &mut self.master_effect_buffer,
-                    &mut right,
-                    sample_rate,
-                    self.time_samples,
-                    self.tempo,
-                    self.time_sig,
-                    &mut self.buffers,
-                    None,
                 );
                 // After master FX, the L/R buffers ARE the final mix —
                 // zero the other contributors so the output-assembly loop
@@ -1399,9 +1142,7 @@ impl AudioEngine {
 
     #[inline]
     fn constant_power_pan_gains(pan: f32) -> (f32, f32) {
-        let clamped = pan.clamp(-1.0, 1.0) as f64;
-        let angle = (clamped + 1.0) * std::f64::consts::FRAC_PI_4;
-        (angle.cos() as f32, angle.sin() as f32)
+        stereo::constant_power_pan_gains(pan)
     }
 
     /// Stereo *balance* gains for an already-stereo source (sprint 565 clip
@@ -1465,29 +1206,12 @@ impl AudioEngine {
                 let voice_node = track_idx
                     .and_then(|idx| self.tracks.get(idx))
                     .and_then(|t| t.voice_node);
-                let routed_to_bus = track_idx
-                    .and_then(|idx| self.tracks.get(idx))
-                    .map(|t| t.routed_to_bus)
-                    .unwrap_or(false);
-
-                // Per-note pan routing (sprint 592/593). A voice-pool track
-                // carries pan *per voice* at the stereo voice sum, so
-                // simultaneous notes at divergent pans no longer collapse to the
-                // last note's pan. This holds for direct-to-master tracks AND —
-                // since sprint 593 — bus-routed *pure* voice-pool tracks, whose
-                // stereo now reaches the bus via dual-inject (`stereo_bus_inject`)
-                // and whose per-voice pan rides the pool's L/R through the
-                // mid/side sum. The sprint-591 `set_track_pan`-at-note-on shim is
-                // retired for both. It survives only where width genuinely can't:
-                // (a) bus-routed pool tracks with post-pool FX (mono bus split),
-                // and (b) VoiceManager (drum) tracks with no voice pool — for
-                // both, track-pan-at-note-on remains the honest 80/20.
-                let uses_stereo_inject = track_idx
-                    .and_then(|idx| self.tracks.get(idx))
-                    .map(|t| !t.stereo_bus_inject.is_empty())
-                    .unwrap_or(false);
-                let per_voice_pan =
-                    voice_node.is_some() && (!routed_to_bus || uses_stereo_inject);
+                // Per-note pan routing. A voice-pool track carries pan per
+                // voice in its two lanes, so simultaneous notes at different
+                // pans keep their own places, through track effects and buses
+                // alike. A VoiceManager (drum) track has no voice pool, so a
+                // note's pan moves the whole track instead.
+                let per_voice_pan = voice_node.is_some();
                 if let (Some(p), Some(tid)) = (pan, track_id) {
                     if !per_voice_pan {
                         // PL-000021 fix (sprint 369): use set_track_pan (not a bare
@@ -1585,6 +1309,7 @@ impl AudioEngine {
         self.scheduled_oneshots.clear();
         self.oneshots.clear();
         self.song_duration_samples = None;
+        self.song_last_event_samples = None;
     }
 
     /// Trigger a note immediately through the same event path used by scheduled
@@ -1792,7 +1517,7 @@ impl AudioEngine {
             bus_send_gain_nodes: Vec::new(),
             bus_send_gain_nodes_r: Vec::new(),
             injectable_node: None,
-            stereo_bus_inject: Vec::new(),
+            source_was_active: false,
         });
         self.track_indices.insert(track_id, idx);
         track_id
@@ -1808,39 +1533,37 @@ impl AudioEngine {
         }
     }
 
-    /// Migrate this track's owned effect chain into the signal graph, wired
-    /// from `head_node` (the track's voice/synth output) through each effect
-    /// in series. On success the legacy `effects` vector is cleared and
-    /// `track_output_node` is set to the chain's tail (or `head_node` if the
-    /// chain is empty). On failure (any effect can't be cloned into the
-    /// graph) the track stays on the legacy alternating-buffer path.
+    /// Migrate this track's owned effect chain into the signal graph as one
+    /// two-lane `StereoFxNode` fed by `head_node` (the track's voice/synth
+    /// output). On success the legacy `effects` vector is cleared and
+    /// `track_output_node` is set to the new node (or `head_node` if the chain
+    /// is empty). On failure (any effect can't be cloned into the graph) the
+    /// track stays on the legacy alternating-buffer path.
     fn migrate_effects_to_graph(&mut self, idx: usize, head_node: graph::NodeId) {
+        // The engine reads the track's source and output, so the graph keeps
+        // them, and everything that feeds them, running.
+        self.graph.pin(head_node);
         if self.tracks[idx].effects.is_empty() {
             self.tracks[idx].track_output_node = Some(head_node);
             return;
         }
 
-        let mut cloned: Vec<Box<dyn graph::Processor>> =
-            Vec::with_capacity(self.tracks[idx].effects.len());
-        for proc in &self.tracks[idx].effects {
-            match proc.clone_processor() {
-                Some(c) => cloned.push(c),
-                None => return, // stay on legacy path
-            }
-        }
+        let Some(cloned) = self.tracks[idx]
+            .effects
+            .iter()
+            .map(|proc| proc.clone_processor())
+            .collect::<Option<Vec<_>>>()
+        else {
+            return; // stay on legacy path
+        };
 
-        let mut node_ids: Vec<graph::NodeId> = Vec::with_capacity(cloned.len());
-        let mut prev = head_node;
-        for proc in cloned {
-            let id = self.graph.add_node(proc);
-            self.graph.connect(prev, id);
-            node_ids.push(id);
-            prev = id;
-        }
+        let fx = self.graph.add_node(Box::new(stereo::StereoFxNode::lanes(cloned, self.config.block_size)));
+        self.graph.connect(head_node, fx);
+        self.graph.pin(fx);
 
         self.tracks[idx].effects.clear();
-        self.tracks[idx].effect_nodes = node_ids;
-        self.tracks[idx].track_output_node = Some(prev);
+        self.tracks[idx].effect_nodes = vec![fx];
+        self.tracks[idx].track_output_node = Some(fx);
     }
 
     /// Set a synth voice pool for a track (for polyphonic graph synths).
@@ -1888,55 +1611,31 @@ impl AudioEngine {
         }
     }
 
-    /// Set track volume in linear gain.
+    /// Set track volume in linear gain. A bus-routed track also updates the
+    /// `TrackSend` nodes that feed its buses.
     pub fn set_track_volume(&mut self, track_id: u32, volume: f32) {
         if let Some(&idx) = self.track_indices.get(&track_id) {
             let v = volume.max(0.0);
             self.tracks[idx].volume = v;
-            // For bus-routed tracks, volume is baked into the L and R GainNodes
-            // as `vol × pan_l` and `vol × pan_r` respectively.  Update ALL bus
-            // send GainNodes so every bus this track contributes to sees the
-            // correct volume (a track can be wired to multiple buses simultaneously).
-            let pan = self.tracks[idx].pan;
-            let (pan_l, pan_r) = Self::constant_power_pan_gains(pan);
-            let gain_l_ids: Vec<_> = self.tracks[idx].bus_send_gain_nodes.clone();
-            let gain_r_ids: Vec<_> = self.tracks[idx].bus_send_gain_nodes_r.clone();
-            for id in gain_l_ids {
-                if let Some(node) = self.graph.get_node_mut(id) {
-                    node.processor.set_param("gain", v * pan_l);
-                }
-            }
-            for id in gain_r_ids {
-                if let Some(node) = self.graph.get_node_mut(id) {
-                    node.processor.set_param("gain", v * pan_r);
-                }
-            }
+            self.update_track_sends(idx, "volume", v);
         }
     }
 
-    /// Set track pan position (-1.0 left to 1.0 right).
-    ///
-    /// For bus-routed tracks, pan is applied by updating the gains of all L and
-    /// R GainNodes in the signal graph (one pair per bus, inserted by
-    /// `wire_track_to_bus`).  Updating ALL pairs ensures that tracks wired to
-    /// multiple buses see the correct pan regardless of which pair was created
-    /// last.
+    /// Set track pan position (-1.0 left to 1.0 right). A bus-routed track
+    /// also updates the `TrackSend` nodes that feed its buses.
     pub fn set_track_pan(&mut self, track_id: u32, pan: f32) {
         if let Some(&idx) = self.track_indices.get(&track_id) {
-            self.tracks[idx].pan = pan.clamp(-1.0, 1.0);
-            let vol = self.tracks[idx].volume;
-            let (pan_l, pan_r) = Self::constant_power_pan_gains(self.tracks[idx].pan);
-            let gain_l_ids: Vec<_> = self.tracks[idx].bus_send_gain_nodes.clone();
-            let gain_r_ids: Vec<_> = self.tracks[idx].bus_send_gain_nodes_r.clone();
-            for id in gain_l_ids {
-                if let Some(node) = self.graph.get_node_mut(id) {
-                    node.processor.set_param("gain", vol * pan_l);
-                }
-            }
-            for id in gain_r_ids {
-                if let Some(node) = self.graph.get_node_mut(id) {
-                    node.processor.set_param("gain", vol * pan_r);
-                }
+            let pan = pan.clamp(-1.0, 1.0);
+            self.tracks[idx].pan = pan;
+            self.update_track_sends(idx, "pan", pan);
+        }
+    }
+
+    fn update_track_sends(&mut self, idx: usize, param: &str, value: f32) {
+        let track = &self.tracks[idx];
+        for &id in track.bus_send_gain_nodes.iter().chain(&track.bus_send_gain_nodes_r) {
+            if let Some(node) = self.graph.get_node_mut(id) {
+                node.processor.set_param(param, value);
             }
         }
     }
@@ -1958,87 +1657,30 @@ impl AudioEngine {
     /// pre-fader send, etc.  This is the signal-flow equivalent of an Ableton
     /// send-return with the send knob at the chosen position.
     pub fn wire_track_to_bus(&mut self, track_id: u32, bus_name: &str, send_level: f32) -> bool {
-        if let Some(&idx) = self.track_indices.get(&track_id) {
-            // Sprint 593 dual-inject: a *pure* voice-pool track (its graph
-            // output IS the pool node — no post-pool FX) routes its genuine
-            // stereo into the bus's separate L/R summing nodes, so per-voice pan
-            // and native-stereo (super-saw) width survive the mono-per-node
-            // graph. A track with post-pool FX (track_output_node != voice_node)
-            // falls through to the legacy mono split below — that chain is mono
-            // anyway, so there is no width to preserve.
-            if let Some(voice_node) = self.tracks[idx].voice_node {
-                if self.tracks[idx].track_output_node == Some(voice_node) {
-                    return self.wire_voice_pool_to_bus_stereo(idx, voice_node, bus_name, send_level);
-                }
-            }
-            if let Some(output_node) = self.tracks[idx].track_output_node {
-                let volume = self.tracks[idx].volume;
-                let pan = self.tracks[idx].pan;
-                let (pan_l, pan_r) = Self::constant_power_pan_gains(pan);
+        let Some(&idx) = self.track_indices.get(&track_id) else { return false };
+        let Some(output_node) = self.tracks[idx].track_output_node else { return false };
+        let volume = self.tracks[idx].volume;
+        let pan = self.tracks[idx].pan;
 
-                // Two separate GainNodes encode this track's volume, pan, AND the
-                // per-bus send level so each bus receives a properly-scaled signal:
-                //
-                //   gain_l = vol × pan_l × send_level  →  L summing node
-                //   gain_r = vol × pan_r × send_level  →  R summing node
-                //
-                // This gives true per-track stereo within the bus: a track hard-left
-                // (pan=-1) contributes 1.0 to L and ~0 to R regardless of the other
-                // tracks in the same bus.
-                //
-                // Bus effects (compressor, EQ, …) run on L in the graph and are
-                // replicated to an owned R-chain (`bus_fx_right`) so dynamics are
-                // processed independently per channel with consistent parameters.
-                let gain_l = self.graph.add_node(Box::new(graph::GainNode::new(volume * pan_l * send_level)));
-                let gain_r = self.graph.add_node(Box::new(graph::GainNode::new(volume * pan_r * send_level)));
-                self.graph.connect(output_node, gain_l);
-                self.graph.connect(output_node, gain_r);
+        // Two `TrackSend` nodes carry this track into the bus's left and right
+        // sums with its volume, pan and send level. A one-lane track is placed
+        // with the constant-power pan law. A two-lane track (a voice pool, a
+        // stereo effect chain) keeps its own width around the pan position.
+        let send_l = self.graph.add_node(Box::new(stereo::TrackSend::new(false, volume, pan, send_level)));
+        let send_r = self.graph.add_node(Box::new(stereo::TrackSend::new(true, volume, pan, send_level)));
+        self.graph.connect(output_node, send_l);
+        self.graph.connect(output_node, send_r);
 
-                if self.graph.send_stereo_to_bus(gain_l, gain_r, bus_name) {
-                    self.tracks[idx].routed_to_bus = true;
-                    // Push (not overwrite) so tracks wired to multiple buses
-                    // retain gain-node references for all of them.  Both
-                    // set_track_volume and set_track_pan iterate the full Vec.
-                    self.tracks[idx].bus_send_gain_nodes.push(gain_l);
-                    self.tracks[idx].bus_send_gain_nodes_r.push(gain_r);
-                    return true;
-                }
-
-                // Bus not found — remove the dangling gain nodes.
-                self.graph.remove_node(gain_l);
-                self.graph.remove_node(gain_r);
-            }
-        }
-        false
-    }
-
-    /// Wire a pure voice-pool track's stereo into a bus via dual-inject
-    /// (sprint 593). Two `InjectableNode`s (L, R) are created and connected to
-    /// the bus's separate L/R summing nodes; the pool is flagged for external
-    /// (pre-graph) rendering so `process()` drives it once and injects its
-    /// mid/side-panned L/R here (see the pre-graph pass in `process`). Returns
-    /// `true` on success, `false` (and cleans up) if the bus does not exist.
-    fn wire_voice_pool_to_bus_stereo(
-        &mut self,
-        idx: usize,
-        voice_node: graph::NodeId,
-        bus_name: &str,
-        send_level: f32,
-    ) -> bool {
-        let block_size = self.config.block_size;
-        let inj_l = self.graph.add_node(Box::new(graph::InjectableNode::new(block_size)));
-        let inj_r = self.graph.add_node(Box::new(graph::InjectableNode::new(block_size)));
-        if self.graph.send_stereo_to_bus(inj_l, inj_r, bus_name) {
-            if let Some(node) = self.graph.get_node_mut(voice_node) {
-                node.processor.set_external_render(true);
-            }
+        if self.graph.send_stereo_to_bus(send_l, send_r, bus_name) {
             self.tracks[idx].routed_to_bus = true;
-            self.tracks[idx].stereo_bus_inject.push((inj_l, inj_r, send_level));
+            self.tracks[idx].bus_send_gain_nodes.push(send_l);
+            self.tracks[idx].bus_send_gain_nodes_r.push(send_r);
             return true;
         }
-        // Bus not found — remove the dangling injectable nodes.
-        self.graph.remove_node(inj_l);
-        self.graph.remove_node(inj_r);
+
+        // Bus not found — remove the dangling send nodes.
+        self.graph.remove_node(send_l);
+        self.graph.remove_node(send_r);
         false
     }
 
@@ -2624,7 +2266,7 @@ mod tests {
             0.7,
             0.7,
             512,
-            Some(ClipStrip { volume: 0.0, pan: 0.0, insert_l: Vec::new(), insert_r: Vec::new(), }),
+            Some(ClipStrip { volume: 0.0, pan: 0.0, inserts: Vec::new() }),
         );
         let mut out = vec![0.0f32; block * 2];
         engine.process(&mut out);
@@ -2650,7 +2292,7 @@ mod tests {
             0.8,
             0.8,
             512,
-            Some(ClipStrip { volume: 0.5, pan: 0.0, insert_l: Vec::new(), insert_r: Vec::new(), }),
+            Some(ClipStrip { volume: 0.5, pan: 0.0, inserts: Vec::new() }),
         );
         let mut out_scaled = vec![0.0f32; block * 2];
         scaled.process(&mut out_scaled);
@@ -2697,22 +2339,21 @@ mod tests {
             sampler: crate::stdlib::Sampler::new(make_alternating(512)),
             start_sample: 0,
             started: false,
-            strip: Some(ClipStrip { volume: 1.0, pan: 0.0, insert_l: Vec::new(), insert_r: Vec::new(), }),
+            strip: Some(ClipStrip { volume: 1.0, pan: 0.0, inserts: Vec::new() }),
         });
         let mut out_dry = vec![0.0f32; block * 2];
         dry.process(&mut out_dry);
         let dry_rms = rms(&out_dry);
 
-        // LPF insert at 400 Hz on each channel.
-        let lpf_l: Box<dyn graph::Processor> = Box::new(crate::stdlib::filter::Lpf::new(400.0, 0.7));
-        let lpf_r: Box<dyn graph::Processor> = Box::new(crate::stdlib::filter::Lpf::new(400.0, 0.7));
+        // LPF insert at 400 Hz, run on both channels.
+        let lpf: Box<dyn graph::Processor> = Box::new(crate::stdlib::filter::Lpf::new(400.0, 0.7));
         let mut wet = AudioEngine::new(cfg);
         wet.oneshots.push(ScheduledSample {
             bus_name: None,
             sampler: crate::stdlib::Sampler::new(make_alternating(512)),
             start_sample: 0,
             started: false,
-            strip: Some(ClipStrip { volume: 1.0, pan: 0.0, insert_l: vec![lpf_l], insert_r: vec![lpf_r], }),
+            strip: Some(ClipStrip { volume: 1.0, pan: 0.0, inserts: vec![lpf] }),
         });
         let mut out_wet = vec![0.0f32; block * 2];
         wet.process(&mut out_wet);
@@ -2742,7 +2383,7 @@ mod tests {
             0.6,
             0.0,
             512,
-            Some(ClipStrip { volume: 1.0, pan: 0.0, insert_l: Vec::new(), insert_r: Vec::new(), }),
+            Some(ClipStrip { volume: 1.0, pan: 0.0, inserts: Vec::new() }),
         );
         let mut out = vec![0.0f32; block * 2];
         engine.process(&mut out);
@@ -2774,45 +2415,59 @@ mod tests {
     }
 
     #[test]
-    fn bus_routed_pure_pool_takes_the_dual_inject_path() {
-        // Sprint 593: wiring a *pure* voice-pool track (no post-pool FX) into a
-        // bus must take the dual-inject path — two InjectableNodes recorded on
-        // the track and the pool flagged for external render — not the legacy
-        // mono split (which would record bus_send_gain_nodes instead).
+    fn bus_routed_pool_with_a_track_effect_keeps_divergent_per_note_pans() {
+        // Two simultaneous notes at opposite hard pans on a bus-routed voice
+        // pool track that has an effect after the pool. The effect runs in
+        // stereo, so both notes reach the bus output on their own sides.
+        use crate::stdlib::filter::Lpf;
         use crate::stdlib::osc::Saw;
 
+        let block = 512usize;
         let mut engine = AudioEngine::new(AudioConfig {
             sample_rate: 44100.0,
-            block_size: 256,
+            block_size: block,
             channels: 2,
             max_voices: 8,
         });
-        let track_id = engine.register_track(Vec::new());
+        let fx: Vec<Box<dyn graph::Processor>> = vec![Box::new(Lpf::new(8000.0, 0.1))];
+        let track_id = engine.register_track(fx);
         let template: Vec<Box<dyn graph::Processor>> = vec![Box::new(Saw::new(440.0))];
-        let pool = SynthVoicePool::new(&template, 4, 256, 44100.0).unwrap();
+        let pool = SynthVoicePool::new(&template, 4, block, 44100.0).unwrap();
         engine.set_track_synth_voices(track_id, pool);
         let _ = engine.graph.create_bus("b");
         assert!(engine.wire_track_to_bus(track_id, "b", 1.0));
 
         let idx = engine.track_indices[&track_id];
-        assert_eq!(
-            engine.tracks[idx].stereo_bus_inject.len(),
-            1,
-            "pure pool must dual-inject into the bus"
-        );
+        let vn = engine.tracks[idx].voice_node.unwrap();
+        {
+            let node = engine.graph.get_node_mut(vn).unwrap();
+            node.processor.note_on_panned(48, 0.9, -1.0, None); // hard left
+            node.processor.note_on_panned(72, 0.9, 1.0, None); // hard right
+        }
+
+        let mut out = vec![0.0f32; block * 2];
+        engine.process(&mut out);
+
+        let (mut ll, mut rr, mut dot) = (0.0f64, 0.0f64, 0.0f64);
+        for f in out.chunks_exact(2) {
+            ll += (f[0] * f[0]) as f64;
+            rr += (f[1] * f[1]) as f64;
+            dot += (f[0] * f[1]) as f64;
+        }
+        assert!(ll > 1e-6 && rr > 1e-6, "both sides must sound: L={ll} R={rr}");
+        let corr = dot / (ll.sqrt() * rr.sqrt()).max(1e-9);
         assert!(
-            engine.tracks[idx].bus_send_gain_nodes.is_empty(),
-            "pure pool must NOT take the legacy mono split"
+            corr.abs() < 0.5,
+            "divergent per-note pans must stay apart through a track effect and a bus, corr={corr}"
         );
     }
 
     #[test]
     fn bus_routed_divergent_per_note_pans_stay_decorrelated() {
-        // Sprint 593 task 4: two simultaneous notes at opposite hard pans on a
-        // single bus-routed pure-pool track must reach the bus output on their
-        // own sides (decorrelated), not collapse to one track pan — the exact
-        // case the retired sprint-591 shim collapsed. Per-voice pan now rides the
-        // pool's L/R through the dual-inject mid/side sum.
+        // Two simultaneous notes at opposite hard pans on a single bus-routed
+        // pure-pool track must reach the bus output on their own sides
+        // (decorrelated), not collapse to one track pan. Per-voice pan rides
+        // the pool's two lanes through the track's bus sends.
         use crate::stdlib::osc::Saw;
 
         let block = 512usize;

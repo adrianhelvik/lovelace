@@ -2482,9 +2482,6 @@ impl VM {
                     .audio
                     .as_mut()
                     .ok_or_else(|| RuntimeError::new("no audio engine"))?;
-                if let Some(processors) = audio.bus_fx_right.remove(&source.name) {
-                    audio.graph.set_bus_effects_right(&source.name, processors);
-                }
                 if audio.graph.route_bus_to_bus(&source.name, bus_name, true) {
                     Ok(())
                 } else {
@@ -3874,30 +3871,22 @@ impl VM {
                 trigger_node, target_node, amount_db, attack, release, shared_env.clone()
             );
 
-            // If targeting a bus, route that bus output through the ducker.
+            // If targeting a bus, route both of its outputs through the duck:
+            // the ducker on the left, and a slave that applies the same gain on
+            // the right.
             if let Some(bus_name) = target_bus_name {
                 let env = shared_env.unwrap();
-                if audio.graph.bus_has_downstreams(&bus_name) {
-                    let right_input = audio.graph.get_bus(&bus_name)
-                        .map(|bus| bus.effect_chain_r.unwrap_or(bus.summing_node_r))
-                        .ok_or_else(|| RuntimeError::new(format!("bus not found: {}", bus_name)))?;
-                    let slave = audio.graph.add_node(Box::new(crate::audio::ducker::DuckerSlave {
-                        envelope: env,
-                    }));
-                    audio.graph.connect(right_input, slave);
-                    // Dependency only: keeps the L envelope producer ahead of the R slave.
-                    audio.graph.connect(ducker_node, slave);
-                    if !audio.graph.set_bus_output_nodes(&bus_name, ducker_node, slave) {
-                        return Err(RuntimeError::new(format!("bus not found: {}", bus_name)));
-                    }
-                } else {
-                    if !audio.graph.set_bus_output_node(&bus_name, ducker_node) {
-                        return Err(RuntimeError::new(format!("bus not found: {}", bus_name)));
-                    }
-                    audio.set_bus_fx_right(
-                        &bus_name,
-                        vec![Box::new(crate::audio::ducker::DuckerSlave { envelope: env })],
-                    );
+                let right_input = audio.graph.get_bus(&bus_name)
+                    .map(|bus| bus.effect_chain_r.unwrap_or(bus.summing_node_r))
+                    .ok_or_else(|| RuntimeError::new(format!("bus not found: {}", bus_name)))?;
+                let slave = audio.graph.add_node(Box::new(crate::audio::ducker::DuckerSlave {
+                    envelope: env,
+                }));
+                audio.graph.connect(right_input, slave);
+                // Dependency only: keeps the L envelope producer ahead of the R slave.
+                audio.graph.connect(ducker_node, slave);
+                if !audio.graph.set_bus_output_nodes(&bus_name, ducker_node, slave) {
+                    return Err(RuntimeError::new(format!("bus not found: {}", bus_name)));
                 }
             }
 
@@ -4210,9 +4199,6 @@ impl VM {
                         .audio
                         .as_mut()
                         .ok_or_else(|| RuntimeError::new("no audio engine"))?;
-                    if let Some(processors) = audio.bus_fx_right.remove(&source.name) {
-                        audio.graph.set_bus_effects_right(&source.name, processors);
-                    }
                     if !audio.graph.route_bus_to_bus_with_gain(
                         &source.name, &bus.name, false, level,
                     ) {
@@ -4639,11 +4625,10 @@ impl VM {
 
         // Compute song duration from scheduled events + release tail.
         //
-        // The tail gives the last notes 0.4 s to fade after their note-off.
-        // It is shorter than the 0.5 s analysis window of the stability
-        // tests, so at most one silent window ends a song. A longer release,
-        // or a reverb or delay after a synth's adsr stage, is cut where the
-        // song ends.
+        // The duration gives the last notes 0.4 s to fade after their
+        // note-off. A full render (`render_to_samples`) keeps going past it
+        // while the output still sounds, so a long release or a reverb tail
+        // rings out. The duration itself is the length hosts schedule with.
         let audio = self.audio.as_mut().unwrap();
         // Turn `x at beat(n)` one-shots into linear voices, mapping each beat
         // through the section tempo map so a clip after a tempo change lands at
@@ -4653,6 +4638,7 @@ impl VM {
         let last_event = audio.scheduler.last_event_time().max(oneshot_end);
         let release_tail = (audio.config.sample_rate as f64 * 0.4) as u64;
         audio.song_duration_samples = Some(last_event + release_tail);
+        audio.song_last_event_samples = Some(last_event);
         Ok(Value::None)
     }
 
@@ -6809,20 +6795,29 @@ impl VM {
                         .ok_or_else(|| RuntimeError::new("no audio engine"))?;
                     use crate::audio::graph::NodeId;
                     let tail_id = NodeId(effect_sig.0);
-                    if !audio.graph.set_bus_effects(&bus_val.name, tail_id) {
+                    // The bus runs its chain as one stereo node fed by both of
+                    // its sums. The graph nodes the chain expression built are
+                    // only its template, so they leave the graph. A chain with
+                    // an effect that cannot be copied runs in place on the left
+                    // sum, and the right sum passes dry.
+                    let chain = audio.graph.extract_chain(tail_id);
+                    let wired = match audio.graph.clone_chain_processors(&chain) {
+                        Some(processors) => {
+                            let wired = audio.graph.set_bus_effects_stereo(&bus_val.name, processors);
+                            if wired {
+                                for &node in &chain {
+                                    audio.graph.remove_node(node);
+                                }
+                            }
+                            wired
+                        }
+                        None => audio.graph.set_bus_effects(&bus_val.name, tail_id),
+                    };
+                    if !wired {
                         return Err(RuntimeError::new(format!(
                             "bus not found: {}",
                             bus_val.name
                         )));
-                    }
-
-                    // Clone the L-chain processors for the R-channel owned path.
-                    // This mirrors what master_effects_right does for the master bus:
-                    // each channel gets an independent copy so stateful FX (compressor,
-                    // delay) don't share state across L and R.
-                    let chain = audio.graph.extract_chain(tail_id);
-                    if let Some(r_procs) = audio.graph.clone_chain_processors(&chain) {
-                        audio.set_bus_fx_right(&bus_val.name, r_procs);
                     }
 
                     // Return the bus value for chaining.
@@ -6969,25 +6964,15 @@ impl VM {
                             // If targeting a bus, route that bus output through the ducker.
                             if let Some(bus_name) = target_bus_name {
                                 if let Some(env) = shared_env {
-                                    if audio.graph.bus_has_downstreams(&bus_name) {
-                                        let right_input = audio.graph.get_bus(&bus_name)
-                                            .map(|bus| bus.effect_chain_r.unwrap_or(bus.summing_node_r));
-                                        if let Some(right_input) = right_input {
-                                            let slave = audio.graph.add_node(Box::new(
-                                                crate::audio::ducker::DuckerSlave { envelope: env }
-                                            ));
-                                            audio.graph.connect(right_input, slave);
-                                            audio.graph.connect(ducker_id, slave);
-                                            let _ = audio.graph.set_bus_output_nodes(&bus_name, ducker_id, slave);
-                                        }
-                                    } else {
-                                        let _ = audio.graph.set_bus_output_node(&bus_name, ducker_id);
-                                        audio.set_bus_fx_right(
-                                            &bus_name,
-                                            vec![Box::new(crate::audio::ducker::DuckerSlave {
-                                                envelope: env,
-                                            })],
-                                        );
+                                    let right_input = audio.graph.get_bus(&bus_name)
+                                        .map(|bus| bus.effect_chain_r.unwrap_or(bus.summing_node_r));
+                                    if let Some(right_input) = right_input {
+                                        let slave = audio.graph.add_node(Box::new(
+                                            crate::audio::ducker::DuckerSlave { envelope: env }
+                                        ));
+                                        audio.graph.connect(right_input, slave);
+                                        audio.graph.connect(ducker_id, slave);
+                                        let _ = audio.graph.set_bus_output_nodes(&bus_name, ducker_id, slave);
                                     }
                                 }
 

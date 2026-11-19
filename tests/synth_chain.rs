@@ -258,10 +258,19 @@ fn the_stages_after_the_adsr_are_one_track_effect_and_not_part_of_each_note() {
     let engine = lovelace::prepare_audio_engine(&source, &config).expect("prepare engine");
     let synth_tracks: Vec<_> = engine.tracks.iter().filter(|t| t.voice_node.is_some()).collect();
     assert_eq!(synth_tracks.len(), 1, "one track plays the synth");
+    // The track's effects run as one stereo chain node after the voice pool.
     let effect_names: Vec<&str> = synth_tracks[0]
         .effect_nodes
         .iter()
-        .map(|id| engine.graph.get_node(*id).expect("effect node").processor.debug_name())
+        .flat_map(|id| {
+            let node = engine.graph.get_node(*id).expect("effect node");
+            let chain = node
+                .processor
+                .as_any()
+                .and_then(|any| any.downcast_ref::<lovelace::audio::stereo::StereoFxNode>())
+                .expect("track effects run in a stereo chain node");
+            chain.chain().processors().iter().map(|p| p.debug_name()).collect::<Vec<_>>()
+        })
         .collect();
     assert_eq!(effect_names, vec!["Reverb"], "the reverb must run once, after the voices");
 }

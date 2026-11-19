@@ -54,9 +54,10 @@ pub enum ProcessingRate {
 pub struct ProcessContext<'a> {
     pub sample_rate: f64,
     pub block_size: usize,
-    /// Number of channels per frame in the audio buffers. Always >= 1.
-    /// Today the engine sets this to 1 (mono); α.3's later commits flip it
-    /// to 2 (interleaved stereo) once every stdlib processor honours it.
+    /// Number of channels per frame in the audio buffers. Always >= 1. The
+    /// signal graph runs with one channel and carries stereo in two-lane
+    /// nodes (see [`Processor::lanes`]). Effect chains run with two channels
+    /// inside a [`super::stereo::StereoChain`].
     pub channels: usize,
     pub buffers: &'a mut BufferPool,
     pub time_samples: u64,
@@ -174,14 +175,20 @@ pub trait Processor: Send {
     /// envelope. Default: ignore.
     fn stop_all(&mut self) {}
 
-    /// The processor's stereo (L, R) output from the most recent `process`
-    /// block, if it maintains a genuine stereo image internally. Default: `None`
-    /// (mono processors expose their single output through the graph node buffer
-    /// as usual). Only the voice pool overrides this so the engine's stereo
-    /// per-track sum can read per-voice pan / native-stereo width that the mono
-    /// graph-node buffer folds away. See sprint 592.
-    fn stereo_out(&self) -> Option<(&[f32], &[f32])> {
-        None
+    /// How many signals this processor writes, one block after another, into
+    /// its output buffer. Most processors write one. A two-lane processor (a
+    /// voice pool, a stereo effect chain) writes its left signal to the first
+    /// block and its right signal to the second, so the one-channel graph can
+    /// carry a stereo image. Read the lanes with [`LaneTap`] or with the
+    /// engine's lane-aware track reads.
+    fn lanes(&self) -> usize {
+        1
+    }
+
+    /// How many frames this processor delays its input at `sample_rate`. A
+    /// lookahead limiter reports its lookahead. Default: 0.
+    fn latency(&self, _sample_rate: f64) -> usize {
+        0
     }
 
     /// Number of currently active voices (including release tails). Used by the
@@ -190,71 +197,126 @@ pub trait Processor: Send {
     fn active_count(&self) -> usize {
         0
     }
-
-    /// Drive this processor's block *outside* the graph's topological pass and
-    /// hand back its genuine stereo (L, R). Default: `None`.
-    ///
-    /// Only `VoicePoolNode` overrides it (sprint 593): the engine calls this
-    /// pre-graph for a pure voice-pool track routed to a bus, then dual-injects
-    /// the pool's L/R (mid/side-panned) into the bus's separate L/R summing
-    /// nodes so per-voice pan and native-stereo (super-saw) width survive the
-    /// mono-per-node graph and the in-graph duck scales both sides coherently.
-    /// Pair with `set_external_render(true)` so the in-graph `process` becomes a
-    /// no-op and the pool is not advanced twice per block.
-    fn render_external_stereo(&mut self, _ctx: &ProcessContext) -> Option<(&[f32], &[f32])> {
-        None
-    }
-
-    /// Toggle external-render mode (see `render_external_stereo`). When on, the
-    /// processor's in-graph `process` must not advance its state. Default: no-op.
-    fn set_external_render(&mut self, _on: bool) {}
 }
 
-/// Drive a per-frame mono processor function over a (mono-in-stereo or true
-/// mono) interleaved buffer. The caller provides a `step` closure that takes
-/// one mono dry sample and returns one mono wet sample. The helper writes
-/// that wet sample to every channel of the same frame.
+/// Most channels an effect keeps separate state for. The engine drives
+/// effects with one channel (mono) or two (stereo).
+pub const MAX_CHANNELS: usize = 2;
+
+/// Run a per-channel effect over an interleaved buffer.
 ///
-/// Use this in `Processor::process` impls to gain pair-of-channels stereo
-/// support for free, without each effect having to know about `ctx.channels`.
-/// When the effect needs true per-channel state (real stereo processing), it
-/// should not use this helper and instead iterate frames itself with per-channel
-/// state.
+/// `step(channel, dry)` returns the wet sample for one channel of one frame.
+/// It is called frame by frame, channel 0 first, so an effect keeps one state
+/// per channel and indexes it with `channel`. Each channel sees only its own
+/// input, so a stereo image passes through intact.
 ///
-/// Contract:
-/// - `output.len()` must be a multiple of `ctx.channels.max(1)`.
-/// - Inputs are downmixed to mono (averaged across channels) before `step`.
-/// - The same wet sample is written to every channel of each frame, producing
-///   mono-in-stereo output (L == R).
-pub fn process_per_frame<F>(
+/// The engine never drives more than two channels. If a context does, the
+/// channels after the second receive the mean of the first two outputs.
+pub fn process_per_channel<F>(
     ctx: &ProcessContext,
     inputs: &[&[f32]],
     output: &mut [f32],
     mut step: F,
 ) where
-    F: FnMut(f32) -> f32,
+    F: FnMut(usize, f32) -> f32,
 {
     let channels = ctx.channels.max(1);
     let frames = output.len() / channels;
     let input = inputs.first().copied().unwrap_or(&[]);
-    let inv_ch = 1.0 / channels as f32;
+    let own = channels.min(MAX_CHANNELS);
     for frame_idx in 0..frames {
         let base = frame_idx * channels;
-        let dry = if input.is_empty() {
-            0.0
-        } else if channels == 1 {
-            input.get(base).copied().unwrap_or(0.0)
-        } else {
-            let mut sum = 0.0;
-            for ch in 0..channels {
-                sum += input.get(base + ch).copied().unwrap_or(0.0);
-            }
-            sum * inv_ch
-        };
-        let wet = step(dry);
-        for ch in 0..channels {
-            output[base + ch] = wet;
+        for ch in 0..own {
+            let dry = input.get(base + ch).copied().unwrap_or(0.0);
+            output[base + ch] = step(ch, dry);
         }
+        if channels > MAX_CHANNELS {
+            let mean = 0.5 * (output[base] + output[base + 1]);
+            for ch in MAX_CHANNELS..channels {
+                output[base + ch] = mean;
+            }
+        }
+    }
+}
+
+/// Run an effect that needs both channels of a frame at once: a linked
+/// compressor, a stereo reverb, a chorus with offset sides.
+///
+/// `step(left, right)` returns the wet `(left, right)` of one frame. With one
+/// channel the input goes to both sides and the left result is written, so a
+/// mono context hears the left side of the effect. Channels after the second
+/// receive the mean of left and right.
+pub fn process_stereo_frames<F>(
+    ctx: &ProcessContext,
+    inputs: &[&[f32]],
+    output: &mut [f32],
+    mut step: F,
+) where
+    F: FnMut(f32, f32) -> (f32, f32),
+{
+    let channels = ctx.channels.max(1);
+    let frames = output.len() / channels;
+    let input = inputs.first().copied().unwrap_or(&[]);
+    for frame_idx in 0..frames {
+        let base = frame_idx * channels;
+        let left = input.get(base).copied().unwrap_or(0.0);
+        if channels == 1 {
+            output[base] = step(left, left).0;
+            continue;
+        }
+        let right = input.get(base + 1).copied().unwrap_or(0.0);
+        let (wet_l, wet_r) = step(left, right);
+        output[base] = wet_l;
+        output[base + 1] = wet_r;
+        if channels > 2 {
+            let mean = 0.5 * (wet_l + wet_r);
+            for ch in 2..channels {
+                output[base + ch] = mean;
+            }
+        }
+    }
+}
+
+/// Copy one lane of a two-lane node's output into a one-lane output.
+///
+/// A two-lane node (see [`Processor::lanes`]) writes its left signal to the
+/// first block of its output and its right signal to the second. A lane tap
+/// gives the rest of the one-lane graph a plain view of one side. When the
+/// input has one lane only, both taps copy it.
+pub struct LaneTap {
+    lane: usize,
+}
+
+impl LaneTap {
+    pub fn new(lane: usize) -> Self {
+        Self { lane }
+    }
+}
+
+impl Processor for LaneTap {
+    fn process(&mut self, _ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
+        let input = inputs.last().copied().unwrap_or(&[]);
+        let len = output.len();
+        let start = if input.len() >= (self.lane + 1) * len { self.lane * len } else { 0 };
+        let available = input.len().saturating_sub(start).min(len);
+        output[..available].copy_from_slice(&input[start..start + available]);
+        output[available..].fill(0.0);
+    }
+
+    fn set_param(&mut self, _name: &str, _value: f32) {}
+
+    fn reset(&mut self) {}
+
+    fn debug_name(&self) -> &'static str {
+        "LaneTap"
+    }
+
+    fn clone_processor(&self) -> Option<Box<dyn Processor>> {
+        Some(Box::new(LaneTap { lane: self.lane }))
+    }
+
+    fn active_count(&self) -> usize {
+        1
     }
 }
 
@@ -276,13 +338,13 @@ impl SignalNode {
     /// through `SignalGraph::new` so every node in the graph agrees on width.
     pub fn new(processor: Box<dyn Processor>, block_size: usize, channels: usize) -> Self {
         let rate = processor.rate();
-        let channels = channels.max(1);
+        let len = processor.lanes().max(1) * channels.max(1) * block_size;
         Self {
             id: NodeId::new(),
             processor,
             inputs: Vec::new(),
             rate,
-            output: vec![0.0; channels * block_size],
+            output: vec![0.0; len],
         }
     }
 
@@ -311,24 +373,23 @@ pub struct BusNode {
     pub summing_node_r: NodeId,
     /// All nodes that feed into the LEFT summing node (for empty-bus detection).
     pub inputs: Vec<NodeId>,
-    /// Tail (output end) of the L FX chain applied to the bus output.
+    /// Left output of the bus after its effects (or a duck).
     /// `get_bus_output` returns this, or `summing_node` when None.
     pub effect_chain: Option<NodeId>,
-    /// Head (input end) of the L FX chain — the node that `summing_node` feeds
-    /// into. Stored separately so `set_bus_effects` can disconnect the correct
-    /// node on replacement without re-running `extract_chain` after the
-    /// summing→head edge has already been added (which would confuse the walk).
+    /// The node the left sum feeds: the bus's stereo effect node, or the
+    /// head of a one-channel chain. Stored so a replacement chain can
+    /// disconnect it.
     pub effect_chain_head: Option<NodeId>,
-    /// Tail/head of the independently cloned right-channel effect chain.
+    /// Right-channel output of the bus's effects, and the node that reads the
+    /// right sum. With a stereo chain the head is the same node as
+    /// `effect_chain_head`.
     pub effect_chain_r: Option<NodeId>,
     pub effect_chain_head_r: Option<NodeId>,
     /// Destination bus summing pairs fed by this bus's current post-FX output.
     downstream_busses: Vec<(NodeId, NodeId)>,
 }
 
-/// A simple gain-multiplier node. Inserted between a track's output node and
-/// the bus summing node so that the track's volume (and, implicitly, pan) is
-/// applied before the bus effects chain sees the signal.
+/// A simple gain-multiplier node, used for send levels between buses.
 pub struct GainNode {
     pub gain: f32,
 }
@@ -498,6 +559,13 @@ pub struct SignalGraph {
     nodes: HashMap<NodeId, SignalNode>,
     /// Topologically sorted node order.
     topology: Vec<NodeId>,
+    /// The nodes of `topology` that `process` runs, in the same order. When
+    /// the graph has pinned nodes, a node runs only if its output reaches a
+    /// pinned node, a bus or the output node. Otherwise every node runs.
+    live: Vec<NodeId>,
+    /// Nodes whose output is read from outside the graph (a track's output,
+    /// a voice pool).
+    pinned: HashSet<NodeId>,
     /// Cached outgoing adjacency (from -> [to...]) for fast cycle checks.
     outgoing: HashMap<NodeId, Vec<NodeId>>,
     /// Output node (final mix point).
@@ -528,6 +596,8 @@ impl SignalGraph {
         Self {
             nodes: HashMap::new(),
             topology: Vec::new(),
+            live: Vec::new(),
+            pinned: HashSet::new(),
             outgoing: HashMap::new(),
             output_node: None,
             _sample_rate: sample_rate,
@@ -563,6 +633,7 @@ impl SignalGraph {
     /// Remove a node from the graph.
     pub fn remove_node(&mut self, id: NodeId) {
         self.nodes.remove(&id);
+        self.pinned.remove(&id);
         // Remove references to this node
         for node in self.nodes.values_mut() {
             node.inputs.retain(|&input| input != id);
@@ -611,6 +682,42 @@ impl SignalGraph {
     /// Set the output node.
     pub fn set_output(&mut self, id: NodeId) {
         self.output_node = Some(id);
+        self.refresh_live();
+    }
+
+    /// Mark a node whose output is read from outside the graph. Once any node
+    /// is pinned, `process` skips the nodes whose output reaches no pinned
+    /// node, no bus and not the output node, such as a synth's template
+    /// chain.
+    pub fn pin(&mut self, id: NodeId) {
+        if self.pinned.insert(id) {
+            self.refresh_live();
+        }
+    }
+
+    /// Recompute which nodes `process` runs.
+    fn refresh_live(&mut self) {
+        if self.pinned.is_empty() {
+            self.live.clone_from(&self.topology);
+            return;
+        }
+        let mut stack: Vec<NodeId> = self.pinned.iter().copied().collect();
+        stack.extend(self.output_node);
+        for bus in self.busses.values() {
+            stack.extend([bus.summing_node, bus.summing_node_r]);
+            stack.extend(bus.effect_chain);
+            stack.extend(bus.effect_chain_r);
+        }
+        let mut reached: HashSet<NodeId> = HashSet::new();
+        while let Some(id) = stack.pop() {
+            if !reached.insert(id) {
+                continue;
+            }
+            if let Some(node) = self.nodes.get(&id) {
+                stack.extend(node.inputs.iter().copied());
+            }
+        }
+        self.live = self.topology.iter().copied().filter(|id| reached.contains(id)).collect();
     }
 
     /// Queue a node replacement for hot-swap.
@@ -623,6 +730,10 @@ impl SignalGraph {
         // Apply pending replacements at block boundary
         for (id, processor) in self.pending_replacements.drain(..) {
             if let Some(node) = self.nodes.get_mut(&id) {
+                let len = processor.lanes().max(1) * self.channels * self.block_size;
+                if node.output.len() != len {
+                    node.output.resize(len, 0.0);
+                }
                 node.processor = processor;
             }
         }
@@ -633,8 +744,8 @@ impl SignalGraph {
         let mut inputs: SmallVec<[&[f32]; 16]> = SmallVec::new();
 
         // Process nodes in topological order
-        for idx in 0..self.topology.len() {
-            let id = self.topology[idx];
+        for idx in 0..self.live.len() {
+            let id = self.live[idx];
             input_ptrs.clear();
             inputs.clear();
 
@@ -776,6 +887,7 @@ impl SignalGraph {
 
         self.outgoing = edges;
         self.topology = sorted;
+        self.refresh_live();
     }
 
     /// Get a reference to a node.
@@ -939,6 +1051,7 @@ impl SignalGraph {
                 downstream_busses: Vec::new(),
             },
         );
+        self.refresh_live();
 
         summing_node
     }
@@ -1078,29 +1191,38 @@ impl SignalGraph {
         }
 
         self.connect(summing_node, new_head);
+        self.refresh_live();
         true
     }
 
-    /// Install a separately owned right-channel chain for a stereo bus.
-    pub fn set_bus_effects_right(
-        &mut self,
-        bus_name: &str,
-        processors: Vec<Box<dyn Processor>>,
-    ) -> bool {
-        let Some(sum_r) = self.busses.get(bus_name).map(|bus| bus.summing_node_r) else {
+    /// Give a bus a stereo effect chain. One [`StereoFxNode`] reads the
+    /// bus's left and right sums together, so linked dynamics see both sides
+    /// and a reverb or chorus can widen the bus. Two [`LaneTap`]s become the
+    /// bus's left and right outputs. A chain set earlier is disconnected, and
+    /// downstream buses follow the new outputs.
+    ///
+    /// [`StereoFxNode`]: super::stereo::StereoFxNode
+    pub fn set_bus_effects_stereo(&mut self, bus_name: &str, processors: Vec<Box<dyn Processor>>) -> bool {
+        let Some((sum_l, sum_r, old_head, old_head_r)) = self.busses.get(bus_name).map(|bus| {
+            (bus.summing_node, bus.summing_node_r, bus.effect_chain_head, bus.effect_chain_head_r)
+        }) else {
             return false;
         };
-        let mut previous = sum_r;
-        let mut head = None;
-        for processor in processors {
-            let node = self.add_node(processor);
-            head.get_or_insert(node);
-            self.connect(previous, node);
-            previous = node;
+        for head in [old_head, old_head_r].into_iter().flatten() {
+            self.disconnect(sum_l, head);
+            self.disconnect(sum_r, head);
         }
+        let fx = self.add_node(Box::new(super::stereo::StereoFxNode::pair(processors, self.block_size)));
+        self.connect(sum_l, fx);
+        self.connect(sum_r, fx);
+        let tap_l = self.add_node(Box::new(LaneTap::new(0)));
+        let tap_r = self.add_node(Box::new(LaneTap::new(1)));
+        self.connect(fx, tap_l);
+        self.connect(fx, tap_r);
+        self.set_bus_output_nodes(bus_name, tap_l, tap_r);
         if let Some(bus) = self.busses.get_mut(bus_name) {
-            bus.effect_chain_head_r = head;
-            bus.effect_chain_r = head.map(|_| previous);
+            bus.effect_chain_head = Some(fx);
+            bus.effect_chain_head_r = Some(fx);
         }
         true
     }
@@ -1191,6 +1313,7 @@ impl SignalGraph {
             bus.effect_chain = Some(left);
             bus.effect_chain_r = Some(right);
         }
+        self.refresh_live();
         true
     }
 
@@ -1211,6 +1334,7 @@ impl SignalGraph {
         if let Some(bus) = self.busses.get_mut(bus_name) {
             bus.effect_chain = Some(output_node);
         }
+        self.refresh_live();
         true
     }
 

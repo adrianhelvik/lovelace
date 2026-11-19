@@ -649,24 +649,21 @@ impl SynthVoicePool {
     }
 }
 
-/// A `Processor` adapter that wraps a `SynthVoicePool` so the pool's output can
-/// flow through the signal graph as a normal node. This is the foundation that
-/// lets per-track polyphonic synths feed buses, sends, and master FX chains —
-/// previously the pool lived outside the graph entirely and its samples were
-/// summed by the engine in a separate code path (see `audio/mod.rs` per-track
-/// rendering). In Sprint α.0 this wrapper is additive: nothing in `AudioEngine`
-/// uses it yet. Later sprints migrate the per-track path onto it.
+/// A `Processor` adapter that wraps a `SynthVoicePool` so the pool's output
+/// flows through the signal graph as a normal node, into track effects, bus
+/// sends and the master mix.
+///
+/// The node has two lanes: the pool's left sum, then its right sum, each
+/// scaled by `√2`. At that scale a centred voice gives the same value `v` on
+/// both lanes, which is the mono sample the pool's voice renders, so a track
+/// effect hears a centred note at the level a one-channel chain hears it.
 pub struct VoicePoolNode {
     pool: SynthVoicePool,
-    /// When true, the engine drives this pool pre-graph via
-    /// `render_external_stereo` (a bus-routed pure voice-pool track, sprint
-    /// 593), so the in-graph `process` must NOT advance the pool again.
-    external: bool,
 }
 
 impl VoicePoolNode {
     pub fn new(pool: SynthVoicePool) -> Self {
-        Self { pool, external: false }
+        Self { pool }
     }
 
     pub fn pool(&self) -> &SynthVoicePool {
@@ -710,19 +707,21 @@ impl VoicePoolNode {
 
 impl Processor for VoicePoolNode {
     fn process(&mut self, ctx: &ProcessContext, _inputs: &[&[f32]], output: &mut [f32]) {
-        if self.external {
-            // The engine drives this pool pre-graph (bus-routed dual-inject,
-            // sprint 593); do NOT advance it here or its voices step twice per
-            // block. Its in-graph output is unused (not wired to bus/master).
-            output.fill(0.0);
-            return;
+        const SQRT_2: f32 = std::f32::consts::SQRT_2;
+        let _ = self.pool.process(ctx);
+        let frames = output.len() / 2;
+        let (out_l, out_r) = output.split_at_mut(frames);
+        for (lane, side) in [(out_l, self.pool.left()), (out_r, self.pool.right())] {
+            let len = lane.len().min(side.len());
+            for i in 0..len {
+                lane[i] = side[i] * SQRT_2;
+            }
+            lane[len..].fill(0.0);
         }
-        let mix = self.pool.process(ctx);
-        let len = output.len().min(mix.len());
-        output[..len].copy_from_slice(&mix[..len]);
-        if len < output.len() {
-            output[len..].fill(0.0);
-        }
+    }
+
+    fn lanes(&self) -> usize {
+        2
     }
 
     fn set_param(&mut self, _name: &str, _value: f32) {}
@@ -767,19 +766,6 @@ impl Processor for VoicePoolNode {
 
     fn active_count(&self) -> usize {
         self.pool.active_count()
-    }
-
-    fn stereo_out(&self) -> Option<(&[f32], &[f32])> {
-        Some((self.pool.left(), self.pool.right()))
-    }
-
-    fn render_external_stereo(&mut self, ctx: &ProcessContext) -> Option<(&[f32], &[f32])> {
-        let _ = self.pool.process(ctx);
-        Some((self.pool.left(), self.pool.right()))
-    }
-
-    fn set_external_render(&mut self, on: bool) {
-        self.external = on;
     }
 }
 
@@ -1074,14 +1060,20 @@ mod tests {
         let mut tc1 = TestCtx::new(44100.0, 256);
         let bare_out = bare.process(&tc1.ctx()).to_vec();
 
-        let mut wrapped_out = vec![0.0f32; 256];
+        // The node writes two lanes: the pool's left and right, at √2.
+        let mut wrapped_out = vec![0.0f32; 512];
         let mut tc2 = TestCtx::new(44100.0, 256);
         node.process(&tc2.ctx(), &[], &mut wrapped_out);
+        let (lane_l, lane_r) = wrapped_out.split_at(256);
 
-        assert_eq!(
-            bare_out, wrapped_out,
-            "VoicePoolNode output must match bare SynthVoicePool output sample-for-sample"
-        );
+        for i in 0..256 {
+            let sqrt_2 = std::f32::consts::SQRT_2;
+            assert_eq!(lane_l[i], bare.left()[i] * sqrt_2, "left lane differs at {i}");
+            assert_eq!(lane_r[i], bare.right()[i] * sqrt_2, "right lane differs at {i}");
+            // The mid of the two lanes is the pool's mono mix.
+            let mid = (lane_l[i] + lane_r[i]) * 0.5;
+            assert!((mid - bare_out[i]).abs() < 1e-6, "mid {mid} vs mono {} at {i}", bare_out[i]);
+        }
     }
 
     #[test]

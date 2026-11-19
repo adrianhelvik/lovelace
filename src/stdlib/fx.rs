@@ -4,12 +4,15 @@
 
 use std::f64::consts::PI;
 
-use crate::audio::graph::{Processor, ProcessContext};
+use crate::audio::graph::{
+    process_per_channel, process_stereo_frames, ProcessContext, Processor, MAX_CHANNELS,
+};
 
-/// Simple delay effect.
+/// Feedback delay. Each channel has its own delay line, so a stereo input
+/// echoes on its own sides.
 pub struct Delay {
-    buffer: Vec<f32>,
-    write_pos: usize,
+    lines: [Vec<f32>; MAX_CHANNELS],
+    write_pos: [usize; MAX_CHANNELS],
     delay_samples: usize,
     delay_time: f64,
     feedback: f64,
@@ -28,8 +31,8 @@ impl Delay {
         let delay_samples = Self::clamp_delay_samples(time, sample_rate, max_samples);
 
         Self {
-            buffer: vec![0.0; max_samples],
-            write_pos: 0,
+            lines: std::array::from_fn(|_| vec![0.0; max_samples]),
+            write_pos: [0; MAX_CHANNELS],
             delay_samples,
             delay_time: time,
             feedback: feedback.clamp(0.0, 0.99),
@@ -50,11 +53,13 @@ impl Delay {
 
     fn rebuild_buffer_for_sample_rate(&mut self, sample_rate: f64) {
         let new_len = Self::max_delay_samples(sample_rate).max(2);
-        if self.buffer.len() != new_len {
-            self.buffer = vec![0.0; new_len];
-            self.write_pos = 0;
-        } else if self.write_pos >= new_len {
-            self.write_pos = 0;
+        for (line, pos) in self.lines.iter_mut().zip(self.write_pos.iter_mut()) {
+            if line.len() != new_len {
+                *line = vec![0.0; new_len];
+                *pos = 0;
+            } else if *pos >= new_len {
+                *pos = 0;
+            }
         }
     }
 
@@ -62,7 +67,7 @@ impl Delay {
         self.delay_samples = Self::clamp_delay_samples(
             self.delay_time,
             self.sample_rate,
-            self.buffer.len(),
+            self.lines[0].len(),
         );
     }
 }
@@ -74,22 +79,27 @@ impl Processor for Delay {
             self.rebuild_buffer_for_sample_rate(self.sample_rate);
             self.recalculate_delay();
         }
+        let delay_samples = self.delay_samples;
+        let feedback = self.feedback as f32;
+        let mix = self.mix as f32;
 
-        crate::audio::graph::process_per_frame(ctx, inputs, output, |dry| {
-            let read_pos = if self.write_pos >= self.delay_samples {
-                self.write_pos - self.delay_samples
+        process_per_channel(ctx, inputs, output, |ch, dry| {
+            let line = &mut self.lines[ch];
+            let write_pos = &mut self.write_pos[ch];
+            let read_pos = if *write_pos >= delay_samples {
+                *write_pos - delay_samples
             } else {
-                self.buffer.len() - self.delay_samples + self.write_pos
+                line.len() - delay_samples + *write_pos
             };
 
-            let delayed = self.buffer[read_pos];
+            let delayed = line[read_pos];
 
             // Write to delay buffer with feedback
-            self.buffer[self.write_pos] = dry + delayed * self.feedback as f32;
-            self.write_pos = (self.write_pos + 1) % self.buffer.len();
+            line[*write_pos] = dry + delayed * feedback;
+            *write_pos = (*write_pos + 1) % line.len();
 
             // Mix dry and wet
-            dry * (1.0 - self.mix as f32) + delayed * self.mix as f32
+            dry * (1.0 - mix) + delayed * mix
         });
     }
 
@@ -106,8 +116,10 @@ impl Processor for Delay {
     }
 
     fn reset(&mut self) {
-        self.buffer.fill(0.0);
-        self.write_pos = 0;
+        for line in &mut self.lines {
+            line.fill(0.0);
+        }
+        self.write_pos = [0; MAX_CHANNELS];
     }
 
     fn debug_name(&self) -> &'static str {
@@ -119,38 +131,163 @@ impl Processor for Delay {
     }
 }
 
-/// Simple reverb using Schroeder algorithm.
+/// A Schroeder allpass on a fixed delay line. It spreads an impulse into a
+/// burst of echoes without colouring the spectrum.
+struct Allpass {
+    buffer: Vec<f32>,
+    pos: usize,
+}
+
+impl Allpass {
+    fn new(len: usize) -> Self {
+        Self { buffer: vec![0.0; len.max(1)], pos: 0 }
+    }
+
+    #[inline]
+    fn tick(&mut self, input: f32, gain: f32) -> f32 {
+        let delayed = self.buffer[self.pos];
+        let output = delayed - gain * input;
+        self.buffer[self.pos] = input + gain * output;
+        self.pos += 1;
+        if self.pos == self.buffer.len() {
+            self.pos = 0;
+        }
+        output
+    }
+
+    fn clear(&mut self) {
+        self.buffer.fill(0.0);
+        self.pos = 0;
+    }
+}
+
+/// Read `line` `delay` samples behind `write_pos`, with linear interpolation.
+#[inline]
+fn read_fractional(line: &[f32], write_pos: usize, delay: f64) -> f32 {
+    let len = line.len() as f64;
+    let mut pos = write_pos as f64 - delay;
+    if pos < 0.0 {
+        pos += len;
+    }
+    let i0 = pos as usize % line.len();
+    let i1 = (i0 + 1) % line.len();
+    let frac = (pos - pos.floor()) as f32;
+    line[i0] + (line[i1] - line[i0]) * frac
+}
+
+/// First-order DC blocker: a high-pass at a few hertz.
+#[derive(Clone, Copy, Default)]
+struct DcBlocker {
+    x1: f64,
+    y1: f64,
+}
+
+impl DcBlocker {
+    /// The pole for a cutoff of `hz` at `sample_rate`.
+    fn pole(hz: f64, sample_rate: f64) -> f64 {
+        (-2.0 * PI * hz / sample_rate.max(1.0)).exp()
+    }
+
+    #[inline]
+    fn tick(&mut self, x: f64, pole: f64) -> f64 {
+        let y = x - self.x1 + pole * self.y1;
+        self.x1 = x;
+        self.y1 = y;
+        y
+    }
+}
+
+/// Number of delay lines in the reverb's feedback network.
+const REVERB_LINES: usize = 8;
+
+/// Stereo reverb built on a feedback delay network.
+///
+/// Per frame, each side goes through a predelay and four allpasses that
+/// diffuse it into a dense burst. Both sides then feed eight delay lines of
+/// mutually prime lengths. Each line is read with a slow sine modulation of a
+/// few samples, so no mode rings at a fixed pitch. The reads use cubic
+/// interpolation, which keeps the high end of a long tail. A one-pole filter after
+/// each line sets how fast that line decays, with high frequencies decaying
+/// faster as `damping` rises. An 8×8 Hadamard matrix mixes the filtered lines
+/// back into their inputs. The matrix loses no energy, so the filters alone set
+/// the decay time.
+///
+/// The left output sums the lines with one ±1 pattern and the right output
+/// with an orthogonal one, so the two sides are decorrelated. A DC blocker
+/// follows each output.
+///
+/// `size` sets the decay time to -60 dB, from 0.3 s at 0.1 up to 8 s at 1.0
+/// on an exponential curve. Larger values stay at 8 s. Every parameter moves
+/// smoothly: the delay lines keep their length and their contents, so a change
+/// never clicks or clears the tail.
 pub struct Reverb {
-    // Comb filters
-    comb_buffers: [Vec<f32>; 4],
-    comb_write: [usize; 4],
-    comb_filter_state: [f32; 4],
-    comb_feedback: f64,
-
-    // Allpass filters
-    ap_buffers: [Vec<f32>; 2],
-    ap_write: [usize; 2],
-    allpass_gain: f32,
-    diffusion: f64,
-
-    // Early reflection spacing before dense tail buildup.
-    predelay_buffer: Vec<f32>,
-    predelay_write: usize,
-    predelay_time: f64,
-    predelay_is_manual: bool,
-
     size: f64,
     damping: f64,
     mix: f64,
+    diffusion: f64,
+    predelay_time: f64,
+    predelay_is_manual: bool,
     sample_rate: f64,
+
+    predelay: [Vec<f32>; 2],
+    predelay_pos: usize,
+    /// Current predelay in samples. It follows the set value smoothly.
+    predelay_now: f64,
+    diffusers: [[Allpass; 4]; 2],
+    /// Allpass gains in use. They follow `diffusion` smoothly.
+    diffuser_gain: [f32; 2],
+
+    lines: [Vec<f32>; REVERB_LINES],
+    line_pos: [usize; REVERB_LINES],
+    /// Nominal length of each line in samples.
+    line_delay: [f64; REVERB_LINES],
+    /// Peak modulation of each line's read position, in samples.
+    mod_depth: f64,
+    /// Cosine and sine of each line's modulation phase, advanced by rotation.
+    mod_phase: [(f64, f64); REVERB_LINES],
+    mod_step: [(f64, f64); REVERB_LINES],
+
+    /// Per-line one-pole filter `y = b·x + a·y'`.
+    damp_a: [f64; REVERB_LINES],
+    damp_b: [f64; REVERB_LINES],
+    damp_state: [f64; REVERB_LINES],
+
+    /// Decay time, damping and mix in use. They follow the set values.
+    t60_now: f64,
+    damping_now: f64,
+    mix_now: f64,
+
+    dc: [DcBlocker; 2],
+    dc_pole: f64,
+
+    /// Frames since the input or the wet output last rose above
+    /// [`Reverb::SILENCE`]. Once the tail has been silent longer than the
+    /// network's longest path, the reverb stops computing until input
+    /// returns.
+    quiet_frames: usize,
 }
 
 impl Reverb {
-    const COMB_BASE_TIMES: [f64; 4] = [1557.0, 1617.0, 1491.0, 1422.0];
-    const AP_BASE_TIMES: [f64; 2] = [225.0, 556.0];
+    /// Level under which input and output count as silence (-140 dBFS).
+    const SILENCE: f32 = 1e-7;
     const PREDELAY_AUTO_MIN_SEC: f64 = 0.004;
     const PREDELAY_AUTO_MAX_SEC: f64 = 0.028;
     const PREDELAY_MAX_SEC: f64 = 0.120;
+    const T60_MIN: f64 = 0.3;
+    const T60_MAX: f64 = 8.0;
+    /// Line lengths in samples at 44.1 kHz. At other rates they scale and
+    /// move to the next prime, so they stay mutually prime.
+    const LINE_BASE: [f64; REVERB_LINES] = [1031.0, 1327.0, 1523.0, 1801.0, 2039.0, 2381.0, 2713.0, 3089.0];
+    const DIFFUSER_BASE: [[f64; 4]; 2] = [[210.0, 158.0, 561.0, 410.0], [227.0, 173.0, 539.0, 383.0]];
+    const MOD_RATES: [f64; REVERB_LINES] = [0.43, 0.61, 0.77, 0.89, 0.53, 0.71, 0.97, 0.37];
+    const MOD_DEPTH_44K: f64 = 8.0;
+    /// ±1 patterns: two Hadamard rows for the inputs, two for the outputs.
+    const IN_L: [f64; REVERB_LINES] = [1.0, 1.0, 1.0, 1.0, -1.0, -1.0, -1.0, -1.0];
+    const IN_R: [f64; REVERB_LINES] = [1.0, -1.0, -1.0, 1.0, 1.0, -1.0, -1.0, 1.0];
+    const OUT_L: [f64; REVERB_LINES] = [1.0, -1.0, 1.0, -1.0, 1.0, -1.0, 1.0, -1.0];
+    const OUT_R: [f64; REVERB_LINES] = [1.0, 1.0, -1.0, -1.0, 1.0, 1.0, -1.0, -1.0];
+    const IN_GAIN: f64 = 0.3;
+    const OUT_GAIN: f64 = 0.4;
 
     pub fn new(size: f64, damping: f64, mix: f64) -> Self {
         Self::with_sample_rate(size, damping, mix, 44100.0)
@@ -159,7 +296,7 @@ impl Reverb {
     /// Set allpass diffusion (0.0..1.0).
     pub fn with_diffusion(mut self, diffusion: f64) -> Self {
         self.diffusion = diffusion.clamp(0.0, 1.0);
-        self.update_allpass_gain();
+        self.diffuser_gain = Self::diffuser_gains(self.diffusion);
         self
     }
 
@@ -167,119 +304,210 @@ impl Reverb {
     pub fn with_predelay(mut self, predelay_sec: f64) -> Self {
         self.predelay_time = predelay_sec.clamp(0.0, Self::PREDELAY_MAX_SEC);
         self.predelay_is_manual = true;
-        self.rebuild_delay_lines();
+        self.predelay_now = self.predelay_time * self.sample_rate;
         self
     }
 
-    fn allpass_gain_from_params(diffusion: f64, size: f64) -> f32 {
-        let d = diffusion.clamp(0.0, 1.0);
-        let room_norm = ((size.clamp(0.1, 2.0) - 0.1) / 1.9).clamp(0.0, 1.0);
-        // Larger rooms can sustain denser diffusion without metallic ringing.
-        let max_gain = 0.55 + 0.30 * room_norm; // [0.55, 0.85]
-        (d * max_gain).clamp(0.0, 0.90) as f32
+    /// Where `size` sits on the decay curve, from 0 to 1.
+    fn size_position(size: f64) -> f64 {
+        ((size - 0.1) / 0.9).clamp(0.0, 1.0)
     }
 
-    fn update_allpass_gain(&mut self) {
-        self.allpass_gain = Self::allpass_gain_from_params(self.diffusion, self.size);
+    /// Decay time to -60 dB for `size`.
+    fn t60_for_size(size: f64) -> f64 {
+        Self::T60_MIN * (Self::T60_MAX / Self::T60_MIN).powf(Self::size_position(size))
     }
 
     fn default_predelay_seconds(size: f64) -> f64 {
-        let room_norm = ((size.clamp(0.1, 2.0) - 0.1) / 1.9).clamp(0.0, 1.0);
-        Self::PREDELAY_AUTO_MIN_SEC + room_norm * (Self::PREDELAY_AUTO_MAX_SEC - Self::PREDELAY_AUTO_MIN_SEC)
+        Self::PREDELAY_AUTO_MIN_SEC
+            + Self::size_position(size) * (Self::PREDELAY_AUTO_MAX_SEC - Self::PREDELAY_AUTO_MIN_SEC)
     }
 
-    fn delay_len(base_samples: f64, size: f64, sample_rate: f64) -> usize {
-        let scale = size.clamp(0.1, 2.0);
-        let sr_ratio = sample_rate / 44100.0;
-        ((base_samples * scale * sr_ratio).round() as usize).max(1)
+    /// Gains of the first two and the last two input allpasses.
+    fn diffuser_gains(diffusion: f64) -> [f32; 2] {
+        let d = diffusion.clamp(0.0, 1.0);
+        [(0.45 + 0.30 * d) as f32, (0.35 + 0.25 * d) as f32]
     }
 
-    fn rebuild_delay_lines(&mut self) {
-        let c0 = Self::delay_len(Self::COMB_BASE_TIMES[0], self.size, self.sample_rate);
-        let c1 = Self::delay_len(Self::COMB_BASE_TIMES[1], self.size, self.sample_rate);
-        let c2 = Self::delay_len(Self::COMB_BASE_TIMES[2], self.size, self.sample_rate);
-        let c3 = Self::delay_len(Self::COMB_BASE_TIMES[3], self.size, self.sample_rate);
-        let a0 = Self::delay_len(Self::AP_BASE_TIMES[0], self.size, self.sample_rate);
-        let a1 = Self::delay_len(Self::AP_BASE_TIMES[1], self.size, self.sample_rate);
-        let predelay_len = ((self.predelay_time * self.sample_rate).round() as usize).max(1);
+    fn is_prime(n: usize) -> bool {
+        n >= 2 && (2..).take_while(|d| d * d <= n).all(|d| n % d != 0)
+    }
 
-        self.comb_buffers = [
-            vec![0.0; c0],
-            vec![0.0; c1],
-            vec![0.0; c2],
-            vec![0.0; c3],
-        ];
-        self.ap_buffers = [vec![0.0; a0], vec![0.0; a1]];
-        self.predelay_buffer = vec![0.0; predelay_len];
-        self.comb_write = [0; 4];
-        self.comb_filter_state = [0.0; 4];
-        self.ap_write = [0; 2];
-        self.predelay_write = 0;
+    /// Line lengths for `sample_rate`: scaled, then moved up to distinct primes.
+    fn line_lengths(sample_rate: f64) -> [usize; REVERB_LINES] {
+        let mut lengths = [0usize; REVERB_LINES];
+        for (i, base) in Self::LINE_BASE.iter().enumerate() {
+            let mut n = (base * sample_rate / 44100.0).round().max(3.0) as usize;
+            while !Self::is_prime(n) || lengths[..i].contains(&n) {
+                n += 1;
+            }
+            lengths[i] = n;
+        }
+        lengths
     }
 
     fn with_sample_rate(size: f64, damping: f64, mix: f64, sample_rate: f64) -> Self {
+        let size = size.clamp(0.1, 2.0);
+        let damping = damping.clamp(0.0, 1.0);
+        let mix = mix.clamp(0.0, 1.0);
+        let predelay_time = Self::default_predelay_seconds(size);
         let mut reverb = Self {
-            comb_buffers: [vec![0.0; 1], vec![0.0; 1], vec![0.0; 1], vec![0.0; 1]],
-            comb_write: [0; 4],
-            comb_filter_state: [0.0; 4],
-            comb_feedback: 0.84,
-
-            ap_buffers: [vec![0.0; 1], vec![0.0; 1]],
-            ap_write: [0; 2],
-            allpass_gain: 0.0,
+            size,
+            damping,
+            mix,
             diffusion: 0.75,
-            predelay_buffer: vec![0.0; 1],
-            predelay_write: 0,
-            predelay_time: Self::default_predelay_seconds(size),
+            predelay_time,
             predelay_is_manual: false,
-
-            size: size.clamp(0.1, 2.0),
-            damping: damping.clamp(0.0, 1.0),
-            mix: mix.clamp(0.0, 1.0),
             sample_rate,
+            predelay: [Vec::new(), Vec::new()],
+            predelay_pos: 0,
+            predelay_now: predelay_time * sample_rate,
+            diffusers: std::array::from_fn(|_| std::array::from_fn(|_| Allpass::new(1))),
+            diffuser_gain: Self::diffuser_gains(0.75),
+            lines: std::array::from_fn(|_| Vec::new()),
+            line_pos: [0; REVERB_LINES],
+            line_delay: [0.0; REVERB_LINES],
+            mod_depth: 0.0,
+            mod_phase: [(1.0, 0.0); REVERB_LINES],
+            mod_step: [(1.0, 0.0); REVERB_LINES],
+            damp_a: [0.0; REVERB_LINES],
+            damp_b: [0.0; REVERB_LINES],
+            damp_state: [0.0; REVERB_LINES],
+            t60_now: Self::t60_for_size(size),
+            damping_now: damping,
+            mix_now: mix,
+            dc: [DcBlocker::default(); 2],
+            dc_pole: 0.0,
+            quiet_frames: 0,
         };
-        reverb.update_allpass_gain();
-        reverb.rebuild_delay_lines();
+        reverb.build();
         reverb
     }
 
-    fn process_comb(&mut self, idx: usize, input: f32) -> f32 {
-        let buf = &mut self.comb_buffers[idx];
-        let write = &mut self.comb_write[idx];
-
-        let delayed = buf[*write];
-        // Frequency-dependent decay in the feedback loop: higher damping means
-        // stronger low-pass smoothing for a darker reverb tail.
-        let filtered =
-            delayed * (1.0 - self.damping as f32) + self.comb_filter_state[idx] * self.damping as f32;
-        self.comb_filter_state[idx] = filtered;
-        buf[*write] = input + filtered * self.comb_feedback as f32;
-
-        *write = (*write + 1) % buf.len();
-        delayed
+    /// Allocate every buffer for the current sample rate and clear the state.
+    fn build(&mut self) {
+        let sr = self.sample_rate;
+        let scale = sr / 44100.0;
+        let predelay_len = (Self::PREDELAY_MAX_SEC * sr).ceil() as usize + 2;
+        self.predelay = [vec![0.0; predelay_len], vec![0.0; predelay_len]];
+        self.predelay_pos = 0;
+        self.predelay_now = self.predelay_time * sr;
+        for (side, bases) in Self::DIFFUSER_BASE.iter().enumerate() {
+            for (j, base) in bases.iter().enumerate() {
+                self.diffusers[side][j] = Allpass::new((base * scale).round() as usize);
+            }
+        }
+        self.mod_depth = Self::MOD_DEPTH_44K * scale;
+        let lengths = Self::line_lengths(sr);
+        for i in 0..REVERB_LINES {
+            self.line_delay[i] = lengths[i] as f64;
+            self.lines[i] = vec![0.0; lengths[i] + self.mod_depth.ceil() as usize + 4];
+            self.line_pos[i] = 0;
+            let start = 2.0 * PI * i as f64 / REVERB_LINES as f64;
+            self.mod_phase[i] = (start.cos(), start.sin());
+            let w = 2.0 * PI * Self::MOD_RATES[i] / sr;
+            self.mod_step[i] = (w.cos(), w.sin());
+        }
+        self.damp_state = [0.0; REVERB_LINES];
+        self.dc = [DcBlocker::default(); 2];
+        self.dc_pole = DcBlocker::pole(15.0, sr);
+        self.update_filters();
     }
 
-    fn process_allpass(&mut self, idx: usize, input: f32) -> f32 {
-        let buf = &mut self.ap_buffers[idx];
-        let write = &mut self.ap_write[idx];
-        let g = self.allpass_gain;
-
-        // Schroeder allpass:
-        // y[n] = d[n] - g * x[n]
-        // d[n+N] = x[n] + g * y[n]
-        let delayed = buf[*write];
-        let output = delayed - g * input;
-        buf[*write] = input + g * output;
-
-        *write = (*write + 1) % buf.len();
-        output
+    /// Set each line's filter from the decay time and damping in use. The DC
+    /// gain of a line's filter is the gain that makes it fall 60 dB in
+    /// `t60_now`. At Nyquist the filter uses a shorter decay time,
+    /// `t60_now · (1 - 0.85·damping)`.
+    fn update_filters(&mut self) {
+        let hf_ratio = 1.0 - 0.85 * self.damping_now;
+        for i in 0..REVERB_LINES {
+            let seconds = self.line_delay[i] / self.sample_rate;
+            let g_dc = 10f64.powf(-3.0 * seconds / self.t60_now);
+            let g_ny = 10f64.powf(-3.0 * seconds / (self.t60_now * hf_ratio));
+            let a = (g_dc - g_ny) / (g_dc + g_ny);
+            self.damp_a[i] = a;
+            self.damp_b[i] = g_dc * (1.0 - a);
+        }
     }
 
-    fn process_predelay(&mut self, input: f32) -> f32 {
-        let delayed = self.predelay_buffer[self.predelay_write];
-        self.predelay_buffer[self.predelay_write] = input;
-        self.predelay_write = (self.predelay_write + 1) % self.predelay_buffer.len();
-        delayed
+    /// In-place fast Walsh-Hadamard transform of eight values, scaled to keep
+    /// the energy.
+    #[inline]
+    fn hadamard(x: &mut [f64; REVERB_LINES]) {
+        let mut h = 1;
+        while h < REVERB_LINES {
+            for i in (0..REVERB_LINES).step_by(2 * h) {
+                for j in i..i + h {
+                    let (a, b) = (x[j], x[j + h]);
+                    x[j] = a + b;
+                    x[j + h] = a - b;
+                }
+            }
+            h *= 2;
+        }
+        let norm = 1.0 / (REVERB_LINES as f64).sqrt();
+        for v in x.iter_mut() {
+            *v *= norm;
+        }
+    }
+
+    /// One frame of the wet signal for the input `(left, right)`.
+    #[inline]
+    fn tick(&mut self, left: f32, right: f32, predelay_target: f64, predelay_k: f64) -> (f32, f32) {
+        // Predelay with a smoothly moving read position.
+        let pd_len = self.predelay[0].len();
+        self.predelay[0][self.predelay_pos] = left;
+        self.predelay[1][self.predelay_pos] = right;
+        self.predelay_now += (predelay_target - self.predelay_now) * predelay_k;
+        let pre_l = read_fractional(&self.predelay[0], self.predelay_pos, self.predelay_now);
+        let pre_r = read_fractional(&self.predelay[1], self.predelay_pos, self.predelay_now);
+        self.predelay_pos = (self.predelay_pos + 1) % pd_len;
+
+        // Input diffusion.
+        let [g_early, g_late] = self.diffuser_gain;
+        let mut diffused = [pre_l, pre_r];
+        for (side, value) in diffused.iter_mut().enumerate() {
+            for (j, ap) in self.diffusers[side].iter_mut().enumerate() {
+                *value = ap.tick(*value, if j < 2 { g_early } else { g_late });
+            }
+        }
+
+        // Read the lines at their modulated positions.
+        let mut taps = [0.0f64; REVERB_LINES];
+        for i in 0..REVERB_LINES {
+            let (c, s) = self.mod_phase[i];
+            let delay = self.line_delay[i] + self.mod_depth * s;
+            taps[i] = read_cubic(&self.lines[i], self.line_pos[i], delay) as f64;
+            let (sc, ss) = self.mod_step[i];
+            self.mod_phase[i] = (c * sc - s * ss, s * sc + c * ss);
+        }
+
+        // Damping filters, then the lossless mixing matrix.
+        let mut feedback = [0.0f64; REVERB_LINES];
+        for i in 0..REVERB_LINES {
+            let y = self.damp_b[i] * taps[i] + self.damp_a[i] * self.damp_state[i];
+            self.damp_state[i] = y;
+            feedback[i] = y;
+        }
+        Self::hadamard(&mut feedback);
+
+        let (in_l, in_r) = (diffused[0] as f64 * Self::IN_GAIN, diffused[1] as f64 * Self::IN_GAIN);
+        let mut out_l = 0.0;
+        let mut out_r = 0.0;
+        for i in 0..REVERB_LINES {
+            let x = feedback[i] + in_l * Self::IN_L[i] + in_r * Self::IN_R[i];
+            let line = &mut self.lines[i];
+            line[self.line_pos[i]] = x as f32;
+            self.line_pos[i] += 1;
+            if self.line_pos[i] == line.len() {
+                self.line_pos[i] = 0;
+            }
+            out_l += taps[i] * Self::OUT_L[i];
+            out_r += taps[i] * Self::OUT_R[i];
+        }
+        let wet_l = self.dc[0].tick(out_l * Self::OUT_GAIN, self.dc_pole);
+        let wet_r = self.dc[1].tick(out_r * Self::OUT_GAIN, self.dc_pole);
+        (wet_l as f32, wet_r as f32)
     }
 }
 
@@ -287,73 +515,91 @@ impl Processor for Reverb {
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
         if self.sample_rate != ctx.sample_rate {
             self.sample_rate = ctx.sample_rate;
-            self.rebuild_delay_lines();
+            self.build();
+        }
+        let sr = self.sample_rate;
+        let frames = output.len() / ctx.channels.max(1);
+
+        // A reverb with silent input and a tail that has died away outputs
+        // silence. It skips the network until input returns, and its state is
+        // cleared so it restarts from rest.
+        let input = inputs.first().copied().unwrap_or(&[]);
+        let input_silent = input.iter().all(|v| v.abs() < Self::SILENCE);
+        let rest = (Self::PREDELAY_MAX_SEC * sr) as usize + 2 * self.lines[REVERB_LINES - 1].len();
+        if input_silent && self.quiet_frames > rest {
+            output.fill(0.0);
+            return;
+        }
+        if self.quiet_frames > rest {
+            self.reset();
         }
 
-        crate::audio::graph::process_per_frame(ctx, inputs, output, |dry| {
-            let predelayed = self.process_predelay(dry);
+        // Decay time, damping and diffusion glide toward their set values
+        // with a 50 ms time constant, one step per block.
+        let glide = (-(frames as f64) / (0.05 * sr)).exp();
+        let t60_target = Self::t60_for_size(self.size);
+        self.t60_now = t60_target + (self.t60_now - t60_target) * glide;
+        self.damping_now = self.damping + (self.damping_now - self.damping) * glide;
+        let gains = Self::diffuser_gains(self.diffusion);
+        for (now, target) in self.diffuser_gain.iter_mut().zip(gains) {
+            *now = target + (*now - target) * glide as f32;
+        }
+        self.update_filters();
 
-            // Sum comb filter outputs
-            let mut wet = 0.0;
-            for j in 0..4 {
-                wet += self.process_comb(j, predelayed);
-            }
-            wet *= 0.25;
+        // Mix and predelay glide per sample.
+        let mix_k = 1.0 - (-1.0 / (0.02 * sr)).exp();
+        let predelay_k = 1.0 - (-1.0 / (0.05 * sr)).exp();
+        let predelay_target = self.predelay_time * sr;
+        let mix_target = self.mix;
 
-            // Chain allpass filters
-            for j in 0..2 {
-                wet = self.process_allpass(j, wet);
-            }
-
-            dry * (1.0 - self.mix as f32) + wet * self.mix as f32
+        process_stereo_frames(ctx, inputs, output, |left, right| {
+            let (wet_l, wet_r) = self.tick(left, right, predelay_target, predelay_k);
+            let loud = left.abs().max(right.abs()).max(wet_l.abs()).max(wet_r.abs());
+            self.quiet_frames = if loud < Self::SILENCE { self.quiet_frames + 1 } else { 0 };
+            self.mix_now += (mix_target - self.mix_now) * mix_k;
+            let mix = self.mix_now as f32;
+            (left * (1.0 - mix) + wet_l * mix, right * (1.0 - mix) + wet_r * mix)
         });
     }
 
     fn set_param(&mut self, name: &str, value: f32) {
         match name {
             "size" | "room" => {
-                let new_size = (value as f64).clamp(0.1, 2.0);
-                if self.size != new_size {
-                    self.size = new_size;
-                    if !self.predelay_is_manual {
-                        self.predelay_time = Self::default_predelay_seconds(self.size);
-                    }
-                    self.update_allpass_gain();
-                    self.rebuild_delay_lines();
+                self.size = (value as f64).clamp(0.1, 2.0);
+                if !self.predelay_is_manual {
+                    self.predelay_time = Self::default_predelay_seconds(self.size);
                 }
             }
             "damping" | "damp" => self.damping = (value as f64).clamp(0.0, 1.0),
             "mix" | "wet" => self.mix = (value as f64).clamp(0.0, 1.0),
-            "diffusion" | "diff" => {
-                self.diffusion = (value as f64).clamp(0.0, 1.0);
-                self.update_allpass_gain();
-            }
+            "diffusion" | "diff" => self.diffusion = (value as f64).clamp(0.0, 1.0),
             "predelay" | "pre_delay" | "pre" => {
                 self.predelay_time = (value as f64).clamp(0.0, Self::PREDELAY_MAX_SEC);
                 self.predelay_is_manual = true;
-                self.rebuild_delay_lines();
             }
             "predelay_ms" | "pre_ms" => {
                 self.predelay_time = ((value as f64) * 0.001).clamp(0.0, Self::PREDELAY_MAX_SEC);
                 self.predelay_is_manual = true;
-                self.rebuild_delay_lines();
             }
             _ => {}
         }
     }
 
     fn reset(&mut self) {
-        for buf in &mut self.comb_buffers {
-            buf.fill(0.0);
+        for side in &mut self.predelay {
+            side.fill(0.0);
         }
-        for buf in &mut self.ap_buffers {
-            buf.fill(0.0);
+        for side in &mut self.diffusers {
+            for ap in side.iter_mut() {
+                ap.clear();
+            }
         }
-        self.predelay_buffer.fill(0.0);
-        self.comb_write = [0; 4];
-        self.comb_filter_state = [0.0; 4];
-        self.ap_write = [0; 2];
-        self.predelay_write = 0;
+        for line in &mut self.lines {
+            line.fill(0.0);
+        }
+        self.damp_state = [0.0; REVERB_LINES];
+        self.dc = [DcBlocker::default(); 2];
+        self.quiet_frames = 0;
     }
 
     fn debug_name(&self) -> &'static str {
@@ -361,37 +607,105 @@ impl Processor for Reverb {
     }
 
     fn clone_processor(&self) -> Option<Box<dyn Processor>> {
-        let mut cloned = Reverb::with_sample_rate(self.size, self.damping, self.mix, self.sample_rate);
-        cloned.diffusion = self.diffusion;
+        let mut cloned = Reverb::with_sample_rate(self.size, self.damping, self.mix, self.sample_rate)
+            .with_diffusion(self.diffusion);
         cloned.predelay_time = self.predelay_time;
         cloned.predelay_is_manual = self.predelay_is_manual;
-        cloned.update_allpass_gain();
-        cloned.rebuild_delay_lines();
+        cloned.predelay_now = self.predelay_time * self.sample_rate;
         Some(Box::new(cloned))
     }
 }
 
-/// Simple compressor.
+/// The largest of the last `window` values pushed, in constant time per
+/// push. Keeps a queue of candidates in falling order in a fixed ring.
+struct SlidingMax {
+    values: Vec<f64>,
+    stamps: Vec<u64>,
+    head: usize,
+    len: usize,
+    window: u64,
+    count: u64,
+}
+
+impl SlidingMax {
+    fn new(window: usize) -> Self {
+        let cap = window.max(1) + 1;
+        Self { values: vec![0.0; cap], stamps: vec![0; cap], head: 0, len: 0, window: window.max(1) as u64, count: 0 }
+    }
+
+    /// Push `value` and return the largest value among the last `window`.
+    #[inline]
+    fn push(&mut self, value: f64) -> f64 {
+        let cap = self.values.len();
+        while self.len > 0 {
+            let back = (self.head + self.len - 1) % cap;
+            if self.values[back] <= value {
+                self.len -= 1;
+            } else {
+                break;
+            }
+        }
+        let slot = (self.head + self.len) % cap;
+        self.values[slot] = value;
+        self.stamps[slot] = self.count;
+        self.len += 1;
+        while self.stamps[self.head] + self.window <= self.count {
+            self.head = (self.head + 1) % cap;
+            self.len -= 1;
+        }
+        self.count += 1;
+        self.values[self.head]
+    }
+
+    fn clear(&mut self) {
+        self.head = 0;
+        self.len = 0;
+        self.count = 0;
+    }
+}
+
+/// Stereo compressor with a soft knee and gain smoothing in decibels.
+///
+/// Per frame, an envelope follows the louder of the two channels with the
+/// attack and release times. The detected level is the top of that envelope
+/// over the last 12 ms, so the level of any tone above about 40 Hz is steady
+/// within a cycle, and a fast attack still catches a drum hit. The gain computer turns that level into a gain
+/// reduction in decibels, with a soft knee `knee` dB wide around the
+/// threshold. The reduction rises with the attack time and falls with the
+/// release time, both as one-pole curves in decibels. One gain applies to both
+/// channels, so the stereo image stays in place.
 pub struct Compressor {
     threshold: f64, // dB
     ratio: f64,
     attack: f64,    // seconds
     release: f64,   // seconds
     makeup: f64,    // dB
+    knee: f64,      // dB
+    /// Gain reduction in use, in dB.
+    reduction: f64,
+    /// Level envelope of the louder channel.
     envelope: f64,
+    hold: SlidingMax,
     sample_rate: f64,
 }
 
 impl Compressor {
+    const HOLD_SECONDS: f64 = 0.012;
+    const DEFAULT_KNEE_DB: f64 = 6.0;
+
     pub fn new(threshold: f64, ratio: f64, attack: f64, release: f64) -> Self {
+        let sample_rate = 44100.0;
         Self {
             threshold,
             ratio: ratio.max(1.0),
             attack: attack.max(0.0001),
             release: release.max(0.001),
             makeup: 0.0,
+            knee: Self::DEFAULT_KNEE_DB,
+            reduction: 0.0,
             envelope: 0.0,
-            sample_rate: 44100.0,
+            hold: SlidingMax::new(Self::hold_len(sample_rate)),
+            sample_rate,
         }
     }
 
@@ -400,36 +714,55 @@ impl Compressor {
         self
     }
 
-    fn db_to_linear(db: f64) -> f64 {
-        10.0_f64.powf(db / 20.0)
+    /// Set the width of the soft knee in dB. 0 gives a hard knee.
+    pub fn with_knee(mut self, knee_db: f64) -> Self {
+        self.knee = knee_db.max(0.0);
+        self
     }
 
-    fn linear_to_db(linear: f64) -> f64 {
-        20.0 * linear.abs().max(1e-10).log10()
+    fn hold_len(sample_rate: f64) -> usize {
+        (Self::HOLD_SECONDS * sample_rate).round().max(1.0) as usize
+    }
+
+    /// Gain reduction in dB for an input level in dB.
+    #[inline]
+    fn reduction_db(&self, level_db: f64) -> f64 {
+        let over = level_db - self.threshold;
+        let slope = 1.0 - 1.0 / self.ratio;
+        if 2.0 * over <= -self.knee {
+            0.0
+        } else if 2.0 * over.abs() < self.knee {
+            let x = over + self.knee * 0.5;
+            slope * x * x / (2.0 * self.knee)
+        } else {
+            slope * over
+        }
     }
 }
 
 impl Processor for Compressor {
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
-        self.sample_rate = ctx.sample_rate;
+        if self.sample_rate != ctx.sample_rate {
+            self.sample_rate = ctx.sample_rate;
+            self.hold = SlidingMax::new(Self::hold_len(self.sample_rate));
+        }
 
         let attack_coef = (-1.0 / (self.attack * self.sample_rate)).exp();
         let release_coef = (-1.0 / (self.release * self.sample_rate)).exp();
 
-        crate::audio::graph::process_per_frame(ctx, inputs, output, |dry| {
-            let x = dry as f64;
-            let x_abs = x.abs();
-            let coef = if x_abs > self.envelope { attack_coef } else { release_coef };
-            self.envelope = coef * self.envelope + (1.0 - coef) * x_abs;
-            let env_db = Self::linear_to_db(self.envelope);
-            let gain_db = if env_db > self.threshold {
-                let over = env_db - self.threshold;
-                self.threshold + over / self.ratio - env_db
-            } else {
-                0.0
-            };
-            let gain = Self::db_to_linear(gain_db + self.makeup);
-            (x * gain) as f32
+        process_stereo_frames(ctx, inputs, output, |left, right| {
+            // The envelope follows the louder channel with the attack and
+            // release times. Its ripple within a cycle is held at its top.
+            let x = left.abs().max(right.abs()) as f64;
+            let coef = if x > self.envelope { attack_coef } else { release_coef };
+            self.envelope = coef * self.envelope + (1.0 - coef) * x;
+            let level = self.hold.push(self.envelope);
+            let level_db = 20.0 * level.max(1e-10).log10();
+            let target = self.reduction_db(level_db);
+            let coef = if target > self.reduction { attack_coef } else { release_coef };
+            self.reduction = target + (self.reduction - target) * coef;
+            let gain = 10f64.powf((self.makeup - self.reduction) / 20.0);
+            ((left as f64 * gain) as f32, (right as f64 * gain) as f32)
         });
     }
 
@@ -440,12 +773,15 @@ impl Processor for Compressor {
             "attack" => self.attack = (value as f64).max(0.0001),
             "release" => self.release = (value as f64).max(0.001),
             "makeup" | "gain" => self.makeup = value as f64,
+            "knee" => self.knee = (value as f64).max(0.0),
             _ => {}
         }
     }
 
     fn reset(&mut self) {
+        self.reduction = 0.0;
         self.envelope = 0.0;
+        self.hold.clear();
     }
 
     fn debug_name(&self) -> &'static str {
@@ -453,13 +789,15 @@ impl Processor for Compressor {
     }
 
     fn clone_processor(&self) -> Option<Box<dyn Processor>> {
-        let mut cloned = Compressor::new(self.threshold, self.ratio, self.attack, self.release);
-        cloned.makeup = self.makeup;
+        let cloned = Compressor::new(self.threshold, self.ratio, self.attack, self.release)
+            .with_makeup(self.makeup)
+            .with_knee(self.knee);
         Some(Box::new(cloned))
     }
 }
 
-/// Noise gate: attenuates low-level signal while preserving transients.
+/// Noise gate: attenuates low-level signal while preserving transients. The
+/// detector takes the louder channel, and one gain applies to both.
 pub struct Gate {
     threshold_db: f64,
     attack: f64,  // seconds
@@ -494,15 +832,18 @@ impl Processor for Gate {
         let threshold = Self::db_to_linear(self.threshold_db).max(1e-6);
         let attack_coef = (-1.0 / (self.attack * self.sample_rate.max(1.0))).exp();
         let release_coef = (-1.0 / (self.release * self.sample_rate.max(1.0))).exp();
+        let mix = self.mix as f32;
 
-        crate::audio::graph::process_per_frame(ctx, inputs, output, |dry| {
-            let detector = dry.abs() as f64;
+        process_stereo_frames(ctx, inputs, output, |left, right| {
+            let detector = left.abs().max(right.abs()) as f64;
             let target = if detector >= threshold { 1.0 } else { 0.0 };
             let coef = if target > self.envelope { attack_coef } else { release_coef };
             self.envelope = coef * self.envelope + (1.0 - coef) * target;
-            let gain = self.range + (1.0 - self.range) * self.envelope;
-            let wet = dry * gain as f32;
-            dry * (1.0 - self.mix as f32) + wet * self.mix as f32
+            let gain = (self.range + (1.0 - self.range) * self.envelope) as f32;
+            (
+                left * (1.0 - mix) + left * gain * mix,
+                right * (1.0 - mix) + right * gain * mix,
+            )
         });
     }
 
@@ -563,13 +904,14 @@ impl Processor for Drive {
         let normalize = drive.tanh().max(1e-6);
         let transparent = amount <= f32::EPSILON;
 
-        crate::audio::graph::process_per_frame(ctx, inputs, output, |dry| {
+        let mix = self.mix as f32;
+        process_per_channel(ctx, inputs, output, |_, dry| {
             let wet = if transparent {
                 dry
             } else {
                 (dry * drive).tanh() / normalize
             };
-            dry * (1.0 - self.mix as f32) + wet * self.mix as f32
+            dry * (1.0 - mix) + wet * mix
         });
     }
 
@@ -594,14 +936,18 @@ impl Processor for Drive {
     }
 }
 
-/// Simple chorus effect.
+/// Stereo chorus with three voices per channel.
 ///
-/// `depth` is the modulation sweep in *milliseconds* around a ~20 ms base
-/// delay — the classic chorus voicing zone. (It was briefly interpreted as
-/// samples, which put the whole effect at sub-millisecond flanger depths and
-/// made it inaudible.)
+/// Each voice is a delay tap that an LFO sweeps around its own centre delay.
+/// The three voices of a channel have LFO phases 120° apart and centres at
+/// 17, 20 and 23 ms, so their comb notches fall in different places and fill
+/// each other in. The right channel's LFOs run a quarter cycle ahead of the
+/// left's, so even a mono input comes out wide. Taps read with cubic
+/// interpolation.
+///
+/// `depth` is the sweep in milliseconds, the classic chorus voicing zone.
 pub struct Chorus {
-    buffer: Vec<f32>,
+    lines: [Vec<f32>; MAX_CHANNELS],
     write_pos: usize,
     rate: f64,      // Hz
     depth: f64,     // ms of modulation sweep
@@ -614,11 +960,15 @@ pub struct Chorus {
 const CHORUS_BASE_DELAY_MS: f64 = 20.0;
 /// Widest modulation sweep we allow, in milliseconds.
 const CHORUS_MAX_DEPTH_MS: f64 = 20.0;
+/// Offset of each voice's centre delay from the base, in milliseconds.
+const CHORUS_VOICE_OFFSETS_MS: [f64; 3] = [-3.0, 0.0, 3.0];
+/// Phase offset of the right channel's LFOs, as a fraction of a cycle.
+const CHORUS_RIGHT_PHASE: f64 = 0.25;
 
 impl Chorus {
     pub fn new(rate: f64, depth: f64, mix: f64) -> Self {
         let mut chorus = Self {
-            buffer: Vec::new(),
+            lines: [Vec::new(), Vec::new()],
             write_pos: 0,
             rate,
             depth: depth.clamp(0.0, CHORUS_MAX_DEPTH_MS),
@@ -630,38 +980,48 @@ impl Chorus {
         chorus
     }
 
-    /// (Re)size the delay line to hold the maximum possible delay (base +
-    /// full sweep) plus interpolation headroom at the current sample rate.
+    /// (Re)size the delay lines to hold the longest possible delay (the
+    /// longest voice centre plus the full sweep) and interpolation headroom.
     fn resize_buffer(&mut self) {
-        let max_delay_ms = CHORUS_BASE_DELAY_MS + CHORUS_MAX_DEPTH_MS;
-        let needed = (max_delay_ms / 1000.0 * self.sample_rate).ceil() as usize + 2;
-        if self.buffer.len() != needed {
-            self.buffer = vec![0.0; needed];
-            self.write_pos = 0;
+        let max_delay_ms = CHORUS_BASE_DELAY_MS + CHORUS_VOICE_OFFSETS_MS[2] + CHORUS_MAX_DEPTH_MS;
+        let needed = (max_delay_ms / 1000.0 * self.sample_rate).ceil() as usize + 4;
+        for line in &mut self.lines {
+            if line.len() != needed {
+                *line = vec![0.0; needed];
+            }
         }
+        self.write_pos = 0;
     }
 
-    fn read_interpolated(&self, delay: f64) -> f32 {
-        let pos = if self.write_pos as f64 >= delay {
-            self.write_pos as f64 - delay
-        } else {
-            self.buffer.len() as f64 - delay + self.write_pos as f64
-        };
-
-        let idx0 = pos as usize % self.buffer.len();
-        let idx1 = (idx0 + 1) % self.buffer.len();
-        let frac = pos - pos.floor();
-
-        self.buffer[idx0] * (1.0 - frac) as f32 + self.buffer[idx1] * frac as f32
-    }
-
-    fn modulated_delay_samples(&self, lfo: f64) -> f64 {
+    /// Delay in samples of voice `voice` at LFO value `lfo` (-1..1).
+    fn modulated_delay_samples(&self, voice: usize, lfo: f64) -> f64 {
         // Both terms are in ms, so the timing is sample-rate invariant.
-        let ms_per_sample = self.sample_rate / 1000.0;
-        let base_delay = CHORUS_BASE_DELAY_MS * ms_per_sample;
-        let depth = self.depth * ms_per_sample;
-        base_delay + depth * (1.0 + lfo) * 0.5
+        let samples_per_ms = self.sample_rate / 1000.0;
+        let centre = (CHORUS_BASE_DELAY_MS + CHORUS_VOICE_OFFSETS_MS[voice]) * samples_per_ms;
+        let depth = self.depth * samples_per_ms;
+        centre - depth * 0.5 + depth * (1.0 + lfo) * 0.5
     }
+}
+
+/// Read `line` `delay` samples behind `write_pos` (the next slot to write),
+/// with cubic Hermite interpolation.
+#[inline]
+fn read_cubic(line: &[f32], write_pos: usize, delay: f64) -> f32 {
+    let len = line.len();
+    let mut pos = write_pos as f64 - delay;
+    while pos < 0.0 {
+        pos += len as f64;
+    }
+    let i1 = pos as usize % len;
+    let frac = (pos - pos.floor()) as f32;
+    let i0 = (i1 + len - 1) % len;
+    let i2 = (i1 + 1) % len;
+    let i3 = (i1 + 2) % len;
+    let (y0, y1, y2, y3) = (line[i0], line[i1], line[i2], line[i3]);
+    let c1 = 0.5 * (y2 - y0);
+    let c2 = y0 - 2.5 * y1 + 2.0 * y2 - 0.5 * y3;
+    let c3 = 0.5 * (y3 - y0) + 1.5 * (y1 - y2);
+    ((c3 * frac + c2) * frac + c1) * frac + y1
 }
 
 impl Processor for Chorus {
@@ -671,21 +1031,34 @@ impl Processor for Chorus {
             self.resize_buffer();
         }
         let phase_inc = self.rate / self.sample_rate;
+        let mix = self.mix as f32;
 
-        crate::audio::graph::process_per_frame(ctx, inputs, output, |dry| {
-            self.buffer[self.write_pos] = dry;
-            self.write_pos = (self.write_pos + 1) % self.buffer.len();
+        process_stereo_frames(ctx, inputs, output, |left, right| {
+            let len = self.lines[0].len();
+            self.lines[0][self.write_pos] = left;
+            self.lines[1][self.write_pos] = right;
+            let read_from = (self.write_pos + 1) % len;
 
-            let lfo = (self.phase * 2.0 * PI).sin();
-            let delay = self.modulated_delay_samples(lfo);
+            let mut wet = [0.0f32; 2];
+            for (ch, out) in wet.iter_mut().enumerate() {
+                let side_phase = self.phase + CHORUS_RIGHT_PHASE * ch as f64;
+                for voice in 0..3 {
+                    let lfo = ((side_phase + voice as f64 / 3.0) * 2.0 * PI).sin();
+                    // `read_from` is one slot past the sample just written,
+                    // so a delay of d reads the input from d samples ago.
+                    let delay = self.modulated_delay_samples(voice, lfo) + 1.0;
+                    *out += read_cubic(&self.lines[ch], read_from, delay);
+                }
+                *out *= 1.0 / 3.0;
+            }
+            self.write_pos = read_from;
 
             self.phase += phase_inc;
             if self.phase >= 1.0 {
                 self.phase -= 1.0;
             }
 
-            let wet = self.read_interpolated(delay);
-            dry * (1.0 - self.mix as f32) + wet * self.mix as f32
+            (left * (1.0 - mix) + wet[0] * mix, right * (1.0 - mix) + wet[1] * mix)
         });
     }
 
@@ -699,7 +1072,9 @@ impl Processor for Chorus {
     }
 
     fn reset(&mut self) {
-        self.buffer.fill(0.0);
+        for line in &mut self.lines {
+            line.fill(0.0);
+        }
         self.write_pos = 0;
         self.phase = 0.0;
     }
@@ -780,17 +1155,18 @@ impl Processor for Tremolo {
         self.sample_rate = ctx.sample_rate.max(1.0);
         let phase_inc = self.rate / self.sample_rate;
 
-        crate::audio::graph::process_per_frame(ctx, inputs, output, |dry| {
+        let mix = self.mix as f32;
+        process_stereo_frames(ctx, inputs, output, |left, right| {
             let lfo = self.lfo();
-            let gain = (1.0 - self.depth) + self.depth * lfo;
-            let wet = dry * gain as f32;
-            let mix = dry * (1.0 - self.mix as f32) + wet * self.mix as f32;
-
+            let gain = ((1.0 - self.depth) + self.depth * lfo) as f32;
             self.phase += phase_inc;
             if self.phase >= 1.0 {
                 self.phase -= 1.0;
             }
-            mix
+            (
+                left * (1.0 - mix) + left * gain * mix,
+                right * (1.0 - mix) + right * gain * mix,
+            )
         });
     }
 
@@ -816,9 +1192,24 @@ impl Processor for Tremolo {
     }
 }
 
+/// Read `line` `delay` samples behind `write_pos` (the next slot to write),
+/// with linear interpolation.
+#[inline]
+fn read_linear(line: &[f32], write_pos: usize, delay: f64) -> f32 {
+    let pos = if write_pos as f64 >= delay {
+        write_pos as f64 - delay
+    } else {
+        line.len() as f64 - delay + write_pos as f64
+    };
+    let idx0 = pos as usize % line.len();
+    let idx1 = (idx0 + 1) % line.len();
+    let frac = pos - pos.floor();
+    line[idx0] * (1.0 - frac) as f32 + line[idx1] * frac as f32
+}
+
 /// Pitch modulation effect using a short modulated delay line.
 pub struct Vibrato {
-    buffer: Vec<f32>,
+    lines: [Vec<f32>; MAX_CHANNELS],
     write_pos: usize,
     rate: f64,      // Hz
     depth: f64,     // seconds
@@ -836,7 +1227,7 @@ impl Vibrato {
         let sample_rate = 44100.0;
         let buffer_len = Self::buffer_len_for_sample_rate(sample_rate);
         Self {
-            buffer: vec![0.0; buffer_len],
+            lines: std::array::from_fn(|_| vec![0.0; buffer_len]),
             write_pos: 0,
             rate: rate.clamp(0.05, 12.0),
             depth: depth.clamp(0.0, Self::MAX_DEPTH),
@@ -854,26 +1245,16 @@ impl Vibrato {
 
     fn rebuild_buffer_for_sample_rate(&mut self, sample_rate: f64) {
         let new_len = Self::buffer_len_for_sample_rate(sample_rate);
-        if self.buffer.len() != new_len {
-            self.buffer = vec![0.0; new_len];
+        if self.lines[0].len() != new_len {
+            self.lines = std::array::from_fn(|_| vec![0.0; new_len]);
             self.write_pos = 0;
         } else if self.write_pos >= new_len {
             self.write_pos = 0;
         }
     }
 
-    fn read_interpolated(&self, delay_samples: f64) -> f32 {
-        let pos = if self.write_pos as f64 >= delay_samples {
-            self.write_pos as f64 - delay_samples
-        } else {
-            self.buffer.len() as f64 - delay_samples + self.write_pos as f64
-        };
-
-        let idx0 = pos as usize % self.buffer.len();
-        let idx1 = (idx0 + 1) % self.buffer.len();
-        let frac = pos - pos.floor();
-
-        self.buffer[idx0] * (1.0 - frac) as f32 + self.buffer[idx1] * frac as f32
+    fn read_interpolated(&self, ch: usize, delay_samples: f64) -> f32 {
+        read_linear(&self.lines[ch], self.write_pos, delay_samples)
     }
 
     fn modulated_delay_samples(&self, lfo: f64) -> f64 {
@@ -891,21 +1272,25 @@ impl Processor for Vibrato {
         }
 
         let phase_inc = self.rate / self.sample_rate.max(1.0);
+        let mix = self.mix as f32;
 
-        crate::audio::graph::process_per_frame(ctx, inputs, output, |dry| {
-            self.buffer[self.write_pos] = dry;
-            self.write_pos = (self.write_pos + 1) % self.buffer.len();
+        process_stereo_frames(ctx, inputs, output, |left, right| {
+            let len = self.lines[0].len();
+            self.lines[0][self.write_pos] = left;
+            self.lines[1][self.write_pos] = right;
+            self.write_pos = (self.write_pos + 1) % len;
 
             let lfo = (self.phase * 2.0 * PI).sin();
             let delay = self.modulated_delay_samples(lfo);
-            let wet = self.read_interpolated(delay);
+            let wet_l = self.read_interpolated(0, delay);
+            let wet_r = self.read_interpolated(1, delay);
 
             self.phase += phase_inc;
             if self.phase >= 1.0 {
                 self.phase -= 1.0;
             }
 
-            dry * (1.0 - self.mix as f32) + wet * self.mix as f32
+            (left * (1.0 - mix) + wet_l * mix, right * (1.0 - mix) + wet_r * mix)
         });
     }
 
@@ -920,7 +1305,9 @@ impl Processor for Vibrato {
     }
 
     fn reset(&mut self) {
-        self.buffer.fill(0.0);
+        for line in &mut self.lines {
+            line.fill(0.0);
+        }
         self.write_pos = 0;
         self.phase = 0.0;
     }
@@ -936,7 +1323,7 @@ impl Processor for Vibrato {
 
 /// Vocal doubler / ADT-style effect using dual modulated short delays.
 pub struct Doubler {
-    buffer: Vec<f32>,
+    lines: [Vec<f32>; MAX_CHANNELS],
     write_pos: usize,
     delay_time: f64, // seconds
     depth: f64,      // seconds
@@ -955,7 +1342,7 @@ impl Doubler {
         let sample_rate = 44100.0;
         let buffer_len = Self::buffer_len_for_sample_rate(sample_rate);
         Self {
-            buffer: vec![0.0; buffer_len],
+            lines: std::array::from_fn(|_| vec![0.0; buffer_len]),
             write_pos: 0,
             delay_time: delay_time.clamp(0.005, Self::MAX_DELAY_TIME),
             depth: depth.clamp(0.0, Self::MAX_DEPTH),
@@ -974,26 +1361,16 @@ impl Doubler {
 
     fn rebuild_buffer_for_sample_rate(&mut self, sample_rate: f64) {
         let new_len = Self::buffer_len_for_sample_rate(sample_rate);
-        if self.buffer.len() != new_len {
-            self.buffer = vec![0.0; new_len];
+        if self.lines[0].len() != new_len {
+            self.lines = std::array::from_fn(|_| vec![0.0; new_len]);
             self.write_pos = 0;
         } else if self.write_pos >= new_len {
             self.write_pos = 0;
         }
     }
 
-    fn read_interpolated(&self, delay_samples: f64) -> f32 {
-        let pos = if self.write_pos as f64 >= delay_samples {
-            self.write_pos as f64 - delay_samples
-        } else {
-            self.buffer.len() as f64 - delay_samples + self.write_pos as f64
-        };
-
-        let idx0 = pos as usize % self.buffer.len();
-        let idx1 = (idx0 + 1) % self.buffer.len();
-        let frac = pos - pos.floor();
-
-        self.buffer[idx0] * (1.0 - frac) as f32 + self.buffer[idx1] * frac as f32
+    fn read_interpolated(&self, ch: usize, delay_samples: f64) -> f32 {
+        read_linear(&self.lines[ch], self.write_pos, delay_samples)
     }
 
     fn tap_delays_samples(&self, lfo: f64) -> (f64, f64) {
@@ -1015,23 +1392,25 @@ impl Processor for Doubler {
         }
 
         let phase_inc = self.rate / self.sample_rate.max(1.0);
+        let mix = self.mix as f32;
 
-        crate::audio::graph::process_per_frame(ctx, inputs, output, |dry| {
-            self.buffer[self.write_pos] = dry;
-            self.write_pos = (self.write_pos + 1) % self.buffer.len();
+        process_stereo_frames(ctx, inputs, output, |left, right| {
+            let len = self.lines[0].len();
+            self.lines[0][self.write_pos] = left;
+            self.lines[1][self.write_pos] = right;
+            self.write_pos = (self.write_pos + 1) % len;
 
             let lfo = (self.phase * 2.0 * PI).sin();
             let (delay_a, delay_b) = self.tap_delays_samples(lfo);
-            let wet_a = self.read_interpolated(delay_a);
-            let wet_b = self.read_interpolated(delay_b);
-            let wet = 0.5 * (wet_a + wet_b);
+            let wet_l = 0.5 * (self.read_interpolated(0, delay_a) + self.read_interpolated(0, delay_b));
+            let wet_r = 0.5 * (self.read_interpolated(1, delay_a) + self.read_interpolated(1, delay_b));
 
             self.phase += phase_inc;
             if self.phase >= 1.0 {
                 self.phase -= 1.0;
             }
 
-            dry * (1.0 - self.mix as f32) + wet * self.mix as f32
+            (left * (1.0 - mix) + wet_l * mix, right * (1.0 - mix) + wet_r * mix)
         });
     }
 
@@ -1046,7 +1425,9 @@ impl Processor for Doubler {
     }
 
     fn reset(&mut self) {
-        self.buffer.fill(0.0);
+        for line in &mut self.lines {
+            line.fill(0.0);
+        }
         self.write_pos = 0;
         self.phase = 0.0;
     }
@@ -1065,7 +1446,7 @@ pub struct Bitcrush {
     bits: f64,
     rate_reduction: f64,
     mix: f64,
-    sample_hold: f32,
+    sample_hold: [f32; MAX_CHANNELS],
     sample_count: usize,
 }
 
@@ -1078,7 +1459,7 @@ impl Bitcrush {
             bits: bits.clamp(1.0, 16.0),
             rate_reduction: Self::clamp_rate_reduction(rate_reduction),
             mix: 1.0,
-            sample_hold: 0.0,
+            sample_hold: [0.0; MAX_CHANNELS],
             sample_count: 0,
         }
     }
@@ -1113,13 +1494,13 @@ impl Processor for Bitcrush {
         let hold_period = self.rate_reduction.round().max(1.0) as usize;
         let mix = self.mix as f32;
 
-        crate::audio::graph::process_per_frame(ctx, inputs, output, |dry| {
+        process_stereo_frames(ctx, inputs, output, |left, right| {
             if self.sample_count == 0 {
-                self.sample_hold = (dry * levels).round() / levels;
+                self.sample_hold = [(left * levels).round() / levels, (right * levels).round() / levels];
             }
             self.sample_count = (self.sample_count + 1) % hold_period.max(1);
-            let wet = self.sample_hold;
-            dry * (1.0 - mix) + wet * mix
+            let [hold_l, hold_r] = self.sample_hold;
+            (left * (1.0 - mix) + hold_l * mix, right * (1.0 - mix) + hold_r * mix)
         });
     }
 
@@ -1134,7 +1515,7 @@ impl Processor for Bitcrush {
     }
 
     fn reset(&mut self) {
-        self.sample_hold = 0.0;
+        self.sample_hold = [0.0; MAX_CHANNELS];
         self.sample_count = 0;
     }
 
@@ -1150,10 +1531,17 @@ impl Processor for Bitcrush {
 }
 
 /// Soft saturation (tape/tube-style).
+///
+/// At `amount` 0 the signal passes unchanged. Up to [`Saturate::FADE_IN`] the
+/// curve fades in from the dry signal, so a knob turned up from 0 does not
+/// jump. Tape mode bends the two half-waves differently, which adds DC, so a
+/// DC blocker follows it on each channel.
 pub struct Saturate {
     amount: f64,
     mode: SaturateMode,
     mix: f64,
+    dc: [DcBlocker; MAX_CHANNELS],
+    sample_rate: f64,
 }
 
 #[derive(Clone, Copy)]
@@ -1164,11 +1552,16 @@ pub enum SaturateMode {
 }
 
 impl Saturate {
+    /// The amount at which the curve is fully in.
+    const FADE_IN: f64 = 0.05;
+
     pub fn new(amount: f64) -> Self {
         Self {
             amount: amount.clamp(0.0, 1.0),
             mode: SaturateMode::Tape,
             mix: 1.0,
+            dc: [DcBlocker::default(); MAX_CHANNELS],
+            sample_rate: 44100.0,
         }
     }
 
@@ -1181,28 +1574,44 @@ impl Saturate {
         self.mix = mix.clamp(0.0, 1.0);
         self
     }
+
+    #[inline]
+    fn shape(mode: SaturateMode, x: f32) -> f32 {
+        match mode {
+            SaturateMode::Tape => {
+                if x >= 0.0 {
+                    1.0 - (-x * 1.5).exp()
+                } else {
+                    -1.0 + (x * 1.2).exp()
+                }
+            }
+            SaturateMode::Tube => x / (1.0 + x.abs()).sqrt(),
+            SaturateMode::Hard => x.clamp(-1.0, 1.0),
+        }
+    }
 }
 
 impl Processor for Saturate {
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
-        crate::audio::graph::process_per_frame(ctx, inputs, output, |dry| {
-            let gained = dry * (1.0 + self.amount as f32 * 3.0);
-            let wet = match self.mode {
-                SaturateMode::Tape => {
-                    let x = gained;
-                    if x >= 0.0 {
-                        1.0 - (-x * 1.5).exp()
-                    } else {
-                        -1.0 + (x * 1.2).exp()
-                    }
-                }
-                SaturateMode::Tube => {
-                    let x = gained;
-                    x / (1.0 + x.abs()).sqrt()
-                }
-                SaturateMode::Hard => gained.clamp(-1.0, 1.0),
-            };
-            dry * (1.0 - self.mix as f32) + wet * self.mix as f32
+        self.sample_rate = ctx.sample_rate;
+        if self.amount <= 0.0 {
+            process_per_channel(ctx, inputs, output, |_, dry| dry);
+            return;
+        }
+        let drive = 1.0 + self.amount as f32 * 3.0;
+        let presence = (self.amount / Self::FADE_IN).min(1.0) as f32;
+        let mix = self.mix as f32;
+        let mode = self.mode;
+        let pole = DcBlocker::pole(10.0, self.sample_rate);
+        let block_dc = matches!(mode, SaturateMode::Tape);
+
+        process_per_channel(ctx, inputs, output, |ch, dry| {
+            let mut shaped = Self::shape(mode, dry * drive);
+            if block_dc {
+                shaped = self.dc[ch].tick(shaped as f64, pole) as f32;
+            }
+            let wet = dry + (shaped - dry) * presence;
+            dry * (1.0 - mix) + wet * mix
         });
     }
 
@@ -1221,7 +1630,9 @@ impl Processor for Saturate {
         }
     }
 
-    fn reset(&mut self) {}
+    fn reset(&mut self) {
+        self.dc = [DcBlocker::default(); MAX_CHANNELS];
+    }
 
     fn debug_name(&self) -> &'static str {
         "Saturate"
@@ -1241,10 +1652,10 @@ pub struct Exciter {
     mix: f64,
     color: f64,
     sample_rate: f64,
-    hp_x1: f32,
-    hp_y1: f32,
-    hp2_x1: f32,
-    hp2_y1: f32,
+    /// Per channel: input and output of the two high-pass stages.
+    hp: [[f32; 4]; MAX_CHANNELS],
+    /// The bias makes the shaper asymmetric, so its output carries DC.
+    dc: [DcBlocker; MAX_CHANNELS],
 }
 
 impl Exciter {
@@ -1255,10 +1666,8 @@ impl Exciter {
             mix: mix.clamp(0.0, 1.0),
             color: 0.5,
             sample_rate: 44100.0,
-            hp_x1: 0.0,
-            hp_y1: 0.0,
-            hp2_x1: 0.0,
-            hp2_y1: 0.0,
+            hp: [[0.0; 4]; MAX_CHANNELS],
+            dc: [DcBlocker::default(); MAX_CHANNELS],
         }
     }
 
@@ -1285,18 +1694,20 @@ impl Processor for Exciter {
         let color = self.color as f32;
         let even_bias = (color - 0.5) * (0.30 * (0.35 + amount * 0.65));
         let harmonic_gain = amount * (0.55 + 0.45 * color);
+        let pole = DcBlocker::pole(10.0, self.sample_rate);
 
-        crate::audio::graph::process_per_frame(ctx, inputs, output, |dry| {
-            let high1 = alpha * (self.hp_y1 + dry - self.hp_x1);
-            self.hp_x1 = dry;
-            self.hp_y1 = high1;
-            let high = alpha * (self.hp2_y1 + high1 - self.hp2_x1);
-            self.hp2_x1 = high1;
-            self.hp2_y1 = high;
+        process_per_channel(ctx, inputs, output, |ch, dry| {
+            let [hp_x1, hp_y1, hp2_x1, hp2_y1] = &mut self.hp[ch];
+            let high1 = alpha * (*hp_y1 + dry - *hp_x1);
+            *hp_x1 = dry;
+            *hp_y1 = high1;
+            let high = alpha * (*hp2_y1 + high1 - *hp2_x1);
+            *hp2_x1 = high1;
+            *hp2_y1 = high;
 
             let drive = 1.0 + amount * 14.0;
             let shaped = (high * drive + even_bias).tanh() - even_bias.tanh();
-            let harmonic = (shaped - high) * harmonic_gain;
+            let harmonic = self.dc[ch].tick(((shaped - high) * harmonic_gain) as f64, pole) as f32;
             let wet = dry + harmonic;
 
             dry * (1.0 - mix) + wet * mix
@@ -1322,10 +1733,8 @@ impl Processor for Exciter {
     }
 
     fn reset(&mut self) {
-        self.hp_x1 = 0.0;
-        self.hp_y1 = 0.0;
-        self.hp2_x1 = 0.0;
-        self.hp2_y1 = 0.0;
+        self.hp = [[0.0; 4]; MAX_CHANNELS];
+        self.dc = [DcBlocker::default(); MAX_CHANNELS];
     }
 
     fn debug_name(&self) -> &'static str {
@@ -1348,8 +1757,8 @@ pub struct DeEsser {
     release: f64,
     mix: f64,
     sample_rate: f64,
-    hp_x1: f32,
-    hp_y1: f32,
+    /// Per channel: last input and output of the high-pass.
+    hp: [[f32; 2]; MAX_CHANNELS],
     envelope: f32,
 }
 
@@ -1363,8 +1772,7 @@ impl DeEsser {
             release: release.clamp(0.005, 0.4),
             mix: mix.clamp(0.0, 1.0),
             sample_rate: 44100.0,
-            hp_x1: 0.0,
-            hp_y1: 0.0,
+            hp: [[0.0; 2]; MAX_CHANNELS],
             envelope: 0.0,
         }
     }
@@ -1393,12 +1801,19 @@ impl Processor for DeEsser {
         let ratio_factor = 1.0_f32 - (1.0_f32 / self.ratio as f32);
         let mix = self.mix as f32;
 
-        crate::audio::graph::process_per_frame(ctx, inputs, output, |dry| {
-            let high = alpha * (self.hp_y1 + dry - self.hp_x1);
-            self.hp_x1 = dry;
-            self.hp_y1 = high;
+        // The detector takes the louder high band of the two channels, and
+        // one gain applies to both, so a sibilant in one side does not move
+        // the image.
+        process_stereo_frames(ctx, inputs, output, |left, right| {
+            let mut high = [0.0f32; 2];
+            for (ch, dry) in [left, right].into_iter().enumerate() {
+                let [x1, y1] = &mut self.hp[ch];
+                high[ch] = alpha * (*y1 + dry - *x1);
+                *x1 = dry;
+                *y1 = high[ch];
+            }
 
-            let detector = high.abs();
+            let detector = high[0].abs().max(high[1].abs());
             let coeff = if detector > self.envelope { attack_coeff } else { release_coeff };
             self.envelope = coeff * self.envelope + (1.0 - coeff) * detector;
 
@@ -1410,8 +1825,9 @@ impl Processor for DeEsser {
                 gain = 10.0_f32.powf(-reduction_db / 20.0);
             }
 
-            let wet = dry - high + high * gain;
-            dry * (1.0 - mix) + wet * mix
+            let wet_l = left - high[0] + high[0] * gain;
+            let wet_r = right - high[1] + high[1] * gain;
+            (left * (1.0 - mix) + wet_l * mix, right * (1.0 - mix) + wet_r * mix)
         });
     }
 
@@ -1430,8 +1846,7 @@ impl Processor for DeEsser {
     }
 
     fn reset(&mut self) {
-        self.hp_x1 = 0.0;
-        self.hp_y1 = 0.0;
+        self.hp = [[0.0; 2]; MAX_CHANNELS];
         self.envelope = 0.0;
     }
 
@@ -1487,8 +1902,10 @@ impl Processor for Transient {
         let sustain_amt = self.sustain as f32;
         let mix = self.mix as f32;
 
-        crate::audio::graph::process_per_frame(ctx, inputs, output, |dry| {
-            let level = dry.abs();
+        // The envelopes follow the louder channel, and one gain applies to
+        // both, so the image stays in place.
+        process_stereo_frames(ctx, inputs, output, |left, right| {
+            let level = left.abs().max(right.abs());
             self.env_fast = fast_coeff * self.env_fast + (1.0 - fast_coeff) * level;
             self.env_slow = slow_coeff * self.env_slow + (1.0 - slow_coeff) * level;
 
@@ -1499,8 +1916,7 @@ impl Processor for Transient {
 
             let gain = ((1.0 + attack_amt * attack_term) * (1.0 + sustain_amt * sustain_term))
                 .clamp(0.0, 4.0);
-            let wet = dry * gain;
-            dry * (1.0 - mix) + wet * mix
+            (left * (1.0 - mix) + left * gain * mix, right * (1.0 - mix) + right * gain * mix)
         });
     }
 
@@ -1536,10 +1952,13 @@ pub struct Eq {
     // Peak bands (freq, gain, q)
     bands: Vec<EqBand>,
     sample_rate: f64,
-    // Filter state (biquads)
-    low_shelf_state: [f64; 2],
-    high_shelf_state: [f64; 2],
-    band_states: Vec<[f64; 2]>,
+    // Filter state (biquads), one per channel.
+    low_shelf_state: [[f64; 2]; MAX_CHANNELS],
+    high_shelf_state: [[f64; 2]; MAX_CHANNELS],
+    band_states: Vec<[[f64; 2]; MAX_CHANNELS]>,
+    /// Peak band coefficients `(b0, b1, b2, a1, a2)`, refilled each block
+    /// without allocating.
+    band_coeffs: Vec<(f64, f64, f64, f64, f64)>,
 }
 
 struct EqBand {
@@ -1558,9 +1977,10 @@ impl Eq {
             high_shelf_gain: 0.0,
             bands: Vec::new(),
             sample_rate: 44100.0,
-            low_shelf_state: [0.0; 2],
-            high_shelf_state: [0.0; 2],
+            low_shelf_state: [[0.0; 2]; MAX_CHANNELS],
+            high_shelf_state: [[0.0; 2]; MAX_CHANNELS],
             band_states: Vec::new(),
+            band_coeffs: Vec::new(),
         }
     }
 
@@ -1585,7 +2005,8 @@ impl Eq {
             gain: gain_db,
             q: q.max(0.1),
         });
-        self.band_states.push([0.0; 2]);
+        self.band_states.push([[0.0; 2]; MAX_CHANNELS]);
+        self.band_coeffs.reserve(1);
         self
     }
 
@@ -1648,8 +2069,10 @@ impl Processor for Eq {
         let a2_high = a2_high / a0_high;
 
         // Pre-compute peak band coefficients (Audio EQ Cookbook peaking EQ)
-        let band_coeffs: Vec<_> = self.bands.iter().map(|band| {
-            let w0 = 2.0 * PI * band.freq / self.sample_rate;
+        let sample_rate = self.sample_rate;
+        self.band_coeffs.clear();
+        self.band_coeffs.extend(self.bands.iter().map(|band| {
+            let w0 = 2.0 * PI * band.freq / sample_rate;
             let a = Self::db_to_linear(band.gain / 2.0);
             let alpha = w0.sin() / (2.0 * band.q);
             let cos_w0 = w0.cos();
@@ -1661,20 +2084,20 @@ impl Processor for Eq {
                 (-2.0 * cos_w0) / norm,      // a1
                 (1.0 - alpha / a) / norm,    // a2
             )
-        }).collect();
+        }));
 
-        crate::audio::graph::process_per_frame(ctx, inputs, output, |dry| {
+        process_per_channel(ctx, inputs, output, |ch, dry| {
             let mut x = dry as f64;
 
             if self.low_shelf_gain.abs() > 0.001 {
-                x = Self::process_biquad(x, &mut self.low_shelf_state, b0_low, b1_low, b2_low, a1_low, a2_low);
+                x = Self::process_biquad(x, &mut self.low_shelf_state[ch], b0_low, b1_low, b2_low, a1_low, a2_low);
             }
             if self.high_shelf_gain.abs() > 0.001 {
-                x = Self::process_biquad(x, &mut self.high_shelf_state, b0_high, b1_high, b2_high, a1_high, a2_high);
+                x = Self::process_biquad(x, &mut self.high_shelf_state[ch], b0_high, b1_high, b2_high, a1_high, a2_high);
             }
-            for (j, &(b0, b1, b2, a1, a2)) in band_coeffs.iter().enumerate() {
+            for (j, &(b0, b1, b2, a1, a2)) in self.band_coeffs.iter().enumerate() {
                 if self.bands[j].gain.abs() > 0.001 {
-                    x = Self::process_biquad(x, &mut self.band_states[j], b0, b1, b2, a1, a2);
+                    x = Self::process_biquad(x, &mut self.band_states[j][ch], b0, b1, b2, a1, a2);
                 }
             }
             x as f32
@@ -1692,10 +2115,10 @@ impl Processor for Eq {
     }
 
     fn reset(&mut self) {
-        self.low_shelf_state = [0.0; 2];
-        self.high_shelf_state = [0.0; 2];
+        self.low_shelf_state = [[0.0; 2]; MAX_CHANNELS];
+        self.high_shelf_state = [[0.0; 2]; MAX_CHANNELS];
         for state in &mut self.band_states {
-            *state = [0.0; 2];
+            *state = [[0.0; 2]; MAX_CHANNELS];
         }
     }
 
@@ -1730,7 +2153,7 @@ pub struct TiltEq {
     pivot_freq: f64,
     mix: f64,
     sample_rate: f64,
-    low_state: f64,
+    low_state: [f64; MAX_CHANNELS],
     low_coeff: f64,
     needs_update: bool,
 }
@@ -1742,7 +2165,7 @@ impl TiltEq {
             pivot_freq: pivot_freq.clamp(60.0, 12000.0),
             mix: mix.clamp(0.0, 1.0),
             sample_rate: 44100.0,
-            low_state: 0.0,
+            low_state: [0.0; MAX_CHANNELS],
             low_coeff: 0.0,
             needs_update: true,
         }
@@ -1775,9 +2198,9 @@ impl Processor for TiltEq {
         let mix = self.mix as f32;
         let dry_mix = 1.0 - mix;
 
-        crate::audio::graph::process_per_frame(ctx, inputs, output, |dry| {
-            let low = ((1.0 - a) as f32) * dry + (a as f32) * self.low_state as f32;
-            self.low_state = low as f64;
+        process_per_channel(ctx, inputs, output, |ch, dry| {
+            let low = ((1.0 - a) as f32) * dry + (a as f32) * self.low_state[ch] as f32;
+            self.low_state[ch] = low as f64;
             let high = dry - low;
             let wet = low * low_gain + high * high_gain;
             dry * dry_mix + wet * mix
@@ -1801,7 +2224,7 @@ impl Processor for TiltEq {
     }
 
     fn reset(&mut self) {
-        self.low_state = 0.0;
+        self.low_state = [0.0; MAX_CHANNELS];
     }
 
     fn debug_name(&self) -> &'static str {
@@ -1813,50 +2236,131 @@ impl Processor for TiltEq {
     }
 }
 
-/// Brick-wall limiter.
+/// Brick-wall lookahead limiter.
+///
+/// Per frame, the gain each sample needs to stay under the ceiling is
+/// `ceiling / max(|L|, |R|)`, capped at 1. The limiter takes the smallest
+/// needed gain of the last 10 ms (the hold), lets it recover toward the held
+/// value with the release time, and averages it over the lookahead window.
+/// It then applies that gain to the input delayed by the lookahead. The
+/// average over the window can only include gains that are at most what the
+/// delayed sample needs, so the output never exceeds the ceiling, and the gain
+/// moves smoothly, so a steady tone stays clean. One gain applies to both
+/// channels, so the image stays in place.
+///
+/// The lookahead delays the signal by [`Limiter::latency_samples`] frames.
 pub struct Limiter {
     ceiling: f64,      // dB
     release: f64,      // seconds
-    envelope: f64,
     sample_rate: f64,
+    lookahead: usize,
+    /// Delayed input, per channel.
+    delay: [Vec<f32>; MAX_CHANNELS],
+    delay_pos: usize,
+    /// Smallest needed gain over the hold window, kept as the largest
+    /// `1 / gain`.
+    hold: SlidingMax,
+    /// Needed gain after release smoothing.
+    released: f64,
+    /// Ring of the last `lookahead` released gains and their running sum.
+    window: Vec<f64>,
+    window_pos: usize,
+    window_sum: f64,
 }
 
 impl Limiter {
+    const LOOKAHEAD_SECONDS: f64 = 0.005;
+    const HOLD_SECONDS: f64 = 0.005;
+
     pub fn new(ceiling: f64, release: f64) -> Self {
-        Self {
+        let mut limiter = Self {
             ceiling: ceiling.min(0.0),
             release: release.max(0.001),
-            envelope: 0.0,
             sample_rate: 44100.0,
-        }
+            lookahead: 1,
+            delay: [Vec::new(), Vec::new()],
+            delay_pos: 0,
+            hold: SlidingMax::new(1),
+            released: 1.0,
+            window: Vec::new(),
+            window_pos: 0,
+            window_sum: 0.0,
+        };
+        limiter.build();
+        limiter
+    }
+
+    /// How many frames the lookahead delays the signal at `sample_rate`.
+    pub fn latency_samples(sample_rate: f64) -> usize {
+        Self::lookahead_len(sample_rate) - 1
+    }
+
+    fn lookahead_len(sample_rate: f64) -> usize {
+        (Self::LOOKAHEAD_SECONDS * sample_rate).round().max(1.0) as usize
     }
 
     fn db_to_linear(db: f64) -> f64 {
         10.0_f64.powf(db / 20.0)
     }
+
+    /// Allocate the buffers for the current sample rate and clear the state.
+    fn build(&mut self) {
+        self.lookahead = Self::lookahead_len(self.sample_rate);
+        let hold = ((Self::HOLD_SECONDS * self.sample_rate).round() as usize).max(self.lookahead);
+        self.delay = [vec![0.0; self.lookahead], vec![0.0; self.lookahead]];
+        self.delay_pos = 0;
+        self.hold = SlidingMax::new(hold);
+        self.released = 1.0;
+        self.window = vec![1.0; self.lookahead];
+        self.window_pos = 0;
+        self.window_sum = self.lookahead as f64;
+    }
 }
 
 impl Processor for Limiter {
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
-        self.sample_rate = ctx.sample_rate;
+        if self.sample_rate != ctx.sample_rate {
+            self.sample_rate = ctx.sample_rate;
+            self.build();
+        }
 
-        let ceiling_linear = Self::db_to_linear(self.ceiling);
+        let ceiling = Self::db_to_linear(self.ceiling);
         let release_coef = (-1.0 / (self.release * self.sample_rate)).exp();
+        let inv_len = 1.0 / self.lookahead as f64;
 
-        crate::audio::graph::process_per_frame(ctx, inputs, output, |dry| {
-            let x_abs = dry.abs() as f64;
-            let target_envelope = if x_abs > ceiling_linear {
-                x_abs / ceiling_linear
+        process_stereo_frames(ctx, inputs, output, |left, right| {
+            // The gain this frame needs, held as its reciprocal so the hold
+            // can keep the largest.
+            let level = left.abs().max(right.abs()) as f64;
+            let need = (level / ceiling).max(1.0);
+            let held = 1.0 / self.hold.push(need);
+
+            // Fall at once, recover with the release time.
+            self.released = if held <= self.released {
+                held
             } else {
-                1.0
+                held + (self.released - held) * release_coef
             };
-            if target_envelope > self.envelope {
-                self.envelope = target_envelope;
-            } else {
-                self.envelope = release_coef * self.envelope + (1.0 - release_coef) * target_envelope;
-            }
-            let gain = 1.0 / self.envelope.max(1.0);
-            (dry as f64 * gain) as f32
+
+            // Average over the lookahead window.
+            self.window_sum += self.released - self.window[self.window_pos];
+            self.window[self.window_pos] = self.released;
+            self.window_pos = (self.window_pos + 1) % self.lookahead;
+            let gain = (self.window_sum * inv_len).min(1.0);
+
+            // Apply it to the input from `lookahead - 1` frames ago: the slot
+            // after the one just written.
+            self.delay[0][self.delay_pos] = left;
+            self.delay[1][self.delay_pos] = right;
+            self.delay_pos = (self.delay_pos + 1) % self.lookahead;
+            let out_l = self.delay[0][self.delay_pos];
+            let out_r = self.delay[1][self.delay_pos];
+
+            // The clamp only catches rounding in the last bit.
+            (
+                ((out_l as f64) * gain).clamp(-ceiling, ceiling) as f32,
+                ((out_r as f64) * gain).clamp(-ceiling, ceiling) as f32,
+            )
         });
     }
 
@@ -1869,11 +2373,23 @@ impl Processor for Limiter {
     }
 
     fn reset(&mut self) {
-        self.envelope = 0.0;
+        for line in &mut self.delay {
+            line.fill(0.0);
+        }
+        self.delay_pos = 0;
+        self.hold.clear();
+        self.released = 1.0;
+        self.window.fill(1.0);
+        self.window_pos = 0;
+        self.window_sum = self.lookahead as f64;
     }
 
     fn debug_name(&self) -> &'static str {
         "Limiter"
+    }
+
+    fn latency(&self, sample_rate: f64) -> usize {
+        Self::latency_samples(sample_rate)
     }
 
     fn clone_processor(&self) -> Option<Box<dyn Processor>> {
@@ -1883,7 +2399,7 @@ impl Processor for Limiter {
 
 /// Flanger effect.
 pub struct Flanger {
-    buffer: Vec<f32>,
+    lines: [Vec<f32>; MAX_CHANNELS],
     write_pos: usize,
     rate: f64,
     depth: f64,
@@ -1896,7 +2412,7 @@ pub struct Flanger {
 impl Flanger {
     pub fn new(rate: f64, depth: f64, feedback: f64) -> Self {
         Self {
-            buffer: vec![0.0; 4410], // ~100ms
+            lines: std::array::from_fn(|_| vec![0.0; 4410]), // ~100ms
             write_pos: 0,
             rate: rate.clamp(0.05, 5.0),
             depth: depth.clamp(0.0, 1.0),
@@ -1907,18 +2423,8 @@ impl Flanger {
         }
     }
 
-    fn read_interpolated(&self, delay: f64) -> f32 {
-        let pos = if self.write_pos as f64 >= delay {
-            self.write_pos as f64 - delay
-        } else {
-            self.buffer.len() as f64 - delay + self.write_pos as f64
-        };
-
-        let idx0 = pos as usize % self.buffer.len();
-        let idx1 = (idx0 + 1) % self.buffer.len();
-        let frac = pos - pos.floor();
-
-        self.buffer[idx0] * (1.0 - frac) as f32 + self.buffer[idx1] * frac as f32
+    fn read_interpolated(&self, ch: usize, delay: f64) -> f32 {
+        read_linear(&self.lines[ch], self.write_pos, delay)
     }
 
     fn modulated_delay_samples(&self, lfo: f64) -> f64 {
@@ -1935,20 +2441,25 @@ impl Processor for Flanger {
         self.sample_rate = ctx.sample_rate;
         let phase_inc = self.rate / self.sample_rate;
 
-        crate::audio::graph::process_per_frame(ctx, inputs, output, |dry| {
+        let feedback = self.feedback as f32;
+        let mix = self.mix as f32;
+        process_stereo_frames(ctx, inputs, output, |left, right| {
             let lfo = (self.phase * 2.0 * PI).sin();
             let delay = self.modulated_delay_samples(lfo);
-            let delayed = self.read_interpolated(delay);
+            let delayed_l = self.read_interpolated(0, delay);
+            let delayed_r = self.read_interpolated(1, delay);
 
-            self.buffer[self.write_pos] = dry + delayed * self.feedback as f32;
-            self.write_pos = (self.write_pos + 1) % self.buffer.len();
+            let len = self.lines[0].len();
+            self.lines[0][self.write_pos] = left + delayed_l * feedback;
+            self.lines[1][self.write_pos] = right + delayed_r * feedback;
+            self.write_pos = (self.write_pos + 1) % len;
 
             self.phase += phase_inc;
             if self.phase >= 1.0 {
                 self.phase -= 1.0;
             }
 
-            dry * (1.0 - self.mix as f32) + delayed * self.mix as f32
+            (left * (1.0 - mix) + delayed_l * mix, right * (1.0 - mix) + delayed_r * mix)
         });
     }
 
@@ -1963,7 +2474,9 @@ impl Processor for Flanger {
     }
 
     fn reset(&mut self) {
-        self.buffer.fill(0.0);
+        for line in &mut self.lines {
+            line.fill(0.0);
+        }
         self.write_pos = 0;
         self.phase = 0.0;
     }
@@ -1981,14 +2494,14 @@ impl Processor for Flanger {
 
 /// Phaser effect.
 pub struct Phaser {
-    allpass_states: Vec<[f64; 2]>,
+    allpass_states: [Vec<[f64; 2]>; MAX_CHANNELS],
     rate: f64,
     depth: f64,
     stages: usize,
     feedback: f64,
     mix: f64,
     phase: f64,
-    last_output: f64,
+    last_output: [f64; MAX_CHANNELS],
     sample_rate: f64,
 }
 
@@ -1996,14 +2509,14 @@ impl Phaser {
     pub fn new(rate: f64, depth: f64, stages: usize) -> Self {
         let stages = stages.clamp(2, 12);
         Self {
-            allpass_states: vec![[0.0; 2]; stages],
+            allpass_states: std::array::from_fn(|_| vec![[0.0; 2]; stages]),
             rate: rate.clamp(0.05, 5.0),
             depth: depth.clamp(0.0, 1.0),
             stages,
             feedback: 0.5,
             mix: 0.5,
             phase: 0.0,
-            last_output: 0.0,
+            last_output: [0.0; MAX_CHANNELS],
             sample_rate: 44100.0,
         }
     }
@@ -2021,7 +2534,8 @@ impl Processor for Phaser {
         self.sample_rate = ctx.sample_rate;
         let phase_inc = self.rate / self.sample_rate;
 
-        crate::audio::graph::process_per_frame(ctx, inputs, output, |dry| {
+        let mix = self.mix as f32;
+        process_stereo_frames(ctx, inputs, output, |left, right| {
             let lfo = (self.phase * 2.0 * PI).sin();
             let min_freq = 200.0;
             let max_freq = 4000.0;
@@ -2030,18 +2544,22 @@ impl Processor for Phaser {
             let w0 = 2.0 * PI * freq / self.sample_rate;
             let coef = (w0.tan() - 1.0) / (w0.tan() + 1.0);
 
-            let mut x = dry as f64 + self.last_output * self.feedback;
-            for state in &mut self.allpass_states {
-                x = Self::process_allpass(x, state, coef);
+            let mut wet = [0.0f32; 2];
+            for (ch, dry) in [left, right].into_iter().enumerate() {
+                let mut x = dry as f64 + self.last_output[ch] * self.feedback;
+                for state in &mut self.allpass_states[ch] {
+                    x = Self::process_allpass(x, state, coef);
+                }
+                self.last_output[ch] = x;
+                wet[ch] = x as f32;
             }
-            self.last_output = x;
 
             self.phase += phase_inc;
             if self.phase >= 1.0 {
                 self.phase -= 1.0;
             }
 
-            dry * (1.0 - self.mix as f32) + x as f32 * self.mix as f32
+            (left * (1.0 - mix) + wet[0] * mix, right * (1.0 - mix) + wet[1] * mix)
         });
     }
 
@@ -2056,11 +2574,13 @@ impl Processor for Phaser {
     }
 
     fn reset(&mut self) {
-        for state in &mut self.allpass_states {
-            *state = [0.0; 2];
+        for states in &mut self.allpass_states {
+            for state in states.iter_mut() {
+                *state = [0.0; 2];
+            }
         }
         self.phase = 0.0;
-        self.last_output = 0.0;
+        self.last_output = [0.0; MAX_CHANNELS];
     }
 
     fn debug_name(&self) -> &'static str {
@@ -2088,10 +2608,10 @@ pub struct Wavefolder {
     mix: f64,
     /// Oversampling factor (1, 2, or 4).
     oversample: usize,
-    /// DC blocker state.
-    dc_state: [f64; 2],
-    /// Previous dry sample for sub-sample interpolation.
-    prev_input: f64,
+    /// DC blocker state per channel: last input and output.
+    dc_state: [[f64; 2]; MAX_CHANNELS],
+    /// Previous dry sample per channel, for sub-sample interpolation.
+    prev_input: [f64; MAX_CHANNELS],
 }
 
 impl Wavefolder {
@@ -2105,8 +2625,8 @@ impl Wavefolder {
             symmetry: 0.0,
             mix: 1.0,
             oversample: 1,
-            dc_state: [0.0; 2],
-            prev_input: 0.0,
+            dc_state: [[0.0; 2]; MAX_CHANNELS],
+            prev_input: [0.0; MAX_CHANNELS],
         }
     }
 
@@ -2154,12 +2674,13 @@ impl Wavefolder {
 
     /// DC blocking filter to remove DC offset introduced by asymmetric folding.
     #[inline]
-    fn dc_block(&mut self, x: f64) -> f64 {
+    fn dc_block(&mut self, ch: usize, x: f64) -> f64 {
         // Simple first-order DC blocker
         const COEF: f64 = 0.995;
-        let y = x - self.dc_state[0] + COEF * self.dc_state[1];
-        self.dc_state[0] = x;
-        self.dc_state[1] = y;
+        let state = &mut self.dc_state[ch];
+        let y = x - state[0] + COEF * state[1];
+        state[0] = x;
+        state[1] = y;
         y
     }
 }
@@ -2169,12 +2690,12 @@ impl Processor for Wavefolder {
         let os = self.oversample.clamp(1, 4);
         let os_inv = 1.0 / os as f64;
 
-        crate::audio::graph::process_per_frame(ctx, inputs, output, |dry_f32| {
+        process_per_channel(ctx, inputs, output, |ch, dry_f32| {
             let dry = dry_f32 as f64;
             let mut wet_sum = 0.0;
             for sub in 0..os {
                 let t = (sub + 1) as f64 * os_inv;
-                let x = self.prev_input + (dry - self.prev_input) * t;
+                let x = self.prev_input[ch] + (dry - self.prev_input[ch]) * t;
                 let folded = if self.symmetry.abs() < 0.01 {
                     Self::fold(x, self.amount)
                 } else {
@@ -2182,8 +2703,8 @@ impl Processor for Wavefolder {
                 };
                 wet_sum += folded;
             }
-            self.prev_input = dry;
-            let wet = self.dc_block(wet_sum * os_inv);
+            self.prev_input[ch] = dry;
+            let wet = self.dc_block(ch, wet_sum * os_inv);
             (dry * (1.0 - self.mix) + wet * self.mix) as f32
         });
     }
@@ -2199,8 +2720,8 @@ impl Processor for Wavefolder {
     }
 
     fn reset(&mut self) {
-        self.dc_state = [0.0; 2];
-        self.prev_input = 0.0;
+        self.dc_state = [[0.0; 2]; MAX_CHANNELS];
+        self.prev_input = [0.0; MAX_CHANNELS];
     }
 
     fn debug_name(&self) -> &'static str {
@@ -2222,8 +2743,8 @@ impl Processor for Wavefolder {
 /// Captures audio into a buffer and replays it with various patterns,
 /// creating the characteristic glitchy, stuttering effects of modern electronic music.
 pub struct Stutter {
-    /// Circular buffer for audio capture.
-    buffer: Vec<f32>,
+    /// Circular buffer for audio capture, one per channel.
+    buffers: [Vec<f32>; MAX_CHANNELS],
     /// Write position in buffer.
     write_pos: usize,
     /// Read position in buffer.
@@ -2244,8 +2765,8 @@ pub struct Stutter {
     crossfade_length: usize,
     /// Crossfade position.
     crossfade_pos: usize,
-    /// Previous sample for crossfade.
-    crossfade_from: f32,
+    /// Previous sample for crossfade, per channel.
+    crossfade_from: [f32; MAX_CHANNELS],
     /// Mix amount (0.0 = bypass, 1.0 = full effect).
     mix: f64,
     /// Sample rate for tempo sync.
@@ -2284,7 +2805,7 @@ impl Stutter {
         let retrigger = retrigger_samples.max(1);
 
         Self {
-            buffer: vec![0.0; max_samples],
+            buffers: std::array::from_fn(|_| vec![0.0; max_samples]),
             write_pos: 0,
             read_pos: 0,
             stutter_length: length,
@@ -2295,7 +2816,7 @@ impl Stutter {
             active: true,
             crossfade_length: 64, // ~1.5ms at 44.1kHz
             crossfade_pos: 0,
-            crossfade_from: 0.0,
+            crossfade_from: [0.0; MAX_CHANNELS],
             mix: 1.0,
             sample_rate: 44100.0,
         }
@@ -2330,7 +2851,8 @@ impl Stutter {
 
     fn retrigger(&mut self) {
         // Store sample for crossfade
-        self.crossfade_from = self.buffer[self.read_pos % self.buffer.len()];
+        let len = self.buffers[0].len();
+        self.crossfade_from = std::array::from_fn(|ch| self.buffers[ch][self.read_pos % len]);
         self.crossfade_pos = 0;
 
         // Reset read position
@@ -2361,23 +2883,27 @@ impl Stutter {
 impl Processor for Stutter {
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
         self.sample_rate = ctx.sample_rate;
-        let buf_len = self.buffer.len();
+        let buf_len = self.buffers[0].len();
+        let mix = self.mix as f32;
 
-        crate::audio::graph::process_per_frame(ctx, inputs, output, |dry| {
+        process_stereo_frames(ctx, inputs, output, |left, right| {
             let write_idx = self.write_pos % buf_len;
-            self.buffer[write_idx] = dry;
+            self.buffers[0][write_idx] = left;
+            self.buffers[1][write_idx] = right;
             self.write_pos = (self.write_pos + 1) % buf_len;
 
             if !self.active {
-                return dry;
+                return (left, right);
             }
 
             let read_idx = self.read_pos % buf_len;
-            let mut wet = self.buffer[read_idx];
+            let mut wet = [self.buffers[0][read_idx], self.buffers[1][read_idx]];
 
             if self.crossfade_pos < self.crossfade_length {
                 let fade = self.crossfade_pos as f32 / self.crossfade_length as f32;
-                wet = self.crossfade_from * (1.0 - fade) + wet * fade;
+                for (w, from) in wet.iter_mut().zip(self.crossfade_from) {
+                    *w = from * (1.0 - fade) + *w * fade;
+                }
                 self.crossfade_pos += 1;
             }
 
@@ -2396,7 +2922,7 @@ impl Processor for Stutter {
                 self.retrigger();
             }
 
-            dry * (1.0 - self.mix as f32) + wet * self.mix as f32
+            (left * (1.0 - mix) + wet[0] * mix, right * (1.0 - mix) + wet[1] * mix)
         });
     }
 
@@ -2404,7 +2930,7 @@ impl Processor for Stutter {
         match name {
             "length" | "stutter_length" => {
                 self.stutter_length = ((value as f64) * self.sample_rate) as usize;
-                self.stutter_length = self.stutter_length.clamp(1, self.buffer.len() - 1);
+                self.stutter_length = self.stutter_length.clamp(1, self.buffers[0].len() - 1);
             }
             "retrigger" | "retrigger_rate" => {
                 self.retrigger_samples = ((value as f64) * self.sample_rate) as usize;
@@ -2424,7 +2950,9 @@ impl Processor for Stutter {
     }
 
     fn reset(&mut self) {
-        self.buffer.fill(0.0);
+        for buffer in &mut self.buffers {
+            buffer.fill(0.0);
+        }
         self.write_pos = 0;
         self.read_pos = 0;
         self.retrigger_countdown = self.retrigger_samples;
@@ -2448,7 +2976,7 @@ impl Processor for Stutter {
 ///
 /// Uses two read heads with crossfading to shift pitch by a given number of semitones.
 pub struct PitchShift {
-    buffer: Vec<f32>,
+    buffers: [Vec<f32>; MAX_CHANNELS],
     write_pos: usize,
     read_pos_a: f64,
     read_pos_b: f64,
@@ -2470,7 +2998,7 @@ impl PitchShift {
         let buf_size = grain_size * 4;
 
         Self {
-            buffer: vec![0.0; buf_size],
+            buffers: std::array::from_fn(|_| vec![0.0; buf_size]),
             write_pos: 0,
             read_pos_a: 0.0,
             read_pos_b: grain_size as f64 / 2.0,
@@ -2481,13 +3009,14 @@ impl PitchShift {
         }
     }
 
-    fn read_interpolated(&self, pos: f64) -> f32 {
-        let buf_len = self.buffer.len();
+    fn read_interpolated(&self, ch: usize, pos: f64) -> f32 {
+        let buffer = &self.buffers[ch];
+        let buf_len = buffer.len();
         let idx = pos.rem_euclid(buf_len as f64);
         let i0 = idx as usize % buf_len;
         let i1 = (i0 + 1) % buf_len;
         let frac = idx - idx.floor();
-        self.buffer[i0] * (1.0 - frac) as f32 + self.buffer[i1] * frac as f32
+        buffer[i0] * (1.0 - frac) as f32 + buffer[i1] * frac as f32
     }
 
     fn crossfade_gain(pos: usize, grain_size: usize) -> f32 {
@@ -2500,22 +3029,22 @@ impl PitchShift {
 impl Processor for PitchShift {
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
         self.sample_rate = ctx.sample_rate;
-        let buf_len = self.buffer.len();
+        let buf_len = self.buffers[0].len();
 
-        crate::audio::graph::process_per_frame(ctx, inputs, output, |dry| {
-            self.buffer[self.write_pos] = dry;
+        process_stereo_frames(ctx, inputs, output, |left, right| {
+            self.buffers[0][self.write_pos] = left;
+            self.buffers[1][self.write_pos] = right;
             self.write_pos = (self.write_pos + 1) % buf_len;
-
-            let a = self.read_interpolated(self.read_pos_a);
-            let b = self.read_interpolated(self.read_pos_b);
 
             let gain_a = Self::crossfade_gain(self.grain_pos, self.grain_size);
             let gain_b = Self::crossfade_gain(
                 (self.grain_pos + self.grain_size / 2) % self.grain_size,
                 self.grain_size,
             );
-
-            let wet = a * gain_a + b * gain_b;
+            let wet: [f32; 2] = std::array::from_fn(|ch| {
+                self.read_interpolated(ch, self.read_pos_a) * gain_a
+                    + self.read_interpolated(ch, self.read_pos_b) * gain_b
+            });
 
             self.read_pos_a += self.pitch_ratio;
             self.read_pos_b += self.pitch_ratio;
@@ -2527,7 +3056,7 @@ impl Processor for PitchShift {
             }
 
             self.grain_pos = (self.grain_pos + 1) % self.grain_size;
-            wet
+            (wet[0], wet[1])
         });
     }
 
@@ -2541,7 +3070,9 @@ impl Processor for PitchShift {
     }
 
     fn reset(&mut self) {
-        self.buffer.fill(0.0);
+        for buffer in &mut self.buffers {
+            buffer.fill(0.0);
+        }
         self.write_pos = 0;
         self.read_pos_a = 0.0;
         self.read_pos_b = self.grain_size as f64 / 2.0;
@@ -2564,7 +3095,8 @@ impl Processor for PitchShift {
 /// in crossover applications.
 pub struct LrLpf {
     freq: f64,
-    states: [[f64; 2]; 2],
+    /// Two cascaded stages per channel.
+    states: [[[f64; 2]; 2]; MAX_CHANNELS],
     coeffs: [f64; 5], // b0, b1, b2, a1, a2 (same for both stages)
     sample_rate: f64,
 }
@@ -2573,7 +3105,7 @@ impl LrLpf {
     pub fn new(freq: f64) -> Self {
         let mut filter = Self {
             freq: freq.clamp(20.0, 20000.0),
-            states: [[0.0; 2]; 2],
+            states: [[[0.0; 2]; 2]; MAX_CHANNELS],
             coeffs: [0.0; 5],
             sample_rate: 44100.0,
         };
@@ -2612,10 +3144,11 @@ impl Processor for LrLpf {
             self.update_coefficients();
         }
 
-        crate::audio::graph::process_per_frame(ctx, inputs, output, |dry| {
+        process_per_channel(ctx, inputs, output, |ch, dry| {
             let mut x = dry as f64;
-            x = Self::process_biquad(x, &mut self.states[0], &self.coeffs);
-            x = Self::process_biquad(x, &mut self.states[1], &self.coeffs);
+            let [first, second] = &mut self.states[ch];
+            x = Self::process_biquad(x, first, &self.coeffs);
+            x = Self::process_biquad(x, second, &self.coeffs);
             x as f32
         });
     }
@@ -2628,7 +3161,7 @@ impl Processor for LrLpf {
     }
 
     fn reset(&mut self) {
-        self.states = [[0.0; 2]; 2];
+        self.states = [[[0.0; 2]; 2]; MAX_CHANNELS];
     }
 
     fn debug_name(&self) -> &'static str {
@@ -2643,7 +3176,8 @@ impl Processor for LrLpf {
 /// Linkwitz-Riley 4th-order highpass filter.
 pub struct LrHpf {
     freq: f64,
-    states: [[f64; 2]; 2],
+    /// Two cascaded stages per channel.
+    states: [[[f64; 2]; 2]; MAX_CHANNELS],
     coeffs: [f64; 5],
     sample_rate: f64,
 }
@@ -2652,7 +3186,7 @@ impl LrHpf {
     pub fn new(freq: f64) -> Self {
         let mut filter = Self {
             freq: freq.clamp(20.0, 20000.0),
-            states: [[0.0; 2]; 2],
+            states: [[[0.0; 2]; 2]; MAX_CHANNELS],
             coeffs: [0.0; 5],
             sample_rate: 44100.0,
         };
@@ -2691,10 +3225,11 @@ impl Processor for LrHpf {
             self.update_coefficients();
         }
 
-        crate::audio::graph::process_per_frame(ctx, inputs, output, |dry| {
+        process_per_channel(ctx, inputs, output, |ch, dry| {
             let mut x = dry as f64;
-            x = Self::process_biquad(x, &mut self.states[0], &self.coeffs);
-            x = Self::process_biquad(x, &mut self.states[1], &self.coeffs);
+            let [first, second] = &mut self.states[ch];
+            x = Self::process_biquad(x, first, &self.coeffs);
+            x = Self::process_biquad(x, second, &self.coeffs);
             x as f32
         });
     }
@@ -2707,7 +3242,7 @@ impl Processor for LrHpf {
     }
 
     fn reset(&mut self) {
-        self.states = [[0.0; 2]; 2];
+        self.states = [[[0.0; 2]; 2]; MAX_CHANNELS];
     }
 
     fn debug_name(&self) -> &'static str {
@@ -2853,7 +3388,7 @@ mod tests {
     #[test]
     fn test_delay_resizes_for_sample_rate_change() {
         let mut delay = Delay::new(1.0, 0.2, 0.5);
-        assert_eq!(delay.buffer.len(), 88200);
+        assert_eq!(delay.lines[0].len(), 88200);
 
         // Trigger sample-rate update path.
         let ctx_48k = make_ctx(48000.0, 256);
@@ -2861,18 +3396,18 @@ mod tests {
         let mut output = vec![0.0f32; 256];
         delay.process(&ctx_48k, &[&input], &mut output);
 
-        assert_eq!(delay.buffer.len(), 96000);
+        assert_eq!(delay.lines[0].len(), 96000);
         assert_eq!(delay.delay_samples, 48000);
     }
 
     #[test]
     fn test_chorus_depth_is_milliseconds_in_chorus_territory() {
-        // depth=6ms, lfo at centre (0) → 20ms base + 3ms = 23ms of delay.
-        // Guards against the depth-in-samples regression that made the whole
-        // effect sub-millisecond (and inaudible).
+        // depth=6ms, the middle voice at the top of its sweep → 20ms centre +
+        // 3ms = 23ms of delay. Guards against the depth-in-samples regression
+        // that made the whole effect sub-millisecond (and inaudible).
         let mut chorus = Chorus::new(1.5, 6.0, 0.5);
         chorus.sample_rate = 44100.0;
-        let ms = chorus.modulated_delay_samples(0.0) * 1000.0 / chorus.sample_rate;
+        let ms = chorus.modulated_delay_samples(1, 1.0) * 1000.0 / chorus.sample_rate;
         assert!(
             (ms - 23.0).abs() < 1e-9,
             "expected 23ms of modulated delay, got {ms}ms"
@@ -2882,16 +3417,16 @@ mod tests {
     #[test]
     fn test_chorus_buffer_resizes_for_sample_rate() {
         let mut chorus = Chorus::new(1.5, 6.0, 0.5);
-        let len_44k = chorus.buffer.len();
+        let len_44k = chorus.lines[0].len();
         let ctx_96k = make_ctx(96000.0, 256);
         let input = vec![0.0f32; 256];
         let mut output = vec![0.0f32; 256];
         chorus.process(&ctx_96k, &[&input], &mut output);
         assert!(
-            chorus.buffer.len() > len_44k,
-            "the delay line must grow to hold 40ms at 96kHz ({} -> {})",
+            chorus.lines[0].len() > len_44k,
+            "the delay line must grow to hold 43ms at 96kHz ({} -> {})",
             len_44k,
-            chorus.buffer.len()
+            chorus.lines[0].len()
         );
     }
 
@@ -2900,11 +3435,11 @@ mod tests {
         let mut chorus = Chorus::new(0.8, 20.0, 0.5);
 
         chorus.sample_rate = 44100.0;
-        let delay_44k = chorus.modulated_delay_samples(1.0);
+        let delay_44k = chorus.modulated_delay_samples(2, 1.0);
         let ms_44k = delay_44k * 1000.0 / chorus.sample_rate;
 
         chorus.sample_rate = 96000.0;
-        let delay_96k = chorus.modulated_delay_samples(1.0);
+        let delay_96k = chorus.modulated_delay_samples(2, 1.0);
         let ms_96k = delay_96k * 1000.0 / chorus.sample_rate;
 
         assert!(
@@ -3544,27 +4079,29 @@ mod tests {
     }
 
     #[test]
-    fn test_reverb_size_param_rebuilds_delay_lines() {
+    fn test_reverb_size_change_keeps_the_delay_lines_and_lengthens_the_decay() {
         let mut reverb = Reverb::new(0.3, 0.2, 0.4);
-        let old_len = reverb.comb_buffers[0].len();
+        let lengths: Vec<usize> = reverb.lines.iter().map(Vec::len).collect();
+        let short = Reverb::t60_for_size(0.3);
         reverb.set_param("size", 1.8);
-        let new_len = reverb.comb_buffers[0].len();
-        assert!(new_len > old_len, "larger room size should increase delay length");
+        let after: Vec<usize> = reverb.lines.iter().map(Vec::len).collect();
+        assert_eq!(lengths, after, "a size change must not rebuild the delay lines");
+        assert!(Reverb::t60_for_size(1.8) > short, "a larger size must decay more slowly");
     }
 
     #[test]
     fn test_reverb_sample_rate_change_rebuilds_delay_lines() {
         let mut reverb = Reverb::new(1.0, 0.2, 0.4);
-        let old_len = reverb.comb_buffers[0].len();
-        let old_predelay = reverb.predelay_buffer.len();
+        let old_len = reverb.lines[0].len();
+        let old_predelay = reverb.predelay[0].len();
 
         let ctx = make_ctx(48000.0, 256);
         let input = vec![0.0f32; 256];
         let mut output = vec![0.0f32; 256];
         reverb.process(&ctx, &[&input], &mut output);
 
-        let new_len = reverb.comb_buffers[0].len();
-        let new_predelay = reverb.predelay_buffer.len();
+        let new_len = reverb.lines[0].len();
+        let new_predelay = reverb.predelay[0].len();
         assert_ne!(new_len, old_len, "delay length should update with sample rate");
         assert_ne!(
             new_predelay, old_predelay,
@@ -3573,32 +4110,35 @@ mod tests {
     }
 
     #[test]
-    fn test_reverb_diffusion_zero_sets_zero_allpass_gain() {
-        let mut reverb = Reverb::new(0.8, 0.3, 0.4);
-        reverb.set_param("diffusion", 0.0);
-        assert_eq!(reverb.allpass_gain, 0.0);
+    fn test_reverb_line_lengths_are_mutually_prime_at_common_rates() {
+        for sr in [44100.0, 48000.0, 96000.0] {
+            let lengths = Reverb::line_lengths(sr);
+            for (i, &a) in lengths.iter().enumerate() {
+                for &b in &lengths[i + 1..] {
+                    let (mut x, mut y) = (a, b);
+                    while y != 0 {
+                        (x, y) = (y, x % y);
+                    }
+                    assert_eq!(x, 1, "{a} and {b} share a factor at {sr} Hz");
+                }
+            }
+        }
     }
 
     #[test]
-    fn test_reverb_allpass_gain_increases_with_room_size() {
-        let mut reverb = Reverb::new(0.3, 0.3, 0.4).with_diffusion(1.0);
-        let small_gain = reverb.allpass_gain;
-        reverb.set_param("size", 2.0);
-        let large_gain = reverb.allpass_gain;
-        assert!(
-            large_gain > small_gain,
-            "larger rooms should allow stronger allpass diffusion: small={} large={}",
-            small_gain,
-            large_gain
-        );
+    fn test_reverb_diffusion_raises_the_allpass_gains() {
+        let low = Reverb::diffuser_gains(0.0);
+        let high = Reverb::diffuser_gains(1.0);
+        assert!(high[0] > low[0] && high[1] > low[1], "low={low:?} high={high:?}");
+        assert!(high[0] < 1.0 && high[1] < 1.0, "allpass gains must stay below 1");
     }
 
     #[test]
     fn test_reverb_predelay_increases_with_room_size() {
         let mut reverb = Reverb::new(0.2, 0.3, 0.4);
-        let small_room_predelay = reverb.predelay_buffer.len();
+        let small_room_predelay = reverb.predelay_time;
         reverb.set_param("size", 2.0);
-        let large_room_predelay = reverb.predelay_buffer.len();
+        let large_room_predelay = reverb.predelay_time;
         assert!(
             large_room_predelay > small_room_predelay,
             "larger room should increase predelay: small={} large={}",
@@ -3608,29 +4148,21 @@ mod tests {
     }
 
     #[test]
-    fn test_reverb_predelay_param_rebuilds_delay_line() {
+    fn test_reverb_predelay_param_sets_the_predelay() {
         let mut reverb = Reverb::new(0.8, 0.3, 0.4);
-        let old_len = reverb.predelay_buffer.len();
         reverb.set_param("predelay", 0.06);
-        let new_len = reverb.predelay_buffer.len();
-        assert!(
-            new_len > old_len,
-            "explicit predelay should increase delay length: old={} new={}",
-            old_len,
-            new_len
-        );
+        assert!((reverb.predelay_time - 0.06).abs() < 1e-6);
+        reverb.set_param("predelay_ms", 30.0);
+        assert!((reverb.predelay_time - 0.03).abs() < 1e-6);
     }
 
     #[test]
     fn test_reverb_manual_predelay_persists_across_size_change() {
         let mut reverb = Reverb::new(0.8, 0.3, 0.4);
         reverb.set_param("predelay", 0.05);
-        let manual_len = reverb.predelay_buffer.len();
         reverb.set_param("size", 1.8);
-        let resized_len = reverb.predelay_buffer.len();
-        assert_eq!(
-            resized_len,
-            manual_len,
+        assert!(
+            (reverb.predelay_time - 0.05).abs() < 1e-6,
             "manual predelay should remain stable after room-size changes"
         );
     }

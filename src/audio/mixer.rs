@@ -152,35 +152,35 @@ pub fn strip_audible(params: &StripParams, any_solo: bool) -> bool {
 
 /// A stereo source fed from outside the graph. It stands in for a mix
 /// program's input track: [`Processor::inject`] receives one block of
-/// interleaved stereo, and the engine reads it back through the same
-/// `stereo_out` / `render_external_stereo` hooks a voice pool offers. So a
-/// stem reaches the master or a bus with its stereo image intact.
+/// interleaved stereo, and the node writes it as two lanes, like the voice
+/// pool it replaces. So a stem reaches the master or a bus with its stereo
+/// image intact.
 pub struct StemInput {
     left: Vec<f32>,
     right: Vec<f32>,
-    /// True when the engine pulls this source before the graph pass (bus
-    /// routing). The in-graph output is then silent, like a voice pool's.
-    external: bool,
 }
 
 impl StemInput {
-    pub fn new(block_size: usize, external: bool) -> Self {
-        Self { left: vec![0.0; block_size], right: vec![0.0; block_size], external }
+    pub fn new(block_size: usize) -> Self {
+        Self { left: vec![0.0; block_size], right: vec![0.0; block_size] }
     }
 }
 
 impl Processor for StemInput {
     fn process(&mut self, _ctx: &ProcessContext, _inputs: &[&[f32]], output: &mut [f32]) {
-        if self.external {
-            output.fill(0.0);
-            return;
+        // The lanes use the voice pool's scale: a centred stem of level `v`
+        // gives `√2·v·√½ = v` on both lanes.
+        const SQRT_2: f32 = std::f32::consts::SQRT_2;
+        let frames = output.len() / 2;
+        let (out_l, out_r) = output.split_at_mut(frames);
+        for i in 0..frames {
+            out_l[i] = self.left.get(i).copied().unwrap_or(0.0) * SQRT_2;
+            out_r[i] = self.right.get(i).copied().unwrap_or(0.0) * SQRT_2;
         }
-        // The mono view other graph nodes see: (L + R)·√½, as a voice pool gives.
-        for (i, out) in output.iter_mut().enumerate() {
-            let l = self.left.get(i).copied().unwrap_or(0.0);
-            let r = self.right.get(i).copied().unwrap_or(0.0);
-            *out = (l + r) * std::f32::consts::FRAC_1_SQRT_2;
-        }
+    }
+
+    fn lanes(&self) -> usize {
+        2
     }
 
     fn inject(&mut self, src: &[f32]) {
@@ -204,18 +204,6 @@ impl Processor for StemInput {
 
     fn active_count(&self) -> usize {
         1
-    }
-
-    fn stereo_out(&self) -> Option<(&[f32], &[f32])> {
-        Some((&self.left, &self.right))
-    }
-
-    fn render_external_stereo(&mut self, _ctx: &ProcessContext) -> Option<(&[f32], &[f32])> {
-        Some((&self.left, &self.right))
-    }
-
-    fn set_external_render(&mut self, on: bool) {
-        self.external = on;
     }
 }
 
@@ -253,13 +241,13 @@ impl Mixer {
         for names in inputs {
             let mut nodes = Vec::new();
             for name in names {
-                let tracks: Vec<(NodeId, bool)> = engine
+                let tracks: Vec<NodeId> = engine
                     .tracks
                     .iter()
                     .filter(|t| t.name.as_deref() == Some(name.as_str()))
                     .map(|t| match t.voice_node {
                         Some(node) if t.track_output_node == Some(node) && t.effects.is_empty() => {
-                            Ok((node, !t.stereo_bus_inject.is_empty()))
+                            Ok(node)
                         }
                         _ => Err(format!("mix input `{name}` is not a plain input track")),
                     })
@@ -267,12 +255,12 @@ impl Mixer {
                 if tracks.is_empty() {
                     return Err(format!("mix program has no input track `{name}`"));
                 }
-                for (node, external) in tracks {
+                for node in tracks {
                     let slot = engine
                         .graph
                         .get_node_mut(node)
                         .ok_or_else(|| format!("mix input `{name}` lost its node"))?;
-                    slot.processor = Box::new(StemInput::new(block_size, external));
+                    slot.processor = Box::new(StemInput::new(block_size));
                     nodes.push(node);
                 }
             }
