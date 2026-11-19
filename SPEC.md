@@ -521,7 +521,8 @@ piece name {
 ### 4.11 Audio Files
 
 Load an audio file with `file("path")`. The result is a *sample* value that can
-be used as a track instrument (each note retriggers it) or warped.
+be used as a track instrument (each note retriggers it) or warped. The file is
+a WAV file or an MP3 file. An MP3 file is decoded in memory when it is loaded.
 
 ```lovelace
 // A vocal take bounced out of a DAW, played as an instrument.
@@ -593,6 +594,84 @@ synth Vox = normalize(fade(trim(file("takes/verse_take3.wav"), 2.5, 6.0), 0.02, 
 Both `trim` and `reverse` are polymorphic: `trim` also trims a string's
 whitespace, and `reverse` with no argument is the pattern transform for
 `|> reverse` (§on transforms) — with a sample argument it reverses audio.
+
+#### Voice editing — `vocal`
+
+`vocal` fixes the pitch of a recorded voice and changes the voice itself. It
+takes a sample and returns a sample, like `stretch` and `pitch`. The length of
+the sample stays the same.
+
+It works on a take where one voice sings one note at a time. The pitch is
+corrected note by note. For each note, `vocal` picks a target pitch and moves
+the whole note there. The vibrato and the slow drift of the singer stay in the
+note. The `vibrato` and `drift` arguments scale them.
+
+```lovelace
+vocal(sample, key: "A minor", tune: 0.8)
+```
+
+When every argument has its default, `vocal` returns the sample unchanged.
+
+| Name | Value | Default | Meaning |
+|---|---|---|---|
+| (first) | sample | | The take. |
+| `key` | `"A minor"` or `A minor` | none | Scale to correct to. Without a key, notes go to the nearest semitone. |
+| `tune` | 0 to 1 | 0 | How far each note moves to its target. |
+| `glide` | seconds, or `40ms` | 0.04 | Time to slide from one corrected note to the next. |
+| `vibrato` | 0 to 2 | 1 | Scale of the vibrato of the singer. |
+| `drift` | 0 to 2 | 1 | Scale of the slow drift of pitch inside a note. |
+| `harmony` | whole number | 0 | Scale steps to move every note, to make a harmony line. |
+| `transpose` | semitones, or `line` | 0 | Pitch shift. |
+| `bend` | semitones, or `line` | 0 | Bends the pitch line by hand. It is added after everything else. |
+| `formant` | semitones, or `line` | 0 | Formant shift. The pitch stays. |
+| `gender` | -1 to 1, or `line` | 0 | From a darker voice to a lighter one. The pitch stays. |
+| `breath` | 0 to 1, or `line` | 0 | Air in the voice. 1 is a whisper. |
+| `tension` | -1 to 1, or `line` | 0 | From a soft voice to a pressed one. |
+| `notes` | array of objects | `[]` | Edits to single notes. |
+
+Every argument except the sample has a name, and the names can come in any
+order.
+
+```lovelace
+sample take = file("takes/verse.wav")
+
+// Fix the pitch.
+sample lead = vocal(take, key: "A minor", tune: 0.8)
+
+// The hard auto-tune sound.
+sample robot = vocal(take, key: "A minor", tune: 1, glide: 0, vibrato: 0, drift: 0)
+
+// A harmony a third above, with a darker voice.
+sample third = vocal(take, key: "A minor", tune: 1, harmony: 2, gender: -0.4)
+
+// A voice that changes while it sings.
+sample morph = vocal(take, formant: line { 0: 0, 4: 3 }, breath: line { 0: 0, 4: 0.6 })
+
+// Move single notes by hand.
+sample fixed = vocal(take, notes: [
+  { at: 1.20, length: 0.45, pitch: D4 },
+  { at: 2.05, length: 0.30, pitch: 64.3, vibrato: 0.5 },
+])
+```
+
+- **Curves.** A number for `transpose`, `bend`, `formant`, `gender`, `breath` or
+  `tension` holds for the whole take. A `line { ... }` or `curve(...) { ... }`
+  changes it over time. The number `0` is the same as leaving the argument out.
+- **Times.** The times in a `line` and in `notes` are seconds from the start of
+  the sample given to `vocal`.
+- **Notes.** Each entry of `notes` needs `at` and `length`, both in seconds. It
+  may have `pitch`, `vibrato` and `drift`. A `pitch` is a MIDI number with
+  fractions, such as `64.3`, or a pitch literal, such as `D4`. The stretch of
+  time becomes one note, and it replaces the notes that `vocal` found inside it.
+  A `pitch` overrides `key` and `tune` for that note.
+- **Order of edits.** Put `vocal` directly around `file(...)`, inside `trim`
+  and the other clip edits. The times in `notes` then count from the start of
+  the file, and moving a `trim` does not move them.
+- **Errors.** A wrong type, a text that is not a key, and a note without `at`
+  or `length` stop the program with a message that shows what to write.
+
+The DAW writes this call when you edit the pitch of an audio clip, and reads it
+back from the project.
 
 ### 4.12 One-Shot Samples (audio clips)
 

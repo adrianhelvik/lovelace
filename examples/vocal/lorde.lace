@@ -1,0 +1,14 @@
+// A male take becomes a tuned female lead.
+// Render it with:
+//   cargo run --release -- examples/vocal/lorde.lace --render --output lorde.wav --duration 22
+//
+// The take is track 21 of the vocadito dataset. See CREDITS.md.
+
+sample sailor = file("sailor.wav")
+
+// An octave up, on the notes of the key, with a lighter and airier voice.
+sample lorde = vocal(sailor, key: "C# minor", tune: 1, glide: 0.03, vibrato: 0.6,
+                     transpose: 12, gender: 0.9, breath: 0.12)
+
+song s { section main { lorde at beat(0) } }
+play(s)

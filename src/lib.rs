@@ -12,6 +12,8 @@ pub mod runtime;
 pub mod stdlib;
 pub mod types;
 pub mod vm;
+/// The vocal editing engine, for hosts that send it a `VocalEdit`.
+pub use lovelace_vocal as vocal;
 pub use audio::{AudioConfig, AudioEngine, NodeId, Processor, SignalGraph};
 pub use codegen::{compile, CompileError};
 pub use hir::{DefId, HirExpr, HirProgram};
@@ -305,6 +307,26 @@ pub fn prepare_audio_engine_with_base<P: Into<PathBuf>>(
     let base = base_path.into();
     let chunk = source_to_chunk(source, Some(base.clone()))?;
     prepare_chunk_audio_engine(&chunk, config, Some(base))
+}
+
+/// The edit of every `vocal(...)` call that `source` makes, in call order.
+///
+/// The program runs with the vocal engine turned off: each call records its
+/// edit and passes its input sample on. The audio engine is present because
+/// `line { ... }` arguments are built in it. Relative paths in `file(...)`
+/// resolve against `base_path`, so the WAV files must exist there.
+pub fn vocal_edits_in(
+    source: &str,
+    base_path: Option<&Path>,
+) -> Result<Vec<lovelace_vocal::VocalEdit>, String> {
+    let chunk = source_to_chunk(source, base_path.map(Path::to_path_buf)).map_err(|e| e.to_string())?;
+    let mut vm = VM::new().with_audio(AudioConfig::default());
+    if let Some(base) = base_path {
+        vm = vm.with_base_path(base.to_path_buf());
+    }
+    vm.set_vocal_dry_run(true);
+    vm.run(&chunk).map_err(|e| e.to_string())?;
+    Ok(vm.vocal_edits().to_vec())
 }
 
 fn prepare_chunk_audio_engine(

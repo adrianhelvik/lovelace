@@ -1,0 +1,13 @@
+// A female take becomes a deeper male voice.
+// Render it with:
+//   cargo run --release -- examples/vocal/deeper.lace --render --output deeper.wav --duration 39
+//
+// The take is track 37 of the vocadito dataset. See CREDITS.md.
+
+sample aloha = file("aloha.wav")
+
+// An octave down with a darker voice. The pitch is corrected only a little.
+sample deeper = vocal(aloha, key: "D major", tune: 0.5, transpose: -12, gender: -0.9)
+
+song s { section main { deeper at beat(0) } }
+play(s)

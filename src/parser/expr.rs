@@ -179,8 +179,12 @@ impl<'a> Parser<'a> {
                 continue;
             }
 
-            // Check for `at` keyword (timing)
-            if self.check(&TokenKind::At) && min_prec <= Precedence::Postfix {
+            // Check for `at` keyword (timing). An `at` before a colon is the
+            // name of the next object field, as in `{ length: 0.45 at: 1.2 }`,
+            // where fields have no comma between them.
+            let at_is_field_name =
+                matches!(self.peek_nth(1).map(|token| &token.kind), Some(TokenKind::Colon));
+            if self.check(&TokenKind::At) && !at_is_field_name && min_prec <= Precedence::Postfix {
                 left = self.parse_at_expr(left)?;
                 continue;
             }
@@ -628,6 +632,7 @@ impl<'a> Parser<'a> {
             TokenKind::Pattern |
             TokenKind::Drums |
             TokenKind::Layer |
+            TokenKind::At |
             TokenKind::Out => {
                 Ok(self.advance())
             }
@@ -821,8 +826,10 @@ impl<'a> Parser<'a> {
             ));
         }
 
-        // Check for object: `{ ident: expr, ... }` or `{ ...spread, ... }`
-        if let TokenKind::Ident(_) = &self.peek().kind {
+        // Check for object: `{ ident: expr, ... }` or `{ ...spread, ... }`.
+        // `at` is a keyword between a clip and its time, and a field name in
+        // `{ at: 1.2, length: 0.45 }`. After `{` it can only start a field.
+        if matches!(&self.peek().kind, TokenKind::Ident(_) | TokenKind::At) {
             if self.peek_nth(1).map(|t| &t.kind) == Some(&TokenKind::Colon) {
                 return self.parse_object(start_span);
             }

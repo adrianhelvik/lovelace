@@ -167,6 +167,24 @@ pub fn params_for(native: &str) -> Option<Signature> {
         ],
         "tilt" => &[&["amount", "tilt", "db"], &["pivot", "freq", "cutoff"], &["mix", "wet"]],
 
+        // Vocal editing. The sample comes first and every other slot is named.
+        "vocal" => &[
+            &["sample"],
+            &["key"],
+            &["tune"],
+            &["glide"],
+            &["vibrato"],
+            &["drift"],
+            &["harmony"],
+            &["transpose"],
+            &["bend"],
+            &["formant"],
+            &["gender"],
+            &["breath"],
+            &["tension"],
+            &["notes"],
+        ],
+
         // Pattern transforms.
         "volume" => &[&["level"]],
         "pan" => &[&["position"]],

@@ -1,11 +1,14 @@
 //! Sample loading and storage for Lovelace.
 //!
-//! Provides WAV file loading and sample data management for the sampler.
+//! Provides loading of WAV and MP3 files and sample data management for the
+//! sampler.
 
 use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 use std::sync::Arc;
+
+use super::cache::ComputeCache;
 
 /// Error type for sample loading operations.
 #[derive(Debug)]
@@ -55,6 +58,22 @@ impl SampleData {
             sample_rate: 44100,
             length_samples: 0,
         }
+    }
+
+    /// Load an audio file from disk: a WAV file, or an MP3 file, which is
+    /// decoded in memory. The first bytes of the file decide which it is, so a
+    /// file with the wrong extension still loads.
+    pub fn load(path: &Path) -> Result<Self, SampleError> {
+        let mut start = [0u8; 4];
+        let read = File::open(path)?.read(&mut start)?;
+        if start[..read].starts_with(b"RIFF") {
+            return Self::load_wav(path);
+        }
+        let named_mp3 = path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("mp3"));
+        if named_mp3 || super::mp3::looks_like_mp3(&start[..read]) {
+            return super::mp3::decode(path);
+        }
+        Err(SampleError::UnsupportedFormat("the file is not a WAV or MP3 file".into()))
     }
 
     /// Load a WAV file from disk.
@@ -239,7 +258,12 @@ impl SampleData {
             }
         };
 
+        // A file cut off in the middle of a frame ends with samples for only
+        // some of its channels. They are dropped, so every channel has the
+        // same length.
         let length_samples = buffer.len() / channels as usize;
+        let mut buffer = buffer;
+        buffer.truncate(length_samples * channels as usize);
 
         Ok(Self {
             buffer,
@@ -365,6 +389,61 @@ pub fn load_wavetable_frames_cached(path: &Path) -> Result<Arc<Vec<Vec<f32>>>, S
         map.insert(key, Arc::clone(&frames));
     }
     Ok(frames)
+}
+
+/// Bytes of decoded audio that [`load_audio_cached`] keeps in memory.
+const DECODED_FILE_BUDGET_BYTES: usize = 512 * 1024 * 1024;
+
+/// Identifies one version of a file: the same path with another modification
+/// time, change time or size is another version.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct FileVersion {
+    canonical_path: std::path::PathBuf,
+    modified: Option<std::time::SystemTime>,
+    /// When the file's content or metadata last changed, as seconds and
+    /// nanoseconds. A copy or restore that keeps the modification time still
+    /// changes this, and no program can set it back. `None` where the system
+    /// does not have it.
+    changed: Option<(i64, i64)>,
+    size: u64,
+}
+
+#[cfg(unix)]
+fn change_time(metadata: &std::fs::Metadata) -> Option<(i64, i64)> {
+    use std::os::unix::fs::MetadataExt;
+    Some((metadata.ctime(), metadata.ctime_nsec()))
+}
+
+#[cfg(not(unix))]
+fn change_time(_metadata: &std::fs::Metadata) -> Option<(i64, i64)> {
+    None
+}
+
+static DECODED_FILES: std::sync::OnceLock<ComputeCache<FileVersion, Arc<SampleData>>> =
+    std::sync::OnceLock::new();
+
+/// Load a WAV or MP3 file, reading and decoding it only when this version of
+/// it has not been loaded before. A repeated load of an unchanged file returns the
+/// same `Arc`. A file that was rewritten has another modification time or size
+/// and is decoded again.
+///
+/// `file()` runs on every render of a song, and decoding a long take takes far
+/// longer than the stat call this one needs.
+pub fn load_audio_cached(path: &Path) -> Result<Arc<SampleData>, SampleError> {
+    let canonical_path = std::fs::canonicalize(path)?;
+    let metadata = std::fs::metadata(&canonical_path)?;
+    let version = FileVersion {
+        canonical_path,
+        modified: metadata.modified().ok(),
+        changed: change_time(&metadata),
+        size: metadata.len(),
+    };
+    let cache = DECODED_FILES.get_or_init(|| ComputeCache::new(DECODED_FILE_BUDGET_BYTES));
+    cache.get_or_try_compute(
+        &version,
+        |sample| sample.buffer.len() * std::mem::size_of::<f32>(),
+        || SampleData::load(&version.canonical_path).map(Arc::new),
+    )
 }
 
 #[cfg(test)]
@@ -525,6 +604,22 @@ mod tests {
     }
 
     #[test]
+    fn test_load_wav_drops_a_frame_that_lacks_a_channel() {
+        // A stereo file cut off after the left sample of its second frame.
+        let wav = make_wav(
+            pcm_fmt(1, 2, 44100, 16),
+            Vec::new(),
+            vec![0x00, 0x10, 0x00, 0x20, 0x00, 0x30],
+        );
+        with_temp_wav(&wav, |path| {
+            let sample = SampleData::load_wav(path).expect("the whole frames must load");
+            assert_eq!(sample.channels, 2);
+            assert_eq!(sample.length_samples, 1);
+            assert_eq!(sample.buffer.len(), 2);
+        });
+    }
+
+    #[test]
     fn test_load_wav_rejects_partial_16bit_frame() {
         let wav = make_wav(
             pcm_fmt(1, 1, 44100, 16),
@@ -635,6 +730,69 @@ mod tests {
             let b = load_wavetable_frames_cached(path).expect("cached load");
             assert!(Arc::ptr_eq(&a, &b), "second load should return the cached Arc");
         });
+    }
+
+    #[test]
+    fn test_load_audio_cached_reuses_an_unchanged_file() {
+        let wav = make_wav(pcm_fmt(1, 1, 44100, 16), Vec::new(), vec![0x00, 0x10, 0x00, 0x20]);
+        with_temp_wav(&wav, |path| {
+            let first = load_audio_cached(path).expect("first load");
+            let second = load_audio_cached(path).expect("cached load");
+            assert!(Arc::ptr_eq(&first, &second), "an unchanged file must decode once");
+            assert_eq!(first.length_samples, 2);
+        });
+    }
+
+    #[test]
+    fn test_load_audio_cached_decodes_a_rewritten_file_again() {
+        let short = make_wav(pcm_fmt(1, 1, 44100, 16), Vec::new(), vec![0x00, 0x10, 0x00, 0x20]);
+        let long = make_wav(
+            pcm_fmt(1, 1, 44100, 16),
+            Vec::new(),
+            vec![0x00, 0x40, 0x00, 0x20, 0x00, 0x10, 0x00, 0x08],
+        );
+        with_temp_wav(&short, |path| {
+            let before = load_audio_cached(path).expect("first load");
+            assert_eq!(before.length_samples, 2);
+
+            fs::write(path, &long).expect("rewrite wav");
+            let after = load_audio_cached(path).expect("load after the rewrite");
+            assert_eq!(after.length_samples, 4);
+            assert_eq!(after.buffer[0], 0x4000 as f32 / 32768.0);
+            assert!(!Arc::ptr_eq(&before, &after));
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_load_audio_cached_decodes_a_file_rewritten_with_the_same_size_and_time() {
+        let first = make_wav(pcm_fmt(1, 1, 44100, 16), Vec::new(), vec![0x00, 0x10, 0x00, 0x20]);
+        let second = make_wav(pcm_fmt(1, 1, 44100, 16), Vec::new(), vec![0x00, 0x40, 0x00, 0x20]);
+        with_temp_wav(&first, |path| {
+            let modified = fs::metadata(path).expect("metadata").modified().expect("modification time");
+            let before = load_audio_cached(path).expect("first load");
+            assert_eq!(before.buffer[0], 0x1000 as f32 / 32768.0);
+
+            // A restore from a backup does this: new content, the old size and
+            // the old modification time.
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            fs::write(path, &second).expect("rewrite wav");
+            fs::File::options()
+                .write(true)
+                .open(path)
+                .expect("open wav")
+                .set_modified(modified)
+                .expect("put the modification time back");
+
+            let after = load_audio_cached(path).expect("load after the rewrite");
+            assert_eq!(after.buffer[0], 0x4000 as f32 / 32768.0);
+        });
+    }
+
+    #[test]
+    fn test_load_audio_cached_reports_a_missing_file() {
+        let path = Path::new("/nonexistent/lovelace/take.wav");
+        assert!(matches!(load_audio_cached(path), Err(SampleError::IoError(_))));
     }
 
     #[test]

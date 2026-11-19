@@ -7,6 +7,7 @@ pub mod dispatch;
 pub mod gc;
 pub mod stack;
 pub mod value;
+mod vocal_args;
 
 use std::cell::RefCell;
 use std::collections::HashMap;

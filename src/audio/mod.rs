@@ -4,14 +4,17 @@
 use std::collections::HashMap;
 
 pub mod buffer;
+pub mod cache;
 pub mod ducker;
 pub mod edit;
 pub mod graph;
 pub mod mixer;
 pub mod modulation;
+pub mod mp3;
 pub mod sample;
 pub mod scheduler;
 pub mod synth_voice;
+pub mod vocal;
 pub mod voice;
 
 pub mod warp;

@@ -364,6 +364,11 @@ pub struct VM {
     /// pops frames down to this depth.  Used by `call_closure_sync` so that
     /// re-entrant dispatch only runs the target closure, not the caller.
     return_depth: Option<usize>,
+    /// The edit of every `vocal(...)` call that ran in a dry run, in call order.
+    vocal_edits: Vec<lovelace_vocal::VocalEdit>,
+    /// When set, `vocal(...)` records its edit and returns its input sample
+    /// without running the vocal engine.
+    vocal_dry_run: bool,
 }
 
 impl VM {
@@ -384,6 +389,8 @@ impl VM {
             random_state: Self::DEFAULT_RANDOM_SEED,
             base_path: None,
             return_depth: None,
+            vocal_edits: Vec::new(),
+            vocal_dry_run: false,
         };
         vm.register_natives();
         // Register `none` as a global constant so that user code can write
@@ -403,6 +410,18 @@ impl VM {
     pub fn with_base_path(mut self, base_path: PathBuf) -> Self {
         self.base_path = Some(base_path);
         self
+    }
+
+    /// Turn the dry run of `vocal(...)` on or off. In a dry run the call
+    /// records its edit in [`VM::vocal_edits`] and returns its input sample, so
+    /// a program can be read for its edits without running the vocal engine.
+    pub fn set_vocal_dry_run(&mut self, dry_run: bool) {
+        self.vocal_dry_run = dry_run;
+    }
+
+    /// The edit of every `vocal(...)` call that ran in a dry run, in call order.
+    pub fn vocal_edits(&self) -> &[lovelace_vocal::VocalEdit] {
+        &self.vocal_edits
     }
 
     /// Set RNG seed for deterministic random() / randomInt() / randomChoice().
@@ -3711,9 +3730,7 @@ impl VM {
 
         // Sample loading and playback
         self.define_native("file", 1, |vm, args| {
-            use crate::audio::sample::SampleData;
             use std::path::Path;
-            use std::sync::Arc;
 
             let path_str = args[0]
                 .as_string()
@@ -3727,9 +3744,9 @@ impl VM {
             } else {
                 path.to_path_buf()
             };
-            let sample_data = SampleData::load_wav(&resolved).map_err(|e| {
+            let sample_data = crate::audio::sample::load_audio_cached(&resolved).map_err(|e| {
                 RuntimeError::new(format!(
-                    "failed to load WAV: {} (path: {})",
+                    "failed to load the audio file: {} (path: {})",
                     e,
                     resolved.display()
                 ))
@@ -3741,7 +3758,7 @@ impl VM {
                 .unwrap_or_else(|| "sample".to_string());
 
             let sample_value = SampleValue {
-                data: Arc::new(sample_data),
+                data: sample_data,
                 name,
                 strip: ClipStripSpec::default(),
                 route_bus: None,
@@ -3789,6 +3806,30 @@ impl VM {
             let shifted = warp::pitch_shift(&sample.data, semitones);
             let value = SampleValue {
                 data: Arc::new(shifted),
+                name: sample.name.clone(),
+                strip: sample.strip.clone(),
+                route_bus: sample.route_bus.clone(),
+            };
+            Ok(Value::Sample(vm.heap.alloc(value)))
+        });
+
+        // Pitch correction and voice shaping for a recorded voice.
+        // vocal(sample, key, tune, glide, vibrato, drift, harmony, transpose,
+        //       bend, formant, gender, breath, tension, notes). See `vocal_args`.
+        self.define_native_variadic("vocal", 1, 14, |vm, args| {
+            let sample = args[0]
+                .as_sample()
+                .ok_or_else(super::vocal_args::sample_required)?;
+            let edit = super::vocal_args::vocal_edit_from_args(vm, args)?;
+
+            if vm.vocal_dry_run {
+                vm.vocal_edits.push(edit);
+                return Ok(args[0].clone());
+            }
+
+            let edited = crate::audio::vocal::apply(&sample.data, &edit);
+            let value = SampleValue {
+                data: edited,
                 name: sample.name.clone(),
                 strip: sample.strip.clone(),
                 route_bus: sample.route_bus.clone(),
@@ -7167,7 +7208,7 @@ impl VM {
 
     /// Resolve duration literals in the declaration's musical context. `ctx`
     /// lives on the VM stack; the engine is updated later, when `play` runs.
-    fn envelope_timing_context(&self) -> (f64, (u8, u8), f64) {
+    pub(super) fn envelope_timing_context(&self) -> (f64, (u8, u8), f64) {
         let audio = self.audio.as_ref();
         let tempo = self.context_stack.iter().rev()
             .find_map(|ctx| ctx.get("tempo"))
@@ -7212,6 +7253,25 @@ impl VM {
             return Some(env.points().to_vec());
         }
         None
+    }
+
+    /// The breakpoints of a `line { }` or `curve(...) { }` value, for a reader
+    /// that joins breakpoints with straight lines. An eased curve is traced
+    /// with a point every `resolution` seconds, so its shape is kept.
+    pub(super) fn envelope_as_straight_lines(
+        &self,
+        value: &Value,
+        resolution: f64,
+    ) -> Option<Vec<(f64, f64)>> {
+        let Value::Signal(sid) = value else { return None };
+        let audio = self.audio.as_ref()?;
+        let node = audio.graph.get_node(crate::audio::graph::NodeId(sid.0))?;
+        let any = node.processor.as_any()?;
+        if let Some(line) = any.downcast_ref::<crate::stdlib::env::LineEnvelope>() {
+            return Some(line.points().to_vec());
+        }
+        any.downcast_ref::<crate::stdlib::env::CurveEnvelope>()
+            .map(|curve| curve.straight_line_points(resolution))
     }
 
     /// Beat→seconds conversion factor at the engine's current tempo (or

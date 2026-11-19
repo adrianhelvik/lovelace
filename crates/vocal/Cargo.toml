@@ -1,0 +1,13 @@
+[package]
+name = "lovelace-vocal"
+version = "0.1.0"
+edition = "2021"
+description = "Vocal editing engine: pitch tracking, pitch correction and voice shaping for a recorded monophonic voice."
+
+[features]
+# Lets the DAW send a `VocalEdit` over JSON and store it in a project file.
+serde = ["dep:serde"]
+
+[dependencies]
+rustfft = "6.2"
+serde = { version = "1", features = ["derive"], optional = true }

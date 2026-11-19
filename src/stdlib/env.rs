@@ -745,6 +745,34 @@ impl CurveEnvelope {
         self.interpolate(time_seconds)
     }
 
+    /// Breakpoints that trace this curve when they are joined with straight
+    /// lines, for a reader that only knows straight lines.
+    ///
+    /// A linear curve gives its own points. A step gives two points at the
+    /// time of each jump. Any other easing is sampled every `resolution`
+    /// seconds inside each segment.
+    pub fn straight_line_points(&self, resolution: f64) -> Vec<(f64, f64)> {
+        if self.easing == EnvCurve::Linear || self.points.len() < 2 {
+            return self.points.clone();
+        }
+        let mut traced = vec![self.points[0]];
+        for pair in self.points.windows(2) {
+            let (t0, v0) = pair[0];
+            let (t1, v1) = pair[1];
+            if self.easing == EnvCurve::Step {
+                traced.push((t1, v0));
+            } else if resolution > 0.0 {
+                let pieces = ((t1 - t0) / resolution).ceil().clamp(1.0, 10_000.0) as usize;
+                for piece in 1..pieces {
+                    let time = t0 + (t1 - t0) * piece as f64 / pieces as f64;
+                    traced.push((time, self.interpolate(time)));
+                }
+            }
+            traced.push((t1, v1));
+        }
+        traced
+    }
+
     fn interpolate(&self, time: f64) -> f64 {
         if self.points.is_empty() {
             return 0.0;

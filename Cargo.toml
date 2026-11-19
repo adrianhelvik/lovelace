@@ -1,5 +1,5 @@
 [workspace]
-members = ["daw/src-tauri"]
+members = ["daw/src-tauri", "crates/vocal"]
 resolver = "2"
 
 # Audio DSP is unusable in unoptimised builds — a debug-mode render of a
@@ -7,6 +7,8 @@ resolver = "2"
 # with optimisations even in `dev` so playback and `.lace` auditioning feel
 # responsive; the rest of the workspace stays in debug for fast iteration.
 [profile.dev.package.lovelace]
+opt-level = 3
+[profile.dev.package.lovelace-vocal]
 opt-level = 3
 [profile.dev.package.rustfft]
 opt-level = 3
@@ -23,6 +25,8 @@ default-run = "lovelace"
 rustfft = "6.2"
 cpal = "0.15"
 smallvec = "1.13"
+lovelace-vocal = { path = "crates/vocal" }
+symphonia = { version = "0.5", default-features = false, features = ["mp3"] }
 
 [dev-dependencies]
 
