@@ -106,6 +106,8 @@ interface Props {
   armedTrackId: number | null;
   onToggleRecordArm: (trackId: number) => void;
   onOpenEffectRack: (trackId: number) => void;
+  /** Open a bus's effect rack from the bus chip on a track header. */
+  onOpenBusEffects?: (busId: number) => void;
   onChangeVolume: (trackId: number, volume: number) => void;
   onChangePan: (trackId: number, pan: number) => void;
   onChangeTranspose: (trackId: number, semitones: number) => void;
@@ -640,6 +642,9 @@ export default function Arrangement(props: Props): JSX.Element {
                         recordArmed={props.armedTrackId === track().id}
                         onToggleRecordArm={() => props.onToggleRecordArm(track().id)}
                         onOpenEffectRack={() => props.onOpenEffectRack(track().id)}
+                        buses={props.session.buses}
+                        ducks={props.session.ducks}
+                        onOpenBusEffects={props.onOpenBusEffects}
                         onChangeVolume={(v) => props.onChangeVolume(track().id, v)}
                         onChangePan={(p) => props.onChangePan(track().id, p)}
                         onChangeTranspose={(st) => props.onChangeTranspose(track().id, st)}

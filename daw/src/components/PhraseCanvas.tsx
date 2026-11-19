@@ -88,6 +88,9 @@ export interface PhraseCanvasProps {
   viewResetKey?: string | number;
   /** Bound a restored view to the nearest item when its viewport is empty. */
   boundInitialView?: boolean;
+  /** Frame every phrase and song when the project opens with no saved view.
+   *  The canvas fits once its viewport has a size and the project has items. */
+  fitInitialView?: boolean;
   onViewChange?: (view: CanvasView) => void;
   onPlacePhraseInSong?: (phraseId: number, songId: number, trackId?: number, startBars?: number, y?: number) => void;
   onDropInstrumentInSong?: (instrument: { id?: number; expression?: string; name?: string }, songId: number, trackId?: number, startBars?: number, y?: number) => { trackId: number; clipId: number } | undefined;
@@ -199,6 +202,19 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
     setView(boundCanvasView(pendingBoundView, canvasBounds(), rect.width, rect.height));
     pendingBoundView = null;
   };
+  // True from a project reset until the first fit of a project with no saved
+  // view. A hidden canvas has no size, so the fit waits until it is shown.
+  let pendingFit = false;
+  const applyPendingFit = () => {
+    if (!pendingFit || !viewport) return;
+    const rect = viewport.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const fitted = fitCanvasView(canvasBounds(), rect.width, rect.height);
+    if (!fitted) return;
+    pendingFit = false;
+    pendingBoundView = null;
+    setView(fitted);
+  };
   const initialView = () => untrack(() => {
     const saved = props.initialView ?? { x: 0, y: 0, zoom: 1 };
     pendingBoundView = props.boundInitialView ? saved : null;
@@ -211,9 +227,16 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
   let viewResetInitialized = false;
   createEffect(() => {
     void props.viewResetKey;
-    if (!viewResetInitialized) { viewResetInitialized = true; if (untrack(() => props.boundInitialView)) setView(initialView()); return; }
-    setView(initialView());
-    setNavigationBack(null);
+    // An empty project has nothing to frame. Its first card must not move the view.
+    pendingFit = untrack(() => !!props.fitInitialView && canvasBounds().length > 0);
+    if (!viewResetInitialized) {
+      viewResetInitialized = true;
+      if (untrack(() => props.boundInitialView)) setView(initialView());
+    } else {
+      setView(initialView());
+      setNavigationBack(null);
+    }
+    applyPendingFit();
   });
   const [instrumentPointerDrag, setInstrumentPointerDrag] = createSignal<{ instrument: CanvasInstrument; x: number; y: number } | null>(null);
   const [instrumentInsertPreview, setInstrumentInsertPreview] = createSignal<CanvasPosition | null>(null);
@@ -323,14 +346,15 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
   createEffect(() => {
     const isActive = active();
     if (isActive) {
-      if (!wasActive && !pendingBoundView) pendingBoundView = untrack(view);
+      if (!wasActive && !pendingBoundView && !pendingFit) pendingBoundView = untrack(view);
       applyPendingBoundView();
+      applyPendingFit();
     }
     wasActive = isActive;
   });
   onMount(() => {
     if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(() => { if (active()) applyPendingBoundView(); });
+    const observer = new ResizeObserver(() => { if (active()) { applyPendingBoundView(); applyPendingFit(); } });
     observer.observe(viewport);
     onCleanup(() => observer.disconnect());
   });

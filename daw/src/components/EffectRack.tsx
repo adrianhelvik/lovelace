@@ -6,7 +6,9 @@ import ParameterControl from "./ParameterControl";
 import UiIcon from "./UiIcon";
 
 interface Props {
-  trackName: string;
+  /** The owner shown after the title, such as the track name. Leave it out
+   *  when `scopeLabel` already says whose effects these are. */
+  trackName?: string;
   trackColor: string;
   effects: EffectSpec[];
   /** Param tweak — coalesces in undo history. */
@@ -14,8 +16,9 @@ interface Props {
   /** Add / remove / reorder — its own undo step. */
   onChangeChain: (effects: EffectSpec[]) => void;
   /** Automate effect `effectIdx`'s param `paramIdx` — seeds a curve, opens the
-   *  automation overlay on the track lane, and closes this rack. */
-  onAutomateParam: (effectIdx: number, paramIdx: number) => void;
+   *  automation overlay on the track lane, and closes this rack. Without it the
+   *  rack shows no Automate buttons, for a chain that has no curve editor. */
+  onAutomateParam?: (effectIdx: number, paramIdx: number) => void;
   /** True when the whole chain is bypassed (per-track `fx_bypass` or
    *  session `master_fx_bypass`). When set, the rack renders a banner so
    *  it's obvious the chain you opened isn't shaping audio right now.
@@ -255,7 +258,9 @@ export default function EffectRack(props: Props): JSX.Element {
           />
           <h2 id="effect-rack-title" class="text-sm font-semibold">
             {props.scopeLabel ?? "Effect Rack"}
-            <span class="text-(--color-text-dim) font-normal"> · {props.trackName}</span>
+            <Show when={props.trackName}>
+              <span class="text-(--color-text-dim) font-normal"> · {props.trackName}</span>
+            </Show>
             <Show when={props.chainBypass}>
               <span
                 class="ml-2 text-(--color-text-muted) font-normal text-[10px] uppercase tracking-wider"
@@ -342,7 +347,7 @@ export default function EffectRack(props: Props): JSX.Element {
             when={props.effects.length > 0}
             fallback={
               <div class="text-center text-(--color-text-muted) py-6 text-sm">
-                No effects. The instrument runs dry — add one below.
+                No effects. The sound passes through unchanged. Add one below.
               </div>
             }
           >
@@ -458,18 +463,20 @@ export default function EffectRack(props: Props): JSX.Element {
                                   }}
                                 />
                               </div>
-                              <button
-                                class="grid h-6 w-6 shrink-0 place-items-center rounded transition-colors"
-                                classList={{
-                                  "bg-(--color-accent) text-(--color-on-accent)": automated(),
-                                  "bg-(--color-panel) text-(--color-text-muted) hover:bg-(--color-panel-hi) hover:text-(--color-text)": !automated(),
-                                }}
-                                onClick={() => props.onAutomateParam(idx, pIdx)}
-                                aria-label={automated() ? `Show ${pdef()?.name ?? `arg ${pIdx + 1}`} curve` : `Automate ${pdef()?.name ?? `arg ${pIdx + 1}`}`}
-                                title={automated() ? "Show this setting's curve on the track" : "Automate this setting"}
-                              >
-                                <UiIcon name="automation" size={12} />
-                              </button>
+                              <Show when={props.onAutomateParam}>
+                                <button
+                                  class="grid h-6 w-6 shrink-0 place-items-center rounded transition-colors"
+                                  classList={{
+                                    "bg-(--color-accent) text-(--color-on-accent)": automated(),
+                                    "bg-(--color-panel) text-(--color-text-muted) hover:bg-(--color-panel-hi) hover:text-(--color-text)": !automated(),
+                                  }}
+                                  onClick={() => props.onAutomateParam!(idx, pIdx)}
+                                  aria-label={automated() ? `Show ${pdef()?.name ?? `arg ${pIdx + 1}`} curve` : `Automate ${pdef()?.name ?? `arg ${pIdx + 1}`}`}
+                                  title={automated() ? "Show this setting's curve on the track" : "Automate this setting"}
+                                >
+                                  <UiIcon name="automation" size={12} />
+                                </button>
+                              </Show>
                             </div>
                           );
                         }}

@@ -312,6 +312,10 @@ export default function App() {
   const [canvasView, setCanvasView] = createSignal<CanvasView>({ x: 0, y: 0, zoom: 1 });
   const [canvasViewResetKey, setCanvasViewResetKey] = createSignal(0);
   const [boundInitialCanvasView, setBoundInitialCanvasView] = createSignal(false);
+  // A project opened with no saved canvas view has never been looked at here.
+  // Its canvas frames all of its content and its arrangement fits the song.
+  const [fitInitialCanvasView, setFitInitialCanvasView] = createSignal(false);
+  let pendingArrangementFit = false;
   // Pause view persistence while replacing a project, so updates from the old
   // canvas cannot overwrite the view associated with the newly opened path.
   let canvasStoragePath: string | null = null;
@@ -320,6 +324,9 @@ export default function App() {
     const saved = path ? loadCanvasView(path) : null;
     setCanvasView(saved ?? { x: 0, y: 0, zoom: 1 });
     setBoundInitialCanvasView(saved != null);
+    setFitInitialCanvasView(saved == null);
+    pendingArrangementFit = saved == null;
+    queueMicrotask(applyPendingArrangementFit);
     setCanvasViewResetKey((key) => key + 1);
   }
   function updateCanvasView(view: CanvasView) {
@@ -1705,6 +1712,17 @@ export default function App() {
   });
   onCleanup(() => recoveryWriter.dispose());
 
+  /** Fit the song into the arrangement once, for a project opened with no
+   *  saved view. It waits until the arrangement is on screen with a width. */
+  function applyPendingArrangementFit() {
+    if (!pendingArrangementFit || !arrangementScrollEl || !session()) return;
+    if (arrangementScrollEl.clientWidth <= TRACK_HEADER_WIDTH) return;
+    pendingArrangementFit = false;
+    pendingArrangementScroll = null;
+    zoomToFit();
+    arrangementScrollEl.scrollLeft = 0;
+  }
+
   /** Zoom horizontally so the whole arranged content (bar 0 → last clip end +
    *  ~1 bar of breathing room) fits in the arrangement viewport, accounting
    *  for the sticky track-header column. Idempotent; no-op if there are no
@@ -2006,7 +2024,10 @@ export default function App() {
     canvasStoragePath = null;
     history.resetSession(fresh);
     if (recovery) setPendingRecovery(recovery);
-    else if (requested?.kind === "demo") history.resetSession(await demoProject());
+    else if (requested?.kind === "demo") {
+      history.resetSession(await demoProject());
+      restoreCanvasView(null);
+    }
     else await openStartupProject(requested?.kind === "project" ? requested.path : undefined);
     if (unmounted) return;
 
@@ -2045,11 +2066,14 @@ export default function App() {
         if (typeof ws.browserWidth === "number" && Number.isFinite(ws.browserWidth)) {
           setBrowserWidth(Math.max(200, Math.min(520, ws.browserWidth)));
         }
-        if (typeof ws.pixelsPerBeat === "number" && Number.isFinite(ws.pixelsPerBeat)) {
+        // The stored zoom and scroll belong to the last project. A project with
+        // no saved view fits its song instead.
+        if (!pendingArrangementFit && typeof ws.pixelsPerBeat === "number" && Number.isFinite(ws.pixelsPerBeat)) {
           const v = Math.max(MIN_PIXELS_PER_BEAT, Math.min(MAX_PIXELS_PER_BEAT, ws.pixelsPerBeat));
           setPixelsPerBeat(v);
         }
         if (
+          !pendingArrangementFit &&
           typeof ws.arrangementScrollLeft === "number" && Number.isFinite(ws.arrangementScrollLeft) &&
           typeof ws.arrangementScrollTop === "number" && Number.isFinite(ws.arrangementScrollTop)
         ) {
@@ -6685,6 +6709,15 @@ export default function App() {
     setSession((s) => (s ? { ...s, master_mix: next } : s));
   }
 
+  /** Set one bus's level in the master mix, adding its entry when it has none. */
+  function handleChangeBusLevel(busName: string, gainDb: number) {
+    const mix = session()?.master_mix ?? [];
+    const next = mix.some((entry) => entry.bus === busName)
+      ? mix.map((entry) => (entry.bus === busName ? { ...entry, gain_db: gainDb } : entry))
+      : [...mix, { bus: busName, gain_db: gainDb }];
+    handleChangeMasterMix(next);
+  }
+
   // --- Tier 3.2 / 3.3: sends + ducks -------------------------------------
   function handleChangeTrackSends(trackId: number, sends: Send[]) {
     history.beginTransaction();
@@ -8149,6 +8182,7 @@ export default function App() {
                   active={editorTarget() == null && (!showArrangement() || arrangementPresentation() === "split")} initialView={canvasView()} onViewChange={updateCanvasView}
                   viewResetKey={canvasViewResetKey()}
                   boundInitialView={boundInitialCanvasView()}
+                  fitInitialView={fitInitialCanvasView()}
                   onAuditionSong={(id) => { void playback.playOrStop({ kind: "song", id }); }}
                   auditioningSongId={((sound) => sound?.kind === "song" ? sound.id : null)(playback.sounding())}
                   songPositionBars={workspace.activeSongId() != null ? { [workspace.activeSongId()!]: transport.positionBeats(bpm()) / beatsPerBar() } : {}}
@@ -8232,6 +8266,12 @@ export default function App() {
                     el.scrollTop = pendingArrangementScroll.top;
                     pendingArrangementScroll = null;
                   }
+                  requestAnimationFrame(applyPendingArrangementFit);
+                  if (typeof ResizeObserver !== "undefined") {
+                    const observer = new ResizeObserver(() => applyPendingArrangementFit());
+                    observer.observe(el);
+                    onCleanup(() => observer.disconnect());
+                  }
                   // Mirror scroll to signals on idle ticks (rAF-coalesced so
                   // a fast scroll doesn't fire dozens of writes per frame).
                   let pending = false;
@@ -8300,6 +8340,7 @@ export default function App() {
                 armedTrackId={armedTrackId()}
                 onToggleRecordArm={handleToggleRecordArm}
                 onOpenEffectRack={(trackId) => setEffectRackTrackId(trackId)}
+                onOpenBusEffects={(busId) => setBusRackId(busId)}
                 onChangeVolume={handleChangeVolume}
                 onChangePan={handleChangePan}
                 onChangeTranspose={handleChangeTranspose}
@@ -8848,6 +8889,11 @@ export default function App() {
                   onUngroup={handleUngroupGroup}
                   onMoveTrack={handleMoveTrack}
                   onMoveTrackTo={handleMoveTrackTo}
+                  buses={s().buses}
+                  ducks={s().ducks}
+                  masterMix={s().master_mix}
+                  onOpenBusEffects={(busId) => setBusRackId(busId)}
+                  onChangeBusLevel={handleChangeBusLevel}
                   onClose={() => setShowMixer(false)}
                 />
               </Show>
@@ -9162,12 +9208,11 @@ export default function App() {
           return (
             <div class="pointer-events-none absolute inset-0 z-50">
               <EffectRack
-                trackName={`Bus · ${bus().name}`}
-                trackColor="var(--color-accent)"
+                scopeLabel={`${bus().name} effects`}
+                trackColor="var(--color-bus)"
                 effects={bus().effects ?? []}
                 onChangeParams={(fx) => handleBusEffectsChange(bus().id, fx)}
                 onChangeChain={(fx) => handleBusEffectsChange(bus().id, fx)}
-                onAutomateParam={() => {}}
                 onClose={() => setBusRackId(null)}
               />
             </div>

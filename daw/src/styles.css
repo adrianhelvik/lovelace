@@ -64,6 +64,10 @@
   --color-roll-black-key: rgba(255, 255, 255, 0.018);
   --color-roll-ghost: rgba(255, 255, 255, 0.07);
 
+  /* Buses: the routing chip on a track and the bus strips in the mixer. */
+  --color-bus: #6cc3e0;
+  --color-bus-tint: rgba(108, 195, 224, 0.14);
+
   /* Ruler flags: arrangement markers and tempo changes. */
   --color-marker: #b886e8;
   --color-tempo: #3fb6a8;

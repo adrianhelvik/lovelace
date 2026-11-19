@@ -630,3 +630,52 @@ describe("PhraseCanvas audio card", () => {
     expect(card.textContent).not.toContain("1 beats");
   });
 });
+
+describe("PhraseCanvas first view", () => {
+  const renderCanvas = (props: { fitInitialView?: boolean; project?: ProjectDocument }) => {
+    const { session, project } = fixture();
+    const [active, setActive] = createSignal(false);
+    const onViewChange = vi.fn();
+    const result = render(() => <PhraseCanvas session={session} project={props.project ?? project} active={active()}
+      initialView={{ x: 0, y: 0, zoom: 1 }} fitInitialView={props.fitInitialView} onViewChange={onViewChange}
+      onCreatePhrase={() => {}} onEditPhrase={() => {}}
+      onAssignInstrument={() => {}}
+      onDuplicatePhrase={() => {}} onMakeInstrumentPrivate={() => {}} onAddInstrument={() => {}}
+      onEditInstrument={() => {}} />);
+    const canvas = result.getByLabelText("Open phrase workspace") as HTMLDivElement;
+    vi.spyOn(canvas, "getBoundingClientRect").mockReturnValue({ left: 0, top: 0, right: 400,
+      bottom: 300, width: 400, height: 300, x: 0, y: 0, toJSON: () => ({}) });
+    setActive(true);
+    return { onViewChange };
+  };
+
+  it("frames every phrase and song when the project has no saved view", async () => {
+    const { project } = fixture();
+    const { onViewChange } = renderCanvas({ fitInitialView: true });
+    const song = project.songs[0]!;
+    const size = songRegionSize(song);
+    const items = [{ x: 20, y: 30, width: 204, height: 126 }, { ...song.canvas_position, ...size }];
+    const left = Math.min(...items.map((item) => item.x));
+    const right = Math.max(...items.map((item) => item.x + item.width));
+    await waitFor(() => {
+      const view = onViewChange.mock.calls[onViewChange.mock.calls.length - 1]![0] as { x: number; y: number; zoom: number };
+      expect(view.zoom).toBeLessThan(1);
+      // Both edges of the content are inside the 400 px wide viewport.
+      expect(left * view.zoom + view.x).toBeGreaterThanOrEqual(0);
+      expect(right * view.zoom + view.x).toBeLessThanOrEqual(400);
+    });
+  });
+
+  it("keeps the saved view of a project that has one", async () => {
+    const { onViewChange } = renderCanvas({});
+    await Promise.resolve();
+    expect(onViewChange).toHaveBeenLastCalledWith({ x: 0, y: 0, zoom: 1 });
+  });
+
+  it("leaves an empty project at its start view", async () => {
+    const { project } = fixture();
+    const { onViewChange } = renderCanvas({ fitInitialView: true, project: { ...project, songs: [], loose_placements: [] } });
+    await Promise.resolve();
+    expect(onViewChange).toHaveBeenLastCalledWith({ x: 0, y: 0, zoom: 1 });
+  });
+});

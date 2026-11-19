@@ -545,12 +545,13 @@ export default function Clip(props: Props): JSX.Element {
             <UiIcon name="lock" size={10} />
           </span>
         </Show>
-        <Show when={props.clip.pattern_id != null}>
+        {/* Notes are only "shared" when another clip plays the same phrase. */}
+        <Show when={props.clip.pattern_id != null && (props.phraseUseCount ?? 0) > 1}>
           <span
             class="min-w-0 shrink-[999] truncate rounded bg-(--color-badge) px-1 text-[10px] leading-tight"
-            title={`Shared notes${props.phraseUseCount && props.phraseUseCount > 1 ? ` in ${props.phraseUseCount} clips` : ""}. Editing the notes changes every clip that shares them. Make variation gives this clip its own notes.`}
+            title={`Shared notes in ${props.phraseUseCount} clips. Editing the notes changes every clip that shares them. Make variation gives this clip its own notes.`}
           >
-            Shared notes{props.phraseUseCount && props.phraseUseCount > 1 ? ` · ${props.phraseUseCount}` : ""}
+            Shared notes · {props.phraseUseCount}
           </span>
         </Show>
       </div>

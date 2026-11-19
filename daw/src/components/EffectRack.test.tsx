@@ -91,3 +91,11 @@ it("moves a cutoff slider on a log scale", () => {
   fireEvent.input(screen.getByRole("slider", { name: "cutoff slider" }), { target: { value: "0.5" } });
   expect(change).toHaveBeenLastCalledWith([{ kind: "lpf", params: [600] }]);
 });
+
+it("titles a bus rack with the bus and shows no Automate button when automation has no editor", () => {
+  render(() => <EffectRack scopeLabel="pad_bus effects" trackColor="#fff" effects={[{ kind: "lpf", params: [2400, 0.2] }]}
+    onChangeParams={() => {}} onChangeChain={() => {}} onClose={() => {}} />);
+  expect(screen.getByRole("dialog", { name: "pad_bus effects" })).not.toBeNull();
+  expect(screen.queryByRole("button", { name: "Automate cutoff" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Bypass chain" })).toBeNull();
+});

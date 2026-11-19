@@ -1,5 +1,5 @@
 import { Index, Show, createSignal, type JSX } from "solid-js";
-import type { EffectSpec, Track } from "../types";
+import type { Bus, Duck, EffectSpec, MasterMixEntry, Track } from "../types";
 import Meter, { MeterBarV } from "./Meter";
 import { formatGainDb, gainToDb } from "../units";
 import { menuItem, menuSeparator, menuSwatches, openContextMenu } from "../contextMenu";
@@ -9,6 +9,9 @@ import { CLIP_COLORS } from "./PianoRoll";
 import InlineEdit from "./InlineEdit";
 import UiIcon from "./UiIcon";
 import { showToast } from "../toasts";
+import BusRouteChip from "./BusRouteChip";
+import BusStrip from "./BusStrip";
+import { busLevelDb, busesFedBy } from "../busRouting";
 
 const VOL_MAX = 1.5; // matches the track-header / master sliders
 
@@ -190,6 +193,16 @@ interface Props {
    *  `toIndex` uses drop-before semantics on the pre-removal array, matching
    *  the App-side `handleMoveTrackTo`. */
   onMoveTrackTo: (trackId: number, toIndex: number) => void;
+  /** The song's buses. Each gets a strip between the tracks and the master. */
+  buses?: readonly Bus[];
+  /** The song's ducks, shown in words on the bus strips. */
+  ducks?: readonly Duck[];
+  /** Per-bus levels in the master mix. */
+  masterMix?: readonly MasterMixEntry[];
+  /** Open a bus's effect rack. */
+  onOpenBusEffects?: (busId: number) => void;
+  /** Set a bus's level in the master mix, in dB. */
+  onChangeBusLevel?: (busName: string, gainDb: number) => void;
   onClose: () => void;
 }
 
@@ -656,6 +669,16 @@ export default function Mixer(props: Props): JSX.Element {
                       </button>
                     </Show>
 
+                    {/* The buses this track plays through. */}
+                    <Show when={props.onOpenBusEffects}>
+                      <Index each={busesFedBy(track(), props.buses ?? [])}>
+                        {(bus) => (
+                          <BusRouteChip bus={bus()} ducks={props.ducks ?? []} wrap class="w-full"
+                            onOpen={() => props.onOpenBusEffects!(bus().id)} />
+                        )}
+                      </Index>
+                    </Show>
+
                     {/* pan — dims when an automation curve overrides the
                         slider (mirrors the volume fader's auto-dim) */}
                     <div class="flex flex-col items-center gap-0.5">
@@ -775,6 +798,24 @@ export default function Mixer(props: Props): JSX.Element {
           >
             +
           </button>
+
+          {/* Bus strips sit after the tracks they sum and before the master. */}
+          <Show when={(props.buses?.length ?? 0) > 0 && props.onOpenBusEffects}>
+            <div class="flex gap-px ml-2 pl-2 border-l border-(--color-border)" role="group" aria-label="Buses">
+              <Index each={props.buses}>
+                {(bus) => (
+                  <BusStrip
+                    bus={bus()}
+                    tracks={props.tracks}
+                    ducks={props.ducks ?? []}
+                    levelDb={busLevelDb(bus(), props.masterMix)}
+                    onOpenEffects={() => props.onOpenBusEffects!(bus().id)}
+                    onChangeLevel={props.onChangeBusLevel ? (gainDb) => props.onChangeBusLevel!(bus().name, gainDb) : undefined}
+                  />
+                )}
+              </Index>
+            </div>
+          </Show>
 
           {/* master strip */}
           <div class="w-[96px] shrink-0 flex flex-col items-stretch gap-2 px-2 py-2 bg-(--color-panel) rounded ml-2 border border-(--color-border)">

@@ -1,17 +1,18 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Track } from "../types";
+import type { Bus, Duck, Track } from "../types";
 import Mixer from "./Mixer";
 
 afterEach(cleanup);
 
 const dbToGain = (db: number) => 10 ** (db / 20);
 
-function setup(options: { volume?: number; masterVolume?: number; level?: { l: number; r: number } } = {}) {
+function setup(options: { volume?: number; masterVolume?: number; level?: { l: number; r: number }; tracks?: Track[]; routing?: Record<string, unknown> } = {}) {
   const bass: Track = { id: 7, name: "Bass", instrument: "sine", clips: [], volume: options.volume ?? 1 };
   const data: Record<string, unknown> = {
-    tracks: [bass],
+    ...options.routing,
+    tracks: options.tracks ?? [bass],
     trackColor: () => "#4ade80",
     masterVolume: options.masterVolume ?? 1,
     level: options.level ?? { l: 0, r: 0 },
@@ -190,5 +191,68 @@ describe("Mixer master automation buttons", () => {
     expect(handler("onAutomateMasterVolume")).toHaveBeenCalledOnce();
     expect(handler("onAutomateMasterPan")).toHaveBeenCalledOnce();
     expect(document.body.textContent).not.toContain("⌇");
+  });
+});
+
+describe("Mixer bus strips", () => {
+  const kick: Track = { id: 1, name: "Kick", instrument: "sine", clips: [] };
+  const pad: Track = { id: 3, name: "Pad", instrument: "saw", clips: [] };
+  const lead: Track = { id: 5, name: "Lead", instrument: "saw", clips: [] };
+  const buses: Bus[] = [
+    { id: 1, name: "kick_bus", inputs: [1], effects: [] },
+    { id: 2, name: "pad_bus", inputs: [3], effects: [{ kind: "lpf", params: [2400, 0.2] }, { kind: "chorus", params: [0.3, 5, 0.3] }, { kind: "reverb", params: [0.7, 0.26, 0.22] }] },
+  ];
+  const ducks: Duck[] = [{ trigger: "kick_bus", target: "pad_bus", amount_db: -8 }];
+  const routed = (extra: Record<string, unknown> = {}) => setup({ tracks: [kick, pad, lead], routing: { buses, ducks, masterMix: [], onOpenBusEffects: undefined, ...extra } });
+
+  it("shows one strip per bus with its inputs, effects and ducks in words", () => {
+    const open = vi.fn();
+    routed({ onOpenBusEffects: open });
+    const kickBus = screen.getByRole("group", { name: "Bus kick_bus" });
+    const padBus = screen.getByRole("group", { name: "Bus pad_bus" });
+    expect(kickBus.textContent).toContain("from Kick");
+    expect(kickBus.textContent).toContain("ducks pad_bus −8 dB");
+    expect(padBus.textContent).toContain("from Pad");
+    expect(padBus.textContent).toContain("ducked by kick_bus −8 dB");
+    fireEvent.click(padBus.querySelector("button[aria-label='Open pad_bus effects']")!);
+    expect(open).toHaveBeenCalledWith(2);
+    expect(padBus.querySelector("button[aria-label='Open pad_bus effects']")!.textContent).toBe("fx 3");
+  });
+
+  it("places the bus strips after the tracks and before the master", () => {
+    routed({ onOpenBusEffects: vi.fn() });
+    const order = [...document.querySelectorAll("[data-bus-strip], [aria-label='Lead volume'], [aria-label='Master volume']")]
+      .map((el) => el.getAttribute("data-bus-strip") ?? el.getAttribute("aria-label"));
+    expect(order).toEqual(["Lead volume", "kick_bus", "pad_bus", "Master volume"]);
+  });
+
+  it("shows no bus strips when the song has no buses", () => {
+    setup({ tracks: [kick, pad], routing: { buses: [], ducks: [], onOpenBusEffects: vi.fn() } });
+    expect(screen.queryByRole("group", { name: "Buses" })).toBeNull();
+  });
+
+  it("puts a chip on each track that feeds a bus and opens that bus's effects", () => {
+    const open = vi.fn();
+    routed({ onOpenBusEffects: open });
+    const padChip = screen.getByRole("button", { name: "Open pad_bus effects", description: /This track plays through pad_bus/ });
+    expect(padChip.textContent).toContain("pad_bus");
+    expect(padChip.textContent).toContain("3 fx");
+    expect(padChip.querySelector("[role=img]")?.getAttribute("aria-label")).toBe("Ducked by kick_bus −8 dB");
+    expect(padChip.title).toContain("Effects on pad_bus: Low-pass filter, Chorus, Reverb.");
+    expect(padChip.title).toContain("kick_bus ducks pad_bus by −8 dB when it plays.");
+    fireEvent.click(padChip);
+    expect(open).toHaveBeenCalledWith(2);
+    expect(document.querySelectorAll("[data-bus-route]")).toHaveLength(2);
+  });
+
+  it("sets the bus level in the master mix", () => {
+    const change = vi.fn();
+    routed({ onOpenBusEffects: vi.fn(), onChangeBusLevel: change, masterMix: [{ bus: "pad_bus", gain_db: -3 }] });
+    const padLevel = screen.getByRole("spinbutton", { name: "pad_bus level in dB" }) as HTMLInputElement;
+    const kickLevel = screen.getByRole("spinbutton", { name: "kick_bus level in dB" }) as HTMLInputElement;
+    expect(padLevel.value).toBe("-3");
+    expect(kickLevel.value).toBe("0");
+    fireEvent.change(kickLevel, { target: { value: "-4.5" } });
+    expect(change).toHaveBeenCalledWith("kick_bus", -4.5);
   });
 });

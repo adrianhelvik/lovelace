@@ -167,6 +167,17 @@ describe("arrangement sound objects", () => {
       expect(pill.classList.contains("shrink-0")).toBe(false);
       expect(pill.classList.contains("truncate")).toBe(true);
     });
+
+    it("shows the shared-notes label only when another clip plays the same phrase", () => {
+      render(() => <Clip {...base} clip={{ ...clip(), pattern_id: 4 }} phraseUseCount={1} />);
+      expect(screen.queryByText(/Shared notes/)).toBeNull();
+      cleanup();
+      render(() => <Clip {...base} clip={{ ...clip(), pattern_id: 4 }} />);
+      expect(screen.queryByText(/Shared notes/)).toBeNull();
+      cleanup();
+      render(() => <Clip {...base} clip={{ ...clip(), pattern_id: 4 }} phraseUseCount={2} />);
+      expect(screen.getByText("Shared notes · 2")).toBeTruthy();
+    });
   });
 
   it("shows a clip volume boost as well as a cut", () => {

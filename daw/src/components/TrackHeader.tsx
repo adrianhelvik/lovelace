@@ -1,7 +1,7 @@
 import { Show, createSignal, type JSX } from "solid-js";
 import type { MenuItem } from "../contextMenu";
 import type { UserEffectChain } from "../effects";
-import type { EffectSpec, Track } from "../types";
+import type { Bus, Duck, EffectSpec, Track } from "../types";
 import InlineEdit from "./InlineEdit";
 import { menuButtons, menuItem, menuSeparator, menuSwatches, openContextMenu } from "../contextMenu";
 import {
@@ -34,6 +34,8 @@ import { buildFxChipMenu } from "../fxChipMenu";
 import { MeterBarV } from "./Meter";
 import UiIcon from "./UiIcon";
 import TrackMixPad from "./TrackMixPad";
+import BusRouteChip from "./BusRouteChip";
+import { busesFedBy } from "../busRouting";
 import { formatDb, formatMs, formatPercent, formatSemitones } from "../units";
 
 interface Props {
@@ -188,6 +190,12 @@ interface Props {
   onChangeNotes: (notes: string | undefined) => void;
   /** Set or clear the per-track display icon (empty / undefined clears). */
   onChangeIcon: (icon: string | undefined) => void;
+  /** The song's buses. A bus that this track feeds shows as a chip on the header. */
+  buses?: readonly Bus[];
+  /** The song's ducks, for the duck mark on the bus chip. */
+  ducks?: readonly Duck[];
+  /** Open a bus's effect rack. Without it the header shows no bus chip. */
+  onOpenBusEffects?: (busId: number) => void;
 }
 
 export default function TrackHeader(props: Props): JSX.Element {
@@ -207,6 +215,7 @@ export default function TrackHeader(props: Props): JSX.Element {
     );
 
   const collapsed = () => !!props.track.collapsed;
+  const routedBuses = () => (props.onOpenBusEffects ? busesFedBy(props.track, props.buses ?? []) : []);
   /** A track is "sample-based" when its instrument expression starts with
    *  `file(` — the shape produced by 'Load sample…'. The header swaps the
    *  generic chip for a sample mark and the menu offers 'Replace sample…'
@@ -788,7 +797,7 @@ export default function TrackHeader(props: Props): JSX.Element {
               <UiIcon name="drums" size={13} />
             </button>
           </Show>
-          <span class="min-w-0 flex-1 text-[11px] font-semibold leading-none">
+          <span class={`${routedBuses().length > 0 ? "min-w-[2rem]" : "min-w-0"} flex-1 text-[11px] font-semibold leading-none`}>
             <InlineEdit
               value={props.track.name}
               onCommit={props.onRename}
@@ -796,6 +805,29 @@ export default function TrackHeader(props: Props): JSX.Element {
               fullWidth
             />
           </span>
+          {/* The bus this track plays through. The bus name truncates before
+              the track name does. */}
+          <Show when={routedBuses()[0]}>
+            {(bus) => (
+              <BusRouteChip bus={bus()} ducks={props.ducks ?? []} compact class="max-w-[70%]"
+                onOpen={() => props.onOpenBusEffects?.(bus().id)} />
+            )}
+          </Show>
+          <Show when={routedBuses().length > 1}>
+            <button
+              type="button"
+              class="h-5 shrink-0 rounded px-1 font-mono text-[10px] leading-none text-(--color-bus) bg-(--color-bus-tint) hover:bg-(--color-hover)"
+              aria-label={`Open the effects of another bus that ${props.track.name} plays through`}
+              title={`Also plays through ${routedBuses().slice(1).map((bus) => bus.name).join(", ")}`}
+              onClick={(event) => {
+                event.stopPropagation();
+                openContextMenu(event, routedBuses().slice(1).map((bus) =>
+                  menuItem(`${bus.name} effects…`, () => props.onOpenBusEffects?.(bus.id))));
+              }}
+            >
+              +{routedBuses().length - 1}
+            </button>
+          </Show>
           <Show when={(props.track.transpose ?? 0) !== 0}>
             <span
               class="shrink-0 font-mono text-[10px] tabular text-(--color-text-muted)"
