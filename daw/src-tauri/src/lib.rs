@@ -9,6 +9,7 @@ mod monitor;
 mod plugins;
 mod project;
 mod project_document;
+mod qa;
 mod recents;
 mod recording;
 mod recovery;
@@ -789,6 +790,48 @@ fn delete_recording_checkpoints(
     recovery::delete_recording_paths(&app, &segment_paths)
 }
 
+/// What the app opens when it starts, instead of the most recent project.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum StartupRequest {
+    /// The bundled demo song.
+    Demo,
+    /// The project file at `path`.
+    Project { path: String },
+}
+
+/// Reads the startup request from the command line: `lovelace-daw song.lvld`
+/// opens that project, and `lovelace-daw --demo` opens the demo song. A
+/// launcher that cannot pass arguments sets `LOVELACE_OPEN` to `demo` or to a
+/// project path instead. The command line wins over the variable.
+fn startup_request_from(args: &[String], open_var: Option<&str>) -> Option<StartupRequest> {
+    let from_word = |word: &str| match word {
+        "" => None,
+        "demo" | "--demo" => Some(StartupRequest::Demo),
+        flag if flag.starts_with('-') => None,
+        path => Some(StartupRequest::Project { path: path.to_string() }),
+    };
+    args.iter()
+        .find_map(|arg| from_word(arg))
+        .or_else(|| open_var.and_then(from_word))
+}
+
+#[tauri::command]
+fn startup_request() -> Option<StartupRequest> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    startup_request_from(&args, std::env::var("LOVELACE_OPEN").ok().as_deref())
+}
+
+/// The folder for the app's own state: recent projects and crash recovery.
+/// `LOVELACE_PROFILE_DIR` moves it, so a second copy of the app can run next
+/// to the first without the two overwriting each other's recovery data.
+pub(crate) fn profile_dir<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<std::path::PathBuf, String> {
+    match std::env::var_os("LOVELACE_PROFILE_DIR") {
+        Some(dir) if !dir.is_empty() => Ok(std::path::PathBuf::from(dir)),
+        _ => app.path().app_config_dir().map_err(|e| format!("config dir: {e}")),
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -810,6 +853,8 @@ pub fn run() {
             app.manage(MidiListener::default());
             app.manage(monitor);
             app.manage(sound_search::SoundSearchState::default());
+            #[cfg(debug_assertions)]
+            qa::watch(app.handle().clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -818,6 +863,8 @@ pub fn run() {
             emit_lace,
             new_project_session,
             demo_project_session,
+            startup_request,
+            qa::qa_result,
             save_project,
             open_project,
             project_extension,
@@ -994,6 +1041,20 @@ mod tests {
         let error = evaluate_lace_source_impl(invalid, None)
             .expect_err("an invalid pattern expression must not become a successful empty song");
         assert!(error.contains("cannot multiply Pattern"), "unexpected error: {error}");
+    }
+
+    #[test]
+    fn the_command_line_chooses_what_opens_at_startup() {
+        let args = |words: &[&str]| words.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+        let project = |path: &str| Some(StartupRequest::Project { path: path.into() });
+        assert_eq!(startup_request_from(&args(&[]), None), None);
+        assert_eq!(startup_request_from(&args(&["--demo"]), None), Some(StartupRequest::Demo));
+        assert_eq!(startup_request_from(&args(&["song.lvld"]), None), project("song.lvld"));
+        assert_eq!(startup_request_from(&args(&["--no-watch", "song.lvld"]), None), project("song.lvld"));
+        assert_eq!(startup_request_from(&args(&[]), Some("demo")), Some(StartupRequest::Demo));
+        assert_eq!(startup_request_from(&args(&[]), Some("/songs/a.lvld")), project("/songs/a.lvld"));
+        assert_eq!(startup_request_from(&args(&["song.lvld"]), Some("demo")), project("song.lvld"));
+        assert_eq!(startup_request_from(&args(&[]), Some("")), None);
     }
 
     #[test]

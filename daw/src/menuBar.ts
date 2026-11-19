@@ -38,6 +38,7 @@ const SHORTCUTS: Record<string, Chord> = {
 };
 
 export interface MenuHandlers {
+  openDemo: () => void;
   exportStems: () => void;
   exportMidi: () => void;
   toggleMixer: () => void;
@@ -69,6 +70,7 @@ export function runMenuAction(action: string, handlers: MenuHandlers): void {
     return;
   }
   switch (action) {
+    case "open-demo": handlers.openDemo(); break;
     case "export-stems": handlers.exportStems(); break;
     case "export-midi": handlers.exportMidi(); break;
     case "view-mixer": handlers.toggleMixer(); break;

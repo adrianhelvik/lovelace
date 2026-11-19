@@ -56,6 +56,7 @@ import {
   demoProject,
   getRecents,
   newProject,
+  startupRequest,
   openProject,
   openProjectAt,
   pickSampleFile,
@@ -1796,9 +1797,12 @@ export default function App() {
   let startupRecents: string[] = [];
   let recoveryStorageReady = true;
 
-  async function reopenMostRecentProject() {
-    if (startupRecents.length === 0) return;
-    const path = startupRecents[0]!;
+  /** Opens the project the app was started with, or else the most recent
+   *  one. A missing recent project is skipped quietly. A missing project that
+   *  was asked for is reported. */
+  async function openStartupProject(requestedPath?: string) {
+    const path = requestedPath ?? startupRecents[0];
+    if (path == null) return;
     try {
       const result = await openProjectAt(path);
       setSelectedPhraseId(null);
@@ -1811,8 +1815,9 @@ export default function App() {
       setProjectPath(result.path);
       restoreCanvasView(result.path);
       await restoreLoopFromSession(session()!);
-    } catch {
-      // Stale / missing file — leave the blank project and let the user re-pick.
+    } catch (error) {
+      // Leave the blank project and let the user pick another.
+      if (requestedPath != null) showToast(`Couldn't open ${requestedPath}: ${String(error)}`, "error", 6000);
     }
   }
 
@@ -1952,7 +1957,7 @@ export default function App() {
       setPendingRecovery(null);
       setSourceDraftState(null);
       setRecordingRecovery(null);
-      await reopenMostRecentProject();
+      await openStartupProject();
     } catch (error) {
       showToast(
         `Couldn't discard recovery safely: ${String(error)}`,
@@ -1972,9 +1977,10 @@ export default function App() {
     let unmounted = false;
     onCleanup(() => { unmounted = true; });
     const onUnmount = (cleanup: () => void) => runWithOwner(owner, () => onCleanup(cleanup));
-    const [fresh, initialRecents] = await Promise.all([
+    const [fresh, initialRecents, requested] = await Promise.all([
       newProject(),
       getRecents(),
+      startupRequest(),
     ]);
     if (unmounted) return;
     startupRecents = initialRecents;
@@ -2000,7 +2006,8 @@ export default function App() {
     canvasStoragePath = null;
     history.resetSession(fresh);
     if (recovery) setPendingRecovery(recovery);
-    else await reopenMostRecentProject();
+    else if (requested?.kind === "demo") history.resetSession(await demoProject());
+    else await openStartupProject(requested?.kind === "project" ? requested.path : undefined);
     if (unmounted) return;
 
     // Restore the persisted workspace before subscribing — so the next
@@ -7758,6 +7765,7 @@ export default function App() {
     });
     onMount(() => {
       const connected = connectMenuBar({
+        openDemo: () => void handleOpenDemo(),
         exportStems: () => void handleExportStems(),
         exportMidi: () => void handleExportMidi(),
         toggleMixer: () => setShowMixer((open) => !open),
@@ -7819,7 +7827,7 @@ export default function App() {
       { id: "sound", label: "Choose a sound", group: "Selection", keywords: "instrument preset synth", disabled: !track, run: () => { if (track) { setBrowserTargetTrackId(track.id); openBrowserSidebar(); } } },
       { id: "motion", label: "Shape motion", group: "Selection", keywords: "automate automation vibrato tremolo filter sweep delay drive expression", disabled: !track, run: () => { if (track) openMotion(track.id, edited?.clip.id); } },
       { id: "effects", label: "Open effects", group: "Selection", keywords: "fx rack reverb compressor", disabled: !track, run: () => { if (track) setEffectRackTrackId(track.id); } },
-      { id: "open-demo", label: "Open demo project", group: "Project", run: () => void handleOpenDemo() },
+      { id: "open-demo", label: "Open demo song", group: "Project", run: () => void handleOpenDemo() },
       { id: "edit-notes", label: "Edit notes", group: "Selection", disabled: editorTarget() != null || soleSelectedClipId() == null, run: () => { const id = soleSelectedClipId(); if (id != null) handleOpenClip(id); } },
       { id: "loop-selection", label: "Loop selection", group: "Selection", shortcut: "⇧L", disabled: !clipSelected, run: handleLoopSelection },
       { id: "duplicate-clips", label: "Duplicate clips", group: "Selection", shortcut: "⌘D", disabled: !clipSelected || editorTarget() != null || structuralEdit, run: handleDuplicateSelectedClips },

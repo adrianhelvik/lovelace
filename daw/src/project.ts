@@ -145,6 +145,18 @@ async function projectExtension(): Promise<string> {
   return cachedExtension;
 }
 
+/** What the app was asked to open at startup: the demo song or a project
+ *  file. Null when it was started without a request. */
+export type StartupRequest = { kind: "demo" } | { kind: "project"; path: string };
+
+export async function startupRequest(): Promise<StartupRequest | null> {
+  try {
+    return await invoke<StartupRequest | null>("startup_request");
+  } catch {
+    return null;
+  }
+}
+
 export async function newProject(): Promise<Session> {
   try {
     return await invoke<Session>("new_project_session");

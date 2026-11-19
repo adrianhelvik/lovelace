@@ -6,7 +6,7 @@ import { isTextEntry } from "./keyTarget";
 
 function handlers(): MenuHandlers {
   return {
-    exportStems: vi.fn(), exportMidi: vi.fn(), toggleMixer: vi.fn(),
+    openDemo: vi.fn(), exportStems: vi.fn(), exportMidi: vi.fn(), toggleMixer: vi.fn(),
     toggleSounds: vi.fn(), showShortcuts: vi.fn(), openRecent: vi.fn(),
   };
 }
@@ -59,12 +59,14 @@ describe("a menu click runs what its shortcut runs", () => {
 
   it("calls the handler of an item without a shortcut", () => {
     const h = handlers();
+    runMenuAction("open-demo", h);
     runMenuAction("export-stems", h);
     runMenuAction("export-midi", h);
     runMenuAction("view-mixer", h);
     runMenuAction("view-sounds", h);
     runMenuAction("view-shortcuts", h);
     runMenuAction("help-shortcuts", h);
+    expect(h.openDemo).toHaveBeenCalledOnce();
     expect(h.exportStems).toHaveBeenCalledOnce();
     expect(h.exportMidi).toHaveBeenCalledOnce();
     expect(h.toggleMixer).toHaveBeenCalledOnce();

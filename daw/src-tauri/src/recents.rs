@@ -7,7 +7,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
-use tauri::{AppHandle, Manager, Runtime};
+use tauri::{AppHandle, Runtime};
 
 const MAX_RECENTS: usize = 10;
 const FILE_NAME: &str = "recents.json";
@@ -29,10 +29,7 @@ impl Recents {
 }
 
 fn store_path<R: Runtime>(app: &AppHandle<R>) -> Result<PathBuf, String> {
-    let dir = app
-        .path()
-        .app_config_dir()
-        .map_err(|e| format!("config dir: {e}"))?;
+    let dir = crate::profile_dir(app)?;
     std::fs::create_dir_all(&dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
     Ok(dir.join(FILE_NAME))
 }

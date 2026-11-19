@@ -104,6 +104,7 @@ fn submenu(id: Option<&'static str>, label: &str, items: Vec<Item>) -> Item {
 pub const ACTIONS: &[&str] = &[
     "new",
     "open",
+    "open-demo",
     "save",
     "save-as",
     "export-audio",
@@ -150,6 +151,7 @@ pub fn menu_spec(app_name: &str, recents: &[String], text_editing: bool) -> Vec<
         action("new", "New", Some("CmdOrCtrl+N")),
         action("open", "Open…", Some("CmdOrCtrl+O")),
         submenu(Some(RECENT_ID), "Open Recent", recent_items(recents)),
+        action("open-demo", "Open Demo Song", None),
         Item::Separator,
         action("save", "Save", Some("CmdOrCtrl+S")),
         action("save-as", "Save As…", Some("CmdOrCtrl+Shift+S")),
@@ -471,6 +473,7 @@ mod tests {
             "New",
             "Open…",
             "Open Recent",
+            "Open Demo Song",
             "-",
             "Save",
             "Save As…",

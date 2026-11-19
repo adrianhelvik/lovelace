@@ -1317,28 +1317,6 @@ fn poly_blep(phase: f64, phase_inc: f64) -> f64 {
     }
 }
 
-/// Detune distribution curve for supersaw voices.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum DetuneSpread {
-    /// Linear spread: voices evenly distributed across detune range.
-    #[default]
-    Linear,
-    /// Exponential: more voices concentrated in center, fewer at extremes.
-    Exponential,
-    /// Triangle: voices spread with triangle weighting (more at center).
-    Triangle,
-}
-
-impl DetuneSpread {
-    pub fn from_str(s: &str) -> Self {
-        match s.to_lowercase().as_str() {
-            "exp" | "exponential" => DetuneSpread::Exponential,
-            "tri" | "triangle" => DetuneSpread::Triangle,
-            _ => DetuneSpread::Linear,
-        }
-    }
-}
-
 /// Supersaw oscillator with unison voices.
 ///
 /// Creates the thick, detuned saw sound essential for modern electronic bass.
@@ -1352,8 +1330,6 @@ pub struct SuperSaw {
     detune_cents: f64,
     /// Stereo spread (0.0 = mono, 1.0 = full stereo).
     spread: f64,
-    /// Detune distribution curve.
-    detune_spread: DetuneSpread,
     /// Mix balance (0.0 = only center voice, 1.0 = equal mix).
     mix: f64,
     /// Per-voice state: (phase, detune_ratio, pan_left, pan_right).
@@ -1370,6 +1346,9 @@ pub struct SuperSaw {
 #[derive(Clone)]
 struct VoiceState {
     phase: f64,
+    /// Phase the voice has when a note starts. Each voice has its own, so the
+    /// voices never start lined up.
+    start_phase: f64,
     /// Frequency multiplier for this voice (1.0 = base freq).
     detune_ratio: f64,
     /// Left channel gain.
@@ -1394,7 +1373,6 @@ impl SuperSaw {
             num_voices,
             detune_cents,
             spread: 0.7,
-            detune_spread: DetuneSpread::Linear,
             mix: 1.0,
             voices: Vec::with_capacity(num_voices),
             random_state: 12345,
@@ -1423,13 +1401,6 @@ impl SuperSaw {
         self
     }
 
-    /// Set detune distribution curve.
-    pub fn with_detune_spread(mut self, spread: DetuneSpread) -> Self {
-        self.detune_spread = spread;
-        self.update_voice_detuning();
-        self
-    }
-
     /// Set mix balance between center and detuned voices.
     pub fn with_mix(mut self, mix: f64) -> Self {
         self.mix = mix.clamp(0.0, 1.0);
@@ -1448,6 +1419,7 @@ impl SuperSaw {
 
             self.voices.push(VoiceState {
                 phase,
+                start_phase: phase,
                 detune_ratio: 1.0,
                 pan_left: 0.707,
                 pan_right: 0.707,
@@ -1458,49 +1430,36 @@ impl SuperSaw {
         self.update_voice_panning();
     }
 
+    /// Detune of voice `i` of `n`, from -1 (lowest) to 1 (highest).
+    ///
+    /// The steps between voices are uneven on purpose. With equal steps every
+    /// pair of voices beats at a multiple of one rate, so each harmonic fades
+    /// out and back on a strict cycle and the stack sounds like a flanger.
+    /// Uneven steps give every pair its own beat rate, and the stack shimmers
+    /// without a cycle (the JP-8000 super saw is voiced the same way: Adam
+    /// Szabo, "How to Emulate the Super Saw", KTH 2010, §3.1).
+    fn detune_position(i: usize, n: usize) -> f64 {
+        if n < 2 {
+            return 0.0;
+        }
+        let shaped = |i: usize| -> f64 {
+            let linear = 2.0 * i as f64 / (n - 1) as f64 - 1.0;
+            if linear == 0.0 {
+                return 0.0;
+            }
+            // Golden-ratio steps never repeat, so no two voices get the same nudge.
+            let nudge = ((i + 1) as f64 * 0.618_033_988_75).fract() * 2.0 - 1.0;
+            linear.signum() * linear.abs().powf(1.3) * (1.0 + 0.25 * nudge)
+        };
+        let widest = (0..n).map(|i| shaped(i).abs()).fold(0.0, f64::max);
+        shaped(i) / widest
+    }
+
     fn update_voice_detuning(&mut self) {
         let n = self.num_voices;
-        if n == 0 {
-            return;
-        }
-
-        // Convert cents to frequency ratio
-        // 1 cent = 2^(1/1200)
-        let max_ratio = 2.0_f64.powf(self.detune_cents / 1200.0);
-        let min_ratio = 1.0 / max_ratio;
-
         for (i, voice) in self.voices.iter_mut().enumerate() {
-            if n == 1 {
-                voice.detune_ratio = 1.0;
-                continue;
-            }
-
-            // Normalized position: 0 = lowest, 1 = highest
-            let t = i as f64 / (n - 1) as f64;
-
-            // Apply distribution curve
-            let curved_t = match self.detune_spread {
-                DetuneSpread::Linear => t,
-                DetuneSpread::Exponential => {
-                    // Push voices toward center
-                    if t < 0.5 {
-                        0.5 * (2.0 * t).powi(2)
-                    } else {
-                        1.0 - 0.5 * (2.0 * (1.0 - t)).powi(2)
-                    }
-                }
-                DetuneSpread::Triangle => {
-                    // Triangle distribution
-                    if t < 0.5 {
-                        t * t * 2.0
-                    } else {
-                        1.0 - (1.0 - t).powi(2) * 2.0
-                    }
-                }
-            };
-
-            // Map to detune ratio range
-            voice.detune_ratio = min_ratio + curved_t * (max_ratio - min_ratio);
+            let cents = self.detune_cents * Self::detune_position(i, n);
+            voice.detune_ratio = 2.0_f64.powf(cents / 1200.0);
         }
     }
 
@@ -1654,7 +1613,7 @@ impl Processor for SuperSaw {
 
     fn reset(&mut self) {
         for voice in &mut self.voices {
-            voice.phase = 0.0;
+            voice.phase = voice.start_phase;
         }
         if let Some(src) = &mut self.fm_source {
             src.reset();
@@ -1679,7 +1638,6 @@ impl Processor for SuperSaw {
         Some(Box::new(
             SuperSaw::new(self.freq, self.num_voices, self.detune_cents)
                 .with_spread(self.spread)
-                .with_detune_spread(self.detune_spread)
                 .with_mix(self.mix)
                 .with_fm_depth(self.fm_depth)
                 .with_fm_source(fm_source)
@@ -2062,6 +2020,70 @@ mod tests {
             .sum();
 
         assert!(diff > 10.0, "Detune should create audible difference");
+    }
+
+    /// How closely the level of one harmonic repeats itself over time: 1.0 for
+    /// a strict cycle, near 0 for none. The level is tracked in 40 ms windows
+    /// over 6 seconds, and compared with itself at every shift from 0.2 s to 3 s.
+    fn harmonic_level_cycle(osc: &mut SuperSaw, freq: f64, harmonic: f64) -> f64 {
+        let sample_rate = 44100.0;
+        let (ctx, _) = make_ctx(sample_rate, 44100 * 6);
+        let mut output = vec![0.0f32; 44100 * 6];
+        osc.process(&ctx, &[], &mut output);
+
+        let window = 1764; // 40 ms: wide enough in frequency to hold every detuned voice
+        let hop = 441; // 10 ms
+        let step = 2.0 * PI * harmonic * freq / sample_rate;
+        let levels: Vec<f64> = (0..(output.len() - window) / hop)
+            .map(|w| {
+                let start = w * hop;
+                let (mut re, mut im) = (0.0, 0.0);
+                for i in 0..window {
+                    let hann = 0.5 - 0.5 * (2.0 * PI * i as f64 / window as f64).cos();
+                    let x = output[start + i] as f64 * hann;
+                    re += x * (step * (start + i) as f64).cos();
+                    im += x * (step * (start + i) as f64).sin();
+                }
+                (re * re + im * im).sqrt()
+            })
+            .collect();
+
+        let mean = levels.iter().sum::<f64>() / levels.len() as f64;
+        let centred: Vec<f64> = levels.iter().map(|l| l - mean).collect();
+        let energy: f64 = centred.iter().map(|c| c * c).sum();
+        (20..300)
+            .map(|shift| {
+                let overlap = centred.len() - shift;
+                let sum: f64 = (0..overlap).map(|i| centred[i] * centred[i + shift]).sum();
+                // Scale to the full length, so a shorter overlap is not penalised.
+                sum / energy * centred.len() as f64 / overlap as f64
+            })
+            .fold(f64::MIN, f64::max)
+    }
+
+    /// Detuned voices must shimmer, not sweep. When the voices drift in and out
+    /// of line on a fixed cycle, each harmonic fades and returns in step with
+    /// it, which is heard as a flanger on the raw oscillator.
+    #[test]
+    fn test_supersaw_harmonics_do_not_fade_on_a_cycle() {
+        for harmonic in [4.0, 8.0, 12.0] {
+            let mut pad = SuperSaw::new(174.61, 9, 20.0);
+            let cycle = harmonic_level_cycle(&mut pad, 174.61, harmonic);
+            assert!(cycle < 0.6, "harmonic {harmonic} repeats its level on a cycle: match {cycle:.2}");
+        }
+    }
+
+    /// A note must not start with every voice lined up, or it opens with a
+    /// loud click followed by a sweep as the voices drift apart.
+    #[test]
+    fn test_supersaw_voices_start_out_of_line() {
+        let (ctx, _) = make_ctx(44100.0, 64);
+        let mut osc = SuperSaw::new(220.0, 9, 20.0);
+        osc.reset();
+        let mut output = vec![0.0f32; 64];
+        osc.process(&ctx, &[], &mut output);
+        // Nine lined-up saws start at 9 / sqrt(9) = 3 times one saw's level.
+        assert!(output[0].abs() < 1.5, "voices start lined up: first sample {}", output[0]);
     }
 
     /// A stereo-context supersaw with real spread must produce a genuinely

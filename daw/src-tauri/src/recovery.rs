@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use tauri::{AppHandle, Manager};
+use tauri::AppHandle;
 
 use crate::project_document::ProjectDocument;
 
@@ -55,10 +55,7 @@ pub struct RecoveryDraft {
 }
 
 fn recovery_dir(app: &AppHandle) -> Result<PathBuf, String> {
-    let dir = app
-        .path()
-        .app_config_dir()
-        .map_err(|error| format!("recovery config dir: {error}"))?;
+    let dir = crate::profile_dir(app)?;
     std::fs::create_dir_all(&dir)
         .map_err(|error| format!("create recovery dir {}: {error}", dir.display()))?;
     Ok(dir)
