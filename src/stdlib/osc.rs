@@ -92,8 +92,19 @@ impl Processor for Saw {
         match name {
             "freq" | "frequency" => self.freq = value as f64,
             "fm_depth" | "fm_index" => self.fm_depth = value as f64,
+            // The embedded FM modulator follows the played note when it was
+            // built from `@pitch`.
+            "note" => {
+                if let Some(src) = &mut self.fm_source {
+                    src.set_param("note", value);
+                }
+            }
             _ => {}
         }
+    }
+
+    fn supports_fm(&self) -> bool {
+        true
     }
 
     fn set_mod_source(&mut self, source: Box<dyn Processor>) {
@@ -200,8 +211,19 @@ impl Processor for Sine {
         match name {
             "freq" | "frequency" => self.freq = value as f64,
             "fm_depth" | "fm_index" => self.fm_depth = value as f64,
+            // The embedded FM modulator follows the played note when it was
+            // built from `@pitch`.
+            "note" => {
+                if let Some(src) = &mut self.fm_source {
+                    src.set_param("note", value);
+                }
+            }
             _ => {}
         }
+    }
+
+    fn supports_fm(&self) -> bool {
+        true
     }
 
     fn set_mod_source(&mut self, source: Box<dyn Processor>) {
@@ -465,8 +487,19 @@ impl Processor for Square {
             "freq" | "frequency" => self.freq = value as f64,
             "pw" | "pulse_width" => self.pulse_width = (value as f64).clamp(0.01, 0.99),
             "fm_depth" | "fm_index" => self.fm_depth = value as f64,
+            // The embedded FM modulator follows the played note when it was
+            // built from `@pitch`.
+            "note" => {
+                if let Some(src) = &mut self.fm_source {
+                    src.set_param("note", value);
+                }
+            }
             _ => {}
         }
+    }
+
+    fn supports_fm(&self) -> bool {
+        true
     }
 
     fn set_mod_source(&mut self, source: Box<dyn Processor>) {
@@ -578,8 +611,19 @@ impl Processor for Triangle {
         match name {
             "freq" | "frequency" => self.freq = value as f64,
             "fm_depth" | "fm_index" => self.fm_depth = value as f64,
+            // The embedded FM modulator follows the played note when it was
+            // built from `@pitch`.
+            "note" => {
+                if let Some(src) = &mut self.fm_source {
+                    src.set_param("note", value);
+                }
+            }
             _ => {}
         }
+    }
+
+    fn supports_fm(&self) -> bool {
+        true
     }
 
     fn set_mod_source(&mut self, source: Box<dyn Processor>) {
@@ -1602,8 +1646,19 @@ impl Processor for SuperSaw {
             }
             "mix" => self.mix = (value as f64).clamp(0.0, 1.0),
             "fm_depth" | "fm_index" => self.fm_depth = value as f64,
+            // The embedded FM modulator follows the played note when it was
+            // built from `@pitch`.
+            "note" => {
+                if let Some(src) = &mut self.fm_source {
+                    src.set_param("note", value);
+                }
+            }
             _ => {}
         }
+    }
+
+    fn supports_fm(&self) -> bool {
+        true
     }
 
     fn set_mod_source(&mut self, source: Box<dyn Processor>) {
@@ -2174,5 +2229,90 @@ mod tests {
             .map(|(a, b)| (a - b).abs())
             .fold(0.0f32, f32::max);
         assert!(max_diff < 1e-6, "cloned pluck should match output: diff={}", max_diff);
+    }
+}
+
+/// An oscillator whose frequency follows the played note.
+///
+/// The oscillator was built from `@pitch` arithmetic, so its frequency is
+/// `note_hz * ratio + offset_hz`. Both ways a voice tells its processors the
+/// note reach the oscillator through this mapping: `freq` (sent to the first
+/// processor of a voice) and `note` (sent to every processor of a voice, and
+/// passed on by an FM carrier to its modulator). A retune only happens when
+/// the target frequency changes. `Pluck` rebuilds its delay line on every
+/// `freq`, so a second identical `freq` after its reset would clear it.
+pub struct NotePitchTracker {
+    inner: Box<dyn Processor>,
+    ratio: f64,
+    offset_hz: f64,
+    applied_hz: f32,
+}
+
+impl NotePitchTracker {
+    pub fn new(inner: Box<dyn Processor>, ratio: f64, offset_hz: f64) -> Self {
+        Self { inner, ratio, offset_hz, applied_hz: f32::NAN }
+    }
+
+    fn retune(&mut self, note_hz: f64) {
+        let target = (note_hz * self.ratio + self.offset_hz) as f32;
+        let unchanged = (target - self.applied_hz).abs() <= 1e-4 * target.abs().max(1.0);
+        if !unchanged {
+            self.applied_hz = target;
+            self.inner.set_param("freq", target);
+        }
+    }
+}
+
+impl Processor for NotePitchTracker {
+    fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
+        self.inner.process(ctx, inputs, output);
+    }
+
+    fn as_any(&self) -> Option<&dyn std::any::Any> {
+        self.inner.as_any()
+    }
+
+    fn set_param(&mut self, name: &str, value: f32) {
+        match name {
+            "freq" | "frequency" => self.retune(value as f64),
+            "note" => {
+                self.inner.set_param("note", value);
+                self.retune(440.0 * 2.0_f64.powf((value as f64 - 69.0) / 12.0));
+            }
+            _ => self.inner.set_param(name, value),
+        }
+    }
+
+    fn reset(&mut self) {
+        self.inner.reset();
+    }
+
+    fn rate(&self) -> crate::audio::graph::ProcessingRate {
+        self.inner.rate()
+    }
+
+    fn debug_name(&self) -> &'static str {
+        self.inner.debug_name()
+    }
+
+    fn clone_processor(&self) -> Option<Box<dyn Processor>> {
+        Some(Box::new(Self {
+            inner: self.inner.clone_processor()?,
+            ratio: self.ratio,
+            offset_hz: self.offset_hz,
+            applied_hz: self.applied_hz,
+        }))
+    }
+
+    fn is_stereo_source(&self) -> bool {
+        self.inner.is_stereo_source()
+    }
+
+    fn supports_fm(&self) -> bool {
+        self.inner.supports_fm()
+    }
+
+    fn set_mod_source(&mut self, source: Box<dyn Processor>) {
+        self.inner.set_mod_source(source);
     }
 }

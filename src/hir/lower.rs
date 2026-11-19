@@ -22,6 +22,11 @@ pub struct LowerCtx {
     module_loader: Option<ModuleLoader>,
     /// Child module items accumulated during import resolution, to be spliced into the parent.
     pending_child_items: Vec<HirItem>,
+    /// Top-level names whose item can never be called: sections, tracks,
+    /// songs, patterns and the like. A call to such a name that is also a
+    /// built-in function calls the built-in, so a section named `chorus`
+    /// leaves `chorus(...)` the effect.
+    uncallable_names: std::collections::HashSet<String>,
 }
 
 impl LowerCtx {
@@ -31,6 +36,7 @@ impl LowerCtx {
             defs: HashMap::new(),
             module_loader: None,
             pending_child_items: Vec::new(),
+            uncallable_names: std::collections::HashSet::new(),
         }
     }
 
@@ -41,6 +47,7 @@ impl LowerCtx {
             defs: HashMap::new(),
             module_loader: Some(ModuleLoader::new(base_path)),
             pending_child_items: Vec::new(),
+            uncallable_names: std::collections::HashSet::new(),
         }
     }
 
@@ -51,6 +58,18 @@ impl LowerCtx {
         // First pass: collect all top-level definitions
         for item in &program.items {
             if let Some(name) = Self::item_name(&item.node) {
+                if matches!(
+                    item.node,
+                    ast::Item::Pattern(_)
+                        | ast::Item::Drums(_)
+                        | ast::Item::Track(_)
+                        | ast::Item::Section(_)
+                        | ast::Item::Song(_)
+                        | ast::Item::Piece(_)
+                        | ast::Item::Bus(_)
+                ) {
+                    self.uncallable_names.insert(name.clone());
+                }
                 let id = self.resolve.define(&name);
                 // Pre-register the definition
                 self.defs.insert(
@@ -200,6 +219,10 @@ impl LowerCtx {
                 let graph = self.lower_synth_body(&decl.body)?;
                 // Extract metadata from the synth's output expression
                 let metadata = extract_synth_metadata(&graph.output.node, &graph.nodes);
+                check_synth_chain(&decl.name.node, &graph).map_err(|e| match e.span {
+                    Some(_) => e,
+                    None => e.with_span(decl.name.span),
+                })?;
                 self.defs.get_mut(&id).unwrap().kind = DefKind::Synth(HirSynth { graph, metadata });
                 self.defs.get_mut(&id).unwrap().ty = Type::Instrument;
                 Ok(HirItem::Def(id))
@@ -877,11 +900,12 @@ impl LowerCtx {
                 // silently dead: `amp_mod = lfo(2hz)` compiles, renders, and
                 // modulates nothing. That is the worst way for a music DSL to
                 // fail, because the song still plays. Reject it instead.
-                let mut referenced = std::collections::HashSet::new();
+                let mut referenced = HirReferences::default();
                 collect_referenced_defs(&output.node, &mut referenced);
                 for (_, _, value) in nodes.iter().chain(mods.iter()) {
                     collect_referenced_defs(&value.node, &mut referenced);
                 }
+                let referenced = referenced.defs;
                 for (decl, (name, def_id, _)) in graph
                     .nodes
                     .iter()
@@ -909,12 +933,25 @@ impl LowerCtx {
         &mut self,
         body: &ast::InstrumentBody,
     ) -> Result<HirSignalGraph, ResolveError> {
-        // Register nodes first to allow forward references
+        // Register nodes first to allow forward references. Each binding gets
+        // a placeholder def, so a reference to it lowers to `Var(def_id)` (a
+        // local of the instrument closure) and not to a global lookup.
+        let define_binding = |ctx: &mut Self, name: &Spanned<String>| {
+            let def_id = ctx.resolve.define(&name.node);
+            ctx.defs.insert(def_id, HirDef {
+                id: def_id,
+                name: name.node.clone(),
+                kind: DefKind::Let { mutable: false, value: HirNode::new(HirExpr::Int(0), name.span, Type::Any) },
+                span: name.span,
+                ty: Type::Any,
+            });
+            def_id
+        };
         let node_ids: Vec<_> = body.nodes.iter()
-            .map(|n| self.resolve.define(&n.name.node))
+            .map(|n| define_binding(self, &n.name))
             .collect();
         let mod_ids: Vec<_> = body.mods.iter()
-            .map(|m| self.resolve.define(&m.name.node))
+            .map(|m| define_binding(self, &m.name))
             .collect();
         for l in &body.lets {
             self.resolve.define(&l.name.node);
@@ -1309,7 +1346,14 @@ impl LowerCtx {
             }
 
             ast::Expr::Call { callee, args } => {
-                let callee_hir = self.lower_expr(callee)?;
+                let callee_hir = match &callee.node {
+                    ast::Expr::Ident(name)
+                        if self.uncallable_names.contains(name) && self.resolve.is_builtin(name) =>
+                    {
+                        HirNode::new(HirExpr::ModRef(name.clone()), callee.span, Type::Any)
+                    }
+                    _ => self.lower_expr(callee)?,
+                };
                 let args_hir = args
                     .iter()
                     .map(|a| {
@@ -1960,18 +2004,179 @@ fn extract_synth_metadata(expr: &HirExpr, nodes: &[(String, DefId, HirNode<HirEx
     metadata
 }
 
+/// Calls that start the part of a synth chain that processes the sum of the
+/// notes, when the chain has no `adsr` stage. The VM marks the graph nodes of
+/// the same calls in `VM::summed_effect_nodes`.
+const SUMMED_EFFECT_CALLS: [&str; 4] = ["reverb", "delay", "reverb_mod", "delay_mod"];
+
+/// Calls that are a synth's amplitude envelope when used as a chain stage.
+const AMP_ENVELOPE_CALLS: [&str; 2] = ["adsr", "ar"];
+
+/// `@` references that differ for every note.
+const PER_NOTE_INPUTS: [&str; 3] = ["pitch", "velocity", "gate"];
+
+/// The stages of a synth chain, in order. `a -> b -> c` gives `[a, b, c]`. A
+/// binding used as a stage is replaced by its value.
+fn synth_chain_stages<'a>(
+    expr: &'a HirNode<HirExpr>,
+    bindings: &std::collections::HashMap<DefId, &'a HirNode<HirExpr>>,
+    depth: usize,
+    out: &mut Vec<&'a HirNode<HirExpr>>,
+) {
+    match &expr.node {
+        HirExpr::Arrow { left, right } => {
+            synth_chain_stages(left, bindings, depth, out);
+            synth_chain_stages(right, bindings, depth, out);
+        }
+        HirExpr::Var(id) if depth < 16 && bindings.contains_key(id) => {
+            synth_chain_stages(bindings[id], bindings, depth + 1, out);
+        }
+        _ => out.push(expr),
+    }
+}
+
+/// The function a chain stage calls, as in `lpf` for `lpf(800)`.
+fn synth_stage_call(stage: &HirExpr) -> Option<&str> {
+    match stage {
+        HirExpr::Call { callee, .. } => match &callee.node {
+            HirExpr::ModRef(name) => Some(name.as_str()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Check the rule of a synth chain: the chain is per note up to and including
+/// its `adsr` stage, and the stages after it process the sum of the notes.
+/// Without an `adsr` stage, the summed part starts at the first `reverb` or
+/// `delay`. The summed part runs once for all notes, so it cannot use a
+/// per-note input such as `@velocity`.
+fn check_synth_chain(synth: &str, graph: &HirSignalGraph) -> Result<(), ResolveError> {
+    let bindings: std::collections::HashMap<DefId, &HirNode<HirExpr>> = graph
+        .nodes
+        .iter()
+        .chain(graph.mods.iter())
+        .map(|(_, id, value)| (*id, value))
+        .collect();
+
+    // The per-note inputs each binding uses, directly or through other bindings.
+    let mut binding_inputs: std::collections::HashMap<DefId, std::collections::BTreeSet<String>> =
+        std::collections::HashMap::new();
+    let direct: Vec<(DefId, HirReferences)> = bindings
+        .iter()
+        .map(|(id, value)| {
+            let mut refs = HirReferences::default();
+            collect_referenced_defs(&value.node, &mut refs);
+            (*id, refs)
+        })
+        .collect();
+    loop {
+        let mut changed = false;
+        for (id, refs) in &direct {
+            let mut inputs: std::collections::BTreeSet<String> = refs
+                .ctx
+                .iter()
+                .filter(|name| PER_NOTE_INPUTS.contains(&name.as_str()))
+                .cloned()
+                .collect();
+            for def in &refs.defs {
+                if let Some(more) = binding_inputs.get(def) {
+                    inputs.extend(more.iter().cloned());
+                }
+            }
+            if binding_inputs.get(id) != Some(&inputs) {
+                binding_inputs.insert(*id, inputs);
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+
+    let mut stages = Vec::new();
+    synth_chain_stages(&graph.output, &bindings, 0, &mut stages);
+    let envelopes: Vec<usize> = stages
+        .iter()
+        .enumerate()
+        .filter(|(_, stage)| synth_stage_call(&stage.node).is_some_and(|c| AMP_ENVELOPE_CALLS.contains(&c)))
+        .map(|(i, _)| i)
+        .collect();
+    if envelopes.len() > 1 {
+        return Err(ResolveError::new(format!(
+            "Synth `{synth}` has more than one adsr stage. Keep one."
+        )));
+    }
+    if !envelopes.is_empty() && graph.nodes.iter().any(|(name, _, _)| name == "amp_env") {
+        return Err(ResolveError::new(format!(
+            "Synth `{synth}` has an adsr stage and an amp_env binding. Keep one of them."
+        )));
+    }
+
+    let (split, boundary, after) = match envelopes.first() {
+        Some(&i) => (i + 1, synth_stage_call(&stages[i].node).unwrap_or("adsr"), true),
+        None => match stages
+            .iter()
+            .position(|stage| synth_stage_call(&stage.node).is_some_and(|c| SUMMED_EFFECT_CALLS.contains(&c)))
+        {
+            Some(i) => (i, synth_stage_call(&stages[i].node).unwrap_or("reverb"), false),
+            None => return Ok(()),
+        },
+    };
+
+    for stage in &stages[split..] {
+        let mut refs = HirReferences::default();
+        collect_referenced_defs(&stage.node, &mut refs);
+        let mut inputs: std::collections::BTreeSet<String> = refs
+            .ctx
+            .iter()
+            .filter(|name| PER_NOTE_INPUTS.contains(&name.as_str()))
+            .cloned()
+            .collect();
+        for def in &refs.defs {
+            if let Some(more) = binding_inputs.get(def) {
+                inputs.extend(more.iter().cloned());
+            }
+        }
+        if let Some(input) = inputs.iter().next() {
+            let name = synth_stage_call(&stage.node).unwrap_or("this stage");
+            let message = if after {
+                format!(
+                    "In synth `{synth}`, the stages after `{boundary}` process all notes together, \
+                     so `{name}` cannot use @{input}. Move `{name}` before `{boundary}`."
+                )
+            } else {
+                format!(
+                    "In synth `{synth}`, the stages from `{boundary}` on process all notes together, \
+                     so `{name}` cannot use @{input}. Move `{name}` before `{boundary}`."
+                )
+            };
+            return Err(ResolveError::new(message).with_span(stage.span));
+        }
+    }
+    Ok(())
+}
+
 /// Synth-body bindings the engine reads by *name* rather than through the `out`
 /// expression. A binding named one of these is live even though nothing
 /// references it — see `extract_synth_metadata`.
 const ENGINE_READ_BINDINGS: [&str; 1] = ["amp_env"];
 
-/// Collect every [`DefId`] referenced anywhere inside `expr`.
+/// The bindings and `@` references used inside an expression.
+#[derive(Default)]
+struct HirReferences {
+    defs: std::collections::HashSet<DefId>,
+    /// Names of `@` references, without the `@`: `pitch`, `velocity`.
+    ctx: std::collections::HashSet<String>,
+}
+
+/// Collect every [`DefId`] and `@` reference used anywhere inside `expr`.
 ///
 /// The match is deliberately **exhaustive** — no `_` arm. A binding is reported
 /// as unused when its `DefId` is absent here, so a variant this walker forgot to
 /// descend into would reject *valid* code. Making a new `HirExpr` variant a
 /// compile error is the only way to keep that from happening quietly.
-fn collect_referenced_defs(expr: &HirExpr, out: &mut std::collections::HashSet<DefId>) {
+fn collect_referenced_defs(expr: &HirExpr, out: &mut HirReferences) {
     macro_rules! walk {
         ($e:expr) => {
             collect_referenced_defs(&$e.node, out)
@@ -1979,7 +2184,11 @@ fn collect_referenced_defs(expr: &HirExpr, out: &mut std::collections::HashSet<D
     }
     match expr {
         HirExpr::Var(id) => {
-            out.insert(*id);
+            out.defs.insert(*id);
+        }
+
+        HirExpr::CtxRef(name) => {
+            out.ctx.insert(name.clone());
         }
 
         // Leaves: nothing to descend into.
@@ -1995,7 +2204,6 @@ fn collect_referenced_defs(expr: &HirExpr, out: &mut std::collections::HashSet<D
         | HirExpr::Ratio { .. }
         | HirExpr::Time { .. }
         | HirExpr::Key { .. }
-        | HirExpr::CtxRef(_)
         | HirExpr::ModRef(_)
         | HirExpr::Break
         | HirExpr::Continue
@@ -2063,7 +2271,7 @@ fn collect_referenced_defs(expr: &HirExpr, out: &mut std::collections::HashSet<D
             }
         }
         HirExpr::Lambda { body, captures, .. } => {
-            out.extend(captures.iter().copied());
+            out.defs.extend(captures.iter().copied());
             walk!(body);
         }
         HirExpr::Block { stmts, result } => {
@@ -2071,16 +2279,16 @@ fn collect_referenced_defs(expr: &HirExpr, out: &mut std::collections::HashSet<D
                 match stmt {
                     HirStmt::Let { value, .. } | HirStmt::Expr(value) => walk!(value),
                     HirStmt::Assign { id, value } => {
-                        out.insert(*id);
+                        out.defs.insert(*id);
                         walk!(value);
                     }
                     HirStmt::IndexAssign { object_id, index, value } => {
-                        out.insert(*object_id);
+                        out.defs.insert(*object_id);
                         walk!(index);
                         walk!(value);
                     }
                     HirStmt::PropAssign { object_id, value, .. } => {
-                        out.insert(*object_id);
+                        out.defs.insert(*object_id);
                         walk!(value);
                     }
                 }

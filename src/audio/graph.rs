@@ -116,6 +116,13 @@ pub trait Processor: Send {
         false
     }
 
+    /// Whether `fm(carrier, modulator, depth)` can use this processor as its
+    /// carrier: it must read an embedded modulator set by `set_mod_source` as
+    /// a frequency offset. Default: `false`.
+    fn supports_fm(&self) -> bool {
+        false
+    }
+
     /// Inject external audio into this processor before the graph processes it.
     ///
     /// Default: no-op. Only `InjectableNode` overrides this. Used by the engine

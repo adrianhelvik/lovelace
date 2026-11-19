@@ -193,19 +193,15 @@ fn osc_pluck_chord() {
 /// is quieter than the sustain window that begins after attack + decay finish.
 #[test]
 fn env_adsr_attack() {
-    // The ADSR node MUST be named `amp_env`; that is the only name the HIR
-    // metadata extractor recognises.  Using any other name (e.g. `env`) leaves
-    // `synth_adsr = None` and the SynthVoice keeps its 10 ms default attack.
-    //
-    // `out = sine(@pitch)` (without multiplying by amp_env) is intentional:
-    // amp_env is metadata — it configures the SynthVoice's built-in ADSR ramp
-    // applied AFTER the signal chain.  The chain itself is just the sine.
+    // A binding named `amp_env` is the synth's envelope even though `out`
+    // does not use it. It configures the SynthVoice's built-in ADSR, applied
+    // after the signal chain. The chain itself is just the sine.
     let source = r#"
         synth S {
             node amp_env = adsr(0.5, 0.1, 0.8, 0.3)
             out = sine(@pitch)
         }
-        pattern p = { A4:4 }
+        pattern p = { A4:1 }
         track t { S plays p }
         section sec { t }
         song song1 { ctx tempo = 120; sec }
@@ -218,7 +214,8 @@ fn env_adsr_attack() {
     // the output is interleaved L/R.  1 s at 44100 Hz stereo = 88200 elements.
     //
     // early window  0–100 ms  → attack ~20% complete → lower amplitude
-    // sustain window 650–1500 ms → past attack(0.5s)+decay(0.1s) → envelope=0.8
+    // sustain window 650–1500 ms → past attack(0.5s)+decay(0.1s) and inside
+    //                               the 2 s note → envelope=0.8
     let ch = 2usize;
     let early_end     = (SR * 0.10) as usize * ch;  // 8820 stereo samples
     let sustain_start = (SR * 0.65) as usize * ch;  // 57330 stereo samples

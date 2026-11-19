@@ -1798,6 +1798,16 @@ impl AudioEngine {
         track_id
     }
 
+    /// Put `effects` in front of the track's own effects. A synth's stages
+    /// after its `adsr` use this so they process the sum of the track's notes.
+    /// Call it before `set_track_synth_voices`, which moves the effects into
+    /// the signal graph.
+    pub fn prepend_track_effects(&mut self, track_id: u32, effects: Vec<Box<dyn graph::Processor>>) {
+        if let Some(&idx) = self.track_indices.get(&track_id) {
+            self.tracks[idx].effects.splice(0..0, effects);
+        }
+    }
+
     /// Migrate this track's owned effect chain into the signal graph, wired
     /// from `head_node` (the track's voice/synth output) through each effect
     /// in series. On success the legacy `effects` vector is cleared and

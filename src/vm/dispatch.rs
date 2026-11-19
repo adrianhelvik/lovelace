@@ -23,6 +23,15 @@ enum ResolvedDrums {
     Kit(Rc<DrumKitVoices>),
 }
 
+/// What `setup_synth_voices` built for a track.
+#[derive(Default)]
+struct SynthSetup {
+    /// A drum or drum kit, played through the VoiceManager.
+    drums: Option<ResolvedDrums>,
+    /// The envelope of an `adsr` or `ar` stage in the synth's chain.
+    amp_envelope: Option<(f64, f64, f32, f64)>,
+}
+
 impl ResolvedDrums {
     fn voice_for(&self, pitch: u8) -> Option<DrumVoice> {
         match self {
@@ -129,6 +138,10 @@ pub enum OpCode {
     SetGlobal = 15,
     DefineGlobal = 16,
     GetCtx = 17,
+    /// Push the built-in function with the given name, or the global of that
+    /// name when there is no built-in. Used for the callee of a call to a
+    /// built-in, so a section or track with the same name does not hide it.
+    GetNative = 18,
 
     // Arithmetic
     Add = 20,
@@ -266,6 +279,7 @@ impl TryFrom<u8> for OpCode {
             12 => Ok(OpCode::GetUpvalue),
             13 => Ok(OpCode::SetUpvalue),
             14 => Ok(OpCode::GetGlobal),
+            18 => Ok(OpCode::GetNative),
             15 => Ok(OpCode::SetGlobal),
             16 => Ok(OpCode::DefineGlobal),
             17 => Ok(OpCode::GetCtx),
@@ -369,6 +383,18 @@ pub struct VM {
     /// When set, `vocal(...)` records its edit and returns its input sample
     /// without running the vocal engine.
     vocal_dry_run: bool,
+    /// Graph nodes made by `adsr(...)` and `ar(...)`, with their envelope as
+    /// (attack_s, decay_s, sustain_level, release_s). Each node passes audio
+    /// through unchanged. It marks where the envelope sits in a synth chain.
+    amp_envelope_stages: HashMap<u32, (f64, f64, f32, f64)>,
+    /// Graph nodes made by `reverb`, `delay`, `reverb_mod` and `delay_mod`.
+    /// In a synth chain without an `adsr` stage, the first of these starts the
+    /// part that processes the sum of the notes.
+    summed_effect_nodes: std::collections::HashSet<u32>,
+    /// The envelope of an `adsr(...)` stage placed after a sample, as in
+    /// `synth Vox = file("vox.wav") -> adsr(...)`. Read once the synth body
+    /// has run.
+    sample_amp_envelope: Option<(f64, f64, f32, f64)>,
 }
 
 impl VM {
@@ -391,6 +417,9 @@ impl VM {
             return_depth: None,
             vocal_edits: Vec::new(),
             vocal_dry_run: false,
+            amp_envelope_stages: HashMap::new(),
+            summed_effect_nodes: std::collections::HashSet::new(),
+            sample_amp_envelope: None,
         };
         vm.register_natives();
         // Register `none` as a global constant so that user code can write
@@ -1192,6 +1221,120 @@ impl VM {
             .rposition(|v| !matches!(v, Value::None))
             .map(|idx| idx + 1)
             .unwrap_or(0)
+    }
+
+    /// Read an envelope time in seconds from a number or a duration.
+    fn envelope_seconds(vm: &VM, value: &Value, call: &str, stage: &str) -> Result<f64, RuntimeError> {
+        let seconds = match value {
+            Value::Duration(d) => {
+                let (tempo, time_sig, rate) = vm
+                    .audio
+                    .as_ref()
+                    .map(|a| (a.tempo, a.time_sig, a.config.sample_rate))
+                    .unwrap_or((120.0, (4, 4), 44100.0));
+                Some(d.to_seconds(tempo, time_sig, rate))
+            }
+            Value::Time { seconds } => Some(*seconds),
+            other => other.as_float(),
+        };
+        match seconds {
+            Some(s) if s.is_finite() && s >= 0.0 => Ok(s),
+            _ => Err(RuntimeError::new(format!(
+                "The {stage} time of {call}() must be a number of seconds or a duration such as 10ms. It got {}.",
+                value.type_name()
+            ))),
+        }
+    }
+
+    /// Read the sustain level of `adsr`, a number from 0 to 1.
+    fn envelope_level(value: &Value) -> Result<f64, RuntimeError> {
+        match value.as_float() {
+            Some(level) if level.is_finite() => Ok(level.clamp(0.0, 1.0)),
+            _ => Err(RuntimeError::new(format!(
+                "The sustain level of adsr() must be a number from 0 to 1. It got {}.",
+                value.type_name()
+            ))),
+        }
+    }
+
+    /// Make the graph node of an `adsr` or `ar` stage and remember its envelope.
+    fn amp_envelope_stage(&mut self, envelope: (f64, f64, f32, f64)) -> Result<Value, RuntimeError> {
+        let Some(audio) = self.audio.as_mut() else {
+            return Ok(Value::None);
+        };
+        let node_id = audio.graph.add_node(Box::new(crate::audio::graph::PassThrough));
+        self.amp_envelope_stages.insert(node_id.0, envelope);
+        Ok(Value::Signal(SignalId(node_id.0)))
+    }
+
+    fn is_envelope_stage(stages: &HashMap<u32, (f64, f64, f32, f64)>, value: &Value) -> bool {
+        matches!(value, Value::Signal(id) if stages.contains_key(&id.0))
+    }
+
+    /// The envelope of a signal made by `adsr(...)` or `ar(...)`.
+    fn amp_envelope_of(&self, value: &Value) -> Option<(f64, f64, f32, f64)> {
+        match value {
+            Value::Signal(id) => self.amp_envelope_stages.get(&id.0).copied(),
+            _ => None,
+        }
+    }
+
+    /// Wrap an oscillator built from `@pitch` so that it follows the played
+    /// note at the same ratio. An oscillator with a fixed frequency is returned
+    /// as it is.
+    fn follow_note_pitch(
+        processor: Box<dyn crate::audio::Processor>,
+        freq: &Value,
+    ) -> Box<dyn crate::audio::Processor> {
+        match freq.as_note_pitch() {
+            Some((ratio, offset_hz)) => {
+                Box::new(crate::stdlib::NotePitchTracker::new(processor, ratio, offset_hz))
+            }
+            None => processor,
+        }
+    }
+
+    fn is_note_pitch_operand(a: &Value, b: &Value) -> bool {
+        a.as_note_pitch().is_some() || b.as_note_pitch().is_some()
+    }
+
+    /// Arithmetic on a frequency that follows the played note.
+    ///
+    /// The result stays `note_hz * ratio + offset_hz`: multiplying or dividing
+    /// by a number scales both terms, and adding or subtracting a number or a
+    /// frequency moves the offset. Anything else cannot follow the note, so it
+    /// is an error instead of a value read at one fixed note.
+    fn note_pitch_arithmetic(op: char, a: &Value, b: &Value) -> Result<Value, RuntimeError> {
+        let scalar = |v: &Value| match v {
+            Value::Int(n) => Some(*n as f64),
+            Value::Float(f) => Some(*f),
+            Value::Ratio { num, denom } if *denom != 0 => Some(*num as f64 / *denom as f64),
+            _ => None,
+        };
+        let hz = |v: &Value| match v {
+            Value::Frequency(f) => Some(*f),
+            other => scalar(other),
+        };
+        let pitch = |ratio: f64, offset_hz: f64| Ok(Value::NotePitch { ratio, offset_hz });
+        let result = match (op, a.as_note_pitch(), b.as_note_pitch()) {
+            ('*', Some((r, o)), None) => scalar(b).map(|k| pitch(r * k, o * k)),
+            ('*', None, Some((r, o))) => scalar(a).map(|k| pitch(r * k, o * k)),
+            ('/', Some((r, o)), None) => scalar(b).filter(|k| *k != 0.0).map(|k| pitch(r / k, o / k)),
+            ('+', Some((r, o)), None) => hz(b).map(|c| pitch(r, o + c)),
+            ('+', None, Some((r, o))) => hz(a).map(|c| pitch(r, o + c)),
+            ('-', Some((r, o)), None) => hz(b).map(|c| pitch(r, o - c)),
+            ('-', Some((r1, o1)), Some((r2, o2))) => Some(pitch(r1 - r2, o1 - o2)),
+            ('+', Some((r1, o1)), Some((r2, o2))) => Some(pitch(r1 + r2, o1 + o2)),
+            _ => None,
+        };
+        result.unwrap_or_else(|| {
+            Err(RuntimeError::new(format!(
+                "@pitch can only be scaled by a number or shifted by a frequency, so {} {} {} cannot follow the played note.",
+                a.type_name(),
+                op,
+                b.type_name()
+            )))
+        })
     }
 
     /// Read a filter key-tracking reference as a MIDI note. Pitch literals are
@@ -2404,7 +2547,7 @@ impl VM {
 
             let audio = vm.audio.as_mut()
                 .ok_or_else(|| RuntimeError::new("no audio engine"))?;
-            let node_id = audio.graph.add_node(processor);
+            let node_id = audio.graph.add_node(Self::follow_note_pitch(processor, &args[0]));
 
             Ok(Value::Signal(SignalId(node_id.0)))
         });
@@ -2415,7 +2558,7 @@ impl VM {
 
             let audio = vm.audio.as_mut()
                 .ok_or_else(|| RuntimeError::new("no audio engine"))?;
-            let node_id = audio.graph.add_node(processor);
+            let node_id = audio.graph.add_node(Self::follow_note_pitch(processor, &args[0]));
 
             Ok(Value::Signal(SignalId(node_id.0)))
         });
@@ -2426,7 +2569,7 @@ impl VM {
 
             let audio = vm.audio.as_mut()
                 .ok_or_else(|| RuntimeError::new("no audio engine"))?;
-            let node_id = audio.graph.add_node(processor);
+            let node_id = audio.graph.add_node(Self::follow_note_pitch(processor, &args[0]));
 
             Ok(Value::Signal(SignalId(node_id.0)))
         });
@@ -2437,7 +2580,7 @@ impl VM {
 
             let audio = vm.audio.as_mut()
                 .ok_or_else(|| RuntimeError::new("no audio engine"))?;
-            let node_id = audio.graph.add_node(processor);
+            let node_id = audio.graph.add_node(Self::follow_note_pitch(processor, &args[0]));
 
             Ok(Value::Signal(SignalId(node_id.0)))
         });
@@ -2448,7 +2591,7 @@ impl VM {
 
             let audio = vm.audio.as_mut()
                 .ok_or_else(|| RuntimeError::new("no audio engine"))?;
-            let node_id = audio.graph.add_node(processor);
+            let node_id = audio.graph.add_node(Self::follow_note_pitch(processor, &args[0]));
 
             Ok(Value::Signal(SignalId(node_id.0)))
         });
@@ -2459,7 +2602,7 @@ impl VM {
 
             let audio = vm.audio.as_mut()
                 .ok_or_else(|| RuntimeError::new("no audio engine"))?;
-            let node_id = audio.graph.add_node(processor);
+            let node_id = audio.graph.add_node(Self::follow_note_pitch(processor, &args[0]));
 
             Ok(Value::Signal(SignalId(node_id.0)))
         });
@@ -2479,7 +2622,7 @@ impl VM {
 
             let audio = vm.audio.as_mut()
                 .ok_or_else(|| RuntimeError::new("no audio engine"))?;
-            let node_id = audio.graph.add_node(processor);
+            let node_id = audio.graph.add_node(Self::follow_note_pitch(processor, &args[0]));
 
             Ok(Value::Signal(SignalId(node_id.0)))
         });
@@ -2519,7 +2662,7 @@ impl VM {
             let osc = WavetableMorph::new(freq, base)
                 .with_morph_depth(depth)
                 .with_morph_source(mod_proc);
-            let node_id = audio.graph.add_node(Box::new(osc));
+            let node_id = audio.graph.add_node(Self::follow_note_pitch(Box::new(osc), &args[0]));
 
             Ok(Value::Signal(SignalId(node_id.0)))
         });
@@ -2544,7 +2687,7 @@ impl VM {
 
             let audio = vm.audio.as_mut()
                 .ok_or_else(|| RuntimeError::new("no audio engine"))?;
-            let node_id = audio.graph.add_node(processor);
+            let node_id = audio.graph.add_node(Self::follow_note_pitch(processor, &args[0]));
 
             Ok(Value::Signal(SignalId(node_id.0)))
         });
@@ -2567,7 +2710,7 @@ impl VM {
 
             let audio = vm.audio.as_mut()
                 .ok_or_else(|| RuntimeError::new("no audio engine"))?;
-            let node_id = audio.graph.add_node(processor);
+            let node_id = audio.graph.add_node(Self::follow_note_pitch(processor, &args[0]));
 
             Ok(Value::Signal(SignalId(node_id.0)))
         });
@@ -2617,7 +2760,7 @@ impl VM {
             let processor = Box::new(WavetableMorph::from_frames((*frames).clone(), freq, morph));
 
             let audio = vm.audio.as_mut().ok_or_else(|| RuntimeError::new("no audio engine"))?;
-            let node_id = audio.graph.add_node(processor);
+            let node_id = audio.graph.add_node(Self::follow_note_pitch(processor, &args[1]));
 
             Ok(Value::Signal(SignalId(node_id.0)))
         });
@@ -2632,9 +2775,16 @@ impl VM {
         // clearly audible sidebands.  Use larger values (e.g. 5000) for
         // bright DX7-style FM timbres.
         //
+        // A modulator built from `@pitch` follows the played note at the same
+        // ratio, so `sine(@pitch * 2)` stays an octave above every note. A
+        // modulator at a fixed frequency stays fixed. The carrier must be a
+        // bare oscillator and the modulator a single oscillator. Anything else
+        // is an error.
+        //
         // Usage:
-        //   synth S = fm(sine(@pitch), sine(880hz))          — mild vibrato/bells
-        //   synth S = fm(sine(@pitch), sine(880hz), 5000)    — aggressive FM
+        //   synth S = fm(sine(@pitch), sine(@pitch * 2), 300)  — 1:2 ratio on every key
+        //   synth S = fm(sine(@pitch), sine(880hz))            — fixed modulator
+        //   synth S = fm(sine(@pitch), sine(880hz), 5000)      — aggressive FM
         self.define_native_variadic("fm", 2, 3, |vm, args| {
             let carrier = &args[0];
             let modulator = &args[1];
@@ -2642,35 +2792,56 @@ impl VM {
                 .and_then(|v| v.as_float())
                 .unwrap_or(1000.0);
 
-            if let (Value::Signal(carrier_id), Value::Signal(mod_id)) = (carrier, modulator) {
-                let audio = vm.audio.as_mut()
-                    .ok_or_else(|| RuntimeError::new("no audio engine"))?;
+            let (Value::Signal(carrier_id), Value::Signal(mod_id)) = (carrier, modulator) else {
+                return Err(RuntimeError::new(
+                    "fm() needs two oscillators: fm(carrier, modulator, depth_hz).",
+                ));
+            };
+            let audio = vm.audio.as_mut()
+                .ok_or_else(|| RuntimeError::new("no audio engine"))?;
+            let carrier_node = crate::audio::NodeId(carrier_id.0);
+            let mod_node = crate::audio::NodeId(mod_id.0);
 
-                let carrier_node = crate::audio::NodeId(carrier_id.0);
-                let mod_node = crate::audio::NodeId(mod_id.0);
-
-                // Embed the modulator directly inside the carrier rather than
-                // connecting them via the audio-path graph edge.  This keeps
-                // `extract_chain(carrier)` returning [carrier] only, so that
-                // SynthVoice::note_on correctly sets the carrier's pitch rather
-                // than overriding the modulator's frequency.  The carrier drives
-                // its embedded modulator internally during each `process` call.
-                let mod_proc = audio.graph.get_node(mod_node)
-                    .and_then(|n| n.processor.clone_processor());
-
-                if let Some(mod_proc) = mod_proc {
-                    if let Some(node) = audio.graph.get_node_mut(carrier_node) {
-                        node.processor.set_mod_source(mod_proc);
-                        node.processor.set_param("fm_depth", depth_hz as f32);
-                    }
-                }
-                // mod_node remains in the graph as an orphan (harmless — its
-                // output buffer is never routed anywhere).
-
-                Ok(Value::Signal(SignalId(carrier_id.0)))
-            } else {
-                Err(RuntimeError::new("fm() requires two signal arguments: fm(carrier, modulator[, depth_hz])"))
+            // The carrier must be a bare oscillator that reads an embedded
+            // modulator. A carrier with a chain in front of it, or a source
+            // like noise(), would ignore the modulator.
+            let carrier_kind = match audio.graph.get_node(carrier_node) {
+                Some(node) if node.processor.supports_fm() && node.inputs.is_empty() => None,
+                Some(node) => Some(node.processor.debug_name()),
+                None => Some("a missing node"),
+            };
+            if let Some(kind) = carrier_kind {
+                return Err(RuntimeError::new(format!(
+                    "fm() needs an oscillator as its carrier, such as sine(@pitch). \
+                     It got {kind}. Put filters and effects after fm()."
+                )));
             }
+
+            // Embed the modulator inside the carrier instead of connecting them
+            // with a graph edge. The voice chain then holds only the carrier,
+            // and the carrier drives its modulator in each `process` call. The
+            // modulator node stays in the graph unconnected.
+            let mod_proc = match audio.graph.get_node(mod_node) {
+                Some(node) if !node.inputs.is_empty() => {
+                    return Err(RuntimeError::new(
+                        "fm() needs a single oscillator as its modulator, such as sine(@pitch * 2). \
+                         Put filters and effects after fm().",
+                    ));
+                }
+                Some(node) => node.processor.clone_processor(),
+                None => None,
+            };
+            let Some(mod_proc) = mod_proc else {
+                return Err(RuntimeError::new(
+                    "fm() cannot copy its modulator into each voice. Use an oscillator such as sine(@pitch * 2).",
+                ));
+            };
+            if let Some(node) = audio.graph.get_node_mut(carrier_node) {
+                node.processor.set_mod_source(mod_proc);
+                node.processor.set_param("fm_depth", depth_hz as f32);
+            }
+
+            Ok(Value::Signal(SignalId(carrier_id.0)))
         });
 
         self.define_native_variadic("noise", 0, 1, |vm, args| {
@@ -2756,19 +2927,35 @@ impl VM {
 
         // Envelope generators
         //
-        // `adsr(attack, decay, sustain, release)` — declares the ADSR envelope
-        // for a synth voice.  The actual envelope is applied per-voice by
-        // SynthVoice using the metadata extracted at compile time
-        // (`Value::Synth { adsr: Some(...) }`), so the runtime call only needs
-        // to return a sentinel that signals "envelope configured".  Returning
-        // Value::None is intentional: the binding (e.g. `amp_env = adsr(...)`)
-        // is never referenced inside the output-chain expression; it is there
-        // purely so the HIR extractor can read the literal parameters.
-        self.define_native("adsr", 4, |_, _args| Ok(Value::None));
+        // `adsr(attack, decay, sustain, release)` is a synth's amplitude
+        // envelope. Times are in seconds (or durations) and sustain is a level
+        // from 0 to 1. As a stage in a synth chain, `saw(@pitch) -> adsr(...)`,
+        // it makes a graph node that passes audio through and marks the place
+        // where the per-note part of the chain ends. `setup_synth_voices`
+        // reads the envelope from that node and applies it to every voice.
+        // The binding form `amp_env = adsr(...)` is read from the program at
+        // compile time instead (see `extract_synth_metadata`).
+        self.define_native("adsr", 4, |vm, args| {
+            let envelope = (
+                Self::envelope_seconds(vm, &args[0], "adsr", "attack")?,
+                Self::envelope_seconds(vm, &args[1], "adsr", "decay")?,
+                Self::envelope_level(&args[2])? as f32,
+                Self::envelope_seconds(vm, &args[3], "adsr", "release")?,
+            );
+            vm.amp_envelope_stage(envelope)
+        });
 
-        // `ar(attack, release)` — two-stage attack/release envelope, same
-        // metadata-only semantics as `adsr`.
-        self.define_native("ar", 2, |_, _args| Ok(Value::None));
+        // `ar(attack, release)` — an envelope that rises over `attack`, holds
+        // full level while the note is held, and falls over `release`.
+        self.define_native("ar", 2, |vm, args| {
+            let envelope = (
+                Self::envelope_seconds(vm, &args[0], "ar", "attack")?,
+                0.0,
+                1.0,
+                Self::envelope_seconds(vm, &args[1], "ar", "release")?,
+            );
+            vm.amp_envelope_stage(envelope)
+        });
 
         // Filters - these create filter nodes but need to be connected to inputs
         self.define_native_variadic("lpf", 1, 4, |vm, args| {
@@ -2970,6 +3157,7 @@ impl VM {
             if let Value::Signal(mod_id) = mod_signal {
                 audio.graph.connect(crate::audio::NodeId(mod_id.0), node_id);
             }
+            vm.summed_effect_nodes.insert(node_id.0);
             Ok(Value::Signal(SignalId(node_id.0)))
         });
 
@@ -2992,6 +3180,7 @@ impl VM {
             if let Value::Signal(mod_id) = mod_signal {
                 audio.graph.connect(crate::audio::NodeId(mod_id.0), node_id);
             }
+            vm.summed_effect_nodes.insert(node_id.0);
             Ok(Value::Signal(SignalId(node_id.0)))
         });
 
@@ -3088,6 +3277,7 @@ impl VM {
                 .ok_or_else(|| RuntimeError::new("no audio engine"))?;
             let node_id = audio.graph.add_node(processor);
 
+            vm.summed_effect_nodes.insert(node_id.0);
             Ok(Value::Signal(SignalId(node_id.0)))
         });
 
@@ -3104,6 +3294,7 @@ impl VM {
                 .ok_or_else(|| RuntimeError::new("no audio engine"))?;
             let node_id = audio.graph.add_node(processor);
 
+            vm.summed_effect_nodes.insert(node_id.0);
             Ok(Value::Signal(SignalId(node_id.0)))
         });
 
@@ -3166,7 +3357,7 @@ impl VM {
             Ok(Value::Signal(SignalId(node_id.0)))
         });
 
-        self.define_native("chorus", 3, |vm, args| {
+        self.define_native_variadic("chorus", 1, 3, |vm, args| {
             use crate::stdlib::Chorus;
             let rate = args[0].as_float().unwrap_or(1.0);
             let depth = args[1].as_float().unwrap_or(5.0);
@@ -3342,7 +3533,7 @@ impl VM {
             Ok(Value::Signal(SignalId(node_id.0)))
         });
 
-        self.define_native("flanger", 3, |vm, args| {
+        self.define_native_variadic("flanger", 1, 3, |vm, args| {
             use crate::stdlib::Flanger;
             let rate = args[0].as_float().unwrap_or(0.5);
             let depth = args[1].as_float().unwrap_or(0.7);
@@ -3356,7 +3547,7 @@ impl VM {
             Ok(Value::Signal(SignalId(node_id.0)))
         });
 
-        self.define_native("phaser", 3, |vm, args| {
+        self.define_native_variadic("phaser", 1, 3, |vm, args| {
             use crate::stdlib::Phaser;
             let rate = args[0].as_float().unwrap_or(0.5);
             let depth = args[1].as_float().unwrap_or(0.7);
@@ -3565,7 +3756,7 @@ impl VM {
 
         // Supersaw - unison detuned saw oscillator
         // Usage: supersaw(freq, voices, detune) or supersaw(freq, voices, detune, spread)
-        self.define_native("supersaw", 4, |vm, args| {
+        self.define_native_variadic("supersaw", 1, 4, |vm, args| {
             use crate::stdlib::SuperSaw;
 
             let freq = args[0].as_float().unwrap_or(440.0);
@@ -3580,7 +3771,7 @@ impl VM {
 
             let audio = vm.audio.as_mut()
                 .ok_or_else(|| RuntimeError::new("no audio engine"))?;
-            let node_id = audio.graph.add_node(processor);
+            let node_id = audio.graph.add_node(Self::follow_note_pitch(processor, &args[0]));
 
             Ok(Value::Signal(SignalId(node_id.0)))
         });
@@ -4448,14 +4639,11 @@ impl VM {
 
         // Compute song duration from scheduled events + release tail.
         //
-        // The tail gives ADSR releases time to decay after the last NoteOff.
-        // We deliberately keep it shorter than half the analysis window used by
-        // the stability tests (0.5 s) so that at most one tail window appears in
-        // any silent-gap check.  A full second created two consecutive silent
-        // windows because reverb processors live inside each voice chain and
-        // stop producing output once the voice is released — the tail must
-        // therefore be ≤ 0.4 s (< one 0.5 s window) to stay within the allowed
-        // budget of one silent tail window.
+        // The tail gives the last notes 0.4 s to fade after their note-off.
+        // It is shorter than the 0.5 s analysis window of the stability
+        // tests, so at most one silent window ends a song. A longer release,
+        // or a reverb or delay after a synth's adsr stage, is cut where the
+        // song ends.
         let audio = self.audio.as_mut().unwrap();
         // Turn `x at beat(n)` one-shots into linear voices, mapping each beat
         // through the section tempo map so a clip after a tempo change lands at
@@ -4609,7 +4797,11 @@ impl VM {
             _ => None,
         };
         if let Some(closure) = synth_closure {
-            if let Some(drums) = self.setup_synth_voices(closure, track_id)? {
+            let setup = self.setup_synth_voices(closure, track_id)?;
+            if let Some(envelope) = setup.amp_envelope {
+                synth_adsr = Some(envelope);
+            }
+            if let Some(drums) = setup.drums {
                 if let ResolvedDrums::Voice(voice) = &drums {
                     synth_adsr = Some(voice.adsr);
                     synth_pitch_env = voice.pitch_env;
@@ -4752,6 +4944,14 @@ impl VM {
 
     /// Set up a track's voices from its synth closure.
     ///
+    /// The synth's chain is split in two. The part up to and including its
+    /// `adsr` stage runs once per note, in a voice pool. The stages after the
+    /// `adsr` run once on the sum of the notes, as the first effects of the
+    /// track, so they keep running after the notes end. Without an `adsr`
+    /// stage, the summed part starts at the first `reverb` or `delay`. Every
+    /// track builds its own copy, so a synth played by two tracks has two sets
+    /// of effect state.
+    ///
     /// A named single drum or kit has no graph output to clone. Return its
     /// recipe so the caller can schedule it through the VoiceManager while
     /// retaining the track's ordinary insert and bus path.
@@ -4759,46 +4959,56 @@ impl VM {
         &mut self,
         closure: Gc<Closure>,
         track_id: u32,
-    ) -> Result<Option<ResolvedDrums>, RuntimeError> {
-        // @velocity is passed as a symbolic per-note affine value (`0 + 1*velocity`)
-        // rather than a baked constant, so an expression like `500 + @velocity*4000`
-        // in a param position reaches the consuming native as a `NoteParam` and can
-        // be wired into the voice's per-note `set_param("velocity")` plumbing instead
-        // of being folded to a constant at build time. @pitch and @gate keep their
-        // build-time placeholders: @pitch is already re-applied per note on the
-        // oscillator via `note_on`'s `set_param("freq")`. See sprint 580.
-        let result = self.call_closure_sync(
-            closure,
-            &[
-                Value::Frequency(440.0),
-                Value::Float(1.0),
-                Value::NoteParam { base: 0.0, vel: 1.0 },
-            ],
-        );
+    ) -> Result<SynthSetup, RuntimeError> {
+        let synth_name = closure.function.name.clone();
+        // @pitch is a frequency that follows the note (`NotePitch`), so an
+        // oscillator built from it retunes on every note. @velocity is a
+        // per-note affine value (`0 + 1*velocity`), so an expression like
+        // `500 + @velocity*4000` reaches the consuming native as a `NoteParam`
+        // and is wired into the voice's per-note `set_param("velocity")`.
+        self.sample_amp_envelope = None;
+        let result = self
+            .call_closure_sync(
+                closure,
+                &[
+                    Value::NotePitch { ratio: 1.0, offset_hz: 0.0 },
+                    Value::Float(1.0),
+                    Value::NoteParam { base: 0.0, vel: 1.0 },
+                ],
+            )
+            .map_err(|error| {
+                RuntimeError::new(format!(
+                    "Synth `{synth_name}` could not be built. {}",
+                    error.message
+                ))
+            })?;
+
+        // A named synth whose body is a bare drum generator (`synth s = kick()`)
+        // evaluates to a DrumSynth. It has no signal-graph chain to clone into a
+        // voice pool. Hand the drum params back so the caller routes it through
+        // the VoiceManager drum path and wires it into any bus.
+        if let Value::DrumSynth { waveform, adsr, pitch_env } = &result {
+            return Ok(SynthSetup {
+                drums: Some(ResolvedDrums::Voice(DrumVoice {
+                    waveform: *waveform,
+                    adsr: *adsr,
+                    pitch_env: *pitch_env,
+                })),
+                amp_envelope: None,
+            });
+        }
+        if let Value::DrumKit { voices } = &result {
+            return Ok(SynthSetup {
+                drums: Some(ResolvedDrums::Kit(voices.clone())),
+                amp_envelope: None,
+            });
+        }
 
         // Sample-bodied instrument (`synth Vox = file("vox.wav") -> adsr(...)`,
         // or a warped `stretch(file(...), 1.5)` / `pitch(file(...), -3)`): the
-        // body evaluates to a Sample rather than a Signal graph. Build a voice
-        // pool of one-shot samplers so each note retriggers the (already warped)
-        // buffer, played at its natural pitch and shaped by the voice ADSR +
-        // velocity. Without this branch the track falls through to the default
-        // saw oscillator and the imported audio is silently ignored.
-        // A named synth whose body is a bare drum generator (`synth s = kick()`)
-        // evaluates to a DrumSynth. It has no signal-graph chain to clone into a
-        // voice pool — hand the drum params back so the caller routes it through
-        // the VoiceManager drum path (and, crucially, wires it into any bus).
-        if let Ok(Value::DrumSynth { waveform, adsr, pitch_env }) = &result {
-            return Ok(Some(ResolvedDrums::Voice(DrumVoice {
-                waveform: *waveform,
-                adsr: *adsr,
-                pitch_env: *pitch_env,
-            })));
-        }
-        if let Ok(Value::DrumKit { voices }) = &result {
-            return Ok(Some(ResolvedDrums::Kit(voices.clone())));
-        }
-
-        if let Ok(Value::Sample(sample)) = &result {
+        // body evaluates to a Sample. Each note retriggers the buffer in a
+        // one-shot sampler voice, shaped by the voice ADSR and velocity.
+        if let Value::Sample(sample) = &result {
             let data = sample.data.clone();
             let audio = self.audio.as_mut().unwrap();
             let block_size = audio.config.block_size;
@@ -4810,49 +5020,92 @@ impl VM {
             {
                 audio.set_track_synth_voices(track_id, pool);
             }
-            return Ok(None);
+            return Ok(SynthSetup {
+                drums: None,
+                amp_envelope: self.sample_amp_envelope.take(),
+            });
         }
 
-        if let Ok(Value::Signal(output_id)) = result {
-            let audio = self.audio.as_mut().unwrap();
-            let output_node = crate::audio::NodeId(output_id.0);
+        let Value::Signal(output_id) = result else {
+            return Ok(SynthSetup::default());
+        };
+        let output_node = crate::audio::NodeId(output_id.0);
 
-            // Register control-rate nodes as named modulation sources
-            let node_ids: Vec<_> = audio.graph.node_ids().collect();
-            for node_id in node_ids {
-                if let Some(node) = audio.graph.get_node(node_id) {
-                    if node.rate == crate::audio::graph::ProcessingRate::Control {
-                        let name = node.processor.debug_name().to_lowercase();
-                        if let Some(cloned) = node.processor.clone_processor() {
-                            audio.register_mod_source(&name, cloned);
-                        }
+        let audio = self.audio.as_mut().unwrap();
+        // Register control-rate nodes as named modulation sources
+        let node_ids: Vec<_> = audio.graph.node_ids().collect();
+        for node_id in node_ids {
+            if let Some(node) = audio.graph.get_node(node_id) {
+                if node.rate == crate::audio::graph::ProcessingRate::Control {
+                    let name = node.processor.debug_name().to_lowercase();
+                    if let Some(cloned) = node.processor.clone_processor() {
+                        audio.register_mod_source(&name, cloned);
                     }
                 }
             }
-
-            let chain = audio.graph.extract_chain(output_node);
-
-            let mut pool_created = false;
-            if let Some(template) = audio.graph.clone_chain_processors(&chain) {
-                let block_size = audio.config.block_size;
-                let sample_rate = audio.config.sample_rate;
-
-                if let Some(pool) = crate::audio::SynthVoicePool::new(
-                    &template, 8, block_size, sample_rate,
-                ) {
-                    audio.set_track_synth_voices(track_id, pool);
-                    pool_created = true;
-                }
-            }
-
-            // Fallback: if the voice pool couldn't be created (e.g. un-clonable
-            // processors), route the graph output node directly to this track.
-            if !pool_created {
-                audio.set_track_synth_output(track_id, output_node);
-            }
         }
 
-        Ok(None)
+        let chain = audio.graph.extract_chain(output_node);
+        let envelope_positions: Vec<usize> = chain
+            .iter()
+            .enumerate()
+            .filter(|(_, id)| self.amp_envelope_stages.contains_key(&id.0))
+            .map(|(i, _)| i)
+            .collect();
+        if envelope_positions.len() > 1 {
+            return Err(RuntimeError::new(format!(
+                "Synth `{synth_name}` has more than one adsr stage. Keep one."
+            )));
+        }
+        let amp_envelope = envelope_positions
+            .first()
+            .and_then(|&i| self.amp_envelope_stages.get(&chain[i].0).copied());
+        // `per_note` ends before the `adsr` stage itself: the voice applies the
+        // envelope, so its marker node is not copied.
+        let (per_note, summed) = match envelope_positions.first() {
+            Some(&i) => (&chain[..i], &chain[i + 1..]),
+            None => {
+                let split = chain
+                    .iter()
+                    .position(|id| self.summed_effect_nodes.contains(&id.0))
+                    .unwrap_or(chain.len());
+                (&chain[..split], &chain[split..])
+            }
+        };
+        if per_note.is_empty() {
+            return Err(RuntimeError::new(format!(
+                "Synth `{synth_name}` has no sound source before its adsr, reverb or delay stage. \
+                 Start the chain with an oscillator such as saw(@pitch)."
+            )));
+        }
+
+        let audio = self.audio.as_mut().unwrap();
+        let block_size = audio.config.block_size;
+        let sample_rate = audio.config.sample_rate;
+        let pool = audio
+            .graph
+            .clone_chain_processors(per_note)
+            .and_then(|template| {
+                crate::audio::SynthVoicePool::new(&template, 8, block_size, sample_rate)
+            });
+        match pool {
+            Some(pool) => {
+                if !summed.is_empty() {
+                    let Some(effects) = audio.graph.clone_chain_processors(summed) else {
+                        return Err(RuntimeError::new(format!(
+                            "Synth `{synth_name}` has an effect after its adsr stage that cannot run on the track."
+                        )));
+                    };
+                    audio.prepend_track_effects(track_id, effects);
+                }
+                audio.set_track_synth_voices(track_id, pool);
+            }
+            // A chain with a processor that cannot be copied per voice plays
+            // its graph output directly on the track, all stages included.
+            None => audio.set_track_synth_output(track_id, output_node),
+        }
+
+        Ok(SynthSetup { drums: None, amp_envelope })
     }
 
     fn note_expression_from_object(obj: &HashMap<String, Value>) -> NoteExpression {
@@ -5208,6 +5461,22 @@ impl VM {
                     }
                 }
 
+                OpCode::GetNative => {
+                    let idx = chunk.read_u16(frame.ip);
+                    frame.ip += 2;
+                    let name = match &chunk.constants[idx as usize] {
+                        Value::String(s) => s.clone(),
+                        _ => return Err(RuntimeError::new("invalid global name")),
+                    };
+                    if let Some(native) = self.natives.get(&*name) {
+                        self.stack.push(Value::NativeFunction(native.clone()));
+                    } else if let Some(value) = self.globals.get(&name) {
+                        self.stack.push(value.clone());
+                    } else {
+                        return Err(RuntimeError::new(format!("undefined variable: {}", name)));
+                    }
+                }
+
                 OpCode::SetGlobal => {
                     let idx = chunk.read_u16(frame.ip);
                     frame.ip += 2;
@@ -5263,6 +5532,9 @@ impl VM {
                     let b = self.stack.pop();
                     let a = self.stack.pop();
                     let result = match (&a, &b) {
+                        (a, b) if Self::is_note_pitch_operand(a, b) => {
+                            Self::note_pitch_arithmetic('+', a, b)?
+                        }
                         // Track + Track -> Array (parallel composition in sections)
                         (Value::Track(_), Value::Track(_)) => {
                             let arr = vec![a.clone(), b.clone()];
@@ -5334,6 +5606,9 @@ impl VM {
                 }
 
                 OpCode::Sub => self.binary_op(|a, b| match (a, b) {
+                    (a, b) if Self::is_note_pitch_operand(a, b) => {
+                        Self::note_pitch_arithmetic('-', a, b)
+                    }
                     (a, b) if a.is_note_param() || b.is_note_param() => {
                         match (a.as_affine(), b.as_affine()) {
                             (Some((ab, av)), Some((bb, bv))) => {
@@ -5358,7 +5633,40 @@ impl VM {
                     ))),
                 })?,
 
+                // `signal * adsr(...)` places the envelope after the signal,
+                // the same as `signal -> adsr(...)`.
+                OpCode::Mul
+                    if Self::is_envelope_stage(&self.amp_envelope_stages, self.stack.peek_at(0))
+                        || Self::is_envelope_stage(&self.amp_envelope_stages, self.stack.peek_at(1)) =>
+                {
+                    let b = self.stack.pop();
+                    let a = self.stack.pop();
+                    match (&a, &b) {
+                        (Value::Signal(x), Value::Signal(y)) => {
+                            let (from, to) = if Self::is_envelope_stage(&self.amp_envelope_stages, &b) {
+                                (x.0, y.0)
+                            } else {
+                                (y.0, x.0)
+                            };
+                            if let Some(audio) = self.audio.as_mut() {
+                                audio.graph.connect(crate::audio::NodeId(from), crate::audio::NodeId(to));
+                            }
+                            self.stack.push(Value::Signal(SignalId(to)));
+                        }
+                        _ => {
+                            return Err(RuntimeError::new(format!(
+                                "An adsr or ar envelope can only multiply a signal. It got {} * {}.",
+                                a.type_name(),
+                                b.type_name()
+                            )))
+                        }
+                    }
+                }
+
                 OpCode::Mul => self.binary_op(|a, b| match (a, b) {
+                    (a, b) if Self::is_note_pitch_operand(a, b) => {
+                        Self::note_pitch_arithmetic('*', a, b)
+                    }
                     (a, b) if a.is_note_param() || b.is_note_param() => {
                         match (a.as_affine(), b.as_affine()) {
                             (Some((ab, av)), Some((bb, bv))) => {
@@ -5390,6 +5698,9 @@ impl VM {
                 })?,
 
                 OpCode::Div => self.binary_op(|a, b| match (a, b) {
+                    (a, b) if Self::is_note_pitch_operand(a, b) => {
+                        Self::note_pitch_arithmetic('/', a, b)
+                    }
                     (a, b) if a.is_note_param() || b.is_note_param() => {
                         match (a.as_affine(), b.as_affine()) {
                             (Some((ab, av)), Some((bb, bv))) => {
@@ -5458,6 +5769,7 @@ impl VM {
                         Value::Float(f) => Value::Float(-f),
                         Value::Decibel(d) => Value::Decibel(-d),
                         Value::NoteParam { base, vel } => Value::NoteParam { base: -base, vel: -vel },
+                        Value::NotePitch { ratio, offset_hz } => Value::NotePitch { ratio: -ratio, offset_hz: -offset_hz },
                         _ => {
                             return Err(RuntimeError::new(format!(
                                 "cannot negate {}",
@@ -5624,6 +5936,14 @@ impl VM {
                             // Return the destination signal
                             self.stack.push(right);
                         }
+                        // An `adsr` or `ar` stage after a sample or a drum sets
+                        // the envelope of that instrument and passes it through.
+                        (_, Value::Signal(_)) if self.amp_envelope_of(&right).is_some() => {
+                            if matches!(left, Value::Sample(_)) {
+                                self.sample_amp_envelope = self.amp_envelope_of(&right);
+                            }
+                            self.stack.push(left);
+                        }
                         // Track |> Transform
                         (Value::Track(track), Value::Object(transform_obj)) => {
                             if let Some(Value::String(transform_type)) = transform_obj.get("__transform__") {
@@ -5741,14 +6061,9 @@ impl VM {
                             let result = (native.func)(self, &[left])?;
                             self.stack.push(result);
                         }
-                        // Metadata-only nodes (`adsr`, `ar`) evaluate to `None`:
-                        // they carry no graph node, their params are lifted to
-                        // synth metadata. They must be *transparent* to the
-                        // signal chain so `sine -> adsr -> lpf` still connects
-                        // sine -> lpf. Treat `None` as identity for the pipe:
-                        // pass the live operand through instead of dropping it
-                        // (which orphaned the downstream node and rendered it
-                        // silent).
+                        // A `None` operand is transparent, so the live operand
+                        // passes through. `adsr` and `ar` return `None` when no
+                        // audio engine runs.
                         (_, Value::None) => {
                             self.stack.push(left);
                         }

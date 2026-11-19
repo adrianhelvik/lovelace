@@ -34,6 +34,10 @@ pub struct DrumVoice {
 
 pub type DrumKitVoices = [Option<DrumVoice>; 128];
 
+/// The note a synth is built at. A `NotePitch` reads as this frequency
+/// wherever a plain number is needed.
+pub const NOTE_PITCH_BUILD_HZ: f64 = 440.0;
+
 /// Runtime value.
 #[derive(Debug, Clone)]
 pub enum Value {
@@ -105,6 +109,16 @@ pub enum Value {
     /// See `planning/sprint-580-per-note-expression-modulation.md`.
     NoteParam { base: f64, vel: f64 },
 
+    /// A frequency that follows the played note: `note_hz * ratio + offset_hz`.
+    ///
+    /// A synth body receives `@pitch` as `NotePitch { ratio: 1, offset_hz: 0 }`.
+    /// Multiplying or dividing by a number scales both terms, and adding or
+    /// subtracting a frequency moves the offset, so `@pitch * 2` stays tied to
+    /// the note. An oscillator built from a `NotePitch` retunes on every note
+    /// (see `NotePitchTracker`). Everything else reads it at the build-time
+    /// note A4 through `as_float`.
+    NotePitch { ratio: f64, offset_hz: f64 },
+
     // Modulation
     /// A parameter that can be modulated by an LFO or envelope.
     ModulatedParam {
@@ -161,6 +175,7 @@ impl Value {
             Value::Bus(_) => "Bus",
             Value::ModulatedParam { .. } => "ModulatedParam",
             Value::NoteParam { .. } => "NoteParam",
+            Value::NotePitch { .. } => "@pitch",
         }
     }
 
@@ -175,6 +190,15 @@ impl Value {
             Value::Float(f) => Some((*f, 0.0)),
             Value::Frequency(f) => Some((*f, 0.0)),
             Value::Decibel(d) => Some((*d, 0.0)),
+            Value::NotePitch { .. } => self.as_float().map(|hz| (hz, 0.0)),
+            _ => None,
+        }
+    }
+
+    /// The `(ratio, offset_hz)` of a frequency that follows the played note.
+    pub fn as_note_pitch(&self) -> Option<(f64, f64)> {
+        match self {
+            Value::NotePitch { ratio, offset_hz } => Some((*ratio, *offset_hz)),
             _ => None,
         }
     }
@@ -210,6 +234,7 @@ impl Value {
             Value::Decibel(d) => Some(*d),
             Value::Ratio { num, denom } => Some(*num as f64 / *denom as f64),
             Value::ModulatedParam { base, .. } => Some(*base),
+            Value::NotePitch { ratio, offset_hz } => Some(NOTE_PITCH_BUILD_HZ * ratio + offset_hz),
             _ => None,
         }
     }
@@ -352,6 +377,9 @@ impl fmt::Display for Value {
             }
             Value::NoteParam { base, vel } => {
                 write!(f, "{} + {} * @velocity", base, vel)
+            }
+            Value::NotePitch { ratio, offset_hz } => {
+                write!(f, "@pitch * {} + {}hz", ratio, offset_hz)
             }
         }
     }

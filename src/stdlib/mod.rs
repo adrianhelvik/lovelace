@@ -11,7 +11,7 @@ pub mod fx;
 pub mod mix;
 pub mod sampler;
 
-pub use osc::{Saw, Sine, Square, Triangle, Glottal, Pluck, Noise, PinkNoise, Wavetable, WavetableMorph, SuperSaw};
+pub use osc::{Saw, Sine, Square, Triangle, Glottal, Pluck, Noise, PinkNoise, Wavetable, WavetableMorph, SuperSaw, NotePitchTracker};
 pub use filter::{Lpf, Hpf, Bpf, CombFilter, Svf, FilterMode, LadderFilter, FormantFilter};
 pub use env::{Adsr, Ar, Lfo, EnvCurve};
 pub use fx::{Delay, Reverb, Compressor, Gate, Drive, Chorus, Tremolo, TremoloShape, Vibrato, Doubler, Bitcrush, Saturate, SaturateMode, Exciter, DeEsser, Transient, Eq, TiltEq, Limiter, Flanger, Phaser, Wavefolder, Stutter, StutterDirection, PitchShift, LrLpf, LrHpf, BandSplitMid, BandMerge};

@@ -1,7 +1,9 @@
 //! Polyphonic synth voice pool.
 //!
-//! Each SynthVoice holds a cloned signal chain (oscillator -> filters -> effects)
-//! from a synth definition. The SynthVoicePool manages N voices for polyphonic playback.
+//! Each SynthVoice holds a cloned copy of the per-note part of a synth's chain:
+//! the stages up to its `adsr` stage. The voice applies the amplitude envelope
+//! itself. The stages after the `adsr` run once on the track, on the sum of
+//! the voices. The SynthVoicePool manages N voices for polyphonic playback.
 
 use super::buffer::BufferPool;
 use super::graph::{Processor, ProcessContext};
@@ -33,6 +35,57 @@ fn stereo_balance(pan: f32) -> (f32, f32) {
         (1.0, 1.0 + p)
     } else {
         (1.0 - p, 1.0)
+    }
+}
+
+/// How much of an exponential decay or release is left at `pos`, the fraction
+/// of the stage's time that has passed: 1 at the start, 0 at the end.
+///
+/// The curve is `e^(-k·pos)` with `k = ln(1000)`, the shape of an analog
+/// envelope's capacitor discharge. Unshifted, it would fall by 60 dB over the
+/// stage. The curve is shifted and rescaled so that it ends at exactly 0. A
+/// release then reaches silence at its stated time with no step at the end.
+#[inline]
+pub(crate) fn exponential_remaining(pos: f32) -> f32 {
+    const K: f32 = 6.907_755; // ln(1000)
+    const FLOOR: f32 = 0.001; // e^(-K)
+    if pos >= 1.0 {
+        return 0.0;
+    }
+    (((-K * pos.max(0.0)).exp() - FLOOR) / (1.0 - FLOOR)).max(0.0)
+}
+
+/// The level of an ADSR envelope.
+///
+/// The attack rises in a straight line from 0 to 1. The decay falls
+/// exponentially from 1 to the sustain level, and the release falls
+/// exponentially from `release_start_level` to 0. Each stage reaches its
+/// target at its stated time.
+#[inline]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn adsr_level(
+    held: bool,
+    age: u64,
+    attack: u64,
+    decay: u64,
+    sustain: f32,
+    release_pos: u64,
+    release: u64,
+    release_start_level: f32,
+) -> f32 {
+    if held {
+        if age < attack {
+            age as f32 / attack.max(1) as f32
+        } else if age < attack + decay {
+            let pos = (age - attack) as f32 / decay.max(1) as f32;
+            sustain + (1.0 - sustain) * exponential_remaining(pos)
+        } else {
+            sustain
+        }
+    } else if release_pos < release {
+        release_start_level * exponential_remaining(release_pos as f32 / release.max(1) as f32)
+    } else {
+        0.0
     }
 }
 
@@ -207,29 +260,18 @@ impl SynthVoice {
         }
     }
 
-    /// Calculate ADSR envelope value.
+    /// The amplitude envelope level `sample_offset` samples into this block.
     fn envelope(&self, sample_offset: u64) -> f32 {
-        let age = self.age + sample_offset;
-
-        if self.gate > 0.5 {
-            if age < self.attack_samples {
-                age as f32 / self.attack_samples.max(1) as f32
-            } else if age < self.attack_samples + self.decay_samples {
-                let decay_pos = (age - self.attack_samples) as f32 / self.decay_samples.max(1) as f32;
-                1.0 - (1.0 - self.sustain_level) * decay_pos
-            } else {
-                self.sustain_level
-            }
-        } else {
-            // Ramp from the captured release_start_level, not sustain_level, so
-            // releasing mid-attack / mid-decay is click-free.
-            let release_pos = self.release_time + sample_offset;
-            if release_pos < self.release_samples {
-                self.release_start_level * (1.0 - release_pos as f32 / self.release_samples.max(1) as f32)
-            } else {
-                0.0
-            }
-        }
+        adsr_level(
+            self.gate > 0.5,
+            self.age + sample_offset,
+            self.attack_samples,
+            self.decay_samples,
+            self.sustain_level,
+            self.release_time + sample_offset,
+            self.release_samples,
+            self.release_start_level,
+        )
     }
 
     #[inline]

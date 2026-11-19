@@ -655,13 +655,14 @@ fn ramp_ease_exp_out_settles_faster_than_linear() {
     let linear_samples = render(linear, 0.5);
     let exp_out_samples = render(exp_out, 0.5);
 
-    // Peak over the first 300 ms. At t=0.3:
-    //   linear cutoff ≈ 1340 Hz, exp_out cutoff ≈ 3525 Hz.
+    // Peak from 50 to 100 ms, after the voice's default 50 ms decay, so the
+    // envelope's own peak does not hide the filter. At t=0.1:
+    //   linear cutoff ≈ 580 Hz, exp_out cutoff ≈ 2600 Hz.
     // Peak is a cleaner signal than RMS here: RMS is muddied by the
     // resonance bump that sweeps through harmonics on the slower linear
     // curve. The brightest saw discontinuities only escape the filter
     // when cutoff is high, so peak tracks "is it open" monotonically.
-    let window = 0..(0.30 * 44100.0) as usize;
+    let window = (0.05 * 44100.0) as usize..(0.10 * 44100.0) as usize;
     let linear_peak = peak_abs(&linear_samples[window.clone()]);
     let exp_out_peak = peak_abs(&exp_out_samples[window]);
 

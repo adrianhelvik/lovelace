@@ -55,12 +55,8 @@ fn test_complex_production_example_render_smoke() {
     assert!(peak > 0.005, "smoke render should have non-trivial peaks: peak={:.6}", peak);
 }
 
-/// Regression: an `adsr` (metadata-only, evaluates to `None`) in the *middle*
-/// of a signal chain must stay transparent so the chain still connects end to
-/// end. Before the fix the `->` operator dropped the `None` operand, orphaning
-/// the node after the envelope — so `osc -> adsr -> effect` rendered digital
-/// silence (which silently broke every pad-style preset running a reverb after
-/// its amp envelope).
+/// An `adsr` stage in the middle of a chain keeps the chain connected, so
+/// `osc -> adsr -> effect` sounds.
 #[test]
 fn test_adsr_midchain_stays_connected() {
     for chain in [

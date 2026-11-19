@@ -54,6 +54,10 @@ pub struct Compiler {
     expanding_patterns: HashSet<DefId>,
     /// Stack of active loop contexts for `break`/`continue` codegen.
     loop_contexts: Vec<LoopContext>,
+    /// The parameters of every `instrument` definition, imported ones too.
+    /// A call to an instrument inside a synth or instrument body passes the
+    /// caller's `@pitch`, `@gate` and `@velocity`, then these by name.
+    instrument_params: HashMap<DefId, Vec<crate::hir::HirParam>>,
 }
 
 /// Location of a variable.
@@ -121,6 +125,7 @@ impl Compiler {
             parent_upvalues: Vec::new(),
             expanding_patterns: HashSet::new(),
             loop_contexts: Vec::new(),
+            instrument_params: HashMap::new(),
         }
     }
 
@@ -153,6 +158,12 @@ impl Compiler {
             let is_native_placeholder = matches!(def.kind, DefKind::Const(HirNode { node: HirExpr::Error, .. }));
             if is_native_placeholder || top_level_ids.contains(id) {
                 self.builtin_names.insert(*id, def.name.clone());
+            }
+        }
+
+        for (id, def) in &program.defs {
+            if let DefKind::Instrument(inst) = &def.kind {
+                self.instrument_params.insert(*id, inst.params.clone());
             }
         }
 
@@ -1140,9 +1151,23 @@ impl Compiler {
                 self.emit_byte(opcode as u8, line);
             }
 
+            HirExpr::Call { callee, args }
+                if self.instrument_call_params(&callee.node).is_some() =>
+            {
+                self.compile_instrument_call(callee, args, line)?;
+            }
+
             HirExpr::Call { callee, args } => {
-                // Compile callee
-                self.compile_expr(&callee.node, callee.span.start.line)?;
+                // A built-in callee is looked up among the built-ins first, so
+                // a section or track with the same name cannot hide it.
+                match &callee.node {
+                    HirExpr::ModRef(name) => {
+                        let idx = self.add_string_constant(name);
+                        self.emit_byte(OpCode::GetNative as u8, line);
+                        self.emit_u16(idx, line);
+                    }
+                    _ => self.compile_expr(&callee.node, callee.span.start.line)?,
+                }
 
                 // Natives read their arguments positionally, so a named
                 // argument has to be moved to the slot its name occupies in the
@@ -2896,6 +2921,75 @@ impl Compiler {
         Ok(())
     }
 
+    /// The parameters of the instrument that `callee` refers to, when the
+    /// call sits in a synth or instrument body that has its own `@pitch`.
+    fn instrument_call_params(&self, callee: &HirExpr) -> Option<Vec<crate::hir::HirParam>> {
+        let HirExpr::Var(id) = callee else {
+            return None;
+        };
+        let params = self.instrument_params.get(id)?;
+        let in_note_body = ["pitch", "gate", "velocity"]
+            .iter()
+            .all(|name| self.ctx_to_local.contains_key(*name));
+        in_note_body.then(|| params.clone())
+    }
+
+    /// Compile `instrument_name(param: value, …)` inside a synth or instrument
+    /// body. The instrument's closure takes `@pitch`, `@gate`, `@velocity` and
+    /// then its own parameters, so the call passes the caller's three note
+    /// inputs, then each parameter: by name, else by position, else its
+    /// default.
+    fn compile_instrument_call(
+        &mut self,
+        callee: &HirNode<HirExpr>,
+        args: &[crate::hir::HirArg],
+        line: u32,
+    ) -> Result<(), CompileError> {
+        let params = self.instrument_call_params(&callee.node).unwrap_or_default();
+        let instrument = match &callee.node {
+            HirExpr::Var(id) => self.builtin_names.get(id).cloned().unwrap_or_default(),
+            _ => String::new(),
+        };
+        for arg in args {
+            if let Some(name) = &arg.name {
+                if !params.iter().any(|p| &p.name == name) {
+                    return Err(CompileError::new(format!(
+                        "Instrument `{instrument}` has no parameter `{name}`."
+                    )));
+                }
+            }
+        }
+        let positional: Vec<_> = args.iter().filter(|a| a.name.is_none()).collect();
+        if positional.len() > params.len() {
+            return Err(CompileError::new(format!(
+                "Instrument `{instrument}` takes {} parameters, but the call passes {}.",
+                params.len(),
+                positional.len()
+            )));
+        }
+
+        self.compile_expr(&callee.node, callee.span.start.line)?;
+        for note_input in ["pitch", "gate", "velocity"] {
+            let slot = self.ctx_to_local[note_input];
+            self.emit_byte(OpCode::GetLocal as u8, line);
+            self.emit_byte(slot as u8, line);
+        }
+        let mut positional = positional.into_iter();
+        for param in &params {
+            let named = args.iter().find(|a| a.name.as_deref() == Some(param.name.as_str()));
+            match named.or_else(|| positional.next()) {
+                Some(arg) => self.compile_expr(&arg.value.node, arg.value.span.start.line)?,
+                None => match &param.default {
+                    Some(default) => self.compile_expr(&default.node, default.span.start.line)?,
+                    None => self.emit_byte(OpCode::None as u8, line),
+                },
+            }
+        }
+        self.emit_byte(OpCode::Call as u8, line);
+        self.emit_byte((3 + params.len()) as u8, line);
+        Ok(())
+    }
+
     /// Compile an instrument definition as a closure.
     fn compile_instrument(
         &mut self,
@@ -2932,7 +3026,8 @@ impl Compiler {
 
         // Add user-defined parameters
         for param in &inst.params {
-            self.add_local(&param.name, None);
+            let slot = self.add_local(&param.name, Some(param.def_id));
+            self.def_slots.insert(param.def_id, VarLocation::Local(slot));
         }
 
         let total_params = 3 + inst.params.len();

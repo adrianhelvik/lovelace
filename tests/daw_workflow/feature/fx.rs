@@ -1450,9 +1450,11 @@ fn reverb_room_size_tail_length() {
 /// the signal passes.  When the LFO is at +1 the cutoff rises to 1400 Hz —
 /// well above 440 Hz, so the signal is strongly attenuated.
 ///
-/// At 3 Hz the LFO completes three cycles per second.  Over 3 seconds we
+/// At 3 Hz the LFO completes three cycles per second.  Over the 2 s note we
 /// collect 0.1 s windows and expect the max-window / min-window RMS ratio to
-/// exceed 3×, proving the LFO is actually driving the filter.
+/// exceed 1.5×, proving the LFO is actually driving the filter.  A static
+/// filter gives about 1×.  The ratio cannot go much above 2.4×, because the
+/// saw's harmonics above 1400 Hz pass the filter at either end of the sweep.
 #[test]
 fn lfo_modulates_hpf_cutoff() {
     let source = r#"
@@ -1460,7 +1462,7 @@ fn lfo_modulates_hpf_cutoff() {
             node my_lfo = lfo(3, "sine")
             out = saw(@pitch) -> hpf_mod(800, my_lfo, 600, 0.0)
         }
-        pattern p = { A4:8 }
+        pattern p = { A4:1 }
         track t { S plays p }
         section sec { t }
         song s { ctx tempo = 120; sec }
@@ -1469,9 +1471,11 @@ fn lfo_modulates_hpf_cutoff() {
     let samples = render(source, 3.0);
     assert_audible_no_clip(&samples, "saw -> hpf_mod with 3 Hz LFO");
 
-    // 0.1 s windows (stereo-interleaved).  Skip the first window (ADSR attack).
+    // 0.1 s windows (stereo-interleaved) while the 2 s note is held. Skip the
+    // first window (ADSR attack).
     let win = (0.1 * SR) as usize * 2;
-    let window_rms: Vec<f32> = samples.chunks(win)
+    let held = (1.9 * SR) as usize * 2;
+    let window_rms: Vec<f32> = samples[..held].chunks(win)
         .filter(|c| c.len() == win)
         .skip(1)
         .map(|c| rms(c))
@@ -1486,8 +1490,8 @@ fn lfo_modulates_hpf_cutoff() {
         "hpf_mod+LFO must produce audible windows; mx={mx:.4} mn={mn:.4}");
     let ratio = mx / mn;
     assert!(
-        ratio > 3.0,
-        "3 Hz LFO sweeping hpf_mod(800±600 Hz) must create ≥3× amplitude variation; \
+        ratio > 1.5,
+        "3 Hz LFO sweeping hpf_mod(800±600 Hz) must create ≥1.5× amplitude variation; \
          max/min={ratio:.2} (max={mx:.4} min={mn:.4})"
     );
 }

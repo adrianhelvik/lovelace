@@ -437,8 +437,8 @@ instrument scary_bass(aggression: 0.0..1.0 = 0.7) {
 **`synth`** defines a concrete instance. Can be a simple chain, instrument instantiation, or graph:
 
 ```lovelace
-// Simple chain
-synth lead = saw -> lpf -> adsr
+// Simple chain (see 6.1.2 for which stages run per note)
+synth lead = saw(@pitch) -> lpf(1200) -> adsr(0.01, 0.2, 0.6, 0.3)
 
 // Instantiation from instrument template
 synth main_bass = scary_bass(aggression: 0.8)
@@ -892,6 +892,58 @@ sequence [0.2, 0.5, 0.8, 0.5] @ 1/4
 synth name = oscillator -> filter -> envelope
 ```
 
+#### 6.1.1 The Envelope Stage
+
+`adsr(attack, decay, sustain, release)` in a synth's chain is that synth's
+amplitude envelope. Times are seconds or durations (`10ms`), and `sustain` is a
+level from 0 to 1. `ar(attack, release)` is the same envelope with no decay and
+full sustain. The binding `amp_env = adsr(...)` in a synth block sets the same
+envelope. A synth has one envelope: two `adsr` stages, or an `adsr` stage and an
+`amp_env` binding, are an error.
+
+The attack rises in a straight line. The decay and the release fall
+exponentially, the shape of an analog envelope, and reach their target at the
+stated time. A release reaches silence at its stated time.
+
+`signal * adsr(...)` places the envelope after the signal, the same as
+`signal -> adsr(...)`.
+
+#### 6.1.2 Per-Note and Summed Stages
+
+A synth's chain is per note up to and including its `adsr` stage. Every note
+runs its own copy of those stages. The stages after the `adsr` process the sum
+of that synth's notes once, and keep running after the notes end, so a reverb
+or delay tail rings out.
+
+When the chain has no `adsr` stage, it is per note up to the first `reverb` or
+`delay` (or `reverb_mod`, `delay_mod`). That stage and everything after it
+process the sum.
+
+```lovelace
+// Per note: saw, lpf, adsr. Summed: reverb.
+synth pad = saw(@pitch) -> lpf(1200, 0.4) -> adsr(0.3, 0.4, 0.6, 1.0) -> reverb(0.6, 0.3, 0.25)
+
+// No adsr stage: per note up to the reverb, which processes the sum.
+synth keys = triangle(@pitch) -> lpf(2000) -> reverb(0.4, 0.3, 0.2) {
+  amp_env = adsr(0.005, 0.5, 0.0, 0.4)
+}
+```
+
+Each track that plays a synth has its own copy of the summed stages. The
+summed stages run once for all notes, so they cannot use a per-note input such
+as `@pitch`, `@velocity` or `@gate`. Using one there is a compile error. Move
+the stage before the `adsr`.
+
+#### 6.1.3 FM
+
+`fm(carrier, modulator, depth_hz)` modulates the carrier oscillator's frequency
+with the modulator by up to `depth_hz`. The carrier must be an oscillator
+(`sine`, `saw`, `square`, `triangle`, `supersaw`) and the modulator a single
+oscillator. A modulator built from `@pitch` follows the played note at the same
+ratio, so `fm(sine(@pitch), sine(@pitch * 2), 300)` keeps its 1:2 ratio on every
+key. A modulator at a fixed frequency (`sine(880hz)`) stays fixed. A chain the
+engine cannot build is an error.
+
 ### 6.2 Graph Form
 
 ```
@@ -933,7 +985,9 @@ instrument name(
 
 ### 6.4 Special References
 
-- `@pitch` - Incoming note pitch
+- `@pitch` - Incoming note pitch, as a frequency. It can be scaled by a number
+  or shifted by a frequency (`@pitch * 2`, `@pitch / 2 + 3hz`), and an
+  oscillator built from it follows every note at that ratio.
 - `@velocity` - Incoming note velocity (0-127 normalized to 0-1)
 - `@gate` - Note on/off state
 - `@duration` - Note duration
