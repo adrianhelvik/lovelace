@@ -14,6 +14,7 @@ mod recording;
 mod recovery;
 mod session;
 mod sound_search;
+mod vocal;
 
 use audio::{AudioEngine, CHANNELS, SAMPLE_RATE};
 use midi_input::MidiListener;
@@ -70,17 +71,19 @@ fn project_extension() -> &'static str {
     PROJECT_EXTENSION
 }
 
-/// Read a WAV's header and return its duration in seconds. Used by the
-/// frontend's 'Load sample…' flow to size the freshly-loaded clip to
-/// match the file's natural length. Returns an error string on bad path
-/// / unsupported format — the frontend silently falls back to the
+/// Decode a WAV or MP3 file and return its duration in seconds. The decoded
+/// audio stays in the cache that `file()` reads, so the render that follows
+/// does not decode it again. Used by the frontend's 'Load sample…' flow to
+/// size the freshly-loaded clip to match the file's natural length. Returns
+/// an error string on bad path / unsupported format — the frontend silently
+/// falls back to the
 /// default clip length on failure.
 #[tauri::command]
-fn read_wav_duration(path: String) -> Result<f64, String> {
-    let sample = lovelace::audio::sample::SampleData::load_wav(std::path::Path::new(&path))
-        .map_err(|e| format!("failed to read WAV: {e}"))?;
+fn read_audio_duration(path: String) -> Result<f64, String> {
+    let sample = lovelace::audio::sample::load_audio_cached(std::path::Path::new(&path))
+        .map_err(|e| format!("failed to read the audio file: {e}"))?;
     if sample.sample_rate == 0 {
-        return Err("WAV has zero sample rate".to_string());
+        return Err("the audio file has a sample rate of zero".to_string());
     }
     Ok(sample.length_samples as f64 / sample.sample_rate as f64)
 }
@@ -92,7 +95,7 @@ fn read_wav_duration(path: String) -> Result<f64, String> {
 /// clip draws a single combined lane. (Serialised to `{left, right}` for the
 /// frontend.)
 #[derive(Serialize)]
-struct WavPeaks {
+struct AudioPeaks {
     left: Vec<f32>,
     right: Option<Vec<f32>>,
 }
@@ -123,12 +126,12 @@ fn channel_peaks(buffer: &[f32], frames: usize, channels: usize, c: usize, n: us
 /// Used by the DAW's arrangement to render a waveform thumbnail on sample
 /// clips. `buckets` is clamped to [16, 1024] to bound cost.
 #[tauri::command]
-fn read_wav_peaks(path: String, buckets: u32) -> Result<WavPeaks, String> {
-    let sample = lovelace::audio::sample::SampleData::load_wav(std::path::Path::new(&path))
-        .map_err(|e| format!("failed to read WAV: {e}"))?;
+fn read_audio_peaks(path: String, buckets: u32) -> Result<AudioPeaks, String> {
+    let sample = lovelace::audio::sample::load_audio_cached(std::path::Path::new(&path))
+        .map_err(|e| format!("failed to read the audio file: {e}"))?;
     let n = (buckets.clamp(16, 1024)) as usize;
     if sample.length_samples == 0 || sample.buffer.is_empty() {
-        return Ok(WavPeaks { left: vec![0.0; n], right: None });
+        return Ok(AudioPeaks { left: vec![0.0; n], right: None });
     }
     let channels = sample.channels.max(1) as usize;
     let frames = sample.length_samples;
@@ -141,7 +144,7 @@ fn read_wav_peaks(path: String, buckets: u32) -> Result<WavPeaks, String> {
     } else {
         None
     };
-    Ok(WavPeaks { left, right })
+    Ok(AudioPeaks { left, right })
 }
 
 /// Play the session from the current playhead, mixed live from stems.
@@ -152,19 +155,37 @@ fn read_wav_peaks(path: String, buckets: u32) -> Result<WavPeaks, String> {
 /// the mix program are cached by their `.lace` text: Play after a mixer-only
 /// edit renders nothing, and an edit to one track re-renders only that track.
 /// Playback starts as soon as every stem has rendered past the playhead.
+///
+/// Reserve the command number of a start that renders first: a Play or an
+/// audition. This command is not `async`, so Tauri runs it when its message
+/// arrives, in order with the other commands that are not `async`. An `async`
+/// command only starts when the runtime polls its task, so it could take its
+/// number after a Stop sent behind it.
+#[tauri::command]
+fn transport_reserve(engine: State<'_, AudioEngine>) -> Result<u64, String> {
+    engine.number()
+}
+
+/// Play the session with the number `serial` from `transport_reserve`, and
+/// reply with it. A Stop or a Pause sent after the reserve has a higher
+/// number, and the start then does not play. `only_if_playing` marks a
+/// re-render of the playing song, which does not start a song that stopped.
 #[tauri::command]
 async fn transport_play(
     mut session: Session,
     metronome: bool,
+    serial: u64,
+    only_if_playing: Option<bool>,
     app: AppHandle,
-) -> Result<(), String> {
+) -> Result<u64, String> {
     apply_plugin_imports(&mut session);
     tauri::async_runtime::spawn_blocking(move || {
         let engine = app.state::<AudioEngine>();
-        engine.play_song(&session, metronome, false, report_render_error(&app))
+        engine.play_song(&session, metronome, report_render_error(&app), serial, only_if_playing.unwrap_or(false))
     })
     .await
-    .map_err(|e| format!("play: {e}"))?
+    .map_err(|e| format!("play: {e}"))??;
+    Ok(serial)
 }
 
 /// A stem that fails to compile is reported here and plays as silence.
@@ -190,7 +211,7 @@ async fn transport_swap(
     apply_plugin_imports(&mut session);
     tauri::async_runtime::spawn_blocking(move || {
         let engine = app.state::<AudioEngine>();
-        engine.play_song(&session, metronome, true, report_render_error(&app))
+        engine.swap_song(&session, metronome, report_render_error(&app))
     })
     .await
     .map_err(|e| format!("swap: {e}"))?
@@ -205,18 +226,19 @@ fn transport_set_mix(mix: mixdown::MixView, engine: State<'_, AudioEngine>) -> R
 
 /// Resume paused playback without re-rendering. The frontend calls this only
 /// when the session and metronome setting are unchanged since the last render.
+/// Like every transport command below, it replies with its command number.
 #[tauri::command]
-fn transport_resume(engine: State<'_, AudioEngine>) -> Result<(), String> {
+fn transport_resume(engine: State<'_, AudioEngine>) -> Result<u64, String> {
     engine.resume()
 }
 
 #[tauri::command]
-fn transport_pause(engine: State<'_, AudioEngine>) -> Result<(), String> {
+fn transport_pause(engine: State<'_, AudioEngine>) -> Result<u64, String> {
     engine.pause()
 }
 
 #[tauri::command]
-fn transport_stop(engine: State<'_, AudioEngine>) -> Result<(), String> {
+fn transport_stop(engine: State<'_, AudioEngine>) -> Result<u64, String> {
     engine.stop()
 }
 
@@ -225,7 +247,7 @@ fn transport_stop(engine: State<'_, AudioEngine>) -> Result<(), String> {
 /// `transport_play` resumes from it). Rounds to a whole sample frame so the
 /// L/R channels stay aligned.
 #[tauri::command]
-fn transport_seek(beat: f64, bpm: f64, engine: State<'_, AudioEngine>) -> Result<(), String> {
+fn transport_seek(beat: f64, bpm: f64, engine: State<'_, AudioEngine>) -> Result<u64, String> {
     let frames_per_beat = if bpm > 0.0 {
         SAMPLE_RATE as f64 * 60.0 / bpm
     } else {
@@ -468,8 +490,9 @@ async fn evaluate_lace_source(
 /// Eurovision-length song with deep effect chains takes several seconds even
 /// in release mode). `duration_seconds` is treated as a floor; the underlying
 /// renderer extends playback to cover the full scheduled song tail.
+/// `serial` is the number from `transport_reserve`, as for a Play.
 #[tauri::command]
-async fn audition_lace(path: String, engine: State<'_, AudioEngine>) -> Result<(), String> {
+async fn audition_lace(path: String, serial: u64, engine: State<'_, AudioEngine>) -> Result<(), String> {
     let cfg = lovelace::RenderConfig {
         sample_rate: SAMPLE_RATE as f64,
         duration_seconds: 3.0,
@@ -481,7 +504,7 @@ async fn audition_lace(path: String, engine: State<'_, AudioEngine>) -> Result<(
     })
     .await
     .map_err(|e| format!("audition join: {e}"))??;
-    engine.load_and_play(samples, SAMPLE_RATE, CHANNELS)
+    engine.load_and_play(samples, SAMPLE_RATE, CHANNELS, serial)
 }
 
 /// Render the session to a WAV file through the mixer, as playback hears it.
@@ -783,8 +806,9 @@ pub fn run() {
             save_project,
             open_project,
             project_extension,
-            read_wav_duration,
-            read_wav_peaks,
+            read_audio_duration,
+            read_audio_peaks,
+            transport_reserve,
             transport_play,
             transport_swap,
             transport_set_mix,
@@ -820,6 +844,7 @@ pub fn run() {
             list_midi_inputs,
             start_midi_input,
             stop_midi_input,
+            vocal::vocal_view,
             plugins::list_plugins,
             recents::recents_get,
             recents::recents_push,
@@ -936,7 +961,7 @@ mod tests {
     }
 
     #[test]
-    fn read_wav_peaks_tracks_the_envelope() {
+    fn read_audio_peaks_tracks_the_envelope() {
         let sr = 44100u32;
         let half = sr as usize; // 1s loud + 1s silent
         let mut data: Vec<u8> = Vec::with_capacity((half * 2) * 2);
@@ -968,7 +993,7 @@ mod tests {
 
         let path = std::env::temp_dir().join(format!("lovelace_peaks_{}.wav", std::process::id()));
         std::fs::write(&path, &bytes).unwrap();
-        let peaks = read_wav_peaks(path.to_string_lossy().to_string(), 64).expect("peaks");
+        let peaks = read_audio_peaks(path.to_string_lossy().to_string(), 64).expect("peaks");
         let _ = std::fs::remove_file(&path);
 
         // Mono source: only the combined (`left`) lane, no separate right.
@@ -988,7 +1013,7 @@ mod tests {
     /// the right must produce a loud `left` lane and a ~0 `right` lane. A combined
     /// max would hide this separation, so the dual-lane display depends on it.
     #[test]
-    fn read_wav_peaks_separates_stereo_channels() {
+    fn read_audio_peaks_separates_stereo_channels() {
         let sr = 44100u32;
         let frames = sr as usize; // 1s
         // Interleaved L/R: left channel loud (220Hz sine), right channel silent.
@@ -1020,7 +1045,7 @@ mod tests {
         let path = std::env::temp_dir()
             .join(format!("lovelace_peaks_stereo_{}.wav", std::process::id()));
         std::fs::write(&path, &bytes).unwrap();
-        let peaks = read_wav_peaks(path.to_string_lossy().to_string(), 64).expect("peaks");
+        let peaks = read_audio_peaks(path.to_string_lossy().to_string(), 64).expect("peaks");
         let _ = std::fs::remove_file(&path);
 
         let right = peaks.right.expect("stereo source must have a right lane");

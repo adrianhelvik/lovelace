@@ -9,6 +9,7 @@ const paths: Record<string, string> = {
   constant: "M3 12h18",
   pulse: "M2 17V7h5v10h5V7h5v10h5", rise: "M3 19c10 0 8-14 18-14", fall: "M3 5c10 0 8 14 18 14",
   mixer: "M6 3v18M12 3v18M18 3v18M3 8h6M9 16h6M15 10h6", search: "M10 3a7 7 0 1 0 0 14 7 7 0 0 0 0-14Zm5 12 6 6",
+  zoomIn: "M10 3a7 7 0 1 0 0 14 7 7 0 0 0 0-14Zm5 12 6 6M7 10h6M10 7v6", zoomOut: "M10 3a7 7 0 1 0 0 14 7 7 0 0 0 0-14Zm5 12 6 6M7 10h6",
   more: "M5 11v2M12 11v2M19 11v2", close: "m6 6 12 12M6 18 18 6", effects: "m13 2-9 12h7l-1 8 10-13h-7Z",
   pattern: "M3 5h7v4H3ZM14 5h7v4h-7ZM3 15h7v4H3ZM14 15h7v4h-7Z", grip: "M8 5v1M8 11v1M8 17v1M16 5v1M16 11v1M16 17v1",
   chevronLeft: "m14 5-7 7 7 7", chevronRight: "m10 5 7 7-7 7", chevronUp: "m5 14 7-7 7 7", chevronDown: "m5 10 7 7 7-7", grid: "M3 3h18v18H3ZM3 9h18M3 15h18M9 3v18M15 3v18",

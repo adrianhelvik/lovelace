@@ -28,6 +28,9 @@ export interface TrackPreview {
   setBend(semitones: number): void;
   /** Release every sounding voice while preserving the prepared graph. */
   stopAll(): void;
+  /** Release every sounding voice and drop a preparation still in flight, so
+   * a late graph never starts to sound. The next `setTrack` prepares again. */
+  cancel(): void;
   /** Release voices and retire this client's native graph. */
   dispose(): void;
 }
@@ -245,6 +248,25 @@ export function createTrackPreview(invokeImpl: Invoke = tauriInvoke): TrackPrevi
       if (!disposed && readyGeneration === generation) {
         send("preview_stop_all", { clientId, generation });
       }
+    },
+
+    cancel() {
+      if (disposed) return;
+      sounding.clear();
+      if (readyGeneration === generation) {
+        if (generation > 0) send("preview_stop_all", { clientId, generation });
+        return;
+      }
+      // The engine retires a prepared graph whose generation is older than
+      // the newest one requested for this client.
+      if (prepareTimer !== undefined) clearTimeout(prepareTimer);
+      prepareTimer = undefined;
+      const cancelled = ++generation;
+      currentKey = "";
+      resolveCurrentReady?.(false);
+      resolveCurrentReady = undefined;
+      currentReady = Promise.resolve(false);
+      send("preview_prepare_requested", { clientId, generation: cancelled });
     },
 
     dispose() {

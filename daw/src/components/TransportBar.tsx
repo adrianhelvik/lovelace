@@ -36,7 +36,9 @@ const TIME_SIGS: Array<[number, number]> = [
 ];
 
 interface Props {
-  playbackTargetKind?: "phrase" | "song";
+  /** What Space acts on: the target song or phrase, or a clip that plays by
+   *  itself. */
+  playbackTargetKind?: "phrase" | "song" | "clip";
   playbackTargetName?: string;
   phraseTargetAvailable?: boolean;
   onChoosePlaybackTarget?: (kind: "phrase" | "song") => void;
@@ -291,7 +293,7 @@ export default function TransportBar(props: Props): JSX.Element {
           <button class="icon-button toggle !h-7 !w-7" aria-label="Target song playback" aria-pressed={props.playbackTargetKind === "song"} title="Play the song with Space" onClick={() => props.onChoosePlaybackTarget?.("song")}><UiIcon name="song" size={14} /></button>
           <button class="icon-button toggle !h-7 !w-7" disabled={!props.phraseTargetAvailable} aria-label="Target phrase playback" aria-pressed={props.playbackTargetKind === "phrase"} title="Play the selected phrase with Space" onClick={() => props.onChoosePlaybackTarget?.("phrase")}><UiIcon name="notes" size={14} /></button>
           <span class="max-w-24 sm:max-w-36 truncate pr-2 text-[10px] text-(--color-text-muted)" title={props.playbackTargetName}>
-            <span class="text-(--color-text-dim)">{props.playbackTargetKind === "phrase" ? "Phrase" : "Song"} · </span>{props.playbackTargetName}
+            <span class="text-(--color-text-dim)">{props.playbackTargetKind === "phrase" ? "Phrase" : props.playbackTargetKind === "clip" ? "Clip" : "Song"} · </span>{props.playbackTargetName}
           </span>
         </div>
       </Show>
@@ -568,8 +570,8 @@ export default function TransportBar(props: Props): JSX.Element {
           <span class="mx-0.5 text-(--color-text-muted) max-[760px]:hidden">/</span>
           <span
             class="max-[760px]:hidden text-(--color-text-muted)"
-            aria-label={props.playbackTargetKind === "phrase" ? "Phrase length" : "Song length"}
-            title={props.playbackTargetKind === "phrase" ? "Phrase length" : "Song length"}
+            aria-label={props.playbackTargetKind === "phrase" ? "Phrase length" : props.playbackTargetKind === "clip" ? "Clip length" : "Song length"}
+            title={props.playbackTargetKind === "phrase" ? "Phrase length" : props.playbackTargetKind === "clip" ? "Clip length" : "Song length"}
           >
             {formatBarsAndBeats(props.totalBeats, props.beatsPerBar)}
           </span>

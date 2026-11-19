@@ -113,6 +113,21 @@ describe("connectMenuBar", () => {
     return { h, invoke, listeners, ready };
   }
 
+  it("leaves no listener behind when the backend refuses one of its menu events", async () => {
+    const listeners = new Map<string, (event: { payload: string }) => void>();
+    const invoke = vi.fn(async () => undefined);
+    const listen = vi.fn(async (name: string, fn: (event: { payload: string }) => void) => {
+      if (name === "menu://open-recent") throw new Error("no such event");
+      listeners.set(name, fn);
+      return () => listeners.delete(name);
+    });
+    await expect(connectMenuBar(handlers(), { invoke, listen })).rejects.toThrow("no such event");
+    expect([...listeners.keys()]).toEqual([]);
+    document.body.innerHTML = '<input id="a">';
+    (document.getElementById("a") as HTMLInputElement).focus();
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
   it("tells the menu when a text field gets or loses focus, once per change", async () => {
     const { invoke, ready } = connect();
     const disconnect = await ready;

@@ -331,12 +331,12 @@ export default function TrackHeader(props: Props): JSX.Element {
       !multi && menuItem(
         isSampleInstrument() ? "Replace sample…" : "Load sample…",
         () => props.onLoadSample(),
-        { hint: isSampleInstrument() ? (sampleFilename() ?? "WAV") : "WAV" },
+        { hint: isSampleInstrument() ? (sampleFilename() ?? "WAV, MP3") : "WAV, MP3" },
       ),
       !multi && menuItem(
         "Add audio clip…",
         () => props.onAddAudioClip(),
-        addClipBlocked ? { disabled: true, hint: addClipBlocked } : { hint: "WAV → timeline" },
+        addClipBlocked ? { disabled: true, hint: addClipBlocked } : { hint: "WAV, MP3 → timeline" },
       ),
       !multi && menuItem(
         props.recordArmed ? "Disarm recording" : "Arm for recording",

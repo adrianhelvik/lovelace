@@ -4909,7 +4909,7 @@ mod tests {
         // placed at a bar. Here we assert that Session emits and RENDERS to
         // real audio at the clip's position (silent before, sounding from it).
         // The only parts not exercised are the OS file dialog and the on-screen
-        // waveform draw — both verified separately (read_wav_peaks test + live
+        // waveform draw — both verified separately (read_audio_peaks test + live
         // menu check).
         let dir = std::env::temp_dir().join(format!("lovelace_gesture_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();

@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 
 import type { AutoPoint, EffectSpec, Note, ProjectDocument, Session } from "./types";
-import type { WavPeaks } from "./types";
+import type { AudioPeaks } from "./types";
 
 let cachedExtension: string | null = null;
 
@@ -203,7 +203,9 @@ export async function openProject(): Promise<OpenResult | null> {
 /** Render a `.lace` file end-to-end and play it through the DAW's audio
  *  engine. The current Session is untouched. Throws on render error. */
 export async function auditionLace(path: string): Promise<void> {
-  await invoke("audition_lace", { path });
+  // Its start comes after a render, so it needs a number reserved now.
+  const serial = await invoke<number>("transport_reserve");
+  await invoke("audition_lace", { path, serial });
 }
 
 /** A file name for a save dialog: `name` with the extension `ext`. A saved
@@ -255,40 +257,53 @@ export async function bounceToWav(
   return { path };
 }
 
-/** Open the file dialog for picking a sample (.wav) to use as an instrument.
- *  Returns the absolute path, or `null` if the dialog was cancelled. */
-export async function pickSampleFile(): Promise<string | null> {
-  const result = await openDialog({
-    multiple: false,
-    directory: false,
-    filters: [{ name: "WAV Audio", extensions: ["wav"] }],
-  });
+/** The file types the load dialogs for samples and audio clips offer. */
+export const AUDIO_FILE_FILTERS = [{ name: "Audio", extensions: ["wav", "mp3"] }];
+/** A wavetable is read as single-cycle frames, which an MP3 encoder's padding
+ *  would shift, so its dialog offers WAV only. */
+export const WAVETABLE_FILE_FILTERS = [{ name: "WAV Audio", extensions: ["wav"] }];
+
+async function pickOneFile(filters: { name: string; extensions: string[] }[]): Promise<string | null> {
+  const result = await openDialog({ multiple: false, directory: false, filters });
   if (!result || typeof result !== "string") return null;
   return result;
 }
 
-/** Read the WAV header at `path` and return its duration in seconds.
- *  Returns `null` on any error (bad path, unsupported format) — callers
+/** Open the file dialog for picking a WAV or MP3 file to use as a sample or
+ *  an audio clip. Returns the absolute path, or `null` if the dialog was
+ *  cancelled. */
+export function pickSampleFile(): Promise<string | null> {
+  return pickOneFile(AUDIO_FILE_FILTERS);
+}
+
+/** Open the file dialog for picking a WAV file to use as a wavetable. Returns
+ *  the absolute path, or `null` if the dialog was cancelled. */
+export function pickWavetableFile(): Promise<string | null> {
+  return pickOneFile(WAVETABLE_FILE_FILTERS);
+}
+
+/** Read the audio file (WAV or MP3) at `path` and return its duration in
+ *  seconds. Returns `null` on any error (bad path, unsupported format) — callers
  *  should treat that as "duration unknown" rather than re-throwing. */
-export async function readWavDuration(path: string): Promise<number | null> {
+export async function readAudioDuration(path: string): Promise<number | null> {
   try {
-    return await invoke<number>("read_wav_duration", { path });
+    return await invoke<number>("read_audio_duration", { path });
   } catch (_) {
     return null;
   }
 }
 
-/** Read a WAV's peak envelope at `path`, downsampled to `buckets` points.
+/** Read the peak envelope of the audio file (WAV or MP3) at `path`, downsampled to `buckets` points.
  *  Each value is the per-bucket absolute-max amplitude, clamped to [0, 1].
  *  Returns separate L/R lanes for a stereo source (`right` is set) and a single
  *  lane for mono (`right` is `null`). Returns `null` on any error (callers fall
  *  back to no waveform). */
-export async function readWavPeaks(
+export async function readAudioPeaks(
   path: string,
   buckets: number,
-): Promise<WavPeaks | null> {
+): Promise<AudioPeaks | null> {
   try {
-    return await invoke<WavPeaks>("read_wav_peaks", { path, buckets });
+    return await invoke<AudioPeaks>("read_audio_peaks", { path, buckets });
   } catch (_) {
     return null;
   }

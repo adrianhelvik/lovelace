@@ -250,7 +250,16 @@ export interface PhraseContentPatch {
   name?: string;
 }
 
-/** Update phrase authority and every denormalised placement cache atomically. */
+/** True when a note edit would put notes into something that holds audio: the
+ *  clip or its phrase before the edit, or the clip after it. Audio plays a
+ *  file, so a note there cannot sound and the edit is refused. */
+export function refusesNoteEdit(next: Pick<Clip, "notes" | "audio">, previous?: Pick<Clip, "audio"> | null, phrase?: Pick<Pattern, "audio"> | null): boolean {
+  return next.notes.length > 0 && (next.audio != null || previous?.audio != null || phrase?.audio != null);
+}
+
+/** Update phrase authority and every denormalised placement cache atomically.
+ *  A patch that gives notes to a phrase that holds audio is refused, and the
+ *  session comes back unchanged. */
 export function updatePhraseContent(
   session: Session,
   phraseId: number,
@@ -259,6 +268,7 @@ export function updatePhraseContent(
   const original = session.patterns?.find(({ id }) => id === phraseId);
   if (!original) return session;
   const hasAudio = Object.prototype.hasOwnProperty.call(patch, "audio");
+  if (patch.notes && refusesNoteEdit({ notes: patch.notes, audio: hasAudio ? patch.audio : original.audio }, original)) return session;
   const hasName = Object.prototype.hasOwnProperty.call(patch, "name");
   const patterns = session.patterns!.map((phrase) => phrase.id === phraseId ? {
     ...phrase,

@@ -108,14 +108,27 @@ export async function connectMenuBar(
   document.addEventListener("focusout", onFocusOut);
   window.addEventListener("keydown", onKeyDown, true);
 
-  const unlisten = await Promise.all([
+  const registrations = [
     bridge.listen("menu://action", (event) => runMenuAction(event.payload, handlers)),
     bridge.listen("menu://open-recent", (event) => handlers.openRecent(event.payload)),
-  ]);
-  return () => {
+  ];
+  const removePage = () => {
     document.removeEventListener("focusin", onFocusIn);
     document.removeEventListener("focusout", onFocusOut);
     window.removeEventListener("keydown", onKeyDown, true);
+  };
+  const settled = await Promise.allSettled(registrations);
+  const unlisten = settled.flatMap((result) => result.status === "fulfilled" ? [result.value] : []);
+  const refused = settled.find((result) => result.status === "rejected");
+  // When the backend refuses one menu event, the menu does not work, so every
+  // listener goes, the registered ones included.
+  if (refused) {
+    removePage();
+    unlisten.forEach((stop) => stop());
+    throw refused.reason;
+  }
+  return () => {
+    removePage();
     unlisten.forEach((stop) => stop());
   };
 }

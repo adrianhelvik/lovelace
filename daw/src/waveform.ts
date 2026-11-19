@@ -1,4 +1,4 @@
-import type { WavPeaks } from "./types";
+import type { AudioPeaks } from "./types";
 
 /** A window into a peak envelope: the fraction [start, end] (both 0..1) of the
  *  source the clip retains. */
@@ -22,7 +22,7 @@ export function sliceLane(peaks: number[], window?: PeakWindow): number[] {
 /** Slice both lanes of a stereo (or mono) peak envelope to the same retained
  *  window, so the L and R lanes stay aligned for a trimmed clip. `right` stays
  *  `null` for a mono source. */
-export function sliceWindow(peaks: WavPeaks, window?: PeakWindow): WavPeaks {
+export function sliceWindow(peaks: AudioPeaks, window?: PeakWindow): AudioPeaks {
   return {
     left: sliceLane(peaks.left, window),
     right: peaks.right ? sliceLane(peaks.right, window) : null,

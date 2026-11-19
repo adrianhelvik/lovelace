@@ -1,5 +1,5 @@
 import { For, Show, createMemo, createSignal, type JSX } from "solid-js";
-import type { Clip as ClipModel, WavPeaks } from "../types";
+import type { Clip as ClipModel, AudioPeaks } from "../types";
 import { MIN_CLIP_BARS } from "../snap";
 import { isCopyDrag, isMacPlatform, resizedClipLength, trimmedClipStart } from "../clipDrag";
 import { PRESET_NAME_MIME } from "../presets";
@@ -94,7 +94,7 @@ interface Props {
    *  display). A stereo source (`right` set) draws two mirrored lanes (L on
    *  top, R on bottom); mono draws a single combined lane. Length doesn't
    *  have to match anything — it's stretched to fit the clip width. */
-  samplePeaks?: WavPeaks;
+  samplePeaks?: AudioPeaks;
   /** For a trimmed audio clip, the fraction [start, end] (0..1) of the source
    *  waveform the clip retains. When set, only that slice of `samplePeaks` is
    *  drawn (stretched to fill the clip), so a trimmed clip shows just its kept
@@ -262,7 +262,7 @@ export default function Clip(props: Props): JSX.Element {
   // The peaks actually drawn: the whole source envelope, or — for a trimmed
   // audio clip — just the retained [start, end] slice, stretched to fill. Both
   // lanes slice identically so a stereo clip stays L/R-aligned.
-  const windowPeaks = createMemo<WavPeaks>(() => {
+  const windowPeaks = createMemo<AudioPeaks>(() => {
     const peaks = props.samplePeaks;
     if (!peaks || peaks.left.length === 0) return peaks ?? { left: [], right: null };
     return sliceWindow(peaks, props.sampleWindow);

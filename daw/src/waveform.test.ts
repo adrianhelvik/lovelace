@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { sliceLane, sliceWindow } from "./waveform";
-import type { WavPeaks } from "./types";
+import type { AudioPeaks } from "./types";
 
 describe("sliceLane", () => {
   const lane = [0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9];
@@ -31,7 +31,7 @@ describe("sliceLane", () => {
 
 describe("sliceWindow", () => {
   it("slices both lanes identically so stereo stays L/R-aligned", () => {
-    const peaks: WavPeaks = {
+    const peaks: AudioPeaks = {
       left: [0, 0.2, 0.4, 0.6, 0.8],
       right: [1, 0.8, 0.6, 0.4, 0.2],
     };
@@ -44,13 +44,13 @@ describe("sliceWindow", () => {
   });
 
   it("keeps right null for a mono source", () => {
-    const peaks: WavPeaks = { left: [0, 0.5, 1], right: null };
+    const peaks: AudioPeaks = { left: [0, 0.5, 1], right: null };
     const out = sliceWindow(peaks, { start: 0, end: 0.7 });
     expect(out.right).toBeNull();
   });
 
   it("returns whole lanes when no window is given", () => {
-    const peaks: WavPeaks = { left: [0, 1], right: [1, 0] };
+    const peaks: AudioPeaks = { left: [0, 1], right: [1, 0] };
     expect(sliceWindow(peaks)).toEqual(peaks);
   });
 });

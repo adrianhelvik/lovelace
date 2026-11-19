@@ -961,14 +961,14 @@ impl<'a> Importer<'a> {
             // real-second, so `length_bars = (end - start) / seconds_per_bar`.
             // This is how an edge-trim (which writes a `trim(...)` window) round-
             // trips its length. A whole-take clip (no `trim` window) instead reads
-            // the WAV header's duration directly so it imports at its natural
+            // the duration of the audio file directly so it imports at its natural
             // length; if the file can't be read it falls back to 1 bar.
             let seconds_per_bar = (60.0 / bpm) * beats_per_bar;
             let length_bars = match trim_window_secs(&src) {
                 Some((ts, te)) if te > ts => ((te - ts) / seconds_per_bar).max(0.0625),
                 _ => match self
                     .sample_file_path(&src)
-                    .and_then(|p| wav_duration_secs(&p))
+                    .and_then(|p| audio_duration_secs(&p))
                 {
                     Some(dur) if dur > 0.0 && seconds_per_bar > 0.0 => {
                         (dur / seconds_per_bar).max(0.0625)
@@ -2369,11 +2369,11 @@ fn file_path_arg(expr: &str) -> Option<String> {
     }
 }
 
-/// Read a WAV file's duration in seconds from its header. `None` on any read /
-/// format error (a missing file, a non-WAV, a zero sample rate) so the caller
-/// can fall back gracefully.
-fn wav_duration_secs(path: &Path) -> Option<f64> {
-    let sample = lovelace::audio::sample::SampleData::load_wav(path).ok()?;
+/// The duration of a WAV or MP3 file in seconds. `None` on any read or format
+/// error (a missing file, a file that is neither, a zero sample rate), so the
+/// caller can fall back gracefully.
+fn audio_duration_secs(path: &Path) -> Option<f64> {
+    let sample = lovelace::audio::sample::load_audio_cached(path).ok()?;
     if sample.sample_rate == 0 {
         return None;
     }

@@ -11,7 +11,7 @@ export interface SongNavigationDependencies {
   stopTransport: () => Promise<void>;
   invalidateRender: () => void;
   clearScopedUi: () => void;
-  restoreLoop: (session: Session) => Promise<void>;
+  restoreLoop: (session: Session) => void | Promise<void>;
 }
 
 export interface SongNavigationController {

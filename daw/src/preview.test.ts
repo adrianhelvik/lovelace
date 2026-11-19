@@ -222,3 +222,34 @@ describe("preview error messages", () => {
     expect(previewErrorMessage(new Error("boom"), undefined)).toBe("Couldn't play this sound.");
   });
 });
+
+describe("cancelling a preparation", () => {
+  it("keeps a preparation that finishes after cancel out of the engine", async () => {
+    const fake = deferredInvoker();
+    const preview = createTrackPreview(fake.invoke);
+    const ready = preview.setTrack(session, 5, "phrase");
+    const pending = fake.calls.find((call) => call.command === "preview_prepare")!.args!;
+    preview.cancel();
+    fake.prepareResolvers[0]!();
+    await flushPromises();
+    await expect(ready).resolves.toBe(false);
+    // The engine plays a prepared graph only while no newer generation was
+    // requested for its client.
+    expect(fake.calls.some((call) => call.command === "preview_prepare_requested"
+      && call.args!.clientId === pending.clientId
+      && (call.args!.generation as number) > (pending.generation as number))).toBe(true);
+    preview.dispose();
+  });
+
+  it("prepares the same phrase again after cancel", async () => {
+    vi.useFakeTimers();
+    const fake = deferredInvoker();
+    const preview = createTrackPreview(fake.invoke);
+    void preview.setTrack(session, 5, "notes");
+    preview.cancel();
+    void preview.setTrack(session, 5, "notes");
+    vi.advanceTimersByTime(50);
+    expect(fake.calls.filter((call) => call.command === "preview_prepare")).toHaveLength(2);
+    vi.useRealTimers();
+  });
+});

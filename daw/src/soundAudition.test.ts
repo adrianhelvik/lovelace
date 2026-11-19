@@ -11,6 +11,7 @@ function setup() {
     setSounding: vi.fn(),
     setBend: vi.fn(),
     stopAll: vi.fn(),
+    cancel: vi.fn(),
     dispose: vi.fn(),
   };
   let request: SoundAuditionRequest | null = {

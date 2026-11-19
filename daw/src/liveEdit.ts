@@ -1,8 +1,10 @@
 // Live-edit-while-looping plumbing (DAW sprint 581).
 //
-// Two small, framework-free helpers so the tricky bits — trailing-edge debounce
+// Small, framework-free helpers so the tricky bits — trailing-edge debounce
 // and drop-stale render scheduling — are unit-testable in isolation from Solid
 // and Tauri.
+
+import type { Session } from "./types";
 
 /** A trailing-edge debouncer: `trigger()` (re)starts the timer; `fn` fires once
  *  `delayMs` has elapsed with no further trigger. `cancel()` disarms it. */
@@ -78,4 +80,19 @@ export function createSwapScheduler(
     isRunning: () => running,
     latestGen: () => latest,
   };
+}
+
+/** True when the song in `b` renders the same as in `a`. Only the phrases
+ *  that a clip of the song uses count, so an edit to a loose idea does not
+ *  re-render the song. Edits replace the objects they change, so the check
+ *  compares by identity. */
+export function sameSongRender(a: Session | null, b: Session | null): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  const keys = new Set([...Object.keys(a), ...Object.keys(b)] as (keyof Session)[]);
+  for (const key of keys) if (key !== "patterns" && a[key] !== b[key]) return false;
+  const used = new Set(b.tracks.flatMap((track) => track.clips.map((clip) => clip.pattern_id)));
+  const before = new Map((a.patterns ?? []).map((phrase) => [phrase.id, phrase]));
+  return (b.patterns ?? []).every((phrase) => !used.has(phrase.id) || before.get(phrase.id) === phrase)
+    && [...used].every((id) => id == null || (b.patterns ?? []).some((phrase) => phrase.id === id));
 }

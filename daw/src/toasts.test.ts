@@ -33,6 +33,12 @@ describe("toasts", () => {
     expect(toastList().map((toast) => toast.message)).toEqual(["Saved.", "Exported song.wav."]);
   });
 
+  it("shows the same message of another kind as its own toast", () => {
+    showToast("One.", "info");
+    showToast("One.", "warn");
+    expect(toastList().map((toast) => `${toast.kind} ${toast.message}`)).toEqual(["info One.", "warn One."]);
+  });
+
   it("keeps an error longer than an info toast", () => {
     showToast("Saved.", "info");
     showToast("Couldn't save the project.", "error");

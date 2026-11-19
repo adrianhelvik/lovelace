@@ -165,10 +165,10 @@ export function importParsedSession(project: ProjectDocument, imported: Session,
   return valid(result);
 }
 
-/** Create a true audio phrase from a WAV duration. Canvas scope also creates an occurrence. */
-export function importWav(project: ProjectDocument, path: string, durationSeconds: number, destination: FileImportDestination): ProjectDocument {
+/** Create a true audio phrase from the length of an audio file. Canvas scope also creates an occurrence. */
+export function importAudio(project: ProjectDocument, path: string, durationSeconds: number, destination: FileImportDestination): ProjectDocument {
   assertDestination(destination);
-  if (!Number.isFinite(durationSeconds) || !(durationSeconds > 0)) throw new Error("WAV duration must be positive.");
+  if (!Number.isFinite(durationSeconds) || !(durationSeconds > 0)) throw new Error("The audio file has no length.");
   const base = destination.kind === "canvas" ? withLegacyLoosePlacements(project) : project;
   const song = destination.kind === "canvas" ? undefined : base.songs.find(({ id }) => id === destination.songId);
   if (destination.kind !== "canvas" && !song) throw new Error(`Song ${destination.songId} no longer exists.`);

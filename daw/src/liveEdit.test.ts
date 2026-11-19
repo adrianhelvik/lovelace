@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { createDebouncer, createSwapScheduler } from "./liveEdit";
+import { createDebouncer, createSwapScheduler, sameSongRender } from "./liveEdit";
+import type { Session } from "./types";
 
 describe("createDebouncer", () => {
   beforeEach(() => vi.useFakeTimers());
@@ -107,5 +108,29 @@ describe("createSwapScheduler", () => {
     s.schedule();
     await vi.waitFor(() => expect(s.isRunning()).toBe(false));
     expect(maxActive).toBe(1);
+  });
+});
+
+describe("sameSongRender", () => {
+  const phrase = (id: number, notes: number) => ({ id, length_beats: 4, notes: Array.from({ length: notes }, (_, i) => ({ pitch: 60 + i, start_beats: i, length_beats: 1, velocity: 100 })) });
+  const song = (patterns: ReturnType<typeof phrase>[], tracks = [{ id: 1, name: "Keys", clips: [{ id: 1, start_bars: 0, length_bars: 1, notes: [], pattern_id: 1 }] }]) =>
+    ({ bpm: 120, time_signature: [4, 4], instruments: [], tracks, patterns }) as unknown as Session;
+
+  it("ignores an edit to an idea that no clip of the song uses", () => {
+    const used = phrase(1, 1);
+    const before = song([used, phrase(2, 1)]);
+    expect(sameSongRender(before, { ...before, patterns: [used, phrase(2, 3)] })).toBe(true);
+  });
+
+  it("counts an edit to a phrase that a clip of the song uses", () => {
+    const loose = phrase(2, 1);
+    const before = song([phrase(1, 1), loose]);
+    expect(sameSongRender(before, { ...before, patterns: [phrase(1, 2), loose] })).toBe(false);
+  });
+
+  it("counts every other change to the song", () => {
+    const before = song([phrase(1, 1)]);
+    expect(sameSongRender(before, { ...before, bpm: 100 })).toBe(false);
+    expect(sameSongRender(before, { ...before, tracks: [...before.tracks] })).toBe(false);
   });
 });

@@ -32,7 +32,7 @@ import {
   type OscillatorMode,
   type Envelope,
 } from "../synthShape";
-import { pickSampleFile } from "../project";
+import { pickWavetableFile } from "../project";
 import { readSoundExpressionEffects } from "../soundExpressionEffects";
 
 interface Props {
@@ -110,7 +110,7 @@ export default function SynthShape(props: Props): JSX.Element {
    *  custom wavetable). No-op if the dialog is cancelled. */
   async function loadWavetable() {
     if (!props.onChange) return;
-    const path = await pickSampleFile();
+    const path = await pickWavetableFile();
     if (!path) return;
     props.onChange(withWavetableFile(props.expression, path));
   }

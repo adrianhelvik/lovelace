@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   formatBars,
+  formatCents,
+  formatSeconds,
   formatBarsAndBeats,
   formatBeats,
   formatDecimal,
@@ -95,5 +97,20 @@ describe("other units use one spacing rule", () => {
     expect(formatSemitones(-2)).toBe("−2 st");
     expect(formatSemitones(0)).toBe("0 st");
     expect(formatPercent(0.62)).toBe("62%");
+  });
+});
+
+describe("cents and seconds", () => {
+  it("writes cents as a signed whole number with a space before ct", () => {
+    expect(formatCents(12)).toBe("+12 ct");
+    expect(formatCents(-8.4)).toBe("−8 ct");
+    expect(formatCents(0)).toBe("0 ct");
+    expect(formatCents(-0.2)).toBe("0 ct");
+  });
+
+  it("writes seconds with a point and a space before s", () => {
+    expect(formatSeconds(1.5)).toBe("1.5 s");
+    expect(formatSeconds(2)).toBe("2 s");
+    expect(formatSeconds(1.23456, 3)).toBe("1.235 s");
   });
 });

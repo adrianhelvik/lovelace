@@ -2,8 +2,8 @@
  *  `left` is always present (for a mono source it is the single channel). `right`
  *  is set only for a stereo source, letting the arrangement draw two mirrored
  *  lanes (L on top, R on bottom); a mono source leaves it `null` and draws one
- *  combined lane. Mirrors the Rust `WavPeaks { left, right }`. */
-export interface WavPeaks {
+ *  combined lane. Mirrors the Rust `AudioPeaks { left, right }`. */
+export interface AudioPeaks {
   left: number[];
   right: number[] | null;
 }
@@ -674,6 +674,10 @@ export interface TransportStateEvent {
   /** True while a streaming render is still filling the playback buffer ahead
    *  of the playhead (sprint 582). Optional for backward compatibility. */
   rendering?: boolean;
+  /** The newest command number the engine has run. */
+  serial: number;
+  /** True when the song stopped at its end by itself, until the next Stop or start. */
+  ended: boolean;
 }
 
 /** The notes a clip effectively contributes, positioned **relative to the

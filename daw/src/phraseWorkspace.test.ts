@@ -9,6 +9,7 @@ import {
   normalizePhraseWorkspace,
   placePhrase,
   placementsForPhrase,
+  refusesNoteEdit,
   updatePhraseNotes,
   updatePhraseContent,
   updateInstrumentDefinition,
@@ -319,5 +320,42 @@ describe("independent phrase variations", () => {
     expect(source.notes[0].attributes!.cutoff).toBe(400);
     expect(position.x).toBe(8);
     expect(result.session.tracks).toBe(session.tracks);
+  });
+});
+
+describe("phrases that hold audio", () => {
+  const withAudio = (): Session => ({
+    bpm: 120,
+    time_signature: [4, 4],
+    instruments: [],
+    patterns: [{ id: 3, name: "voice", notes: [], length_beats: 4, audio: 'file("/takes/voice.wav")', canvas_position: { x: 0, y: 0 } }],
+    tracks: [{ id: 1, name: "voice", instrument: "sine(440)", clips: [
+      { id: 9, start_bars: 0, length_bars: 1, notes: [], pattern_id: 3, loop_unit_beats: 4, audio: 'file("/takes/voice.wav")' },
+    ] }],
+  });
+
+  it("refuses to give notes to a phrase that holds audio", () => {
+    const session = withAudio();
+    expect(updatePhraseNotes(session, 3, [note(60)])).toBe(session);
+    expect(updatePhraseContent(session, 3, { notes: [note(60)], audio: 'file("/takes/voice.wav")' })).toBe(session);
+  });
+
+  it("refuses notes that come with an edit dropping the audio", () => {
+    const session = withAudio();
+    expect(updatePhraseContent(session, 3, { notes: [note(60)], audio: undefined })).toBe(session);
+  });
+
+  it("still takes other edits of a phrase that holds audio", () => {
+    const renamed = updatePhraseContent(withAudio(), 3, { name: "lead vocal", notes: [] });
+    expect(renamed.patterns![0]).toMatchObject({ name: "lead vocal", audio: 'file("/takes/voice.wav")', notes: [] });
+  });
+
+  it("refuses a clip note edit when the clip or its phrase holds audio", () => {
+    const audio = 'file("/takes/voice.wav")';
+    expect(refusesNoteEdit({ notes: [note(60)], audio: undefined }, { audio }, null)).toBe(true);
+    expect(refusesNoteEdit({ notes: [note(60)], audio: undefined }, { audio: undefined }, { audio })).toBe(true);
+    expect(refusesNoteEdit({ notes: [note(60)], audio }, null, null)).toBe(true);
+    expect(refusesNoteEdit({ notes: [], audio }, { audio }, { audio })).toBe(false);
+    expect(refusesNoteEdit({ notes: [note(60)], audio: undefined }, { audio: undefined }, { audio: undefined })).toBe(false);
   });
 });

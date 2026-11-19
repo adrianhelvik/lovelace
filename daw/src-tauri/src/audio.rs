@@ -637,6 +637,14 @@ pub struct StateEvent {
     /// True while a streaming render is still appending to the buffer — lets the
     /// UI show a subtle "rendering ahead" hint (sprint 582).
     pub rendering: bool,
+    /// The newest command number the control thread has run. Each transport
+    /// command takes a number from the engine when it is received, and its
+    /// reply carries that number, so the frontend can tell which of its
+    /// commands this state already reflects.
+    pub serial: u64,
+    /// True when the song stopped at its end by itself, until the next Stop or
+    /// start runs.
+    pub ended: bool,
 }
 
 /// Output level (peak, linear 0..1) for the L/R channels, with VU-style decay.
@@ -683,6 +691,13 @@ struct Shared {
     strip_levels: Mutex<Vec<[f32; 2]>>,
     /// Track id of each mixer strip, in strip order.
     strip_ids: Mutex<Vec<u32>>,
+    /// The newest command number run so far. See `StateEvent::serial`.
+    last_serial: AtomicU64,
+    /// The newest number of a Stop or a Pause run so far. A start numbered
+    /// below it was overtaken.
+    last_silence: AtomicU64,
+    /// The song stopped at its end by itself. See `StateEvent::ended`.
+    ended: AtomicBool,
 }
 
 impl Default for Shared {
@@ -705,6 +720,9 @@ impl Default for Shared {
             song_loaded: AtomicBool::new(false),
             strip_levels: Mutex::new(Vec::new()),
             strip_ids: Mutex::new(Vec::new()),
+            last_serial: AtomicU64::new(0),
+            last_silence: AtomicU64::new(0),
+            ended: AtomicBool::new(false),
         }
     }
 }
@@ -714,18 +732,21 @@ enum Cmd {
         buffer: Arc<Vec<f32>>,
         sample_rate: u32,
         channels: u16,
+        serial: u64,
     },
-    Resume,
-    Pause,
-    Stop,
-    Seek(usize),
+    Resume { serial: u64 },
+    Pause { serial: u64 },
+    Stop { serial: u64 },
+    Seek { pos: usize, serial: u64 },
     SetLoop {
         enabled: bool,
         start: usize,
         end: usize,
     },
     /// The song player received a song; play it from the current cursor.
-    PlaySong { strip_ids: Vec<u32> },
+    /// `only_if_playing` is set for a re-render of the playing song, which must
+    /// not start a song that has stopped meanwhile.
+    PlaySong { strip_ids: Vec<u32>, serial: u64, only_if_playing: bool },
 }
 
 /// Messages for the song player inside the audio callback.
@@ -742,8 +763,48 @@ pub struct TrackLevel {
     pub r: f32,
 }
 
+/// The control thread's queue, and the numbers of the transport commands.
+/// One counter hands out the numbers, so a command received later always has
+/// a higher number, whichever frontend sent it. A command that is numbered
+/// and sent under the same lock reaches the queue in the order of its number.
+struct CommandQueue {
+    tx: Sender<Cmd>,
+    issued: u64,
+}
+
+impl CommandQueue {
+    fn new(tx: Sender<Cmd>) -> Self {
+        Self { tx, issued: 0 }
+    }
+
+    /// The number of a command that is sent later, after its song renders.
+    fn number(&mut self) -> u64 {
+        self.issued += 1;
+        self.issued
+    }
+
+    /// Queues `cmd`, which carries `serial` from `number`. A number this
+    /// queue never handed out is refused, so it cannot hide later events.
+    fn send_reserved(&self, serial: u64, cmd: Cmd) -> Result<(), String> {
+        if serial == 0 || serial > self.issued {
+            return Err(format!("command number {serial} was not reserved"));
+        }
+        self.send(cmd)
+    }
+
+    fn send(&self, cmd: Cmd) -> Result<(), String> {
+        self.tx.send(cmd).map_err(|e| format!("cmd send: {e}"))
+    }
+
+    fn send_numbered(&mut self, cmd: impl FnOnce(u64) -> Cmd) -> Result<u64, String> {
+        let serial = self.number();
+        self.send(cmd(serial))?;
+        Ok(serial)
+    }
+}
+
 pub struct AudioEngine {
-    cmd: Mutex<Sender<Cmd>>,
+    cmd: Mutex<CommandQueue>,
     preview: PreviewSender,
     /// Song messages for the callback's player. Unbounded: a load carries a
     /// compiled mixer, which must never be dropped for want of room.
@@ -776,7 +837,7 @@ impl AudioEngine {
         });
 
         Ok(Self {
-            cmd: Mutex::new(tx),
+            cmd: Mutex::new(CommandQueue::new(tx)),
             preview: PreviewSender(preview_tx),
             song: song_tx,
             cache: Mutex::new(SongCache::default()),
@@ -785,18 +846,18 @@ impl AudioEngine {
 
     /// Hand `session` to the song player. Stems and the mix program that did
     /// not change are reused; changed stems render on background threads.
+    /// Returns the track id of each mixer strip.
     ///
     /// With `live_update`, playback carries on: a changed stem keeps playing
     /// until its re-render reaches the playhead, then crossfades. Without it
-    /// the transport starts playing from the cursor and waits for any stem
-    /// that has not reached it yet.
-    pub fn play_song(
+    /// the song waits for a start from the control thread.
+    fn load_song(
         &self,
         session: &crate::session::Session,
         metronome: bool,
         live_update: bool,
         on_error: crate::live::Report,
-    ) -> Result<(), String> {
+    ) -> Result<Vec<u32>, String> {
         let mut cache = self.cache.lock().map_err(|e| format!("song cache: {e}"))?;
         let load = cache.prepare(
             session,
@@ -812,11 +873,46 @@ impl AudioEngine {
         self.song
             .send(SongMsg::Load(Box::new(load)))
             .map_err(|e| format!("song send: {e}"))?;
-        if live_update {
-            Ok(())
-        } else {
-            self.send(Cmd::PlaySong { strip_ids })
-        }
+        Ok(strip_ids)
+    }
+
+    /// Reserves the number of a start that is sent later, after a render.
+    /// `transport_reserve` calls this. It is not `async`, so Tauri runs it when
+    /// its message arrives, in order with the other commands that are not
+    /// `async`: a Stop sent after the reserve has a higher number, and the
+    /// render's start is overtaken by it.
+    pub fn number(&self) -> Result<u64, String> {
+        Ok(self.cmd.lock().map_err(|e| format!("cmd lock: {e}"))?.number())
+    }
+
+    /// Hand `session` to the song player and start it from the cursor, waiting
+    /// for any stem that has not reached it yet. `serial` is the number the
+    /// page reserved for this Play. `only_if_playing` marks a re-render of
+    /// the playing song, which does not start a song that stopped meanwhile.
+    pub fn play_song(
+        &self,
+        session: &crate::session::Session,
+        metronome: bool,
+        on_error: crate::live::Report,
+        serial: u64,
+        only_if_playing: bool,
+    ) -> Result<(), String> {
+        let strip_ids = self.load_song(session, metronome, false, on_error)?;
+        self.cmd
+            .lock()
+            .map_err(|e| format!("cmd lock: {e}"))?
+            .send_reserved(serial, Cmd::PlaySong { strip_ids, serial, only_if_playing })
+    }
+
+    /// Bring an edit into the song while it keeps playing. It starts nothing,
+    /// so it needs no number.
+    pub fn swap_song(
+        &self,
+        session: &crate::session::Session,
+        metronome: bool,
+        on_error: crate::live::Report,
+    ) -> Result<(), String> {
+        self.load_song(session, metronome, true, on_error).map(|_| ())
     }
 
     /// Apply new fader, pan, mute, solo and master settings to the song that
@@ -837,40 +933,45 @@ impl AudioEngine {
     }
 
     fn send(&self, cmd: Cmd) -> Result<(), String> {
-        self.cmd
-            .lock()
-            .map_err(|e| format!("cmd lock: {e}"))?
-            .send(cmd)
-            .map_err(|e| format!("cmd send: {e}"))
+        self.cmd.lock().map_err(|e| format!("cmd lock: {e}"))?.send(cmd)
     }
 
+    /// Numbers `cmd` and queues it. Returns its number.
+    fn send_numbered(&self, cmd: impl FnOnce(u64) -> Cmd) -> Result<u64, String> {
+        self.cmd.lock().map_err(|e| format!("cmd lock: {e}"))?.send_numbered(cmd)
+    }
+
+    /// Plays `samples`, numbered `serial` from `number`.
     pub fn load_and_play(
         &self,
         samples: Vec<f32>,
         sample_rate: u32,
         channels: u16,
+        serial: u64,
     ) -> Result<(), String> {
-        self.send(Cmd::LoadAndPlay {
+        let cmd = Cmd::LoadAndPlay {
             buffer: Arc::new(samples),
             sample_rate,
             channels,
-        })
+            serial,
+        };
+        self.cmd.lock().map_err(|e| format!("cmd lock: {e}"))?.send_reserved(serial, cmd)
     }
 
-    pub fn resume(&self) -> Result<(), String> {
-        self.send(Cmd::Resume)
+    pub fn resume(&self) -> Result<u64, String> {
+        self.send_numbered(|serial| Cmd::Resume { serial })
     }
 
-    pub fn pause(&self) -> Result<(), String> {
-        self.send(Cmd::Pause)
+    pub fn pause(&self) -> Result<u64, String> {
+        self.send_numbered(|serial| Cmd::Pause { serial })
     }
 
-    pub fn stop(&self) -> Result<(), String> {
-        self.send(Cmd::Stop)
+    pub fn stop(&self) -> Result<u64, String> {
+        self.send_numbered(|serial| Cmd::Stop { serial })
     }
 
-    pub fn seek(&self, samples: usize) -> Result<(), String> {
-        self.send(Cmd::Seek(samples))
+    pub fn seek(&self, samples: usize) -> Result<u64, String> {
+        self.send_numbered(|serial| Cmd::Seek { pos: samples, serial })
     }
 
     /// Set (or clear) the playback loop region. `start`/`end` are interleaved
@@ -944,84 +1045,158 @@ fn audio_control_loop(
     emit_state(&app, &shared);
 
     while let Ok(cmd) = rx.recv() {
-        match cmd {
-            Cmd::LoadAndPlay {
-                buffer,
-                sample_rate,
-                channels,
-            } => {
-                let new_len = buffer.len();
-                *shared.buffer.lock().unwrap() = Some(buffer);
-                shared.source.store(SOURCE_BUFFER, Ordering::Release);
-                shared.filling.store(false, Ordering::Release);
-                // Start where the cursor is, clamped to the buffer, so a load
-                // after a seek-while-stopped begins at that position.
-                let cur = bounded_transport_cursor(shared.cursor.load(Ordering::Acquire), Some(new_len), false);
-                shared.cursor.store(cur, Ordering::Release);
-                shared.sample_rate.store(sample_rate, Ordering::Release);
-                shared.channels.store(channels as u32, Ordering::Release);
-                shared.state.store(STATE_PLAYING, Ordering::Release);
-                emit_state(&app, &shared);
-            }
-            Cmd::Resume => {
-                let has_buf = if shared.source.load(Ordering::Acquire) == SOURCE_SONG {
-                    shared.song_loaded.load(Ordering::Acquire)
-                } else {
-                    shared.buffer.lock().unwrap().is_some()
-                };
-                if has_buf && shared.state.load(Ordering::Acquire) != STATE_PLAYING {
-                    shared.state.store(STATE_PLAYING, Ordering::Release);
-                    emit_state(&app, &shared);
-                }
-            }
-            Cmd::Pause => {
-                if shared.state.load(Ordering::Acquire) == STATE_PLAYING {
-                    shared.state.store(STATE_PAUSED, Ordering::Release);
-                    emit_state(&app, &shared);
-                }
-            }
-            Cmd::Stop => {
-                shared.state.store(STATE_STOPPED, Ordering::Release);
-                shared.filling.store(false, Ordering::Release);
-                shared.cursor.store(0, Ordering::Release);
-                shared.seek_gen.fetch_add(1, Ordering::AcqRel);
-                emit_state(&app, &shared);
-            }
-            Cmd::PlaySong { strip_ids } => {
-                *shared.strip_ids.lock().unwrap() = strip_ids;
-                shared.source.store(SOURCE_SONG, Ordering::Release);
-                shared.song_loaded.store(true, Ordering::Release);
-                shared.filling.store(true, Ordering::Release);
-                shared.state.store(STATE_PLAYING, Ordering::Release);
-                emit_state(&app, &shared);
-            }
-            Cmd::Seek(pos) => {
-                // A streamed prefix is not the song end. Keep future seeks
-                // parked until the render reaches them; completed buffers clamp.
-                let length = if shared.source.load(Ordering::Acquire) == SOURCE_SONG {
-                    Some(shared.song_total.load(Ordering::Acquire)).filter(|&t| t > 0)
-                } else {
-                    shared.buffer.lock().ok()
-                        .and_then(|buffer| buffer.as_ref().map(|buffer| buffer.len()))
-                };
-                let clamped = bounded_transport_cursor(pos, length, shared.filling.load(Ordering::Acquire));
-                shared.cursor.store(clamped, Ordering::Release);
-                shared.seek_gen.fetch_add(1, Ordering::AcqRel);
-                emit_state(&app, &shared);
-            }
-            Cmd::SetLoop {
-                enabled,
-                start,
-                end,
-            } => {
-                shared.loop_start.store(start, Ordering::Release);
-                shared.loop_end.store(end, Ordering::Release);
-                shared.loop_enabled.store(enabled, Ordering::Release);
-            }
+        if run_command(&shared, cmd) {
+            emit_state(&app, &shared);
         }
     }
     drop(stream);
     Ok(())
+}
+
+/// Records the command number `serial` as run.
+fn record_serial(shared: &Shared, serial: u64) {
+    shared.last_serial.fetch_max(serial, Ordering::AcqRel);
+}
+
+/// Records the number of a Stop or a Pause, which overtakes every older start.
+fn record_silence(shared: &Shared, serial: u64) {
+    record_serial(shared, serial);
+    shared.last_silence.fetch_max(serial, Ordering::AcqRel);
+}
+
+/// True when a start numbered `serial` is older than a Stop or a Pause that
+/// already ran. Such a start was overtaken, for example by a Stop received
+/// while its song rendered, so it must not play.
+fn overtaken(shared: &Shared, serial: u64) -> bool {
+    serial < shared.last_silence.load(Ordering::Acquire)
+}
+
+/// Runs one transport command on the control thread. Returns true when a
+/// state event must follow: after every numbered command, and after a change
+/// of state.
+///
+/// A command's number is recorded after its effect. A state event reads the
+/// number first, so its state is never older than its number says.
+fn run_command(shared: &Shared, cmd: Cmd) -> bool {
+    let serial = cmd.serial();
+    let silences = matches!(cmd, Cmd::Stop { .. } | Cmd::Pause { .. });
+    let changed = apply_command(shared, cmd);
+    match serial {
+        Some(serial) if silences => record_silence(shared, serial),
+        Some(serial) => record_serial(shared, serial),
+        None => return changed,
+    }
+    true
+}
+
+impl Cmd {
+    fn serial(&self) -> Option<u64> {
+        match *self {
+            Cmd::LoadAndPlay { serial, .. }
+            | Cmd::Resume { serial }
+            | Cmd::Pause { serial }
+            | Cmd::Stop { serial }
+            | Cmd::Seek { serial, .. }
+            | Cmd::PlaySong { serial, .. } => Some(serial),
+            Cmd::SetLoop { .. } => None,
+        }
+    }
+}
+
+/// The effect of one command. Returns true when it changed the state.
+fn apply_command(shared: &Shared, cmd: Cmd) -> bool {
+    match cmd {
+        Cmd::LoadAndPlay {
+            buffer,
+            sample_rate,
+            channels,
+            serial,
+        } => {
+            if overtaken(shared, serial) {
+                return false;
+            }
+            let new_len = buffer.len();
+            *shared.buffer.lock().unwrap() = Some(buffer);
+            shared.source.store(SOURCE_BUFFER, Ordering::Release);
+            shared.filling.store(false, Ordering::Release);
+            // Start where the cursor is, clamped to the buffer, so a load
+            // after a seek-while-stopped begins at that position.
+            let cur = bounded_transport_cursor(shared.cursor.load(Ordering::Acquire), Some(new_len), false);
+            shared.cursor.store(cur, Ordering::Release);
+            shared.sample_rate.store(sample_rate, Ordering::Release);
+            shared.channels.store(channels as u32, Ordering::Release);
+            shared.ended.store(false, Ordering::Release);
+            shared.state.store(STATE_PLAYING, Ordering::Release);
+            true
+        }
+        Cmd::Resume { serial } => {
+            let has_buf = if shared.source.load(Ordering::Acquire) == SOURCE_SONG {
+                shared.song_loaded.load(Ordering::Acquire)
+            } else {
+                shared.buffer.lock().unwrap().is_some()
+            };
+            let start = !overtaken(shared, serial) && has_buf && shared.state.load(Ordering::Acquire) != STATE_PLAYING;
+            if start {
+                shared.ended.store(false, Ordering::Release);
+                shared.state.store(STATE_PLAYING, Ordering::Release);
+            }
+            start
+        }
+        Cmd::Pause { .. } => {
+            // A song that ended by itself is not playing, so it stays as it
+            // is, and so does the mark of its end.
+            let pause = shared.state.load(Ordering::Acquire) == STATE_PLAYING;
+            if pause {
+                shared.state.store(STATE_PAUSED, Ordering::Release);
+            }
+            pause
+        }
+        Cmd::Stop { .. } => {
+            shared.ended.store(false, Ordering::Release);
+            shared.state.store(STATE_STOPPED, Ordering::Release);
+            shared.filling.store(false, Ordering::Release);
+            shared.cursor.store(0, Ordering::Release);
+            shared.seek_gen.fetch_add(1, Ordering::AcqRel);
+            true
+        }
+        Cmd::PlaySong { strip_ids, serial, only_if_playing } => {
+            let stopped = shared.state.load(Ordering::Acquire) != STATE_PLAYING;
+            if overtaken(shared, serial) || (only_if_playing && stopped) {
+                return false;
+            }
+            *shared.strip_ids.lock().unwrap() = strip_ids;
+            shared.source.store(SOURCE_SONG, Ordering::Release);
+            shared.song_loaded.store(true, Ordering::Release);
+            shared.filling.store(true, Ordering::Release);
+            shared.ended.store(false, Ordering::Release);
+            shared.state.store(STATE_PLAYING, Ordering::Release);
+            true
+        }
+        Cmd::Seek { pos, .. } => {
+            // A streamed prefix is not the song end. Keep future seeks
+            // parked until the render reaches them; completed buffers clamp.
+            let length = if shared.source.load(Ordering::Acquire) == SOURCE_SONG {
+                Some(shared.song_total.load(Ordering::Acquire)).filter(|&t| t > 0)
+            } else {
+                shared.buffer.lock().ok()
+                    .and_then(|buffer| buffer.as_ref().map(|buffer| buffer.len()))
+            };
+            let clamped = bounded_transport_cursor(pos, length, shared.filling.load(Ordering::Acquire));
+            shared.cursor.store(clamped, Ordering::Release);
+            shared.seek_gen.fetch_add(1, Ordering::AcqRel);
+            true
+        }
+        Cmd::SetLoop {
+            enabled,
+            start,
+            end,
+        } => {
+            shared.loop_start.store(start, Ordering::Release);
+            shared.loop_end.store(end, Ordering::Release);
+            shared.loop_enabled.store(enabled, Ordering::Release);
+            false
+        }
+    }
 }
 
 /// The song player as the audio callback runs it: messages in, the live
@@ -1078,6 +1253,8 @@ impl SongPlayback {
         }
         shared.filling.store(!self.player.is_complete(), Ordering::Release);
         if rendered.ended {
+            // The mark comes first, so whoever sees the stop sees why.
+            shared.ended.store(true, Ordering::Release);
             shared.state.store(STATE_STOPPED, Ordering::Release);
             shared.cursor.store(0, Ordering::Release);
             self.was_playing = false;
@@ -1154,6 +1331,7 @@ fn audio_callback(shared: &Shared, data: &mut [f32]) {
             idx += 1;
         } else {
             data[idx..].fill(0.0);
+            shared.ended.store(true, Ordering::Release);
             shared.state.store(STATE_STOPPED, Ordering::Release);
             shared.cursor.store(0, Ordering::Release);
             hit_end = true;
@@ -1216,6 +1394,11 @@ fn position_loop(shared: Arc<Shared>, app: AppHandle) {
 }
 
 fn emit_state(app: &AppHandle, shared: &Shared) {
+    // The number first: a command's number is recorded after its effect, so
+    // the state read next is at least as new as the number.
+    let serial = shared.last_serial.load(Ordering::Acquire);
+    let state = shared.state.load(Ordering::Acquire);
+    let ended = shared.ended.load(Ordering::Acquire);
     let pos = shared.cursor.load(Ordering::Relaxed);
     let total = if shared.source.load(Ordering::Relaxed) == SOURCE_SONG {
         shared.song_total.load(Ordering::Relaxed)
@@ -1228,12 +1411,14 @@ fn emit_state(app: &AppHandle, shared: &Shared) {
             .unwrap_or(0)
     };
     let payload = StateEvent {
-        state: shared.state.load(Ordering::Relaxed).into(),
+        state: state.into(),
         position_samples: pos,
         total_samples: total,
         sample_rate: shared.sample_rate.load(Ordering::Relaxed),
         channels: shared.channels.load(Ordering::Relaxed),
         rendering: shared.filling.load(Ordering::Relaxed),
+        serial,
+        ended,
     };
     let _ = app.emit("transport://state", payload);
 }
@@ -1613,5 +1798,177 @@ mod tests {
         audio_callback(&s, &mut out);
         assert_eq!(out, [0.0, 1.0, 2.0, 3.0, 0.0, 0.0]);
         assert_eq!(s.state.load(Ordering::Acquire), STATE_STOPPED);
+    }
+
+    fn play(serial: u64, only_if_playing: bool) -> Cmd {
+        Cmd::PlaySong { strip_ids: Vec::new(), serial, only_if_playing }
+    }
+
+    #[test]
+    fn a_start_that_a_newer_command_overtook_does_not_play() {
+        // A Stop sent while the song rendered runs before the render's start.
+        let s = Shared::default();
+        assert!(run_command(&s, Cmd::Stop { serial: 2 }));
+        assert!(run_command(&s, play(1, false)));
+        assert_eq!(s.state.load(Ordering::Acquire), STATE_STOPPED);
+        assert_eq!(s.last_serial.load(Ordering::Acquire), 2);
+    }
+
+    #[test]
+    fn a_seek_does_not_overtake_a_start() {
+        // A marker click while the song renders moves the cursor, and the
+        // song still starts.
+        let s = Shared::default();
+        run_command(&s, Cmd::Seek { pos: 0, serial: 2 });
+        run_command(&s, play(1, false));
+        assert_eq!(s.state.load(Ordering::Acquire), STATE_PLAYING);
+    }
+
+    #[test]
+    fn a_rerender_does_not_start_a_song_that_stopped() {
+        let s = Shared::default();
+        assert!(run_command(&s, play(1, true)));
+        assert_eq!(s.state.load(Ordering::Acquire), STATE_STOPPED);
+        assert!(run_command(&s, play(2, false)));
+        assert!(run_command(&s, play(3, true)));
+        assert_eq!(s.state.load(Ordering::Acquire), STATE_PLAYING);
+    }
+
+    #[test]
+    fn every_numbered_command_asks_for_a_state_event() {
+        let s = Shared::default();
+        assert!(run_command(&s, Cmd::Pause { serial: 1 }));
+        assert!(run_command(&s, Cmd::Resume { serial: 2 }));
+        assert_eq!(s.state.load(Ordering::Acquire), STATE_STOPPED);
+        assert_eq!(s.last_serial.load(Ordering::Acquire), 2);
+        // A loop setting has no number, and changes no state.
+        assert!(!run_command(&s, Cmd::SetLoop { enabled: true, start: 0, end: 8 }));
+    }
+
+    #[test]
+    fn the_end_of_a_song_stays_marked_until_the_next_stop_or_start() {
+        let s = playing_shared(vec![1.0, 2.0]);
+        let mut out = [0.0f32; 4];
+        audio_callback(&s, &mut out);
+        assert!(s.ended.load(Ordering::Acquire));
+        run_command(&s, Cmd::Seek { pos: 0, serial: 4 });
+        assert!(s.ended.load(Ordering::Acquire));
+        run_command(&s, Cmd::Resume { serial: 5 });
+        assert!(!s.ended.load(Ordering::Acquire));
+        assert_eq!(s.state.load(Ordering::Acquire), STATE_PLAYING);
+    }
+    /// The control thread's side of a queue: runs everything queued so far.
+    fn run_queued(s: &Shared, rx: &mpsc::Receiver<Cmd>) {
+        while let Ok(cmd) = rx.try_recv() {
+            run_command(s, cmd);
+        }
+    }
+
+    #[test]
+    fn a_stop_received_after_a_play_has_the_higher_number_and_overtakes_its_start() {
+        let (tx, rx) = mpsc::channel();
+        let mut queue = CommandQueue::new(tx);
+        let s = Shared::default();
+        // The Play takes its number when it is received, and renders.
+        let rendering = queue.number();
+        let stop = queue.send_numbered(|serial| Cmd::Stop { serial }).unwrap();
+        assert!(stop > rendering);
+        run_queued(&s, &rx);
+        // The render finishes and sends its start after the Stop ran.
+        queue.send(play(rendering, false)).unwrap();
+        run_queued(&s, &rx);
+        assert_eq!(s.state.load(Ordering::Acquire), STATE_STOPPED);
+        assert_eq!(s.last_serial.load(Ordering::Acquire), stop);
+    }
+
+    #[test]
+    fn a_stop_sent_after_a_reserve_overtakes_the_start_that_uses_it() {
+        let (tx, rx) = mpsc::channel();
+        let mut queue = CommandQueue::new(tx);
+        let s = Shared::default();
+        // The reserve runs when its message arrives. The Play's body starts
+        // later, after a Stop that was sent behind the reserve.
+        let reserved = queue.number();
+        let stop = queue.send_numbered(|serial| Cmd::Stop { serial }).unwrap();
+        run_queued(&s, &rx);
+        queue.send_reserved(reserved, play(reserved, false)).unwrap();
+        run_queued(&s, &rx);
+        assert!(stop > reserved);
+        assert_eq!(s.state.load(Ordering::Acquire), STATE_STOPPED);
+    }
+
+    #[test]
+    fn a_stop_sent_before_a_reserve_does_not_overtake_its_start() {
+        let (tx, rx) = mpsc::channel();
+        let mut queue = CommandQueue::new(tx);
+        let s = Shared::default();
+        queue.send_numbered(|serial| Cmd::Stop { serial }).unwrap();
+        let reserved = queue.number();
+        run_queued(&s, &rx);
+        queue.send_reserved(reserved, play(reserved, false)).unwrap();
+        run_queued(&s, &rx);
+        assert_eq!(s.state.load(Ordering::Acquire), STATE_PLAYING);
+    }
+
+    #[test]
+    fn a_number_that_was_not_reserved_is_refused() {
+        let (tx, rx) = mpsc::channel();
+        let mut queue = CommandQueue::new(tx);
+        assert!(queue.send_reserved(1, play(1, false)).is_err());
+        assert!(queue.send_reserved(0, play(0, false)).is_err());
+        let reserved = queue.number();
+        assert!(queue.send_reserved(reserved, play(reserved, false)).is_ok());
+        assert_eq!(rx.try_iter().count(), 1);
+    }
+
+    #[test]
+    fn a_reserved_number_left_unused_holds_nothing_back() {
+        let (tx, rx) = mpsc::channel();
+        let mut queue = CommandQueue::new(tx);
+        let s = Shared::default();
+        let unused = queue.number();
+        let stop = queue.send_numbered(|serial| Cmd::Stop { serial }).unwrap();
+        run_queued(&s, &rx);
+        // The next event carries a number above the unused one.
+        assert!(s.last_serial.load(Ordering::Acquire) >= unused);
+        assert_eq!(s.last_serial.load(Ordering::Acquire), stop);
+    }
+
+    #[test]
+    fn an_audition_that_a_stop_overtook_does_not_play() {
+        let s = Shared::default();
+        run_command(&s, Cmd::Stop { serial: 2 });
+        run_command(&s, Cmd::LoadAndPlay { buffer: Arc::new(vec![0.0; 4]), sample_rate: 44100, channels: 2, serial: 1 });
+        assert_eq!(s.state.load(Ordering::Acquire), STATE_STOPPED);
+    }
+
+    #[test]
+    fn a_reloaded_frontends_stop_overtakes_a_render_the_old_one_left() {
+        let (tx, rx) = mpsc::channel();
+        let mut queue = CommandQueue::new(tx);
+        let s = Shared::default();
+        for _ in 0..9 {
+            queue.send_numbered(|serial| Cmd::Seek { pos: 0, serial }).unwrap();
+        }
+        run_queued(&s, &rx);
+        let rendering = queue.number();
+        assert_eq!(rendering, 10);
+        // The new frontend knows no numbers. Its Stop still comes after the render's.
+        let stop = queue.send_numbered(|serial| Cmd::Stop { serial }).unwrap();
+        assert_eq!(stop, 11);
+        run_queued(&s, &rx);
+        queue.send(play(rendering, false)).unwrap();
+        run_queued(&s, &rx);
+        assert_eq!(s.state.load(Ordering::Acquire), STATE_STOPPED);
+    }
+
+    #[test]
+    fn a_pause_after_the_song_ended_keeps_the_end_marked() {
+        let s = playing_shared(vec![1.0, 2.0]);
+        let mut out = [0.0f32; 4];
+        audio_callback(&s, &mut out);
+        assert!(run_command(&s, Cmd::Pause { serial: 1 }));
+        assert_eq!(s.state.load(Ordering::Acquire), STATE_STOPPED);
+        assert!(s.ended.load(Ordering::Acquire));
     }
 }

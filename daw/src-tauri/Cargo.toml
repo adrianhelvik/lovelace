@@ -21,6 +21,7 @@ cpal = "0.15"
 midir = "0.10"
 crossbeam-channel = "0.5"
 lovelace = { path = "../.." }
+lovelace-vocal = { path = "../../crates/vocal", features = ["serde"] }
 
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
 

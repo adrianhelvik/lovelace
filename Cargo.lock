@@ -2017,6 +2017,7 @@ dependencies = [
  "cpal",
  "crossbeam-channel",
  "lovelace",
+ "lovelace-vocal",
  "midir",
  "reqwest",
  "serde",

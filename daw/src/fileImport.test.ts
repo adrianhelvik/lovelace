@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ProjectDocument, Session } from "./types";
-import { importParsedSession, importWav } from "./fileImport";
+import { importParsedSession, importAudio } from "./fileImport";
 
 const imported = (): Session => ({
   bpm: 90, time_signature: [4, 4],
@@ -60,7 +60,7 @@ describe("explicit file import destinations", () => {
     const midi = importParsedSession(project(), imported(), { kind: "song", songId: 2, offsetBars: 2.25, y: 93 });
     const midiClip = midi.songs[1]!.tracks[midi.songs[1]!.tracks.length - 1]!.clips[0]!;
     expect(midiClip).toMatchObject({ start_bars: 3.25, canvas_y: 93 });
-    const wav = importWav(project(), "take.wav", 2, { kind: "song", songId: 2, offsetBars: 2.25, y: 93 });
+    const wav = importAudio(project(), "take.wav", 2, { kind: "song", songId: 2, offsetBars: 2.25, y: 93 });
     const wavClip = wav.songs[1]!.tracks[wav.songs[1]!.tracks.length - 1]!.clips[0]!;
     expect(wavClip).toMatchObject({ start_bars: 2.25, canvas_y: 93 });
   });
@@ -91,7 +91,7 @@ describe("explicit file import destinations", () => {
 
   it("creates a canvas WAV phrase and occurrence using destination tempo", () => {
     const before = project();
-    const result = importWav(before, 'takes/a "quote".wav', 3, { kind: "canvas", position: { x: 44, y: 55 }, bpm: 100 });
+    const result = importAudio(before, 'takes/a "quote".wav', 3, { kind: "canvas", position: { x: 44, y: 55 }, bpm: 100 });
     expect(result.songs).toEqual(before.songs);
     expect(result.patterns[result.patterns.length - 1]).toMatchObject({ length_beats: 5, canvas_position: { x: 44, y: 55 }, audio: 'file("takes/a \\"quote\\".wav")' });
     expect(result.loose_placements?.[result.loose_placements.length - 1]).toMatchObject({ canvas_position: { x: 44, y: 55 }, clip: { pattern_id: 2, length_bars: 1.25 } });
@@ -100,6 +100,6 @@ describe("explicit file import destinations", () => {
   it("does not create loose occurrences for song imports in an explicit project", () => {
     const before = { ...project(), loose_placements: [] };
     expect(importParsedSession(before, imported(), { kind: "song", songId: 2 }).loose_placements).toEqual([]);
-    expect(importWav(before, "take.wav", 2, { kind: "song", songId: 2 }).loose_placements).toEqual([]);
+    expect(importAudio(before, "take.wav", 2, { kind: "song", songId: 2 }).loose_placements).toEqual([]);
   });
 });

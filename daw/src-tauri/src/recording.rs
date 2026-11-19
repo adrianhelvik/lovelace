@@ -3,7 +3,7 @@
 //! Captures audio from the system default input device via cpal and writes it
 //! to a WAV file, matching the 16-bit PCM format `lovelace::write_wav` produces
 //! (so a freshly-recorded take round-trips through the very same
-//! `read_wav_peaks` / `SampleData::load_wav` path an *imported* WAV does).
+//! `read_audio_peaks` / `SampleData::load_wav` path an *imported* WAV does).
 //!
 //! ## Threading
 //!

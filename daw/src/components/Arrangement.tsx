@@ -1,6 +1,6 @@
 import { installArrangementErase } from "../arrangementErase";
 import { For, Show, createEffect, createMemo, createSignal, onMount, onCleanup, type JSX } from "solid-js";
-import type { AutoPoint, EffectSpec, Marker, Section, Session, TempoChange, Track, WavPeaks } from "../types";
+import type { AutoPoint, EffectSpec, Marker, Section, Session, TempoChange, Track, AudioPeaks } from "../types";
 import { sessionLengthBeats } from "../types";
 import { SNAP_OPTIONS } from "../snap";
 import type { LaneMove } from "../clipDrag";
@@ -199,8 +199,8 @@ interface Props {
   /** Optional accessor returning a peak envelope for the given track's
    *  sample (for `file("…")` instruments). Returns `undefined` for
    *  non-sample tracks. */
-  samplePeaks?: (trackId: number) => WavPeaks | undefined;
-  clipPeaks?: (clipId: number) => WavPeaks | undefined;
+  samplePeaks?: (trackId: number) => AudioPeaks | undefined;
+  clipPeaks?: (clipId: number) => AudioPeaks | undefined;
   /** Per-clip retained-source window (fraction) for trimmed audio clips. */
   clipWindow?: (clipId: number) => { start: number; end: number } | undefined;
   /** Per-clip longest right-edge resize (bars), forwarded to each lane. */
@@ -774,7 +774,7 @@ export default function Arrangement(props: Props): JSX.Element {
               e.preventDefault();
               openContextMenu(e, [
                 menuItem("Add empty track", () => props.onAddTrack(), { hint: "left-click" }),
-                menuItem("Add sample track…", () => props.onAddSampleTrack(), { hint: "WAV" }),
+                menuItem("Add sample track…", () => props.onAddSampleTrack(), { hint: "WAV, MP3" }),
               ]);
             }}
             title="Add track · right-click for sample track" aria-label="Add track"
@@ -798,7 +798,7 @@ export default function Arrangement(props: Props): JSX.Element {
                   <div class="text-(--color-text-dim) mb-1 text-sm">No tracks yet — start here</div>
                   <div class="font-mono text-[11px]">
                     <span class="text-(--color-text)">+ Add track</span> at left ·
-                    drop a <span class="text-(--color-text)">.wav</span> on the workspace ·
+                    drop a <span class="text-(--color-text)">.wav</span> or <span class="text-(--color-text)">.mp3</span> on the workspace ·
                     press <span class="text-(--color-text)">?</span> for shortcuts
                   </div>
                 </div>

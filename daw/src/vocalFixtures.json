@@ -1,0 +1,41 @@
+[
+  {
+    "name": "correct to a key",
+    "text": "vocal(file(\"take.wav\"), key: \"A minor\", tune: 0.8)",
+    "edit": { "key": "A minor", "tune": 0.8, "glide": 0.04, "vibrato": 1, "drift": 1, "harmony": 0, "transpose": [], "bend": [], "formant": [], "gender": [], "breath": [], "tension": [], "notes": [] }
+  },
+  {
+    "name": "correct to the nearest semitone",
+    "text": "vocal(file(\"take.wav\"), tune: 0.5, glide: 0.1)",
+    "edit": { "key": null, "tune": 0.5, "glide": 0.1, "vibrato": 1, "drift": 1, "harmony": 0, "transpose": [], "bend": [], "formant": [], "gender": [], "breath": [], "tension": [], "notes": [] }
+  },
+  {
+    "name": "hard tune",
+    "text": "vocal(file(\"take.wav\"), key: \"C major\", tune: 1, glide: 0, vibrato: 0, drift: 0)",
+    "edit": { "key": "C major", "tune": 1, "glide": 0, "vibrato": 0, "drift": 0, "harmony": 0, "transpose": [], "bend": [], "formant": [], "gender": [], "breath": [], "tension": [], "notes": [] }
+  },
+  {
+    "name": "harmony with a darker voice",
+    "text": "vocal(file(\"take.wav\"), key: \"F# dorian\", tune: 1, harmony: 2, gender: -0.4)",
+    "edit": { "key": "F# dorian", "tune": 1, "glide": 0.04, "vibrato": 1, "drift": 1, "harmony": 2, "transpose": [], "bend": [], "formant": [], "gender": [[0, -0.4]], "breath": [], "tension": [], "notes": [] }
+  },
+  {
+    "name": "curves",
+    "text": "vocal(file(\"take.wav\"), transpose: -12, formant: line { 0: 0, 1.5: 3, 4: -2 }, breath: line { 0: 0, 4: 0.6 }, tension: 0.25)",
+    "edit": { "key": null, "tune": 0, "glide": 0.04, "vibrato": 1, "drift": 1, "harmony": 0, "transpose": [[0, -12]], "bend": [], "formant": [[0, 0], [1.5, 3], [4, -2]], "gender": [], "breath": [[0, 0], [4, 0.6]], "tension": [[0, 0.25]], "notes": [] }
+  },
+  {
+    "name": "note edits",
+    "text": "vocal(file(\"take.wav\"), notes: [{ at: 1.2, length: 0.45, pitch: 62 }, { at: 2.05, length: 0.3, pitch: 64.3, vibrato: 0.5 }, { at: 3, length: 0.25, drift: 0 }])",
+    "edit": { "key": null, "tune": 0, "glide": 0.04, "vibrato": 1, "drift": 1, "harmony": 0, "transpose": [], "bend": [], "formant": [], "gender": [], "breath": [], "tension": [], "notes": [
+      { "at": 1.2, "length": 0.45, "pitch": 62, "vibrato": null, "drift": null },
+      { "at": 2.05, "length": 0.3, "pitch": 64.3, "vibrato": 0.5, "drift": null },
+      { "at": 3, "length": 0.25, "pitch": null, "vibrato": null, "drift": 0 }
+    ] }
+  },
+  {
+    "name": "a bend of the pitch line",
+    "text": "vocal(file(\"take.wav\"), tune: 0.5, bend: line { 1.12: 0, 1.24: 0.35, 1.36: 0 })",
+    "edit": { "key": null, "tune": 0.5, "glide": 0.04, "vibrato": 1, "drift": 1, "harmony": 0, "transpose": [], "bend": [[1.12, 0], [1.24, 0.35], [1.36, 0]], "formant": [], "gender": [], "breath": [], "tension": [], "notes": [] }
+  }
+]

@@ -7,6 +7,8 @@ import { closeContextMenu, contextMenu, type MenuItem } from "../contextMenu";
 import { choiceDialog, closeChoiceDialog } from "../choiceDialog";
 import ChoiceDialogHost from "./ChoiceDialogHost";
 import PhraseCanvas, { type PhraseCanvasProps } from "./PhraseCanvas";
+import UiIcon from "./UiIcon";
+import { render as renderIcon } from "solid-js/web";
 import { songRegionSize } from "./songRegionGeometry";
 
 const INSTRUMENT_MIME = "application/x-lovelace-instrument";
@@ -70,6 +72,18 @@ function menuEntry(label: string) {
   if (item?.type !== "item") throw new Error(`Menu item ${label} missing`);
   return item;
 }
+
+describe("PhraseCanvas point resolver", () => {
+  it("maps a point outside the canvas to the nearest edge only when asked to clamp", () => {
+    let resolve: Parameters<NonNullable<PhraseCanvasProps["onRegisterCanvasPointResolver"]>>[0] = null;
+    setup({ active: true, onRegisterCanvasPointResolver: (resolver) => { resolve = resolver; } });
+    // The canvas spans 196 to 996 across and 0 to 500 down.
+    expect(resolve!(1100, 250)).toBeNull();
+    expect(resolve!(1100, 250, { clamp: true })).toEqual(resolve!(996, 250));
+    expect(resolve!(20, 900, { clamp: true })).toEqual(resolve!(196, 500));
+    expect(resolve!(400, 250, { clamp: true })).toEqual(resolve!(400, 250));
+  });
+});
 
 describe("PhraseCanvas occurrences and regions", () => {
   it("bounds a saved view against the newly opened project after the hidden canvas becomes visible", async () => {
@@ -592,5 +606,27 @@ describe("PhraseCanvas menus and deleting", () => {
     const song = { x: -200, y: -200, ...songRegionSize(project.songs[0]!) };
     const overlaps = position.x < song.x + song.width && position.x + 204 > song.x && position.y < song.y + song.height && position.y + 126 > song.y;
     expect(overlaps).toBe(false);
+  });
+});
+
+describe("PhraseCanvas audio card", () => {
+  it("marks an audio phrase with the audio icon and writes its length in words", () => {
+    const { project, session } = fixture();
+    const audio = 'file("/takes/voice.wav")';
+    const voice = { id: 8, name: "voice", notes: [], length_beats: 1, audio, canvas_position: { x: 300, y: 300 } };
+    const withAudio: ProjectDocument = { ...project, patterns: [...project.patterns, voice], loose_placements: [
+      ...project.loose_placements!,
+      { id: 10, canvas_position: { x: 300, y: 300 }, beats_per_bar: 4, clip: { id: 10, start_bars: 0, length_bars: 0.25, notes: [], pattern_id: 8, loop_unit_beats: 1, name: "voice", audio } },
+    ] };
+    setup({ project: withAudio, session: { ...session, patterns: withAudio.patterns } });
+    const card = screen.getByLabelText(/^voice, /);
+    const icon = document.createElement("div");
+    const dispose = renderIcon(() => <UiIcon name="audio" />, icon);
+    const audioPath = icon.querySelector("path")!.getAttribute("d");
+    dispose();
+    const fileMark = card.querySelector("[data-audio-file]")!.parentElement!.querySelector("svg path")!.getAttribute("d");
+    expect(fileMark).toBe(audioPath);
+    expect(card.textContent).toContain("1 beat");
+    expect(card.textContent).not.toContain("1 beats");
   });
 });

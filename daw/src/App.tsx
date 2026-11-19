@@ -1,19 +1,21 @@
 import { newTrackName, soundName } from "./trackNames";
 import { formatBars, formatDb, formatSemitones } from "./units";
 import { songRegionDropAtPoint, songRegionSize } from "./components/songRegionGeometry";
-import { addLoosePhrase, samePlacement, transferPlacement, type PlacementSource, type PlacementTarget } from "./canvasPlacements";
+import { addLoosePhrase, transferPlacement, type PlacementSource, type PlacementTarget } from "./canvasPlacements";
 import { occurrencePreview } from "./occurrencePreview";
-import { nothingToPlayMessage } from "./playableContent";
 import { createStatusLabel, fileName, reportExportFailure, saveOrReport } from "./fileFeedback";
 import { instrumentInput } from "./instrumentInput";
 import SoundAssignmentPanel from "./components/SoundAssignmentPanel";
 import PhraseUsagePanel from "./components/PhraseUsagePanel";
-import { resolvePlaybackTarget, type PlaybackTarget } from "./playbackTarget";
-import { createEffect, createMemo, createSignal, onCleanup, onMount, Show, untrack } from "solid-js";
+import type { PlaybackTarget } from "./playbackTarget";
+import { createPlayback, sameSounding, type WaitingTake } from "./playback";
+import { TAKE_CANCELLED, transportErrorSentence } from "./playbackMessages";
+import { removeOnCleanup } from "./subscription";
+import { createEffect, createMemo, createSignal, getOwner, on, onCleanup, onMount, runWithOwner, Show, untrack } from "solid-js";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
-import type { AutoPoint, Bus, Clip, Duck, EffectChain, EffectSpec, GraphSynth, Macro, Marker, MasterMixEntry, Note, Pattern, Section, Send, ProjectDocument, Session, TempoChange, Track, WavPeaks } from "./types";
+import type { AutoPoint, Bus, Clip, Duck, EffectChain, EffectSpec, GraphSynth, Macro, Marker, MasterMixEntry, Note, Pattern, Section, Send, ProjectDocument, Session, TempoChange, Track, AudioPeaks } from "./types";
 import { effectiveClipNotes, sessionLengthBeats } from "./types";
 import { createTransport } from "./transport";
 import { recordIntoCurve, type RecSample } from "./automationRecord";
@@ -25,12 +27,14 @@ import { createProjectWorkspace } from "./createProjectWorkspace";
 import { commitSongSession, createSong, renameSong, moveSong, projectSongSession, deletePhrase, removeLooseCard, deleteSong,
   duplicateSong, deleteInstrument, duplicateInstrument } from "./projectDocument";
 import { importSongSession } from "./songImport";
-import { importParsedSession, importWav } from "./fileImport";
+import { importParsedSession, importAudio } from "./fileImport";
 import { createSplitResizeController } from "./splitResizeGesture";
-import { nativeFileDropDestination, staggerCanvasDestination } from "./nativeFileDrop";
+import {
+  dropPointInPage, isMidiPath, nativeFileDropTarget, planNativeFileDrop, staggerCanvasDestination, type CanvasPointResolver, type NativeFileDropTarget,
+} from "./nativeFileDrop";
 import { loadCanvasView, saveCanvasView } from "./canvasView";
 import { recoverySession } from "./recovery";
-import { createDebouncer, createSwapScheduler } from "./liveEdit";
+import { createDebouncer, sameSongRender } from "./liveEdit";
 import { copyClips, hasClips, pasteClips } from "./clipboard";
 import { DEFAULT_SNAP_BARS, MIN_CLIP_BARS, snapToGrid } from "./snap";
 import { addUserEffectChain, effectDef, loadUserEffectChains, removeUserEffectChain } from "./effects";
@@ -57,8 +61,8 @@ import {
   pickSampleFile,
   pushRecent,
   projectDir,
-  readWavDuration,
-  readWavPeaks,
+  readAudioDuration,
+  readAudioPeaks,
   saveProjectAs,
   saveProjectTo,
   startRecording,
@@ -124,6 +128,7 @@ import {
   toggleSampleReverse,
   nudgeSampleTranspose,
   setSampleStretch,
+  samplePath,
 } from "./warp";
 import { audioClipMaxBars, audioClipMinStartBars, trimAudioLeft, trimAudioRight } from "./audioTrim";
 import { clipLaneMoves, clipMoveCommits, clipMoveMagnets, laneAtY, nudgeLaneMoves, readLaneBoxes, resizeNoteClipsRight, type LaneMove } from "./clipDrag";
@@ -153,9 +158,10 @@ import { clipEditorTarget, clipIdForEditor, phraseEditorClip, phraseEditorTarget
   phraseIdForEditor, type EditorTarget } from "./editorTarget";
 import { normalizePhraseWorkspace, getPhraseInstrument, createOrReuseInstrument,
   createPhrase, updatePhraseContent, assignPhraseInstrument, createPrivateInstrumentVariation,
-  createPhraseVariation, placePhrase, updateInstrumentDefinition } from "./phraseWorkspace";
+  createPhraseVariation, placePhrase, updateInstrumentDefinition, refusesNoteEdit } from "./phraseWorkspace";
 import SessionDetails from "./components/SessionDetails";
 import PianoRoll from "./components/PianoRoll";
+import VocalEditor from "./components/VocalEditor";
 import InstrumentLibrary from "./components/InstrumentLibrary";
 import EffectRack from "./components/EffectRack";
 import MotionPanel from "./components/MotionPanel";
@@ -192,6 +198,7 @@ import SourceWorkspace from "./components/SourceWorkspace";
 import { CLIP_COLORS } from "./components/PianoRoll";
 import { menuButtons, menuItem, menuSeparator, menuSwatches, openContextMenu } from "./contextMenu";
 import { showToast } from "./toasts";
+import { phrasePreviewSession } from "./phrasePreview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { connectMenuBar, windowTitle } from "./menuBar";
 import { keyBelongsToField } from "./keyTarget";
@@ -210,6 +217,9 @@ const DEFAULT_PIXELS_PER_BEAT = 64;
 const MIN_PIXELS_PER_BEAT = 16;
 const MAX_PIXELS_PER_BEAT = 256;
 const ZOOM_FACTOR = 1.4;
+/** How long after an editor opens a click still belongs to the gesture that
+ *  opened it, in milliseconds. */
+const OPENING_DOUBLE_CLICK_MS = 500;
 const TRACK_COLORS = [
   "var(--color-track-1)",
   "var(--color-track-2)",
@@ -246,13 +256,38 @@ const DEFAULT_INSTRUMENTS = [
 export default function App() {
   const workspace = createProjectWorkspace();
   const history = workspace.history;
-  const [requestedPlaybackTarget, setPlaybackTarget] = createSignal<PlaybackTarget | null>(null);
-  const playbackTarget = createMemo(() => resolvePlaybackTarget(workspace.project(), workspace.activeSongId(), requestedPlaybackTarget()));
-  const playbackTargetName = () => {
-    const target = playbackTarget();
-    return target?.kind === "phrase" ? workspace.project()?.patterns.find((phrase) => phrase.id === target.id)?.name ?? "Phrase"
-      : workspace.project()?.songs.find((song) => song.id === target?.id)?.name ?? "Song";
-  };
+  /** The vocal editor counts seconds from the start of the clip, and the
+   *  transport counts beats. */
+  const editorBeatsToSeconds = (beats: number) => beats * 60 / Math.max(1, bpm());
+  const editorSecondsToBeats = (seconds: number) => seconds * Math.max(1, bpm()) / 60;
+  /** Waveform peaks of the audio files shown on canvas cards, by path. Each
+   *  file is read once. */
+  const [cardPeaks, setCardPeaks] = createSignal<Record<string, readonly number[]>>({});
+  const requestedCardPeaks = new Set<string>();
+  function cardAudioPeaks(audio: string): readonly number[] | undefined {
+    const path = samplePath(audio);
+    if (!path) return undefined;
+    if (!requestedCardPeaks.has(path)) {
+      requestedCardPeaks.add(path);
+      void readAudioPeaks(path, 64).then((peaks) => { if (peaks) setCardPeaks((current) => ({ ...current, [path]: peaks.left })); });
+    }
+    return cardPeaks()[path];
+  }
+  /** When the last editor opened, so the rest of the double-click that opened
+   *  it does not land in it. */
+  let editorOpenedAt = -Infinity;
+  /** A canvas card opens on its first click. The second click and the
+   *  double-click of the same gesture then arrive over the new editor, where a
+   *  click on the piano roll grid adds a note. Pointer events within a
+   *  double-click of opening are stopped before they reach the editor. */
+  function swallowOpeningClicks(element: HTMLElement) {
+    const swallow = (event: Event) => {
+      if (performance.now() - editorOpenedAt > OPENING_DOUBLE_CLICK_MS) return;
+      event.stopPropagation();
+      event.preventDefault();
+    };
+    for (const type of ["pointerdown", "pointerup", "mousedown", "mouseup", "click", "dblclick"]) element.addEventListener(type, swallow, true);
+  }
   // Normalize for display without making a freshly opened project dirty.
   const session = createMemo(() => {
     const current = history.session();
@@ -305,7 +340,7 @@ export default function App() {
     if (id != null && !session()?.patterns?.some((phrase) => phrase.id === id)) setSelectedPhraseId(null);
   });
   let phraseWorkspaceEl: HTMLDivElement | undefined;
-  let resolveCanvasPoint: ((clientX: number, clientY: number) => { x: number; y: number } | null) | null = null;
+  let resolveCanvasPoint: CanvasPointResolver | null = null;
   const splitResize = createSplitResizeController({
     getHeight: arrangementSplitHeight,
     setHeight: setArrangementSplitHeight,
@@ -647,10 +682,10 @@ export default function App() {
   async function toggleSoundListening() {
     if (soundAudition.playing() || soundAudition.busy()) { stopSoundListening(); return; }
     if (!isTauri() || !soundAuditionContext() || recording() || countingIn()) return;
-    stopBrowserAudition();
+    const stopped = playback.stopAll();
     const generation = soundListenGeneration;
     const target = soundTarget();
-    await transport.stop();
+    await stopped;
     if (generation !== soundListenGeneration || target !== soundTarget()) return;
     await soundAudition.start();
   }
@@ -658,12 +693,14 @@ export default function App() {
     soundAuditionContext();
     untrack(() => soundAudition.refresh());
   });
-  const auditioningPhraseId = phrasePlayback.playingId;
+  /** The idea that is being prepared or plays by itself. */
+  const auditioningPhraseId = () => playback.playingPhraseId();
   const phrasePositionBeats = phrasePlayback.positionBeats;
 
-  function stopBrowserAudition() {
+  /** Stops the sound editor's and the browser's previews. The playback owner
+   *  calls this before it starts or stops sound. */
+  function stopPreviews() {
     stopSoundListening();
-    phrasePlayback.stop();
     browserAuditionGeneration += 1;
     browserPhrase?.stop();
     browserPreview?.stopAll();
@@ -673,7 +710,7 @@ export default function App() {
     trackId: number,
   ) {
     if (!browserPreview || !browserPhrase) return;
-    stopBrowserAudition();
+    playback.stopAuditions();
     const request = ++browserAuditionGeneration;
     browserPhrase.stop();
     browserPreview.stopAll();
@@ -815,7 +852,7 @@ export default function App() {
     if (midiActivityTimer !== undefined) clearTimeout(midiActivityTimer);
     if (macroCcRaf !== null) cancelAnimationFrame(macroCcRaf);
     midiPreview.dispose();
-    stopBrowserAudition();
+    playback.stopAuditions();
     browserPreview?.dispose();
     phrasePlayback.dispose();
     soundAudition.dispose();
@@ -928,17 +965,8 @@ export default function App() {
     }
   }
 
-  let midiUnlisten: (() => void) | null = null;
-  onMount(async () => {
-    try {
-      midiUnlisten = await listen<MidiEvent>("midi://event", (e) =>
-        handleMidiEvent(e.payload),
-      );
-    } catch {
-      // Outside the Tauri shell — no live MIDI bridge; the app still runs.
-    }
-  });
-  onCleanup(() => midiUnlisten?.());
+  // Outside the Tauri shell there is no live MIDI bridge, and the app still runs.
+  onMount(() => removeOnCleanup(listen<MidiEvent>("midi://event", (e) => handleMidiEvent(e.payload))));
 
   /** Toggle the record-arm on a track. Arming a track auto-selects it as the
    *  recording target; re-arming the armed track disarms it. Only one track is
@@ -961,28 +989,8 @@ export default function App() {
       return;
     }
     if (countingIn()) {
-      // Hitting Record during the count-in aborts it: tear down the clicks and
-      // discard the (already-open) capture without placing a clip. Recovery
-      // ownership is removed durably before its segment files are deleted.
-      teardownCountIn();
-      await recordingJournal.stop();
-      try {
-        const abandonedSegments = await cancelRecording();
-        setRecordingRecovery(null);
-        const current = session();
-        if (current) {
-          await publishCurrentRecovery(current, null, true);
-        }
-        await deleteRecordingCheckpoints(abandonedSegments);
-      } catch (error) {
-        showToast(
-          `Capture stopped, but recovery cleanup could not finish: ${String(error)}`,
-          "warn",
-          6000,
-        );
-      } finally {
-        recordingJournal.finish();
-      }
+      // Hitting Record during the count-in aborts it.
+      await abandonTake();
       return;
     }
     // Choose (and remember) the arm target.
@@ -995,6 +1003,17 @@ export default function App() {
       showToast("No track to record onto — add an audio track first", "warn");
       return;
     }
+    // A take records into the song, so the song is what plays while it does.
+    const song = songTarget();
+    if (song) playback.chooseTarget(song);
+    // Until its capture begins, a press of Play or Stop cancels the take. A
+    // cancel before the recording has opened ends the take once it has.
+    const progress = { opened: false, cancelledByPress: null as boolean | null };
+    const take = playback.prepareTake((byPress) => {
+      progress.cancelledByPress = byPress;
+      if (progress.opened) void abandonTake(byPress ? TAKE_CANCELLED : undefined);
+    });
+    waitingTake = take;
     const startBeat = transport.positionBeats(bpm());
     // A MIDI take shares the same origin as the mic take (the count-in
     // boundary); reset the capture buffer so a previous take doesn't leak in.
@@ -1015,23 +1034,64 @@ export default function App() {
       );
       recordingJournal.start(target);
     } catch (e) {
+      take.discard();
+      if (waitingTake === take) waitingTake = null;
       showToast(`Couldn't start recording: ${String(e)}`, "error", 6000);
       return;
     }
-    if (countSecs > 0) {
-      beginCountIn(s, bars, bpb);
-    } else {
-      beginCapture(s);
+    progress.opened = true;
+    if (progress.cancelledByPress !== null) {
+      await abandonTake(progress.cancelledByPress ? TAKE_CANCELLED : undefined);
+      return;
     }
+    if (countSecs > 0) {
+      beginCountIn(s, bars, bpb, take);
+    } else {
+      void beginCapture(s, take);
+    }
+  }
+
+  /** The take between a press of Record and the start of its capture. */
+  let waitingTake: WaitingTake | null = null;
+
+  /** Ends a take before it recorded anything: the count-in stops, the open
+   *  capture is thrown away and nothing is placed. Recovery ownership is
+   *  removed durably before its segment files are deleted. `reason` is shown
+   *  when there is one. */
+  async function abandonTake(reason?: string) {
+    waitingTake?.discard();
+    waitingTake = null;
+    teardownCountIn();
+    await recordingJournal.stop();
+    try {
+      const abandonedSegments = await cancelRecording();
+      setRecordingRecovery(null);
+      const current = session();
+      if (current) {
+        await publishCurrentRecovery(current, null, true);
+      }
+      await deleteRecordingCheckpoints(abandonedSegments);
+    } catch (error) {
+      showToast(
+        `Capture stopped, but recovery cleanup could not finish: ${String(error)}`,
+        "warn",
+        6000,
+      );
+    } finally {
+      recordingJournal.finish();
+    }
+    if (reason) showToast(reason, "info");
   }
 
   /** Flip into the live-capture state: start playback (punch-in) if stopped,
    *  light the red indicator, and run the elapsed timer. Shared by the plain
    *  record path and the tail of a count-in. */
-  function beginCapture(s: Session) {
-    if (transport.state() !== "playing") {
-      void transport.play(s);
-    }
+  async function beginCapture(s: Session, take: WaitingTake) {
+    // `handleToggleRecord` made the song the target, and the take starts it
+    // here. When a press of Play or Stop cancelled the take, the cancel has
+    // ended it, and nothing is captured.
+    if (!await take.start(s)) return;
+    if (waitingTake === take) waitingTake = null;
     recordStartMs = performance.now();
     setRecordElapsedMs(0);
     setRecording(true);
@@ -1044,7 +1104,7 @@ export default function App() {
   /** Run the metronome count-in, then hand off to `beginCapture`. Clicks are
    *  synthesised via the Web Audio API so they sound even when the transport
    *  metronome is off. The countdown label ticks down in `bar.beat` form. */
-  function beginCountIn(s: Session, bars: number, bpb: number) {
+  function beginCountIn(s: Session, bars: number, bpb: number, take: WaitingTake) {
     setCountingIn(true);
     const bpm = s.bpm;
     const secPerBeat = bpm > 0 ? 60 / bpm : 0.5;
@@ -1063,7 +1123,7 @@ export default function App() {
     countInLabelTimer = setInterval(tick, 50);
     countInDoneTimer = setTimeout(() => {
       teardownCountIn();
-      beginCapture(s);
+      void beginCapture(s, take);
     }, countInSeconds(bars, bpb, bpm) * 1000);
   }
 
@@ -1191,15 +1251,15 @@ export default function App() {
    *  clips. Lives in memory only — re-derives from track instruments on
    *  next session load. */
   const SAMPLE_PEAKS_BUCKETS = 200;
-  const [samplePeaks, setSamplePeaks] = createSignal<Record<number, { path: string; peaks: WavPeaks }>>({});
+  const [samplePeaks, setSamplePeaks] = createSignal<Record<number, { path: string; peaks: AudioPeaks }>>({});
   /** Get the cached peaks for a track id, or `undefined`. */
-  const samplePeaksFor = (trackId: number): WavPeaks | undefined =>
+  const samplePeaksFor = (trackId: number): AudioPeaks | undefined =>
     samplePeaks()[trackId]?.peaks;
   /** Per-CLIP waveform peaks, keyed by clip id, for audio clips (`clip.audio`).
    *  Separate from the per-track cache above because each audio clip carries its
    *  own source expression. */
-  const [clipPeaks, setClipPeaks] = createSignal<Record<number, { path: string; peaks: WavPeaks }>>({});
-  const clipPeaksFor = (clipId: number): WavPeaks | undefined => clipPeaks()[clipId]?.peaks;
+  const [clipPeaks, setClipPeaks] = createSignal<Record<number, { path: string; peaks: AudioPeaks }>>({});
+  const clipPeaksFor = (clipId: number): AudioPeaks | undefined => clipPeaks()[clipId]?.peaks;
   /** Source WAV duration (seconds) per audio-clip id, keyed by clip id. Fetched
    *  alongside the peaks; used to clamp edge-trim to the source bounds and to
    *  compute which sub-window of the waveform a trimmed clip displays. */
@@ -1270,7 +1330,7 @@ export default function App() {
     // Drop peaks for clips that no longer exist or stopped being audio clips.
     setClipPeaks((cur) => {
       let changed = false;
-      const next: Record<number, { path: string; peaks: WavPeaks }> = {};
+      const next: Record<number, { path: string; peaks: AudioPeaks }> = {};
       for (const [k, v] of Object.entries(cur)) {
         if (liveClipIds.has(Number(k))) next[Number(k)] = v;
         else changed = true;
@@ -1302,7 +1362,7 @@ export default function App() {
       return;
     }
     if (samplePeaks()[trackId]?.path === path) return;
-    const peaks = await readWavPeaks(path, SAMPLE_PEAKS_BUCKETS);
+    const peaks = await readAudioPeaks(path, SAMPLE_PEAKS_BUCKETS);
     if (!peaks) return;
     setSamplePeaks((cur) => ({ ...cur, [trackId]: { path, peaks } }));
   }
@@ -1310,19 +1370,19 @@ export default function App() {
   /** Like `maybeFetchPeaks`, but for an audio clip's own `clip.audio` source,
    *  cached per clip id. */
   async function maybeFetchClipPeaks(clipId: number, audio: string) {
-    const path = samplePathFromInstrument(audio);
+    const path = samplePath(audio);
     if (!path) return;
     // Source duration is per-source (not per-edit), so a re-trim of the same
     // file keeps the cached duration — refetch only when the path changes.
     if (clipDurations()[clipId]?.path !== path) {
-      void readWavDuration(path).then((secs) => {
+      void readAudioDuration(path).then((secs) => {
         if (secs != null && secs > 0) {
           setClipDurations((cur) => ({ ...cur, [clipId]: { path, secs } }));
         }
       });
     }
     if (clipPeaks()[clipId]?.path === path) return;
-    const peaks = await readWavPeaks(path, SAMPLE_PEAKS_BUCKETS);
+    const peaks = await readAudioPeaks(path, SAMPLE_PEAKS_BUCKETS);
     if (!peaks) return;
     setClipPeaks((cur) => ({ ...cur, [clipId]: { path, peaks } }));
   }
@@ -1400,46 +1460,47 @@ export default function App() {
   const [chordName, setChordName] = createSignal("—"); // piano-roll chord stamp
   const [clipSnapBars, setClipSnapBars] = createSignal(DEFAULT_SNAP_BARS); // arrangement snap
   const transport = createTransport();
+  const playback = createPlayback({
+    project: workspace.project, activeSongId: workspace.activeSongId, session, transport, phrasePlayback,
+    enterSong: (songId) => songNavigation.openSong(songId),
+    changingSong: () => songNavigation.isTransitioning(),
+    stopPreviews,
+    previewing: () => soundAudition.playing() || soundAudition.busy(),
+    recording: () => recording() || countingIn(),
+    capturing: recording,
+    endTake: () => void stopRecordingAndPlace(),
+    tell: (sentence) => showToast(sentence, "info"),
+  });
+  const playbackTarget = playback.target;
+  const songTarget = (): PlaybackTarget | null => {
+    const songId = workspace.activeSongId();
+    return songId == null ? null : { kind: "song", id: songId };
+  };
+  /** The target an open editor shows: its idea, or the song of its clip. */
+  const editorSubject = (): PlaybackTarget | null => {
+    const phraseId = phraseIdForEditor(editorTarget());
+    return phraseId != null ? { kind: "phrase", id: phraseId } : editorTarget() ? songTarget() : null;
+  };
   // Per-track meters: the engine's live post-fader level of each mixer strip.
   const trackMeters = createTrackMeters({
     playing: () => transport.state() === "playing",
   });
 
   // --- Live edits while playing ----------------------------------------------
-  // Mixer settings (fader, pan, mute, solo, master) go to the engine on every
-  // edit and are heard at once. While a loop spins, other edits are debounced
-  // and the changed tracks re-render in the background, crossfading in when
-  // ready. Edits while stopped are picked up by the next Play.
-  const [isReRendering, setIsReRendering] = createSignal(false);
+  // The playback owner sends the mixer settings (fader, pan, mute, solo,
+  // master) on every edit, and they are heard at once. A tempo, time-signature
+  // or swing change re-renders and keeps the bar and beat. While a loop spins,
+  // other edits re-render the changed tracks in the background, crossfading
+  // in when ready. Both wait until the edits settle, so a BPM wheel spin
+  // re-renders once. Edits while stopped are picked up by the next Play.
   const LIVE_SWAP_DEBOUNCE_MS = 200;
-  const liveSwapScheduler = createSwapScheduler(async () => {
-    const s = untrack(session);
-    const region = untrack(transport.loopRegion);
-    if (!s || !region || transport.state() !== "playing") return;
-    setIsReRendering(true);
-    try {
-      await transport.liveSwap(s, region[1]);
-    } finally {
-      setIsReRendering(false);
-    }
-  });
-  const liveSwapDebouncer = createDebouncer(LIVE_SWAP_DEBOUNCE_MS, () =>
-    liveSwapScheduler.schedule(),
-  );
-  // A tempo, time-signature or swing change while playing re-renders and
-  // keeps the bar and beat. Debounced, so a BPM wheel spin re-renders once.
-  const retimeDebouncer = createDebouncer(LIVE_SWAP_DEBOUNCE_MS, () => {
-    const s = session();
-    if (!s || transport.state() !== "playing") return;
-    void transport.retime(s).then((retimed) => {
-      if (!retimed) void transport.stop();
-    });
-  });
+  const liveSwapDebouncer = createDebouncer(LIVE_SWAP_DEBOUNCE_MS, () => playback.swapSong());
+  const retimeDebouncer = createDebouncer(LIVE_SWAP_DEBOUNCE_MS, () => playback.retimeSong());
+  const songRender = createMemo(session, null, { equals: sameSongRender });
   createEffect(() => {
-    // Subscribe to session edits; read transport state untracked so this only
-    // fires on edits, not when playback starts/stops.
-    const edited = session();
-    if (edited && untrack(transport.state) !== "stopped") void transport.setMix(edited);
+    // Subscribe to edits that change the song; read transport state untracked
+    // so this only fires on edits, not when playback starts/stops.
+    const edited = songRender();
     if (edited && untrack(() => transport.needsRetime(edited))) {
       retimeDebouncer.trigger();
       return;
@@ -1456,6 +1517,16 @@ export default function App() {
     liveSwapDebouncer.cancel();
     retimeDebouncer.cancel();
   });
+
+  // While an idea plays, an edit to it re-renders the idea from where it is.
+  // The song is not touched.
+  const ideaSwapDebouncer = createDebouncer(LIVE_SWAP_DEBOUNCE_MS, playback.replayEditedIdea);
+  createEffect(on(
+    () => { const id = auditioningPhraseId(); return id == null ? undefined : session()?.patterns?.find((phrase) => phrase.id === id); },
+    (phrase, previous) => { if (phrase && previous && phrase.id === previous.id && phrase !== previous) ideaSwapDebouncer.trigger(); },
+    { defer: true },
+  ));
+  onCleanup(() => ideaSwapDebouncer.cancel());
 
   // Tap tempo — mirrors the transport bar's TAP button so the keyboard
   // shortcut (T) feels identical. Taps older than 2s drop out so a fresh
@@ -1545,35 +1616,35 @@ export default function App() {
     });
   }
 
-  /** Push the session's persisted loop region to the transport, or clear the
-   *  transport's loop when the session has none. Used on every project load
-   *  path (`new` / `open` / `open-recent` / startup re-open). The transport's
-   *  `setLoopRegion` always enables the loop; if the saved region was disabled
-   *  we follow up with `toggleLoop` to land at the saved enabled flag. */
-  async function restoreLoopFromSession(s: Session) {
+  /** Show the session's persisted loop region, or no loop when the session
+   *  has none. Used on every project load path (`new` / `open` /
+   *  `open-recent` / startup re-open). The playback owner brings the engine
+   *  in line. `setLoopRegion` always turns the loop on, so a saved loop that
+   *  was off is toggled after it. */
+  function restoreLoopFromSession(s: Session) {
     const lr = s.loop_region;
     if (lr && lr.end_beats > lr.start_beats) {
-      await transport.setLoopRegion(lr.start_beats, lr.end_beats, s.bpm);
-      if (!lr.enabled) await transport.toggleLoop(s.bpm);
+      transport.setLoopRegion(lr.start_beats, lr.end_beats);
+      if (!lr.enabled) transport.toggleLoop();
     } else {
-      await transport.clearLoop(s.bpm);
+      transport.clearLoop();
     }
   }
 
   // Song loop state is authored in the document; the transport only mirrors it.
-  function setSongLoop(start: number, end: number, tempo: number) {
+  function setSongLoop(start: number, end: number) {
     setSession((current) => current ? { ...current, loop_region: { start_beats: start, end_beats: end, enabled: true } } : current);
-    return transport.setLoopRegion(start, end, tempo);
+    transport.setLoopRegion(start, end);
   }
-  function toggleSongLoop(tempo: number) {
+  function toggleSongLoop() {
     const loop = session()?.loop_region;
-    if (!loop) return Promise.resolve();
+    if (!loop) return;
     setSession((current) => current ? { ...current, loop_region: { ...loop, enabled: !loop.enabled } } : current);
-    return transport.toggleLoop(tempo);
+    transport.toggleLoop();
   }
-  function clearSongLoop(tempo: number) {
+  function clearSongLoop() {
     setSession((current) => current ? { ...current, loop_region: undefined } : current);
-    return transport.clearLoop(tempo);
+    transport.clearLoop();
   }
   function projectSnapshot(_current: Session): ProjectDocument { return workspace.project()!; }
   function captureProjectForSave(_current: Session): ProjectDocument { return workspace.project()!; }
@@ -1650,39 +1721,37 @@ export default function App() {
     setPixelsPerBeat(Math.max(MIN_PIXELS_PER_BEAT, Math.min(MAX_PIXELS_PER_BEAT, wanted)));
   }
 
-  // OS-level MIDI/WAV drops resolve to one explicit canvas, song, or lane
-  // destination before asynchronous parsing begins. The captured project
+  // OS-level MIDI and audio drops resolve to one explicit canvas, song, or
+  // lane destination before asynchronous parsing begins. The captured project
   // identity prevents a slow file read from mutating a newly opened project.
-  onMount(async () => {
-    let unlisten: (() => void) | null = null;
-    try {
-      unlisten = await listen<{ paths: string[]; position: { x: number; y: number } }>(
+  // Outside the Tauri shell (a browser smoke test) the OS drop is skipped. The
+  // "Load sample…" picker still works there.
+  onMount(() => {
+    removeOnCleanup(listen<{ paths: string[]; position: { x: number; y: number } }>(
         "tauri://drag-drop",
         async (event) => {
           if (choiceDialog()) return;
-          const dpr0 = window.devicePixelRatio || 1;
-          const dropX = event.payload.position.x / dpr0;
-          const dropY = event.payload.position.y / dpr0;
-          const hit = document.elementFromPoint(dropX, dropY) as HTMLElement | null;
+          const drop = dropPointInPage(event.payload.position, {
+            windows: /Windows/i.test(navigator.userAgent), devicePixelRatio: window.devicePixelRatio || 1,
+          });
+          const hit = document.elementFromPoint(drop.x, drop.y) as HTMLElement | null;
           const dropProject = workspace.project();
-          const destination = dropProject ? nativeFileDropDestination({
-            hit, clientX: dropX, clientY: dropY, project: dropProject, activeSongId: workspace.activeSongId(),
+          const target: NativeFileDropTarget = dropProject ? nativeFileDropTarget({
+            hit, clientX: drop.x, clientY: drop.y, project: dropProject, activeSongId: workspace.activeSongId(),
             resolveCanvasPoint: resolveCanvasPoint ?? undefined,
             arrangement: arrangementScrollEl ? { element: arrangementScrollEl, scrollLeft: arrangementScrollEl.scrollLeft,
               pixelsPerBeat: pixelsPerBeat(), beatsPerBar: beatsPerBar(), snapBars: clipSnapBars(), headerWidth: TRACK_HEADER_WIDTH } : undefined,
-          }) : null;
-          const supported = event.payload.paths.filter((path) => /\.(?:mid|midi|wav)$/i.test(path));
-          if (!destination && supported.length) {
-            showToast("To import MIDI or WAV files, drop them on the canvas, a song or a track.", "warn");
-            return;
-          }
-          for (let fileIndex = 0; fileIndex < supported.length; fileIndex++) {
-            const path = supported[fileIndex]!;
+          }) : { kind: "nowhere" };
+          const plan = planNativeFileDrop(event.payload.paths, target);
+          if (plan.warning) showToast(plan.warning, "warn");
+          const destination = plan.destination;
+          for (let fileIndex = 0; fileIndex < plan.files.length; fileIndex++) {
+            const path = plan.files[fileIndex]!;
             const captured = workspace.project();
             if (!captured || !destination) return;
             const fileDestination = staggerCanvasDestination(destination, fileIndex);
             try {
-              if (/\.midi?$/i.test(path)) {
+              if (isMidiPath(path)) {
                 const parsed = await invoke<Session>("import_midi", { path });
                 if (workspace.project() !== captured) { showToast("The project changed while MIDI was opening. Drop it again.", "warn"); return; }
                 let importedPhraseIds: number[] = [];
@@ -1692,20 +1761,26 @@ export default function App() {
                   importedPhraseIds = result.patterns.filter(({ id }) => !known.has(id)).map(({ id }) => id);
                   return result;
                 });
-                if (fileDestination.kind === "canvas" && importedPhraseIds[0] != null) setSelectedPhraseId(importedPhraseIds[0]);
+                if (fileDestination.kind === "canvas" && importedPhraseIds[0] != null) {
+                  setSelectedPhraseId(importedPhraseIds[0]);
+                  playback.chooseTarget({ kind: "phrase", id: importedPhraseIds[0] });
+                }
                 showToast(`Imported ${importedPhraseIds.length} MIDI phrase${importedPhraseIds.length === 1 ? "" : "s"}.`, "info");
               } else {
-                const seconds = await readWavDuration(path);
+                const seconds = await readAudioDuration(path);
                 if (workspace.project() !== captured) { showToast("The project changed while audio was opening. Drop it again.", "warn"); return; }
-                if (seconds == null) throw new Error("Could not read WAV duration.");
+                if (seconds == null) throw new Error("Could not read the length of the audio file.");
                 let importedPhraseId: number | undefined;
                 workspace.editProject((project) => {
                   const known = new Set(project.patterns.map(({ id }) => id));
-                  const result = importWav(project, path, seconds, fileDestination);
+                  const result = importAudio(project, path, seconds, fileDestination);
                   importedPhraseId = result.patterns.find(({ id }) => !known.has(id))?.id;
                   return result;
                 });
-                if (fileDestination.kind === "canvas" && importedPhraseId != null) setSelectedPhraseId(importedPhraseId);
+                if (fileDestination.kind === "canvas" && importedPhraseId != null) {
+                  setSelectedPhraseId(importedPhraseId);
+                  playback.chooseTarget({ kind: "phrase", id: importedPhraseId });
+                }
                 showToast("Imported audio phrase.", "info");
               }
             } catch (error) {
@@ -1714,12 +1789,7 @@ export default function App() {
             }
           }
         },
-      );
-    } catch {
-      // Running outside Tauri (e.g. dev-browser smoke test) — silently skip
-      // the OS-drop integration. The existing "Load sample…" picker still works.
-    }
-    onCleanup(() => unlisten?.());
+      ));
   });
 
   let startupRecents: string[] = [];
@@ -1732,8 +1802,8 @@ export default function App() {
       const result = await openProjectAt(path);
       setSelectedPhraseId(null);
       setEditorTarget(null);
-      stopBrowserAudition();
-      setPlaybackTarget(null);
+      playback.stopAuditions();
+      playback.chooseTarget(null);
       closeSoundEditor();
       canvasStoragePath = null;
       workspace.resetProject(result.project);
@@ -1836,11 +1906,11 @@ export default function App() {
           },
         );
       }
-      await transport.stop();
+      await playback.stopAll();
       await restoreLoopFromSession(recoveredSession);
       setSelectedPhraseId(null);
       setEditorTarget(null);
-      stopBrowserAudition();
+      playback.stopAuditions();
       canvasStoragePath = null;
       workspace.restoreProject(recoveredProject, draft.active_song_id);
       setProjectPath(draft.project_path);
@@ -1894,10 +1964,18 @@ export default function App() {
   }
 
   onMount(async () => {
+    // Solid's owner is gone after the first await. Effects and cleanups made
+    // after the awaits run under the owner kept here, so an unmount removes
+    // them. An app that unmounted during an await stops there.
+    const owner = getOwner();
+    let unmounted = false;
+    onCleanup(() => { unmounted = true; });
+    const onUnmount = (cleanup: () => void) => runWithOwner(owner, () => onCleanup(cleanup));
     const [fresh, initialRecents] = await Promise.all([
       newProject(),
       getRecents(),
     ]);
+    if (unmounted) return;
     startupRecents = initialRecents;
     setRecents(initialRecents);
     setUserPresets(loadUserPresets());
@@ -1911,16 +1989,18 @@ export default function App() {
     // Recovery owns startup priority. Auto-reopening a recent project behind a
     // recovery prompt would blur which state the user is deciding about.
     const recovery = await loadMeaningfulRecovery();
+    if (unmounted) return;
     setSelectedPhraseId(null);
     setEditorTarget(null);
-    stopBrowserAudition();
-    setPlaybackTarget(null);
+    playback.stopAuditions();
+    playback.chooseTarget(null);
     closeSoundEditor();
     restoreCanvasView(null);
     canvasStoragePath = null;
     history.resetSession(fresh);
     if (recovery) setPendingRecovery(recovery);
     else await reopenMostRecentProject();
+    if (unmounted) return;
 
     // Restore the persisted workspace before subscribing — so the next
     // createEffect's first run writes back identical bytes (no spurious save).
@@ -1980,7 +2060,7 @@ export default function App() {
     }
     // Subscribe AFTER the restore so the createEffect's initial write isn't
     // a stale-bytes hazard. Each tracked signal access re-runs the effect.
-    createEffect(() => {
+    runWithOwner(owner, () => createEffect(() => {
       try {
         window.localStorage?.setItem(
           WORKSPACE_KEY,
@@ -2001,7 +2081,7 @@ export default function App() {
       } catch {
         // Quota exceeded / unavailable storage — ignore.
       }
-    });
+    }));
 
     // Recovery snapshots cover untitled work and unapplied source drafts after
     // a short quiet window. Native storage alternates two synced files; the web
@@ -2026,7 +2106,7 @@ export default function App() {
         // Quiet: failed autosave shouldn't pop a dialog mid-edit.
       }
     }, AUTOSAVE_MS);
-    onCleanup(() => window.clearInterval(autosaveTimer));
+    onUnmount(() => window.clearInterval(autosaveTimer));
 
     const flushHiddenRecovery = () => {
       if (document.visibilityState === "hidden") {
@@ -2034,7 +2114,7 @@ export default function App() {
       }
     };
     document.addEventListener("visibilitychange", flushHiddenRecovery);
-    onCleanup(() =>
+    onUnmount(() =>
       document.removeEventListener("visibilitychange", flushHiddenRecovery),
     );
 
@@ -2052,7 +2132,7 @@ export default function App() {
       ) e.preventDefault();
     };
     window.addEventListener("beforeunload", beforeUnload);
-    onCleanup(() => window.removeEventListener("beforeunload", beforeUnload));
+    onUnmount(() => window.removeEventListener("beforeunload", beforeUnload));
 
     const handler = async (e: KeyboardEvent) => {
       if (choiceDialog()) return;
@@ -2062,30 +2142,11 @@ export default function App() {
 
       if (e.code === "Space" && !mod) {
         e.preventDefault();
-        if (e.shiftKey) {
-          // Shift+Space — stop, seek to bar 0, play. Always starts fresh.
-          void (async () => {
-            const s = session();
-            if (!s) return;
-            if (transport.state() === "playing") await transport.stop();
-            await transport.seek(0, bpm());
-            await playCurrentSong(s);
-          })();
-        } else if (e.altKey) {
-          // Alt+Space — stop, seek to the loop region's start (or bar 0 if no
-          // region is set), play. "Rehearse this section from the top."
-          void (async () => {
-            const s = session();
-            if (!s) return;
-            const r = transport.loopRegion();
-            const startBeat = r ? r[0] : 0;
-            if (transport.state() === "playing") await transport.stop();
-            await transport.seek(startBeat, bpm());
-            await playCurrentSong(s);
-          })();
-        } else {
-          handlePlayStop();
-        }
+        // Shift+Space plays the target from its start. Alt+Space plays a song
+        // from the start of its loop.
+        if (e.shiftKey) void playback.playFromStart();
+        else if (e.altKey) void playback.playFromLoopStart();
+        else void playback.togglePlay();
         return;
       }
       if (e.key === "Escape") {
@@ -2126,7 +2187,7 @@ export default function App() {
           clearTrackSelection();
           return;
         }
-        handleStop();
+        void playback.stop();
         return;
       }
       if ((e.key === "Backspace" || e.key === "Delete") && mod && e.shiftKey) {
@@ -2369,11 +2430,11 @@ export default function App() {
           if (r) {
             const newStart = Math.max(0, cur);
             const newEnd = newStart >= r[1] ? newStart + bpb : r[1];
-            void setSongLoop(newStart, newEnd, bpm());
+            void setSongLoop(newStart, newEnd);
           } else {
-            void setSongLoop(Math.max(0, cur), Math.max(0, cur) + bpb, bpm());
+            void setSongLoop(Math.max(0, cur), Math.max(0, cur) + bpb);
           }
-          if (!transport.loopEnabled()) void toggleSongLoop(bpm());
+          if (!transport.loopEnabled()) void toggleSongLoop();
         }
       } else if (!mod && e.shiftKey && (e.key === "o" || e.key === "O")) {
         // Shift-O — set the loop region's OUT point to the playhead. With no
@@ -2387,12 +2448,12 @@ export default function App() {
           if (r) {
             const newEnd = Math.max(0, cur);
             const newStart = newEnd <= r[0] ? Math.max(0, newEnd - bpb) : r[0];
-            if (newEnd > newStart) void setSongLoop(newStart, newEnd, bpm());
+            if (newEnd > newStart) void setSongLoop(newStart, newEnd);
           } else {
             const end = Math.max(bpb, cur);
-            void setSongLoop(Math.max(0, end - bpb), end, bpm());
+            void setSongLoop(Math.max(0, end - bpb), end);
           }
-          if (!transport.loopEnabled()) void toggleSongLoop(bpm());
+          if (!transport.loopEnabled()) void toggleSongLoop();
         }
       } else if (!mod && e.shiftKey && (e.key === "l" || e.key === "L")) {
         // Shift-L — set the loop region to span the currently selected clips
@@ -2401,11 +2462,11 @@ export default function App() {
         if (editorTarget() == null) {
           e.preventDefault();
           if (selectedClipIds().size > 0) handleLoopSelection();
-          else toggleSongLoop(bpm());
+          else toggleSongLoop();
         }
       } else if (!mod && (e.key === "l" || e.key === "L")) {
         e.preventDefault();
-        toggleSongLoop(bpm());
+        toggleSongLoop();
       } else if (!mod && (e.key === "f" || e.key === "F")) {
         // F — zoom horizontally to fit the whole arrangement (last clip + 1 bar).
         if (editorTarget() == null) {
@@ -2504,18 +2565,13 @@ export default function App() {
           handleAddMarker(bar);
         }
       } else if (!mod && (e.key === "p" || e.key === "P")) {
-        // P — pause / resume the transport without rewinding. Space toggles
-        // play↔stop (with a rewind on stop); P holds the playhead in place,
-        // matching the "tape" deck convention. ⌘P opens project info and is
-        // handled separately above.
+        // P — pause / resume the target without rewinding, as the pause
+        // button does. Space toggles play↔stop (with a rewind on stop). ⌘P
+        // opens project info and is handled separately above. In an editor, P
+        // plays a note.
         if (editorTarget() == null) {
           e.preventDefault();
-          void (async () => {
-            const s = session();
-            if (!s) return;
-            if (transport.state() === "playing") await transport.pause();
-            else await playCurrentSong(s);
-          })();
+          void playback.pauseOrResume();
         }
       } else if (!mod && !e.shiftKey && (e.key === "a" || e.key === "A")) {
         // A — "audition" the selected clip: stop, seek to its start, play.
@@ -2530,12 +2586,7 @@ export default function App() {
           const sel = s.tracks.flatMap((t) => t.clips).filter((c) => ids.has(c.id));
           if (sel.length === 0) return;
           const earliest = sel.reduce((m, c) => (c.start_bars < m.start_bars ? c : m), sel[0]!);
-          const startBeat = earliest.start_bars * beatsPerBar();
-          void (async () => {
-            if (transport.state() === "playing") await transport.stop();
-            await transport.seek(startBeat, bpm());
-            await playCurrentSong(s);
-          })();
+          void playActiveSong(earliest.start_bars * beatsPerBar());
         }
       } else if (!mod && (e.key === "[" || e.key === "]")) {
         // [ / ] — seek the playhead to the selected clip's start / end. With
@@ -2597,7 +2648,7 @@ export default function App() {
         // K — toggle metronome (matches Logic Pro's "Click" shortcut).
         e.preventDefault();
         const s = session();
-        if (s) void transport.toggleMetronome(s);
+        if (s) void playback.toggleMetronome(s);
       } else if (!mod && (e.key === "n" || e.key === "N") && editorTarget() == null) {
         // N — toggle follow-playhead (auto-scroll the arrangement during
         // playback). 'N' for 'follow' is a stretch; using N to leave M / F /
@@ -2702,7 +2753,7 @@ export default function App() {
       }
     };
     window.addEventListener("keydown", handler);
-    onCleanup(() => window.removeEventListener("keydown", handler));
+    onUnmount(() => window.removeEventListener("keydown", handler));
   });
 
   const beatsPerBar = createMemo(() => session()?.time_signature[0] ?? 4);
@@ -2808,10 +2859,10 @@ export default function App() {
     const s = session();
     return s ? sessionLengthBeats(s) : 0;
   });
-  /** The length the transport shows: the phrase playing or targeted by
-   *  Space, else the song. */
+  /** The length the transport shows: the phrase or clip the phrase player
+   *  plays, the phrase targeted by Space, else the song. */
   const transportTotalBeats = createMemo(() => {
-    if (auditioningPhraseId() != null) return phrasePlayback.lengthBeats();
+    if (phrasePlayback.active() != null) return phrasePlayback.lengthBeats();
     const target = playbackTarget(), current = session();
     const clip = target?.kind === "phrase" && current ? phraseEditorClip(current, target.id) : undefined;
     return clip && current ? clip.length_bars * current.time_signature[0] : totalBeats();
@@ -2910,7 +2961,7 @@ export default function App() {
     // A synced source pane doubles as the fastest way to hear the current
     // program. Do not manufacture a history entry when nothing changed.
     if (draft === emitted() && !sourceLoading() && !sourceLoadError()) {
-      await playCurrentSong(current);
+      await playActiveSong();
       return draft;
     }
 
@@ -2934,7 +2985,7 @@ export default function App() {
     setMacroPanelTrackId(null);
     setEditorTarget(null);
     await restoreLoopFromSession(session()!);
-    await playCurrentSong(session()!);
+    await playActiveSong();
     return canonical;
     } finally { sourceApplyBusy = false; }
   }
@@ -2945,8 +2996,8 @@ export default function App() {
     await discardWorkingRecovery();
     setSelectedPhraseId(null);
     setEditorTarget(null);
-    stopBrowserAudition();
-    setPlaybackTarget(null);
+    playback.stopAuditions();
+    playback.chooseTarget(null);
     canvasStoragePath = null;
     history.resetSession(fresh);
     restoreCanvasView(null);
@@ -2961,7 +3012,7 @@ export default function App() {
     setShowBrowser(false);
     setShowMixer(false);
     setShowSource(false);
-    await transport.stop();
+    await playback.stopAll();
     await restoreLoopFromSession(fresh);
   }
 
@@ -2971,8 +3022,8 @@ export default function App() {
     await discardWorkingRecovery();
     setSelectedPhraseId(null);
     setEditorTarget(null);
-    stopBrowserAudition();
-    setPlaybackTarget(null);
+    playback.stopAuditions();
+    playback.chooseTarget(null);
     canvasStoragePath = null;
     history.resetSession(demo);
     restoreCanvasView(null);
@@ -2987,7 +3038,7 @@ export default function App() {
     setShowBrowser(false);
     setShowMixer(false);
     setShowSource(false);
-    await transport.stop();
+    await playback.stopAll();
     await restoreLoopFromSession(demo);
   }
 
@@ -3001,8 +3052,8 @@ export default function App() {
     await discardWorkingRecovery();
     setSelectedPhraseId(null);
     setEditorTarget(null);
-    stopBrowserAudition();
-    setPlaybackTarget(null);
+    playback.stopAuditions();
+    playback.chooseTarget(null);
     closeSoundEditor();
     canvasStoragePath = null;
     workspace.resetProject(result.project);
@@ -3015,7 +3066,7 @@ export default function App() {
     setEffectRackTrackId(null);
     setMotionTarget(null);
     setShowSource(false);
-    await transport.stop();
+    await playback.stopAll();
     await restoreLoopFromSession(session()!);
     if (result.path) {
       const next = await pushRecent(result.path);
@@ -3032,8 +3083,8 @@ export default function App() {
       await recoveryWriter.clear();
       setSelectedPhraseId(null);
       setEditorTarget(null);
-      stopBrowserAudition();
-      setPlaybackTarget(null);
+      playback.stopAuditions();
+      playback.chooseTarget(null);
       closeSoundEditor();
       canvasStoragePath = null;
       workspace.resetProject(result.project);
@@ -3048,7 +3099,7 @@ export default function App() {
       setEffectRackTrackId(null);
       setMotionTarget(null);
       setShowSource(false);
-      await transport.stop();
+      await playback.stopAll();
       await restoreLoopFromSession(session()!);
       const next = await pushRecent(result.path);
       if (next) setRecents(next);
@@ -3203,62 +3254,22 @@ export default function App() {
     }
   }
 
-  /** Space / the transport button: a play↔stop toggle. Stopping rewinds to the
-   *  start (the backend's stop resets the cursor to 0), so press-space ×3 is
-   *  play → stop → play-from-the-top — what you'd expect from any DAW. */
-  async function playCurrentSong(snapshot: Session) {
-    stopSoundListening();
-    if (songNavigation.isTransitioning() || snapshot !== session()) return;
-    const songId = workspace.activeSongId();
-    if (songId != null) setPlaybackTarget({ kind: "song", id: songId });
-    await transport.play(snapshot);
-  }
-
-  async function handlePlayStop() {
-    if (songNavigation.isTransitioning()) return;
-    const target = playbackTarget();
-    if (!target) return;
-    if (soundAudition.playing() || auditioningPhraseId() != null || transport.state() === "playing") {
-      stopBrowserAudition();
-      await transport.stop();
-      return;
-    }
-    if (target.kind === "phrase") await auditionCanvasPhrase(target.id);
-    else await auditionCanvasSong(target.id);
-  }
-
-  async function auditionCanvasSong(songId: number) {
-    const alreadyPlaying = workspace.activeSongId() === songId && transport.state() === "playing";
-    stopBrowserAudition();
-    if (alreadyPlaying) { await transport.stop(); return; }
-    if (!await songNavigation.openSong(songId)) return;
-    setPlaybackTarget({ kind: "song", id: songId });
-    const current = session();
-    if (current) await playCurrentSong(current);
-  }
-
-  async function handleStop() {
-    stopBrowserAudition();
-    await transport.stop();
+  /** The song panels (motion, source, the A key) play the song they belong
+   *  to. They choose it first, so the chip and Play agree. */
+  async function playActiveSong(fromBeat?: number) {
+    const song = songTarget();
+    if (!song || !playback.chooseTarget(song)) return;
+    await playback.play(song, fromBeat);
   }
 
   async function handleSeek(beat: number) {
     await transport.seek(beat, bpm());
   }
 
-  async function playFromPianoRuler(beat: number) {
-    if (songNavigation.isTransitioning()) return;
-    const phraseId = phraseIdForEditor(editorTarget());
-    if (phraseId != null) {
-      if (transport.state() === "playing") await transport.stop();
-      await auditionCanvasPhrase(phraseId, beat);
-      return;
-    }
-    stopBrowserAudition();
-    const current = session();
-    if (!current) return;
-    if (transport.state() !== "playing") await playCurrentSong(current);
-    await handleSeek(beat);
+  /** A click on the ruler of an open editor. */
+  async function playFromEditorRuler(beat: number) {
+    const subject = editorSubject();
+    if (subject) await playback.playFromRuler(subject, beat);
   }
 
   /** Clip click. `additive` (shift-click) toggles the clip in/out of the
@@ -4084,8 +4095,8 @@ export default function App() {
     const startBeat = Math.min(...sel.map((c) => c.start_bars)) * bpb;
     const endBeat = Math.max(...sel.map((c) => c.start_bars + c.length_bars)) * bpb;
     if (endBeat <= startBeat) return;
-    void setSongLoop(startBeat, endBeat, bpm());
-    if (!transport.loopEnabled()) void toggleSongLoop(bpm());
+    void setSongLoop(startBeat, endBeat);
+    if (!transport.loopEnabled()) void toggleSongLoop();
   }
 
   /** Extend `clipId`'s length to butt up against the next clip on the same
@@ -4218,7 +4229,7 @@ export default function App() {
       return i >= 0 && i + 1 < sorted.length;
     })();
     openContextMenu(e, [
-      menuItem("Edit notes", () => handleOpenClip(clipId)),
+      menuItem(clip.audio ? "Edit vocal" : "Edit notes", () => handleOpenClip(clipId)),
       !multi && menuItem("Rename clip…", () => handleRenameClip(clipId), { hint: "F2" }),
       menuSeparator,
       // Tier 1.1 — shared patterns (edit-once-update-all). A linked clip shows
@@ -4557,8 +4568,8 @@ export default function App() {
           const bpb = beatsPerBar();
           const start = clip.start_bars * bpb;
           const end = (clip.start_bars + clip.length_bars) * bpb;
-          void setSongLoop(start, end, bpm());
-          if (!transport.loopEnabled()) void toggleSongLoop(bpm());
+          void setSongLoop(start, end);
+          if (!transport.loopEnabled()) void toggleSongLoop();
         }
       }, { hint: "⇧L" }),
       menuSeparator,
@@ -4658,7 +4669,6 @@ export default function App() {
       void setSongLoop(
         clip.start_bars * beatsPerBar,
         (clip.start_bars + clip.length_bars) * beatsPerBar,
-        current.bpm,
       );
     }
   }
@@ -4697,7 +4707,6 @@ export default function App() {
       void setSongLoop(
         clip.start_bars * beatsPerBar,
         (clip.start_bars + clip.length_bars) * beatsPerBar,
-        current.bpm,
       );
     }
   }
@@ -4716,7 +4725,6 @@ export default function App() {
     void setSongLoop(
       started.loopRegion[0],
       started.loopRegion[1],
-      started.session.bpm,
     );
   }
 
@@ -4744,7 +4752,7 @@ export default function App() {
     const expr = `file("${escaped}") -> adsr(0.0, 0.0, 1.0, 0.1)`;
     const slash = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
     const base = (slash >= 0 ? path.slice(slash + 1) : path).replace(/\.[^.]+$/, "");
-    const durSeconds = await readWavDuration(path);
+    const durSeconds = await readAudioDuration(path);
     if (!scopeIsCurrent()) return;
     history.beginTransaction();
     let newTrackId: number | null = null;
@@ -6070,6 +6078,8 @@ export default function App() {
     phraseExitProgress = 1;
     setPixelsPerBeat(phraseEntryZoom);
     setSelectedPhraseId(phraseId);
+    playback.chooseTarget({ kind: "phrase", id: phraseId });
+    editorOpenedAt = performance.now();
     setEditorTarget(phraseEditorTarget(phraseId));
     requestAnimationFrame(() => {
       if (!phraseEditorEl || phraseIdForEditor(editorTarget()) !== phraseId) return;
@@ -6150,8 +6160,8 @@ export default function App() {
       if (blocked) showToast(blocked, "warn");
       return blocked == null;
     },
-    stopPreview: () => { finalizeAutoGesture(); stopBrowserAudition(); },
-    stopTransport: transport.stop, invalidateRender: transport.invalidateRender,
+    stopPreview: finalizeAutoGesture,
+    stopTransport: playback.stopForSongChange, invalidateRender: transport.invalidateRender,
     clearScopedUi: clearSongScopedUi, restoreLoop: restoreLoopFromSession,
   });
   async function openSong(songId = workspace.activeSongId()!, options: CanvasOpenSongOptions | "default" | "zoom" | "drag" = "default"): Promise<boolean> {
@@ -6160,10 +6170,7 @@ export default function App() {
     songTransition = undefined;
     songClosing = false;
     if (!await songNavigation.openSong(songId)) return false;
-    // Entering a song is an explicit playback-context change, including when
-    // navigation reuses the already-active song after a phrase audition.
-    stopBrowserAudition();
-    setPlaybackTarget({ kind: "song", id: songId });
+    playback.chooseTarget({ kind: "song", id: songId });
     setEditorTarget(null);
     const intent = typeof options === "string" ? options : options.intent;
     songOrigin = typeof options === "string" ? undefined : options.origin;
@@ -6221,8 +6228,7 @@ export default function App() {
 
   async function focusCanvasSong(songId: number) {
     if (!await songNavigation.openSong(songId)) return false;
-    stopBrowserAudition();
-    setPlaybackTarget({ kind: "song", id: songId });
+    playback.chooseTarget({ kind: "song", id: songId });
     setEditorTarget(null);
     setShowArrangement(false);
     return true;
@@ -6381,73 +6387,26 @@ export default function App() {
     else setSelectedPhraseId(createdId);
   }
 
-  function phrasePreviewSession(current: Session, clip: Clip, trackIdx: number): { session: Session; trackId: number } {
-    const sound = clip.pattern_id == null ? undefined : getPhraseInstrument(current, clip.pattern_id);
-    const original = current.tracks[trackIdx];
-    const trackId = original?.id ?? nextId(current.tracks.map((track) => track.id));
-    const track: Track = { ...(original ?? { id: trackId, name: clip.name ?? "Phrase", clips: [] }),
-      instrument: sound?.expression ?? original?.instrument ?? "sine(@pitch)",
-      source_synth: sound ? undefined : original?.source_synth,
-      drum_view: sound ? sound.kind === "drums" : original?.drum_view,
-      clips: [{ ...clip, id: 1, pattern_id: undefined, start_bars: 0 }], muted: false, solo: false };
-    return { trackId, session: { ...current, tracks: original
-      ? current.tracks.map((candidate) => candidate.id === trackId ? track : candidate)
-      : [...current.tracks, track] } };
-  }
-
-  /** Every phrase audition asks this first, so a silent phrase explains
-   *  itself instead of stopping the song or reaching the engine. */
-  function refuseSilentPhrase(name: string, content: Pick<Clip, "notes" | "audio">, lengthBeats: number): boolean {
-    const message = nothingToPlayMessage(name, content, lengthBeats);
-    if (message) showToast(message, "info");
-    return message != null;
-  }
-
-  async function auditionCanvasPhrase(phraseId: number, startBeat?: number) {
-    if (songNavigation.isTransitioning()) return;
-    if (startBeat == null && auditioningPhraseId() === phraseId) { stopBrowserAudition(); return; }
-    const current = session();
-    const clip = current && phraseEditorClip(current, phraseId);
-    if (!current || !clip) { stopBrowserAudition(); return; }
-    if (refuseSilentPhrase(clip.name ?? "This phrase", clip, clip.length_bars * current.time_signature[0])) return;
-    stopBrowserAudition();
+  /** The play button of a phrase card or of the phrase editor. */
+  function auditionCanvasPhrase(phraseId: number) {
     setSelectedPhraseId(phraseId);
-    setPlaybackTarget({ kind: "phrase", id: phraseId });
-    const request = browserAuditionGeneration;
-    if (transport.state() === "playing") await transport.stop();
-    if (request !== browserAuditionGeneration || songNavigation.isTransitioning() || session() !== current) return;
-    const preview = phrasePreviewSession(current, clip, -1);
-    await phrasePlayback.play({
-      phraseId, session: preview.session, trackId: preview.trackId, startBeat,
-      lengthBeats: clip.length_bars * current.time_signature[0],
-    });
+    return playback.playOrStop({ kind: "phrase", id: phraseId });
   }
 
-  /** The card or clip whose play button started the phrase that is playing now. */
-  const [auditionedPlacement, setAuditionedPlacement] = createSignal<{ source: PlacementSource; playingId: number } | null>(null);
-  const auditioningPlacement = () => {
-    const current = auditionedPlacement();
-    return current && auditioningPhraseId() === current.playingId ? current.source : null;
-  };
+  /** The card or clip whose play button started what plays now. */
+  const auditioningPlacement = () => playback.playingRegion();
 
+  /** A phrase card's play button, a clip's play button in a song card, and
+   *  Space on a focused phrase card. */
   async function auditionCanvasPlacement(source: PlacementSource) {
-    if (songNavigation.isTransitioning()) return;
-    if (samePlacement(auditioningPlacement(), source)) { stopBrowserAudition(); return; }
-    const project = workspace.project();
-    if (!project) return;
-    const preview = occurrencePreview(project, source, workspace.activeSongId());
+    const build = () => {
+      const project = workspace.project();
+      return project ? occurrencePreview(project, source, workspace.activeSongId()) : null;
+    };
+    const preview = build();
     if (!preview) { showToast("This phrase has no sound to play", "warn"); return; }
-    const clip = preview.session.tracks.find(({ id }) => id === preview.trackId)?.clips[0];
-    if (!clip || refuseSilentPhrase(preview.name, clip, preview.lengthBeats)) return;
-    stopBrowserAudition();
-    const request = browserAuditionGeneration;
-    if (transport.state() === "playing") await transport.stop();
-    if (request !== browserAuditionGeneration || songNavigation.isTransitioning() || workspace.project() !== project) return;
-    if (preview.phraseId != null) setSelectedPhraseId(preview.phraseId);
-    const playingId = preview.phraseId ?? -preview.trackId;
-    setAuditionedPlacement({ source, playingId });
-    await phrasePlayback.play({ phraseId: playingId, session: preview.session,
-      trackId: preview.trackId, lengthBeats: preview.lengthBeats });
+    if (preview.phraseId != null && !recording() && !countingIn()) setSelectedPhraseId(preview.phraseId);
+    await playback.playRegion(source, build);
   }
 
   async function deleteCanvasSong(songId: number) {
@@ -6527,7 +6486,21 @@ export default function App() {
     }, discrete);
   }
 
+  /** Write the vocal editor's audio text into the open clip or phrase. The
+   *  text belongs to the phrase, so every placement of it plays the same edit,
+   *  and repeated edits do not split the phrase into variations. */
+  function changeEditingAudio(audio: string) {
+    const info = editingClipInfo();
+    if (!info) return;
+    const phraseId = info.clip.pattern_id;
+    if (phraseId == null) handleClipChange((clip) => ({ ...clip, audio }), info.clip.id);
+    else mutateWorkspace((current) => updatePhraseContent(current, phraseId, { audio }), false);
+  }
+
   function handleOpenClip(clipId: number) {
+    const song = songTarget();
+    if (song) playback.chooseTarget(song);
+    editorOpenedAt = performance.now();
     selectClips([clipId]);
     setSelectedPhraseId(session()?.tracks.flatMap((track) => track.clips).find((clip) => clip.id === clipId)?.pattern_id ?? null);
     setEditorTarget(clipEditorTarget(clipId));
@@ -6563,6 +6536,9 @@ export default function App() {
       } else {
         resolved = next;
       }
+      const prior = findClipAndTrackIndex(s, resolved.id)?.clip;
+      const priorPhrase = s.patterns?.find(({ id }) => id === (resolved.pattern_id ?? prior?.pattern_id));
+      if (refusesNoteEdit(resolved, prior, priorPhrase)) return s;
       // Tier 1.1: editing the notes of a clip that's an instance of a shared
       // pattern is an edit of the *pattern* — it propagates to every sibling
       // instance (edit-once-update-all). Overlay-only edits (transpose / gain /
@@ -6791,7 +6767,7 @@ export default function App() {
     const bpb = cur.time_signature[0];
     const escaped = path.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
     const audio = `file("${escaped}")`;
-    const secs = (await readWavDuration(path)) ?? 0;
+    const secs = (await readAudioDuration(path)) ?? 0;
     if (!scopeIsCurrent() || blocked()) return;
     const secPerBeat = 60 / bpm();
     const lengthBars = secs > 0 ? Math.max(0.25, secs / (secPerBeat * bpb)) : 1;
@@ -7608,7 +7584,7 @@ export default function App() {
     setSelectedClipIds((sel) => new Set<number>([...sel].filter((id) => survivingClipIds.has(id))));
     const eid = clipIdForEditor(editorTarget());
     if (eid != null && !survivingClipIds.has(eid)) setEditorTarget(null);
-    void clearSongLoop(bpm()); // the region's later edge no longer exists
+    void clearSongLoop(); // the region's later edge no longer exists
   }
 
   /** Duplicate the loop region's content and slot the copy in right after it,
@@ -7720,14 +7696,16 @@ export default function App() {
     if (!info) return null;
     const phrase = s.patterns?.find((item) => item.id === info.clip.pattern_id);
     return phrase
-      ? { ...info, target, clip: { ...info.clip, notes: phrase.notes, audio: phrase.audio } }
+      ? { ...info, target, clip: { ...info.clip, notes: phrase.notes, audio: phrase.audio ?? info.clip.audio } }
       : { ...info, target };
   });
 
+  /** The session the piano roll previews notes with. An audio clip opens the
+   *  vocal editor, which needs none. */
   const editingPreview = createMemo(() => {
     const current = session();
     const info = editingClipInfo();
-    return current && info ? phrasePreviewSession(current, info.clip, info.trackIdx) : undefined;
+    return current && info && !info.clip.audio ? phrasePreviewSession(current, info.clip, info.trackIdx) : undefined;
   });
 
   /** Notes from every *other* clip (any track), mapped into the editing clip's
@@ -7786,7 +7764,8 @@ export default function App() {
         showShortcuts: () => setShowShortcuts(true),
         openRecent: (path) => void handleOpenRecent(path),
       });
-      onCleanup(() => void connected.then((disconnect) => disconnect()));
+      // A menu that the backend refused has removed its own listeners.
+      onCleanup(() => void connected.then((disconnect) => disconnect(), () => {}));
     });
   }
 
@@ -7850,7 +7829,7 @@ export default function App() {
       { id: "sample", label: "Add sample", group: "Create", keywords: "wav audio file", disabled: structuralEdit, run: () => void handleAddSampleTrack() },
       { id: "drums", label: "Program drums", group: "Create", keywords: "beat kit rhythm", disabled: structuralEdit, run: handleAddDrumTrack },
       { id: "audio", label: "Record audio", group: "Create", keywords: "microphone vocal", disabled: structuralEdit, run: handleAddAudioTrack },
-      { id: "play", label: transport.state() === "playing" ? "Stop playback" : "Play", group: "Transport", shortcut: "Space", run: () => void handlePlayStop() },
+      { id: "play", label: playback.isPlaying() ? "Stop playback" : "Play", group: "Transport", shortcut: "Space", run: () => void playback.togglePlay() },
       { id: "undo", label: "Undo", group: "Edit", shortcut: "⌘Z", disabled: !history.canUndo() || structuralEdit, run: () => { void songNavigation.historyStep(history.undo); } },
       { id: "redo", label: "Redo", group: "Edit", shortcut: "⌘⇧Z", disabled: !history.canRedo() || structuralEdit, run: () => { void songNavigation.historyStep(history.redo); } },
       { id: "find-clip", label: "Find a clip", group: "Navigate", shortcut: "⌘F", run: () => setShowClipFinder(true) },
@@ -7903,17 +7882,18 @@ export default function App() {
         <CommandPalette commands={workspaceCommands()} onClose={() => setShowCommands(false)} />
       </Show>
       <TransportBar
-        playbackTargetKind={playbackTarget()?.kind ?? "song"} playbackTargetName={playbackTargetName()}
+        playbackTargetKind={playback.chip()?.kind ?? "song"} playbackTargetName={playback.chip()?.name ?? "Song"}
         phraseTargetAvailable={(workspace.project()?.patterns.length ?? 0) > 0}
         onChoosePlaybackTarget={(kind) => {
           const current = playbackTarget();
           const id = kind === "phrase"
             ? selectedPhraseId() ?? (current?.kind === "phrase" ? current.id : workspace.project()?.patterns[0]?.id)
             : workspace.activeSongId();
-          if (id != null) { stopBrowserAudition(); void transport.stop(); setPlaybackTarget({ kind, id }); }
+          if (id != null) playback.chooseTarget({ kind, id });
         }}
-        state={auditioningPhraseId() != null ? "playing" : transport.state()}
-        positionBeats={auditioningPhraseId() != null ? phrasePositionBeats() : transport.positionBeats(bpm())}
+        state={playback.playState()}
+        positionBeats={phrasePlayback.active() != null ? phrasePositionBeats()
+          : playbackTarget()?.kind === "phrase" ? playback.phrasePlayheadBeats(playbackTarget()!.id) : transport.positionBeats(bpm())}
         totalBeats={transportTotalBeats()}
         beatsPerBar={beatsPerBar()}
         bpm={bpm()}
@@ -7950,25 +7930,15 @@ export default function App() {
         onRefreshMidiInputs={() => void refreshMidiInputs()}
         midiActive={midiActive()}
         onToggleRecord={() => void handleToggleRecord()}
-        onPlayStop={handlePlayStop}
-        onPauseResume={() => {
-          if (playbackTarget()?.kind === "phrase") { void handlePlayStop(); return; }
-          if (auditioningPhraseId() != null) { stopBrowserAudition(); return; }
-          void (async () => {
-            const s = session();
-            if (!s) return;
-            if (transport.state() === "playing") await transport.pause();
-            else if (transport.state() === "paused") await playCurrentSong(s);
-            // stopped → do nothing; the button is disabled in that state.
-          })();
-        }}
-        reRendering={isReRendering() || transport.rendering()}
-        onToggleLoop={() => toggleSongLoop(bpm())}
-        onClearLoop={() => clearSongLoop(bpm())}
-        onSetLoop={(a, b) => setSongLoop(a, b, bpm())}
+        onPlayStop={() => void playback.togglePlay()}
+        onPauseResume={() => void playback.pauseOrResume()}
+        reRendering={transport.rendering()}
+        onToggleLoop={() => toggleSongLoop()}
+        onClearLoop={() => clearSongLoop()}
+        onSetLoop={(a, b) => setSongLoop(a, b)}
         onToggleMetronome={() => {
           const s = session();
-          if (s) transport.toggleMetronome(s);
+          if (s) void playback.toggleMetronome(s);
         }}
         onChangeMasterVolume={handleChangeMasterVolume}
         masterVolumeAutomated={(session()?.master_automation?.volume?.length ?? 0) >= 2}
@@ -8054,16 +8024,14 @@ export default function App() {
                 onClose={() => setMotionTarget(null)}
                 onShowAutomation={(ei, pi) => { handleAutomateParam(target.trackId, ei, pi); setMotionTarget(null); }}
                 onPlay={async () => {
-                  if (transport.state() === "playing") {
-                    await transport.stop();
+                  if (playback.isPlaying()) {
+                    await playback.stop();
                     return;
                   }
-                  await setSongLoop(start(), end(), bpm());
-                  await transport.seek(start(), bpm());
-                  const current = session();
-                  if (current) await playCurrentSong(current);
+                  await setSongLoop(start(), end());
+                  await playActiveSong(start());
                 }}
-                isPlaying={transport.state() === "playing"}
+                isPlaying={playback.sounding()?.kind === "song"}
               />
             </Show>
           );
@@ -8071,9 +8039,11 @@ export default function App() {
       </Show>
 
       <Show when={transport.error()}>
-        <div class="px-5 py-2 bg-(--color-danger-tint) border-b border-(--color-danger-border) text-(--color-danger) text-xs shrink-0">
-          {transport.error()}
-        </div>
+        {(error) => (
+          <div role="alert" title={error()} class="px-5 py-2 bg-(--color-danger-tint) border-b border-(--color-danger-border) text-(--color-danger) text-xs shrink-0">
+            {transportErrorSentence(error())}
+          </div>
+        )}
       </Show>
 
       <Show
@@ -8118,7 +8088,7 @@ export default function App() {
                     ...structuredClone(effects),
                   ]);
                 }}
-                onStopBrowserAudition={stopBrowserAudition}
+                onStopBrowserAudition={() => playback.stopAuditions()}
                 userPresets={userPresets()}
                 onRemoveUserPreset={handleRemoveUserPreset}
                 favorites={favorites()}
@@ -8166,11 +8136,12 @@ export default function App() {
               <div class="min-h-[180px] flex-1 relative overflow-hidden" classList={{ hidden: showArrangement() && arrangementPresentation() === "focused" }}>
                 <PhraseCanvas project={workspace.project()!} activeSongId={workspace.activeSongId()}
                   onRegisterCanvasPointResolver={(resolver) => { resolveCanvasPoint = resolver; }}
+                  audioPeaks={cardAudioPeaks}
                   active={editorTarget() == null && (!showArrangement() || arrangementPresentation() === "split")} initialView={canvasView()} onViewChange={updateCanvasView}
                   viewResetKey={canvasViewResetKey()}
                   boundInitialView={boundInitialCanvasView()}
-                  onAuditionSong={(id) => { void auditionCanvasSong(id); }}
-                  auditioningSongId={transport.state() === "playing" && playbackTarget()?.kind === "song" ? playbackTarget()!.id : null}
+                  onAuditionSong={(id) => { void playback.playOrStop({ kind: "song", id }); }}
+                  auditioningSongId={((sound) => sound?.kind === "song" ? sound.id : null)(playback.sounding())}
                   songPositionBars={workspace.activeSongId() != null ? { [workspace.activeSongId()!]: transport.positionBeats(bpm()) / beatsPerBar() } : {}}
                   onCreateSong={createCanvasSong} onOpenSong={(id, options) => { void openSong(id, options); }}
                   onFocusSong={(id) => { void focusCanvasSong(id); }}
@@ -8286,7 +8257,7 @@ export default function App() {
                 onClipContextMenu={handleClipContextMenu}
                 onLaneContextMenu={handleLaneContextMenu}
                 onSeekBeat={handleSeek}
-                onSetLoop={(a, b) => setSongLoop(a, b, bpm())}
+                onSetLoop={(a, b) => setSongLoop(a, b)}
                 onInsertTime={handleInsertTime}
                 onDuplicateTime={handleDuplicateTime}
                 onDeleteTime={handleDeleteTime}
@@ -8463,12 +8434,28 @@ export default function App() {
               <Show when={editingClipInfo()}>
                 {(info) => (
                   <div
-                    ref={phraseEditorEl}
+                    ref={(element) => { phraseEditorEl = element; swallowOpeningClicks(element); }}
                     tabIndex={-1}
                     aria-label={info().target.kind === "phrase" ? "Phrase detail" : "Clip editor"}
                     class={info().target.kind === "phrase" ? "absolute inset-0 z-30 overflow-hidden bg-(--color-bg) outline-none" : "relative shrink-0 min-h-[220px] max-h-[70dvh]"}
                     style={info().target.kind === "phrase" ? { "transform-origin": "top left" } : { height: "clamp(220px, 52dvh, 62%)" }}
                   >
+                  <Show when={!info().clip.audio} fallback={
+                    <VocalEditor
+                      audio={info().clip.audio!}
+                      title={info().clip.name ?? "Vocal"}
+                      onChange={changeEditingAudio}
+                      onBeginEdit={() => history.beginTransaction()}
+                      onOpenUndoStep={() => history.openStep()}
+                      onCloseUndoStep={() => history.closeStep()}
+                      onClose={handlePianoRollClose}
+                      playheadSeconds={editorBeatsToSeconds(info().target.kind === "phrase"
+                        ? playback.phrasePlayheadBeats(info().clip.id)
+                        : transport.positionBeats(bpm()) - info().clip.start_bars * beatsPerBar())}
+                      onSeekSeconds={(seconds) => void playFromEditorRuler(
+                        (info().target.kind === "phrase" ? 0 : info().clip.start_bars * beatsPerBar()) + editorSecondsToBeats(seconds))}
+                    />
+                  }>
                   <PianoRoll
                     soundName={editingSharedSound()?.name ?? (info().trackIdx >= 0 ? session()?.tracks[info().trackIdx]?.name : undefined)}
                     onOpenSound={() => openEditingSound()}
@@ -8528,9 +8515,7 @@ export default function App() {
                     playheadBeats={
                       info().target.kind === "phrase" ? phrasePositionBeats() : transport.positionBeats(bpm()) - info().clip.start_bars * beatsPerBar()
                     }
-                    isPlaying={info().target.kind === "phrase"
-                      ? auditioningPhraseId() === phraseIdForEditor(info().target)
-                      : transport.state() === "playing"}
+                    isPlaying={playback.sounding() != null && sameSounding(playback.sounding(), editorSubject())}
                     onChangeGrid={setGridSubdivisions}
                     onChangeScale={(rootPc, name) => {
                       setScaleRootPc(rootPc);
@@ -8549,7 +8534,7 @@ export default function App() {
                     onMakeUnique={info().target.kind === "clip" && info().clip.pattern_id != null
                       ? () => handleMakeClipUnique(clipIdForEditor(info().target)!)
                       : undefined}
-                    onSeekBeat={playFromPianoRuler}
+                    onSeekBeat={playFromEditorRuler}
                     onRegisterMidi={(fn) => (rollMidiHandler = fn)}
                     onClose={handlePianoRollClose}
                     onStepClip={(dir) => {
@@ -8601,6 +8586,7 @@ export default function App() {
                       });
                     }}
                   />
+                  </Show>
                   </div>
                 )}
               </Show>
@@ -8877,8 +8863,8 @@ export default function App() {
                   onAudition={isTauri()
                     ? (expression) => { void playBrowserAudition(prepareStandalonePresetAudition(expression), 1); }
                     : undefined}
-                  onAdd={(expression, name) => { stopBrowserAudition(); addSharedInstrument(expression, name); }}
-                  onClose={() => { stopBrowserAudition(); setAddingSharedSound(false); }} />
+                  onAdd={(expression, name) => { playback.stopAuditions(); addSharedInstrument(expression, name); }}
+                  onClose={() => { playback.stopAuditions(); setAddingSharedSound(false); }} />
               </Show>
               <Show when={(() => {
                 const id = libraryTrackId();
@@ -8895,11 +8881,11 @@ export default function App() {
                     onAudition={isTauri()
                       ? (expression) => auditionPreset(info().track.id, expression)
                       : undefined}
-                    onSelect={(expr) => { stopBrowserAudition(); handleChangeInstrument(info().track.id, expr); }}
+                    onSelect={(expr) => { playback.stopAuditions(); handleChangeInstrument(info().track.id, expr); }}
                     onTweakInstrument={(expr) =>
                       handleTweakInstrument(info().track.id, expr)
                     }
-                    onClose={() => { stopBrowserAudition(); setLibraryTrackId(null); }}
+                    onClose={() => { playback.stopAuditions(); setLibraryTrackId(null); }}
                   />
                 )}
               </Show>

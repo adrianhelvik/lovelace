@@ -11,6 +11,8 @@ import SongRegion from "./SongRegion";
 import { SONG_REGION_CONTENT_PADDING, SONG_REGION_HEADER_HEIGHT, SONG_REGION_PX_PER_BAR, SONG_REGION_RULER_HEIGHT, songRegionClipY, songRegionDropAtPoint, songRegionSize } from "./songRegionGeometry";
 import { samePlacement, type PlacementSource, type PlacementTarget } from "../canvasPlacements";
 import { boundCanvasView, fitCanvasView, freeCardPosition } from "../canvasView";
+import { samplePath } from "../warp";
+import { formatBeats } from "../units";
 
 const INSTRUMENT_EXPRESSION_MIME = "application/x-lovelace-instrument";
 
@@ -66,9 +68,13 @@ export interface PhraseCanvasProps {
   onChoosePhraseSound?: (phraseId: number) => void;
   onShowPhraseUsage?: (phraseId: number) => void;
   onRegisterInstrumentDrop?: (handler: ((expression: string, clientX: number, clientY: number, name?: string) => boolean) | null) => void;
-  onRegisterCanvasPointResolver?: (resolver: ((clientX: number, clientY: number) => CanvasPosition | null) | null) => void;
+  /** Receives a function that turns a page point into a canvas point. With
+   *  `clamp`, a point outside the canvas is moved to its nearest edge. */
+  onRegisterCanvasPointResolver?: (resolver: ((clientX: number, clientY: number, options?: { clamp?: boolean }) => CanvasPosition | null) | null) => void;
   /** Hands the app a resolver for where a new card goes: in view, and never under a song. */
   onRegisterCreationPosition?: (resolver: (() => CanvasPosition) | null) => void;
+  /** The waveform peaks of an audio expression, from 0 to 1, once they are read. */
+  audioPeaks?: (audio: string) => readonly number[] | undefined;
   /** Pointer-drag handoff for song/arrangement targets outside the canvas. */
   onDropInstrumentAt?: (instrumentId: number, clientX: number, clientY: number) => void;
   onCreateSong?: (position: CanvasPosition) => void;
@@ -119,7 +125,22 @@ function listNames(names: readonly string[]): string {
   return names.length <= 1 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
 }
 
-function MiniNotes(props: { notes: Note[]; length: number; audio?: boolean }): JSX.Element {
+/** The file name of an audio expression such as `file("/takes/voice.wav")`. */
+function audioFileName(audio: string): string {
+  const path = samplePath(audio) ?? audio;
+  return path.slice(Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) + 1) || path;
+}
+
+/** An SVG path of mirrored bars, one per peak, across a card preview. */
+function waveformPath(peaks: readonly number[]): string {
+  const step = 188 / peaks.length;
+  return peaks.map((peak, index) => {
+    const half = Math.max(0.5, Math.min(1, peak) * 22);
+    return `M${(index * step + step / 2).toFixed(1)} ${(26 - half).toFixed(1)}V${(26 + half).toFixed(1)}`;
+  }).join("");
+}
+
+function MiniNotes(props: { notes: Note[]; length: number; audio?: boolean; peaks?: readonly number[] }): JSX.Element {
   const notes = () => props.notes.filter((note) => !note.muted);
   const range = createMemo(() => {
     const pitches = notes().map((note) => note.pitch);
@@ -139,7 +160,9 @@ function MiniNotes(props: { notes: Note[]; length: number; audio?: boolean }): J
       </For>
       <Show when={notes().length === 0}>
         <Show when={props.audio} fallback={<><rect x="62" y="17" width="64" height="22" rx="6" fill="none" stroke="currentColor" stroke-dasharray="3 3" opacity=".22" /><path d="M94 22v12M88 28h12" stroke="currentColor" opacity=".45" /></>}>
-          <path d="M17 29c15-15 25 14 40-1s25 14 40-1 25 14 40-1 23 9 34-2" fill="none" stroke="currentColor" opacity=".38" />
+          <Show when={props.peaks?.length} fallback={<path d="M17 29c15-15 25 14 40-1s25 14 40-1 25 14 40-1 23 9 34-2" fill="none" stroke="currentColor" opacity=".38" />}>
+            <path data-audio-waveform d={waveformPath(props.peaks!)} stroke="currentColor" stroke-width="1.6" stroke-linecap="round" opacity=".6" />
+          </Show>
         </Show>
       </Show>
     </svg>
@@ -479,11 +502,13 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
 
   onMount(() => {
     if (!props.onRegisterCanvasPointResolver) return;
-    props.onRegisterCanvasPointResolver((clientX, clientY) => {
+    props.onRegisterCanvasPointResolver((clientX, clientY, options) => {
       if (!active()) return null;
       const rect = viewport.getBoundingClientRect();
-      if (clientX < rect.left || clientX > rect.right || clientY < rect.top || clientY > rect.bottom) return null;
-      return clientToCanvas(clientX, clientY);
+      const inside = clientX >= rect.left && clientX <= rect.right && clientY >= rect.top && clientY <= rect.bottom;
+      if (inside) return clientToCanvas(clientX, clientY);
+      if (!options?.clamp) return null;
+      return clientToCanvas(Math.max(rect.left, Math.min(rect.right, clientX)), Math.max(rect.top, Math.min(rect.bottom, clientY)));
     });
     onCleanup(() => props.onRegisterCanvasPointResolver?.(null));
   });
@@ -942,12 +967,12 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
               const phrase = () => phraseById().get(placement.clip.pattern_id ?? -1);
               const label = () => placement.clip.name ?? (phrase() ? phraseTitle(phrase()!, index()) : `Phrase ${index() + 1}`);
               const sound = () => instrumentById(phrase()?.instrument_id);
+              const audio = () => phrase()?.audio ?? placement.clip.audio ?? null;
               const source: PlacementSource = { kind: "loose", id: placement.id };
               const rename = () => { if (phrase() && props.onRenamePhrase) setRenaming({ id: phrase()!.id, value: label() }); };
               const phraseId = () => placement.clip.pattern_id;
               const selected = () => phraseId() != null && phraseId() === props.selectedPhraseId;
               const playing = () => samePlacement(props.auditioningPlacement, source);
-              const audio = () => phrase()?.audio != null || !!placement.clip.audio;
               const onKeyDown = (event: KeyboardEvent) => {
                 if (event.target !== event.currentTarget) return;
                 const id = phraseId();
@@ -963,8 +988,8 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
               };
               return <article data-loose-placement={placement.id} data-phrase-id={placement.clip.pattern_id} data-selected={selected() || undefined} ref={element => { if (phrase()) phraseElements.set(phrase()!.id, element); onCleanup(() => { if (phrase() && phraseElements.get(phrase()!.id) === element) phraseElements.delete(phrase()!.id); }); }} class={`group absolute flex h-[126px] w-[204px] flex-col overflow-hidden rounded-lg border bg-(--color-surface) shadow-lg shadow-black/25 hover:border-(--color-accent-bright) focus-within:border-(--color-accent-bright) ${selected() ? "border-(--color-accent-bright) ring-2 ring-(--color-accent-bright)/60" : "border-(--color-border-strong)"}`} style={{ left: `${placement.canvas_position.x}px`, top: `${placement.canvas_position.y}px`, "pointer-events": occurrenceDrag() ? "none" : undefined }} tabIndex={0} aria-label={`${label()}, phrase card`} onPointerDown={(event) => { setFocusedOccurrence(source); startOccurrenceMove(event, source, label(), placement.canvas_position); }} onClick={(event) => { if (event.target === event.currentTarget || !(event.target as Element).closest("button,input")) { if (shouldOpenOccurrenceClick()) selectPhrase(phraseId() ?? null); } }} onDblClick={(event) => { const id = phraseId(); if (id != null && !(event.target as Element).closest("button,input")) openPhrase(id); }} onContextMenu={(event) => { const id = phraseId(); if (id != null) phraseCardMenu(event, placement.id, id, label(), rename); }} onKeyDown={onKeyDown}>
                 <header class="flex h-8 shrink-0 items-center gap-2 border-b border-(--color-border) px-2"><span class="cursor-grab text-(--color-text-muted)" aria-hidden="true"><UiIcon name="grip" size={12} /></span><Show when={renaming()?.id === phrase()?.id} fallback={<span class="min-w-0 flex-1 truncate text-xs font-semibold">{label()}</span>}><input ref={element => queueMicrotask(() => { if (element.isConnected) { element.focus(); element.select(); } })} class="h-6 min-w-0 flex-1 rounded border border-(--color-accent-bright) bg-(--color-bg) px-1.5 text-xs outline-none" aria-label={`Rename ${label()}`} value={renaming()!.value} onInput={event => setRenaming({ id: phrase()!.id, value: event.currentTarget.value })} onKeyDown={event => { if (event.key === "Enter" || event.key === "Escape") { event.preventDefault(); event.stopPropagation(); const current = renaming(); setRenaming(null); if (event.key === "Enter" && current?.value.trim()) props.onRenamePhrase?.(phrase()!.id, current.value.trim()); } }} onBlur={() => { const current = renaming(); setRenaming(null); if (current?.value.trim()) props.onRenamePhrase?.(phrase()!.id, current.value.trim()); }} /></Show><Show when={props.onRenamePhrase}><button class="rounded px-1 text-[10px] text-(--color-text-muted) opacity-0 group-hover:opacity-100 focus:opacity-100" aria-label={`Rename ${label()}`} onClick={rename}>Aa</button></Show></header>
-                <div class="flex-1 overflow-hidden px-2 pt-1 text-(--color-accent-bright)"><MiniNotes notes={phrase()?.notes ?? placement.clip.notes} length={placement.clip.length_bars * placement.beats_per_bar} audio={!!placement.clip.audio} /></div>
-                <footer class="flex h-8 shrink-0 items-center gap-2 border-t border-(--color-border) px-2"><Show when={!audio()} fallback={<span class="min-w-0 flex-1 truncate px-1 text-[10px] text-(--color-text-dim)">Audio</span>}><button disabled={!props.onChoosePhraseSound || !phrase()} class="min-w-0 flex-1 truncate rounded px-1 text-left text-[10px] text-(--color-sound-bright) disabled:opacity-60" aria-label={`Choose sound for ${label()}`} onClick={() => { if (phrase()) props.onChoosePhraseSound?.(phrase()!.id); }}>{sound()?.name ?? "Choose sound"}</button></Show><button class={`grid h-6 w-6 place-items-center rounded text-(--color-accent-bright) group-hover:opacity-100 focus:opacity-100 ${playing() ? "opacity-100" : "opacity-0"}`} aria-label={`${playing() ? "Stop" : "Play"} ${label()}`} onClick={() => props.onAuditionPlacement?.(source)}><UiIcon name={playing() ? "stop" : "play"} size={12} /></button><span class="text-[10px] text-(--color-text-muted)">{Math.round(placement.clip.length_bars * placement.beats_per_bar * 10) / 10} beats</span></footer>
+                <div class="flex-1 overflow-hidden px-2 pt-1 text-(--color-accent-bright)"><MiniNotes notes={phrase()?.notes ?? placement.clip.notes} length={placement.clip.length_bars * placement.beats_per_bar} audio={!!audio()} peaks={audio() ? props.audioPeaks?.(audio()!) : undefined} /></div>
+                <footer class="flex h-8 shrink-0 items-center gap-2 border-t border-(--color-border) px-2"><Show when={audio()} fallback={<button disabled={!props.onChoosePhraseSound || !phrase()} class="min-w-0 flex-1 truncate rounded px-1 text-left text-[10px] text-(--color-sound-bright) disabled:opacity-60" aria-label={`Choose sound for ${label()}`} onClick={() => { if (phrase()) props.onChoosePhraseSound?.(phrase()!.id); }}>{sound()?.name ?? "Choose sound"}</button>}>{(text) => <span class="flex min-w-0 flex-1 items-center gap-1 px-1 text-[10px] text-(--color-text-dim)" title={samplePath(text()) ?? undefined}><UiIcon name="audio" size={11} /><span>Audio</span><span data-audio-file class="truncate">{audioFileName(text())}</span></span>}</Show><button class={`grid h-6 w-6 place-items-center rounded text-(--color-accent-bright) group-hover:opacity-100 focus:opacity-100 ${playing() ? "opacity-100" : "opacity-0"}`} aria-label={`${playing() ? "Stop" : "Play"} ${label()}`} onClick={() => props.onAuditionPlacement?.(source)}><UiIcon name={playing() ? "stop" : "play"} size={12} /></button><span class="text-[10px] text-(--color-text-muted)">{formatBeats(Math.round(placement.clip.length_bars * placement.beats_per_bar * 10) / 10)}</span></footer>
               </article>;
             }}</For>
             <For each={songs()}>{(song) => <SongRegion song={{ ...song, canvas_position: songPosition(song) }} patterns={phrases()} instruments={instruments()} active={props.activeSongId === song.id} selected={selectedSongId() === song.id} selectedPhraseId={props.selectedPhraseId} playing={props.auditioningSongId === song.id} playingPlacement={props.auditioningPlacement?.kind === "song" ? props.auditioningPlacement : null} playheadBars={props.songPositionBars?.[song.id]} onSelect={selectSong} onOpen={(id) => openSong(id)} onPlay={props.onAuditionSong} onDuplicate={props.onDuplicateSong} onDelete={props.onDeleteSong ? (id) => { void deleteSong(id); } : undefined} canDelete={songs().length > 1} onChooseSound={props.onAddInstrument} onPlaceSound={props.onDropInstrumentInSong ? (instrumentId) => placeSoundAndEdit(instrumentId, song.id) : undefined} onRename={props.onRenameSong} onMove={(_id, event) => startSongMove(event, song)} onPlacementClick={source => { if (shouldOpenOccurrenceClick()) selectPhrase(song.tracks.find((track) => track.id === source.trackId)?.clips.find((clip) => clip.id === source.clipId)?.pattern_id ?? null); }} onAuditionPlacement={source => props.onAuditionPlacement?.({ kind: "song", ...source })} onPlacementPointerDown={(source, event) => {

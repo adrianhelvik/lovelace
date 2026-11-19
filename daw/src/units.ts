@@ -3,8 +3,8 @@
 // Numbers always use a point as the decimal separator, whatever the system
 // locale. They are musical and technical values that mirror the Lovelace
 // source, where `0.3` is the only valid spelling, so the GUI and the code show
-// the same literal. Units follow one spacing rule: a space before dB, Hz, ms
-// and st, none before %.
+// the same literal. Units follow one spacing rule: a space before dB, Hz, ms,
+// st, ct and s, none before %.
 
 const MINUS = "−";
 
@@ -60,6 +60,13 @@ export function formatBarsAndBeats(beats: number, beatsPerBar: number): string {
 export const formatHz = (hz: number) => `${formatDecimal(hz, 1)} Hz`;
 export const formatMs = (ms: number) => `${formatDecimal(ms, 1)} ms`;
 export const formatSemitones = (st: number) => `${signed(formatDecimal(st, 1), st)} st`;
+/** Cents as a signed whole number: "+12 ct", "−8 ct", "0 ct". */
+export function formatCents(cents: number): string {
+  const whole = Math.round(cents);
+  return `${signed(String(whole === 0 ? 0 : whole), whole)} ct`;
+}
+/** Seconds with at most `maxDecimals` places: "1.5 s", "2 s". */
+export const formatSeconds = (seconds: number, maxDecimals = 2) => `${formatDecimal(seconds, maxDecimals)} s`;
 /** A 0..1 fraction as a whole percentage: 0.62 → "62%". */
 export const formatPercent = (fraction: number) => `${Math.round(fraction * 100)}%`;
 
