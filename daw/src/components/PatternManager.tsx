@@ -2,7 +2,7 @@ import { formatBars } from "../units";
 import { For, Show, type JSX } from "solid-js";
 import { closeOnEscape } from "../escapeDismiss";
 import { patternNameTaken, type UserPattern } from "../patterns";
-import { enterText } from "../choiceDialog";
+import { confirmAction, enterText } from "../choiceDialog";
 
 interface Props {
   patterns: UserPattern[];
@@ -99,8 +99,8 @@ export default function PatternManager(props: Props): JSX.Element {
                   </button>
                   <button
                     class="chip-button hover:chip-button-hover text-[10px] hover:bg-red-700/40 hover:text-red-200"
-                    onClick={() => {
-                      if (confirm(`Delete the saved phrase "${p.name}"?`)) props.onRemove(p.name);
+                    onClick={async () => {
+                      if (await confirmAction({ title: `Delete the saved phrase "${p.name}"?`, message: "You can't undo this.", confirmLabel: "Delete" })) props.onRemove(p.name);
                     }}
                   >
                     Delete

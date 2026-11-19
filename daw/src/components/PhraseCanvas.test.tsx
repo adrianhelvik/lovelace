@@ -1,10 +1,15 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
-import { batch, createSignal } from "solid-js";
+import { batch, createSignal, mergeProps } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ProjectDocument, Session } from "../types";
-import { closeContextMenu, contextMenu } from "../contextMenu";
-import PhraseCanvas, { INSTRUMENT_ID_MIME, type PhraseCanvasProps } from "./PhraseCanvas";
+import { closeContextMenu, contextMenu, type MenuItem } from "../contextMenu";
+import { choiceDialog, closeChoiceDialog } from "../choiceDialog";
+import ChoiceDialogHost from "./ChoiceDialogHost";
+import PhraseCanvas, { type PhraseCanvasProps } from "./PhraseCanvas";
+import { songRegionSize } from "./songRegionGeometry";
+
+const INSTRUMENT_MIME = "application/x-lovelace-instrument";
 
 class Transfer {
   data = new Map<string, string>();
@@ -33,22 +38,38 @@ function fixture() {
 }
 function setup(overrides: Partial<PhraseCanvasProps> = {}) {
   const { session, project } = fixture();
-  const calls = { create: vi.fn(), edit: vi.fn(), editSong: vi.fn(), audition: vi.fn(), transfer: vi.fn(), rename: vi.fn(), moveSong: vi.fn(), openSong: vi.fn(), focusSong: vi.fn(), dropInstrument: vi.fn(), assign: vi.fn(), choose: vi.fn(), place: vi.fn(), seek: vi.fn() };
+  const calls = { create: vi.fn(), edit: vi.fn(), editSong: vi.fn(), audition: vi.fn(), transfer: vi.fn(), rename: vi.fn(), moveSong: vi.fn(), openSong: vi.fn(), focusSong: vi.fn(), dropInstrument: vi.fn(), assign: vi.fn(), choose: vi.fn(), place: vi.fn(), seek: vi.fn(),
+    select: vi.fn(), duplicate: vi.fn(), usage: vi.fn(), makePrivate: vi.fn(), deletePhrase: vi.fn(), removeCard: vi.fn(),
+    deleteSong: vi.fn(), duplicateSong: vi.fn(), playSong: vi.fn(), editInstrument: vi.fn(), renameInstrument: vi.fn(), duplicateInstrument: vi.fn(), deleteInstrument: vi.fn(),
+    dropExpression: vi.fn(), assignExpression: vi.fn() };
   const props: PhraseCanvasProps = {
-    session, project, onCreatePhrase: calls.create, onMovePhrase: vi.fn(), onEditPhrase: calls.edit,
-    onAuditionPhrase: vi.fn(), onAuditionPlacement: calls.audition, onAssignInstrument: calls.assign,
-    onPlacePhrase: vi.fn(), onDuplicatePhrase: vi.fn(), onMakeInstrumentPrivate: vi.fn(), onAddInstrument: vi.fn(), onEditInstrument: vi.fn(),
-    onTransferPlacement: calls.transfer, onRenamePhrase: calls.rename, onMoveSong: calls.moveSong, onOpenSong: calls.openSong,
+    session, project, onCreatePhrase: calls.create, onEditPhrase: calls.edit,
+    onAuditionPlacement: calls.audition, onAssignInstrument: calls.assign,
+    onDuplicatePhrase: calls.duplicate, onMakeInstrumentPrivate: calls.makePrivate, onAddInstrument: vi.fn(), onEditInstrument: calls.editInstrument,
+    onSelectPhrase: calls.select, onShowPhraseUsage: calls.usage, onDeletePhrase: calls.deletePhrase, onRemovePhraseCard: calls.removeCard,
+    onDeleteSong: calls.deleteSong, onDuplicateSong: calls.duplicateSong, onAuditionSong: calls.playSong,
+    onRenameInstrument: calls.renameInstrument, onDuplicateInstrument: calls.duplicateInstrument, onDeleteInstrument: calls.deleteInstrument,
+    onDropInstrumentExpression: calls.dropExpression, onAssignInstrumentExpression: calls.assignExpression,
+    onTransferPlacement: calls.transfer, onRenamePhrase: calls.rename, onRenameSong: vi.fn(), onMoveSong: calls.moveSong, onOpenSong: calls.openSong,
     onEditSongPlacement: calls.editSong,
     onFocusSong: calls.focusSong, onDropInstrumentInSong: calls.dropInstrument, onChoosePhraseSound: calls.choose,
-    onPlacePhraseInSong: calls.place, onSeekSong: calls.seek, ...overrides,
+    onPlacePhraseInSong: calls.place, onSeekSong: calls.seek,
   };
-  const result = render(() => <PhraseCanvas {...props} />);
+  const merged = mergeProps(props, overrides);
+  const result = render(() => <PhraseCanvas {...merged} />);
   const canvas = result.getByLabelText("Open phrase workspace") as HTMLDivElement;
   vi.spyOn(canvas, "getBoundingClientRect").mockReturnValue({ left: 196, top: 0, right: 996, bottom: 500, width: 800, height: 500, x: 196, y: 0, toJSON: () => ({}) });
   return { ...result, calls, canvas };
 }
-afterEach(() => { cleanup(); closeContextMenu(); vi.restoreAllMocks(); vi.useRealTimers(); });
+afterEach(() => { cleanup(); closeContextMenu(); closeChoiceDialog(); vi.restoreAllMocks(); vi.useRealTimers(); });
+function menuLabels() {
+  return contextMenu()!.items.filter((item): item is Extract<MenuItem, { type: "item" }> => item.type === "item").map((item) => item.label);
+}
+function menuEntry(label: string) {
+  const item = contextMenu()!.items.find((entry) => entry.type === "item" && entry.label === label);
+  if (item?.type !== "item") throw new Error(`Menu item ${label} missing`);
+  return item;
+}
 
 describe("PhraseCanvas occurrences and regions", () => {
   it("bounds a saved view against the newly opened project after the hidden canvas becomes visible", async () => {
@@ -64,8 +85,8 @@ describe("PhraseCanvas occurrences and regions", () => {
     const onViewChange = vi.fn();
     const result = render(() => <PhraseCanvas session={session} project={project()} active={active()}
       initialView={view()} viewResetKey={resetKey()} boundInitialView onViewChange={onViewChange}
-      onCreatePhrase={() => {}} onMovePhrase={() => {}} onEditPhrase={() => {}}
-      onAuditionPhrase={() => {}} onAssignInstrument={() => {}} onPlacePhrase={() => {}}
+      onCreatePhrase={() => {}} onEditPhrase={() => {}}
+      onAssignInstrument={() => {}}
       onDuplicatePhrase={() => {}} onMakeInstrumentPrivate={() => {}} onAddInstrument={() => {}}
       onEditInstrument={() => {}} />);
     const canvas = result.getByLabelText("Open phrase workspace") as HTMLDivElement;
@@ -89,8 +110,8 @@ describe("PhraseCanvas occurrences and regions", () => {
     const onViewChange = vi.fn();
     const result = render(() => <PhraseCanvas session={session} project={{ ...project, songs: [] }} active={active()}
       initialView={{ x: 5000, y: 3000, zoom: 1 }} onViewChange={onViewChange}
-      onCreatePhrase={() => {}} onMovePhrase={() => {}} onEditPhrase={() => {}}
-      onAuditionPhrase={() => {}} onAssignInstrument={() => {}} onPlacePhrase={() => {}}
+      onCreatePhrase={() => {}} onEditPhrase={() => {}}
+      onAssignInstrument={() => {}}
       onDuplicatePhrase={() => {}} onMakeInstrumentPrivate={() => {}} onAddInstrument={() => {}}
       onEditInstrument={() => {}} />);
     const canvas = result.getByLabelText("Open phrase workspace") as HTMLDivElement;
@@ -125,22 +146,69 @@ describe("PhraseCanvas occurrences and regions", () => {
     expect(canvas.querySelectorAll("[data-phrase-id]")).toHaveLength(1);
   });
 
-  it("opens loose and placed occurrences with a single click", () => {
+  it("selects a card or a clip in a song with a click, and opens it with a double-click or Enter", () => {
     const { canvas, calls } = setup();
-    fireEvent.click(canvas.querySelector("[data-loose-placement]")!);
-    fireEvent.click(canvas.querySelector("[data-song-placement]")!);
+    const card = canvas.querySelector<HTMLElement>("[data-loose-placement]")!;
+    const placement = canvas.querySelector<HTMLElement>("[data-song-placement]")!;
+    fireEvent.click(card);
+    fireEvent.click(placement);
+    expect(calls.select).toHaveBeenNthCalledWith(1, 7);
+    expect(calls.select).toHaveBeenNthCalledWith(2, 7);
+    expect(calls.edit).not.toHaveBeenCalled();
+    expect(calls.editSong).not.toHaveBeenCalled();
+    fireEvent.dblClick(card);
+    fireEvent.dblClick(placement);
     expect(calls.edit).toHaveBeenCalledWith(7);
     expect(calls.editSong).toHaveBeenCalledWith(1, 11, 31);
+    fireEvent.keyDown(card, { key: "Enter" });
+    expect(calls.edit).toHaveBeenCalledTimes(2);
     expect(calls.openSong).not.toHaveBeenCalled();
   });
 
-  it("keeps song focus on canvas and opens the explicit advanced editor", () => {
-    const { getByLabelText, calls } = setup();
-    fireEvent.click(getByLabelText("Focus First Light"));
-    expect(calls.focusSong).toHaveBeenCalledWith(1);
+  it("shows which card is selected", () => {
+    const [selected, setSelected] = createSignal<number | null>(null);
+    const { canvas } = setup({ get selectedPhraseId() { return selected(); } });
+    const card = canvas.querySelector<HTMLElement>("[data-loose-placement]")!;
+    expect(card.dataset.selected).toBeUndefined();
+    setSelected(7);
+    expect(card.dataset.selected).toBe("true");
+  });
+
+  it("selects a song from its title without changing the active song, and opens it explicitly", () => {
+    const { canvas, getByLabelText, calls } = setup();
+    const song = canvas.querySelector<HTMLElement>("[data-song-drop]")!;
+    fireEvent.click(song.querySelector("[data-song-title]")!);
+    expect(song.dataset.selected).toBe("true");
+    expect(document.activeElement).toBe(song);
+    expect(calls.focusSong).not.toHaveBeenCalled();
     expect(calls.openSong).not.toHaveBeenCalled();
+    expect(calls.select).toHaveBeenLastCalledWith(null);
+    fireEvent.dblClick(song.querySelector("header")!);
+    expect(calls.openSong).toHaveBeenCalledTimes(1);
+    fireEvent.keyDown(song, { key: "Enter" });
+    expect(calls.openSong).toHaveBeenCalledTimes(2);
     fireEvent.click(getByLabelText("Open advanced editor for First Light"));
     expect(calls.openSong).toHaveBeenCalledWith(1, expect.any(Object));
+  });
+
+  it("selects a song from its empty area without zooming or changing the active song", () => {
+    const { canvas, calls } = setup();
+    const before = canvas.querySelector<HTMLElement>(".canvas-world")!.style.transform;
+    fireEvent.click(canvas.querySelector("[data-song-miniature]")!);
+    expect(canvas.querySelector<HTMLElement>("[data-song-drop]")!.dataset.selected).toBe("true");
+    expect(canvas.querySelector<HTMLElement>(".canvas-world")!.style.transform).toBe(before);
+    expect(calls.focusSong).not.toHaveBeenCalled();
+  });
+
+  it("drags a song by its title, and a click on the title after the drag does not select it", () => {
+    const { canvas, calls } = setup();
+    const title = canvas.querySelector<HTMLElement>("[data-song-drop] [data-song-title]")!;
+    title.dispatchEvent(pointer("pointerdown", 500, 60));
+    window.dispatchEvent(pointer("pointermove", 550, 90));
+    window.dispatchEvent(pointer("pointerup", 550, 90));
+    fireEvent.click(title);
+    expect(calls.moveSong).toHaveBeenCalledWith(1, { x: 350, y: 70 });
+    expect(canvas.querySelector<HTMLElement>("[data-song-drop]")!.dataset.selected).toBeUndefined();
   });
 
   it("renames a loose melody from F2 and leaves spaces to the input", async () => {
@@ -164,6 +232,31 @@ describe("PhraseCanvas occurrences and regions", () => {
     fireEvent.keyDown(canvas.querySelector("[data-song-placement]")!, { key: " " });
     expect(calls.audition).toHaveBeenNthCalledWith(1, { kind: "loose", id: 9 });
     expect(calls.audition).toHaveBeenNthCalledWith(2, { kind: "song", songId: 1, trackId: 11, clipId: 31 });
+  });
+
+  it("keeps Space on a focused card or clip to the audition, so it does not also start the song", () => {
+    const { canvas } = setup();
+    const songPlayback = vi.fn();
+    window.addEventListener("keydown", songPlayback);
+    fireEvent.keyDown(canvas.querySelector("[data-loose-placement]")!, { key: " ", code: "Space" });
+    fireEvent.keyDown(canvas.querySelector("[data-song-placement]")!, { key: " ", code: "Space" });
+    window.removeEventListener("keydown", songPlayback);
+    expect(songPlayback).not.toHaveBeenCalled();
+  });
+
+  it("shows Stop on the card or clip that is playing", () => {
+    const [playing, setPlaying] = createSignal<PhraseCanvasProps["auditioningPlacement"]>(null);
+    const { canvas, calls } = setup({ get auditioningPlacement() { return playing(); } });
+    const card = canvas.querySelector<HTMLElement>("[data-loose-placement]")!;
+    const placement = canvas.querySelector<HTMLElement>("[data-song-placement]")!;
+    expect(card.querySelector("[aria-label='Play Night Figure']")).toBeTruthy();
+    setPlaying({ kind: "loose", id: 9 });
+    fireEvent.click(card.querySelector("[aria-label='Stop Night Figure']")!);
+    expect(calls.audition).toHaveBeenCalledWith({ kind: "loose", id: 9 });
+    expect(placement.querySelector("[aria-label='Play Night Figure']")).toBeTruthy();
+    setPlaying({ kind: "song", songId: 1, trackId: 11, clipId: 31 });
+    expect(placement.querySelector("[aria-label='Stop Night Figure']")).toBeTruthy();
+    expect(card.querySelector("[aria-label='Play Night Figure']")).toBeTruthy();
   });
 
   it("moves a loose occurrence into negative canvas coordinates at zoom", () => {
@@ -199,11 +292,11 @@ describe("PhraseCanvas occurrences and regions", () => {
     expect(calls.transfer).toHaveBeenCalledWith({ kind: "loose", id: 9 }, { kind: "song", songId: 1, startBeats: 8, y: 40 }, "move");
   });
 
-  it("creates a melody from an instrument drop on empty canvas", () => {
+  it("creates a phrase from a sound dropped from the browser on empty canvas", () => {
     const { canvas, calls } = setup();
-    const transfer = new Transfer(); transfer.setData(INSTRUMENT_ID_MIME, "2");
+    const transfer = new Transfer(); transfer.setData(INSTRUMENT_MIME, "saw(@pitch)");
     canvas.dispatchEvent(dragEvent("drop", transfer, 296, 80));
-    expect(calls.create).toHaveBeenCalledWith(2, { x: 100, y: 80 });
+    expect(calls.dropExpression).toHaveBeenCalledWith("saw(@pitch)", { x: 100, y: 80 });
   });
 
   it("searches placed melodies by name and focuses their actual region", async () => {
@@ -214,6 +307,12 @@ describe("PhraseCanvas occurrences and regions", () => {
     fireEvent.keyDown(input, { key: "Enter" });
     expect(document.activeElement).toBe(canvas.querySelector("[data-song-placement]"));
     expect(calls.edit).not.toHaveBeenCalled();
+  });
+
+  it("fits all content with its own button and shows the zoom separately", () => {
+    const { getByLabelText, getByText } = setup();
+    expect(getByLabelText("Fit all phrases").textContent).toBe("");
+    expect(getByText("100%")).toBeTruthy();
   });
 
   it("fits a distant region while keeping negative positions visible", () => {
@@ -278,14 +377,14 @@ describe("PhraseCanvas occurrences and regions", () => {
     expect(calls.create).not.toHaveBeenCalled();
   });
 
-  it("assigns a native instrument drop to the melody under the pointer", () => {
+  it("assigns a sound dropped from the browser to the phrase under the pointer", () => {
     const { canvas, calls } = setup();
     const loose = canvas.querySelector<HTMLElement>("[data-loose-placement]")!;
     Object.defineProperty(document, "elementFromPoint", { configurable: true, value: () => loose });
-    const transfer = new Transfer(); transfer.setData(INSTRUMENT_ID_MIME, "2");
+    const transfer = new Transfer(); transfer.setData(INSTRUMENT_MIME, "saw(@pitch)");
     canvas.dispatchEvent(dragEvent("drop", transfer, 296, 80));
-    expect(calls.assign).toHaveBeenCalledWith(7, 2);
-    expect(calls.create).not.toHaveBeenCalled();
+    expect(calls.assignExpression).toHaveBeenCalledWith(7, "saw(@pitch)");
+    expect(calls.dropExpression).not.toHaveBeenCalled();
   });
 
   it("offers New phrase and New song at empty canvas context, using the clicked position", () => {
@@ -341,5 +440,157 @@ describe("PhraseCanvas occurrences and regions", () => {
     expect(calls.focusSong).toHaveBeenCalledWith(1);
     expect(calls.openSong).not.toHaveBeenCalled();
     expect(canvas.querySelector<HTMLElement>(".canvas-world")!.style.transform).not.toBe("translate(0px, 0px) scale(1)");
+  });
+});
+
+describe("PhraseCanvas menus and deleting", () => {
+  it("offers phrase actions on a right-click, and each one reaches the app", () => {
+    const { canvas, calls } = setup();
+    const card = canvas.querySelector<HTMLElement>("[data-loose-placement]")!;
+    fireEvent.contextMenu(card);
+    expect(menuLabels()).toEqual(["Open", "Play", "Rename", "Duplicate", "Add to First Light", "Show where it's used", "Delete"]);
+    menuEntry("Duplicate").onSelect();
+    expect(calls.duplicate).toHaveBeenCalledWith(7);
+    menuEntry("Add to First Light").onSelect();
+    expect(calls.place).toHaveBeenCalledWith(7, 1);
+    menuEntry("Show where it's used").onSelect();
+    expect(calls.usage).toHaveBeenCalledWith(7);
+    menuEntry("Open").onSelect();
+    expect(calls.edit).toHaveBeenCalledWith(7);
+    menuEntry("Play").onSelect();
+    expect(calls.audition).toHaveBeenCalledWith({ kind: "loose", id: 9 });
+  });
+
+  it("renames a card from its menu", async () => {
+    const { canvas, getByLabelText, calls } = setup();
+    fireEvent.contextMenu(canvas.querySelector("[data-loose-placement]")!);
+    menuEntry("Rename").onSelect();
+    const input = getByLabelText("Rename Night Figure", { selector: "input" }) as HTMLInputElement;
+    fireEvent.input(input, { target: { value: "Dawn" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(calls.rename).toHaveBeenCalledWith(7, "Dawn");
+  });
+
+  it("offers its own sound only when the phrase shares one", () => {
+    const { session, project } = fixture();
+    const second = { ...session.patterns![0]!, id: 8, name: "Echo" };
+    session.patterns = [...session.patterns!, second];
+    project.patterns = [...project.patterns, second];
+    const { canvas, calls } = setup({ session, project });
+    fireEvent.contextMenu(canvas.querySelector("[data-loose-placement]")!);
+    menuEntry("Give phrase its own sound").onSelect();
+    expect(calls.makePrivate).toHaveBeenCalledWith(7);
+  });
+
+  it("says what else goes before deleting a phrase that is used in a song", async () => {
+    const { canvas, calls } = setup();
+    const card = canvas.querySelector<HTMLElement>("[data-loose-placement]")!;
+    const songShortcut = vi.fn();
+    window.addEventListener("keydown", songShortcut);
+    fireEvent.keyDown(card, { key: "Delete" });
+    window.removeEventListener("keydown", songShortcut);
+    expect(songShortcut).not.toHaveBeenCalled();
+    const request = choiceDialog()!.request;
+    expect(request.title).toBe("Delete Night Figure?");
+    expect(request.message).toBe("Night Figure is used in 1 clip in First Light.");
+    expect(request.kind === "choice" && request.options.map((option) => option.label)).toEqual(["Remove this card only", "Delete phrase and its clip"]);
+    closeChoiceDialog("phrase");
+    await waitFor(() => expect(calls.deletePhrase).toHaveBeenCalledWith(7));
+    expect(calls.removeCard).not.toHaveBeenCalled();
+  });
+
+  it("can remove only the card and keep the phrase in the song", async () => {
+    const { canvas, calls } = setup();
+    fireEvent.contextMenu(canvas.querySelector("[data-loose-placement]")!);
+    menuEntry("Delete").onSelect();
+    closeChoiceDialog("card");
+    await waitFor(() => expect(calls.removeCard).toHaveBeenCalledWith(9));
+    expect(calls.deletePhrase).not.toHaveBeenCalled();
+  });
+
+  it("deletes a phrase used nowhere else without asking", () => {
+    const { project } = fixture();
+    project.songs[0]!.tracks[0]!.clips = [];
+    const { canvas, calls } = setup({ project });
+    fireEvent.keyDown(canvas.querySelector("[data-loose-placement]")!, { key: "Backspace" });
+    expect(choiceDialog()).toBeNull();
+    expect(calls.deletePhrase).toHaveBeenCalledWith(7);
+  });
+
+  it("offers song actions on a right-click and confirms before deleting a song with clips", async () => {
+    const { project } = fixture();
+    project.songs = [...project.songs, { ...project.songs[0]!, id: 2, name: "Second", canvas_position: { x: 300, y: 600 } }];
+    const { canvas, calls } = setup({ project });
+    render(() => <ChoiceDialogHost />);
+    const song = canvas.querySelector<HTMLElement>("[data-song-drop='1']")!;
+    fireEvent.contextMenu(song.querySelector("[data-song-miniature]")!);
+    expect(menuLabels()).toEqual(["Open", "Play", "Rename", "Duplicate", "Delete"]);
+    menuEntry("Duplicate").onSelect();
+    expect(calls.duplicateSong).toHaveBeenCalledWith(1);
+    menuEntry("Play").onSelect();
+    expect(calls.playSong).toHaveBeenCalledWith(1);
+    fireEvent.keyDown(song, { key: "Delete" });
+    const dialog = await screen.findByRole("dialog", { name: "Delete First Light?" });
+    expect(dialog.textContent).toContain("Its 1 clip goes with it.");
+    fireEvent.click(screen.getByRole("button", { name: "Delete song" }));
+    await waitFor(() => expect(calls.deleteSong).toHaveBeenCalledWith(1));
+  });
+
+  it("does not offer to delete the only song", () => {
+    const { canvas, calls } = setup();
+    fireEvent.contextMenu(canvas.querySelector("[data-song-miniature]")!);
+    expect(menuEntry("Delete").disabled).toBe(true);
+    fireEvent.keyDown(canvas.querySelector("[data-song-drop]")!, { key: "Delete" });
+    expect(choiceDialog()).toBeNull();
+    expect(calls.deleteSong).not.toHaveBeenCalled();
+  });
+
+  it("deletes an instrument only when no phrase uses it, and says why otherwise", () => {
+    const { session, project } = fixture();
+    session.instruments = [...session.instruments!, { id: 3, name: "Spare", expression: "square(@pitch)", kind: "melodic" }];
+    const { getByLabelText, calls } = setup({ session, project });
+    const rows = getByLabelText("Project instruments").querySelectorAll<HTMLElement>("[data-instrument-id]");
+    fireEvent.contextMenu(rows[0]!);
+    expect(menuLabels()).toEqual(["Edit sound", "Rename", "Duplicate", "Delete"]);
+    expect(menuEntry("Delete")).toMatchObject({ disabled: true, hint: "Used by 1 phrase" });
+    menuEntry("Duplicate").onSelect();
+    expect(calls.duplicateInstrument).toHaveBeenCalledWith(2);
+    fireEvent.contextMenu(rows[1]!);
+    expect(menuEntry("Delete").disabled).toBeFalsy();
+    menuEntry("Delete").onSelect();
+    expect(calls.deleteInstrument).toHaveBeenCalledWith(3);
+  });
+
+  it("renames an instrument from its menu", () => {
+    const { getByLabelText, calls } = setup();
+    fireEvent.contextMenu(getByLabelText("Project instruments").querySelector("[data-instrument-id]")!);
+    menuEntry("Rename").onSelect();
+    const input = getByLabelText("Rename Soft Pulse", { selector: "input" }) as HTMLInputElement;
+    fireEvent.input(input, { target: { value: "Glass" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(calls.renameInstrument).toHaveBeenCalledWith(2, "Glass");
+  });
+
+  it("shows Audio on an audio phrase and offers no sound choice", () => {
+    const { session, project } = fixture();
+    session.patterns = [{ ...session.patterns![0]!, notes: [], audio: "sample(\"take.wav\")", instrument_id: undefined }];
+    project.patterns = session.patterns;
+    project.loose_placements![0]!.clip = { ...project.loose_placements![0]!.clip, notes: [], audio: "sample(\"take.wav\")" };
+    const { canvas, queryByLabelText } = setup({ session, project });
+    const card = canvas.querySelector<HTMLElement>("[data-loose-placement]")!;
+    expect(card.querySelector("footer")!.textContent).toContain("Audio");
+    expect(queryByLabelText("Choose sound for Night Figure")).toBeNull();
+  });
+
+  it("gives new cards a place that no song covers", () => {
+    const { project } = fixture();
+    (project.songs[0]!.tracks[0]!.clips[0] as { canvas_y?: number }).canvas_y = 1400;
+    project.songs[0]!.canvas_position = { x: -200, y: -200 };
+    let resolve: (() => { x: number; y: number }) | null = null;
+    setup({ project, onRegisterCreationPosition: (resolver) => { resolve = resolver; } });
+    const position = resolve!();
+    const song = { x: -200, y: -200, ...songRegionSize(project.songs[0]!) };
+    const overlaps = position.x < song.x + song.width && position.x + 204 > song.x && position.y < song.y + song.height && position.y + 126 > song.y;
+    expect(overlaps).toBe(false);
   });
 });

@@ -26,3 +26,10 @@ export function presentationForSongOpen(intent: "default" | "zoom" | "drag" = "d
 export function workspaceHandlesKey(key: string, textEntryTarget: boolean): boolean {
   return !textEntryTarget || key === "Escape";
 }
+
+/** Why the app cannot switch songs right now, or null when it can. */
+export function songSwitchBlockedMessage(state: { recording: boolean; sourceDraft: boolean }): string | null {
+  if (state.recording) return "Stop recording first.";
+  if (state.sourceDraft) return "Apply or discard your source changes first.";
+  return null;
+}

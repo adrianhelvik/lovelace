@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it } from "vitest";
-import { boundCanvasView, loadCanvasView, saveCanvasView } from "./canvasView";
+import { boundCanvasView, fitCanvasView, freeCardPosition, loadCanvasView, saveCanvasView } from "./canvasView";
 
 beforeEach(() => {
   const values = new Map<string, string>();
@@ -50,5 +50,39 @@ describe("canvas view restoration", () => {
     expect(boundCanvasView(view, [], 800, 500)).toBe(view);
     expect(boundCanvasView(view, [{ x: -500, y: -200, width: 200, height: 100 }], 800, 500))
       .toEqual({ x: 600, y: 325, zoom: .5 });
+  });
+});
+
+describe("placing a new card", () => {
+  const card = { width: 204, height: 126 };
+  const overlaps = (a: { x: number; y: number }, b: { x: number; y: number; width: number; height: number }) =>
+    a.x < b.x + b.width && a.x + card.width > b.x && a.y < b.y + b.height && a.y + card.height > b.y;
+
+  it("keeps the preferred spot when it is free", () => {
+    expect(freeCardPosition({ x: 10, y: 20 }, [{ x: 400, y: 0, width: 100, height: 100 }], card)).toEqual({ x: 10, y: 20 });
+  });
+
+  it("never lands inside a song, even when the preferred spot is deep inside one", () => {
+    const song = { x: 0, y: 0, width: 1600, height: 900 };
+    const position = freeCardPosition({ x: 700, y: 400 }, [song], card);
+    expect(overlaps(position, song)).toBe(false);
+  });
+});
+
+describe("fitting the canvas to its content", () => {
+  it("frames the content tightly, without including the origin", () => {
+    const view = fitCanvasView([{ x: 2000, y: 1000, width: 400, height: 200 }], 848, 448);
+    expect(view).toEqual({ zoom: 1, x: 24 - 2000 + 200, y: 24 - 1000 + 100 });
+  });
+
+  it("zooms out to fit wide content and centres it", () => {
+    const view = fitCanvasView([{ x: -100, y: 0, width: 100, height: 100 }, { x: 1400, y: 0, width: 100, height: 100 }], 848, 448)!;
+    expect(view.zoom).toBe(.5);
+    expect(view.x).toBe(24 + 100 * .5);
+    expect(view.y).toBe(24 + (400 - 100 * .5) / 2);
+  });
+
+  it("returns nothing for an empty canvas", () => {
+    expect(fitCanvasView([], 800, 500)).toBeNull();
   });
 });

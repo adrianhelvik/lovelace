@@ -206,12 +206,26 @@ export async function auditionLace(path: string): Promise<void> {
   await invoke("audition_lace", { path });
 }
 
+/** A file name for a save dialog: `name` with the extension `ext`. A saved
+ *  project's extension is dropped first. Characters a file name cannot hold
+ *  become a dash, and an empty name becomes "Untitled". */
+export function suggestedFileName(name: string, ext: string): string {
+  const stem = name
+    .trim()
+    .replace(/\.(lvld|json|lace)$/i, "")
+    .replace(/[\/\\:*?"<>|]/g, "-")
+    .trim();
+  return `${stem || "Untitled"}.${ext}`;
+}
+
+/** `name` is the project's name, suggested as the file name. */
 export async function saveProjectAs(
   project: ProjectDocument,
+  name: string,
 ): Promise<{ path: string } | null> {
   const ext = await projectExtension();
   const path = await saveDialog({
-    defaultPath: `untitled.${ext}`,
+    defaultPath: suggestedFileName(name, ext),
     filters: [{ name: "Lovelace DAW project", extensions: [ext] }],
   });
   if (!path) return null;
@@ -224,13 +238,15 @@ export async function saveProjectTo(project: ProjectDocument, path: string): Pro
 }
 
 /** Bounce the session to a WAV file. When `range` is given (`[startBeat,
- *  endBeat]` in beats) only those bars are written; otherwise the whole song. */
+ *  endBeat]` in beats) only those bars are written; otherwise the whole song.
+ *  `name` is suggested as the file name. */
 export async function bounceToWav(
   session: Session,
-  range?: [number, number] | null,
+  range: [number, number] | null,
+  name: string,
 ): Promise<{ path: string } | null> {
   const path = await saveDialog({
-    defaultPath: range ? "bounce-region.wav" : "bounce.wav",
+    defaultPath: suggestedFileName(range ? `${name} (loop region)` : name, "wav"),
     filters: [{ name: "WAV Audio", extensions: ["wav"] }],
   });
   if (!path) return null;
@@ -469,11 +485,13 @@ export async function exportStems(
   return { dir, files };
 }
 
+/** `name` is suggested as the file name. */
 export async function exportMidi(
   session: Session,
+  name: string,
 ): Promise<{ path: string } | null> {
   const path = await saveDialog({
-    defaultPath: "export.mid",
+    defaultPath: suggestedFileName(name, "mid"),
     filters: [{ name: "Standard MIDI File", extensions: ["mid"] }],
   });
   if (!path) return null;

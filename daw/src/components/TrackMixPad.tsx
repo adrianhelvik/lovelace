@@ -83,10 +83,10 @@ export default function TrackMixPad(props: Props): JSX.Element {
           classList={{ "border-(--color-accent)": !props.volumeAutomated || !props.panAutomated }}
           style={{ left: `${dotLeft()}%`, top: `${dotTop()}%` }} />
         <input class="sr-only" type="range" min="0" max="1.5" step="0.01" value={props.volume}
-          disabled={props.volumeAutomated} aria-label={`Volume for ${props.trackName}`} aria-valuetext={formatGainDb(props.volume)}
+          disabled={props.volumeAutomated} aria-label={`${props.trackName} volume`} aria-valuetext={formatGainDb(props.volume)}
           onInput={(event) => { props.onBeginEdit?.(); props.onChangeVolume(Number(event.currentTarget.value)); }} onKeyDown={(event) => event.stopPropagation()} />
         <input class="sr-only" type="range" min="-1" max="1" step="0.01" value={props.pan}
-          disabled={props.panAutomated} aria-label={`Pan for ${props.trackName}`} aria-valuetext={panText()}
+          disabled={props.panAutomated} aria-label={`${props.trackName} pan`} aria-valuetext={panText()}
           onInput={(event) => { props.onBeginEdit?.(); props.onChangePan(Number(event.currentTarget.value)); }} onKeyDown={(event) => event.stopPropagation()} />
       </div>
       <span class="flex w-12 shrink-0 flex-col items-stretch font-mono text-[9px] leading-3 tabular text-(--color-text-muted)">

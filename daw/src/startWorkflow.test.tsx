@@ -4,7 +4,6 @@ import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import BrowserSidebar from "./components/BrowserSidebar";
-import StartWorkspace from "./components/StartWorkspace";
 import {
   appendAudioTrack,
   appendDrumTrack,
@@ -23,49 +22,16 @@ const blank = (): Session => ({
 });
 
 describe("blank project to first instrument", () => {
-  it("creates one focused destination and starter clip from the primary action", async () => {
-    const [session, setSession] = createSignal(blank());
-    const [selectedTrack, setSelectedTrack] = createSignal<number | null>(null);
-    const [editingClip, setEditingClip] = createSignal<number | null>(null);
-    const [browserOpen, setBrowserOpen] = createSignal(false);
-    const [loopRegion, setLoopRegion] = createSignal<[number, number] | null>(
-      null,
-    );
+  it("creates one focused destination and starter clip for a first instrument", () => {
+    const added = startInstrumentSketch(blank(), "sine(@pitch) -> adsr(0.01, 0.1, 0.7, 0.2)");
 
-    render(() => (
-      <StartWorkspace
-        onAddInstrument={() => {
-          const added = startInstrumentSketch(
-            session(),
-            "sine(@pitch) -> adsr(0.01, 0.1, 0.7, 0.2)",
-          );
-          setSession(added.session);
-          setSelectedTrack(added.trackId);
-          setEditingClip(added.clipId);
-          setBrowserOpen(true);
-          setLoopRegion(added.loopRegion);
-        }}
-        onAddSample={() => {}}
-        onAddDrums={() => {}}
-        onAddAudio={() => {}}
-        onOpenDsl={() => {}}
-        onOpen={() => {}}
-        onOpenDemo={() => {}}
-      />
-    ));
-
-    await fireEvent.click(
-      screen.getByRole("button", { name: /add an instrument/i }),
-    );
-
-    expect(session().tracks).toHaveLength(1);
-    expect(session().tracks[0]?.clips).toEqual([
+    expect(added.session.tracks).toHaveLength(1);
+    expect(added.session.tracks[0]?.clips).toEqual([
       { id: 1, start_bars: 0, length_bars: 1, notes: [] },
     ]);
-    expect(selectedTrack()).toBe(1);
-    expect(editingClip()).toBe(1);
-    expect(browserOpen()).toBe(true);
-    expect(loopRegion()).toEqual([0, 4]);
+    expect(added.trackId).toBe(1);
+    expect(added.clipId).toBe(1);
+    expect(added.loopRegion).toEqual([0, 4]);
   });
 
   it("builds honest drum and audio destinations without setup prompts", () => {
@@ -89,31 +55,6 @@ describe("blank project to first instrument", () => {
       clips: [],
       icon: "●",
     });
-  });
-
-  it("dispatches each blank-project intent directly", async () => {
-    const addDrums = vi.fn();
-    const addAudio = vi.fn();
-    const openDsl = vi.fn();
-    const view = render(() => (
-      <StartWorkspace
-        onAddInstrument={() => {}}
-        onAddSample={() => {}}
-        onAddDrums={addDrums}
-        onAddAudio={addAudio}
-        onOpenDsl={openDsl}
-        onOpen={() => {}}
-        onOpenDemo={() => {}}
-      />
-    ));
-
-    await fireEvent.click(view.getByRole("button", { name: /program drums/i }));
-    await fireEvent.click(view.getByRole("button", { name: /record audio/i }));
-    await fireEvent.click(view.getByRole("button", { name: /write lovelace/i }));
-
-    expect(addDrums).toHaveBeenCalledOnce();
-    expect(addAudio).toHaveBeenCalledOnce();
-    expect(openDsl).toHaveBeenCalledOnce();
   });
 
   it("never applies a browser choice to the first track without a target", async () => {
@@ -368,22 +309,5 @@ describe("blank project to first instrument", () => {
     expect(applyEffects).not.toHaveBeenCalled();
     await fireEvent.click(view.getByRole("button", { name: "Add effect" }));
     expect(applyEffects).toHaveBeenCalledOnce();
-  });
-});
-
-describe("drag a sound into a blank canvas", () => {
-  it("creates the instrument sketch using the dropped sound", async () => {
-    const [session, setSession] = createSignal(blank());
-    render(() => <StartWorkspace
-      onAddInstrument={() => {}} onAddSample={() => {}} onAddDrums={() => {}}
-      onAddAudio={() => {}} onOpenDsl={() => {}} onOpen={() => {}} onOpenDemo={() => {}}
-      onDropInstrument={(expression) => setSession(startInstrumentSketch(session(), expression).session)}
-    />);
-    const canvas = screen.getByRole("region", { name: "Start workspace" });
-    const expression = "saw(@pitch) -> lpf(800)";
-    await fireEvent.drop(canvas, { dataTransfer: { getData: (type: string) => type === "application/x-lovelace-instrument" ? expression : "" } });
-    expect(session().tracks).toHaveLength(1);
-    expect(session().tracks[0]!.instrument).toBe(expression);
-    expect(session().tracks[0]!.clips).toHaveLength(1);
   });
 });

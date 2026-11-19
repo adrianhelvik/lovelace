@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { choose, closeChoiceDialog, enterNumber, enterText } from "../choiceDialog";
+import { choose, closeChoiceDialog, confirmAction, enterNumber, enterText } from "../choiceDialog";
 import ChoiceDialogHost from "./ChoiceDialogHost";
 
 const unmounts: Array<() => void> = [];
@@ -120,5 +120,39 @@ describe("ChoiceDialogHost", () => {
     expect(document.activeElement).toBe(input);
     fireEvent.keyDown(window, { key: "Escape" });
     await expect(result).resolves.toBeNull();
+  });
+
+  describe("confirmAction", () => {
+    const ask = () => confirmAction({ title: 'Remove the preset "Warm pad"?', confirmLabel: "Remove" });
+
+    it("shows the title with one action button and Cancel, and focuses the action", async () => {
+      renderHost();
+      const result = ask();
+      const dialog = await screen.findByRole("dialog", { name: 'Remove the preset "Warm pad"?' });
+      const buttons = [...dialog.querySelectorAll("button")].map((button) => button.textContent);
+      expect(buttons).toEqual(["Cancel", "Remove"]);
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "Remove" })));
+      closeChoiceDialog();
+      await expect(result).resolves.toBe(false);
+    });
+
+    it("resolves true from the action button", async () => {
+      renderHost();
+      const result = ask();
+      await fireEvent.click(await screen.findByRole("button", { name: "Remove" }));
+      await expect(result).resolves.toBe(true);
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+
+    it("resolves false from Cancel and from Escape", async () => {
+      renderHost();
+      const cancelled = ask();
+      await fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+      await expect(cancelled).resolves.toBe(false);
+      const escaped = ask();
+      await screen.findByRole("dialog");
+      fireEvent.keyDown(window, { key: "Escape" });
+      await expect(escaped).resolves.toBe(false);
+    });
   });
 });

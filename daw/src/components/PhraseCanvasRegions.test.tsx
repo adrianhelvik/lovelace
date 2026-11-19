@@ -19,7 +19,7 @@ function fixture() {
   const project = { schema_version: 2, patterns: [pattern], instruments: [], imports: [], graph_synths: [], next_song_id: 2, songs: [song], loose_placements: [{ id: 20, clip: { ...clip, id: 21 }, beats_per_bar: 4, canvas_position: { x: 20, y: 30 } }] } as ProjectDocument;
   const session = { bpm: 120, time_signature: [4, 4], tracks: song.tracks, patterns: [pattern], instruments: [{ id: 2, name: "Sound", expression: "sine()", kind: "melodic" }] } as Session;
   const transfer = vi.fn();
-  const props = { project, session, onTransferPlacement: transfer, onCreatePhrase: vi.fn(), onMovePhrase: vi.fn(), onEditPhrase: vi.fn(), onAuditionPhrase: vi.fn(), onAssignInstrument: vi.fn(), onPlacePhrase: vi.fn(), onDuplicatePhrase: vi.fn(), onMakeInstrumentPrivate: vi.fn(), onAddInstrument: vi.fn(), onEditInstrument: vi.fn() };
+  const props = { project, session, onTransferPlacement: transfer, onCreatePhrase: vi.fn(), onEditPhrase: vi.fn(), onAssignInstrument: vi.fn(), onDuplicatePhrase: vi.fn(), onMakeInstrumentPrivate: vi.fn(), onAddInstrument: vi.fn(), onEditInstrument: vi.fn() };
   const rendered = render(() => <PhraseCanvas {...props} />);
   const canvas = rendered.getByLabelText("Open phrase workspace") as HTMLElement;
   vi.spyOn(canvas, "getBoundingClientRect").mockReturnValue({ left: 0, top: 0, right: 1200, bottom: 700, width: 1200, height: 700, x: 0, y: 0, toJSON: () => ({}) });

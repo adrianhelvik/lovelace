@@ -419,11 +419,7 @@ export default function TrackHeader(props: Props): JSX.Element {
       ),
       !multi && clipCount > 0 && menuItem(
         clipCount === 1 ? "Clear 1 clip" : `Clear ${clipCount} clips`,
-        () => {
-          if (confirm(`Remove all ${clipCount} clip${clipCount === 1 ? "" : "s"} from "${props.track.name}"? The track itself stays.`)) {
-            props.onClearAllClipsOnTrack();
-          }
-        },
+        () => props.onClearAllClipsOnTrack(),
         { danger: true },
       ),
       menuItem(
@@ -658,9 +654,7 @@ export default function TrackHeader(props: Props): JSX.Element {
         ? menuItem(`Remove ${n} tracks`, () => props.onBulkRemove(), { danger: true, hint: "⌫" })
         : menuItem(
             "Remove track",
-            () => {
-              if (confirm(`Remove track "${props.track.name}"?`)) props.onRemove();
-            },
+            () => props.onRemove(),
             { danger: true },
           ),
     ]);

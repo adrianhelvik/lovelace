@@ -97,7 +97,9 @@ export default function TransportOptionsPopover(props: Props): JSX.Element {
     if (next >= 20 && next <= 300) props.onChangeBpm(next);
   }
 
-  const hasExceptionalState = () => props.automationWrite || !props.followPlayhead;
+  // Automation write has its own chip in the transport bar, so the dot only
+  // marks the playhead not being followed.
+  const followOff = () => !props.followPlayhead;
 
   return (
     <div class="relative" ref={popoverRef}>
@@ -107,26 +109,18 @@ export default function TransportOptionsPopover(props: Props): JSX.Element {
           : "transport-button gap-1.5"}
         classList={{
           "transport-button-active": open(),
-          "border-(--color-record) text-(--color-record)": props.automationWrite && !open(),
         }}
         onClick={() => setOpen((current) => !current)}
         aria-label="transport options"
         aria-expanded={open()}
-        title="loop, timing, playback, and automation options"
+        title={followOff() ? "Loop, timing, playback and automation options. The playhead is not followed." : "Loop, timing, playback and automation options"}
       >
-        <Show when={hasExceptionalState() && !props.compact}>
-          <span
-            class="w-1.5 h-1.5 rounded-full"
-            classList={{
-              "bg-(--color-record) animate-pulse": props.automationWrite && props.state === "playing",
-              "bg-(--color-record)": props.automationWrite && props.state !== "playing",
-              "bg-(--color-accent-bright)": !props.automationWrite,
-            }}
-          />
+        <Show when={followOff() && !props.compact}>
+          <span class="w-1.5 h-1.5 rounded-full bg-(--color-accent-bright)" aria-hidden="true" />
         </Show>
         <Show when={props.compact} fallback={<><span>Options</span><span aria-hidden="true" class="text-[9px] text-(--color-text-muted)">▾</span></>}>
           <UiIcon name="settings" size={16} />
-          <Show when={hasExceptionalState()}><span class="absolute right-0.5 top-0.5 h-1.5 w-1.5 rounded-full bg-(--color-record)" aria-hidden="true" /></Show>
+          <Show when={followOff()}><span class="absolute right-0.5 top-0.5 h-1.5 w-1.5 rounded-full bg-(--color-accent-bright)" aria-hidden="true" /></Show>
         </Show>
       </button>
 

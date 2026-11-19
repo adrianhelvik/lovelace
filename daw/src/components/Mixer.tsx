@@ -1,7 +1,7 @@
 import { Index, Show, createSignal, type JSX } from "solid-js";
 import type { EffectSpec, Track } from "../types";
 import Meter, { MeterBarV } from "./Meter";
-import { formatGainDb } from "../units";
+import { formatGainDb, gainToDb } from "../units";
 import { menuItem, menuSeparator, menuSwatches, openContextMenu } from "../contextMenu";
 import type { UserEffectChain } from "../effects";
 import { buildFxChipMenu } from "../fxChipMenu";
@@ -192,6 +192,27 @@ interface Props {
   onClose: () => void;
 }
 
+/** Fader keyboard steps in dB. One decibel is about the smallest level change
+ *  a listener notices in a mix. Shift gives a fine step for matching two levels.
+ *  Page Up and Page Down move 6 dB, which halves or doubles the amplitude. */
+const FADER_STEP_DB = 1;
+const FADER_FINE_STEP_DB = 0.1;
+const FADER_PAGE_STEP_DB = 6;
+/** The quietest level the step keys reach. One more step down is silence. */
+const FADER_FLOOR_DB = -60;
+
+/** `gain` moved by `steps` steps of `stepDb`, snapped to that step's grid so
+ *  repeated presses land on round values such as 0 dB. */
+function stepGain(gain: number, steps: number, stepDb: number, max: number): number {
+  const db = gainToDb(gain);
+  if (db < FADER_FLOOR_DB) return steps > 0 ? 10 ** (FADER_FLOOR_DB / 20) : 0;
+  const grid = db / stepDb;
+  const index = steps > 0 ? Math.floor(grid + 1e-6) + steps : Math.ceil(grid - 1e-6) + steps;
+  const next = index * stepDb;
+  if (next < FADER_FLOOR_DB) return 0;
+  return Math.min(max, 10 ** (next / 20));
+}
+
 /** A vertical fader: a thin track with a draggable thumb and a unity tick.
  *  Custom-drawn (rather than `<input type=range>`) so it renders identically
  *  in WebView and the dev browser, and so the unity mark is easy. */
@@ -200,11 +221,36 @@ function VFader(props: {
   max: number;
   unity: number;
   color: string;
+  /** Accessible name, such as "Bass volume". */
+  label: string;
   onChange: (v: number) => void;
 }): JSX.Element {
   let ref: HTMLDivElement | undefined;
   let dragging = false;
   const frac = () => Math.max(0, Math.min(1, props.value / props.max));
+  /** The new gain for a key, or null when the fader does not use that key. */
+  const gainForKey = (e: KeyboardEvent): number | null => {
+    if (e.metaKey || e.ctrlKey || e.altKey) return null;
+    const step = e.shiftKey ? FADER_FINE_STEP_DB : FADER_STEP_DB;
+    switch (e.key) {
+      case "ArrowUp":
+      case "ArrowRight":
+        return stepGain(props.value, 1, step, props.max);
+      case "ArrowDown":
+      case "ArrowLeft":
+        return stepGain(props.value, -1, step, props.max);
+      case "PageUp":
+        return stepGain(props.value, 1, FADER_PAGE_STEP_DB, props.max);
+      case "PageDown":
+        return stepGain(props.value, -1, FADER_PAGE_STEP_DB, props.max);
+      case "Home":
+        return 0;
+      case "End":
+        return props.max;
+      default:
+        return null;
+    }
+  };
   const setFromY = (clientY: number) => {
     if (!ref) return;
     const r = ref.getBoundingClientRect();
@@ -214,9 +260,25 @@ function VFader(props: {
   return (
     <div
       ref={ref}
-      class="relative w-1.5 h-full rounded-full bg-(--color-bg) border border-(--color-border) cursor-pointer mx-auto"
+      class="relative w-1.5 h-full rounded-full bg-(--color-bg) border border-(--color-border) cursor-pointer mx-auto focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--color-accent)"
+      role="slider"
+      tabIndex={0}
+      aria-label={props.label}
+      aria-orientation="vertical"
+      aria-valuemin={0}
+      aria-valuemax={props.max}
+      aria-valuenow={props.value}
+      aria-valuetext={formatGainDb(props.value)}
+      onKeyDown={(e) => {
+        const next = gainForKey(e);
+        if (next == null) return;
+        e.preventDefault();
+        e.stopPropagation();
+        props.onChange(next);
+      }}
       onPointerDown={(e) => {
         e.preventDefault();
+        (e.currentTarget as HTMLElement).focus();
         dragging = true;
         (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
         setFromY(e.clientY);
@@ -237,7 +299,7 @@ function VFader(props: {
         e.preventDefault();
         props.onChange(props.unity);
       }}
-      title={`${props.value.toFixed(2)} (double-click or right-click for unity)`}
+      title={`${formatGainDb(props.value)} (double-click or right-click for unity)`}
     >
       <div
         class="absolute left-0 right-0 bottom-0 rounded-full pointer-events-none"
@@ -257,6 +319,8 @@ function VFader(props: {
 
 function StripButton(props: {
   label: string;
+  /** The track the button acts on, for the accessible name: "Mute Bass". */
+  trackName: string;
   active: boolean;
   tone: "mute" | "solo";
   title: string;
@@ -265,7 +329,7 @@ function StripButton(props: {
   return (
     <button
       class="toggle flex-1 h-5 rounded border border-(--color-border) text-[10px] font-bold leading-none"
-      aria-label={props.tone === "mute" ? "Mute" : "Solo"}
+      aria-label={`${props.tone === "mute" ? "Mute" : "Solo"} ${props.trackName}`}
       aria-pressed={props.active}
       onClick={(e) => props.onClick(e)}
       title={props.title}
@@ -600,6 +664,7 @@ export default function Mixer(props: Props): JSX.Element {
                         max="1"
                         step="0.01"
                         value={pan()}
+                        aria-label={`${track().name} pan`}
                         onInput={(e) => props.onChangePan(track().id, Number(e.currentTarget.value))}
                         onDblClick={() => props.onChangePan(track().id, 0)}
                         onContextMenu={(e) => {
@@ -640,6 +705,7 @@ export default function Mixer(props: Props): JSX.Element {
                         max={VOL_MAX}
                         unity={1.0}
                         color={props.autoWriteActive ? "var(--color-record)" : stripColor()}
+                        label={`${track().name} volume`}
                         onChange={(v) => props.onChangeVolume(track().id, v)}
                       />
                     </div>
@@ -661,6 +727,7 @@ export default function Mixer(props: Props): JSX.Element {
                   <div class="flex gap-1">
                     <StripButton
                       label="M"
+                      trackName={track().name}
                       active={!!track().muted}
                       tone="mute"
                       title={track().muted ? "unmute" : "mute"}
@@ -668,6 +735,7 @@ export default function Mixer(props: Props): JSX.Element {
                     />
                     <StripButton
                       label={track().solo_defeat ? "S✕" : "S"}
+                      trackName={track().name}
                       active={!!track().solo}
                       tone="solo"
                       title={
@@ -728,7 +796,7 @@ export default function Mixer(props: Props): JSX.Element {
               </button>
             </div>
             <div class="flex justify-center">
-              <Meter l={props.level.l} r={props.level.r} />
+              <Meter l={props.level.l} r={props.level.r} showPeak={false} />
             </div>
             <div class="flex-1 min-h-0 py-1 relative" classList={{ "opacity-40": props.masterMuted || props.masterVolumeAutomated }}>
               <VFader
@@ -736,6 +804,7 @@ export default function Mixer(props: Props): JSX.Element {
                 max={VOL_MAX}
                 unity={1.0}
                 color={props.autoWriteActive ? "var(--color-record)" : "var(--color-accent)"}
+                label="Master volume"
                 onChange={props.onChangeMasterVolume}
               />
             </div>
@@ -772,6 +841,12 @@ export default function Mixer(props: Props): JSX.Element {
                 ⌇
               </button>
             </div>
+            <span
+              class="text-[9px] font-mono text-center text-(--color-text-muted) tabular leading-tight"
+              title="Master peak level"
+            >
+              {formatGainDb(Math.max(props.level.l, props.level.r))}
+            </span>
             {/* Master stereo balance — folds into every track's pan
                 transform at emit. -1 fully left, 0 centre, +1 fully right.
                 Dims when an automation curve overrides the static value. */}
@@ -782,6 +857,7 @@ export default function Mixer(props: Props): JSX.Element {
                 max="1"
                 step="0.01"
                 value={props.masterPan}
+                aria-label="Master pan"
                 onInput={(e) => props.onChangeMasterPan(Number(e.currentTarget.value))}
                 onDblClick={() => props.onChangeMasterPan(0)}
                 onContextMenu={(e) => {

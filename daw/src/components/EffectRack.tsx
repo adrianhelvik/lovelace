@@ -1,6 +1,8 @@
 import { For, Index, Show, createEffect, createSignal, onCleanup, onMount, type JSX } from "solid-js";
 import type { EffectSpec } from "../types";
-import { effectCatalog, createDefaultEffect, effectDef, loadFxFavorites, loadFxRecent, pushFxRecent, toggleFxFavorite, type EffectDef } from "../effects";
+import { effectCatalog, createDefaultEffect, effectDef, effectParamScale, loadFxFavorites, loadFxRecent, pushFxRecent, toggleFxFavorite, type EffectDef } from "../effects";
+import { closeOnEscape } from "../escapeDismiss";
+import ParameterControl from "./ParameterControl";
 
 interface Props {
   trackName: string;
@@ -121,32 +123,14 @@ export default function EffectRack(props: Props): JSX.Element {
     return rows;
   };
 
-  function onKeyDown(e: KeyboardEvent) {
-    if (e.key === "Escape") {
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      if (picking() != null) setPicking(null);
-      else props.onClose();
-    }
-  }
+  // The rack is not modal: clicks outside it reach their target and leave it
+  // open. Escape closes the picker first, then the rack.
+  closeOnEscape(() => props.onClose());
+  closeOnEscape(() => setPicking(null), () => picking() != null);
   onMount(() => {
     priorFocus = document.activeElement as HTMLElement | null;
     panel.focus({ preventScroll: true });
-    const owner = panel.ownerDocument.defaultView ?? window;
-    const outside = (event: PointerEvent) => {
-      if (event.composedPath().includes(panel)) return;
-      event.preventDefault(); event.stopImmediatePropagation();
-      const swallow = (click: MouseEvent) => { click.preventDefault(); click.stopImmediatePropagation(); clear(); };
-      const clear = () => { owner.removeEventListener("click", swallow, true); owner.clearTimeout(timer); };
-      const timer = owner.setTimeout(clear, 400);
-      owner.addEventListener("click", swallow, true);
-      props.onClose();
-    };
-    owner.addEventListener("pointerdown", outside, true);
-    owner.addEventListener("keydown", onKeyDown, true);
     onCleanup(() => {
-      owner.removeEventListener("pointerdown", outside, true);
-      owner.removeEventListener("keydown", onKeyDown, true);
       if (panel.contains(panel.ownerDocument.activeElement) && priorFocus?.isConnected) priorFocus.focus({ preventScroll: true });
     });
   });
@@ -250,19 +234,18 @@ export default function EffectRack(props: Props): JSX.Element {
 
   return (
     <div
-      class="absolute inset-0 z-40 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4"
+      class="pointer-events-none absolute inset-0 z-40 flex items-center justify-center p-4"
       role="dialog"
-      aria-modal="true"
       aria-labelledby="effect-rack-title"
     >
       <div
         ref={panel}
         tabIndex={-1}
-        class="relative w-full max-w-[640px] max-h-[90vh] flex flex-col bg-(--color-surface) rounded-lg border border-(--color-border-strong) shadow-2xl overflow-hidden"
+        class="pointer-events-auto relative w-full max-w-[640px] max-h-[90vh] flex flex-col bg-(--color-surface) rounded-lg border border-(--color-border-strong) shadow-2xl overflow-hidden"
         classList={{ "min-h-[24rem]": picking() != null }}
         onClick={(e) => e.stopPropagation()}
         onPointerDown={(e) => e.stopPropagation()}
-        onKeyDown={(e) => e.stopPropagation()}
+        onKeyDown={(e) => { if (e.code !== "Space") e.stopPropagation(); }}
       >
         <header class="flex items-center gap-3 px-5 py-3 border-b border-(--color-border) shrink-0">
           <span
@@ -448,28 +431,27 @@ export default function EffectRack(props: Props): JSX.Element {
                           const pdef = () => def()?.params[pIdx];
                           const automated = () => isParamAutomated(fx(), pIdx);
                           return (
-                            <div class="flex items-center gap-2 text-[10px] font-mono text-(--color-text-muted) tabular">
-                              <span class="w-20 shrink-0 truncate">{pdef()?.name ?? `arg ${pIdx + 1}`}</span>
-                              <input
-                                type="range"
-                                min={pdef()?.min ?? 0}
-                                max={pdef()?.max ?? 1}
-                                step={pdef()?.step ?? 0.01}
-                                value={value()}
-                                onInput={(e) => setParam(idx, pIdx, Number(e.currentTarget.value))}
-                                onDblClick={() => {
-                                  const p = pdef();
-                                  if (p) setParam(idx, pIdx, p.default);
-                                }}
-                                class="flex-1 h-1 accent-(--color-accent)"
+                            <div class="flex items-center gap-2">
+                              <div
+                                class="min-w-0 flex-1"
                                 classList={{ "opacity-40": automated() }}
-                                title={automated() ? "an automation curve overrides this param" : undefined}
-                              />
-                              <span class="w-14 text-right shrink-0" classList={{ "text-(--color-accent-bright)": automated() }}>
-                                {automated()
-                                  ? "auto"
-                                  : `${(pdef()?.step ?? 0.01) >= 1 ? value().toFixed(0) : value().toFixed(2)}${pdef()?.unit ? ` ${pdef()!.unit}` : ""}`}
-                              </span>
+                                title={automated() ? "An automation curve sets this value" : undefined}
+                              >
+                                <ParameterControl
+                                  label={pdef()?.name ?? `arg ${pIdx + 1}`}
+                                  value={value()}
+                                  min={pdef()?.min ?? 0}
+                                  max={pdef()?.max ?? 1}
+                                  step={pdef()?.step ?? 0.01}
+                                  unit={pdef()?.unit}
+                                  scale={effectParamScale(pdef())}
+                                  onInput={(next) => setParam(idx, pIdx, next)}
+                                  onReset={() => {
+                                    const p = pdef();
+                                    if (p) setParam(idx, pIdx, p.default);
+                                  }}
+                                />
+                              </div>
                               <button
                                 class="shrink-0 w-4 h-3.5 leading-none rounded text-[9px] transition-colors"
                                 classList={{

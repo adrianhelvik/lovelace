@@ -42,4 +42,12 @@ describe("keepBarAndBeat", () => {
     // Bar 2 beat 2 of 3/4, then of 4/4.
     expect(keepBarAndBeat(4, 3, 4)).toBe(5);
   });
+
+  it("stays in the same bar when the beat does not exist in the shorter bar", () => {
+    // Bar 1 beat 4 of 4/4 has no beat 4 in 3/4: it goes to beat 3 of bar 1,
+    // not to beat 1 of bar 2.
+    expect(keepBarAndBeat(3, 4, 3)).toBe(2);
+    // Halfway through beat 4 of bar 3 goes halfway through beat 3 of bar 3.
+    expect(keepBarAndBeat(11.5, 4, 3)).toBe(8.5);
+  });
 });

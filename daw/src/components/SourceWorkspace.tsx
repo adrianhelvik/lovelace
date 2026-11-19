@@ -8,6 +8,7 @@ import {
   type JSX,
 } from "solid-js";
 
+import { confirmAction } from "../choiceDialog";
 import type { RecoverableSourceDraft } from "../recovery";
 
 interface Props {
@@ -72,10 +73,14 @@ export default function SourceWorkspace(props: Props): JSX.Element {
 
   onMount(() => queueMicrotask(() => editor?.focus()));
 
-  function resetFromGui() {
+  async function resetFromGui() {
     if (
       dirty() &&
-      !confirm("Discard this source draft and regenerate it from the GUI?")
+      !(await confirmAction({
+        title: "Discard your source edits?",
+        message: "The editor goes back to the source of the current project. You can't undo this.",
+        confirmLabel: "Discard",
+      }))
     ) {
       return;
     }

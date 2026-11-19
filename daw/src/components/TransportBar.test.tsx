@@ -65,6 +65,18 @@ describe("TransportBar", () => {
     expect(callbacks.onToggleMetronome).toHaveBeenCalledOnce();
   });
 
+  it("clears all markers at once without asking, because undo restores them", async () => {
+    const nativeConfirm = vi.fn(() => false);
+    vi.stubGlobal("confirm", nativeConfirm);
+    const callbacks = renderTransport({ markers: [{ id: 1, bar: 0, name: "Intro" }, { id: 2, bar: 8, name: "Drop" }] });
+    await fireEvent.click(screen.getByRole("button", { name: "Markers" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Clear all markers" }));
+    expect(nativeConfirm).not.toHaveBeenCalled();
+    expect(callbacks.onClearAllMarkers).toHaveBeenCalledOnce();
+    expect(screen.queryByRole("button", { name: "Clear all markers" })).toBeNull();
+    vi.unstubAllGlobals();
+  });
+
   it("keeps recording and count-in state visible without adding control labels", () => {
     renderTransport({ recording: true, recordArmed: true, recordElapsedMs: 65_000 });
     expect(screen.getByRole("button", { name: "stop recording" }).textContent).toContain("1:05");
@@ -87,4 +99,77 @@ it("exposes the playback target without starting playback when it changes", asyn
   await fireEvent.click(screen.getByRole("button", { name: "Target song playback" }));
   expect(choose).toHaveBeenCalledWith("song");
   expect(callbacks.onPlayStop).not.toHaveBeenCalled();
+});
+
+describe("transport state that changes what you hear", () => {
+  it("shows an Auto chip while automation write is armed, and a click turns it off", async () => {
+    const callbacks = renderTransport({ automationWrite: true });
+    const chip = screen.getByRole("button", { name: "Automation write" });
+    expect(chip.textContent).toBe("Auto");
+    expect(chip.getAttribute("aria-pressed")).toBe("true");
+    expect(chip.getAttribute("data-tone")).toBe("record");
+    await fireEvent.click(chip);
+    expect(callbacks.onToggleAutomationWrite).toHaveBeenCalledOnce();
+  });
+
+  it("shows no Auto chip while automation write is off", () => {
+    renderTransport({ automationWrite: false });
+    expect(screen.queryByRole("button", { name: "Automation write" })).toBeNull();
+  });
+
+  it("does not paint the options button in the record colour when follow is off", () => {
+    renderTransport({ followPlayhead: false, automationWrite: false });
+    expect(screen.getByRole("button", { name: "transport options" }).innerHTML).not.toContain("color-record");
+  });
+
+  it("shows a Master muted pill that unmutes on click", async () => {
+    const callbacks = renderTransport({ masterMuted: true });
+    const pill = screen.getByRole("button", { name: "Master muted" });
+    expect(pill.textContent).toMatch(/master muted/i);
+    await fireEvent.click(pill);
+    expect(callbacks.onToggleMasterMute).toHaveBeenCalledOnce();
+  });
+
+  it("shows no Master muted pill while the master plays", () => {
+    renderTransport({ masterMuted: false });
+    expect(screen.queryByRole("button", { name: "Master muted" })).toBeNull();
+  });
+});
+
+describe("transport details", () => {
+  it("names the record button for what a click does during the count-in", () => {
+    renderTransport({ countingIn: true, countInText: "1.2", recordArmed: true });
+    expect(screen.getByRole("button", { name: "Cancel count-in" })).toBeTruthy();
+  });
+
+  it("selects the whole tempo when its field opens, so typing replaces it", async () => {
+    renderTransport({ bpm: 128 });
+    await fireEvent.click(screen.getByText("128"));
+    const field = await screen.findByRole("spinbutton", { name: "Tempo in BPM" });
+    await vi.waitFor(() => expect(document.activeElement).toBe(field));
+    const input = field as HTMLInputElement;
+    expect([input.selectionStart, input.selectionEnd]).toEqual([0, 3]);
+  });
+
+  it("says the allowed range when the typed tempo is out of range, and keeps the field open", async () => {
+    const callbacks = renderTransport({ bpm: 120 });
+    await fireEvent.click(screen.getByText("120"));
+    const field = await screen.findByRole("spinbutton", { name: "Tempo in BPM" });
+    await fireEvent.input(field, { target: { value: "500" } });
+    await fireEvent.keyDown(field, { key: "Enter" });
+    expect(callbacks.onChangeBpm).not.toHaveBeenCalled();
+    expect(screen.getByRole("spinbutton", { name: "Tempo in BPM" })).toBeTruthy();
+    expect(screen.getByText("20 to 300 BPM")).toBeTruthy();
+  });
+
+  it("shows the song length, not the position of its end", () => {
+    renderTransport({ totalBeats: 32, beatsPerBar: 4 });
+    const length = screen.getByLabelText("Song length");
+    expect(length.textContent).toBe("8 bars");
+  });
+
+  it("calls the length a phrase length while the phrase is the playback target", () => {
+    renderTransport({ totalBeats: 8, beatsPerBar: 4, playbackTargetKind: "phrase", playbackTargetName: "Hook", phraseTargetAvailable: true, onChoosePlaybackTarget: vi.fn() });
+    expect(screen.getByLabelText("Phrase length").textContent).toBe("2 bars");
+  });
 });

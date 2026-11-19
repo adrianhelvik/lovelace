@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import { Show, createSignal } from "solid-js";
-import { fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { describe, expect, it, vi } from "vitest";
 
+import ChoiceDialogHost from "./components/ChoiceDialogHost";
 import SourceWorkspace from "./components/SourceWorkspace";
 
 describe("Lovelace source workspace", () => {
@@ -37,10 +38,11 @@ describe("Lovelace source workspace", () => {
   });
 
   it("normalizes a valid apply and protects a draft from later GUI edits", async () => {
-    vi.stubGlobal("confirm", vi.fn(() => true));
+    const nativeConfirm = vi.fn(() => true);
+    vi.stubGlobal("confirm", nativeConfirm);
     const [source, setSource] = createSignal("song first { }\nplay(first)");
     const apply = vi.fn(async () => "song normalized { }\nplay(normalized)");
-    const view = render(() => (
+    const view = render(() => (<>
       <SourceWorkspace
         source={source()}
         loading={false}
@@ -48,7 +50,8 @@ describe("Lovelace source workspace", () => {
         onApplyAndPlay={apply}
         onClose={() => {}}
       />
-    ));
+      <ChoiceDialogHost />
+    </>));
     const editor = view.getByRole("textbox", {
       name: "Lovelace source editor",
     }) as HTMLTextAreaElement;
@@ -70,7 +73,11 @@ describe("Lovelace source workspace", () => {
     expect(editor.value).toBe("song local_draft { }");
 
     await fireEvent.click(view.getByRole("button", { name: "Reset from GUI" }));
+    await screen.findByRole("dialog", { name: "Discard your source edits?" });
+    expect(editor.value).toBe("song local_draft { }");
+    await fireEvent.click(screen.getByRole("button", { name: "Discard" }));
     expect(editor.value).toBe("song changed_in_gui { }\nplay(changed_in_gui)");
+    expect(nativeConfirm).not.toHaveBeenCalled();
     vi.unstubAllGlobals();
   });
 

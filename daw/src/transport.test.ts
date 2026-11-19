@@ -77,6 +77,41 @@ describe("retime keeps playing from the same bar and beat", () => {
   });
 });
 
+describe("needsRetime tells which edits must re-render at the playhead", () => {
+  it("is true for a swing change while playing", async () => {
+    const transport = await playingAt(session(120), 6);
+
+    expect(transport.needsRetime({ ...session(120), swing: 0.5 })).toBe(true);
+  });
+
+  it("is true when undo brings back the tempo the song had before", async () => {
+    const transport = await playingAt(session(120), 6);
+    await transport.retime(session(150));
+
+    // Undo hands back the 120 BPM session while the engine plays at 150.
+    expect(transport.needsRetime(session(120))).toBe(true);
+  });
+
+  it("is true for a time-signature change while playing", async () => {
+    const transport = await playingAt(session(120, 4), 6);
+
+    expect(transport.needsRetime(session(120, 3))).toBe(true);
+  });
+
+  it("is false for an edit that keeps tempo, bar length and swing", async () => {
+    const transport = await playingAt(session(120), 6);
+
+    expect(transport.needsRetime({ ...session(120), master_volume: 0.5 })).toBe(false);
+  });
+
+  it("is false while stopped", async () => {
+    const transport = createRoot(() => createTransport());
+    await vi.waitFor(() => expect(listen).toHaveBeenCalledTimes(4));
+
+    expect(transport.needsRetime(session(150))).toBe(false);
+  });
+});
+
 describe("mixer changes while playing", () => {
   it("send only the mixer fields to the engine, with no re-render", async () => {
     const transport = await playingAt(session(120), 2);

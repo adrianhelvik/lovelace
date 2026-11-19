@@ -1,7 +1,7 @@
 import { newTrackName, soundName } from "./trackNames";
 import { formatBars, formatDb, formatSemitones } from "./units";
 import { songRegionDropAtPoint, songRegionSize } from "./components/songRegionGeometry";
-import { addLoosePhrase, transferPlacement, type PlacementSource, type PlacementTarget } from "./canvasPlacements";
+import { addLoosePhrase, samePlacement, transferPlacement, type PlacementSource, type PlacementTarget } from "./canvasPlacements";
 import { occurrencePreview } from "./occurrencePreview";
 import { nothingToPlayMessage } from "./playableContent";
 import { createStatusLabel, fileName, reportExportFailure, saveOrReport } from "./fileFeedback";
@@ -19,10 +19,11 @@ import { createTransport } from "./transport";
 import { recordIntoCurve, type RecSample } from "./automationRecord";
 import { createTrackMeters } from "./trackMeters";
 import { createSongNavigation } from "./createSongNavigation";
-import { presentationForSongOpen, workspaceEscapeAction, workspaceHandlesKey, type ArrangementPresentation } from "./workspaceNavigation";
+import { presentationForSongOpen, songSwitchBlockedMessage, workspaceEscapeAction, workspaceHandlesKey, type ArrangementPresentation } from "./workspaceNavigation";
 import { parseBarPosition } from "./barPosition";
 import { createProjectWorkspace } from "./createProjectWorkspace";
-import { commitSongSession, createSong, renameSong, moveSong, projectSongSession } from "./projectDocument";
+import { commitSongSession, createSong, renameSong, moveSong, projectSongSession, deletePhrase, removeLooseCard, deleteSong,
+  duplicateSong, deleteInstrument, duplicateInstrument } from "./projectDocument";
 import { importSongSession } from "./songImport";
 import { importParsedSession, importWav } from "./fileImport";
 import { createSplitResizeController } from "./splitResizeGesture";
@@ -150,7 +151,7 @@ import UiIcon from "./components/UiIcon";
 import { reconcilePhraseEdits } from "./phraseReconcile";
 import { clipEditorTarget, clipIdForEditor, phraseEditorClip, phraseEditorTarget,
   phraseIdForEditor, type EditorTarget } from "./editorTarget";
-import { normalizePhraseWorkspace, getPhraseInstrument, movePhrase, createOrReuseInstrument,
+import { normalizePhraseWorkspace, getPhraseInstrument, createOrReuseInstrument,
   createPhrase, updatePhraseContent, assignPhraseInstrument, createPrivateInstrumentVariation,
   createPhraseVariation, placePhrase, updateInstrumentDefinition } from "./phraseWorkspace";
 import SessionDetails from "./components/SessionDetails";
@@ -191,7 +192,10 @@ import SourceWorkspace from "./components/SourceWorkspace";
 import { CLIP_COLORS } from "./components/PianoRoll";
 import { menuButtons, menuItem, menuSeparator, menuSwatches, openContextMenu } from "./contextMenu";
 import { showToast } from "./toasts";
-import { choiceDialog, choose, enterNumber, enterText } from "./choiceDialog";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { connectMenuBar, windowTitle } from "./menuBar";
+import { keyBelongsToField } from "./keyTarget";
+import { choiceDialog, choose, confirmAction, enterNumber, enterText } from "./choiceDialog";
 import {
   createRecoveryStore,
   createRecoveryWriter,
@@ -309,6 +313,7 @@ export default function App() {
   });
   onCleanup(splitResize.dispose);
   let dropInstrumentOnCanvas: ((expression: string, x: number, y: number) => boolean) | null = null;
+  let canvasCreationPosition: (() => { x: number; y: number }) | null = null;
   let phraseEditorEl: HTMLDivElement | undefined;
   let phraseOrigin: { left: number; top: number; width: number; height: number } | undefined;
   let phraseEntryZoom = 96;
@@ -424,9 +429,6 @@ export default function App() {
   const status = createStatusLabel(setBounceStatus);
   const [soundAssignmentPhraseIds, setSoundAssignmentPhraseIds] = createSignal<number[]>([]);
   const [usagePhraseId, setUsagePhraseId] = createSignal<number | null>(null);
-  const [phrasePlacementPreview, setPhrasePlacementPreview] = createSignal<{
-    left: number; top: number; width: number; height: number; label: string; blocked: boolean;
-  } | null>(null);
   const [revealedPlacementTrackId, setRevealedPlacementTrackId] = createSignal<number | null>(null);
   const [libraryTrackId, setLibraryTrackId] = createSignal<number | null>(null);
 
@@ -1418,11 +1420,24 @@ export default function App() {
   const liveSwapDebouncer = createDebouncer(LIVE_SWAP_DEBOUNCE_MS, () =>
     liveSwapScheduler.schedule(),
   );
+  // A tempo, time-signature or swing change while playing re-renders and
+  // keeps the bar and beat. Debounced, so a BPM wheel spin re-renders once.
+  const retimeDebouncer = createDebouncer(LIVE_SWAP_DEBOUNCE_MS, () => {
+    const s = session();
+    if (!s || transport.state() !== "playing") return;
+    void transport.retime(s).then((retimed) => {
+      if (!retimed) void transport.stop();
+    });
+  });
   createEffect(() => {
     // Subscribe to session edits; read transport state untracked so this only
     // fires on edits, not when playback starts/stops.
     const edited = session();
     if (edited && untrack(transport.state) !== "stopped") void transport.setMix(edited);
+    if (edited && untrack(() => transport.needsRetime(edited))) {
+      retimeDebouncer.trigger();
+      return;
+    }
     const live = untrack(
       () =>
         transport.state() === "playing" &&
@@ -1431,7 +1446,10 @@ export default function App() {
     );
     if (live) liveSwapDebouncer.trigger();
   });
-  onCleanup(() => liveSwapDebouncer.cancel());
+  onCleanup(() => {
+    liveSwapDebouncer.cancel();
+    retimeDebouncer.cancel();
+  });
 
   // Tap tempo — mirrors the transport bar's TAP button so the keyboard
   // shortcut (T) feels identical. Taps older than 2s drop out so a fresh
@@ -2033,7 +2051,7 @@ export default function App() {
     const handler = async (e: KeyboardEvent) => {
       if (choiceDialog()) return;
       const target = e.target as HTMLElement | null;
-      if (!workspaceHandlesKey(e.key, !!target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable))) return;
+      if (!workspaceHandlesKey(e.key, keyBelongsToField(e.key, target))) return;
       const mod = e.metaKey || e.ctrlKey;
 
       if (e.code === "Space" && !mod) {
@@ -2784,6 +2802,14 @@ export default function App() {
     const s = session();
     return s ? sessionLengthBeats(s) : 0;
   });
+  /** The length the transport shows: the phrase playing or targeted by
+   *  Space, else the song. */
+  const transportTotalBeats = createMemo(() => {
+    if (auditioningPhraseId() != null) return phrasePlayback.lengthBeats();
+    const target = playbackTarget(), current = session();
+    const clip = target?.kind === "phrase" && current ? phraseEditorClip(current, target.id) : undefined;
+    return clip && current ? clip.length_bars * current.time_signature[0] : totalBeats();
+  });
 
   /** Resolve a track's display colour: the track's own override, else the
    *  positional auto-colour. Shared by the piano roll, mixer, library, and
@@ -2794,13 +2820,20 @@ export default function App() {
     return t?.color ?? TRACK_COLORS[Math.max(0, trackIdx) % TRACK_COLORS.length];
   }
 
-  function confirmDiscard(action: string): boolean {
+  function canReplaceProject(): boolean {
     if (songNavigation.isTransitioning()) return false;
     if (sourceApplyBusy) { showToast("Source changes are being applied", "warn"); return false; }
     if (recording() || countingIn()) {
       showToast("Stop or cancel the active recording first", "warn", 4500);
       return false;
     }
+    return true;
+  }
+
+  /** Ask before `action` replaces the project and loses unsaved work. The
+   *  dialog does not block the app, so the checks run again after it closes. */
+  async function confirmDiscard(action: string): Promise<boolean> {
+    if (!canReplaceProject()) return false;
     const projectDirty = history.isDirty();
     const sourceDirty = sourceDraftState() != null;
     const recoveredAudio = recordingRecovery() != null;
@@ -2814,7 +2847,12 @@ export default function App() {
       work.length === 1
         ? work[0]
         : `${work.slice(0, -1).join(", ")} and ${work[work.length - 1]}`;
-    return confirm(`You have ${summary}. ${action} anyway?`);
+    const discard = await confirmAction({
+      title: `${action} without saving?`,
+      message: `You'll lose ${summary}.`,
+      confirmLabel: "Discard",
+    });
+    return discard && canReplaceProject();
   }
 
   async function discardWorkingRecovery() {
@@ -2896,7 +2934,7 @@ export default function App() {
   }
 
   async function handleNew() {
-    if (!confirmDiscard("Start a new project")) return;
+    if (!(await confirmDiscard("Start a new project"))) return;
     const fresh = await newProject();
     await discardWorkingRecovery();
     setSelectedPhraseId(null);
@@ -2922,7 +2960,7 @@ export default function App() {
   }
 
   async function handleOpenDemo() {
-    if (!confirmDiscard("Open the Copper Sunrise demo")) return;
+    if (!(await confirmDiscard("Open the Copper Sunrise demo"))) return;
     const demo = await demoProject();
     await discardWorkingRecovery();
     setSelectedPhraseId(null);
@@ -2953,7 +2991,7 @@ export default function App() {
       return null;
     });
     if (!result) return;
-    if (!confirmDiscard("Open another project")) return;
+    if (!(await confirmDiscard("Open another project"))) return;
     await discardWorkingRecovery();
     setSelectedPhraseId(null);
     setEditorTarget(null);
@@ -2982,7 +3020,7 @@ export default function App() {
   /** Open a project from the recents list (no file dialog). The path is
    *  re-pushed to the front on success so the recents list stays MRU-ordered. */
   async function handleOpenRecent(path: string) {
-    if (!confirmDiscard("Open another project")) return;
+    if (!(await confirmDiscard("Open another project"))) return;
     try {
       const result = await openProjectAt(path);
       await recoveryWriter.clear();
@@ -3022,7 +3060,7 @@ export default function App() {
     const s = captureProjectForSave(cur);
     const known = projectPath();
     const path = await saveOrReport(known, async () => {
-      if (!known) return (await saveProjectAs(s))?.path ?? null;
+      if (!known) return (await saveProjectAs(s, projectName()))?.path ?? null;
       await saveProjectTo(s, known);
       return known;
     });
@@ -3033,7 +3071,7 @@ export default function App() {
     const cur = session();
     if (!cur) return;
     const s = captureProjectForSave(cur);
-    const path = await saveOrReport(null, async () => (await saveProjectAs(s))?.path ?? null);
+    const path = await saveOrReport(null, async () => (await saveProjectAs(s, projectName()))?.path ?? null);
     if (path) await finishSave(s, path);
   }
 
@@ -3067,7 +3105,7 @@ export default function App() {
     }
     const ticket = status.begin("rendering…");
     try {
-      const result = await bounceToWav(s, range);
+      const result = await bounceToWav(s, range, projectName());
       if (result) ticket.finish(`bounced ${fileName(result.path)}`);
       else ticket.clear();
     } catch (e) {
@@ -3080,7 +3118,7 @@ export default function App() {
     const s = session();
     if (!s) return;
     try {
-      const result = await exportMidi(s);
+      const result = await exportMidi(s, projectName());
       if (result) status.flash(`exported ${fileName(result.path)}`);
     } catch (e) {
       reportExportFailure("the MIDI file", e);
@@ -3116,7 +3154,7 @@ export default function App() {
     };
     const ticket = status.begin("exporting…");
     try {
-      const result = await exportMidi(isolated);
+      const result = await exportMidi(isolated, info.clip.name?.trim() || projectName());
       if (result) ticket.finish(`exported ${fileName(result.path)}`);
       else ticket.clear();
     } catch (e) {
@@ -3136,7 +3174,7 @@ export default function App() {
     };
     const ticket = status.begin("rendering…");
     try {
-      const result = await bounceToWav(isolated);
+      const result = await bounceToWav(isolated, null, `${projectName()} - ${t.name}`);
       if (result) ticket.finish(`bounced ${fileName(result.path)}`);
       else ticket.clear();
     } catch (e) {
@@ -4555,27 +4593,14 @@ export default function App() {
     ]);
   }
 
-  // A tempo or time-signature change while playing re-renders and keeps the
-  // bar and beat. Debounced, so a BPM wheel spin re-renders once.
-  const retimeDebouncer = createDebouncer(LIVE_SWAP_DEBOUNCE_MS, () => {
-    const s = session();
-    if (!s || transport.state() !== "playing") return;
-    void transport.retime(s).then((retimed) => {
-      if (!retimed) void transport.stop();
-    });
-  });
-  onCleanup(() => retimeDebouncer.cancel());
-
   function handleChangeBpm(next: number) {
     history.beginTransaction();
     setSession((s) => (s ? { ...s, bpm: next } : s));
-    if (transport.state() === "playing") retimeDebouncer.trigger();
   }
 
   function handleChangeTimeSignature(ts: [number, number]) {
     history.beginTransaction();
     setSession((s) => (s ? { ...s, time_signature: ts } : s));
-    if (transport.state() === "playing") retimeDebouncer.trigger();
   }
 
   function creationStartBar(current: Session): number {
@@ -5259,12 +5284,10 @@ export default function App() {
     }
   }
 
-  async function handleChangeSwing(next: number) {
-    const wasPlaying = transport.state() === "playing";
+  function handleChangeSwing(next: number) {
     history.beginTransaction();
     const v = Math.max(0, Math.min(1, next));
     setSession((s) => (s ? { ...s, swing: v < 1e-6 ? undefined : v } : s));
-    if (wasPlaying) await transport.stop();
   }
 
   function handleChangePan(trackId: number, pan: number) {
@@ -5330,13 +5353,9 @@ export default function App() {
   /** Reset every level / processing parameter on `trackId` (and the whole
    *  selection when it's part of one). Clears volume / pan / transpose /
    *  delay / effects / automation back to defaults; the instrument body and
-   *  clips are untouched. Asks for confirmation so it's not a footgun. */
+   *  clips are untouched. One undo step restores it. */
   function handleResetTrack(trackId: number) {
     const ids = targetTrackIds(trackId);
-    const n = ids.length;
-    if (!confirm(`Reset ${n === 1 ? "this track" : `${n} tracks`}?\n\nClears volume / pan / transpose / delay / effects / automation. The instrument and clips are kept.`)) {
-      return;
-    }
     history.beginTransaction();
     const idSet = new Set<number>(ids);
     setSession((cur) =>
@@ -5733,18 +5752,10 @@ export default function App() {
     handleRemoveTracks([trackId]);
   }
 
-  /** Confirm-and-remove the current track selection (keyboard / context menu).
-   *  No-op if nothing's selected. */
+  /** Remove the current track selection (keyboard / context menu) in one
+   *  undo step. No-op if nothing's selected. */
   function handleRemoveSelectedTracks() {
-    const ids = [...selectedTrackIds()];
-    if (ids.length === 0) return;
-    const s = session();
-    const names = ids
-      .map((id) => s?.tracks.find((t) => t.id === id)?.name)
-      .filter((n): n is string => !!n);
-    const label =
-      ids.length === 1 ? `track "${names[0] ?? ids[0]}"` : `${ids.length} tracks`;
-    if (confirm(`Remove ${label}?`)) handleRemoveTracks(ids);
+    handleRemoveTracks(selectedTrackIds());
   }
 
   /** Wrap `ids` (the current track selection, normally) in a new group/folder
@@ -6048,7 +6059,6 @@ export default function App() {
     const phrase = session()?.patterns?.find((item) => item.id === phraseId);
     const width = phraseWorkspaceEl?.clientWidth ?? 1000;
     phraseEntryZoom = Math.max(MIN_PIXELS_PER_BEAT, Math.min(96, (width - 90) / Math.max(4, phrase?.length_beats ?? 16)));
-    setShowArrangement(false);
     phraseExitProgress = 1;
     setPixelsPerBeat(phraseEntryZoom);
     setSelectedPhraseId(phraseId);
@@ -6128,11 +6138,9 @@ export default function App() {
   const songNavigation = createSongNavigation({
     activeSongId: workspace.activeSongId, session, selectSong: workspace.selectSong,
     canLeave: () => {
-      if (recording() || countingIn() || sourceDraftState() != null || sourceApplyBusy) {
-        showToast("Finish recording or apply your source changes before changing song history", "warn");
-        return false;
-      }
-      return true;
+      const blocked = songSwitchBlockedMessage({ recording: recording() || countingIn(), sourceDraft: sourceDraftState() != null || sourceApplyBusy });
+      if (blocked) showToast(blocked, "warn");
+      return blocked == null;
     },
     stopPreview: () => { finalizeAutoGesture(); stopBrowserAudition(); },
     stopTransport: transport.stop, invalidateRender: transport.invalidateRender,
@@ -6362,27 +6370,7 @@ export default function App() {
     });
   }
 
-  function previewPhrasePlacement(phraseId: number, x: number, y: number) {
-    const hit = document.elementFromPoint(x, y);
-    const lane = hit?.closest<HTMLElement>("[data-track-lane]");
-    const empty = hit?.closest<HTMLElement>("[data-arrangement-empty]");
-    const target = lane ?? empty;
-    const phrase = workspace.project()?.patterns.find((item) => item.id === phraseId);
-    if (!target || !phrase) { setPhrasePlacementPreview(null); return; }
-    const track = lane ? session()?.tracks.find((item) => item.id === Number(lane.dataset.trackLane)) : undefined;
-    const rect = target.getBoundingClientRect();
-    const scale = pixelsPerBeat() * beatsPerBar();
-    const bar = Math.max(0, snapToGrid((x - rect.left) / scale, clipSnapBars()));
-    const left = rect.left + bar * scale;
-    const owner = target.ownerDocument.defaultView!;
-    setPhrasePlacementPreview({ left, top: rect.top + 5,
-      width: Math.max(12, Math.min(phrase.length_beats * pixelsPerBeat(), owner.innerWidth - left - 4)),
-      height: Math.max(20, Math.min(empty ? 80 : rect.height - 10, rect.height - 10)), blocked: !!track?.locked,
-      label: track?.locked ? `${track.name} · Locked` : `${track?.name ?? "New track"} · Bar ${Number((bar + 1).toFixed(2))}`,
-    });
-  }
-
-  function duplicateCanvasPhrase(phraseId: number) {
+  function duplicateCanvasPhrase(phraseId: number, open = true) {
     let createdId: number | undefined;
     workspace.editProject((project) => {
       const songId = workspace.activeSongId()!;
@@ -6396,7 +6384,9 @@ export default function App() {
       const position = result.session.patterns?.find((phrase) => phrase.id === result.phraseId)?.canvas_position ?? { x: 52, y: 48 };
       return result.phraseId == null ? project : addLoosePhrase(commitSongSession(project, songId, result.session), result.phraseId, position);
     });
-    if (createdId != null) openPhrase(createdId);
+    if (createdId == null) return;
+    if (open) openPhrase(createdId);
+    else setSelectedPhraseId(createdId);
   }
 
   function phrasePreviewSession(current: Session, clip: Clip, trackIdx: number): { session: Session; trackId: number } {
@@ -6441,8 +6431,16 @@ export default function App() {
     });
   }
 
+  /** The card or clip whose play button started the phrase that is playing now. */
+  const [auditionedPlacement, setAuditionedPlacement] = createSignal<{ source: PlacementSource; playingId: number } | null>(null);
+  const auditioningPlacement = () => {
+    const current = auditionedPlacement();
+    return current && auditioningPhraseId() === current.playingId ? current.source : null;
+  };
+
   async function auditionCanvasPlacement(source: PlacementSource) {
     if (songNavigation.isTransitioning()) return;
+    if (samePlacement(auditioningPlacement(), source)) { stopBrowserAudition(); return; }
     const project = workspace.project();
     if (!project) return;
     const preview = occurrencePreview(project, source, workspace.activeSongId());
@@ -6454,8 +6452,17 @@ export default function App() {
     if (transport.state() === "playing") await transport.stop();
     if (request !== browserAuditionGeneration || songNavigation.isTransitioning() || workspace.project() !== project) return;
     if (preview.phraseId != null) setSelectedPhraseId(preview.phraseId);
-    await phrasePlayback.play({ phraseId: preview.phraseId ?? -preview.trackId, session: preview.session,
+    const playingId = preview.phraseId ?? -preview.trackId;
+    setAuditionedPlacement({ source, playingId });
+    await phrasePlayback.play({ phraseId: playingId, session: preview.session,
       trackId: preview.trackId, lengthBeats: preview.lengthBeats });
+  }
+
+  async function deleteCanvasSong(songId: number) {
+    const fallback = workspace.project()?.songs.find((song) => song.id !== songId);
+    if (!fallback) return;
+    if (workspace.activeSongId() === songId && !await focusCanvasSong(fallback.id)) return;
+    workspace.editProject((project) => deleteSong(project, songId));
   }
 
   function editingSharedSound() {
@@ -7774,6 +7781,24 @@ export default function App() {
     return slash >= 0 ? path.slice(slash + 1) : path;
   };
 
+  // The native menu bar and the window title.
+  if (isTauri()) {
+    createEffect(() => {
+      void getCurrentWindow().setTitle(windowTitle(projectName(), hasUnsavedWork())).catch(() => {});
+    });
+    onMount(() => {
+      const connected = connectMenuBar({
+        exportStems: () => void handleExportStems(),
+        exportMidi: () => void handleExportMidi(),
+        toggleMixer: () => setShowMixer((open) => !open),
+        toggleSounds: toggleBrowserSidebar,
+        showShortcuts: () => setShowShortcuts(true),
+        openRecent: (path) => void handleOpenRecent(path),
+      });
+      onCleanup(() => void connected.then((disconnect) => disconnect()));
+    });
+  }
+
   /** Patch a free-form session-info field (`title` / `author` / `notes`) in
    *  one undo step. Empty trimmed string clears the field back to undefined. */
   function setSessionInfoField(key: "title" | "author" | "notes", value: string) {
@@ -7898,7 +7923,7 @@ export default function App() {
         }}
         state={auditioningPhraseId() != null ? "playing" : transport.state()}
         positionBeats={auditioningPhraseId() != null ? phrasePositionBeats() : transport.positionBeats(bpm())}
-        totalBeats={totalBeats()}
+        totalBeats={transportTotalBeats()}
         beatsPerBar={beatsPerBar()}
         bpm={bpm()}
         timeSignature={session()?.time_signature ?? [4, 4]}
@@ -8093,11 +8118,7 @@ export default function App() {
                   void playBrowserAudition(prepareStandalonePresetAudition(expression), 1);
                 }}
                 onCreatePhraseFromPreset={(expression, name) => {
-                  const project = workspace.project();
-                  if (!project) return;
-                  const items = [...project.patterns, ...project.songs];
-                  dropCanvasInstrument(expression, { x: 52,
-                    y: Math.max(20, ...items.map((item) => (item.canvas_position?.y ?? 0) + 180)) }, name);
+                  dropCanvasInstrument(expression, canvasCreationPosition?.() ?? { x: 52, y: 48 }, name);
                 }}
                 onApplyPreset={(trackId, expression) =>
                   handleChangeInstrument(trackId, expression)
@@ -8175,49 +8196,31 @@ export default function App() {
                   onRenameSong={(id, name) => workspace.editProject((project) => renameSong(project, id, name))}
                   onMoveSong={(id, position) => workspace.editProject((project) => moveSong(project, id, position))}
                   onPlacePhraseInSong={placePhraseInSong} onDropInstrumentInSong={dropSoundInSong}
-                  session={s()} selectedPhraseId={selectedPhraseId()} auditioningPhraseId={auditioningPhraseId()}
+                  session={s()} selectedPhraseId={selectedPhraseId()} auditioningPlacement={auditioningPlacement()}
                   onChoosePhraseSound={(id) => setSoundAssignmentPhraseIds([id])}
                   onCreatePhrase={createCanvasPhrase}
                   onRenamePhrase={(id, name) => mutateWorkspace((current) => updatePhraseContent(current, id, { name }))}
-                  onMovePhrase={(id, position) => mutateWorkspace((current) => movePhrase(current, id, position))}
-                  onSelectPhrase={setSelectedPhraseId} onEditPhrase={openPhrase} onZoomIntoPhrase={openPhrase} onAuditionPhrase={auditionCanvasPhrase}
+                  onSelectPhrase={setSelectedPhraseId} onEditPhrase={openPhrase} onZoomIntoPhrase={openPhrase}
                   onAssignInstrument={(phraseId, instrumentId) => mutateWorkspace((current) => assignPhraseInstrument(current, phraseId, instrumentId).session)}
-                  onPlacePhrase={(id) => placeCanvasPhrase(id)} onDuplicatePhrase={duplicateCanvasPhrase}
+                  onDuplicatePhrase={(id) => duplicateCanvasPhrase(id, false)}
+                  onDeletePhrase={(id) => { if (usagePhraseId() === id) setUsagePhraseId(null); workspace.editProject((project) => deletePhrase(project, id)); }}
+                  onRemovePhraseCard={(id) => workspace.editProject((project) => removeLooseCard(project, id))}
+                  onDuplicateSong={(id) => workspace.editProject((project) => duplicateSong(project, id).project)}
+                  onDeleteSong={(id) => { void deleteCanvasSong(id); }}
                   onShowPhraseUsage={(id) => {
                     setSoundAssignmentPhraseIds([]);
                     setUsagePhraseId(id);
                   }}
                   onMakeInstrumentPrivate={(id) => mutateWorkspace((current) => createPrivateInstrumentVariation(current, id).session)}
                   onAddInstrument={() => setAddingSharedSound(true)} onEditInstrument={(instrumentId) => openSoundEditor({ kind: "shared", instrumentId })}
+                  onRenameInstrument={(id, name) => mutateWorkspace((current) => updateInstrumentDefinition(current, id, { name }))}
+                  onDuplicateInstrument={(id) => workspace.editProject((project) => duplicateInstrument(project, id).project)}
+                  onDeleteInstrument={(id) => workspace.editProject((project) => deleteInstrument(project, id))}
                   onDropInstrumentExpression={dropCanvasInstrument}
                   onRegisterInstrumentDrop={(handler) => { dropInstrumentOnCanvas = handler; }}
-                  onPhraseDragMove={previewPhrasePlacement}
-                  onPhraseDragEnd={() => setPhrasePlacementPreview(null)}
+                  onRegisterCreationPosition={(resolver) => { canvasCreationPosition = resolver; }}
                   onAssignInstrumentExpression={assignExpressionToPhrase}
-                  onDropInstrumentAt={(id, x, y) => dropInstrumentAt(id, x, y)}
-                  onDropPhraseAt={(phraseId, x, y) => {
-                    const song = document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-song-drop]");
-                    if (song) {
-                      const targetSong = workspace.project()?.songs.find((item) => item.id === Number(song.dataset.songDrop));
-                      if (targetSong) {
-                        const content = song.querySelector<HTMLElement>("[data-song-miniature]");
-                        const placement = content && songRegionDropAtPoint(content.getBoundingClientRect(), targetSong, x, y);
-                        placePhraseInSong(phraseId, targetSong.id, undefined, placement?.startBars ?? 0, placement?.y);
-                      }
-                      return;
-                    }
-                    const lane = document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-track-lane]");
-                    if (!lane) {
-                      const empty = document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-arrangement-empty]");
-                      if (empty) {
-                        const rect = empty.getBoundingClientRect();
-                        placeCanvasPhrase(phraseId, undefined, Math.max(0, snapToGrid((x - rect.left) / pixelsPerBeat() / beatsPerBar(), clipSnapBars())));
-                      }
-                      return;
-                    }
-                    const rect = lane.getBoundingClientRect();
-                    placeCanvasPhrase(phraseId, Number(lane.dataset.trackLane), Math.max(0, snapToGrid((x - rect.left) / pixelsPerBeat() / beatsPerBar(), clipSnapBars())));
-                  }} />
+                  onDropInstrumentAt={(id, x, y) => dropInstrumentAt(id, x, y)} />
               </div>
               <Show when={showArrangement()}>
                 <div ref={songWorkspaceEl} class="min-h-[180px] flex flex-col border-t border-white/10"
@@ -8862,14 +8865,6 @@ export default function App() {
                   onClose={() => setShowMixer(false)}
                 />
               </Show>
-              <Show when={phrasePlacementPreview()}>{(preview) => (
-                <div aria-label={preview().label} class="pointer-events-none fixed z-[130] overflow-hidden rounded-md border-2 px-2 py-1 text-xs shadow-lg"
-                  style={{ left: `${preview().left}px`, top: `${preview().top}px`, width: `${preview().width}px`, height: `${preview().height}px`,
-                    "border-color": preview().blocked ? "#e97979" : "#66d9b4",
-                    background: preview().blocked ? "rgba(160,40,40,.2)" : "rgba(60,180,140,.2)", color: preview().blocked ? "#ffaaaa" : "#a0f0d5" }}>
-                  <span class="whitespace-nowrap">{preview().label}</span>
-                </div>
-              )}</Show>
               <Show when={usagePhraseId() != null && workspace.project()}>
                 <PhraseUsagePanel project={workspace.project()!} phraseId={usagePhraseId()!}
                   onClose={() => setUsagePhraseId(null)}
@@ -9179,7 +9174,7 @@ export default function App() {
         {(() => {
           const bus = () => session()!.buses!.find((b) => b.id === busRackId())!;
           return (
-            <div class="absolute inset-0 z-50">
+            <div class="pointer-events-none absolute inset-0 z-50">
               <EffectRack
                 trackName={`Bus · ${bus().name}`}
                 trackColor="var(--color-accent)"

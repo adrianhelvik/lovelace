@@ -1,8 +1,8 @@
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal, onCleanup, type JSX } from "solid-js";
 import { Portal } from "solid-js/web";
-import { choiceDialog, closeChoiceDialog, type ChoiceRequest, type NumberEntryRequest, type TextEntryRequest } from "../choiceDialog";
+import { choiceDialog, closeChoiceDialog, type ChoiceRequest, type ConfirmRequest, type NumberEntryRequest, type TextEntryRequest } from "../choiceDialog";
 
-/** App-level host for explicit choices and non-blocking text/number entry. */
+/** App-level host for explicit choices, confirmations and non-blocking text/number entry. */
 export default function ChoiceDialogHost(): JSX.Element {
   let panel: HTMLDivElement | undefined;
   const [draft, setDraft] = createSignal("");
@@ -37,7 +37,7 @@ export default function ChoiceDialogHost(): JSX.Element {
     setDraft(current.kind === "number" ? String(current.value ?? "") : current.kind === "text" ? current.value ?? "" : "");
     const previous = document.activeElement as HTMLElement | null;
     const id = window.setTimeout(() => {
-      const control = panel?.querySelector<HTMLElement>(current.kind === "choice" ? "[data-primary], button" : "input, textarea");
+      const control = panel?.querySelector<HTMLElement>(current.kind === "confirm" ? "[data-primary]" : current.kind === "choice" ? "[data-primary], button" : "input, textarea");
       control?.focus();
       if (control instanceof HTMLInputElement || control instanceof HTMLTextAreaElement) control.select();
     });
@@ -93,6 +93,12 @@ export default function ChoiceDialogHost(): JSX.Element {
               data-primary={option.primary ? "true" : undefined} class={`rounded-lg border px-3 py-2 text-left ${option.primary ? "border-(--color-accent)/60 bg-(--color-accent)/15" : "border-(--color-border) bg-(--color-panel)"}`}
               onClick={() => closeChoiceDialog(option.value)}><span class="block text-xs font-medium">{option.label}</span><Show when={option.description}><span class="mt-0.5 block text-[11px] text-(--color-text-muted)">{option.description}</span></Show></button>}</For></div>
             <div class="mt-3 flex justify-end border-t border-(--color-border) pt-3"><button type="button" class="rounded-md px-3 py-1.5 text-xs text-(--color-text-muted) hover:bg-white/7" onClick={() => closeChoiceDialog()}>{open().request.cancelLabel ?? "Cancel"}</button></div>
+          </Match>
+          <Match when={open().request.kind === "confirm"}>
+            <div class="mt-4 flex justify-end gap-2 border-t border-(--color-border) pt-3">
+              <button type="button" class="rounded-md px-3 py-1.5 text-xs text-(--color-text-muted) hover:bg-white/7" onClick={() => closeChoiceDialog()}>{open().request.cancelLabel ?? "Cancel"}</button>
+              <button type="button" data-primary class="rounded-md bg-red-500/20 px-3 py-1.5 text-xs font-medium text-red-200 hover:bg-red-500/30" onClick={() => closeChoiceDialog("confirm")}>{(open().request as ConfirmRequest).confirmLabel}</button>
+            </div>
           </Match>
           <Match when={entry()}>{(value) => entryForm(value())}</Match>
         </Switch>

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { presentationForSongOpen, workspaceEscapeAction, workspaceHandlesKey, type WorkspaceEscapeState } from "./workspaceNavigation";
+import { presentationForSongOpen, songSwitchBlockedMessage, workspaceEscapeAction, workspaceHandlesKey, type WorkspaceEscapeState } from "./workspaceNavigation";
 
 const base: WorkspaceEscapeState = { motionOpen: false, editorOpen: false, mixerOpen: false, songOpen: false, phraseSelected: false, clipsSelected: false, tracksSelected: false };
 
@@ -18,5 +18,11 @@ describe("workspace navigation", () => {
     expect(workspaceHandlesKey("Escape", true)).toBe(true);
     expect(workspaceHandlesKey("Backspace", true)).toBe(false);
     expect(workspaceHandlesKey("Space", false)).toBe(true);
+  });
+  it("says in plain words what to finish before switching songs", () => {
+    expect(songSwitchBlockedMessage({ recording: true, sourceDraft: false })).toBe("Stop recording first.");
+    expect(songSwitchBlockedMessage({ recording: true, sourceDraft: true })).toBe("Stop recording first.");
+    expect(songSwitchBlockedMessage({ recording: false, sourceDraft: true })).toBe("Apply or discard your source changes first.");
+    expect(songSwitchBlockedMessage({ recording: false, sourceDraft: false })).toBeNull();
   });
 });

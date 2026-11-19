@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import { createSignal } from "solid-js";
-import { cleanup, render } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Session } from "../types";
+import { closeContextMenu, contextMenu } from "../contextMenu";
 import Arrangement from "./Arrangement";
 
 type ArrangementProps = Parameters<typeof Arrangement>[0];
@@ -169,7 +170,7 @@ function renderArrangement(initialPixels = 64, initialSession?: Session, reveal?
       registerScrollEl={(element) => { if (element) scroll = element; }}
     />
   ));
-  return { ...rendered, calls, scroll: () => scroll!, session: sessionState };
+  return { ...rendered, calls, props: base, scroll: () => scroll!, session: sessionState };
 }
 
 describe("Arrangement semantic timeline zoom", () => {
@@ -296,5 +297,50 @@ describe("Arrangement semantic timeline zoom", () => {
     expect(calls.volume).toHaveBeenCalledTimes(2);
     expect(container.querySelector("[aria-label='Mix position for Lead'] > div")).toBe(pad);
     window.dispatchEvent(pointerEvent("pointerup", 140, 90));
+  });
+});
+
+describe("Arrangement track removal", () => {
+  function chooseMenuItem(label: string) {
+    const item = contextMenu()?.items.find((entry) => entry.type === "item" && entry.label === label);
+    if (item?.type !== "item") throw new Error(`No menu item "${label}"`);
+    closeContextMenu();
+    item.onSelect();
+  }
+
+  function stubNativeConfirm() {
+    const nativeConfirm = vi.fn(() => false);
+    vi.stubGlobal("confirm", nativeConfirm);
+    return nativeConfirm;
+  }
+
+  it("removes a track at once, because undo restores it", async () => {
+    const nativeConfirm = stubNativeConfirm();
+    const view = renderArrangement();
+    await fireEvent.click(view.getByRole("button", { name: "track actions for Lead" }));
+    chooseMenuItem("Remove track");
+    expect(nativeConfirm).not.toHaveBeenCalled();
+    expect(view.props.onRemoveTrack).toHaveBeenCalledWith(1);
+  });
+
+  it("clears a track's clips at once, because undo restores them", async () => {
+    const nativeConfirm = stubNativeConfirm();
+    const view = renderArrangement();
+    await fireEvent.click(view.getByRole("button", { name: "track actions for Lead" }));
+    chooseMenuItem("Clear 1 clip");
+    expect(nativeConfirm).not.toHaveBeenCalled();
+    expect(view.props.onClearAllClipsOnTrack).toHaveBeenCalledWith(1);
+  });
+
+  it("deletes a group at once, because undo restores it", async () => {
+    const nativeConfirm = stubNativeConfirm();
+    const view = renderArrangement(64, { bpm: 120, time_signature: [4, 4], tracks: [
+      { id: 1, name: "Drums", is_group: true, instrument: "", clips: [] },
+      { id: 2, name: "Kick", group_id: 1, instrument: "sine(@pitch)", clips: [] },
+    ] });
+    await fireEvent.contextMenu(view.getByRole("button", { name: "Mute group Drums" }));
+    chooseMenuItem("Delete group");
+    expect(nativeConfirm).not.toHaveBeenCalled();
+    expect(view.props.onRemoveTrack).toHaveBeenCalledWith(1);
   });
 });

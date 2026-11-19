@@ -18,8 +18,12 @@ export function parseBarPosition(raw: string, beatsPerBar: number): number | nul
 
 /** The same bar, and the same beat inside that bar, after the bar length
  *  changed from `oldBeatsPerBar` to `newBeatsPerBar`. Positions are in beats
- *  from the song start. */
+ *  from the song start. When the beat does not exist in the shorter bar, the
+ *  position moves to the bar's last beat, at the same point inside the beat. */
 export function keepBarAndBeat(beat: number, oldBeatsPerBar: number, newBeatsPerBar: number): number {
   const bar = Math.floor(beat / oldBeatsPerBar + 1e-9);
-  return bar * newBeatsPerBar + (beat - bar * oldBeatsPerBar);
+  const inBar = beat - bar * oldBeatsPerBar;
+  const lastBeat = newBeatsPerBar - 1;
+  const kept = inBar < newBeatsPerBar ? inBar : lastBeat + (inBar - Math.floor(inBar));
+  return bar * newBeatsPerBar + kept;
 }

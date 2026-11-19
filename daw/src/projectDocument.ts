@@ -5,6 +5,7 @@ import type {
   SongDocument,
 } from "./types";
 import { normalizePhraseWorkspace } from "./phraseWorkspace";
+import { songRegionSize } from "./components/songRegionGeometry";
 
 export interface CanvasPosition { x: number; y: number }
 
@@ -228,6 +229,108 @@ export function moveSong(project: ProjectDocument, songId: number, canvasPositio
     return { ...song, canvas_position: canvasPosition };
   });
   return changed ? { ...project, songs } : project;
+}
+
+export interface PhraseUses {
+  /** Cards on the canvas that play the phrase. */
+  cards: number;
+  /** Clips in all songs that play the phrase. */
+  clips: number;
+  songs: { id: number; name: string; clips: number }[];
+}
+
+export function phraseUses(project: ProjectDocument, phraseId: number): PhraseUses {
+  const songs = project.songs.flatMap((song) => {
+    const clips = song.tracks.reduce((count, track) => count + track.clips.filter((clip) => clip.pattern_id === phraseId).length, 0);
+    return clips > 0 ? [{ id: song.id, name: song.name, clips }] : [];
+  });
+  return {
+    cards: (project.loose_placements ?? []).filter((placement) => placement.clip.pattern_id === phraseId).length,
+    clips: songs.reduce((count, song) => count + song.clips, 0),
+    songs,
+  };
+}
+
+/** Remove a phrase together with every card and clip that plays it. */
+export function deletePhrase(project: ProjectDocument, phraseId: number): ProjectDocument {
+  if (!project.patterns.some(({ id }) => id === phraseId)) return project;
+  return {
+    ...project,
+    patterns: project.patterns.filter(({ id }) => id !== phraseId),
+    loose_placements: project.loose_placements?.filter((placement) => placement.clip.pattern_id !== phraseId),
+    songs: project.songs.map((song) => song.tracks.some((track) => track.clips.some((clip) => clip.pattern_id === phraseId))
+      ? { ...song, tracks: song.tracks.map((track) => ({ ...track, clips: track.clips.filter((clip) => clip.pattern_id !== phraseId) })) }
+      : song),
+  };
+}
+
+export function removeLooseCard(project: ProjectDocument, placementId: number): ProjectDocument {
+  const loose = project.loose_placements ?? [];
+  return loose.some(({ id }) => id === placementId)
+    ? { ...project, loose_placements: loose.filter(({ id }) => id !== placementId) }
+    : project;
+}
+
+/** Remove a song and the phrases only it played. A project keeps at least one song. */
+export function deleteSong(project: ProjectDocument, songId: number): ProjectDocument {
+  if (project.songs.length <= 1 || !project.songs.some(({ id }) => id === songId)) return project;
+  const songs = project.songs.filter(({ id }) => id !== songId);
+  const played = new Set([
+    ...songs.flatMap((song) => song.tracks.flatMap((track) => track.clips.map((clip) => clip.pattern_id))),
+    ...(project.loose_placements ?? []).map((placement) => placement.clip.pattern_id),
+  ]);
+  const deleted = project.songs.find(({ id }) => id === songId)!;
+  const onlyHere = new Set(deleted.tracks.flatMap((track) => track.clips.flatMap((clip) =>
+    clip.pattern_id != null && !played.has(clip.pattern_id) ? [clip.pattern_id] : [])));
+  return { ...project, songs, patterns: project.patterns.filter(({ id }) => !onlyHere.has(id)) };
+}
+
+/** Copy a song below the original. Each phrase it plays is copied once, so editing the copy leaves the original alone. */
+export function duplicateSong(project: ProjectDocument, songId: number): { project: ProjectDocument; songId?: number } {
+  const source = project.songs.find(({ id }) => id === songId);
+  if (!source) return { project };
+  const created = createSong(project, { name: `${source.name} copy` });
+  let nextPatternId = Math.max(0, ...project.patterns.map(({ id }) => id)) + 1;
+  const copies = new Map<number, Pattern>();
+  for (const track of source.tracks) for (const clip of track.clips) {
+    const pattern = clip.pattern_id == null || copies.has(clip.pattern_id) ? undefined : project.patterns.find(({ id }) => id === clip.pattern_id);
+    if (pattern) copies.set(pattern.id, { ...structuredClone(pattern), id: nextPatternId++, source_name: undefined, name: `${pattern.name ?? "Phrase"} copy` });
+  }
+  const relink = <T extends { pattern_id?: number; name?: string }>(clip: T): T => {
+    const copy = clip.pattern_id == null ? undefined : copies.get(clip.pattern_id);
+    if (!copy) return clip;
+    const original = project.patterns.find(({ id }) => id === clip.pattern_id);
+    return { ...clip, pattern_id: copy.id, name: clip.name == null || clip.name === original?.name ? copy.name : clip.name };
+  };
+  const copy: SongDocument = {
+    ...structuredClone(source),
+    id: created.songId,
+    name: `${source.name} copy`,
+    canvas_position: { x: source.canvas_position.x, y: source.canvas_position.y + songRegionSize(source).height + 40 },
+    preserved: source.preserved ? { ...structuredClone(source.preserved), song_name: `${source.name} copy` } : source.preserved,
+  };
+  copy.tracks = copy.tracks.map((track) => ({ ...track, clips: track.clips.map(relink) }));
+  return {
+    project: { ...created.project, patterns: [...project.patterns, ...copies.values()], songs: [...project.songs, copy] },
+    songId: created.songId,
+  };
+}
+
+export function instrumentUses(project: ProjectDocument, instrumentId: number): number {
+  return project.patterns.filter((pattern) => pattern.instrument_id === instrumentId).length;
+}
+
+/** Remove a sound that no phrase plays. A sound in use stays. */
+export function deleteInstrument(project: ProjectDocument, instrumentId: number): ProjectDocument {
+  if (instrumentUses(project, instrumentId) > 0 || !project.instruments.some(({ id }) => id === instrumentId)) return project;
+  return { ...project, instruments: project.instruments.filter(({ id }) => id !== instrumentId) };
+}
+
+export function duplicateInstrument(project: ProjectDocument, instrumentId: number): { project: ProjectDocument; instrumentId?: number } {
+  const source = project.instruments.find(({ id }) => id === instrumentId);
+  if (!source) return { project };
+  const id = Math.max(0, ...project.instruments.map((instrument) => instrument.id)) + 1;
+  return { project: { ...project, instruments: [...project.instruments, { ...source, id, name: `${source.name} copy` }] }, instrumentId: id };
 }
 
 export function validateProjectDocument(project: ProjectDocument): ProjectValidationIssue[] {

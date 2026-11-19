@@ -1,6 +1,7 @@
 import { For, Show, createMemo, type JSX } from "solid-js";
 
 import { EFFECT_CATALOG, type UserEffectChain } from "../effects";
+import { confirmAction } from "../choiceDialog";
 import type { EffectSpec } from "../types";
 import UiIcon from "./UiIcon";
 
@@ -99,9 +100,9 @@ export default function BrowserEffects(props: Props): JSX.Element {
                     </button>
                     <button
                       class="absolute right-1 top-1 w-4 h-4 rounded text-[10px] text-(--color-text-muted) hover:text-red-300 hover:bg-(--color-panel) opacity-0 group-hover/chain:opacity-100"
-                      onClick={(event) => {
+                      onClick={async (event) => {
                         event.stopPropagation();
-                        if (confirm(`Remove effect chain "${chain.name}"?`)) {
+                        if (await confirmAction({ title: `Remove the effect chain "${chain.name}"?`, message: "You can't undo this.", confirmLabel: "Remove" })) {
                           if (props.auditionedKey === key) props.onCancel();
                           props.onRemoveUserEffectChain(chain.name);
                         }

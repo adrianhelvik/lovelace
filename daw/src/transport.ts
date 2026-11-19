@@ -60,6 +60,10 @@ export interface TransportApi {
    *  playhead is on, after a tempo or time-signature change. Returns false
    *  (and does nothing) when the engine is not playing a song render. */
   retime: (session: Session) => Promise<boolean>;
+  /** True while the engine plays a song render whose tempo, bar length or
+   *  swing differ from `session`. Such an edit needs `retime`, wherever it
+   *  came from: a control, undo or redo. */
+  needsRetime: (session: Session) => boolean;
   pause: () => Promise<void>;
   stop: () => Promise<void>;
   seek: (beat: number, bpm: number) => Promise<void>;
@@ -147,11 +151,15 @@ export function createTransport(): TransportApi {
   // Any edit produces a fresh session object, which forces a re-render here.
   let lastRenderedSession: Session | null = null;
   let lastRenderedMetro = false;
-  // Tempo and bar length of the song render in the engine, which turn the
-  // playhead's sample position into beats. Null when the engine holds no song
-  // render (see `invalidateRender`).
-  let engineTiming: { bpm: number; beatsPerBar: number } | null = null;
-  const timingOf = (session: Session) => ({ bpm: session.bpm, beatsPerBar: session.time_signature[0] });
+  // Tempo, bar length and swing of the song render in the engine. Tempo and
+  // bar length turn the playhead's sample position into beats. Null when the
+  // engine holds no song render (see `invalidateRender`).
+  let engineTiming: { bpm: number; beatsPerBar: number; swing: number } | null = null;
+  const timingOf = (session: Session) => ({
+    bpm: session.bpm,
+    beatsPerBar: session.time_signature[0],
+    swing: session.swing ?? 0,
+  });
 
   async function seek(beat: number, bpm: number) {
     try {
@@ -254,6 +262,12 @@ export function createTransport(): TransportApi {
       await doPlay(session);
       await seek(target, session.bpm);
       return true;
+    },
+    needsRetime: (session) => {
+      const from = engineTiming;
+      if (state() !== "playing" || !from) return false;
+      const to = timingOf(session);
+      return to.bpm !== from.bpm || to.beatsPerBar !== from.beatsPerBar || to.swing !== from.swing;
     },
     seek,
     setLoopRegion: async (startBeat, endBeat, bpm) => {

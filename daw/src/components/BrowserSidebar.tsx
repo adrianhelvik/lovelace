@@ -13,6 +13,7 @@ import { FAV_CATEGORY, INSTRUMENT_PRESETS, PRESET_CATEGORIES, USER_CATEGORY } fr
 import type { InstrumentPreset } from "../presets";
 import type { UserEffectChain } from "../effects";
 import type { UserPattern } from "../patterns";
+import { confirmAction } from "../choiceDialog";
 import BrowserEffects from "./BrowserEffects";
 import BrowserPatterns from "./BrowserPatterns";
 import BrowserAuditionBar from "./BrowserAuditionBar";
@@ -710,9 +711,9 @@ export default function BrowserSidebar(props: Props): JSX.Element {
                                 <Show when={p.category === USER_CATEGORY}>
                                   <button
                                     class="absolute right-5 top-1 w-4 h-4 rounded text-[10px] text-(--color-text-muted) hover:text-red-300 hover:bg-(--color-panel) opacity-0 group-hover/preset:opacity-100"
-                                    onClick={(e) => {
+                                    onClick={async (e) => {
                                       e.stopPropagation();
-                                      if (confirm(`Remove preset "${p.name}"?`)) {
+                                      if (await confirmAction({ title: `Remove the preset "${p.name}"?`, message: "You can't undo this.", confirmLabel: "Remove" })) {
                                         props.onRemoveUserPreset(p.name);
                                       }
                                     }}

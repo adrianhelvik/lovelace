@@ -40,7 +40,16 @@ export interface NumberEntryRequest extends Omit<TextEntryRequest, "kind" | "val
   validate?: (value: number) => string | null;
 }
 
-export type DialogRequest = ChoiceRequest | TextEntryRequest | NumberEntryRequest;
+export interface ConfirmRequest {
+  kind?: "confirm";
+  title: string;
+  message?: string;
+  /** The action word on the button: "Remove", "Delete", "Discard". */
+  confirmLabel: string;
+  cancelLabel?: string;
+}
+
+export type DialogRequest = ChoiceRequest | TextEntryRequest | NumberEntryRequest | ConfirmRequest;
 
 export interface OpenDialog {
   request: DialogRequest;
@@ -65,6 +74,15 @@ export function choose<T extends string>(request: ChoiceRequest<T>): Promise<T |
       settle: (value) => resolve(value as T | null),
     });
   });
+}
+
+/** Ask before a destructive action. Only the action button resolves true. */
+export function confirmAction(request: ConfirmRequest): Promise<boolean> {
+  activeChoice()?.settle(null);
+  return new Promise((resolve) => setActiveChoice({
+    request: { ...request, kind: "confirm" },
+    settle: (value) => resolve(value === "confirm"),
+  }));
 }
 
 /** Request text without blocking the browser UI. Empty strings are valid unless validation rejects them. */

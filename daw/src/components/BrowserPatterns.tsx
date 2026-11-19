@@ -2,6 +2,7 @@ import { formatBars } from "../units";
 import { For, Show, type JSX } from "solid-js";
 
 import type { UserPattern } from "../patterns";
+import { confirmAction } from "../choiceDialog";
 import UiIcon from "./UiIcon";
 
 interface Props {
@@ -83,9 +84,9 @@ export default function BrowserPatterns(props: Props): JSX.Element {
                   </button>
                   <button
                     class="absolute right-1 top-1 w-4 h-4 rounded text-[10px] text-(--color-text-muted) hover:text-red-300 hover:bg-(--color-panel) opacity-0 group-hover/pattern:opacity-100"
-                    onClick={(event) => {
+                    onClick={async (event) => {
                       event.stopPropagation();
-                      if (confirm(`Remove the saved phrase "${pattern.name}"?`)) {
+                      if (await confirmAction({ title: `Remove the saved phrase "${pattern.name}"?`, message: "You can't undo this.", confirmLabel: "Remove" })) {
                         if (props.auditionedKey === key) props.onCancel();
                         props.onRemove(pattern.name);
                       }

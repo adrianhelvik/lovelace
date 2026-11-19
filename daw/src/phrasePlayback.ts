@@ -16,6 +16,7 @@ export interface PhrasePlaybackRequest {
 export function createPhrasePlayback(preview: TrackPreview | null) {
   const [playingId, setPlayingId] = createSignal<number | null>(null);
   const [positionBeats, setPositionBeats] = createSignal(0);
+  const [lengthBeats, setLengthBeats] = createSignal(0);
   let generation = 0;
   let disposed = false;
   let positionTimer: ReturnType<typeof setInterval> | undefined;
@@ -28,6 +29,7 @@ export function createPhrasePlayback(preview: TrackPreview | null) {
     positionTimer = endTimer = undefined;
     setPlayingId(null);
     setPositionBeats(0);
+    setLengthBeats(0);
     preview?.stopAll();
   }
 
@@ -43,6 +45,7 @@ export function createPhrasePlayback(preview: TrackPreview | null) {
     const started = performance.now();
     const beatsPerMs = request.session.bpm / 60000;
     setPositionBeats(startBeat);
+    setLengthBeats(request.lengthBeats);
     setPlayingId(request.phraseId);
     positionTimer = setInterval(() => setPositionBeats(Math.min(request.lengthBeats, startBeat + (performance.now() - started) * beatsPerMs)), 30);
     endTimer = setTimeout(stop, (request.lengthBeats - startBeat) / beatsPerMs);
@@ -56,5 +59,5 @@ export function createPhrasePlayback(preview: TrackPreview | null) {
     preview?.dispose();
   }
 
-  return { playingId, positionBeats, play, stop, dispose };
+  return { playingId, positionBeats, lengthBeats, play, stop, dispose };
 }

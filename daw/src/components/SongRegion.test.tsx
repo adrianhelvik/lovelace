@@ -58,16 +58,16 @@ describe("SongRegion", () => {
   it("shows every track and placement, and exposes actions", () => {
     const document = song(6, 9);
     const onOpen = vi.fn();
-    const onFocus = vi.fn();
+    const onSelect = vi.fn();
     const onRepeatPlacement = vi.fn();
     const onPlacementPointerDown = vi.fn();
-    const { container } = render(() => <SongRegion song={document} onOpen={onOpen} onFocus={onFocus} onRepeatPlacement={onRepeatPlacement} onPlacementPointerDown={onPlacementPointerDown} />);
+    const { container } = render(() => <SongRegion song={document} onOpen={onOpen} onSelect={onSelect} onRepeatPlacement={onRepeatPlacement} onPlacementPointerDown={onPlacementPointerDown} />);
     expect(container.querySelectorAll("[data-song-placement]")).toHaveLength(54);
     expect(container.querySelector('[data-song-miniature="1"]')).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Open advanced editor for Song" }));
     expect(onOpen).toHaveBeenCalledWith(1);
-    fireEvent.click(screen.getByRole("button", { name: "Focus Song" }));
-    expect(onFocus).toHaveBeenCalledWith(1);
+    fireEvent.click(container.querySelector("[data-song-title]")!);
+    expect(onSelect).toHaveBeenCalledWith(1);
     fireEvent.click(screen.getAllByRole("button", { name: "Repeat Track 6" })[0]);
     expect(onRepeatPlacement).toHaveBeenCalledWith({ songId: 1, trackId: 6, clipId: 501 });
   });
@@ -84,5 +84,27 @@ describe("SongRegion", () => {
     fireEvent.keyDown(input, { key: "Enter" });
     expect(onRename).toHaveBeenCalledWith(1, "New song");
     expect(onOpen).not.toHaveBeenCalled();
+  });
+
+  it("keeps the name of a one-bar clip in view, because its buttons float over it", () => {
+    const document = song();
+    document.tracks[0]!.clips[0]!.length_bars = 1;
+    const { container } = render(() => <SongRegion song={document} onAuditionPlacement={() => {}} onRepeatPlacement={() => {}} />);
+    const placement = container.querySelector<HTMLElement>("[data-song-placement]")!;
+    const actions = placement.querySelector<HTMLElement>("[data-placement-actions]")!;
+    expect(actions.classList.contains("absolute")).toBe(true);
+    expect(actions.querySelectorAll("button")).toHaveLength(2);
+    expect(placement.textContent).toContain("Track 1");
+  });
+
+  it("hides the sound name on a clip too narrow for both names", () => {
+    const document = song();
+    document.tracks[0]!.clips[0]!.length_bars = 1;
+    document.tracks[0]!.clips[0]!.pattern_id = 1;
+    const { container } = render(() => <SongRegion song={document} patterns={[{ id: 1, name: "Riff", notes: [], length_beats: 4, instrument_id: 3 }]}
+      instruments={[{ id: 3, name: "Electric Piano", expression: "sine()", kind: "melodic" }]} />);
+    const placement = container.querySelector<HTMLElement>("[data-song-placement]")!;
+    expect(placement.textContent).toContain("Riff");
+    expect(placement.textContent).not.toContain("Electric Piano");
   });
 });

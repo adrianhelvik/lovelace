@@ -16,7 +16,8 @@ const paths: Record<string, string> = {
   link: "M10 13a5 5 0 0 0 7.5.5l2-2a5 5 0 0 0-7-7l-1.1 1.1M14 11a5 5 0 0 0-7.5-.5l-2 2a5 5 0 0 0 7 7l1.1-1.1",
   plus: "M12 4v16M4 12h16", notes: "M9 17V5l11-2v12M9 8l11-2M9 17a3 2 0 1 1-6 0 3 2 0 0 1 6 0Zm11-2a3 2 0 1 1-6 0 3 2 0 0 1 6 0Z",
   undo: "m8 3-5 5 5 5M3 8h11a7 7 0 0 1 0 14", redo: "m16 3 5 5-5 5M21 8H10a7 7 0 0 0 0 14",
-  expand: "M8 3H3v5M16 3h5v5M3 16v5h5M21 16v5h-5", code: "m8 5-6 7 6 7m8-14 6 7-6 7M14 3l-4 18",
+  expand: "M8 3H3v5M16 3h5v5M3 16v5h5M21 16v5h-5", fit: "M3 8V3h5M16 3h5v5M21 16v5h-5M8 21H3v-5M8 9h8v6H8Z",
+  back: "M20 12H4m6-6-6 6 6 6", code: "m8 5-6 7 6 7m8-14 6 7-6 7M14 3l-4 18",
   mute: "m3 9 4 0 5-4v14l-5-4H3Zm13 0 6 6m-6 0 6-6", mic: "M9 5a3 3 0 0 1 6 0v7a3 3 0 0 1-6 0ZM6 10v2a6 6 0 0 0 12 0v-2M12 18v4M8 22h8",
   save: "M4 3h14l3 3v15H3V3ZM7 3v6h10V3M7 21v-8h10v8", sparkle: "m12 2 3 7 7 3-7 3-3 7-3-7-7-3 7-3Z",
 };

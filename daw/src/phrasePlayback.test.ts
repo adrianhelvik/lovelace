@@ -85,3 +85,16 @@ describe("phrase playback lifecycle", () => {
     expect(preview.setTrack).toHaveBeenCalledOnce();
   });
 });
+
+describe("phrase playback length", () => {
+  it("exposes the length of the phrase it plays, and 0 once stopped", async () => {
+    vi.useFakeTimers();
+    const { playback, requests, request } = setup();
+    const pending = playback.play({ ...request, lengthBeats: 12 });
+    requests[0](true);
+    expect(await pending).toBe(true);
+    expect(playback.lengthBeats()).toBe(12);
+    playback.stop();
+    expect(playback.lengthBeats()).toBe(0);
+  });
+});

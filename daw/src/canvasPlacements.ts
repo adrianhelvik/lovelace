@@ -8,6 +8,12 @@ export type PlacementSelection = PlacementSource;
 export interface TransferInput { source: PlacementSource; target: PlacementTarget; mode: "move" | "copy" | "repeat" }
 export interface TransferResult { project: ProjectDocument; selection?: PlacementSelection; error?: string }
 
+export function samePlacement(a: PlacementSource | null | undefined, b: PlacementSource): boolean {
+  if (!a) return false;
+  if (a.kind === "loose") return b.kind === "loose" && a.id === b.id;
+  return b.kind === "song" && a.songId === b.songId && a.trackId === b.trackId && a.clipId === b.clipId;
+}
+
 const beatsPerBar = (song: SongDocument): number => song.time_signature[0];
 const nextId = (ids: number[]): number => Math.max(0, ...ids) + 1;
 const copyPattern = (pattern: Pattern, id: number): Pattern => ({ ...structuredClone(pattern), id, source_name: undefined, name: `${pattern.name ?? "Phrase"} copy` });

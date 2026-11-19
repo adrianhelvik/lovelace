@@ -63,9 +63,7 @@ export default function GroupHeader(props: Props): JSX.Element {
       menuItem("Ungroup", () => props.onUngroup()),
       menuItem(
         "Delete group",
-        () => {
-          if (confirm(`Delete group "${props.track.name}"? Its tracks stay (ungrouped).`)) props.onRemove();
-        },
+        () => props.onRemove(),
         { danger: true },
       ),
     ]);

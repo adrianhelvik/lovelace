@@ -11,6 +11,12 @@ export interface EffectParam {
   default: number;
 }
 
+/** Frequencies are heard by ratio, so a slider for a Hz param spreads its range
+ *  on a log scale. Every other param stays linear. */
+export function effectParamScale(param: EffectParam | undefined): "linear" | "log" {
+  return param?.unit === "Hz" && param.min > 0 ? "log" : "linear";
+}
+
 export interface EffectDef {
   kind: string;
   label: string;

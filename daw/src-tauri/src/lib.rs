@@ -1,6 +1,7 @@
 mod audio;
 mod lace_import;
 mod live;
+mod menu;
 mod midi;
 mod mixdown;
 mod midi_input;
@@ -754,8 +755,11 @@ fn delete_recording_checkpoints(
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .menu(menu::build_menu)
+        .on_menu_event(|app, event| menu::handle_event(app, event.id().as_ref()))
         .setup(|app| {
             let handle = app.handle().clone();
+            menu::manage(&handle);
             // One shared monitoring bus: the output engine drains it, the input
             // streams feed it. Cloned into both so the passthrough crosses the
             // two audio callbacks over a lock-free ring (sprint 575).
@@ -819,6 +823,7 @@ pub fn run() {
             recents::recents_get,
             recents::recents_push,
             recents::recents_clear,
+            menu::menu_set_text_editing,
             recovery::recovery_get,
             recovery::recovery_put,
             recovery::recovery_clear,

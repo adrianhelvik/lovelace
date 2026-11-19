@@ -1,9 +1,12 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import BrowserSidebar from "./BrowserSidebar";
+import ChoiceDialogHost from "./ChoiceDialogHost";
+import PatternManager from "./PatternManager";
 import InstrumentLibrary from "./InstrumentLibrary";
-import { INSTRUMENT_PRESETS } from "../presets";
+import { INSTRUMENT_PRESETS, USER_CATEGORY } from "../presets";
+import type { ComponentProps } from "solid-js";
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
@@ -13,7 +16,7 @@ const pattern = {
 };
 const chain = { name: "Wide Space", description: "A roomy send", chain: [{ kind: "reverb", params: [0.4] }] };
 
-function renderShelf() {
+function renderShelf(overrides: Partial<ComponentProps<typeof BrowserSidebar>> = {}) {
   const audition = vi.fn();
   const apply = vi.fn();
   const view = render(() => <BrowserSidebar
@@ -26,6 +29,7 @@ function renderShelf() {
     favorites={new Set()} onToggleFavorite={() => {}}
     userPatterns={[pattern]} onRemoveUserPattern={() => {}}
     onOpenPatternManager={() => {}} onClose={() => {}} width={240} onResize={() => {}}
+    {...overrides}
   />);
   return { ...view, audition, apply };
 }
@@ -93,5 +97,75 @@ describe("compact sound shelf", () => {
       INSTRUMENT_PRESETS.find((preset) => preset.name === "Sub Sine")!.expression);
     await fireEvent.dragEnd(sound, { dataTransfer: transfer });
     expect(close).toHaveBeenCalledOnce();
+  });
+});
+
+describe("removing a saved library item", () => {
+  const preset = { category: USER_CATEGORY, name: "Warm pad", description: "", expression: "sine(@pitch)" };
+
+  async function removeThroughDialog(open: () => Promise<void>, removeTitle: string, title: string, remove: ReturnType<typeof vi.fn>, name: string) {
+    const nativeConfirm = vi.fn(() => { throw new Error("window.confirm must not be used"); });
+    vi.stubGlobal("confirm", nativeConfirm);
+    try {
+      render(() => <ChoiceDialogHost />);
+      await open();
+      await fireEvent.click(screen.getAllByTitle(removeTitle)[0]!);
+      const dialog = await screen.findByRole("dialog", { name: title });
+      expect(remove).not.toHaveBeenCalled();
+      await fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      expect(remove).not.toHaveBeenCalled();
+      expect(dialog.isConnected).toBe(false);
+
+      await fireEvent.click(screen.getAllByTitle(removeTitle)[0]!);
+      await fireEvent.click(await screen.findByRole("button", { name: "Remove" }));
+      expect(remove).toHaveBeenCalledWith(name);
+      expect(nativeConfirm).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  }
+
+  it("asks in the app before it removes a saved instrument preset", async () => {
+    const remove = vi.fn();
+    renderShelf({ userPresets: [preset], onRemoveUserPreset: remove });
+    await removeThroughDialog(async () => {}, "remove user preset", 'Remove the preset "Warm pad"?', remove, "Warm pad");
+  });
+
+  it("asks in the app before it removes a saved effect chain", async () => {
+    const remove = vi.fn();
+    const view = renderShelf({ onRemoveUserEffectChain: remove });
+    await removeThroughDialog(async () => { await fireEvent.click(view.getByRole("tab", { name: "Effects" })); },
+      "remove user chain", 'Remove the effect chain "Wide Space"?', remove, "Wide Space");
+  });
+
+  it("asks in the app before it removes a saved phrase", async () => {
+    const remove = vi.fn();
+    const view = renderShelf({ onRemoveUserPattern: remove });
+    await removeThroughDialog(async () => { await fireEvent.click(view.getByRole("tab", { name: "Saved phrases" })); },
+      "Remove saved phrase", 'Remove the saved phrase "Hook"?', remove, "Hook");
+  });
+
+  it("asks in the app before the saved phrase manager deletes a phrase", async () => {
+    const nativeConfirm = vi.fn(() => { throw new Error("window.confirm must not be used"); });
+    vi.stubGlobal("confirm", nativeConfirm);
+    const remove = vi.fn();
+    const close = vi.fn();
+    try {
+      render(() => <>
+        <PatternManager patterns={[pattern]} onClose={close} onRename={() => {}} onRemove={remove} onApply={() => {}} />
+        <ChoiceDialogHost />
+      </>);
+      await fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+      await screen.findByRole("dialog", { name: 'Delete the saved phrase "Hook"?' });
+      const deleteButtons = screen.getAllByRole("button", { name: "Delete" });
+      const confirmButton = deleteButtons[deleteButtons.length - 1]!;
+      expect(remove).not.toHaveBeenCalled();
+      await fireEvent.click(confirmButton);
+      expect(remove).toHaveBeenCalledWith("Hook");
+      expect(close).not.toHaveBeenCalled();
+      expect(nativeConfirm).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

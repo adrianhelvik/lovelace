@@ -7,7 +7,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Manager, Runtime};
 
 const MAX_RECENTS: usize = 10;
 const FILE_NAME: &str = "recents.json";
@@ -28,7 +28,7 @@ impl Recents {
     }
 }
 
-fn store_path(app: &AppHandle) -> Result<PathBuf, String> {
+fn store_path<R: Runtime>(app: &AppHandle<R>) -> Result<PathBuf, String> {
     let dir = app
         .path()
         .app_config_dir()
@@ -37,7 +37,7 @@ fn store_path(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(dir.join(FILE_NAME))
 }
 
-pub fn load(app: &AppHandle) -> Recents {
+pub fn load<R: Runtime>(app: &AppHandle<R>) -> Recents {
     let Ok(path) = store_path(app) else {
         return Recents::default();
     };
@@ -47,10 +47,18 @@ pub fn load(app: &AppHandle) -> Recents {
     serde_json::from_str(&raw).unwrap_or_default()
 }
 
+/// The stored paths, most recent first.
+pub fn load_paths<R: Runtime>(app: &AppHandle<R>) -> Vec<String> {
+    load(app).paths
+}
+
+/// Store `recents` and rebuild the menu's Open Recent list from them.
 pub fn save(app: &AppHandle, recents: &Recents) -> Result<(), String> {
     let path = store_path(app)?;
     let json = serde_json::to_string_pretty(recents).map_err(|e| format!("encode: {e}"))?;
-    std::fs::write(&path, json).map_err(|e| format!("write {}: {e}", path.display()))
+    std::fs::write(&path, json).map_err(|e| format!("write {}: {e}", path.display()))?;
+    crate::menu::refresh_recents(app);
+    Ok(())
 }
 
 #[tauri::command]

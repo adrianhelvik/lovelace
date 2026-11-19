@@ -6,7 +6,7 @@ import { formatBBT } from "../transport";
 import type { Marker, PlayState } from "../types";
 import type { InputDevice } from "../project";
 import { meterFillFraction, meterIsClipping } from "../inputMeter";
-import { formatGainDb } from "../units";
+import { formatBarsAndBeats, formatGainDb } from "../units";
 import Meter from "./Meter";
 import MasterOutputPopover from "./MasterOutputPopover";
 import TransportOptionsPopover from "./TransportOptionsPopover";
@@ -67,7 +67,7 @@ interface Props {
   /** True when a master-pan automation curve is active — same cohesion
    *  treatment as `masterVolumeAutomated`. */
   masterPanAutomated: boolean;
-  /** When true, the transport surfaces a "MASTER MUTED" pill so the
+  /** When true, the transport shows a "Master muted" pill so the
    *  silence is legible from views (arrangement / piano roll) that
    *  don't show the mixer's master strip. Click toggles the mute back
    *  off. */
@@ -148,7 +148,7 @@ interface Props {
    *  playhead in view during playback. */
   followPlayhead: boolean;
   onToggleFollowPlayhead: () => void;
-  /** Automation-write armed (sprint 577). Red-tints the AUTO chip; when also
+  /** Automation-write armed (sprint 577). Shows the red Auto chip; when also
    *  playing, dragging a fader / pan records the gesture into automation. */
   automationWrite: boolean;
   onToggleAutomationWrite: () => void;
@@ -195,9 +195,15 @@ export default function TransportBar(props: Props): JSX.Element {
     setBpmDraft(String(props.bpm));
     setBpmEditing(true);
   }
-  function commitBpm() {
+  const bpmDraftValid = () => {
     const n = Number(bpmDraft());
-    if (Number.isFinite(n) && n >= 20 && n <= 300) props.onChangeBpm(n);
+    return bpmDraft().trim() !== "" && Number.isFinite(n) && n >= 20 && n <= 300;
+  };
+  /** Enter keeps the field open while the tempo is out of range, so the
+   *  range message stays readable. Leaving the field drops the draft. */
+  function commitBpm(leaving: boolean) {
+    if (bpmDraftValid()) props.onChangeBpm(Number(bpmDraft()));
+    else if (!leaving) return;
     setBpmEditing(false);
   }
   /** Clamp a tempo change to the same 20..300 BPM window the +/- buttons
@@ -338,7 +344,7 @@ export default function TransportBar(props: Props): JSX.Element {
                   ? `Record onto the armed track (from the playhead) · count-in ${props.countInBars === 0 ? "off" : props.countInBars + " bar" + (props.countInBars === 1 ? "" : "s")} · right-click to change`
                   : "Record — arm a track first (its header menu), or record onto the first track · right-click to set count-in"
           }
-          aria-label={props.recording ? "stop recording" : "start recording"}
+          aria-label={props.countingIn ? "Cancel count-in" : props.recording ? "stop recording" : "start recording"}
         >
           <UiIcon name="record" size={16} />
           <Show when={props.countingIn}>
@@ -484,10 +490,8 @@ export default function TransportBar(props: Props): JSX.Element {
                 <button
                   class="w-full mt-1 px-2.5 py-1 text-left text-[10px] text-(--color-text-muted) hover:bg-red-900/30 hover:text-red-300 transition-colors border-t border-(--color-border)"
                   onClick={() => {
-                    if (confirm(`Remove all ${sortedMarkers().length} markers?`)) {
-                      props.onClearAllMarkers();
-                      setMarkersOpen(false);
-                    }
+                    props.onClearAllMarkers();
+                    setMarkersOpen(false);
                   }}
                   title="remove every marker"
                 >
@@ -497,6 +501,18 @@ export default function TransportBar(props: Props): JSX.Element {
             </div>
           </Show>
         </div>
+        <Show when={props.automationWrite}>
+          <button
+            class="toggle h-6 rounded-md px-1.5 text-[10px] font-semibold uppercase tracking-wider"
+            data-tone="record"
+            aria-pressed="true"
+            aria-label="Automation write"
+            onClick={props.onToggleAutomationWrite}
+            title="Fader and pan moves during playback are recorded as automation. Click to stop recording them."
+          >
+            Auto
+          </button>
+        </Show>
         <TransportOptionsPopover
           compact
           state={props.state}
@@ -552,8 +568,12 @@ export default function TransportBar(props: Props): JSX.Element {
             </button>
           </Show>
           <span class="mx-0.5 text-(--color-text-muted) max-[760px]:hidden">/</span>
-          <span class="max-[760px]:hidden text-(--color-text-muted)">
-            {formatBBT(props.totalBeats, props.beatsPerBar)}
+          <span
+            class="max-[760px]:hidden text-(--color-text-muted)"
+            aria-label={props.playbackTargetKind === "phrase" ? "Phrase length" : "Song length"}
+            title={props.playbackTargetKind === "phrase" ? "Phrase length" : "Song length"}
+          >
+            {formatBarsAndBeats(props.totalBeats, props.beatsPerBar)}
           </span>
         </div>
 
@@ -586,21 +606,39 @@ export default function TransportBar(props: Props): JSX.Element {
           <Show
             when={!bpmEditing()}
             fallback={
-              <DecimalInput
-                class="w-12 rounded border border-(--color-accent) bg-(--color-bg) px-1 py-0.5 font-mono text-[11px] text-(--color-text) outline-none tabular"
-                min="20"
-                max="300"
-                step="0.5"
-                autofocus
-                value={bpmDraft()}
-                onInput={(e) => setBpmDraft(e.currentTarget.value)}
-                onBlur={commitBpm}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") commitBpm();
-                  if (e.key === "Escape") cancelBpm();
-                  e.stopPropagation();
-                }}
-              />
+              <span class="relative">
+                <DecimalInput
+                  class="w-12 rounded border bg-(--color-bg) px-1 py-0.5 font-mono text-[11px] text-(--color-text) outline-none tabular"
+                  classList={{
+                    "border-(--color-accent)": bpmDraftValid(),
+                    "border-(--color-record)": !bpmDraftValid(),
+                  }}
+                  aria-label="Tempo in BPM"
+                  aria-invalid={!bpmDraftValid()}
+                  aria-describedby="transport-bpm-range"
+                  min="20"
+                  max="300"
+                  step="0.5"
+                  value={bpmDraft()}
+                  ref={(el) => queueMicrotask(() => { el.focus(); el.select(); })}
+                  onInput={(e) => setBpmDraft(e.currentTarget.value)}
+                  onBlur={() => commitBpm(true)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") commitBpm(false);
+                    if (e.key === "Escape") cancelBpm();
+                    e.stopPropagation();
+                  }}
+                />
+                <Show when={!bpmDraftValid()}>
+                  <span
+                    id="transport-bpm-range"
+                    role="status"
+                    class="absolute left-0 top-full z-50 mt-1 whitespace-nowrap rounded border border-(--color-border-strong) bg-(--color-surface) px-1.5 py-0.5 text-[10px] text-(--color-text)"
+                  >
+                    20 to 300 BPM
+                  </span>
+                </Show>
+              </span>
             }
           >
             <button
@@ -655,6 +693,17 @@ export default function TransportBar(props: Props): JSX.Element {
       </div>
 
       <div class="ml-auto flex shrink-0 items-center gap-1 text-xs">
+        <Show when={props.masterMuted}>
+          <button
+            class="toggle h-6 rounded-md px-1.5 text-[10px] font-semibold uppercase tracking-wider"
+            aria-pressed="true"
+            aria-label="Master muted"
+            onClick={props.onToggleMasterMute}
+            title="The master output is muted. Click to unmute."
+          >
+            Master muted
+          </button>
+        </Show>
         <div class="max-[680px]:hidden"><Meter l={props.level.l} r={props.level.r} width={40} /></div>
         <MasterOutputPopover
           compact

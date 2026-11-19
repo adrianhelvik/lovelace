@@ -60,3 +60,35 @@ export function boundCanvasView(view: CanvasView, items: readonly CanvasItemBoun
   return { ...view, x: width / 2 - (nearest.x + nearest.width / 2) * view.zoom,
     y: height / 2 - (nearest.y + nearest.height / 2) * view.zoom };
 }
+
+export interface CanvasSize { width: number; height: number }
+
+/** The first free spot for a new card, starting at the preferred one. When the
+ * nearby spots are all covered, the card goes below everything. */
+export function freeCardPosition(preferred: { x: number; y: number }, occupied: readonly CanvasItemBounds[], card: CanvasSize, step = { x: 32, y: 24 }): { x: number; y: number } {
+  const gap = 12;
+  const covered = (candidate: { x: number; y: number }) => occupied.some((item) => candidate.x < item.x + item.width + gap
+    && candidate.x + card.width + gap > item.x && candidate.y < item.y + item.height + gap && candidate.y + card.height + gap > item.y);
+  let candidate = preferred;
+  for (let attempt = 0; attempt < 16; attempt++) {
+    if (!covered(candidate)) return candidate;
+    candidate = { x: candidate.x + step.x, y: candidate.y + step.y };
+  }
+  return { x: preferred.x, y: Math.max(...occupied.map((item) => item.y + item.height)) + gap * 2 };
+}
+
+/** The view that frames every item, with a margin, at no more than 100 %. */
+export function fitCanvasView(items: readonly CanvasItemBounds[], width: number, height: number, margin = 24): CanvasView | null {
+  if (items.length === 0 || width <= 0 || height <= 0) return null;
+  const left = Math.min(...items.map((item) => item.x));
+  const top = Math.min(...items.map((item) => item.y));
+  const right = Math.max(...items.map((item) => item.x + item.width));
+  const bottom = Math.max(...items.map((item) => item.y + item.height));
+  const inner = { width: width - margin * 2, height: height - margin * 2 };
+  const zoom = Math.max(.1, Math.min(1, inner.width / (right - left), inner.height / (bottom - top)));
+  return {
+    zoom,
+    x: margin + (inner.width - (right - left) * zoom) / 2 - left * zoom,
+    y: margin + (inner.height - (bottom - top) * zoom) / 2 - top * zoom,
+  };
+}

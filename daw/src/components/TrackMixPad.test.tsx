@@ -50,14 +50,14 @@ describe("TrackMixPad", () => {
     window.dispatchEvent(pointer("pointerup", 70, 2));
     expect(onChangeVolume).not.toHaveBeenCalled();
     expect(onChangePan).toHaveBeenCalledWith(0.5);
-    expect((screen.getByRole("slider", { name: "Volume for Lead" }) as HTMLInputElement).disabled).toBe(true);
-    expect((screen.getByRole("slider", { name: "Pan for Lead" }) as HTMLInputElement).disabled).toBe(false);
+    expect((screen.getByRole("slider", { name: "Lead volume" }) as HTMLInputElement).disabled).toBe(true);
+    expect((screen.getByRole("slider", { name: "Lead pan" }) as HTMLInputElement).disabled).toBe(false);
   });
 
   it("keeps separate keyboard controls and resets editable axes", async () => {
     const { pad, onBeginEdit, onAutomate, onChangeVolume, onChangePan } = setup();
-    await fireEvent.input(screen.getByRole("slider", { name: "Volume for Lead" }), { target: { value: "1.2" } });
-    await fireEvent.input(screen.getByRole("slider", { name: "Pan for Lead" }), { target: { value: "-0.4" } });
+    await fireEvent.input(screen.getByRole("slider", { name: "Lead volume" }), { target: { value: "1.2" } });
+    await fireEvent.input(screen.getByRole("slider", { name: "Lead pan" }), { target: { value: "-0.4" } });
     expect(onBeginEdit).toHaveBeenCalledTimes(2);
     expect(onChangeVolume).toHaveBeenCalledWith(1.2);
     expect(onChangePan).toHaveBeenCalledWith(-0.4);
