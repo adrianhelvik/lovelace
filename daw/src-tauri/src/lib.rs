@@ -1,7 +1,7 @@
 mod audio;
 mod lace_import;
 mod live;
-mod menu;
+pub mod menu;
 mod midi;
 mod mixdown;
 mod midi_input;
@@ -760,6 +760,7 @@ pub fn run() {
         .setup(|app| {
             let handle = app.handle().clone();
             menu::manage(&handle);
+            menu::refresh_recents(&handle);
             // One shared monitoring bus: the output engine drains it, the input
             // streams feed it. Cloned into both so the passthrough crosses the
             // two audio callbacks over a lock-free ring (sprint 575).

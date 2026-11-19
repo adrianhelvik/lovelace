@@ -340,10 +340,11 @@ fn fill<R: Runtime>(app: &AppHandle<R>, menu: &Submenu<R>, items: &[Item]) -> ta
     Ok(())
 }
 
+/// Runs before `setup`, when the app's path resolver does not exist yet, so
+/// Open Recent starts empty. `setup` fills it with `refresh_recents`.
 pub fn build_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
-    let recents = recents::load_paths(app);
     let menu = Menu::new(app)?;
-    for item in menu_spec("Lovelace", &recents, false) {
+    for item in menu_spec("Lovelace", &[], false) {
         menu.append(&build_item(app, &item)? as &dyn IsMenuItem<R>)?;
     }
     Ok(menu)
@@ -406,6 +407,7 @@ pub fn manage<R: Runtime>(app: &AppHandle<R>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
 
     fn top(spec: &[Item], label: &str) -> Vec<Item> {
         spec.iter()
