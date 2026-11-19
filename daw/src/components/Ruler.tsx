@@ -5,6 +5,9 @@ import { timeRangeLabels } from "../timeEdit";
 import { CLIP_COLORS } from "./PianoRoll";
 import { enterNumber, enterText } from "../choiceDialog";
 import { formatBarsAndBeats } from "../units";
+import { snapToGrid } from "../snap";
+import { barAt } from "../barPosition";
+import Playhead from "./Playhead";
 
 interface Props {
   totalBars: number;
@@ -16,6 +19,9 @@ interface Props {
   /** Named timeline positions to draw flags for. */
   markers: Marker[];
   onSeekBeat: (beat: number) => void;
+  /** Clip grid in bars (0 = off). A click seeks to it, Alt-click seeks to the
+   *  exact point. */
+  snapBars: number;
   /** Drag on the ruler set a new loop region (snapped to whole bars). */
   onSetLoop: (startBeat: number, endBeat: number) => void;
   /** Ripple edits over the current loop region (offered in the ruler's
@@ -39,6 +45,8 @@ interface Props {
    *  "Move marker to playhead" item — when the user re-aligns a section flag
    *  to where the song is currently sitting. */
   playheadBeats: number;
+  /** Animate the playhead head between position updates (while playing). */
+  playheadSmooth: boolean;
   /** Mid-song tempo / time changes (Tier 2.1), drawn as flags along the ruler's
    *  bottom. The static base tempo lives at bar 0 (`baseBpm`/`baseTimeSig`). */
   tempoChanges: TempoChange[];
@@ -71,8 +79,8 @@ function parseTimeSig(s: string): [number, number] | undefined {
 }
 
 const DRAG_THRESHOLD_PX = 3;
-const MARKER_COLOR = "#b886e8";
-const TEMPO_COLOR = "#3fb6a8";
+const MARKER_COLOR = "var(--color-marker)";
+const TEMPO_COLOR = "var(--color-tempo)";
 
 /** Format a BPM compactly: integers as-is, fractions to ≤2 dp without trailing
  *  zeros (so 120 → "120", 128.5 → "128.5"). */
@@ -124,7 +132,7 @@ export default function Ruler(props: Props): JSX.Element {
         const [a, b] = snapRegion(beatAt(ev.clientX));
         if (b > a) props.onSetLoop(a, b);
       } else {
-        props.onSeekBeat(downBeat);
+        props.onSeekBeat(ev.altKey || props.snapBars <= 0 ? downBeat : snapToGrid(downBeat / bpb, props.snapBars) * bpb);
       }
     };
 
@@ -135,7 +143,7 @@ export default function Ruler(props: Props): JSX.Element {
   function onRulerContextMenu(e: MouseEvent) {
     e.preventDefault();
     const rect = (e.currentTarget as HTMLDivElement).getBoundingClientRect();
-    const bar = Math.max(0, Math.round((e.clientX - rect.left) / pxPerBar()));
+    const bar = barAt((e.clientX - rect.left) / pxPerBar());
     const r = props.loopRegion;
     const bpb = props.beatsPerBar;
     const from = r ? Math.max(0, Math.round(r[0] / bpb)) : 0;
@@ -300,13 +308,13 @@ export default function Ruler(props: Props): JSX.Element {
 
   return (
     <div
-      class="relative h-8 bg-(--color-bg) border-b border-(--color-border) shrink-0 select-none cursor-text"
+      class="relative h-8 bg-(--color-bg) border-b border-(--color-border) shrink-0 select-none cursor-pointer"
       style={{ width: `${width()}px`, "min-width": "100%" }}
       onMouseDown={onMouseDown}
       onMouseMove={onRulerHover}
       onMouseLeave={() => setHoverX(null)}
       onContextMenu={onRulerContextMenu}
-      title="click to seek · drag to set loop region · right-click to add a marker"
+      title="click to seek to the grid · Alt-click to seek exactly · drag to set loop region · right-click to add a marker"
     >
       <For each={bars()}>
         {(bar) => (
@@ -356,7 +364,7 @@ export default function Ruler(props: Props): JSX.Element {
               />
               <Show when={wide()}>
                 <span
-                  class="absolute bottom-2.5 text-[9px] font-mono leading-none px-1 rounded-sm pointer-events-none tabular"
+                  class="absolute bottom-2.5 text-[10px] font-mono leading-none px-1 rounded-sm pointer-events-none tabular"
                   classList={{
                     "text-(--color-accent-bright) bg-(--color-bg)/70": regionActive(),
                     "text-(--color-text-muted) bg-(--color-bg)/70": !regionActive(),
@@ -386,7 +394,7 @@ export default function Ruler(props: Props): JSX.Element {
               props.onOpenSections();
             }}
           >
-            <span class="px-1 text-[9px] leading-tight text-(--color-accent-bright) font-medium truncate pointer-events-none">
+            <span class="px-1 text-[10px] leading-tight text-(--color-accent-bright) font-medium truncate pointer-events-none">
               {sec.name}
             </span>
           </div>
@@ -401,7 +409,7 @@ export default function Ruler(props: Props): JSX.Element {
               style={{ left: `${markerBar(m) * pxPerBar()}px`, "background-color": markerColor(m) }}
             />
             <div
-              class="absolute top-0 h-3.5 max-w-[120px] flex items-center pl-1 pr-1.5 text-[9px] leading-none font-medium text-white rounded-br cursor-grab active:cursor-grabbing truncate"
+              class="absolute top-0 h-3.5 max-w-[120px] flex items-center pl-1 pr-1.5 text-[10px] leading-none font-medium text-(--color-text) rounded-br cursor-grab active:cursor-grabbing truncate"
               style={{
                 left: `${markerBar(m) * pxPerBar()}px`,
                 "background-color": markerColor(m),
@@ -431,7 +439,7 @@ export default function Ruler(props: Props): JSX.Element {
               style={{ left: `${t.bar * pxPerBar()}px`, "background-color": TEMPO_COLOR }}
             />
             <div
-              class="absolute bottom-0 h-3 flex items-center pl-1 pr-1.5 text-[8px] leading-none font-mono font-semibold text-[#06201d] rounded-tr cursor-pointer tabular whitespace-nowrap"
+              class="absolute bottom-0 h-3 flex items-center pl-1 pr-1.5 text-[10px] leading-none font-mono font-semibold text-(--color-on-tempo) rounded-tr cursor-pointer tabular whitespace-nowrap"
               style={{ left: `${t.bar * pxPerBar()}px`, "background-color": TEMPO_COLOR }}
               title={`tempo change at bar ${t.bar + 1}: ${tempoLabel(t)} — right-click to edit`}
               onMouseDown={(e) => e.stopPropagation()}
@@ -446,17 +454,18 @@ export default function Ruler(props: Props): JSX.Element {
           </>
         )}
       </For>
-      {/* Hover tooltip — small floating "bar.beat" label that follows the
-          cursor. Disabled during a drag-out so it doesn't fight the loop-
+      {/* Hover tooltip — small floating "bar.beat" label under the ruler that
+          follows the cursor. Disabled during a drag-out so it doesn't fight the loop-
           region preview. `pointer-events-none` so it never blocks a click. */}
       <Show when={hoverLabel() != null && preview() == null}>
         <span
-          class="absolute top-0 -translate-x-1/2 -translate-y-full mt-[-2px] px-1.5 py-0.5 text-[9px] font-mono tabular bg-(--color-surface) border border-(--color-border-strong) text-(--color-text) rounded shadow-sm pointer-events-none whitespace-nowrap"
+          class="absolute top-full z-10 -translate-x-1/2 mt-0.5 px-1.5 py-0.5 text-[10px] font-mono tabular bg-(--color-surface) border border-(--color-border-strong) text-(--color-text) rounded shadow-sm pointer-events-none whitespace-nowrap"
           style={{ left: `${hoverX()!}px` }}
         >
           {hoverLabel()}
         </span>
       </Show>
+      <Playhead positionBeats={props.playheadBeats} pixelsPerBeat={props.pixelsPerBeat} smooth={props.playheadSmooth} />
     </div>
   );
 }

@@ -202,7 +202,7 @@ export default function SourceWorkspace(props: Props): JSX.Element {
         <Show
           when={!props.loadError}
           fallback={
-            <div class="m-3 rounded border border-red-800 bg-red-950/30 p-3 text-xs text-red-200" role="alert">
+            <div class="m-3 rounded border border-(--color-danger-border) bg-(--color-danger-tint) p-3 text-xs text-(--color-danger)" role="alert">
               Source is unavailable: {props.loadError}
             </div>
           }
@@ -224,7 +224,7 @@ export default function SourceWorkspace(props: Props): JSX.Element {
           <footer class="shrink-0 min-h-10 border-t border-(--color-border) px-3 py-2 text-[11px]">
             <Show when={applyError()}>
               {(message) => (
-                <pre class="max-h-28 overflow-auto whitespace-pre-wrap text-red-300" role="alert">
+                <pre class="max-h-28 overflow-auto whitespace-pre-wrap text-(--color-danger)" role="alert">
                   {message()}
                 </pre>
               )}
@@ -235,7 +235,7 @@ export default function SourceWorkspace(props: Props): JSX.Element {
               </p>
             </Show>
             <Show when={!applyError() && !applying() && guiChanged()}>
-              <p class="text-amber-300" role="status">
+              <p class="text-(--color-warning)" role="status">
                 The GUI changed after this draft began. Apply replaces it; Reset picks up the GUI version.
               </p>
             </Show>

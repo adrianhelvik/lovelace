@@ -5,19 +5,20 @@ import TrackMixPad from "./TrackMixPad";
 
 afterEach(cleanup);
 
-function pointer(type: "pointerdown" | "pointermove" | "pointerup", x: number, y: number, pointerId = 4) {
-  const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y });
+function pointer(type: "pointerdown" | "pointermove" | "pointerup", x: number, y: number, pointerId = 4, shiftKey = false) {
+  const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, shiftKey });
   Object.defineProperty(event, "pointerId", { value: pointerId });
   Object.defineProperty(event, "button", { value: 0 });
   return event;
 }
 
-function setup(volumeAutomated = false, panAutomated = false) {
+function setup(volumeAutomated = false, panAutomated = false, extra: { pan?: number; automationView?: string } = {}) {
   const onBeginEdit = vi.fn();
   const onAutomate = vi.fn();
   const onChangeVolume = vi.fn();
   const onChangePan = vi.fn();
-  render(() => <TrackMixPad trackName="Lead" volume={0.75} pan={0} volumeAutomated={volumeAutomated} panAutomated={panAutomated}
+  render(() => <TrackMixPad trackName="Lead" volume={0.75} pan={extra.pan ?? 0} volumeAutomated={volumeAutomated} panAutomated={panAutomated}
+    automationView={extra.automationView}
     onBeginEdit={onBeginEdit} onAutomate={onAutomate} onChangeVolume={onChangeVolume} onChangePan={onChangePan} />);
   const pad = screen.getByRole("group", { name: "Mix position for Lead" }).firstElementChild as HTMLDivElement;
   Object.assign(pad, {
@@ -28,14 +29,14 @@ function setup(volumeAutomated = false, panAutomated = false) {
 }
 
 describe("TrackMixPad", () => {
-  it("maps a captured two-axis drag without jumping on press", () => {
+  it("maps a captured two-axis drag with Shift without jumping on press", () => {
     const { pad, onBeginEdit, onChangeVolume, onChangePan } = setup();
     pad.dispatchEvent(pointer("pointerdown", 50, 10));
     expect(onBeginEdit).toHaveBeenCalledOnce();
     expect(onChangeVolume).not.toHaveBeenCalled();
     expect(onChangePan).not.toHaveBeenCalled();
 
-    window.dispatchEvent(pointer("pointermove", 70, 2));
+    window.dispatchEvent(pointer("pointermove", 70, 2, 4, true));
     expect(onChangePan).toHaveBeenLastCalledWith(0.5);
     expect(onChangeVolume.mock.calls[onChangeVolume.mock.calls.length - 1]?.[0]).toBeCloseTo(1.1136);
     window.dispatchEvent(pointer("pointerup", 70, 2));
@@ -70,5 +71,51 @@ describe("TrackMixPad", () => {
     await fireEvent.click(screen.getByRole("button", { name: "Draw volume automation for Lead" }));
     await fireEvent.click(screen.getByRole("button", { name: "Draw pan automation for Lead" }));
     expect(onAutomate.mock.calls).toEqual([["volume"], ["pan"]]);
+  });
+});
+
+describe("TrackMixPad axis lock", () => {
+  it("changes only pan when the drag starts sideways", () => {
+    const { pad, onChangeVolume, onChangePan } = setup();
+    pad.dispatchEvent(pointer("pointerdown", 50, 10));
+    window.dispatchEvent(pointer("pointermove", 60, 8));
+    window.dispatchEvent(pointer("pointermove", 70, 2));
+    window.dispatchEvent(pointer("pointerup", 70, 2));
+    expect(onChangePan).toHaveBeenLastCalledWith(0.5);
+    expect(onChangeVolume).not.toHaveBeenCalled();
+  });
+
+  it("changes only volume when the drag starts up or down", () => {
+    const { pad, onChangeVolume, onChangePan } = setup();
+    pad.dispatchEvent(pointer("pointerdown", 50, 10));
+    window.dispatchEvent(pointer("pointermove", 52, 2));
+    window.dispatchEvent(pointer("pointermove", 70, 2));
+    window.dispatchEvent(pointer("pointerup", 70, 2));
+    expect(onChangeVolume).toHaveBeenCalled();
+    expect(onChangePan).not.toHaveBeenCalled();
+  });
+});
+
+describe("TrackMixPad right-click and readouts", () => {
+  it("leaves right-click to the track menu instead of resetting", () => {
+    const { pad, onChangeVolume, onChangePan } = setup();
+    const event = new MouseEvent("contextmenu", { bubbles: true, cancelable: true });
+    const parentMenu = vi.fn();
+    pad.closest("[role=group]")!.parentElement!.addEventListener("contextmenu", parentMenu);
+    pad.dispatchEvent(event);
+    expect(onChangeVolume).not.toHaveBeenCalled();
+    expect(onChangePan).not.toHaveBeenCalled();
+    expect(parentMenu).toHaveBeenCalledOnce();
+  });
+
+  it("shows a pan that rounds to zero as centre", () => {
+    setup(false, false, { pan: 0.004 });
+    expect(screen.getByRole("button", { name: /pan automation for Lead/ }).textContent).toBe("C");
+  });
+
+  it("shows which automation lane is open on its readout", () => {
+    setup(false, false, { automationView: "volume" });
+    expect(screen.getByRole("button", { name: /volume automation for Lead/ }).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByRole("button", { name: /pan automation for Lead/ }).getAttribute("aria-pressed")).toBe("false");
   });
 });

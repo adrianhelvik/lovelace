@@ -48,25 +48,31 @@ export function loadUserPatterns(): UserPattern[] {
   return readAll().sort((a, b) => b.saved_at - a.saved_at);
 }
 
-/** Save / replace a pattern. Names are unique — saving twice with the same
- *  name overwrites the older one. Returns the new full list (newest-first). */
-export function addUserPattern(name: string, notes: Note[], lengthBars: number): UserPattern[] {
+/** Save a pattern under a new name. A name that another pattern already has
+ *  is refused, so a save never replaces it. */
+export function addUserPattern(
+  name: string,
+  notes: Note[],
+  lengthBars: number,
+): { patterns: UserPattern[] } | { error: string } {
   const trimmed = name.trim();
-  if (trimmed === "" || notes.length === 0) return loadUserPatterns();
+  if (trimmed === "") return { error: "Enter a name." };
+  if (notes.length === 0) return { error: "This clip has no notes to save." };
+  const all = readAll();
+  const taken = patternNameTaken(all, trimmed);
+  if (taken) return { error: taken };
   // Normalise so the earliest note starts at beat 0 — applying the pattern
   // then anchors the group at the start of the target clip.
   const minStart = Math.min(...notes.map((n) => n.start_beats));
   const normalised = notes.map((n) => ({ ...n, start_beats: n.start_beats - minStart }));
-  const entry: UserPattern = {
+  all.push({
     name: trimmed,
     notes: normalised,
     length_bars: Math.max(1, Math.ceil(lengthBars)),
     saved_at: Date.now(),
-  };
-  const all = readAll().filter((p) => p.name !== trimmed);
-  all.push(entry);
+  });
   writeAll(all);
-  return loadUserPatterns();
+  return { patterns: loadUserPatterns() };
 }
 
 /** Remove a pattern by name. Silent on missing names. */

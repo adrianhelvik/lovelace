@@ -27,3 +27,9 @@ export function keepBarAndBeat(beat: number, oldBeatsPerBar: number, newBeatsPer
   const kept = inBar < newBeatsPerBar ? inBar : lastBeat + (inBar - Math.floor(inBar));
   return bar * newBeatsPerBar + kept;
 }
+
+/** The bar (counted from 0) that contains `bars`, a position in bars from the
+ *  song start. A right-click inside bar 3 is bar 3, however close to bar 4. */
+export function barAt(bars: number): number {
+  return Math.max(0, Math.floor(bars + 1e-9));
+}

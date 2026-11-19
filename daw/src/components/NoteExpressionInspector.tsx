@@ -164,7 +164,7 @@ export default function NoteExpressionInspector(props: Props): JSX.Element {
           <button
             autofocus
             aria-label="Close note editor"
-            class="grid h-7 w-7 place-items-center rounded-md text-(--color-text-dim) hover:bg-white/8 hover:text-(--color-text) focus-visible:outline focus-visible:outline-1 focus-visible:outline-(--color-accent)"
+            class="grid h-7 w-7 place-items-center rounded-md text-(--color-text-dim) hover:bg-(--color-hover) hover:text-(--color-text) focus-visible:outline focus-visible:outline-1 focus-visible:outline-(--color-accent)"
             onClick={props.onClose}
           >
             ×
@@ -198,7 +198,7 @@ export default function NoteExpressionInspector(props: Props): JSX.Element {
               <section class="space-y-3 rounded-lg bg-(--color-surface) p-3">
                 <div class="flex items-center justify-between">
                   <span class="text-xs font-medium">Pitch bend</span>
-                  <button class="text-[10px] text-(--color-text-muted) hover:text-red-300" onClick={() => {
+                  <button class="text-[10px] text-(--color-text-muted) hover:text-(--color-danger)" onClick={() => {
                     props.onChange(withBend(props.note, undefined));
                     props.onFocusGesture(null);
                   }}>Remove</button>
@@ -233,7 +233,7 @@ export default function NoteExpressionInspector(props: Props): JSX.Element {
                   <section class="space-y-3 rounded-lg bg-(--color-surface) p-3">
                     <div class="flex items-center justify-between">
                       <span class="text-xs font-medium capitalize">{kind}</span>
-                      <button class="text-[10px] text-(--color-text-muted) hover:text-red-300" onClick={() => {
+                      <button class="text-[10px] text-(--color-text-muted) hover:text-(--color-danger)" onClick={() => {
                         props.onChange(withPeriodicExpression(props.note, kind, undefined));
                         props.onFocusGesture(null);
                       }}>Remove</button>

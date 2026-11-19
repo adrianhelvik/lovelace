@@ -191,7 +191,7 @@ describe("blank project to first instrument", () => {
     await fireEvent.input(effectSearch, { target: { value: "wide" } });
     await fireEvent.keyDown(effectSearch, { key: "ArrowDown" });
     expect(document.activeElement).toBe(
-      view.getByRole("button", { name: /wide space/i }),
+      view.getByRole("button", { name: /^wide space$/i }),
     );
     expect(auditionEffects).toHaveBeenCalledWith(1, [
       { kind: "reverb", params: [0.4] },
@@ -222,7 +222,7 @@ describe("blank project to first instrument", () => {
 
     await fireEvent.click(view.getByRole("tab", { name: "Saved phrases" }));
     expect(view.getByRole("searchbox", { name: "Search patterns" })).not.toBeNull();
-    await fireEvent.click(view.getByRole("button", { name: /hook/i }));
+    await fireEvent.click(view.getByRole("button", { name: /^hook$/i }));
     expect(auditionPattern).toHaveBeenCalledWith(1, pattern);
     expect(applyPattern).not.toHaveBeenCalled();
     expect(view.getByRole("status").textContent).toContain(

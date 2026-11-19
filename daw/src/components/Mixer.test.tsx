@@ -181,3 +181,14 @@ describe("Mixer master peak", () => {
     expect(readout.textContent).toBe("−9.0 dB");
   });
 });
+
+describe("Mixer master automation buttons", () => {
+  it("names the volume and pan automation buttons", () => {
+    const { handler } = setup();
+    fireEvent.click(screen.getByRole("button", { name: "Automate master volume" }));
+    fireEvent.click(screen.getByRole("button", { name: "Automate master pan" }));
+    expect(handler("onAutomateMasterVolume")).toHaveBeenCalledOnce();
+    expect(handler("onAutomateMasterPan")).toHaveBeenCalledOnce();
+    expect(document.body.textContent).not.toContain("⌇");
+  });
+});

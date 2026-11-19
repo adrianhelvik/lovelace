@@ -33,7 +33,7 @@ export default function PatternManager(props: Props): JSX.Element {
 
   return (
     <div
-      class="absolute inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4"
+      class="absolute inset-0 z-50 flex items-center justify-center bg-(--color-scrim) backdrop-blur-sm p-4"
       onClick={props.onClose}
       role="dialog"
       aria-modal="true"
@@ -98,7 +98,7 @@ export default function PatternManager(props: Props): JSX.Element {
                     Rename
                   </button>
                   <button
-                    class="chip-button hover:chip-button-hover text-[10px] hover:bg-red-700/40 hover:text-red-200"
+                    class="chip-button hover:chip-button-hover text-[10px] hover:bg-(--color-danger-tint) hover:text-(--color-danger)"
                     onClick={async () => {
                       if (await confirmAction({ title: `Delete the saved phrase "${p.name}"?`, message: "You can't undo this.", confirmLabel: "Delete" })) props.onRemove(p.name);
                     }}

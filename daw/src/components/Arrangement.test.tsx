@@ -29,8 +29,8 @@ function pointerEvent(type: "pointerdown" | "pointermove" | "pointerup", clientX
   return event;
 }
 
-function renderArrangement(initialPixels = 64, initialSession?: Session, reveal?: number) {
-  const calls = { zoom: vi.fn(), zoomOut: vi.fn(), openClip: vi.fn(), volume: vi.fn(), pan: vi.fn(), placePhrase: vi.fn() };
+function renderArrangement(initialPixels = 64, initialSession?: Session, reveal?: number, overrides: Partial<ArrangementProps> = {}) {
+  const calls = { zoom: vi.fn(), zoomOut: vi.fn(), openClip: vi.fn(), volume: vi.fn(), pan: vi.fn() };
   let scroll: HTMLDivElement | undefined;
   const session: Session = {
     bpm: 120,
@@ -152,13 +152,13 @@ function renderArrangement(initialPixels = 64, initialSession?: Session, reveal?
     onClipMoveEnd: vi.fn(),
     onResizeClip: vi.fn(),
     onResizeClipLeft: vi.fn(),
-    onPlacePhrase: calls.placePhrase,
   };
   const [pixels, setPixels] = createSignal(initialPixels);
   const rendered = render(() => (
     <Arrangement
       revealedTrackId={reveal}
       {...base}
+      {...overrides}
       session={sessionState()}
       pixelsPerBeat={pixels()}
       onZoomBy={(factor) => {
@@ -170,7 +170,7 @@ function renderArrangement(initialPixels = 64, initialSession?: Session, reveal?
       registerScrollEl={(element) => { if (element) scroll = element; }}
     />
   ));
-  return { ...rendered, calls, props: base, scroll: () => scroll!, session: sessionState };
+  return { ...rendered, calls, props: base, scroll: () => scroll!, session: sessionState, setSession: setSessionState };
 }
 
 describe("Arrangement semantic timeline zoom", () => {
@@ -213,16 +213,6 @@ describe("Arrangement semantic timeline zoom", () => {
     expect(mixed.container.textContent).toContain("2 sounds");
   });
 
-  it("places a phrase drop on a new lane from the blank arrangement row", () => {
-    const { container, calls } = renderArrangement(32);
-    const blank = container.querySelector<HTMLElement>("button[aria-label='Add track'] + div")!;
-    vi.spyOn(blank, "getBoundingClientRect").mockReturnValue({ left: 208, top: 0, right: 1232, bottom: 88, width: 1024, height: 88, x: 208, y: 0, toJSON: () => ({}) });
-    const event = new MouseEvent("drop", { bubbles: true, cancelable: true, clientX: 400 });
-    Object.defineProperty(event, "dataTransfer", { value: { types: ["application/x-lovelace-phrase"], getData: () => "31" } });
-    blank.dispatchEvent(event);
-    expect(calls.placePhrase).toHaveBeenCalledWith(31, undefined, 1.5);
-  });
-
   it("anchors Ctrl-wheel zoom at the beat under the pointer", () => {
     const { calls, scroll } = renderArrangement(64);
     const viewport = scroll();
@@ -241,7 +231,7 @@ describe("Arrangement semantic timeline zoom", () => {
     expect(viewport.scrollLeft).toBeCloseTo((200 / 64) * (64 * factor) - 100);
   });
 
-  it("opens a clip on a further Ctrl-wheel zoom once timeline zoom is dense", () => {
+  it("zooms on Ctrl-wheel over a clip at dense zoom, and leaves opening it to an explicit action", () => {
     const { container, calls } = renderArrangement(128);
     container.querySelector<HTMLElement>("[data-clip-id='9']")!.dispatchEvent(
       new WheelEvent("wheel", {
@@ -249,8 +239,8 @@ describe("Arrangement semantic timeline zoom", () => {
       }),
     );
 
-    expect(calls.openClip).toHaveBeenCalledWith(9);
-    expect(calls.zoom).not.toHaveBeenCalled();
+    expect(calls.zoom).toHaveBeenCalledOnce();
+    expect(calls.openClip).not.toHaveBeenCalled();
   });
 
   it("hands a further zoom-out to workspace navigation at the timeline minimum", () => {
@@ -260,7 +250,7 @@ describe("Arrangement semantic timeline zoom", () => {
     expect(calls.zoom).not.toHaveBeenCalled();
   });
 
-  it("opens the pinched clip through WKWebView gesture events at dense zoom", () => {
+  it("zooms on a pinch over a clip at dense zoom without opening it", () => {
     const { container, calls, scroll } = renderArrangement(128);
     const clip = container.querySelector<HTMLElement>("[data-clip-id='9']")!;
     Object.defineProperty(document, "elementFromPoint", { configurable: true, value: () => clip });
@@ -275,8 +265,8 @@ describe("Arrangement semantic timeline zoom", () => {
     scroll().dispatchEvent(gesture("gesturestart", 1));
     scroll().dispatchEvent(gesture("gesturechange", 1.1));
 
-    expect(calls.openClip).toHaveBeenCalledWith(9);
-    expect(calls.zoom).not.toHaveBeenCalled();
+    expect(calls.zoom).toHaveBeenCalledWith(1.1);
+    expect(calls.openClip).not.toHaveBeenCalled();
   });
 
   it("keeps the mix pad mounted through immutable track updates during one drag", () => {
@@ -294,7 +284,6 @@ describe("Arrangement semantic timeline zoom", () => {
 
     window.dispatchEvent(pointerEvent("pointermove", 140, 90));
     expect(calls.pan).toHaveBeenLastCalledWith(1, 1);
-    expect(calls.volume).toHaveBeenCalledTimes(2);
     expect(container.querySelector("[aria-label='Mix position for Lead'] > div")).toBe(pad);
     window.dispatchEvent(pointerEvent("pointerup", 140, 90));
   });
@@ -342,5 +331,82 @@ describe("Arrangement track removal", () => {
     chooseMenuItem("Delete group");
     expect(nativeConfirm).not.toHaveBeenCalled();
     expect(view.props.onRemoveTrack).toHaveBeenCalledWith(1);
+  });
+});
+
+describe("Arrangement track rows", () => {
+  const twoTracks = (): Session => ({ bpm: 120, time_signature: [4, 4], tracks: [
+    { id: 1, name: "Lead", instrument: "sine(@pitch)", clips: [] },
+    { id: 2, name: "Bass", instrument: "saw(@pitch)", clips: [] },
+  ] });
+
+  it("keeps a track visible right after it is muted while muted tracks are hidden", () => {
+    const view = renderArrangement(64, twoTracks(), undefined, { hideMutedTracks: true });
+    view.setSession((current) => ({ ...current, tracks: current.tracks.map((t) => t.id === 1 ? { ...t, muted: true } : t) }));
+    expect(view.container.querySelector("[data-track-id='1']")).not.toBeNull();
+
+    // Doing something else hides it.
+    view.container.querySelector<HTMLElement>("[data-track-lane='2']")!.dispatchEvent(pointerEvent("pointerdown", 400, 120));
+    expect(view.container.querySelector("[data-track-id='1']")).toBeNull();
+  });
+
+  it("still hides a track that was muted before muted tracks were hidden", () => {
+    const session = twoTracks();
+    session.tracks[0]!.muted = true;
+    const view = renderArrangement(64, session, undefined, { hideMutedTracks: true });
+    expect(view.container.querySelector("[data-track-id='1']")).toBeNull();
+  });
+
+  it("solos a group alone on Alt-click, like a track", async () => {
+    const view = renderArrangement(64, { bpm: 120, time_signature: [4, 4], tracks: [
+      { id: 1, name: "Drums", is_group: true, instrument: "", clips: [] },
+      { id: 2, name: "Kick", group_id: 1, instrument: "sine(@pitch)", clips: [] },
+    ] });
+    await fireEvent.click(view.getByRole("button", { name: "Solo group Drums" }), { altKey: true });
+    expect(view.props.onToggleSolo).toHaveBeenCalledWith(1, true);
+  });
+
+  it("resizes the lane with its header while the track's edge is dragged", () => {
+    const view = renderArrangement(64, twoTracks());
+    const handle = view.container.querySelector<HTMLElement>("[data-track-id='1'] [title='drag to resize this track']")!;
+    Object.assign(handle, { setPointerCapture: vi.fn(), hasPointerCapture: () => true, releasePointerCapture: vi.fn() });
+    handle.dispatchEvent(pointerEvent("pointerdown", 100, 88));
+    handle.dispatchEvent(pointerEvent("pointermove", 100, 128));
+    const header = view.container.querySelector<HTMLElement>("[data-track-id='1']")!;
+    const lane = view.container.querySelector<HTMLElement>("[data-track-lane='1']")!;
+    expect(header.style.height).toBe("128px");
+    expect(lane.style.height).toBe("128px");
+    handle.dispatchEvent(pointerEvent("pointerup", 100, 128));
+    expect(view.props.onResizeTrack).toHaveBeenCalledWith(1, 128);
+  });
+
+  it("draws the playhead and the loop band over the whole song height, not one screen", () => {
+    const view = renderArrangement(64, twoTracks(), undefined, { loopRegion: [0, 4], loopEnabled: true });
+    const content = view.scroll().querySelector<HTMLElement>("[data-arrangement-content]")!;
+    expect(content.classList.contains("relative")).toBe(true);
+    const overlay = view.container.querySelector<HTMLElement>("[data-playhead-overlay]")!;
+    expect(overlay.parentElement).toBe(content);
+    expect(overlay.querySelector("[data-playhead-line]")).not.toBeNull();
+    expect(view.container.querySelector("[data-loop-band]")?.parentElement).toBe(content);
+  });
+
+  it("previews a group resize on every selected clip", () => {
+    const session: Session = { bpm: 120, time_signature: [4, 4], tracks: [
+      { id: 1, name: "Lead", instrument: "sine(@pitch)", clips: [
+        { id: 9, start_bars: 0, length_bars: 2, notes: [] },
+        { id: 10, start_bars: 4, length_bars: 1, notes: [] },
+      ] },
+    ] };
+    // 64px a beat, 256px a bar.
+    const view = renderArrangement(64, session, undefined, { selectedClipIds: new Set([9, 10]) });
+    const clip = (id: number) => view.container.querySelector<HTMLElement>(`[data-clip-id='${id}']`)!;
+    const handle = clip(9).querySelectorAll<HTMLElement>(".cursor-ew-resize")[1]!;
+    Object.defineProperty(handle, "setPointerCapture", { value: vi.fn() });
+    handle.dispatchEvent(pointerEvent("pointerdown", 0, 50));
+    handle.dispatchEvent(pointerEvent("pointermove", 256, 50));
+    expect(clip(9).style.width).toBe("768px");
+    expect(clip(10).style.width).toBe("512px");
+    handle.dispatchEvent(pointerEvent("pointerup", 256, 50));
+    expect(clip(10).style.width).toBe("256px");
   });
 });

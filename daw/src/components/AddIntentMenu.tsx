@@ -115,7 +115,7 @@ export default function AddIntentMenu(props: Props): JSX.Element {
                 <span class="flex-1 text-xs font-medium text-(--color-text)">
                   {choice.label}
                 </span>
-                <span class="text-[9px] text-(--color-text-muted)">
+                <span class="text-[10px] text-(--color-text-muted)">
                   {choice.detail}
                 </span>
               </button>

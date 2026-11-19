@@ -1,13 +1,17 @@
 import { For, Show, createMemo, createSignal, type JSX } from "solid-js";
 import type { Clip as ClipModel, WavPeaks } from "../types";
-import { MIN_CLIP_BARS, snapToGrid } from "../snap";
-import { isCopyDrag, isMacPlatform, resizedClipLength } from "../clipDrag";
+import { MIN_CLIP_BARS } from "../snap";
+import { isCopyDrag, isMacPlatform, resizedClipLength, trimmedClipStart } from "../clipDrag";
+import { PRESET_NAME_MIME } from "../presets";
 import { identifyChord } from "../chords";
 import { sliceWindow } from "../waveform";
 import UiIcon from "./UiIcon";
 import { formatBars, formatBeats, formatGainDb, formatSemitones } from "../units";
 
 const RESIZE_HANDLE_PX = 6;
+/** Narrower clips hide the hover toolbar. The right-click menu has the same
+ *  actions. */
+const TOOLBAR_MIN_WIDTH_PX = 112;
 
 interface Props {
   clip: ClipModel;
@@ -38,6 +42,19 @@ interface Props {
   /** Longest length (bars) a right-edge resize may reach: for an audio clip,
    *  what remains of its source. Absent means no limit. */
   maxLengthBars?: number;
+  /** Earliest start (bars) a left-edge trim may reach: for an audio clip, the
+   *  start of its source. Absent means bar 0. */
+  minStartBars?: number;
+  /** Length change (bars) of a group resize another selected clip is
+   *  dragging, or `null` when none is live. The clip previews it. */
+  groupResizeDeltaBars?: number | null;
+  /** Reports the length change of a live right-edge resize, `null` when it
+   *  ends, so the other selected clips can preview it. */
+  onResizePreview?: (deltaBars: number | null) => void;
+  /** Open one undo step when a resize starts and close it when it ends, so
+   *  the gesture undoes as one step. */
+  onOpenUndoStep?: () => void;
+  onCloseUndoStep?: () => void;
   /** Click. `additive` (shift-click) toggles this clip in/out of the
    *  selection without starting a drag. */
   onSelect?: (additive: boolean) => void;
@@ -66,7 +83,7 @@ interface Props {
    *  resize confirmation. */
   onDropPattern?: (clipId: number, patternJson: string) => void;
   /** Assign a dropped shared/global sound directly to this placement. */
-  onDropInstrument?: (instrument: { id?: number; expression: string }) => void;
+  onDropInstrument?: (instrument: { expression: string; name?: string }) => void;
   /** When true, the playhead is currently inside this clip's bar range — the
    *  clip glows with an accent ring so the user can see which clip is
    *  actually sounding right now. Cosmetic. */
@@ -111,14 +128,20 @@ export default function Clip(props: Props): JSX.Element {
   const displayStartBars = () => {
     const ld = leftDeltaBars();
     if (ld === null) return props.clip.start_bars;
-    const raw = props.clip.start_bars + ld;
-    const wanted = altHeld ? raw : snapToGrid(raw, props.snapBars);
-    return Math.max(0, Math.min(rightEdgeBars() - MIN_CLIP_BARS, wanted));
+    return trimmedClipStart({
+      rawStartBars: props.clip.start_bars + ld,
+      endBars: rightEdgeBars(),
+      snapBars: props.snapBars,
+      free: altHeld,
+      minStartBars: props.minStartBars,
+    });
   };
   const displayLengthBars = () => {
     const rd = resizeDeltaBars();
     if (rd !== null) return resizedLength(rd);
     if (leftDeltaBars() !== null) return rightEdgeBars() - displayStartBars();
+    const group = props.groupResizeDeltaBars;
+    if (group != null) return Math.max(MIN_CLIP_BARS, props.clip.length_bars + group);
     return props.clip.length_bars;
   };
   /** The length a right-edge drag of `deltaBars` gives. Preview and commit
@@ -132,6 +155,10 @@ export default function Clip(props: Props): JSX.Element {
   });
   const baseLeftPx = () => displayStartBars() * props.beatsPerBar * props.pixelsPerBeat;
   const widthPx = () => displayLengthBars() * props.beatsPerBar * props.pixelsPerBeat;
+  // Each edge handle takes at most a third of the clip, so a narrow clip keeps
+  // its middle free to grab for a move.
+  const handlePx = () => Math.min(RESIZE_HANDLE_PX, widthPx() / 3);
+  const showToolbar = () => widthPx() >= TOOLBAR_MIN_WIDTH_PX;
   // Selected clips follow the arrangement's live drag delta.
   const moveOffsetPx = () =>
     props.selected && props.dragDeltaBars != null
@@ -263,6 +290,7 @@ export default function Clip(props: Props): JSX.Element {
     if (props.locked) return; // no resize on locked tracks
     e.preventDefault();
     props.onSelect?.(false);
+    props.onOpenUndoStep?.();
     pointerStartX = e.clientX;
     setDragState({ kind: "resize" });
     setResizeDeltaBars(0);
@@ -275,6 +303,7 @@ export default function Clip(props: Props): JSX.Element {
     if (props.locked) return;
     e.preventDefault();
     props.onSelect?.(false);
+    props.onOpenUndoStep?.();
     pointerStartX = e.clientX;
     setDragState({ kind: "resizeLeft", originStart: props.clip.start_bars });
     setLeftDeltaBars(0);
@@ -292,6 +321,7 @@ export default function Clip(props: Props): JSX.Element {
       setLeftDeltaBars(dxBars);
     } else {
       setResizeDeltaBars(dxBars);
+      if (!props.clip.audio) props.onResizePreview?.(resizedLength(dxBars) - props.clip.length_bars);
     }
   }
 
@@ -304,9 +334,10 @@ export default function Clip(props: Props): JSX.Element {
     const d = dragState();
     if (!d) return;
     setDragState(null);
-    if (d.kind === "move") props.onMoveEnd?.();
-    else if (d.kind === "resizeLeft") setLeftDeltaBars(null);
-    else setResizeDeltaBars(null);
+    if (d.kind === "move") { props.onMoveEnd?.(); return; }
+    if (d.kind === "resizeLeft") setLeftDeltaBars(null);
+    else { setResizeDeltaBars(null); props.onResizePreview?.(null); }
+    props.onCloseUndoStep?.();
   }
 
   function onPointerUp() {
@@ -321,12 +352,15 @@ export default function Clip(props: Props): JSX.Element {
       if (Math.abs(finalStart - props.clip.start_bars) > 1e-9) {
         props.onResizeLeft?.(props.clip.id, finalStart);
       }
+      props.onCloseUndoStep?.();
     } else {
       const finalLen = resizedLength(resizeDeltaBars() ?? 0);
       setResizeDeltaBars(null);
+      props.onResizePreview?.(null);
       if (Math.abs(finalLen - props.clip.length_bars) > 1e-9) {
         props.onResize?.(props.clip.id, finalLen);
       }
+      props.onCloseUndoStep?.();
     }
   }
 
@@ -350,7 +384,7 @@ export default function Clip(props: Props): JSX.Element {
           !!props.selected,
         "ring-1 ring-(--color-accent-bright)/70":
           !!props.live && !props.selected,
-        "ring-1 ring-inset ring-[#66d9b4]/70":
+        "ring-1 ring-inset ring-(--color-sound)/70":
           !!props.phraseSibling && !props.selected && !props.live,
         "opacity-65": !!props.clip.muted,
       }}
@@ -403,11 +437,10 @@ export default function Clip(props: Props): JSX.Element {
         if (props.locked) return;
         const expression = e.dataTransfer?.getData("application/x-lovelace-instrument");
         if (!expression || !props.onDropInstrument) return;
-        const rawId = e.dataTransfer?.getData("application/x-lovelace-instrument-id");
-        const id = rawId !== "" && Number.isFinite(Number(rawId)) ? Number(rawId) : undefined;
+        const name = e.dataTransfer?.getData(PRESET_NAME_MIME) || undefined;
         e.preventDefault();
         e.stopPropagation();
-        props.onDropInstrument({ id, expression });
+        props.onDropInstrument({ expression, name });
       }}
       title={(() => {
         // Hover tooltip — show the clip's content summary alongside the
@@ -425,6 +458,12 @@ export default function Clip(props: Props): JSX.Element {
           const fmt = (p: number) => `${NAMES[p % 12]}${Math.floor(p / 12) - 1}`;
           return `${n} note${n === 1 ? "" : "s"} · ${fmt(lo)}–${fmt(hi)}`;
         })();
+        if (props.locked) {
+          const lock = props.clip.locked
+            ? "Clip locked. Unlock it from the right-click menu to move or resize it."
+            : "Track locked. Unlock it from the track menu to move or resize its clips.";
+          return `${summary}\n${lock}\nshift-click to multi-select · double-click to edit notes`;
+        }
         const copyKey = isMacPlatform() ? "⌘" : "Ctrl";
         const base = `drag to move · Alt-drag to move without snapping · ${copyKey}-drag to copy · shift-click to multi-select · drag either edge to resize · double-click to edit notes`;
         return `${summary}\n${base}`;
@@ -451,33 +490,34 @@ export default function Clip(props: Props): JSX.Element {
       </Show>
       <Show when={widthPx() >= 64}>
         <span
-          class={`absolute bottom-1 right-2 text-[9px] font-mono leading-none text-white/35 tabular pointer-events-none select-none ${controlsClass()}`}
+          class={`absolute bottom-1 right-2 text-[10px] font-mono leading-none text-(--color-text-muted) tabular pointer-events-none select-none ${controlsClass()}`}
           title="Clip length"
         >
           {formatBars(displayLengthBars())}
         </span>
       </Show>
-      <div class="absolute top-1.5 left-2.5 right-2 flex items-center gap-1.5 text-[10px] font-medium text-white/65 pointer-events-none group-hover/clip:pr-17 group-focus-within/clip:pr-17">
-        <Show when={props.clip.audio || hasWaveform()}><UiIcon name="sound" size={11} /></Show>
+      <div class="absolute top-1.5 left-2.5 right-2 flex items-center gap-1.5 text-[10px] font-medium text-(--color-text-dim) pointer-events-none"
+        classList={{ "group-hover/clip:pr-17 group-focus-within/clip:pr-17": showToolbar() }}>
+        <Show when={props.clip.audio || hasWaveform()}><UiIcon name="audio" size={11} /></Show>
         <span class="truncate">{empty() && !props.clip.name ? "" : label()}</span>
         <Show when={props.clip.loop}>
           <span class="flex shrink-0 items-center gap-0.5" title={loopLengthLabel() ? `Loops every ${loopLengthLabel()}` : "Loops"}>
-            <UiIcon name="loop" size={10} />
+            <UiIcon name="tile" size={10} />
             <Show when={loopLengthLabel()}>{(text) => <span class="tabular">{text()}</span>}</Show>
           </span>
         </Show>
         <Show when={props.clip.muted}><UiIcon name="mute" size={10} /></Show>
         <Show when={(props.clip.transpose ?? 0) !== 0}>
           <span
-            class="shrink-0 px-1 rounded bg-black/30 text-[9px] tabular leading-tight"
+            class="shrink-0 px-1 rounded bg-(--color-badge) text-[10px] tabular leading-tight"
             title={`Clip transposed ${props.clip.transpose} semitone${Math.abs(props.clip.transpose ?? 0) === 1 ? "" : "s"}`}
           >
             {formatSemitones(props.clip.transpose ?? 0)}
           </span>
         </Show>
-        <Show when={(props.clip.gain ?? 1) < 1}>
+        <Show when={Math.abs((props.clip.gain ?? 1) - 1) > 1e-6}>
           <span
-            class="shrink-0 px-1 rounded bg-black/30 text-[9px] tabular leading-tight"
+            class="shrink-0 px-1 rounded bg-(--color-badge) text-[10px] tabular leading-tight"
             title="Clip volume"
           >
             {formatGainDb(props.clip.gain ?? 1)}
@@ -485,51 +525,58 @@ export default function Clip(props: Props): JSX.Element {
         </Show>
         <Show when={props.clip.comment && props.clip.comment.length > 0}>
           <span
-            class="shrink-0 px-1 rounded bg-black/30 text-[9px] leading-tight"
+            class="shrink-0 px-1 rounded bg-(--color-badge) leading-tight"
+            role="img"
+            aria-label="Clip comment"
             title={`Clip comment:\n${props.clip.comment}`}
           >
-            •
+            <UiIcon name="comment" size={10} />
           </span>
         </Show>
-        <Show when={props.clip.locked}>
+        <Show when={props.locked}>
           <span
-            class="shrink-0 px-1 rounded bg-black/30 text-[9px] leading-tight"
-            title="clip is locked — can't be moved / resized (unlock via right-click)"
+            class="shrink-0 px-1 rounded bg-(--color-badge) leading-tight"
+            role="img"
+            aria-label={props.clip.locked ? "Clip locked" : "Track locked"}
+            title={props.clip.locked
+              ? "Clip locked. It can't be moved or resized. Unlock it from the right-click menu."
+              : "Track locked. Its clips can't be moved or resized. Unlock it from the track menu."}
           >
-            <svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true"><path d="M4 7V5a4 4 0 0 1 8 0v2M3 7h10v7H3Z" /></svg>
+            <UiIcon name="lock" size={10} />
           </span>
         </Show>
         <Show when={props.clip.pattern_id != null}>
           <span
-            class="shrink-0 rounded bg-black/30 px-1 text-[9px] leading-tight"
+            class="min-w-0 shrink-[999] truncate rounded bg-(--color-badge) px-1 text-[10px] leading-tight"
             title={`Shared notes${props.phraseUseCount && props.phraseUseCount > 1 ? ` in ${props.phraseUseCount} clips` : ""}. Editing the notes changes every clip that shares them. Make variation gives this clip its own notes.`}
           >
             Shared notes{props.phraseUseCount && props.phraseUseCount > 1 ? ` · ${props.phraseUseCount}` : ""}
           </span>
         </Show>
       </div>
+      <Show when={showToolbar()}>
       <div
         class={`absolute top-0.5 right-2 z-10 flex items-center gap-0.5 rounded-md bg-(--color-panel)/95 p-0.5 ${controlsClass()}`}
         onPointerDown={(e) => e.stopPropagation()}
         onDblClick={(e) => e.stopPropagation()}
       >
         <Show when={props.onOpen && !empty()}>
-          <button class="flex size-5 items-center justify-center rounded text-white/50 hover:bg-white/10 hover:text-white focus-visible:outline-1 focus-visible:outline-white" title={props.clip.audio ? "Edit audio clip" : "Edit notes"} aria-label={props.clip.audio ? "Edit audio clip" : "Edit notes"}
-            onClick={(e) => { e.stopPropagation(); props.onOpen?.(); }}><UiIcon name={props.clip.audio ? "sound" : "notes"} size={12} /></button>
+          <button class="flex size-5 items-center justify-center rounded text-(--color-text-dim) hover:bg-(--color-hover) hover:text-(--color-text) focus-visible:outline-1 focus-visible:outline-(--color-accent-bright)" title={props.clip.audio ? "Edit audio clip" : "Edit notes"} aria-label={props.clip.audio ? "Edit audio clip" : "Edit notes"}
+            onClick={(e) => { e.stopPropagation(); props.onOpen?.(); }}><UiIcon name={props.clip.audio ? "audio" : "notes"} size={12} /></button>
         </Show>
         <Show when={props.onToggleLoop}>
           <button class="toggle flex size-5 items-center justify-center rounded"
             aria-label={props.clip.loop ? "Stop clip looping" : "Loop clip"} aria-pressed={!!props.clip.loop}
             title={props.clip.loop ? "Stop clip looping" : "Loop clip"}
-            onClick={(e) => { e.stopPropagation(); props.onToggleLoop?.(); }}><UiIcon name="loop" size={12} /></button>
+            onClick={(e) => { e.stopPropagation(); props.onToggleLoop?.(); }}><UiIcon name="tile" size={12} /></button>
         </Show>
         <Show when={props.clip.pattern_id != null && props.onMakeUnique}>
           <button
-            class="flex size-5 items-center justify-center rounded text-white/50 hover:bg-white/10 hover:text-white focus-visible:outline-1 focus-visible:outline-white"
+            class="flex size-5 items-center justify-center rounded text-(--color-text-dim) hover:bg-(--color-hover) hover:text-(--color-text) focus-visible:outline-1 focus-visible:outline-(--color-accent-bright)"
             aria-label="Make variation"
             title="Make variation. Gives this clip its own copy of the notes."
             onClick={(e) => { e.stopPropagation(); props.onMakeUnique?.(); }}
-          ><UiIcon name="duplicate" size={12} /></button>
+          ><UiIcon name="branch" size={12} /></button>
         </Show>
         <Show when={props.onToggleMute}>
           <button class="toggle flex size-5 items-center justify-center rounded"
@@ -538,8 +585,9 @@ export default function Clip(props: Props): JSX.Element {
             onClick={(e) => { e.stopPropagation(); props.onToggleMute?.(); }}><UiIcon name={props.clip.muted ? "mute" : "volume"} size={12} /></button>
         </Show>
       </div>
+      </Show>
       <Show when={empty() && props.onOpen}>
-        <button class="absolute left-1/2 top-1/2 z-10 flex size-7 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-dashed border-white/20 text-white/35 hover:border-white/50 hover:text-white focus-visible:outline-2 focus-visible:outline-white"
+        <button class="absolute left-1/2 top-1/2 z-10 flex size-7 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-dashed border-(--color-border-strong) text-(--color-text-muted) hover:border-(--color-text-dim) hover:text-(--color-text) focus-visible:outline-2 focus-visible:outline-(--color-accent-bright)"
           aria-label="Add notes to clip" title="Add notes"
           onPointerDown={(e) => e.stopPropagation()}
           onDblClick={(e) => e.stopPropagation()}
@@ -652,8 +700,8 @@ export default function Clip(props: Props): JSX.Element {
           from the start; right edge changes the length. */}
       <Show when={!props.locked}>
         <div
-          class="absolute top-0 bottom-0 left-0 cursor-ew-resize hover:bg-white/10"
-          style={{ width: `${RESIZE_HANDLE_PX}px` }}
+          class="absolute top-0 bottom-0 left-0 cursor-ew-resize hover:bg-(--color-hover)"
+          style={{ width: `${handlePx()}px` }}
           onPointerDown={onLeftResizePointerDown}
           onPointerMove={onPointerMove}
           onPointerUp={onPointerUp}
@@ -661,8 +709,8 @@ export default function Clip(props: Props): JSX.Element {
           title="drag to trim / extend from the left"
         />
         <div
-          class="absolute top-0 bottom-0 right-0 cursor-ew-resize hover:bg-white/10"
-          style={{ width: `${RESIZE_HANDLE_PX}px` }}
+          class="absolute top-0 bottom-0 right-0 cursor-ew-resize hover:bg-(--color-hover)"
+          style={{ width: `${handlePx()}px` }}
           onPointerDown={onResizePointerDown}
           onPointerMove={onPointerMove}
           onPointerUp={onPointerUp}

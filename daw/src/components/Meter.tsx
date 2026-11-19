@@ -19,6 +19,15 @@ const CLIP_LEVEL = 0.999;
 /** The bottom of the meters' dB range, for `aria-valuenow`. */
 const METER_FLOOR_DB = -60;
 
+/** Fill of a horizontal level meter: green, yellow near full scale, red at the end. */
+export const METER_FILL_HORIZONTAL =
+  "linear-gradient(to right, var(--color-meter-safe) 0%, var(--color-meter-safe) 58%, var(--color-meter-hot) 78%, var(--color-meter-clip) 96%)";
+/** Fill of a vertical level meter, from the bottom up. */
+const METER_FILL_VERTICAL =
+  "linear-gradient(to top, var(--color-meter-safe), var(--color-meter-safe) 70%, var(--color-meter-hot) 92%, var(--color-meter-clip))";
+/** Fill of a meter that is clipping. */
+export const METER_FILL_CLIPPING = "var(--color-meter-clip)";
+
 /**
  * Map a linear peak to a 0..1 bar position. `sqrt` gives a little more
  * resolution at quiet levels than a straight linear scale without going to a
@@ -41,11 +50,11 @@ export default function Meter(props: Props): JSX.Element {
 
   const Bar = (p: { channel: "L" | "R"; level: number }) => (
     <div class="flex items-center gap-0.5">
-      <span class="text-[7px] font-mono leading-none text-(--color-text-muted)" aria-hidden="true">
+      <span class="text-[10px] font-mono leading-none text-(--color-text-muted)" aria-hidden="true">
         {p.channel}
       </span>
       <div
-        class="relative h-1.5 rounded-sm overflow-hidden bg-black/45"
+        class="relative h-1.5 rounded-sm overflow-hidden bg-(--color-meter-track)"
         style={{ width: `${width()}px` }}
         role="meter"
         aria-label={p.channel}
@@ -58,8 +67,7 @@ export default function Meter(props: Props): JSX.Element {
           class="absolute inset-y-0 left-0"
           style={{
             width: `${barPos(p.level) * 100}%`,
-            background:
-              "linear-gradient(to right, #4ade80 0%, #4ade80 58%, #f0d061 78%, #ef4444 96%)",
+            background: METER_FILL_HORIZONTAL,
             transition: "width 70ms linear",
           }}
         />
@@ -80,7 +88,7 @@ export default function Meter(props: Props): JSX.Element {
       </div>
       <Show when={props.showPeak ?? true}>
         <span
-          class="w-[7.5ch] text-right text-[9px] font-mono tabular leading-none text-(--color-text-muted)"
+          class="w-[7.5ch] text-right text-[10px] font-mono tabular leading-none text-(--color-text-muted)"
           title="Master peak level"
         >
           {formatGainDb(peak())}
@@ -111,16 +119,14 @@ export function MeterBarV(props: { level: number; class?: string }): JSX.Element
   const danger = () => props.level > 0.98;
   return (
     <div
-      class={`relative w-1.5 h-full rounded-full overflow-hidden bg-black/45 shrink-0 ${props.class ?? ""}`}
+      class={`relative w-1.5 h-full rounded-full overflow-hidden bg-(--color-meter-track) shrink-0 ${props.class ?? ""}`}
       title={`Peak ${formatGainDb(props.level)}`}
     >
       <div
         class="absolute left-0 right-0 bottom-0 rounded-full pointer-events-none"
         style={{
           height: `${pos() * 100}%`,
-          background: danger()
-            ? "#ef4444"
-            : "linear-gradient(to top, #4ade80, #65d989 70%, #f0d061 92%, #ef4444)",
+          background: danger() ? METER_FILL_CLIPPING : METER_FILL_VERTICAL,
           transition: "height 80ms linear",
         }}
       />

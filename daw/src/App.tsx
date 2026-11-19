@@ -20,7 +20,7 @@ import { recordIntoCurve, type RecSample } from "./automationRecord";
 import { createTrackMeters } from "./trackMeters";
 import { createSongNavigation } from "./createSongNavigation";
 import { presentationForSongOpen, songSwitchBlockedMessage, workspaceEscapeAction, workspaceHandlesKey, type ArrangementPresentation } from "./workspaceNavigation";
-import { parseBarPosition } from "./barPosition";
+import { barAt, parseBarPosition } from "./barPosition";
 import { createProjectWorkspace } from "./createProjectWorkspace";
 import { commitSongSession, createSong, renameSong, moveSong, projectSongSession, deletePhrase, removeLooseCard, deleteSong,
   duplicateSong, deleteInstrument, duplicateInstrument } from "./projectDocument";
@@ -36,7 +36,7 @@ import { DEFAULT_SNAP_BARS, MIN_CLIP_BARS, snapToGrid } from "./snap";
 import { addUserEffectChain, effectDef, loadUserEffectChains, removeUserEffectChain } from "./effects";
 import type { UserEffectChain } from "./effects";
 import { addUserPreset, INSTRUMENT_PRESETS, loadFavorites, loadUserPresets, removeUserPreset, toggleFavorite } from "./presets";
-import { addUserPattern, loadUserPatterns, removeUserPattern, renameUserPattern } from "./patterns";
+import { addUserPattern, loadUserPatterns, patternNameTaken, removeUserPattern, renameUserPattern } from "./patterns";
 import { loadPlugins } from "./plugins";
 import type { UserPattern } from "./patterns";
 import type { InstrumentPreset } from "./presets";
@@ -125,8 +125,8 @@ import {
   nudgeSampleTranspose,
   setSampleStretch,
 } from "./warp";
-import { audioClipMaxBars, trimAudioLeft, trimAudioRight } from "./audioTrim";
-import { clipLaneMoves, clipMoveCommits, laneAtY, readLaneBoxes, resizeNoteClipsRight, type LaneMove } from "./clipDrag";
+import { audioClipMaxBars, audioClipMinStartBars, trimAudioLeft, trimAudioRight } from "./audioTrim";
+import { clipLaneMoves, clipMoveCommits, clipMoveMagnets, laneAtY, nudgeLaneMoves, readLaneBoxes, resizeNoteClipsRight, type LaneMove } from "./clipDrag";
 import { cropClipNotesToSpan, fitClipLengthToNotes, trimClipLeadingSilence } from "./clipNoteEdits";
 import {
   addEmptyClip,
@@ -312,7 +312,7 @@ export default function App() {
     getBounds: () => ({ min: 180, max: (phraseWorkspaceEl?.clientHeight ?? window.innerHeight) - 180 }),
   });
   onCleanup(splitResize.dispose);
-  let dropInstrumentOnCanvas: ((expression: string, x: number, y: number) => boolean) | null = null;
+  let dropInstrumentOnCanvas: ((expression: string, x: number, y: number, name?: string) => boolean) | null = null;
   let canvasCreationPosition: (() => { x: number; y: number }) | null = null;
   let phraseEditorEl: HTMLDivElement | undefined;
   let phraseOrigin: { left: number; top: number; width: number; height: number } | undefined;
@@ -1227,6 +1227,12 @@ export default function App() {
     const clip = s?.tracks.flatMap((t) => t.clips).find((c) => c.id === clipId);
     if (!s || !clip?.audio) return undefined;
     return audioClipMaxBars(clip.audio, clipDurationFor(clipId), secondsPerBar(s));
+  }
+  function clipMinStartBarsFor(clipId: number): number | undefined {
+    const s = session();
+    const clip = s?.tracks.flatMap((t) => t.clips).find((c) => c.id === clipId);
+    if (!s || !clip?.audio) return undefined;
+    return audioClipMinStartBars(clip.audio, clip.start_bars, secondsPerBar(s));
   }
   /** `clipSampleWindow` by clip id — resolves the clip from the live session. */
   function clipWindowFor(clipId: number): { start: number; end: number } | undefined {
@@ -3402,10 +3408,12 @@ export default function App() {
     const suggested = c.name && c.name.length > 0 ? c.name : "Untitled phrase";
     const songId = workspace.activeSongId();
     const name = await enterText({ title: "Save as phrase", label: "Name", value: suggested,
-      validate: (value) => value.trim() ? null : "Enter a name.", submitLabel: "Save" });
+      validate: (value) => value.trim() ? patternNameTaken(userPatterns(), value) : "Enter a name.", submitLabel: "Save" });
     if (workspace.activeSongId() !== songId) return;
     if (name == null || name.trim() === "") return;
-    setUserPatterns(addUserPattern(name, c.notes, c.length_bars));
+    const result = addUserPattern(name, c.notes, c.length_bars);
+    if ("error" in result) { showToast(result.error, "warn"); return; }
+    setUserPatterns(result.patterns);
   }
 
   /** Replace every selected clip's notes with the given pattern's notes (the
@@ -6251,13 +6259,13 @@ export default function App() {
     });
   }
 
-  function dropSoundInSong(instrument: { id?: number; expression?: string }, songId: number, trackId?: number, startBars = 0, y?: number) {
+  function dropSoundInSong(instrument: { id?: number; expression?: string; name?: string }, songId: number, trackId?: number, startBars = 0, y?: number) {
     let placement: { trackId: number; clipId: number } | undefined;
     workspace.editProject((project) => {
       const target = projectSongSession(project, songId);
       if (!target) return project;
       const sound = instrument.id != null ? { session: target, instrumentId: instrument.id }
-        : instrument.expression ? createOrReuseInstrument(target, instrumentInput(instrument.expression)) : null;
+        : instrument.expression ? createOrReuseInstrument(target, instrumentInput(instrument.expression, instrument.name)) : null;
       if (!sound || !sound.session.instruments?.some((item) => item.id === sound.instrumentId)) return project;
       const phrase = createPhrase(sound.session, { instrumentId: sound.instrumentId, canvasPosition: { x: 52, y: Math.max(20, ...(sound.session.patterns ?? []).map((phrase) => (phrase.canvas_position?.y ?? 0) + 150)) } });
       const placed = placePhrase(phrase.session, phrase.phraseId, { trackId, startBars });
@@ -6271,14 +6279,14 @@ export default function App() {
     return placement;
   }
 
-  function assignExpressionToPhrase(phraseId: number, expression: string) {
+  function assignExpressionToPhrase(phraseId: number, expression: string, name?: string) {
     mutateWorkspace((current) => {
-      const sound = createOrReuseInstrument(current, instrumentInput(expression));
+      const sound = createOrReuseInstrument(current, instrumentInput(expression, name));
       return assignPhraseInstrument(sound.session, phraseId, sound.instrumentId).session;
     });
   }
 
-  async function assignInstrumentToPlacement(instrument: number | string, clipId: number) {
+  async function assignInstrumentToPlacement(instrument: number | string, clipId: number, name?: string) {
     const current = session();
     const track = current?.tracks.find((track) => track.clips.some((clip) => clip.id === clipId));
     const clip = track?.clips.find((clip) => clip.id === clipId);
@@ -6297,7 +6305,7 @@ export default function App() {
     }
     let effectivePhraseId: number | undefined;
     mutateWorkspace((current) => {
-      const sound = typeof instrument === "string" ? createOrReuseInstrument(current, instrumentInput(instrument))
+      const sound = typeof instrument === "string" ? createOrReuseInstrument(current, instrumentInput(instrument, name))
         : { session: current, instrumentId: instrument };
       const result = assignPlacementSound(sound.session, clipId, sound.instrumentId, scope);
       effectivePhraseId = result?.phraseId;
@@ -6308,14 +6316,14 @@ export default function App() {
     setSelectedPhraseId(effectivePhraseId);
   }
 
-  function placeInstrumentInSong(instrument: number | string, trackId?: number, startBars = 0) {
+  function placeInstrumentInSong(instrument: number | string, trackId?: number, startBars = 0, name?: string) {
     if (trackId != null) {
       const track = session()?.tracks.find((track) => track.id === trackId);
       if (!track || track.locked || track.is_group) return;
     }
     let clipId: number | undefined;
     mutateWorkspace((current) => {
-      const sound = typeof instrument === "string" ? createOrReuseInstrument(current, instrumentInput(instrument))
+      const sound = typeof instrument === "string" ? createOrReuseInstrument(current, instrumentInput(instrument, name))
         : { session: current, instrumentId: instrument };
       if (!sound.session.instruments?.some((item) => item.id === sound.instrumentId)) return current;
       const phrase = createPhrase(sound.session, { instrumentId: sound.instrumentId, canvasPosition: { x: 52, y: Math.max(20, ...(sound.session.patterns ?? []).map((phrase) => (phrase.canvas_position?.y ?? 0) + 150)) } });
@@ -6327,7 +6335,9 @@ export default function App() {
     if (clipId != null) { selectClips([clipId]); openSong(); }
   }
 
-  function dropInstrumentAt(instrument: number | string, x: number, y: number): boolean {
+  /** Drop a shared sound (by id) or a library preset (by expression, with its
+   *  `name`) at a point on screen. */
+  function dropInstrumentAt(instrument: number | string, x: number, y: number, name?: string): boolean {
     const hit = document.elementFromPoint(x, y);
     const song = hit?.closest<HTMLElement>("[data-song-drop]");
     if (song) {
@@ -6335,39 +6345,21 @@ export default function App() {
       if (!targetSong) return false;
       const content = song.querySelector<HTMLElement>("[data-song-miniature]");
       const placement = content && songRegionDropAtPoint(content.getBoundingClientRect(), targetSong, x, y);
-      dropSoundInSong(typeof instrument === "number" ? { id: instrument } : { expression: instrument }, targetSong.id, undefined, placement ? placement.startBars : 0, placement?.y);
+      dropSoundInSong(typeof instrument === "number" ? { id: instrument } : { expression: instrument, name }, targetSong.id, undefined, placement ? placement.startBars : 0, placement?.y);
       return true;
     }
     const clip = hit?.closest<HTMLElement>("[data-clip-id]");
-    if (clip) { assignInstrumentToPlacement(instrument, Number(clip.dataset.clipId)); return true; }
+    if (clip) { void assignInstrumentToPlacement(instrument, Number(clip.dataset.clipId), name); return true; }
     const lane = hit?.closest<HTMLElement>("[data-track-lane]");
     const empty = hit?.closest<HTMLElement>("[data-arrangement-empty]");
     const target = lane ?? empty;
     if (target) {
       const rect = target.getBoundingClientRect();
       placeInstrumentInSong(instrument, lane ? Number(lane.dataset.trackLane) : undefined,
-        Math.max(0, snapToGrid((x - rect.left) / pixelsPerBeat() / beatsPerBar(), clipSnapBars())));
+        Math.max(0, snapToGrid((x - rect.left) / pixelsPerBeat() / beatsPerBar(), clipSnapBars())), name);
       return true;
     }
-    return typeof instrument === "string" ? dropInstrumentOnCanvas?.(instrument, x, y) ?? false : false;
-  }
-
-  function placeCanvasPhrase(phraseId: number, trackId?: number, startBars = 0) {
-    const revealPlacement = !showArrangement() || trackId == null;
-    let placedId: number | undefined;
-    mutateWorkspace((current) => {
-      const result = placePhrase(current, phraseId, { trackId, startBars });
-      placedId = result.clipId;
-      if (result.clipId != null) selectClips([result.clipId]);
-      return result.session;
-    });
-    setShowArrangement(true);
-    setEditorTarget(null);
-    requestAnimationFrame(() => {
-      if (placedId == null || !revealPlacement) return;
-      arrangementScrollEl?.querySelector<HTMLElement>(`[data-clip-id="${placedId}"]`)
-        ?.scrollIntoView({ block: "nearest", inline: "nearest" });
-    });
+    return typeof instrument === "string" ? dropInstrumentOnCanvas?.(instrument, x, y, name) ?? false : false;
   }
 
   function duplicateCanvasPhrase(phraseId: number, open = true) {
@@ -6847,26 +6839,19 @@ export default function App() {
     const sel = selectedClipIds();
     const ids = sel.has(anchorClipId) && sel.size > 1 ? sel : new Set<number>([anchorClipId]);
     clipDragOrigins = new Map();
-    const magnets: number[] = [0];
-    const bpb = s.time_signature[0];
     clipDragSourceTracks = new Set();
     s.tracks.forEach((t) => {
       for (const c of t.clips) {
-        if (ids.has(c.id)) {
-          clipDragOrigins!.set(c.id, c.start_bars);
-          clipDragSourceTracks.add(t.id);
-          if (c.id === anchorClipId) {
-            clipDragAnchorLen = c.length_bars;
-            clipDragAnchorTrackId = t.id;
-          }
-        } else {
-          magnets.push(c.start_bars, c.start_bars + c.length_bars);
+        if (!ids.has(c.id)) continue;
+        clipDragOrigins!.set(c.id, c.start_bars);
+        clipDragSourceTracks.add(t.id);
+        if (c.id === anchorClipId) {
+          clipDragAnchorLen = c.length_bars;
+          clipDragAnchorTrackId = t.id;
         }
       }
     });
-    magnets.push(transport.positionBeats(s.bpm) / bpb);
-    for (const m of s.markers ?? []) magnets.push(m.bar);
-    clipDragMagnets = magnets;
+    clipDragMagnets = clipMoveMagnets(s, ids);
     setClipDragDelta(0);
     setClipDragLaneMoves(null);
   }
@@ -6959,42 +6944,48 @@ export default function App() {
     });
   }
 
-  /** Nudge the selected clip(s) by `dBars` along the timeline and/or `dTrack`
-   *  rows (±1). The whole group moves together, clamped so no clip slides past
-   *  bar 0 or off either end of the track list. Consecutive nudges coalesce in
-   *  undo history (one `beginTransaction` per keypress, same dirty-batch). */
-  function handleNudgeClips(dBars: number, dTrack: number) {
+  /** Nudge the selected clip(s) by `dBars` along the timeline and/or `dLanes`
+   *  lanes (±1) in the order the lanes are drawn. The whole group moves
+   *  together, clamped so no clip slides past bar 0 or off the lanes on
+   *  screen. Consecutive nudges coalesce in undo history (one
+   *  `beginTransaction` per keypress, same dirty-batch). */
+  function handleNudgeClips(dBars: number, dLanes: number) {
     const s = session();
     if (!s) return;
     const ids = selectedClipIds();
     if (ids.size === 0) return;
-    const items: Array<{ ti: number; clip: Clip }> = [];
-    s.tracks.forEach((t, ti) => {
-      for (const c of t.clips) if (ids.has(c.id)) items.push({ ti, clip: c });
-    });
+    const items = s.tracks.flatMap((t) => t.clips.filter((c) => ids.has(c.id)).map((clip) => ({ trackId: t.id, clip })));
     if (items.length === 0) return;
     const minStart = Math.min(...items.map((it) => it.clip.start_bars));
     const appliedDBars = Math.max(dBars, -minStart);
-    const minTi = Math.min(...items.map((it) => it.ti));
-    const maxTi = Math.max(...items.map((it) => it.ti));
-    const appliedDTrack = Math.max(-minTi, Math.min(dTrack, s.tracks.length - 1 - maxTi));
-    if (Math.abs(appliedDBars) < 1e-9 && appliedDTrack === 0) return;
+    const canReceive = (trackId: number) => {
+      const track = s.tracks.find((t) => t.id === trackId);
+      return !!track && !track.is_group && clipAddBlockedReason(track) == null;
+    };
+    const laneMoves = dLanes === 0
+      ? new Map<number, LaneMove>()
+      : nudgeLaneMoves(readLaneBoxes(arrangementScrollEl ?? document), new Set(items.map((it) => it.trackId)), dLanes, canReceive);
+    const trackMoved = [...laneMoves].some(([from, move]) => move.trackId !== from);
+    if (Math.abs(appliedDBars) < 1e-9 && !trackMoved) return;
     history.beginTransaction();
     setSession((cur) => {
       if (!cur) return cur;
-      const moved: Array<{ ti: number; clip: Clip }> = [];
-      const tracks = cur.tracks.map((t, ti) => ({
+      const moved: Array<{ trackId: number; clip: Clip }> = [];
+      const tracks = cur.tracks.map((t) => ({
         ...t,
         clips: t.clips.filter((c) => {
           if (!ids.has(c.id)) return true;
           moved.push({
-            ti: ti + appliedDTrack,
+            trackId: laneMoves.get(t.id)?.trackId ?? t.id,
             clip: { ...c, start_bars: Math.max(0, c.start_bars + appliedDBars) },
           });
           return false;
         }),
       }));
-      for (const m of moved) tracks[m.ti] = { ...tracks[m.ti], clips: [...tracks[m.ti].clips, m.clip] };
+      for (const m of moved) {
+        const ti = tracks.findIndex((t) => t.id === m.trackId);
+        tracks[ti] = { ...tracks[ti]!, clips: [...tracks[ti]!.clips, m.clip] };
+      }
       return { ...cur, tracks };
     });
   }
@@ -7674,7 +7665,7 @@ export default function App() {
    *  (when a loop region is set) run a ripple edit over that span. */
   function handleLaneContextMenu(trackId: number, barsRaw: number, e: MouseEvent) {
     const snapped = snapToGrid(barsRaw, clipSnapBars());
-    const bar = Math.max(0, Math.round(barsRaw));
+    const bar = barAt(barsRaw);
     const lr = loopRegionBars();
     const labels = lr ? timeRangeLabels(lr.from, lr.to) : null;
     const blocked = clipAddBlockedReason(session()?.tracks.find((t) => t.id === trackId));
@@ -8017,7 +8008,6 @@ export default function App() {
             tracks={current().tracks}
             selectedTrackIds={selectedTrackIds()}
             selectedClipIds={selectedClipIds()}
-            armedTrackId={armedTrackId()}
             onAddInstrument={handleAddTrack}
             onAddSample={() => void handleAddSampleTrack()}
             onAddDrums={handleAddDrumTrack}
@@ -8027,16 +8017,11 @@ export default function App() {
               setBrowserTargetTrackId(trackId);
               openBrowserSidebar();
             }}
-            onOpenEffects={(trackId) => setEffectRackTrackId(trackId)}
             onOpenMotion={openMotion}
-            onToggleRecordArm={handleToggleRecordArm}
-            onToggleTrackMute={handleToggleMute}
-            onToggleTrackSolo={handleToggleSolo}
+            onSetTracksMuted={(muted) => patchTracks(selectedTrackIds(), () => ({ muted }))}
+            onSetTracksSoloed={(solo) => patchTracks(selectedTrackIds(), () => ({ solo }))}
             onDuplicateTracks={handleDuplicateSelectedTracks}
             onGroupTracks={handleGroupSelectedTracks}
-            onOpenClip={handleOpenClip}
-            onToggleClipMute={handleToggleClipMute}
-            onToggleClipLoop={handleToggleClipLoop}
             onDuplicateClips={handleDuplicateSelectedClips}
             onBeginTrackPropertyEdit={() => history.beginTransaction()}
             onChangeTrackVolume={handleChangeSelectedTrackVolume}
@@ -8086,7 +8071,7 @@ export default function App() {
       </Show>
 
       <Show when={transport.error()}>
-        <div class="px-5 py-2 bg-red-900/40 border-b border-red-800 text-red-200 text-xs shrink-0">
+        <div class="px-5 py-2 bg-(--color-danger-tint) border-b border-(--color-danger-border) text-(--color-danger) text-xs shrink-0">
           {transport.error()}
         </div>
       </Show>
@@ -8173,9 +8158,9 @@ export default function App() {
             <div ref={phraseWorkspaceEl} class="flex-1 min-w-0 min-h-0 relative flex flex-col">
               <Show when={!showArrangement()}>
               <div class="absolute right-3 top-3 z-20">
-                <button class="flex h-8 w-8 items-center justify-center rounded-lg border border-white/10 bg-black/40 text-(--color-text-muted) hover:text-white"
+                <button class="flex h-8 w-8 items-center justify-center rounded-lg border border-(--color-border-strong) bg-(--color-scrim) text-(--color-text-muted) hover:text-(--color-text)"
                   title="Show arrangement" aria-label="Show arrangement"
-                  onClick={() => setShowArrangement(true)}><UiIcon name="grid" size={16} /></button>
+                  onClick={() => setShowArrangement(true)}><UiIcon name="song" size={16} /></button>
               </div>
               </Show>
               <div class="min-h-[180px] flex-1 relative overflow-hidden" classList={{ hidden: showArrangement() && arrangementPresentation() === "focused" }}>
@@ -8223,15 +8208,15 @@ export default function App() {
                   onDropInstrumentAt={(id, x, y) => dropInstrumentAt(id, x, y)} />
               </div>
               <Show when={showArrangement()}>
-                <div ref={songWorkspaceEl} class="min-h-[180px] flex flex-col border-t border-white/10"
+                <div ref={songWorkspaceEl} class="min-h-[180px] flex flex-col border-t border-(--color-border-strong)"
                   classList={{ "flex-1": arrangementPresentation() === "focused", "shrink-0": arrangementPresentation() === "split" }}
                   style={{ height: arrangementPresentation() === "split" ? `${arrangementSplitHeight()}px` : undefined }}>
                 <Show when={arrangementPresentation() === "split"}>
                   <div role="separator" aria-label="Resize canvas and song" aria-orientation="horizontal" aria-valuemin={180}
                     aria-valuemax={Math.max(180, (phraseWorkspaceEl?.clientHeight ?? window.innerHeight) - 180)} aria-valuenow={arrangementSplitHeight()} tabIndex={0}
-                    class="h-1.5 shrink-0 cursor-row-resize bg-white/5 hover:bg-(--color-accent)/40" onPointerDown={splitResize.begin} onKeyDown={splitResize.keydown} />
+                    class="h-1.5 shrink-0 cursor-row-resize bg-(--color-hover) hover:bg-(--color-accent)/40" onPointerDown={splitResize.begin} onKeyDown={splitResize.keydown} />
                 </Show>
-                <div class="flex h-8 shrink-0 items-center gap-2 px-3 border-b border-white/5 text-xs text-(--color-text-muted)">
+                <div class="flex h-8 shrink-0 items-center gap-2 px-3 border-b border-(--color-border) text-xs text-(--color-text-muted)">
                   <button aria-label="Back to canvas" title="Back to canvas" onClick={closeSong}><UiIcon name="chevronLeft" size={16} /></button>
                   <span class="min-w-0 flex-1 truncate"><span class="text-(--color-text-dim)">Song · </span>{workspace.project()?.songs.find((song) => song.id === workspace.activeSongId())?.name}</span>
                   <button class="toggle rounded-md border border-(--color-border) px-2 py-1 text-[13px] font-medium" aria-pressed={arrangementPresentation() === "split"}
@@ -8242,7 +8227,8 @@ export default function App() {
                 <Arrangement
                 revealedTrackId={selectedClipIds().size > 0 ? revealedPlacementTrackId() : null}
                 onEraseClips={handleRemoveClips}
-                onPlacePhrase={placeCanvasPhrase}
+                onOpenUndoStep={() => history.openStep()}
+                onCloseUndoStep={() => history.closeStep()}
                 onMakeClipUnique={(id) => { selectClips([id]); handleMakeClipUnique(id); handleOpenClip(id); }}
                 phraseUseCount={patternInstanceCount}
                 onOpenPhraseSounds={openLibraryForLane}
@@ -8254,6 +8240,7 @@ export default function App() {
                 clipPeaks={clipPeaksFor}
                 clipWindow={clipWindowFor}
                 clipMaxLengthBars={clipMaxLengthBarsFor}
+                clipMinStartBars={clipMinStartBarsFor}
                 registerScrollEl={(el) => {
                   arrangementScrollEl = el ?? undefined;
                   if (!el) return;
@@ -8392,8 +8379,8 @@ export default function App() {
                 bpm={bpm()}
                 followPlayhead={followPlayhead()}
                 onDropInstrument={handleChangeInstrument}
-                onDropInstrumentAt={(sound, trackId, startBars) => placeInstrumentInSong(sound.id ?? sound.expression, trackId, startBars)}
-                onDropInstrumentOnClip={(sound, clipId) => assignInstrumentToPlacement(sound.id ?? sound.expression, clipId)}
+                onDropInstrumentAt={(sound, trackId, startBars) => placeInstrumentInSong(sound.expression, trackId, startBars, sound.name)}
+                onDropInstrumentOnClip={(sound, clipId) => void assignInstrumentToPlacement(sound.expression, clipId, sound.name)}
                 onSaveTrackInstrumentAsPreset={handleSaveTrackInstrumentAsPreset}
                 onSaveTrackChainAsPreset={handleSaveTrackChainAsPreset}
                 userEffectChains={userEffectChains()}
@@ -8882,7 +8869,7 @@ export default function App() {
               </Show>
               <Show when={addingSharedSound()}>
                 <InstrumentLibrary
-                  onDropPresetAt={(expression, x, y) => dropInstrumentAt(expression, x, y)}
+                  onDropPresetAt={(preset, x, y) => dropInstrumentAt(preset.expression, x, y, preset.name)}
                   currentExpression="sine(@pitch)"
                   trackName="Add shared sound"
                   trackColor="var(--color-accent)"
@@ -8901,7 +8888,7 @@ export default function App() {
               })()}>
                 {(info) => (
                   <InstrumentLibrary
-                    onDropPresetAt={(expression, x, y) => dropInstrumentAt(expression, x, y)}
+                    onDropPresetAt={(preset, x, y) => dropInstrumentAt(preset.expression, x, y, preset.name)}
                     currentExpression={info().track.instrument}
                     trackName={info().track.name}
                     trackColor={resolveTrackColor(info().idx)}
@@ -9189,7 +9176,7 @@ export default function App() {
         })()}
       </Show>
       {/* Master automation panel — a floating curve editor scoped to a master
-          FX param. Opened from the master EffectRack's ⌇ button; the engine
+          FX param. Opened from the master EffectRack's Automate button; the engine
           already runs master FX `param_automation` (sprint 315 / β.0) so the
           curve is audible the moment it has two points. The panel sits above
           the status footer; the close X clears `master_automation_view`. */}

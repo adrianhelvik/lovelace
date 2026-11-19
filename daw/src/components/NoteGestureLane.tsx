@@ -140,11 +140,11 @@ export default function NoteGestureLane(props: Props): JSX.Element {
 
   return (
     <div ref={rootRef} class="absolute inset-0 overflow-hidden" onPointerDown={(e) => e.stopPropagation()}>
-      <div class="absolute left-2 top-1 z-20 flex items-center gap-2 font-mono text-[9px] tracking-wider text-(--color-text-muted)">
+      <div class="absolute left-2 top-1 z-20 flex items-center gap-2 font-mono text-[10px] tracking-wider text-(--color-text-muted)">
         <span>{labelFor(props.kind)}</span>
         <span class="normal-case tracking-normal">drag the end points</span>
         <button
-          class="rounded px-1 text-(--color-text-dim) hover:bg-white/5 hover:text-(--color-text)"
+          class="rounded px-1 text-(--color-text-dim) hover:bg-(--color-hover) hover:text-(--color-text)"
           title="return to velocity lane"
           onClick={props.onClose}
         >
@@ -174,12 +174,12 @@ export default function NoteGestureLane(props: Props): JSX.Element {
               <line
                 x1={left()} x2={left() + width()}
                 y1={TOP + chartHeight() / 2} y2={TOP + chartHeight() / 2}
-                stroke="rgba(255,255,255,0.16)" stroke-dasharray="2 3"
+                stroke="var(--color-border-strong)" stroke-dasharray="2 3"
               />
             </Show>
             <path d={envelopePath()} fill="none" stroke={props.color} stroke-width="1.5" stroke-opacity="0.7" />
             <Show when={modulationPath()}>
-              <path d={modulationPath()} fill="none" stroke="rgba(255,255,255,0.86)" stroke-width="1.25" />
+              <path d={modulationPath()} fill="none" stroke="var(--color-text)" stroke-width="1.25" />
             </Show>
             {(["from", "to"] as const).map((edge) => {
               const x = () => left() + (edge === "from" ? 0 : width());

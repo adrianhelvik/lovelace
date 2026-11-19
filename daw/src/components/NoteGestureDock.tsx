@@ -109,7 +109,7 @@ export default function NoteGestureDock(props: NoteGestureDockProps): JSX.Elemen
         title="Shape the motion of these notes"
         onClick={props.onOpenControls}
       >
-        <UiIcon name="settings" size={16} />
+        <UiIcon name="curve" size={16} />
       </button>
     </nav>
     </Show>

@@ -7,17 +7,67 @@
   --color-panel-hi: #353b4d;
   --color-clip: #5a5f6b;
   --color-text: #f4f4f5;
-  --color-text-dim: rgba(244, 244, 245, 0.6);
-  --color-text-muted: rgba(244, 244, 245, 0.35);
+  /* Text over --color-bg, --color-surface, --color-panel and --color-panel-hi:
+     dim is at least 6.3:1, muted at least 4.5:1 (WCAG AA for small text). */
+  --color-text-dim: rgba(244, 244, 245, 0.74);
+  --color-text-muted: rgba(244, 244, 245, 0.58);
   --color-border: rgba(255, 255, 255, 0.07);
   --color-border-strong: rgba(255, 255, 255, 0.14);
   --color-accent: #c8863a;
   --color-accent-bright: #e0a050;
   --color-on-accent: #18130a;
   --color-hover: rgba(255, 255, 255, 0.065);
+  /* The chosen row in a list or menu. Pair it with aria-selected or another
+     non-colour mark. */
+  --color-selected: rgba(255, 255, 255, 0.1);
+  /* A small label chip on top of a clip or note, such as "+3 st". */
+  --color-badge: rgba(0, 0, 0, 0.3);
+  /* Backdrop behind a modal dialog. */
+  --color-scrim: rgba(0, 0, 0, 0.5);
+  /* Destructive actions and errors: text, a background wash, a border. */
+  --color-danger: #fca5a5;
+  --color-danger-tint: rgba(127, 29, 29, 0.4);
+  --color-danger-border: rgba(239, 68, 68, 0.6);
+  --color-warning: #fcd34d;
   --color-play: #4ade80;
   --color-record: #ef4444;
   --color-record-bright: #fca5a5;
+
+  /* Level meters: green while safe, yellow near full scale, red at clipping. */
+  --color-meter-safe: #4ade80;
+  --color-meter-hot: #f0d061;
+  --color-meter-clip: #ef4444;
+  --color-meter-track: rgba(0, 0, 0, 0.45);
+
+  /* Phrase canvas: a sound (instrument) and a drum kit. */
+  --color-sound: #66d9b4;
+  --color-sound-bright: #8ee7cc;
+  --color-sound-pale: #a8f3dc;
+  --color-drums: #d57e9c;
+
+  /* The dot grid behind the phrase canvas. */
+  --color-canvas-dot: rgba(255, 255, 255, 0.042);
+
+  /* Song regions on the phrase canvas: a blue frame, gold when active or
+     playing, and darker blues behind the header, ruler, lanes and clips. */
+  --color-song: #7aa7ff;
+  --color-song-active: #d9b96a;
+  --color-song-bg: #111827;
+  --color-song-header: #172236;
+  --color-song-ruler: #131e2d;
+  --color-song-lane: #101927;
+  --color-song-clip: #253a5b;
+
+  /* Piano roll row shading and ghost notes from other clips. */
+  --color-roll-in-scale: rgba(255, 255, 255, 0.04);
+  --color-roll-out-of-scale: rgba(0, 0, 0, 0.4);
+  --color-roll-black-key: rgba(255, 255, 255, 0.018);
+  --color-roll-ghost: rgba(255, 255, 255, 0.07);
+
+  /* Ruler flags: arrangement markers and tempo changes. */
+  --color-marker: #b886e8;
+  --color-tempo: #3fb6a8;
+  --color-on-tempo: #06201d;
 
   /* Track colour palette — used to colour-code track headers + clips */
   --color-track-1: #5b9dff;
@@ -60,7 +110,7 @@
   /* Selection color */
   ::selection {
     background: var(--color-accent);
-    color: #18130a;
+    color: var(--color-on-accent);
   }
 
   /* Custom scrollbar to match the surface */
@@ -123,20 +173,20 @@
 }
 @utility transport-button-active {
   background: var(--color-accent);
-  color: #18130a;
+  color: var(--color-on-accent);
   border-color: var(--color-accent-bright);
 }
 /* Microphone recording in progress (sprint 567): a red wash with a soft
    pulse so it reads as "live" from any view. */
 @utility transport-button-recording {
-  background: color-mix(in srgb, #ef4444 30%, var(--color-panel));
-  border-color: #ef4444;
-  color: #fecaca;
+  background: color-mix(in srgb, var(--color-record) 30%, var(--color-panel));
+  border-color: var(--color-record);
+  color: var(--color-record-bright);
   animation: transport-rec-pulse 1.4s ease-in-out infinite;
 }
 @keyframes transport-rec-pulse {
-  0%, 100% { border-color: #ef4444; }
-  50% { border-color: #7f1d1d; }
+  0%, 100% { border-color: var(--color-record); }
+  50% { border-color: color-mix(in srgb, var(--color-record) 35%, transparent); }
 }
 /* Count-in pre-roll (sprint 569): a copper wash with a pulse in the accent
    colour so it reads as "arming, about to record" — distinct from the red

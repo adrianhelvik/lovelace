@@ -5,6 +5,7 @@ import InlineEdit from "./InlineEdit";
 import { menuItem, menuSeparator, menuSwatches, openContextMenu } from "../contextMenu";
 import { CLIP_COLORS } from "./PianoRoll";
 import { MeterBarV } from "./Meter";
+import UiIcon from "./UiIcon";
 
 interface Props {
   track: Track;
@@ -27,7 +28,8 @@ interface Props {
   onToggleCollapse: () => void;
   onRename: (next: string) => void;
   onToggleMute: () => void;
-  onToggleSolo: () => void;
+  /** Toggle solo. `exclusive` = Alt-click — clear other solos, force this on. */
+  onToggleSolo: (exclusive?: boolean) => void;
   onChangeVolume: (v: number) => void;
   onChangeColor: (color: string | undefined) => void;
   /** Dissolve the group — members become top-level tracks. */
@@ -86,22 +88,24 @@ export default function GroupHeader(props: Props): JSX.Element {
       onClick={onHeaderClick}
     >
       <button
-        class="ml-1.5 shrink-0 w-3.5 h-3.5 rounded text-[8px] leading-none text-(--color-text-muted) hover:text-(--color-text) hover:bg-(--color-panel-hi)"
+        class="ml-1 grid h-5 w-5 shrink-0 place-items-center rounded text-(--color-text-muted) hover:text-(--color-text) hover:bg-(--color-panel-hi)"
         onClick={(e) => {
           e.stopPropagation();
           props.onToggleCollapse();
         }}
-        title={collapsed() ? "show member tracks" : "hide member tracks"}
+        aria-label={collapsed() ? `Show tracks in ${props.track.name}` : `Hide tracks in ${props.track.name}`}
+        aria-expanded={!collapsed()}
+        title={collapsed() ? "Show member tracks" : "Hide member tracks"}
       >
-        {collapsed() ? "▶" : "▼"}
+        <UiIcon name="chevronRight" size={11} class={collapsed() ? "" : "rotate-90"} />
       </button>
-      <span class="shrink-0 text-[9px]" title="track group" style={{ color: props.color }}>▣</span>
+      <span class="shrink-0" role="img" aria-label="Track group" title="Track group" style={{ color: props.color }}><UiIcon name="folder" size={12} /></span>
       <span class="flex-1 min-w-0 text-xs font-semibold leading-tight">
         <InlineEdit value={props.track.name} onCommit={props.onRename} placeholder="group name" fullWidth />
       </span>
       <Show when={collapsed() && props.childCount > 0}>
-        <span class="shrink-0 text-[9px] text-(--color-text-muted) font-mono">
-          {props.childCount} trk
+        <span class="shrink-0 text-[10px] text-(--color-text-muted) font-mono">
+          {props.childCount} {props.childCount === 1 ? "track" : "tracks"}
         </span>
       </Show>
       <input
@@ -134,9 +138,9 @@ export default function GroupHeader(props: Props): JSX.Element {
           aria-pressed={!!props.track.solo}
           onClick={(e) => {
             e.stopPropagation();
-            props.onToggleSolo();
+            props.onToggleSolo(e.altKey);
           }}
-          title={props.track.solo ? "unsolo group" : "solo group"}
+          title={props.track.solo ? "Unsolo group · Alt-click for solo only" : "Solo group · Alt-click for solo only"}
         >
           S
         </button>

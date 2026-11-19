@@ -390,17 +390,17 @@ export default function MotionPanel(props: MotionPanelProps): JSX.Element {
           <h2 id="motion-panel-title" class="min-w-0 truncate text-sm font-semibold">
             Motion <span class="font-normal text-(--color-text-dim)">· {props.track.name}</span>
           </h2>
-          <Show when={props.track.fx_bypass}><span class="rounded bg-(--color-panel) px-1.5 py-0.5 text-[9px] uppercase text-(--color-text-muted)" title="the track effect chain is bypassed">Chain off</span></Show>
-          <Show when={props.track.effect_chain_id != null}><span class="rounded bg-(--color-panel) px-1.5 py-0.5 text-[9px] uppercase text-(--color-text-muted)" title="edits follow this linked effect chain">Linked</span></Show>
+          <Show when={props.track.fx_bypass}><span class="rounded bg-(--color-panel) px-1.5 py-0.5 text-[10px] uppercase text-(--color-text-muted)" title="the track effect chain is bypassed">Chain off</span></Show>
+          <Show when={props.track.effect_chain_id != null}><span class="rounded bg-(--color-panel) px-1.5 py-0.5 text-[10px] uppercase text-(--color-text-muted)" title="edits follow this linked effect chain">Linked</span></Show>
           <Show when={props.onPlay}>
             <button class="icon-button ml-auto" onClick={() => props.onPlay?.()} aria-label={props.isPlaying ? "Stop motion loop" : "Loop motion phrase"} title="loop this phrase in song context">
-              <UiIcon name={props.isPlaying ? "stop" : "loop"}/>
+              <UiIcon name={props.isPlaying ? "stop" : "play"}/>
             </button>
           </Show>
           <button class={props.onPlay ? "icon-button" : "icon-button ml-auto"} onClick={props.onClose} aria-label="Close motion panel" title="Close"><UiIcon name="close"/></button>
         </div>
         <div class="grid grid-cols-2 px-3" role="tablist" aria-label="Motion scope">
-          <button role="tab" aria-selected={mode() === "phrase"} class={`border-b-2 py-2 text-[11px] font-medium ${focusRing}`} classList={{ "border-(--color-accent)": mode() === "phrase", "border-transparent text-(--color-text-muted)": mode() !== "phrase" }} onClick={() => setMode("phrase")} aria-label="Phrase" title="Timeline motion"><span class="flex justify-center"><UiIcon name="loop"/></span></button>
+          <button role="tab" aria-selected={mode() === "phrase"} class={`border-b-2 py-2 text-[11px] font-medium ${focusRing}`} classList={{ "border-(--color-accent)": mode() === "phrase", "border-transparent text-(--color-text-muted)": mode() !== "phrase" }} onClick={() => setMode("phrase")} aria-label="Phrase" title="Timeline motion"><span class="flex justify-center"><UiIcon name="automation"/></span></button>
           <button role="tab" aria-selected={mode() === "notes"} class={`border-b-2 py-2 text-[11px] font-medium ${focusRing}`} classList={{ "border-(--color-accent)": mode() === "notes", "border-transparent text-(--color-text-muted)": mode() !== "notes" }} onClick={() => setMode("notes")} aria-label="Notes" title="Restart motion on every note"><span class="flex justify-center"><UiIcon name="notes"/></span></button>
         </div>
       </header>
@@ -455,8 +455,8 @@ export default function MotionPanel(props: MotionPanelProps): JSX.Element {
                       <For each={instances()}>{(_, index) => <option value={instances()[index()]!.index}>{DEVICE_META[deviceKind()].label} {index() + 1}</option>}</For>
                     </select>
                   </Show>
-                  <span class="font-mono text-[9px] text-(--color-text-muted)">{beatLabel(props.phraseStart, props.beatsPerBar)}–{beatLabel(props.phraseEnd, props.beatsPerBar)}</span>
-                  <button role="switch" aria-checked={entry().fx.enabled !== false} aria-label={`Enable ${definition().label}`} class={`ml-auto flex items-center gap-1.5 rounded px-1 py-1 text-[9px] text-(--color-text-muted) ${focusRing}`} onClick={toggleEnabled}>
+                  <span class="font-mono text-[10px] text-(--color-text-muted)">{beatLabel(props.phraseStart, props.beatsPerBar)}–{beatLabel(props.phraseEnd, props.beatsPerBar)}</span>
+                  <button role="switch" aria-checked={entry().fx.enabled !== false} aria-label={`Enable ${definition().label}`} class={`ml-auto flex items-center gap-1.5 rounded px-1 py-1 text-[10px] text-(--color-text-muted) ${focusRing}`} onClick={toggleEnabled}>
                     <span class="relative h-4 w-7 rounded-full border" classList={{ "border-(--color-accent-bright) bg-(--color-accent)": entry().fx.enabled !== false, "border-(--color-border-strong) bg-(--color-bg)": entry().fx.enabled === false }}>
                       <span class="absolute top-px h-3 w-3 rounded-full bg-white transition-[left]" classList={{ "left-[13px]": entry().fx.enabled !== false, "left-px": entry().fx.enabled === false }} />
                     </span>
@@ -471,12 +471,12 @@ export default function MotionPanel(props: MotionPanelProps): JSX.Element {
                         class="toggle rounded px-2 py-1 text-[10px]"
                         aria-pressed={activeParamIndex() === index()}
                         onClick={() => setParamIndex(index())}
-                        aria-label={`Edit ${shortParamName(param.name)} automation`}
+                        aria-label={`Edit ${shortParamName(param.name)} automation${isAutomated(index()) ? ", automated" : ""}`}
                       >
-                        {shortParamName(param.name)}<Show when={isAutomated(index())}><span class="ml-1" aria-label="automated">•</span></Show>
+                        <span class="inline-flex items-center gap-1">{shortParamName(param.name)}<Show when={isAutomated(index())}><UiIcon name="automation" size={10} /></Show></span>
                       </button>
                     )}</For>
-                    <button class={`${control} ml-auto px-2 py-1 text-[10px]`} onClick={() => props.onShowAutomation(entry().index, activeParamIndex())} aria-label="Track lane" title="Show on timeline"><UiIcon name="expand" size={14}/></button>
+                    <button class={`${control} ml-auto px-2 py-1 text-[10px]`} onClick={() => props.onShowAutomation(entry().index, activeParamIndex())} aria-label="Track lane" title="Show on timeline"><UiIcon name="automation" size={14}/></button>
                   </div>
                   <div ref={setLaneHost} class="relative h-[170px] w-full overflow-hidden" aria-label={`${range().label} motion canvas`}>
                     <div class="pointer-events-none absolute inset-0 z-10" aria-hidden="true">
@@ -484,7 +484,7 @@ export default function MotionPanel(props: MotionPanelProps): JSX.Element {
                     </div>
                     <AutomationOverlay range={range()} points={points()} staticValue={staticValue()} songBeats={Math.max(1, props.songBeats)} pixelsPerBeat={laneWidth() / Math.max(1, props.songBeats)} height={170} trackColor={props.trackColor} onBeginEdit={props.onBeginEdit} hideClose={true} onChange={setCurve} onClose={() => {}} />
                   </div>
-                  <div class="flex items-center justify-between border-t border-(--color-border) px-2 py-1 font-mono text-[9px] text-(--color-text-muted)" aria-hidden="true">
+                  <div class="flex items-center justify-between border-t border-(--color-border) px-2 py-1 font-mono text-[10px] text-(--color-text-muted)" aria-hidden="true">
                     <span>{beatLabel(0, props.beatsPerBar)}</span>
                     <span class="min-w-0 truncate px-2" title={props.scopeLabel}>{beatLabel(props.phraseStart, props.beatsPerBar)}–{beatLabel(props.phraseEnd, props.beatsPerBar)}</span>
                     <span>{beatLabel(Math.max(1, props.songBeats), props.beatsPerBar)}</span>
@@ -502,7 +502,7 @@ export default function MotionPanel(props: MotionPanelProps): JSX.Element {
                 <div class="mt-3 grid grid-cols-1 gap-2" classList={{ "min-[420px]:grid-cols-2": definition().params.length === 2, "min-[420px]:grid-cols-3": definition().params.length >= 3 }}>
                   <For each={definition().params}>{(param, index) => (
                     <label class="min-w-0 rounded-lg border border-(--color-border) bg-(--color-bg)/45 px-2.5 py-2">
-                      <span class="flex items-center justify-between gap-2 text-[9px] uppercase tracking-wider text-(--color-text-muted)">
+                      <span class="flex items-center justify-between gap-2 text-[10px] uppercase tracking-wider text-(--color-text-muted)">
                         {shortParamName(param.name)}
                         <output class="truncate font-mono text-[10px] normal-case tracking-normal text-(--color-text)">{formatParam(representative(index()), param)}</output>
                       </span>
@@ -513,8 +513,8 @@ export default function MotionPanel(props: MotionPanelProps): JSX.Element {
 
                 <div class="mt-2 flex h-7 items-center">
                   <Show when={isAutomated()}>
-                    <span class="text-[9px] text-(--color-text-muted)">{points().length} pts</span>
-                    <button class="ml-auto rounded px-2 py-1 text-[9px] text-(--color-text-muted) hover:bg-(--color-panel-hi) hover:text-(--color-text)" onClick={clearCurve} aria-label={`Clear ${shortParamName(parameter().name)} automation`} title={`return to manual ${formatParam(staticValue(), parameter())}`}>Clear · {formatParam(staticValue(), parameter())}</button>
+                    <span class="text-[10px] text-(--color-text-muted)">{points().length} pts</span>
+                    <button class="ml-auto rounded px-2 py-1 text-[10px] text-(--color-text-muted) hover:bg-(--color-panel-hi) hover:text-(--color-text)" onClick={clearCurve} aria-label={`Clear ${shortParamName(parameter().name)} automation`} title={`return to manual ${formatParam(staticValue(), parameter())}`}>Clear · {formatParam(staticValue(), parameter())}</button>
                   </Show>
                 </div>
               </div>

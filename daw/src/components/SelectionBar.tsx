@@ -8,23 +8,19 @@ interface Props {
   tracks: Track[];
   selectedTrackIds: ReadonlySet<number>;
   selectedClipIds: ReadonlySet<number>;
-  armedTrackId: number | null;
   onAddInstrument: () => void;
   onAddSample: () => void;
   onAddDrums: () => void;
   onAddAudio: () => void;
   onOpenDsl: () => void;
   onBrowseSound: (trackId: number) => void;
-  onOpenEffects: (trackId: number) => void;
   onOpenMotion: (trackId: number) => void;
-  onToggleRecordArm: (trackId: number) => void;
-  onToggleTrackMute: (trackId: number) => void;
-  onToggleTrackSolo: (trackId: number) => void;
+  /** Mute (true) or unmute every selected track. */
+  onSetTracksMuted: (muted: boolean) => void;
+  /** Solo (true) or unsolo every selected track. */
+  onSetTracksSoloed: (solo: boolean) => void;
   onDuplicateTracks: () => void;
   onGroupTracks: () => void;
-  onOpenClip: (clipId: number) => void;
-  onToggleClipMute: (clipId: number) => void;
-  onToggleClipLoop: (clipId: number) => void;
   onDuplicateClips: () => void;
   onBeginTrackPropertyEdit: () => void;
   onChangeTrackVolume: (trackId: number, volume: number) => void;
@@ -53,15 +49,18 @@ export default function SelectionBar(props: Props): JSX.Element {
         .map((clip) => ({ clip, track })),
     ),
   );
-  const oneTrack = () => selectedTracks().length === 1 ? selectedTracks()[0]! : null;
-  const oneClip = () => selectedClips().length === 1 ? selectedClips()[0]! : null;
   const clipParent = () => {
     const clips = selectedClips();
     if (clips.length === 0) return null;
     const track = clips[0]!.track;
     return clips.every((item) => item.track.id === track.id) ? track : null;
   };
+  const clipTrackCount = () => new Set(selectedClips().map((item) => item.track.id)).size;
   const showClipContext = () => selectedClips().length > 0;
+  // One rule for the label and the click: the button shows on when every
+  // selected track is muted (soloed), and a click turns them all the other way.
+  const allMuted = () => selectedTracks().every((track) => track.muted);
+  const allSoloed = () => selectedTracks().every((track) => track.solo);
   const PropertiesButton = () => (
     <button
       class={toggleClass}
@@ -83,84 +82,36 @@ export default function SelectionBar(props: Props): JSX.Element {
         <Show
           when={showClipContext()}
           fallback={
-            <Show
-              when={selectedTracks().length > 0}
-              fallback={
-                <div class="min-w-0 flex-1 text-[11px] text-(--color-text-muted)">
-
-                </div>
-              }
-            >
+            <>
               <div class="min-w-0 flex flex-1 items-center gap-2">
                 <span class="text-[10px] uppercase tracking-wider text-(--color-accent-bright)">
                   <UiIcon name="sound" size={14} />
                 </span>
                 <span class="truncate text-xs font-semibold text-(--color-text)">
-                  {oneTrack()?.name ?? `${selectedTracks().length} tracks`}
+                  {`${selectedTracks().length} tracks`}
                 </span>
               </div>
-
-              <Show
-                when={oneTrack()}
-                fallback={
-                  <>
-                    <button
-                      class={`${toggleClass} w-auto px-2 text-xs`}
-                      aria-pressed={selectedTracks().every((track) => track.muted)}
-                      onClick={() =>
-                        props.onToggleTrackMute(selectedTracks()[0]!.id)
-                      }
-                    >
-                      Mute
-                    </button>
-                    <button
-                      class={`${toggleClass} w-auto px-2 text-xs`}
-                      aria-pressed={selectedTracks().every((track) => track.solo)}
-                      onClick={() =>
-                        props.onToggleTrackSolo(selectedTracks()[0]!.id)
-                      }
-                    >
-                      Solo
-                    </button>
-                    <button class={buttonClass} onClick={props.onGroupTracks} aria-label="Group" title="Group"><UiIcon name="folder" /></button>
-                    <PropertiesButton />
-                    <button
-                      class={buttonClass}
-                      onClick={props.onDuplicateTracks}
-                     aria-label="Duplicate" title="Duplicate"><UiIcon name="duplicate" /></button>
-                  </>
-                }
+              <button
+                class={`${toggleClass} w-auto px-2 text-xs`}
+                aria-pressed={allMuted()}
+                onClick={() => props.onSetTracksMuted(!allMuted())}
               >
-                {(track) => (
-                  <>
-                    <button
-                      class={buttonClass}
-                      onClick={() => props.onBrowseSound(track().id)}
-                     aria-label="Sound" title="Sound"><UiIcon name="sound" /></button>
-                    <button class={buttonClass} onClick={() => props.onOpenMotion(track().id)} aria-label="Motion" title="Motion"><UiIcon name="wave" /></button>
-                    <button
-                      class={buttonClass}
-                      aria-label="FX" title="Effects" onClick={() => props.onOpenEffects(track().id)}
-                    >
-                      <UiIcon name="effects" />
-                    </button>
-                    <button
-                      class={toggleClass}
-                      data-tone="record"
-                      onClick={() => props.onToggleRecordArm(track().id)}
-                      aria-label="Arm" title="Arm recording" aria-pressed={props.armedTrackId === track().id}
-                    >
-                      <UiIcon name="record" />
-                    </button>
-                    <PropertiesButton />
-                    <button
-                      class={buttonClass}
-                      onClick={props.onDuplicateTracks}
-                     aria-label="Duplicate" title="Duplicate"><UiIcon name="duplicate" /></button>
-                  </>
-                )}
-              </Show>
-            </Show>
+                Mute
+              </button>
+              <button
+                class={`${toggleClass} w-auto px-2 text-xs`}
+                aria-pressed={allSoloed()}
+                onClick={() => props.onSetTracksSoloed(!allSoloed())}
+              >
+                Solo
+              </button>
+              <button class={buttonClass} onClick={props.onGroupTracks} aria-label="Group" title="Group"><UiIcon name="folder" /></button>
+              <PropertiesButton />
+              <button
+                class={buttonClass}
+                onClick={props.onDuplicateTracks}
+               aria-label="Duplicate" title="Duplicate"><UiIcon name="duplicate" /></button>
+            </>
           }
         >
           <div class="min-w-0 flex flex-1 items-center gap-2">
@@ -168,41 +119,17 @@ export default function SelectionBar(props: Props): JSX.Element {
               <UiIcon name="notes" size={14} />
             </span>
             <span class="truncate text-xs font-semibold text-(--color-text)">
-              {oneClip()
-                ? oneClip()!.clip.name || `clip ${oneClip()!.clip.id}`
-                : `${selectedClips().length} clips`}
+              {`${selectedClips().length} clips`}
             </span>
             <span class="truncate text-[10px] text-(--color-text-muted)">
-              {clipParent()?.name ?? `${selectedTracks().length} tracks`}
+              {clipParent()?.name ?? `${clipTrackCount()} tracks`}
             </span>
           </div>
-          <Show when={oneClip()}>
-            {(item) => (
-              <>
-                <button
-                  class={buttonClass}
-                  onClick={() => props.onOpenClip(item().clip.id)}
-                 aria-label="Edit notes" title="Edit notes"><UiIcon name="notes" /></button>
-                <button
-                  class={toggleClass}
-                  onClick={() => props.onToggleClipMute(item().clip.id)}
-                  aria-label={item().clip.muted ? "Unmute" : "Mute"} title="Mute clip" aria-pressed={!!item().clip.muted}
-                >
-                  <UiIcon name={item().clip.muted ? "mute" : "volume"} />
-                </button>
-                <button
-                  class={toggleClass}
-                  onClick={() => props.onToggleClipLoop(item().clip.id)}
-                  aria-pressed={!!item().clip.loop}
-                 aria-label="Loop" title="Loop"><UiIcon name="loop" /></button>
-              </>
-            )}
-          </Show>
           <button class={buttonClass} onClick={props.onDuplicateClips} aria-label="Duplicate" title="Duplicate"><UiIcon name="duplicate" /></button>
           <Show when={clipParent()}>
             {(track) => (
               <>
-              <button class={buttonClass} onClick={() => props.onOpenMotion(track().id)} aria-label="Motion" title="Motion"><UiIcon name="wave" /></button>
+              <button class={buttonClass} onClick={() => props.onOpenMotion(track().id)} aria-label="Motion" title="Motion"><UiIcon name="automation" /></button>
               <button
                 class={buttonClass}
                 onClick={() => props.onBrowseSound(track().id)}
@@ -214,7 +141,7 @@ export default function SelectionBar(props: Props): JSX.Element {
 
         <span class="h-5 w-px shrink-0 bg-(--color-border)" />
         <button class={buttonClass} onClick={props.onAddInstrument} aria-label="+ Instrument" title="+ Instrument"><UiIcon name="plus" /></button>
-        <button class={buttonClass} onClick={props.onAddSample} aria-label="+ Sample" title="+ Sample"><UiIcon name="sound" /></button>
+        <button class={buttonClass} onClick={props.onAddSample} aria-label="+ Sample" title="+ Sample"><UiIcon name="audio" /></button>
         <AddIntentMenu
           onAddDrums={props.onAddDrums}
           onAddAudio={props.onAddAudio}

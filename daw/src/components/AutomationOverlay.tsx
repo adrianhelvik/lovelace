@@ -330,9 +330,9 @@ export default function AutomationOverlay(props: Props): JSX.Element {
         onContextMenu={onLaneContextMenu}
       >
         {/* faint band so the editable area reads as "active" */}
-        <rect x="0" y="0" width="100%" height="100%" fill="rgba(20,22,28,0.45)" />
+        <rect x="0" y="0" width="100%" height="100%" fill="var(--color-scrim)" />
         {/* mid / baseline guide */}
-        <line x1="0" y1={yOf((range().lo + range().hi) / 2)} x2="100%" y2={yOf((range().lo + range().hi) / 2)} stroke="rgba(255,255,255,0.08)" stroke-dasharray="2 4" />
+        <line x1="0" y1={yOf((range().lo + range().hi) / 2)} x2="100%" y2={yOf((range().lo + range().hi) / 2)} stroke="var(--color-border)" stroke-dasharray="2 4" />
         <polyline
           points={polyPoints()}
           fill="none"
@@ -352,7 +352,7 @@ export default function AutomationOverlay(props: Props): JSX.Element {
               cy={yOf(q.value)}
               r="4.5"
               fill={props.trackColor}
-              stroke="#0c0e12"
+              stroke="var(--color-bg)"
               stroke-width="1.25"
               class="cursor-grab focus:stroke-white focus:stroke-2 focus:outline-none"
               onKeyDown={(e) => onPointKeyDown(e, q.key)}
@@ -363,7 +363,7 @@ export default function AutomationOverlay(props: Props): JSX.Element {
       </svg>
       {/* top-left label / shape picker / close affordance */}
       <div class="absolute top-0.5 left-1 flex items-center gap-1 pointer-events-auto">
-        <span class="text-[9px] font-mono px-1 rounded bg-(--color-bg)/70" style={{ color: props.trackColor }}>
+        <span class="text-[10px] font-mono px-1 rounded bg-(--color-bg)/70" style={{ color: props.trackColor }}>
           {range().label}
         </span>
         <Show when={pts().length >= 2}>
@@ -387,7 +387,7 @@ export default function AutomationOverlay(props: Props): JSX.Element {
           </div>
         </Show>
         <Show when={!props.hideClose}><button
-          class="text-[9px] leading-none w-3.5 h-3.5 rounded bg-(--color-bg)/70 text-(--color-text-muted) hover:text-(--color-text) hover:bg-(--color-panel-hi)"
+          class="text-[10px] leading-none w-3.5 h-3.5 rounded bg-(--color-bg)/70 text-(--color-text-muted) hover:text-(--color-text) hover:bg-(--color-panel-hi)"
           onClick={(e) => {
             e.stopPropagation();
             props.onClose();
@@ -398,7 +398,7 @@ export default function AutomationOverlay(props: Props): JSX.Element {
         </button></Show>
       </div>
       <Show when={liveLabel()}>
-        <span class="absolute bottom-0.5 left-1 text-[9px] font-mono px-1 rounded bg-(--color-bg)/80 text-(--color-text-dim) pointer-events-none">
+        <span class="absolute bottom-0.5 left-1 text-[10px] font-mono px-1 rounded bg-(--color-bg)/80 text-(--color-text-dim) pointer-events-none">
           {liveLabel()}
         </span>
       </Show>

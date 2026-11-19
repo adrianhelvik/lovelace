@@ -82,7 +82,7 @@ export default function PhraseUsagePanel(props: Props): JSX.Element {
     });
   });
 
-  const iconButton = "flex h-7 w-7 items-center justify-center rounded text-(--color-text-muted) hover:bg-white/8 hover:text-(--color-text) focus-visible:outline focus-visible:outline-(--color-accent)";
+  const iconButton = "flex h-7 w-7 items-center justify-center rounded text-(--color-text-muted) hover:bg-(--color-hover) hover:text-(--color-text) focus-visible:outline focus-visible:outline-(--color-accent)";
   return <div
     ref={panel}
     role="dialog"
@@ -102,8 +102,8 @@ export default function PhraseUsagePanel(props: Props): JSX.Element {
       <p class="text-xs text-(--color-text)">Used in {placements().length} {placements().length === 1 ? "clip" : "clips"}</p>
       <p class="mt-0.5 text-[10px] text-(--color-text-muted)">Every clip shares the notes. The sound is set separately.</p>
       <div class="mt-2 grid grid-cols-2 gap-1.5" aria-label="Sharing model">
-        <div class="rounded border border-(--color-accent-bright)/25 bg-(--color-accent-bright)/6 px-2 py-1.5"><span class="block text-[9px] font-semibold text-(--color-accent-bright)">Notes</span><span class="text-[9px] text-(--color-text-muted)">Shared across uses</span></div>
-        <div class="rounded border border-[#66d9b4]/25 bg-[#66d9b4]/6 px-2 py-1.5"><span class="block text-[9px] font-semibold text-[#8ee7cc]">Sound</span><span class="text-[9px] text-(--color-text-muted)">A separate choice</span></div>
+        <div class="rounded border border-(--color-accent-bright)/25 bg-(--color-accent-bright)/6 px-2 py-1.5"><span class="block text-[10px] font-semibold text-(--color-accent-bright)">Notes</span><span class="text-[10px] text-(--color-text-muted)">Shared across uses</span></div>
+        <div class="rounded border border-(--color-sound)/25 bg-(--color-sound)/6 px-2 py-1.5"><span class="block text-[10px] font-semibold text-(--color-sound-bright)">Sound</span><span class="text-[10px] text-(--color-text-muted)">A separate choice</span></div>
       </div>
     </div>
 
@@ -112,7 +112,7 @@ export default function PhraseUsagePanel(props: Props): JSX.Element {
         <For each={placements()}>{(placement) =>
           <button
             type="button"
-            class="flex w-full items-center gap-2 rounded px-2 py-2 text-left text-xs text-(--color-text) hover:bg-white/5 focus-visible:outline focus-visible:outline-(--color-accent)"
+            class="flex w-full items-center gap-2 rounded px-2 py-2 text-left text-xs text-(--color-text) hover:bg-(--color-hover) focus-visible:outline focus-visible:outline-(--color-accent)"
             aria-label={`Open ${placement.songName}, ${placement.trackName}, bar ${placement.bar}`}
             onClick={() => props.onOpenPlacement(placement.songId, placement.trackId, placement.clipId)}
           >
@@ -130,16 +130,16 @@ export default function PhraseUsagePanel(props: Props): JSX.Element {
     <footer class="grid grid-cols-1 gap-1 border-t border-(--color-border) p-2">
       <button
         type="button"
-        class="flex h-8 w-full items-center justify-center gap-2 rounded text-xs text-(--color-text-dim) hover:bg-white/5 hover:text-(--color-text) focus-visible:outline focus-visible:outline-(--color-accent)"
+        class="flex h-8 w-full items-center justify-center gap-2 rounded text-xs text-(--color-text-dim) hover:bg-(--color-hover) hover:text-(--color-text) focus-visible:outline focus-visible:outline-(--color-accent)"
         aria-label="Make variation"
         title="Copy the notes into a new phrase. The sound stays shared."
         onClick={() => props.onCreateVariation(props.phraseId)}
       >
-        <UiIcon name="duplicate" size={14} />
+        <UiIcon name="branch" size={14} />
         <span>Make variation</span>
       </button>
       <Show when={props.onMakeSoundPrivate && soundShareCount() > 1}>
-        <button type="button" class="flex h-8 w-full items-center justify-center gap-2 rounded text-xs text-[#8ee7cc] hover:bg-[#66d9b4]/8 focus-visible:outline focus-visible:outline-(--color-accent)" aria-label="Give this phrase its own sound" title="Copy the sound for this phrase. Every clip of the phrase keeps sharing it." onClick={() => props.onMakeSoundPrivate?.(props.phraseId)}><UiIcon name="sound" size={14} /><span>Give phrase its own sound</span></button>
+        <button type="button" class="flex h-8 w-full items-center justify-center gap-2 rounded text-xs text-(--color-sound-bright) hover:bg-(--color-sound)/8 focus-visible:outline focus-visible:outline-(--color-accent)" aria-label="Give this phrase its own sound" title="Copy the sound for this phrase. Every clip of the phrase keeps sharing it." onClick={() => props.onMakeSoundPrivate?.(props.phraseId)}><UiIcon name="unlink" size={14} /><span>Give phrase its own sound</span></button>
       </Show>
     </footer>
   </div>;

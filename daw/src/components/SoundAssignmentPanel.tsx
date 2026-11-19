@@ -58,7 +58,7 @@ export default function SoundAssignmentPanel(props: Props): JSX.Element {
     });
   });
 
-  const iconButton = "flex h-7 w-7 items-center justify-center rounded text-(--color-text-muted) hover:bg-white/8 hover:text-(--color-text) focus-visible:outline focus-visible:outline-(--color-accent)";
+  const iconButton = "flex h-7 w-7 items-center justify-center rounded text-(--color-text-muted) hover:bg-(--color-hover) hover:text-(--color-text) focus-visible:outline focus-visible:outline-(--color-accent)";
   return <div ref={panel} role="dialog" aria-modal="false" aria-label="Phrase sound assignment"
     class="absolute right-3 top-14 z-40 flex max-h-[calc(100%_-_4.5rem)] w-72 max-w-[calc(100%_-_1.5rem)] flex-col overflow-hidden rounded-lg border border-(--color-border-strong) bg-(--color-surface) shadow-xl shadow-black/30">
     <header class="flex items-center gap-2 border-b border-(--color-border) px-3 py-2">
@@ -90,8 +90,8 @@ export default function SoundAssignmentPanel(props: Props): JSX.Element {
             </button>
           </Show>
           <Show when={sound()}>
-            <button type="button" class={iconButton} aria-label={`Edit shared sound ${sound()!.name}`} title={`Edit ${sound()!.name} for ${scope(sound()!.id)}`} onClick={() => props.onEditShared(sound()!.id, phrase()!.id)}><UiIcon name="settings" size={14} /></button>
-            <button type="button" class={iconButton} aria-label={`Make private sound for ${title()}`} title="Make a private sound for this phrase" onClick={() => props.onMakePrivate(phrase()!.id)}><UiIcon name="duplicate" size={14} /></button>
+            <button type="button" class={iconButton} aria-label={`Edit shared sound ${sound()!.name}`} title={`Edit ${sound()!.name} for ${scope(sound()!.id)}`} onClick={() => props.onEditShared(sound()!.id, phrase()!.id)}><UiIcon name="sound" size={14} /></button>
+            <button type="button" class={iconButton} aria-label={`Make private sound for ${title()}`} title="Make a private sound for this phrase" onClick={() => props.onMakePrivate(phrase()!.id)}><UiIcon name="unlink" size={14} /></button>
           </Show>
         </div>
         <div class="overflow-y-auto p-2" role="group" aria-label={`Assign sound to ${title()}`}>
@@ -99,9 +99,9 @@ export default function SoundAssignmentPanel(props: Props): JSX.Element {
             <button type="button" aria-label={`Assign ${instrument.name} to ${title()}`} aria-pressed={phrase()!.instrument_id === instrument.id}
               class="toggle flex w-full items-center gap-2 rounded px-2 py-2 text-left text-xs"
               onClick={() => props.onAssign(phrase()!.id, instrument.id)}>
-              <UiIcon name={instrument.kind === "drums" ? "grid" : "wave"} size={15} />
+              <UiIcon name={instrument.kind === "drums" ? "drums" : "sound"} size={15} />
               <span class="min-w-0 flex-1 truncate">{instrument.name}</span>
-              <span class="text-[9px] text-(--color-text-muted)">{scope(instrument.id)}</span>
+              <span class="text-[10px] text-(--color-text-muted)">{scope(instrument.id)}</span>
             </button>
           }</For>
         </div>

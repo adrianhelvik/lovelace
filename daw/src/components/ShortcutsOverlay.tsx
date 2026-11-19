@@ -152,7 +152,7 @@ const SECTIONS: Array<{ title: string; items: Array<[string, string]> }> = [
       [`${MOD}-G  ·  ${MOD}-Shift-G`, "Group selected tracks into a folder · ungroup the selected folder"],
       ["folder caret ▾/▸", "Show / hide the folder's member tracks (folder M/S/volume fold into them)"],
       ["right-click header → Show … automation", "Edit a volume / pan / fx-param curve on the lane (click = add point, drag = move, right-click point = delete)"],
-      ["effect rack param → ⌇", "Automate an effect parameter — opens a curve on the track lane"],
+      ["effect rack param → Automate", "Automate an effect parameter — opens a curve on the track lane"],
       ["meter (right edge)", "Per-track output level during playback (also in the mixer)"],
       ["right-click header → Set track delay…", "Per-track timing offset in ms (-ve = earlier, +ve = later)"],
     ],
@@ -221,7 +221,7 @@ export default function ShortcutsOverlay(props: Props): JSX.Element {
 
   return (
     <div
-      class="absolute inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4"
+      class="absolute inset-0 z-50 flex items-center justify-center bg-(--color-scrim) backdrop-blur-sm p-4"
       onPointerDown={(event) => { if (event.target === event.currentTarget) props.onClose(); }}
       role="dialog"
       aria-modal="true"

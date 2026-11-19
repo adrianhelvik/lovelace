@@ -113,6 +113,92 @@ describe("arrangement sound objects", () => {
     });
   });
 
+  describe("left-edge trim", () => {
+    it("stops an audio clip at the start of its source in the preview", () => {
+      const resizeLeft = vi.fn();
+      const { container } = render(() => <Clip {...base} clip={{ ...clip(), start_bars: 2, audio: 'file("a.wav")' }} minStartBars={1.5} onResizeLeft={resizeLeft} />);
+      const handle = container.querySelectorAll<HTMLElement>(".cursor-ew-resize")[0]!;
+      Object.defineProperty(handle, "setPointerCapture", { value: vi.fn() });
+      fireEvent.pointerDown(handle, { button: 0, pointerId: 1, clientX: 0 });
+      fireEvent.pointerMove(handle, { pointerId: 1, clientX: -2 * 128 });
+      expect(parseFloat(screen.getByRole("group").style.left) / 128).toBe(1.5);
+      fireEvent.pointerUp(handle, { pointerId: 1 });
+      expect(resizeLeft).toHaveBeenCalledWith(11, 1.5);
+    });
+  });
+
+  it("makes one resize gesture one undo step", () => {
+    const openStep = vi.fn(), closeStep = vi.fn(), resize = vi.fn();
+    const { container } = render(() => <Clip {...base} clip={clip()} onResize={resize} onOpenUndoStep={openStep} onCloseUndoStep={closeStep} />);
+    const handle = container.querySelectorAll<HTMLElement>(".cursor-ew-resize")[1]!;
+    Object.defineProperty(handle, "setPointerCapture", { value: vi.fn() });
+    fireEvent.pointerDown(handle, { button: 0, pointerId: 1, clientX: 0 });
+    expect(openStep).toHaveBeenCalledOnce();
+    fireEvent.pointerMove(handle, { pointerId: 1, clientX: 128 });
+    fireEvent.pointerUp(handle, { pointerId: 1 });
+    expect(resize).toHaveBeenCalledWith(11, 3);
+    expect(closeStep).toHaveBeenCalledOnce();
+    expect(openStep.mock.invocationCallOrder[0]).toBeLessThan(resize.mock.invocationCallOrder[0]!);
+    expect(resize.mock.invocationCallOrder[0]).toBeLessThan(closeStep.mock.invocationCallOrder[0]!);
+  });
+
+  describe("a narrow clip", () => {
+    it("keeps its middle third free to grab for a move", () => {
+      // 9px wide at 128px a bar.
+      const { container } = render(() => <Clip {...base} clip={{ ...clip(), length_bars: 9 / 128 }} />);
+      const handles = [...container.querySelectorAll<HTMLElement>(".cursor-ew-resize")];
+      expect(handles).toHaveLength(2);
+      for (const handle of handles) expect(parseFloat(handle.style.width)).toBeLessThanOrEqual(3);
+    });
+
+    it("hides the hover toolbar, whose actions are in the right-click menu", () => {
+      const actions = { onOpen: vi.fn(), onToggleLoop: vi.fn(), onToggleMute: vi.fn() };
+      const note = { pitch: 60, start_beats: 0, length_beats: 1, velocity: 0.8 };
+      render(() => <Clip {...base} clip={{ ...clip([note]), length_bars: 0.5 }} {...actions} />);
+      expect(screen.queryByRole("button", { name: "Loop clip" })).toBeNull();
+      cleanup();
+      render(() => <Clip {...base} clip={clip([note])} {...actions} />);
+      expect(screen.getByRole("button", { name: "Loop clip" })).toBeTruthy();
+    });
+
+    it("shortens the shared-notes label before the clip name", () => {
+      render(() => <Clip {...base} clip={{ ...clip(), name: "Verse", pattern_id: 4 }} phraseUseCount={3} />);
+      const pill = screen.getByText("Shared notes · 3");
+      expect(pill.classList.contains("shrink-0")).toBe(false);
+      expect(pill.classList.contains("truncate")).toBe(true);
+    });
+  });
+
+  it("shows a clip volume boost as well as a cut", () => {
+    render(() => <Clip {...base} clip={{ ...clip(), gain: 1.5 }} />);
+    expect(screen.getByTitle("Clip volume").textContent).toBe("+3.5 dB");
+  });
+
+  it("shows no clip volume at 0 dB", () => {
+    render(() => <Clip {...base} clip={{ ...clip(), gain: 1 }} />);
+    expect(screen.queryByTitle("Clip volume")).toBeNull();
+  });
+
+  describe("when the clip cannot move", () => {
+    it("does not offer drag or resize in the tooltip", () => {
+      render(() => <Clip {...base} clip={clip()} locked />);
+      const title = screen.getByRole("group").getAttribute("title") ?? "";
+      expect(title).not.toContain("drag to move");
+      expect(title).not.toContain("drag either edge");
+      expect(title).toContain("Track locked");
+    });
+
+    it("shows a lock on every clip of a locked track", () => {
+      render(() => <Clip {...base} clip={clip()} locked />);
+      expect(screen.getByRole("img", { name: "Track locked" })).toBeTruthy();
+    });
+
+    it("tells a locked clip from a locked track", () => {
+      render(() => <Clip {...base} clip={{ ...clip(), locked: true }} locked />);
+      expect(screen.getByRole("img", { name: "Clip locked" })).toBeTruthy();
+    });
+  });
+
   it("makes a linked placement unique from its direct variation control", () => {
     const unique = vi.fn(), move = vi.fn();
     render(() => <Clip {...base} clip={{ ...clip(), pattern_id: 4 }} onMakeUnique={unique} onMoveStart={move} />);

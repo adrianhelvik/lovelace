@@ -9,11 +9,12 @@ import {
   type JSX,
 } from "solid-js";
 import type { EffectSpec, Track } from "../types";
-import { FAV_CATEGORY, INSTRUMENT_PRESETS, PRESET_CATEGORIES, USER_CATEGORY } from "../presets";
+import { FAV_CATEGORY, INSTRUMENT_PRESETS, PRESET_CATEGORIES, PRESET_NAME_MIME, USER_CATEGORY } from "../presets";
 import type { InstrumentPreset } from "../presets";
 import type { UserEffectChain } from "../effects";
 import type { UserPattern } from "../patterns";
 import { confirmAction } from "../choiceDialog";
+import { menuItem, menuSeparator, openContextMenu } from "../contextMenu";
 import BrowserEffects from "./BrowserEffects";
 import BrowserPatterns from "./BrowserPatterns";
 import BrowserAuditionBar from "./BrowserAuditionBar";
@@ -485,6 +486,7 @@ export default function BrowserSidebar(props: Props): JSX.Element {
   ) {
     if (!e.dataTransfer) return;
     e.dataTransfer.setData(INSTR_MIME, expression);
+    e.dataTransfer.setData(PRESET_NAME_MIME, label);
     e.dataTransfer.setData("text/plain", label);
     e.dataTransfer.effectAllowed = "copy";
   }
@@ -667,8 +669,9 @@ export default function BrowserSidebar(props: Props): JSX.Element {
                       <button
                         class="w-full flex items-center gap-2 px-3 py-1.5 text-left text-xs font-semibold text-(--color-text-dim) hover:bg-(--color-panel-hi) hover:text-(--color-text) border-b border-(--color-border)/50"
                         onClick={() => toggleCat(cat)}
+                        aria-expanded={catOpen(cat)}
                       >
-                        <span class="text-[8px]">{catOpen(cat) ? "▼" : "▶"}</span>
+                        <UiIcon name="chevronRight" size={11} class={catOpen(cat) ? "rotate-90" : ""} />
                         <span class="flex-1">{cat}</span>
                         <span class="text-[10px] text-(--color-text-muted) tabular">
                           {presets().length}
@@ -677,8 +680,23 @@ export default function BrowserSidebar(props: Props): JSX.Element {
                       <Show when={catOpen(cat)}>
                         <ul class="py-0.5">
                           <For each={presets()}>
-                            {(p) => (
-                              <li class="relative group/preset">
+                            {(p) => {
+                              const isFavourite = () => props.favorites.has(p.name);
+                              const toggleFavourite = () => props.onToggleFavorite(p.name);
+                              const removePreset = async () => {
+                                if (await confirmAction({ title: `Remove the preset "${p.name}"?`, message: "You can't undo this.", confirmLabel: "Remove" })) {
+                                  props.onRemoveUserPreset(p.name);
+                                }
+                              };
+                              return (
+                              <li
+                                class="relative group/preset"
+                                onContextMenu={(e) => openContextMenu(e, [
+                                  menuItem(isFavourite() ? "Unfavourite" : "Favourite", toggleFavourite),
+                                  menuSeparator,
+                                  p.category === USER_CATEGORY && menuItem("Remove", removePreset, { danger: true }),
+                                ])}
+                              >
                                 <button
                                   class="toggle w-full flex items-center gap-2 px-3 h-8 pr-11 text-left cursor-grab active:cursor-grabbing"
                                   data-browser-audition
@@ -696,34 +714,34 @@ export default function BrowserSidebar(props: Props): JSX.Element {
                                 </button>
                                 {/* ★ favourite toggle — visible always when set, on hover otherwise. */}
                                 <button
-                                  class="toggle absolute right-1 top-1 w-4 h-4 rounded text-[12px] leading-none"
-                                  classList={{ "opacity-0 group-hover/preset:opacity-100": !props.favorites.has(p.name) }}
+                                  class="toggle absolute right-1 top-1 w-4 h-4 rounded text-[12px] leading-none focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-(--color-accent-bright)"
+                                  classList={{ "opacity-0 group-hover/preset:opacity-100": !isFavourite() }}
                                   aria-label={`Favourite ${p.name}`}
-                                  aria-pressed={props.favorites.has(p.name)}
+                                  aria-pressed={isFavourite()}
                                   onClick={(e) => {
                                     e.stopPropagation();
-                                    props.onToggleFavorite(p.name);
+                                    toggleFavourite();
                                   }}
-                                  title={props.favorites.has(p.name) ? "Unfavourite" : "Favourite"}
+                                  title={isFavourite() ? "Unfavourite" : "Favourite"}
                                 >
-                                  {props.favorites.has(p.name) ? "★" : "☆"}
+                                  {isFavourite() ? "★" : "☆"}
                                 </button>
                                 <Show when={p.category === USER_CATEGORY}>
                                   <button
-                                    class="absolute right-5 top-1 w-4 h-4 rounded text-[10px] text-(--color-text-muted) hover:text-red-300 hover:bg-(--color-panel) opacity-0 group-hover/preset:opacity-100"
-                                    onClick={async (e) => {
+                                    class="absolute right-5 top-1 w-4 h-4 rounded text-[10px] text-(--color-text-muted) hover:text-(--color-danger) hover:bg-(--color-panel) opacity-0 group-hover/preset:opacity-100 focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-(--color-accent-bright)"
+                                    aria-label={`Remove preset ${p.name}`}
+                                    onClick={(e) => {
                                       e.stopPropagation();
-                                      if (await confirmAction({ title: `Remove the preset "${p.name}"?`, message: "You can't undo this.", confirmLabel: "Remove" })) {
-                                        props.onRemoveUserPreset(p.name);
-                                      }
+                                      void removePreset();
                                     }}
                                     title="remove user preset"
                                   >
-                                    ✕
+                                    <UiIcon name="close" size={12} />
                                   </button>
                                 </Show>
                               </li>
-                            )}
+                              );
+                            }}
                           </For>
                         </ul>
                       </Show>

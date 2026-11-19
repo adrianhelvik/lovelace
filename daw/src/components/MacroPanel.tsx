@@ -105,7 +105,7 @@ export default function MacroPanel(props: Props): JSX.Element {
 
   return (
     <div
-      class="absolute inset-0 z-40 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4"
+      class="absolute inset-0 z-40 flex items-center justify-center bg-(--color-scrim) backdrop-blur-sm p-4"
       onClick={props.onClose}
       role="dialog"
       aria-modal="true"
@@ -190,7 +190,7 @@ export default function MacroPanel(props: Props): JSX.Element {
                           >
                             CC {macro.cc}
                             <button
-                              class="hover:text-red-300"
+                              class="hover:text-(--color-danger)"
                               onClick={() => props.onUnbindCc(mi())}
                               title="unbind this CC"
                             >
@@ -214,7 +214,7 @@ export default function MacroPanel(props: Props): JSX.Element {
                         </button>
                       </Show>
                       <button
-                        class="chip-button text-[10px] px-1.5 hover:bg-red-900/50 hover:text-red-200 shrink-0"
+                        class="chip-button text-[10px] px-1.5 hover:bg-(--color-danger-tint) hover:text-(--color-danger) shrink-0"
                         onClick={() => removeMacro(mi())}
                         title="remove this macro"
                       >
@@ -275,7 +275,7 @@ export default function MacroPanel(props: Props): JSX.Element {
                                 <span class="text-(--color-text-dim) w-6">{unit()}</span>
                               </Show>
                               <button
-                                class="chip-button text-[10px] px-1 hover:bg-red-900/50 hover:text-red-200"
+                                class="chip-button text-[10px] px-1 hover:bg-(--color-danger-tint) hover:text-(--color-danger)"
                                 onClick={() => removeMapping(mi(), mj())}
                                 title="remove this target"
                               >

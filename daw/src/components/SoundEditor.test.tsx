@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
 import { createSignal } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
 import SoundEditor from "./SoundEditor";
-import { readSoundExpressionEffects } from "../soundExpressionEffects";
+import { readSoundExpressionEffects, writeSoundExpressionEffects } from "../soundExpressionEffects";
 
 afterEach(cleanup);
 
@@ -139,4 +139,14 @@ it("lets a candidate preset be heard with the sound's phrase before replacing th
   fireEvent.click(screen.getByRole("button", { name: "Hear Sub Sine" }));
   expect(audition).toHaveBeenCalledOnce();
   expect(change).not.toHaveBeenCalled();
+});
+
+it("moves a sound effect's cutoff slider on a log scale", () => {
+  const change = vi.fn();
+  const expression = writeSoundExpressionEffects("sine(@pitch)", [{ kind: "lpf", params: [1000, 0.4] }]);
+  render(() => <SoundEditor name="Glass" expression={expression} initialSection="effects" onChange={change} onClose={() => {}} />);
+  // The low-pass cutoff runs from 20 Hz to 18000 Hz. Their geometric mean is 600 Hz.
+  fireEvent.input(screen.getByRole("slider", { name: "cutoff slider" }), { target: { value: "0.5" } });
+  const [changed] = change.mock.calls[change.mock.calls.length - 1]!;
+  expect(readSoundExpressionEffects(changed).effects[0]?.params[0]).toBe(600);
 });

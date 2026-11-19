@@ -1,6 +1,6 @@
 import { For, Show, createMemo, createSignal, onCleanup, type JSX } from "solid-js";
 import { closeOnEscape } from "../escapeDismiss";
-import { INSTRUMENT_PRESETS, PRESET_CATEGORIES, synthesisType, type InstrumentPreset } from "../presets";
+import { INSTRUMENT_PRESETS, PRESET_CATEGORIES, PRESET_NAME_MIME, synthesisType, type InstrumentPreset } from "../presets";
 import { firstOscFn, waveformPath } from "../synthShape";
 import SynthShape from "./SynthShape";
 import UiIcon from "./UiIcon";
@@ -21,7 +21,7 @@ type Props = {
   /** Musical material used by Hear; omitted by libraries without a known source. */
   auditionSource?: string;
   /** Return true when the pointer drop was accepted and the library should close. */
-  onDropPresetAt?: (expression: string, clientX: number, clientY: number) => boolean | void;
+  onDropPresetAt?: (preset: { expression: string; name: string }, clientX: number, clientY: number) => boolean | void;
   /** Reuse the library's real instrument UI inside another panel. Controls
    * shows sculpt/plugin parameters; browser shows search + preset cards. */
   embedded?: "controls" | "browser";
@@ -65,7 +65,7 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
   let cancelPointerDrag: (() => void) | undefined;
   let clearDragClick: (() => void) | undefined;
 
-  function startPresetPointer(event: PointerEvent, expression: string) {
+  function startPresetPointer(event: PointerEvent, preset: { expression: string; name: string }) {
     if (!props.onDropPresetAt || event.button !== 0 || !event.isPrimary) return;
     cancelPointerDrag?.();
     clearDragClick?.();
@@ -112,7 +112,7 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
         next.preventDefault();
         suppressClick();
         // Keep the overlay non-interactive while the parent hit-tests the canvas.
-        const accepted = props.onDropPresetAt?.(expression, next.clientX, next.clientY);
+        const accepted = props.onDropPresetAt?.({ expression: preset.expression, name: preset.name }, next.clientX, next.clientY);
         cleanup();
         if (accepted) props.onClose();
       } else cleanup();
@@ -130,6 +130,7 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
   function startPresetDrag(event: DragEvent, expression: string, name: string) {
     if (!event.dataTransfer) return;
     event.dataTransfer.setData("application/x-lovelace-instrument", expression);
+    event.dataTransfer.setData(PRESET_NAME_MIME, name);
     event.dataTransfer.setData("text/plain", name);
     event.dataTransfer.effectAllowed = "copy";
     // Keep the native drag source mounted while the sheet yields to canvas
@@ -235,7 +236,7 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
 
   return (
     <div
-      class={props.embedded ? "min-h-0" : "absolute inset-0 z-40 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4"}
+      class={props.embedded ? "min-h-0" : "absolute inset-0 z-40 flex items-center justify-center bg-(--color-scrim) backdrop-blur-sm p-4"}
       classList={{ "pointer-events-none opacity-0": dragging() }}
       onClick={props.embedded ? undefined : props.onClose}
       role={props.embedded ? "group" : "dialog"}
@@ -439,7 +440,7 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
                               onClick={() => selectPreset(preset)}
                               onKeyDown={onPresetKeyDown}
                               style={{ "touch-action": props.onDropPresetAt ? "none" : undefined }}
-                              onPointerDown={(event) => startPresetPointer(event, preset.expression)}
+                              onPointerDown={(event) => startPresetPointer(event, preset)}
                               draggable={!props.onDropPresetAt}
                               onDragStart={(event) => startPresetDrag(event, preset.expression, preset.name)}
                               onDragEnd={endPresetDrag}

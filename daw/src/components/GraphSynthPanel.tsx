@@ -68,7 +68,7 @@ export default function GraphSynthPanel(props: Props): JSX.Element {
 
   return (
     <div
-      class="absolute inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4"
+      class="absolute inset-0 z-50 flex items-center justify-center bg-(--color-scrim) backdrop-blur-sm p-4"
       onClick={props.onClose}
       role="dialog"
       aria-modal="true"
@@ -133,10 +133,10 @@ export default function GraphSynthPanel(props: Props): JSX.Element {
                             onChange={(e) => kind === "node" ? updateNode(g, i, { value: e.currentTarget.value }) : updateMod(g, i, { value: e.currentTarget.value })}
                           />
                           <Show when={uses().length > 0}>
-                            <div class="text-[9px] text-(--color-text-muted) mt-0.5 pl-1">↳ wires from: {uses().join(", ")}</div>
+                            <div class="text-[10px] text-(--color-text-muted) mt-0.5 pl-1">↳ wires from: {uses().join(", ")}</div>
                           </Show>
                         </div>
-                        <button class="text-(--color-text-muted) hover:text-red-300 pt-1.5" title={`remove ${kind}`} onClick={() => kind === "node" ? removeNode(g, i) : removeMod(g, i)}>×</button>
+                        <button class="text-(--color-text-muted) hover:text-(--color-danger) pt-1.5" title={`remove ${kind}`} onClick={() => kind === "node" ? removeNode(g, i) : removeMod(g, i)}>×</button>
                       </div>
                     );
                   };

@@ -64,7 +64,7 @@ export default function Header(props: Props): JSX.Element {
         <span class="min-w-0 truncate text-[11px] font-medium text-(--color-text-dim)">{props.projectName}</span>
         <Show when={props.isDirty}><span class="h-1.5 w-1.5 shrink-0 rounded-full bg-(--color-accent-bright)" aria-label="Unsaved changes" /></Show>
       </button>
-      <Show when={props.bounceStatus}><span class="ml-1 max-w-48 truncate text-[9px] text-(--color-text-muted)" role="status">{props.bounceStatus}</span></Show>
+      <Show when={props.bounceStatus}><span class="ml-1 max-w-48 truncate text-[10px] text-(--color-text-muted)" role="status">{props.bounceStatus}</span></Show>
       <span class="ml-auto" />
       <button class={toggleButton} aria-label="Sounds" aria-pressed={props.browserOpen} onClick={props.onToggleBrowser} title="Sounds · ⇧B"><UiIcon name="sound" size={16} /></button>
       <button class={toggleButton} aria-label="Mixer" aria-pressed={props.mixerOpen} onClick={props.onToggleMixer} title="Mixer · ⇧M"><UiIcon name="mixer" size={16} /></button>

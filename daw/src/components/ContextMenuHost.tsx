@@ -177,7 +177,7 @@ export default function ContextMenuHost(): JSX.Element {
                       class="w-full min-h-8 flex items-center gap-4 px-3 py-1.5 text-left transition-colors"
                       classList={{
                         "text-(--color-text-muted) cursor-default": !!it.disabled,
-                        "text-red-300 hover:bg-red-900/40": !it.disabled && !!it.danger,
+                        "text-(--color-danger) hover:bg-(--color-danger-tint)": !it.disabled && !!it.danger,
                         "text-(--color-text) hover:bg-(--color-panel-hi)":
                           !it.disabled && !it.danger,
                       }}

@@ -67,7 +67,7 @@ export default function CommandPalette(props: { commands: Command[]; onClose: ()
   }
   return (
     <Portal>
-      <div class="fixed inset-0 z-[2000] flex items-start justify-center bg-black/45 px-4 pt-[min(16vh,130px)] backdrop-blur-[3px]" onPointerDown={(e) => { if (e.target === e.currentTarget) props.onClose(); }}>
+      <div class="fixed inset-0 z-[2000] flex items-start justify-center bg-(--color-scrim) px-4 pt-[min(16vh,130px)] backdrop-blur-[3px]" onPointerDown={(e) => { if (e.target === e.currentTarget) props.onClose(); }}>
         <section role="dialog" aria-modal="true" aria-label="Commands" class="w-full max-w-lg overflow-hidden rounded-xl border border-(--color-border-strong) bg-(--color-surface) shadow-2xl"
           onKeyDown={(e) => {
             e.stopPropagation();

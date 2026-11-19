@@ -39,7 +39,7 @@ export default function RecoveryDialog(props: Props): JSX.Element {
 
   return (
     <div
-      class="absolute inset-0 z-60 flex items-center justify-center bg-black/65 backdrop-blur-sm p-4"
+      class="absolute inset-0 z-60 flex items-center justify-center bg-(--color-scrim) backdrop-blur-sm p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="recovery-title"
@@ -92,7 +92,7 @@ export default function RecoveryDialog(props: Props): JSX.Element {
 
           <div class="mt-6 flex items-center justify-end gap-3">
             <button
-              class="h-9 rounded px-3 text-xs text-(--color-text-muted) hover:bg-(--color-panel-hi) hover:text-red-300 disabled:opacity-40"
+              class="h-9 rounded px-3 text-xs text-(--color-text-muted) hover:bg-(--color-panel-hi) hover:text-(--color-danger) disabled:opacity-40"
               onClick={props.onDiscard}
               disabled={props.busy}
             >

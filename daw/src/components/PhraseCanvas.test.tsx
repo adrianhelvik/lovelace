@@ -294,9 +294,9 @@ describe("PhraseCanvas occurrences and regions", () => {
 
   it("creates a phrase from a sound dropped from the browser on empty canvas", () => {
     const { canvas, calls } = setup();
-    const transfer = new Transfer(); transfer.setData(INSTRUMENT_MIME, "saw(@pitch)");
+    const transfer = new Transfer(); transfer.setData(INSTRUMENT_MIME, "saw(@pitch)"); transfer.setData("application/x-lovelace-instrument-name", "Saw Lead");
     canvas.dispatchEvent(dragEvent("drop", transfer, 296, 80));
-    expect(calls.dropExpression).toHaveBeenCalledWith("saw(@pitch)", { x: 100, y: 80 });
+    expect(calls.dropExpression).toHaveBeenCalledWith("saw(@pitch)", { x: 100, y: 80 }, "Saw Lead");
   });
 
   it("searches placed melodies by name and focuses their actual region", async () => {
@@ -381,9 +381,9 @@ describe("PhraseCanvas occurrences and regions", () => {
     const { canvas, calls } = setup();
     const loose = canvas.querySelector<HTMLElement>("[data-loose-placement]")!;
     Object.defineProperty(document, "elementFromPoint", { configurable: true, value: () => loose });
-    const transfer = new Transfer(); transfer.setData(INSTRUMENT_MIME, "saw(@pitch)");
+    const transfer = new Transfer(); transfer.setData(INSTRUMENT_MIME, "saw(@pitch)"); transfer.setData("application/x-lovelace-instrument-name", "Saw Lead");
     canvas.dispatchEvent(dragEvent("drop", transfer, 296, 80));
-    expect(calls.assignExpression).toHaveBeenCalledWith(7, "saw(@pitch)");
+    expect(calls.assignExpression).toHaveBeenCalledWith(7, "saw(@pitch)", "Saw Lead");
     expect(calls.dropExpression).not.toHaveBeenCalled();
   });
 

@@ -39,6 +39,35 @@ export function resizedClipLength(opts: {
   return opts.maxBars == null ? length : Math.min(Math.max(MIN_CLIP_BARS, opts.maxBars), length);
 }
 
+/** Start of a clip after its left edge was dragged to `rawStartBars`, with the
+ *  right edge at `endBars` held. The start snaps to the grid (unless `free`),
+ *  then stays between `minStartBars` (an audio clip's source start, else bar
+ *  0) and {@link MIN_CLIP_BARS} before the end. */
+export function trimmedClipStart(opts: {
+  rawStartBars: number;
+  endBars: number;
+  snapBars: number;
+  free: boolean;
+  minStartBars?: number;
+}): number {
+  const wanted = opts.free ? opts.rawStartBars : snapToGrid(opts.rawStartBars, opts.snapBars);
+  const lowest = Math.max(0, opts.minStartBars ?? 0);
+  return Math.max(lowest, Math.min(opts.endBars - MIN_CLIP_BARS, wanted));
+}
+
+/** Positions (bars) a moved clip's edges are pulled to: the song start, the
+ *  edges of every clip that is not moving, and the markers. */
+export function clipMoveMagnets(session: Session, movingIds: ReadonlySet<number>): number[] {
+  const magnets = [0];
+  for (const track of session.tracks) {
+    for (const clip of track.clips) {
+      if (!movingIds.has(clip.id)) magnets.push(clip.start_bars, clip.start_bars + clip.length_bars);
+    }
+  }
+  for (const marker of session.markers ?? []) magnets.push(marker.bar);
+  return magnets;
+}
+
 /** Right-edge resize of note clips. With the clip in a multi-selection, every
  *  selected note clip changes by the same amount. Audio clips in the selection
  *  are left alone (their trim depends on their own source). */
@@ -122,4 +151,22 @@ export function clipLaneMoves(
       : { trackId: to.trackId, offsetPx: to.top - lanes[from]!.top });
   }
   return moves;
+}
+
+/** Destinations for a keyboard nudge of `dLanes` lanes (up is negative). The
+ *  clips move by visible lanes, in screen order, and the whole group stays
+ *  inside the lanes on screen. */
+export function nudgeLaneMoves(
+  lanes: readonly LaneBox[],
+  sourceTrackIds: Iterable<number>,
+  dLanes: number,
+  canReceive: (trackId: number) => boolean,
+): Map<number, LaneMove> {
+  const sources = [...sourceTrackIds];
+  const indices = sources.map((trackId) => lanes.findIndex((lane) => lane.trackId === trackId)).filter((i) => i >= 0);
+  if (indices.length === 0) return new Map(sources.map((trackId) => [trackId, { trackId, offsetPx: 0 }]));
+  const applied = Math.max(-Math.min(...indices), Math.min(dLanes, lanes.length - 1 - Math.max(...indices)));
+  const anchor = lanes[indices[0]!]!.trackId;
+  const target = lanes[indices[0]! + applied]!.trackId;
+  return clipLaneMoves(lanes, anchor, target, sources, canReceive);
 }

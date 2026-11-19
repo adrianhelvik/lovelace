@@ -91,8 +91,11 @@ interface Props {
   onChangeColor: (color: string | undefined) => void;
   /** Toggle the mini-view (track.collapsed). */
   onToggleCollapse: () => void;
-  /** Drag the bottom edge to a new px height (live during drag). */
+  /** Commit a new px height when a drag of the bottom edge ends. */
   onResize: (newHeight: number) => void;
+  /** The height during a drag of the bottom edge, and `null` when it ends, so
+   *  the lane can resize with the header. */
+  onResizePreview?: (height: number | null) => void;
   /** Toggle the edit-lock (`track.locked`). */
   onToggleLock: () => void;
   /** Toggle the drum-view flag (`track.drum_view`). Cosmetic — relabels the
@@ -193,7 +196,7 @@ export default function TrackHeader(props: Props): JSX.Element {
   const transpose = () => props.track.transpose ?? 0;
   const fxCount = () => props.track.effects?.length ?? 0;
   // Count of effect-param automation curves across the track's whole FX chain.
-  // Used to flag the `fx·N` chip with an extra `⌇M` so the user spots
+  // Used to flag the `fx·N` chip with an automation mark so the user spots
   // automation-density without opening the rack (mirrors sprint 340's header
   // badge inside the rack).
   const fxAutomationCount = () =>
@@ -206,7 +209,7 @@ export default function TrackHeader(props: Props): JSX.Element {
   const collapsed = () => !!props.track.collapsed;
   /** A track is "sample-based" when its instrument expression starts with
    *  `file(` — the shape produced by 'Load sample…'. The header swaps the
-   *  generic '♪' chip for a 🎵 badge and the menu offers 'Replace sample…'
+   *  generic chip for a sample mark and the menu offers 'Replace sample…'
    *  instead of 'Load sample…'. */
   // The warp state (path + transpose + stretch) parsed from the instrument
   // expression, or null when this isn't a sample track. Routed through the
@@ -237,9 +240,9 @@ export default function TrackHeader(props: Props): JSX.Element {
   }
 
   // --- bottom-edge resize (vertical) -------------------------------------
-  // The drag updates a local delta signal — *not* `props.track.height` — so
-  // that Solid's <For> doesn't re-mount the track row mid-drag (which would
-  // drop the pointer capture). Commit happens once on pointer-up.
+  // The drag updates a local delta signal and reports the live height through
+  // `onResizePreview`, not `props.track.height`, so the session changes once,
+  // on pointer-up.
   const [resizeDelta, setResizeDelta] = createSignal<number | null>(null);
   let resizeStartY = 0;
   let resizeStartH = 0;
@@ -255,6 +258,7 @@ export default function TrackHeader(props: Props): JSX.Element {
   function onResizePointerMove(e: PointerEvent) {
     if (resizeDelta() === null) return;
     setResizeDelta(e.clientY - resizeStartY);
+    props.onResizePreview?.(resizeStartH + e.clientY - resizeStartY);
   }
   function onResizePointerUp(e: PointerEvent) {
     const el = e.currentTarget as HTMLElement;
@@ -262,6 +266,7 @@ export default function TrackHeader(props: Props): JSX.Element {
     const d = resizeDelta();
     setResizeDelta(null);
     if (d !== null && Math.abs(d) > 0.5) props.onResize(resizeStartH + d);
+    props.onResizePreview?.(null);
   }
 
   /** Live height: drag overrides `props.height` until commit. */
@@ -603,7 +608,7 @@ export default function TrackHeader(props: Props): JSX.Element {
           const trimmed = next.trim();
           props.onChangeNotes(trimmed.length === 0 ? undefined : trimmed);
         },
-        { hint: props.track.notes && props.track.notes.length > 0 ? `📝 ${props.track.notes.slice(0, 24)}${props.track.notes.length > 24 ? "…" : ""}` : undefined },
+        { hint: props.track.notes && props.track.notes.length > 0 ? `${props.track.notes.slice(0, 24)}${props.track.notes.length > 24 ? "…" : ""}` : undefined },
       ),
       // Icon picker: a quick-pick row of common production icons + a custom
       // prompt fallback. Clicking the current icon clears it (toggle).
@@ -616,8 +621,8 @@ export default function TrackHeader(props: Props): JSX.Element {
             onSelect: () => props.onChangeIcon(props.track.icon === emoji ? undefined : emoji),
           })),
           {
-            label: "Aa",
-            title: "custom 1–2 character icon (emoji or letters)",
+            label: "Other…",
+            title: "Type an emoji or up to two letters",
             onSelect: async () => {
               const next = await enterText({ title: `Track icon for ${props.track.name}`, label: "Emoji or 1–2 characters (empty clears)", value: props.track.icon ?? "", submitLabel: "Set icon", validate: (value) => [...value.trim()].length <= 2 ? null : "Use one emoji or up to two characters" });
               if (next == null) return;
@@ -664,8 +669,33 @@ export default function TrackHeader(props: Props): JSX.Element {
     ? sampleFilename() ?? "Sample"
     : INSTRUMENT_PRESETS.find((preset) => preset.expression === props.track.instrument)?.name
       ?? (props.track.instrument.match(/^([a-zA-Z_]+)\(/)?.[1]?.replace(/_/g, " ") ?? "Sound"));
-  const quietButton = "grid h-6 w-6 shrink-0 place-items-center rounded-md text-(--color-text-muted) transition-colors hover:bg-white/7 hover:text-(--color-text) focus-visible:outline focus-visible:outline-1 focus-visible:outline-(--color-accent)";
+  const quietButton = "grid h-6 w-6 shrink-0 place-items-center rounded-md text-(--color-text-muted) transition-colors hover:bg-(--color-hover) hover:text-(--color-text) focus-visible:outline focus-visible:outline-1 focus-visible:outline-(--color-accent)";
   const toggleButton = "toggle grid h-6 w-6 shrink-0 place-items-center rounded-md";
+  const armButton = () => (
+    <button class={toggleButton} data-tone="record"
+      aria-label={`${props.recordArmed ? "Disarm" : "Arm"} track ${props.track.name} for recording`} aria-pressed={props.recordArmed}
+      title={props.recordArmed ? "Disarm recording" : "Arm recording"}
+      onClick={(event) => { event.stopPropagation(); props.onToggleRecordArm(); }}>
+      <UiIcon name="record" size={11} />
+    </button>
+  );
+  const muteButton = () => (
+    <button class={toggleButton}
+      aria-label={props.track.muted ? `unmute track ${props.track.name}` : `mute track ${props.track.name}`} aria-pressed={!!props.track.muted}
+      title={props.track.muted ? "Unmute" : "Mute"}
+      onClick={(event) => { event.stopPropagation(); props.onToggleMute(); }}>
+      <UiIcon name={props.track.muted ? "mute" : "volume"} size={12} />
+    </button>
+  );
+  const soloButton = () => (
+    <button class={`${toggleButton} font-mono text-[10px] font-semibold`} classList={{
+      "border border-dashed border-(--color-text-muted)": !!props.track.solo_defeat && !props.track.solo,
+    }} aria-label={props.track.solo_defeat ? `track ${props.track.name} solo defeat` : props.track.solo ? `unsolo track ${props.track.name}` : `solo track ${props.track.name}`}
+      aria-pressed={!!props.track.solo} title={props.track.solo_defeat ? "Solo defeat" : props.track.solo ? "Unsolo · Alt-click for solo only" : "Solo · Alt-click for solo only"}
+      onClick={(event) => { event.stopPropagation(); props.onToggleSolo(event.altKey); }}>
+      {props.track.solo_defeat ? "S×" : "S"}
+    </button>
+  );
 
   return (
     <div
@@ -724,7 +754,7 @@ export default function TrackHeader(props: Props): JSX.Element {
           </button>
           <Show when={props.trackNumber != null}>
             <span
-              class="w-3 shrink-0 text-center font-mono text-[8px] tabular text-(--color-text-muted)"
+              class="w-3 shrink-0 text-center font-mono text-[10px] tabular text-(--color-text-muted)"
               title="track index (excludes folder tracks)"
             >
               {props.trackNumber}
@@ -732,7 +762,7 @@ export default function TrackHeader(props: Props): JSX.Element {
           </Show>
           <Show when={props.track.icon && props.track.icon.length > 0}>
             <button
-              class="grid h-5 w-5 shrink-0 place-items-center rounded text-[12px] leading-none hover:bg-white/7"
+              class="grid h-5 w-5 shrink-0 place-items-center rounded text-[12px] leading-none hover:bg-(--color-hover)"
               onClick={async (e) => {
                 e.stopPropagation();
                 const next = await enterText({ title: `Track icon for ${props.track.name}`, label: "Emoji or 1–2 characters (empty clears)", value: props.track.icon ?? "", submitLabel: "Set icon", validate: (value) => [...value.trim()].length <= 2 ? null : "Use one emoji or up to two characters" });
@@ -753,9 +783,9 @@ export default function TrackHeader(props: Props): JSX.Element {
                 e.stopPropagation();
                 props.onToggleDrumView();
               }}
-              title="drum view on — click to switch back to the plain piano roll"
+              title="Drum view on. Click to switch back to the plain piano roll."
             >
-              🥁
+              <UiIcon name="drums" size={13} />
             </button>
           </Show>
           <span class="min-w-0 flex-1 text-[11px] font-semibold leading-none">
@@ -768,7 +798,7 @@ export default function TrackHeader(props: Props): JSX.Element {
           </span>
           <Show when={(props.track.transpose ?? 0) !== 0}>
             <span
-              class="shrink-0 font-mono text-[8px] tabular text-(--color-text-muted)"
+              class="shrink-0 font-mono text-[10px] tabular text-(--color-text-muted)"
               title={`Track transpose ${formatSemitones(props.track.transpose ?? 0)}`}
             >
               {formatSemitones(props.track.transpose ?? 0)}
@@ -776,14 +806,17 @@ export default function TrackHeader(props: Props): JSX.Element {
           </Show>
           <Show when={Math.abs(props.track.delay_beats ?? 0) > 1e-6}>
             <span
-              class="h-1.5 w-1.5 shrink-0 rounded-full bg-(--color-text-muted)"
+              class="shrink-0 text-(--color-text-muted)"
+              role="img"
+              aria-label={`Track delay ${formatMs(Math.round(((props.track.delay_beats ?? 0) / props.bpm) * 60_000))}`}
               title={`Track delay ${formatMs(Math.round(((props.track.delay_beats ?? 0) / props.bpm) * 60_000))}`}
             >
+              <UiIcon name="delay" size={11} />
             </span>
           </Show>
           <Show when={props.track.swing != null}>
             <span
-              class="shrink-0 font-mono text-[8px] tabular text-(--color-text-muted)"
+              class="shrink-0 font-mono text-[10px] tabular text-(--color-text-muted)"
               title={`Track swing ${formatPercent(props.track.swing ?? 0)}. The song swing is ${formatPercent(props.sessionSwing)}.`}
             >
               Swing {formatPercent(props.track.swing ?? 0)}
@@ -791,25 +824,32 @@ export default function TrackHeader(props: Props): JSX.Element {
           </Show>
           <Show when={isSampleInstrument()}>
             <span
-              class="shrink-0 text-[9px] text-(--color-text-muted)"
-              title={`sample: ${sampleFilename()}`}
+              class="shrink-0 text-(--color-text-muted)"
+              role="img"
+              aria-label={`Sample ${sampleFilename()}`}
+              title={`Sample ${sampleFilename()}`}
             >
-              🎵
+              <UiIcon name="audio" size={11} />
             </span>
           </Show>
           <Show when={props.track.locked}>
             <span
-              class="shrink-0 text-[9px] text-(--color-text-muted)"
-              title="track is locked — clips can't be moved / resized"
+              class="shrink-0 text-(--color-text-muted)"
+              role="img"
+              aria-label="Track locked"
+              title="Track locked. Clips can't be moved or resized."
             >
-              🔒
+              <UiIcon name="lock" size={11} />
             </span>
           </Show>
           <Show when={props.track.notes && props.track.notes.length > 0}>
             <span
-              class="h-1.5 w-1.5 shrink-0 rounded-full border border-(--color-text-muted)"
+              class="shrink-0 text-(--color-text-muted)"
+              role="img"
+              aria-label="Track notes"
               title={`Track notes:\n${props.track.notes}`}
             >
+              <UiIcon name="comment" size={11} />
             </span>
           </Show>
           <button
@@ -821,9 +861,16 @@ export default function TrackHeader(props: Props): JSX.Element {
           >
             <UiIcon name="more" size={12} />
           </button>
+          {/* A collapsed track has one row, so its mute and solo move up here. */}
+          <Show when={collapsed()}>
+            <Show when={props.recordArmed}>{armButton()}</Show>
+            {muteButton()}
+            {soloButton()}
+          </Show>
         </div>
+        <Show when={!collapsed()}>
         <div class="flex h-6 min-w-0 items-center gap-0.5">
-          <button class="flex h-6 min-w-0 flex-1 items-center gap-1 rounded-md px-1.5 text-[9px] text-(--color-text-muted) transition-colors hover:bg-white/7 hover:text-(--color-text)"
+          <button class="flex h-6 min-w-0 flex-1 items-center gap-1 rounded-md px-1.5 text-[10px] text-(--color-text-muted) transition-colors hover:bg-(--color-hover) hover:text-(--color-text)"
             aria-label={props.soundLabel ? `Edit instrument for ${props.track.name}: ${instrumentName()}` : `Edit fallback instrument for ${props.track.name}: ${instrumentName()}`}
             title={props.soundLabel ? `Edit instrument · ${instrumentName()}` : `Fallback sound · ${instrumentName()}`}
             onClick={(event) => { event.stopPropagation(); props.soundLabel && props.onOpenPhraseSounds ? props.onOpenPhraseSounds() : props.onOpenLibrary(); }}>
@@ -872,33 +919,19 @@ export default function TrackHeader(props: Props): JSX.Element {
             aria-label={`Open track effects for ${props.track.name}${fxCount() ? `, ${fxCount()} active` : ""}`}
           >
             <UiIcon name="effects" size={13} />
-            <Show when={fxCount() > 0}><span class="absolute -right-0.5 -top-0.5 min-w-3 rounded-full bg-(--color-panel) px-0.5 text-center font-mono text-[7px] leading-3 text-(--color-accent-bright)">{fxCount()}</span></Show>
+            <Show when={fxCount() > 0}><span class="absolute -right-0.5 -top-0.5 min-w-3 rounded-full bg-(--color-panel) px-0.5 text-center font-mono text-[10px] leading-3 text-(--color-accent-bright)">{fxCount()}</span></Show>
             <Show when={fxAutomationCount() > 0}><span class="absolute bottom-0 right-0 h-1 w-1 rounded-full bg-(--color-accent-bright)" /></Show>
           </button>
-          <button class={toggleButton} data-tone="record"
-            aria-label={`${props.recordArmed ? "Disarm" : "Arm"} track ${props.track.name} for recording`} aria-pressed={props.recordArmed}
-            title={props.recordArmed ? "Disarm recording" : "Arm recording"}
-            onClick={(event) => { event.stopPropagation(); props.onToggleRecordArm(); }}>
-            <UiIcon name="record" size={11} />
-          </button>
-          <button class={toggleButton}
-            aria-label={props.track.muted ? `unmute track ${props.track.name}` : `mute track ${props.track.name}`} aria-pressed={!!props.track.muted}
-            title={props.track.muted ? "Unmute" : "Mute"}
-            onClick={(event) => { event.stopPropagation(); props.onToggleMute(); }}>
-            <UiIcon name={props.track.muted ? "mute" : "volume"} size={12} />
-          </button>
-          <button class={`${toggleButton} font-mono text-[9px] font-semibold`} classList={{
-            "border border-dashed border-(--color-text-muted)": !!props.track.solo_defeat && !props.track.solo,
-          }} aria-label={props.track.solo_defeat ? `track ${props.track.name} solo defeat` : props.track.solo ? `unsolo track ${props.track.name}` : `solo track ${props.track.name}`}
-            aria-pressed={!!props.track.solo} title={props.track.solo_defeat ? "Solo defeat" : props.track.solo ? "Unsolo · Alt-click for solo only" : "Solo · Alt-click for solo only"}
-            onClick={(event) => { event.stopPropagation(); props.onToggleSolo(event.altKey); }}>
-            {props.track.solo_defeat ? "S×" : "S"}
-          </button>
+          {armButton()}
+          {muteButton()}
+          {soloButton()}
         </div>
+        </Show>
         <Show when={!collapsed() && liveHeight() >= 64}>
           <TrackMixPad trackName={props.track.name} volume={volume()} pan={pan()}
             volumeAutomated={volAutomated()} panAutomated={panAutomated()}
             onBeginEdit={props.onBeginEdit} onChangeVolume={props.onChangeVolume} onChangePan={props.onChangePan}
+            automationView={props.automationView}
             onAutomate={(parameter) => props.onSetAutomationView(props.automationView === parameter ? undefined : parameter)} />
         </Show>
       </div>

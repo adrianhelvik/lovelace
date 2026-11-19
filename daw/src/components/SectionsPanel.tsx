@@ -3,6 +3,7 @@ import { closeOnEscape } from "../escapeDismiss";
 import type { Section, SectionTransforms, Session, Track } from "../types";
 import DecimalInput from "./DecimalInput";
 import { formatDecimal, formatGainDb, formatPercent, formatSemitones, gainToDb } from "../units";
+import UiIcon from "./UiIcon";
 
 interface Props {
   session: Session;
@@ -89,7 +90,7 @@ export default function SectionsPanel(props: Props): JSX.Element {
 
   return (
     <div
-      class="absolute inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4"
+      class="absolute inset-0 z-50 flex items-center justify-center bg-(--color-scrim) backdrop-blur-sm p-4"
       onClick={props.onClose}
       role="dialog"
       aria-modal="true"
@@ -167,7 +168,7 @@ export default function SectionsPanel(props: Props): JSX.Element {
                         bars
                       </span>
                       <button
-                        class="ml-auto text-(--color-text-muted) hover:text-red-300"
+                        class="ml-auto text-(--color-text-muted) hover:text-(--color-danger)"
                         title="Delete section"
                         onClick={(e) => {
                           e.stopPropagation();
@@ -220,7 +221,7 @@ export default function SectionsPanel(props: Props): JSX.Element {
                                     }}
                                     class="w-16 bg-(--color-panel) border rounded px-1 text-right tabular"
                                     style={{ "border-color": ov() != null ? "var(--color-accent)" : "var(--color-border)" }}
-                                    title={ov() != null ? `This section uses ${f.fmt(eff())}. Click ↺ to use the track's ${f.fmt(f.def(t, props.session))}.` : `Uses the track's ${f.fmt(f.def(t, props.session))}`}
+                                    title={ov() != null ? `This section uses ${f.fmt(eff())}. Click Reset to use the track's ${f.fmt(f.def(t, props.session))}.` : `Uses the track's ${f.fmt(f.def(t, props.session))}`}
                                     onChange={(e) => {
                                       const v = Number(e.currentTarget.value);
                                       if (!Number.isFinite(v)) return;
@@ -228,15 +229,16 @@ export default function SectionsPanel(props: Props): JSX.Element {
                                     }}
                                   />
                                   <button
-                                    class="w-3.5 text-[10px] leading-none"
+                                    class="grid h-5 w-5 place-items-center rounded hover:bg-(--color-hover)"
                                     classList={{
                                       "text-(--color-text-muted) hover:text-(--color-text)": ov() != null,
                                       "invisible": ov() == null,
                                     }}
+                                    aria-label="Use the track's value"
                                     title="Use the track's value"
                                     onClick={() => setOverride(t, f.key, undefined)}
                                   >
-                                    ↺
+                                    <UiIcon name="reset" size={12} />
                                   </button>
                                 </div>
                               </td>

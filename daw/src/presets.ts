@@ -1,3 +1,7 @@
+/** Drag data that carries a preset's name next to its expression
+ *  (`application/x-lovelace-instrument`), so a dropped preset keeps its name. */
+export const PRESET_NAME_MIME = "application/x-lovelace-instrument-name";
+
 export interface InstrumentPreset {
   category: string;
   name: string;

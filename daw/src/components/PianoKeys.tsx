@@ -97,7 +97,7 @@ export default function PianoKeys(props: Props): JSX.Element {
                 "text-(--color-text-muted)": black && !highlighted && !root && !hasDrum && !playing,
                 "text-(--color-accent)": highlighted && !hasDrum && !playing,
                 "text-(--color-accent-bright)": (root && !highlighted) || (hasDrum && !playing),
-                "text-[#18130a]": playing, // dark text on bright background
+                "text-(--color-on-accent)": playing, // dark text on bright background
                 "border-b-(--color-border-strong)": isC,
                 "opacity-40": out && !highlighted && !hasDrum && !playing,
               }}

@@ -3,6 +3,7 @@ import type { EffectSpec } from "../types";
 import { effectCatalog, createDefaultEffect, effectDef, effectParamScale, loadFxFavorites, loadFxRecent, pushFxRecent, toggleFxFavorite, type EffectDef } from "../effects";
 import { closeOnEscape } from "../escapeDismiss";
 import ParameterControl from "./ParameterControl";
+import UiIcon from "./UiIcon";
 
 interface Props {
   trackName: string;
@@ -297,7 +298,7 @@ export default function EffectRack(props: Props): JSX.Element {
                   class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-(--color-accent)/20 text-(--color-accent-bright) border border-(--color-accent)/40"
                   title={`${total()} param${total() === 1 ? "" : "s"} automated across this rack`}
                 >
-                  ⌇ {total()}
+                  <UiIcon name="automation" size={11} class="inline align-[-1px]" /> {total()}
                 </span>
               </Show>
             );
@@ -364,7 +365,7 @@ export default function EffectRack(props: Props): JSX.Element {
                   >
                     <div class="flex items-center gap-2 mb-2">
                       <button
-                        class="toggle text-[9px] font-semibold leading-none rounded px-1 h-4 shrink-0"
+                        class="toggle text-[10px] font-semibold leading-none rounded px-1 h-4 shrink-0"
                         aria-label={`Turn ${def()?.label ?? fx().kind} on`}
                         aria-pressed={isEnabled(fx())}
                         onClick={() => toggleEnabled(idx)}
@@ -387,6 +388,7 @@ export default function EffectRack(props: Props): JSX.Element {
                           class="chip-button text-[10px] px-1.5 disabled:opacity-30"
                           disabled={idx === 0}
                           onClick={() => moveEffect(idx, -1)}
+                          aria-label={`Move ${def()?.label ?? fx().kind} up`}
                           title="move up"
                         >
                           ↑
@@ -395,6 +397,7 @@ export default function EffectRack(props: Props): JSX.Element {
                           class="chip-button text-[10px] px-1.5 disabled:opacity-30"
                           disabled={idx === props.effects.length - 1}
                           onClick={() => moveEffect(idx, 1)}
+                          aria-label={`Move ${def()?.label ?? fx().kind} down`}
                           title="move down"
                         >
                           ↓
@@ -402,23 +405,26 @@ export default function EffectRack(props: Props): JSX.Element {
                         <button
                           class="chip-button text-[10px] px-1.5"
                           onClick={() => setPicking(idx)}
-                          title="replace this effect with a different kind"
+                          aria-label={`Replace ${def()?.label ?? fx().kind}`}
+                          title="Replace with a different effect"
                         >
-                          ⇄
+                          <UiIcon name="swap" size={12} />
                         </button>
                         <button
                           class="chip-button text-[10px] px-1.5"
                           onClick={() => resetEffect(idx)}
-                          title="reset all params to factory defaults (keeps automation curves)"
+                          aria-label={`Reset ${def()?.label ?? fx().kind}`}
+                          title="Reset all settings to their defaults. Automation curves stay."
                         >
-                          ↺
+                          <UiIcon name="reset" size={12} />
                         </button>
                         <button
-                          class="chip-button text-[10px] px-1.5 hover:bg-red-900/50 hover:text-red-200"
+                          class="chip-button text-[10px] px-1.5 hover:bg-(--color-danger-tint) hover:text-(--color-danger)"
                           onClick={() => removeEffect(idx)}
-                          title="remove effect"
+                          aria-label={`Remove ${def()?.label ?? fx().kind}`}
+                          title="Remove effect"
                         >
-                          ✕
+                          <UiIcon name="trash" size={12} />
                         </button>
                       </span>
                     </div>
@@ -453,15 +459,16 @@ export default function EffectRack(props: Props): JSX.Element {
                                 />
                               </div>
                               <button
-                                class="shrink-0 w-4 h-3.5 leading-none rounded text-[9px] transition-colors"
+                                class="grid h-6 w-6 shrink-0 place-items-center rounded transition-colors"
                                 classList={{
-                                  "bg-(--color-accent) text-[#18130a]": automated(),
+                                  "bg-(--color-accent) text-(--color-on-accent)": automated(),
                                   "bg-(--color-panel) text-(--color-text-muted) hover:bg-(--color-panel-hi) hover:text-(--color-text)": !automated(),
                                 }}
                                 onClick={() => props.onAutomateParam(idx, pIdx)}
-                                title={automated() ? "show this param's automation lane" : "automate this param"}
+                                aria-label={automated() ? `Show ${pdef()?.name ?? `arg ${pIdx + 1}`} curve` : `Automate ${pdef()?.name ?? `arg ${pIdx + 1}`}`}
+                                title={automated() ? "Show this setting's curve on the track" : "Automate this setting"}
                               >
-                                ⌇
+                                <UiIcon name="automation" size={12} />
                               </button>
                             </div>
                           );
@@ -544,7 +551,7 @@ export default function EffectRack(props: Props): JSX.Element {
                 {(row) => {
                   if ("header" in row) {
                     return (
-                      <div class="px-3 pt-2 pb-1 text-[9px] uppercase tracking-widest text-(--color-text-muted) bg-(--color-bg)/60 border-b border-(--color-border) sticky top-0">
+                      <div class="px-3 pt-2 pb-1 text-[10px] uppercase tracking-widest text-(--color-text-muted) bg-(--color-bg)/60 border-b border-(--color-border) sticky top-0">
                         {row.header}
                       </div>
                     );
@@ -591,7 +598,7 @@ export default function EffectRack(props: Props): JSX.Element {
                         <div class="text-sm font-semibold flex items-center gap-1.5">
                           {def.label}
                           <Show when={def.isPlugin}>
-                            <span class="px-1 py-px rounded text-[9px] uppercase tracking-wider bg-(--color-accent)/20 text-(--color-accent-bright) border border-(--color-accent)/40">
+                            <span class="px-1 py-px rounded text-[10px] uppercase tracking-wider bg-(--color-accent)/20 text-(--color-accent-bright) border border-(--color-accent)/40">
                               plugin
                             </span>
                           </Show>

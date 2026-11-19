@@ -19,14 +19,14 @@ function transferDrop(type: string, value: string) {
   return event;
 }
 
-function instrumentDrop(expression: string, id?: number) {
+function instrumentDrop(expression: string, name?: string) {
   const event = new Event("drop", { bubbles: true, cancelable: true });
   Object.defineProperty(event, "dataTransfer", {
     value: {
-      types: ["application/x-lovelace-instrument", ...(id == null ? [] : ["application/x-lovelace-instrument-id"])],
+      types: ["application/x-lovelace-instrument", ...(name == null ? [] : ["application/x-lovelace-instrument-name"])],
       dropEffect: "none",
       getData: (type: string) => type === "application/x-lovelace-instrument" ? expression
-        : type === "application/x-lovelace-instrument-id" && id != null ? String(id) : "",
+        : type === "application/x-lovelace-instrument-name" && name != null ? name : "",
     },
   });
   return event;
@@ -36,11 +36,11 @@ function renderLane(track: Partial<Track> = {}, options: {
   selectedPhraseId?: number | null;
   selectedPhraseLengthBeats?: number;
   onMakeClipUnique?: (clipId: number) => void;
-  onDropInstrumentAt?: (instrument: { id?: number; expression: string }, trackId: number, startBars: number) => void;
-  onDropInstrumentOnClip?: (instrument: { id?: number; expression: string }, clipId: number) => void;
+  onDropInstrumentAt?: (instrument: { expression: string; name?: string }, trackId: number, startBars: number) => void;
+  onDropInstrumentOnClip?: (instrument: { expression: string; name?: string }, clipId: number) => void;
 } = {}) {
   const calls = {
-    instrument: vi.fn(), effect: vi.fn(), chain: vi.fn(), phrase: vi.fn(), pattern: vi.fn(), create: vi.fn(),
+    instrument: vi.fn(), effect: vi.fn(), chain: vi.fn(), pattern: vi.fn(), create: vi.fn(),
   };
   const model: Track = {
     id: 7,
@@ -70,7 +70,6 @@ function renderLane(track: Partial<Track> = {}, options: {
       onDropInstrumentOnClip={options.onDropInstrumentOnClip}
       onDropEffect={calls.effect}
       onDropEffectChain={calls.chain}
-      onPlacePhrase={calls.phrase}
       onMakeClipUnique={options.onMakeClipUnique}
       onToggleClipMute={vi.fn()}
       onToggleClipLoop={vi.fn()}
@@ -106,26 +105,15 @@ describe("TrackLane asset drops and empty-space affordance", () => {
     expect(calls.create).not.toHaveBeenCalled();
   });
 
-  it("places phrase drops on the lane at the snapped timeline position", () => {
-    const { container, calls } = renderLane();
-    const lane = container.querySelector<HTMLElement>("[data-track-lane]")!;
-    vi.spyOn(lane, "getBoundingClientRect").mockReturnValue({ left: 100, top: 0, right: 1124, bottom: 88, width: 1024, height: 88, x: 100, y: 0, toJSON: () => ({}) });
-    const event = transferDrop("application/x-lovelace-phrase", "21");
-    Object.defineProperty(event, "clientX", { value: 294 });
-    lane.dispatchEvent(event);
-    expect(calls.phrase).toHaveBeenCalledWith(21, 7, 1.5);
-    expect(calls.create).not.toHaveBeenCalled();
-  });
-
-  it("routes a shared instrument dropped on empty space with its snapped placement", () => {
+  it("places a preset dropped on empty space at the snapped position, with the preset's name", () => {
     const place = vi.fn();
     const { container, calls } = renderLane({}, { onDropInstrumentAt: place });
     const lane = container.querySelector<HTMLElement>("[data-track-lane]")!;
     vi.spyOn(lane, "getBoundingClientRect").mockReturnValue({ left: 100, top: 0, right: 1124, bottom: 88, width: 1024, height: 88, x: 100, y: 0, toJSON: () => ({}) });
-    const event = instrumentDrop("saw(@pitch)", 4);
+    const event = instrumentDrop("saw(@pitch)", "Saw Lead");
     Object.defineProperty(event, "clientX", { value: 294 });
     lane.dispatchEvent(event);
-    expect(place).toHaveBeenCalledWith({ id: 4, expression: "saw(@pitch)" }, 7, 1.5);
+    expect(place).toHaveBeenCalledWith({ expression: "saw(@pitch)", name: "Saw Lead" }, 7, 1.5);
     expect(calls.instrument).not.toHaveBeenCalled();
   });
 
@@ -135,8 +123,8 @@ describe("TrackLane asset drops and empty-space affordance", () => {
       onDropInstrumentAt: place,
       onDropInstrumentOnClip: assign,
     });
-    container.querySelector<HTMLElement>("[data-clip-id='9']")!.dispatchEvent(instrumentDrop("sine(@pitch)", 2));
-    expect(assign).toHaveBeenCalledWith({ id: 2, expression: "sine(@pitch)" }, 9);
+    container.querySelector<HTMLElement>("[data-clip-id='9']")!.dispatchEvent(instrumentDrop("sine(@pitch)", "Sub"));
+    expect(assign).toHaveBeenCalledWith({ expression: "sine(@pitch)", name: "Sub" }, 9);
     expect(place).not.toHaveBeenCalled();
     expect(calls.instrument).not.toHaveBeenCalled();
   });
@@ -147,8 +135,8 @@ describe("TrackLane asset drops and empty-space affordance", () => {
       onDropInstrumentAt: place,
       onDropInstrumentOnClip: assign,
     });
-    container.querySelector<HTMLElement>("[data-clip-id='9']")!.dispatchEvent(instrumentDrop("sine(@pitch)", 2));
-    container.querySelector<HTMLElement>("[data-track-lane]")!.dispatchEvent(instrumentDrop("saw(@pitch)", 4));
+    container.querySelector<HTMLElement>("[data-clip-id='9']")!.dispatchEvent(instrumentDrop("sine(@pitch)"));
+    container.querySelector<HTMLElement>("[data-track-lane]")!.dispatchEvent(instrumentDrop("saw(@pitch)"));
     expect(assign).not.toHaveBeenCalled();
     expect(place).not.toHaveBeenCalled();
     expect(calls.instrument).not.toHaveBeenCalled();
@@ -205,7 +193,6 @@ describe("TrackLane asset drops and empty-space affordance", () => {
     expect(lane.querySelector("[data-phrase-placement-ghost]")).toBeNull();
 
     lane.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0, clientX: 294 }));
-    expect(calls.phrase).not.toHaveBeenCalled();
     expect(calls.create).not.toHaveBeenCalled();
   });
 
@@ -216,6 +203,5 @@ describe("TrackLane asset drops and empty-space affordance", () => {
 
     lane.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0, clientX: 294 }));
     expect(calls.create).not.toHaveBeenCalled();
-    expect(calls.phrase).not.toHaveBeenCalled();
   });
 });

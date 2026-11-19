@@ -74,15 +74,15 @@ export default function ChoiceDialogHost(): JSX.Element {
         readOnly={value.kind === "text" && value.readOnly} onInput={(event) => setDraft(event.currentTarget.value)}
         onKeyDown={(event) => { if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) { event.preventDefault(); submitEntry(); } }} />
     </Show>
-    <Show when={error()}><p id="choice-dialog-error" role="alert" class="mt-1.5 text-[11px] text-red-300">{error()}</p></Show>
+    <Show when={error()}><p id="choice-dialog-error" role="alert" class="mt-1.5 text-[11px] text-(--color-danger)">{error()}</p></Show>
     <div class="mt-4 flex justify-end gap-2 border-t border-(--color-border) pt-3">
-      <button type="button" class="rounded-md px-3 py-1.5 text-xs text-(--color-text-muted) hover:bg-white/7" onClick={() => closeChoiceDialog()}>{value.cancelLabel ?? "Cancel"}</button>
+      <button type="button" class="rounded-md px-3 py-1.5 text-xs text-(--color-text-muted) hover:bg-(--color-hover)" onClick={() => closeChoiceDialog()}>{value.cancelLabel ?? "Cancel"}</button>
       <button type="submit" data-primary disabled={!!error()} class="rounded-md bg-(--color-accent)/20 px-3 py-1.5 text-xs font-medium text-(--color-accent-bright) disabled:opacity-40">{value.submitLabel ?? "Save"}</button>
     </div>
   </form>;
 
   return <Show when={choiceDialog()}>{(open) => <Portal>
-    <div class="fixed inset-0 z-[120] grid place-items-center bg-black/55 p-4 backdrop-blur-[2px]"
+    <div class="fixed inset-0 z-[120] grid place-items-center bg-(--color-scrim) p-4 backdrop-blur-[2px]"
       onPointerDown={(event) => { if (event.target === event.currentTarget) closeChoiceDialog(); }} onKeyDown={(event) => event.stopPropagation()}>
       <div ref={panel} role="dialog" aria-modal="true" aria-labelledby="choice-dialog-title" class="w-full max-w-md rounded-xl border border-(--color-border-strong) bg-(--color-surface) p-4 shadow-2xl shadow-black/50">
         <h2 id="choice-dialog-title" class="text-sm font-semibold text-(--color-text)">{open().request.title}</h2>
@@ -92,12 +92,12 @@ export default function ChoiceDialogHost(): JSX.Element {
             <div class="mt-4 grid gap-2"><For each={(open().request as ChoiceRequest).options}>{(option) => <button type="button"
               data-primary={option.primary ? "true" : undefined} class={`rounded-lg border px-3 py-2 text-left ${option.primary ? "border-(--color-accent)/60 bg-(--color-accent)/15" : "border-(--color-border) bg-(--color-panel)"}`}
               onClick={() => closeChoiceDialog(option.value)}><span class="block text-xs font-medium">{option.label}</span><Show when={option.description}><span class="mt-0.5 block text-[11px] text-(--color-text-muted)">{option.description}</span></Show></button>}</For></div>
-            <div class="mt-3 flex justify-end border-t border-(--color-border) pt-3"><button type="button" class="rounded-md px-3 py-1.5 text-xs text-(--color-text-muted) hover:bg-white/7" onClick={() => closeChoiceDialog()}>{open().request.cancelLabel ?? "Cancel"}</button></div>
+            <div class="mt-3 flex justify-end border-t border-(--color-border) pt-3"><button type="button" class="rounded-md px-3 py-1.5 text-xs text-(--color-text-muted) hover:bg-(--color-hover)" onClick={() => closeChoiceDialog()}>{open().request.cancelLabel ?? "Cancel"}</button></div>
           </Match>
           <Match when={open().request.kind === "confirm"}>
             <div class="mt-4 flex justify-end gap-2 border-t border-(--color-border) pt-3">
-              <button type="button" class="rounded-md px-3 py-1.5 text-xs text-(--color-text-muted) hover:bg-white/7" onClick={() => closeChoiceDialog()}>{open().request.cancelLabel ?? "Cancel"}</button>
-              <button type="button" data-primary class="rounded-md bg-red-500/20 px-3 py-1.5 text-xs font-medium text-red-200 hover:bg-red-500/30" onClick={() => closeChoiceDialog("confirm")}>{(open().request as ConfirmRequest).confirmLabel}</button>
+              <button type="button" class="rounded-md px-3 py-1.5 text-xs text-(--color-text-muted) hover:bg-(--color-hover)" onClick={() => closeChoiceDialog()}>{open().request.cancelLabel ?? "Cancel"}</button>
+              <button type="button" data-primary class="rounded-md bg-(--color-danger-tint) px-3 py-1.5 text-xs font-medium text-(--color-danger) hover:bg-(--color-danger-tint)" onClick={() => closeChoiceDialog("confirm")}>{(open().request as ConfirmRequest).confirmLabel}</button>
             </div>
           </Match>
           <Match when={entry()}>{(value) => entryForm(value())}</Match>

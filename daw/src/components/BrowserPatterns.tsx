@@ -3,6 +3,7 @@ import { For, Show, type JSX } from "solid-js";
 
 import type { UserPattern } from "../patterns";
 import { confirmAction } from "../choiceDialog";
+import { menuItem, openContextMenu } from "../contextMenu";
 import UiIcon from "./UiIcon";
 
 interface Props {
@@ -63,8 +64,19 @@ export default function BrowserPatterns(props: Props): JSX.Element {
             {(pattern) => {
               const key = `pattern:${pattern.name}:${pattern.saved_at}`;
               const audition = () => props.onAudition(key, pattern);
+              const removePattern = async () => {
+                if (await confirmAction({ title: `Remove the saved phrase "${pattern.name}"?`, message: "You can't undo this.", confirmLabel: "Remove" })) {
+                  if (props.auditionedKey === key) props.onCancel();
+                  props.onRemove(pattern.name);
+                }
+              };
               return (
-                <li class="relative group/pattern">
+                <li
+                  class="relative group/pattern"
+                  onContextMenu={(event) => openContextMenu(event, [
+                    menuItem("Remove", removePattern, { danger: true }),
+                  ])}
+                >
                   <button
                     class="toggle w-full flex items-center gap-2 px-3 h-8 pr-7 text-left cursor-grab active:cursor-grabbing"
                     data-browser-audition
@@ -83,13 +95,11 @@ export default function BrowserPatterns(props: Props): JSX.Element {
                     <UiIcon name="grip" size={12} class="shrink-0 text-(--color-text-muted)/45 opacity-0 group-hover/pattern:opacity-100" />
                   </button>
                   <button
-                    class="absolute right-1 top-1 w-4 h-4 rounded text-[10px] text-(--color-text-muted) hover:text-red-300 hover:bg-(--color-panel) opacity-0 group-hover/pattern:opacity-100"
-                    onClick={async (event) => {
+                    class="absolute right-1 top-1 w-4 h-4 rounded text-[10px] text-(--color-text-muted) hover:text-(--color-danger) hover:bg-(--color-panel) opacity-0 group-hover/pattern:opacity-100 focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-(--color-accent-bright)"
+                    aria-label={`Remove saved phrase ${pattern.name}`}
+                    onClick={(event) => {
                       event.stopPropagation();
-                      if (await confirmAction({ title: `Remove the saved phrase "${pattern.name}"?`, message: "You can't undo this.", confirmLabel: "Remove" })) {
-                        if (props.auditionedKey === key) props.onCancel();
-                        props.onRemove(pattern.name);
-                      }
+                      void removePattern();
                     }}
                     title="Remove saved phrase"
                   >

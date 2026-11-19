@@ -131,3 +131,17 @@ The interaction model stays (see Decisions). Bugs 1.7, 1.8, 1.12, 1.14 and 1.15 
 
 - The mixer strip and master readouts now show "−12.3 dB". Their width was not checked in the running app.
 - "Set track delay…" reads its typed value with `Number()`, so "2,5" is refused. Other number fields accept a comma.
+
+## Status
+
+Phases 0 to 7 and the follow-ups above are done. The live mixer (item 1.5) has its own design in `planning/live-mixer.md`.
+
+Known gaps, each small and deliberate or not yet worth the cost:
+
+- **Fader curves step once per 5.8 ms block when a `.lace` file is rendered directly.** DAW playback ramps smoothly.
+- **Master pan is added to every track's pan.** The language has no stereo balance stage after the mix.
+- **Live MIDI and musical typing sound with the clip transpose**, so what you hear matches what step input records.
+- **Notes outside C0 to C8 from an imported file draw on the edge row.**
+- **A duplicated phrase is named "X variation".**
+- **Clips inside a song on the canvas have no right-click menu.**
+- **App-level wiring has no test harness.** Logic is pulled into tested modules, but the glue in `App.tsx` is checked only by typecheck and by hand.

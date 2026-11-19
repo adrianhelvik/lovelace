@@ -1,8 +1,8 @@
 import { installArrangementErase } from "../arrangementErase";
-import { For, Show, createEffect, createMemo, onMount, onCleanup, type JSX } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, onMount, onCleanup, type JSX } from "solid-js";
 import type { AutoPoint, EffectSpec, Marker, Section, Session, TempoChange, Track, WavPeaks } from "../types";
 import { sessionLengthBeats } from "../types";
-import { SNAP_OPTIONS, snapToGrid } from "../snap";
+import { SNAP_OPTIONS } from "../snap";
 import type { LaneMove } from "../clipDrag";
 import Ruler from "./Ruler";
 import UiIcon from "./UiIcon";
@@ -156,9 +156,9 @@ interface Props {
   /** Browser sidebar dropped an instrument expression on a track header. */
   onDropInstrument: (trackId: number, expression: string) => void;
   /** Sound dropped on empty arrangement space: create and place a phrase. */
-  onDropInstrumentAt?: (instrument: { id?: number; expression: string }, trackId: number, startBars: number) => void;
+  onDropInstrumentAt?: (instrument: { expression: string; name?: string }, trackId: number, startBars: number) => void;
   /** Sound dropped on a clip: assign it to that clip's phrase. */
-  onDropInstrumentOnClip?: (instrument: { id?: number; expression: string }, clipId: number) => void;
+  onDropInstrumentOnClip?: (instrument: { expression: string; name?: string }, clipId: number) => void;
   /** Browser sidebar dropped an effect kind on a track header (append). */
   onDropEffect: (trackId: number, effectKind: string) => void;
   /** Browser sidebar dropped a whole effect-chain JSON on a track header. */
@@ -205,6 +205,11 @@ interface Props {
   clipWindow?: (clipId: number) => { start: number; end: number } | undefined;
   /** Per-clip longest right-edge resize (bars), forwarded to each lane. */
   clipMaxLengthBars?: (clipId: number) => number | undefined;
+  /** Per-clip earliest left-edge trim (bars), forwarded to each lane. */
+  clipMinStartBars?: (clipId: number) => number | undefined;
+  /** One undo step per clip resize gesture. */
+  onOpenUndoStep?: () => void;
+  onCloseUndoStep?: () => void;
   /** Tempo in BPM — passed through so the track context menu can render the
    *  per-track delay value as ms. */
   bpm: number;
@@ -218,9 +223,7 @@ interface Props {
   /** Where each track holding a dragged clip lands, or null when idle. */
   clipDragLaneMoves: ReadonlyMap<number, LaneMove> | null;
   onClipMoveStart: (anchorClipId: number, copy?: boolean) => void;
-  /** Place a linked phrase instance. An undefined track creates a new lane. */
   onEraseClips?: (ids: ReadonlySet<number>) => void;
-  onPlacePhrase?: (phraseId: number, trackId: number | undefined, startBars: number) => void;
   onClipMoveMove: (anchorClipId: number, dxBars: number, freeMove: boolean, clientY: number) => void;
   onClipMoveEnd: () => void;
   onResizeClip: (clipId: number, newLengthBars: number) => void;
@@ -233,6 +236,50 @@ interface Props {
 
 export default function Arrangement(props: Props): JSX.Element {
   const beatsPerBar = () => props.session.time_signature[0];
+
+  // A track muted while muted tracks are hidden stays on screen, so it can be
+  // unmuted, until the user presses anywhere outside its row.
+  const [dismissals, setDismissals] = createSignal(0);
+  let mutedBefore = new Set(props.session.tracks.filter((t) => t.muted).map((t) => t.id));
+  let hidingBefore = props.hideMutedTracks;
+  let dismissalsBefore = 0;
+  const justMutedIds = createMemo<ReadonlySet<number>>((kept) => {
+    const muted = new Set(props.session.tracks.filter((t) => t.muted).map((t) => t.id));
+    const hiding = props.hideMutedTracks;
+    const dismissed = dismissals();
+    const fresh = [...muted].filter((id) => !mutedBefore.has(id));
+    const reset = hiding !== hidingBefore || dismissed !== dismissalsBefore;
+    mutedBefore = muted;
+    hidingBefore = hiding;
+    dismissalsBefore = dismissed;
+    const next = new Set(reset ? [] : [...kept].filter((id) => muted.has(id)));
+    if (hiding) for (const id of fresh) next.add(id);
+    return next;
+  }, new Set<number>());
+  function forgetJustMuted(event: PointerEvent) {
+    const kept = justMutedIds();
+    if (kept.size === 0) return;
+    const row = (event.target as Element).closest<HTMLElement>("[data-track-id], [data-track-lane]");
+    const rowId = Number(row?.dataset.trackId ?? row?.dataset.trackLane);
+    if (row && kept.has(rowId)) return;
+    setDismissals((n) => n + 1);
+  }
+  const hiddenAsMuted = (track: Track) =>
+    props.hideMutedTracks && !!track.muted && track.id !== props.revealedTrackId && !justMutedIds().has(track.id);
+
+  // Row height while a track's bottom edge is dragged, so its header and lane
+  // resize together. Null when no resize is live.
+  const [rowResize, setRowResize] = createSignal<{ trackId: number; height: number } | null>(null);
+  const rowHeight = (track: Track) => {
+    const live = rowResize();
+    return live && live.trackId === track.id
+      ? Math.max(MIN_TRACK_HEIGHT, Math.min(MAX_TRACK_HEIGHT, live.height))
+      : trackRowHeight(track);
+  };
+
+  // Length change of a live right-edge resize of a selected clip, previewed
+  // on every other selected note clip. Null when no resize is live.
+  const [groupResize, setGroupResize] = createSignal<{ clipId: number; deltaBars: number } | null>(null);
   const contentBars = () =>
     Math.max(1, Math.ceil(sessionLengthBeats(props.session) / beatsPerBar()));
   const totalBars = () => Math.max(contentBars(), MIN_BARS);
@@ -264,16 +311,15 @@ export default function Arrangement(props: Props): JSX.Element {
     const childIds = new Set(
       tracks.filter((t) => t.group_id != null && groupIds.has(t.group_id)).map((t) => t.id),
     );
-    const hide = props.hideMutedTracks;
     const ordered: Track[] = [];
     for (const t of tracks) {
       if (childIds.has(t.id)) continue; // emitted under its folder below
-      if (hide && !t.is_group && t.muted && t.id !== props.revealedTrackId) continue;
+      if (!t.is_group && hiddenAsMuted(t)) continue;
       ordered.push(t);
       if (t.is_group && (!t.collapsed || tracks.some((child) => child.id === props.revealedTrackId && child.group_id === t.id))) {
         for (const c of tracks) {
           if (!childIds.has(c.id) || c.group_id !== t.id) continue;
-          if (hide && c.muted && c.id !== props.revealedTrackId) continue;
+          if (hiddenAsMuted(c)) continue;
           ordered.push(c);
         }
       }
@@ -348,11 +394,6 @@ export default function Arrangement(props: Props): JSX.Element {
   function onWheel(e: WheelEvent) {
     if (!(e.ctrlKey || e.metaKey)) return;
     e.preventDefault();
-    const clip = (e.target as Element).closest<HTMLElement>("[data-clip-id]");
-    if (clip && e.deltaY < 0 && props.pixelsPerBeat >= 128) {
-      props.onOpenClip(Number(clip.dataset.clipId));
-      return;
-    }
     const factor = Math.exp(-Math.max(-100, Math.min(100, e.deltaY)) * 0.008);
     if (factor < 1 && props.pixelsPerBeat <= 16 && props.onZoomOut) { props.onZoomOut(factor); return; }
     zoomAt(factor, e.clientX);
@@ -362,20 +403,13 @@ export default function Arrangement(props: Props): JSX.Element {
     const el = scrollEl;
     if (!el) return;
     let lastScale = 1;
-    let gestureClip: number | null = null;
     const start = (event: Event) => {
       event.preventDefault(); lastScale = 1;
-      const point = event as Event & { clientX?: number; clientY?: number };
-      const hit = el.ownerDocument.elementFromPoint(point.clientX ?? 0, point.clientY ?? 0)?.closest<HTMLElement>("[data-clip-id]");
-      gestureClip = hit && el.contains(hit) ? Number(hit.dataset.clipId) : null;
     };
     const change = (event: Event) => {
       event.preventDefault();
       const gesture = event as Event & { scale?: number; clientX?: number };
       if (!gesture.scale || gesture.scale <= 0) return;
-      if (gestureClip !== null && gesture.scale > lastScale && props.pixelsPerBeat >= 128) {
-        props.onOpenClip(gestureClip); gestureClip = null; lastScale = gesture.scale; return;
-      }
       const factor = gesture.scale / lastScale;
       if (factor < 1 && props.pixelsPerBeat <= 16 && props.onZoomOut) props.onZoomOut(factor);
       else zoomAt(factor, gesture.clientX ?? el.getBoundingClientRect().left + el.clientWidth / 2);
@@ -384,6 +418,13 @@ export default function Arrangement(props: Props): JSX.Element {
     el.addEventListener("gesturestart", start);
     el.addEventListener("gesturechange", change);
     onCleanup(() => { el.removeEventListener("gesturestart", start); el.removeEventListener("gesturechange", change); });
+  });
+
+  onMount(() => {
+    const doc = scrollEl?.ownerDocument;
+    if (!doc) return;
+    doc.addEventListener("pointerdown", forgetJustMuted, true);
+    onCleanup(() => doc.removeEventListener("pointerdown", forgetJustMuted, true));
   });
 
   onMount(() => {
@@ -439,6 +480,10 @@ export default function Arrangement(props: Props): JSX.Element {
         onPointerUp={onPanPointerUp}
         onPointerCancel={onPanPointerUp}
       >
+        {/* The content box, as tall as all tracks. The playhead, loop band and
+            marker lines are positioned in it, so they reach the last track
+            however far the view scrolls. */}
+        <div class="relative min-h-full" data-arrangement-content>
         <div class="flex sticky top-0 z-30 bg-(--color-surface) border-b border-(--color-border)">
           {/* Top-left corner above track headers — holds the snap selector */}
           <div
@@ -456,11 +501,11 @@ export default function Arrangement(props: Props): JSX.Element {
                 {(o) => <option value={o.value}>{o.label}</option>}
               </For>
             </select>
-            <button class="grid h-6 w-6 shrink-0 place-items-center rounded text-(--color-text-muted) hover:bg-white/5 hover:text-(--color-text)" aria-label="Fit song" title="Fit song" onClick={() => {
+            <button class="grid h-6 w-6 shrink-0 place-items-center rounded text-(--color-text-muted) hover:bg-(--color-hover) hover:text-(--color-text)" aria-label="Fit song" title="Fit song" onClick={() => {
               if (!scrollEl) return;
               props.onZoomBy(Math.max(1, scrollEl.clientWidth - TRACK_HEADER_WIDTH - 24) / Math.max(1, sessionLengthBeats(props.session) * props.pixelsPerBeat));
               scrollEl.scrollLeft = 0;
-            }}><UiIcon name="expand" size={14} /></button>
+            }}><UiIcon name="fit" size={14} /></button>
             {(() => {
               const mutedCount = props.session.tracks.filter((t) => !t.is_group && t.muted).length;
               return (
@@ -476,9 +521,9 @@ export default function Arrangement(props: Props): JSX.Element {
                       : `hide ${mutedCount} muted track${mutedCount === 1 ? "" : "s"} from the arrangement view`
                   }
                 >
-                  <UiIcon name="mute" size={13} />
+                  <UiIcon name="hide" size={13} />
                   <Show when={mutedCount > 0}>
-                    <span class="font-mono tabular text-[9px]">{mutedCount}</span>
+                    <span class="font-mono tabular text-[10px]">{mutedCount}</span>
                   </Show>
                 </button>
               );
@@ -486,9 +531,10 @@ export default function Arrangement(props: Props): JSX.Element {
             <button
               class="shrink-0 w-5 h-5 rounded text-[10px] leading-none text-(--color-text-muted) hover:text-(--color-text) hover:bg-(--color-panel-hi)"
               onClick={() => props.onSetAllCollapsed(props.session.tracks.some((t) => !t.collapsed))}
-              title={props.session.tracks.some((t) => !t.collapsed) ? "collapse all tracks" : "expand all tracks"}
+              title={props.session.tracks.some((t) => !t.collapsed) ? "Collapse all tracks" : "Expand all tracks"}
+              aria-label={props.session.tracks.some((t) => !t.collapsed) ? "Collapse all tracks" : "Expand all tracks"}
             >
-              <UiIcon name="expand" size={13} />
+              <UiIcon name={props.session.tracks.some((t) => !t.collapsed) ? "collapseAll" : "expandAll"} size={13} />
             </button>
           </div>
           <Ruler
@@ -510,6 +556,8 @@ export default function Arrangement(props: Props): JSX.Element {
             onMoveMarker={props.onMoveMarker}
             onChangeMarkerColor={props.onChangeMarkerColor}
             playheadBeats={props.positionBeats}
+            playheadSmooth={props.isPlaying}
+            snapBars={props.clipSnapBars}
             tempoChanges={props.tempoChanges}
             baseBpm={props.baseBpm}
             onAddTempoChange={props.onAddTempoChange}
@@ -565,7 +613,7 @@ export default function Arrangement(props: Props): JSX.Element {
                         meterLevel={() => meterLevel(track())}
                         playing={props.isPlaying}
                         width={TRACK_HEADER_WIDTH}
-                        height={trackRowHeight(track())}
+                        height={rowHeight(track())}
                         selected={props.selectedTrackIds.has(track().id)}
                         selectedCount={props.selectedTrackIds.size}
                         onSelect={(additive, toggle) => props.onSelectTrack(track().id, additive, toggle)}
@@ -587,6 +635,7 @@ export default function Arrangement(props: Props): JSX.Element {
                         onChangeTranspose={(st) => props.onChangeTranspose(track().id, st)}
                         onChangeColor={(c) => props.onChangeTrackColor(track().id, c)}
                         onToggleCollapse={() => props.onToggleTrackCollapse(track().id)}
+                        onResizePreview={(height) => setRowResize(height == null ? null : { trackId: track().id, height })}
                         onResize={(h) => props.onResizeTrack(track().id, h)}
                         onToggleLock={() => props.onToggleTrackLock(track().id)}
                         onMoveUp={() => props.onMoveTrack(track().id, -1)}
@@ -628,7 +677,7 @@ export default function Arrangement(props: Props): JSX.Element {
                       <TrackLane
                         track={track()}
                         trackColor={trackColor(arrIdx())}
-                        height={trackRowHeight(track())}
+                        height={rowHeight(track())}
                         dimmed={trackDimmed(track())}
                         totalBars={totalBars()}
                         beatsPerBar={beatsPerBar()}
@@ -648,7 +697,6 @@ export default function Arrangement(props: Props): JSX.Element {
                         onDropInstrumentOnClip={props.onDropInstrumentOnClip}
                         onDropEffect={(kind) => props.onDropEffect(track().id, kind)}
                         onDropEffectChain={(json) => props.onDropEffectChain(track().id, json)}
-                        onPlacePhrase={props.onPlacePhrase}
                         onToggleClipMute={props.onToggleClipMute}
                         onToggleClipLoop={props.onToggleClipLoop}
                         onClipContextMenu={props.onClipContextMenu}
@@ -671,6 +719,11 @@ export default function Arrangement(props: Props): JSX.Element {
                         clipPeaks={props.clipPeaks}
                         clipWindow={props.clipWindow}
                         clipMaxLengthBars={props.clipMaxLengthBars}
+                        clipMinStartBars={props.clipMinStartBars}
+                        groupResize={groupResize()}
+                        onGroupResizePreview={(clipId, deltaBars) => setGroupResize(deltaBars == null ? null : { clipId, deltaBars })}
+                        onOpenUndoStep={props.onOpenUndoStep}
+                        onCloseUndoStep={props.onCloseUndoStep}
                       />
                     </>
                   }
@@ -689,7 +742,7 @@ export default function Arrangement(props: Props): JSX.Element {
                     onToggleCollapse={() => props.onToggleTrackCollapse(track().id)}
                     onRename={(name) => props.onRenameTrack(track().id, name)}
                     onToggleMute={() => props.onToggleMute(track().id)}
-                    onToggleSolo={() => props.onToggleSolo(track().id)}
+                    onToggleSolo={(exclusive) => props.onToggleSolo(track().id, exclusive)}
                     onChangeVolume={(v) => props.onChangeVolume(track().id, v)}
                     onChangeColor={(c) => props.onChangeTrackColor(track().id, c)}
                     onUngroup={() => props.onUngroup(track().id)}
@@ -735,17 +788,6 @@ export default function Arrangement(props: Props): JSX.Element {
               width: `${totalBars() * beatsPerBar() * props.pixelsPerBeat}px`,
               "min-height": `${TRACK_HEIGHT}px`,
             }}
-            onDragOver={(event) => {
-              if (event.dataTransfer?.types.includes("application/x-lovelace-phrase")) event.preventDefault();
-            }}
-            onDrop={(event) => {
-              const phraseId = Number(event.dataTransfer?.getData("application/x-lovelace-phrase"));
-              if (!phraseId) return;
-              event.preventDefault(); event.stopPropagation();
-              const rect = event.currentTarget.getBoundingClientRect();
-              const startBars = Math.max(0, (event.clientX - rect.left) / (beatsPerBar() * props.pixelsPerBeat));
-              props.onPlacePhrase?.(phraseId, undefined, snapToGrid(startBars, props.clipSnapBars));
-            }}
           >
             {/* First-run empty-state hint — only shown when the session has
                 no tracks. Surfaces the three most useful shortcuts so the
@@ -770,6 +812,7 @@ export default function Arrangement(props: Props): JSX.Element {
           {(r) => (
             <div
               class="absolute pointer-events-none border-x"
+              data-loop-band
               classList={{
                 "bg-(--color-accent)/12 border-(--color-accent)/50": props.loopEnabled,
                 "bg-(--color-text-dim)/[0.06] border-(--color-text-dim)/30": !props.loopEnabled,
@@ -793,16 +836,18 @@ export default function Arrangement(props: Props): JSX.Element {
                 left: `${TRACK_HEADER_WIDTH + m.bar * beatsPerBar() * props.pixelsPerBeat}px`,
                 top: `${RULER_HEIGHT}px`,
                 bottom: 0,
-                "background-color": m.color ?? "#b886e8",
+                "background-color": m.color ?? "var(--color-marker)",
                 opacity: 0.3,
               }}
             />
           )}
         </For>
 
-        {/* Playhead overlays from the ruler downward, shifted by header width */}
+        {/* Playhead line through the lanes, shifted by header width. The ruler
+            draws the head above it. */}
         <div
-          class="absolute pointer-events-none"
+          class="absolute z-20 pointer-events-none"
+          data-playhead-overlay
           style={{
             left: `${TRACK_HEADER_WIDTH}px`,
             top: 0,
@@ -813,7 +858,9 @@ export default function Arrangement(props: Props): JSX.Element {
             positionBeats={props.positionBeats}
             pixelsPerBeat={props.pixelsPerBeat}
             smooth={props.isPlaying}
+            head={false}
           />
+        </div>
         </div>
       </div>
     </section>

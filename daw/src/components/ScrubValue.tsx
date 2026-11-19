@@ -68,7 +68,7 @@ export default function ScrubValue(props: ScrubValueProps): JSX.Element {
   onCleanup(() => stop?.());
   return <Show when={editing()} fallback={
     <button type="button" aria-label={props.label} title={`${props.label} · drag vertically · click to type · Shift for fine adjustment`}
-      class="h-6 min-w-12 rounded px-1 font-mono text-[10px] tabular-nums text-(--color-text-dim) hover:bg-white/8 hover:text-(--color-text) focus-visible:outline focus-visible:outline-1 focus-visible:outline-(--color-accent) cursor-ns-resize touch-none"
+      class="h-6 min-w-12 rounded px-1 font-mono text-[10px] tabular-nums text-(--color-text-dim) hover:bg-(--color-hover) hover:text-(--color-text) focus-visible:outline focus-visible:outline-1 focus-visible:outline-(--color-accent) cursor-ns-resize touch-none"
       onPointerDown={start}
       onClick={() => { if (!suppressClick) { setEditing(true); queueMicrotask(() => { input?.focus(); input?.select(); }); } }}
       onKeyDown={(event) => {
@@ -78,7 +78,7 @@ export default function ScrubValue(props: ScrubValueProps): JSX.Element {
       }}>{props.format(props.value)}</button>
   }>
     <DecimalInput ref={input} aria-label={props.label} min={props.min} max={props.max} step={props.step} value={props.value}
-      class="h-6 w-16 rounded bg-black/20 px-1 font-mono text-[10px] text-(--color-text) outline-1 outline-(--color-accent)"
+      class="h-6 w-16 rounded bg-(--color-bg) px-1 font-mono text-[10px] text-(--color-text) outline-1 outline-(--color-accent)"
       onBlur={commit} onKeyDown={(event) => {
         event.stopPropagation();
         if (event.key === "Enter") { event.preventDefault(); commit(); }

@@ -44,3 +44,23 @@ describe("renaming a saved pattern", () => {
     expect(loadUserPatterns().map(({ name }) => name)).toEqual(["Fill"]);
   });
 });
+
+describe("saving a pattern", () => {
+  beforeEach(() => vi.stubGlobal("window", { localStorage: memoryStorage() }));
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("refuses a name another pattern already has and keeps the saved notes", () => {
+    addUserPattern("Groove", notes(60), 1);
+
+    const result = addUserPattern("Groove", notes(72), 1);
+
+    expect(result).toEqual({ error: "A saved phrase called \"Groove\" already exists. Choose another name." });
+    expect(loadUserPatterns().map(({ name, notes }) => [name, notes[0]!.pitch])).toEqual([["Groove", 60]]);
+  });
+
+  it("saves a new name", () => {
+    const result = addUserPattern("  Fill ", notes(72), 1.5);
+
+    expect("patterns" in result && result.patterns.map(({ name, length_bars }) => [name, length_bars])).toEqual([["Fill", 2]]);
+  });
+});

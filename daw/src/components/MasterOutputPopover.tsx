@@ -1,7 +1,7 @@
 import { Show, createSignal, onCleanup, type JSX } from "solid-js";
 import { closeOnEscape } from "../escapeDismiss";
 import UiIcon from "./UiIcon";
-import { formatGainDb } from "../units";
+import { formatGainDb, formatPan } from "../units";
 
 interface Props {
   compact?: boolean;
@@ -15,10 +15,6 @@ interface Props {
   onToggleMute: () => void;
 }
 
-function panLabel(pan: number): string {
-  if (pan === 0) return "C";
-  return `${pan < 0 ? "L" : "R"}${Math.abs(pan * 100).toFixed(0)}`;
-}
 
 export default function MasterOutputPopover(props: Props): JSX.Element {
   const [open, setOpen] = createSignal(false);
@@ -36,7 +32,7 @@ export default function MasterOutputPopover(props: Props): JSX.Element {
   onCleanup(() => window.removeEventListener("pointerdown", dismissOnOutsideClick, true));
 
   const volumeLabel = () => props.volumeAutomated ? "auto" : formatGainDb(props.volume);
-  const balanceLabel = () => props.panAutomated ? "auto" : panLabel(props.pan);
+  const balanceLabel = () => props.panAutomated ? "auto" : formatPan(props.pan);
 
   return (
     <div class="relative" ref={popoverRef}>
@@ -47,7 +43,7 @@ export default function MasterOutputPopover(props: Props): JSX.Element {
         classList={{
           "border-(--color-border) text-(--color-text-dim)": !props.muted && !open(),
           "border-(--color-accent) text-(--color-accent-bright)": open() && !props.muted,
-          "border-red-500 text-red-200 bg-red-900/30": props.muted,
+          "border-(--color-danger-border) text-(--color-danger) bg-(--color-danger-tint)": props.muted,
         }}
         onClick={() => setOpen((current) => !current)}
         aria-label="master output controls"

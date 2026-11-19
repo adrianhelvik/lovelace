@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { clipLaneMoves, clipMoveCommits, isCopyDrag, laneAtY, resizeNoteClipsRight, resizedClipLength, type LaneBox } from "./clipDrag";
+import { clipLaneMoves, clipMoveCommits, clipMoveMagnets, isCopyDrag, laneAtY, nudgeLaneMoves, resizeNoteClipsRight, resizedClipLength, trimmedClipStart, type LaneBox } from "./clipDrag";
 import { MIN_CLIP_BARS } from "./snap";
 import type { Session } from "./types";
 
@@ -124,5 +124,69 @@ describe("resizeNoteClipsRight", () => {
 
   it("keeps every clip of a group resize at least that long", () => {
     expect(lengths(resizeNoteClipsRight(session(), 1, 0.5, new Set([1, 2])))).toEqual([0.5, MIN_CLIP_BARS]);
+  });
+});
+
+describe("nudgeLaneMoves", () => {
+  const anyTrack = () => true;
+
+  it("moves clips to the next lane on screen, not the next track in the list", () => {
+    // Track 12 is hidden (a folder or a hidden muted track), so it has no lane.
+    const moves = nudgeLaneMoves(lanes, [11], 1, anyTrack);
+    expect(moves.get(11)).toEqual({ trackId: 13, offsetPx: 240 });
+  });
+
+  it("keeps the whole group inside the lanes on screen", () => {
+    const moves = nudgeLaneMoves(lanes, [11, 13], 1, anyTrack);
+    expect(moves.get(11)).toEqual({ trackId: 11, offsetPx: 0 });
+    expect(moves.get(13)).toEqual({ trackId: 13, offsetPx: 0 });
+  });
+
+  it("moves up by visible lanes too", () => {
+    const moves = nudgeLaneMoves(lanes, [13], -1, anyTrack);
+    expect(moves.get(13)?.trackId).toBe(11);
+  });
+
+  it("keeps a clip on its track when the lane below refuses clips", () => {
+    const moves = nudgeLaneMoves(lanes, [11], 1, (id) => id !== 13);
+    expect(moves.get(11)).toEqual({ trackId: 11, offsetPx: 0 });
+  });
+});
+
+describe("clipMoveMagnets", () => {
+  const session: Session = {
+    bpm: 120,
+    time_signature: [4, 4],
+    markers: [{ id: 1, bar: 8, name: "Chorus" }],
+    tracks: [{ id: 1, name: "Piano 1", instrument: "sine(@pitch)", clips: [
+      { id: 1, start_bars: 0, length_bars: 2, notes: [] },
+      { id: 2, start_bars: 4, length_bars: 1, notes: [] },
+    ] }],
+  };
+
+  it("pulls a moved clip to song start, the edges of other clips and markers", () => {
+    expect(clipMoveMagnets(session, new Set([1])).sort((a, b) => a - b)).toEqual([0, 4, 5, 8]);
+  });
+});
+
+describe("trimmedClipStart", () => {
+  const trim = (rawStartBars: number, extra: { free?: boolean; minStartBars?: number } = {}) =>
+    trimmedClipStart({ rawStartBars, endBars: 4, snapBars: 0.25, free: false, ...extra });
+
+  it("snaps the start to the grid", () => {
+    expect(trim(1.1)).toBe(1);
+  });
+
+  it("does not snap while Alt is held", () => {
+    expect(trim(1.1, { free: true })).toBeCloseTo(1.1);
+  });
+
+  it("keeps the clip at least one sixteenth of a bar long", () => {
+    expect(trim(5)).toBe(4 - MIN_CLIP_BARS);
+  });
+
+  it("stops an audio clip at the start of its source", () => {
+    expect(trim(0.5, { minStartBars: 1.3 })).toBe(1.3);
+    expect(trim(-2)).toBe(0);
   });
 });

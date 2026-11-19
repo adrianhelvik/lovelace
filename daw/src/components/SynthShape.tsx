@@ -181,7 +181,7 @@ export default function SynthShape(props: Props): JSX.Element {
       <div class="mb-3">
         <Show when={props.onChange && mode()}>
           <div class="mb-2 flex flex-wrap items-center gap-1" role="group" aria-label="Oscillator mode">
-            <span class="mr-1 text-[9px] uppercase tracking-wider text-(--color-text-muted)">Synthesis</span>
+            <span class="mr-1 text-[10px] uppercase tracking-wider text-(--color-text-muted)">Synthesis</span>
             <For each={[{ id: "basic", label: "Basic" }, { id: "morph", label: "Morph" }, { id: "fm", label: "FM" }] as { id: OscillatorMode; label: string }[]}>
               {(option) => <button
                 class="rounded border px-2 py-1 text-[10px] transition-colors"
@@ -205,7 +205,7 @@ export default function SynthShape(props: Props): JSX.Element {
                 <path d={waveformPath(o(), 44, 30, 3)} fill="none" stroke="var(--color-accent-bright)" stroke-width="1.5" />
               </svg>
               <Show when={props.onChange} fallback={
-                <figcaption class="text-[8px] text-(--color-text-muted) uppercase tracking-wider text-center mt-0.5">{o()}</figcaption>
+                <figcaption class="text-[10px] text-(--color-text-muted) uppercase tracking-wider text-center mt-0.5">{o()}</figcaption>
               }>
                 <div class="flex gap-0.5 mt-1 justify-center">
                   <For each={BASIC_WAVES}>
@@ -225,14 +225,14 @@ export default function SynthShape(props: Props): JSX.Element {
                             stroke-width="1"
                           />
                         </svg>
-                        <span class="text-[8px] capitalize">{w}</span>
+                        <span class="text-[10px] capitalize">{w}</span>
                       </button>
                     )}
                   </For>
                 </div>
                 <Show when={!fm()}>
                   <button
-                    class="mt-1 w-full text-[8px] uppercase tracking-wider text-(--color-text-muted) hover:text-(--color-accent-bright) border border-(--color-border) hover:border-(--color-accent) rounded px-1 py-0.5 transition-colors"
+                    class="mt-1 w-full text-[10px] uppercase tracking-wider text-(--color-text-muted) hover:text-(--color-accent-bright) border border-(--color-border) hover:border-(--color-accent) rounded px-1 py-0.5 transition-colors"
                     title="Load a WAV as a custom wavetable (Serum-style single-cycle frames)"
                     onClick={() => void loadWavetable()}
                   >
@@ -309,7 +309,7 @@ export default function SynthShape(props: Props): JSX.Element {
                     <circle cx={mx()} cy="5" r="3" fill="var(--color-accent-bright)" stroke="var(--color-bg)" stroke-width="1" />
                   </Show>
                 </svg>
-                <figcaption class="text-[8px] text-(--color-text-muted) tracking-wide text-center mt-0.5 tabular">
+                <figcaption class="text-[10px] text-(--color-text-muted) tracking-wide text-center mt-0.5 tabular">
                   <span class="uppercase">morph</span> ·{" "}
                   <Show when={m().isFile} fallback={<>{morphLabel(m().morph)} · </>}>
                     <span class="text-(--color-accent-bright)" title={m().path ?? ""}>{fileName(m().path)}</span> ·{" "}
@@ -328,7 +328,7 @@ export default function SynthShape(props: Props): JSX.Element {
                     the real frames. */}
                 <Show when={props.onChange && m().isFile}>
                   <button
-                    class="mt-1 w-full text-[8px] uppercase tracking-wider text-(--color-text-muted) hover:text-(--color-accent-bright) border border-(--color-border) hover:border-(--color-accent) rounded px-1 py-0.5 transition-colors"
+                    class="mt-1 w-full text-[10px] uppercase tracking-wider text-(--color-text-muted) hover:text-(--color-accent-bright) border border-(--color-border) hover:border-(--color-accent) rounded px-1 py-0.5 transition-colors"
                     title="Replace the wavetable WAV"
                     onClick={() => void loadWavetable()}
                   >
@@ -338,7 +338,7 @@ export default function SynthShape(props: Props): JSX.Element {
                 {/* Envelope/velocity depth: how far the note sweeps the morph
                     position (sprint 570). Only for morph_env / morph_vel. */}
                 <Show when={props.onChange && m().depth != null}>
-                  <label class="flex items-center gap-1 mt-1 text-[8px] text-(--color-text-muted) uppercase tracking-wide">
+                  <label class="flex items-center gap-1 mt-1 text-[10px] text-(--color-text-muted) uppercase tracking-wide">
                     <span>{m().srcFn === "morph_vel" ? "vel" : "env"}</span>
                     <input
                       type="range"
@@ -414,7 +414,7 @@ export default function SynthShape(props: Props): JSX.Element {
                     })()}
                   </Show>
                 </svg>
-                <figcaption class="text-[8px] text-(--color-text-muted) tracking-wide text-center mt-0.5 tabular">
+                <figcaption class="text-[10px] text-(--color-text-muted) tracking-wide text-center mt-0.5 tabular">
                   A {secs(e().attack)} · D {secs(e().decay)} · S {e().sustain.toFixed(2)} · R {secs(e().release)}
                 </figcaption>
               </figure>
@@ -474,7 +474,7 @@ export default function SynthShape(props: Props): JSX.Element {
                     <circle cx={cx()} cy="5" r="3" fill="var(--color-accent-bright)" stroke="var(--color-bg)" stroke-width="1" />
                   </Show>
                 </svg>
-                <figcaption class="text-[8px] text-(--color-text-muted) tracking-wide text-center mt-0.5 tabular">
+                <figcaption class="text-[10px] text-(--color-text-muted) tracking-wide text-center mt-0.5 tabular">
                   <span class="uppercase">{f().kind}</span> · {hz(f().cutoff)} · res {(f().res ?? 0).toFixed(2)}
                 </figcaption>
                 <Show when={props.onChange && f().kind === "lpf"}>
@@ -483,7 +483,7 @@ export default function SynthShape(props: Props): JSX.Element {
                       f().velTracking ? "vel" : f().envTracking ? "env" : "fixed";
                     const opt = (m: "fixed" | "vel" | "env", label: string, title: string) => (
                       <button
-                        class="toggle flex-1 rounded-sm py-0.5 text-[8px] uppercase tracking-wider"
+                        class="toggle flex-1 rounded-sm py-0.5 text-[10px] uppercase tracking-wider"
                         aria-pressed={mode() === m}
                         title={title}
                         onClick={() => props.onChange?.(withFilterMode(props.expression, m))}
@@ -502,7 +502,7 @@ export default function SynthShape(props: Props): JSX.Element {
                 </Show>
                 <Show when={props.onChange}>
                   <label
-                    class="flex items-center gap-1 mt-1 text-[8px] text-(--color-text-muted) uppercase tracking-wide"
+                    class="flex items-center gap-1 mt-1 text-[10px] text-(--color-text-muted) uppercase tracking-wide"
                     title="Keyboard tracking: at 100%, the cutoff doubles for each octave above the root note"
                   >
                     <span>key</span>

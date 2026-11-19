@@ -3145,10 +3145,10 @@ export default function PianoRoll(props: Props): JSX.Element {
                 </button>
               </Show>
               <Show when={(props.soundUsageCount ?? 0) > 1}>
-                <span class="shrink-0 px-1 text-[9px] text-(--color-text-muted)" title={`Sound changes affect ${props.soundUsageCount} phrases`}>Shared · {props.soundUsageCount}</span>
+                <span class="shrink-0 px-1 text-[10px] text-(--color-text-muted)" title={`Sound changes affect ${props.soundUsageCount} phrases`}>Shared · {props.soundUsageCount}</span>
               </Show>
               <Show when={!props.onTweakInstrument && props.onOpenSound}>
-                <button class="flex h-8 max-w-36 items-center gap-1.5 rounded-l-md px-2 text-xs text-(--color-text) hover:bg-white/7"
+                <button class="flex h-8 max-w-36 items-center gap-1.5 rounded-l-md px-2 text-xs text-(--color-text) hover:bg-(--color-hover)"
                   aria-label={`Edit instrument ${props.soundName ?? "sound"}`} onClick={() => props.onOpenSound?.()}>
                   <UiIcon name="sound" size={14} /><span class="truncate">{props.soundName ?? "Sound"}</span>
                 </button>
@@ -3158,7 +3158,7 @@ export default function PianoRoll(props: Props): JSX.Element {
                   <For each={BASIC_WAVES}>
                     {(wave) => (
                       <button
-                        class="toggle rounded px-1.5 py-1 text-[9px] font-medium capitalize"
+                        class="toggle rounded px-1.5 py-1 text-[10px] font-medium capitalize"
                         aria-label={`Use ${wave} waveform`}
                         aria-pressed={activeBasicWave(props.instrument ?? "") === wave}
                         title={`${wave} waveform${(props.soundUsageCount ?? 0) > 1 ? ` · shared by ${props.soundUsageCount} phrases` : ""}`}
@@ -3186,7 +3186,7 @@ export default function PianoRoll(props: Props): JSX.Element {
                           {props.soundName ?? (props.instrument ? "Sound" : "No sculptable sound")}
                         </div>
                         <Show when={props.soundUsageCount != null}>
-                          <div class="text-[9px] text-(--color-text-muted)">Changes affect {props.soundUsageCount} {props.soundUsageCount === 1 ? "phrase" : "phrases"}</div>
+                          <div class="text-[10px] text-(--color-text-muted)">Changes affect {props.soundUsageCount} {props.soundUsageCount === 1 ? "phrase" : "phrases"}</div>
                         </Show>
                       </div>
                       <Show when={(props.soundUsageCount ?? 0) > 1 && props.onMakeSoundPrivate}>
@@ -3212,10 +3212,10 @@ export default function PianoRoll(props: Props): JSX.Element {
             </div>
           </Show>
           <Show when={props.onOpenLaneEffects}>
-            <button class="flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded px-1.5 text-[10px] text-(--color-text-muted) hover:bg-white/7" aria-label="Open track effects" title="Track effects · this track in this song only" onClick={() => props.onOpenLaneEffects?.()}><UiIcon name="mixer" size={13} />Track FX</button>
+            <button class="flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded px-1.5 text-[10px] text-(--color-text-muted) hover:bg-(--color-hover)" aria-label="Open track effects" title="Track effects · this track in this song only" onClick={() => props.onOpenLaneEffects?.()}><UiIcon name="effects" size={13} />Track FX</button>
           </Show>
           <Show when={props.onOpenMotion}>
-            <button class="flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded px-1.5 text-[10px] text-(--color-text-muted) hover:bg-white/7" title="Change this track's sound over time" onClick={() => props.onOpenMotion?.()}><UiIcon name="loop" size={13} />Track motion</button>
+            <button class="flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded px-1.5 text-[10px] text-(--color-text-muted) hover:bg-(--color-hover)" title="Change this track's sound over time" onClick={() => props.onOpenMotion?.()}><UiIcon name="automation" size={13} />Track motion</button>
           </Show>
           <div class="relative shrink-0">
             <button
@@ -3561,7 +3561,7 @@ export default function PianoRoll(props: Props): JSX.Element {
           }
           aria-label="Loop clip"
         >
-          <UiIcon name="loop" size={16} />
+          <UiIcon name="tile" size={16} />
         </button>
         </Show>
         <Show when={!props.phraseMode && props.onStepClip}>
@@ -3587,7 +3587,7 @@ export default function PianoRoll(props: Props): JSX.Element {
         <Show when={props.onAudition}>
           <button class="icon-button toggle" aria-label={props.isPlaying ? "Stop phrase" : "Play phrase"} title="Play / stop phrase · Space" aria-pressed={props.isPlaying} onClick={() => props.onAudition?.()}><UiIcon name={props.isPlaying ? "stop" : "play"} size={16} /></button>
         </Show>
-        <button class="icon-button toggle" aria-label="Velocity lane" title="Velocity overview" aria-pressed={showVelocityLane()} onClick={() => setShowVelocityLane(!showVelocityLane())}><UiIcon name="mixer" size={16}/></button>
+        <button class="icon-button toggle" aria-label="Velocity lane" title="Velocity overview" aria-pressed={showVelocityLane()} onClick={() => setShowVelocityLane(!showVelocityLane())}><UiIcon name="velocity" size={16}/></button>
         <button
           class="icon-button"
           onClick={props.onClose}
@@ -3722,11 +3722,11 @@ export default function PianoRoll(props: Props): JSX.Element {
                     classList={{
                       "bg-(--color-accent)/[0.1]":
                         !props.drumView && scaleOn() && isPitchClass(props.scaleRootPc),
-                      "bg-white/[0.04]":
+                      "bg-(--color-roll-in-scale)":
                         !props.drumView && scaleOn() && inScale(pitch) && !isPitchClass(props.scaleRootPc),
-                      "bg-black/40":
+                      "bg-(--color-roll-out-of-scale)":
                         (!props.drumView && scaleOn() && !inScale(pitch)) || isDrumNonLane,
-                      "bg-white/[0.018]":
+                      "bg-(--color-roll-black-key)":
                         !props.drumView && !scaleOn() && isBlackKey(pitch),
                       "bg-(--color-accent)/[0.12]": isDrumLane,
                       "border-b border-(--color-border)/60": isC,
@@ -3787,7 +3787,7 @@ export default function PianoRoll(props: Props): JSX.Element {
               {(g) => (
                 <Show when={g.pitch >= MIN_PITCH && g.pitch <= MAX_PITCH && g.length_beats > 1e-6}>
                   <div
-                    class="absolute rounded-sm bg-white/[0.07] pointer-events-none"
+                    class="absolute rounded-sm bg-(--color-roll-ghost) pointer-events-none"
                     style={{
                       left: `${g.start_beats * props.pixelsPerBeat}px`,
                       top: `${pitchToY(g.pitch) + 2}px`,
@@ -3836,8 +3836,8 @@ export default function PianoRoll(props: Props): JSX.Element {
                   style={{ left: `${left()}px`, top: `${pitchToY(detailNote()!.pitch) + rowHeight()}px`, width: `${width()}px`, height: `${154 * detailZoom()}px`, opacity: Math.min(1, detailZoom() * 2), "border-color": noteColor(detailNote()!.pitch), "pointer-events": detailZoom() > 0.8 ? "auto" : "none" }}
                   onPointerDown={(event) => event.stopPropagation()}>
                   <div class="absolute right-9 top-1 z-10 flex items-center gap-0.5" data-note-edit-scope onPointerEnter={() => setScopeHovered(true)} onPointerLeave={() => setScopeHovered(false)}>
-                    <button class="toggle h-5 rounded px-1.5 text-[9px]" disabled={selection().size === 0} aria-pressed={noteEditScope() === "selected"} aria-label={`Edit selected ${selection().size} notes`} title={`Selected ${selection().size}`} onClick={() => setNoteEditScope("selected")}><UiIcon name="pattern" size={10} /> {selection().size}</button>
-                    <button class="toggle h-5 rounded px-1.5 text-[9px]" aria-pressed={noteEditScope() === "all"} aria-label={`Edit all ${props.clip.notes.length} notes`} title={`All ${props.clip.notes.length}`} onClick={() => setNoteEditScope("all")}><UiIcon name="notes" size={10} /> {props.clip.notes.length}</button>
+                    <button class="toggle h-5 rounded px-1.5 text-[10px]" disabled={selection().size === 0} aria-pressed={noteEditScope() === "selected"} aria-label={`Edit selected ${selection().size} notes`} title={`Selected ${selection().size}`} onClick={() => setNoteEditScope("selected")}><UiIcon name="pattern" size={10} /> {selection().size}</button>
+                    <button class="toggle h-5 rounded px-1.5 text-[10px]" aria-pressed={noteEditScope() === "all"} aria-label={`Edit all ${props.clip.notes.length} notes`} title={`All ${props.clip.notes.length}`} onClick={() => setNoteEditScope("all")}><UiIcon name="notes" size={10} /> {props.clip.notes.length}</button>
                   </div>
                   <NoteExpressionSurface note={detailNote()!} notes={props.clip.notes.filter((_, index) => noteEditTarget().indices.has(index))} bpm={props.session?.bpm ?? 120} color={noteColor(detailNote()!.pitch)} initialKind={detailKind()}
                     onBeginEdit={() => props.onBeginNoteEdit?.()}
@@ -3916,7 +3916,7 @@ export default function PianoRoll(props: Props): JSX.Element {
             {/* Lane selector — lives in the lane area itself (not the header),
                 matching FL's "swap the bottom lane" idiom. */}
             <div
-              class="absolute top-1 left-2 z-30 flex items-center gap-1 text-[9px] uppercase tracking-wider text-(--color-text-muted) font-mono"
+              class="absolute top-1 left-2 z-30 flex items-center gap-1 text-[10px] uppercase tracking-wider text-(--color-text-muted) font-mono"
               title="Shift-drag a lane to draw a ramp"
               onPointerDown={(e) => e.stopPropagation()}
             >
@@ -4088,7 +4088,7 @@ export default function PianoRoll(props: Props): JSX.Element {
               >
                 <span class="text-(--color-text)">{k}:{v}</span>
                 <button
-                  class="text-(--color-text-muted) hover:text-red-300 leading-none"
+                  class="text-(--color-text-muted) hover:text-(--color-danger) leading-none"
                   title={`remove attribute "${k}"`}
                   onClick={() => setNoteAttr(soleSelectedIdx()!, k, undefined)}
                 >
@@ -4255,7 +4255,7 @@ function PianoNote(props: PianoNoteProps): JSX.Element {
       <Show when={props.onMotionDrag && noteMotion()}>
         <div class="absolute bottom-full left-0 flex pb-0.5 pointer-events-none group-hover/note:pointer-events-auto focus-within:pointer-events-auto opacity-0 transition-opacity duration-150 motion-reduce:transition-none group-hover/note:opacity-100 focus-within:opacity-100" classList={{ "!opacity-100": props.selected, "!pointer-events-auto": props.selected }}>
           <For each={(["vibrato", "tremolo", "bend"] as const).filter((kind) => props.note.expression?.[kind])}>{(kind) =>
-            <button aria-label={`Carry ${kind} from ${props.pitchName}`} title={`Drag and drop ${kind} onto a note or selection`} class="grid h-4 w-5 place-items-center rounded border border-white/20 bg-(--color-surface) text-white/90 cursor-grab active:cursor-grabbing hover:text-(--color-accent-bright)"
+            <button aria-label={`Carry ${kind} from ${props.pitchName}`} title={`Drag and drop ${kind} onto a note or selection`} class="grid h-4 w-5 place-items-center rounded border border-(--color-border-strong) bg-(--color-surface) text-(--color-text) cursor-grab active:cursor-grabbing hover:text-(--color-accent-bright)"
               onContextMenu={(event) => { event.preventDefault(); event.stopPropagation(); props.onMotionContextMenu?.(event, kind); }}
               onPointerDown={(event) => props.onMotionDrag?.(event, kind)} onClick={(event) => event.stopPropagation()} onDblClick={(event) => event.stopPropagation()}>
               <UiIcon name={kind === "vibrato" ? "wave" : kind === "tremolo" ? "pulse" : "rise"} size={12} />

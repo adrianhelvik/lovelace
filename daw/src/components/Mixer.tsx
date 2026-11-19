@@ -7,6 +7,7 @@ import type { UserEffectChain } from "../effects";
 import { buildFxChipMenu } from "../fxChipMenu";
 import { CLIP_COLORS } from "./PianoRoll";
 import InlineEdit from "./InlineEdit";
+import UiIcon from "./UiIcon";
 import { showToast } from "../toasts";
 
 const VOL_MAX = 1.5; // matches the track-header / master sliders
@@ -151,7 +152,7 @@ interface Props {
   /** Toggle the master output mute. */
   onToggleMasterMute: () => void;
   /** Count of automated parameters across the master FX chain — when >0 the
-   *  master strip's FX badge appends `⌇N` so the user spots automation
+   *  master strip's FX badge appends an automation icon and N so the user spots automation
    *  density without opening the master rack. */
   masterFxAutomationCount: number;
   /** Full master FX chain. Used to build the right-click submenu on the
@@ -567,11 +568,11 @@ export default function Mixer(props: Props): JSX.Element {
                       when={isGroup()}
                       fallback={<span class="inline-block w-2 h-2 rounded-full shrink-0" style={{ "background-color": stripColor() }} />}
                     >
-                      <span class="text-[9px] shrink-0" style={{ color: stripColor() }} title="track group">▣</span>
+                      <span class="shrink-0" role="img" aria-label="Track group" style={{ color: stripColor() }} title="Track group"><UiIcon name="folder" size={11} /></span>
                     </Show>
                     <Show when={trackNumber() != null}>
                       <span
-                        class="shrink-0 text-[9px] font-mono text-(--color-text-muted) tabular"
+                        class="shrink-0 text-[10px] font-mono text-(--color-text-muted) tabular"
                         title="track index (excludes folder tracks)"
                       >
                         {trackNumber()}
@@ -592,10 +593,10 @@ export default function Mixer(props: Props): JSX.Element {
 
                   <Show
                     when={!isGroup()}
-                    fallback={<div class="text-[8px] uppercase tracking-wider text-(--color-text-muted) text-center">group</div>}
+                    fallback={<div class="text-[10px] uppercase tracking-wider text-(--color-text-muted) text-center">group</div>}
                   >
                     <button
-                      class="text-[9px] font-mono text-center rounded px-1 py-0.5 transition-colors"
+                      class="text-[10px] font-mono text-center rounded px-1 py-0.5 transition-colors"
                       classList={{
                         "bg-(--color-panel) text-(--color-text-muted) hover:bg-(--color-panel-hi) hover:text-(--color-text)": fxCount() === 0,
                         "bg-(--color-accent)/20 text-(--color-accent-bright) hover:bg-(--color-accent)/30": fxCount() > 0 && !track().fx_bypass,
@@ -635,7 +636,7 @@ export default function Mixer(props: Props): JSX.Element {
                     >
                       fx {fxCount()}
                       <Show when={fxAutomationCount() > 0}>
-                        <span class="ml-0.5 text-(--color-accent-bright)">⌇{fxAutomationCount()}</span>
+                        <span class="ml-0.5 inline-flex items-center gap-px text-(--color-accent-bright)" title="Automated settings"><UiIcon name="automation" size={10} />{fxAutomationCount()}</span>
                       </Show>
                     </button>
 
@@ -643,7 +644,7 @@ export default function Mixer(props: Props): JSX.Element {
                         effect / synth params. Opens the per-track macro panel. */}
                     <Show when={props.onOpenMacros}>
                       <button
-                        class="mt-0.5 text-[9px] font-mono text-center rounded px-1 py-0.5 transition-colors"
+                        class="mt-0.5 text-[10px] font-mono text-center rounded px-1 py-0.5 transition-colors"
                         classList={{
                           "bg-(--color-panel) text-(--color-text-muted) hover:bg-(--color-panel-hi) hover:text-(--color-text)": macroCount() === 0,
                           "bg-(--color-accent)/20 text-(--color-accent-bright) hover:bg-(--color-accent)/30": macroCount() > 0,
@@ -684,7 +685,7 @@ export default function Mixer(props: Props): JSX.Element {
                         }
                       />
                       <span
-                        class="text-[9px] font-mono text-(--color-text-muted) tabular"
+                        class="text-[10px] font-mono text-(--color-text-muted) tabular"
                         classList={{ "text-(--color-accent-bright)": panAutomated() }}
                       >
                         {panAutomated()
@@ -712,13 +713,13 @@ export default function Mixer(props: Props): JSX.Element {
                     <MeterBarV level={meterLevel(track())} />
                   </div>
                   <span
-                    class="text-[9px] font-mono text-center text-(--color-text-dim) tabular leading-tight"
+                    class="text-[10px] font-mono text-center text-(--color-text-dim) tabular leading-tight"
                     title="Fader volume"
                   >
                     {(track().automation?.volume?.length ?? 0) >= 2 ? "auto" : formatGainDb(vol())}
                   </span>
                   <span
-                    class="text-[9px] font-mono text-center text-(--color-text-muted) tabular leading-tight"
+                    class="text-[10px] font-mono text-center text-(--color-text-muted) tabular leading-tight"
                     title="Peak level"
                   >
                     {formatGainDb(meterLevel(track()))}
@@ -786,7 +787,7 @@ export default function Mixer(props: Props): JSX.Element {
                   the bus stage; the volume readout below switches to
                   "muted" when active so the silence cause is obvious. */}
               <button
-                class="toggle text-[9px] font-mono leading-none rounded px-1 h-4 border border-(--color-border)"
+                class="toggle text-[10px] font-mono leading-none rounded px-1 h-4 border border-(--color-border)"
                 aria-label="Mute master"
                 aria-pressed={props.masterMuted}
                 onClick={() => props.onToggleMasterMute()}
@@ -810,9 +811,9 @@ export default function Mixer(props: Props): JSX.Element {
             </div>
             <div class="flex items-center justify-center gap-1">
               <span
-                class="text-[9px] font-mono tabular"
+                class="text-[10px] font-mono tabular"
                 classList={{
-                  "text-red-300": props.masterMuted,
+                  "text-(--color-danger)": props.masterMuted,
                   "text-(--color-accent-bright)": !props.masterMuted && props.masterVolumeAutomated,
                   "text-(--color-text-dim)": !props.masterMuted && !props.masterVolumeAutomated,
                 }}
@@ -826,23 +827,24 @@ export default function Mixer(props: Props): JSX.Element {
               >
                 {props.masterMuted ? "MUTED" : props.masterVolumeAutomated ? "auto" : formatGainDb(props.masterVolume)}
               </span>
-              {/* ⌇ — open the master-volume automation curve in the
-                  floating master-automation panel (or seed a flat curve
+              {/* Opens the master-volume automation curve in the
+                  floating master-automation panel (or seeds a flat curve
                   if none exists). Same gesture per-track sliders use. */}
               <button
-                class="shrink-0 w-4 h-3.5 leading-none rounded text-[9px] transition-colors"
+                class="grid h-5 w-5 shrink-0 place-items-center rounded transition-colors"
                 classList={{
-                  "bg-(--color-accent) text-[#18130a]": props.masterVolumeAutomated,
+                  "bg-(--color-accent) text-(--color-on-accent)": props.masterVolumeAutomated,
                   "bg-(--color-panel-hi) text-(--color-text-muted) hover:bg-(--color-panel-hi) hover:text-(--color-text)": !props.masterVolumeAutomated,
                 }}
                 onClick={() => props.onAutomateMasterVolume()}
-                title={props.masterVolumeAutomated ? "show the master volume curve" : "automate the master volume"}
+                aria-label={props.masterVolumeAutomated ? "Show master volume curve" : "Automate master volume"}
+                title={props.masterVolumeAutomated ? "Show the master volume curve" : "Automate the master volume"}
               >
-                ⌇
+                <UiIcon name="automation" size={12} />
               </button>
             </div>
             <span
-              class="text-[9px] font-mono text-center text-(--color-text-muted) tabular leading-tight"
+              class="text-[10px] font-mono text-center text-(--color-text-muted) tabular leading-tight"
               title="Master peak level"
             >
               {formatGainDb(Math.max(props.level.l, props.level.r))}
@@ -878,7 +880,7 @@ export default function Mixer(props: Props): JSX.Element {
               />
               <div class="flex items-center justify-center gap-1">
                 <span
-                  class="text-[9px] font-mono tabular"
+                  class="text-[10px] font-mono tabular"
                   classList={{
                     "text-(--color-accent-bright)": props.masterPanAutomated,
                     "text-(--color-text-muted)": !props.masterPanAutomated,
@@ -891,21 +893,22 @@ export default function Mixer(props: Props): JSX.Element {
                       : (props.masterPan < 0 ? "L" : "R") + Math.abs(props.masterPan * 100).toFixed(0)}
                 </span>
                 <button
-                  class="shrink-0 w-4 h-3.5 leading-none rounded text-[9px] transition-colors"
+                  class="grid h-5 w-5 shrink-0 place-items-center rounded transition-colors"
                   classList={{
-                    "bg-(--color-accent) text-[#18130a]": props.masterPanAutomated,
+                    "bg-(--color-accent) text-(--color-on-accent)": props.masterPanAutomated,
                     "bg-(--color-panel-hi) text-(--color-text-muted) hover:bg-(--color-panel-hi) hover:text-(--color-text)": !props.masterPanAutomated,
                   }}
                   onClick={() => props.onAutomateMasterPan()}
-                  title={props.masterPanAutomated ? "show the master pan curve" : "automate the master pan"}
+                  aria-label={props.masterPanAutomated ? "Show master pan curve" : "Automate master pan"}
+                  title={props.masterPanAutomated ? "Show the master pan curve" : "Automate the master pan"}
                 >
-                  ⌇
+                  <UiIcon name="automation" size={12} />
                 </button>
               </div>
             </div>
             <div class="flex flex-col gap-0.5 mt-1 pt-1 border-t border-(--color-border)">
               <button
-                class="text-[9px] font-mono px-1 py-0.5 rounded"
+                class="text-[10px] font-mono px-1 py-0.5 rounded"
                 classList={{
                   "bg-(--color-accent)/30 text-(--color-accent-bright)": props.masterFxCount > 0 && !props.masterFxBypass,
                   "bg-(--color-panel-hi) text-(--color-text-muted) hover:text-(--color-text)": props.masterFxCount === 0,
@@ -941,7 +944,7 @@ export default function Mixer(props: Props): JSX.Element {
               >
                 {props.masterFxCount > 0 ? `FX · ${props.masterFxCount}` : "FX"}
                 <Show when={props.masterFxAutomationCount > 0}>
-                  <span class="ml-0.5 text-(--color-accent-bright)">⌇{props.masterFxAutomationCount}</span>
+                  <span class="ml-0.5 inline-flex items-center gap-px text-(--color-accent-bright)" title="Automated settings"><UiIcon name="automation" size={10} />{props.masterFxAutomationCount}</span>
                 </Show>
               </button>
               {/* Bulk actions — collapsed into a single "Actions ▾" menu so
@@ -949,7 +952,7 @@ export default function Mixer(props: Props): JSX.Element {
                   (mute / reset / colour / layout) with section dividers and
                   destructive hints for the colour cleanup. */}
               <button
-                class="text-[9px] font-mono px-1 py-0.5 rounded bg-(--color-panel-hi) text-(--color-text-muted) hover:bg-(--color-panel-hi) hover:text-(--color-text) flex items-center justify-center gap-1"
+                class="text-[10px] font-mono px-1 py-0.5 rounded bg-(--color-panel-hi) text-(--color-text-muted) hover:bg-(--color-panel-hi) hover:text-(--color-text) flex items-center justify-center gap-1"
                 aria-label="open the master strip bulk-actions menu"
                 onClick={(e) => {
                   // Convert the button position into a synthetic click event
@@ -1020,7 +1023,7 @@ export default function Mixer(props: Props): JSX.Element {
                 }}
                 title="bulk actions for every track (mute, reset, recolour, …)"
               >
-                Actions <span class="text-[8px]">▾</span>
+                Actions <UiIcon name="chevronRight" size={10} class="rotate-90" />
               </button>
             </div>
           </div>

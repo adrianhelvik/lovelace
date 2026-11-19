@@ -34,7 +34,7 @@ export default function InlineEdit(props: Props): JSX.Element {
       when={editing()}
       fallback={
         <span
-          class={`${props.class ?? ""} ${props.monospace ? "font-mono" : ""} cursor-text hover:bg-white/5 rounded px-1 py-0.5 -mx-1 truncate inline-block ${props.fullWidth ? "w-full" : ""}`}
+          class={`${props.class ?? ""} ${props.monospace ? "font-mono" : ""} cursor-text hover:bg-(--color-hover) rounded px-1 py-0.5 -mx-1 truncate inline-block ${props.fullWidth ? "w-full" : ""}`}
           onClick={(e) => {
             e.stopPropagation();
             start();

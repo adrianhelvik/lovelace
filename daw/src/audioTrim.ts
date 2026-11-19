@@ -34,6 +34,16 @@ export function audioClipMaxBars(audio: string, sourceSecs: number | undefined, 
   return (sourceSecs - Math.max(0, edit.trimStart ?? 0)) / secondsPerBar;
 }
 
+/** Earliest start (bars) a left-edge trim can reach for an audio clip that
+ *  starts at `startBars`: where the clip would start if it played its source
+ *  from the beginning. `undefined` when `audio` is not a sample expression.
+ *  {@link trimAudioLeft} stops at the same bar. */
+export function audioClipMinStartBars(audio: string, startBars: number, secondsPerBar: number): number | undefined {
+  const edit = parseSampleEdit(audio);
+  if (!edit) return undefined;
+  return startBars - Math.max(0, edit.trimStart ?? 0) / secondsPerBar;
+}
+
 /** Right-edge trim: keep `startBars`, set the source window END so the retained
  *  span matches `newLengthBars`. Clamped to ≥ `minBars` and, when `sourceSecs`
  *  is known, to what remains of the source after the current offset. Returns

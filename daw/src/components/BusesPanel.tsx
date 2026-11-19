@@ -110,7 +110,7 @@ export default function BusesPanel(props: Props): JSX.Element {
 
   return (
     <div
-      class="absolute inset-0 z-40 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4"
+      class="absolute inset-0 z-40 flex items-center justify-center bg-(--color-scrim) backdrop-blur-sm p-4"
       onClick={props.onClose}
       role="dialog"
       aria-modal="true"
@@ -150,7 +150,7 @@ export default function BusesPanel(props: Props): JSX.Element {
                       }}
                     />
                     <Show when={!b.modified && b.source}>
-                      <span class="text-[9px] uppercase tracking-wide text-(--color-text-muted)" title="imported verbatim — emits byte-identically until edited">imported</span>
+                      <span class="text-[10px] uppercase tracking-wide text-(--color-text-muted)" title="imported verbatim — emits byte-identically until edited">imported</span>
                     </Show>
                     <button
                       class="chip-button hover:chip-button-hover text-[11px]"
@@ -178,10 +178,10 @@ export default function BusesPanel(props: Props): JSX.Element {
                           }}
                         />
                         <span>dB</span>
-                        <button class="text-(--color-text-muted) hover:text-red-300" title="remove from master mix (master sums it at unity by default)" onClick={() => setMixGain(b.name, null)}>×</button>
+                        <button class="text-(--color-text-muted) hover:text-(--color-danger)" title="remove from master mix (master sums it at unity by default)" onClick={() => setMixGain(b.name, null)}>×</button>
                       </Show>
                     </div>
-                    <button class="text-(--color-text-muted) hover:text-red-300 ml-1" title="delete bus" onClick={() => removeBus(b)}>🗑</button>
+                    <button class="text-(--color-text-muted) hover:text-(--color-danger) ml-1" title="delete bus" onClick={() => removeBus(b)}>🗑</button>
                   </div>
                   {/* Input track routing */}
                   <div class="text-[10px] text-(--color-text-muted) mb-1">inputs ({(b.inputs ?? []).length} tracks)</div>
@@ -248,7 +248,7 @@ export default function BusesPanel(props: Props): JSX.Element {
                                 }}
                               />
                               <span class="text-(--color-text-muted)">dB</span>
-                              <button class="text-(--color-text-muted) hover:text-red-300" title="remove send" onClick={() => removeSend(t.id, i())}>×</button>
+                              <button class="text-(--color-text-muted) hover:text-(--color-danger)" title="remove send" onClick={() => removeSend(t.id, i())}>×</button>
                             </span>
                           )}
                         </For>
@@ -289,7 +289,7 @@ export default function BusesPanel(props: Props): JSX.Element {
                       <DecimalInput  min="0" class="w-12 bg-(--color-panel) border border-(--color-border) rounded px-1 text-right tabular" value={d.attack_ms ?? ""} placeholder="—" title="attack (ms)" onChange={(e) => { const t = e.currentTarget.value.trim(); updateDuck(i(), { attack_ms: t === "" ? undefined : Number(t) }); }} />
                       <span class="text-(--color-text-muted)">rel</span>
                       <DecimalInput  min="0" class="w-12 bg-(--color-panel) border border-(--color-border) rounded px-1 text-right tabular" value={d.release_ms ?? ""} placeholder="—" title="release (ms)" onChange={(e) => { const t = e.currentTarget.value.trim(); updateDuck(i(), { release_ms: t === "" ? undefined : Number(t) }); }} />
-                      <button class="text-(--color-text-muted) hover:text-red-300 ml-1" title="delete duck" onClick={() => removeDuck(i())}>×</button>
+                      <button class="text-(--color-text-muted) hover:text-(--color-danger) ml-1" title="delete duck" onClick={() => removeDuck(i())}>×</button>
                     </div>
                   )}
                 </For>

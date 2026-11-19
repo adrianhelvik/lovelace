@@ -2,6 +2,7 @@ import { For, Show, createMemo, type JSX } from "solid-js";
 
 import { EFFECT_CATALOG, type UserEffectChain } from "../effects";
 import { confirmAction } from "../choiceDialog";
+import { menuItem, openContextMenu } from "../contextMenu";
 import type { EffectSpec } from "../types";
 import UiIcon from "./UiIcon";
 
@@ -72,8 +73,19 @@ export default function BrowserEffects(props: Props): JSX.Element {
                 const key = `chain:${chain.name}`;
                 const audition = () =>
                   props.onAudition(key, chain.name, chain.chain, "Add chain");
+                const removeChain = async () => {
+                  if (await confirmAction({ title: `Remove the effect chain "${chain.name}"?`, message: "You can't undo this.", confirmLabel: "Remove" })) {
+                    if (props.auditionedKey === key) props.onCancel();
+                    props.onRemoveUserEffectChain(chain.name);
+                  }
+                };
                 return (
-                  <li class="relative group/chain">
+                  <li
+                    class="relative group/chain"
+                    onContextMenu={(event) => openContextMenu(event, [
+                      menuItem("Remove", removeChain, { danger: true }),
+                    ])}
+                  >
                     <button
                       class="toggle w-full flex items-center gap-2 px-3 pr-7 h-8 text-left cursor-grab active:cursor-grabbing"
                       data-browser-audition
@@ -99,13 +111,11 @@ export default function BrowserEffects(props: Props): JSX.Element {
                       <UiIcon name="grip" size={12} class="shrink-0 text-(--color-text-muted)/45 opacity-0 group-hover/chain:opacity-100" />
                     </button>
                     <button
-                      class="absolute right-1 top-1 w-4 h-4 rounded text-[10px] text-(--color-text-muted) hover:text-red-300 hover:bg-(--color-panel) opacity-0 group-hover/chain:opacity-100"
-                      onClick={async (event) => {
+                      class="absolute right-1 top-1 w-4 h-4 rounded text-[10px] text-(--color-text-muted) hover:text-(--color-danger) hover:bg-(--color-panel) opacity-0 group-hover/chain:opacity-100 focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-(--color-accent-bright)"
+                      aria-label={`Remove effect chain ${chain.name}`}
+                      onClick={(event) => {
                         event.stopPropagation();
-                        if (await confirmAction({ title: `Remove the effect chain "${chain.name}"?`, message: "You can't undo this.", confirmLabel: "Remove" })) {
-                          if (props.auditionedKey === key) props.onCancel();
-                          props.onRemoveUserEffectChain(chain.name);
-                        }
+                        void removeChain();
                       }}
                       title="remove user chain"
                     >

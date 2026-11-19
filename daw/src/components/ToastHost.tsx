@@ -4,8 +4,8 @@ import { dismissToast, toastList, type Toast } from "../toasts";
 const KIND_CLASS: Record<Toast["kind"], string> = {
   info: "bg-(--color-surface) text-(--color-text) border-(--color-border-strong)",
   success: "bg-(--color-surface) text-(--color-accent-bright) border-(--color-accent)",
-  warn: "bg-(--color-surface) text-amber-200 border-amber-600/60",
-  error: "bg-red-900/80 text-red-100 border-red-500/70",
+  warn: "bg-(--color-surface) text-(--color-warning) border-(--color-warning)/50",
+  error: "bg-(--color-surface) text-(--color-danger) border-(--color-danger-border)",
 };
 
 export default function ToastHost() {

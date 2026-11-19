@@ -1,4 +1,10 @@
-/** A right-button sweep stages placement deletion, then commits once on release. */
+/** Pointer travel (px) before a right-button press becomes a sweep. Below it,
+ *  the press is a right-click, so a trackpad wobble opens the menu. */
+const SWEEP_THRESHOLD_PX = 12;
+
+/** A right-button sweep stages placement deletion, then commits once on release.
+ *  Each clip it crosses gets a red outline, and a hint by the pointer says how
+ *  many clips release deletes. */
 export function installArrangementErase(root: HTMLElement, options: {
   canErase: (id: number) => boolean;
   remove: (ids: ReadonlySet<number>) => void;
@@ -21,22 +27,37 @@ export function installArrangementErase(root: HTMLElement, options: {
     const start = { x: event.clientX, y: event.clientY };
     let previous = start;
     let swept = false;
-    const erased = new Map<HTMLElement, string>();
+    const erased = new Map<HTMLElement, { outline: string; opacity: string }>();
     const ids = new Set<number>();
+    const hint = root.ownerDocument.createElement('div');
+    hint.setAttribute('role', 'status');
+    hint.style.cssText = 'position:fixed;z-index:60;pointer-events:none;padding:2px 6px;border-radius:4px;font-size:11px;'
+      + 'background:var(--color-danger-tint);color:var(--color-danger);border:1px solid var(--color-danger-border)';
+    const showHint = (at: { x: number; y: number }) => {
+      hint.textContent = ids.size === 0 ? 'Sweep over clips to delete them' : `Release to delete ${ids.size} clip${ids.size === 1 ? '' : 's'} · Esc cancels`;
+      hint.style.left = `${at.x + 14}px`;
+      hint.style.top = `${at.y + 14}px`;
+      if (!hint.isConnected) root.ownerDocument.body.append(hint);
+    };
     const sweep = (next: { x: number; y: number }) => {
       for (const element of root.querySelectorAll<HTMLElement>('[data-clip-id]')) {
         const id = Number(element.dataset.clipId);
         if (ids.has(id) || !options.canErase(id)) continue;
         const rect = element.getBoundingClientRect();
         if (!segmentHitsRect(previous, next, rect)) continue;
-        ids.add(id); erased.set(element, element.style.opacity); element.style.opacity = '0';
+        ids.add(id);
+        erased.set(element, { outline: element.style.outline, opacity: element.style.opacity });
+        element.setAttribute('data-erase-pending', '');
+        element.style.outline = '2px solid var(--color-danger)';
+        element.style.opacity = '0.45';
       }
       previous = next;
+      showHint(next);
     };
     const move = (next: PointerEvent) => {
       if (next.pointerId !== event.pointerId) return;
       if (!(next.buttons & 2)) { cleanup(); return; }
-      if (!swept && Math.hypot(next.clientX - start.x, next.clientY - start.y) < 4) return;
+      if (!swept && Math.hypot(next.clientX - start.x, next.clientY - start.y) < SWEEP_THRESHOLD_PX) return;
       swept = true; next.preventDefault();
       sweep({ x: next.clientX, y: next.clientY });
     };
@@ -46,7 +67,12 @@ export function installArrangementErase(root: HTMLElement, options: {
       owner.removeEventListener('pointercancel', abort, true);
       owner.removeEventListener('blur', cleanup);
       owner.removeEventListener('keydown', key, true);
-      erased.forEach((opacity, element) => element.style.opacity = opacity);
+      erased.forEach((style, element) => {
+        element.removeAttribute('data-erase-pending');
+        element.style.outline = style.outline;
+        element.style.opacity = style.opacity;
+      });
+      hint.remove();
       cancel = undefined;
     };
     const up = (next: PointerEvent) => {

@@ -4,6 +4,7 @@ import { snapToGrid } from "../snap";
 import Clip from "./Clip";
 import AutomationOverlay, { paramRange, type AutoRange } from "./AutomationOverlay";
 import { effectDef } from "../effects";
+import { PRESET_NAME_MIME } from "../presets";
 
 /** Resolve the automation curve a track's `automation_view` key points at:
  *  `"volume"` / `"pan"` (track transforms) or `"fx:<i>:<j>"` (effect `i`'s
@@ -64,12 +65,11 @@ interface Props {
   onOpenClip: (clipId: number) => void;
   onDropInstrument?: (expression: string) => void;
   /** Create a phrase placement from a sound dropped on empty timeline space. */
-  onDropInstrumentAt?: (instrument: { id?: number; expression: string }, trackId: number, startBars: number) => void;
+  onDropInstrumentAt?: (instrument: { expression: string; name?: string }, trackId: number, startBars: number) => void;
   /** Assign a sound dropped directly on an existing clip. */
-  onDropInstrumentOnClip?: (instrument: { id?: number; expression: string }, clipId: number) => void;
+  onDropInstrumentOnClip?: (instrument: { expression: string; name?: string }, clipId: number) => void;
   onDropEffect?: (kind: string) => void;
   onDropEffectChain?: (json: string) => void;
-  onPlacePhrase?: (phraseId: number, trackId: number, startBars: number) => void;
   /** Detach one linked placement into its own phrase variation. */
   onMakeClipUnique?: (clipId: number) => void;
   onToggleClipMute: (clipId: number) => void;
@@ -108,11 +108,21 @@ interface Props {
   /** Per-clip longest right-edge resize (bars): an audio clip's remaining
    *  source. Undefined means no limit. */
   clipMaxLengthBars?: (clipId: number) => number | undefined;
+  /** Per-clip earliest left-edge trim (bars): an audio clip's source start.
+   *  Undefined means bar 0. */
+  clipMinStartBars?: (clipId: number) => number | undefined;
+  /** Length change (bars) of a live group resize, or null when none is live.
+   *  Selected note clips other than the dragged one preview it. */
+  groupResize?: { clipId: number; deltaBars: number } | null;
+  onGroupResizePreview?: (clipId: number, deltaBars: number | null) => void;
+  /** One undo step per clip resize gesture. */
+  onOpenUndoStep?: () => void;
+  onCloseUndoStep?: () => void;
 }
 
 export default function TrackLane(props: Props): JSX.Element {
   const [dropActive, setDropActive] = createSignal(false);
-  const assetTypes = ["application/x-lovelace-instrument", "application/x-lovelace-effect", "application/x-lovelace-effect-chain", "application/x-lovelace-phrase"];
+  const assetTypes = ["application/x-lovelace-instrument", "application/x-lovelace-effect", "application/x-lovelace-effect-chain"];
   const acceptsAsset = (event: DragEvent) => assetTypes.some((type) => event.dataTransfer?.types.includes(type));
   function dropAsset(event: DragEvent) {
     setDropActive(false);
@@ -122,26 +132,19 @@ export default function TrackLane(props: Props): JSX.Element {
     const instrument = data.getData(assetTypes[0]);
     const effect = data.getData(assetTypes[1]);
     const chain = data.getData(assetTypes[2]);
-    const phraseId = Number(data.getData(assetTypes[3]));
     if (instrument) {
       if (props.track.locked) return;
       const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
       const bars = Math.max(0, (event.clientX - rect.left) / (props.beatsPerBar * props.pixelsPerBeat));
-      const rawId = data.getData("application/x-lovelace-instrument-id");
-      const id = rawId !== "" && Number.isFinite(Number(rawId)) ? Number(rawId) : undefined;
+      const name = data.getData(PRESET_NAME_MIME) || undefined;
       if (props.onDropInstrumentAt) {
-        props.onDropInstrumentAt({ id, expression: instrument }, props.track.id, snapToGrid(bars, props.clipSnapBars));
+        props.onDropInstrumentAt({ expression: instrument, name }, props.track.id, snapToGrid(bars, props.clipSnapBars));
       } else {
         props.onDropInstrument?.(instrument);
       }
     }
     else if (effect) props.onDropEffect?.(effect);
     else if (chain) props.onDropEffectChain?.(chain);
-    else if (phraseId) {
-      const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
-      const bars = Math.max(0, (event.clientX - rect.left) / (props.beatsPerBar * props.pixelsPerBeat));
-      props.onPlacePhrase?.(phraseId, props.track.id, snapToGrid(bars, props.clipSnapBars));
-    }
   }
   const totalBeats = () => props.totalBars * props.beatsPerBar;
   const width = () => totalBeats() * props.pixelsPerBeat;
@@ -155,7 +158,7 @@ export default function TrackLane(props: Props): JSX.Element {
 
   return (
     <div
-      class="relative border-b border-white/[0.035] bg-(--color-bg) shrink-0 transition-opacity"
+      class="relative border-b border-(--color-border)/50 bg-(--color-bg) shrink-0 transition-opacity"
       data-track-lane={props.track.id}
       data-automation-active={props.track.automation_view ? "true" : undefined}
       classList={{ "opacity-40": props.dimmed, "ring-1 ring-inset ring-(--color-accent)": dropActive() }}
@@ -183,7 +186,7 @@ export default function TrackLane(props: Props): JSX.Element {
       >
         {(beat) => (
           <div
-            class="absolute top-0 bottom-0 w-px bg-white/[0.025] pointer-events-none"
+            class="absolute top-0 bottom-0 w-px bg-(--color-border)/35 pointer-events-none"
             style={{ left: `${beat * props.pixelsPerBeat}px` }}
           />
         )}
@@ -233,6 +236,14 @@ export default function TrackLane(props: Props): JSX.Element {
                 dragDeltaBars={props.clipDragDeltaBars}
                 dragOffsetYPx={props.clipDragOffsetYPx}
                 maxLengthBars={props.clipMaxLengthBars?.(clip.id)}
+                minStartBars={props.clipMinStartBars?.(clip.id)}
+                groupResizeDeltaBars={(() => {
+                  const live = props.groupResize;
+                  return live && live.clipId !== clip.id && !clip.audio && props.selectedClipIds.has(clip.id) ? live.deltaBars : null;
+                })()}
+                onResizePreview={(deltaBars) => props.onGroupResizePreview?.(clip.id, deltaBars)}
+                onOpenUndoStep={props.onOpenUndoStep}
+                onCloseUndoStep={props.onCloseUndoStep}
                 live={live()}
                 onSelect={(additive) => props.onSelectClip(clip.id, additive)}
                 onOpen={() => props.onOpenClip(clip.id)}

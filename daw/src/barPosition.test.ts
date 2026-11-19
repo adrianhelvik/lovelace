@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { keepBarAndBeat, parseBarPosition } from "./barPosition";
+import { barAt, keepBarAndBeat, parseBarPosition } from "./barPosition";
 
 describe("parseBarPosition reads what the transport shows as bar.beat.tick", () => {
   it("reads a bar alone as its first beat", () => {
@@ -49,5 +49,17 @@ describe("keepBarAndBeat", () => {
     expect(keepBarAndBeat(3, 4, 3)).toBe(2);
     // Halfway through beat 4 of bar 3 goes halfway through beat 3 of bar 3.
     expect(keepBarAndBeat(11.5, 4, 3)).toBe(8.5);
+  });
+});
+
+describe("barAt", () => {
+  it("is the bar under the pointer, counted from 0", () => {
+    expect(barAt(2.7)).toBe(2);
+    expect(barAt(2.1)).toBe(2);
+    expect(barAt(3)).toBe(3);
+  });
+
+  it("is bar 0 before the song start", () => {
+    expect(barAt(-0.5)).toBe(0);
   });
 });

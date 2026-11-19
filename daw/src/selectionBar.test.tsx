@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
-import { fireEvent, render, screen } from "@solidjs/testing-library";
-import { describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
+import { createSignal } from "solid-js";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import SelectionBar from "./components/SelectionBar";
 import type { Track } from "./types";
@@ -14,6 +15,8 @@ const tracks: Track[] = [
   },
 ];
 
+afterEach(cleanup);
+
 const callbacks = () => ({
   onAddInstrument: vi.fn(),
   onAddSample: vi.fn(),
@@ -21,16 +24,11 @@ const callbacks = () => ({
   onAddAudio: vi.fn(),
   onOpenDsl: vi.fn(),
   onBrowseSound: vi.fn(),
-  onOpenEffects: vi.fn(),
   onOpenMotion: vi.fn(),
-  onToggleRecordArm: vi.fn(),
-  onToggleTrackMute: vi.fn(),
-  onToggleTrackSolo: vi.fn(),
+  onSetTracksMuted: vi.fn(),
+  onSetTracksSoloed: vi.fn(),
   onDuplicateTracks: vi.fn(),
   onGroupTracks: vi.fn(),
-  onOpenClip: vi.fn(),
-  onToggleClipMute: vi.fn(),
-  onToggleClipLoop: vi.fn(),
   onDuplicateClips: vi.fn(),
   onBeginTrackPropertyEdit: vi.fn(),
   onChangeTrackVolume: vi.fn(),
@@ -48,7 +46,6 @@ describe("selection action bar", () => {
         tracks={tracks}
         selectedTrackIds={new Set()}
         selectedClipIds={new Set()}
-        armedTrackId={null}
       />
     ));
 
@@ -81,30 +78,74 @@ describe("selection action bar", () => {
     expect(actions.onOpenDsl).toHaveBeenCalledOnce();
   });
 
-  it("offers the shortest common actions for one selected clip", async () => {
+  it("names the tracks of clips selected on several tracks", () => {
     const actions = callbacks();
+    const twoTracks: Track[] = [
+      tracks[0]!,
+      { id: 2, name: "Lead", instrument: "saw(@pitch)", clips: [{ id: 20, start_bars: 0, length_bars: 1, notes: [] }] },
+    ];
     render(() => (
       <SelectionBar
         {...actions}
-        tracks={tracks}
-        selectedTrackIds={new Set([1])}
-        selectedClipIds={new Set([10])}
-        armedTrackId={null}
+        tracks={twoTracks}
+        selectedTrackIds={new Set()}
+        selectedClipIds={new Set([10, 20])}
       />
     ));
 
-    expect(screen.getByText("clip 10")).not.toBeNull();
-    expect(screen.getByText("Bass")).not.toBeNull();
+    expect(screen.getByText("2 clips")).not.toBeNull();
+    expect(screen.getByText("2 tracks")).not.toBeNull();
+  });
 
-    await fireEvent.click(screen.getByRole("button", { name: "Edit notes" }));
-    await fireEvent.click(screen.getByRole("button", { name: "Loop" }));
+  it("offers clip actions for several clips on one track", async () => {
+    const actions = callbacks();
+    const oneTrack: Track[] = [{ ...tracks[0]!, clips: [...tracks[0]!.clips, { id: 11, start_bars: 1, length_bars: 1, notes: [] }] }];
+    render(() => (
+      <SelectionBar
+        {...actions}
+        tracks={oneTrack}
+        selectedTrackIds={new Set([1])}
+        selectedClipIds={new Set([10, 11])}
+      />
+    ));
+
+    expect(screen.getByText("Bass")).not.toBeNull();
+    await fireEvent.click(screen.getByRole("button", { name: "Duplicate" }));
     await fireEvent.click(screen.getByRole("button", { name: "Motion" }));
     await fireEvent.click(screen.getByRole("button", { name: "Sound" }));
 
-    expect(actions.onOpenClip).toHaveBeenCalledWith(10);
-    expect(actions.onToggleClipLoop).toHaveBeenCalledWith(10);
+    expect(actions.onDuplicateClips).toHaveBeenCalledOnce();
     expect(actions.onOpenMotion).toHaveBeenCalledWith(1);
     expect(actions.onBrowseSound).toHaveBeenCalledWith(1);
+  });
+
+  it("mutes every selected track unless all of them are muted, as the button shows", async () => {
+    const actions = callbacks();
+    const [selection, setSelection] = createSignal<Track[]>([
+      { ...tracks[0]!, muted: true, solo: false },
+      { id: 2, name: "Lead", instrument: "saw(@pitch)", clips: [], muted: false, solo: true },
+    ]);
+    render(() => (
+      <SelectionBar
+        {...actions}
+        tracks={selection()}
+        selectedTrackIds={new Set([1, 2])}
+        selectedClipIds={new Set()}
+      />
+    ));
+
+    const mute = screen.getByRole("button", { name: "Mute" });
+    const solo = screen.getByRole("button", { name: "Solo" });
+    expect(mute.getAttribute("aria-pressed")).toBe("false");
+    await fireEvent.click(mute);
+    expect(actions.onSetTracksMuted).toHaveBeenLastCalledWith(true);
+    await fireEvent.click(solo);
+    expect(actions.onSetTracksSoloed).toHaveBeenLastCalledWith(true);
+
+    setSelection((current) => current.map((track) => ({ ...track, muted: true })));
+    expect(mute.getAttribute("aria-pressed")).toBe("true");
+    await fireEvent.click(mute);
+    expect(actions.onSetTracksMuted).toHaveBeenLastCalledWith(false);
   });
 
   it("discloses mixed track properties and applies absolute selection values", async () => {
@@ -133,7 +174,6 @@ describe("selection action bar", () => {
         tracks={mixedTracks}
         selectedTrackIds={new Set([1, 2])}
         selectedClipIds={new Set()}
-        armedTrackId={null}
       />
     ));
 

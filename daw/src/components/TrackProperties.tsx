@@ -1,7 +1,7 @@
 import { createMemo, type JSX } from "solid-js";
 
 import type { Track } from "../types";
-import { formatGainDb } from "../units";
+import { formatGainDb, formatPan } from "../units";
 import DecimalInput from "./DecimalInput";
 
 interface Props {
@@ -21,10 +21,6 @@ function sharedValue(values: readonly number[]): number | null {
     : null;
 }
 
-function panLabel(pan: number): string {
-  if (Math.abs(pan) < 1e-6) return "C";
-  return `${pan < 0 ? "L" : "R"}${Math.round(Math.abs(pan) * 100)}`;
-}
 
 function beginKeyboardRangeEdit(event: KeyboardEvent, begin: () => void) {
   if (
@@ -76,7 +72,7 @@ export default function TrackProperties(props: Props): JSX.Element {
             ? props.tracks[0]!.name
             : `${props.tracks.length} tracks`}
         </div>
-        <div class="text-[9px] text-(--color-text-muted)">
+        <div class="text-[10px] text-(--color-text-muted)">
           {props.tracks.length > 1 ? "Absolute values" : "Track properties"}
         </div>
       </div>
@@ -144,7 +140,7 @@ export default function TrackProperties(props: Props): JSX.Element {
           aria-valuetext={
             pan() == null
               ? "Mixed; moving sets every selected track"
-              : panLabel(pan()!)
+              : formatPan(pan()!)
           }
           onKeyDown={(event) =>
             beginKeyboardRangeEdit(event, props.onBeginEdit)
@@ -167,7 +163,7 @@ export default function TrackProperties(props: Props): JSX.Element {
           }
         />
         <output class="w-10 shrink-0 text-right font-mono tabular text-(--color-text-dim)">
-          {pan() == null ? "Mixed" : panLabel(pan()!)}
+          {pan() == null ? "Mixed" : formatPan(pan()!)}
         </output>
       </label>
 
@@ -192,7 +188,7 @@ export default function TrackProperties(props: Props): JSX.Element {
           }}
           class="h-7 w-16 rounded border border-(--color-border) bg-(--color-bg) px-1.5 text-right font-mono text-[10px] tabular text-(--color-text) outline-none focus:border-(--color-accent)"
         />
-        <span class="text-[9px]">st</span>
+        <span class="text-[10px]">st</span>
       </label>
 
       <button

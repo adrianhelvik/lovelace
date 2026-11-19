@@ -62,3 +62,11 @@ export const formatMs = (ms: number) => `${formatDecimal(ms, 1)} ms`;
 export const formatSemitones = (st: number) => `${signed(formatDecimal(st, 1), st)} st`;
 /** A 0..1 fraction as a whole percentage: 0.62 → "62%". */
 export const formatPercent = (fraction: number) => `${Math.round(fraction * 100)}%`;
+
+/** Pan from −1 (left) to 1 (right) as "L40", "C" or "R25". A pan that rounds
+ *  to 0% is centre. */
+export function formatPan(pan: number): string {
+  const percent = Math.round(Math.abs(pan) * 100);
+  if (percent === 0) return "C";
+  return `${pan < 0 ? "L" : "R"}${percent}`;
+}

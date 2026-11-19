@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { trimAudioLeft, trimAudioRight } from "./audioTrim";
+import { audioClipMinStartBars, trimAudioLeft, trimAudioRight } from "./audioTrim";
 import { parseSampleEdit } from "./warp";
 
 // 120 BPM, 4/4 → 2 seconds per bar. Keeps the arithmetic legible: 1 bar = 2s.
@@ -128,5 +128,22 @@ describe("trimAudioLeft", () => {
         minBars: MIN,
       }),
     ).toBeNull();
+  });
+});
+
+describe("audioClipMinStartBars", () => {
+  it("is where the clip starts when its whole source plays from the start", () => {
+    // 3s into the source at 2s a bar: the source starts 1.5 bars earlier.
+    expect(audioClipMinStartBars('trim(file("v.wav"), 3, 8)', 4, SPB)).toBeCloseTo(2.5, 9);
+  });
+
+  it("agrees with the left-edge trim, which stops at the same bar", () => {
+    const audio = 'trim(file("v.wav"), 3, 8)';
+    const trimmed = trimAudioLeft({ audio, startBars: 4, lengthBars: 2.5, newStartBars: 0, secondsPerBar: SPB, minBars: MIN, sourceSecs: 8 })!;
+    expect(trimmed.startBars).toBeCloseTo(audioClipMinStartBars(audio, 4, SPB)!, 9);
+  });
+
+  it("is undefined for an expression that is not a sample", () => {
+    expect(audioClipMinStartBars("sine(@pitch)", 4, SPB)).toBeUndefined();
   });
 });

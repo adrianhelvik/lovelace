@@ -7,14 +7,14 @@ import type { Marker, PlayState } from "../types";
 import type { InputDevice } from "../project";
 import { meterFillFraction, meterIsClipping } from "../inputMeter";
 import { formatBarsAndBeats, formatGainDb } from "../units";
-import Meter from "./Meter";
+import Meter, { METER_FILL_CLIPPING, METER_FILL_HORIZONTAL } from "./Meter";
 import MasterOutputPopover from "./MasterOutputPopover";
 import TransportOptionsPopover from "./TransportOptionsPopover";
 import UiIcon from "./UiIcon";
 import { enterNumber } from "../choiceDialog";
 import DecimalInput from "./DecimalInput";
 
-const DEFAULT_MARKER_COLOR = "#b886e8";
+const DEFAULT_MARKER_COLOR = "var(--color-marker)";
 
 /** `m:ss` elapsed-time label for the recording indicator. */
 function formatElapsed(ms: number): string {
@@ -287,8 +287,8 @@ export default function TransportBar(props: Props): JSX.Element {
   return (
     <section data-testid="transport-bar" class="flex h-10 min-w-0 shrink-0 items-center gap-1 overflow-visible border-b border-(--color-border) bg-(--color-surface) px-2">
       <Show when={props.onChoosePlaybackTarget}>
-        <div role="group" aria-label={`Playback target: ${props.playbackTargetName ?? "Song"}`} class="flex shrink-0 items-center rounded-md border border-white/10 px-0.5">
-          <button class="icon-button toggle !h-7 !w-7" aria-label="Target song playback" aria-pressed={props.playbackTargetKind === "song"} title="Play the song with Space" onClick={() => props.onChoosePlaybackTarget?.("song")}><UiIcon name="grid" size={14} /></button>
+        <div role="group" aria-label={`Playback target: ${props.playbackTargetName ?? "Song"}`} class="flex shrink-0 items-center rounded-md border border-(--color-border-strong) px-0.5">
+          <button class="icon-button toggle !h-7 !w-7" aria-label="Target song playback" aria-pressed={props.playbackTargetKind === "song"} title="Play the song with Space" onClick={() => props.onChoosePlaybackTarget?.("song")}><UiIcon name="song" size={14} /></button>
           <button class="icon-button toggle !h-7 !w-7" disabled={!props.phraseTargetAvailable} aria-label="Target phrase playback" aria-pressed={props.playbackTargetKind === "phrase"} title="Play the selected phrase with Space" onClick={() => props.onChoosePlaybackTarget?.("phrase")}><UiIcon name="notes" size={14} /></button>
           <span class="max-w-24 sm:max-w-36 truncate pr-2 text-[10px] text-(--color-text-muted)" title={props.playbackTargetName}>
             <span class="text-(--color-text-dim)">{props.playbackTargetKind === "phrase" ? "Phrase" : "Song"} · </span>{props.playbackTargetName}
@@ -329,7 +329,7 @@ export default function TransportBar(props: Props): JSX.Element {
           class="toggle relative flex h-7 min-w-7 items-center justify-center gap-1 rounded-md px-1.5"
           classList={{
             "animate-pulse": !!props.recording || !!props.countingIn,
-            "text-red-300/70": props.recordArmed && !props.recording && !props.countingIn,
+            "text-(--color-danger)/70": props.recordArmed && !props.recording && !props.countingIn,
           }}
           data-tone={props.countingIn ? undefined : "record"}
           aria-pressed={!!props.recording || !!props.countingIn}
@@ -353,7 +353,7 @@ export default function TransportBar(props: Props): JSX.Element {
             </span>
           </Show>
           <Show when={props.recording}>
-            <span class="font-mono tabular text-red-200">{formatElapsed(props.recordElapsedMs)}</span>
+            <span class="font-mono tabular text-(--color-danger)">{formatElapsed(props.recordElapsedMs)}</span>
           </Show>
         </button>
         {/* Live MIDI-activity dot — copper, brightening for a beat on each note
@@ -382,17 +382,15 @@ export default function TransportBar(props: Props): JSX.Element {
             title={`Input level ${formatGainDb(props.inputLevel)}${props.activeInputDevice ? ` · ${props.activeInputDevice}` : ""}`}
             aria-label="input level"
           >
-            <span class="text-[9px] text-(--color-text-dim) font-mono uppercase tracking-wider leading-none">
+            <span class="text-[10px] text-(--color-text-dim) font-mono uppercase tracking-wider leading-none">
               in
             </span>
-            <div class="relative h-1.5 w-14 rounded-sm overflow-hidden bg-black/45">
+            <div class="relative h-1.5 w-14 rounded-sm overflow-hidden bg-(--color-meter-track)">
               <div
                 class="absolute inset-y-0 left-0"
                 style={{
                   width: `${meterFillFraction(props.inputLevel) * 100}%`,
-                  background: meterIsClipping(props.inputLevel)
-                    ? "#ef4444"
-                    : "linear-gradient(to right, #4ade80 0%, #4ade80 58%, #f0d061 78%, #ef4444 96%)",
+                  background: meterIsClipping(props.inputLevel) ? METER_FILL_CLIPPING : METER_FILL_HORIZONTAL,
                   transition: "width 70ms linear",
                 }}
               />
@@ -415,7 +413,7 @@ export default function TransportBar(props: Props): JSX.Element {
             aria-label="toggle input monitoring"
             aria-pressed={props.monitorEnabled}
           >
-            <UiIcon name="volume" size={15} />
+            <UiIcon name="monitor" size={15} />
           </button>
         </Show>
         <button
@@ -488,7 +486,7 @@ export default function TransportBar(props: Props): JSX.Element {
                   )}
                 </For>
                 <button
-                  class="w-full mt-1 px-2.5 py-1 text-left text-[10px] text-(--color-text-muted) hover:bg-red-900/30 hover:text-red-300 transition-colors border-t border-(--color-border)"
+                  class="w-full mt-1 px-2.5 py-1 text-left text-[10px] text-(--color-text-muted) hover:bg-(--color-danger-tint) hover:text-(--color-danger) transition-colors border-t border-(--color-border)"
                   onClick={() => {
                     props.onClearAllMarkers();
                     setMarkersOpen(false);
@@ -654,7 +652,7 @@ export default function TransportBar(props: Props): JSX.Element {
               title="click to edit · right-click for halve/double/round · scroll to nudge (shift = ±5)"
             >
               {props.bpm.toFixed(props.bpm % 1 === 0 ? 0 : 1)}{" "}
-              <span class="text-[8px] text-(--color-text-muted)">BPM</span>
+              <span class="text-[10px] text-(--color-text-muted)">BPM</span>
             </button>
           </Show>
           <div class="relative">

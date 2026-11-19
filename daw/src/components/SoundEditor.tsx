@@ -1,5 +1,5 @@
 import { For, Index, Show, createEffect, createMemo, createSignal, onCleanup, onMount, type JSX } from "solid-js";
-import { createDefaultEffect, effectCatalog, effectDef } from "../effects";
+import { createDefaultEffect, effectCatalog, effectDef, effectParamScale } from "../effects";
 import { readSoundExpressionEffects, replaceSoundExpressionSource, writeSoundExpressionEffects } from "../soundExpressionEffects";
 import InstrumentLibrary from "./InstrumentLibrary";
 import UiIcon from "./UiIcon";
@@ -114,7 +114,7 @@ export default function SoundEditor(props: SoundEditorProps): JSX.Element {
   };
 
   return (
-    <div class={props.presentation === "docked" ? "flex h-full min-h-0 w-full" : "absolute inset-0 z-50 flex items-center justify-center bg-black/55 p-3 backdrop-blur-sm"}>
+    <div class={props.presentation === "docked" ? "flex h-full min-h-0 w-full" : "absolute inset-0 z-50 flex items-center justify-center bg-(--color-scrim) p-3 backdrop-blur-sm"}>
       <div ref={panel} tabIndex={-1} role="dialog" aria-labelledby="sound-editor-title"
         aria-modal={props.presentation === "docked" ? undefined : "true"}
         class={props.presentation === "docked" ? "flex h-full min-h-0 w-full flex-col overflow-hidden border border-(--color-border-strong) bg-(--color-surface) outline-none" : "flex max-h-[92dvh] w-full max-w-[680px] flex-col overflow-hidden rounded-xl border border-(--color-border-strong) bg-(--color-surface) shadow-2xl outline-none"}
@@ -157,8 +157,8 @@ export default function SoundEditor(props: SoundEditorProps): JSX.Element {
                       <button class="icon-button" aria-label={`Move ${fx().kind} later`} disabled={index === parts().effects.length - 1} onClick={() => { const next = [...parts().effects]; [next[index], next[index + 1]] = [next[index + 1]!, next[index]!]; changeEffects(next, true); }}><UiIcon name="chevronDown" size={12}/></button>
                       <button class="icon-button" aria-label={`Remove ${fx().kind}`} onClick={() => changeEffects(parts().effects.filter((_, i) => i !== index), true)}><UiIcon name="close" size={12}/></button>
                     </div>
-                    <div class="flex flex-col gap-2"><Index each={fx().params}>{(value, paramIndex) => { const p = () => def()?.params[paramIndex]; const set = (nextValue: number) => { const next = parts().effects.map((item, i) => i === index ? { ...item, params: item.params.map((v, j) => j === paramIndex ? nextValue : v) } : item); changeEffects(next, false); }; return <ParameterControl label={p()?.name ?? `arg ${paramIndex + 1}`} value={value()} min={p()?.min ?? 0} max={p()?.max ?? 1} step={p()?.step ?? .01} unit={p()?.unit} onInput={set} onReset={() => { const fallback = p()?.default; if (fallback != null) set(fallback); }} />; }}</Index></div>
-                    <div class="mt-2 text-right text-[9px] text-(--color-text-dim)">Drag or arrows for precision · double-click resets</div>
+                    <div class="flex flex-col gap-2"><Index each={fx().params}>{(value, paramIndex) => { const p = () => def()?.params[paramIndex]; const set = (nextValue: number) => { const next = parts().effects.map((item, i) => i === index ? { ...item, params: item.params.map((v, j) => j === paramIndex ? nextValue : v) } : item); changeEffects(next, false); }; return <ParameterControl label={p()?.name ?? `arg ${paramIndex + 1}`} value={value()} min={p()?.min ?? 0} max={p()?.max ?? 1} step={p()?.step ?? .01} unit={p()?.unit} scale={effectParamScale(p())} onInput={set} onReset={() => { const fallback = p()?.default; if (fallback != null) set(fallback); }} />; }}</Index></div>
+                    <div class="mt-2 text-right text-[10px] text-(--color-text-dim)">Drag or arrows for precision · double-click resets</div>
                   </section>;
                 }}</Index>
               </Show>
