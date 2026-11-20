@@ -109,8 +109,7 @@ pub struct TrackState {
     pub bus_send_gain_nodes: Vec<graph::NodeId>,
     /// The right-side `TrackSend` nodes, paired with `bus_send_gain_nodes`.
     pub bus_send_gain_nodes_r: Vec<graph::NodeId>,
-    /// Whether the track's voice pool had an active voice after the previous
-    /// block.
+    /// Whether a voice of the track's voice pool rendered in the latest block.
     pub source_was_active: bool,
     /// NodeId of the `InjectableNode` used by DrumSynth tracks that are
     /// bus-routed.  Before each `graph.process()` call the engine renders the
@@ -161,8 +160,10 @@ pub struct AudioEngine {
     active_track_ids: Vec<u32>,
     /// Reusable per-track activity flags for O(1) active-track checks.
     active_track_flags: Vec<bool>,
-    /// Reusable scheduled-event buffer to avoid per-block allocations.
-    event_buffer: Vec<ScheduledEvent>,
+    /// How many queued note events each voice pool has room for. It follows
+    /// the scheduler's most events per block, so no event lands in a full
+    /// queue.
+    pool_events_reserved: usize,
     /// The `VoiceManager` voice playing each started note, keyed by the
     /// note's id from its `NoteOn` event. Its `NoteOff` releases that voice.
     note_voices: HashMap<VoiceId, VoiceId>,
@@ -233,8 +234,9 @@ pub struct AudioEngine {
 
 pub use graph::QUIET_LEVEL;
 
-/// How many events one block can start without the engine allocating.
-const EVENTS_PER_BLOCK: usize = 1024;
+/// The fewest queued note events a voice pool has room for, so live notes
+/// played between two blocks fit without allocating.
+const MIN_POOL_EVENTS: usize = 64;
 
 /// How long the output must stay under [`QUIET_LEVEL`] before
 /// [`AudioEngine::is_silent`] can report silence, in seconds.
@@ -318,8 +320,12 @@ impl AudioEngine {
             // buffer widths (channels*block_size) from those engine buffers
             // (still block_size), corrupting time advancement.
             graph: SignalGraph::new(config.sample_rate, config.block_size, 1),
-            scheduler: Scheduler::new(config.sample_rate),
-            voices: VoiceManager::new(config.max_voices),
+            scheduler: {
+                let mut scheduler = Scheduler::new(config.sample_rate);
+                scheduler.set_block_size(config.block_size);
+                scheduler
+            },
+            voices: VoiceManager::with_config(config.max_voices, config.block_size, config.sample_rate),
             buffers,
             time_samples: 0,
             tempo: 120.0,
@@ -339,7 +345,7 @@ impl AudioEngine {
             untracked_buffer: vec![0.0; block_size],
             active_track_ids: Vec::with_capacity(max_voices),
             active_track_flags: Vec::new(),
-            event_buffer: Vec::with_capacity(EVENTS_PER_BLOCK),
+            pool_events_reserved: 0,
             note_voices: HashMap::with_capacity(4 * max_voices.max(16)),
             scheduled_oneshots: Vec::new(),
             next_track_id: 0,
@@ -604,20 +610,22 @@ impl AudioEngine {
         let channels = self.config.channels;
         let stereo_output = channels >= 2;
 
-        // Process scheduled events for this block
-        self.scheduler.drain_events_in_range(
-            self.time_samples,
-            self.time_samples + block_size as u64,
-            &mut self.event_buffer,
-        );
+        // Events scheduled straight on the scheduler, not through the
+        // engine's scheduling methods, may need more queue room. This grows
+        // the queues only then.
+        self.reserve_pool_events();
+
         // Each event takes effect at its own frame of the block: a voice pool
         // starts or releases the note there, and a drum hit starts there.
-        let mut events = std::mem::take(&mut self.event_buffer);
+        self.voices.clear_carries();
+        let mut events = self
+            .scheduler
+            .take_events_in_range(self.time_samples, self.time_samples + block_size as u64);
         for event in events.drain(..) {
             let offset = (event.time_samples.saturating_sub(self.time_samples) as usize).min(block_size - 1);
             self.handle_event(event, Some(offset));
         }
-        self.event_buffer = events;
+        self.scheduler.return_events(events);
 
         // Fader curves set each track's level for this block.
         let seconds = self.time_samples as f64 / sample_rate;
@@ -829,19 +837,17 @@ impl AudioEngine {
                 .or(self.tracks[track_idx].synth_output_node);
             let mut is_stereo = false;
             if let Some(node_id) = source {
-                // A voice pool with nothing after it is silent once its last
-                // voice has ended. The block in which that voice ends still
-                // holds its last samples, so it is read. Effects keep running
-                // so their tails ring out.
+                // A voice pool with nothing after it is silent in a block
+                // where no voice rendered. A note that started and ended in
+                // this block still rendered, so its block is read. Effects
+                // keep running so their tails ring out.
                 if Some(node_id) == voice_node && !has_track_effects {
-                    let active = self
+                    let sounded = self
                         .graph
                         .get_node(node_id)
-                        .map(|n| n.processor.active_count())
-                        .unwrap_or(0);
-                    let was_active =
-                        std::mem::replace(&mut self.tracks[track_idx].source_was_active, active > 0);
-                    if active == 0 && !was_active {
+                        .is_some_and(|n| n.processor.sounded_last_block());
+                    self.tracks[track_idx].source_was_active = sounded;
+                    if !sounded {
                         continue;
                     }
                 }
@@ -1279,10 +1285,7 @@ impl AudioEngine {
                     // Processor trait so the graph (not the engine) owns the pool.
                     let note_pan = if per_voice_pan { pan.unwrap_or(0.0) } else { 0.0 };
                     if let Some(node) = self.graph.get_node_mut(node_id) {
-                        match offset {
-                            Some(at) => node.processor.note_on_at(at, pitch, velocity, note_pan, adsr, expression),
-                            None => node.processor.note_on_expressive(pitch, velocity, note_pan, adsr, expression),
-                        }
+                        node.processor.note_on_at(offset.unwrap_or(0), voice, pitch, velocity, note_pan, adsr, expression);
                     }
                 } else {
                     // Route to the VoiceManager. The voice is picked now, when
@@ -1296,7 +1299,7 @@ impl AudioEngine {
                     if let (Some(group), Some(tid)) = (drum.and_then(|d| d.choke_group()), track_id) {
                         self.voices.choke_at(tid, group, at);
                     }
-                    let voice = self.voices.allocate();
+                    let voice = self.voices.allocate_at(at);
                     self.note_voices.retain(|_, playing| *playing != voice);
                     self.note_voices.insert(note, voice);
                     if let Some(v) = self.voices.get_mut(voice) {
@@ -1329,10 +1332,7 @@ impl AudioEngine {
 
                 if let Some(node_id) = voice_node {
                     if let Some(node) = self.graph.get_node_mut(node_id) {
-                        match offset {
-                            Some(at) => node.processor.note_off_at(at, pitch),
-                            None => node.processor.note_off(pitch),
-                        }
+                        node.processor.note_off_at(offset.unwrap_or(0), voice, pitch);
                     }
                 } else if let Some(playing) = self.note_voices.remove(&voice) {
                     self.voices.note_off_at(playing, offset.unwrap_or(0));
@@ -1374,7 +1374,6 @@ impl AudioEngine {
     /// tracks, processors, and their state for immediate live rendering.
     pub fn clear_timeline(&mut self) {
         self.scheduler.clear();
-        self.event_buffer.clear();
         self.scheduled_oneshots.clear();
         self.oneshots.clear();
         self.song_duration_samples = None;
@@ -1556,8 +1555,25 @@ impl AudioEngine {
             time_samples: start_time + duration_samples,
             event: MusicalEvent::NoteOff { voice: voice_id, pitch, track_id, },
         });
+        self.reserve_pool_events();
 
         voice_id
+    }
+
+    /// Give every voice pool's event queue room for the most events one
+    /// block can hold, from what is scheduled. The engine's scheduling
+    /// methods call it, so the audio callback never grows a queue.
+    pub fn reserve_pool_events(&mut self) {
+        let needed = self.scheduler.most_events_per_block().max(MIN_POOL_EVENTS);
+        if needed <= self.pool_events_reserved {
+            return;
+        }
+        for track in &self.tracks {
+            if let Some(node) = track.voice_node.and_then(|id| self.graph.get_node_mut(id)) {
+                node.processor.reserve_events(needed);
+            }
+        }
+        self.pool_events_reserved = needed;
     }
 
     /// Schedule one hit of a drum. The hit plays to its natural end, so the
@@ -1597,6 +1613,7 @@ impl AudioEngine {
             time_samples: start_time + duration_samples,
             event: MusicalEvent::NoteOff { voice: voice_id, pitch, track_id },
         });
+        self.reserve_pool_events();
         voice_id
     }
 
@@ -1687,8 +1704,9 @@ impl AudioEngine {
     /// chains, sends, and master routing. The previous design kept pools
     /// outside the graph entirely, which is why bus FX was bypassed for the
     /// DAW's track-based playback (see `planning/master-fx-investigation.md`).
-    pub fn set_track_synth_voices(&mut self, track_id: u32, pool: SynthVoicePool) {
+    pub fn set_track_synth_voices(&mut self, track_id: u32, mut pool: SynthVoicePool) {
         if let Some(&idx) = self.track_indices.get(&track_id) {
+            pool.reserve_events(self.pool_events_reserved.max(MIN_POOL_EVENTS));
             let node_id = self.graph.add_node(Box::new(VoicePoolNode::new(pool)));
             self.tracks[idx].voice_node = Some(node_id);
             self.migrate_effects_to_graph(idx, node_id);
@@ -2722,36 +2740,24 @@ mod tests {
     }
 
     #[test]
-    fn test_process_reuses_event_buffer_capacity() {
+    fn scheduling_reserves_room_for_the_events_of_the_most_crowded_block() {
         let mut engine = AudioEngine::new(AudioConfig {
             sample_rate: 44100.0,
             block_size: 16,
             channels: 2,
             max_voices: 8,
         });
-        engine.event_buffer = Vec::with_capacity(8);
-        let initial_capacity = engine.event_buffer.capacity();
-
-        engine.scheduler.schedule(ScheduledEvent {
-            time_samples: 0,
-            event: MusicalEvent::SectionStart { id: 1 },
-        });
-        engine.scheduler.schedule(ScheduledEvent {
-            time_samples: 8,
-            event: MusicalEvent::SectionStart { id: 2 },
-        });
-
-        let mut out = vec![0.0f32; 32];
-        engine.process(&mut out);
-        assert!(
-            engine.event_buffer.capacity() >= initial_capacity,
-            "event buffer capacity should be retained for reuse"
-        );
-
-        // Re-run with no events to ensure the same reusable buffer path remains stable.
-        let capacity_after_first = engine.event_buffer.capacity();
-        engine.process(&mut out);
-        assert_eq!(engine.event_buffer.capacity(), capacity_after_first);
+        for id in 0..40 {
+            engine.scheduler.schedule(ScheduledEvent {
+                time_samples: 20,
+                event: MusicalEvent::SectionStart { id },
+            });
+        }
+        assert!(engine.scheduler.most_events_per_block() >= 40);
+        let events = engine.scheduler.take_events_in_range(16, 32);
+        assert_eq!(events.len(), 40);
+        assert!(events.capacity() >= 40, "the drained buffer must already hold room for 40 events");
+        engine.scheduler.return_events(events);
     }
 
     /// `master_soft_clip` must be transparent in the normal operating range and

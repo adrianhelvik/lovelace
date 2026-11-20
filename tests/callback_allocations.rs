@@ -50,7 +50,7 @@ static ALLOCATOR: CountingAllocator = CountingAllocator;
 fn song(sample_path: &str) -> String {
     format!(
         r#"
-synth lead = saw(@pitch) -> lpf(1200 + @velocity * 2000, 0.4) -> adsr(0.01, 0.1, 0.7, 0.2) -> delay(0.25, 0.3, 0.3) -> reverb(0.5, 0.3, 0.3)
+synth lead = saw(@pitch) -> lpf(1200 + @velocity * 2000, 0.4) -> adsr(0.01, 0.1, 0.7, 0.2) -> delay(0.25, 0.3, 0.3) -> reverb(0.5, 0.3, 0.3) -> comb(0.05, 0.7) -> phaser(0.5, 0.7)
 synth wide = supersaw(@pitch, 7, 25, 1) -> lpf(4000) -> adsr(0.05, 0.2, 0.8, 0.3) -> chorus(0.4)
 synth bell = fm(sine(@pitch), sine(@pitch * 2), 300) -> adsr(0.001, 0.3, 0.2, 0.3)
 synth vox = file("{sample_path}") -> lpf(3000) -> adsr(0.01, 0.1, 1, 0.1) -> delay(0.2, 0.2, 0.3)
@@ -162,4 +162,163 @@ fn the_first_block_allocates_nothing_either() {
             "at {sample_rate} Hz, the first block allocated {allocations} times and freed {frees} times"
         );
     }
+}
+
+// ── Every effect and filter the language offers ─────────────────────────────
+
+/// Built-in functions that do something other than build a processor when
+/// called, so the sweep below does not call them.
+const NOT_PROCESSORS: [&str; 12] = [
+    "play", "print", "dbg", "seed", "duck", "file", "drums", "route_sample", "trigger_sample", "create_bus",
+    "fade", "normalize",
+];
+
+fn quick_config(sample_rate: f64) -> lovelace::RenderConfig {
+    lovelace::RenderConfig { sample_rate, duration_seconds: 1.0, channels: 2, rng_seed: Some(3) }
+}
+
+fn one_synth_song(chain: &str) -> String {
+    format!(
+        "synth S = {chain}\npattern p {{ C4:4 }}\ntrack t {{ S plays p }}\nsection m {{ t }}\nsong s {{ section m {{ t }} }}\nplay(s)"
+    )
+}
+
+/// Every built-in function that works as a stage of a synth chain, called
+/// with its smallest number of arguments, each 0.5. Each entry is the call
+/// and whether it also works before the `adsr` stage, once per note.
+fn every_processor_call() -> Vec<(String, bool)> {
+    let vm = lovelace::VM::new().with_audio(lovelace::AudioConfig::default());
+    let mut calls = Vec::new();
+    for (name, min_arity) in vm.native_signatures() {
+        if NOT_PROCESSORS.contains(&name.as_str()) {
+            continue;
+        }
+        let call = format!("{name}({})", vec!["0.5"; min_arity].join(", "));
+        let builds = |chain: String| lovelace::prepare_audio_engine(&one_synth_song(&chain), &quick_config(44100.0)).is_ok();
+        if builds(format!("saw(@pitch) -> adsr(0.01, 0.1, 0.7, 0.1) -> {call}")) {
+            let per_note = builds(format!("saw(@pitch) -> {call} -> adsr(0.01, 0.1, 0.7, 0.1)"));
+            calls.push((call, per_note));
+        }
+    }
+    calls
+}
+
+#[test]
+fn the_sweep_finds_the_effects_and_filters_of_the_language() {
+    let calls = every_processor_call();
+    let names: Vec<&str> = calls.iter().map(|(call, _)| call.split('(').next().unwrap()).collect();
+    for expected in ["lpf", "hpf", "bpf", "ladder", "comb", "phaser", "flanger", "chorus", "reverb", "delay", "compress", "limit", "eq", "drive", "bitcrush"] {
+        assert!(names.contains(&expected), "the sweep must find `{expected}`, it found {names:?}");
+    }
+}
+
+/// A song with one track per processor call. Each call runs per note where
+/// it can and once more on the track after the `adsr`.
+fn every_processor_song(calls: &[(String, bool)]) -> String {
+    let mut source = String::new();
+    let mut section = Vec::new();
+    for (i, (call, per_note)) in calls.iter().enumerate() {
+        let before = if *per_note { format!(" -> {call}") } else { String::new() };
+        source.push_str(&format!("synth s{i} = saw(@pitch){before} -> adsr(0.01, 0.05, 0.7, 0.05) -> {call}\n"));
+        source.push_str(&format!("track t{i} {{ s{i} plays p }}\n"));
+        section.push(format!("t{i}:1bars"));
+    }
+    format!(
+        "pattern p {{ C4:8 >> E4:8 >> G4:8 >> C5:8 }}\n{source}section main {{ {} }}\nsong s {{ ctx tempo = 120; structure {{ main }} }}\nplay(s)\n",
+        section.join(" + ")
+    )
+}
+
+#[test]
+fn every_effect_and_filter_runs_without_allocating() {
+    let calls = every_processor_call();
+    let source = every_processor_song(&calls);
+    for sample_rate in [44100.0, 48000.0] {
+        let mut engine = lovelace::prepare_audio_engine(&source, &quick_config(sample_rate)).expect("the song must build");
+        let mut block = vec![0.0f32; 2 * engine.config.block_size];
+        let blocks = (1.0 * sample_rate / engine.config.block_size as f64) as usize;
+        let ((), allocations, frees) = count(|| {
+            for _ in 0..blocks {
+                engine.process(&mut block);
+            }
+        });
+        assert_eq!(
+            (allocations, frees),
+            (0, 0),
+            "at {sample_rate} Hz, {} effect tracks allocated {allocations} times and freed {frees} times",
+            calls.len()
+        );
+    }
+}
+
+// ── Crowded blocks, note expressions and parameter events ───────────────────
+
+fn sine_engine() -> (lovelace::AudioEngine, u32) {
+    use lovelace::audio::SynthVoicePool;
+    use lovelace::Processor;
+    let mut engine = lovelace::AudioEngine::new(lovelace::AudioConfig {
+        sample_rate: 44100.0,
+        block_size: 256,
+        channels: 2,
+        max_voices: 16,
+    });
+    let track = engine.register_track(vec![]);
+    let template: Vec<Box<dyn Processor>> = vec![Box::new(lovelace::stdlib::Sine::new(440.0))];
+    engine.set_track_synth_voices(track, SynthVoicePool::new(&template, 2, 256, 44100.0).unwrap());
+    (engine, track)
+}
+
+#[test]
+fn a_block_with_thousands_of_events_allocates_nothing() {
+    use lovelace::audio::scheduler::{MusicalEvent, ScheduledEvent};
+    use lovelace::audio::voice::Waveform;
+    let (mut engine, track) = sine_engine();
+    for i in 0..1500u64 {
+        let _ = engine.schedule_note_full(60 + (i % 12) as u8, 0.5, 256 + i % 200, 100, Waveform::Sine, None, Some(track), None, None);
+    }
+    for _ in 0..1500 {
+        engine.scheduler.schedule(ScheduledEvent { time_samples: 600, event: MusicalEvent::SectionStart { id: 1 } });
+    }
+    let mut block = vec![0.0f32; 512];
+    engine.process(&mut block);
+    let ((), allocations, frees) = count(|| {
+        for _ in 0..4 {
+            engine.process(&mut block);
+        }
+    });
+    assert_eq!((allocations, frees), (0, 0), "crowded blocks allocated {allocations} times and freed {frees} times");
+}
+
+#[test]
+fn notes_with_expression_points_and_parameter_events_free_nothing() {
+    use lovelace::audio::graph::GainNode;
+    use lovelace::audio::scheduler::{MusicalEvent, NoteExpression, NoteExpressionPoint, NoteExpressionRange, ScheduledEvent};
+    use lovelace::audio::voice::Waveform;
+    let (mut engine, track) = sine_engine();
+    let gain = engine.graph.add_node(Box::new(GainNode::new(1.0)));
+    for n in 0..8u64 {
+        let points = vec![
+            NoteExpressionPoint { position: 0.0, value: 0.0 },
+            NoteExpressionPoint { position: 1.0, value: 1.0 },
+        ];
+        let expression = NoteExpression {
+            bend: Some(NoteExpressionRange::default().with_points(points)),
+            ..Default::default()
+        };
+        // Two voices play eight notes, so every note after the second reuses
+        // a voice and replaces its expression.
+        engine.schedule_note_expressive(69, 1.0, n * 300, 200, Waveform::Sine, Some((0.0, 0.0, 1.0, 0.0)), Some(track), None, None, expression);
+        engine.scheduler.schedule(ScheduledEvent {
+            time_samples: n * 300 + 50,
+            event: MusicalEvent::ParamChange { node_id: gain.0, param: "gain".into(), value: 0.5 },
+        });
+    }
+    let mut block = vec![0.0f32; 512];
+    engine.process(&mut block);
+    let ((), allocations, frees) = count(|| {
+        for _ in 0..12 {
+            engine.process(&mut block);
+        }
+    });
+    assert_eq!((allocations, frees), (0, 0), "expressions and parameter events allocated {allocations} times and freed {frees} times");
 }

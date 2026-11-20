@@ -177,18 +177,25 @@ impl Processor for ModulatedProcessor {
             return;
         };
         // Modulation buffers hold one value per frame of the engine block.
-        // Find where this call starts within them.
-        let buffer_len = self
-            .param_mods
-            .values()
-            .find_map(|m| mod_sources.get(&m.source))
-            .map_or(0, |b| b.len()) as u64;
-        let within = ctx.time_samples >= self.buffer_start
-            && ctx.time_samples < self.buffer_start.saturating_add(buffer_len);
-        if !within {
-            self.buffer_start = ctx.time_samples;
-        }
-        let offset = (ctx.time_samples - self.buffer_start) as usize;
+        // The registry records where that block starts, so a call for a later
+        // part of the block, such as a voice that starts inside it, reads the
+        // values of its own frames.
+        let offset = match ModulationRegistry::block_start(mod_sources) {
+            Some(start) => ctx.time_samples.saturating_sub(start) as usize,
+            None => {
+                let buffer_len = self
+                    .param_mods
+                    .values()
+                    .find_map(|m| mod_sources.get(&m.source))
+                    .map_or(0, |b| b.len()) as u64;
+                let within = ctx.time_samples >= self.buffer_start
+                    && ctx.time_samples < self.buffer_start.saturating_add(buffer_len);
+                if !within {
+                    self.buffer_start = ctx.time_samples;
+                }
+                (ctx.time_samples - self.buffer_start) as usize
+            }
+        };
 
         // The parameters move every MOD_STEP frames, each chunk reading the
         // modulation at its first frame.
@@ -1128,6 +1135,11 @@ impl Processor for StepSequencer {
     }
 }
 
+/// The entry of the modulation sources that holds the engine time of the
+/// block the buffers belong to, in three parts of 21 bits each. Each part is
+/// a whole number below 2^21, which an `f32` holds exactly.
+pub const BLOCK_START_SOURCE: &str = "@block_start";
+
 /// Modulation source registry.
 /// Stores named modulation buffers that can be referenced by ModulatedProcessors.
 #[derive(Default)]
@@ -1145,6 +1157,17 @@ impl ModulationRegistry {
     pub fn register(&mut self, name: &str, processor: Box<dyn Processor>) {
         self.processors.insert(name.to_string(), processor);
         self.sources.insert(name.to_string(), Vec::new());
+        self.sources
+            .entry(BLOCK_START_SOURCE.to_string())
+            .or_insert_with(|| vec![0.0; 3]);
+    }
+
+    /// The engine time of the first frame of the modulation buffers, when
+    /// `sources` comes from a registry.
+    pub fn block_start(sources: &HashMap<String, Vec<f32>>) -> Option<u64> {
+        let parts = sources.get(BLOCK_START_SOURCE)?;
+        let part = |i: usize| parts.get(i).copied().unwrap_or(0.0) as u64;
+        Some(part(0) | (part(1) << 21) | (part(2) << 42))
     }
 
     /// Size every source buffer for blocks of `block_size` frames and prepare
@@ -1168,6 +1191,12 @@ impl ModulationRegistry {
         tempo: f64,
         time_sig: (u8, u8),
     ) {
+        if let Some(parts) = self.sources.get_mut(BLOCK_START_SOURCE) {
+            const PART: u64 = (1 << 21) - 1;
+            for (i, part) in parts.iter_mut().take(3).enumerate() {
+                *part = ((time_samples >> (21 * i)) & PART) as f32;
+            }
+        }
         for (name, processor) in &mut self.processors {
             // `sources` is always in sync with `processors` (invariant upheld
             // by `register()`).  Use `get_mut` on the hot path — allocation-

@@ -77,8 +77,22 @@ fn build_duck(
     attack: f64,
     release: f64,
 ) -> Result<crate::audio::NodeId, RuntimeError> {
-    let triggers = duck_nodes(audio, trigger, "trigger")?;
-    let targets = duck_nodes(audio, target, "target")?;
+    let mut triggers = duck_nodes(audio, trigger, "trigger")?;
+    triggers.dedup();
+    let mut targets = duck_nodes(audio, target, "target")?;
+    targets.dedup();
+    // The duck reads its trigger and its target as separate inputs. One node
+    // cannot be both, and a duck that listened to its own output would only
+    // ever turn itself down.
+    if triggers.iter().any(|node| targets.contains(node)) {
+        return Err(RuntimeError::new(match (trigger, target) {
+            (Value::Bus(bus), Value::Bus(_)) => format!(
+                "A duck cannot use bus `{}` as both its trigger and its target. Trigger it from another bus.",
+                bus.name
+            ),
+            _ => "A duck cannot use one signal as both its trigger and its target.".to_string(),
+        }));
+    }
     let duck = audio.graph.create_ducker(&triggers, &targets, amount_db, attack, release);
     if let Value::Bus(bus) = target {
         if targets.len() == 2 {
@@ -6958,15 +6972,20 @@ impl VM {
 
                     // Create a duck/sidechain compressor in the audio graph.
                     if let Some(audio) = &mut self.audio {
-                        if let Ok(duck) = build_duck(audio, &trigger, &target, amount_db, attack, release) {
-                            // A ducked bus keeps its name. A ducked signal
-                            // becomes the duck's output.
-                            if matches!(target, Value::Bus(_)) {
-                                self.stack.push(target);
-                            } else {
-                                self.stack.push(Value::Signal(SignalId(duck.0)));
+                        let routable = |value: &Value| matches!(value, Value::Bus(_) | Value::Signal(_));
+                        match build_duck(audio, &trigger, &target, amount_db, attack, release) {
+                            Ok(duck) => {
+                                // A ducked bus keeps its name. A ducked signal
+                                // becomes the duck's output.
+                                if matches!(target, Value::Bus(_)) {
+                                    self.stack.push(target);
+                                } else {
+                                    self.stack.push(Value::Signal(SignalId(duck.0)));
+                                }
+                                continue;
                             }
-                            continue;
+                            Err(error) if routable(&trigger) && routable(&target) => return Err(error),
+                            Err(_) => {}
                         }
                     }
 
@@ -8370,6 +8389,15 @@ impl VM {
     /// Define a global variable.
     pub fn define_global(&mut self, name: &str, value: Value) {
         self.globals.define(name.to_string(), value);
+    }
+
+    /// The name and the smallest argument count of every built-in function,
+    /// sorted by name.
+    pub fn native_signatures(&self) -> Vec<(String, usize)> {
+        let mut natives: Vec<(String, usize)> =
+            self.natives.values().map(|native| (native.name.clone(), native.min_arity as usize)).collect();
+        natives.sort();
+        natives
     }
 
     /// Get a global variable.

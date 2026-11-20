@@ -59,3 +59,28 @@ fn a_gain_node_that_comes_back_into_use_keeps_its_gain() {
     let level = engine.graph.get_node_output(sink).unwrap()[10];
     assert!((level - 0.25).abs() < 1e-6, "the gain node must still scale by 0.25, got {level}");
 }
+
+#[test]
+fn a_filter_that_is_disconnected_and_reconnected_between_two_blocks_keeps_its_state() {
+    use lovelace::stdlib::Lpf;
+    let mut engine = AudioEngine::new(AudioConfig { sample_rate: 44100.0, block_size: 256, channels: 1, max_voices: 8 });
+    let source = engine.graph.add_node(Box::new(lovelace::audio::graph::Constant::new(1.0)));
+    let filter = engine.graph.add_node(Box::new(Lpf::new(80.0, 0.3)));
+    let sink = engine.graph.add_node(Box::new(GainNode::new(1.0)));
+    engine.graph.connect(source, filter);
+    engine.graph.connect(filter, sink);
+    engine.graph.pin(sink);
+    engine.graph.set_output(sink);
+    let mut block = vec![0.0f32; 256];
+    for _ in 0..100 {
+        engine.process(&mut block);
+    }
+    let settled = engine.graph.get_node_output(sink).unwrap()[255];
+    // No block runs between the two edits, so the filter misses nothing.
+    engine.graph.disconnect(filter, sink);
+    engine.graph.connect(filter, sink);
+    engine.process(&mut block);
+    let next = engine.graph.get_node_output(sink).unwrap()[0];
+    assert!(settled > 0.99, "the filter must have settled on the constant, it is at {settled}");
+    assert!((next - settled).abs() < 1e-3, "the output must continue from {settled}, it jumped to {next}");
+}

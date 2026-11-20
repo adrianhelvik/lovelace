@@ -169,12 +169,15 @@ pub trait Processor: Send {
         self.note_on_panned(pitch, velocity, pan, adsr);
     }
 
-    /// Trigger a note `offset` frames into the next block this processor
-    /// renders. A voice pool starts the note at that frame. Default: start
-    /// it now, as [`Processor::note_on_expressive`] does.
+    /// Trigger note `note` `offset` frames into the next block this
+    /// processor renders. A voice pool starts the note at that frame, and
+    /// releases it only on a note-off for the same `note`. Default: start it
+    /// now, as [`Processor::note_on_expressive`] does.
+    #[allow(clippy::too_many_arguments)]
     fn note_on_at(
         &mut self,
         _offset: usize,
+        _note: super::voice::VoiceId,
         pitch: u8,
         velocity: f64,
         pan: f32,
@@ -187,10 +190,21 @@ pub trait Processor: Send {
     /// Release a note on this processor. Default: ignore.
     fn note_off(&mut self, _pitch: u8) {}
 
-    /// Release a note `offset` frames into the next block this processor
-    /// renders. Default: release it now.
-    fn note_off_at(&mut self, _offset: usize, pitch: u8) {
+    /// Release note `note` `offset` frames into the next block this
+    /// processor renders. Default: release every note at `pitch` now.
+    fn note_off_at(&mut self, _offset: usize, _note: super::voice::VoiceId, pitch: u8) {
         self.note_off(pitch);
+    }
+
+    /// Make room for `events` note events queued for one block, so queueing
+    /// them never allocates. Default: nothing to make room for.
+    fn reserve_events(&mut self, _events: usize) {}
+
+    /// Whether the processor wrote any sound in the latest block. The engine
+    /// skips reading a voice pool's output when it wrote none. Default: the
+    /// processor has an active voice.
+    fn sounded_last_block(&self) -> bool {
+        self.active_count() > 0
     }
 
     /// Allocate everything the processor needs to run at `sample_rate` with
@@ -201,8 +215,7 @@ pub trait Processor: Send {
 
     /// Whether the processor still holds sound that it will play without new
     /// input, such as an echo in a delay line, even while its output is
-    /// silent. Sound under the engine's quiet level does not count. Default:
-    /// `false`.
+    /// silent. Sound under [`HOLD_LEVEL`] does not count. Default: `false`.
     fn holds_sound(&self) -> bool {
         false
     }
@@ -242,6 +255,11 @@ pub trait Processor: Send {
 /// Level under which sound counts as silence for the end of a render and for
 /// [`Processor::holds_sound`]: -72 dBFS.
 pub const QUIET_LEVEL: f32 = 2.511_886_4e-4;
+
+/// Level above which a processor counts as holding sound (see
+/// [`Processor::holds_sound`]): -120 dBFS. It is far below [`QUIET_LEVEL`],
+/// because gain after the processor can make a quiet echo audible.
+pub const HOLD_LEVEL: f32 = 1e-6;
 
 /// `x`, or zero when its size is below 1e-20 (-400 dB). Recursive filters and
 /// delay lines pass their state through this, so a decaying tail reaches zero
@@ -389,9 +407,10 @@ pub struct SignalNode {
     /// Whether the node has processed a block since it last joined the
     /// nodes the graph runs.
     ran: bool,
-    /// Whether the node left the nodes the graph runs after it had run. Its
-    /// state is then out of date, and it is reset when it joins again.
-    stale: bool,
+    /// The graph's block count when the node left the nodes the graph runs
+    /// after it had run. A block processed since then is a block the node
+    /// missed.
+    left_at_block: Option<u64>,
 }
 
 impl SignalNode {
@@ -410,7 +429,7 @@ impl SignalNode {
             rate,
             output: vec![0.0; len],
             ran: false,
-            stale: false,
+            left_at_block: None,
         }
     }
 
@@ -652,6 +671,8 @@ pub struct SignalGraph {
     /// node with the most inputs, so filling it never allocates. It is empty
     /// between blocks.
     input_scratch: Vec<&'static [f32]>,
+    /// How many blocks `process` has run.
+    blocks_processed: u64,
     /// Named mixing busses, in name order so every render sums them in the
     /// same order and two renders of one program are bit-identical.
     busses: std::collections::BTreeMap<String, BusNode>,
@@ -679,6 +700,7 @@ impl SignalGraph {
             pending_replacements: Vec::new(),
             retired: Vec::new(),
             input_scratch: Vec::new(),
+            blocks_processed: 0,
             busses: std::collections::BTreeMap::new(),
             master_levels: HashMap::new(),
             exclusive_bus_inputs: HashSet::new(),
@@ -774,8 +796,10 @@ impl SignalGraph {
     /// Recompute which nodes `process` runs.
     ///
     /// A node that stops running after it has run keeps the state of its last
-    /// block. When it runs again, it is reset first, so it starts from silence
-    /// instead of replaying sound from before the pause.
+    /// block. When it runs again after it missed at least one block, it is
+    /// reset first, so it starts from silence instead of replaying sound from
+    /// before the pause. A node taken out and put back between two blocks
+    /// missed nothing and keeps its state.
     fn refresh_live(&mut self) {
         let live: Vec<NodeId> = if self.pinned.is_empty() {
             self.topology.clone()
@@ -806,16 +830,19 @@ impl SignalGraph {
             if let Some(node) = self.nodes.get_mut(id) {
                 if node.ran {
                     node.ran = false;
-                    node.stale = true;
+                    node.left_at_block = Some(self.blocks_processed);
                 }
             }
         }
         for id in &live {
             if let Some(node) = self.nodes.get_mut(id) {
-                if node.stale {
-                    node.stale = false;
-                    node.processor.reset();
-                    node.output.fill(0.0);
+                if let Some(left_at) = node.left_at_block.take() {
+                    if left_at < self.blocks_processed {
+                        node.processor.reset();
+                        node.output.fill(0.0);
+                    } else {
+                        node.ran = true;
+                    }
                 }
             }
         }
@@ -892,6 +919,7 @@ impl SignalGraph {
         }
         inputs.clear();
         self.input_scratch = inputs;
+        self.blocks_processed += 1;
 
         // Return output node's buffer
         self.output_node.and_then(|id|

@@ -3,7 +3,9 @@
 
 use lovelace::audio::{BufferPool, ProcessContext};
 use lovelace::stdlib::{
-    Bpf, Chorus, Delay, Eq, FilterMode, Hpf, LadderFilter, Lpf, LrHpf, LrLpf, Reverb, Svf, TiltEq,
+    Bitcrush, Bpf, Chorus, CombFilter, Compressor, DeEsser, Delay, Doubler, Drive, Eq, Exciter, FilterMode,
+    Flanger, FormantFilter, Gate, Hpf, LadderFilter, Limiter, Lpf, LrHpf, LrLpf, Phaser, PitchShift, Reverb,
+    Saturate, Stutter, Svf, TiltEq, Transient, Tremolo, Vibrato, Wavefolder,
 };
 use lovelace::Processor;
 
@@ -50,10 +52,43 @@ fn filters(cutoff: f64) -> Vec<(&'static str, Box<dyn Processor>)> {
     ]
 }
 
+/// Every processor with a recursive path: a filter, a feedback loop, an
+/// envelope follower or a smoothing filter.
+fn recursive_processors(cutoff: f64) -> Vec<(&'static str, Box<dyn Processor>)> {
+    let mut list = filters(cutoff);
+    let more: Vec<(&'static str, Box<dyn Processor>)> = vec![
+        ("comb", Box::new(CombFilter::new(0.001, 0.9, 0.0, 1.0))),
+        ("damped comb", Box::new(CombFilter::new(0.01, 0.9, 0.5, 0.5))),
+        ("phaser", Box::new(Phaser::new(0.5, 1.0, 4))),
+        ("flanger", Box::new(Flanger::new(0.5, 0.7, 0.9))),
+        ("formant", Box::new(FormantFilter::new(0.5, 0.0))),
+        ("delay", Box::new(Delay::new(0.05, 0.6, 0.5))),
+        ("reverb", Box::new(Reverb::new(0.6, 0.4, 0.5))),
+        ("chorus", Box::new(Chorus::new(0.5, 5.0, 0.5))),
+        ("vibrato", Box::new(Vibrato::new(5.0, 0.5, 1.0))),
+        ("doubler", Box::new(Doubler::new(0.02, 0.5, 0.5, 0.5))),
+        ("compressor", Box::new(Compressor::new(-20.0, 4.0, 0.005, 0.1))),
+        ("gate", Box::new(Gate::new(-40.0, 0.001, 0.05, 1.0, 1.0))),
+        ("limiter", Box::new(Limiter::new(-1.0, 0.05))),
+        ("transient", Box::new(Transient::new(0.5, 0.5, 1.0))),
+        ("deesser", Box::new(DeEsser::new(6000.0, -20.0, 4.0, 0.001, 0.05, 1.0))),
+        ("exciter", Box::new(Exciter::new(0.5, 3000.0, 0.5))),
+        ("saturate", Box::new(Saturate::new(0.5))),
+        ("drive", Box::new(Drive::new(0.5))),
+        ("tremolo", Box::new(Tremolo::new(5.0, 0.5, 1.0))),
+        ("wavefolder", Box::new(Wavefolder::new(0.5))),
+        ("bitcrush", Box::new(Bitcrush::new(8.0, 2.0))),
+        ("stutter", Box::new(Stutter::new(2048, 512))),
+        ("pitch shift", Box::new(PitchShift::new(5.0, 44100.0))),
+    ];
+    list.extend(more);
+    list
+}
+
 #[test]
 fn every_filter_stays_stable_with_a_cutoff_above_half_the_sample_rate() {
     for (sample_rate, cutoff) in [(22050.0, 15000.0), (8000.0, 5000.0), (44100.0, 30000.0)] {
-        for (name, mut filter) in filters(cutoff) {
+        for (name, mut filter) in recursive_processors(cutoff) {
             let out = run(filter.as_mut(), &impulse(sample_rate as usize), sample_rate);
             let bad = out.iter().filter(|v| !v.is_finite()).count();
             let peak = out.iter().filter(|v| v.is_finite()).fold(0.0f32, |p, v| p.max(v.abs()));
@@ -65,18 +100,9 @@ fn every_filter_stays_stable_with_a_cutoff_above_half_the_sample_rate() {
     }
 }
 
-/// Every recursive processor whose tail could decay into denormal numbers.
-fn tails() -> Vec<(&'static str, Box<dyn Processor>)> {
-    let mut list = filters(1000.0);
-    list.push(("delay", Box::new(Delay::new(0.05, 0.6, 0.5))));
-    list.push(("reverb", Box::new(Reverb::new(0.6, 0.4, 0.5))));
-    list.push(("chorus", Box::new(Chorus::new(0.5, 5.0, 0.5))));
-    list
-}
-
 #[test]
 fn filter_and_effect_tails_never_produce_denormal_numbers() {
-    for (name, mut processor) in tails() {
+    for (name, mut processor) in recursive_processors(1000.0) {
         let out = run(processor.as_mut(), &impulse(8 * 44100), 44100.0);
         let denormals = out.iter().filter(|v| v.is_subnormal()).count();
         assert_eq!(denormals, 0, "the tail of {name} must decay to zero, it produced {denormals} denormal samples");

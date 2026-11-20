@@ -160,6 +160,8 @@ fn print_cost_of_notes_inside_a_block() {
                 for k in 0..7 {
                     voices.note_on(48 + k * 3, 0.9, Some((0.005, 0.3, 0.4, 0.2)));
                 }
+                voices.reserve_events(16);
+                let mut notes = [lovelace::audio::voice::VoiceId::new(), lovelace::audio::voice::VoiceId::new()];
                 let mut pool = BufferPool::new(BLOCK, 4);
                 let blocks = (SECONDS * SR) as usize / BLOCK;
                 let start = Instant::now();
@@ -168,8 +170,9 @@ fn print_cost_of_notes_inside_a_block() {
                     let previous = 80 + ((b + 1) % 2) as u8;
                     let envelope = Some((0.005, 0.3, 0.4, 0.2));
                     if inside {
-                        voices.note_off_at(64, previous);
-                        voices.note_on_at(192, pitch, 0.9, 0.0, envelope, Default::default());
+                        voices.note_off_at(64, notes[(b + 1) % 2]);
+                        notes[b % 2] = lovelace::audio::voice::VoiceId::new();
+                        voices.note_on_at(192, notes[b % 2], pitch, 0.9, 0.0, envelope, Default::default());
                     } else {
                         voices.note_off(previous);
                         voices.note_on(pitch, 0.9, envelope);

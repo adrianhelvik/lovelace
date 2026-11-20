@@ -95,6 +95,12 @@ pub struct Voice {
     pub release_time: u64,
     /// Output buffer for this voice.
     output: Vec<f32>,
+    /// The start of the current block of a note this voice played until a
+    /// new note took the voice inside the block, and the track it belongs
+    /// to. Its first `carry_len` samples are mixed into that track.
+    carry: Vec<f32>,
+    carry_len: usize,
+    carry_track: Option<u32>,
     /// Oscillator buffer (filled by processor, before envelope).
     osc_buffer: Vec<f32>,
     /// Waveform type for this voice.
@@ -158,6 +164,9 @@ impl Voice {
             age: 0,
             release_time: 0,
             output: vec![0.0; block_size],
+            carry: vec![0.0; block_size],
+            carry_len: 0,
+            carry_track: None,
             osc_buffer: vec![0.0; block_size],
             waveform: Waveform::default(),
             oscillator: None,
@@ -537,7 +546,8 @@ impl Voice {
         } else if at == 0 && !self.start_pending {
             self.drum_state.choke();
         } else {
-            self.choke_at = Some(at);
+            // An earlier choke of the same voice keeps its time.
+            self.choke_at = Some(self.choke_at.map_or(at, |earlier| earlier.min(at)));
         }
     }
 
@@ -638,6 +648,54 @@ impl VoiceManager {
     /// Allocate a voice, stealing if necessary.
     #[must_use = "the VoiceId must be passed to note_on(); discarding it wastes an allocated voice"]
     pub fn allocate(&mut self) -> VoiceId {
+        self.allocate_at(0)
+    }
+
+    /// Allocate a voice for a note that starts `offset` samples into the
+    /// next block. When the voice is taken from a note still sounding, that
+    /// note's samples before `offset` are rendered first and kept, so the
+    /// block still plays them on the old note's track.
+    #[must_use = "the VoiceId must be passed to note_on(); discarding it wastes an allocated voice"]
+    pub fn allocate_at(&mut self, offset: usize) -> VoiceId {
+        let id = self.allocate_voice();
+        let Some(&idx) = self.voice_index.get(&id) else { return id };
+        let voice = &mut self.voices[idx];
+        if voice.state == VoiceState::Playing || voice.state == VoiceState::Releasing {
+            if offset > 0 {
+                let block_size = voice.carry.len();
+                let len = offset.min(block_size);
+                voice.process_with_buffers(len, self._sample_rate, &mut self.scratch_buffers);
+                voice.carry[..len].copy_from_slice(&voice.output[..len]);
+                voice.carry_len = len;
+                voice.carry_track = voice.track_id;
+                voice.output.resize(block_size, 0.0);
+            }
+            voice.free();
+        }
+        id
+    }
+
+    /// Drop the kept starts of stolen notes. The engine calls it before a
+    /// block's events.
+    pub fn clear_carries(&mut self) {
+        for voice in &mut self.voices {
+            voice.carry_len = 0;
+        }
+    }
+
+    /// Add the kept starts of stolen notes of `track` to `out`.
+    fn mix_carries(&mut self, track: Option<u32>, out: &mut [f32]) {
+        for voice in &mut self.voices {
+            if voice.carry_len > 0 && voice.carry_track == track {
+                for (sample, carried) in out.iter_mut().zip(&voice.carry[..voice.carry_len]) {
+                    *sample += *carried;
+                }
+                voice.carry_len = 0;
+            }
+        }
+    }
+
+    fn allocate_voice(&mut self) -> VoiceId {
         // First, try to find a free voice
         if let Some(voice) = self.voices.iter_mut().find(|v| v.state == VoiceState::Free) {
             return voice.id;
@@ -664,7 +722,6 @@ impl VoiceManager {
                     .max_by_key(|(_, v)| v.age)
                     .map(|(i, _)| i)
                     .unwrap_or(0);
-                self.voices[idx].free();
                 self.voices[idx].id
             }
             StealStrategy::Quietest => {
@@ -690,7 +747,6 @@ impl VoiceManager {
                     })
                     .map(|(i, _)| i)
                     .unwrap_or(0);
-                self.voices[idx].free();
                 self.voices[idx].id
             }
             StealStrategy::LowestPriority => {
@@ -702,7 +758,6 @@ impl VoiceManager {
                     .max_by_key(|(_, v)| v.age)
                     .map(|(i, _)| i)
                     .unwrap_or(0);
-                self.voices[idx].free();
                 self.voices[idx].id
             }
         }
@@ -838,6 +893,7 @@ impl VoiceManager {
     pub fn process_track(&mut self, track_id: u32, block_size: usize, sample_rate: f64, out: &mut [f32]) {
         self.ensure_scratch_buffers(block_size);
         out.iter_mut().take(block_size).for_each(|s| *s = 0.0);
+        self.mix_carries(Some(track_id), out);
         let scratch_buffers = &mut self.scratch_buffers;
 
         for voice in &mut self.voices {
@@ -865,6 +921,9 @@ impl VoiceManager {
         self.ensure_scratch_buffers(block_size);
         self.mix_buffer.resize(block_size, 0.0);
         self.mix_buffer.fill(0.0);
+        let mut mix = std::mem::take(&mut self.mix_buffer);
+        self.mix_carries(None, &mut mix);
+        self.mix_buffer = mix;
         let scratch_buffers = &mut self.scratch_buffers;
 
         for voice in &mut self.voices {
@@ -908,6 +967,13 @@ impl VoiceManager {
                     }
                 }
                 VoiceState::Free | VoiceState::Finished => {}
+            }
+            // The kept start of a stolen note still plays on its track.
+            if voice.carry_len > 0 {
+                match voice.carry_track {
+                    Some(track_id) => active_tracks.push(track_id),
+                    None => has_untracked = true,
+                }
             }
         }
 

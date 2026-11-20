@@ -581,7 +581,8 @@ when all of these hold:
 - no note, hit or clip still plays,
 - no effect still holds sound it will play later. An echo on its way through a
   delay line counts, even while the output between two echoes is silent. So
-  does input waiting in a reverb's predelay.
+  does input waiting in a reverb's predelay. An effect holds sound down to
+  -120 dBFS, because gain after it can make a quiet echo loud.
 
 A render capped to a duration returns exactly that duration. A host that
 renders block by block asks `AudioEngine::is_silent()` after each block for the
@@ -794,7 +795,9 @@ duck {
 ```
 
 The duck listens to both sides of the trigger bus, so a trigger panned to
-either side ducks. It applies one gain to both sides of the target bus.
+either side ducks. It applies one gain to both sides of the target bus. The
+trigger and the target must be different buses: a duck of a bus by itself is
+an error.
 
 ### 4.14 Buses and Sends
 
@@ -1019,6 +1022,12 @@ Parentheses do not change a chain. `saw(@pitch) -> (lpf(800) -> adsr(...))` is
 the same chain as `saw(@pitch) -> lpf(800) -> adsr(...)`: the saw feeds the
 `lpf`.
 
+A chain held in a node binding works the same way. With `node fx = lpf(80) ->
+adsr(...)`, the chain `saw(@pitch) -> fx` is `saw(@pitch) -> lpf(80) ->
+adsr(...)`, and the per-note rule and its check see every stage. Each use of
+`fx` gets its own copy of the stages, so `saw(@pitch) -> fx -> fx` runs two
+filters.
+
 #### 6.1.2 Per-Note and Summed Stages
 
 A synth's chain is per note up to and including its `adsr` stage. Every note
@@ -1115,6 +1124,11 @@ note is applied every 16 samples, not once per block:
 A note starts and ends at its own sample, also inside a block. A note that
 starts and ends within one block sounds for its length. This holds for synth
 notes and drum hits, in a render and in live playback.
+
+A note's end releases that note only. When a note repeats at the same pitch
+and the next one starts before the first ends, the next one keeps sounding
+until its own end. A hit that takes the voice of a sounding hit leaves the
+earlier hit's sound before it in place.
 
 ### 6.2 Graph Form
 

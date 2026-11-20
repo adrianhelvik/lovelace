@@ -4,7 +4,8 @@
 //! event queues for note triggers and context changes.
 
 use std::cmp::Reverse;
-use std::collections::BinaryHeap;
+use std::collections::{BinaryHeap, HashMap};
+use std::sync::Arc;
 
 use super::drum::DrumModel;
 use super::voice::{VoiceId, Waveform};
@@ -263,15 +264,16 @@ pub enum MusicalEvent {
         pitch: u8,
         track_id: Option<u32>,
     },
-    /// Change a parameter on a signal graph node.
+    /// Change a parameter on a signal graph node. The parameter name owns no
+    /// memory, so the audio thread frees nothing when it drops the event.
     ParamChange {
         node_id: u32,
-        param: String,
+        param: &'static str,
         value: f32,
     },
     /// Change a context value.
     ContextChange {
-        name: String,
+        name: &'static str,
         value: ContextValue,
     },
     /// Start a section.
@@ -302,7 +304,7 @@ pub enum ContextValue {
     Float(f64),
     Int(i64),
     Bool(bool),
-    String(String),
+    String(&'static str),
 }
 
 /// Event scheduler with musical time support.
@@ -317,6 +319,21 @@ pub struct Scheduler {
     sample_rate: f64,
     /// Samples per beat at current tempo.
     samples_per_beat: f64,
+    /// Frames per engine block. Event counts are kept per block of this size.
+    block_size: usize,
+    /// How many scheduled events fall in each block, by block index.
+    events_per_block: HashMap<u64, usize>,
+    /// The most events one engine block can drain: the largest count of two
+    /// neighbouring blocks, because a block that does not start on a block
+    /// boundary overlaps two of them.
+    most_per_drain: usize,
+    /// The buffer an engine block's events are drained into. Scheduling
+    /// reserves room for `most_per_drain` events, so draining never grows it.
+    drained: Vec<ScheduledEvent>,
+    /// The expression points of every scheduled note. A voice that replaces
+    /// a note's expression then only lowers a count and never frees memory
+    /// on the audio thread. `clear` lets them go.
+    kept_points: Vec<Arc<[NoteExpressionPoint]>>,
 }
 
 impl Scheduler {
@@ -331,12 +348,83 @@ impl Scheduler {
             time_sig: (4, 4),
             sample_rate,
             samples_per_beat,
+            block_size: 256,
+            events_per_block: HashMap::new(),
+            most_per_drain: 0,
+            drained: Vec::new(),
+            kept_points: Vec::new(),
+        }
+    }
+
+    /// Set the frames per engine block that event counts are kept for.
+    pub fn set_block_size(&mut self, block_size: usize) {
+        self.block_size = block_size.max(1);
+        let events: Vec<u64> = self.events.iter().map(|Reverse(e)| e.time_samples).collect();
+        self.events_per_block.clear();
+        self.most_per_drain = 0;
+        for time in events {
+            self.count_event(time);
+        }
+    }
+
+    /// The most events one engine block can drain, from what is scheduled.
+    pub fn most_events_per_block(&self) -> usize {
+        self.most_per_drain
+    }
+
+    fn count_event(&mut self, time_samples: u64) {
+        let block = time_samples / self.block_size as u64;
+        let count = {
+            let count = self.events_per_block.entry(block).or_insert(0);
+            *count += 1;
+            *count
+        };
+        let before = block.checked_sub(1).and_then(|b| self.events_per_block.get(&b)).copied().unwrap_or(0);
+        let after = self.events_per_block.get(&(block + 1)).copied().unwrap_or(0);
+        self.most_per_drain = self.most_per_drain.max(count + before.max(after));
+        if self.drained.capacity() < self.most_per_drain {
+            self.drained.reserve(self.most_per_drain - self.drained.len());
+        }
+    }
+
+    /// Keep the expression points of `event` until the timeline is cleared.
+    fn keep_points(&mut self, event: &MusicalEvent) {
+        if let MusicalEvent::NoteOn { expression, .. } = event {
+            let ranges = [
+                expression.bend.as_ref(),
+                expression.vibrato.as_ref().map(|v| &v.depth),
+                expression.tremolo.as_ref().map(|t| &t.depth),
+            ];
+            for range in ranges.into_iter().flatten() {
+                if !range.points.is_empty() {
+                    self.kept_points.push(Arc::clone(&range.points));
+                }
+            }
         }
     }
 
     /// Schedule an event.
     pub fn schedule(&mut self, event: ScheduledEvent) {
+        self.count_event(event.time_samples);
+        self.keep_points(&event.event);
         self.events.push(Reverse(event));
+    }
+
+    /// Drain the events in `start..end` into the scheduler's own buffer and
+    /// hand it over. Give it back with [`Scheduler::return_events`], so the
+    /// next block reuses its room.
+    pub fn take_events_in_range(&mut self, start: u64, end: u64) -> Vec<ScheduledEvent> {
+        let mut out = std::mem::take(&mut self.drained);
+        self.drain_events_in_range(start, end, &mut out);
+        out
+    }
+
+    /// Give back the buffer of [`Scheduler::take_events_in_range`], emptied.
+    pub fn return_events(&mut self, mut events: Vec<ScheduledEvent>) {
+        events.clear();
+        if events.capacity() >= self.drained.capacity() {
+            self.drained = events;
+        }
     }
 
     /// Schedule a note with musical timing.
@@ -509,6 +597,9 @@ impl Scheduler {
     /// Clear all scheduled events.
     pub fn clear(&mut self) {
         self.events.clear();
+        self.events_per_block.clear();
+        self.most_per_drain = 0;
+        self.kept_points.clear();
     }
 
     /// Set the tempo.

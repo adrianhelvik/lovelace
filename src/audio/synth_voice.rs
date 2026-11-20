@@ -8,6 +8,7 @@
 use super::buffer::BufferPool;
 use super::graph::{Processor, ProcessContext};
 use super::scheduler::NoteExpression;
+use super::voice::VoiceId;
 
 /// Constant-power pan law used to place a *mono* voice in the stereo field.
 ///
@@ -109,6 +110,9 @@ pub struct SynthVoice {
     active: bool,
     /// MIDI pitch of the current note.
     pitch: u8,
+    /// The scheduled note this voice plays, when it has one. A note-off for
+    /// that note releases this voice and no other.
+    note: Option<VoiceId>,
     /// Velocity of the current note.
     velocity: f64,
     /// Gate signal (1.0 while held, 0.0 after release).
@@ -170,6 +174,7 @@ impl SynthVoice {
             pan: 0.0,
             active: false,
             pitch: 60,
+            note: None,
             velocity: 0.0,
             gate: 0.0,
             age: 0,
@@ -497,15 +502,16 @@ pub struct SynthVoicePool {
     mix_right: Vec<f32>,
     /// Bend inherited by active voices and notes triggered after the bend.
     pitch_bend_semitones: f32,
-    /// Notes that start or end inside the next block, in frame order. The
-    /// next `process` renders up to each one's frame and then applies it.
-    /// The capacity is reserved up front. When it is full, a new event
-    /// applies at once.
+    /// Notes that start or end inside the next block, in frame order and,
+    /// within a frame, in the order they arrived. The next `process` renders
+    /// up to each one's frame and then applies it. The engine reserves room
+    /// for the most events one block can hold (see
+    /// [`SynthVoicePool::reserve_events`]).
     events: Vec<QueuedEvent>,
+    /// Whether a voice rendered in the latest block, including a voice that
+    /// started and ended inside it.
+    sounded: bool,
 }
-
-/// How many note events one block can hold before they apply at once.
-const QUEUED_EVENTS: usize = 256;
 
 /// A note event waiting for its frame in the next block.
 struct QueuedEvent {
@@ -515,6 +521,7 @@ struct QueuedEvent {
 
 enum PoolEvent {
     On {
+        note: VoiceId,
         pitch: u8,
         velocity: f64,
         pan: f32,
@@ -522,7 +529,7 @@ enum PoolEvent {
         expression: NoteExpression,
     },
     Off {
-        pitch: u8,
+        note: VoiceId,
     },
 }
 
@@ -559,8 +566,22 @@ impl SynthVoicePool {
             mix_left: vec![0.0; block_size],
             mix_right: vec![0.0; block_size],
             pitch_bend_semitones: 0.0,
-            events: Vec::with_capacity(QUEUED_EVENTS),
+            events: Vec::new(),
+            sounded: false,
         })
+    }
+
+    /// Make room for `events` queued note events, so queueing that many in
+    /// one block never allocates.
+    pub fn reserve_events(&mut self, events: usize) {
+        if self.events.capacity() < events {
+            self.events.reserve(events - self.events.len());
+        }
+    }
+
+    /// Whether a voice rendered in the latest block.
+    pub fn sounded_last_block(&self) -> bool {
+        self.sounded
     }
 
     /// Allocate every voice's storage for blocks of up to `max_frames`
@@ -577,40 +598,49 @@ impl SynthVoicePool {
         }
     }
 
-    /// Start a note `offset` frames into the next block.
+    /// Start note `note` `offset` frames into the next block.
+    #[allow(clippy::too_many_arguments)]
     pub fn note_on_at(
         &mut self,
         offset: usize,
+        note: VoiceId,
         pitch: u8,
         velocity: f64,
         pan: f32,
         adsr: Option<(f64, f64, f32, f64)>,
         expression: NoteExpression,
     ) {
-        let event = PoolEvent::On { pitch, velocity, pan, adsr, expression };
+        let event = PoolEvent::On { note, pitch, velocity, pan, adsr, expression };
         self.queue(offset, event);
     }
 
-    /// Release the notes at `pitch` `offset` frames into the next block.
-    pub fn note_off_at(&mut self, offset: usize, pitch: u8) {
-        self.queue(offset, PoolEvent::Off { pitch });
+    /// Release note `note` `offset` frames into the next block. Other notes
+    /// at the same pitch keep sounding.
+    pub fn note_off_at(&mut self, offset: usize, note: VoiceId) {
+        self.queue(offset, PoolEvent::Off { note });
     }
 
+    /// Queue an event in frame order. An event joins the end of the events
+    /// at its frame, so events at one frame keep the order they came in.
     fn queue(&mut self, offset: usize, event: PoolEvent) {
-        if self.events.len() == self.events.capacity() {
-            self.apply(event);
-            return;
-        }
         let at = self.events.partition_point(|queued| queued.offset <= offset);
         self.events.insert(at, QueuedEvent { offset, event });
     }
 
     fn apply(&mut self, event: PoolEvent) {
         match event {
-            PoolEvent::On { pitch, velocity, pan, adsr, expression } => {
-                self.note_on_expressive(pitch, velocity, pan, adsr, expression)
+            PoolEvent::On { note, pitch, velocity, pan, adsr, expression } => {
+                if let Some(i) = self.start_voice(pitch, velocity, pan, adsr, expression) {
+                    self.voices[i].note = Some(note);
+                }
             }
-            PoolEvent::Off { pitch } => self.note_off(pitch),
+            PoolEvent::Off { note } => {
+                for voice in &mut self.voices {
+                    if voice.active && voice.note == Some(note) && voice.gate > 0.5 {
+                        voice.note_off();
+                    }
+                }
+            }
         }
     }
 
@@ -634,6 +664,19 @@ impl SynthVoicePool {
         adsr: Option<(f64, f64, f32, f64)>,
         expression: NoteExpression,
     ) {
+        self.start_voice(pitch, velocity, pan, adsr, expression);
+    }
+
+    /// Start a note on a free voice, or on the oldest one, and return its
+    /// index. The voice has no note identity until the caller gives it one.
+    fn start_voice(
+        &mut self,
+        pitch: u8,
+        velocity: f64,
+        pan: f32,
+        adsr: Option<(f64, f64, f32, f64)>,
+        expression: NoteExpression,
+    ) -> Option<usize> {
         // Find a free voice index, or steal the oldest
         let mut idx = None;
         for (i, v) in self.voices.iter().enumerate() {
@@ -657,10 +700,12 @@ impl SynthVoicePool {
             let was_active = self.voices[i].active;
             self.voices[i].pitch_bend(self.pitch_bend_semitones);
             self.voices[i].note_on(pitch, velocity, pan, adsr, self._sample_rate, expression);
+            self.voices[i].note = None;
             if !was_active {
                 self.active_voice_count += 1;
             }
         }
+        idx
     }
 
     /// Release all voices playing a given pitch.
@@ -714,6 +759,7 @@ impl SynthVoicePool {
 
         // Render up to each queued event's frame, then apply it, so a note
         // starts and ends at its own frame.
+        self.sounded = false;
         let mut events = std::mem::take(&mut self.events);
         let mut position = 0;
         for queued in events.drain(..) {
@@ -744,6 +790,7 @@ impl SynthVoicePool {
             if !voice.active {
                 continue;
             }
+            self.sounded = true;
             voice.process_range(ctx, from, len, mix_l, mix_r);
             if !voice.active {
                 self.active_voice_count = self.active_voice_count.saturating_sub(1);
@@ -873,21 +920,30 @@ impl Processor for VoicePoolNode {
     fn note_on_at(
         &mut self,
         offset: usize,
+        note: VoiceId,
         pitch: u8,
         velocity: f64,
         pan: f32,
         adsr: Option<(f64, f64, f32, f64)>,
         expression: NoteExpression,
     ) {
-        self.pool.note_on_at(offset, pitch, velocity, pan, adsr, expression);
+        self.pool.note_on_at(offset, note, pitch, velocity, pan, adsr, expression);
     }
 
     fn note_off(&mut self, pitch: u8) {
         self.pool.note_off(pitch);
     }
 
-    fn note_off_at(&mut self, offset: usize, pitch: u8) {
-        self.pool.note_off_at(offset, pitch);
+    fn note_off_at(&mut self, offset: usize, note: VoiceId, _pitch: u8) {
+        self.pool.note_off_at(offset, note);
+    }
+
+    fn reserve_events(&mut self, events: usize) {
+        self.pool.reserve_events(events);
+    }
+
+    fn sounded_last_block(&self) -> bool {
+        self.pool.sounded_last_block()
     }
 
     fn pitch_bend(&mut self, semitones: f32) {

@@ -216,7 +216,8 @@ impl LowerCtx {
 
             ast::Item::Synth(decl) => {
                 let id = self.resolve.lookup(&decl.name.node).unwrap();
-                let graph = self.lower_synth_body(&decl.body)?;
+                let mut graph = self.lower_synth_body(&decl.body)?;
+                inline_chain_bindings(&mut graph);
                 // Extract metadata from the synth's output expression
                 let metadata = extract_synth_metadata(&graph.output.node, &graph.nodes);
                 check_synth_chain(&decl.name.node, &graph, &std::collections::HashMap::new()).map_err(|e| match e.span {
@@ -240,7 +241,8 @@ impl LowerCtx {
                 self.resolve.define("@duration");
 
                 let params = self.lower_instrument_params(&decl.params)?;
-                let graph = self.lower_instrument_body(&decl.body)?;
+                let mut graph = self.lower_instrument_body(&decl.body)?;
+                inline_chain_bindings(&mut graph);
                 let macros = self.lower_macros(&decl.body.macros)?;
                 // An instrument plays as a synth, so its chain follows the
                 // same per-note rule.
@@ -2022,6 +2024,64 @@ fn arrow_chain(left: HirNode<HirExpr>, right: HirNode<HirExpr>) -> HirExpr {
             left: Box::new(left),
             right: Box::new(HirNode { node, span: right.span, ty: right.ty }),
         },
+    }
+}
+
+/// Replace every node binding that holds a chain, where a chain uses it as a
+/// later stage, with its own copy of that chain. `node fx = lpf(80) ->
+/// adsr(...)` followed by `saw(@pitch) -> fx` becomes `saw(@pitch) -> lpf(80)
+/// -> adsr(...)`, so the saw feeds the `lpf`. Each use gets its own copy, so
+/// `saw(@pitch) -> fx -> fx` runs two filters.
+fn inline_chain_bindings(graph: &mut HirSignalGraph) {
+    let chains: std::collections::HashMap<DefId, HirNode<HirExpr>> = graph
+        .nodes
+        .iter()
+        .chain(graph.mods.iter())
+        .filter(|(_, _, value)| matches!(value.node, HirExpr::Arrow { .. }))
+        .map(|(_, id, value)| (*id, value.clone()))
+        .collect();
+    if chains.is_empty() {
+        return;
+    }
+    let span = graph.output.span;
+    let output = std::mem::replace(&mut graph.output, HirNode::untyped(HirExpr::None, span));
+    graph.output = inline_chains_in(output, &chains, 0);
+    for (_, _, value) in graph.nodes.iter_mut().chain(graph.mods.iter_mut()) {
+        let span = value.span;
+        let current = std::mem::replace(value, HirNode::untyped(HirExpr::None, span));
+        *value = inline_chains_in(current, &chains, 0);
+    }
+}
+
+/// `expr` with each chain binding used as a later stage replaced by a copy
+/// of its chain. `depth` stops a binding that refers to itself.
+fn inline_chains_in(
+    expr: HirNode<HirExpr>,
+    chains: &std::collections::HashMap<DefId, HirNode<HirExpr>>,
+    depth: usize,
+) -> HirNode<HirExpr> {
+    let HirNode { node, span, ty } = expr;
+    match node {
+        HirExpr::Arrow { left, right } => {
+            let left = inline_chains_in(*left, chains, depth);
+            let right = match &right.node {
+                HirExpr::Var(id) if depth < 16 && chains.contains_key(id) => {
+                    inline_chains_in(chains[id].clone(), chains, depth + 1)
+                }
+                _ => inline_chains_in(*right, chains, depth),
+            };
+            HirNode { node: arrow_chain(left, right), span, ty }
+        }
+        HirExpr::Binary { op, left, right } => HirNode {
+            node: HirExpr::Binary {
+                op,
+                left: Box::new(inline_chains_in(*left, chains, depth)),
+                right: Box::new(inline_chains_in(*right, chains, depth)),
+            },
+            span,
+            ty,
+        },
+        node => HirNode { node, span, ty },
     }
 }
 

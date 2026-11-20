@@ -147,12 +147,50 @@ fn a_duck_reacts_to_a_trigger_on_the_right_side_only() {
         let source = duck_song(pan, duck).replace("play(s)", "master { mix [kick_bus: -120db, pad_bus: 0db] }\nplay(s)");
         rms(&render(&source, 2, 2.0))
     };
+    let mut ratios = Vec::new();
     for pan in [-1.0, 1.0] {
         let dry = measure(pan, false);
         let ducked = measure(pan, true);
         assert!(
-            ducked < 0.8 * dry,
-            "a trigger panned to {pan} must duck the pad: ducked rms {ducked:.5}, dry rms {dry:.5}"
+            ducked < 0.8 * dry && ducked > 0.05 * dry,
+            "a trigger panned to {pan} must duck the pad but not silence it: ducked rms {ducked:.5}, dry rms {dry:.5}"
         );
+        ratios.push(ducked / dry);
     }
+    assert!(
+        (ratios[0] - ratios[1]).abs() < 0.05,
+        "a trigger on the left and one on the right must duck the pad the same: {ratios:?}"
+    );
+}
+
+#[test]
+fn a_duck_whose_trigger_and_target_are_one_bus_is_an_error() {
+    let source = duck_song(0.0, false).replace(
+        "play(s)",
+        "duck { trigger: pad_bus  target: pad_bus  amount: -12db  attack: 1ms  release: 200ms }\nplay(s)",
+    );
+    match render_to_samples_capped(&source, &config(2, 1.0)) {
+        Ok(_) => panic!("ducking a bus by itself must be an error"),
+        Err(error) => {
+            let message = error.to_string();
+            assert!(message.contains("pad_bus"), "the error must mention the bus: {message}");
+        }
+    }
+}
+
+#[test]
+fn a_duck_whose_trigger_and_target_share_a_track_still_ducks() {
+    // The pad track feeds both buses, so the trigger bus hears it too.
+    let program = |duck: bool| {
+        duck_song(0.0, duck)
+            .replace("bus kick_bus { inputs: [kt] }", "bus kick_bus { inputs: [kt, pt] }")
+            .replace("play(s)", "master { mix [kick_bus: -120db, pad_bus: 0db] }\nplay(s)")
+    };
+    let dry = rms(&render(&program(false), 2, 2.0));
+    let ducked = rms(&render(&program(true), 2, 2.0));
+    assert!(dry > 0.01, "the pad must sound, rms {dry:.5}");
+    assert!(
+        ducked < 0.9 * dry && ducked > 0.05 * dry,
+        "the duck must turn the pad down without silencing it: ducked rms {ducked:.5}, dry rms {dry:.5}"
+    );
 }

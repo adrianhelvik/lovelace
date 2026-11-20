@@ -4,7 +4,7 @@
 
 use std::f64::consts::PI;
 
-use crate::audio::graph::flush_tiny;
+use crate::audio::graph::{flush_tiny, flush_tiny_f32};
 use crate::audio::graph::{Processor, ProcessContext};
 
 /// Map normalized resonance (0.0–1.0) to Q factor.
@@ -723,16 +723,25 @@ impl Processor for CombFilter {
                 let dry = input.get(base + ch).copied().unwrap_or(0.0);
                 let buffer = &mut self.buffers[ch];
                 let delayed = buffer[read_pos];
-                let filtered = delayed * (1.0 - self.damping as f32)
-                    + self.feedback_state[ch] * self.damping as f32;
+                let filtered = flush_tiny_f32(
+                    delayed * (1.0 - self.damping as f32) + self.feedback_state[ch] * self.damping as f32,
+                );
                 self.feedback_state[ch] = filtered;
-                buffer[self.write_pos] = dry + filtered * self.feedback as f32;
+                buffer[self.write_pos] = flush_tiny_f32(dry + filtered * self.feedback as f32);
 
                 output[base + ch] = dry * (1.0 - self.mix as f32) + delayed * self.mix as f32;
             }
             fill_extra_channels(&mut output[base..base + channels]);
 
             self.write_pos = (self.write_pos + 1) % len;
+        }
+    }
+
+    fn prepare(&mut self, sample_rate: f64, _max_frames: usize) {
+        if self.sample_rate != sample_rate {
+            self.sample_rate = sample_rate;
+            self.rebuild_buffer_for_sample_rate(sample_rate);
+            self.recalculate_delay();
         }
     }
 
@@ -1239,8 +1248,8 @@ impl FormantFilter {
 
     fn process_biquad(x: f64, state: &mut [f64; 2], coeffs: &[f64; 5]) -> f64 {
         let y = coeffs[0] * x + state[0];
-        state[0] = coeffs[1] * x - coeffs[3] * y + state[1];
-        state[1] = coeffs[2] * x - coeffs[4] * y;
+        state[0] = flush_tiny(coeffs[1] * x - coeffs[3] * y + state[1]);
+        state[1] = flush_tiny(coeffs[2] * x - coeffs[4] * y);
         y
     }
 }

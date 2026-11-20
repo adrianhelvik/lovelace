@@ -676,3 +676,50 @@ fn a_synth_whose_body_is_a_number_is_an_error() {
     let message = render_error(&song("42", "C4:4"));
     assert!(message.contains("`S`"), "the error must mention the synth: {message}");
 }
+
+// ── A chain held in a node binding is the same chain written inline ────────
+
+/// A program that plays `pattern` on a synth in graph form with `body`.
+fn graph_song(body: &str, pattern: &str) -> String {
+    format!(
+        "synth S {{\n{body}\n}}\n\
+         pattern p {{ {pattern} }}\n\
+         track t {{ S plays p }}\n\
+         section m {{ t }}\n\
+         song s {{ section m {{ t }} }}\n\
+         play(s)"
+    )
+}
+
+#[test]
+fn a_chain_in_a_node_binding_sounds_like_the_same_chain_inline() {
+    for (body, inline) in [
+        (
+            "node fx = lpf(80) -> adsr(0.01, 0.1, 1, 0.1)\nout = saw(@pitch) -> fx",
+            "saw(@pitch) -> lpf(80) -> adsr(0.01, 0.1, 1, 0.1)",
+        ),
+        (
+            "node tone = lpf(800) -> hpf(300)\nout = saw(@pitch) -> tone -> tone -> adsr(0.01, 0.1, 1, 0.1)",
+            "saw(@pitch) -> lpf(800) -> hpf(300) -> lpf(800) -> hpf(300) -> adsr(0.01, 0.1, 1, 0.1)",
+        ),
+        (
+            "node tail = adsr(0.01, 0.1, 1, 0.1) -> reverb(0.5)\nout = sine(@pitch) -> lpf(2000) -> tail",
+            "sine(@pitch) -> lpf(2000) -> adsr(0.01, 0.1, 1, 0.1) -> reverb(0.5)",
+        ),
+    ] {
+        let named = render_to_samples(&graph_song(body, "C4:4"), 1.0);
+        let flat = render(inline, "C4:4", 1.0);
+        assert!(compute_rms(&flat) > 0.001, "`{inline}` must sound");
+        let difference = largest_difference(&named, &flat);
+        assert!(difference < 1e-6, "`{body}` must sound like `{inline}`, difference {difference}");
+    }
+}
+
+#[test]
+fn velocity_after_the_adsr_of_a_chain_in_a_node_binding_is_a_compile_error() {
+    let message = render_error(&graph_song(
+        "node fx = adsr(0.01, 0.1, 1, 0.1) -> lpf(500 + @velocity * 4000)\nout = saw(@pitch) -> fx",
+        "C4:4",
+    ));
+    assert!(message.contains("@velocity"), "the error must mention @velocity: {message}");
+}

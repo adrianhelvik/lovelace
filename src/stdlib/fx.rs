@@ -6,7 +6,7 @@ use std::f64::consts::PI;
 
 use crate::audio::graph::{
     flush_tiny, flush_tiny_f32, process_per_channel, process_stereo_frames, ProcessContext, Processor,
-    MAX_CHANNELS, QUIET_LEVEL,
+    MAX_CHANNELS, HOLD_LEVEL,
 };
 use crate::stdlib::filter::cutoff_for_rate;
 
@@ -20,7 +20,7 @@ pub struct Delay {
     feedback: f64,
     mix: f64,
     sample_rate: f64,
-    /// Frames since a sample at or above [`QUIET_LEVEL`] went into a line.
+    /// Frames since a sample at or above [`HOLD_LEVEL`] went into a line.
     since_loud: usize,
 }
 
@@ -107,9 +107,9 @@ impl Processor for Delay {
             if ch == 0 {
                 *since_loud = since_loud.saturating_add(1);
             }
-            // The line holds sound when what it will play, at the wet level,
-            // reaches the quiet level.
-            if written.abs() * mix >= QUIET_LEVEL {
+            // The line holds sound while what it will play, at the wet level,
+            // reaches the hold level.
+            if written.abs() * mix >= HOLD_LEVEL {
                 *since_loud = 0;
             }
 
@@ -126,7 +126,7 @@ impl Processor for Delay {
         }
     }
 
-    /// A delay holds sound while a sample that will play above the quiet
+    /// A delay holds sound while a sample that will play above the hold
     /// level is still in a line, on its way to the output. Between two
     /// echoes the output can be silent for the whole delay time.
     fn holds_sound(&self) -> bool {
@@ -296,7 +296,7 @@ pub struct Reverb {
     /// network's longest path, the reverb stops computing until input
     /// returns.
     quiet_frames: usize,
-    /// Frames since the input last reached [`QUIET_LEVEL`].
+    /// Frames since the input last reached [`HOLD_LEVEL`].
     since_loud: usize,
 }
 
@@ -540,7 +540,7 @@ impl Reverb {
             out_l += taps[i] * Self::OUT_L[i];
             out_r += taps[i] * Self::OUT_R[i];
         }
-        self.since_loud = if loudest >= QUIET_LEVEL { 0 } else { self.since_loud.saturating_add(1) };
+        self.since_loud = if loudest >= HOLD_LEVEL { 0 } else { self.since_loud.saturating_add(1) };
         let wet_l = self.dc[0].tick(out_l * Self::OUT_GAIN, self.dc_pole);
         let wet_r = self.dc[1].tick(out_r * Self::OUT_GAIN, self.dc_pole);
         (wet_l as f32, wet_r as f32)
@@ -2537,8 +2537,8 @@ impl Processor for Flanger {
             let delayed_r = self.read_interpolated(1, delay);
 
             let len = self.lines[0].len();
-            self.lines[0][self.write_pos] = left + delayed_l * feedback;
-            self.lines[1][self.write_pos] = right + delayed_r * feedback;
+            self.lines[0][self.write_pos] = flush_tiny_f32(left + delayed_l * feedback);
+            self.lines[1][self.write_pos] = flush_tiny_f32(right + delayed_r * feedback);
             self.write_pos = (self.write_pos + 1) % len;
 
             self.phase += phase_inc;
@@ -2609,7 +2609,7 @@ impl Phaser {
     }
 
     fn process_allpass(x: f64, state: &mut [f64; 2], coef: f64) -> f64 {
-        let y = -coef * x + state[0] + coef * state[1];
+        let y = flush_tiny(-coef * x + state[0] + coef * state[1]);
         state[0] = x;
         state[1] = y;
         y
@@ -2628,7 +2628,9 @@ impl Processor for Phaser {
             let max_freq = 4000.0;
             let freq = min_freq + (1.0 + lfo) * 0.5 * self.depth * (max_freq - min_freq);
 
-            let w0 = 2.0 * PI * cutoff_for_rate(freq, self.sample_rate) / self.sample_rate;
+            // The all-pass is stable while w0 stays below a quarter turn, so
+            // the sweep stops below a fifth of the sample rate.
+            let w0 = 2.0 * PI * freq.min(0.2 * self.sample_rate) / self.sample_rate;
             let coef = (w0.tan() - 1.0) / (w0.tan() + 1.0);
 
             let mut wet = [0.0f32; 2];
@@ -2637,7 +2639,7 @@ impl Processor for Phaser {
                 for state in &mut self.allpass_states[ch] {
                     x = Self::process_allpass(x, state, coef);
                 }
-                self.last_output[ch] = x;
+                self.last_output[ch] = flush_tiny(x);
                 wet[ch] = x as f32;
             }
 
@@ -2765,7 +2767,7 @@ impl Wavefolder {
         // Simple first-order DC blocker
         const COEF: f64 = 0.995;
         let state = &mut self.dc_state[ch];
-        let y = x - state[0] + COEF * state[1];
+        let y = flush_tiny(x - state[0] + COEF * state[1]);
         state[0] = x;
         state[1] = y;
         y
