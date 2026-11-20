@@ -225,8 +225,8 @@ pub enum OpCode {
 
     // Stack manipulation
     /// Remove the top-of-stack, discard N items below it, then push it back.
-    /// Operand: 1-byte count N. A `match` arm uses it to drop the matched
-    /// value from below the arm's result.
+    /// Operand: 1-byte count N. The compiler does not emit it. Bytecode
+    /// built elsewhere may still use it.
     Slide = 4,
     /// Close all open upvalues whose stack slot is >= (stack.len() - M), without
     /// disturbing the stack.  Operand: 1-byte count M. The compiler emits
@@ -5401,6 +5401,8 @@ impl VM {
         let closure = Closure::new(func_gc);
         let closure_gc = self.heap.alloc(closure);
 
+        let saved_frames_len = self.frames.len();
+        let saved_stack_len = self.stack.len();
         self.closures.push(closure_gc);
         self.stack.push(Value::Closure(closure_gc));
         self.frames.push(CallFrame::new(0, 0));
@@ -5447,6 +5449,12 @@ impl VM {
                         }
                     }
                 }
+
+                // Leave the VM as it was before the run. A closure made
+                // during the run keeps the values of the locals it captured.
+                self.close_upvalues(saved_stack_len);
+                self.frames.truncate(saved_frames_len);
+                self.stack.truncate(saved_stack_len);
 
                 Err(err)
             }
@@ -7371,9 +7379,12 @@ impl VM {
         while self.frames.len() > saved_frames_len {
             self.frames.pop();
         }
-        // Guard: the first call_closure_sync's inner dispatch may consume outer
+        // The first call_closure_sync's inner dispatch may consume outer
         // frames (e.g., the main frame), leaving the stack smaller than saved.
         if self.stack.len() >= saved_stack_len {
+            // A closure made in a failed frame may outlive it. It keeps the
+            // values of the locals it captured.
+            self.close_upvalues(saved_stack_len);
             self.stack.truncate(saved_stack_len);
         }
 

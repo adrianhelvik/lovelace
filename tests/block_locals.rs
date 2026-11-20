@@ -163,3 +163,75 @@ fn a_block_as_a_stage_of_a_chain_sounds_like_the_stage_written_inline() {
     let difference = blocked.iter().zip(&inline).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
     assert!(difference < 1e-6, "the block stage must sound like lpf(80), difference {difference}");
 }
+
+// ── `match`, and leaving a loop from inside an expression ─────────────────
+
+#[test]
+fn break_and_continue_drop_the_values_an_expression_was_still_using() {
+    assert_number("", "100 + {\n for i in 0..3 {\n match i { x -> { break } }\n }\n 7\n}", 107.0);
+    assert_number("", "100 + {\n for i in 0..3 {\n match i { x -> { continue } }\n }\n 7\n}", 107.0);
+    assert_number("", "100 + {\n for i in 0..3 {\n 8 + { break }\n }\n 7\n}", 107.0);
+    assert_number("", "100 + {\n for i in 0..3 {\n 8 + { continue }\n }\n 7\n}", 107.0);
+    assert_number("", "100 + {\n var i = 0\n while i < 5 {\n i = i + 1\n 2 * (3 + { if i < 3 { continue }\n break })\n }\n i\n}", 103.0);
+    assert_number("", "100 + {\n for x in [1, 2, 3] {\n [1, 2, match x { 2 -> { break }\n _ -> 0 }]\n }\n 7\n}", 107.0);
+}
+
+#[test]
+fn a_match_in_arithmetic_in_a_loop_with_break_and_continue() {
+    let total = "{\n var total = 0\n for i in 0..10 {\n total = total + 10 * match i {\n 1 -> { continue }\n 4 -> { break }\n n if n % 2 == 0 -> n\n _ -> 1\n }\n }\n total\n}";
+    // 0 adds 0, 1 is skipped, 2 adds 20, 3 adds 10, and 4 stops the loop.
+    assert_number("", &format!("1000 + {total}"), 1030.0);
+    assert_number(&format!("fn f() {{ 1000 + {total} }}"), "f()", 1030.0);
+}
+
+#[test]
+fn a_guard_on_each_kind_of_arm() {
+    assert_number("", "100 + match 2 {\n 1 if true -> 10\n 2 -> 20\n _ -> 30\n}", 120.0);
+    assert_number("", "100 + match 2 {\n 2 if false -> 10\n 2 -> 20\n _ -> 30\n}", 120.0);
+    assert_number("", "100 + match 2 {\n 1 | 2 if false -> 10\n 1 | 2 -> 20\n _ -> 30\n}", 120.0);
+    assert_number("", "100 + match 3 {\n 1 | 2 if true -> 10\n _ -> 30\n}", 130.0);
+    assert_number("", "100 + match 2 {\n n if n > 5 -> 10\n n if n > 1 -> n * 10\n _ -> 30\n}", 120.0);
+    assert_number("", "100 + match 2 {\n _ if false -> 10\n _ -> 20\n}", 120.0);
+}
+
+#[test]
+fn a_match_with_no_matching_arm_gives_none() {
+    assert!(matches!(value_of("", "match 9 {\n 1 -> 10\n 2 -> 20\n}"), Value::None));
+    assert!(matches!(value_of("", "[1, match 9 {\n 1 -> 10\n 2 if true -> 20\n _ if false -> 30\n}][1]"), Value::None));
+}
+
+#[test]
+fn nested_matches() {
+    assert_number("", "100 + match 1 {\n 1 -> 10 * match 2 {\n 2 if false -> 1\n 2 -> 3\n _ -> 4\n }\n _ -> 0\n}", 130.0);
+    assert_number("", "100 + match 1 {\n a -> match a + 1 {\n b -> a * 10 + b\n }\n}", 112.0);
+    assert_number("", "100 + match match 2 { 2 -> 5\n _ -> 6 } {\n 5 -> 50\n _ -> 60\n}", 150.0);
+}
+
+#[test]
+fn a_closure_captures_a_match_binding() {
+    assert_number("fn f() { match 7 { x -> fn() { x } } }", "f()()", 7.0);
+    assert_number(
+        "fn f(v) { match v { 1 -> fn() { 0 }\n y if y > 5 -> fn() { y * 2 }\n z -> fn() { z + 100 } } }",
+        "f(6)() + f(2)()",
+        114.0,
+    );
+    assert_number("", "100 + match 3 { x -> { let g = fn() { x + 1 }\n g() } }", 104.0);
+    assert_number("fn f() { match 1 { a -> match 2 { b -> fn() { a * 10 + b } } } }", "f()()", 12.0);
+}
+
+// ── A runtime error in a call ──────────────────────────────────────────────
+
+#[test]
+fn a_closure_that_escaped_before_a_runtime_error_keeps_its_value() {
+    let source = "var saved = fn() { 0 }\nfn bad() {\n let x = 7\n saved = fn() { x }\n 1 + \"bad\"\n}\n";
+    let parsed = Parser::parse(source);
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+    let chunk = compile(&LowerCtx::new().lower_program(&parsed.ast.unwrap()).unwrap()).unwrap();
+    let mut vm = VM::new();
+    vm.run(&chunk).unwrap();
+    let Some(Value::Closure(bad)) = vm.get_global("bad").cloned() else { panic!("`bad` must be a function") };
+    assert!(vm.call_closure_sync(bad, &[]).is_err(), "`bad` must fail with a runtime error");
+    let Some(Value::Closure(saved)) = vm.get_global("saved").cloned() else { panic!("`saved` must be a function") };
+    let value = vm.call_closure_sync(saved, &[]).expect("the escaped closure must still run");
+    assert_eq!(value.as_float(), Some(7.0), "the escaped closure must still see x = 7, it gave {value:?}");
+}

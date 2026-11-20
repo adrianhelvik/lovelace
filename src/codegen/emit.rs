@@ -54,6 +54,10 @@ pub struct Compiler {
     expanding_patterns: HashSet<DefId>,
     /// Stack of active loop contexts for `break`/`continue` codegen.
     loop_contexts: Vec<LoopContext>,
+    /// The values the current frame's code has pushed and not used yet.
+    operands: OperandDepth,
+    /// The operand depth where each open scope began.
+    scope_operands: Vec<Option<u32>>,
     /// The parameters of every `instrument` definition, imported ones too.
     /// A call to an instrument inside a synth or instrument body passes the
     /// caller's `@pitch`, `@gate` and `@velocity`, then these by name.
@@ -82,6 +86,131 @@ struct Local {
 struct FrameStart {
     operand: usize,
     filled_by_call: u16,
+    /// The operand count of the frame whose code was being compiled before.
+    outer_operands: OperandDepth,
+}
+
+/// Counts the values the code of one frame has pushed and not used yet.
+/// They sit above the frame's local slots. A `break` or `continue` pops the
+/// ones pushed since its loop began, and an expression must leave exactly one.
+///
+/// The count follows the instructions as they are emitted, so it holds for
+/// every way of compiling an expression.
+#[derive(Default)]
+struct OperandDepth {
+    /// `None` where no code can run: after a jump, a loop back or a return,
+    /// until a forward jump lands.
+    depth: Option<u32>,
+    /// The depth at each forward jump that is not patched yet, keyed by the
+    /// position of the jump's operand.
+    jumps: HashMap<usize, Option<u32>>,
+    /// The instruction whose operand bytes are still to come, how many it
+    /// has, and the bytes so far.
+    partial: Option<(OpCode, usize, Vec<u8>)>,
+}
+
+impl OperandDepth {
+    fn new_frame() -> Self {
+        Self { depth: Some(0), ..Self::default() }
+    }
+
+    /// Follow one emitted byte.
+    fn track(&mut self, byte: u8) {
+        let (op, operands) = match self.partial.take() {
+            Some((op, need, mut bytes)) => {
+                bytes.push(byte);
+                // A closure's third byte is its capture count, and each
+                // capture adds two bytes.
+                let need = if op == OpCode::Closure && bytes.len() == 3 {
+                    3 + 2 * bytes[2] as usize
+                } else {
+                    need
+                };
+                if bytes.len() < need {
+                    self.partial = Some((op, need, bytes));
+                    return;
+                }
+                (op, bytes)
+            }
+            None => {
+                let op = OpCode::try_from(byte)
+                    .unwrap_or_else(|b| panic!("the compiler emitted the unknown instruction {b}"));
+                let need = operand_len(op);
+                if need > 0 {
+                    self.partial = Some((op, need, Vec::with_capacity(need)));
+                    return;
+                }
+                (op, Vec::new())
+            }
+        };
+        let Some(depth) = self.depth else { return };
+        self.depth = stack_effect(op, &operands).map(|(pops, pushes)| {
+            debug_assert!(
+                depth >= pops,
+                "`{op:?}` pops {pops} values, and the frame has only {depth} above its locals"
+            );
+            depth.saturating_sub(pops) + pushes
+        });
+    }
+
+    /// Code where a forward jump lands is reached with the depth the jump had.
+    fn land(&mut self, at_jump: Option<u32>) {
+        match (self.depth, at_jump) {
+            (None, at) => self.depth = at,
+            (Some(here), Some(at)) => debug_assert_eq!(
+                here, at,
+                "a jump lands with {at} values above the locals, and the code before it has {here}"
+            ),
+            (Some(_), None) => {}
+        }
+    }
+}
+
+/// The number of operand bytes after an instruction. A closure has more
+/// after these, one pair per capture.
+fn operand_len(op: OpCode) -> usize {
+    use OpCode::*;
+    match op {
+        Const | Slide | CloseUpvalue | ReserveLocals | CloseLocals | GetLocal | SetLocal
+        | GetUpvalue | SetUpvalue | Call | MakeDuration => 1,
+        ConstLong | GetGlobal | GetNative | SetGlobal | DefineGlobal | GetCtx | Jump
+        | JumpIfFalse | JumpIfTrue | JumpIfNone | Loop | MakeArray | MakeObject | MakePattern
+        | MakeSong | SetContext | GetProperty | SetProperty | MakeLineEnvelope
+        | MakeCurveEnvelope => 2,
+        Closure => 3,
+        _ => 0,
+    }
+}
+
+/// How many values an instruction pops and pushes, or `None` when the code
+/// right after it cannot run. `ReserveLocals` counts as neither: its values
+/// are the frame's local slots, below every operand.
+fn stack_effect(op: OpCode, operands: &[u8]) -> Option<(u32, u32)> {
+    use OpCode::*;
+    let byte = || operands[0] as u32;
+    let wide = || ((operands[0] as u32) << 8) | operands[1] as u32;
+    Some(match op {
+        Jump | Loop | Return => return Option::None,
+        Const | ConstLong | GetLocal | GetUpvalue | GetGlobal | GetNative | GetCtx | Closure
+        | None | True | False => (0, 1),
+        Pop | DefineGlobal | SetContext => (1, 0),
+        Dup => (1, 2),
+        Slide => (byte() + 1, 1),
+        CloseUpvalue | ReserveLocals | CloseLocals | SetLocal | SetUpvalue | SetGlobal
+        | JumpIfFalse | JumpIfTrue | JumpIfNone | PushContext | PopContext => (0, 0),
+        Neg | Not | MakeDuration | MakeSection | Print | CastToFloat | CastToInt
+        | CastToString | CastToBool | GetProperty | MakeBus | MakeMaster => (1, 1),
+        Add | Sub | Mul | Div | Mod | Pow | Eq | Ne | Lt | Le | Gt | Ge | And | Or | Arrow
+        | Pipe | Sequence | Parallel | MakePitch | MakeRatio | MakeTrack | GetIndex
+        | SetProperty | SetDuration | Schedule | SetBusEffects | SetBusInputs | SendToBus
+        | RegisterMasterFX => (2, 1),
+        MakeTrackWithEffects | SetIndex | MakeModulatedParam => (3, 1),
+        MakeDuck => (5, 1),
+        Call => (byte() + 1, 1),
+        MakeArray | MakePattern => (wide(), 1),
+        MakeObject | MakeSong | MakeLineEnvelope => (2 * wide(), 1),
+        MakeCurveEnvelope => (2 * wide() + 1, 1),
+    })
 }
 
 /// Active loop context for break/continue patching.
@@ -91,6 +220,9 @@ struct LoopContext {
     /// Number of locals when the loop began. `break` and `continue` close the
     /// upvalues of the locals after it.
     locals_len: usize,
+    /// The operand depth when the loop began. `break` and `continue` pop the
+    /// values above it.
+    operand_depth: Option<u32>,
     /// Placeholder offsets for `break` forward-jumps; patched to the loop exit.
     break_jumps: Vec<usize>,
     /// For a `for` loop, placeholder offsets for `continue` forward-jumps,
@@ -137,6 +269,8 @@ impl Compiler {
             parent_upvalues: Vec::new(),
             expanding_patterns: HashSet::new(),
             loop_contexts: Vec::new(),
+            operands: OperandDepth::new_frame(),
+            scope_operands: Vec::new(),
             instrument_params: HashMap::new(),
         }
     }
@@ -900,7 +1034,26 @@ impl Compiler {
         None
     }
 
+    /// Compile an expression. Its code leaves exactly one value on the stack.
     fn compile_expr(&mut self, expr: &HirExpr, line: u32) -> Result<(), CompileError> {
+        let before = self.operands.depth;
+        self.compile_expr_code(expr, line)?;
+        match (before, self.operands.depth) {
+            (Some(before), Some(after)) => debug_assert_eq!(
+                after,
+                before + 1,
+                "an expression on line {line} leaves {} values and must leave one",
+                after as i64 - before as i64
+            ),
+            // Code after a jump or return cannot run. What follows it is
+            // compiled as if the expression had left its value.
+            (Some(before), None) => self.operands.depth = Some(before + 1),
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn compile_expr_code(&mut self, expr: &HirExpr, line: u32) -> Result<(), CompileError> {
         match expr {
             HirExpr::Int(n) => {
                 let idx = self.add_int_constant(*n);
@@ -1284,225 +1437,116 @@ impl Compiler {
             }
 
             HirExpr::Match { scrutinee, arms } => {
-                // Compile scrutinee once; it stays on the stack as the "subject"
-                // that each arm compares against.
+                // The subject lives in its own frame slot for the whole match.
+                // Each arm tests it and leaves nothing else on the stack, so a
+                // body runs with only the values of the enclosing expression
+                // below it.
+                //
+                //   arm:   [test: GetLocal subject; pattern; Eq]  JumpIfFalse fail; Pop
+                //          [guard]                                JumpIfFalse fail; Pop
+                //          body; Jump end
+                //   fail:  Pop                  (the false of the test or the guard)
+                //          ...next arm...
+                //   None                        (no arm matched)
+                //   end:   CloseLocals subject
                 self.compile_expr(&scrutinee.node, scrutinee.span.start.line)?;
-                // Stack: [..., scrutinee]. A copy goes into its own frame slot,
-                // where a binding pattern reads it.
-                let scrutinee_slot = self.add_local("__match__", None);
-                self.emit_byte(OpCode::SetLocal as u8, line);
-                self.emit_byte(scrutinee_slot as u8, line);
+                let subject = self.store_new_local("__match__", None, line);
 
                 let mut end_jumps: Vec<usize> = Vec::new();
+                let mut always_matched = false;
 
                 for arm in arms {
+                    // Jumps taken when this arm does not match. Each leaves a
+                    // false on the stack.
+                    let mut fails: Vec<usize> = Vec::new();
+
                     match &arm.pattern.node {
-                        HirMatchPattern::Wildcard | HirMatchPattern::Var(_) => {
-                            // Wildcard / binding: always matches.
-                            //
-                            // A Var pattern reads the scrutinee from its slot. The
-                            // scrutinee also stays on the stack, and after the body
-                            // Slide(1) discards it and keeps the body result.
-                            let is_var = matches!(&arm.pattern.node, HirMatchPattern::Var(_));
-                            if let HirMatchPattern::Var(def_id) = &arm.pattern.node {
-                                self.def_slots.insert(*def_id, VarLocation::Local(scrutinee_slot));
-                            }
-
-                            // Apply guard if present
-                            if let Some(guard) = &arm.guard {
-                                self.compile_expr(&guard.node, guard.span.start.line)?;
-                                let skip_jump = self.emit_jump(OpCode::JumpIfFalse, line);
-                                self.emit_byte(OpCode::Pop as u8, line); // pop true
-                                if !is_var {
-                                    // Wildcard: scrutinee no longer needed; pop before body.
-                                    self.emit_byte(OpCode::Pop as u8, line);
-                                }
-                                self.compile_expr(&arm.body.node, arm.body.span.start.line)?;
-                                if is_var {
-                                    // Slide away the scrutinee slot that underlies the body result.
-                                    self.emit_byte(OpCode::Slide as u8, line);
-                                    self.emit_byte(1, line);
-                                }
-                                let end_j = self.emit_jump(OpCode::Jump, line);
-                                end_jumps.push(end_j);
-                                self.patch_jump(skip_jump);
-                                self.emit_byte(OpCode::Pop as u8, line); // pop false
-                                // Scrutinee still on stack for next arm.
-                                continue;
-                            }
-
-                            // No guard: unconditional match.
-                            if !is_var {
-                                // Wildcard: pop scrutinee before body.
-                                self.emit_byte(OpCode::Pop as u8, line);
-                            }
-                            self.compile_expr(&arm.body.node, arm.body.span.start.line)?;
-                            if is_var {
-                                // Slide away the scrutinee slot.
-                                self.emit_byte(OpCode::Slide as u8, line);
-                                self.emit_byte(1, line);
-                            }
-                            let end_j = self.emit_jump(OpCode::Jump, line);
-                            end_jumps.push(end_j);
-                            // Wildcard/var always matches; no subsequent arms are reachable.
-                            break;
+                        HirMatchPattern::Wildcard => {}
+                        HirMatchPattern::Var(def_id) => {
+                            // The binding is the subject's slot. Its local
+                            // record carries the binding, so a closure in the
+                            // arm captures it.
+                            self.locals[subject as usize].def_id = Some(*def_id);
+                            self.def_slots.insert(*def_id, VarLocation::Local(subject));
                         }
-
-                        HirMatchPattern::Literal(pat_expr) => {
-                            // Duplicate scrutinee for comparison.
-                            self.emit_byte(OpCode::Dup as u8, line);
-                            // Stack: [..., scrutinee, scrutinee_copy]
-
-                            self.compile_expr(pat_expr, line)?;
-                            // Stack: [..., scrutinee, scrutinee_copy, pattern_val]
-
+                        HirMatchPattern::Literal(pattern) => {
+                            self.emit_byte(OpCode::GetLocal as u8, line);
+                            self.emit_byte(subject as u8, line);
+                            self.compile_expr(pattern, line)?;
                             self.emit_byte(OpCode::Eq as u8, line);
-                            // Stack: [..., scrutinee, match_result]
-
-                            // Optionally apply guard
-                            if let Some(guard) = &arm.guard {
-                                let no_guard_skip = self.emit_jump(OpCode::JumpIfFalse, line);
-                                self.emit_byte(OpCode::Pop as u8, line); // pop true
-                                self.compile_expr(&guard.node, guard.span.start.line)?;
-                                let guard_fail_skip = self.emit_jump(OpCode::JumpIfFalse, line);
-                                self.emit_byte(OpCode::Pop as u8, line); // pop guard-true
-                                // Both pattern and guard matched.
-                                self.emit_byte(OpCode::Pop as u8, line); // pop scrutinee
-                                self.compile_expr(&arm.body.node, arm.body.span.start.line)?;
-                                let end_j = self.emit_jump(OpCode::Jump, line);
-                                end_jumps.push(end_j);
-                                // Guard failed — re-join the no-match path.
-                                self.patch_jump(no_guard_skip);
-                                self.emit_byte(OpCode::Pop as u8, line); // pop false
-                                self.patch_jump(guard_fail_skip);
-                                self.emit_byte(OpCode::Pop as u8, line); // pop false from guard
-                                // Scrutinee still on stack for next arm.
-                                continue;
-                            }
-
-                            let next_arm = self.emit_jump(OpCode::JumpIfFalse, line);
-                            // match_result is true; pop it.
+                            fails.push(self.emit_jump(OpCode::JumpIfFalse, line));
                             self.emit_byte(OpCode::Pop as u8, line);
-                            // Pop the scrutinee (consumed by this arm).
-                            self.emit_byte(OpCode::Pop as u8, line);
-                            self.compile_expr(&arm.body.node, arm.body.span.start.line)?;
-                            // Stack: [..., body_result]
-                            let end_j = self.emit_jump(OpCode::Jump, line);
-                            end_jumps.push(end_j);
-                            // No match: patch JumpIfFalse here, pop the false.
-                            self.patch_jump(next_arm);
-                            self.emit_byte(OpCode::Pop as u8, line); // pop false
-                            // Scrutinee remains on stack for next arm.
                         }
-
-                        HirMatchPattern::Or(alts) => {
-                            // Or-pattern: match if any alternative matches.
-                            //
-                            // Code layout for `p1 | p2 | p3 -> body`:
-                            //
-                            //   for each alt:
-                            //     Dup; compile alt; Eq; JumpIfTrue → match_path; Pop
-                            //   Jump → no_match
-                            //
-                            //   match_path:
-                            //     Pop (the true from JumpIfTrue peek)
-                            //     [guard check...]
-                            //     Pop scrutinee; body; Jump → end
-                            //
-                            //   no_match:
-                            //     scrutinee stays on stack for next arm
-                            //
-                            // Stack throughout: [..., scrutinee] — scrutinee is never
-                            // consumed until a match is confirmed.
-
-                            let mut to_match_path: Vec<usize> = Vec::new();
-
-                            for alt in alts {
-                                match &alt.node {
-                                    HirMatchPattern::Literal(pat_expr) => {
-                                        self.emit_byte(OpCode::Dup as u8, line);
-                                        self.compile_expr(pat_expr, line)?;
+                        HirMatchPattern::Or(alternatives) => {
+                            // Each alternative that matches jumps to `hit`
+                            // with a true on the stack.
+                            let mut hits: Vec<usize> = Vec::new();
+                            let mut wildcard = false;
+                            for alternative in alternatives {
+                                match &alternative.node {
+                                    HirMatchPattern::Literal(pattern) => {
+                                        self.emit_byte(OpCode::GetLocal as u8, line);
+                                        self.emit_byte(subject as u8, line);
+                                        self.compile_expr(pattern, line)?;
                                         self.emit_byte(OpCode::Eq as u8, line);
-                                        let j = self.emit_jump(OpCode::JumpIfTrue, line);
-                                        to_match_path.push(j);
-                                        self.emit_byte(OpCode::Pop as u8, line); // pop false
+                                        hits.push(self.emit_jump(OpCode::JumpIfTrue, line));
+                                        self.emit_byte(OpCode::Pop as u8, line);
                                     }
                                     HirMatchPattern::Wildcard => {
-                                        // Always matches — jump unconditionally to match_path.
-                                        let j = self.emit_jump(OpCode::Jump, line);
-                                        to_match_path.push(j);
-                                        break; // subsequent alts are unreachable
+                                        wildcard = true;
+                                        break;
                                     }
-                                    _ => {
-                                        // Unsupported complex pattern in Or (should have
-                                        // been caught in HIR lowering).
-                                    }
+                                    // Lowering accepts only literals and `_`
+                                    // in an or-pattern.
+                                    _ => {}
                                 }
                             }
-
-                            // None of the alternatives matched → skip to no_match.
-                            let to_no_match = self.emit_jump(OpCode::Jump, line);
-
-                            // Patch all "matched" jumps to land here.
-                            for j in to_match_path {
-                                self.patch_jump(j);
+                            if wildcard {
+                                self.emit_byte(OpCode::True as u8, line);
+                            } else {
+                                self.emit_byte(OpCode::False as u8, line);
+                                fails.push(self.emit_jump(OpCode::Jump, line));
                             }
-                            // Stack: [..., scrutinee, true]  (JumpIfTrue peeked, not popped)
-                            self.emit_byte(OpCode::Pop as u8, line); // pop true
-
-                            // Apply guard if present.
-                            if let Some(guard) = &arm.guard {
-                                // Stack: [..., scrutinee]
-                                self.compile_expr(&guard.node, guard.span.start.line)?;
-                                let guard_fail = self.emit_jump(OpCode::JumpIfFalse, line);
-                                self.emit_byte(OpCode::Pop as u8, line); // pop guard-true
-                                self.emit_byte(OpCode::Pop as u8, line); // pop scrutinee
-                                self.compile_expr(&arm.body.node, arm.body.span.start.line)?;
-                                let end_j = self.emit_jump(OpCode::Jump, line);
-                                end_jumps.push(end_j);
-                                // Guard failed — re-join no_match path.
-                                self.patch_jump(guard_fail);
-                                self.emit_byte(OpCode::Pop as u8, line); // pop false
-                                self.patch_jump(to_no_match);
-                                // Scrutinee still on stack for next arm.
-                                continue;
+                            for hit in hits {
+                                self.patch_jump(hit);
                             }
-
-                            // No guard: pop scrutinee, compile body.
-                            self.emit_byte(OpCode::Pop as u8, line); // pop scrutinee
-                            self.compile_expr(&arm.body.node, arm.body.span.start.line)?;
-                            let end_j = self.emit_jump(OpCode::Jump, line);
-                            end_jumps.push(end_j);
-
-                            self.patch_jump(to_no_match);
-                            // Scrutinee still on stack for next arm.
+                            self.emit_byte(OpCode::Pop as u8, line);
                         }
-
+                        // Structural patterns are not tested yet: the arm
+                        // always matches.
                         HirMatchPattern::Tuple(_)
                         | HirMatchPattern::Array(_)
-                        | HirMatchPattern::Constructor { .. } => {
-                            // Complex patterns: compile body unconditionally for now.
-                            // TODO: full structural pattern matching.
-                            self.emit_byte(OpCode::Pop as u8, line); // pop scrutinee
-                            self.compile_expr(&arm.body.node, arm.body.span.start.line)?;
-                            let end_j = self.emit_jump(OpCode::Jump, line);
-                            end_jumps.push(end_j);
-                            break;
-                        }
+                        | HirMatchPattern::Constructor { .. } => {}
                     }
+
+                    if let Some(guard) = &arm.guard {
+                        self.compile_expr(&guard.node, guard.span.start.line)?;
+                        fails.push(self.emit_jump(OpCode::JumpIfFalse, line));
+                        self.emit_byte(OpCode::Pop as u8, line);
+                    }
+
+                    self.compile_expr(&arm.body.node, arm.body.span.start.line)?;
+                    end_jumps.push(self.emit_jump(OpCode::Jump, line));
+
+                    if fails.is_empty() {
+                        // This arm matches every value, so no later arm runs.
+                        always_matched = true;
+                        break;
+                    }
+                    for fail in fails {
+                        self.patch_jump(fail);
+                    }
+                    self.emit_byte(OpCode::Pop as u8, line);
                 }
 
-                // Fallthrough: no arm matched.  Pop scrutinee; result is None.
-                self.emit_byte(OpCode::Pop as u8, line);
-                self.emit_byte(OpCode::None as u8, line);
-
-                // Patch all arms' end-jumps to land here.
-                for end_j in end_jumps {
-                    self.patch_jump(end_j);
+                if !always_matched {
+                    self.emit_byte(OpCode::None as u8, line);
                 }
-                // The scrutinee's slot ends with the match.
+                for end_jump in end_jumps {
+                    self.patch_jump(end_jump);
+                }
                 self.emit_byte(OpCode::CloseLocals as u8, line);
-                self.emit_byte(scrutinee_slot as u8, line);
+                self.emit_byte(subject as u8, line);
                 self.locals.pop();
             }
 
@@ -1547,6 +1591,7 @@ impl Compiler {
                     self.loop_contexts.push(LoopContext {
                         loop_start,
                         locals_len: self.locals.len(),
+                        operand_depth: self.operands.depth,
                         break_jumps: Vec::new(),
                         continue_jumps: Some(Vec::new()),
                     });
@@ -1632,6 +1677,7 @@ impl Compiler {
                     self.loop_contexts.push(LoopContext {
                         loop_start,
                         locals_len: self.locals.len(),
+                        operand_depth: self.operands.depth,
                         break_jumps: Vec::new(),
                         continue_jumps: Some(Vec::new()),
                     });
@@ -1688,7 +1734,7 @@ impl Compiler {
                 }
 
                 // End the loop's locals and push None as the loop's result value.
-                self.end_scope(line);
+                self.end_scope(0, line);
                 self.emit_byte(OpCode::None as u8, line);
             }
 
@@ -1697,6 +1743,7 @@ impl Compiler {
                 self.loop_contexts.push(LoopContext {
                     loop_start,
                     locals_len: self.locals.len(),
+                    operand_depth: self.operands.depth,
                     break_jumps: Vec::new(),
                     continue_jumps: None,
                 });
@@ -1746,18 +1793,8 @@ impl Compiler {
             }
 
             HirExpr::Break => {
-                // Extract values before any mutable borrows.
-                let (n_pops, in_loop) = self.loop_contexts.last().map_or((0, false), |ctx| {
-                    (self.locals.len().saturating_sub(ctx.locals_len), true)
-                });
-                if in_loop {
-                    // The locals of the scopes left behind keep their slots.
-                    // Closures that captured them keep their values.
-                    if n_pops > 0 {
-                        let first = self.locals.len() - n_pops;
-                        self.emit_byte(OpCode::CloseLocals as u8, line);
-                        self.emit_byte(first as u8, line);
-                    }
+                if !self.loop_contexts.is_empty() {
+                    self.leave_loop_body(line);
                     let j = self.emit_jump(OpCode::Jump, line);
                     self.loop_contexts.last_mut().unwrap().break_jumps.push(j);
                 }
@@ -1765,15 +1802,9 @@ impl Compiler {
             }
 
             HirExpr::Continue => {
-                let (n_pops, loop_start) = self.loop_contexts.last().map_or((0, 0), |ctx| {
-                    (self.locals.len().saturating_sub(ctx.locals_len), ctx.loop_start)
-                });
-                if loop_start != 0 || !self.loop_contexts.is_empty() {
-                    if n_pops > 0 {
-                        let first = self.locals.len() - n_pops;
-                        self.emit_byte(OpCode::CloseLocals as u8, line);
-                        self.emit_byte(first as u8, line);
-                    }
+                let loop_start = self.loop_contexts.last().map_or(0, |ctx| ctx.loop_start);
+                if !self.loop_contexts.is_empty() {
+                    self.leave_loop_body(line);
                     let forward = self.loop_contexts.last().is_some_and(|ctx| ctx.continue_jumps.is_some());
                     if forward {
                         // A `for` loop moves to its next element first.
@@ -1803,10 +1834,10 @@ impl Compiler {
                     // The block's locals are in their frame slots, so the
                     // result is the only value the block leaves on the stack.
                     self.compile_expr(&result_expr.node, result_expr.span.start.line)?;
-                    self.end_scope(line);
+                    self.end_scope(1, line);
                 } else {
                     self.emit_byte(OpCode::None as u8, line);
-                    self.end_scope(line);
+                    self.end_scope(1, line);
                 }
             }
 
@@ -3219,10 +3250,13 @@ impl Compiler {
 
     fn emit_byte(&mut self, byte: u8, line: u32) {
         self.chunk.write(byte, line);
+        self.operands.track(byte);
     }
 
     fn emit_u16(&mut self, value: u16, line: u32) {
         self.chunk.write_u16(value, line);
+        self.operands.track((value >> 8) as u8);
+        self.operands.track(value as u8);
     }
 
     fn emit_const(&mut self, idx: u16, line: u32) {
@@ -3236,10 +3270,13 @@ impl Compiler {
     }
 
     fn emit_jump(&mut self, op: OpCode, line: u32) -> usize {
+        let depth = self.operands.depth;
         self.emit_byte(op as u8, line);
         self.emit_byte(0xff, line);
         self.emit_byte(0xff, line);
-        self.chunk.code.len() - 2
+        let offset = self.chunk.code.len() - 2;
+        self.operands.jumps.insert(offset, depth);
+        offset
     }
 
     fn patch_jump(&mut self, offset: usize) {
@@ -3256,6 +3293,9 @@ impl Compiler {
         }
         self.chunk.code[offset] = (jump >> 8) as u8;
         self.chunk.code[offset + 1] = jump as u8;
+        if let Some(depth) = self.operands.jumps.remove(&offset) {
+            self.operands.land(depth);
+        }
     }
 
     fn emit_loop(&mut self, loop_start: usize, line: u32) {
@@ -3298,13 +3338,22 @@ impl Compiler {
 
     fn begin_scope(&mut self) {
         self.scope_depth += 1;
+        self.scope_operands.push(self.operands.depth);
     }
 
-    /// End the innermost scope. Its locals stay in their frame slots, which
-    /// later locals reuse, so no value is popped. Closures that captured one
-    /// of them get a copy of its current value.
-    fn end_scope(&mut self, line: u32) {
+    /// End the innermost scope, which leaves `results` values on the stack.
+    /// Its locals stay in their frame slots, which later locals reuse, so no
+    /// value is popped. Closures that captured one of them get a copy of its
+    /// current value.
+    fn end_scope(&mut self, results: u32, line: u32) {
         self.scope_depth -= 1;
+        if let (Some(Some(start)), Some(now)) = (self.scope_operands.pop(), self.operands.depth) {
+            debug_assert_eq!(
+                now,
+                start + results,
+                "a scope that leaves {results} values began with {start} values above the locals and ends with {now}"
+            );
+        }
         let n = self.locals.iter().rev()
             .take_while(|l| l.depth > self.scope_depth)
             .count();
@@ -3313,6 +3362,25 @@ impl Compiler {
             self.emit_byte(OpCode::CloseLocals as u8, line);
             self.emit_byte(first as u8, line);
             self.locals.truncate(first);
+        }
+    }
+
+    /// Code for a `break` or `continue` before its jump: close the captured
+    /// locals declared in the loop, and pop the values that expressions
+    /// pushed since the loop began.
+    fn leave_loop_body(&mut self, line: u32) {
+        let Some(ctx) = self.loop_contexts.last() else { return };
+        let first = ctx.locals_len;
+        let pending = match (self.operands.depth, ctx.operand_depth) {
+            (Some(now), Some(start)) => now.saturating_sub(start),
+            _ => 0,
+        };
+        if self.locals.len() > first {
+            self.emit_byte(OpCode::CloseLocals as u8, line);
+            self.emit_byte(first as u8, line);
+        }
+        for _ in 0..pending {
+            self.emit_byte(OpCode::Pop as u8, line);
         }
     }
 
@@ -3351,13 +3419,16 @@ impl Compiler {
     /// only at the end, so [`Compiler::finish_frame`] writes it in.
     fn begin_frame(&mut self, line: u32) -> FrameStart {
         let filled_by_call = self.locals.len() as u16;
+        let outer_operands = std::mem::replace(&mut self.operands, OperandDepth::new_frame());
         self.emit_byte(OpCode::ReserveLocals as u8, line);
         self.emit_byte(0, line);
-        FrameStart { operand: self.chunk.code.len() - 1, filled_by_call }
+        FrameStart { operand: self.chunk.code.len() - 1, filled_by_call, outer_operands }
     }
 
     /// Write the number of reserved slots into the frame's first instruction.
     fn finish_frame(&mut self, frame: FrameStart) -> Result<(), CompileError> {
+        let inner = std::mem::replace(&mut self.operands, frame.outer_operands);
+        debug_assert!(inner.partial.is_none(), "a frame ends inside an instruction");
         let slots = self.chunk.locals.max(frame.filled_by_call);
         if slots > 256 {
             return Err(CompileError::new(format!(
