@@ -420,6 +420,7 @@ pub fn render_mix(session: &Session, base: &std::path::Path, solo_track: Option<
         for stem in stems.iter().flatten() {
             stem.engine.collect_retired();
         }
+        mixer.collect_retired();
     }
     Ok(out)
 }
