@@ -265,6 +265,9 @@ fn stages_with_several_inputs_run_without_allocating() {
         "saw(@pitch) -> adsr(0.01, 0.05, 0.7, 0.05) -> lpf_mod(600, mix(sine(3hz), sine(5hz) -> amp(0.5)), 400, 0.3)",
         "fm(sine(@pitch), mix(sine(@pitch * 2), sine(@pitch * 3)) -> amp(0.5), 200) -> adsr(0.01, 0.05, 0.7, 0.05)",
         "wavetable_mod(@pitch, mix(sine(2hz), sine(3hz)), 0.5) -> adsr(0.01, 0.05, 0.7, 0.05)",
+        "mix(sine(@pitch), supersaw(@pitch, 7, 25, 0.8)) -> adsr(0.01, 0.05, 0.7, 0.05)",
+        "{ let s = saw(@pitch)\n let a = mix(s -> amp(0.5), s -> amp(0.5))\n mix(a -> amp(0.5), a -> lpf(800)) } -> adsr(0.01, 0.05, 0.7, 0.05)",
+        "{ let f = saw(@pitch) -> adsr(0.01, 0.05, 0.7, 0.05) -> delay(0.1, 0.4, 0.5)\n mix(f -> amp(0.5), f -> lpf(900)) }",
     ];
     let mut source = String::new();
     let mut section = Vec::new();

@@ -1057,9 +1057,12 @@ A stage with several inputs keeps all of them in every copy. In
 the sine, and `lpf_mod(600, mix(sine(3hz), sine(7hz)), 400)` moves its filter
 with both sines. The same holds for `band_merge`, the three bands of
 `band_split`, the modulation input of every `_mod` stage, and these stages in
-the summed part, a track, a bus or the master. In the per-note part, the
-first stage of every input restarts with each note, as the chain's own first
-stage does. A modulation source there starts at the same phase on every note.
+the summed part, a track, a bus or the master. A stage that feeds several
+inputs runs once: with `let s = saw(@pitch)`, the stage `mix(s, s -> lpf(800))`
+runs one saw. In the per-note part, every source restarts with each note, as the
+chain's own first stage does. A modulation source there starts at the same
+phase on every note. The notes run in stereo when any source in the per-note
+part is stereo, such as a spread `supersaw` in either input of a `mix`.
 
 A binding that is also read as a value, for example as an argument of another
 call, keeps one instance. It can be a stage once. Using it as a stage more

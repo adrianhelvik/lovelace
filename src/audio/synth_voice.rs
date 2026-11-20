@@ -218,13 +218,10 @@ impl SynthVoice {
             self.release_samples = (release * sample_rate) as u64;
         }
 
-        // Set the frequency on the first processor (the oscillator), then
-        // reset it. A plucked string tunes its loop to the frequency, and its
-        // reset fills exactly one period of that loop, so the order matters.
+        // Set the frequency on the first processor (the oscillator).
         let freq = 440.0 * 2.0_f64.powf((pitch as f64 - 69.0 + self.pitch_bend_semitones as f64) / 12.0);
         if let Some(osc) = self.chain.first_mut() {
             osc.set_param("freq", freq as f32);
-            osc.reset();
         }
 
         // Push per-note expression into the whole voice chain. Filters can use
@@ -235,10 +232,12 @@ impl SynthVoice {
             proc.set_param("note", note);
             proc.set_param("velocity", velocity as f32);
         }
-        // A stage with several inputs carries a copy of each. Their first
-        // stages start the note too, after they are tuned to it.
-        for proc in self.chain.iter_mut() {
-            proc.restart_inputs();
+
+        // Restart the first processor once it is tuned. A plucked string
+        // tunes its loop to the frequency, and its reset fills exactly one
+        // period of that loop, so the order matters.
+        if let Some(first) = self.chain.first_mut() {
+            first.restart();
         }
         previous
     }

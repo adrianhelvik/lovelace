@@ -128,3 +128,81 @@ fn a_chain_as_the_modulator_of_fm_sounds_like_the_bare_oscillator() {
     let fm = |modulator: &str| format!("fm(sine(@pitch), {modulator}, 200) -> {ENVELOPE} -> amp(0.3)");
     assert_sounds_like(&fm("sine(@pitch * 2) -> amp(0.5) -> amp(2)"), &fm("sine(@pitch * 2)"));
 }
+
+// ── Stereo sources in a mix ────────────────────────────────────────────────
+
+/// Render `synth` in stereo, interleaved left and right.
+fn render_stereo(synth: &str) -> Vec<f32> {
+    let config = lovelace::RenderConfig { sample_rate: 44100.0, channels: 2, duration_seconds: 1.0, rng_seed: Some(7) };
+    lovelace::render_to_samples(&song(synth), &config).unwrap_or_else(|e| panic!("`{synth}` must build: {e:?}"))
+}
+
+/// The largest difference between the left and the right channel.
+fn width(stereo: &[f32]) -> f32 {
+    stereo.chunks_exact(2).map(|frame| (frame[0] - frame[1]).abs()).fold(0.0f32, f32::max)
+}
+
+#[test]
+fn a_mix_with_a_stereo_source_stays_stereo_whatever_the_order_of_its_inputs() {
+    let wide = "supersaw(@pitch, 7, 25, 0.8)";
+    let silent = "sine(@pitch) -> amp(0)";
+    let reference = render_stereo(&format!("{wide} -> {ENVELOPE} -> amp(0.2)"));
+    assert!(width(&reference) > 0.01, "the supersaw alone must be wide");
+    for synth in [
+        format!("mix({wide}, {silent}) -> {ENVELOPE} -> amp(0.2)"),
+        format!("mix({silent}, {wide}) -> {ENVELOPE} -> amp(0.2)"),
+        format!("band_merge({silent}, {wide}, {silent}) -> {ENVELOPE} -> amp(0.2)"),
+    ] {
+        let got = render_stereo(&synth);
+        let difference = largest_difference(&got, &reference);
+        assert!(difference < 1e-4, "`{synth}` must sound like the supersaw alone in stereo, difference {difference}");
+    }
+}
+
+#[test]
+fn a_mix_of_mono_sources_stays_mono() {
+    let got = render_stereo(&format!("mix(saw(@pitch), sine(@pitch * 2)) -> {ENVELOPE} -> amp(0.2)"));
+    assert!(peak(&got) > 0.01, "the mix must sound");
+    assert_eq!(width(&got), 0.0, "a mix of mono sources must give the same left and right");
+}
+
+// ── A source shared by several inputs ──────────────────────────────────────
+
+#[test]
+fn a_source_that_feeds_two_inputs_runs_once_per_block() {
+    // A shared oscillator run twice per block would play an octave up. A
+    // shared filter run twice would filter its input twice.
+    assert_sounds_like(
+        &format!("{{ let s = saw(@pitch)\n mix(s, s -> amp(0)) }} -> {ENVELOPE} -> amp(0.3)"),
+        &format!("saw(@pitch) -> {ENVELOPE} -> amp(0.3)"),
+    );
+    assert_sounds_like(
+        &format!("{{ let s = saw(@pitch)\n mix(s -> amp(0), s) }} -> {ENVELOPE} -> amp(0.3)"),
+        &format!("saw(@pitch) -> {ENVELOPE} -> amp(0.3)"),
+    );
+    assert_sounds_like(
+        &format!("{{ let f = saw(@pitch) -> lpf(800, 0.5)\n mix(f -> amp(0.5), f -> amp(0.5)) }} -> {ENVELOPE} -> amp(0.3)"),
+        &format!("saw(@pitch) -> lpf(800, 0.5) -> {ENVELOPE} -> amp(0.3)"),
+    );
+    assert_sounds_like(
+        &format!("{{ let f = saw(@pitch) -> {ENVELOPE} -> delay(0.1, 0.5, 0.5)\n mix(f -> amp(0.5), f -> amp(0.5)) }} -> amp(0.3)"),
+        &format!("saw(@pitch) -> {ENVELOPE} -> delay(0.1, 0.5, 0.5) -> amp(0.3)"),
+    );
+}
+
+#[test]
+fn eight_serial_splits_and_merges_of_one_source_sound_like_the_source() {
+    let mut definitions = String::from("fn stage(s) { mix(s -> amp(0.5), s -> amp(0.5)) }\n");
+    definitions.push_str("synth S = {\n let s0 = saw(@pitch)\n");
+    for i in 1..=8 {
+        definitions.push_str(&format!(" let s{i} = stage(s{})\n", i - 1));
+    }
+    definitions.push_str(&format!(" s8 -> {ENVELOPE} -> amp(0.3)\n}}"));
+    let source = format!(
+        "{definitions}\npattern p {{ C4:1 >> E4:1 >> G3:2 }}\ntrack t {{ S plays p }}\nsection m {{ t }}\nsong s {{ section m {{ t }} }}\nplay(s)"
+    );
+    let got = render_to_samples(&source, 2.0).expect("the program must build");
+    let expected = render(&format!("saw(@pitch) -> {ENVELOPE} -> amp(0.3)"));
+    let difference = largest_difference(&got, &expected);
+    assert!(difference < 1e-4, "eight splits and merges must sound like the saw, difference {difference}");
+}
