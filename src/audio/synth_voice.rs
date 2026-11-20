@@ -233,6 +233,20 @@ impl SynthVoice {
             proc.set_param("velocity", velocity as f32);
         }
 
+        // A stereo voice places its chain with a balance. A mono signal in
+        // that chain takes the gains that turn the balance into the
+        // constant-power pan law of a mono voice, so it keeps its level and
+        // place.
+        if self.stereo {
+            let (pan_l, pan_r) = constant_power_pan(self.pan);
+            let (bal_l, bal_r) = stereo_balance(self.pan);
+            let ratio = |pan: f32, balance: f32| if balance > 0.0 { pan / balance } else { 0.0 };
+            for proc in self.chain.iter_mut() {
+                proc.set_param("mono_in_stereo_left", ratio(pan_l, bal_l));
+                proc.set_param("mono_in_stereo_right", ratio(pan_r, bal_r));
+            }
+        }
+
         // Restart the first processor once it is tuned. A plucked string
         // tunes its loop to the frequency, and its reset fills exactly one
         // period of that loop, so the order matters.

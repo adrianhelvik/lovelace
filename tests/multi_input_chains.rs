@@ -206,3 +206,87 @@ fn eight_serial_splits_and_merges_of_one_source_sound_like_the_source() {
     let difference = largest_difference(&got, &expected);
     assert!(difference < 1e-4, "eight splits and merges must sound like the saw, difference {difference}");
 }
+
+// ── Effects chains of a track, a bus and the master ────────────────────────
+
+/// A song whose one track plays `S` and runs `effects` at `place`: on the
+/// track, on a bus the track feeds, or on the master.
+fn effects_song(place: &str, synth: &str, effects: &str) -> String {
+    let routing = match place {
+        "track" => format!("track t {{ S plays p -> {effects} }}"),
+        "bus" => format!("track t {{ S plays p }}\nbus b {{ inputs: [t]\n -> {effects} }}"),
+        "master" => format!("track t {{ S plays p }}\nmaster {{ mix [t: 0db]\n -> {effects} }}"),
+        _ => "track t { S plays p }".to_string(),
+    };
+    format!(
+        "synth S = {synth}\n\
+         pattern p {{ C4:1 >> E4:1 >> G3:2 }}\n\
+         {routing}\n\
+         section m {{ t }}\n\
+         song s {{ section m {{ t }} }}\n\
+         play(s)"
+    )
+}
+
+#[test]
+fn an_effects_chain_with_a_modulated_stage_processes_the_audio_it_is_given() {
+    let tone = format!("saw(@pitch) -> {ENVELOPE} -> amp(0.2)");
+    let modulated = "lpf_mod(600, sine(3hz), 400, 0.3)";
+    let mixed = "lpf_mod(600, mix(sine(3hz), sine(5hz) -> amp(0)), 400, 0.3)";
+    let dry = render_to_samples(&effects_song("none", &tone, ""), 2.0).expect("the dry song must build");
+    for effects in [
+        format!("amp(1) -> {modulated}"),
+        format!("{modulated} -> amp(1)"),
+        format!("amp(1) -> {modulated} -> amp(1)"),
+        format!("amp(1) -> {mixed}"),
+        format!("{mixed} -> amp(1)"),
+        format!("amp(1) -> {mixed} -> amp(1)"),
+    ] {
+        // The same stages after the synth's adsr run on the track's sum too,
+        // with the synth's notes as their input.
+        let reference = render_to_samples(&effects_song("none", &format!("{tone} -> {effects}"), ""), 2.0)
+            .expect("the reference must build");
+        assert!(peak(&reference) > 0.01, "`{effects}` after the synth must sound");
+        assert!(largest_difference(&reference, &dry) > 0.01, "`{effects}` must change the sound");
+        for place in ["track", "bus", "master"] {
+            let got = render_to_samples(&effects_song(place, &tone, &effects), 2.0)
+                .unwrap_or_else(|e| panic!("`{effects}` on the {place} must build: {e}"));
+            let difference = largest_difference(&got, &reference);
+            assert!(
+                difference < 1e-4,
+                "`{effects}` on the {place} must process the track like it does after the synth, peak {}, difference {difference}",
+                peak(&got)
+            );
+        }
+    }
+}
+
+// ── A mono source beside a stereo source ───────────────────────────────────
+
+#[test]
+fn a_mono_source_keeps_its_level_beside_a_stereo_source() {
+    let wide = "supersaw(@pitch, 7, 25, 0.8)";
+    let narrow = "sine(@pitch * 2)";
+    let pattern = "C4:4(pan: -0.6) >> E4:4 >> G4:4(pan: 0.5) >> C5:4(pan: 1)";
+    let song = |synth: &str| {
+        format!(
+            "synth S = {synth} -> {ENVELOPE} -> amp(0.2)\npattern p {{ {pattern} }}\ntrack t {{ S plays p }}\nsection m {{ t }}\nsong s {{ section m {{ t }} }}\nplay(s)"
+        )
+    };
+    for channels in [1, 2] {
+        let config = lovelace::RenderConfig { sample_rate: 44100.0, channels, duration_seconds: 2.0, rng_seed: Some(7) };
+        let render = |synth: &str| lovelace::render_to_samples(&song(synth), &config).unwrap();
+        let alone = render(narrow);
+        assert!(peak(&alone) > 0.01, "the sine must sound");
+        // Beside a silent stereo source, the sine sounds as it does alone.
+        for synth in [format!("mix({wide} -> amp(0), {narrow})"), format!("mix({narrow}, {wide} -> amp(0))")] {
+            let difference = largest_difference(&render(&synth), &alone);
+            assert!(difference < 1e-5, "`{synth}` in {channels} channels must sound like the sine alone, difference {difference}");
+        }
+        // Beside an audible stereo source, the mix is the sum of both alone.
+        let wide_alone = render(wide);
+        let sum: Vec<f32> = alone.iter().zip(&wide_alone).map(|(a, b)| a + b).collect();
+        let difference = largest_difference(&render(&format!("mix({wide}, {narrow})")), &sum);
+        assert!(difference < 1e-4, "the mix in {channels} channels must be the sum of both sources alone, difference {difference}");
+    }
+}

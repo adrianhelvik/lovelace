@@ -1209,23 +1209,33 @@ impl SignalGraph {
         chain
     }
 
-    /// Clone processors from a chain of node IDs, from source to sink.
-    /// Returns `None` if any processor in the chain, or in a chain that
-    /// feeds one of them, cannot be cloned. The caller then plays the
-    /// graph's own nodes instead, which keeps every stage.
-    ///
-    /// A chain whose stages each have one input is copied stage by stage.
-    /// When a stage has several inputs, such as `mix` or `lpf_mod`, the
-    /// chain is copied as the graph it is, into one [`CopiedGraph`]: every
-    /// node that feeds the chain is copied once, and a node that feeds
-    /// several inputs runs once per block.
+    /// Clone processors from a chain of node IDs, from source to sink, as
+    /// [`SignalGraph::extract_chain`] gives it: the first stage's last input,
+    /// when it has one, is the audio the copy receives. Returns `None` if any
+    /// processor in the chain, or in a chain that feeds one of them, cannot
+    /// be cloned. The caller then plays the graph's own nodes instead, which
+    /// keeps every stage.
     #[must_use = "None means a processor in the chain cannot be cloned; ignoring it produces a silent voice pool"]
     pub fn clone_chain_processors(&self, chain: &[NodeId]) -> Option<Vec<Box<dyn Processor>>> {
-        let branches = chain.iter().any(|id| self.nodes.get(id).is_some_and(|node| node.inputs.len() > 1));
-        if branches {
-            return Some(vec![Box::new(self.copy_graph(chain)?) as Box<dyn Processor>]);
+        self.clone_stages(chain, self.last_input_of_first(chain))
+    }
+
+    /// Clone the stages of a chain, from first to last. Each stage reads the
+    /// stage before it. The first stage reads the audio the copy receives, in
+    /// place of its graph input `first_input` when it has one there.
+    ///
+    /// A chain whose stages read nothing else is copied stage by stage. When
+    /// a stage has other inputs, such as `mix` or `lpf_mod`, the chain is
+    /// copied as the graph it is, into one [`CopiedGraph`]: every node that
+    /// feeds the chain is copied once, and a node that feeds several inputs
+    /// runs once per block.
+    #[must_use = "None means a processor in the chain cannot be cloned"]
+    pub fn clone_stages(&self, stages: &[NodeId], first_input: Option<NodeId>) -> Option<Vec<Box<dyn Processor>>> {
+        let plan = CopyPlan::new(self, stages, first_input)?;
+        if plan.is_series(stages) {
+            return stages.iter().map(|id| self.nodes.get(id)?.processor.clone_processor()).collect();
         }
-        chain.iter().map(|id| self.nodes.get(id)?.processor.clone_processor()).collect()
+        Some(vec![Box::new(self.copy_graph(&plan)?) as Box<dyn Processor>])
     }
 
     /// A copy of the signal `id` carries, with every stage that feeds it, as
@@ -1235,64 +1245,29 @@ impl SignalGraph {
         Some(Box::new(SeriesChain::new(self.clone_chain_processors(&chain)?)))
     }
 
-    /// The nodes copied for `chain`, each once, in an order where every node
-    /// comes after the nodes that feed it. The last is the chain's last
-    /// stage. The chain's first stage takes its last input from outside the
-    /// copy, as a chain of separate stages does.
-    fn copy_order(&self, chain: &[NodeId]) -> Vec<NodeId> {
-        let (Some(&first), Some(&last)) = (chain.first(), chain.last()) else { return Vec::new() };
-        let outside = self.nodes.get(&first).and_then(|node| node.inputs.last().copied());
-        let mut order = Vec::new();
-        let mut placed = HashSet::new();
-        // Depth first, a node is placed once every node that feeds it is.
-        let mut stack = vec![(last, false)];
-        while let Some((id, inputs_placed)) = stack.pop() {
-            if placed.contains(&id) {
-                continue;
-            }
-            if inputs_placed {
-                placed.insert(id);
-                order.push(id);
-                continue;
-            }
-            stack.push((id, true));
-            if let Some(node) = self.nodes.get(&id) {
-                let count = node.inputs.len();
-                for (i, &input) in node.inputs.iter().enumerate().rev() {
-                    let from_outside = id == first && i + 1 == count && Some(input) == outside;
-                    if !from_outside && !placed.contains(&input) {
-                        stack.push((input, false));
-                    }
-                }
-            }
-        }
-        order
+    fn last_input_of_first(&self, chain: &[NodeId]) -> Option<NodeId> {
+        chain.first().and_then(|first| self.nodes.get(first)).and_then(|node| node.inputs.last().copied())
     }
 
-    /// Copy `chain` and every node that feeds it as one processor.
-    fn copy_graph(&self, chain: &[NodeId]) -> Option<CopiedGraph> {
-        let order = self.copy_order(chain);
-        let first = *chain.first()?;
-        let index: HashMap<NodeId, usize> = order.iter().enumerate().map(|(i, &id)| (id, i)).collect();
-        let mut nodes = Vec::with_capacity(order.len());
-        for &id in &order {
-            let node = self.nodes.get(&id)?;
-            if node.inputs.len() > MAX_NODE_INPUTS {
+    /// Copy the nodes of `plan` as one processor.
+    fn copy_graph(&self, plan: &CopyPlan) -> Option<CopiedGraph> {
+        let index: HashMap<NodeId, usize> = plan.order.iter().enumerate().map(|(i, &id)| (id, i)).collect();
+        let mut nodes = Vec::with_capacity(plan.order.len());
+        for &id in &plan.order {
+            let inputs = &plan.inputs[&id];
+            if inputs.len() > MAX_NODE_INPUTS {
                 return None;
             }
-            let count = node.inputs.len();
-            let inputs = node
-                .inputs
+            let inputs = inputs
                 .iter()
-                .enumerate()
-                .map(|(i, input)| match index.get(input) {
-                    Some(&j) if !(id == first && i + 1 == count) => CopiedInput::Node(j),
-                    _ => CopiedInput::Outside,
+                .map(|input| match input {
+                    PlanInput::Node(from) => CopiedInput::Node { from: index[from], edge: None },
+                    PlanInput::Outside => CopiedInput::Outside,
                 })
                 .collect();
-            nodes.push(CopiedNode { processor: node.processor.clone_processor()?, inputs });
+            nodes.push(CopiedNode { processor: self.nodes.get(&id)?.processor.clone_processor()?, inputs });
         }
-        Some(CopiedGraph::new(nodes, index[&first]))
+        Some(CopiedGraph::new(nodes, index[&plan.first]))
     }
 
     /// Every node whose output reaches `id`, through any input, with `id`.
@@ -1313,9 +1288,16 @@ impl SignalGraph {
     /// the chain and every node that feeds another input of one of its
     /// stages.
     pub fn nodes_cloned_for(&self, chain: &[NodeId]) -> HashSet<NodeId> {
-        let mut cloned: HashSet<NodeId> = chain.iter().copied().collect();
-        cloned.extend(self.copy_order(chain));
-        cloned
+        self.nodes_copied(chain, self.last_input_of_first(chain))
+    }
+
+    /// The nodes [`SignalGraph::clone_stages`] copies for `stages`.
+    pub fn nodes_copied(&self, stages: &[NodeId], first_input: Option<NodeId>) -> HashSet<NodeId> {
+        let mut copied: HashSet<NodeId> = stages.iter().copied().collect();
+        if let Some(plan) = CopyPlan::new(self, stages, first_input) {
+            copied.extend(plan.order);
+        }
+        copied
     }
 
     /// Create a new mixing bus.
@@ -1717,11 +1699,91 @@ impl SeriesChain {
 /// Most inputs a node copied out of the graph can have.
 const MAX_NODE_INPUTS: usize = 16;
 
+/// Where a node of a chain copy reads one of its inputs.
+#[derive(Clone, Copy, PartialEq)]
+enum PlanInput {
+    Node(NodeId),
+    /// The audio the copy receives.
+    Outside,
+}
+
+/// What a copy of a chain holds: each node with the inputs it reads, in an
+/// order where every node comes after the nodes that feed it. The last node
+/// is the chain's last stage.
+struct CopyPlan {
+    first: NodeId,
+    order: Vec<NodeId>,
+    inputs: HashMap<NodeId, Vec<PlanInput>>,
+}
+
+impl CopyPlan {
+    fn new(graph: &SignalGraph, stages: &[NodeId], first_input: Option<NodeId>) -> Option<Self> {
+        let (&first, &last) = (stages.first()?, stages.last()?);
+        let position: HashMap<NodeId, usize> = stages.iter().enumerate().map(|(i, &id)| (id, i)).collect();
+        // The inputs a node reads in the copy. The first stage reads the
+        // audio the copy receives, in place of `first_input`, or after its
+        // graph inputs when `first_input` is none of them. A later stage
+        // reads the stage before it, as a graph input or after them.
+        let inputs_of = |id: NodeId| -> Option<Vec<PlanInput>> {
+            let graph_inputs = &graph.nodes.get(&id)?.inputs;
+            let mut inputs: Vec<PlanInput> = graph_inputs.iter().map(|&input| PlanInput::Node(input)).collect();
+            let main = match position.get(&id) {
+                Some(0) => Some((first_input, PlanInput::Outside)),
+                Some(&k) => Some((Some(stages[k - 1]), PlanInput::Node(stages[k - 1]))),
+                None => None,
+            };
+            if let Some((in_graph, reads)) = main {
+                match in_graph.and_then(|input| graph_inputs.iter().position(|&i| i == input)) {
+                    Some(at) => inputs[at] = reads,
+                    None => inputs.push(reads),
+                }
+            }
+            Some(inputs)
+        };
+        let mut inputs = HashMap::new();
+        let mut order = Vec::new();
+        // Depth first, a node is placed once every node that feeds it is.
+        let mut stack = vec![(last, false)];
+        while let Some((id, inputs_placed)) = stack.pop() {
+            if inputs_placed {
+                order.push(id);
+                continue;
+            }
+            if inputs.contains_key(&id) {
+                continue;
+            }
+            let reads = inputs_of(id)?;
+            stack.push((id, true));
+            for input in reads.iter().rev() {
+                if let PlanInput::Node(from) = input {
+                    if !inputs.contains_key(from) {
+                        stack.push((*from, false));
+                    }
+                }
+            }
+            inputs.insert(id, reads);
+        }
+        Some(Self { first, order, inputs })
+    }
+
+    /// Whether each stage reads only the stage before it, and the first only
+    /// the audio the copy receives.
+    fn is_series(&self, stages: &[NodeId]) -> bool {
+        self.order.len() == stages.len()
+            && stages.iter().enumerate().all(|(k, id)| {
+                let expected = if k == 0 { PlanInput::Outside } else { PlanInput::Node(stages[k - 1]) };
+                self.inputs[id] == [expected]
+            })
+    }
+}
+
 /// Where a copied node reads one of its inputs.
 enum CopiedInput {
-    /// The output of an earlier node of the copy.
-    Node(usize),
-    /// The input the copy receives, which the chain's first stage reads.
+    /// The output of an earlier node of the copy. `edge` is the buffer of a
+    /// mono signal that meets a stereo one there (see
+    /// [`CopiedGraph::mono_in_stereo`]).
+    Node { from: usize, edge: Option<usize> },
+    /// The audio the copy receives, which the chain's first stage reads.
     Outside,
 }
 
@@ -1733,19 +1795,47 @@ struct CopiedNode {
 /// A chain with stages that have several inputs, copied out of the graph as
 /// the graph it is. Each node runs once per block, in an order where the
 /// nodes that feed it run first, and receives its inputs in the order the
-/// graph gives them. The output is the last node's output.
+/// graph gives them. The chain's first stage receives the audio the copy is
+/// given. The output is the last node's output.
 pub struct CopiedGraph {
     nodes: Vec<CopiedNode>,
     /// The node of the chain's first stage.
     head: usize,
     /// One output buffer per node. `prepare` sizes them.
     buffers: Vec<Vec<f32>>,
+    /// Whether each node's output is stereo: the node is a stereo source,
+    /// or a stereo signal reaches it.
+    stereo: Vec<bool>,
+    /// One buffer per input where a mono signal meets a stereo one.
+    edge_buffers: Vec<Vec<f32>>,
+    /// The left and right gain of a mono signal that meets a stereo one,
+    /// set by a synth voice that runs the copy in stereo. A mono voice
+    /// places its signal with the constant-power pan law, and a stereo voice
+    /// only with a balance, so these gains keep a mono signal at the level
+    /// and place it has on a mono voice. `None` outside a stereo voice.
+    mono_in_stereo: Option<(f32, f32)>,
 }
 
 impl CopiedGraph {
-    fn new(nodes: Vec<CopiedNode>, head: usize) -> Self {
+    fn new(mut nodes: Vec<CopiedNode>, head: usize) -> Self {
+        let mut stereo = Vec::with_capacity(nodes.len());
+        for node in &nodes {
+            let from_stereo = node.inputs.iter().any(|input| matches!(input, CopiedInput::Node { from, .. } if stereo[*from]));
+            stereo.push(node.processor.is_stereo_source() || from_stereo);
+        }
+        let mut edges = 0;
+        for (i, node) in nodes.iter_mut().enumerate() {
+            for input in &mut node.inputs {
+                if let CopiedInput::Node { from, edge } = input {
+                    *edge = (stereo[i] && !stereo[*from]).then(|| {
+                        edges += 1;
+                        edges - 1
+                    });
+                }
+            }
+        }
         let buffers = nodes.iter().map(|_| Vec::new()).collect();
-        Self { nodes, head, buffers }
+        Self { nodes, head, buffers, stereo, edge_buffers: vec![Vec::new(); edges], mono_in_stereo: None }
     }
 
     /// How many nodes the copy runs.
@@ -1757,44 +1847,62 @@ impl CopiedGraph {
 impl Processor for CopiedGraph {
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
         let len = output.len();
-        for buffer in &mut self.buffers {
+        for buffer in self.buffers.iter_mut().chain(self.edge_buffers.iter_mut()) {
             if buffer.len() < len {
                 buffer.resize(len, 0.0);
             }
         }
         let outside = inputs.last().copied();
-        for i in 0..self.nodes.len() {
-            let (done, rest) = self.buffers.split_at_mut(i);
+        let gains = self.mono_in_stereo.filter(|_| ctx.channels == 2);
+        let Self { nodes, buffers, edge_buffers, .. } = self;
+        for (i, node) in nodes.iter_mut().enumerate() {
+            let (done, rest) = buffers.split_at_mut(i);
+            if let Some((left, right)) = gains {
+                for input in &node.inputs {
+                    if let CopiedInput::Node { from, edge: Some(edge) } = input {
+                        let scaled = &mut edge_buffers[*edge][..len];
+                        for (frame, source) in scaled.chunks_exact_mut(2).zip(done[*from][..len].chunks_exact(2)) {
+                            frame[0] = source[0] * left;
+                            frame[1] = source[1] * right;
+                        }
+                    }
+                }
+            }
             let mut all: [&[f32]; MAX_NODE_INPUTS] = [&[]; MAX_NODE_INPUTS];
             let mut count = 0;
-            for input in &self.nodes[i].inputs {
-                let slice = match input {
-                    CopiedInput::Node(j) => &done[*j][..len],
+            for input in &node.inputs {
+                all[count] = match input {
+                    CopiedInput::Node { edge: Some(edge), .. } if gains.is_some() => &edge_buffers[*edge][..len],
+                    CopiedInput::Node { from, .. } => &done[*from][..len],
                     CopiedInput::Outside => match outside {
                         Some(slice) => slice,
                         None => continue,
                     },
                 };
-                all[count] = slice;
                 count += 1;
             }
-            self.nodes[i].processor.process(ctx, &all[..count], &mut rest[0][..len]);
+            node.processor.process(ctx, &all[..count], &mut rest[0][..len]);
         }
-        match self.buffers.last() {
+        match buffers.last() {
             Some(last) => output.copy_from_slice(&last[..len]),
             None => output.fill(0.0),
         }
     }
 
     /// `freq` tunes the chain's first stage, the one a synth voice tunes to
-    /// the note. Every other parameter reaches every node.
+    /// the note. `mono_in_stereo_left` and `mono_in_stereo_right` set the
+    /// gains of [`CopiedGraph::mono_in_stereo`]. Every other parameter
+    /// reaches every node.
     fn set_param(&mut self, name: &str, value: f32) {
-        if matches!(name, "freq" | "frequency") {
-            self.nodes[self.head].processor.set_param(name, value);
-            return;
-        }
-        for node in &mut self.nodes {
-            node.processor.set_param(name, value);
+        match name {
+            "freq" | "frequency" => self.nodes[self.head].processor.set_param(name, value),
+            "mono_in_stereo_left" => self.mono_in_stereo = Some((value, self.mono_in_stereo.map_or(value, |g| g.1))),
+            "mono_in_stereo_right" => self.mono_in_stereo = Some((self.mono_in_stereo.map_or(value, |g| g.0), value)),
+            _ => {
+                for node in &mut self.nodes {
+                    node.processor.set_param(name, value);
+                }
+            }
         }
     }
 
@@ -1804,19 +1912,19 @@ impl Processor for CopiedGraph {
         }
     }
 
-    /// Restart every source of the copy, the nodes that take no input, as a
-    /// voice restarts the first stage of a chain of separate stages. The
-    /// other stages keep their state.
+    /// Restart every source of the copy, the nodes that read no other node,
+    /// as a voice restarts the first stage of a chain of separate stages.
+    /// The other stages keep their state.
     fn restart(&mut self) {
         for node in &mut self.nodes {
-            if node.inputs.is_empty() {
+            if !node.inputs.iter().any(|input| matches!(input, CopiedInput::Node { .. })) {
                 node.processor.restart();
             }
         }
     }
 
     fn prepare(&mut self, sample_rate: f64, max_frames: usize) {
-        for buffer in &mut self.buffers {
+        for buffer in self.buffers.iter_mut().chain(self.edge_buffers.iter_mut()) {
             if buffer.len() < 2 * max_frames {
                 buffer.resize(2 * max_frames, 0.0);
             }
@@ -1826,9 +1934,9 @@ impl Processor for CopiedGraph {
         }
     }
 
-    /// A copy with a stereo source anywhere runs in stereo.
+    /// The copy is stereo when a stereo signal reaches its output.
     fn is_stereo_source(&self) -> bool {
-        self.nodes.iter().any(|node| node.processor.is_stereo_source())
+        self.stereo.last().copied().unwrap_or(false)
     }
 
     fn holds_sound(&self) -> bool {
@@ -1843,8 +1951,23 @@ impl Processor for CopiedGraph {
         self.nodes.iter().any(|node| node.processor.follows_envelope())
     }
 
+    /// The delay of the slowest path from an input to the output. The copy
+    /// does not delay faster paths to match.
     fn latency(&self, sample_rate: f64) -> usize {
-        self.nodes.iter().map(|node| node.processor.latency(sample_rate)).max().unwrap_or(0)
+        let mut delays: Vec<usize> = Vec::with_capacity(self.nodes.len());
+        for node in &self.nodes {
+            let before = node
+                .inputs
+                .iter()
+                .filter_map(|input| match input {
+                    CopiedInput::Node { from, .. } => Some(delays[*from]),
+                    CopiedInput::Outside => None,
+                })
+                .max()
+                .unwrap_or(0);
+            delays.push(before + node.processor.latency(sample_rate));
+        }
+        delays.last().copied().unwrap_or(0)
     }
 
     fn debug_name(&self) -> &'static str {
@@ -1866,7 +1989,7 @@ impl Processor for CopiedGraph {
                         .inputs
                         .iter()
                         .map(|input| match input {
-                            CopiedInput::Node(j) => CopiedInput::Node(*j),
+                            CopiedInput::Node { from, .. } => CopiedInput::Node { from: *from, edge: None },
                             CopiedInput::Outside => CopiedInput::Outside,
                         })
                         .collect(),
@@ -2207,6 +2330,61 @@ mod tests {
         fn clone_processor(&self) -> Option<Box<dyn Processor>> {
             self.copies.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             Some(Box::new(CountingRamp { copies: self.copies.clone(), runs: self.runs.clone(), value: 0.0 }))
+        }
+    }
+
+    /// Run `copy` on an impulse and return where its output starts.
+    fn first_output(copy: &mut dyn Processor, rate: f64) -> Option<usize> {
+        let mut pool = BufferPool::new(2048, 0);
+        let ctx = ProcessContext {
+            sample_rate: rate,
+            block_size: 2048,
+            channels: 1,
+            buffers: &mut pool,
+            time_samples: 0,
+            tempo: 120.0,
+            time_sig: (4, 4),
+            mod_sources: None,
+        };
+        copy.prepare(rate, 2048);
+        let mut impulse = vec![0.0f32; 2048];
+        impulse[0] = 0.1;
+        let mut output = vec![0.0f32; 2048];
+        copy.process(&ctx, &[&impulse], &mut output);
+        output.iter().position(|x| x.abs() > 1e-10)
+    }
+
+    #[test]
+    fn a_copied_graph_reports_the_latency_of_its_slowest_path() {
+        use crate::stdlib::{Limiter, Lpf};
+        for rate in [44100.0, 48000.0] {
+            let one = Limiter::latency_samples(rate);
+            // A modulated filter, then two limiters in a row.
+            let mut graph = SignalGraph::new(rate, 2048, 1);
+            let modulation = graph.add_node(Box::new(Constant::new(0.0)));
+            let filter = graph.add_node(Box::new(Lpf::new(15000.0, 0.0).with_mod_depth(100.0)));
+            let first = graph.add_node(Box::new(Limiter::new(0.0, 0.05)));
+            let second = graph.add_node(Box::new(Limiter::new(0.0, 0.05)));
+            graph.connect(modulation, filter);
+            graph.connect(filter, first);
+            graph.connect(first, second);
+            let mut copies = graph.clone_stages(&[filter, first, second], None).expect("the chain can be copied");
+            assert_eq!(copies.len(), 1, "a chain with a modulated stage is copied as one graph");
+            assert_eq!(copies[0].latency(rate), 2 * one, "at {rate} Hz the copy delays by both limiters");
+            assert_eq!(first_output(copies[0].as_mut(), rate), Some(2 * one), "at {rate} Hz the output starts where the latency says");
+
+            // Two parallel paths, one through a limiter: the slowest decides.
+            let mut graph = SignalGraph::new(rate, 2048, 1);
+            let head = graph.add_node(Box::new(PassThrough));
+            let slow = graph.add_node(Box::new(Limiter::new(0.0, 0.05)));
+            let fast = graph.add_node(Box::new(PassThrough));
+            let merge = graph.add_node(Box::new(crate::stdlib::Mixer::new()));
+            graph.connect(head, slow);
+            graph.connect(head, fast);
+            graph.connect(slow, merge);
+            graph.connect(fast, merge);
+            let copies = graph.clone_stages(&[head, fast, merge], None).expect("the chain can be copied");
+            assert_eq!(copies[0].latency(rate), one, "at {rate} Hz the slower of two parallel paths decides");
         }
     }
 

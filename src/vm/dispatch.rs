@@ -1364,26 +1364,35 @@ impl VM {
         let name = self.stage_name(head);
         Err(RuntimeError::new(if head == tail {
             format!(
-                "An arrow leads into `{name}`, which makes its own sound and takes no input, so the chain before it                  would be lost. Start the chain with `{name}`, or mix two sounds with `+`."
+                "An arrow leads into `{name}`, which makes its own sound and takes no input, so the chain before it \
+                 would be lost. Start the chain with `{name}`, or mix two sounds with `+`."
             )
         } else {
             format!(
-                "An arrow leads into a chain that already starts with `{name}`, so nothing could reach its stages.                  A chain can be used once. Build a new chain for each use, for example with a function that returns it."
+                "An arrow leads into a chain that already starts with `{name}`, so nothing could reach its stages. \
+                 A chain can be used once. Build a new chain for each use, for example with a function that returns it."
             )
         }))
     }
 
     /// The stages of the chain whose last stage is `tail`, first to last.
+    /// An arrow into the chain must be able to reach its first stage.
     fn chain_stages(&self, tail: u32) -> Result<Vec<u32>, RuntimeError> {
-        let head = self.chain_head(tail)?;
+        self.chain_head(tail)?;
+        Ok(self.arrow_chain(tail))
+    }
+
+    /// The stages the arrows that built the chain ending at `tail` connect,
+    /// first to last.
+    fn arrow_chain(&self, tail: u32) -> Vec<u32> {
         let mut stages = vec![tail];
         let mut at = tail;
-        while at != head {
-            at = self.chain_inputs[&at];
+        while let Some(&before) = self.chain_inputs.get(&at) {
+            at = before;
             stages.push(at);
         }
         stages.reverse();
-        Ok(stages)
+        stages
     }
 
     /// Connect `from` into the first stage of the chain that ends at `to`,
@@ -1413,6 +1422,26 @@ impl VM {
         Ok(())
     }
 
+    /// The stages of the chain that ends at `tail`, in the order the arrows
+    /// that built it connect them. No arrow leads into the first stage, so a
+    /// copy of the stages gives it the audio the copy receives. Its graph
+    /// inputs, such as the modulation of `lpf_mod`, are part of the chain.
+    fn arrow_stages(&self, tail: u32) -> Vec<crate::audio::NodeId> {
+        self.arrow_chain(tail).into_iter().map(crate::audio::NodeId).collect()
+    }
+
+    /// The graph input of `stage` that an arrow connected, if any.
+    fn arrow_input(&self, stage: crate::audio::NodeId) -> Option<crate::audio::NodeId> {
+        self.chain_inputs.get(&stage.0).map(|&id| crate::audio::NodeId(id))
+    }
+
+    /// Copy the effects after a sample, as stages that each read the one
+    /// before them.
+    fn clone_sample_inserts(&self, inserts: &[crate::audio::NodeId]) -> Option<Vec<Box<dyn crate::audio::Processor>>> {
+        let first_input = inserts.first().and_then(|&first| self.arrow_input(first));
+        self.audio.as_ref()?.graph.clone_stages(inserts, first_input)
+    }
+
     /// Check that the effect chain `chain` of a track, a bus or the master
     /// starts with a stage that takes the incoming audio. A source there,
     /// such as an oscillator, would replace the audio with its own sound.
@@ -1430,10 +1459,21 @@ impl VM {
     }
 
     /// Check that copying `chain` copies every stage that feeds `tail`.
-    fn check_whole_chain(&self, tail: crate::audio::NodeId, chain: &[crate::audio::NodeId], what: &str) -> Result<(), RuntimeError> {
+    fn check_whole_chain(
+        &self,
+        tail: crate::audio::NodeId,
+        chain: &[crate::audio::NodeId],
+        first_input: Option<crate::audio::NodeId>,
+        what: &str,
+    ) -> Result<(), RuntimeError> {
         let Some(audio) = self.audio.as_ref() else { return Ok(()) };
-        let upstream = audio.graph.upstream_of(tail);
-        let copied = audio.graph.nodes_cloned_for(chain);
+        let mut upstream = audio.graph.upstream_of(tail);
+        if let Some(input) = first_input {
+            for id in audio.graph.upstream_of(input) {
+                upstream.remove(&id);
+            }
+        }
+        let copied = audio.graph.nodes_copied(chain, first_input);
         let mut left_out: Vec<String> = upstream.difference(&copied).map(|id| self.stage_name(id.0)).collect();
         if left_out.is_empty() {
             return Ok(());
@@ -4859,11 +4899,11 @@ impl VM {
         if let Some(effects) = &track.effects {
             if let Value::Signal(signal_id) = effects {
                 let tail = crate::audio::NodeId(signal_id.0);
-                let chain = self.audio.as_ref().unwrap().graph.extract_chain(tail);
+                let chain = self.arrow_stages(tail.0);
                 let what = format!("The effects of track `{}`", track.name.as_deref().unwrap_or("?"));
                 self.check_effects_take_input(&chain, &what)?;
-                self.check_whole_chain(tail, &chain, &what)?;
-                track_effect_processors = self.audio.as_ref().unwrap().graph.clone_chain_processors(&chain).ok_or_else(|| {
+                self.check_whole_chain(tail, &chain, None, &what)?;
+                track_effect_processors = self.audio.as_ref().unwrap().graph.clone_stages(&chain, None).ok_or_else(|| {
                     RuntimeError::new(format!("{what} include an effect that cannot be copied onto the track."))
                 })?;
             }
@@ -5125,9 +5165,11 @@ impl VM {
             };
             let mut template: Vec<Box<dyn crate::audio::Processor>> =
                 vec![Box::new(crate::stdlib::OneShotSampler::new(data))];
-            template.extend(audio.graph.clone_chain_processors(&inserts[..split]).ok_or_else(cannot_copy)?);
-            if split < inserts.len() {
-                let effects = audio.graph.clone_chain_processors(&inserts[split..]).ok_or_else(cannot_copy)?;
+            let per_note = if split > 0 { self.clone_sample_inserts(&inserts[..split]).ok_or_else(cannot_copy)? } else { Vec::new() };
+            template.extend(per_note);
+            let summed = if split < inserts.len() { Some(self.clone_sample_inserts(&inserts[split..]).ok_or_else(cannot_copy)?) } else { None };
+            let audio = self.audio.as_mut().unwrap();
+            if let Some(effects) = summed {
                 audio.prepend_track_effects(track_id, effects);
             }
             if let Some(pool) =
@@ -5165,20 +5207,24 @@ impl VM {
         }
 
         let chain = audio.graph.extract_chain(output_node);
-        self.check_whole_chain(output_node, &chain, &format!("Synth `{synth_name}`"))?;
+        let first_input = audio.graph.node_inputs(chain[0]).and_then(|inputs| inputs.last().copied());
+        self.check_whole_chain(output_node, &chain, first_input, &format!("Synth `{synth_name}`"))?;
 
         // A drum followed by effects (`kick() -> reverb(0.5)`): the drum plays
         // each hit, and every stage after it runs once on the track, so a
         // reverb or a delay rings out after the hit.
-        if let Some(drum) = chain.first().and_then(|head| self.drum_chain_heads.get(&head.0)).cloned() {
-            if chain.iter().any(|id| self.amp_envelope_stages.contains_key(&id.0)) {
+        // The arrows give the chain's first stage, which another input of
+        // that stage, such as the modulation of `lpf_mod`, does not hide.
+        let stages = self.arrow_stages(output_id.0);
+        if let Some(drum) = stages.first().and_then(|head| self.drum_chain_heads.get(&head.0)).cloned() {
+            if stages.iter().any(|id| self.amp_envelope_stages.contains_key(&id.0)) {
                 return Err(RuntimeError::new(format!(
                     "Synth `{synth_name}` has an adsr stage after its drum. A drum has its own envelope. Remove the adsr stage."
                 )));
             }
-            self.check_summed_part(&synth_name, &chain)?;
+            self.check_summed_part(&synth_name, &stages)?;
             let audio = self.audio.as_mut().unwrap();
-            let Some(effects) = audio.graph.clone_chain_processors(&chain) else {
+            let Some(effects) = audio.graph.clone_stages(&stages, None) else {
                 return Err(RuntimeError::new(format!(
                     "Synth `{synth_name}` has an effect after its drum that cannot run on the track."
                 )));
@@ -6915,19 +6961,19 @@ impl VM {
                         Value::Sample(s) if !s.strip.is_identity() => Some(s.strip.clone()),
                         _ => None,
                     };
+                    // The clip runs its own copy of the effects after it.
+                    let inserts: Vec<Box<dyn crate::audio::graph::Processor>> = match &strip {
+                        Some(spec) if self.audio.is_some() && !spec.inserts.is_empty() => {
+                            let stages: Vec<_> = spec.inserts.iter().map(|sig| crate::audio::NodeId(sig.0)).collect();
+                            self.clone_sample_inserts(&stages).ok_or_else(|| {
+                                RuntimeError::new("The effects after a clip include one that cannot be copied onto the clip.")
+                            })?
+                        }
+                        _ => Vec::new(),
+                    };
                     if let Some(audio) = &mut self.audio {
                         match (sample, route_bus, strip) {
                             (Some(sample), Some(bus_name), Some(spec)) => {
-                                let inserts: Vec<Box<dyn crate::audio::graph::Processor>> = spec
-                                    .inserts
-                                    .iter()
-                                    .filter_map(|sig| {
-                                        audio
-                                            .graph
-                                            .get_node(crate::audio::NodeId(sig.0))
-                                            .and_then(|node| node.processor.clone_processor())
-                                    })
-                                    .collect();
                                 audio.schedule_oneshot_with_strip_to_bus(
                                     sample,
                                     beat,
@@ -6941,18 +6987,6 @@ impl VM {
                                 audio.schedule_oneshot_to_bus(sample, beat, bus_name);
                             }
                             (Some(sample), None, Some(spec)) => {
-                                // Clone the referenced insert processors out of the
-                                // graph into an owned chain the one-shot can run.
-                                let inserts: Vec<Box<dyn crate::audio::graph::Processor>> = spec
-                                    .inserts
-                                    .iter()
-                                    .filter_map(|sig| {
-                                        audio
-                                            .graph
-                                            .get_node(crate::audio::NodeId(sig.0))
-                                            .and_then(|n| n.processor.clone_processor())
-                                    })
-                                    .collect();
                                 audio.schedule_oneshot_with_strip(
                                     sample,
                                     beat,
@@ -7019,8 +7053,7 @@ impl VM {
                             )));
                         }
                     };
-                    let audio = self.audio.as_mut()
-                        .ok_or_else(|| RuntimeError::new("no audio engine"))?;
+                    self.audio.as_ref().ok_or_else(|| RuntimeError::new("no audio engine"))?;
                     use crate::audio::graph::NodeId;
                     let tail_id = NodeId(effect_sig.0);
                     // The bus runs its chain as one stereo node fed by both of
@@ -7028,12 +7061,12 @@ impl VM {
                     // only its template, so they leave the graph. A chain with
                     // an effect that cannot be copied runs in place on the left
                     // sum, and the right sum passes dry.
-                    let chain = audio.graph.extract_chain(tail_id);
+                    let chain = self.arrow_stages(tail_id.0);
                     let what = format!("The effects of bus `{}`", bus_val.name);
                     self.check_effects_take_input(&chain, &what)?;
-                    self.check_whole_chain(tail_id, &chain, &what)?;
+                    self.check_whole_chain(tail_id, &chain, None, &what)?;
                     let audio = self.audio.as_mut().unwrap();
-                    let wired = match audio.graph.clone_chain_processors(&chain) {
+                    let wired = match audio.graph.clone_stages(&chain, None) {
                         Some(processors) => {
                             let wired = audio.graph.set_bus_effects_stereo(&bus_val.name, processors);
                             if wired {
@@ -7196,20 +7229,15 @@ impl VM {
                             )));
                         }
                     };
-                    let audio = self
-                        .audio
-                        .as_mut()
-                        .ok_or_else(|| RuntimeError::new("no audio engine"))?;
+                    self.audio.as_ref().ok_or_else(|| RuntimeError::new("no audio engine"))?;
                     use crate::audio::NodeId;
-                    // extract_chain walks backward from tail (e.g. limit_node)
-                    // through the Arrow-connected FX chain to its head (e.g. eq).
-                    // Because no source was wired into the head, the walk stops
-                    // naturally there — the chain is exactly the user's FX list.
-                    let chain = audio.graph.extract_chain(NodeId(tail_signal.0));
+                    // The arrows that built the chain give its stages, from
+                    // its head (e.g. eq) to its tail (e.g. limit_node).
+                    let chain = self.arrow_stages(tail_signal.0);
                     self.check_effects_take_input(&chain, "The effects of the master")?;
-                    self.check_whole_chain(NodeId(tail_signal.0), &chain, "The master chain")?;
+                    self.check_whole_chain(NodeId(tail_signal.0), &chain, None, "The master chain")?;
                     let audio = self.audio.as_mut().unwrap();
-                    let processors = audio.graph.clone_chain_processors(&chain).ok_or_else(|| {
+                    let processors = audio.graph.clone_stages(&chain, None).ok_or_else(|| {
                         RuntimeError::new("The master chain includes an effect that cannot be copied onto the master.")
                     })?;
                     audio.set_master_effects(processors);

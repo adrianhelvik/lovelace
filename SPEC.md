@@ -1062,7 +1062,13 @@ inputs runs once: with `let s = saw(@pitch)`, the stage `mix(s, s -> lpf(800))`
 runs one saw. In the per-note part, every source restarts with each note, as the
 chain's own first stage does. A modulation source there starts at the same
 phase on every note. The notes run in stereo when any source in the per-note
-part is stereo, such as a spread `supersaw` in either input of a `mix`.
+part is stereo, such as a spread `supersaw` in either input of a `mix`. A mono
+source beside it keeps the level and the pan it has in a mono synth.
+
+A modulated stage can start the effects of a track, a bus, the master, a
+clip, or the stages after a drum or a sample: in `track t { S plays p ->
+lpf_mod(600, sine(3hz), 400) }` the filter processes the track and the sine
+moves it.
 
 A binding that is also read as a value, for example as an argument of another
 call, keeps one instance. It can be a stage once. Using it as a stage more

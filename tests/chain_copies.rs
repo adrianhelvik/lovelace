@@ -1,0 +1,148 @@
+//! Every place the engine copies a chain out of the graph: the notes of a
+//! synth, its summed part, a track, a bus, the master, a clip's effects, a
+//! modulation source, an FM modulator, a drum and a sample synth.
+//!
+//! In each place, a chain with a stage that has several inputs must sound
+//! like the same chain without it. The stage used is `NEUTRAL`, a mix of two
+//! silent sources that the chain's audio arrives into last, so it passes
+//! that audio on unchanged. It turns the chain into one copied graph while
+//! the stage-by-stage copy of the chain without it is the reference. Each
+//! case renders at two sample rates, in stereo, with notes of different
+//! velocity, pan and pitch, so a copy that drops its input, a per-note value
+//! or its state, reports the wrong latency or tail, or is not prepared for
+//! the sample rate sounds different.
+
+use lovelace::{render_to_samples_with_base, RenderConfig};
+
+const NEUTRAL: &str = "mix(sine(1hz) -> amp(0), sine(2hz) -> amp(0))";
+const ENVELOPE: &str = "adsr(0.005, 0.05, 0.7, 0.05)";
+const PATTERN: &str = "C4:8(velocity: 0.3, pan: -0.5) >> E4:8(velocity: 1.0) >> G3:8(pan: 0.7) >> [C4 E4 G4]:8 >> C5:4(velocity: 0.6)";
+
+/// A one-second mono WAV of a bright 220 Hz saw in a new folder.
+fn sample_folder() -> std::path::PathBuf {
+    static FOLDER: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    FOLDER
+        .get_or_init(|| {
+            let dir = std::env::temp_dir().join(format!("lovelace-chain-copies-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let samples: Vec<f32> =
+                (0..44100).map(|i| (0.5 * (2.0 * (i as f64 * 220.0 / 44100.0).fract() - 1.0)) as f32).collect();
+            lovelace::write_wav(&dir.join("tone.wav"), &samples, 44100, 1).unwrap();
+            dir
+        })
+        .clone()
+}
+
+fn render(source: &str, sample_rate: f64) -> Vec<f32> {
+    let config = RenderConfig { sample_rate, duration_seconds: 2.0, channels: 2, rng_seed: Some(5) };
+    render_to_samples_with_base(source, &sample_folder(), &config).unwrap_or_else(|e| panic!("the program must build: {e}\n{source}"))
+}
+
+/// `template` with `{n}` replaced by `-> NEUTRAL` must sound like it with
+/// `{n}` removed, and both must make sound.
+fn assert_neutral(name: &str, template: &str) {
+    let with = template.replace("{n}", &format!("-> {NEUTRAL}"));
+    let without = template.replace("{n}", "");
+    for sample_rate in [44100.0, 48000.0] {
+        let expected = render(&without, sample_rate);
+        let got = render(&with, sample_rate);
+        assert!(expected.iter().any(|s| s.abs() > 0.005), "{name}: the reference must sound\n{without}");
+        assert_eq!(got.len(), expected.len(), "{name} at {sample_rate} Hz: both renders must last as long\n{with}");
+        let difference = got.iter().zip(&expected).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+        assert!(difference < 1e-5, "{name} at {sample_rate} Hz: the copy must sound like the chain without the mix, difference {difference}\n{with}");
+    }
+}
+
+/// A song whose track `t` plays `synth`, with `routing` after the track.
+fn song(synth: &str, track: &str, routing: &str) -> String {
+    format!(
+        "synth S = {synth}\npattern p {{ {PATTERN} }}\ntrack t {{ S plays p{track} }}\n{routing}\nsection m {{ t }}\nsong s {{ section m {{ t }} }}\nplay(s)"
+    )
+}
+
+#[test]
+fn the_notes_of_a_synth() {
+    let cases = [
+        ("velocity and pitch", format!("saw(@pitch * 1.5) -> lpf(500 + @velocity * 4000) {{n}} -> {ENVELOPE}")),
+        ("first stage restarted after tuning", format!("pluck(@pitch) {{n}} -> {ENVELOPE}")),
+        ("stereo source", format!("supersaw(@pitch, 7, 25, 0.8) {{n}} -> {ENVELOPE}")),
+        ("envelope follower", format!("saw(@pitch) -> lpf_env(400, 3000) {{n}} -> {ENVELOPE}")),
+        ("key tracking", format!("saw(@pitch) {{n}} -> lpf(800, 0.3, 1.0) -> {ENVELOPE}")),
+    ];
+    for (name, synth) in cases {
+        assert_neutral(name, &song(&synth, "", ""));
+    }
+}
+
+#[test]
+fn the_summed_part_of_a_synth() {
+    assert_neutral("summed delay", &song(&format!("saw(@pitch) -> {ENVELOPE} {{n}} -> delay(0.2, 0.5, 0.5) {{n}}"), "", ""));
+    assert_neutral("summed limiter", &song(&format!("saw(@pitch) -> {ENVELOPE} -> limit(-6db) {{n}} -> limit(-6db)"), "", ""));
+}
+
+#[test]
+fn a_track_a_bus_and_the_master() {
+    let synth = format!("saw(@pitch) -> {ENVELOPE}");
+    // Two limiters in a row: the master's latency is their sum.
+    let effects = "amp(1) {n} -> delay(0.2, 0.5, 0.5) {n} -> limit(-3db) {n} -> limit(-3db) {n}";
+    assert_neutral("track", &song(&synth, &format!(" -> {effects}"), ""));
+    assert_neutral("bus", &song(&synth, "", &format!("bus b {{ inputs: [t]\n -> {effects} }}")));
+    assert_neutral("master", &song(&synth, "", &format!("master {{ mix [t: 0db]\n -> {effects} }}")));
+}
+
+#[test]
+fn a_clip() {
+    // A clip's effects follow `|>`, which reads like `->` here.
+    assert_neutral(
+        "clip",
+        "sample v = file(\"tone.wav\")\nsong s { section m { (v |> lpf(800) {n} |> delay(0.2, 0.5, 0.5) {n}) at beat(0) } }\nplay(s)",
+    );
+}
+
+#[test]
+fn a_modulation_source_and_an_fm_modulator() {
+    assert_neutral("lpf_mod", &song(&format!("saw(@pitch) -> lpf_mod(600, sine(3hz) {{n}}, 400, 0.3) -> {ENVELOPE}"), "", ""));
+    assert_neutral("fm", &song(&format!("fm(sine(@pitch), sine(@pitch * 2) {{n}}, 300) -> {ENVELOPE}"), "", ""));
+    assert_neutral("wavetable_mod", &song(&format!("wavetable_mod(@pitch, sine(2hz) {{n}}, 0.5) -> {ENVELOPE}"), "", ""));
+}
+
+#[test]
+fn a_drum_and_a_sample_synth() {
+    assert_neutral("drum", &song("kick() {n} -> delay(0.2, 0.5, 0.5) {n}", "", ""));
+    assert_neutral(
+        "sample synth",
+        &song(&format!("file(\"tone.wav\") -> lpf(900) {{n}} -> {ENVELOPE} {{n}} -> delay(0.2, 0.5, 0.5) {{n}}"), "", ""),
+    );
+}
+
+/// A modulated stage first in a chain whose audio comes from outside it:
+/// after a drum, after a sample, on a clip and on a track.
+#[test]
+fn a_modulated_stage_first_takes_the_audio_the_chain_is_given() {
+    let modulated = "lpf_mod(700, sine(3hz), 500, 0.3)";
+    for (name, with, plain) in [
+        ("drum", song(&format!("kick() -> {modulated}"), "", ""), song("kick()", "", "")),
+        (
+            "sample synth",
+            song(&format!("file(\"tone.wav\") -> {modulated} -> {ENVELOPE}"), "", ""),
+            song(&format!("file(\"tone.wav\") -> {ENVELOPE}"), "", ""),
+        ),
+        (
+            "clip",
+            format!("sample v = file(\"tone.wav\")\nsong s {{ section m {{ (v |> {modulated}) at beat(0) }} }}\nplay(s)"),
+            "sample v = file(\"tone.wav\")\nsong s { section m { v at beat(0) } }\nplay(s)".to_string(),
+        ),
+        (
+            "track",
+            song(&format!("saw(@pitch) -> {ENVELOPE}"), &format!(" -> {modulated}"), ""),
+            song(&format!("saw(@pitch) -> {ENVELOPE}"), "", ""),
+        ),
+    ] {
+        let got = render(&with, 44100.0);
+        let dry = render(&plain, 44100.0);
+        let peak = got.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+        let difference = got.iter().zip(&dry).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+        assert!(peak > 0.005, "{name}: the modulated filter must pass the audio on, peak {peak}");
+        assert!(difference > 0.005, "{name}: the modulated filter must change the audio, difference {difference}");
+    }
+}
