@@ -24,6 +24,19 @@ pub enum Waveform {
 }
 
 impl Waveform {
+    /// Every waveform, in the order of [`Waveform::index`].
+    pub const ALL: [Waveform; 4] = [Waveform::Saw, Waveform::Sine, Waveform::Square, Waveform::Triangle];
+
+    /// The place of this waveform in [`Waveform::ALL`].
+    pub fn index(self) -> usize {
+        match self {
+            Waveform::Saw => 0,
+            Waveform::Sine => 1,
+            Waveform::Square => 2,
+            Waveform::Triangle => 3,
+        }
+    }
+
     /// Create a polyBLEP oscillator processor for this waveform type.
     pub fn create_oscillator(self, freq: f64) -> Box<dyn Processor> {
         match self {
@@ -88,6 +101,10 @@ pub struct Voice {
     pub waveform: Waveform,
     /// PolyBLEP oscillator processor (replaces naive generate_sample).
     oscillator: Option<Box<dyn Processor>>,
+    /// One oscillator per waveform, made when the voice is made. A note takes
+    /// the oscillator of its waveform from here and puts it back when the
+    /// voice is freed, so starting a note never allocates.
+    spare_oscillators: [Option<Box<dyn Processor>>; 4],
     /// Track this voice belongs to (for per-track routing).
     pub track_id: Option<u32>,
     /// ADSR attack time in samples.
@@ -106,10 +123,15 @@ pub struct Voice {
     /// `drum_state` and ignores the oscillator, the ADSR and the gate.
     pub drum: Option<DrumModel>,
     drum_state: DrumState,
-    /// Whether the next block starts a new drum hit.
-    drum_pending: bool,
-    /// Where in the next block the drum hit starts, in samples.
-    pub drum_offset: usize,
+    /// Whether the note starts in the next block. A drum hit is triggered
+    /// then, because only then is the sample rate known.
+    start_pending: bool,
+    /// Where in the next block the note starts, in samples.
+    pub start_offset: usize,
+    /// Where in the next block the note is released, if it is.
+    release_at: Option<usize>,
+    /// Where in the next block the drum hit is choked, if it is.
+    choke_at: Option<usize>,
     /// Current signed pitch-bend offset in semitones.
     pitch_bend_semitones: f32,
     /// Envelope level captured at note_off time.
@@ -139,6 +161,7 @@ impl Voice {
             osc_buffer: vec![0.0; block_size],
             waveform: Waveform::default(),
             oscillator: None,
+            spare_oscillators: std::array::from_fn(|i| Some(Waveform::ALL[i].create_oscillator(440.0))),
             track_id: None,
             // Default ADSR: 10ms attack, 50ms decay, 0.7 sustain, 100ms release
             attack: (sample_rate * 0.01) as u64,
@@ -148,8 +171,10 @@ impl Voice {
             pitch_env: None,
             drum: None,
             drum_state: DrumState::with_seed(seed),
-            drum_pending: false,
-            drum_offset: 0,
+            start_pending: false,
+            start_offset: 0,
+            release_at: None,
+            choke_at: None,
             pitch_bend_semitones: 0.0,
             release_start_level: 0.0,
             note_expression: NoteExpression::default(),
@@ -175,23 +200,53 @@ impl Voice {
         self.release_time = 0;
         self.state = VoiceState::Playing;
         self.note_expression = expression;
+        self.start_pending = true;
+        self.release_at = None;
+        self.choke_at = None;
+        self.park_oscillator();
 
         if self.drum.is_some() {
-            // The hit starts in the next block, which knows the sample rate.
-            self.drum_pending = true;
-            self.oscillator = None;
             return;
         }
 
-        // Create a fresh polyBLEP oscillator at the note's frequency
+        // Take this waveform's oscillator and tune it to the note.
         let freq = 440.0
             * 2.0_f64.powf(
                 (pitch as f64 - 69.0 + self.expression_pitch_offset(0, 44100.0) as f64)
                     / 12.0,
             );
-        let mut osc = self.waveform.create_oscillator(freq);
+        let index = self.waveform.index();
+        let mut osc = self.spare_oscillators[index]
+            .take()
+            .unwrap_or_else(|| self.waveform.create_oscillator(freq));
+        osc.set_param("freq", freq as f32);
         osc.reset();
         self.oscillator = Some(osc);
+    }
+
+    /// Put the oscillator in use back with the spare oscillators.
+    fn park_oscillator(&mut self) {
+        if let Some(osc) = self.oscillator.take() {
+            for slot in &mut self.spare_oscillators {
+                if slot.is_none() {
+                    *slot = Some(osc);
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Release the voice `offset` samples into the next block.
+    pub fn note_off_at(&mut self, offset: usize) {
+        if self.start_pending && offset <= self.start_offset {
+            // The note ends before it starts in the same block: release it
+            // as soon as it starts.
+            self.release_at = Some(self.start_offset);
+        } else if offset == 0 && !self.start_pending {
+            self.note_off();
+        } else {
+            self.release_at = Some(offset);
+        }
     }
 
     /// Release the voice.
@@ -233,11 +288,14 @@ impl Voice {
         self.output.fill(0.0);
         self.osc_buffer.fill(0.0);
         self.waveform = Waveform::default();
-        self.oscillator = None;
+        self.park_oscillator();
         self.track_id = None;
         self.pitch_env = None;
         self.drum = None;
-        self.drum_pending = false;
+        self.start_pending = false;
+        self.start_offset = 0;
+        self.release_at = None;
+        self.choke_at = None;
         self.pitch_bend_semitones = 0.0;
         self.release_start_level = 0.0;
         self.note_expression = NoteExpression::default();
@@ -341,14 +399,60 @@ impl Voice {
             return;
         }
 
-        if let Some(model) = self.drum {
-            let mut start = 0;
-            if self.drum_pending {
-                self.drum_pending = false;
-                start = self.drum_offset.min(block_size);
-                self.output[..start].fill(0.0);
+        // The note may start, be released and be choked inside this block.
+        // Each part between two of these samples renders on its own.
+        let mut from = 0;
+        if self.start_pending {
+            self.start_pending = false;
+            from = self.start_offset.min(block_size);
+            self.output[..from].fill(0.0);
+            if let Some(model) = self.drum {
                 self.drum_state.trigger(model, self.velocity, sample_rate);
             }
+        }
+        loop {
+            let release = self.release_at.filter(|&at| at >= from && at < block_size);
+            let choke = self.choke_at.filter(|&at| at >= from && at < block_size);
+            let next = match (release, choke) {
+                (Some(a), Some(b)) => a.min(b),
+                (Some(a), None) => a,
+                (None, Some(b)) => b,
+                (None, None) => block_size,
+            };
+            self.render_range(from, next, sample_rate, buffers);
+            from = next;
+            if from >= block_size {
+                break;
+            }
+            if self.release_at == Some(from) {
+                self.release_at = None;
+                self.note_off();
+            }
+            if self.choke_at == Some(from) {
+                self.choke_at = None;
+                self.drum_state.choke();
+            }
+        }
+        self.release_at = None;
+        self.choke_at = None;
+
+        if self.drum.is_some() {
+            if !self.drum_state.is_active() {
+                self.state = VoiceState::Finished;
+            }
+        } else if self.gate < 0.5 && self.release_time > self.release {
+            self.state = VoiceState::Finished;
+        }
+    }
+
+    /// Render the samples `from..to` of the block into the output and move
+    /// the note's clocks forward by that many samples.
+    fn render_range(&mut self, from: usize, to: usize, sample_rate: f64, buffers: &mut BufferPool) {
+        if to <= from {
+            return;
+        }
+        let len = to - from;
+        if self.drum.is_some() {
             let expressive = self.pitch_bend_semitones != 0.0
                 || self.note_expression.bend.is_some()
                 || self.note_expression.vibrato.is_some()
@@ -358,30 +462,26 @@ impl Voice {
                 // tremolo scales every sample. The note's age counts from the
                 // start of the hit.
                 const STEP: usize = 16;
-                let mut i = start;
-                while i < block_size {
-                    let end = (i + STEP).min(block_size);
-                    let offset = (i - start) as u64;
-                    let semitones = self.expression_pitch_offset(offset, sample_rate);
+                let mut i = from;
+                while i < to {
+                    let end = (i + STEP).min(to);
+                    let semitones = self.expression_pitch_offset((i - from) as u64, sample_rate);
                     self.drum_state.set_pitch_ratio(2.0_f64.powf(semitones as f64 / 12.0));
                     self.drum_state.render(&mut self.output[i..end]);
                     for j in i..end {
-                        self.output[j] *= self.tremolo_gain((j - start) as u64, sample_rate);
+                        self.output[j] *= self.tremolo_gain((j - from) as u64, sample_rate);
                     }
                     i = end;
                 }
             } else {
-                self.drum_state.render(&mut self.output[start..block_size]);
+                self.drum_state.render(&mut self.output[from..to]);
             }
-            self.age += (block_size - start) as u64;
-            if !self.drum_state.is_active() {
-                self.state = VoiceState::Finished;
-            }
+            self.age += len as u64;
             return;
         }
 
-        // Combine the drum pitch envelope, global pitch bend, and note-local
-        // bend/vibrato at the audio block boundary.
+        // Combine the pitch envelope, the global pitch bend, and the
+        // note-local bend and vibrato at the start of the range.
         let expression_offset = self.expression_pitch_offset(0, sample_rate);
         let base_frequency = if let Some((start_hz, end_hz, decay_samples)) = self.pitch_env {
             // Exponential pitch sweep from start_hz to end_hz over decay_samples.
@@ -396,14 +496,9 @@ impl Voice {
         let freq = base_frequency * 2.0_f64.powf(expression_offset as f64 / 12.0);
         if let Some(osc) = &mut self.oscillator {
             osc.set_param("freq", freq as f32);
-        }
-
-        // Generate oscillator output using polyBLEP processor
-        if let Some(osc) = &mut self.oscillator {
-            // Use shared scratch buffers to avoid per-voice allocations.
             let ctx = ProcessContext {
                 sample_rate,
-                block_size,
+                block_size: len,
                 channels: 1,
                 buffers,
                 time_samples: 0,
@@ -411,37 +506,38 @@ impl Voice {
                 time_sig: (4, 4),
                 mod_sources: None,
             };
-            osc.process(&ctx, &[], &mut self.osc_buffer);
+            osc.process(&ctx, &[], &mut self.osc_buffer[from..to]);
         } else {
-            self.osc_buffer.fill(0.0);
+            self.osc_buffer[from..to].fill(0.0);
         }
 
         // Apply ADSR envelope, velocity, and headroom
-        for i in 0..block_size {
-            let env = self.calculate_envelope(i as u64)
-                * self.tremolo_gain(i as u64, sample_rate);
+        for i in from..to {
+            let at = (i - from) as u64;
+            let env = self.calculate_envelope(at) * self.tremolo_gain(at, sample_rate);
             self.output[i] = self.osc_buffer[i] * env * self.velocity as f32 * 0.3;
         }
 
-        // Update timing
-        self.age += block_size as u64;
+        self.age += len as u64;
         if self.gate < 0.5 {
-            self.release_time += block_size as u64;
-            if self.release_time > self.release {
-                self.state = VoiceState::Finished;
-            }
+            self.release_time += len as u64;
         }
     }
 
-    /// Fade out this voice's drum hit if it is in choke group `group`.
-    fn choke_drum(&mut self, group: u8) {
-        if self.drum.and_then(|d| d.choke_group()) == Some(group) {
-            if self.drum_pending {
-                self.drum_pending = false;
-                self.state = VoiceState::Finished;
-            } else {
-                self.drum_state.choke();
-            }
+    /// Fade out this voice's drum hit `at` samples into the next block if it
+    /// is in choke group `group`. A hit that would start at or after that
+    /// sample never sounds.
+    fn choke_drum_at(&mut self, group: u8, at: usize) {
+        if self.drum.and_then(|d| d.choke_group()) != Some(group) {
+            return;
+        }
+        if self.start_pending && self.start_offset >= at {
+            self.start_pending = false;
+            self.state = VoiceState::Finished;
+        } else if at == 0 && !self.start_pending {
+            self.drum_state.choke();
+        } else {
+            self.choke_at = Some(at);
         }
     }
 
@@ -638,6 +734,20 @@ impl VoiceManager {
         }
     }
 
+    /// Release a voice `offset` samples into the next block.
+    pub fn note_off_at(&mut self, voice_id: VoiceId, offset: usize) {
+        if let Some(&idx) = self.voice_index.get(&voice_id) {
+            self.voices[idx].note_off_at(offset);
+        }
+    }
+
+    /// Whether any voice is playing or releasing.
+    pub fn any_active(&self) -> bool {
+        self.voices
+            .iter()
+            .any(|voice| voice.state == VoiceState::Playing || voice.state == VoiceState::Releasing)
+    }
+
     /// Apply a signed semitone bend to active voices and retain it for notes
     /// triggered afterwards.
     pub fn pitch_bend(&mut self, semitones: f32) {
@@ -655,10 +765,16 @@ impl VoiceManager {
 
     /// Fade out the sounding drum hits of `track_id` in choke group `group`.
     pub fn choke(&mut self, track_id: u32, group: u8) {
+        self.choke_at(track_id, group, 0);
+    }
+
+    /// Fade out the drum hits of `track_id` in choke group `group`, `at`
+    /// samples into the next block.
+    pub fn choke_at(&mut self, track_id: u32, group: u8, at: usize) {
         for voice in &mut self.voices {
             let sounding = voice.state == VoiceState::Playing || voice.state == VoiceState::Releasing;
             if sounding && voice.track_id == Some(track_id) {
-                voice.choke_drum(group);
+                voice.choke_drum_at(group, at);
             }
         }
     }

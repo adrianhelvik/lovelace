@@ -41,6 +41,76 @@ impl ResolvedDrums {
     }
 }
 
+/// The nodes a duck reads for `value`: a signal's node, or the left and right
+/// outputs of a bus.
+fn duck_nodes(
+    audio: &crate::audio::AudioEngine,
+    value: &Value,
+    role: &str,
+) -> Result<Vec<crate::audio::NodeId>, RuntimeError> {
+    use crate::audio::NodeId;
+    match value {
+        Value::Signal(signal) => Ok(vec![NodeId(signal.0)]),
+        Value::Bus(bus) => Ok(match audio.graph.get_bus(&bus.name) {
+            Some(node) => vec![
+                node.effect_chain.unwrap_or(node.summing_node),
+                node.effect_chain_r.unwrap_or(node.summing_node_r),
+            ],
+            None => vec![NodeId(bus.node_id.0)],
+        }),
+        _ => Err(RuntimeError::new(format!(
+            "The {role} of a duck must be a signal or a bus. It got {}.",
+            value.type_name()
+        ))),
+    }
+}
+
+/// Build a duck of `target` by `trigger`. A target bus sends both of its
+/// sides through the duck, and the duck's two outputs become the bus's
+/// outputs. Returns the node that carries the ducked signal (the left side of
+/// a bus).
+fn build_duck(
+    audio: &mut crate::audio::AudioEngine,
+    trigger: &Value,
+    target: &Value,
+    amount_db: f64,
+    attack: f64,
+    release: f64,
+) -> Result<crate::audio::NodeId, RuntimeError> {
+    let triggers = duck_nodes(audio, trigger, "trigger")?;
+    let targets = duck_nodes(audio, target, "target")?;
+    let duck = audio.graph.create_ducker(&triggers, &targets, amount_db, attack, release);
+    if let Value::Bus(bus) = target {
+        if targets.len() == 2 {
+            let left = audio.graph.add_node(Box::new(crate::audio::graph::LaneTap::new(0)));
+            let right = audio.graph.add_node(Box::new(crate::audio::graph::LaneTap::new(1)));
+            audio.graph.connect(duck, left);
+            audio.graph.connect(duck, right);
+            if !audio.graph.set_bus_output_nodes(&bus.name, left, right) {
+                return Err(RuntimeError::new(format!("The duck target bus `{}` does not exist.", bus.name)));
+            }
+            return Ok(left);
+        }
+    }
+    Ok(duck)
+}
+
+/// How an error message refers to a drum value: `kick()`, `snare()` or a kit.
+fn drum_description(value: &Value) -> &'static str {
+    use crate::audio::DrumModel;
+    match value {
+        Value::DrumSynth { model } => match model {
+            DrumModel::Kick { .. } => "kick()",
+            DrumModel::Snare { .. } => "snare()",
+            DrumModel::Clap => "clap()",
+            DrumModel::Hat { .. } => "hat()",
+            DrumModel::Tom { .. } => "tom()",
+            DrumModel::Cymbal { .. } => "a cymbal",
+        },
+        _ => "a drum kit",
+    }
+}
+
 fn default_drum_kit() -> Rc<DrumKitVoices> {
     use crate::audio::{CymbalKind, DrumModel};
     let mut voices = [None; 128];
@@ -335,10 +405,10 @@ pub struct VM {
     /// In a synth chain without an `adsr` stage, the first of these starts the
     /// part that processes the sum of the notes.
     summed_effect_nodes: std::collections::HashSet<u32>,
-    /// The envelope of an `adsr(...)` stage placed after a sample, as in
-    /// `synth Vox = file("vox.wav") -> adsr(...)`. Read once the synth body
-    /// has run.
-    sample_amp_envelope: Option<(f64, f64, f32, f64)>,
+    /// The drum at the head of a chain of effects, keyed by the chain's first
+    /// effect node, as in `kick() -> reverb(0.5)`. A synth whose chain starts
+    /// with one of these plays the drum and runs the effects on the track.
+    drum_chain_heads: HashMap<u32, Value>,
 }
 
 impl VM {
@@ -364,7 +434,7 @@ impl VM {
             vocal_dry_run: false,
             amp_envelope_stages: HashMap::new(),
             summed_effect_nodes: std::collections::HashSet::new(),
-            sample_amp_envelope: None,
+            drum_chain_heads: HashMap::new(),
         };
         vm.register_natives();
         // Register `none` as a global constant so that user code can write
@@ -3784,8 +3854,6 @@ impl VM {
         // Usage: duck(trigger_signal, target_signal, amount_db)
         // Or: duck(trigger_signal, target_signal, amount_db, attack, release)
         self.define_native("duck", 5, |vm, args| {
-            use crate::audio::NodeId;
-
             let trigger = &args[0];
             let target = &args[1];
             let amount_db = match &args[2] {
@@ -3802,64 +3870,8 @@ impl VM {
                 .as_mut()
                 .ok_or_else(|| RuntimeError::new("no audio engine"))?;
 
-            let trigger_node = match trigger {
-                Value::Signal(signal) => Some(NodeId(signal.0)),
-                Value::Bus(bus) => audio
-                    .graph
-                    .get_bus_output(&bus.name)
-                    .or(Some(NodeId(bus.node_id.0))),
-                _ => None,
-            }.ok_or_else(|| {
-                RuntimeError::new(format!(
-                    "duck() requires Signal or Bus trigger, got {}",
-                    trigger.type_name()
-                ))
-            })?;
-            let (target_node, target_bus_name) = match target {
-                Value::Signal(signal) => (Some(NodeId(signal.0)), None),
-                Value::Bus(bus) => (
-                    audio
-                        .graph
-                        .get_bus_output(&bus.name)
-                        .or(Some(NodeId(bus.node_id.0))),
-                    Some(bus.name.clone()),
-                ),
-                _ => (None, None),
-            };
-            let target_node = target_node.ok_or_else(|| {
-                RuntimeError::new(format!(
-                    "duck() requires Signal or Bus target, got {}",
-                    target.type_name()
-                ))
-            })?;
-
-            let shared_env = target_bus_name.as_ref().map(|_| {
-                std::sync::Arc::new(std::sync::Mutex::new(Vec::new()))
-            });
-            let ducker_node = audio.graph.create_ducker(
-                trigger_node, target_node, amount_db, attack, release, shared_env.clone()
-            );
-
-            // If targeting a bus, route both of its outputs through the duck:
-            // the ducker on the left, and a slave that applies the same gain on
-            // the right.
-            if let Some(bus_name) = target_bus_name {
-                let env = shared_env.unwrap();
-                let right_input = audio.graph.get_bus(&bus_name)
-                    .map(|bus| bus.effect_chain_r.unwrap_or(bus.summing_node_r))
-                    .ok_or_else(|| RuntimeError::new(format!("bus not found: {}", bus_name)))?;
-                let slave = audio.graph.add_node(Box::new(crate::audio::ducker::DuckerSlave {
-                    envelope: env,
-                }));
-                audio.graph.connect(right_input, slave);
-                // Dependency only: keeps the L envelope producer ahead of the R slave.
-                audio.graph.connect(ducker_node, slave);
-                if !audio.graph.set_bus_output_nodes(&bus_name, ducker_node, slave) {
-                    return Err(RuntimeError::new(format!("bus not found: {}", bus_name)));
-                }
-            }
-
-            Ok(Value::Signal(SignalId(ducker_node.0)))
+            let duck = build_duck(audio, trigger, target, amount_db, attack, release)?;
+            Ok(Value::Signal(SignalId(duck.0)))
         });
 
         // Sample loading and playback
@@ -4888,7 +4900,6 @@ impl VM {
         // per-note affine value (`0 + 1*velocity`), so an expression like
         // `500 + @velocity*4000` reaches the consuming native as a `NoteParam`
         // and is wired into the voice's per-note `set_param("velocity")`.
-        self.sample_amp_envelope = None;
         let result = self
             .call_closure_sync(
                 closure,
@@ -4925,14 +4936,38 @@ impl VM {
         // Sample-bodied instrument (`synth Vox = file("vox.wav") -> adsr(...)`,
         // or a warped `stretch(file(...), 1.5)` / `pitch(file(...), -3)`): the
         // body evaluates to a Sample. Each note retriggers the buffer in a
-        // one-shot sampler voice, shaped by the voice ADSR and velocity.
+        // one-shot sampler voice, shaped by the voice ADSR and velocity. The
+        // stages after the sample follow the same rule as a synth chain: up
+        // to the adsr per note, after it on the sum of the notes.
         if let Value::Sample(sample) = &result {
+            let inserts: Vec<crate::audio::NodeId> =
+                sample.strip.inserts.iter().map(|id| crate::audio::NodeId(id.0)).collect();
+            let (amp_envelope, split) = match sample.strip.envelope {
+                Some((envelope, at)) => (Some(envelope), at.min(inserts.len())),
+                None => (
+                    None,
+                    inserts
+                        .iter()
+                        .position(|id| self.summed_effect_nodes.contains(&id.0))
+                        .unwrap_or(inserts.len()),
+                ),
+            };
             let data = sample.data.clone();
             let audio = self.audio.as_mut().unwrap();
             let block_size = audio.config.block_size;
             let sample_rate = audio.config.sample_rate;
-            let template: Vec<Box<dyn crate::audio::Processor>> =
+            let cannot_copy = || {
+                RuntimeError::new(format!(
+                    "Synth `{synth_name}` has an effect after its sample that cannot be copied for each note."
+                ))
+            };
+            let mut template: Vec<Box<dyn crate::audio::Processor>> =
                 vec![Box::new(crate::stdlib::OneShotSampler::new(data))];
+            template.extend(audio.graph.clone_chain_processors(&inserts[..split]).ok_or_else(cannot_copy)?);
+            if split < inserts.len() {
+                let effects = audio.graph.clone_chain_processors(&inserts[split..]).ok_or_else(cannot_copy)?;
+                audio.prepend_track_effects(track_id, effects);
+            }
             if let Some(pool) =
                 crate::audio::SynthVoicePool::new(&template, 8, block_size, sample_rate)
             {
@@ -4940,12 +4975,16 @@ impl VM {
             }
             return Ok(SynthSetup {
                 drums: None,
-                amp_envelope: self.sample_amp_envelope.take(),
+                amp_envelope,
             });
         }
 
         let Value::Signal(output_id) = result else {
-            return Ok(SynthSetup::default());
+            return Err(RuntimeError::new(format!(
+                "Synth `{synth_name}` does not make a sound. Its body gives a {}. \
+                 Start the body with a sound source such as saw(@pitch), kick() or file(\"take.wav\").",
+                result.type_name()
+            )));
         };
         let output_node = crate::audio::NodeId(output_id.0);
 
@@ -4964,6 +5003,30 @@ impl VM {
         }
 
         let chain = audio.graph.extract_chain(output_node);
+
+        // A drum followed by effects (`kick() -> reverb(0.5)`): the drum plays
+        // each hit, and every stage after it runs once on the track, so a
+        // reverb or a delay rings out after the hit.
+        if let Some(drum) = chain.first().and_then(|head| self.drum_chain_heads.get(&head.0)).cloned() {
+            if chain.iter().any(|id| self.amp_envelope_stages.contains_key(&id.0)) {
+                return Err(RuntimeError::new(format!(
+                    "Synth `{synth_name}` has an adsr stage after its drum. A drum has its own envelope. Remove the adsr stage."
+                )));
+            }
+            let Some(effects) = audio.graph.clone_chain_processors(&chain) else {
+                return Err(RuntimeError::new(format!(
+                    "Synth `{synth_name}` has an effect after its drum that cannot run on the track."
+                )));
+            };
+            audio.prepend_track_effects(track_id, effects);
+            let drums = match drum {
+                Value::DrumSynth { model } => ResolvedDrums::Voice(model),
+                Value::DrumKit { voices } => ResolvedDrums::Kit(voices),
+                _ => unreachable!("only drums are stored as chain heads"),
+            };
+            return Ok(SynthSetup { drums: Some(drums), amp_envelope: None });
+        }
+
         let envelope_positions: Vec<usize> = chain
             .iter()
             .enumerate()
@@ -5876,12 +5939,34 @@ impl VM {
                             // Return the destination signal
                             self.stack.push(right);
                         }
-                        // An `adsr` or `ar` stage after a sample or a drum sets
-                        // the envelope of that instrument and passes it through.
-                        (_, Value::Signal(_)) if self.amp_envelope_of(&right).is_some() => {
-                            if matches!(left, Value::Sample(_)) {
-                                self.sample_amp_envelope = self.amp_envelope_of(&right);
+                        // A drum has its own envelope, so an `adsr` or `ar`
+                        // stage after it is an error.
+                        (Value::DrumSynth { .. } | Value::DrumKit { .. }, Value::Signal(_))
+                            if self.amp_envelope_of(&right).is_some() =>
+                        {
+                            return Err(RuntimeError::new(format!(
+                                "An adsr stage cannot follow {}. A drum has its own envelope. Remove the adsr stage.",
+                                drum_description(&left)
+                            )));
+                        }
+                        // Effects after a drum: the drum heads a chain whose
+                        // stages run on the drum's track.
+                        (Value::DrumSynth { .. } | Value::DrumKit { .. }, Value::Signal(head)) => {
+                            self.drum_chain_heads.insert(head.0, left.clone());
+                            self.stack.push(right);
+                        }
+                        // An `adsr` or `ar` stage after a sample sets the
+                        // envelope of a synth built on that sample. The
+                        // inserts before it run per note, the ones after it
+                        // on the sum of the notes.
+                        (Value::Sample(sample), Value::Signal(_)) if self.amp_envelope_of(&right).is_some() => {
+                            let mut new_sample = (**sample).clone();
+                            if let Some(envelope) = self.amp_envelope_of(&right) {
+                                new_sample.strip.envelope = Some((envelope, new_sample.strip.inserts.len()));
                             }
+                            self.stack.push(Value::Sample(self.heap.alloc(new_sample)));
+                        }
+                        (_, Value::Signal(_)) if self.amp_envelope_of(&right).is_some() => {
                             self.stack.push(left);
                         }
                         // Track |> Transform
@@ -6871,72 +6956,16 @@ impl VM {
                         _ => -3.0, // default
                     };
 
-                    // Create a duck/sidechain compressor in the audio graph
+                    // Create a duck/sidechain compressor in the audio graph.
                     if let Some(audio) = &mut self.audio {
-                        use crate::audio::NodeId;
-
-                        let trigger_node = match &trigger {
-                            Value::Signal(sig) => Some(NodeId(sig.0)),
-                            Value::Bus(bus) => audio
-                                .graph
-                                .get_bus_output(&bus.name)
-                                .or(Some(NodeId(bus.node_id.0))),
-                            _ => None,
-                        };
-
-                        let (target_node, target_bus_name) = match &target {
-                            Value::Signal(sig) => (Some(NodeId(sig.0)), None),
-                            Value::Bus(bus) => (
-                                audio
-                                    .graph
-                                    .get_bus_output(&bus.name)
-                                    .or(Some(NodeId(bus.node_id.0))),
-                                Some(bus.name.clone()),
-                            ),
-                            _ => (None, None),
-                        };
-
-                        if let (Some(trig_node), Some(tgt_node)) = (trigger_node, target_node) {
-                            // When ducking a bus, mirror the L-channel gain to the R
-                            // channel via a DuckerSlave so both channels are ducked.
-                            let shared_env: Option<crate::audio::ducker::SharedDuckerEnvelope> =
-                                if target_bus_name.is_some() {
-                                    Some(std::sync::Arc::new(std::sync::Mutex::new(Vec::new())))
-                                } else {
-                                    None
-                                };
-
-                            // Create ducker node and connect
-                            let ducker_id = audio.graph.create_ducker(
-                                trig_node,
-                                tgt_node,
-                                amount_db,
-                                attack,
-                                release,
-                                shared_env.clone(),
-                            );
-
-                            // If targeting a bus, route that bus output through the ducker.
-                            if let Some(bus_name) = target_bus_name {
-                                if let Some(env) = shared_env {
-                                    let right_input = audio.graph.get_bus(&bus_name)
-                                        .map(|bus| bus.effect_chain_r.unwrap_or(bus.summing_node_r));
-                                    if let Some(right_input) = right_input {
-                                        let slave = audio.graph.add_node(Box::new(
-                                            crate::audio::ducker::DuckerSlave { envelope: env }
-                                        ));
-                                        audio.graph.connect(right_input, slave);
-                                        audio.graph.connect(ducker_id, slave);
-                                        let _ = audio.graph.set_bus_output_nodes(&bus_name, ducker_id, slave);
-                                    }
-                                }
-
+                        if let Ok(duck) = build_duck(audio, &trigger, &target, amount_db, attack, release) {
+                            // A ducked bus keeps its name. A ducked signal
+                            // becomes the duck's output.
+                            if matches!(target, Value::Bus(_)) {
                                 self.stack.push(target);
-                                continue;
+                            } else {
+                                self.stack.push(Value::Signal(SignalId(duck.0)));
                             }
-
-                            // For pure signal targets, replace with ducked signal.
-                            self.stack.push(Value::Signal(SignalId(ducker_id.0)));
                             continue;
                         }
                     }
@@ -9600,24 +9629,18 @@ mod tests {
         let audio = vm.audio.as_ref().expect("audio engine should be present");
         let drum_bus = audio.graph.get_bus("drum_bus").expect("drum bus should exist");
         let bass_bus = audio.graph.get_bus("bass_bus").expect("bass bus should exist");
-        let ducker_node = bass_bus
-            .effect_chain
-            .expect("ducking should retarget bass bus output through ducker");
-
-        assert_ne!(
-            ducker_node,
-            bass_bus.summing_node,
-            "ducking should not leave bass bus output on its original summing node"
+        let left_out = bass_bus.effect_chain.expect("the duck must become the bass bus's left output");
+        let right_out = bass_bus.effect_chain_r.expect("the duck must become the bass bus's right output");
+        let ducker_node = audio.graph.node_inputs(left_out).unwrap()[0];
+        assert_eq!(
+            audio.graph.node_inputs(right_out).unwrap(),
+            &[ducker_node],
+            "both bass bus outputs must read the one duck"
         );
-
-        let conns = audio.graph.connections();
-        assert!(
-            conns.contains(&(drum_bus.summing_node, ducker_node)),
-            "ducker should receive trigger bus output"
-        );
-        assert!(
-            conns.contains(&(bass_bus.summing_node, ducker_node)),
-            "ducker should receive target bus output"
+        assert_eq!(
+            audio.graph.node_inputs(ducker_node).unwrap(),
+            &[drum_bus.summing_node, drum_bus.summing_node_r, bass_bus.summing_node, bass_bus.summing_node_r],
+            "the duck must read both sides of the trigger bus, then both sides of the target bus"
         );
     }
 
@@ -9727,6 +9750,7 @@ mod tests {
                 volume: 0.4,
                 pan: -0.25,
                 inserts: vec![SignalId(7)],
+                envelope: None,
             },
             route_bus: None,
         }));

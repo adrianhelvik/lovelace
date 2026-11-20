@@ -219,7 +219,7 @@ impl LowerCtx {
                 let graph = self.lower_synth_body(&decl.body)?;
                 // Extract metadata from the synth's output expression
                 let metadata = extract_synth_metadata(&graph.output.node, &graph.nodes);
-                check_synth_chain(&decl.name.node, &graph).map_err(|e| match e.span {
+                check_synth_chain(&decl.name.node, &graph, &std::collections::HashMap::new()).map_err(|e| match e.span {
                     Some(_) => e,
                     None => e.with_span(decl.name.span),
                 })?;
@@ -233,14 +233,21 @@ impl LowerCtx {
                 self.resolve.enter_scope(ScopeKind::Instrument);
 
                 // Register special instrument bindings
-                self.resolve.define("@pitch");
-                self.resolve.define("@velocity");
-                self.resolve.define("@gate");
+                let mut per_note_defs = std::collections::HashMap::new();
+                for name in PER_NOTE_INPUTS {
+                    per_note_defs.insert(self.resolve.define(&format!("@{name}")), name.to_string());
+                }
                 self.resolve.define("@duration");
 
                 let params = self.lower_instrument_params(&decl.params)?;
                 let graph = self.lower_instrument_body(&decl.body)?;
                 let macros = self.lower_macros(&decl.body.macros)?;
+                // An instrument plays as a synth, so its chain follows the
+                // same per-note rule.
+                check_synth_chain(&decl.name.node, &graph, &per_note_defs).map_err(|e| match e.span {
+                    Some(_) => e,
+                    None => e.with_span(decl.name.span),
+                })?;
 
                 self.resolve.exit_scope();
 
@@ -1275,10 +1282,7 @@ impl LowerCtx {
                 let right_hir = self.lower_expr(right)?;
 
                 match op {
-                    ast::BinaryOp::Arrow => HirExpr::Arrow {
-                        left: Box::new(left_hir),
-                        right: Box::new(right_hir),
-                    },
+                    ast::BinaryOp::Arrow => arrow_chain(left_hir, right_hir),
                     ast::BinaryOp::Sequence => HirExpr::Sequence {
                         left: Box::new(left_hir),
                         right: Box::new(right_hir),
@@ -2004,6 +2008,23 @@ fn extract_synth_metadata(expr: &HirExpr, nodes: &[(String, DefId, HirNode<HirEx
     metadata
 }
 
+/// `left -> right` as one flat chain. An arrow into a parenthesised chain,
+/// `a -> (b -> c)`, becomes `(a -> b) -> c`, so `a` feeds the first stage of
+/// the inner chain and every stage stays in the signal path.
+fn arrow_chain(left: HirNode<HirExpr>, right: HirNode<HirExpr>) -> HirExpr {
+    match right.node {
+        HirExpr::Arrow { left: inner_left, right: inner_right } => {
+            let span = Span { start: left.span.start, end: inner_left.span.end };
+            let head = HirNode::untyped(arrow_chain(left, *inner_left), span);
+            HirExpr::Arrow { left: Box::new(head), right: inner_right }
+        }
+        node => HirExpr::Arrow {
+            left: Box::new(left),
+            right: Box::new(HirNode { node, span: right.span, ty: right.ty }),
+        },
+    }
+}
+
 /// Calls that start the part of a synth chain that processes the sum of the
 /// notes, when the chain has no `adsr` stage. The VM marks the graph nodes of
 /// the same calls in `VM::summed_effect_nodes`.
@@ -2028,11 +2049,25 @@ fn synth_chain_stages<'a>(
             synth_chain_stages(left, bindings, depth, out);
             synth_chain_stages(right, bindings, depth, out);
         }
+        // `signal * adsr(...)` places the envelope after the signal, the same
+        // as `signal -> adsr(...)`.
+        HirExpr::Binary { op: BinaryOp::Mul, left, right }
+            if is_envelope_call(&right.node) || is_envelope_call(&left.node) =>
+        {
+            let (signal, envelope) = if is_envelope_call(&right.node) { (left, right) } else { (right, left) };
+            synth_chain_stages(signal, bindings, depth, out);
+            out.push(envelope);
+        }
         HirExpr::Var(id) if depth < 16 && bindings.contains_key(id) => {
             synth_chain_stages(bindings[id], bindings, depth + 1, out);
         }
         _ => out.push(expr),
     }
+}
+
+/// Whether `expr` is a call of `adsr` or `ar`.
+fn is_envelope_call(expr: &HirExpr) -> bool {
+    synth_stage_call(expr).is_some_and(|call| AMP_ENVELOPE_CALLS.contains(&call))
 }
 
 /// The function a chain stage calls, as in `lpf` for `lpf(800)`.
@@ -2051,7 +2086,11 @@ fn synth_stage_call(stage: &HirExpr) -> Option<&str> {
 /// Without an `adsr` stage, the summed part starts at the first `reverb` or
 /// `delay`. The summed part runs once for all notes, so it cannot use a
 /// per-note input such as `@velocity`.
-fn check_synth_chain(synth: &str, graph: &HirSignalGraph) -> Result<(), ResolveError> {
+fn check_synth_chain(
+    synth: &str,
+    graph: &HirSignalGraph,
+    per_note_defs: &std::collections::HashMap<DefId, String>,
+) -> Result<(), ResolveError> {
     let bindings: std::collections::HashMap<DefId, &HirNode<HirExpr>> = graph
         .nodes
         .iter()
@@ -2073,12 +2112,7 @@ fn check_synth_chain(synth: &str, graph: &HirSignalGraph) -> Result<(), ResolveE
     loop {
         let mut changed = false;
         for (id, refs) in &direct {
-            let mut inputs: std::collections::BTreeSet<String> = refs
-                .ctx
-                .iter()
-                .filter(|name| PER_NOTE_INPUTS.contains(&name.as_str()))
-                .cloned()
-                .collect();
+            let mut inputs = per_note_inputs(refs, per_note_defs);
             for def in &refs.defs {
                 if let Some(more) = binding_inputs.get(def) {
                     inputs.extend(more.iter().cloned());
@@ -2127,12 +2161,7 @@ fn check_synth_chain(synth: &str, graph: &HirSignalGraph) -> Result<(), ResolveE
     for stage in &stages[split..] {
         let mut refs = HirReferences::default();
         collect_referenced_defs(&stage.node, &mut refs);
-        let mut inputs: std::collections::BTreeSet<String> = refs
-            .ctx
-            .iter()
-            .filter(|name| PER_NOTE_INPUTS.contains(&name.as_str()))
-            .cloned()
-            .collect();
+        let mut inputs = per_note_inputs(&refs, per_note_defs);
         for def in &refs.defs {
             if let Some(more) = binding_inputs.get(def) {
                 inputs.extend(more.iter().cloned());
@@ -2155,6 +2184,23 @@ fn check_synth_chain(synth: &str, graph: &HirSignalGraph) -> Result<(), ResolveE
         }
     }
     Ok(())
+}
+
+/// The per-note inputs `refs` uses directly: `@pitch`, `@velocity` and
+/// `@gate`, written as context references in a synth or as the instrument's
+/// own bindings of those names.
+fn per_note_inputs(
+    refs: &HirReferences,
+    per_note_defs: &std::collections::HashMap<DefId, String>,
+) -> std::collections::BTreeSet<String> {
+    let mut inputs: std::collections::BTreeSet<String> = refs
+        .ctx
+        .iter()
+        .filter(|name| PER_NOTE_INPUTS.contains(&name.as_str()))
+        .cloned()
+        .collect();
+    inputs.extend(refs.defs.iter().filter_map(|def| per_note_defs.get(def).cloned()));
+    inputs
 }
 
 /// Synth-body bindings the engine reads by *name* rather than through the `out`

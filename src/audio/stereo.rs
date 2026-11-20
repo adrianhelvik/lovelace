@@ -139,6 +139,24 @@ impl StereoChain {
         }
     }
 
+    /// Prepare every processor for `sample_rate` and blocks of up to
+    /// `max_frames` frames, and size the chain's own buffers.
+    pub fn prepare(&mut self, sample_rate: f64, max_frames: usize) {
+        for buffer in [&mut self.frames, &mut self.scratch] {
+            if buffer.len() < 2 * max_frames {
+                buffer.resize(2 * max_frames, 0.0);
+            }
+        }
+        for processor in &mut self.processors {
+            processor.prepare(sample_rate, max_frames);
+        }
+    }
+
+    /// Whether a processor in the chain still holds sound.
+    pub fn holds_sound(&self) -> bool {
+        self.processors.iter().any(|p| p.holds_sound())
+    }
+
     /// How many frames the chain delays its input.
     pub fn latency(&self, sample_rate: f64) -> usize {
         self.processors.iter().map(|p| p.latency(sample_rate)).sum()
@@ -235,6 +253,14 @@ impl Processor for StereoFxNode {
         self.chain.reset();
     }
 
+    fn prepare(&mut self, sample_rate: f64, max_frames: usize) {
+        self.chain.prepare(sample_rate, max_frames);
+    }
+
+    fn holds_sound(&self) -> bool {
+        self.chain.holds_sound()
+    }
+
     fn debug_name(&self) -> &'static str {
         "StereoFx"
     }
@@ -281,11 +307,17 @@ pub fn place_stereo(left: f32, right: f32, pan_l: f32, pan_r: f32) -> (f32, f32)
 /// A one-lane input is scaled by `volume · pan · send`. A two-lane input is
 /// placed with [`place_stereo`] and scaled by `volume · send`. A bus gets two
 /// of these, one per side.
+///
+/// In a mono render the engine adds a track to the mix without a pan law,
+/// and folds a bus down as the mean of its two sides. A send for a mono
+/// render therefore skips the pan law too, so a track sounds as loud
+/// through a unity bus as it does directly.
 pub struct TrackSend {
     right: bool,
     volume: f32,
     pan: f32,
     send: f32,
+    mono_render: bool,
     /// `volume · pan gain · send` for a one-lane input.
     mono_gain: f32,
     pan_l: f32,
@@ -294,12 +326,26 @@ pub struct TrackSend {
 
 impl TrackSend {
     pub fn new(right: bool, volume: f32, pan: f32, send: f32) -> Self {
-        let mut send_node = Self { right, volume, pan, send, mono_gain: 0.0, pan_l: 0.0, pan_r: 0.0 };
+        let mut send_node =
+            Self { right, volume, pan, send, mono_render: false, mono_gain: 0.0, pan_l: 0.0, pan_r: 0.0 };
         send_node.update();
         send_node
     }
 
+    /// A send for an engine that renders one channel. It applies no pan law.
+    pub fn for_mono_render(mut self, mono_render: bool) -> Self {
+        self.mono_render = mono_render;
+        self.update();
+        self
+    }
+
     fn update(&mut self) {
+        if self.mono_render {
+            self.pan_l = 1.0;
+            self.pan_r = 1.0;
+            self.mono_gain = self.volume * self.send;
+            return;
+        }
         let (pan_l, pan_r) = constant_power_pan_gains(self.pan);
         self.pan_l = pan_l;
         self.pan_r = pan_r;
@@ -315,6 +361,13 @@ impl Processor for TrackSend {
         if input.len() >= 2 * frames {
             let (left, right) = input.split_at(frames);
             let gain = self.volume * self.send;
+            if self.mono_render {
+                let side = if self.right { right } else { left };
+                for i in 0..frames {
+                    output[i] = side[i] * gain;
+                }
+                return;
+            }
             for i in 0..frames {
                 let (l, r) = place_stereo(left[i], right[i], self.pan_l, self.pan_r);
                 output[i] = (if self.right { r } else { l }) * gain;
@@ -343,7 +396,7 @@ impl Processor for TrackSend {
     }
 
     fn clone_processor(&self) -> Option<Box<dyn Processor>> {
-        Some(Box::new(Self::new(self.right, self.volume, self.pan, self.send)))
+        Some(Box::new(Self::new(self.right, self.volume, self.pan, self.send).for_mono_render(self.mono_render)))
     }
 
     fn active_count(&self) -> usize {

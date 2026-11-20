@@ -4,6 +4,7 @@
 
 use std::f64::consts::PI;
 
+use crate::audio::graph::flush_tiny;
 use crate::audio::graph::{Processor, ProcessContext};
 
 /// Map normalized resonance (0.0–1.0) to Q factor.
@@ -57,6 +58,14 @@ fn control_value(signal: &[f32], base: usize, channels: usize) -> f64 {
     sum / channels as f64
 }
 
+/// `freq` limited to what a filter at `sample_rate` can reach: 20 Hz up to
+/// 20 kHz, and never above 45 % of the sample rate. A cutoff at or above half
+/// the sample rate has no meaning and makes a recursive filter unstable.
+pub fn cutoff_for_rate(freq: f64, sample_rate: f64) -> f64 {
+    let top = (0.45 * sample_rate).min(20000.0);
+    freq.clamp(20.0_f64.min(top), top)
+}
+
 /// Memory of one channel of a direct-form-I biquad: the last two inputs and
 /// the last two outputs.
 #[derive(Debug, Clone, Copy, Default)]
@@ -70,7 +79,7 @@ struct BiquadState {
 impl BiquadState {
     #[inline]
     fn process(&mut self, x: f64, a0: f64, a1: f64, a2: f64, b1: f64, b2: f64) -> f64 {
-        let y = a0 * x + a1 * self.x1 + a2 * self.x2 - b1 * self.y1 - b2 * self.y2;
+        let y = flush_tiny(a0 * x + a1 * self.x1 + a2 * self.x2 - b1 * self.y1 - b2 * self.y2);
         self.x2 = self.x1;
         self.x1 = x;
         self.y2 = self.y1;
@@ -206,7 +215,7 @@ impl Lpf {
     }
 
     fn update_coefficients_for_freq(&mut self, freq: f64) {
-        let freq = freq.clamp(20.0, 20000.0);
+        let freq = cutoff_for_rate(freq, self.sample_rate);
         if !self.needs_update && (freq - self.last_freq).abs() < 0.1 {
             return; // Resonance and sample-rate changes also invalidate coefficients.
         }
@@ -284,6 +293,15 @@ impl Processor for Lpf {
                 output[base + ch] = y as f32;
             }
             fill_extra_channels(&mut output[base..base + channels]);
+        }
+    }
+
+    fn prepare(&mut self, sample_rate: f64, max_frames: usize) {
+        if self.mod_buffer.capacity() < 2 * max_frames {
+            self.mod_buffer.reserve(2 * max_frames - self.mod_buffer.len());
+        }
+        if let Some(source) = self.mod_source.as_mut() {
+            source.prepare(sample_rate, max_frames);
         }
     }
 
@@ -410,7 +428,7 @@ impl Hpf {
     }
 
     fn update_coefficients(&mut self) {
-        let omega = 2.0 * PI * self.freq / self.sample_rate;
+        let omega = 2.0 * PI * cutoff_for_rate(self.freq, self.sample_rate) / self.sample_rate;
         let sin_omega = omega.sin();
         let cos_omega = omega.cos();
         let q = resonance_to_q(self.resonance);
@@ -539,7 +557,7 @@ impl Bpf {
     }
 
     fn update_coefficients(&mut self) {
-        let omega = 2.0 * PI * self.freq / self.sample_rate;
+        let omega = 2.0 * PI * cutoff_for_rate(self.freq, self.sample_rate) / self.sample_rate;
         let sin_omega = omega.sin();
         let cos_omega = omega.cos();
         let alpha = sin_omega / (2.0 * self.q);
@@ -795,7 +813,7 @@ impl Processor for Svf {
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
         self.sample_rate = ctx.sample_rate;
 
-        let g = (PI * self.freq / self.sample_rate).tan();
+        let g = (PI * cutoff_for_rate(self.freq, self.sample_rate) / self.sample_rate).tan();
         let k = 2.0 - 2.0 * self.resonance; // Q from 0.5 to infinity
 
         let a1 = 1.0 / (1.0 + g * (g + k));
@@ -817,8 +835,8 @@ impl Processor for Svf {
                 let v1 = a1 * *ic1eq + a2 * v3;
                 let v2 = *ic2eq + a2 * *ic1eq + a3 * v3;
 
-                *ic1eq = 2.0 * v1 - *ic1eq;
-                *ic2eq = 2.0 * v2 - *ic2eq;
+                *ic1eq = flush_tiny(2.0 * v1 - *ic1eq);
+                *ic2eq = flush_tiny(2.0 * v2 - *ic2eq);
 
                 let out = match self.mode {
                     FilterMode::Lowpass => v2,
@@ -1042,23 +1060,32 @@ impl Processor for LadderFilter {
 
                 let v1 = g1 * (Self::fast_tanh(input_stage) - delay[0]);
                 stage[0] = v1 + delay[0];
-                delay[0] = stage[0] + v1;
+                delay[0] = flush_tiny(stage[0] + v1);
 
                 let v2 = g1 * (Self::fast_tanh(stage[0]) - delay[1]);
                 stage[1] = v2 + delay[1];
-                delay[1] = stage[1] + v2;
+                delay[1] = flush_tiny(stage[1] + v2);
 
                 let v3 = g1 * (Self::fast_tanh(stage[1]) - delay[2]);
                 stage[2] = v3 + delay[2];
-                delay[2] = stage[2] + v3;
+                delay[2] = flush_tiny(stage[2] + v3);
 
                 let v4 = g1 * (Self::fast_tanh(stage[2]) - delay[3]);
                 stage[3] = v4 + delay[3];
-                delay[3] = stage[3] + v4;
+                delay[3] = flush_tiny(stage[3] + v4);
 
                 output[base + ch] = Self::fast_tanh(stage[3]) as f32;
             }
             fill_extra_channels(&mut output[base..base + channels]);
+        }
+    }
+
+    fn prepare(&mut self, sample_rate: f64, max_frames: usize) {
+        if self.mod_buffer.capacity() < 2 * max_frames {
+            self.mod_buffer.reserve(2 * max_frames - self.mod_buffer.len());
+        }
+        if let Some(source) = self.mod_source.as_mut() {
+            source.prepare(sample_rate, max_frames);
         }
     }
 
@@ -1194,7 +1221,7 @@ impl FormantFilter {
             self.gains[band] = va.gains[band] * (1.0 - frac) + vb.gains[band] * frac;
 
             // Bandpass biquad coefficients (same formula as Bpf)
-            let omega = 2.0 * PI * freq / self.sample_rate;
+            let omega = 2.0 * PI * cutoff_for_rate(freq, self.sample_rate) / self.sample_rate;
             let sin_omega = omega.sin();
             let cos_omega = omega.cos();
             let alpha = sin_omega / (2.0 * q);
@@ -1274,6 +1301,15 @@ impl Processor for FormantFilter {
                 output[base + ch] = sum as f32;
             }
             fill_extra_channels(&mut output[base..base + channels]);
+        }
+    }
+
+    fn prepare(&mut self, sample_rate: f64, max_frames: usize) {
+        if self.mod_buffer.capacity() < 2 * max_frames {
+            self.mod_buffer.reserve(2 * max_frames - self.mod_buffer.len());
+        }
+        if let Some(source) = self.mod_source.as_mut() {
+            source.prepare(sample_rate, max_frames);
         }
     }
 

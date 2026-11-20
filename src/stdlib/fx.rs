@@ -5,8 +5,10 @@
 use std::f64::consts::PI;
 
 use crate::audio::graph::{
-    process_per_channel, process_stereo_frames, ProcessContext, Processor, MAX_CHANNELS,
+    flush_tiny, flush_tiny_f32, process_per_channel, process_stereo_frames, ProcessContext, Processor,
+    MAX_CHANNELS, QUIET_LEVEL,
 };
+use crate::stdlib::filter::cutoff_for_rate;
 
 /// Feedback delay. Each channel has its own delay line, so a stereo input
 /// echoes on its own sides.
@@ -18,6 +20,8 @@ pub struct Delay {
     feedback: f64,
     mix: f64,
     sample_rate: f64,
+    /// Frames since a sample at or above [`QUIET_LEVEL`] went into a line.
+    since_loud: usize,
 }
 
 impl Delay {
@@ -38,6 +42,7 @@ impl Delay {
             feedback: feedback.clamp(0.0, 0.99),
             mix: mix.clamp(0.0, 1.0),
             sample_rate,
+            since_loud: usize::MAX,
         }
     }
 
@@ -83,6 +88,7 @@ impl Processor for Delay {
         let feedback = self.feedback as f32;
         let mix = self.mix as f32;
 
+        let since_loud = &mut self.since_loud;
         process_per_channel(ctx, inputs, output, |ch, dry| {
             let line = &mut self.lines[ch];
             let write_pos = &mut self.write_pos[ch];
@@ -95,12 +101,36 @@ impl Processor for Delay {
             let delayed = line[read_pos];
 
             // Write to delay buffer with feedback
-            line[*write_pos] = dry + delayed * feedback;
+            let written = flush_tiny_f32(dry + delayed * feedback);
+            line[*write_pos] = written;
             *write_pos = (*write_pos + 1) % line.len();
+            if ch == 0 {
+                *since_loud = since_loud.saturating_add(1);
+            }
+            // The line holds sound when what it will play, at the wet level,
+            // reaches the quiet level.
+            if written.abs() * mix >= QUIET_LEVEL {
+                *since_loud = 0;
+            }
 
             // Mix dry and wet
             dry * (1.0 - mix) + delayed * mix
         });
+    }
+
+    fn prepare(&mut self, sample_rate: f64, _max_frames: usize) {
+        if self.sample_rate != sample_rate {
+            self.sample_rate = sample_rate;
+            self.rebuild_buffer_for_sample_rate(sample_rate);
+            self.recalculate_delay();
+        }
+    }
+
+    /// A delay holds sound while a sample that will play above the quiet
+    /// level is still in a line, on its way to the output. Between two
+    /// echoes the output can be silent for the whole delay time.
+    fn holds_sound(&self) -> bool {
+        self.since_loud <= self.delay_samples
     }
 
     fn set_param(&mut self, name: &str, value: f32) {
@@ -120,6 +150,7 @@ impl Processor for Delay {
             line.fill(0.0);
         }
         self.write_pos = [0; MAX_CHANNELS];
+        self.since_loud = usize::MAX;
     }
 
     fn debug_name(&self) -> &'static str {
@@ -147,7 +178,7 @@ impl Allpass {
     fn tick(&mut self, input: f32, gain: f32) -> f32 {
         let delayed = self.buffer[self.pos];
         let output = delayed - gain * input;
-        self.buffer[self.pos] = input + gain * output;
+        self.buffer[self.pos] = flush_tiny_f32(input + gain * output);
         self.pos += 1;
         if self.pos == self.buffer.len() {
             self.pos = 0;
@@ -190,7 +221,7 @@ impl DcBlocker {
 
     #[inline]
     fn tick(&mut self, x: f64, pole: f64) -> f64 {
-        let y = x - self.x1 + pole * self.y1;
+        let y = flush_tiny(x - self.x1 + pole * self.y1);
         self.x1 = x;
         self.y1 = y;
         y
@@ -265,6 +296,8 @@ pub struct Reverb {
     /// network's longest path, the reverb stops computing until input
     /// returns.
     quiet_frames: usize,
+    /// Frames since the input last reached [`QUIET_LEVEL`].
+    since_loud: usize,
 }
 
 impl Reverb {
@@ -379,6 +412,7 @@ impl Reverb {
             dc: [DcBlocker::default(); 2],
             dc_pole: 0.0,
             quiet_frames: 0,
+            since_loud: usize::MAX,
         };
         reverb.build();
         reverb
@@ -485,7 +519,7 @@ impl Reverb {
         // Damping filters, then the lossless mixing matrix.
         let mut feedback = [0.0f64; REVERB_LINES];
         for i in 0..REVERB_LINES {
-            let y = self.damp_b[i] * taps[i] + self.damp_a[i] * self.damp_state[i];
+            let y = flush_tiny(self.damp_b[i] * taps[i] + self.damp_a[i] * self.damp_state[i]);
             self.damp_state[i] = y;
             feedback[i] = y;
         }
@@ -494,10 +528,11 @@ impl Reverb {
         let (in_l, in_r) = (diffused[0] as f64 * Self::IN_GAIN, diffused[1] as f64 * Self::IN_GAIN);
         let mut out_l = 0.0;
         let mut out_r = 0.0;
+        let loudest = left.abs().max(right.abs());
         for i in 0..REVERB_LINES {
-            let x = feedback[i] + in_l * Self::IN_L[i] + in_r * Self::IN_R[i];
+            let x = flush_tiny_f32((feedback[i] + in_l * Self::IN_L[i] + in_r * Self::IN_R[i]) as f32);
             let line = &mut self.lines[i];
-            line[self.line_pos[i]] = x as f32;
+            line[self.line_pos[i]] = x;
             self.line_pos[i] += 1;
             if self.line_pos[i] == line.len() {
                 self.line_pos[i] = 0;
@@ -505,6 +540,7 @@ impl Reverb {
             out_l += taps[i] * Self::OUT_L[i];
             out_r += taps[i] * Self::OUT_R[i];
         }
+        self.since_loud = if loudest >= QUIET_LEVEL { 0 } else { self.since_loud.saturating_add(1) };
         let wet_l = self.dc[0].tick(out_l * Self::OUT_GAIN, self.dc_pole);
         let wet_r = self.dc[1].tick(out_r * Self::OUT_GAIN, self.dc_pole);
         (wet_l as f32, wet_r as f32)
@@ -562,6 +598,21 @@ impl Processor for Reverb {
         });
     }
 
+    fn prepare(&mut self, sample_rate: f64, _max_frames: usize) {
+        if self.sample_rate != sample_rate {
+            self.sample_rate = sample_rate;
+            self.build();
+        }
+    }
+
+    /// A reverb's tail decays without gaps, so the engine hears when it has
+    /// faded. Only the predelay can hold sound while the output is silent:
+    /// the reverb holds sound until the predelay has passed since the last
+    /// loud input.
+    fn holds_sound(&self) -> bool {
+        self.since_loud <= self.predelay[0].len()
+    }
+
     fn set_param(&mut self, name: &str, value: f32) {
         match name {
             "size" | "room" => {
@@ -600,6 +651,7 @@ impl Processor for Reverb {
         self.damp_state = [0.0; REVERB_LINES];
         self.dc = [DcBlocker::default(); 2];
         self.quiet_frames = 0;
+        self.since_loud = usize::MAX;
     }
 
     fn debug_name(&self) -> &'static str {
@@ -764,6 +816,13 @@ impl Processor for Compressor {
             let gain = 10f64.powf((self.makeup - self.reduction) / 20.0);
             ((left as f64 * gain) as f32, (right as f64 * gain) as f32)
         });
+    }
+
+    fn prepare(&mut self, sample_rate: f64, _max_frames: usize) {
+        if self.sample_rate != sample_rate {
+            self.sample_rate = sample_rate;
+            self.hold = SlidingMax::new(Self::hold_len(self.sample_rate));
+        }
     }
 
     fn set_param(&mut self, name: &str, value: f32) {
@@ -1062,6 +1121,13 @@ impl Processor for Chorus {
         });
     }
 
+    fn prepare(&mut self, sample_rate: f64, _max_frames: usize) {
+        if (sample_rate - self.sample_rate).abs() > f64::EPSILON {
+            self.sample_rate = sample_rate;
+            self.resize_buffer();
+        }
+    }
+
     fn set_param(&mut self, name: &str, value: f32) {
         match name {
             "rate" | "freq" => self.rate = (value as f64).clamp(0.1, 10.0),
@@ -1294,6 +1360,13 @@ impl Processor for Vibrato {
         });
     }
 
+    fn prepare(&mut self, sample_rate: f64, _max_frames: usize) {
+        if self.sample_rate != sample_rate {
+            self.sample_rate = sample_rate;
+            self.rebuild_buffer_for_sample_rate(sample_rate);
+        }
+    }
+
     fn set_param(&mut self, name: &str, value: f32) {
         match name {
             "rate" | "freq" | "speed" => self.rate = (value as f64).clamp(0.05, 12.0),
@@ -1412,6 +1485,13 @@ impl Processor for Doubler {
 
             (left * (1.0 - mix) + wet_l * mix, right * (1.0 - mix) + wet_r * mix)
         });
+    }
+
+    fn prepare(&mut self, sample_rate: f64, _max_frames: usize) {
+        if self.sample_rate != sample_rate {
+            self.sample_rate = sample_rate;
+            self.rebuild_buffer_for_sample_rate(sample_rate);
+        }
     }
 
     fn set_param(&mut self, name: &str, value: f32) {
@@ -2016,8 +2096,8 @@ impl Eq {
 
     fn process_biquad(x: f64, state: &mut [f64; 2], b0: f64, b1: f64, b2: f64, a1: f64, a2: f64) -> f64 {
         let y = b0 * x + state[0];
-        state[0] = b1 * x - a1 * y + state[1];
-        state[1] = b2 * x - a2 * y;
+        state[0] = flush_tiny(b1 * x - a1 * y + state[1]);
+        state[1] = flush_tiny(b2 * x - a2 * y);
         y
     }
 }
@@ -2027,7 +2107,7 @@ impl Processor for Eq {
         self.sample_rate = ctx.sample_rate;
 
         // Calculate coefficients for shelves
-        let w0_low = 2.0 * PI * self.low_shelf_freq / self.sample_rate;
+        let w0_low = 2.0 * PI * cutoff_for_rate(self.low_shelf_freq, self.sample_rate) / self.sample_rate;
         let a_low = Self::db_to_linear(self.low_shelf_gain / 2.0);
         let cos_w0_low = w0_low.cos();
         let sin_w0_low = w0_low.sin();
@@ -2048,7 +2128,7 @@ impl Processor for Eq {
         let a2_low = a2_low / a0_low;
 
         // High shelf coefficients
-        let w0_high = 2.0 * PI * self.high_shelf_freq / self.sample_rate;
+        let w0_high = 2.0 * PI * cutoff_for_rate(self.high_shelf_freq, self.sample_rate) / self.sample_rate;
         let a_high = Self::db_to_linear(self.high_shelf_gain / 2.0);
         let cos_w0_high = w0_high.cos();
         let sin_w0_high = w0_high.sin();
@@ -2072,7 +2152,7 @@ impl Processor for Eq {
         let sample_rate = self.sample_rate;
         self.band_coeffs.clear();
         self.band_coeffs.extend(self.bands.iter().map(|band| {
-            let w0 = 2.0 * PI * band.freq / sample_rate;
+            let w0 = 2.0 * PI * cutoff_for_rate(band.freq, sample_rate) / sample_rate;
             let a = Self::db_to_linear(band.gain / 2.0);
             let alpha = w0.sin() / (2.0 * band.q);
             let cos_w0 = w0.cos();
@@ -2176,7 +2256,7 @@ impl TiltEq {
     }
 
     fn update_coeff(&mut self) {
-        let omega = 2.0 * PI * self.pivot_freq / self.sample_rate.max(1.0);
+        let omega = 2.0 * PI * cutoff_for_rate(self.pivot_freq, self.sample_rate.max(1.0)) / self.sample_rate.max(1.0);
         self.low_coeff = (-omega).exp().clamp(0.0, 0.999999);
         self.needs_update = false;
     }
@@ -2200,7 +2280,7 @@ impl Processor for TiltEq {
 
         process_per_channel(ctx, inputs, output, |ch, dry| {
             let low = ((1.0 - a) as f32) * dry + (a as f32) * self.low_state[ch] as f32;
-            self.low_state[ch] = low as f64;
+            self.low_state[ch] = flush_tiny(low as f64);
             let high = dry - low;
             let wet = low * low_gain + high * high_gain;
             dry * dry_mix + wet * mix
@@ -2362,6 +2442,13 @@ impl Processor for Limiter {
                 ((out_r as f64) * gain).clamp(-ceiling, ceiling) as f32,
             )
         });
+    }
+
+    fn prepare(&mut self, sample_rate: f64, _max_frames: usize) {
+        if self.sample_rate != sample_rate {
+            self.sample_rate = sample_rate;
+            self.build();
+        }
     }
 
     fn set_param(&mut self, name: &str, value: f32) {
@@ -2541,7 +2628,7 @@ impl Processor for Phaser {
             let max_freq = 4000.0;
             let freq = min_freq + (1.0 + lfo) * 0.5 * self.depth * (max_freq - min_freq);
 
-            let w0 = 2.0 * PI * freq / self.sample_rate;
+            let w0 = 2.0 * PI * cutoff_for_rate(freq, self.sample_rate) / self.sample_rate;
             let coef = (w0.tan() - 1.0) / (w0.tan() + 1.0);
 
             let mut wet = [0.0f32; 2];
@@ -3114,7 +3201,7 @@ impl LrLpf {
     }
 
     fn update_coefficients(&mut self) {
-        let omega = 2.0 * PI * self.freq / self.sample_rate;
+        let omega = 2.0 * PI * cutoff_for_rate(self.freq, self.sample_rate) / self.sample_rate;
         let sin_omega = omega.sin();
         let cos_omega = omega.cos();
         let alpha = sin_omega / (2.0 * 0.707); // Butterworth Q
@@ -3131,8 +3218,8 @@ impl LrLpf {
 
     fn process_biquad(x: f64, state: &mut [f64; 2], c: &[f64; 5]) -> f64 {
         let y = c[0] * x + state[0];
-        state[0] = c[1] * x - c[3] * y + state[1];
-        state[1] = c[2] * x - c[4] * y;
+        state[0] = flush_tiny(c[1] * x - c[3] * y + state[1]);
+        state[1] = flush_tiny(c[2] * x - c[4] * y);
         y
     }
 }
@@ -3195,7 +3282,7 @@ impl LrHpf {
     }
 
     fn update_coefficients(&mut self) {
-        let omega = 2.0 * PI * self.freq / self.sample_rate;
+        let omega = 2.0 * PI * cutoff_for_rate(self.freq, self.sample_rate) / self.sample_rate;
         let sin_omega = omega.sin();
         let cos_omega = omega.cos();
         let alpha = sin_omega / (2.0 * 0.707);
@@ -3212,8 +3299,8 @@ impl LrHpf {
 
     fn process_biquad(x: f64, state: &mut [f64; 2], c: &[f64; 5]) -> f64 {
         let y = c[0] * x + state[0];
-        state[0] = c[1] * x - c[3] * y + state[1];
-        state[1] = c[2] * x - c[4] * y;
+        state[0] = flush_tiny(c[1] * x - c[3] * y + state[1]);
+        state[1] = flush_tiny(c[2] * x - c[4] * y);
         y
     }
 }

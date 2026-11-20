@@ -372,40 +372,9 @@ fn select_render_output_node(audio: &mut AudioEngine) {
     }
 }
 
-/// The longest a full render runs past the song's last event.
+/// The longest a full render runs past the song's last event. Before that,
+/// the render ends once [`AudioEngine::is_silent`] reports silence.
 const SONG_TAIL_MAX_SECONDS: f64 = 10.0;
-/// A full render ends once the output has stayed under
-/// [`SONG_TAIL_QUIET_LEVEL`] for this long.
-const SONG_TAIL_QUIET_SECONDS: f64 = 0.1;
-/// -72 dBFS.
-const SONG_TAIL_QUIET_LEVEL: f32 = 2.511_886_4e-4;
-
-/// Tracks how long the rendered output has stayed under
-/// [`SONG_TAIL_QUIET_LEVEL`].
-struct TailWatch {
-    quiet_frames: usize,
-    needed: usize,
-}
-
-impl TailWatch {
-    fn new(needed: usize) -> Self {
-        Self { quiet_frames: 0, needed: needed.max(1) }
-    }
-
-    fn push(&mut self, block: &[f32], channels: usize) {
-        for frame in block.chunks(channels) {
-            if frame.iter().any(|v| v.abs() >= SONG_TAIL_QUIET_LEVEL) {
-                self.quiet_frames = 0;
-            } else {
-                self.quiet_frames += 1;
-            }
-        }
-    }
-
-    fn is_quiet(&self) -> bool {
-        self.quiet_frames >= self.needed
-    }
-}
 
 /// Shared: run a compiled chunk through the audio engine and emit interleaved blocks.
 fn render_chunk_with_callback<F>(
@@ -465,7 +434,6 @@ where
         // The master chain's lookahead delays the mix. Skipping that many
         // frames at the start keeps the render on the timeline.
         let mut skip = audio.master_latency_samples();
-        let mut tail = TailWatch::new((SONG_TAIL_QUIET_SECONDS * config.sample_rate) as usize);
         let mut block = vec![0.0f32; block_len];
         let mut rendered = 0usize;
         loop {
@@ -473,7 +441,7 @@ where
                 total_samples - rendered
             } else {
                 match tail_limit {
-                    Some(limit) if rendered < limit && !tail.is_quiet() => limit - rendered,
+                    Some(limit) if rendered < limit && !audio.is_silent() => limit - rendered,
                     _ => break,
                 }
             };
@@ -485,7 +453,6 @@ where
                 continue;
             }
             let out = &block[start * channels..(start + frames) * channels];
-            tail.push(out, channels);
             rendered += frames;
             if !on_block(out) {
                 break;

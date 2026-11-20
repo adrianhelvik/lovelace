@@ -483,6 +483,10 @@ keeps its width through all of them.
 A plain signal expression played on its own, such as `play(saw(220) ->
 reverb(0.5))`, runs in one channel and plays the left side of its effects.
 
+Filters and EQ bands keep their cutoff below 45 % of the sample rate, so a
+cutoff written for 44.1 kHz stays stable at a lower rate. Filter, delay and
+reverb tails decay to zero, not to denormal numbers.
+
 #### 4.6.2 Built-in Effects
 
 `reverb(size, damping, mix)` is a feedback delay network: input diffusion, eight
@@ -569,9 +573,19 @@ piece name {
 ```
 
 A full render of a song keeps going after the song's last note while the
-output still sounds, so release and reverb tails are not cut. It ends once the
-output has stayed below -72 dBFS for 0.1 s, and at most 10 s after the last
-note. A render capped to a duration returns exactly that duration.
+output still sounds, so release and reverb tails are not cut. It ends when the
+engine is silent, and at most 10 s after the last note. The engine is silent
+when all of these hold:
+
+- the output has stayed below -72 dBFS for 0.1 s,
+- no note, hit or clip still plays,
+- no effect still holds sound it will play later. An echo on its way through a
+  delay line counts, even while the output between two echoes is silent. So
+  does input waiting in a reverb's predelay.
+
+A render capped to a duration returns exactly that duration. A host that
+renders block by block asks `AudioEngine::is_silent()` after each block for the
+same answer.
 
 ### 4.11 Audio Files
 
@@ -779,7 +793,8 @@ duck {
 }
 ```
 
-The duck applies one gain to both sides of the target bus.
+The duck listens to both sides of the trigger bus, so a trigger panned to
+either side ducks. It applies one gain to both sides of the target bus.
 
 ### 4.14 Buses and Sends
 
@@ -814,6 +829,7 @@ master { mix [drums: 0db, space: -4db] }
 - `send(bus, other_bus)` adds a copy of a bus's output to another bus in the
   same way. A bus that lists another bus in its `inputs` takes that bus
   exclusively.
+- A bus at unity changes no level, in a stereo render and in a mono render.
 
 ---
 
@@ -999,6 +1015,10 @@ stated time. A release reaches silence at its stated time.
 `signal * adsr(...)` places the envelope after the signal, the same as
 `signal -> adsr(...)`.
 
+Parentheses do not change a chain. `saw(@pitch) -> (lpf(800) -> adsr(...))` is
+the same chain as `saw(@pitch) -> lpf(800) -> adsr(...)`: the saw feeds the
+`lpf`.
+
 #### 6.1.2 Per-Note and Summed Stages
 
 A synth's chain is per note up to and including its `adsr` stage. Every note
@@ -1023,9 +1043,30 @@ synth keys = triangle(@pitch) -> lpf(2000) -> reverb(0.4, 0.3, 0.2) {
 Each track that plays a synth has its own copy of the summed stages. The
 summed stages run once for all notes, so they cannot use a per-note input such
 as `@pitch`, `@velocity` or `@gate`. Using one there is a compile error. Move
-the stage before the `adsr`.
+the stage before the `adsr`. The rule holds for an envelope written as
+`signal * adsr(...)` and for the `out` chain of an instrument.
 
-#### 6.1.3 FM
+A wide source keeps its width through the per-note stages. When the chain
+starts with a spread `supersaw` or a stereo sample, every per-note stage runs
+in stereo, with its own state per side.
+
+A synth body must make a sound: an oscillator chain, a drum, or a sample.
+`synth s = 42` is an error.
+
+#### 6.1.3 Sample and Drum Synths
+
+A synth built on a sample, such as `synth vox = file("vox.wav") -> lpf(3000)
+-> adsr(0.01, 0.1, 1, 0.2) -> delay(0.25, 0.3, 0.3)`, retriggers the sample on
+every note and follows the same rule: the stages before the `adsr` run per
+note, the stages after it on the sum of the notes. A stereo file keeps its own
+left and right.
+
+A drum followed by effects, such as `synth k = kick(0.8) -> reverb(0.5)`, plays
+each hit with the drum's own envelope. Every stage after the drum runs once on
+the track, so a reverb or a delay rings out after the hit. A drum has its own
+envelope, so an `adsr` or `ar` stage after a drum is an error.
+
+#### 6.1.4 FM
 
 `fm(carrier, modulator, depth_hz)` modulates the carrier oscillator's frequency
 with the modulator by up to `depth_hz`. The carrier must be an oscillator
@@ -1035,7 +1076,7 @@ ratio, so `fm(sine(@pitch), sine(@pitch * 2), 300)` keeps its 1:2 ratio on every
 key. A modulator at a fixed frequency (`sine(880hz)`) stays fixed. A chain the
 engine cannot build is an error.
 
-#### 6.1.4 Oscillators
+#### 6.1.5 Oscillators
 
 The oscillators are band-limited: a note's partials above half the sample rate
 are removed before they can fold back as aliases.
@@ -1056,7 +1097,7 @@ are removed before they can fold back as aliases.
   fraction of a sample the delay line cannot, so the string is in tune within
   a few cents at every pitch and damping.
 
-#### 6.1.5 Modulation Within a Note
+#### 6.1.6 Modulation Within a Note
 
 The engine renders in blocks of 256 samples. Modulation that moves within a
 note is applied every 16 samples, not once per block:
@@ -1068,6 +1109,12 @@ note is applied every 16 samples, not once per block:
   `delay_mod`, and of a parameter bound to a named modulator (`~lfo`).
 
 `lpf_mod` and `fm` follow their modulator at every sample.
+
+#### 6.1.7 Note Timing
+
+A note starts and ends at its own sample, also inside a block. A note that
+starts and ends within one block sounds for its length. This holds for synth
+notes and drum hits, in a render and in live playback.
 
 ### 6.2 Graph Form
 
@@ -1261,7 +1308,8 @@ toms, the crash and the ride. Every voice at full velocity peaks at the same
 level, within 3 dB.
 
 The hats form a choke group: on one track, a hat that starts fades out the hat
-that is still sounding, the way a closed hat stops an open one.
+that is still sounding, the way a closed hat stops an open one. The earlier
+hat sounds until the sample where the later one starts.
 
 ### 7.6 Pattern Transforms
 

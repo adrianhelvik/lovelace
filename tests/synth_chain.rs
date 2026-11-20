@@ -521,3 +521,158 @@ fn a_section_named_like_an_effect_does_not_hide_the_effect() {
         "a section named `chorus` must not change the synth's chorus effect, difference {largest_difference}"
     );
 }
+
+// ── A parenthesised chain is the same chain ─────────────────────────────────
+
+fn largest_difference(a: &[f32], b: &[f32]) -> f32 {
+    assert_eq!(a.len(), b.len(), "the two renders must have the same length");
+    a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0, f32::max)
+}
+
+#[test]
+fn a_parenthesised_chain_sounds_like_the_same_chain_without_parentheses() {
+    for (grouped, flat) in [
+        (
+            "saw(@pitch) -> (lpf(80) -> adsr(0.01, 0.1, 1, 0.1))",
+            "saw(@pitch) -> lpf(80) -> adsr(0.01, 0.1, 1, 0.1)",
+        ),
+        (
+            "sine(@pitch) -> (adsr(0.01, 0.1, 1, 0.1) -> reverb(0.5))",
+            "sine(@pitch) -> adsr(0.01, 0.1, 1, 0.1) -> reverb(0.5)",
+        ),
+        (
+            "saw(@pitch) -> (lpf(800) -> (hpf(200) -> adsr(0.01, 0.1, 1, 0.1)))",
+            "saw(@pitch) -> lpf(800) -> hpf(200) -> adsr(0.01, 0.1, 1, 0.1)",
+        ),
+    ] {
+        let a = render(grouped, "C4:4", 1.0);
+        let b = render(flat, "C4:4", 1.0);
+        assert!(compute_rms(&b) > 0.001, "`{flat}` must sound");
+        let difference = largest_difference(&a, &b);
+        assert!(difference < 1e-6, "`{grouped}` must sound like `{flat}`, difference {difference}");
+    }
+}
+
+// ── The per-note rule holds for every way of writing a chain ────────────────
+
+#[test]
+fn velocity_after_a_multiplied_envelope_is_a_compile_error() {
+    let message = render_error(&song(
+        "(saw(@pitch) * adsr(0.01, 0.1, 1, 0.1)) -> lpf(500 + @velocity * 4000)",
+        "C4:4",
+    ));
+    assert!(message.contains("@velocity"), "the error must mention @velocity: {message}");
+}
+
+#[test]
+fn a_multiplied_envelope_and_an_amp_env_binding_is_an_error() {
+    let message = render_error(&song(
+        "saw(@pitch) * adsr(0.01, 0.1, 1, 0.1) {\n amp_env = adsr(0.8, 0.1, 1, 0.1)\n }",
+        "C4:4",
+    ));
+    assert!(message.contains("amp_env"), "the error must mention amp_env: {message}");
+}
+
+#[test]
+fn a_per_note_input_after_the_adsr_of_an_instrument_is_a_compile_error() {
+    for (input, name) in [("@pitch * 4", "@pitch"), ("500 + @velocity * 4000", "@velocity")] {
+        let source = format!(
+            "instrument I() {{\n\
+               node o = saw(@pitch)\n\
+               out = o -> adsr(0.01, 0.1, 1, 0.1) -> lpf({input})\n\
+             }}\n\
+             synth S = I()\n\
+             pattern p {{ C4:4 }}\n\
+             track t {{ S plays p }}\n\
+             section m {{ t }}\n\
+             song s {{ section m {{ t }} }}\n\
+             play(s)"
+        );
+        let message = render_error(&source);
+        assert!(message.contains(name), "the error must mention {name}: {message}");
+    }
+}
+
+// ── A sample synth runs its stages ──────────────────────────────────────────
+
+/// Write a one-second mono WAV of a bright 220 Hz saw and return its path.
+fn saw_wav(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("lovelace-synth-chain-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(name);
+    let samples: Vec<f32> = (0..SAMPLE_RATE as usize)
+        .map(|i| (0.5 * (2.0 * (i as f64 * 220.0 / SAMPLE_RATE).fract() - 1.0)) as f32)
+        .collect();
+    lovelace::write_wav(&path, &samples, SAMPLE_RATE as u32, 1).unwrap();
+    path
+}
+
+#[test]
+fn a_delay_after_the_adsr_of_a_sample_synth_repeats_the_note() {
+    let file = saw_wav("delayed.wav");
+    let chain = format!("file(\"{}\") -> adsr(0.001, 0.05, 1, 0.05) -> delay(0.5, 0.5, 1)", file.display());
+    let samples = render(&chain, "C4:8", 1.5);
+    let before = rms_between(&samples, 0.0, 0.4);
+    let repeat = rms_between(&samples, 0.55, 0.7);
+    assert!(
+        repeat > 0.01 && before < 0.05 * repeat,
+        "a fully wet 0.5 s delay must hold the note until 0.5 s: before={before:.5}, repeat={repeat:.5}"
+    );
+}
+
+#[test]
+fn a_filter_before_the_adsr_of_a_sample_synth_shapes_each_note() {
+    let file = saw_wav("filtered.wav");
+    let bright = render(&format!("file(\"{}\") -> adsr(0.01, 0.1, 1, 0.1)", file.display()), "C4:4", 1.0);
+    let dark = render(&format!("file(\"{}\") -> lpf(300) -> adsr(0.01, 0.1, 1, 0.1)", file.display()), "C4:4", 1.0);
+    let centroid = |samples: &[f32]| {
+        spectral_centroid(&compute_spectrum(&extract_time_range(samples, SAMPLE_RATE, 0.1, 0.4), SAMPLE_RATE))
+    };
+    let (bright_centroid, dark_centroid) = (centroid(&bright), centroid(&dark));
+    assert!(
+        dark_centroid < 0.5 * bright_centroid,
+        "lpf(300) must darken the sample: centroid {dark_centroid:.0} Hz, unfiltered {bright_centroid:.0} Hz"
+    );
+}
+
+// ── A drum with effects ─────────────────────────────────────────────────────
+
+#[test]
+fn a_reverb_after_a_drum_rings_out_after_the_hit() {
+    let dry = render("kick()", "C2:4", 1.5);
+    let wet = render("kick() -> reverb(0.9, 0.3, 0.5)", "C2:4", 1.5);
+    let hit = rms_between(&wet, 0.0, 0.1);
+    let dry_tail = rms_between(&dry, 0.8, 1.2);
+    let wet_tail = rms_between(&wet, 0.8, 1.2);
+    assert!(hit > 0.01, "the kick must sound, rms={hit:.4}");
+    assert!(
+        wet_tail > 0.002 && wet_tail > 10.0 * dry_tail,
+        "the reverb tail must ring after the kick: tail {wet_tail:.5}, dry tail {dry_tail:.6}"
+    );
+}
+
+#[test]
+fn a_delay_after_a_drum_repeats_the_hit() {
+    let samples = render("snare() -> delay(0.4, 0.3, 0.5)", "C2:1/40", 1.5);
+    let gap = rms_between(&samples, 0.3, 0.38);
+    let repeat = rms_between(&samples, 0.4, 0.5);
+    assert!(
+        repeat > 0.005 && repeat > 5.0 * gap,
+        "the delay must repeat the snare at 0.4 s: repeat={repeat:.5}, before it={gap:.6}"
+    );
+}
+
+#[test]
+fn an_adsr_stage_after_a_drum_is_an_error() {
+    let message = render_error(&song("kick() -> adsr(1, 0.1, 0, 0.1)", "C2:4"));
+    assert!(message.contains("kick"), "the error must mention the drum: {message}");
+    assert!(message.contains("adsr"), "the error must mention the adsr stage: {message}");
+}
+
+// ── A synth must make a sound ───────────────────────────────────────────────
+
+#[test]
+fn a_synth_whose_body_is_a_number_is_an_error() {
+    let message = render_error(&song("42", "C4:4"));
+    assert!(message.contains("`S`"), "the error must mention the synth: {message}");
+}

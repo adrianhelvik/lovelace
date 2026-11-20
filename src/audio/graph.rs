@@ -6,8 +6,6 @@
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet};
 
-use smallvec::SmallVec;
-
 use super::BufferPool;
 
 /// Unique identifier for signal graph nodes.
@@ -108,11 +106,11 @@ pub trait Processor: Send {
     /// genuinely decorrelated L/R image when handed an interleaved stereo buffer
     /// (`ctx.channels >= 2`), rather than the same sample on both channels.
     ///
-    /// The synth voice pool reads this to decide whether a single-processor
-    /// chain head (e.g. a spread `SuperSaw`) should be rendered in stereo into
-    /// the voice's L/R pair instead of collapsed to mono then pan-placed. Only
-    /// sources whose width is intrinsic (detuned-voice oscillator stacks) return
-    /// `true`; every mono generator keeps the default. See sprint 592.
+    /// The synth voice pool reads this from the head of a voice's chain. When
+    /// it is `true`, the whole per-note chain runs in stereo into the voice's
+    /// L/R pair instead of in mono with a pan law. Only sources whose width is
+    /// intrinsic return `true`: a spread `SuperSaw`, a stereo sample. Every
+    /// mono generator keeps the default.
     fn is_stereo_source(&self) -> bool {
         false
     }
@@ -171,8 +169,43 @@ pub trait Processor: Send {
         self.note_on_panned(pitch, velocity, pan, adsr);
     }
 
+    /// Trigger a note `offset` frames into the next block this processor
+    /// renders. A voice pool starts the note at that frame. Default: start
+    /// it now, as [`Processor::note_on_expressive`] does.
+    fn note_on_at(
+        &mut self,
+        _offset: usize,
+        pitch: u8,
+        velocity: f64,
+        pan: f32,
+        adsr: Option<(f64, f64, f32, f64)>,
+        expression: super::scheduler::NoteExpression,
+    ) {
+        self.note_on_expressive(pitch, velocity, pan, adsr, expression);
+    }
+
     /// Release a note on this processor. Default: ignore.
     fn note_off(&mut self, _pitch: u8) {}
+
+    /// Release a note `offset` frames into the next block this processor
+    /// renders. Default: release it now.
+    fn note_off_at(&mut self, _offset: usize, pitch: u8) {
+        self.note_off(pitch);
+    }
+
+    /// Allocate everything the processor needs to run at `sample_rate` with
+    /// blocks of up to `max_frames` frames of up to two channels, so that
+    /// `process` never allocates. The graph and the engine call it before the
+    /// first block. Default: nothing to allocate.
+    fn prepare(&mut self, _sample_rate: f64, _max_frames: usize) {}
+
+    /// Whether the processor still holds sound that it will play without new
+    /// input, such as an echo in a delay line, even while its output is
+    /// silent. Sound under the engine's quiet level does not count. Default:
+    /// `false`.
+    fn holds_sound(&self) -> bool {
+        false
+    }
 
     /// Apply a pitch bend, expressed as a signed semitone offset, to active
     /// voices and retain it for notes triggered afterwards. Default: ignore.
@@ -204,6 +237,24 @@ pub trait Processor: Send {
     fn active_count(&self) -> usize {
         0
     }
+}
+
+/// Level under which sound counts as silence for the end of a render and for
+/// [`Processor::holds_sound`]: -72 dBFS.
+pub const QUIET_LEVEL: f32 = 2.511_886_4e-4;
+
+/// `x`, or zero when its size is below 1e-20 (-400 dB). Recursive filters and
+/// delay lines pass their state through this, so a decaying tail reaches zero
+/// instead of turning into denormal numbers, which are slow on most CPUs.
+#[inline(always)]
+pub fn flush_tiny(x: f64) -> f64 {
+    if x.abs() < 1e-20 { 0.0 } else { x }
+}
+
+/// [`flush_tiny`] for `f32` state.
+#[inline(always)]
+pub fn flush_tiny_f32(x: f32) -> f32 {
+    if x.abs() < 1e-20 { 0.0 } else { x }
 }
 
 /// Most channels an effect keeps separate state for. The engine drives
@@ -335,6 +386,12 @@ pub struct SignalNode {
     pub rate: ProcessingRate,
     /// Output buffer (filled during processing).
     output: Vec<f32>,
+    /// Whether the node has processed a block since it last joined the
+    /// nodes the graph runs.
+    ran: bool,
+    /// Whether the node left the nodes the graph runs after it had run. Its
+    /// state is then out of date, and it is reset when it joins again.
+    stale: bool,
 }
 
 impl SignalNode {
@@ -352,6 +409,8 @@ impl SignalNode {
             inputs: Vec::new(),
             rate,
             output: vec![0.0; len],
+            ran: false,
+            stale: false,
         }
     }
 
@@ -423,9 +482,7 @@ impl Processor for GainNode {
         }
     }
 
-    fn reset(&mut self) {
-        self.gain = 1.0;
-    }
+    fn reset(&mut self) {}
 
     fn debug_name(&self) -> &'static str {
         "Gain"
@@ -584,8 +641,17 @@ pub struct SignalGraph {
     /// output as `channels * block_size`, and every `ProcessContext` driving
     /// this graph should pass `ctx.channels = self.channels`.
     channels: usize,
-    /// Pending node replacements for hot-swap.
-    pending_replacements: Vec<(NodeId, Box<dyn Processor>)>,
+    /// Pending node replacements for hot-swap: the new processor, prepared,
+    /// and an output buffer sized for it.
+    pending_replacements: Vec<(NodeId, Box<dyn Processor>, Vec<f32>)>,
+    /// Processors and buffers that a replacement took out of the graph. The
+    /// audio thread only moves them here, into capacity reserved when the
+    /// replacement was queued. [`SignalGraph::collect_retired`] frees them.
+    retired: Vec<(Box<dyn Processor>, Vec<f32>)>,
+    /// The input slices of the node being processed. Its capacity covers the
+    /// node with the most inputs, so filling it never allocates. It is empty
+    /// between blocks.
+    input_scratch: Vec<&'static [f32]>,
     /// Named mixing busses, in name order so every render sums them in the
     /// same order and two renders of one program are bit-identical.
     busses: std::collections::BTreeMap<String, BusNode>,
@@ -611,6 +677,8 @@ impl SignalGraph {
             block_size,
             channels: channels.max(1),
             pending_replacements: Vec::new(),
+            retired: Vec::new(),
+            input_scratch: Vec::new(),
             busses: std::collections::BTreeMap::new(),
             master_levels: HashMap::new(),
             exclusive_bus_inputs: HashSet::new(),
@@ -629,7 +697,8 @@ impl SignalGraph {
 
     /// Add a node to the graph.
     #[must_use = "the NodeId is the only handle for connecting, reading, or removing the node"]
-    pub fn add_node(&mut self, processor: Box<dyn Processor>) -> NodeId {
+    pub fn add_node(&mut self, mut processor: Box<dyn Processor>) -> NodeId {
+        processor.prepare(self._sample_rate, self.block_size);
         let node = SignalNode::new(processor, self.block_size, self.channels);
         let id = node.id;
         self.nodes.insert(id, node);
@@ -703,78 +772,126 @@ impl SignalGraph {
     }
 
     /// Recompute which nodes `process` runs.
+    ///
+    /// A node that stops running after it has run keeps the state of its last
+    /// block. When it runs again, it is reset first, so it starts from silence
+    /// instead of replaying sound from before the pause.
     fn refresh_live(&mut self) {
-        if self.pinned.is_empty() {
-            self.live.clone_from(&self.topology);
-            return;
-        }
-        let mut stack: Vec<NodeId> = self.pinned.iter().copied().collect();
-        stack.extend(self.output_node);
-        for bus in self.busses.values() {
-            stack.extend([bus.summing_node, bus.summing_node_r]);
-            stack.extend(bus.effect_chain);
-            stack.extend(bus.effect_chain_r);
-        }
-        let mut reached: HashSet<NodeId> = HashSet::new();
-        while let Some(id) = stack.pop() {
-            if !reached.insert(id) {
+        let live: Vec<NodeId> = if self.pinned.is_empty() {
+            self.topology.clone()
+        } else {
+            let mut stack: Vec<NodeId> = self.pinned.iter().copied().collect();
+            stack.extend(self.output_node);
+            for bus in self.busses.values() {
+                stack.extend([bus.summing_node, bus.summing_node_r]);
+                stack.extend(bus.effect_chain);
+                stack.extend(bus.effect_chain_r);
+            }
+            let mut reached: HashSet<NodeId> = HashSet::new();
+            while let Some(id) = stack.pop() {
+                if !reached.insert(id) {
+                    continue;
+                }
+                if let Some(node) = self.nodes.get(&id) {
+                    stack.extend(node.inputs.iter().copied());
+                }
+            }
+            self.topology.iter().copied().filter(|id| reached.contains(id)).collect()
+        };
+        let now: HashSet<NodeId> = live.iter().copied().collect();
+        for id in &self.live {
+            if now.contains(id) {
                 continue;
             }
-            if let Some(node) = self.nodes.get(&id) {
-                stack.extend(node.inputs.iter().copied());
+            if let Some(node) = self.nodes.get_mut(id) {
+                if node.ran {
+                    node.ran = false;
+                    node.stale = true;
+                }
             }
         }
-        self.live = self.topology.iter().copied().filter(|id| reached.contains(id)).collect();
+        for id in &live {
+            if let Some(node) = self.nodes.get_mut(id) {
+                if node.stale {
+                    node.stale = false;
+                    node.processor.reset();
+                    node.output.fill(0.0);
+                }
+            }
+        }
+        self.live = live;
     }
 
-    /// Queue a node replacement for hot-swap.
-    pub fn queue_replacement(&mut self, id: NodeId, processor: Box<dyn Processor>) {
-        self.pending_replacements.push((id, processor));
+    /// Whether a node the graph runs still holds sound (see
+    /// [`Processor::holds_sound`]).
+    pub fn holds_sound(&self) -> bool {
+        self.live
+            .iter()
+            .any(|id| self.nodes.get(id).is_some_and(|node| node.processor.holds_sound()))
+    }
+
+    /// Queue a node replacement for hot-swap. The new processor is prepared
+    /// and its output buffer is allocated here, so the swap at the next block
+    /// boundary only moves pointers. The replaced processor waits in the
+    /// graph until [`SignalGraph::collect_retired`] frees it.
+    pub fn queue_replacement(&mut self, id: NodeId, mut processor: Box<dyn Processor>) {
+        self.collect_retired();
+        processor.prepare(self._sample_rate, self.block_size);
+        let len = processor.lanes().max(1) * self.channels * self.block_size;
+        self.pending_replacements.push((id, processor, vec![0.0; len]));
+        self.retired.reserve(self.pending_replacements.len());
+    }
+
+    /// Free the processors that replacements took out of the graph. Call it
+    /// from a thread other than the audio thread, or between renders.
+    pub fn collect_retired(&mut self) {
+        self.retired.clear();
     }
 
     /// Process the graph and return the output node's buffer.
     pub fn process(&mut self, ctx: &mut ProcessContext) -> Option<&[f32]> {
-        // Apply pending replacements at block boundary
-        for (id, processor) in self.pending_replacements.drain(..) {
+        // Apply pending replacements at the block boundary. Each swap moves
+        // the old processor and, when the width changes, the old buffer into
+        // `retired`.
+        for (id, processor, buffer) in self.pending_replacements.drain(..) {
             if let Some(node) = self.nodes.get_mut(&id) {
-                let len = processor.lanes().max(1) * self.channels * self.block_size;
-                if node.output.len() != len {
-                    node.output.resize(len, 0.0);
-                }
-                node.processor = processor;
+                let old = std::mem::replace(&mut node.processor, processor);
+                let old_buffer = if node.output.len() != buffer.len() {
+                    std::mem::replace(&mut node.output, buffer)
+                } else {
+                    buffer
+                };
+                self.retired.push((old, old_buffer));
+            } else {
+                self.retired.push((processor, buffer));
             }
         }
 
-        // Use stack-first temporary buffers to avoid frequent small heap allocations
-        // in per-block processing.
-        let mut input_ptrs: SmallVec<[(*const f32, usize); 16]> = SmallVec::new();
-        let mut inputs: SmallVec<[&[f32]; 16]> = SmallVec::new();
-
-        // Process nodes in topological order
+        let mut inputs = std::mem::take(&mut self.input_scratch);
         for idx in 0..self.live.len() {
             let id = self.live[idx];
-            input_ptrs.clear();
             inputs.clear();
-
-            // Collect input buffer pointers before mutating.
             if let Some(node) = self.nodes.get(&id) {
-                for &input_id in &node.inputs {
-                    if let Some(input_node) = self.nodes.get(&input_id) {
-                        input_ptrs.push((input_node.output.as_ptr(), input_node.output.len()));
+                for input_id in &node.inputs {
+                    if let Some(input_node) = self.nodes.get(input_id) {
+                        // SAFETY: a node is never its own input, so the
+                        // slice does not alias the output written below, and
+                        // the node map is not changed while the slice lives.
+                        // `inputs` is cleared before this block returns.
+                        let slice: &'static [f32] = unsafe {
+                            std::slice::from_raw_parts(input_node.output.as_ptr(), input_node.output.len())
+                        };
+                        inputs.push(slice);
                     }
                 }
             }
-
-            // Process the node
             if let Some(node) = self.nodes.get_mut(&id) {
-                // Reconstruct slices from pointers (safe because nodes HashMap is stable).
-                for &(ptr, len) in &input_ptrs {
-                    inputs.push(unsafe { std::slice::from_raw_parts(ptr, len) });
-                }
-
                 node.processor.process(ctx, &inputs, &mut node.output);
+                node.ran = true;
             }
         }
+        inputs.clear();
+        self.input_scratch = inputs;
 
         // Return output node's buffer
         self.output_node.and_then(|id|
@@ -894,6 +1011,8 @@ impl SignalGraph {
 
         self.outgoing = edges;
         self.topology = sorted;
+        let most_inputs = self.nodes.values().map(|node| node.inputs.len()).max().unwrap_or(0);
+        self.input_scratch.reserve(most_inputs);
         self.refresh_live();
     }
 
@@ -1369,33 +1488,27 @@ impl SignalGraph {
     /// Create a ducker (sidechain compressor) that ducks the target signal
     /// based on the trigger signal level.
     ///
-    /// Pass `gain_output = Some(shared_env)` to wire this ducker's per-frame
-    /// gain values into a [`SharedDuckerEnvelope`] so a [`DuckerSlave`] on the
-    /// R channel can apply matching gain without a second envelope follower.
+    /// `triggers` holds one node, or the left and right outputs of a bus.
+    /// `targets` holds one node, or the left and right outputs of a bus. With
+    /// two targets the ducker writes two lanes, the ducked left and right.
     #[must_use = "the NodeId is needed to set this as the graph output or connect downstream"]
     pub fn create_ducker(
         &mut self,
-        trigger: NodeId,
-        target: NodeId,
+        triggers: &[NodeId],
+        targets: &[NodeId],
         amount_db: f64,
         attack: f64,
         release: f64,
-        gain_output: Option<crate::audio::ducker::SharedDuckerEnvelope>,
     ) -> NodeId {
-        // Create a ducker processor using builder pattern
-        let mut d = crate::audio::ducker::Ducker::new(amount_db)
+        let ducker = crate::audio::ducker::Ducker::new(amount_db)
             .with_attack(attack)
-            .with_release(release);
-        if let Some(shared) = gain_output {
-            d = d.with_gain_output(shared);
+            .with_release(release)
+            .with_inputs(triggers.len(), targets.len());
+        let ducker_node = self.add_node(Box::new(ducker));
+        // The ducker reads its inputs in order: the trigger, then the target.
+        for &node in triggers.iter().chain(targets) {
+            self.connect(node, ducker_node);
         }
-        let ducker_node = self.add_node(Box::new(d));
-
-        // Connect trigger and target to ducker
-        // The ducker takes two inputs: [trigger, target]
-        self.connect(trigger, ducker_node);
-        self.connect(target, ducker_node);
-
         ducker_node
     }
 

@@ -61,6 +61,11 @@ impl Sampler {
         self.is_playing = true;
     }
 
+    /// Whether the sample is playing.
+    pub fn is_playing(&self) -> bool {
+        self.is_playing
+    }
+
     /// Stop sample playback.
     pub fn stop(&mut self) {
         self.is_playing = false;
@@ -153,17 +158,23 @@ impl Processor for Sampler {
                     self.is_playing = false;
                 }
             }
-            let wet = if !self.is_playing {
-                0.0_f32
+            if !self.is_playing {
+                output[base..base + channels].fill(0.0);
+                continue;
+            }
+            if channels >= 2 && self.sample.channels >= 2 {
+                // A stereo context gets the file's own left and right.
+                let left = self.sample.get_sample(self.play_head, 0);
+                let right = self.sample.get_sample(self.play_head, 1);
+                output[base] = (left as f64 * self.gain) as f32;
+                output[base + 1] = (right as f64 * self.gain) as f32;
+                let mid = 0.5 * (output[base] + output[base + 1]);
+                output[base + 2..base + channels].fill(mid);
             } else {
                 let value = self.sample.get_sample_mono(self.play_head);
-                let w = (value as f64 * self.gain) as f32;
-                self.play_head += increment;
-                w
-            };
-            for ch in 0..channels {
-                output[base + ch] = wet;
+                output[base..base + channels].fill((value as f64 * self.gain) as f32);
             }
+            self.play_head += increment;
         }
     }
 
@@ -246,6 +257,12 @@ impl Processor for OneShotSampler {
 
     fn debug_name(&self) -> &'static str {
         "OneShotSampler"
+    }
+
+    /// A stereo file plays in stereo: a synth voice built on it keeps the
+    /// file's own left and right.
+    fn is_stereo_source(&self) -> bool {
+        self.sampler.sample.channels >= 2
     }
 
     fn clone_processor(&self) -> Option<Box<dyn Processor>> {

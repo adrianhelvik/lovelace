@@ -216,8 +216,9 @@ pub struct AudioEngine {
     /// imported stereo take keeps its L/R image through to the stereo bus
     /// instead of being summed to mono and re-centred.
     oneshot_buffer_right: Vec<f32>,
-    /// Persistent stereo injection nodes used by scheduled samples routed to buses.
-    bus_sample_inject: HashMap<String, (graph::NodeId, graph::NodeId)>,
+    /// Persistent stereo injection nodes used by scheduled samples routed to
+    /// buses, with the buffers each block's clips are summed into.
+    bus_sample_inject: HashMap<String, BusInject>,
     /// Master output gain for the left and right channel, applied after the
     /// master FX and before the soft clip. Ramped so a master fader move or a
     /// master mute does not click. Unity by default.
@@ -226,7 +227,18 @@ pub struct AudioEngine {
     /// replaces non-finite samples with silence. A stem rendered for the mixer
     /// keeps its full level, because the clip belongs after the mix.
     pub soft_clip: bool,
+    /// Frames since the output last reached [`QUIET_LEVEL`].
+    quiet_frames: usize,
 }
+
+pub use graph::QUIET_LEVEL;
+
+/// How many events one block can start without the engine allocating.
+const EVENTS_PER_BLOCK: usize = 1024;
+
+/// How long the output must stay under [`QUIET_LEVEL`] before
+/// [`AudioEngine::is_silent`] can report silence, in seconds.
+pub const QUIET_SECONDS: f64 = 0.1;
 
 /// Identity needed to release a note triggered by [`AudioEngine::note_on_now`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -274,6 +286,15 @@ pub struct SectionTiming {
     pub tempo: f64,
 }
 
+/// The two injection nodes that carry routed clips into a bus, and the left
+/// and right buffers the clips of one block are summed into.
+struct BusInject {
+    left: graph::NodeId,
+    right: graph::NodeId,
+    mix_left: Vec<f32>,
+    mix_right: Vec<f32>,
+}
+
 /// A per-clip channel strip resolved for rendering: the track's insert chain,
 /// run in stereo, plus the track's volume and pan. Sprint 565.
 struct ClipStrip {
@@ -286,6 +307,7 @@ impl AudioEngine {
     pub fn new(config: AudioConfig) -> Self {
         let buffers = BufferPool::new(config.block_size, 32);
         let block_size = config.block_size;
+        let max_voices = config.max_voices;
 
         Self {
             // α.3.3: the graph constructor now takes channels, but production
@@ -315,10 +337,10 @@ impl AudioEngine {
             stereo_frames: vec![0.0; 2 * block_size],
             stereo_scratch: vec![0.0; 2 * block_size],
             untracked_buffer: vec![0.0; block_size],
-            active_track_ids: Vec::new(),
+            active_track_ids: Vec::with_capacity(max_voices),
             active_track_flags: Vec::new(),
-            event_buffer: Vec::new(),
-            note_voices: HashMap::new(),
+            event_buffer: Vec::with_capacity(EVENTS_PER_BLOCK),
+            note_voices: HashMap::with_capacity(4 * max_voices.max(16)),
             scheduled_oneshots: Vec::new(),
             next_track_id: 0,
             track_indices: HashMap::new(),
@@ -334,6 +356,43 @@ impl AudioEngine {
             bus_sample_inject: HashMap::new(),
             master_out: [mixer::Ramp::new(1.0), mixer::Ramp::new(1.0)],
             soft_clip: true,
+            quiet_frames: 0,
+        }
+    }
+
+    /// Whether the engine is silent and stays silent until it receives new
+    /// notes. That is the case when all of these hold:
+    ///
+    /// - its output has been under [`QUIET_LEVEL`] for [`QUIET_SECONDS`],
+    /// - no scheduled event is still to come,
+    /// - no voice and no clip is playing,
+    /// - no processor holds sound that it will still play, such as an echo
+    ///   in a delay line or input waiting in a reverb's predelay (see
+    ///   [`Processor::holds_sound`]).
+    ///
+    /// A caller that renders block by block asks this after each block to
+    /// know when a song's tail has ended.
+    ///
+    /// [`Processor::holds_sound`]: graph::Processor::holds_sound
+    pub fn is_silent(&self) -> bool {
+        let holds = |chain: &[Box<dyn graph::Processor>]| chain.iter().any(|p| p.holds_sound());
+        self.quiet_frames as f64 >= QUIET_SECONDS * self.config.sample_rate
+            && !self.scheduler.has_events()
+            && !self.voices.any_active()
+            && self.oneshots.iter().all(|clip| clip.started && !clip.sampler.is_playing())
+            && !self.graph.holds_sound()
+            && !holds(&self.master_effects)
+            && !self.tracks.iter().any(|track| holds(&track.effects))
+            && !self
+                .oneshots
+                .iter()
+                .any(|clip| clip.strip.as_ref().is_some_and(|strip| holds(&strip.inserts)))
+    }
+
+    /// Prepare `processors` for the engine's sample rate and block size.
+    fn prepare_all(&self, processors: &mut [Box<dyn graph::Processor>]) {
+        for processor in processors {
+            processor.prepare(self.config.sample_rate, self.config.block_size);
         }
     }
 
@@ -423,6 +482,10 @@ impl AudioEngine {
             end = end.max(start_sample + len_samples);
             // The strip's inserts run as one stereo chain, so each effect keeps
             // its own state per channel.
+            let strip_spec = strip_spec.map(|mut spec| {
+                self.prepare_all(&mut spec.inserts);
+                spec
+            });
             let strip = strip_spec.map(|spec| ClipStrip {
                 volume: spec.volume,
                 pan: spec.pan,
@@ -443,7 +506,8 @@ impl AudioEngine {
     /// `OpCode::RegisterMasterFX` after the codegen for a `master { … -> fx }`
     /// block. The processors are owned (already cloned from graph nodes) so
     /// the engine can call them outside the graph's topological process pass.
-    pub fn set_master_effects(&mut self, processors: Vec<Box<dyn graph::Processor>>) {
+    pub fn set_master_effects(&mut self, mut processors: Vec<Box<dyn graph::Processor>>) {
+        self.prepare_all(&mut processors);
         self.master_effects = processors;
     }
 
@@ -546,9 +610,12 @@ impl AudioEngine {
             self.time_samples + block_size as u64,
             &mut self.event_buffer,
         );
+        // Each event takes effect at its own frame of the block: a voice pool
+        // starts or releases the note there, and a drum hit starts there.
         let mut events = std::mem::take(&mut self.event_buffer);
         for event in events.drain(..) {
-            self.handle_event(event);
+            let offset = (event.time_samples.saturating_sub(self.time_samples) as usize).min(block_size - 1);
+            self.handle_event(event, Some(offset));
         }
         self.event_buffer = events;
 
@@ -620,17 +687,11 @@ impl AudioEngine {
         if self.oneshots.iter().any(|one| one.bus_name.is_some()) {
             let block_start = self.time_samples;
             let block_end = block_start + block_size as u64;
+            for inject in self.bus_sample_inject.values_mut() {
+                inject.mix_left.fill(0.0);
+                inject.mix_right.fill(0.0);
+            }
             let mut oneshots = std::mem::take(&mut self.oneshots);
-            let mut bus_sample_mix: HashMap<String, (Vec<f32>, Vec<f32>)> = self
-                .bus_sample_inject
-                .keys()
-                .map(|name| {
-                    (
-                        name.clone(),
-                        (vec![0.0; block_size], vec![0.0; block_size]),
-                    )
-                })
-                .collect();
             for os in &mut oneshots {
                 let Some(bus_name) = os.bus_name.as_ref() else {
                     continue;
@@ -646,8 +707,6 @@ impl AudioEngine {
                     os.sampler.trigger();
                     os.started = true;
                 }
-                self.oneshot_buffer.resize(block_size, 0.0);
-                self.oneshot_buffer_right.resize(block_size, 0.0);
                 self.oneshot_buffer.fill(0.0);
                 self.oneshot_buffer_right.fill(0.0);
                 let sub_len = block_size - local;
@@ -680,20 +739,18 @@ impl AudioEngine {
                         *value *= strip.volume * pan_r;
                     }
                 }
-                if let Some((left, right)) = bus_sample_mix.get_mut(bus_name) {
-                    for (mixed, sample) in left.iter_mut().zip(&self.oneshot_buffer) {
+                if let Some(inject) = self.bus_sample_inject.get_mut(bus_name.as_str()) {
+                    for (mixed, sample) in inject.mix_left.iter_mut().zip(&self.oneshot_buffer) {
                         *mixed += *sample;
                     }
-                    for (mixed, sample) in right.iter_mut().zip(&self.oneshot_buffer_right) {
+                    for (mixed, sample) in inject.mix_right.iter_mut().zip(&self.oneshot_buffer_right) {
                         *mixed += *sample;
                     }
                 }
             }
-            for (bus_name, (left_buffer, right_buffer)) in bus_sample_mix {
-                if let Some(&(left, right)) = self.bus_sample_inject.get(&bus_name) {
-                    self.graph.inject_audio(left, &left_buffer);
-                    self.graph.inject_audio(right, &right_buffer);
-                }
+            for inject in self.bus_sample_inject.values() {
+                self.graph.inject_audio(inject.left, &inject.mix_left);
+                self.graph.inject_audio(inject.right, &inject.mix_right);
             }
             self.oneshots = oneshots;
         }
@@ -876,29 +933,17 @@ impl AudioEngine {
         // Each bus has a left and a right output node: its effect chain's two
         // lane taps, a duck, or its two sums when it has no effects.
         {
-            let bus_info: Vec<(graph::NodeId, graph::NodeId, f32)> = {
-                let levels = self.graph.master_levels();
-                self.graph
-                    .bus_entries()
-                    .filter_map(|(name, bus_node)| {
-                        if self.graph.bus_is_exclusive_input(name) {
-                            return None;
-                        }
-                        // Only include buses that have at least one input wired
-                        // (empty buses produce silence; skip them for efficiency).
-                        if bus_node.inputs.is_empty() {
-                            return None;
-                        }
-                        let l_output_id = bus_node.effect_chain.unwrap_or(bus_node.summing_node);
-                        let r_output_id = bus_node.effect_chain_r.unwrap_or(bus_node.summing_node_r);
-                        let level_db = levels.get(name).copied().unwrap_or(0.0);
-                        let master_gain = Self::db_to_linear(level_db) as f32;
-                        Some((l_output_id, r_output_id, master_gain))
-                    })
-                    .collect()
-            };
-
-            for (l_output_id, r_output_id, master_gain) in bus_info {
+            let levels = self.graph.master_levels();
+            for (name, bus_node) in self.graph.bus_entries() {
+                // A bus that feeds another bus exclusively, and a bus with no
+                // input, add nothing here.
+                if self.graph.bus_is_exclusive_input(name) || bus_node.inputs.is_empty() {
+                    continue;
+                }
+                let l_output_id = bus_node.effect_chain.unwrap_or(bus_node.summing_node);
+                let r_output_id = bus_node.effect_chain_r.unwrap_or(bus_node.summing_node_r);
+                let level_db = levels.get(name).copied().unwrap_or(0.0);
+                let master_gain = Self::db_to_linear(level_db) as f32;
                 for (node_id, right) in [(l_output_id, false), (r_output_id, true)] {
                     let Some(out) = self.graph.get_node_output(node_id) else { continue };
                     let len = out.len().min(block_size);
@@ -1130,6 +1175,14 @@ impl AudioEngine {
             }
         }
 
+        for frame in output[..frames * channels].chunks_exact(channels) {
+            if frame.iter().any(|v| v.abs() >= QUIET_LEVEL) {
+                self.quiet_frames = 0;
+            } else {
+                self.quiet_frames += 1;
+            }
+        }
+
         // Zero any tail samples if caller provided a non-block-sized buffer.
         let written = frames * channels;
         if written < output.len() {
@@ -1198,7 +1251,9 @@ impl AudioEngine {
         }
     }
 
-    fn handle_event(&mut self, event: ScheduledEvent) {
+    /// Apply one event. `offset` is the frame of the next block at which it
+    /// takes effect. `None` applies it at once, before the next block.
+    fn handle_event(&mut self, event: ScheduledEvent, offset: Option<usize>) {
         match event.event {
             MusicalEvent::NoteOn { pitch, velocity, voice, waveform, adsr, track_id, pitch_env, drum, pan, expression, } => {
                 let track_idx = track_id.and_then(|tid| self.track_indices.get(&tid).copied());
@@ -1224,17 +1279,22 @@ impl AudioEngine {
                     // Processor trait so the graph (not the engine) owns the pool.
                     let note_pan = if per_voice_pan { pan.unwrap_or(0.0) } else { 0.0 };
                     if let Some(node) = self.graph.get_node_mut(node_id) {
-                        node.processor.note_on_expressive(pitch, velocity, note_pan, adsr, expression);
+                        match offset {
+                            Some(at) => node.processor.note_on_at(at, pitch, velocity, note_pan, adsr, expression),
+                            None => node.processor.note_on_expressive(pitch, velocity, note_pan, adsr, expression),
+                        }
                     }
                 } else {
                     // Route to the VoiceManager. The voice is picked now, when
                     // the note starts, because only now is it known which
                     // voices are still sounding.
                     let note = voice;
+                    let at = offset.unwrap_or(0);
                     // A drum in a choke group cuts off the other drums of its
-                    // group on this track, as a closed hat stops an open one.
+                    // group on this track at the frame where it starts, as a
+                    // closed hat stops an open one.
                     if let (Some(group), Some(tid)) = (drum.and_then(|d| d.choke_group()), track_id) {
-                        self.voices.choke(tid, group);
+                        self.voices.choke_at(tid, group, at);
                     }
                     let voice = self.voices.allocate();
                     self.note_voices.retain(|_, playing| *playing != voice);
@@ -1243,8 +1303,7 @@ impl AudioEngine {
                         v.waveform = waveform;
                         v.track_id = track_id;
                         v.drum = drum;
-                        // A drum hit starts at its own sample within the block.
-                        v.drum_offset = event.time_samples.saturating_sub(self.time_samples) as usize;
+                        v.start_offset = at;
                         if let Some((attack, decay, sustain, release)) = adsr {
                             let sr = self.config.sample_rate;
                             v.attack = (attack * sr) as u64;
@@ -1270,10 +1329,13 @@ impl AudioEngine {
 
                 if let Some(node_id) = voice_node {
                     if let Some(node) = self.graph.get_node_mut(node_id) {
-                        node.processor.note_off(pitch);
+                        match offset {
+                            Some(at) => node.processor.note_off_at(at, pitch),
+                            None => node.processor.note_off(pitch),
+                        }
                     }
                 } else if let Some(playing) = self.note_voices.remove(&voice) {
-                    self.voices.note_off(playing);
+                    self.voices.note_off_at(playing, offset.unwrap_or(0));
                 }
             }
             MusicalEvent::ParamChange { node_id, param, value, } => {
@@ -1349,7 +1411,7 @@ impl AudioEngine {
                 pan: Some(pan),
                 expression: NoteExpression::default(),
             },
-        });
+        }, None);
         handle
     }
 
@@ -1362,7 +1424,7 @@ impl AudioEngine {
                 pitch: handle.pitch,
                 track_id: handle.track_id,
             },
-        });
+        }, None);
     }
 
     /// Apply a signed semitone pitch bend to every configured voice source.
@@ -1547,7 +1609,8 @@ impl AudioEngine {
     /// routing. The migration is best-effort: if any effect doesn't implement
     /// `clone_processor`, the track stays on the legacy path.
     #[must_use = "the track ID is the only handle for set_track_volume, set_track_pan, set_track_synth_voices, etc."]
-    pub fn register_track(&mut self, effects: Vec<Box<dyn graph::Processor>>) -> u32 {
+    pub fn register_track(&mut self, mut effects: Vec<Box<dyn graph::Processor>>) -> u32 {
+        self.prepare_all(&mut effects);
         let track_id = self.next_track_id;
         self.next_track_id += 1;
         let idx = self.tracks.len();
@@ -1569,6 +1632,7 @@ impl AudioEngine {
             source_was_active: false,
         });
         self.track_indices.insert(track_id, idx);
+        self.active_track_flags.resize(self.tracks.len(), false);
         track_id
     }
 
@@ -1576,7 +1640,8 @@ impl AudioEngine {
     /// after its `adsr` use this so they process the sum of the track's notes.
     /// Call it before `set_track_synth_voices`, which moves the effects into
     /// the signal graph.
-    pub fn prepend_track_effects(&mut self, track_id: u32, effects: Vec<Box<dyn graph::Processor>>) {
+    pub fn prepend_track_effects(&mut self, track_id: u32, mut effects: Vec<Box<dyn graph::Processor>>) {
+        self.prepare_all(&mut effects);
         if let Some(&idx) = self.track_indices.get(&track_id) {
             self.tracks[idx].effects.splice(0..0, effects);
         }
@@ -1729,8 +1794,13 @@ impl AudioEngine {
         // A one-lane track is placed with the constant-power pan law. A
         // two-lane track (a voice pool, a stereo effect chain) keeps its own
         // width around the pan position.
-        let send_l = self.graph.add_node(Box::new(stereo::TrackSend::new(false, volume, pan, send_level)));
-        let send_r = self.graph.add_node(Box::new(stereo::TrackSend::new(true, volume, pan, send_level)));
+        let mono = self.config.channels < 2;
+        let send_l = self
+            .graph
+            .add_node(Box::new(stereo::TrackSend::new(false, volume, pan, send_level).for_mono_render(mono)));
+        let send_r = self
+            .graph
+            .add_node(Box::new(stereo::TrackSend::new(true, volume, pan, send_level).for_mono_render(mono)));
         self.graph.connect(output_node, send_l);
         self.graph.connect(output_node, send_r);
 
@@ -1749,6 +1819,7 @@ impl AudioEngine {
     /// Register a named modulation source (LFO, step sequencer, etc.).
     pub fn register_mod_source(&mut self, name: &str, processor: Box<dyn graph::Processor>) {
         self.mod_registry.register(name, processor);
+        self.mod_registry.prepare(self.config.sample_rate, self.config.block_size);
     }
 
     /// Schedule a one-shot event (sample trigger, etc.) at a specific beat.
@@ -1773,8 +1844,11 @@ impl AudioEngine {
             if !self.graph.send_stereo_to_bus(left, right, &bus_name) {
                 return;
             }
-            self.bus_sample_inject
-                .insert(bus_name.clone(), (left, right));
+            let block_size = self.config.block_size;
+            self.bus_sample_inject.insert(
+                bus_name.clone(),
+                BusInject { left, right, mix_left: vec![0.0; block_size], mix_right: vec![0.0; block_size] },
+            );
         }
         self.scheduled_oneshots
             .push((sample, beat, None, Some(bus_name)));
@@ -1800,8 +1874,11 @@ impl AudioEngine {
             if !self.graph.send_stereo_to_bus(left, right, &bus_name) {
                 return;
             }
-            self.bus_sample_inject
-                .insert(bus_name.clone(), (left, right));
+            let block_size = self.config.block_size;
+            self.bus_sample_inject.insert(
+                bus_name.clone(),
+                BusInject { left, right, mix_left: vec![0.0; block_size], mix_right: vec![0.0; block_size] },
+            );
         }
         self.scheduled_oneshots.push((
             sample,

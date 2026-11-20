@@ -77,6 +77,15 @@ impl Processor for Saw {
         }
     }
 
+    fn prepare(&mut self, sample_rate: f64, max_frames: usize) {
+        if self.fm_buffer.capacity() < 2 * max_frames {
+            self.fm_buffer.reserve(2 * max_frames - self.fm_buffer.len());
+        }
+        if let Some(source) = self.fm_source.as_mut() {
+            source.prepare(sample_rate, max_frames);
+        }
+    }
+
     fn set_param(&mut self, name: &str, value: f32) {
         match name {
             "freq" | "frequency" => self.freq = value as f64,
@@ -193,6 +202,15 @@ impl Processor for Sine {
             for ch in 0..channels {
                 output[base + ch] = wet;
             }
+        }
+    }
+
+    fn prepare(&mut self, sample_rate: f64, max_frames: usize) {
+        if self.fm_buffer.capacity() < 2 * max_frames {
+            self.fm_buffer.reserve(2 * max_frames - self.fm_buffer.len());
+        }
+        if let Some(source) = self.fm_source.as_mut() {
+            source.prepare(sample_rate, max_frames);
         }
     }
 
@@ -453,6 +471,15 @@ impl Processor for Square {
         }
     }
 
+    fn prepare(&mut self, sample_rate: f64, max_frames: usize) {
+        if self.fm_buffer.capacity() < 2 * max_frames {
+            self.fm_buffer.reserve(2 * max_frames - self.fm_buffer.len());
+        }
+        if let Some(source) = self.fm_source.as_mut() {
+            source.prepare(sample_rate, max_frames);
+        }
+    }
+
     fn set_param(&mut self, name: &str, value: f32) {
         match name {
             "freq" | "frequency" => self.freq = value as f64,
@@ -560,6 +587,15 @@ impl Processor for Triangle {
             for ch in 0..channels {
                 output[base + ch] = wet;
             }
+        }
+    }
+
+    fn prepare(&mut self, sample_rate: f64, max_frames: usize) {
+        if self.fm_buffer.capacity() < 2 * max_frames {
+            self.fm_buffer.reserve(2 * max_frames - self.fm_buffer.len());
+        }
+        if let Some(source) = self.fm_source.as_mut() {
+            source.prepare(sample_rate, max_frames);
         }
     }
 
@@ -1367,6 +1403,15 @@ impl Processor for WavetableMorph {
         }
     }
 
+    fn prepare(&mut self, sample_rate: f64, max_frames: usize) {
+        if self.morph_buffer.capacity() < 2 * max_frames {
+            self.morph_buffer.reserve(2 * max_frames - self.morph_buffer.len());
+        }
+        if let Some(source) = self.morph_source.as_mut() {
+            source.prepare(sample_rate, max_frames);
+        }
+    }
+
     fn set_param(&mut self, name: &str, value: f32) {
         match name {
             "freq" | "frequency" => self.freq = value as f64,
@@ -1957,6 +2002,15 @@ impl Processor for SuperSaw {
                 let wet = ((sum_l + sum_r) * 0.5 * voice_gain) as f32;
                 output[base] = wet;
             }
+        }
+    }
+
+    fn prepare(&mut self, sample_rate: f64, max_frames: usize) {
+        if self.fm_buffer.capacity() < 2 * max_frames {
+            self.fm_buffer.reserve(2 * max_frames - self.fm_buffer.len());
+        }
+        if let Some(source) = self.fm_source.as_mut() {
+            source.prepare(sample_rate, max_frames);
         }
     }
 
@@ -2626,6 +2680,10 @@ impl Processor for NotePitchTracker {
 
     fn as_any(&self) -> Option<&dyn std::any::Any> {
         self.inner.as_any()
+    }
+
+    fn prepare(&mut self, sample_rate: f64, max_frames: usize) {
+        self.inner.prepare(sample_rate, max_frames);
     }
 
     fn set_param(&mut self, name: &str, value: f32) {

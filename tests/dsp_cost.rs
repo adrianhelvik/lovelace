@@ -144,3 +144,42 @@ fn print_source_costs() {
         eprintln!("voice {label:<32} {ns:>6.1} ns/sample per voice");
     }
 }
+
+/// Notes that start and end inside a block split the block for the voice
+/// pool. This compares eight voices whose notes change on block boundaries
+/// with the same voices when every block holds a note start and a note end at
+/// frames inside the block.
+#[test]
+#[ignore]
+fn print_cost_of_notes_inside_a_block() {
+    for (label, inside) in [("notes on block boundaries", false), ("a start and an end inside every block", true)] {
+        let template: Vec<Box<dyn Processor>> = vec![Box::new(Saw::new(220.0)), Box::new(Lpf::new(1200.0, 0.3))];
+        let ns = (0..RUNS)
+            .map(|_| {
+                let mut voices = SynthVoicePool::new(&template, 8, BLOCK, SR).expect("pool");
+                for k in 0..7 {
+                    voices.note_on(48 + k * 3, 0.9, Some((0.005, 0.3, 0.4, 0.2)));
+                }
+                let mut pool = BufferPool::new(BLOCK, 4);
+                let blocks = (SECONDS * SR) as usize / BLOCK;
+                let start = Instant::now();
+                for b in 0..blocks {
+                    let pitch = 80 + (b % 2) as u8;
+                    let previous = 80 + ((b + 1) % 2) as u8;
+                    let envelope = Some((0.005, 0.3, 0.4, 0.2));
+                    if inside {
+                        voices.note_off_at(64, previous);
+                        voices.note_on_at(192, pitch, 0.9, 0.0, envelope, Default::default());
+                    } else {
+                        voices.note_off(previous);
+                        voices.note_on(pitch, 0.9, envelope);
+                    }
+                    let c = ctx(&mut pool, (b * BLOCK) as u64);
+                    std::hint::black_box(voices.process(&c));
+                }
+                start.elapsed().as_nanos() as f64 / (blocks * BLOCK) as f64
+            })
+            .fold(f64::MAX, f64::min);
+        eprintln!("eight voices, {label:<40} {ns:>6.1} ns/sample");
+    }
+}

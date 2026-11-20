@@ -99,6 +99,8 @@ impl Processor for TimelineParamProcessor {
         self.inner.process(ctx, inputs, output);
     }
 
+    fn prepare(&mut self, sample_rate: f64, max_frames: usize) { self.inner.prepare(sample_rate, max_frames); }
+    fn holds_sound(&self) -> bool { self.inner.holds_sound() }
     fn set_param(&mut self, name: &str, value: f32) { self.inner.set_param(name, value); }
     fn latency(&self, sample_rate: f64) -> usize { self.inner.latency(sample_rate) }
     fn reset(&mut self) { self.inner.reset(); }
@@ -200,6 +202,14 @@ impl Processor for ModulatedProcessor {
                 }
             }
         });
+    }
+
+    fn prepare(&mut self, sample_rate: f64, max_frames: usize) {
+        self.inner.prepare(sample_rate, max_frames);
+    }
+
+    fn holds_sound(&self) -> bool {
+        self.inner.holds_sound()
     }
 
     fn set_param(&mut self, name: &str, value: f32) {
@@ -326,6 +336,20 @@ impl Processor for GraphParamModulator {
             };
             inner.set_param(name, (base + sample as f64 * depth) as f32);
         });
+    }
+
+    fn prepare(&mut self, sample_rate: f64, max_frames: usize) {
+        if self.mod_buffer.capacity() < 2 * max_frames {
+            self.mod_buffer.reserve(2 * max_frames - self.mod_buffer.len());
+        }
+        if let Some(source) = self.mod_source.as_mut() {
+            source.prepare(sample_rate, max_frames);
+        }
+        self.inner.prepare(sample_rate, max_frames);
+    }
+
+    fn holds_sound(&self) -> bool {
+        self.inner.holds_sound()
     }
 
     fn set_param(&mut self, name: &str, value: f32) {
@@ -1121,6 +1145,17 @@ impl ModulationRegistry {
     pub fn register(&mut self, name: &str, processor: Box<dyn Processor>) {
         self.processors.insert(name.to_string(), processor);
         self.sources.insert(name.to_string(), Vec::new());
+    }
+
+    /// Size every source buffer for blocks of `block_size` frames and prepare
+    /// the sources for `sample_rate`.
+    pub fn prepare(&mut self, sample_rate: f64, block_size: usize) {
+        for buffer in self.sources.values_mut() {
+            buffer.resize(block_size, 0.0);
+        }
+        for processor in self.processors.values_mut() {
+            processor.prepare(sample_rate, block_size);
+        }
     }
 
     /// Process all modulation sources and update their buffers.

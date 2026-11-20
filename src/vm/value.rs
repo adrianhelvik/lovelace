@@ -598,11 +598,16 @@ pub struct ClipStripSpec {
     pub pan: f32,
     /// Insert effect graph node ids, in signal order (source → sink).
     pub inserts: Vec<SignalId>,
+    /// The envelope of an `adsr` or `ar` stage after the sample, and how many
+    /// inserts come before it. A synth built on the sample plays the inserts
+    /// before the envelope once per note and the ones after it on the sum of
+    /// the notes.
+    pub envelope: Option<((f64, f64, f32, f64), usize)>,
 }
 
 impl Default for ClipStripSpec {
     fn default() -> Self {
-        Self { volume: 1.0, pan: 0.0, inserts: Vec::new() }
+        Self { volume: 1.0, pan: 0.0, inserts: Vec::new(), envelope: None }
     }
 }
 

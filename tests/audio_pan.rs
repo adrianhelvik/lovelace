@@ -360,9 +360,9 @@ play(sng)
 #[test]
 fn duck_scales_both_sides_without_shifting_the_image() {
     // A wide pad on a bus, ducked by a kick, must pump in LEVEL while its
-    // stereo IMAGE (side/mid) stays put. The duck is a shared per-frame gain
-    // applied identically to L (Ducker) and R (DuckerSlave), and the pool feeds
-    // both bus sums, so ducking can't collapse width.
+    // stereo IMAGE (side/mid) stays put. One duck node applies the same
+    // per-frame gain to both sides of the bus, and the pool feeds both bus
+    // sums, so ducking can't collapse width.
     let render = |duck: bool| -> Vec<f32> {
         let duck_block = if duck {
             "\nduck {\n  trigger: kick_bus\n  target: pad_bus\n  amount: -8.0db\n  attack: 4.0ms\n  release: 190.0ms\n}\n"

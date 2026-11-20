@@ -93,18 +93,14 @@ pub(crate) fn adsr_level(
 pub struct SynthVoice {
     /// Processors in the chain, ordered from oscillator (head) to output (tail).
     chain: Vec<Box<dyn Processor>>,
-    /// Intermediate buffers for chaining processors.
+    /// Intermediate buffers for chaining processors. Each holds two channels
+    /// of a block, interleaved, so a stereo chain fits.
     buffers: Vec<Vec<f32>>,
-    /// True when this voice's chain is exactly one natively-stereo head (e.g. a
-    /// spread `SuperSaw`): it is rendered as interleaved stereo into `stereo_scratch`
-    /// and its own L/R image is preserved, with `pan` acting as a balance.
-    stereo_head: bool,
-    /// Interleaved (L,R,L,R,…) scratch for the native-stereo head render.
-    stereo_scratch: Vec<f32>,
-    /// Owned buffer pool backing the channels=2 `ProcessContext` used to drive
-    /// the stereo head. A native-stereo head (SuperSaw) never touches
-    /// `ctx.buffers`, so this stays empty; it exists only to satisfy the borrow.
-    stereo_pool: BufferPool,
+    /// True when the chain starts with a natively stereo source (a spread
+    /// `SuperSaw`, a stereo sample). The whole chain then runs on interleaved
+    /// stereo, every stage keeps its own state per side, and `pan` acts as a
+    /// balance that keeps the source's own image.
+    stereo: bool,
     /// Per-voice pan position (−1 left … 0 centre … +1 right), set at note_on.
     /// For a mono chain this places the voice with `constant_power_pan`; for a
     /// native-stereo head it balances the head's own image with `stereo_balance`.
@@ -158,21 +154,19 @@ impl SynthVoice {
         }
 
         let buffers = (0..chain.len() + 1)
-            .map(|_| vec![0.0f32; block_size])
+            .map(|_| vec![0.0f32; 2 * block_size])
             .collect();
 
-        // A chain that is exactly one natively-stereo source (a spread SuperSaw)
-        // is rendered in true stereo; every other chain stays mono + pan-placed.
-        let stereo_head = chain.len() == 1
-            && chain[0].is_stereo_source();
+        // A chain whose source is natively stereo runs in stereo from its
+        // source to its last per-note stage. Every other chain runs mono and
+        // is placed with the pan law.
+        let stereo = chain.first().is_some_and(|head| head.is_stereo_source());
         let follows_envelope = chain.iter().any(|p| p.follows_envelope());
 
         Some(Self {
             chain,
             buffers,
-            stereo_head,
-            stereo_scratch: vec![0.0f32; block_size * 2],
-            stereo_pool: BufferPool::new(block_size, 1),
+            stereo,
             pan: 0.0,
             active: false,
             pitch: 60,
@@ -338,18 +332,35 @@ impl SynthVoice {
         (1.0 - depth) + depth * lfo
     }
 
-    /// Process this voice for one block, *accumulating* its panned output into
-    /// the pool's L/R mix buffers.
+    /// Allocate the voice's buffers and its processors' storage for blocks
+    /// of up to `max_frames` frames at `sample_rate`.
+    fn prepare(&mut self, sample_rate: f64, max_frames: usize) {
+        for buffer in &mut self.buffers {
+            if buffer.len() < 2 * max_frames {
+                buffer.resize(2 * max_frames, 0.0);
+            }
+        }
+        for processor in &mut self.chain {
+            processor.prepare(sample_rate, max_frames);
+        }
+    }
+
+    /// Render `len` frames of this voice from frame `from` of the block,
+    /// adding its output to `out_l` and `out_r` at the same frames.
     ///
     /// A mono chain is placed with the constant-power pan law (centre = √½ on
     /// each side — so summing L+R back with the same −3 dB fold-down the pool
-    /// uses reproduces the pre-stereo mono sample exactly). A native-stereo head
-    /// (a spread SuperSaw) is rendered as interleaved stereo and its own image
-    /// is kept, with `pan` acting as a balance.
-    fn process(&mut self, ctx: &ProcessContext, out_l: &mut [f32], out_r: &mut [f32]) {
-        let block_size = ctx.block_size;
-
-        if !self.active {
+    /// uses reproduces the mono sample exactly). A stereo chain keeps its own
+    /// image, with `pan` acting as a balance.
+    fn process_range(
+        &mut self,
+        ctx: &ProcessContext,
+        from: usize,
+        len: usize,
+        out_l: &mut [f32],
+        out_r: &mut [f32],
+    ) {
+        if !self.active || len == 0 {
             return;
         }
 
@@ -360,96 +371,60 @@ impl SynthVoice {
         let step = if expression_moves || self.follows_envelope {
             crate::audio::modulation::MOD_STEP
         } else {
-            block_size
+            len
         };
+        let channels = if self.stereo { 2 } else { 1 };
 
-        if self.stereo_head {
-            // Native-stereo path: drive the single head with an interleaved
-            // channels=2 context so it renders its intrinsic L/R image (the
-            // classic detuned-voice super-saw splay), then balance + envelope it.
-            let frames = block_size;
-            self.stereo_scratch.resize(frames * 2, 0.0);
-            self.stereo_scratch.fill(0.0);
-            let mut start = 0;
-            while start < frames {
-                let n = step.min(frames - start);
-                self.update_modulation(start as u64, n, expression_moves, ctx);
-                let stereo_ctx = ProcessContext {
-                    sample_rate: ctx.sample_rate,
-                    block_size: n,
-                    channels: 2,
-                    buffers: &mut self.stereo_pool,
-                    time_samples: ctx.time_samples + start as u64,
-                    tempo: ctx.tempo,
-                    time_sig: ctx.time_sig,
-                    mod_sources: ctx.mod_sources,
-                };
-                self.chain[0].process(&stereo_ctx, &[], &mut self.stereo_scratch[start * 2..(start + n) * 2]);
-                start += n;
-            }
+        let mut start = 0;
+        while start < len {
+            let n = step.min(len - start);
+            self.update_modulation(start as u64, n, n >= len, expression_moves, ctx);
+            let sub = ProcessContext {
+                sample_rate: ctx.sample_rate,
+                block_size: n,
+                channels,
+                buffers: &mut self.step_pool,
+                time_samples: ctx.time_samples + (from + start) as u64,
+                tempo: ctx.tempo,
+                time_sig: ctx.time_sig,
+                mod_sources: ctx.mod_sources,
+            };
+            Self::run_chain(&mut self.chain, &mut self.buffers, &sub, (from + start) * channels, n * channels);
+            start += n;
+        }
 
+        let final_idx = self.chain.len();
+        if final_idx == 0 {
+            self.advance_timing(len);
+            return;
+        }
+        let chain_output = &self.buffers[final_idx];
+        let end = (from + len).min(out_l.len()).min(out_r.len());
+        if self.stereo {
             let (bal_l, bal_r) = stereo_balance(self.pan);
-            let n = frames.min(out_l.len()).min(out_r.len());
-            for i in 0..n {
-                let env = self.envelope(i as u64)
-                    * self.tremolo_gain(i as u64, ctx)
-                    * self.velocity as f32
-                    * 0.3;
-                let l = self.stereo_scratch[i * 2] * env * bal_l;
-                let r = self.stereo_scratch[i * 2 + 1] * env * bal_r;
-                out_l[i] += l;
-                out_r[i] += r;
+            for i in from..end {
+                let at = (i - from) as u64;
+                let env = self.envelope(at) * self.tremolo_gain(at, ctx) * self.velocity as f32 * 0.3;
+                out_l[i] += chain_output[2 * i] * env * bal_l;
+                out_r[i] += chain_output[2 * i + 1] * env * bal_r;
             }
         } else {
-            // Mono chain: each processor's output feeds the next's input.
-            if step >= block_size {
-                self.update_modulation(0, block_size, expression_moves, ctx);
-                Self::run_chain(&mut self.chain, &mut self.buffers, ctx, 0, block_size);
-            } else {
-                let mut start = 0;
-                while start < block_size {
-                    let n = step.min(block_size - start);
-                    self.update_modulation(start as u64, n, expression_moves, ctx);
-                    let sub = ProcessContext {
-                        sample_rate: ctx.sample_rate,
-                        block_size: n,
-                        channels: ctx.channels,
-                        buffers: &mut self.step_pool,
-                        time_samples: ctx.time_samples + start as u64,
-                        tempo: ctx.tempo,
-                        time_sig: ctx.time_sig,
-                        mod_sources: ctx.mod_sources,
-                    };
-                    Self::run_chain(&mut self.chain, &mut self.buffers, &sub, start, n);
-                    start += n;
-                }
-            }
-
-            let final_idx = self.chain.len();
-            if final_idx == 0 {
-                // Empty chain, nothing to accumulate.
-                self.advance_timing(block_size);
-                return;
-            }
-            let chain_output = &self.buffers[final_idx];
-
             let (pan_l, pan_r) = constant_power_pan(self.pan);
-            let n = block_size.min(out_l.len()).min(out_r.len());
-            for i in 0..n {
-                let env = self.envelope(i as u64) * self.tremolo_gain(i as u64, ctx);
-                let sample = chain_output.get(i).copied().unwrap_or(0.0)
-                    * env * self.velocity as f32 * 0.3;
+            for i in from..end {
+                let at = (i - from) as u64;
+                let env = self.envelope(at) * self.tremolo_gain(at, ctx);
+                let sample = chain_output[i] * env * self.velocity as f32 * 0.3;
                 out_l[i] += sample * pan_l;
                 out_r[i] += sample * pan_r;
             }
         }
 
-        self.advance_timing(block_size);
+        self.advance_timing(len);
     }
 
     /// Set the pitch (bend and vibrato) and the envelope level the chain uses
     /// for the `len` samples that start `offset` samples into the block.
-    fn update_modulation(&mut self, offset: u64, len: usize, expression_moves: bool, ctx: &ProcessContext) {
+    fn update_modulation(&mut self, offset: u64, len: usize, whole: bool, expression_moves: bool, ctx: &ProcessContext) {
         if expression_moves {
             let semitones = self.expression_pitch_offset(offset, ctx);
             let freq = 440.0 * 2.0_f64.powf((self.pitch as f64 - 69.0 + semitones as f64) / 12.0);
@@ -461,17 +436,17 @@ impl SynthVoice {
                 proc.set_param("note", note);
             }
         }
-        // A whole block reads the envelope at its start. A step reads it at
+        // A whole range reads the envelope at its start. A step reads it at
         // its middle.
-        let at = if len >= ctx.block_size { offset } else { offset + len as u64 / 2 };
+        let at = if whole { offset } else { offset + len as u64 / 2 };
         let env_level = self.envelope(at);
         for proc in self.chain.iter_mut() {
             proc.set_param("env_mod", env_level);
         }
     }
 
-    /// Run the chain over `len` samples from `offset`: each processor's
-    /// output feeds the next's input.
+    /// Run the chain over the `len` buffer samples from `offset`: each
+    /// processor's output feeds the next's input.
     fn run_chain(
         chain: &mut [Box<dyn Processor>],
         buffers: &mut [Vec<f32>],
@@ -522,6 +497,33 @@ pub struct SynthVoicePool {
     mix_right: Vec<f32>,
     /// Bend inherited by active voices and notes triggered after the bend.
     pitch_bend_semitones: f32,
+    /// Notes that start or end inside the next block, in frame order. The
+    /// next `process` renders up to each one's frame and then applies it.
+    /// The capacity is reserved up front. When it is full, a new event
+    /// applies at once.
+    events: Vec<QueuedEvent>,
+}
+
+/// How many note events one block can hold before they apply at once.
+const QUEUED_EVENTS: usize = 256;
+
+/// A note event waiting for its frame in the next block.
+struct QueuedEvent {
+    offset: usize,
+    event: PoolEvent,
+}
+
+enum PoolEvent {
+    On {
+        pitch: u8,
+        velocity: f64,
+        pan: f32,
+        adsr: Option<(f64, f64, f32, f64)>,
+        expression: NoteExpression,
+    },
+    Off {
+        pitch: u8,
+    },
 }
 
 impl SynthVoicePool {
@@ -557,7 +559,59 @@ impl SynthVoicePool {
             mix_left: vec![0.0; block_size],
             mix_right: vec![0.0; block_size],
             pitch_bend_semitones: 0.0,
+            events: Vec::with_capacity(QUEUED_EVENTS),
         })
+    }
+
+    /// Allocate every voice's storage for blocks of up to `max_frames`
+    /// frames at `sample_rate`, so that no note start allocates.
+    pub fn prepare(&mut self, sample_rate: f64, max_frames: usize) {
+        self._sample_rate = sample_rate;
+        for voice in &mut self.voices {
+            voice.prepare(sample_rate, max_frames);
+        }
+        for buffer in [&mut self.mix_buffer, &mut self.mix_left, &mut self.mix_right] {
+            if buffer.len() < max_frames {
+                buffer.resize(max_frames, 0.0);
+            }
+        }
+    }
+
+    /// Start a note `offset` frames into the next block.
+    pub fn note_on_at(
+        &mut self,
+        offset: usize,
+        pitch: u8,
+        velocity: f64,
+        pan: f32,
+        adsr: Option<(f64, f64, f32, f64)>,
+        expression: NoteExpression,
+    ) {
+        let event = PoolEvent::On { pitch, velocity, pan, adsr, expression };
+        self.queue(offset, event);
+    }
+
+    /// Release the notes at `pitch` `offset` frames into the next block.
+    pub fn note_off_at(&mut self, offset: usize, pitch: u8) {
+        self.queue(offset, PoolEvent::Off { pitch });
+    }
+
+    fn queue(&mut self, offset: usize, event: PoolEvent) {
+        if self.events.len() == self.events.capacity() {
+            self.apply(event);
+            return;
+        }
+        let at = self.events.partition_point(|queued| queued.offset <= offset);
+        self.events.insert(at, QueuedEvent { offset, event });
+    }
+
+    fn apply(&mut self, event: PoolEvent) {
+        match event {
+            PoolEvent::On { pitch, velocity, pan, adsr, expression } => {
+                self.note_on_expressive(pitch, velocity, pan, adsr, expression)
+            }
+            PoolEvent::Off { pitch } => self.note_off(pitch),
+        }
     }
 
     /// Trigger a centred note (back-compat convenience; pan = 0).
@@ -658,17 +712,21 @@ impl SynthVoicePool {
         self.mix_right.fill(0.0);
         self.mix_buffer.resize(block_size, 0.0);
 
-        // Borrow-split so each voice can accumulate straight into the shared
-        // L/R mix without a per-voice temp buffer.
-        let (mix_l, mix_r) = (&mut self.mix_left, &mut self.mix_right);
-        for voice in &mut self.voices {
-            if !voice.active {
-                continue;
+        // Render up to each queued event's frame, then apply it, so a note
+        // starts and ends at its own frame.
+        let mut events = std::mem::take(&mut self.events);
+        let mut position = 0;
+        for queued in events.drain(..) {
+            let at = queued.offset.min(block_size);
+            if at > position {
+                self.render(ctx, position, at - position);
+                position = at;
             }
-            voice.process(ctx, mix_l, mix_r);
-            if !voice.active {
-                self.active_voice_count = self.active_voice_count.saturating_sub(1);
-            }
+            self.apply(queued.event);
+        }
+        self.events = events;
+        if position < block_size {
+            self.render(ctx, position, block_size - position);
         }
 
         const FRAC_1_SQRT_2: f32 = std::f32::consts::FRAC_1_SQRT_2;
@@ -677,6 +735,20 @@ impl SynthVoicePool {
         }
 
         &self.mix_buffer
+    }
+
+    /// Render every active voice over `len` frames from frame `from`.
+    fn render(&mut self, ctx: &ProcessContext, from: usize, len: usize) {
+        let (mix_l, mix_r) = (&mut self.mix_left, &mut self.mix_right);
+        for voice in &mut self.voices {
+            if !voice.active {
+                continue;
+            }
+            voice.process_range(ctx, from, len, mix_l, mix_r);
+            if !voice.active {
+                self.active_voice_count = self.active_voice_count.saturating_sub(1);
+            }
+        }
     }
 
     /// Left channel of the most recent `process` block.
@@ -798,8 +870,24 @@ impl Processor for VoicePoolNode {
             .note_on_expressive(pitch, velocity, pan, adsr, expression);
     }
 
+    fn note_on_at(
+        &mut self,
+        offset: usize,
+        pitch: u8,
+        velocity: f64,
+        pan: f32,
+        adsr: Option<(f64, f64, f32, f64)>,
+        expression: NoteExpression,
+    ) {
+        self.pool.note_on_at(offset, pitch, velocity, pan, adsr, expression);
+    }
+
     fn note_off(&mut self, pitch: u8) {
         self.pool.note_off(pitch);
+    }
+
+    fn note_off_at(&mut self, offset: usize, pitch: u8) {
+        self.pool.note_off_at(offset, pitch);
     }
 
     fn pitch_bend(&mut self, semitones: f32) {
@@ -812,6 +900,14 @@ impl Processor for VoicePoolNode {
 
     fn active_count(&self) -> usize {
         self.pool.active_count()
+    }
+
+    fn prepare(&mut self, sample_rate: f64, max_frames: usize) {
+        self.pool.prepare(sample_rate, max_frames);
+    }
+
+    fn holds_sound(&self) -> bool {
+        self.pool.active_count() > 0 || !self.pool.events.is_empty()
     }
 }
 
