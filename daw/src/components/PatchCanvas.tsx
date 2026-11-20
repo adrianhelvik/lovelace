@@ -7,18 +7,21 @@ import { closeOnEscape } from "../escapeDismiss";
 import {
   BOX_GAP,
   MASTER_ROW_ID,
+  OUTLINE_PAD,
   OUTPUT_BOX_ID,
   ROW_PITCH,
   SIDECHAIN_PORT_X,
   buildPatchGraph,
   busBoxId,
   cablePath,
+  editableTrackSound,
   effectBoxId,
   effectShortLabel,
   effectSummaryParts,
   faderBoxId,
   layoutPatchGraph,
   ownerEffects,
+  soundBoxId,
   soundStages,
   type EffectOwner,
   type EffectSlot,
@@ -30,9 +33,16 @@ import {
 import {
   addBus,
   addTrackDuck,
+  addTrackWithSound,
   insertEffects,
+  insertRefusal,
+  makeTrackSoundPrivate,
   moveChangesNothing,
   moveEffect,
+  moveRefusal,
+  replaceTrackSound,
+  takesSound,
+  withTrackSoundExpression,
   removeEffect,
   removeSend,
   renameBus,
@@ -44,6 +54,7 @@ import {
   setSendLevel,
 } from "../patchEdits";
 import { withBusLevel } from "../busRouting";
+import { PRESET_NAME_MIME } from "../presets";
 import { alreadyDucks, withDuckChanged } from "../trackDucks";
 import type { Duck, Session, Track } from "../types";
 import { formatDb, formatGainDb, formatPan, parseDecimal } from "../units";
@@ -51,6 +62,7 @@ import DecimalInput from "./DecimalInput";
 import DuckPopover from "./DuckPopover";
 import EffectPicker from "./EffectPicker";
 import InlineEdit from "./InlineEdit";
+import InstrumentLibrary from "./InstrumentLibrary";
 import { MeterBarV } from "./Meter";
 import ParameterControl from "./ParameterControl";
 import UiIcon from "./UiIcon";
@@ -76,21 +88,33 @@ export interface PatchCanvasProps {
   onToggleMasterMute: () => void;
   /** Open the sound editor for a track's sound. */
   onOpenSound: (trackId: number) => void;
+  /** Play a sound the sound picker offers, on the track it would replace. */
+  onAuditionSound?: (trackId: number, expression: string) => void;
   onClose: () => void;
 }
 
 const VOL_MAX = 1.5;
+/** The drag type the Sounds browser gives a sound. Its data is the sound's
+ *  expression. */
+const INSTRUMENT_MIME = "application/x-lovelace-instrument";
 const DRAG_THRESHOLD = 4;
 
+/** Where a sound from the Sounds browser lands: on a track's sound box, or
+ *  below the rows as a new track. */
+type SoundTarget = { kind: "track"; trackId: number } | { kind: "new" };
+
 type Drag =
-  | { kind: "effect"; from: EffectSlot; boxId: string; at: Point; offset: Point; copy: boolean; target: EffectSlot | null }
-  | { kind: "browser"; target: EffectSlot | null }
+  /** `refusal` says why the place under the pointer does not take the effect. */
+  | { kind: "effect"; from: EffectSlot; boxId: string; at: Point; offset: Point; copy: boolean; target: EffectSlot | null; refusal: string | null }
+  | { kind: "browser"; target: EffectSlot | null; refusal: string | null }
+  | { kind: "sound"; target: SoundTarget | null }
   | { kind: "route"; trackId: number; at: Point; target: string | null }
   | { kind: "duck"; trackId: number; at: Point; target: number | null };
 
 type Popover =
   | { kind: "effect"; owner: EffectOwner; index: number; at: Anchor }
   | { kind: "picker"; slot: EffectSlot; at: Anchor; replace?: boolean }
+  | { kind: "sound-picker"; trackId: number }
   | { kind: "send"; trackId: number; sendIndex: number; at: Anchor }
   | { kind: "duck"; duckIndex: number; at: Anchor };
 
@@ -119,14 +143,19 @@ export default function PatchCanvas(props: PatchCanvasProps): JSX.Element {
     if (row?.kind === "bus") return "var(--color-bus)";
     return "var(--color-accent)";
   };
-  const ownerName = (owner: EffectOwner) => owner.kind === "track" ? trackById(owner.trackId)?.name ?? "track"
+  const ownerName = (owner: EffectOwner) => owner.kind === "sound" ? `the ${trackById(owner.trackId)?.name ?? ""} sound`
+    : owner.kind === "track" ? trackById(owner.trackId)?.name ?? "track"
     : owner.kind === "bus" ? busById(owner.busId)?.name ?? "bus" : "Master";
+  /** How many phrases outside the track play the track's shared sound. */
+  const otherUses = (trackId: number) => {
+    const box = graph().boxes.get(soundBoxId(trackId));
+    return box?.kind === "sound" ? box.otherUses : 0;
+  };
   const boxName = (id: string): string => {
     const box = graph().boxes.get(id);
     if (!box) return "";
     switch (box.kind) {
       case "sound": return `${trackById(box.trackId)?.name ?? ""} sound`;
-      case "sound-effect": return effectLabel(box.effect.kind);
       case "effect": return `${effectLabel(box.effect.kind)} on ${ownerName(box.owner)}`;
       case "fader": return `${trackById(box.trackId)?.name ?? ""} fader`;
       case "bus": return box.name;
@@ -227,7 +256,8 @@ export default function PatchCanvas(props: PatchCanvasProps): JSX.Element {
 
   // ── Where a drop lands ────────────────────────────────────────────────
   /** The place in an effect chain under a point, or null over a place that
-   *  takes no effect, such as a sound or empty space. */
+   *  takes no effect, such as empty space or a track that plays several
+   *  sounds. Inside a sound's outline the place is in the sound. */
   function slotAt(p: Point): EffectSlot | null {
     for (const row of graph().rows) {
       const band = layout().rows.get(row.id)!;
@@ -238,7 +268,11 @@ export default function PatchCanvas(props: PatchCanvasProps): JSX.Element {
       let owner: EffectOwner;
       if (row.kind === "track") {
         const outline = layout().soundOutlines.get(row.id)!;
-        if (p.x < outline.x + outline.width) return null;
+        if (p.x < outline.x + outline.width) {
+          if (!editableTrackSound(props.session, row.trackId!)) return null;
+          const own = row.soundBoxIds.slice(1).map((id) => layout().boxes.get(id)!);
+          return { owner: { kind: "sound", trackId: row.trackId! }, index: own.filter((rect) => rect.x + rect.width / 2 < p.x).length };
+        }
         owner = { kind: "track", trackId: row.trackId! };
       } else if (row.kind === "bus") owner = { kind: "bus", busId: row.busId! };
       else owner = { kind: "master" };
@@ -250,18 +284,39 @@ export default function PatchCanvas(props: PatchCanvasProps): JSX.Element {
   }
   /** The x of the gap that a slot stands for, for the drop marker. */
   function slotMarker(slot: EffectSlot): { x: number; y: number } | null {
-    const rowId = slot.owner.kind === "track" ? `track:${slot.owner.trackId}` : slot.owner.kind === "bus" ? `bus:${slot.owner.busId}` : MASTER_ROW_ID;
+    const rowId = rowOf(slot.owner);
     const row = graph().rows.find((r) => r.id === rowId);
     if (!row) return null;
     const band = layout().rows.get(rowId)!;
     const count = ownerEffects(props.session, slot.owner).length;
     const after = slot.index < count ? effectBoxId(slot.owner, slot.index) : undefined;
     if (after) return { x: layout().boxes.get(after)!.x - BOX_GAP / 2, y: band.y };
+    if (slot.owner.kind === "sound") {
+      const last = layout().boxes.get(row.soundBoxIds[row.soundBoxIds.length - 1]!)!;
+      return { x: last.x + last.width + OUTLINE_PAD / 2, y: band.y };
+    }
     const tail = slot.owner.kind === "track" ? faderBoxId(slot.owner.trackId) : slot.owner.kind === "master" ? OUTPUT_BOX_ID : undefined;
     if (tail) return { x: layout().boxes.get(tail)!.x - BOX_GAP / 2, y: band.y };
     const last = layout().boxes.get(row.boxIds[row.boxIds.length - 1]!)!;
     return { x: last.x + last.width + BOX_GAP / 2, y: band.y };
   }
+  const rowOf = (owner: EffectOwner) => owner.kind === "track" || owner.kind === "sound" ? `track:${owner.trackId}`
+    : owner.kind === "bus" ? `bus:${owner.busId}` : MASTER_ROW_ID;
+  /** Where a sound from the browser lands: a sound box that takes it, or the
+   *  empty space below the track rows, where it makes a new track. */
+  function soundTargetAt(p: Point): SoundTarget | null {
+    for (const row of graph().rows) {
+      if (row.kind !== "track" || !inside(p, layout().boxes.get(soundBoxId(row.trackId!))!, 4)) continue;
+      return takesSound(props.session, row.trackId!) ? { kind: "track", trackId: row.trackId! } : null;
+    }
+    return p.y >= newTrackY() && p.x <= newTrackRight() ? { kind: "new" } : null;
+  }
+  /** The top of the space below the track rows, and how far right it goes. */
+  const newTrackY = () => graph().rows.filter((r) => r.kind === "track").length * ROW_PITCH;
+  const newTrackRight = () => {
+    const faders = graph().rows.filter((r) => r.kind === "track").map((r) => layout().rows.get(r.id)!);
+    return faders.length ? Math.max(...faders.map((r) => r.x + r.width)) : 400;
+  };
   const inside = (p: Point, r: Rect, pad = 0) => p.x >= r.x - pad && p.x <= r.x + r.width + pad && p.y >= r.y - pad && p.y <= r.y + r.height + pad;
   function routeTargetAt(p: Point): string | null {
     for (const bus of props.session.buses ?? []) if (inside(p, layout().boxes.get(busBoxId(bus.id))!, 6)) return busBoxId(bus.id);
@@ -286,7 +341,8 @@ export default function PatchCanvas(props: PatchCanvasProps): JSX.Element {
     const box = graph().boxes.get(id)!;
     if (d.kind === "route") return box.kind === "bus" || box.rowId === MASTER_ROW_ID ? "valid" : "invalid";
     if (d.kind === "duck") return box.kind === "fader" && canDuck(d.trackId, box.trackId) ? "valid" : box.kind === "fader" && box.trackId === d.trackId ? undefined : "invalid";
-    return box.kind === "sound" || box.kind === "sound-effect" ? "invalid" : undefined;
+    if (d.kind === "sound") return box.kind !== "sound" ? undefined : takesSound(props.session, box.trackId) ? "valid" : "invalid";
+    return box.kind === "sound" && !editableTrackSound(props.session, box.trackId) ? "invalid" : undefined;
   }
 
   // ── Gestures on boxes ─────────────────────────────────────────────────
@@ -304,7 +360,9 @@ export default function PatchCanvas(props: PatchCanvasProps): JSX.Element {
       moved ||= Math.hypot(move.clientX - start.x, move.clientY - start.y) > DRAG_THRESHOLD;
       if (!moved) return;
       const at = toWorld(move.clientX, move.clientY);
-      setDrag({ kind: "effect", from, boxId: box.id, at, offset, copy: move.altKey, target: slotAt(at) });
+      const slot = slotAt(at);
+      const refusal = slot && moveRefusal(props.session, from, slot);
+      setDrag({ kind: "effect", from, boxId: box.id, at, offset, copy: move.altKey, target: refusal ? null : slot, refusal });
     }, (end) => {
       const d = drag();
       setDrag(null);
@@ -391,23 +449,64 @@ export default function PatchCanvas(props: PatchCanvasProps): JSX.Element {
     const types = [...(event.dataTransfer?.types ?? [])];
     return types.includes(EFFECT_MIME) || types.includes(EFFECT_CHAIN_MIME);
   };
+  const carriesSound = (event: DragEvent) => [...(event.dataTransfer?.types ?? [])].includes(INSTRUMENT_MIME);
   function browserDragOver(event: DragEvent) {
+    if (carriesSound(event)) {
+      event.preventDefault();
+      const target = soundTargetAt(toWorld(event.clientX, event.clientY));
+      if (event.dataTransfer) event.dataTransfer.dropEffect = target ? "copy" : "none";
+      setDrag({ kind: "sound", target });
+      return;
+    }
     if (!carriesEffects(event)) return;
     event.preventDefault();
-    const target = slotAt(toWorld(event.clientX, event.clientY));
+    const slot = slotAt(toWorld(event.clientX, event.clientY));
+    // A drag shows its kind but not its content, so a chain's settings are
+    // checked on the drop. A sound's place refuses only when the track plays
+    // several sounds.
+    const refusal = slot && insertRefusal(props.session, slot, []);
+    const target = refusal ? null : slot;
     if (event.dataTransfer) event.dataTransfer.dropEffect = target ? "copy" : "none";
-    setDrag({ kind: "browser", target });
+    setDrag({ kind: "browser", target, refusal });
   }
   function browserDrop(event: DragEvent) {
     const d = drag();
     setDrag(null);
+    if (carriesSound(event)) {
+      event.preventDefault();
+      const target = d?.kind === "sound" ? d.target : soundTargetAt(toWorld(event.clientX, event.clientY));
+      const expression = event.dataTransfer?.getData(INSTRUMENT_MIME);
+      if (!target || !expression) return;
+      const sound = { expression, name: event.dataTransfer?.getData(PRESET_NAME_MIME) || undefined };
+      props.onEdit((s) => (target.kind === "track" ? replaceTrackSound(s, target.trackId, sound) : addTrackWithSound(s, sound)));
+      return;
+    }
     if (!carriesEffects(event)) return;
     event.preventDefault();
     const target = d?.kind === "browser" ? d.target : slotAt(toWorld(event.clientX, event.clientY));
     const effects = effectsFromDrag(event.dataTransfer);
     if (!target || !effects) return;
+    if (insertRefusal(props.session, target, effects)) return;
     props.onEdit((s) => insertEffects(s, target, effects));
   }
+
+  /** The sound box's menu: replace the sound, open it in the sound editor,
+   *  or give the track a private copy of a shared sound. */
+  function soundMenu(x: number, y: number, trackId: number) {
+    const t = trackById(trackId);
+    if (!t) return;
+    const uses = otherUses(trackId);
+    openContextMenuAt(x, y, [
+      menuItem("Replace sound…", () => setPopover({ kind: "sound-picker", trackId }),
+        takesSound(props.session, trackId) ? undefined : { disabled: true, hint: t.locked ? "Locked" : "Audio" }),
+      menuItem("Open in the sound editor", () => props.onOpenSound(trackId)),
+      menuSeparator,
+      menuItem("Make this sound private to this track", () => props.onEdit((s) => makeTrackSoundPrivate(s, trackId)),
+        uses > 0 ? { hint: `${uses} more` } : { disabled: true, hint: "Not shared" }),
+    ]);
+  }
+  /** The track whose sound box a browser drag is over. */
+  const soundDropTarget = () => { const d = drag(); return d?.kind === "sound" && d.target?.kind === "track" ? d.target.trackId : null; };
 
   // ── Popovers ──────────────────────────────────────────────────────────
   const anchorBelow = (element: Element, width = 320): Anchor => {
@@ -463,14 +562,16 @@ export default function PatchCanvas(props: PatchCanvasProps): JSX.Element {
       <header class="flex h-9 shrink-0 items-center gap-2 border-b border-(--color-border-strong) bg-(--color-surface) px-3">
         <UiIcon name="patch" size={15} class="text-(--color-text-muted)" />
         <h2 class="text-sm font-semibold">Patch</h2>
-        <span class="text-[11px] text-(--color-text-muted)">Signal flows left to right. Drag effects to move them, drag a fader's ports to route or duck.</span>
+        <span class="min-w-0 truncate text-[11px] text-(--color-text-muted)" title="Signal flows left to right. Drag effects to move them, drag a fader's ports to route or duck, drop a sound on a sound box to swap it.">
+          Signal flows left to right. Drag effects to move them, drag a fader's ports to route or duck, drop a sound on a sound box to swap it.
+        </span>
         <Show when={graph().problems.length > 0}>
           <span class="text-[11px] text-(--color-warning)" title={graph().problems.join("\n")}>
             {graph().problems.length} {graph().problems.length === 1 ? "reference" : "references"} the engine cannot follow
           </span>
         </Show>
         <span class="ml-auto" />
-        <button class="chip-button hover:chip-button-hover text-[11px]" onClick={() => props.onEdit(addBus)} title="Add an empty bus">+ Bus</button>
+        <button class="chip-button hover:chip-button-hover shrink-0 whitespace-nowrap text-[11px]" onClick={() => props.onEdit(addBus)} title="Add an empty bus">+ Bus</button>
         <button class="icon-button !h-7 !w-7" aria-label="Zoom out" title="Zoom out" onClick={() => zoomAt(viewport.getBoundingClientRect().left + viewport.clientWidth / 2, viewport.getBoundingClientRect().top + viewport.clientHeight / 2, view().zoom / 1.25)}><UiIcon name="zoomOut" size={15} /></button>
         <span class="w-10 text-center font-mono text-[10px] tabular text-(--color-text-muted)" aria-label="Zoom">{Math.round(view().zoom * 100)}%</span>
         <button class="icon-button !h-7 !w-7" aria-label="Zoom in" title="Zoom in" onClick={() => zoomAt(viewport.getBoundingClientRect().left + viewport.clientWidth / 2, viewport.getBoundingClientRect().top + viewport.clientHeight / 2, view().zoom * 1.25)}><UiIcon name="zoomIn" size={15} /></button>
@@ -489,19 +590,41 @@ export default function PatchCanvas(props: PatchCanvasProps): JSX.Element {
         }}
         onPointerDown={startPan}
         onDragOver={browserDragOver}
-        onDragLeave={(event) => { if (!event.relatedTarget || !viewport.contains(event.relatedTarget as Node)) setDrag((d) => (d?.kind === "browser" ? null : d)); }}
+        onDragLeave={(event) => { if (!event.relatedTarget || !viewport.contains(event.relatedTarget as Node)) setDrag((d) => (d?.kind === "browser" || d?.kind === "sound" ? null : d)); }}
         onDrop={browserDrop}
       >
         <div class="absolute left-0 top-0 origin-top-left" style={{ transform: transform() }} data-patch-background>
           {/* The outlines that hold a sound with its own effects, and the master. */}
           <For each={[...layout().soundOutlines.entries()]}>
-            {([rowId, r]) => (
-              <div class="absolute rounded-xl border pointer-events-none"
-                classList={{ "opacity-40": !!drag() && drag()!.kind !== "duck" && drag()!.kind !== "route" }}
-                style={{ left: `${r.x}px`, top: `${r.y}px`, width: `${r.width}px`, height: `${r.height}px`,
-                  "border-color": `color-mix(in srgb, ${colorOfRow(rowId)} 45%, transparent)`,
-                  background: `color-mix(in srgb, ${colorOfRow(rowId)} 7%, transparent)` }} />
-            )}
+            {([rowId, r]) => {
+              const trackId = () => graph().rows.find((row) => row.id === rowId)?.trackId ?? -1;
+              const editable = () => !!editableTrackSound(props.session, trackId());
+              const targeted = () => { const d = drag(); return (d?.kind === "effect" || d?.kind === "browser") && d.target?.owner.kind === "sound" && d.target.owner.trackId === trackId(); };
+              return (
+                <div class="absolute rounded-xl border pointer-events-none"
+                  classList={{ "opacity-40": !!drag() && drag()!.kind !== "duck" && drag()!.kind !== "route" && drag()!.kind !== "sound" && !editable(),
+                    "ring-2 ring-(--color-accent-bright)": targeted() }}
+                  style={{ left: `${r.x}px`, top: `${r.y}px`, width: `${r.width}px`, height: `${r.height}px`,
+                    "border-color": `color-mix(in srgb, ${colorOfRow(rowId)} 45%, transparent)`,
+                    background: `color-mix(in srgb, ${colorOfRow(rowId)} 7%, transparent)` }} />
+              );
+            }}
+          </For>
+          {/* A shared sound says how many other phrases play it. An edit of
+              the sound changes them too. */}
+          <For each={graph().rows.filter((r) => r.kind === "track" && otherUses(r.trackId!) > 0)}>
+            {(row) => {
+              const outline = () => layout().soundOutlines.get(row.id)!;
+              const uses = () => otherUses(row.trackId!);
+              return (
+                <span class="absolute -translate-x-full whitespace-nowrap rounded-full border border-(--color-warning)/50 bg-(--color-bg) px-1.5 text-[10px] leading-4 text-(--color-warning)"
+                  data-shared-sound={row.trackId}
+                  title={`This sound also plays in ${uses()} other ${uses() === 1 ? "phrase" : "phrases"}. A change here changes it there too. Use "Make this sound private to this track" in the sound's menu to change it here only.`}
+                  style={{ left: `${outline().x + outline().width - 6}px`, top: `${outline().y - 8}px` }}>
+                  Shared · {uses()} more
+                </span>
+              );
+            }}
           </For>
           <div class="absolute rounded-xl border pointer-events-none transition-shadow"
             classList={{ "ring-2 ring-(--color-accent-bright)": drag()?.kind === "route" && (drag() as { target: string | null }).target === MASTER_ROW_ID }}
@@ -590,11 +713,16 @@ export default function PatchCanvas(props: PatchCanvasProps): JSX.Element {
                       <Switch>
                         <Match when={box().kind === "sound" && (box() as Extract<PatchBox, { kind: "sound" }>)}>
                           {(sound) => (
+                            <div class="relative h-full w-full" data-patch-sound={sound().trackId}
+                              onContextMenu={(event) => { event.preventDefault(); soundMenu(event.clientX, event.clientY, sound().trackId); }}>
                             <button
-                              class="flex h-full w-full flex-col items-start justify-center gap-0.5 rounded-lg border bg-(--color-surface) px-2.5 text-left transition-colors hover:bg-(--color-panel)"
-                              style={{ "border-color": color(), "box-shadow": `inset 3px 0 0 ${color()}` }}
+                              class="flex h-full w-full flex-col items-start justify-center gap-0.5 rounded-lg border bg-(--color-surface) px-2.5 pr-6 text-left transition-[background-color,box-shadow] hover:bg-(--color-panel)"
+                              style={{ "border-color": state() === "valid" ? "var(--color-accent-bright)" : color(),
+                                "box-shadow": soundDropTarget() === sound().trackId
+                                  ? `inset 3px 0 0 ${color()}, 0 0 0 2px var(--color-accent-bright), 0 0 16px color-mix(in srgb, var(--color-accent-bright) 55%, transparent)`
+                                  : `inset 3px 0 0 ${color()}` }}
                               aria-label={`${trackById(sound().trackId)?.name ?? ""} sound: ${sound().sounds.map((s) => s.name).join(", ")}. Open the sound editor.`}
-                              title="Open the sound editor"
+                              title={state() === "valid" ? "Drop to use this sound on the track" : "Open the sound editor. Drop a sound from the browser here to swap it."}
                               onClick={() => props.onOpenSound(sound().trackId)}
                             >
                               <span class="flex items-center gap-1 text-[10px] uppercase tracking-wider text-(--color-text-muted)"><UiIcon name="sound" size={11} /> Sound</span>
@@ -612,29 +740,24 @@ export default function PatchCanvas(props: PatchCanvasProps): JSX.Element {
                                 </span>
                               </Show>
                             </button>
-                          )}
-                        </Match>
-                        <Match when={box().kind === "sound-effect" && (box() as Extract<PatchBox, { kind: "sound-effect" }>)}>
-                          {(fx) => (
-                            <button
-                              class="flex h-full w-full flex-col items-start justify-center rounded-md border border-dashed bg-(--color-surface)/70 px-2 text-left hover:bg-(--color-panel)"
-                              style={{ "border-color": color() }}
-                              aria-label={`${effectLabel(fx().effect.kind)}, part of the ${trackById(fx().trackId)?.name ?? ""} sound. Edit it in the sound editor.`}
-                              title="Part of the sound. It plays on the sum of the notes after the envelope, and travels with the sound. Edit it in the sound editor."
-                              onClick={() => props.onOpenSound(fx().trackId)}
-                            >
-                              <span class="w-full truncate text-[11px] font-medium text-(--color-text)">{effectShortLabel(fx().effect.kind)}</span>
-                              <For each={effectSummaryParts(fx().effect)}>{(part) => <span class="w-full truncate font-mono text-[10px] leading-tight text-(--color-text-dim)">{part}</span>}</For>
+                            <button class="absolute right-1 top-1 grid h-5 w-5 place-items-center rounded text-(--color-text-muted) hover:bg-(--color-hover) hover:text-(--color-text)"
+                              aria-label={`${trackById(sound().trackId)?.name ?? ""} sound options`}
+                              title="Replace the sound, or make it private to this track"
+                              onPointerDown={(event) => event.stopPropagation()}
+                              onClick={(event) => { const r = event.currentTarget.getBoundingClientRect(); soundMenu(r.left, r.bottom + 4, sound().trackId); }}>
+                              <UiIcon name="more" size={13} />
                             </button>
+                            </div>
                           )}
                         </Match>
                         <Match when={box().kind === "effect" && (box() as Extract<PatchBox, { kind: "effect" }>)}>
                           {(fx) => {
                             const bypassed = () => fx().bypass != null;
+                            const ofSound = () => fx().owner.kind === "sound";
                             return (
                               <div role="group" aria-label={boxName(id)}
                                 class="relative h-full w-full rounded-md border bg-(--color-surface)"
-                                classList={{ "ring-2 ring-(--color-accent-bright)": selected() === id, "border-dashed": bypassed() }}
+                                classList={{ "ring-2 ring-(--color-accent-bright)": selected() === id, "border-dashed": bypassed() || ofSound() }}
                                 style={{ "border-color": bypassed() ? "var(--color-border-strong)" : color() }}>
                                 {/* A switched-off effect lets the signal pass straight through. */}
                                 <Show when={bypassed()}>
@@ -644,13 +767,16 @@ export default function PatchCanvas(props: PatchCanvasProps): JSX.Element {
                                   class="relative flex h-full w-full cursor-grab flex-col items-start justify-center rounded-md px-2 pr-6 text-left hover:bg-(--color-hover) active:cursor-grabbing"
                                   classList={{ "opacity-45": bypassed() }}
                                   aria-label={`${boxName(id)}${fx().bypass === "off" ? ", switched off" : fx().bypass === "chain" ? ", bypassed with its chain" : ""}. Open its settings.`}
-                                  title={`${effectLabel(fx().effect.kind)}. Click for its settings, drag to move it, Alt-drag to copy it.`}
+                                  title={ofSound()
+                                    ? `${effectLabel(fx().effect.kind)}, part of the sound. It plays once on the sum of the notes and travels with the sound. Click for its settings, drag to move it.`
+                                    : `${effectLabel(fx().effect.kind)}. Click for its settings, drag to move it, Alt-drag to copy it.`}
                                   onPointerDown={(event) => startEffectDrag(event, fx())}
                                   onClick={(event) => openEffect(event, fx())}
                                 >
                                   <span class="w-full truncate text-[11px] font-medium text-(--color-text)" classList={{ "line-through": bypassed() }}>{effectShortLabel(fx().effect.kind)}</span>
                                   <For each={effectSummaryParts(fx().effect)}>{(part) => <span class="w-full truncate font-mono text-[10px] leading-tight text-(--color-text-dim)">{part}</span>}</For>
                                 </button>
+                                <Show when={!ofSound()}>
                                 <button
                                   class="absolute right-1.5 top-1.5 h-3 w-3 rounded-full border"
                                   style={{ background: fx().effect.enabled !== false ? "var(--color-play)" : "transparent", "border-color": fx().effect.enabled !== false ? "var(--color-play)" : "var(--color-text-muted)" }}
@@ -660,6 +786,7 @@ export default function PatchCanvas(props: PatchCanvasProps): JSX.Element {
                                   onPointerDown={(event) => event.stopPropagation()}
                                   onClick={() => { const { owner, index, effect } = fx(); props.onEdit((s) => setEffectEnabled(s, owner, index, effect.enabled === false)); }}
                                 />
+                                </Show>
                               </div>
                             );
                           }}
@@ -792,6 +919,39 @@ export default function PatchCanvas(props: PatchCanvasProps): JSX.Element {
             )}
           </For>
 
+          {/* "+" at the end of each sound that can hold effects. */}
+          <For each={graph().rows.filter((r) => r.kind === "track" && !!editableTrackSound(props.session, r.trackId!))}>
+            {(row) => {
+              const outline = () => layout().soundOutlines.get(row.id)!;
+              const slot = (): EffectSlot => ({ owner: { kind: "sound", trackId: row.trackId! }, index: row.soundBoxIds.length - 1 });
+              return (
+                <button
+                  class="absolute grid h-4 w-4 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full border border-(--color-border-strong) bg-(--color-surface) text-(--color-text-muted) hover:text-(--color-text) focus-visible:text-(--color-text)"
+                  style={{ left: `${outline().x + outline().width}px`, top: `${outline().y + outline().height - 10}px` }}
+                  aria-label={`Add an effect to the end of ${ownerName(slot().owner)}`}
+                  title="Add an effect to the sound. It travels with the sound."
+                  onPointerDown={(event) => event.stopPropagation()}
+                  onClick={(event) => setPopover({ kind: "picker", slot: slot(), at: anchorBelow(event.currentTarget, 320) })}
+                >
+                  <UiIcon name="plus" size={9} />
+                </button>
+              );
+            }}
+          </For>
+
+          {/* Where a sound dropped below the rows makes a new track. */}
+          <Show when={(() => { const d = drag(); return d?.kind === "sound" ? d : null; })()}>
+            {(d) => (
+              <div class="pointer-events-none absolute flex items-center gap-2 rounded-xl border border-dashed px-3 text-[11px]"
+                data-new-track-target
+                classList={{ "border-(--color-accent-bright) text-(--color-accent-bright) bg-(--color-accent)/8": d().target?.kind === "new",
+                  "border-(--color-border-strong) text-(--color-text-muted)": d().target?.kind !== "new" }}
+                style={{ left: `${OUTLINE_PAD}px`, top: `${newTrackY() + 8}px`, width: `${Math.max(240, newTrackRight() - OUTLINE_PAD)}px`, height: `${ROW_PITCH - 16}px` }}>
+                <UiIcon name="plus" size={12} /> Drop here for a new track with this sound
+              </div>
+            )}
+          </Show>
+
           {/* The drop marker of an effect drag. */}
           <Show when={(() => { const d = drag(); return (d?.kind === "effect" || d?.kind === "browser") && d.target ? d.target : null; })()}>
             {(slot) => {
@@ -810,8 +970,9 @@ export default function PatchCanvas(props: PatchCanvasProps): JSX.Element {
             {(d) => {
               const targetRow = () => {
                 const t = d().target;
-                if (!t) return null;
-                return t.owner.kind === "track" ? `track:${t.owner.trackId}` : t.owner.kind === "bus" ? `bus:${t.owner.busId}` : MASTER_ROW_ID;
+                // A sound's outline lights up on its own.
+                if (!t || t.owner.kind === "sound") return null;
+                return rowOf(t.owner);
               };
               return (
                 <Show when={targetRow()}>
@@ -824,6 +985,15 @@ export default function PatchCanvas(props: PatchCanvasProps): JSX.Element {
               );
             }}
           </Show>
+          {/* Why the place under a dragged effect does not take it. */}
+          <Show when={(() => { const d = drag(); return (d?.kind === "effect" || d?.kind === "browser") && d.refusal && "at" in d ? d : null; })()}>
+            {(d) => (
+              <div role="status" class="pointer-events-none absolute w-max max-w-[260px] rounded-md border border-(--color-warning)/60 bg-(--color-bg) px-2 py-1 text-[11px] leading-snug text-(--color-warning) shadow-xl"
+                style={{ left: `${(d() as { at: Point }).at.x + 14}px`, top: `${(d() as { at: Point }).at.y + 40}px` }}>
+                {d().refusal}
+              </div>
+            )}
+          </Show>
           {/* The dragged effect follows the pointer. */}
           <Show when={(() => { const d = drag(); return d?.kind === "effect" ? d : null; })()}>
             {(d) => {
@@ -834,7 +1004,10 @@ export default function PatchCanvas(props: PatchCanvasProps): JSX.Element {
                     <div class="pointer-events-none absolute flex flex-col justify-center rounded-md border bg-(--color-surface) px-2 shadow-2xl"
                       style={{ left: `${d().at.x - d().offset.x}px`, top: `${d().at.y - d().offset.y}px`, width: `${layout().boxes.get(d().boxId)!.width}px`, height: `${layout().boxes.get(d().boxId)!.height}px`, "border-color": colorOfRow(fx().rowId) }}>
                       <span class="truncate text-[11px] font-medium">{d().copy ? "+ " : ""}{effectShortLabel(fx().effect.kind)}</span>
-                      <span class="truncate font-mono text-[10px] text-(--color-text-dim)">{d().target ? (d().copy ? "Copy here" : "Move here") : "Drop on a chain"}</span>
+                      <span class="truncate font-mono text-[10px]" classList={{ "text-(--color-text-dim)": !d().refusal, "text-(--color-warning)": !!d().refusal }}
+                        data-drag-hint>
+                        {d().refusal ? "Cannot go in this sound" : d().target ? (d().copy ? "Copy here" : "Move here") : "Drop on a chain"}
+                      </span>
                     </div>
                   )}
                 </Show>
@@ -849,6 +1022,7 @@ export default function PatchCanvas(props: PatchCanvasProps): JSX.Element {
           <Switch>
             <Match when={pop().kind === "effect" && (pop() as Extract<Popover, { kind: "effect" }>)}>
               {(p) => <EffectPopover owner={p().owner} index={p().index} at={p().at} ownerName={ownerName(p().owner)} props={props}
+                otherUses={(() => { const owner = p().owner; return owner.kind === "sound" ? otherUses(owner.trackId) : 0; })()}
                 onReplace={() => setPopover({ kind: "picker", slot: { owner: p().owner, index: p().index }, at: p().at, replace: true })}
                 onClose={() => setPopover(null)} />}
             </Match>
@@ -861,6 +1035,22 @@ export default function PatchCanvas(props: PatchCanvasProps): JSX.Element {
                     props.onEdit((s) => (replace ? replaceEffect(s, slot.owner, slot.index, kind) : insertEffects(s, slot, [createDefaultEffect(kind)])));
                   }} />
                 </FloatingPanel>
+              )}
+            </Match>
+            <Match when={pop().kind === "sound-picker" && (pop() as Extract<Popover, { kind: "sound-picker" }>)}>
+              {(p) => (
+                <Show when={trackById(p().trackId)}>
+                  {(t) => (
+                    <InstrumentLibrary
+                      currentExpression={editableTrackSound(props.session, t().id)?.expression ?? t().instrument}
+                      trackName={t().name}
+                      trackColor={props.trackColor(trackIndex(t().id))}
+                      onAudition={props.onAuditionSound ? (expression) => props.onAuditionSound!(t().id, expression) : undefined}
+                      onSelect={(expression, name) => { const id = t().id; setPopover(null); props.onEdit((s) => replaceTrackSound(s, id, { expression, name })); }}
+                      onTweakInstrument={(expression) => { const id = t().id; props.onEdit((s) => withTrackSoundExpression(s, id, expression), { live: true }); }}
+                      onClose={() => setPopover(null)} />
+                  )}
+                </Show>
               )}
             </Match>
             <Match when={pop().kind === "send" && (pop() as Extract<Popover, { kind: "send" }>)}>
@@ -1025,7 +1215,7 @@ function FloatingPanel(p: { at: Anchor; width: number; label: string; onClose: (
 
 /** One effect's settings: on/off, every setting, replace and remove. A drag
  *  on a slider is one undo step. */
-function EffectPopover(p: { owner: EffectOwner; index: number; at: Anchor; ownerName: string; props: PatchCanvasProps; onReplace: () => void; onClose: () => void }): JSX.Element {
+function EffectPopover(p: { owner: EffectOwner; index: number; at: Anchor; ownerName: string; otherUses: number; props: PatchCanvasProps; onReplace: () => void; onClose: () => void }): JSX.Element {
   const effect = () => ownerEffects(p.props.session, p.owner)[p.index];
   const def = () => effectDef(effect()?.kind ?? "");
   let gesture = false;
@@ -1038,13 +1228,20 @@ function EffectPopover(p: { owner: EffectOwner; index: number; at: Anchor; owner
         <FloatingPanel at={p.at} width={340} label={`${effectLabel(fx().kind)} on ${p.ownerName}`} onClose={p.onClose}>
           <div class="flex flex-col gap-2 p-3" onPointerDown={() => { if (!gesture) { gesture = true; p.props.onGestureStart?.(); } }}>
             <div class="flex items-center gap-2">
+              <Show when={p.owner.kind !== "sound"}>
               <button class="toggle h-5 rounded px-1.5 text-[10px] font-semibold leading-none" aria-pressed={fx().enabled !== false}
                 aria-label={`Turn ${effectLabel(fx().kind)} on`}
                 onClick={() => { const { owner, index } = p; const on = fx().enabled === false; p.props.onEdit((s) => setEffectEnabled(s, owner, index, on)); }}>ON</button>
+              </Show>
               <span class="text-sm font-semibold" classList={{ "line-through text-(--color-text-muted)": fx().enabled === false }}>{effectLabel(fx().kind)}</span>
               <span class="text-[11px] text-(--color-text-muted)">on {p.ownerName}</span>
             </div>
             <Show when={def()?.description}><p class="text-[11px] text-(--color-text-dim)">{def()!.description}</p></Show>
+            <Show when={p.otherUses > 0}>
+              <p class="rounded border border-(--color-warning)/40 px-2 py-1 text-[11px] leading-snug text-(--color-warning)">
+                This sound also plays in {p.otherUses} other {p.otherUses === 1 ? "phrase" : "phrases"}. A change here changes it there too.
+              </p>
+            </Show>
             <Index each={fx().params}>
               {(value, paramIndex) => {
                 const param = () => def()?.params[paramIndex];

@@ -22,9 +22,11 @@ import { soundName } from "./trackNames";
 import type { Bus, EffectSpec, Session, Track } from "./types";
 import { formatDecimal } from "./units";
 
-/** Whose effect chain an effect sits in. The sound's own effects are not an
- *  owner here: the canvas does not edit them. */
+/** Whose effect chain an effect sits in. A sound owns the effects inside its
+ *  expression after the envelope. They play once on the sum of the notes and
+ *  travel with the sound. */
 export type EffectOwner =
+  | { kind: "sound"; trackId: number }
   | { kind: "track"; trackId: number }
   | { kind: "bus"; busId: number }
   | { kind: "master" };
@@ -49,8 +51,9 @@ export type Bypass = "off" | "chain" | null;
 
 interface BoxBase { id: string; rowId: string }
 export type PatchBox =
-  | BoxBase & { kind: "sound"; trackId: number; sounds: SoundRef[] }
-  | BoxBase & { kind: "sound-effect"; trackId: number; index: number; effect: EffectSpec }
+  /** `otherUses` counts the phrases outside this track that play the same
+   *  shared sound. An edit of the sound changes them too. */
+  | BoxBase & { kind: "sound"; trackId: number; sounds: SoundRef[]; otherUses: number }
   | BoxBase & { kind: "effect"; owner: EffectOwner; index: number; effect: EffectSpec; bypass: Bypass }
   | BoxBase & { kind: "fader"; trackId: number }
   | BoxBase & { kind: "bus"; busId: number; name: string; levelDb: number; fed: boolean }
@@ -111,6 +114,7 @@ export const OUTPUT_BOX_ID = "master:out";
 
 export function effectBoxId(owner: EffectOwner, index: number): string {
   switch (owner.kind) {
+    case "sound": return soundEffectBoxId(owner.trackId, index);
     case "track": return `track:${owner.trackId}:fx:${index}`;
     case "bus": return `bus:${owner.busId}:fx:${index}`;
     case "master": return `master:fx:${index}`;
@@ -119,7 +123,7 @@ export function effectBoxId(owner: EffectOwner, index: number): string {
 
 export function sameOwner(a: EffectOwner, b: EffectOwner): boolean {
   if (a.kind !== b.kind) return false;
-  if (a.kind === "track") return a.trackId === (b as typeof a).trackId;
+  if (a.kind === "track" || a.kind === "sound") return a.trackId === (b as typeof a).trackId;
   if (a.kind === "bus") return a.busId === (b as typeof a).busId;
   return true;
 }
@@ -134,9 +138,22 @@ export function trackEffects(session: Session, track: Track): EffectSpec[] {
   return track.effects ?? [];
 }
 
+/** The one synth sound a track plays, when it plays exactly one. Only such a
+ *  sound has effects the canvas can read and write. */
+export function editableTrackSound(session: Session, trackId: number): SoundRef | undefined {
+  const track = session.tracks.find((t) => t.id === trackId);
+  if (!track || track.is_group) return undefined;
+  const sounds = trackSounds(session, track);
+  return sounds.length === 1 && sounds[0]!.expression != null ? sounds[0] : undefined;
+}
+
 /** The chain an owner holds. */
 export function ownerEffects(session: Session, owner: EffectOwner): EffectSpec[] {
   switch (owner.kind) {
+    case "sound": {
+      const sound = editableTrackSound(session, owner.trackId);
+      return sound ? readSoundExpressionEffects(sound.expression!).effects : [];
+    }
     case "track": {
       const track = session.tracks.find((t) => t.id === owner.trackId);
       return track ? trackEffects(session, track) : [];
@@ -165,6 +182,14 @@ export function trackSounds(session: Session, track: Track): SoundRef[] {
   }
   if (out.length === 0) add({ name: soundName(track.instrument), expression: track.instrument });
   return out;
+}
+
+/** How many phrases outside `track` play its one shared sound. */
+function otherUses(session: Session, track: Track, sounds: SoundRef[]): number {
+  const id = sounds.length === 1 ? sounds[0]!.instrumentId : undefined;
+  if (id == null) return 0;
+  const own = new Set(track.clips.flatMap((clip) => (clip.pattern_id == null ? [] : [clip.pattern_id])));
+  return (session.patterns ?? []).filter((phrase) => phrase.instrument_id === id && !own.has(phrase.id)).length;
 }
 
 /** Whether the engine plays `track` at all, after mute and solo. A folder's
@@ -196,11 +221,12 @@ export function buildPatchGraph(session: Session): PatchGraph {
     const rowId = trackRowId(track.id);
     const ids: string[] = [];
     const sounds = trackSounds(session, track);
-    ids.push(add({ kind: "sound", id: soundBoxId(track.id), rowId, trackId: track.id, sounds }));
+    ids.push(add({ kind: "sound", id: soundBoxId(track.id), rowId, trackId: track.id, sounds, otherUses: otherUses(session, track, sounds) }));
     // A sound's own effects are known only when the track plays one synth.
-    const own = sounds.length === 1 && sounds[0]!.expression != null
-      ? readSoundExpressionEffects(sounds[0]!.expression).effects : [];
-    own.forEach((effect, index) => ids.push(add({ kind: "sound-effect", id: soundEffectBoxId(track.id, index), rowId, trackId: track.id, index, effect })));
+    const soundOwner: EffectOwner = { kind: "sound", trackId: track.id };
+    ownerEffects(session, soundOwner).forEach((effect, index) => ids.push(add({
+      kind: "effect", id: effectBoxId(soundOwner, index), rowId, owner: soundOwner, index, effect, bypass: null,
+    })));
     const soundBoxIds = [...ids];
     const owner: EffectOwner = { kind: "track", trackId: track.id };
     const effects = trackEffects(session, track);
@@ -216,8 +242,9 @@ export function buildPatchGraph(session: Session): PatchGraph {
     for (let i = 1; i < ids.length; i++) {
       const to = ids[i]!;
       const toBox = boxes.get(to)!;
-      // A new effect may go anywhere after the sound's outline.
-      const insert: EffectSlot | undefined = toBox.kind === "effect" ? { owner, index: (toBox as { index: number }).index }
+      // A new effect goes before the box the cable leads to. The cable that
+      // leaves the sound's outline leads to the track's first effect.
+      const insert: EffectSlot | undefined = toBox.kind === "effect" ? { owner: toBox.owner, index: toBox.index }
         : toBox.kind === "fader" ? { owner, index: effects.length } : undefined;
       cables.push({ kind: "chain", id: `${ids[i - 1]}->${to}`, from: ids[i - 1]!, to, insert, audible });
     }
@@ -308,7 +335,6 @@ export interface Point { x: number; y: number }
 
 export const PATCH_SIZES: Record<PatchBoxKind, { width: number; height: number }> = {
   sound: { width: 148, height: 64 },
-  "sound-effect": { width: 112, height: 56 },
   effect: { width: 116, height: 56 },
   fader: { width: 196, height: 84 },
   bus: { width: 164, height: 72 },

@@ -31,7 +31,7 @@ const cable = (graph: PatchGraph, from: string, to: string): PatchCable | undefi
   graph.cables.find((c) => c.from === from && c.to === to);
 const rowKinds = (graph: PatchGraph, rowId: string) => graph.rows.find((r) => r.id === rowId)!.boxIds.map((id) => {
   const box = graph.boxes.get(id)!;
-  return box.kind === "effect" || box.kind === "sound-effect" ? `${box.kind}:${box.effect.kind}` : box.kind;
+  return box.kind === "effect" ? `${box.owner.kind === "sound" ? "sound-effect" : "effect"}:${box.effect.kind}` : box.kind;
 });
 
 /** The demo as the desktop app ships it: the kick and the pad each play
@@ -176,13 +176,13 @@ describe("buildPatchGraph routing rules", () => {
 });
 
 describe("buildPatchGraph effects", () => {
-  it("shows the effects after a sound's adsr inside the sound, where the canvas does not insert", () => {
+  it("shows the effects after a sound's adsr inside the sound, with a place to insert before each", () => {
     const s = session([track(1, "Pad", { instrument: "saw(@pitch) -> adsr(0.01, 0.2, 0.5, 0.3) -> chorus(0.3, 5, 0.3)", effects: [fx("reverb", [0.6, 0.5, 0.3])] })]);
     const graph = buildPatchGraph(s);
     expect(rowKinds(graph, "track:1")).toEqual(["sound", "sound-effect:chorus", "effect:reverb", "fader"]);
     expect(graph.rows[0]!.soundBoxIds).toEqual([soundBoxId(1), soundEffectBoxId(1, 0)]);
     const owner = { kind: "track" as const, trackId: 1 };
-    expect(cable(graph, soundBoxId(1), soundEffectBoxId(1, 0))).toMatchObject({ kind: "chain", insert: undefined });
+    expect(cable(graph, soundBoxId(1), soundEffectBoxId(1, 0))).toMatchObject({ kind: "chain", insert: { owner: { kind: "sound", trackId: 1 }, index: 0 } });
     expect(cable(graph, soundEffectBoxId(1, 0), effectBoxId(owner, 0))).toMatchObject({ insert: { owner, index: 0 } });
     expect(cable(graph, effectBoxId(owner, 0), faderBoxId(1))).toMatchObject({ insert: { owner, index: 1 } });
   });

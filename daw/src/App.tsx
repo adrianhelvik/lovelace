@@ -8926,6 +8926,7 @@ export default function App() {
                   onChangeMasterVolume={handleChangeMasterVolume}
                   onToggleMasterMute={() => setSession((cur) => (cur ? { ...cur, master_muted: !cur.master_muted } : cur))}
                   onOpenSound={(trackId) => { setShowPatch(false); openLibraryForLane(trackId); }}
+                  onAuditionSound={isTauri() ? auditionPreset : undefined}
                   onClose={() => setShowPatch(false)}
                 />
               </Show>

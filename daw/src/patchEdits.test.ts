@@ -2,8 +2,12 @@ import { describe, expect, it } from "vitest";
 import {
   addBus,
   addTrackDuck,
+  addTrackWithSound,
   insertEffects,
+  makeTrackSoundPrivate,
   moveEffect,
+  moveRefusal,
+  replaceTrackSound,
   removeEffect,
   removeSend,
   renameBus,
@@ -159,5 +163,83 @@ describe("routing edits", () => {
     expect(s.ducks![1]).toMatchObject({ trigger: "t_1", target: "t_2", amount_db: -8 });
     expect(addTrackDuck(s, 1, 2).ducks).toHaveLength(2);
     expect(addTrackDuck(base(), 1, 1).ducks).toHaveLength(1);
+  });
+});
+
+describe("edits of a track's sound", () => {
+  const PAD = "saw(@pitch) -> adsr(0.01, 0.2, 0.5, 0.3) -> chorus(0.3, 5, 0.3)";
+  const SOUND: EffectOwner = { kind: "sound", trackId: 1 };
+  /** Track 1 and track 2 each play a phrase with the shared sound "Pad". */
+  function shared(): Session {
+    return {
+      bpm: 120, time_signature: [4, 4],
+      tracks: [
+        track(1, "Pad", { instrument: PAD, effects: [fx("drive", [0.3, 1])], clips: [{ id: 1, start_bars: 0, length_bars: 1, notes: [], pattern_id: 1 }] }),
+        track(2, "Keys", { instrument: PAD, clips: [{ id: 2, start_bars: 0, length_bars: 1, notes: [], pattern_id: 2 }] }),
+      ],
+      patterns: [{ id: 1, notes: [], length_beats: 4, instrument_id: 1 }, { id: 2, notes: [], length_beats: 4, instrument_id: 1 }],
+      instruments: [{ id: 1, name: "Pad", expression: PAD, kind: "melodic" }],
+    };
+  }
+
+  it("gives each phrase of the track the new sound and leaves the old shared sound to the other phrases", () => {
+    const next = replaceTrackSound(shared(), 1, { expression: "sine(@pitch)", name: "Sub Sine" });
+    expect(next.instruments).toEqual([
+      { id: 1, name: "Pad", expression: PAD, kind: "melodic" },
+      { id: 2, name: "Sub Sine", expression: "sine(@pitch)", kind: "melodic" },
+    ]);
+    expect(next.patterns!.map((p) => p.instrument_id)).toEqual([2, 1]);
+    expect(next.tracks[0]!.instrument).toBe("sine(@pitch)");
+  });
+
+  it("reuses a shared sound with the same expression, and leaves a locked track as it is", () => {
+    const s = shared();
+    s.instruments!.push({ id: 7, name: "Sub", expression: "sine(@pitch)", kind: "melodic" });
+    expect(replaceTrackSound(s, 1, { expression: "sine(@pitch)", name: "Sub Sine" }).patterns![0]!.instrument_id).toBe(7);
+    s.tracks[0]!.locked = true;
+    expect(replaceTrackSound(s, 1, { expression: "sine(@pitch)" })).toBe(s);
+  });
+
+  it("adds a track that plays a dropped sound, named after it", () => {
+    const next = addTrackWithSound(shared(), { expression: "sine(@pitch)", name: "Sub Sine" });
+    expect(next.tracks[2]).toMatchObject({ id: 3, name: "Sub Sine 1", instrument: "sine(@pitch)" });
+    expect(next.tracks[2]!.clips).toHaveLength(1);
+  });
+
+  it("writes an edit of the sound's own effects into the shared sound's expression", () => {
+    const next = insertEffects(shared(), { owner: SOUND, index: 1 }, [fx("delay", [0.25, 0.3, 0.2])]);
+    expect(next.instruments![0]!.expression).toBe("saw(@pitch) -> adsr(0.01, 0.2, 0.5, 0.3) /* lovelace:sound-effects */ -> chorus(0.3, 5, 0.3) -> delay(0.25, 0.3, 0.2)");
+  });
+
+  it("moves an effect from the track into its sound and back out", () => {
+    const into = moveEffect(shared(), { owner: A, index: 0 }, { owner: SOUND, index: 0 });
+    expect(into.instruments![0]!.expression).toBe("saw(@pitch) -> adsr(0.01, 0.2, 0.5, 0.3) /* lovelace:sound-effects */ -> drive(0.3, 1) -> chorus(0.3, 5, 0.3)");
+    expect(into.tracks[0]!.effects).toEqual([]);
+    const out = moveEffect(into, { owner: SOUND, index: 1 }, { owner: A, index: 0 });
+    expect(out.instruments![0]!.expression).toBe("saw(@pitch) -> adsr(0.01, 0.2, 0.5, 0.3) /* lovelace:sound-effects */ -> drive(0.3, 1)");
+    expect(out.tracks[0]!.effects).toEqual([{ kind: "chorus", params: [0.3, 5, 0.3] }]);
+  });
+
+  it("refuses to put an effect a sound cannot write into the sound", () => {
+    const s = shared();
+    s.tracks[0]!.effects = [
+      { kind: "lpf", params: [1200, 0.4], param_automation: { 0: [{ beat: 0, value: 400 }, { beat: 8, value: 4000 }] } },
+      { kind: "drive", params: [0.3, 1], enabled: false },
+      { kind: "drive", params: [0.3] },
+    ];
+    expect(moveRefusal(s, { owner: A, index: 0 }, { owner: SOUND, index: 0 })).toBe("A curve moves its cutoff. A sound cannot hold a curve.");
+    expect(moveRefusal(s, { owner: A, index: 1 }, { owner: SOUND, index: 0 })).toBe("It is switched off. Every effect in a sound plays.");
+    expect(moveRefusal(s, { owner: A, index: 2 }, { owner: SOUND, index: 0 })).toBe("It sets 1 of its 2 settings. A sound writes all of them.");
+    expect(moveEffect(s, { owner: A, index: 0 }, { owner: SOUND, index: 0 })).toBe(s);
+    expect(moveRefusal(s, { owner: SOUND, index: 0 }, { owner: A, index: 0 })).toBeNull();
+  });
+
+  it("gives a track a private copy of its shared sound, and an edit of the copy leaves the other phrases alone", () => {
+    const own = makeTrackSoundPrivate(shared(), 1);
+    expect(own.instruments!.map((i) => [i.id, i.name])).toEqual([[1, "Pad"], [2, "Pad variation"]]);
+    expect(own.patterns!.map((p) => p.instrument_id)).toEqual([2, 1]);
+    const edited = removeEffect(own, SOUND, 0);
+    expect(edited.instruments![1]!.expression).toBe("saw(@pitch) -> adsr(0.01, 0.2, 0.5, 0.3)");
+    expect(edited.instruments![0]!.expression).toBe(PAD);
   });
 });
