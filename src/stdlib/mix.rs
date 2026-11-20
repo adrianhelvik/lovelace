@@ -148,6 +148,10 @@ impl Fader {
 }
 
 impl Processor for Fader {
+    fn input_kind(&self, _index: usize, _count: usize) -> crate::audio::graph::InputKind {
+        crate::audio::graph::InputKind::Audio
+    }
+
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
         let channels = ctx.channels.max(1);
         let frames = output.len() / channels;

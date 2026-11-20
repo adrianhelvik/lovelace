@@ -160,11 +160,12 @@ pub trait Processor: Send {
     fn inject(&mut self, _src: &[f32]) {}
 
     /// What input `index` of the `count` inputs the processor receives
-    /// carries. Default: the last input is the audio the processor works on,
-    /// and each earlier one controls it, as the modulation of `lpf_mod`
-    /// does.
+    /// carries. Default: a processor that takes no audio input, such as an
+    /// oscillator, reads every input as control. Any other reads its last
+    /// input as the audio it works on, and each earlier one controls it, as
+    /// the modulation of `lpf_mod` does.
     fn input_kind(&self, index: usize, count: usize) -> InputKind {
-        if index + 1 == count {
+        if self.takes_input() && index + 1 == count {
             InputKind::Audio
         } else {
             InputKind::Control
@@ -715,13 +716,18 @@ pub struct SignalGraph {
     nodes: HashMap<NodeId, SignalNode>,
     /// Topologically sorted node order.
     topology: Vec<NodeId>,
-    /// The nodes of `topology` that `process` runs, in the same order. When
-    /// the graph has pinned nodes, a node runs only if its output reaches a
-    /// pinned node, a bus or the output node. Otherwise every node runs.
+    /// The nodes of `topology` that `process` runs, in the same order. A node
+    /// runs only if its output reaches a pinned node, a bus or the output
+    /// node, unless nothing is pinned and `runs_unread` is on: then every
+    /// node runs.
     live: Vec<NodeId>,
     /// Nodes whose output is read from outside the graph (a track's output,
     /// a voice pool).
     pinned: HashSet<NodeId>,
+    /// Whether every node runs while nothing is pinned. A graph used on its
+    /// own reads any node after `process`. The engine reads only pinned
+    /// nodes, buses and the output, so it turns this off.
+    runs_unread: bool,
     /// Cached outgoing adjacency (from -> [to...]) for fast cycle checks.
     outgoing: HashMap<NodeId, Vec<NodeId>>,
     /// Output node (final mix point).
@@ -771,6 +777,7 @@ impl SignalGraph {
             topology: Vec::new(),
             live: Vec::new(),
             pinned: HashSet::new(),
+            runs_unread: true,
             outgoing: HashMap::new(),
             output_node: None,
             _sample_rate: sample_rate,
@@ -863,6 +870,78 @@ impl SignalGraph {
         self.refresh_live();
     }
 
+    /// Run only the nodes whose output is read: those that reach a pinned
+    /// node, a bus or the output node. The engine reads nothing else.
+    pub fn run_only_read_nodes(&mut self) {
+        self.runs_unread = false;
+        self.refresh_live();
+    }
+
+    /// How many nodes `process` runs each block.
+    pub fn running_node_count(&self) -> usize {
+        self.live.len()
+    }
+
+    /// Remove every node that `process` does not run, such as a chain that
+    /// served only as the recipe for copies. Call it once a program has
+    /// built everything, never on the audio thread: it frees the nodes.
+    pub fn remove_unread_nodes(&mut self) {
+        let live: HashSet<NodeId> = self.live.iter().copied().collect();
+        let before = self.nodes.len();
+        self.nodes.retain(|id, _| live.contains(id));
+        if self.nodes.len() == before {
+            return;
+        }
+        for node in self.nodes.values_mut() {
+            node.inputs.retain(|input| live.contains(input));
+        }
+        self.pinned.retain(|id| live.contains(id));
+        self.rebuild_topology();
+    }
+
+    /// Copy the nodes of the chain `stages` that depend on its first stage
+    /// into new nodes, and return each original with its copy. The chain's
+    /// nodes are the ones a copy of the chain for a voice holds (see
+    /// [`SignalGraph::clone_stages`]). A copied node reads the copy of every
+    /// copied node it reads, and every other input, such as a modulation
+    /// source shared with other chains, as the original does. The first
+    /// stage's copy has no input from before the chain. `None` when a node
+    /// cannot be copied.
+    pub fn copy_chain_nodes(&mut self, stages: &[NodeId]) -> Option<Vec<(NodeId, NodeId)>> {
+        let plan = CopyPlan::new(self, stages, None)?;
+        let first = *stages.first()?;
+        let mut inside: HashSet<NodeId> = HashSet::new();
+        for id in &plan.order {
+            let reads_inside = plan
+                .inputs
+                .get(id)?
+                .iter()
+                .any(|input| matches!(input, PlanInput::Node(from) if inside.contains(from)));
+            if *id == first || reads_inside {
+                inside.insert(*id);
+            }
+        }
+        let processors = plan
+            .order
+            .iter()
+            .filter(|id| inside.contains(id))
+            .map(|&id| Some((id, self.nodes.get(&id)?.processor.clone_processor()?)))
+            .collect::<Option<Vec<_>>>()?;
+        let mut copies: HashMap<NodeId, NodeId> = HashMap::new();
+        let mut pairs = Vec::with_capacity(processors.len());
+        for (id, processor) in processors {
+            let copy = self.add_node(processor);
+            for input in plan.inputs.get(&id)? {
+                if let PlanInput::Node(from) = input {
+                    self.connect(copies.get(from).copied().unwrap_or(*from), copy);
+                }
+            }
+            copies.insert(id, copy);
+            pairs.push((id, copy));
+        }
+        Some(pairs)
+    }
+
     /// Mark a node whose output is read from outside the graph. Once any node
     /// is pinned, `process` skips the nodes whose output reaches no pinned
     /// node, no bus and not the output node, such as a synth's template
@@ -881,7 +960,7 @@ impl SignalGraph {
     /// before the pause. A node taken out and put back between two blocks
     /// missed nothing and keeps its state.
     fn refresh_live(&mut self) {
-        let live: Vec<NodeId> = if self.pinned.is_empty() {
+        let live: Vec<NodeId> = if self.pinned.is_empty() && self.runs_unread {
             self.topology.clone()
         } else {
             let mut stack: Vec<NodeId> = self.pinned.iter().copied().collect();

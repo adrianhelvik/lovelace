@@ -259,11 +259,10 @@ impl Processor for Lpf {
         //
         // Graph path (lpf_mod + Arrow): inputs = [modulation, audio]
         // Voice pool path: inputs = [audio], mod from embedded mod_source
-        let (input, graph_mod) = if inputs.len() >= 2 && self.mod_depth != 0.0 {
-            (inputs.last().map(|i| *i).unwrap_or(&[]), Some(inputs[0]))
-        } else {
-            (inputs.first().map(|i| *i).unwrap_or(&[]), None)
-        };
+        // The audio is the last input. With two, the first is the
+        // modulation, which moves the cutoff when there is a depth.
+        let input = inputs.last().copied().unwrap_or(&[]);
+        let graph_mod = (inputs.len() >= 2 && self.mod_depth != 0.0).then(|| inputs[0]);
 
         let has_embedded_mod = self.mod_source.is_some() && self.mod_depth != 0.0;
         let has_modulation = graph_mod.is_some() || has_embedded_mod;
@@ -1016,11 +1015,10 @@ impl Processor for LadderFilter {
         }
 
         // Handle input routing: graph connections > embedded mod_source > none
-        let (input, graph_mod) = if inputs.len() >= 2 && self.mod_depth != 0.0 {
-            (inputs.last().copied().unwrap_or(&[]), Some(inputs[0]))
-        } else {
-            (inputs.first().copied().unwrap_or(&[]), None)
-        };
+        // The audio is the last input. With two, the first is the
+        // modulation, which moves the cutoff when there is a depth.
+        let input = inputs.last().copied().unwrap_or(&[]);
+        let graph_mod = (inputs.len() >= 2 && self.mod_depth != 0.0).then(|| inputs[0]);
 
         let has_embedded_mod = self.mod_source.is_some() && self.mod_depth != 0.0;
         let has_modulation = graph_mod.is_some() || has_embedded_mod;
@@ -1270,11 +1268,10 @@ impl Processor for FormantFilter {
             self.mod_source.as_mut().unwrap().process(ctx, &[], &mut self.mod_buffer);
         }
 
-        let (input, graph_mod) = if inputs.len() >= 2 && self.mod_depth != 0.0 {
-            (inputs.last().copied().unwrap_or(&[]), Some(inputs[0]))
-        } else {
-            (inputs.first().copied().unwrap_or(&[]), None)
-        };
+        // The audio is the last input. With two, the first is the
+        // modulation, which moves the cutoff when there is a depth.
+        let input = inputs.last().copied().unwrap_or(&[]);
+        let graph_mod = (inputs.len() >= 2 && self.mod_depth != 0.0).then(|| inputs[0]);
 
         let has_embedded_mod = self.mod_source.is_some() && self.mod_depth != 0.0;
         let has_modulation = graph_mod.is_some() || has_embedded_mod;

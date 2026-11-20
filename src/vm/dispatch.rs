@@ -1431,49 +1431,38 @@ impl VM {
     }
 
     /// Copy the chain that ends at `tail` into new graph nodes, and return
-    /// the copy's last stage. Each stage reads the copy of the stage before
-    /// it, and every other input it has, such as the modulation of
-    /// `lpf_mod`, as the original does. What the VM knows about a stage, such
-    /// as the envelope of an `adsr` stage, holds for its copy. `None` when a
-    /// stage cannot be copied.
+    /// the copy's last stage. Every node of the chain that depends on its
+    /// first stage is copied, branches included, and reads the copies of the
+    /// nodes it read. An input from outside the chain, such as a modulation
+    /// source, stays shared. What the VM knows about a stage, such as the
+    /// envelope of an `adsr` stage, holds for its copy. `None` when a node
+    /// cannot be copied.
     fn copy_chain(&mut self, tail: u32) -> Option<u32> {
         use crate::audio::NodeId;
-        let stages = self.arrow_chain(tail);
-        let audio = self.audio.as_mut()?;
-        let processors = stages
-            .iter()
-            .map(|&stage| audio.graph.get_node(NodeId(stage))?.processor.clone_processor())
-            .collect::<Option<Vec<_>>>()?;
-        let mut previous: Option<u32> = None;
-        for (&stage, processor) in stages.iter().zip(processors) {
-            let inputs = audio.graph.node_inputs(NodeId(stage)).map(<[NodeId]>::to_vec).unwrap_or_default();
-            let arrow = self.chain_inputs.get(&stage).copied();
-            let copy = audio.graph.add_node(processor);
-            for input in inputs {
-                match (Some(input.0) == arrow, previous) {
-                    (true, Some(before)) => audio.graph.connect(NodeId(before), copy),
-                    (true, None) => {}
-                    (false, _) => audio.graph.connect(input, copy),
+        let stages = self.arrow_stages(tail);
+        let pairs = self.audio.as_mut()?.graph.copy_chain_nodes(&stages)?;
+        let copies: HashMap<u32, u32> = pairs.iter().map(|(original, copy)| (original.0, copy.0)).collect();
+        for (original, copy) in pairs {
+            let (original, copy) = (original.0, copy.0);
+            if let Some(&before) = self.chain_inputs.get(&original) {
+                if let Some(&before_copy) = copies.get(&before) {
+                    self.chain_inputs.insert(copy, before_copy);
                 }
             }
-            if let Some(before) = previous {
-                self.chain_inputs.insert(copy.0, before);
+            if let Some(envelope) = self.amp_envelope_stages.get(&original).copied() {
+                self.amp_envelope_stages.insert(copy, envelope);
             }
-            if let Some(envelope) = self.amp_envelope_stages.get(&stage).copied() {
-                self.amp_envelope_stages.insert(copy.0, envelope);
+            if self.summed_effect_nodes.contains(&original) {
+                self.summed_effect_nodes.insert(copy);
             }
-            if self.summed_effect_nodes.contains(&stage) {
-                self.summed_effect_nodes.insert(copy.0);
+            if let Some(input) = self.per_note_nodes.get(&original).copied() {
+                self.per_note_nodes.insert(copy, input);
             }
-            if let Some(input) = self.per_note_nodes.get(&stage).copied() {
-                self.per_note_nodes.insert(copy.0, input);
+            if let Some(drum) = self.drum_chain_heads.get(&original).cloned() {
+                self.drum_chain_heads.insert(copy, drum);
             }
-            if let Some(drum) = self.drum_chain_heads.get(&stage).cloned() {
-                self.drum_chain_heads.insert(copy.0, drum);
-            }
-            previous = Some(copy.0);
         }
-        previous
+        copies.get(&NodeId(tail).0).copied()
     }
 
     /// The stages of the chain that ends at `tail`, in the order the arrows
@@ -1490,10 +1479,22 @@ impl VM {
     }
 
     /// Copy the effects after a sample, as stages that each read the one
-    /// before them.
+    /// before them. The effects are the chains of each `->` or `|>` after
+    /// the sample, one after another, so one chain can appear more than
+    /// once. Each run of stages an arrow joins is copied on its own.
     fn clone_sample_inserts(&self, inserts: &[crate::audio::NodeId]) -> Option<Vec<Box<dyn crate::audio::Processor>>> {
-        let first_input = inserts.first().and_then(|&first| self.arrow_input(first));
-        self.audio.as_ref()?.graph.clone_stages(inserts, first_input)
+        let graph = &self.audio.as_ref()?.graph;
+        let mut processors = Vec::new();
+        let mut start = 0;
+        for end in 1..=inserts.len() {
+            let joined = end < inserts.len() && self.arrow_input(inserts[end]) == Some(inserts[end - 1]);
+            if !joined {
+                let run = &inserts[start..end];
+                processors.extend(graph.clone_stages(run, self.arrow_input(run[0]))?);
+                start = end;
+            }
+        }
+        Some(processors)
     }
 
     /// Check that the effect chain `chain` of a track, a bus or the master
@@ -6251,11 +6252,10 @@ impl VM {
                         // notes.
                         (Value::Sample(sample), Value::Signal(node_id)) => {
                             let mut new_sample = (**sample).clone();
-                            // The sample runs its own copy of the chain, so a
-                            // chain used again after it is a new stage.
-                            self.chain_head(node_id.0)?;
-                            let tail = self.copy_chain(node_id.0).unwrap_or(node_id.0);
-                            for stage in self.chain_stages(tail)? {
+                            // The sample lists the chain's stages. Each clip
+                            // or note copies them when it is built, so a chain
+                            // listed twice runs twice.
+                            for stage in self.chain_stages(node_id.0)? {
                                 match self.amp_envelope_stages.get(&stage).copied() {
                                     Some(_) if new_sample.strip.envelope.is_some() => {
                                         return Err(RuntimeError::new(

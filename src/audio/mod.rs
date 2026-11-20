@@ -337,7 +337,12 @@ impl AudioEngine {
             // `config.channels` here today would silently desynchronise node
             // buffer widths (channels*block_size) from those engine buffers
             // (still block_size), corrupting time advancement.
-            graph: SignalGraph::new(config.sample_rate, config.block_size, 1),
+            graph: {
+                // The engine reads only pinned nodes, buses and the output.
+                let mut graph = SignalGraph::new(config.sample_rate, config.block_size, 1);
+                graph.run_only_read_nodes();
+                graph
+            },
             scheduler: {
                 let mut scheduler = Scheduler::new(config.sample_rate);
                 scheduler.set_block_size(config.block_size);

@@ -269,3 +269,65 @@ fn a_modulated_stage_after_a_mix_with_a_stereo_layer_moves_like_on_a_mono_voice(
         }
     }
 }
+
+// ── A chain with parallel branches ─────────────────────────────────────────
+
+/// Functions whose chain splits its input into branches and merges them.
+const BRANCHES: &str = "fn split() { let a = amp(1)\n a -> mix(a -> lpf(800), a -> hpf(2000)) }\n\
+                        fn wet() { let a = amp(1)\n a -> mix(a, a -> delay(0.15, 0.4, 1)) }\n\
+                        fn outer() { let b = amp(1)\n b -> mix(b -> split(), b -> hpf(3000)) }\n";
+
+/// The same branches as `split`, `wet` and `outer`, written around `x`.
+fn split_inline(x: &str) -> String {
+    format!("mix({x}, mix({x} -> lpf(800), {x} -> hpf(2000)))")
+}
+
+fn wet_inline(x: &str) -> String {
+    format!("mix({x}, {x} -> delay(0.15, 0.4, 1))")
+}
+
+fn outer_inline(x: &str) -> String {
+    format!("mix({x}, mix({}, {x} -> hpf(3000)))", split_inline(x))
+}
+
+fn assert_same(name: &str, got: &str, expected: &str) {
+    for sample_rate in [44100.0, 48000.0] {
+        let expected_samples = render(expected, sample_rate);
+        let got_samples = render(got, sample_rate);
+        assert!(expected_samples.iter().any(|s| s.abs() > 0.005), "{name}: the reference must sound\n{expected}");
+        assert_eq!(got_samples.len(), expected_samples.len(), "{name}: both renders must last as long");
+        let difference = largest_difference(&got_samples, &expected_samples);
+        assert!(difference < 1e-5, "{name} at {sample_rate} Hz: the branches must all play, difference {difference}\n{got}");
+    }
+}
+
+#[test]
+fn a_chain_with_branches_plays_every_branch_in_a_synth() {
+    let tail = format!("{ENVELOPE} -> amp(0.2)");
+    for (name, chain, inline) in [
+        ("split", "split()".to_string(), split_inline("a")),
+        ("wet and dry", "wet()".to_string(), wet_inline("a")),
+        ("nested", "outer()".to_string(), outer_inline("a")),
+        ("twice in a row", "split() -> split()".to_string(), format!("{{ let b = {}\n {} }}", split_inline("a"), split_inline("b"))),
+    ] {
+        let got = format!("{BRANCHES}{}", song(&format!("saw(@pitch) -> {chain} -> {tail}"), "", ""));
+        let expected = song(&format!("{{ let a = saw(@pitch)\n {inline} }} -> {tail}"), "", "");
+        assert_same(name, &got, &expected);
+    }
+}
+
+#[test]
+fn a_chain_with_branches_plays_every_branch_on_a_track_and_a_clip() {
+    let synth = format!("saw(@pitch) -> {ENVELOPE} -> amp(0.2)");
+    // On a track: the branches of `split` sound like three tracks, one per
+    // branch.
+    let got = format!("{BRANCHES}{}", song(&synth, " -> split()", ""));
+    let expected = format!(
+        "synth S = {synth}\npattern p {{ {PATTERN} }}\ntrack t {{ S plays p }}\ntrack u {{ S plays p -> lpf(800) }}\ntrack w {{ S plays p -> hpf(2000) }}\nsection m {{ t u w }}\nsong s {{ section m {{ t u w }} }}\nplay(s)"
+    );
+    assert_same("track", &got, &expected);
+    // On a clip: they sound like three clips at the same beat.
+    let got = format!("{BRANCHES}sample v = file(\"tone.wav\")\nsong s {{ section m {{ ((v |> volume(0.3)) |> split()) at beat(0) }} }}\nplay(s)");
+    let expected = "sample v = file(\"tone.wav\")\nsong s { section m { (v |> volume(0.3)) at beat(0)\n (v |> lpf(800) |> volume(0.3)) at beat(0)\n (v |> hpf(2000) |> volume(0.3)) at beat(0) } }\nplay(s)";
+    assert_same("clip", &got, expected);
+}

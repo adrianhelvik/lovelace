@@ -91,6 +91,16 @@ impl Ducker {
 }
 
 impl Processor for Ducker {
+    /// The first inputs are the trigger, which only sets the gain. The rest
+    /// are the audio the ducker turns down.
+    fn input_kind(&self, index: usize, _count: usize) -> crate::audio::graph::InputKind {
+        if index < self.trigger_inputs {
+            crate::audio::graph::InputKind::Control
+        } else {
+            crate::audio::graph::InputKind::Audio
+        }
+    }
+
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
         let attack_coeff = (-1.0 / (self.attack_time * ctx.sample_rate)).exp();
         let release_coeff = (-1.0 / (self.release_time * ctx.sample_rate)).exp();

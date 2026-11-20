@@ -357,6 +357,9 @@ fn prepare_chunk_audio_engine(
     Ok(audio)
 }
 
+/// Make a built program's graph ready to play: choose its output, then drop
+/// the nodes nothing reads, such as the chains that only served as recipes
+/// for the copies the tracks, voices and clips play.
 fn select_render_output_node(audio: &mut AudioEngine) {
     // Select graph output deterministically.
     // Track-based playback is mixed via AudioEngine::tracks, so avoid
@@ -370,6 +373,7 @@ fn select_render_output_node(audio: &mut AudioEngine) {
             audio.graph.set_output(fallback_node);
         }
     }
+    audio.graph.remove_unread_nodes();
 }
 
 /// The longest a full render runs past the song's last event. Before that,

@@ -18,7 +18,7 @@
 
 use std::collections::HashMap;
 
-use super::graph::{ProcessContext, Processor};
+use super::graph::{InputKind, ProcessContext, Processor};
 use super::BufferPool;
 
 /// The timing and modulation of one block, without the buffer pool a
@@ -207,6 +207,11 @@ impl StereoFxNode {
 }
 
 impl Processor for StereoFxNode {
+    /// Two inputs are the left and the right audio. One input carries both.
+    fn input_kind(&self, _index: usize, _count: usize) -> InputKind {
+        InputKind::Audio
+    }
+
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
         let frames = output.len() / 2;
         let (out_l, out_r) = output.split_at_mut(frames);
