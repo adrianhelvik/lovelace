@@ -803,6 +803,17 @@ fn velocity_applied_to_the_summed_part_through_arithmetic_is_a_compile_error() {
 }
 
 #[test]
+fn a_named_chain_built_in_a_block_with_locals_is_copied_for_each_use() {
+    let envelope = "adsr(0.001, 0.01, 1, 0.01)";
+    let body = format!("node fx = {{ let c = 80\n lpf(c) -> amp(0.5) }}\nout = saw(@pitch) -> fx -> fx -> {envelope}");
+    let inline = format!("saw(@pitch) -> lpf(80) -> amp(0.5) -> lpf(80) -> amp(0.5) -> {envelope}");
+    let named = render_to_samples(&graph_song(&body, "C4:4"), 1.0);
+    let flat = render(&inline, "C4:4", 1.0);
+    let difference = largest_difference(&named, &flat);
+    assert!(difference < 1e-6, "`{body}` must sound like `{inline}`, difference {difference}");
+}
+
+#[test]
 fn an_instrument_with_a_named_chain_plays_the_same_in_two_synths() {
     let program = "instrument I() {\n\
                      node fx = lpf(80) -> amp(0.5)\n\

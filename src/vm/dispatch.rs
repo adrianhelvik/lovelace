@@ -225,15 +225,21 @@ pub enum OpCode {
 
     // Stack manipulation
     /// Remove the top-of-stack, discard N items below it, then push it back.
-    /// Operand: 1-byte count N.  Used by block codegen to clean up scope-local
-    /// variables while preserving the block's computed result value.
+    /// Operand: 1-byte count N. A `match` arm uses it to drop the matched
+    /// value from below the arm's result.
     Slide = 4,
     /// Close all open upvalues whose stack slot is >= (stack.len() - M), without
-    /// disturbing the stack.  Operand: 1-byte count M.  Emitted immediately
-    /// before a Slide or Pop sequence that removes locals from the stack, so that
-    /// any closures capturing those locals get a copy of their current value
-    /// (Lua calls this OP_CLOSE).
+    /// disturbing the stack.  Operand: 1-byte count M. The compiler emits
+    /// `CloseLocals` instead. Bytecode built elsewhere may still use it.
     CloseUpvalue = 5,
+    /// Push N `none` values: the frame's local slots after its arguments.
+    /// Operand: 1-byte count N. It is the first instruction of every chunk,
+    /// so every local has its slot below any value an expression pushes.
+    ReserveLocals = 6,
+    /// Close all open upvalues whose slot is at or after local slot S of the
+    /// current frame, without changing the stack. Operand: 1-byte slot S.
+    /// Emitted where a scope's locals end.
+    CloseLocals = 7,
 
     // Misc
     Print = 100,
@@ -297,6 +303,8 @@ impl TryFrom<u8> for OpCode {
             3 => Ok(OpCode::Dup),
             4 => Ok(OpCode::Slide),
             5 => Ok(OpCode::CloseUpvalue),
+            6 => Ok(OpCode::ReserveLocals),
+            7 => Ok(OpCode::CloseLocals),
             10 => Ok(OpCode::GetLocal),
             11 => Ok(OpCode::SetLocal),
             12 => Ok(OpCode::GetUpvalue),
@@ -5512,6 +5520,21 @@ impl VM {
                     let m = chunk.code[frame.ip] as usize;
                     frame.ip += 1;
                     let first = self.stack.len().saturating_sub(m);
+                    self.close_upvalues(first);
+                }
+
+                OpCode::ReserveLocals => {
+                    let count = chunk.code[frame.ip] as usize;
+                    frame.ip += 1;
+                    for _ in 0..count {
+                        self.stack.push(Value::None);
+                    }
+                }
+
+                OpCode::CloseLocals => {
+                    let slot = chunk.code[frame.ip] as usize;
+                    frame.ip += 1;
+                    let first = frame.bp + slot;
                     self.close_upvalues(first);
                 }
 

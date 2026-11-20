@@ -2063,13 +2063,6 @@ fn inline_chain_bindings(graph: &mut HirSignalGraph) -> Result<(), ResolveError>
     let mut inline: HashSet<DefId> = HashSet::new();
     for (id, uses) in &stage_uses {
         let (name, value) = &bindings[id];
-        // A binding whose expression declares locals, such as a block with
-        // `let`, keeps its one instance: its locals are only right where the
-        // binding itself is evaluated. The engine connects an arrow into its
-        // chain's first stage, and a second use as a stage fails to build.
-        if declares_locals(value) {
-            continue;
-        }
         if !value_uses.defs.contains(id) {
             inline.insert(*id);
             continue;
@@ -2217,22 +2210,6 @@ fn map_children(
         HirExpr::FreqQualified { value, freq } => HirExpr::FreqQualified { value: boxed(value, f)?, freq: boxed(freq, f)? },
     };
     Ok(HirNode { node, span, ty })
-}
-
-/// Whether `expr` declares locals anywhere: a block with statements, a
-/// lambda, a loop or a match.
-fn declares_locals(expr: &HirNode<HirExpr>) -> bool {
-    let mut found = false;
-    fn walk(expr: HirNode<HirExpr>, found: &mut bool) -> HirNode<HirExpr> {
-        match &expr.node {
-            HirExpr::Block { stmts, .. } if !stmts.is_empty() => *found = true,
-            HirExpr::Lambda { .. } | HirExpr::For { .. } | HirExpr::Match { .. } => *found = true,
-            _ => {}
-        }
-        map_children(expr, &mut |child| Ok(walk(child, found))).unwrap_or_else(|_| unreachable!("the walk never fails"))
-    }
-    walk(expr.clone(), &mut found);
-    found
 }
 
 /// A copy of `expr` with every binding used as a stage of a chain left out,

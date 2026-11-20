@@ -77,14 +77,26 @@ struct Local {
     _is_captured: bool,
 }
 
+/// Where a frame's `ReserveLocals` instruction is, and how many slots the
+/// call itself fills.
+struct FrameStart {
+    operand: usize,
+    filled_by_call: u16,
+}
+
 /// Active loop context for break/continue patching.
 struct LoopContext {
     /// Code position of the loop's condition check (target for `continue`).
     loop_start: usize,
-    /// Number of locals on the stack when the loop began (for cleanup on break/continue).
+    /// Number of locals when the loop began. `break` and `continue` close the
+    /// upvalues of the locals after it.
     locals_len: usize,
     /// Placeholder offsets for `break` forward-jumps; patched to the loop exit.
     break_jumps: Vec<usize>,
+    /// For a `for` loop, placeholder offsets for `continue` forward-jumps,
+    /// patched to the step that moves to the next element. A `while` loop
+    /// has none: its `continue` jumps back to `loop_start`.
+    continue_jumps: Option<Vec<usize>>,
 }
 
 /// Key for constant deduplication.
@@ -167,6 +179,10 @@ impl Compiler {
             }
         }
 
+        // The main frame's slot 0 holds its own closure, as in every frame.
+        self.add_local("", None);
+        let frame = self.begin_frame(0);
+
         // Compile all items
         for item in &program.items {
             self.compile_item(item, program)?;
@@ -175,6 +191,8 @@ impl Compiler {
         // Emit return at end
         self.emit_byte(OpCode::None as u8, 0);
         self.emit_byte(OpCode::Return as u8, 0);
+        self.finish_frame(frame)?;
+        self.locals.clear();
 
         Ok(std::mem::replace(&mut self.chunk, Chunk::new("<main>")))
     }
@@ -220,7 +238,7 @@ impl Compiler {
                         .insert(def.id, VarLocation::Global(def.name.clone()));
                 } else {
                     // Local variable
-                    let slot = self.add_local(&def.name, Some(def.id));
+                    let slot = self.store_new_local(&def.name, Some(def.id), line);
                     self.def_slots.insert(def.id, VarLocation::Local(slot));
                 }
             }
@@ -705,12 +723,14 @@ impl Compiler {
         let total_slots = params.len(); // fixed + variadic already = params.len()
         self.chunk.arity = total_slots as u8;
         self.chunk.locals = total_slots as u16 + 1; // +1 for closure slot
+        let frame = self.begin_frame(line);
 
         // Compile body
         self.compile_expr(&body.node, body.span.start.line)?;
 
         // Emit return
         self.emit_byte(OpCode::Return as u8, line);
+        self.finish_frame(frame)?;
 
         // Capture upvalue info before restoring state
         let func_upvalues = std::mem::take(&mut self.upvalues);
@@ -1267,7 +1287,11 @@ impl Compiler {
                 // Compile scrutinee once; it stays on the stack as the "subject"
                 // that each arm compares against.
                 self.compile_expr(&scrutinee.node, scrutinee.span.start.line)?;
-                // Stack: [..., scrutinee]
+                // Stack: [..., scrutinee]. A copy goes into its own frame slot,
+                // where a binding pattern reads it.
+                let scrutinee_slot = self.add_local("__match__", None);
+                self.emit_byte(OpCode::SetLocal as u8, line);
+                self.emit_byte(scrutinee_slot as u8, line);
 
                 let mut end_jumps: Vec<usize> = Vec::new();
 
@@ -1276,15 +1300,11 @@ impl Compiler {
                         HirMatchPattern::Wildcard | HirMatchPattern::Var(_) => {
                             // Wildcard / binding: always matches.
                             //
-                            // For Var patterns, the scrutinee already sits on the stack at
-                            // slot `self.locals.len()` (relative to bp).  We register that
-                            // slot in def_slots so that the guard and body can read the
-                            // bound value via GetLocal without any extra Dup/SetLocal.
-                            // After the body, Slide(1) discards the scrutinee slot and
-                            // keeps the body result.
+                            // A Var pattern reads the scrutinee from its slot. The
+                            // scrutinee also stays on the stack, and after the body
+                            // Slide(1) discards it and keeps the body result.
                             let is_var = matches!(&arm.pattern.node, HirMatchPattern::Var(_));
                             if let HirMatchPattern::Var(def_id) = &arm.pattern.node {
-                                let scrutinee_slot = self.locals.len() as u16;
                                 self.def_slots.insert(*def_id, VarLocation::Local(scrutinee_slot));
                             }
 
@@ -1480,6 +1500,10 @@ impl Compiler {
                 for end_j in end_jumps {
                     self.patch_jump(end_j);
                 }
+                // The scrutinee's slot ends with the match.
+                self.emit_byte(OpCode::CloseLocals as u8, line);
+                self.emit_byte(scrutinee_slot as u8, line);
+                self.locals.pop();
             }
 
             HirExpr::For {
@@ -1509,21 +1533,22 @@ impl Compiler {
                     // The binding and __idx__ share the same slot so that body
                     // expressions using HirExpr::Var(binding_id) → GetLocal(N) work.
 
-                    // Push start value — this backs the __idx__ slot.
+                    // The start value goes into the __idx__ slot.
                     self.compile_expr(&start.node, start.span.start.line)?;
-                    let idx_slot = self.add_local("__idx__", Some(*binding_id));
+                    let idx_slot = self.store_new_local("__idx__", Some(*binding_id), line);
                     self.def_slots
                         .insert(*binding_id, VarLocation::Local(idx_slot));
 
-                    // Push end value — this backs the __end__ slot.
+                    // The end value goes into the __end__ slot.
                     self.compile_expr(&end.node, end.span.start.line)?;
-                    let end_slot = self.add_local("__end__", None);
+                    let end_slot = self.store_new_local("__end__", None, line);
 
                     let loop_start = self.chunk.code.len();
                     self.loop_contexts.push(LoopContext {
                         loop_start,
                         locals_len: self.locals.len(),
                         break_jumps: Vec::new(),
+                        continue_jumps: Some(Vec::new()),
                     });
 
                     // Condition: __idx__ < __end__  (or <= for inclusive)
@@ -1543,6 +1568,12 @@ impl Compiler {
                     // → GetLocal(idx_slot), which is the current __idx__ value.
                     self.compile_expr(&body.node, body.span.start.line)?;
                     self.emit_byte(OpCode::Pop as u8, line); // discard body result
+
+                    // `continue` lands here, at the step to the next element.
+                    let continues = self.loop_contexts.last_mut().and_then(|ctx| ctx.continue_jumps.take()).unwrap_or_default();
+                    for j in continues {
+                        self.patch_jump(j);
+                    }
 
                     // idx++
                     self.emit_byte(OpCode::GetLocal as u8, line);
@@ -1573,9 +1604,9 @@ impl Compiler {
                     //   [bp+N+2] __idx__   (current index, starts at 0)
                     //   [bp+N+3] binding   (current element, updated each iteration)
 
-                    // Push iterable — backs __iter__ slot.
+                    // The iterable goes into the __iter__ slot.
                     self.compile_expr(&iterable.node, iterable.span.start.line)?;
-                    let iter_slot = self.add_local("__iter__", None);
+                    let iter_slot = self.store_new_local("__iter__", None, line);
 
                     // Compute len(iterable) once and store in __len__.
                     let len_name_idx = self.add_string_constant("len");
@@ -1585,15 +1616,14 @@ impl Compiler {
                     self.emit_byte(iter_slot as u8, line);
                     self.emit_byte(OpCode::Call as u8, line);
                     self.emit_byte(1, line); // 1 argument
-                    let len_slot = self.add_local("__len__", None);
+                    let len_slot = self.store_new_local("__len__", None, line);
 
-                    // Push 0 — backs __idx__.
+                    // 0 goes into the __idx__ slot.
                     let zero = self.add_int_constant(0);
                     self.emit_const(zero, line);
-                    let idx_slot = self.add_local("__idx__", None);
+                    let idx_slot = self.store_new_local("__idx__", None, line);
 
-                    // Push None — placeholder for binding slot.
-                    self.emit_byte(OpCode::None as u8, line);
+                    // The binding's slot. Each iteration stores the element.
                     let binding_slot = self.add_local(binding, Some(*binding_id));
                     self.def_slots
                         .insert(*binding_id, VarLocation::Local(binding_slot));
@@ -1603,6 +1633,7 @@ impl Compiler {
                         loop_start,
                         locals_len: self.locals.len(),
                         break_jumps: Vec::new(),
+                        continue_jumps: Some(Vec::new()),
                     });
 
                     // Condition: __idx__ < __len__
@@ -1628,6 +1659,12 @@ impl Compiler {
                     self.compile_expr(&body.node, body.span.start.line)?;
                     self.emit_byte(OpCode::Pop as u8, line); // discard body result
 
+                    // `continue` lands here, at the step to the next element.
+                    let continues = self.loop_contexts.last_mut().and_then(|ctx| ctx.continue_jumps.take()).unwrap_or_default();
+                    for j in continues {
+                        self.patch_jump(j);
+                    }
+
                     // idx++
                     self.emit_byte(OpCode::GetLocal as u8, line);
                     self.emit_byte(idx_slot as u8, line);
@@ -1650,7 +1687,7 @@ impl Compiler {
                     }
                 }
 
-                // Pop all loop locals and push None as the loop's result value.
+                // End the loop's locals and push None as the loop's result value.
                 self.end_scope(line);
                 self.emit_byte(OpCode::None as u8, line);
             }
@@ -1661,6 +1698,7 @@ impl Compiler {
                     loop_start,
                     locals_len: self.locals.len(),
                     break_jumps: Vec::new(),
+                    continue_jumps: None,
                 });
 
                 // Compile condition
@@ -1713,8 +1751,12 @@ impl Compiler {
                     (self.locals.len().saturating_sub(ctx.locals_len), true)
                 });
                 if in_loop {
-                    for _ in 0..n_pops {
-                        self.emit_byte(OpCode::Pop as u8, line);
+                    // The locals of the scopes left behind keep their slots.
+                    // Closures that captured them keep their values.
+                    if n_pops > 0 {
+                        let first = self.locals.len() - n_pops;
+                        self.emit_byte(OpCode::CloseLocals as u8, line);
+                        self.emit_byte(first as u8, line);
                     }
                     let j = self.emit_jump(OpCode::Jump, line);
                     self.loop_contexts.last_mut().unwrap().break_jumps.push(j);
@@ -1727,10 +1769,19 @@ impl Compiler {
                     (self.locals.len().saturating_sub(ctx.locals_len), ctx.loop_start)
                 });
                 if loop_start != 0 || !self.loop_contexts.is_empty() {
-                    for _ in 0..n_pops {
-                        self.emit_byte(OpCode::Pop as u8, line);
+                    if n_pops > 0 {
+                        let first = self.locals.len() - n_pops;
+                        self.emit_byte(OpCode::CloseLocals as u8, line);
+                        self.emit_byte(first as u8, line);
                     }
-                    if !self.loop_contexts.is_empty() {
+                    let forward = self.loop_contexts.last().is_some_and(|ctx| ctx.continue_jumps.is_some());
+                    if forward {
+                        // A `for` loop moves to its next element first.
+                        let j = self.emit_jump(OpCode::Jump, line);
+                        if let Some(jumps) = self.loop_contexts.last_mut().and_then(|ctx| ctx.continue_jumps.as_mut()) {
+                            jumps.push(j);
+                        }
+                    } else if !self.loop_contexts.is_empty() {
                         self.emit_loop(loop_start, line);
                     }
                 }
@@ -1749,14 +1800,10 @@ impl Compiler {
                 }
 
                 if let Some(result_expr) = result {
-                    // Compile the result expression.  At this point the stack is:
-                    //   [..., local0, local1, ..., localN-1, <result>]
-                    // We must NOT emit individual Pops (end_scope) because those
-                    // consume from the top — hitting <result> before the locals.
-                    // Instead, `end_scope_with_result` emits a single Slide(N) that
-                    // removes exactly the N locals from *below* <result>.
+                    // The block's locals are in their frame slots, so the
+                    // result is the only value the block leaves on the stack.
                     self.compile_expr(&result_expr.node, result_expr.span.start.line)?;
-                    self.end_scope_with_result(line);
+                    self.end_scope(line);
                 } else {
                     self.emit_byte(OpCode::None as u8, line);
                     self.end_scope(line);
@@ -1864,33 +1911,31 @@ impl Compiler {
                 mutable: _,
                 value,
             } => {
-                // For lambda values, pre-allocate the local slot *before* compiling
-                // the lambda so that the closure body can capture itself as an upvalue
-                // (enabling block-scope recursive functions):
+                // Every local has its own slot in the frame, reserved when the
+                // frame starts. A `let` computes its value and stores it there.
+                //
+                // For lambda values, the slot is registered *before* compiling
+                // the lambda so that the closure body can capture itself as an
+                // upvalue (enabling block-scope recursive functions):
                 //
                 //   let fib = fn(n) { ... fib(n-1) ... }
                 //
-                // Stack layout after this block:
-                //   Normal:  [..., value]          (value pushed by compile_expr, add_local tags it)
-                //   Lambda:  [..., None, closure]  → SetLocal(N) + Pop → [..., closure]
-                //
-                // For non-lambda values (e.g. `let len = len(arr)`) we keep the
-                // existing "compile first, then register" order so the new name
-                // does not shadow same-spelled builtins in its own initializer.
+                // For other values (e.g. `let len = len(arr)`) the slot is
+                // registered after the value, so the new name does not shadow
+                // same-spelled builtins in its own initializer.
                 if matches!(&value.node, HirExpr::Lambda { .. }) {
-                    // Pre-allocate: push None as placeholder, register the slot.
-                    self.emit_byte(OpCode::None as u8, line);
+                    // Register the slot first, so the lambda can capture it.
                     let slot = self.add_local(name, Some(*id));
                     self.def_slots.insert(*id, VarLocation::Local(slot));
                     // Compile the lambda — parent_locals now includes this slot.
                     self.compile_expr(&value.node, value.span.start.line)?;
-                    // Write the closure into the pre-allocated slot and remove extra copy.
+                    // Write the closure into its slot.
                     self.emit_byte(OpCode::SetLocal as u8, line);
                     self.emit_byte(slot as u8, line);
                     self.emit_byte(OpCode::Pop as u8, line);
                 } else {
                     self.compile_expr(&value.node, value.span.start.line)?;
-                    let slot = self.add_local(name, Some(*id));
+                    let slot = self.store_new_local(name, Some(*id), line);
                     self.def_slots.insert(*id, VarLocation::Local(slot));
                 }
             }
@@ -2855,16 +2900,17 @@ impl Compiler {
 
         // Compile the signal graph
         // First compile all node bindings
+        let frame = self.begin_frame(line);
         for (node_name, def_id, node_expr) in &synth.graph.nodes {
             self.compile_expr(&node_expr.node, node_expr.span.start.line)?;
-            let slot = self.add_local(node_name, Some(*def_id));
+            let slot = self.store_new_local(node_name, Some(*def_id), line);
             self.def_slots.insert(*def_id, VarLocation::Local(slot));
         }
 
         // Compile mod bindings
         for (mod_name, def_id, mod_expr) in &synth.graph.mods {
             self.compile_expr(&mod_expr.node, mod_expr.span.start.line)?;
-            let slot = self.add_local(mod_name, Some(*def_id));
+            let slot = self.store_new_local(mod_name, Some(*def_id), line);
             self.def_slots.insert(*def_id, VarLocation::Local(slot));
         }
 
@@ -2873,6 +2919,7 @@ impl Compiler {
 
         // Emit return
         self.emit_byte(OpCode::Return as u8, line);
+        self.finish_frame(frame)?;
 
         // Restore state
         let func_chunk = std::mem::replace(&mut self.chunk, old_chunk);
@@ -3036,16 +3083,17 @@ impl Compiler {
 
         // Compile the signal graph
         // First compile all node bindings
+        let frame = self.begin_frame(line);
         for (node_name, def_id, node_expr) in &inst.graph.nodes {
             self.compile_expr(&node_expr.node, node_expr.span.start.line)?;
-            let slot = self.add_local(node_name, Some(*def_id));
+            let slot = self.store_new_local(node_name, Some(*def_id), line);
             self.def_slots.insert(*def_id, VarLocation::Local(slot));
         }
 
         // Compile mod bindings
         for (mod_name, def_id, mod_expr) in &inst.graph.mods {
             self.compile_expr(&mod_expr.node, mod_expr.span.start.line)?;
-            let slot = self.add_local(mod_name, Some(*def_id));
+            let slot = self.store_new_local(mod_name, Some(*def_id), line);
             self.def_slots.insert(*def_id, VarLocation::Local(slot));
         }
 
@@ -3054,6 +3102,7 @@ impl Compiler {
 
         // Emit return
         self.emit_byte(OpCode::Return as u8, line);
+        self.finish_frame(frame)?;
 
         // Restore state
         let func_chunk = std::mem::replace(&mut self.chunk, old_chunk);
@@ -3112,6 +3161,7 @@ impl Compiler {
         let total_params = 1 + effect.params.len();
         self.chunk.arity = total_params as u8;
         self.chunk.locals = total_params as u16;
+        let frame = self.begin_frame(line);
 
         // Compile the effect body
         match &effect.body {
@@ -3122,10 +3172,10 @@ impl Compiler {
             crate::hir::HirEffectBody::Function { input_name, body } => {
                 // Function style: has explicit input binding
                 // Add the input name as a local aliasing @input
-                let _alias_slot = self.add_local(input_name, None);
                 // Load @input to initialize the alias
                 self.emit_byte(OpCode::GetLocal as u8, line);
                 self.emit_byte(0, line); // @input is at slot 0
+                let _alias_slot = self.store_new_local(input_name, None, line);
 
                 self.compile_expr(&body.node, body.span.start.line)?;
             }
@@ -3133,6 +3183,7 @@ impl Compiler {
 
         // Emit return
         self.emit_byte(OpCode::Return as u8, line);
+        self.finish_frame(frame)?;
 
         // Restore state
         let func_chunk = std::mem::replace(&mut self.chunk, old_chunk);
@@ -3249,64 +3300,28 @@ impl Compiler {
         self.scope_depth += 1;
     }
 
+    /// End the innermost scope. Its locals stay in their frame slots, which
+    /// later locals reuse, so no value is popped. Closures that captured one
+    /// of them get a copy of its current value.
     fn end_scope(&mut self, line: u32) {
         self.scope_depth -= 1;
-
-        // Count how many locals are leaving scope so we can emit CloseUpvalue
-        // once (before any Pop) rather than per-local.
         let n = self.locals.iter().rev()
             .take_while(|l| l.depth > self.scope_depth)
             .count();
-
         if n > 0 {
-            // Close any upvalues that still point into these locals before
-            // popping them off the stack.  CloseUpvalue(N): closes all open
-            // upvalues at stack slots >= stack.len() - N.
-            self.emit_byte(OpCode::CloseUpvalue as u8, line);
-            self.emit_byte(n as u8, line);
-
-            // Now pop the locals (stack shrinks, upvalues are already closed).
-            for _ in 0..n {
-                self.emit_byte(OpCode::Pop as u8, line);
-                self.locals.pop();
-            }
+            let first = self.locals.len() - n;
+            self.emit_byte(OpCode::CloseLocals as u8, line);
+            self.emit_byte(first as u8, line);
+            self.locals.truncate(first);
         }
     }
 
-    /// Like `end_scope`, but the computed block result already sits on top of
-    /// the stack (above the scope locals).  Instead of emitting individual Pops
-    /// that would destroy the result first, emit a single `Slide(N)` that
-    /// removes the N locals from *below* the result in one step.
-    fn end_scope_with_result(&mut self, line: u32) {
-        self.scope_depth -= 1;
-
-        // Count locals belonging to the scope we just exited.
-        let n = self.locals.iter().rev()
-            .take_while(|l| l.depth > self.scope_depth)
-            .count();
-
-        // Remove them from the tracking vec (no Pop bytecode — Slide handles the runtime cleanup).
-        for _ in 0..n {
-            self.locals.pop();
-        }
-
-        if n > 0 {
-            // Before sliding locals away, close any upvalues that still point
-            // into them.  The stack layout is [...locals..., result], so the N
-            // locals start at stack.len() - N - 1 (the result occupies the top
-            // slot).  CloseUpvalue(N+1) reaches past the result to include all
-            // locals that are about to be removed.
-            self.emit_byte(OpCode::CloseUpvalue as u8, line);
-            self.emit_byte((n + 1) as u8, line);
-
-            // Slide(N): pops result, truncates N locals, pushes result back.
-            self.emit_byte(OpCode::Slide as u8, line);
-            // N fits in a u8 in practice (no function has 255 block-level locals).
-            self.emit_byte(n as u8, line);
-        }
-        // If n == 0 there are no locals to remove; result is already on top.
-    }
-
+    /// Register a local in the next free frame slot and return the slot.
+    ///
+    /// Every local of a frame has its own slot. The frame reserves the slots
+    /// when it starts (see [`Compiler::begin_frame`]), so a slot never sits
+    /// above a value an expression has pushed and not used yet. A scope that
+    /// ends gives its slots back for later locals.
     fn add_local(&mut self, name: &str, def_id: Option<DefId>) -> u16 {
         let slot = self.locals.len() as u16;
         self.locals.push(Local {
@@ -3319,6 +3334,40 @@ impl Compiler {
             self.chunk.locals = slot + 1;
         }
         slot
+    }
+
+    /// Register a local and store the value on top of the stack into its
+    /// slot, popping it.
+    fn store_new_local(&mut self, name: &str, def_id: Option<DefId>, line: u32) -> u16 {
+        let slot = self.add_local(name, def_id);
+        self.emit_byte(OpCode::SetLocal as u8, line);
+        self.emit_byte(slot as u8, line);
+        self.emit_byte(OpCode::Pop as u8, line);
+        slot
+    }
+
+    /// Start a frame's code: reserve the slots of its locals, after the ones
+    /// the call fills (the closure and the arguments). The count is known
+    /// only at the end, so [`Compiler::finish_frame`] writes it in.
+    fn begin_frame(&mut self, line: u32) -> FrameStart {
+        let filled_by_call = self.locals.len() as u16;
+        self.emit_byte(OpCode::ReserveLocals as u8, line);
+        self.emit_byte(0, line);
+        FrameStart { operand: self.chunk.code.len() - 1, filled_by_call }
+    }
+
+    /// Write the number of reserved slots into the frame's first instruction.
+    fn finish_frame(&mut self, frame: FrameStart) -> Result<(), CompileError> {
+        let slots = self.chunk.locals.max(frame.filled_by_call);
+        if slots > 256 {
+            return Err(CompileError::new(format!(
+                "`{}` has {slots} local values alive at once, and a function can hold 256. \
+                 Split it into smaller functions.",
+                self.chunk.name
+            )));
+        }
+        self.chunk.code[frame.operand] = (slots - frame.filled_by_call) as u8;
+        Ok(())
     }
 
     /// Extract modulation pattern from an Add expression.
