@@ -395,7 +395,8 @@ pub fn render_mix(session: &Session, base: &std::path::Path, solo_track: Option<
     let channels = mixer.channels();
     let mut stem_blocks: Vec<Vec<f32>> = vec![vec![0.0; frames * 2]; stems.len()];
     let mut block = vec![0.0; frames * channels];
-    let mut out = Vec::with_capacity(total as usize * channels);
+    // The render keeps whole blocks, so the song's length is rounded up to one.
+    let mut out = Vec::with_capacity((total as usize).div_ceil(frames) * frames * channels);
     // One pass from the first block until the song has ended and every track
     // and the mix are silent. Releases, reverbs and echoes ring out, for at
     // most `TAIL_MAX_FRAMES` past the song's end. Every block is kept whole,
@@ -414,6 +415,11 @@ pub fn render_mix(session: &Session, base: &std::path::Path, solo_track: Option<
         mixer.process(&stem_blocks, &mut block);
         out.extend_from_slice(&block);
         at += frames as u64;
+        // An engine hands back what it has stopped using, to be freed
+        // outside its audio processing. Here that is between blocks.
+        for stem in stems.iter().flatten() {
+            stem.engine.collect_retired();
+        }
     }
     Ok(out)
 }
