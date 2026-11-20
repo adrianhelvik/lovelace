@@ -235,6 +235,11 @@ impl SynthVoice {
             proc.set_param("note", note);
             proc.set_param("velocity", velocity as f32);
         }
+        // A stage with several inputs carries a copy of each. Their first
+        // stages start the note too, after they are tuned to it.
+        for proc in self.chain.iter_mut() {
+            proc.restart_inputs();
+        }
         previous
     }
 

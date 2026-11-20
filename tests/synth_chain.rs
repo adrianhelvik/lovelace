@@ -411,9 +411,15 @@ fn fm_with_a_carrier_that_is_not_an_oscillator_is_an_error() {
 }
 
 #[test]
-fn fm_with_a_modulator_chain_is_an_error() {
-    let message = render_error(&song("fm(sine(@pitch), sine(@pitch) -> lpf(1000), 300)", "C4:4"));
-    assert!(message.contains("fm()"), "the error must mention fm(): {message}");
+fn fm_hears_every_stage_of_a_modulator_chain() {
+    let fm = |modulator: &str| render(&format!("fm(sine(@pitch), {modulator}, 300) -> adsr(0.01, 0.1, 0.7, 0.1)"), "C4:4", 1.0);
+    let silenced = fm("sine(@pitch * 2) -> amp(0)");
+    let plain = render("sine(@pitch) -> adsr(0.01, 0.1, 0.7, 0.1)", "C4:4", 1.0);
+    let difference = silenced.iter().zip(&plain).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+    assert!(difference < 1e-4, "a modulator turned down to 0 must leave the carrier alone, difference {difference}");
+    let modulated = fm("sine(@pitch * 2)");
+    let difference = modulated.iter().zip(&plain).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+    assert!(difference > 0.1, "the modulator must change the carrier, difference {difference}");
 }
 
 #[test]
@@ -847,4 +853,49 @@ fn velocity_after_the_adsr_of_a_chain_in_a_node_binding_is_a_compile_error() {
         "C4:4",
     ));
     assert!(message.contains("@velocity"), "the error must mention @velocity: {message}");
+}
+
+// ── A sound source where effects go ────────────────────────────────────────
+
+/// A song whose synth plays through `routing`, the track, bus and master lines.
+fn routed_song(routing: &str) -> String {
+    format!(
+        "fn tone() {{ sine(440) -> lpf(800) }}\n\
+         synth S = saw(@pitch) -> adsr(0.001, 0.01, 1, 0.01)\n\
+         pattern p {{ C4:1 }}\n\
+         {routing}\n\
+         song s {{ section m {{ t }} }}\n\
+         play(s)"
+    )
+}
+
+#[test]
+fn a_sound_source_as_a_track_bus_or_master_effect_is_an_error() {
+    for (routing, place) in [
+        ("track t { S plays p -> sine(440) }", "track `t`"),
+        ("track t { S plays p -> sine(440) -> lpf(800) }", "track `t`"),
+        ("track t { S plays p -> tone() }", "track `t`"),
+        ("track t { S plays p }\nbus b { inputs: [t]\n -> sine(440) }", "bus `b`"),
+        ("track t { S plays p }\nbus b { inputs: [t]\n -> tone() }", "bus `b`"),
+        ("track t { S plays p }\nmaster { mix [t: 0db]\n -> sine(440) }", "master"),
+        ("track t { S plays p }\nmaster { mix [t: 0db]\n -> tone() }", "master"),
+    ] {
+        let message = render_error(&routed_song(routing));
+        assert!(
+            message.contains(place) && message.to_lowercase().contains("sine"),
+            "`{routing}` must fail with an error about the sine in the {place}: {message}"
+        );
+    }
+}
+
+#[test]
+fn effects_on_a_track_bus_and_master_still_build() {
+    for routing in [
+        "track t { S plays p -> lpf(800) }",
+        "track t { S plays p }\nbus b { inputs: [t]\n -> lpf(800) -> amp(0.5) }",
+        "track t { S plays p }\nmaster { mix [t: 0db]\n -> lpf(800) }",
+    ] {
+        let samples = render_to_samples(&routed_song(routing), 0.5);
+        assert!(samples.iter().any(|s| s.abs() > 0.01), "`{routing}` must sound");
+    }
 }

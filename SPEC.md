@@ -1052,6 +1052,15 @@ plays part of a chain.
 A modulation source can be a chain: in `lpf_mod(600, sine(3hz) -> amp(0.5),
 400)` each voice runs the whole chain to move its filter.
 
+A stage with several inputs keeps all of them in every copy. In
+`mix(saw(@pitch), sine(@pitch * 2)) -> adsr(...)` each note plays the saw and
+the sine, and `lpf_mod(600, mix(sine(3hz), sine(7hz)), 400)` moves its filter
+with both sines. The same holds for `band_merge`, the three bands of
+`band_split`, the modulation input of every `_mod` stage, and these stages in
+the summed part, a track, a bus or the master. In the per-note part, the
+first stage of every input restarts with each note, as the chain's own first
+stage does. A modulation source there starts at the same phase on every note.
+
 A binding that is also read as a value, for example as an argument of another
 call, keeps one instance. It can be a stage once. Using it as a stage more
 than once, or as a stage on the right of an arrow when it holds a chain, is a
@@ -1108,8 +1117,9 @@ envelope, so an `adsr` or `ar` stage after a drum is an error.
 
 `fm(carrier, modulator, depth_hz)` modulates the carrier oscillator's frequency
 with the modulator by up to `depth_hz`. The carrier must be an oscillator
-(`sine`, `saw`, `square`, `triangle`, `supersaw`) and the modulator a single
-oscillator. A modulator built from `@pitch` follows the played note at the same
+(`sine`, `saw`, `square`, `triangle`, `supersaw`). The modulator can be any
+signal: an oscillator, a chain such as `sine(@pitch * 2) -> amp(0.5)`, or a
+`mix`. A modulator built from `@pitch` follows the played note at the same
 ratio, so `fm(sine(@pitch), sine(@pitch * 2), 300)` keeps its 1:2 ratio on every
 key. A modulator at a fixed frequency (`sine(880hz)`) stays fixed. A chain the
 engine cannot build is an error.

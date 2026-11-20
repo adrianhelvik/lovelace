@@ -1375,6 +1375,22 @@ impl VM {
         Ok(())
     }
 
+    /// Check that the effect chain `chain` of a track, a bus or the master
+    /// starts with a stage that takes the incoming audio. A source there,
+    /// such as an oscillator, would replace the audio with its own sound.
+    fn check_effects_take_input(&self, chain: &[crate::audio::NodeId], what: &str) -> Result<(), RuntimeError> {
+        let Some(audio) = self.audio.as_ref() else { return Ok(()) };
+        let Some(&head) = chain.first() else { return Ok(()) };
+        match audio.graph.get_node(head) {
+            Some(node) if !node.processor.takes_input() => Err(RuntimeError::new(format!(
+                "{what} start with `{}`, which makes its own sound and would replace the audio. \
+                 Start the effects with a stage that takes audio in, such as `lpf`, or play the sound on its own track.",
+                self.stage_name(head.0)
+            ))),
+            _ => Ok(()),
+        }
+    }
+
     /// Check that copying `chain` copies every stage that feeds `tail`.
     fn check_whole_chain(&self, tail: crate::audio::NodeId, chain: &[crate::audio::NodeId], what: &str) -> Result<(), RuntimeError> {
         let Some(audio) = self.audio.as_ref() else { return Ok(()) };
@@ -2802,14 +2818,12 @@ impl VM {
             let audio = vm.audio.as_mut()
                 .ok_or_else(|| RuntimeError::new("no audio engine"))?;
 
-            // Embed the modulator: clone it, hand it to the oscillator as its
-            // morph source, and leave the original node orphaned (its output is
-            // never routed). Mirrors `fm()`.
+            // Embed the modulator: copy it with every stage that feeds it,
+            // hand it to the oscillator as its morph source, and leave the
+            // original node orphaned (its output is never routed). Mirrors
+            // `fm()`.
             let mod_proc = match mod_signal {
-                Value::Signal(mod_id) => audio
-                    .graph
-                    .get_node(crate::audio::NodeId(mod_id.0))
-                    .and_then(|n| n.processor.clone_processor()),
+                Value::Signal(mod_id) => audio.graph.clone_source(crate::audio::NodeId(mod_id.0)),
                 _ => return Err(RuntimeError::new(
                     "wavetable_mod() requires a signal modulator: wavetable_mod(freq, mod_signal, depth[, base])",
                 )),
@@ -2973,21 +2987,12 @@ impl VM {
                 )));
             }
 
-            // Embed the modulator inside the carrier instead of connecting them
-            // with a graph edge. The voice chain then holds only the carrier,
-            // and the carrier drives its modulator in each `process` call. The
-            // modulator node stays in the graph unconnected.
-            let mod_proc = match audio.graph.get_node(mod_node) {
-                Some(node) if !node.inputs.is_empty() => {
-                    return Err(RuntimeError::new(
-                        "fm() needs a single oscillator as its modulator, such as sine(@pitch * 2). \
-                         Put filters and effects after fm().",
-                    ));
-                }
-                Some(node) => node.processor.clone_processor(),
-                None => None,
-            };
-            let Some(mod_proc) = mod_proc else {
+            // Embed a copy of the modulator, with every stage that feeds it,
+            // inside the carrier instead of connecting them with a graph edge.
+            // The voice chain then holds only the carrier, and the carrier
+            // drives its modulator in each `process` call. The modulator node
+            // stays in the graph unconnected.
+            let Some(mod_proc) = audio.graph.clone_source(mod_node) else {
                 return Err(RuntimeError::new(
                     "fm() cannot copy its modulator into each voice. Use an oscillator such as sine(@pitch * 2).",
                 ));
@@ -4818,6 +4823,7 @@ impl VM {
                 let tail = crate::audio::NodeId(signal_id.0);
                 let chain = self.audio.as_ref().unwrap().graph.extract_chain(tail);
                 let what = format!("The effects of track `{}`", track.name.as_deref().unwrap_or("?"));
+                self.check_effects_take_input(&chain, &what)?;
                 self.check_whole_chain(tail, &chain, &what)?;
                 track_effect_processors = self.audio.as_ref().unwrap().graph.clone_chain_processors(&chain).ok_or_else(|| {
                     RuntimeError::new(format!("{what} include an effect that cannot be copied onto the track."))
@@ -6982,7 +6988,9 @@ impl VM {
                     // an effect that cannot be copied runs in place on the left
                     // sum, and the right sum passes dry.
                     let chain = audio.graph.extract_chain(tail_id);
-                    self.check_whole_chain(tail_id, &chain, &format!("The effects of bus `{}`", bus_val.name))?;
+                    let what = format!("The effects of bus `{}`", bus_val.name);
+                    self.check_effects_take_input(&chain, &what)?;
+                    self.check_whole_chain(tail_id, &chain, &what)?;
                     let audio = self.audio.as_mut().unwrap();
                     let wired = match audio.graph.clone_chain_processors(&chain) {
                         Some(processors) => {
@@ -7157,6 +7165,7 @@ impl VM {
                     // Because no source was wired into the head, the walk stops
                     // naturally there — the chain is exactly the user's FX list.
                     let chain = audio.graph.extract_chain(NodeId(tail_signal.0));
+                    self.check_effects_take_input(&chain, "The effects of the master")?;
                     self.check_whole_chain(NodeId(tail_signal.0), &chain, "The master chain")?;
                     let audio = self.audio.as_mut().unwrap();
                     let processors = audio.graph.clone_chain_processors(&chain).ok_or_else(|| {
@@ -9673,20 +9682,23 @@ mod tests {
 
         let mut chunk = Chunk::new("set_bus_effects");
         let bus_name_idx = chunk.add_constant(Value::String(Rc::from("fx_bus")));
-        let noise_name_idx = chunk.add_constant(Value::String(Rc::from("noise")));
+        let lpf_name_idx = chunk.add_constant(Value::String(Rc::from("lpf")));
+        let cutoff_idx = chunk.add_constant(Value::Float(800.0));
 
         // bus fx_bus { ... }
         chunk.write(OpCode::Const as u8, 1);
         chunk.write(bus_name_idx as u8, 1);
         chunk.write(OpCode::MakeBus as u8, 1);
 
-        // noise()
+        // lpf(800)
         chunk.write(OpCode::GetGlobal as u8, 1);
-        chunk.write_u16(noise_name_idx, 1);
+        chunk.write_u16(lpf_name_idx, 1);
+        chunk.write(OpCode::Const as u8, 1);
+        chunk.write(cutoff_idx as u8, 1);
         chunk.write(OpCode::Call as u8, 1);
-        chunk.write(0, 1); // arg_count
+        chunk.write(1, 1); // arg_count
 
-        // bus -> noise()
+        // bus -> lpf(800)
         chunk.write(OpCode::SetBusEffects as u8, 1);
         chunk.write(OpCode::Return as u8, 1);
 

@@ -143,6 +143,11 @@ pub trait Processor: Send {
     /// can process it (sprint 400).
     fn inject(&mut self, _src: &[f32]) {}
 
+    /// Restart the copies of other inputs this stage carries, the way a synth
+    /// voice restarts its own first stage. A voice calls it on every stage
+    /// when a note starts. Default: the stage carries none.
+    fn restart_inputs(&mut self) {}
+
     /// Attach an embedded modulation source (e.g., an LFO for cutoff modulation).
     /// Used during voice pool template extraction to preserve modulation connections
     /// that would otherwise be lost when leaving the signal graph.
@@ -1198,41 +1203,44 @@ impl SignalGraph {
 
     /// Clone processors from a chain of node IDs, from source to sink.
     /// Returns `None` if any processor in the chain, or in a chain that
-    /// modulates one of them, cannot be cloned. The caller then plays the
+    /// feeds one of them, cannot be cloned. The caller then plays the
     /// graph's own nodes instead, which keeps every stage.
     ///
-    /// When a node has several inputs, the last is its audio (the one
-    /// [`SignalGraph::extract_chain`] follows) and the earlier ones are
-    /// modulation sources. Each modulation source is embedded into the
-    /// cloned processor with `set_mod_source()`, together with the whole
-    /// chain that feeds it, so a voice hears the same modulation as the
-    /// graph.
+    /// When a node has several inputs, the last is the one
+    /// [`SignalGraph::extract_chain`] follows, and the chain passes it in.
+    /// Each earlier input, such as the first signal of `mix` or the
+    /// modulation of `lpf_mod`, is copied with the whole chain that feeds it.
+    /// The copy runs with the stage in a [`StageWithInputs`], so the stage
+    /// receives its inputs as it does in the graph.
     #[must_use = "None means a processor in the chain cannot be cloned; ignoring it produces a silent voice pool"]
     pub fn clone_chain_processors(&self, chain: &[NodeId]) -> Option<Vec<Box<dyn Processor>>> {
         let mut processors = Vec::with_capacity(chain.len());
         for &id in chain {
             let node = self.nodes.get(&id)?;
-            let mut cloned = node.processor.clone_processor()?;
+            let cloned = node.processor.clone_processor()?;
             if node.inputs.len() > 1 {
-                for &mod_input_id in &node.inputs[..node.inputs.len() - 1] {
-                    cloned.set_mod_source(self.clone_source(mod_input_id)?);
+                let others = &node.inputs[..node.inputs.len() - 1];
+                if others.len() >= MAX_STAGE_INPUTS {
+                    return None;
                 }
+                let sources = others.iter().map(|&input| self.clone_input(input)).collect::<Option<Vec<_>>>()?;
+                processors.push(Box::new(StageWithInputs::new(cloned, sources)) as Box<dyn Processor>);
+            } else {
+                processors.push(cloned);
             }
-            processors.push(cloned);
         }
         Some(processors)
     }
 
     /// A copy of the signal `id` carries, with every stage that feeds it, as
-    /// one processor.
-    fn clone_source(&self, id: NodeId) -> Option<Box<dyn Processor>> {
+    /// one processor that takes no input.
+    pub fn clone_source(&self, id: NodeId) -> Option<Box<dyn Processor>> {
+        Some(Box::new(self.clone_input(id)?))
+    }
+
+    fn clone_input(&self, id: NodeId) -> Option<SeriesChain> {
         let chain = self.extract_chain(id);
-        let mut processors = self.clone_chain_processors(&chain)?;
-        if processors.len() == 1 {
-            processors.pop()
-        } else {
-            Some(Box::new(SeriesChain::new(processors)))
-        }
+        Some(SeriesChain::new(self.clone_chain_processors(&chain)?))
     }
 
     /// Every node whose output reaches `id`, through any input, with `id`.
@@ -1250,15 +1258,16 @@ impl SignalGraph {
     }
 
     /// The nodes [`SignalGraph::clone_chain_processors`] copies for `chain`:
-    /// the chain and every chain that modulates one of its stages.
+    /// the chain and every chain that feeds another input of one of its
+    /// stages.
     pub fn nodes_cloned_for(&self, chain: &[NodeId]) -> HashSet<NodeId> {
         let mut cloned = HashSet::new();
         for &id in chain {
             cloned.insert(id);
             if let Some(node) = self.nodes.get(&id) {
                 if node.inputs.len() > 1 {
-                    for &mod_input_id in &node.inputs[..node.inputs.len() - 1] {
-                        cloned.extend(self.nodes_cloned_for(&self.extract_chain(mod_input_id)));
+                    for &input in &node.inputs[..node.inputs.len() - 1] {
+                        cloned.extend(self.nodes_cloned_for(&self.extract_chain(input)));
                     }
                 }
             }
@@ -1659,6 +1668,133 @@ impl SeriesChain {
     pub fn new(processors: Vec<Box<dyn Processor>>) -> Self {
         Self { processors, scratch: [Vec::new(), Vec::new()] }
     }
+
+    /// Restart the chain the way a synth voice restarts its own chain when a
+    /// note starts: reset the first stage, and restart the inputs that every
+    /// stage carries.
+    fn restart(&mut self) {
+        if let Some(first) = self.processors.first_mut() {
+            first.reset();
+        }
+        for processor in &mut self.processors {
+            processor.restart_inputs();
+        }
+    }
+}
+
+/// Most inputs a stage copied for a voice can have.
+const MAX_STAGE_INPUTS: usize = 16;
+
+/// A stage with several inputs, copied out of the graph together with a copy
+/// of every input but the last. Each block it runs the copies, then the
+/// stage, which receives the copies' output followed by its own input, in
+/// the order the graph gives them.
+pub struct StageWithInputs {
+    stage: Box<dyn Processor>,
+    sources: Vec<SeriesChain>,
+    /// One output buffer per source. `prepare` sizes them.
+    buffers: Vec<Vec<f32>>,
+}
+
+impl StageWithInputs {
+    pub fn new(stage: Box<dyn Processor>, sources: Vec<SeriesChain>) -> Self {
+        let buffers = sources.iter().map(|_| Vec::new()).collect();
+        Self { stage, sources, buffers }
+    }
+}
+
+impl Processor for StageWithInputs {
+    fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
+        let len = output.len();
+        for (source, buffer) in self.sources.iter_mut().zip(&mut self.buffers) {
+            if buffer.len() < len {
+                buffer.resize(len, 0.0);
+            }
+            source.process(ctx, &[], &mut buffer[..len]);
+        }
+        let mut all: [&[f32]; MAX_STAGE_INPUTS] = [&[]; MAX_STAGE_INPUTS];
+        let mut count = 0;
+        for buffer in &self.buffers {
+            all[count] = &buffer[..len];
+            count += 1;
+        }
+        if let Some(input) = inputs.last() {
+            all[count] = input;
+            count += 1;
+        }
+        self.stage.process(ctx, &all[..count], output);
+    }
+
+    fn set_param(&mut self, name: &str, value: f32) {
+        self.stage.set_param(name, value);
+        for source in &mut self.sources {
+            source.set_param(name, value);
+        }
+    }
+
+    fn reset(&mut self) {
+        self.stage.reset();
+        for source in &mut self.sources {
+            source.reset();
+        }
+    }
+
+    fn restart_inputs(&mut self) {
+        self.stage.restart_inputs();
+        for source in &mut self.sources {
+            source.restart();
+        }
+    }
+
+    fn prepare(&mut self, sample_rate: f64, max_frames: usize) {
+        for buffer in &mut self.buffers {
+            if buffer.len() < 2 * max_frames {
+                buffer.resize(2 * max_frames, 0.0);
+            }
+        }
+        for source in &mut self.sources {
+            source.prepare(sample_rate, max_frames);
+        }
+        self.stage.prepare(sample_rate, max_frames);
+    }
+
+    fn holds_sound(&self) -> bool {
+        self.stage.holds_sound() || self.sources.iter().any(|s| s.holds_sound())
+    }
+
+    fn takes_input(&self) -> bool {
+        self.stage.takes_input()
+    }
+
+    fn follows_envelope(&self) -> bool {
+        self.stage.follows_envelope() || self.sources.iter().any(|s| s.follows_envelope())
+    }
+
+    fn latency(&self, sample_rate: f64) -> usize {
+        self.stage.latency(sample_rate)
+    }
+
+    fn rate(&self) -> ProcessingRate {
+        self.stage.rate()
+    }
+
+    fn debug_name(&self) -> &'static str {
+        self.stage.debug_name()
+    }
+
+    fn as_any(&self) -> Option<&dyn std::any::Any> {
+        self.stage.as_any()
+    }
+
+    fn clone_processor(&self) -> Option<Box<dyn Processor>> {
+        let stage = self.stage.clone_processor()?;
+        let sources = self
+            .sources
+            .iter()
+            .map(|s| Some(SeriesChain::new(s.processors.iter().map(|p| p.clone_processor()).collect::<Option<Vec<_>>>()?)))
+            .collect::<Option<Vec<_>>>()?;
+        Some(Box::new(StageWithInputs::new(stage, sources)))
+    }
 }
 
 impl Processor for SeriesChain {
@@ -1700,6 +1836,16 @@ impl Processor for SeriesChain {
         for processor in &mut self.processors {
             processor.reset();
         }
+    }
+
+    fn restart_inputs(&mut self) {
+        for processor in &mut self.processors {
+            processor.restart_inputs();
+        }
+    }
+
+    fn follows_envelope(&self) -> bool {
+        self.processors.iter().any(|p| p.follows_envelope())
     }
 
     fn prepare(&mut self, sample_rate: f64, max_frames: usize) {

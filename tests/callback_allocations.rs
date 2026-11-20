@@ -255,6 +255,38 @@ fn every_effect_and_filter_runs_without_allocating() {
     }
 }
 
+#[test]
+fn stages_with_several_inputs_run_without_allocating() {
+    let synths = [
+        "mix(saw(@pitch), sine(@pitch * 2)) -> adsr(0.01, 0.05, 0.7, 0.05)",
+        "band_merge(saw(@pitch), sine(@pitch), triangle(@pitch)) -> adsr(0.01, 0.05, 0.7, 0.05)",
+        "{ let b = band_split(saw(@pitch), 300, 3000)\n band_merge(b[0], b[1], b[2]) } -> adsr(0.01, 0.05, 0.7, 0.05)",
+        "saw(@pitch) -> lpf_mod(600, mix(sine(3hz), sine(5hz)), 400, 0.3) -> adsr(0.01, 0.05, 0.7, 0.05)",
+        "saw(@pitch) -> adsr(0.01, 0.05, 0.7, 0.05) -> lpf_mod(600, mix(sine(3hz), sine(5hz) -> amp(0.5)), 400, 0.3)",
+        "fm(sine(@pitch), mix(sine(@pitch * 2), sine(@pitch * 3)) -> amp(0.5), 200) -> adsr(0.01, 0.05, 0.7, 0.05)",
+        "wavetable_mod(@pitch, mix(sine(2hz), sine(3hz)), 0.5) -> adsr(0.01, 0.05, 0.7, 0.05)",
+    ];
+    let mut source = String::new();
+    let mut section = Vec::new();
+    for (i, synth) in synths.iter().enumerate() {
+        source.push_str(&format!("synth s{i} = {synth}\ntrack t{i} {{ s{i} plays p }}\n"));
+        section.push(format!("t{i}:1bars"));
+    }
+    let source = format!(
+        "pattern p {{ [C4 E4 G4]:8 >> [D4 F4 A4]:8 >> C5:8 >> G4:8 }}\n{source}section main {{ {} }}\nsong s {{ ctx tempo = 120; structure {{ main }} }}\nplay(s)\n",
+        section.join(" + ")
+    );
+    let mut engine = lovelace::prepare_audio_engine(&source, &quick_config(44100.0)).expect("the song must build");
+    let mut block = vec![0.0f32; 2 * engine.config.block_size];
+    let blocks = (1.0 * 44100.0 / engine.config.block_size as f64) as usize;
+    let ((), allocations, frees) = count(|| {
+        for _ in 0..blocks {
+            engine.process(&mut block);
+        }
+    });
+    assert_eq!((allocations, frees), (0, 0), "the tracks allocated {allocations} times and freed {frees} times");
+}
+
 // ── Crowded blocks, note expressions and parameter events ───────────────────
 
 fn sine_engine() -> (lovelace::AudioEngine, u32) {
