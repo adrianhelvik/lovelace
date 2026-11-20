@@ -1,0 +1,347 @@
+{
+  "instruments": [
+    {
+      "category": "Bass",
+      "name": "Sub Sine",
+      "description": "Pure sine wave — the cleanest sub bass",
+      "expression": "sine(@pitch) -> amp(0.68) -> adsr(0.005, 0.1, 1.0, 0.12)"
+    },
+    {
+      "category": "Bass",
+      "name": "Saw Bass",
+      "description": "Filtered saw, classic synth bass",
+      "expression": "saw(@pitch) -> lpf(700, 0.45) -> adsr(0.003, 0.3, 0.6, 0.12)"
+    },
+    {
+      "category": "Bass",
+      "name": "Square Bass",
+      "description": "Square wave for chunky bass tone",
+      "expression": "square(@pitch) -> lpf(900, 0.35) -> amp(0.67) -> adsr(0.003, 0.25, 0.6, 0.12)"
+    },
+    {
+      "category": "Bass",
+      "name": "Reese Bass",
+      "description": "Two detuned saws beating slowly — the growling DnB bass",
+      "expression": "supersaw(@pitch, 2, 14, 0.3) -> lpf(650, 0.4) -> drive(0.2) -> amp(0.62) -> adsr(0.01, 0.3, 0.85, 0.2)"
+    },
+    {
+      "category": "Bass",
+      "name": "Acid Bass",
+      "description": "Resonant filter swept by the envelope — 303 squelch",
+      "expression": "saw(@pitch) -> lpf_env(250, 2600, 0.8) -> drive(0.4) -> amp(1.9) -> adsr(0.003, 0.25, 0.25, 0.1)"
+    },
+    {
+      "category": "Bass",
+      "name": "FM Bass",
+      "description": "1:1 frequency modulation — punchy, woody low end",
+      "expression": "fm(sine(@pitch), sine(@pitch), 140) -> lpf(1500, 0.2) -> adsr(0.002, 0.3, 0.6, 0.12)"
+    },
+    {
+      "category": "Bass",
+      "name": "Wobble Bass",
+      "description": "Saw whose filter an LFO opens and shuts — dubstep wub",
+      "expression": "saw(@pitch) -> lpf_mod(900, lfo(2hz), 700, 0.6) -> drive(0.4) -> amp(0.68) -> adsr(0.01, 0.2, 0.9, 0.15)"
+    },
+    {
+      "category": "Lead",
+      "name": "Bright Saw",
+      "description": "Open filter, sustained — modern lead",
+      "expression": "saw(@pitch) -> lpf(2500, 0.3) -> amp(0.79) -> adsr(0.005, 0.2, 0.7, 0.25)"
+    },
+    {
+      "category": "Lead",
+      "name": "Supersaw Lead",
+      "description": "Seven detuned saws — big trance lead",
+      "expression": "supersaw(@pitch, 7, 25, 0.7) -> lpf(3500, 0.3) -> adsr(0.005, 0.3, 0.75, 0.3) -> delay(0.375, 0.3, 0.18) -> reverb(0.55, 0.4, 0.2)"
+    },
+    {
+      "category": "Lead",
+      "name": "Velvet Lead",
+      "description": "Triangle whose filter opens with velocity — play it harder, it sings",
+      "expression": "triangle(@pitch) -> lpf_vel(1200, 2600, 0.3) -> amp(0.86) -> adsr(0.02, 0.3, 0.7, 0.3)"
+    },
+    {
+      "category": "Lead",
+      "name": "Hard Saw",
+      "description": "Driven saw — aggressive cutting lead",
+      "expression": "saw(@pitch) -> drive(0.5) -> lpf(2800, 0.5) -> amp(0.62) -> adsr(0.002, 0.15, 0.7, 0.15)"
+    },
+    {
+      "category": "Lead",
+      "name": "Phaser Lead",
+      "description": "Saw through a phaser — swirling, expressive lead",
+      "expression": "saw(@pitch) -> lpf(3000, 0.4) -> amp(0.52) -> adsr(0.01, 0.2, 0.75, 0.25) -> phaser(0.4, 0.7, 4)"
+    },
+    {
+      "category": "Lead",
+      "name": "Flutter Lead",
+      "description": "Square with vibrato and a touch of delay",
+      "expression": "square(@pitch) -> lpf(2500, 0.4) -> vibrato(5.5, 0.0006, 1) -> amp(0.47) -> adsr(0.02, 0.2, 0.75, 0.2) -> delay(0.18, 0.25, 0.2)"
+    },
+    {
+      "category": "Pad",
+      "name": "Soft Pad",
+      "description": "Slow attack sine with reverb",
+      "expression": "sine(@pitch) -> amp(0.54) -> adsr(0.6, 0.8, 0.8, 1.2) -> reverb(0.65, 0.5, 0.3)"
+    },
+    {
+      "category": "Pad",
+      "name": "String Pad",
+      "description": "Filtered saw with a slow bow, chorus and a long release",
+      "expression": "saw(@pitch) -> lpf(1400, 0.2) -> amp(0.71) -> adsr(0.35, 0.6, 0.8, 1.0) -> chorus(0.5, 4, 0.35) -> reverb(0.6, 0.4, 0.25)"
+    },
+    {
+      "category": "Pad",
+      "name": "Glass Pad",
+      "description": "Chorused triangle, shimmering and slow",
+      "expression": "triangle(@pitch) -> lpf(2500, 0.3) -> amp(0.76) -> adsr(0.6, 0.6, 0.7, 1.5) -> chorus(0.5, 5, 0.4) -> reverb(0.72, 0.5, 0.35)"
+    },
+    {
+      "category": "Pad",
+      "name": "Tilt Pad",
+      "description": "Soft saw with a tilt EQ and reverb — airy bed",
+      "expression": "saw(@pitch) -> lpf(2000, 0.3) -> amp(0.65) -> adsr(0.6, 0.4, 0.7, 1.2) -> tilt(4, 1200, 1) -> reverb(0.65, 0.5, 0.35)"
+    },
+    {
+      "category": "Pad",
+      "name": "Flanged Choir",
+      "description": "Triangle pad through a slow flanger — moving texture",
+      "expression": "triangle(@pitch) -> amp(0.72) -> adsr(0.5, 0.5, 0.8, 1.4) -> flanger(0.15, 0.6, 0.4) -> reverb(0.6, 0.5, 0.35)"
+    },
+    {
+      "category": "Keys",
+      "name": "Electric Piano",
+      "description": "Triangle with mellow filter and tail",
+      "expression": "triangle(@pitch) -> lpf(2000, 0.4) -> amp(1.1) -> adsr(0.003, 1.6, 0.1, 0.4)"
+    },
+    {
+      "category": "Keys",
+      "name": "Dreamy Rhodes",
+      "description": "Chorused triangle EP with a soft reverb",
+      "expression": "triangle(@pitch) -> lpf(1800, 0.4) -> amp(1.7) -> adsr(0.003, 1.8, 0.1, 0.6) -> chorus(0.3, 4, 0.35) -> reverb(0.45, 0.4, 0.2)"
+    },
+    {
+      "category": "Keys",
+      "name": "Touch Keys",
+      "description": "Velocity opens the filter — quiet is felt, loud is bright",
+      "expression": "triangle(@pitch) -> lpf_vel(900, 2800, 0.4) -> amp(1.1) -> adsr(0.003, 1.2, 0.25, 0.35)"
+    },
+    {
+      "category": "Keys",
+      "name": "Soft Bell",
+      "description": "Sine bell with no sustain",
+      "expression": "sine(@pitch) -> amp(0.89) -> adsr(0.002, 2.0, 0.0, 1.2)"
+    },
+    {
+      "category": "FM",
+      "name": "FM E-Piano",
+      "description": "High-ratio tine ping over a soft body — the DX sound",
+      "expression": "fm(sine(@pitch), sine(@pitch * 14), 1500) -> lpf_env(800, 5000, 0.1) -> amp(0.9) -> adsr(0.002, 1.5, 0.1, 0.4)"
+    },
+    {
+      "category": "FM",
+      "name": "FM Bell",
+      "description": "3.5:1 inharmonic ratio — clangorous, churchy bell",
+      "expression": "fm(sine(@pitch), sine(@pitch * 3.5), 2000) -> amp(0.89) -> adsr(0.001, 2.5, 0.0, 2.0) -> reverb(0.5, 0.4, 0.2)"
+    },
+    {
+      "category": "FM",
+      "name": "FM Brass",
+      "description": "1:1 modulation with a slow bite — classic FM horn section",
+      "expression": "fm(sine(@pitch), sine(@pitch), 500) -> lpf_env(600, 3000, 0.2) -> amp(0.79) -> adsr(0.06, 0.2, 0.8, 0.2)"
+    },
+    {
+      "category": "FM",
+      "name": "FM Growl",
+      "description": "Sub-octave modulator chewing on a saw — snarling texture",
+      "expression": "fm(saw(@pitch), sine(@pitch * 0.5), 800) -> lpf(1800, 0.5) -> amp(0.56) -> adsr(0.01, 0.2, 0.75, 0.2)"
+    },
+    {
+      "category": "Pluck",
+      "name": "Karplus Pluck",
+      "description": "Physically-modelled string pluck",
+      "expression": "pluck(@pitch) -> amp(3.1) -> adsr(0.001, 0.1, 1.0, 0.4)"
+    },
+    {
+      "category": "Pluck",
+      "name": "Synth Pluck",
+      "description": "Filtered saw stab with a short echo",
+      "expression": "saw(@pitch) -> lpf_env(500, 3500, 0.4) -> amp(2.6) -> adsr(0.001, 0.4, 0.0, 0.2) -> delay(0.375, 0.3, 0.25)"
+    },
+    {
+      "category": "Pluck",
+      "name": "Crystal Pluck",
+      "description": "Bright triangle pluck in a wide hall",
+      "expression": "triangle(@pitch) -> lpf(4000, 0.4) -> amp(2.9) -> adsr(0.001, 0.5, 0.0, 0.3) -> reverb(0.65, 0.4, 0.35)"
+    },
+    {
+      "category": "Vocal",
+      "name": "Choir Ahh",
+      "description": "Breathy glottal pulse shaped into an open vowel",
+      "expression": "glottal(@pitch, 0.2, 0.6) -> formant(0.3, 0.0) -> amp(13) -> adsr(0.3, 0.3, 0.8, 0.6) -> chorus(0.6, 4, 0.4) -> reverb(0.65, 0.4, 0.3)"
+    },
+    {
+      "category": "Vocal",
+      "name": "Vowel Drift",
+      "description": "An LFO slowly re-shapes the mouth while the note holds",
+      "expression": "glottal(@pitch, 0.15, 0.7) -> formant_mod(lfo(0.25hz), 0.35, 0.5) -> amp(9.8) -> adsr(0.2, 0.3, 0.8, 0.5) -> reverb(0.5, 0.4, 0.25)"
+    },
+    {
+      "category": "Organ",
+      "name": "Sine Organ",
+      "description": "Pure sine organ — instant on/off",
+      "expression": "sine(@pitch) -> amp(0.52) -> adsr(0.005, 0.0, 1.0, 0.04)"
+    },
+    {
+      "category": "Organ",
+      "name": "Reedy Organ",
+      "description": "Filtered square — fuller, reedy tone",
+      "expression": "square(@pitch) -> lpf(2500, 0.3) -> amp(0.34) -> adsr(0.01, 0.0, 1.0, 0.06)"
+    },
+    {
+      "category": "Organ",
+      "name": "Vibrato Organ",
+      "description": "Triangle organ with a gentle vibrato",
+      "expression": "triangle(@pitch) -> vibrato(5.8, 0.0004, 1) -> lpf(3000, 0.3) -> amp(0.63) -> adsr(0.01, 0.0, 1.0, 0.08)"
+    },
+    {
+      "category": "Brass",
+      "name": "Synth Brass",
+      "description": "Driven saw with a brassy attack",
+      "expression": "saw(@pitch) -> lpf_env(500, 2500, 0.3) -> drive(0.3) -> amp(0.65) -> adsr(0.06, 0.3, 0.8, 0.25)"
+    },
+    {
+      "category": "Brass",
+      "name": "Soft Horn",
+      "description": "Mellow triangle horn with reverb",
+      "expression": "triangle(@pitch) -> lpf(1500, 0.3) -> amp(1.1) -> adsr(0.08, 0.2, 0.8, 0.3) -> reverb(0.4, 0.3, 0.2)"
+    },
+    {
+      "category": "Bells",
+      "name": "Glass Bell",
+      "description": "Pure sine with a long shimmering tail",
+      "expression": "sine(@pitch) -> amp(0.87) -> adsr(0.002, 3.0, 0.0, 2.0) -> reverb(0.6, 0.3, 0.25)"
+    },
+    {
+      "category": "Bells",
+      "name": "Tubular",
+      "description": "Inharmonic FM bell with a long ring, like a struck tube",
+      "expression": "fm(sine(@pitch), sine(@pitch * 2.76), 600) -> amp(0.87) -> adsr(0.001, 3.0, 0.0, 2.0) -> reverb(0.6, 0.4, 0.25)"
+    },
+    {
+      "category": "Bells",
+      "name": "Chime Pad",
+      "description": "Sustained sine bell with chorus shimmer",
+      "expression": "sine(@pitch) -> amp(1.2) -> adsr(0.05, 0.8, 0.6, 1.0) -> chorus(1.2, 6, 0.4)"
+    },
+    {
+      "category": "Synth Drums",
+      "name": "Synth Kick",
+      "description": "Sine thump with a fast decay — play it low",
+      "expression": "sine(@pitch) -> drive(0.3) -> amp(2.0) -> adsr(0.001, 0.3, 0.0, 0.05)"
+    },
+    {
+      "category": "Synth Drums",
+      "name": "Noise Snare",
+      "description": "Band-passed noise burst with a snappy tail",
+      "expression": "noise() -> bpf(1800, 0.5) -> drive(0.3) -> amp(3.8) -> adsr(0.001, 0.18, 0.0, 0.05)"
+    },
+    {
+      "category": "Synth Drums",
+      "name": "Noise Hat",
+      "description": "High-passed noise tick — a crisp closed hat",
+      "expression": "noise() -> hpf(8000, 0.4) -> amp(2.1) -> adsr(0.002, 0.12, 0.0, 0.03)"
+    },
+    {
+      "category": "Synth Drums",
+      "name": "Click Hat",
+      "description": "Bitcrushed noise — a chiptune-flavoured hat",
+      "expression": "noise() -> hpf(6000, 0.3) -> bitcrush(5, 4) -> amp(2.8) -> adsr(0.0005, 0.12, 0.0, 0.03)"
+    },
+    {
+      "category": "Synth Drums",
+      "name": "Zap Tom",
+      "description": "Sine tom with a touch of fold for body",
+      "expression": "sine(@pitch) -> wavefold(2.5) -> amp(2.2) -> adsr(0.001, 0.35, 0.0, 0.08)"
+    },
+    {
+      "category": "FX",
+      "name": "Saw Stab",
+      "description": "Sharp filtered saw with quick decay",
+      "expression": "saw(@pitch) -> lpf(3000, 0.6) -> amp(1.7) -> adsr(0.001, 0.45, 0.0, 0.12)"
+    },
+    {
+      "category": "FX",
+      "name": "Bitcrush Stab",
+      "description": "Crushed square stab — lo-fi grit",
+      "expression": "square(@pitch) -> bitcrush(6) -> lpf(3000, 0.4) -> amp(1.5) -> adsr(0.001, 0.25, 0.0, 0.1)"
+    },
+    {
+      "category": "FX",
+      "name": "Echo Blip",
+      "description": "Tiny sine blip dissolving into echoes",
+      "expression": "sine(@pitch) -> amp(5.8) -> adsr(0.001, 0.08, 0.0, 0.03) -> delay(0.25, 0.5, 0.45)"
+    },
+    {
+      "category": "FX",
+      "name": "Wavefolder Zap",
+      "description": "Folded square — harsh, metallic laser zap",
+      "expression": "square(@pitch) -> wavefold(3.0) -> lpf(4000, 0.4) -> amp(1.4) -> adsr(0.001, 0.3, 0.0, 0.08)"
+    },
+    {
+      "category": "FX",
+      "name": "Riser",
+      "description": "Bright saw with a long swell — build-up sweep",
+      "expression": "saw(@pitch) -> hpf(200, 0.3) -> amp(1.1) -> adsr(2.0, 0.1, 1.0, 0.4)"
+    },
+    {
+      "category": "FX",
+      "name": "Air Wash",
+      "description": "Filtered noise swell — unpitched, every key the same",
+      "expression": "noise() -> lpf(900, 0.2) -> amp(4.1) -> adsr(0.8, 0.5, 0.7, 1.5) -> reverb(0.7, 0.5, 0.4)"
+    },
+    {
+      "category": "Wavetable",
+      "name": "Morph Lead",
+      "description": "Wavetable parked between saw and square — bright, full lead",
+      "expression": "wavetable(@pitch, 0.75) -> lpf(2800, 0.4) -> amp(0.78) -> adsr(0.005, 0.2, 0.7, 0.25)"
+    },
+    {
+      "category": "Wavetable",
+      "name": "Hollow Morph",
+      "description": "Sitting near triangle — soft, hollow tone for melodies",
+      "expression": "wavetable(@pitch, 0.35) -> lpf(2200, 0.3) -> amp(0.82) -> adsr(0.01, 0.25, 0.75, 0.3)"
+    },
+    {
+      "category": "Wavetable",
+      "name": "LFO Sweep Pad",
+      "description": "Morph swept by a slow LFO — endlessly evolving pad",
+      "expression": "wavetable_mod(@pitch, lfo(0.2hz), 0.5) -> lpf(2400, 0.3) -> amp(0.88) -> adsr(0.6, 0.4, 0.8, 1.4) -> reverb(0.65, 0.5, 0.35)"
+    },
+    {
+      "category": "Wavetable",
+      "name": "Morph Sweep Pluck",
+      "description": "Morph ramps from bright to pure over the note — plucky and alive",
+      "expression": "wavetable_mod(@pitch, ramp(1, 0, 0.4s), 0.6, 0.2) -> lpf(3000, 0.4) -> amp(1.7) -> adsr(0.001, 0.6, 0.0, 0.3)"
+    },
+    {
+      "category": "Wavetable",
+      "name": "Envelope Morph Lead",
+      "description": "Amp envelope drags the morph sine→square as the note swells — no LFO wiring",
+      "expression": "morph_env(@pitch, 0.9, 0.0) -> lpf(3000, 0.35) -> amp(0.87) -> adsr(0.01, 0.25, 0.7, 0.3)"
+    },
+    {
+      "category": "Wavetable",
+      "name": "Velocity Morph",
+      "description": "Harder keys land brighter in the morph bank — velocity → timbre",
+      "expression": "morph_vel(@pitch, 0.8, 0.1) -> lpf(2600, 0.35) -> amp(0.76) -> adsr(0.005, 0.2, 0.75, 0.25)"
+    }
+  ],
+  "newTrackInstruments": [
+    "sine(@pitch) -> amp(0.73) -> adsr(0.01, 0.1, 0.7, 0.2)",
+    "saw(@pitch) -> lpf(800, 0.5) -> amp(0.72) -> adsr(0.01, 0.2, 0.6, 0.3)",
+    "square(@pitch) -> lpf(1500, 0.4) -> amp(0.6) -> adsr(0.005, 0.15, 0.5, 0.25)",
+    "triangle(@pitch) -> amp(1.25) -> adsr(0.05, 0.3, 0.4, 0.4)",
+    "saw(@pitch) -> lpf(2000, 0.7) -> drive(0.3) -> amp(0.88) -> adsr(0.01, 0.2, 0.5, 0.3)"
+  ]
+}

@@ -2,16 +2,16 @@ import { migrateSessionToProject, normalizeProjectDocument } from "./projectDocu
 import { invoke } from "@tauri-apps/api/core";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 
-import type { AutoPoint, EffectSpec, Note, ProjectDocument, Session } from "./types";
+import type { EffectSpec, Note, ProjectDocument, Session } from "./types";
 import type { AudioPeaks } from "./types";
 import { fileExtension, fileFilter, type ExportFormat, type ExportOptions, type ExportReport, type LoudnessReport } from "./exportSettings";
 
 let cachedExtension: string | null = null;
 
-// ── The bundled demo — "Copper Sunrise" (see the Rust `default_session()` in
-// src-tauri/src/project.rs, which is authoritative for the real app; this
-// mirror is used outside Tauri). New projects are deliberately blank below.
-// 16 bars of melodic house in F minor at 124 BPM, Fm–D♭–A♭–E♭.
+// The bundled demo song "Copper Sunrise", for use outside Tauri. It is the
+// same song as `default_session()` in src-tauri/src/project.rs, which the app
+// loads. Read the comments there for why each sound is set the way it is.
+// New projects start blank.
 const n = (pitch: number, start: number, len: number, vel: number): Note => ({
   pitch,
   start_beats: start,
@@ -19,6 +19,8 @@ const n = (pitch: number, start: number, len: number, vel: number): Note => ({
   velocity: vel,
 });
 const fx = (kind: string, params: number[]): EffectSpec => ({ kind, params, enabled: true });
+/** A length in beats as seconds at 124 BPM, to a tenth of a millisecond. */
+const beats = (count: number) => Math.round((count * 60) / 124 * 10_000) / 10_000;
 
 function buildFallbackDemo(): Session {
   const padNotes: Note[] = [
@@ -43,79 +45,76 @@ function buildFallbackDemo(): Session {
     [0.5, 1.5, 2.5, 3.5].map((o) => n(root, start + o, 0.5, 0.9));
   const bassNotes: Note[] = [...bassBar(0, 41), ...bassBar(4, 37), ...bassBar(8, 44), ...bassBar(12, 39)];
 
-  // Sine sub an octave below the bass root, one sustained note per bar.
   const subNotes: Note[] = [n(29, 0, 4, 0.95), n(25, 4, 4, 0.95), n(32, 8, 4, 0.95), n(27, 12, 4, 0.95)];
 
   const kickNotes: Note[] = [n(36, 0, 0.5, 0.98), n(36, 1, 0.5, 0.85), n(36, 2, 0.5, 0.9), n(36, 3, 0.5, 0.85)];
   const hatNotes: Note[] = [n(72, 0.5, 0.25, 0.5), n(72, 1.5, 0.25, 0.55), n(72, 2.5, 0.25, 0.5), n(72, 3.5, 0.25, 0.6)];
 
   const leadNotes: Note[] = [
-    // Statement (bars 0–3).
+    // First phrase (bars 0–3).
     n(72, 0, 1, 0.9), n(70, 1, 0.5, 0.72), n(68, 1.5, 0.5, 0.8), n(72, 2, 1, 0.85), n(68, 3, 1, 0.7),
     n(65, 4, 1.5, 0.92), n(68, 5.5, 0.5, 0.68), n(73, 6, 1, 0.98), n(72, 7, 1, 0.8),
     n(75, 8, 1, 0.96), n(72, 9, 0.5, 0.74), n(68, 9.5, 0.5, 0.8), n(70, 10, 1, 0.86), n(68, 11, 1, 0.7),
     n(65, 12, 2, 0.9), n(68, 14, 1, 0.7), n(72, 15, 1, 0.86),
-    // Answer (bars 4–7) — a register higher, cresting on A♭5.
+    // Second phrase (bars 4–7), a register higher, peaking on A♭5.
     n(75, 16, 1, 0.88), n(77, 17, 1, 0.95), n(72, 18, 0.5, 0.72), n(68, 18.5, 0.5, 0.8), n(72, 19, 1, 0.82),
     n(73, 20, 1.5, 0.9), n(77, 21.5, 0.5, 0.7), n(80, 22, 1, 0.98), n(77, 23, 1, 0.8),
     n(75, 24, 1, 0.92), n(72, 25, 0.5, 0.7), n(75, 25.5, 0.5, 0.82), n(68, 26, 1, 0.85), n(72, 27, 1, 0.72),
     n(70, 28, 2, 0.9), n(68, 30, 1, 0.68), n(65, 31, 1, 0.86),
   ];
 
-  const padPump: AutoPoint[] = [{ beat: 0, value: 0.5 }];
-  for (let beat = 8; beat < 64; beat++) {
-    padPump.push({ beat, value: 0.24 });
-    padPump.push({ beat: beat + 0.42, value: 0.52 });
-  }
+  const padFilter: EffectSpec = {
+    ...fx("lpf", [2000, 0.2]),
+    param_automation: { 0: [{ beat: 0, value: 600 }, { beat: 16, value: 2000 }] },
+  };
+  const duck = (target: number, amount_db: number, attack_ms: number, release_ms: number) => ({
+    trigger: "t_1", target: `t_${target}`, amount_db, attack_ms, release_ms, modified: true,
+  });
 
   return {
     bpm: 124,
     time_signature: [4, 4],
-    master_volume: 1.5,
+    master_volume: 1,
     swing: 0,
     title: "Copper Sunrise",
-    master_effects: [fx("compress", [-16, 3.0, 0.008, 0.14, 9.0]), fx("limit", [-1.0, 0.05])],
+    master_effects: [fx("compress", [-21, 2, 0.01, 0.15, 13.5]), fx("limit", [-2.5, 0.05])],
+    ducks: [duck(3, -8, 4, 190), duck(8, -12, 2, 120)],
     tracks: [
       {
-        id: 1, name: "Kick", instrument: "kick(0.9)", volume: 0.95, color: "#e8563f",
+        id: 1, name: "Kick", instrument: "kick(0.5)", volume: 0.9, color: "#e8563f",
         clips: [{ id: 10, start_bars: 2, length_bars: 14, loop: true, notes: kickNotes }],
       },
       {
-        id: 2, name: "Bass", instrument: "saw(@pitch) -> lpf(420 + @velocity*600, 0.5)",
-        effects: [fx("drive", [0.3])], volume: 0.9, color: "#d99a3a",
+        id: 2, name: "Bass", instrument: "saw(@pitch) -> lpf(300 + @velocity*900, 0.45) -> adsr(0.002, 0.22, 0.25, 0.06)",
+        effects: [fx("hpf", [70, 0.1]), fx("drive", [0.25])], volume: 0.72, color: "#d99a3a",
         clips: [{ id: 20, start_bars: 4, length_bars: 12, loop: true, notes: bassNotes }],
       },
       {
-        id: 8, name: "Sub", instrument: "sine(@pitch) -> lpf(180, 0.3)", volume: 0.82, color: "#8a5a2a",
+        id: 8, name: "Sub", instrument: "sine(@pitch) -> adsr(0.01, 0.1, 1.0, 0.08)", volume: 0.14, color: "#8a5a2a",
         clips: [{ id: 80, start_bars: 4, length_bars: 12, loop: true, notes: subNotes }],
       },
       {
-        // One wide supersaw (sprint 593): a single spread supersaw renders a
-        // decorrelated per-voice L/R image that now survives a bus intact, so
-        // the Rust default puts the pad on `pad_bus` with the tone/space FX on
-        // the bus (per-channel, width-preserving) and one kick duck. This
-        // browser-only fallback has no bus graph, so it keeps the FX on the
-        // track and the volume pump as automation — a faithful single-pad
-        // mirror of the shape, minus the bus infrastructure.
-        id: 3, name: "Pad", instrument: "supersaw(@pitch, 9, 20, 0.9)",
-        effects: [fx("lpf", [2400, 0.2]), fx("chorus", [0.3, 5.0, 0.3]), fx("reverb", [0.7, 0.26, 0.22])],
-        color: "#6a8cc7", pan: 0, automation: { volume: padPump },
+        id: 3, name: "Pad", instrument: "supersaw(@pitch, 7, 18, 0.8) -> adsr(0.45, 0.8, 0.85, 1.4)",
+        effects: [fx("hpf", [180, 0.1]), padFilter, fx("chorus", [0.6, 3.0, 0.3]), fx("reverb", [0.62, 0.45, 0.3])],
+        volume: 0.75, automation: { volume: [{ beat: 0, value: 0.5 }, { beat: 16, value: 0.75 }] },
+        color: "#6a8cc7",
         clips: [{ id: 30, start_bars: 0, length_bars: 16, loop: true, notes: padNotes }],
       },
       {
-        id: 4, name: "Lead", instrument: "saw(@pitch) -> lpf(1200 + @velocity*4200, 0.4)",
-        effects: [fx("delay", [0.3629, 0.28, 0.24]), fx("reverb", [0.6, 0.25, 0.18])],
-        volume: 0.72, pan: -0.1, color: "#c77dbb",
+        id: 4, name: "Lead", instrument: "saw(@pitch) -> lpf(2000 + @velocity*4000, 0.3) -> adsr(0.01, 0.35, 0.7, 0.25)",
+        effects: [fx("chorus", [0.5, 2.5, 0.25]), fx("delay", [beats(0.75), 0.3, 0.22]), fx("reverb", [0.5, 0.4, 0.25])],
+        volume: 0.95, pan: -0.1, color: "#c77dbb",
         clips: [{ id: 40, start_bars: 8, length_bars: 8, loop: false, notes: leadNotes }],
       },
       {
-        id: 5, name: "Arp", instrument: "saw(@pitch)",
-        effects: [fx("hpf", [480, 0.1]), fx("delay", [0.1814, 0.3, 0.22]), fx("reverb", [0.5, 0.3, 0.16])],
-        volume: 0.42, pan: 0.22, color: "#5fb98e",
+        id: 5, name: "Arp", instrument: "square(@pitch) -> lpf_env(1200, 4500, 0.3) -> adsr(0.002, 0.2, 0.0, 0.1)",
+        effects: [fx("hpf", [400, 0.1]), fx("delay", [beats(0.375), 0.3, 0.22]), fx("reverb", [0.5, 0.4, 0.3])],
+        volume: 1.4, pan: 0.3, color: "#5fb98e",
         clips: [{ id: 50, start_bars: 0, length_bars: 16, loop: true, notes: arpNotes }],
       },
       {
-        id: 6, name: "Hats", instrument: "hat(0.05)", volume: 0.95, pan: -0.18, swing: 0.12, color: "#9aa0a6",
+        id: 6, name: "Hats", instrument: "hat(0.08)", effects: [fx("lpf", [14000, 0.1])],
+        volume: 1.45, pan: -0.25, swing: 0.12, color: "#9aa0a6",
         clips: [{ id: 60, start_bars: 2, length_bars: 14, loop: true, notes: hatNotes }],
       },
     ],

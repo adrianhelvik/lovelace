@@ -1,0 +1,46 @@
+[
+  {
+    "pitch": 36,
+    "name": "Kick"
+  },
+  {
+    "pitch": 38,
+    "name": "Snare"
+  },
+  {
+    "pitch": 39,
+    "name": "Clap"
+  },
+  {
+    "pitch": 42,
+    "name": "ClHat"
+  },
+  {
+    "pitch": 44,
+    "name": "PdHat"
+  },
+  {
+    "pitch": 45,
+    "name": "LoTom"
+  },
+  {
+    "pitch": 46,
+    "name": "OpHat"
+  },
+  {
+    "pitch": 47,
+    "name": "MidTom"
+  },
+  {
+    "pitch": 49,
+    "name": "Crash"
+  },
+  {
+    "pitch": 50,
+    "name": "HiTom"
+  },
+  {
+    "pitch": 51,
+    "name": "Ride"
+  }
+]

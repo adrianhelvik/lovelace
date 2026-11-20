@@ -61,7 +61,7 @@ describe("buildPatchGraph on the demo song", () => {
   it("gives the browser demo one row per track, in track order, and the master last", async () => {
     const graph = buildPatchGraph(normalizePhraseWorkspace(await demoProject()));
     expect(graph.rows.map((r) => r.id)).toEqual(["track:1", "track:2", "track:8", "track:3", "track:4", "track:5", "track:6", "master"]);
-    expect(rowKinds(graph, "track:3")).toEqual(["sound", "effect:lpf", "effect:chorus", "effect:reverb", "fader"]);
+    expect(rowKinds(graph, "track:3")).toEqual(["sound", "effect:hpf", "effect:lpf", "effect:chorus", "effect:reverb", "fader"]);
     expect(rowKinds(graph, "master")).toEqual(["mix", "effect:compress", "effect:limit", "output"]);
     expect(graph.problems).toEqual([]);
   });
@@ -70,14 +70,23 @@ describe("buildPatchGraph on the demo song", () => {
     const demo = normalizePhraseWorkspace(await demoProject());
     const graph = buildPatchGraph(demo);
     for (const t of demo.tracks) {
-      expect(cablesFrom(graph, faderBoxId(t.id)).map((c) => [c.kind, c.to])).toEqual([["route", MIX_BOX_ID]]);
+      const routes = cablesFrom(graph, faderBoxId(t.id)).filter((c) => c.kind !== "duck");
+      expect(routes.map((c) => [c.kind, c.to])).toEqual([["route", MIX_BOX_ID]]);
     }
+  });
+
+  it("draws the kick ducking the pad and the sub straight from track to track", async () => {
+    const graph = buildPatchGraph(normalizePhraseWorkspace(await demoProject()));
+    expect(graph.cables.filter((c) => c.kind === "duck").map((c) => [c.from, c.to, c.kind === "duck" && c.amountDb])).toEqual([
+      [faderBoxId(1), faderBoxId(3), -8],
+      [faderBoxId(1), faderBoxId(8), -12],
+    ]);
   });
 
   it("names each sound box after the sound the track's phrases play", async () => {
     const graph = buildPatchGraph(normalizePhraseWorkspace(await demoProject()));
     const sound = graph.boxes.get(soundBoxId(3))!;
-    expect(sound.kind === "sound" && sound.sounds.map((s) => s.expression)).toEqual(["supersaw(@pitch, 9, 20, 0.9)"]);
+    expect(sound.kind === "sound" && sound.sounds.map((s) => s.expression)).toEqual(["supersaw(@pitch, 7, 18, 0.8) -> adsr(0.45, 0.8, 0.85, 1.4)"]);
   });
 
   it("routes the kick and the pad through their buses and not straight to the master", () => {

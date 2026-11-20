@@ -42,7 +42,7 @@ import { copyClips, hasClips, pasteClips } from "./clipboard";
 import { DEFAULT_SNAP_BARS, MIN_CLIP_BARS, snapToGrid } from "./snap";
 import { addUserEffectChain, effectDef, loadUserEffectChains, removeUserEffectChain } from "./effects";
 import type { UserEffectChain } from "./effects";
-import { addUserPreset, INSTRUMENT_PRESETS, loadFavorites, loadUserPresets, removeUserPreset, toggleFavorite } from "./presets";
+import { addUserPreset, DEFAULT_INSTRUMENTS, INSTRUMENT_PRESETS, loadFavorites, loadUserPresets, removeUserPreset, toggleFavorite } from "./presets";
 import { addUserPattern, loadUserPatterns, patternNameTaken, removeUserPattern, renameUserPattern } from "./patterns";
 import { loadPlugins } from "./plugins";
 import type { UserPattern } from "./patterns";
@@ -250,14 +250,6 @@ function findClipAndTrackIndex(
   }
   return null;
 }
-
-const DEFAULT_INSTRUMENTS = [
-  "sine(@pitch) -> adsr(0.01, 0.1, 0.7, 0.2)",
-  "saw(@pitch) -> lpf(800, 0.5) -> adsr(0.01, 0.2, 0.6, 0.3)",
-  "square(@pitch) -> lpf(1500, 0.4) -> adsr(0.005, 0.15, 0.5, 0.25)",
-  "triangle(@pitch) -> adsr(0.05, 0.3, 0.4, 0.4)",
-  "saw(@pitch) -> lpf(2000, 0.7) -> drive(0.3) -> adsr(0.01, 0.2, 0.5, 0.3)",
-];
 
 export default function App() {
   const workspace = createProjectWorkspace();

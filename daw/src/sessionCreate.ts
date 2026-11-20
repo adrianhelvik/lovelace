@@ -90,7 +90,7 @@ export function appendAudioTrack(session: Session): AddedAudioTrack {
   const track: Track = {
     id: trackId,
     name: newTrackName(session.tracks, "Audio"),
-    instrument: "sine(@pitch) -> volume(0)",
+    instrument: "sine(@pitch) -> amp(0)",
     clips: [],
     icon: "●",
   };

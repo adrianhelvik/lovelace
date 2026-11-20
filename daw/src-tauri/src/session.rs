@@ -2361,11 +2361,21 @@ impl Session {
     }
 
     fn emit(&self, metronome: bool) -> Result<String, EmitError> {
-        if self
-            .tracks
-            .iter()
-            .flat_map(|t| &t.clips)
-            .any(|c| c.pattern_id.is_some())
+        // A duck end that is a track needs that track's lane bus, because the
+        // engine ducks a bus or a signal, never a track.
+        let duck_ends_on_a_track = self.ducks.iter().any(|duck| {
+            self.tracks.iter().any(|track| {
+                [duck.trigger.as_str(), duck.target.as_str()]
+                    .iter()
+                    .any(|name| *name == format!("t_{}", track.id) || *name == track.name)
+            })
+        });
+        if duck_ends_on_a_track
+            || self
+                .tracks
+                .iter()
+                .flat_map(|t| &t.clips)
+                .any(|c| c.pattern_id.is_some())
         {
             let (resolved, lanes) = self.resolved_phrase_session_with_plan();
             return resolved.emit_resolved(metronome, &lanes);
@@ -5682,6 +5692,39 @@ mod tests {
     }
 
     #[test]
+    fn a_duck_from_one_plain_track_to_another_lowers_the_target() {
+        // Two tracks whose clips hold their notes directly, the way the demo
+        // song's do. The target plays a chord, so it renders as one track per
+        // voice. The duck still reaches all of it.
+        let mut session = three_note_session();
+        session.tracks[0].instrument = "sine(@pitch) -> adsr(0.001, 0.01, 1.0, 0.01)".into();
+        session.tracks[0].clips[0].notes = (0..4)
+            .map(|beat| Note { pitch: 48, start_beats: beat as f64, length_beats: 0.5, velocity: 1.0, ..Default::default() })
+            .collect();
+        let mut pad = session.tracks[0].clone();
+        pad.id = 2;
+        pad.name = "pad".into();
+        pad.instrument = "sine(@pitch)".into();
+        pad.clips[0].id = 2;
+        pad.clips[0].notes = [60, 64, 67]
+            .iter()
+            .map(|&pitch| Note { pitch, start_beats: 0.0, length_beats: 4.0, velocity: 0.6, ..Default::default() })
+            .collect();
+        session.tracks.push(pad);
+        session.ducks = vec![Duck { trigger: "t_1".into(), target: "t_2".into(), amount_db: 0.0,
+            attack_ms: Some(1.0), release_ms: Some(100.0), modified: true, ..Default::default() }];
+        let config = RenderConfig { sample_rate: 8000.0, duration_seconds: 2.0, channels: 2, rng_seed: Some(42) };
+        let baseline = lovelace::render_to_samples_capped(&session.to_lace().unwrap(), &config).unwrap();
+
+        session.ducks[0].amount_db = -18.0;
+        let lace = session.to_lace().unwrap();
+        let ducked = lovelace::render_to_samples_capped(&lace, &config).expect("the duck between two tracks renders");
+        let energy = |samples: &[f32]| samples.iter().map(|sample| (*sample as f64).powi(2)).sum::<f64>();
+        let ratio = energy(&ducked) / energy(&baseline);
+        assert!(ratio < 0.8, "the duck did not lower the pad (energy ratio {ratio:.2}):\n{lace}");
+    }
+
+    #[test]
     fn phrase_duck_observes_the_second_instrument_when_the_first_is_silent() {
         let mut session = phrase_session();
         session.patterns[0].notes.clear();
@@ -8791,7 +8834,7 @@ mod tests {
         let mut session = three_note_session();
         session.tracks.truncate(1);
         session.tracks[0].name = "Audio 1".into();
-        session.tracks[0].instrument = "sine(@pitch) -> volume(0)".into();
+        session.tracks[0].instrument = "sine(@pitch) -> amp(0)".into();
         session.tracks[0].clips.clear();
 
         let lace = session.to_lace().expect("empty capture track must emit");

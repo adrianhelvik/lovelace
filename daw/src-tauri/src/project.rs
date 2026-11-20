@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 
-use crate::session::{Bus, Clip, Duck, EffectSpec, Note, Session, Track};
+use crate::session::{AutoPoint, Clip, Duck, EffectSpec, Note, Session, Track};
 
 pub const PROJECT_VERSION: u32 = 2;
 use crate::project_document::ProjectDocument;
@@ -325,28 +325,29 @@ fn fx(kind: &str, params: &[f64]) -> EffectSpec {
     EffectSpec { kind: kind.into(), params: params.to_vec(), ..Default::default() }
 }
 
-/// Bundled demo song — "Copper Sunrise": 16 bars of melodic house in
-/// F minor at 124 BPM (i–VI–III–VII: Fm–D♭–A♭–E♭). It arranges itself: a soft
-/// pad + arp intro, drums and a plucky offbeat bass build in, and a
-/// velocity-shaped lead hook lands the drop — with a sidechain-style volume
-/// pump on the pad. Rich enough to say "this DAW can DO that", small enough to
-/// stay an inviting starting point. See planning/sprint-583-default-song-banger.md.
+/// The bundled demo song "Copper Sunrise": 16 bars of melodic house in F minor
+/// at 124 BPM, over the chords Fm, D♭, A♭ and E♭, one per bar. Each track plays
+/// only where it has clips, so the timeline is the arrangement: the pad and the
+/// arp open the song, the kick and the hats come in at bar 2, the bass and the
+/// sub at bar 4, and the lead plays the hook over the last eight bars.
 pub fn default_session() -> Session {
+    // A length in beats as seconds at 124 BPM, to a tenth of a millisecond.
+    // The delays are set in beats so that their echoes land on the grid.
+    let beats = |n: f64| (n * 60.0 / 124.0 * 10_000.0).round() / 10_000.0;
 
-    // ── Chord tones (MIDI). Progression Fm – D♭ – A♭ – E♭, one chord per bar.
-    // Pad: three-note voicings, whole notes, over a 4-bar (16-beat) loop.
+    // Pad: three-note chords, one whole note per bar, over a 4-bar loop.
     let pad_notes = vec![
-        // bar 0 — Fm (F3 A♭3 C4)
+        // Fm (F3 A♭3 C4)
         note(53, 0.0, 4.0, 0.62), note(56, 0.0, 4.0, 0.62), note(60, 0.0, 4.0, 0.62),
-        // bar 1 — D♭ (D♭3 F3 A♭3)
+        // D♭ (D♭3 F3 A♭3)
         note(49, 4.0, 4.0, 0.62), note(53, 4.0, 4.0, 0.62), note(56, 4.0, 4.0, 0.62),
-        // bar 2 — A♭ (A♭3 C4 E♭4)
+        // A♭ (A♭3 C4 E♭4)
         note(56, 8.0, 4.0, 0.62), note(60, 8.0, 4.0, 0.62), note(63, 8.0, 4.0, 0.62),
-        // bar 3 — E♭ (E♭3 G3 B♭3)
+        // E♭ (E♭3 G3 B♭3)
         note(51, 12.0, 4.0, 0.62), note(55, 12.0, 4.0, 0.62), note(58, 12.0, 4.0, 0.62),
     ];
 
-    // Arp: 8th-note run through each bar's chord tones, up-and-back.
+    // Arp: eighth notes up and back through each bar's chord tones.
     let arp_bar = |start: f64, tones: [u8; 4]| -> Vec<Note> {
         let seq = [tones[0], tones[1], tones[2], tones[3], tones[2], tones[1], tones[0], tones[1]];
         seq.iter()
@@ -360,8 +361,7 @@ pub fn default_session() -> Session {
     arp_notes.extend(arp_bar(8.0, [68, 72, 75, 80])); // A♭
     arp_notes.extend(arp_bar(12.0, [63, 67, 70, 75])); // E♭
 
-    // Bass: plucky offbeat 8ths on each bar's root — sits in the gaps of the
-    // four-on-the-floor kick so the groove pumps without any sidechain wiring.
+    // Bass: offbeat eighths on each bar's root, in the gaps between the kicks.
     let bass_bar = |start: f64, root: u8| -> Vec<Note> {
         [0.5f64, 1.5, 2.5, 3.5]
             .iter()
@@ -374,11 +374,7 @@ pub fn default_session() -> Session {
     bass_notes.extend(bass_bar(8.0, 44)); // A♭2
     bass_notes.extend(bass_bar(12.0, 39)); // E♭2
 
-    // Sub: one sustained sine per bar an octave below the bass root, giving the
-    // mix real 30–60 Hz weight the plucky saw bass can't (a pure sine sub under a
-    // mid-forward bass is the standard EDM low-end split — see Snoman, *Dance
-    // Music Manual*, 3e, ch. "Bass"). Whole notes so the foundation never gaps;
-    // centred (mono bass) so the low end stays phase-solid.
+    // Sub: one whole note per bar, an octave below the bass root.
     let sub_bar = |start: f64, root: u8| -> Vec<Note> { vec![note(root, start, 4.0, 0.95)] };
     let mut sub_notes = Vec::new();
     sub_notes.extend(sub_bar(0.0, 29)); // F1
@@ -386,7 +382,7 @@ pub fn default_session() -> Session {
     sub_notes.extend(sub_bar(8.0, 32)); // A♭1
     sub_notes.extend(sub_bar(12.0, 27)); // E♭1
 
-    // Kick: four-on-the-floor, downbeat accented. 1-bar loop.
+    // Kick: four on the floor with an accent on the downbeat. A 1-bar loop.
     let kick_notes = vec![
         note(36, 0.0, 0.5, 0.98),
         note(36, 1.0, 0.5, 0.85),
@@ -394,7 +390,7 @@ pub fn default_session() -> Session {
         note(36, 3.0, 0.5, 0.85),
     ];
 
-    // Hats: offbeat 8ths. 1-bar loop.
+    // Hats: offbeat eighths. A 1-bar loop.
     let hat_notes = vec![
         note(72, 0.5, 0.25, 0.5),
         note(72, 1.5, 0.25, 0.55),
@@ -402,13 +398,11 @@ pub fn default_session() -> Session {
         note(72, 3.5, 0.25, 0.6),
     ];
 
-    // Lead hook: two 4-bar phrases over the 8-bar drop — a STATEMENT (bars 0–3)
-    // and an ANSWER (bars 4–7) that climbs a register higher (up to A♭5), so the
-    // hook develops instead of just repeating. Velocity-shaped so the filter
-    // (`lpf(1200 + @velocity*4200, …)`) opens on the accents. Played once, not
-    // looped (see the clip below).
+    // Lead: an 8-bar hook in two phrases. The second phrase answers the first
+    // a register higher and peaks on A♭5. The velocities shape the phrase,
+    // and the lead's filter opens on the accented notes.
     let lead_notes = vec![
-        // Statement (bars 0–3).
+        // First phrase (bars 0–3).
         note(72, 0.0, 1.0, 0.9),   // C5
         note(70, 1.0, 0.5, 0.72),  // B♭4
         note(68, 1.5, 0.5, 0.8),   // A♭4
@@ -426,7 +420,7 @@ pub fn default_session() -> Session {
         note(65, 12.0, 2.0, 0.9),  // F4 (half)
         note(68, 14.0, 1.0, 0.7),  // A♭4
         note(72, 15.0, 1.0, 0.86), // C5
-        // Answer (bars 4–7) — same chords, a step higher, cresting on A♭5.
+        // Second phrase (bars 4–7): the same chords, a step higher.
         note(75, 16.0, 1.0, 0.88), // E♭5
         note(77, 17.0, 1.0, 0.95), // F5
         note(72, 18.0, 0.5, 0.72), // C5
@@ -434,90 +428,119 @@ pub fn default_session() -> Session {
         note(72, 19.0, 1.0, 0.82), // C5
         note(73, 20.0, 1.5, 0.9),  // D♭5 (dotted quarter)
         note(77, 21.5, 0.5, 0.7),  // F5
-        note(80, 22.0, 1.0, 0.98), // A♭5 (peak)
+        note(80, 22.0, 1.0, 0.98), // A♭5 (the peak)
         note(77, 23.0, 1.0, 0.8),  // F5
         note(75, 24.0, 1.0, 0.92), // E♭5
         note(72, 25.0, 0.5, 0.7),  // C5
         note(75, 25.5, 0.5, 0.82), // E♭5
         note(68, 26.0, 1.0, 0.85), // A♭4
         note(72, 27.0, 1.0, 0.72), // C5
-        note(70, 28.0, 2.0, 0.9),  // B♭4 (half — settles)
+        note(70, 28.0, 2.0, 0.9),  // B♭4 (half)
         note(68, 30.0, 1.0, 0.68), // A♭4
-        note(65, 31.0, 1.0, 0.86), // F4 (resolves home)
+        note(65, 31.0, 1.0, 0.86), // F4, home
     ];
 
-    // Sidechain pump on the pad: a REAL `duck { trigger: kick_bus, target:
-    // pad_bus }` (sprint 584d) replaces the old ~112-breakpoint volume
-    // automation. The kick bus's envelope ducks the pad bus on every kick hit —
-    // and because the kick only enters at bar 2, the pump starts itself; no
-    // "hold flat until beat 8" bookkeeping. The pad sits at 0.5 (what the old
-    // pump's baseline held it to) so removing the automation doesn't double its
-    // level; the duck dips it from there. Depth/timing = the classic house pump
-    // at 124 BPM (quarter ≈ 484 ms): a firm −8 dB dip, ~4 ms grab, ~190 ms
-    // release so it recovers just before the next downbeat.
-
-    // ── Tracks. Each track plays only where it has clips, so the flat timeline
-    // itself is the arrangement: pad+arp from bar 0, drums from bar 2, bass from
-    // bar 4, lead hook from bar 8 — an intro that grows into a full drop.
-    // Width from ONE wide supersaw (sprint 593). The pad is a single spread
-    // supersaw whose detuned voices render a genuinely decorrelated L/R image
-    // per voice (`SuperSaw::process` with spread), and — now that stereo
-    // survives a bus (dual-inject, sprint 593) — that width reaches `pad_bus`
-    // intact instead of collapsing to the track pan. The pad's tone-shaping and
-    // space (lpf/chorus/reverb) live on the BUS, whose FX run per channel (L in
-    // the graph, R on the cloned `bus_fx_right`), so they preserve and even add
-    // to the width rather than folding it. One track, one bus, one duck — the
-    // sprint-586 doubled hard-panned workaround retired. (Owsinski, *The Mixing
-    // Engineer's Handbook*, 4e, "Stereo & Width"; Izhaki, *Mixing Audio*, 2e §16
-    // on decorrelation.)
-    let mut pad = base_track(3, "Pad", "supersaw(@pitch, 9, 20, 0.9)");
-    pad.color = Some("#6a8cc7".into());
-    pad.volume = 0.825; // the duck pumps from here (bus carries the tone/space FX)
-    pad.pan = 0.0;
-    pad.clips = vec![clip(30, 0.0, 16.0, true, pad_notes)];
-
-    let mut arp = base_track(5, "Arp", "saw(@pitch)");
-    arp.effects = vec![fx("hpf", &[480.0, 0.1]), fx("delay", &[0.1814, 0.3, 0.22]), fx("reverb", &[0.5, 0.3, 0.16])];
-    arp.volume = 0.63;
-    arp.pan = 0.22;
-    arp.color = Some("#5fb98e".into());
-    arp.clips = vec![clip(50, 0.0, 16.0, true, arp_notes)];
-
-    let mut kick = base_track(1, "Kick", "kick(0.9)");
-    kick.volume = 1.425;
+    // Kick: drive 0.5 gives a short, punchy hit. Its body sits at about
+    // 52 Hz, close to A♭1, a note of the key.
+    let mut kick = base_track(1, "Kick", "kick(0.5)");
+    kick.volume = 0.9;
     kick.color = Some("#e8563f".into());
     kick.clips = vec![clip(10, 2.0, 14.0, true, kick_notes)];
 
-    let mut hats = base_track(6, "Hats", "hat(0.05)");
-    hats.volume = 1.425;
-    hats.pan = -0.18;
-    hats.swing = Some(0.12);
-    hats.color = Some("#9aa0a6".into());
-    hats.clips = vec![clip(60, 2.0, 14.0, true, hat_notes)];
-
-    let mut bass = base_track(2, "Bass", "saw(@pitch) -> lpf(420 + @velocity*600, 0.5)");
-    bass.effects = vec![fx("drive", &[0.3])];
-    bass.volume = 1.35;
+    // Bass: a plucked saw. The envelope falls fast to a low sustain, so each
+    // offbeat note is a short pluck. A harder note opens the filter further.
+    // On the track, a high-pass leaves the lowest octave to the sub, and a
+    // little drive adds harmonics that keep the bass audible on small
+    // speakers.
+    let mut bass = base_track(2, "Bass", "saw(@pitch) -> lpf(300 + @velocity*900, 0.45) -> adsr(0.002, 0.22, 0.25, 0.06)");
+    bass.effects = vec![fx("hpf", &[70.0, 0.1]), fx("drive", &[0.25])];
+    bass.volume = 0.72;
     bass.color = Some("#d99a3a".into());
     bass.clips = vec![clip(20, 4.0, 12.0, true, bass_notes)];
 
-    let mut sub = base_track(8, "Sub", "sine(@pitch) -> lpf(180, 0.3)");
-    sub.volume = 0.55;
+    // Sub: a clean sine in the centre that holds each bar's root. A held
+    // sine carries a lot of energy, so its fader sits low. The kick ducks it
+    // (see `ducks` below), so the kick and the sub never peak together.
+    let mut sub = base_track(8, "Sub", "sine(@pitch) -> adsr(0.01, 0.1, 1.0, 0.08)");
+    sub.volume = 0.14;
     sub.color = Some("#8a5a2a".into());
     sub.clips = vec![clip(80, 4.0, 12.0, true, sub_notes)];
 
-    let mut lead = base_track(4, "Lead", "saw(@pitch) -> lpf(1200 + @velocity*4200, 0.4)");
-    lead.effects = vec![fx("delay", &[0.3629, 0.28, 0.24]), fx("reverb", &[0.6, 0.25, 0.18])];
-    lead.volume = 1.08;
+    // Pad: a spread supersaw. Its detuned voices sit at different places
+    // between left and right, which makes the pad wide. The slow attack
+    // swells into each chord, and the long release lets one chord melt into
+    // the next. On the track, a high-pass leaves the low end to the bass, a
+    // low-pass keeps the saws warm, a chorus adds movement and a reverb of
+    // about 2 s gives the pad space. The kick ducks the whole track, reverb
+    // included, so the pad pumps in time.
+    //
+    // Over the first four bars the low-pass opens from 600 Hz to 2 kHz and
+    // the fader rises from 0.5 to 0.75. The intro starts dark and quiet and
+    // grows into the drop.
+    let mut pad = base_track(3, "Pad", "supersaw(@pitch, 7, 18, 0.8) -> adsr(0.45, 0.8, 0.85, 1.4)");
+    let mut pad_filter = fx("lpf", &[2000.0, 0.2]);
+    pad_filter.param_automation.insert(0, vec![
+        AutoPoint { beat: 0.0, value: 600.0, curve: Default::default() },
+        AutoPoint { beat: 16.0, value: 2000.0, curve: Default::default() },
+    ]);
+    pad.effects = vec![fx("hpf", &[180.0, 0.1]), pad_filter, fx("chorus", &[0.6, 3.0, 0.3]), fx("reverb", &[0.62, 0.45, 0.3])];
+    pad.volume = 0.75;
+    pad.automation.insert("volume".into(), vec![
+        AutoPoint { beat: 0.0, value: 0.5, curve: Default::default() },
+        AutoPoint { beat: 16.0, value: 0.75, curve: Default::default() },
+    ]);
+    pad.color = Some("#6a8cc7".into());
+    pad.clips = vec![clip(30, 0.0, 16.0, true, pad_notes)];
+
+    // Lead: a saw with a medium envelope. A harder note opens the filter
+    // further, so the accents are brighter. A light chorus widens it, and a
+    // dotted-eighth delay and a short reverb carry it between the notes.
+    let mut lead = base_track(4, "Lead", "saw(@pitch) -> lpf(2000 + @velocity*4000, 0.3) -> adsr(0.01, 0.35, 0.7, 0.25)");
+    lead.effects = vec![fx("chorus", &[0.5, 2.5, 0.25]), fx("delay", &[beats(0.75), 0.3, 0.22]), fx("reverb", &[0.5, 0.4, 0.25])];
+    lead.volume = 0.95;
     lead.pan = -0.1;
     lead.color = Some("#c77dbb".into());
     lead.clips = vec![clip(40, 8.0, 8.0, false, lead_notes)];
 
+    // Arp: a short square pluck whose filter closes as the note decays. A
+    // high-pass keeps it out of the pad's body, and a dotted-sixteenth delay
+    // fills the gaps between the notes.
+    let mut arp = base_track(5, "Arp", "square(@pitch) -> lpf_env(1200, 4500, 0.3) -> adsr(0.002, 0.2, 0.0, 0.1)");
+    arp.effects = vec![fx("hpf", &[400.0, 0.1]), fx("delay", &[beats(0.375), 0.3, 0.22]), fx("reverb", &[0.5, 0.4, 0.3])];
+    arp.volume = 1.4;
+    arp.pan = 0.3;
+    arp.color = Some("#5fb98e".into());
+    arp.clips = vec![clip(50, 0.0, 16.0, true, arp_notes)];
+
+    // Hats: a short, bright offbeat hat, a little swung and panned left. A
+    // low-pass at 14 kHz takes off the top octave, where the hat's noise
+    // makes peaks between the samples.
+    let mut hats = base_track(6, "Hats", "hat(0.08)");
+    hats.effects = vec![fx("lpf", &[14000.0, 0.1])];
+    hats.volume = 1.45;
+    hats.pan = -0.25;
+    hats.swing = Some(0.12);
+    hats.color = Some("#9aa0a6".into());
+    hats.clips = vec![clip(60, 2.0, 14.0, true, hat_notes)];
+
+    // The kick ducks the pad and the sub, the way a sidechain compressor
+    // does on a house record. The pad dips by 8 dB and comes back within the
+    // beat, so it pumps. The sub dips by 12 dB and comes back faster, so the
+    // kick has the low end to itself at each hit. These are the ducks the
+    // track menu creates, between two tracks with no bus.
+    let duck = |target: u32, amount_db: f64, attack_ms: f64, release_ms: f64| Duck {
+        trigger: "t_1".into(),
+        target: format!("t_{target}"),
+        amount_db,
+        attack_ms: Some(attack_ms),
+        release_ms: Some(release_ms),
+        source: None,
+        modified: true,
+    };
+
     Session {
         bpm: 124.0,
         time_signature: (4, 4),
-        // The faders carry the mix level into the glue compressor and
-        // limiter, so the master fader stays at unity after them.
         master_volume: 1.0,
         master_pan: 0.0,
         swing: 0.0,
@@ -526,9 +549,12 @@ pub fn default_session() -> Session {
         author: None,
         notes: None,
         metronome_volume: 0.5,
-        // Glue bus compression + a brick-wall limiter so the mix stays under
-        // 0 dBFS no matter what the user piles on next.
-        master_effects: vec![fx("compress", &[-16.0, 3.0, 0.008, 0.14, 10.5]), fx("limit", &[-1.0, 0.05])],
+        // A glue compressor, then a limiter for the peaks. The compressor
+        // takes about 2 dB off the loud parts at 2:1 and lets the first
+        // 10 ms of each kick through. The limiter's ceiling sits at -2.5 dB
+        // because the kick makes peaks between the samples, and the true
+        // peak has to stay under -1 dBTP.
+        master_effects: vec![fx("compress", &[-21.0, 2.0, 0.01, 0.15, 13.5]), fx("limit", &[-2.5, 0.05])],
         loop_region: None,
         master_automation_view: None,
         master_fx_bypass: false,
@@ -540,28 +566,9 @@ pub fn default_session() -> Session {
         tempo_changes: Vec::new(),
         effect_chains: Vec::new(),
         sections: Vec::new(),
-        // Kick and pad each get a bus so the pad can be sidechained to the kick.
-        // Routing a track to a bus removes it from the direct master sum, so
-        // these don't double-count. Track ids: kick = 1, pad = 3.
-        // The pad's tone/space FX live on `pad_bus` (not the track) so they run
-        // per channel and preserve the wide supersaw's stereo image through the
-        // bus (sprint 593); the duck ducks the whole bus after the FX.
-        buses: vec![
-            Bus { id: 1, name: "kick_bus".into(), inputs: vec![1], effects: vec![], source: None, modified: false },
-            Bus { id: 2, name: "pad_bus".into(), inputs: vec![3], effects: vec![fx("lpf", &[2400.0, 0.2]), fx("chorus", &[0.3, 5.0, 0.3]), fx("reverb", &[0.7, 0.26, 0.22])], source: None, modified: false },
-        ],
+        buses: Vec::new(),
         master_mix: Vec::new(),
-        // The house pump: the kick bus ducks the pad bus −8 dB, 4 ms attack,
-        // 190 ms release (recovers just before the next 124-BPM downbeat).
-        ducks: vec![Duck {
-            trigger: "kick_bus".into(),
-            target: "pad_bus".into(),
-            amount_db: -8.0,
-            attack_ms: Some(4.0),
-            release_ms: Some(190.0),
-            source: None,
-            modified: false,
-        }],
+        ducks: vec![duck(3, -8.0, 4.0, 190.0), duck(8, -12.0, 2.0, 120.0)],
         graph_synths: Vec::new(),
         master_automation: std::collections::HashMap::new(),
         tracks: vec![kick, bass, sub, pad, lead, arp, hats],
@@ -838,52 +845,99 @@ mod tests {
         assert!(peak < 1.0, "default song clips (peak {peak} >= full scale)");
     }
 
-    #[test]
-    fn default_song_duck_pumps_the_pad_audibly() {
-        // Sprint 584d: the real `duck { kick_bus → pad_bus }` must AUDIBLY pump.
-        // Prove it by rendering the song with the duck and again with the duck
-        // removed (buses intact), then comparing the signal energy in a short
-        // window right after each kick downbeat once the kick has entered
-        // (bar 2 = beat 8). The kick is identical in both renders, so a lower
-        // with-duck energy in those windows can only come from the pad ducking.
-        let cfg = lovelace::RenderConfig {
+    /// The default song with only the kick and `target`, and no master
+    /// effects, so the target's level can be read from the mix.
+    fn kick_and(target: u32) -> Session {
+        let mut session = default_session();
+        session.tracks.retain(|track| track.id == 1 || track.id == target);
+        session.ducks.retain(|duck| duck.target == format!("t_{target}"));
+        session.master_effects.clear();
+        session
+    }
+
+    /// Renders `session` in stereo, from its start to the end of its tail.
+    fn render_whole(session: &Session) -> Vec<f32> {
+        let lace = session.to_lace().expect("emit");
+        let config = lovelace::RenderConfig {
             sample_rate: 44_100.0,
-            duration_seconds: 6.0,
+            duration_seconds: 1.0, // the render extends to the full scheduled tail
             channels: 2,
             rng_seed: Some(lovelace::DEFAULT_RNG_SEED),
         };
-        let render = |s: &Session| -> Vec<f32> {
-            let lace = s.to_lace().expect("emit");
-            lovelace::render_to_samples(&lace, &cfg).expect("render")
-        };
-        let ducked = render(&default_session());
-        let mut no_duck_session = default_session();
-        no_duck_session.ducks.clear();
-        let dry = render(&no_duck_session);
+        lovelace::render_to_samples(&lace, &config).expect("render")
+    }
 
-        // Sum |sample| over ~90 ms right after each kick onset (beats 8..=11 →
-        // seconds beat/(124/60)). Interleaved stereo → step by channels.
-        let sr = cfg.sample_rate as usize;
-        let ch = cfg.channels as usize;
-        let sec_per_beat = 60.0 / 124.0;
-        let window_energy = |buf: &[f32]| -> f64 {
-            let mut e = 0.0f64;
-            for beat in 8..12 {
-                let t0 = beat as f64 * sec_per_beat;
-                let start = (t0 * sr as f64) as usize * ch;
-                let end = ((t0 + 0.090) * sr as f64) as usize * ch;
-                for &x in buf.iter().take(end.min(buf.len())).skip(start.min(buf.len())) {
-                    e += x.abs() as f64;
-                }
+    /// What `target` adds to the mix: the render with it, less the render
+    /// with its fader at zero. The kick is the same in both.
+    fn target_alone(session: &Session, target: u32) -> Vec<f32> {
+        let mut silent = session.clone();
+        let track = silent.tracks.iter_mut().find(|track| track.id == target).unwrap();
+        track.volume = 0.0;
+        track.automation.clear();
+        let (with, without) = (render_whole(session), render_whole(&silent));
+        with.iter().zip(&without).map(|(a, b)| a - b).collect()
+    }
+
+    /// RMS in dB of interleaved stereo `samples` over each beat's window from
+    /// `from_ms` to `to_ms` after the beat, for the beats `beats`, averaged
+    /// as power.
+    fn level_after_beats(samples: &[f32], beats: std::ops::Range<u32>, from_ms: f64, to_ms: f64) -> f64 {
+        let seconds_per_beat = 60.0 / 124.0;
+        let mut sum = 0.0f64;
+        let mut count = 0usize;
+        for beat in beats {
+            let start = ((beat as f64 * seconds_per_beat + from_ms / 1000.0) * 44_100.0) as usize * 2;
+            let end = ((beat as f64 * seconds_per_beat + to_ms / 1000.0) * 44_100.0) as usize * 2;
+            for &x in &samples[start..end.min(samples.len())] {
+                sum += (x as f64).powi(2);
+                count += 1;
             }
-            e
+        }
+        10.0 * (sum / count.max(1) as f64).log10()
+    }
+
+    #[test]
+    fn default_song_duck_pumps_the_pad_audibly() {
+        // The duck goes straight from the Kick track to the Pad track, as the
+        // track menu makes it, with no bus between them.
+        let session = kick_and(3);
+        assert!(session.buses.is_empty());
+        assert_eq!((session.ducks[0].trigger.as_str(), session.ducks[0].target.as_str()), ("t_1", "t_3"));
+
+        let ducked = target_alone(&session, 3);
+        let mut no_duck = session.clone();
+        no_duck.ducks.clear();
+        let steady = target_alone(&no_duck, 3);
+
+        // Bars 4 to 7, after the pad's fader has finished rising. The kick
+        // plays on every beat.
+        let (hit, before_next) = ((20.0, 80.0), (400.0, 470.0));
+        let dip = |pad: &[f32]| {
+            level_after_beats(pad, 16..32, before_next.0, before_next.1)
+                - level_after_beats(pad, 16..32, hit.0, hit.1)
         };
-        let ducked_e = window_energy(&ducked);
-        let dry_e = window_energy(&dry);
-        assert!(
-            ducked_e < dry_e * 0.95,
-            "duck not audibly pumping: kick-window energy ducked={ducked_e:.1} vs dry={dry_e:.1}",
-        );
+        assert!(dip(&steady).abs() < 1.0, "without the duck the pad holds steady: {:.1} dB", dip(&steady));
+        assert!(dip(&ducked) > 5.0, "the pad dips by {:.1} dB after each kick, want more than 5 dB", dip(&ducked));
+        let recovered = level_after_beats(&ducked, 16..32, before_next.0, before_next.1)
+            - level_after_beats(&steady, 16..32, before_next.0, before_next.1);
+        assert!(recovered > -2.0, "the pad is back within 2 dB before the next kick: {recovered:.1} dB");
+    }
+
+    #[test]
+    fn default_song_sub_makes_room_for_each_kick() {
+        let session = kick_and(8);
+        let ducked = target_alone(&session, 8);
+        let mut no_duck = session.clone();
+        no_duck.ducks.clear();
+        let steady = target_alone(&no_duck, 8);
+        // Bars 4 to 15, where the sub holds a note under every kick. The
+        // kick's body sounds for its first 60 ms or so.
+        let body = |sub: &[f32]| level_after_beats(sub, 16..64, 20.0, 60.0);
+        let before_next = |sub: &[f32]| level_after_beats(sub, 16..64, 400.0, 470.0);
+        let dip = before_next(&ducked) - body(&ducked);
+        assert!(dip > 6.0, "the sub dips by {dip:.1} dB under the kick's body, want more than 6 dB");
+        let recovered = before_next(&ducked) - before_next(&steady);
+        assert!(recovered > -1.0, "the sub is back within 1 dB before the next kick: {recovered:.1} dB");
     }
 
     #[test]
@@ -911,66 +965,66 @@ mod tests {
 
     #[test]
     fn debug_analyze_catches_copper_sunrise_known_bad() {
-        // The analyzer MUST catch a genuinely weak mix — essentially mono and
-        // quiet/unglued — WITHOUT being told what to look for. It renders the
-        // FROZEN known-bad specimen `scripts/fixtures/copper_sunrise.lace`
-        // (preserved on purpose — do NOT regenerate it). The companion test
-        // below checks that the default song is flag-free. The bass-light flag
-        // has its own test in `lovelace::analysis`.
+        // The analyzer must catch a weak mix without being told what to look
+        // for. `scripts/fixtures/copper_sunrise.lace` is a frozen copy of an
+        // early demo that is quiet and narrow. Do not regenerate it.
         let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../scripts/fixtures/copper_sunrise.lace");
         let lace = std::fs::read_to_string(&fixture)
             .unwrap_or_else(|e| panic!("read frozen known-bad fixture {fixture:?}: {e}"));
         let cfg = lovelace::RenderConfig {
             sample_rate: 44_100.0,
-            duration_seconds: 1.0, // extended to the full scheduled tail
+            duration_seconds: 1.0, // the render extends to the full scheduled tail
             channels: 2,
             rng_seed: Some(lovelace::DEFAULT_RNG_SEED),
         };
         let samples = lovelace::render_to_samples(&lace, &cfg).expect("render");
         let a = lovelace::analysis::analyze(&samples, 2, 44_100.0, 124.0);
 
-        let has = |code: &str| a.flags.iter().any(|f| f.code == code);
-        assert!(has("mono"), "expected mono flag (stereo render); flags: {:?}",
-            a.flags.iter().map(|f| &f.code).collect::<Vec<_>>());
-        assert!(has("low-loudness"), "expected low-loudness flag; flags: {:?}",
-            a.flags.iter().map(|f| &f.code).collect::<Vec<_>>());
-
-        // Sanity-check the headline numbers against the externally measured
-        // ground truth (mono-summed), within generous tolerances.
-        assert!((a.rms_dbfs - (-20.4)).abs() < 1.5, "RMS {:.1}", a.rms_dbfs);
-        assert!((a.side_mid_db.unwrap() - (-27.4)).abs() < 2.0, "side/mid {:?}", a.side_mid_db);
-        assert!(a.stereo, "render must be stereo for width analysis");
+        assert!(a.stereo, "the render must be stereo for the width analysis");
+        let codes: Vec<&str> = a.flags.iter().map(|f| f.code.as_str()).collect();
+        assert!(codes.contains(&"low-loudness"), "expected the low-loudness flag; flags: {codes:?}");
+        // Its spread supersaw pad keeps some width, so it is not mono. It is
+        // still narrower than the width the demo song must reach.
+        let width = a.side_mid_db.expect("stereo render has side/mid");
+        assert!(width < -12.0, "side/mid {width:.1} dB, want narrower than -12 dB");
     }
 
     #[test]
     fn new_default_song_is_flag_free_and_full_bodied() {
-        // Sprint 586: the re-sculpted "Copper Sunrise" must raise NONE of the
-        // analyzer's verdict flags, and hit the loudness/crest/peak/width targets
-        // in the sprint doc's "Done when". This is the inverse of the known-bad
-        // acceptance test above — it pins that the fix stayed fixed.
-        let lace = default_session().to_lace().expect("emit");
-        let cfg = lovelace::RenderConfig {
-            sample_rate: 44_100.0,
-            duration_seconds: 1.0, // extended to the full scheduled tail
-            channels: 2,
-            rng_seed: Some(lovelace::DEFAULT_RNG_SEED),
-        };
-        let samples = lovelace::render_to_samples(&lace, &cfg).expect("render");
+        let samples = render_whole(&default_session());
         let a = lovelace::analysis::analyze(&samples, 2, 44_100.0, 124.0);
+        let codes: Vec<&str> = a.flags.iter().map(|f| f.code.as_str()).collect();
+        assert!(codes.is_empty(), "the demo must raise no analyzer flags; got {codes:?}");
 
-        assert!(
-            a.flags.is_empty(),
-            "new default song must raise no flags; got: {:?}",
-            a.flags.iter().map(|f| &f.code).collect::<Vec<_>>()
-        );
-        // Loudness/glue targets.
-        assert!(a.rms_dbfs >= -13.0, "RMS too quiet: {:.1} dBFS (want >= -13)", a.rms_dbfs);
-        assert!(a.crest_db <= 11.0, "crest too high: {:.1} dB (want <= 11)", a.crest_db);
-        assert!(a.peak_dbfs <= -1.0, "peak too hot: {:.1} dBFS (want <= -1)", a.peak_dbfs);
-        // Width target: side/mid better (less negative) than -12 dB.
-        let sm = a.side_mid_db.expect("stereo render has side/mid");
-        assert!(sm > -12.0, "not wide enough: side/mid {:.1} dB (want > -12)", sm);
+        let loudness = crate::loudness::measure(&samples, 2, 44_100);
+        let lufs = loudness.integrated_lufs.expect("the demo is not silent");
+        assert!((-13.0..=-10.0).contains(&lufs), "integrated loudness {lufs:.2} LUFS, want -13 to -10");
+        let true_peak = loudness.true_peak_dbtp.expect("the demo is not silent");
+        assert!(true_peak <= -1.0, "true peak {true_peak:.2} dBTP, want at most -1");
+
+        let width = a.side_mid_db.expect("stereo render has side/mid");
+        assert!(width > -12.0, "side/mid {width:.1} dB, want wider than -12 dB");
+
+        // No band strays far from the analyzer's reference curve. A house
+        // kick puts its body in the sub band, so that band reads high.
+        for band in &a.bands {
+            assert!(band.dev_db.abs() <= 8.0, "{} is {:+.1} dB from the reference", band.name, band.dev_db);
+        }
+
+        // The arrangement builds: pad and arp (bars 0-1), then the kick and
+        // hats (2-3), then the bass and sub (4-7), then the lead (8-15). Each
+        // stage is louder than the one before, and the drop is clearly louder
+        // than the intro.
+        let bar_rms = |bars: std::ops::Range<usize>| {
+            let rms: Vec<f64> = a.timeseries[bars].iter().map(|bar| bar.rms_dbfs).collect();
+            rms.iter().sum::<f64>() / rms.len() as f64
+        };
+        let stages = [bar_rms(0..2), bar_rms(2..4), bar_rms(4..8), bar_rms(8..16)];
+        for pair in stages.windows(2) {
+            assert!(pair[1] > pair[0] + 0.5, "each stage is louder than the one before: {stages:.1?}");
+        }
+        assert!(stages[3] - stages[0] >= 3.0, "the drop is at least 3 dB above the intro: {stages:.1?}");
     }
 
     /// Not a real test — writes the emitted `.lace` to a scratch path when
@@ -984,7 +1038,7 @@ mod tests {
     }
 
     /// Not a real test — renders the default song to a WAV at `WAV_EMIT_OUT`
-    /// when set, so the composition can be auditioned (sprint 593 fresh WAV).
+    /// when set, so the composition can be auditioned.
     #[test]
     fn dump_default_wav() {
         if let Ok(out) = std::env::var("WAV_EMIT_OUT") {

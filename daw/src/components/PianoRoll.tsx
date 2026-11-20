@@ -1,4 +1,5 @@
 import { formatBeats, formatDecimal, formatGainDb, formatSemitones } from "../units";
+import drumLanes from "../drumLanes.json";
 import {
   For,
   Show,
@@ -122,20 +123,11 @@ function warnOutsidePitchRange(count: number) {
  *  42 / 46, toms at 45 / 47 / 50, crash at 49, ride at 51. Drum mode tints
  *  these rows in the piano keys and dims everything else in the grid — the
  *  underlying notes array still stores plain MIDI pitches, so the emitter and
- *  MIDI export are unchanged. */
-export const DRUM_LANES: Record<number, string> = {
-  36: "Kick",
-  38: "Snare",
-  39: "Clap",
-  42: "ClHat",
-  44: "PdHat",
-  45: "LoTom",
-  46: "OpHat",
-  47: "MidTom",
-  49: "Crash",
-  50: "HiTom",
-  51: "Ride",
-};
+ *  MIDI export are unchanged. The rows live in drumLanes.json, so a Rust test
+ *  can render each row through `drum_kit()`. */
+export const DRUM_LANES: Record<number, string> = Object.fromEntries(
+  drumLanes.map((lane) => [lane.pitch, lane.name]),
+);
 /** Pitch that the drum view auto-scrolls into view when activated (the kick).
  *  Centring on the kick keeps the snare / hat lanes visible just above. */
 const DRUM_FOCUS_PITCH = 38;

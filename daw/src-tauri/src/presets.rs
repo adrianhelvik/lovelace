@@ -1,0 +1,191 @@
+//! Renders every sound the DAW's sound browser offers through the real
+//! engine: the instrument presets and the sounds of new tracks
+//! (daw/src/presets.json), and the rows of the drum view
+//! (daw/src/drumLanes.json). The frontend imports the same files, so a sound
+//! added there is checked here.
+
+use serde::Deserialize;
+
+#[derive(Deserialize)]
+struct Preset {
+    category: String,
+    name: String,
+    expression: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Library {
+    instruments: Vec<Preset>,
+    new_track_instruments: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct DrumLane {
+    pitch: u8,
+    name: String,
+}
+
+fn library() -> Library {
+    serde_json::from_str(include_str!("../../src/presets.json")).expect("read presets.json")
+}
+
+/// A held note plays this many seconds.
+const NOTE_SECONDS: f64 = 1.0;
+/// Every preset's loudness sits this close to `TARGET_LUFS`.
+const TARGET_LUFS: f64 = -22.0;
+const WINDOW_DB: f64 = 2.0;
+/// No preset peaks above this on a single note.
+const MAX_PEAK_DBFS: f64 = -3.0;
+/// The sound falls 60 dB below its peak within this many seconds after the
+/// note ends.
+const MAX_TAIL_SECONDS: f64 = 6.0;
+
+/// What one rendered note measures.
+struct Note {
+    /// The loudest 400 ms of the render (BS.1770 momentary loudness).
+    loudness_lufs: f64,
+    peak_dbfs: f64,
+    /// Seconds from the end of the note until the sound stays 60 dB below
+    /// its peak.
+    tail_seconds: f64,
+    /// Seconds from the end of the render back to its last sound above that
+    /// level. Zero would mean the render cut the tail off.
+    quiet_end_seconds: f64,
+}
+
+/// Renders `instrument` playing `notes` (pitch names, played together) for
+/// one held second at velocity 0.8. At 60 BPM a quarter note lasts a second.
+fn render_note(instrument: &str, notes: &[&str]) -> Result<Note, String> {
+    let chord = if notes.len() == 1 { notes[0].to_string() } else { format!("[{}]", notes.join(" ")) };
+    let lace = format!(
+        "ctx tempo = 60\nctx time = 4/4\n\n\
+         synth s_1 {{\n  out = {instrument}\n}}\n\n\
+         pattern p_1 = {{\n  {chord}:4(velocity: 0.8)\n}}\n\n\
+         track t_1 {{\n  s_1 plays p_1\n}}\n\n\
+         section main {{\n  t_1:4bars\n}}\n\n\
+         song preset {{\n  ctx tempo = 60\n  ctx time = 4/4\n  structure {{ main }}\n}}\n\n\
+         play(preset)\n"
+    );
+    let config = lovelace::RenderConfig {
+        sample_rate: 44_100.0,
+        duration_seconds: 8.0,
+        channels: 2,
+        rng_seed: Some(lovelace::DEFAULT_RNG_SEED),
+    };
+    let samples = lovelace::render_to_samples(&lace, &config).map_err(|e| e.to_string())?;
+    let mut meter = crate::loudness::LoudnessMeter::new(2, 44_100, true);
+    meter.push(&samples);
+    let peak = crate::loudness::sample_peak(&samples);
+    let floor = peak * 10f64.powf(-60.0 / 20.0);
+    let frames = samples.len() / 2;
+    let last_loud = (0..frames)
+        .rev()
+        .find(|&frame| samples[frame * 2].abs().max(samples[frame * 2 + 1].abs()) as f64 > floor)
+        .unwrap_or(0);
+    Ok(Note {
+        loudness_lufs: meter.max_momentary(),
+        peak_dbfs: crate::loudness::amplitude_to_db(peak),
+        tail_seconds: last_loud as f64 / 44_100.0 - NOTE_SECONDS,
+        quiet_end_seconds: (frames - last_loud) as f64 / 44_100.0,
+    })
+}
+
+/// The notes a preset is measured on: a low C for a bass, a C minor chord
+/// for a pad, and middle C for everything else.
+fn notes_for(category: &str) -> &'static [&'static str] {
+    match category {
+        "Bass" => &["C2"],
+        "Pad" => &["C4", "D#4", "G4"],
+        _ => &["C4"],
+    }
+}
+
+/// Every way `note` falls short of a usable preset, one line each.
+fn problems(note: &Note, loudness_window: bool) -> Vec<String> {
+    let mut out = Vec::new();
+    if !note.peak_dbfs.is_finite() || note.peak_dbfs < -60.0 {
+        out.push(format!("is silent (peak {:.1} dBFS)", note.peak_dbfs));
+        return out;
+    }
+    if loudness_window && (note.loudness_lufs - TARGET_LUFS).abs() > WINDOW_DB {
+        out.push(format!("measures {:.1} LUFS, want {TARGET_LUFS} ± {WINDOW_DB}", note.loudness_lufs));
+    }
+    if note.peak_dbfs > MAX_PEAK_DBFS {
+        out.push(format!("peaks at {:.1} dBFS, want at most {MAX_PEAK_DBFS}", note.peak_dbfs));
+    }
+    if note.tail_seconds > MAX_TAIL_SECONDS {
+        out.push(format!("rings {:.1} s after the note, want at most {MAX_TAIL_SECONDS} s", note.tail_seconds));
+    }
+    if note.quiet_end_seconds < 0.5 {
+        out.push("is still sounding when the render ends".into());
+    }
+    out
+}
+
+/// Renders each `(label, instrument, notes)` on its own thread, in order.
+fn render_all(sounds: &[(String, &str, &[&str])]) -> Vec<(String, Result<Note, String>)> {
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = sounds
+            .iter()
+            .map(|(label, expression, notes)| {
+                (label.clone(), scope.spawn(move || render_note(expression, notes)))
+            })
+            .collect();
+        handles.into_iter().map(|(label, handle)| (label, handle.join().expect("render thread"))).collect()
+    })
+}
+
+#[test]
+fn every_preset_builds_and_plays_one_note_at_the_shared_level() {
+    let library = library();
+    let mut failures = Vec::new();
+    let sounds = library
+        .instruments
+        .iter()
+        .map(|preset| (format!("{} ({})", preset.name, preset.category), preset.expression.as_str(), notes_for(&preset.category)))
+        .chain(library.new_track_instruments.iter().enumerate().map(|(i, expression)| {
+            (format!("new track sound {}", i + 1), expression.as_str(), notes_for(""))
+        }));
+    let sounds: Vec<_> = sounds.collect();
+    for (label, result) in render_all(&sounds) {
+        match result {
+            Err(error) => failures.push(format!("{label}: does not build: {error}")),
+            Ok(note) => failures.extend(problems(&note, true).into_iter().map(|p| format!("{label} {p}"))),
+        }
+    }
+    assert!(failures.is_empty(), "{} problems:\n{}", failures.len(), failures.join("\n"));
+}
+
+#[test]
+fn every_drum_view_row_plays_a_kit_voice() {
+    let lanes: Vec<DrumLane> =
+        serde_json::from_str(include_str!("../../src/drumLanes.json")).expect("read drumLanes.json");
+    let mut failures = Vec::new();
+    let mut peaks = Vec::new();
+    for lane in &lanes {
+        let pitch = lovelace_pitch_name(lane.pitch);
+        match render_note("drum_kit()", &[pitch.as_str()]) {
+            Err(error) => failures.push(format!("{}: does not build: {error}", lane.name)),
+            Ok(note) => {
+                // A drum hit is short, so its loudness over 400 ms says little
+                // about how loud it sounds. The kit levels its voices by peak.
+                failures.extend(problems(&note, false).into_iter().map(|p| format!("{} {p}", lane.name)));
+                peaks.push((lane.name.as_str(), note.peak_dbfs));
+            }
+        }
+    }
+    let loudest = peaks.iter().map(|(_, p)| *p).fold(f64::NEG_INFINITY, f64::max);
+    for (name, peak) in &peaks {
+        if loudest - peak > 3.0 {
+            failures.push(format!("{name} peaks {:.1} dB below the loudest row, want within 3 dB", loudest - peak));
+        }
+    }
+    assert!(failures.is_empty(), "{} problems:\n{}", failures.len(), failures.join("\n"));
+}
+
+/// The pattern name of a MIDI pitch, with sharps: 36 is C2.
+fn lovelace_pitch_name(pitch: u8) -> String {
+    const NAMES: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+    format!("{}{}", NAMES[pitch as usize % 12], pitch as i32 / 12 - 1)
+}

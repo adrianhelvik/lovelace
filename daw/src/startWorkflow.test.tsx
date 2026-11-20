@@ -51,7 +51,7 @@ describe("blank project to first instrument", () => {
     expect(audio.session.tracks[1]).toMatchObject({
       id: 2,
       name: "Audio 1",
-      instrument: "sine(@pitch) -> volume(0)",
+      instrument: "sine(@pitch) -> amp(0)",
       clips: [],
       icon: "●",
     });

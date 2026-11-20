@@ -216,11 +216,13 @@ export const EFFECT_CATALOG: EffectDef[] = [
     label: "Chorus",
     description: "Doubled, slightly detuned voices for width.",
     params: [
-      { name: "rate", unit: "Hz", min: 0.1, max: 8, step: 0.05, default: 1.5 },
-      // Modulation sweep around the ~20ms voicing delay. The engine reads
-      // this in milliseconds — 3-8ms is classic chorus, >10ms gets seasick.
-      { name: "depth", unit: "ms", min: 0, max: 15, step: 0.1, default: 5 },
-      { name: "mix", min: 0, max: 1, step: 0.01, default: 0.4 },
+      // The pitch of a voice wavers by about π × rate × depth. At 0.8 Hz and
+      // 3 ms that is under 1 %, a gentle chorus. Faster or deeper gets seasick.
+      { name: "rate", unit: "Hz", min: 0.1, max: 8, step: 0.05, default: 0.8 },
+      // The sweep of each voice's delay around its 17 to 23 ms centre, in
+      // milliseconds.
+      { name: "depth", unit: "ms", min: 0, max: 15, step: 0.1, default: 3 },
+      { name: "mix", min: 0, max: 1, step: 0.01, default: 0.35 },
     ],
   },
   {
@@ -253,7 +255,9 @@ export const EFFECT_CATALOG: EffectDef[] = [
     description: "Periodic pitch modulation.",
     params: [
       { name: "rate", unit: "Hz", min: 0.05, max: 12, step: 0.05, default: 5 },
-      { name: "depth", unit: "s", min: 0, max: 0.01, step: 0.0005, default: 0.004 },
+      // The pitch wavers by about π × rate × depth. At 5 Hz, 0.0005 s is
+      // about 0.8 %, a singer's vibrato of roughly 14 cents.
+      { name: "depth", unit: "s", min: 0, max: 0.01, step: 0.0001, default: 0.0005 },
       { name: "mix", min: 0, max: 1, step: 0.01, default: 1 },
     ],
   },

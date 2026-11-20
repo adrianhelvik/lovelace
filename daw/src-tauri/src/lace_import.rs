@@ -4001,9 +4001,9 @@ play(s)
             "drum_bus inputs resolve to real tracks"
         );
 
-        // low_bus is the send-only bus: empty inputs, 2 FX.
+        // low_bus takes the sub and bass tracks as its inputs, with 2 FX.
         let low = session.buses.iter().find(|b| b.name == "low_bus").unwrap();
-        assert_eq!(low.inputs.len(), 0, "low_bus is send-only");
+        assert_eq!(low.inputs.len(), 7, "low_bus inputs");
         assert_eq!(low.effects.len(), 2, "low_bus effects");
 
         // Every bus retains its verbatim source for byte-identical re-emit.
@@ -4029,11 +4029,17 @@ play(s)
     }
 
     #[test]
-    fn tier32_sends_populated_on_complex_import() {
-        // Tier 3.2: complex.lovelace has 7 `send(track, low_bus)` statements.
-        // Each lands on its SOURCE track's `sends`, pointing at `low_bus`, and
-        // keeps a verbatim source for byte-identical re-emit while unmodified.
-        let session = import_lace_file("../../complex.lovelace").unwrap();
+    fn tier32_sends_populated_on_import() {
+        // complex.lovelace reaches low_bus through bus inputs, so it has no
+        // sends.
+        let complex = import_lace_file("../../complex.lovelace").unwrap();
+        assert!(complex.tracks.iter().all(|t| t.sends.is_empty()), "complex.lovelace has no sends");
+
+        // neon_heartbeat.lace sends 8 vocal tracks to its reverb bus. Each
+        // send lands on its source track's `sends`, pointing at
+        // `vocal_space_bus`, and keeps a verbatim source for a byte-identical
+        // re-emit while unmodified.
+        let session = import_lace_file("../../examples/pop_song/neon_heartbeat.lace").unwrap();
 
         // Collect (source_track_name, dest_bus) across all tracks.
         let sends: Vec<(&str, &str)> = session
@@ -4042,27 +4048,26 @@ play(s)
             .flat_map(|t| { t.sends.iter().map(move |s| (t.name.as_str(), s.bus.as_str()))
             })
             .collect();
-        assert_eq!(sends.len(), 7, "expected 7 sends, got {sends:?}");
-
-        // Every send points at low_bus (the send-only bus).
+        assert_eq!(sends.len(), 8, "expected 8 sends, got {sends:?}");
         assert!(
-            sends.iter().all(|(_, bus)| *bus == "low_bus"),
-            "every send targets low_bus: {sends:?}"
+            sends.iter().all(|(_, bus)| *bus == "vocal_space_bus"),
+            "every send targets vocal_space_bus: {sends:?}"
         );
 
-        // The 7 sends land on exactly these source tracks.
+        // The 8 sends land on exactly these source tracks.
         let mut source_tracks: Vec<&str> = sends.iter().map(|(t, _)| *t).collect();
         source_tracks.sort_unstable();
         assert_eq!(
             source_tracks,
             vec![
-                "bass_chorus_track",
-                "bass_dropout_track",
-                "bass_pre_track",
-                "bass_verse_track",
-                "sub_break_track",
-                "sub_chorus_track",
-                "sub_track",
+                "adlib_track",
+                "crowd_track",
+                "falsetto_track",
+                "harmony_hi_track",
+                "harmony_low_track",
+                "hook_answer_track",
+                "hook_track",
+                "octave_track",
             ],
             "sends land on the right source tracks"
         );

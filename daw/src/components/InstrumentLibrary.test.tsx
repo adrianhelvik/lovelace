@@ -70,7 +70,7 @@ it("communicates preset differences and previews without selecting", () => {
     onAdd={select} onAudition={audition} onClose={close} />);
 
   expect(screen.getByText("Pure sine wave — the cleanest sub bass")).toBeTruthy();
-  expect(screen.getByText("Chorused saw — the wide, growling DnB sub")).toBeTruthy();
+  expect(screen.getByText("Two detuned saws beating slowly — the growling DnB bass")).toBeTruthy();
   expect(screen.getByRole("region", { name: "Bass sounds" })).toBeTruthy();
   const presetMarks = container.querySelectorAll("li button:first-child svg path");
   expect(presetMarks[0]?.getAttribute("d")).not.toBe(presetMarks[1]?.getAttribute("d"));

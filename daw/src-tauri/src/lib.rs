@@ -9,6 +9,8 @@ mod mixdown;
 mod midi_input;
 mod monitor;
 mod plugins;
+#[cfg(test)]
+mod presets;
 mod project;
 mod project_document;
 mod qa;
