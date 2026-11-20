@@ -361,10 +361,6 @@ impl MixPlan {
 
 /// The longest tail an offline render adds after the song's end.
 const TAIL_MAX_FRAMES: u64 = 10 * SAMPLE_RATE as u64;
-/// The tail ends once the mix has stayed below [`TAIL_QUIET_LEVEL`] this long.
-const TAIL_QUIET_FRAMES: u64 = SAMPLE_RATE as u64 / 10;
-/// −72 dBFS. The engine's own full-song render uses the same level.
-const TAIL_QUIET_LEVEL: f32 = 2.511_886_4e-4;
 
 /// Render the whole mix offline. The render runs past the song's end until
 /// releases and effect tails have faded. `solo_track` renders one track through the
@@ -415,11 +411,13 @@ pub fn render_mix(session: &Session, base: &std::path::Path, solo_track: Option<
         at += frames as u64;
     }
 
-    // The song has ended. Releases and effect tails may still sound, so the
-    // render goes on until the mix has been quiet for a moment.
+    // The song has ended. Releases, reverbs and echoes may still sound, so
+    // the render goes on until every track and the mix are silent.
     let mut tail = 0u64;
-    let mut quiet = 0u64;
-    while tail < TAIL_MAX_FRAMES && quiet < TAIL_QUIET_FRAMES {
+    let silent = |stems: &[Option<StemEngine>], mixer: &Mixer| {
+        mixer.is_silent() && stems.iter().flatten().all(|s| s.engine.is_silent())
+    };
+    while tail < TAIL_MAX_FRAMES && !silent(&stems, &mixer) {
         for (stem, buf) in stems.iter_mut().zip(stem_blocks.iter_mut()) {
             match stem {
                 Some(s) => s.engine.process(buf),
@@ -428,8 +426,6 @@ pub fn render_mix(session: &Session, base: &std::path::Path, solo_track: Option<
         }
         mixer.process(&stem_blocks, &mut block);
         out.extend_from_slice(&block);
-        let audible = block.iter().any(|v| v.abs() >= TAIL_QUIET_LEVEL);
-        quiet = if audible { 0 } else { quiet + frames as u64 };
         tail += frames as u64;
     }
     Ok(out)
@@ -473,7 +469,23 @@ pub(crate) mod tests {
 
         assert!(seconds(&samples) > song_end + 1.0, "the tail was cut at {:.2} s", seconds(&samples));
         let last_tenth = &samples[samples.len() - super::SAMPLE_RATE as usize / 10 * 2..];
-        assert!(last_tenth.iter().all(|v| v.abs() < super::TAIL_QUIET_LEVEL), "the render ends while the tail still sounds");
+        assert!(last_tenth.iter().all(|v| v.abs() < lovelace::audio::QUIET_LEVEL), "the render ends while the tail still sounds");
+    }
+
+    #[test]
+    fn an_echo_that_arrives_after_a_silence_is_still_rendered() {
+        // A short note near the end of the bar, through a fully wet 1.5 s
+        // delay. The echo arrives well after the song's end, after a silence.
+        let mut late = track(1, "sine(@pitch) -> adsr(0.001, 0.01, 1, 0.01)", serde_json::json!([
+            { "pitch": 69, "start_beats": 3.5, "length_beats": 0.25, "velocity": 0.9 }
+        ]));
+        late.effects = vec![serde_json::from_value(serde_json::json!({ "kind": "delay", "params": [1.5, 0.0, 1.0] })).unwrap()];
+        let song = session(vec![late]);
+        let song_end = crate::estimate_duration_seconds(&song);
+        let samples = super::render_mix(&song, &crate::plugins::plugins_dir(), None).expect("render");
+        let after_end = &samples[(song_end * super::SAMPLE_RATE as f64) as usize * 2..];
+        let peak = after_end.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        assert!(peak > 0.01, "the echo after the song's end is missing: peak {peak}");
     }
 
     #[test]

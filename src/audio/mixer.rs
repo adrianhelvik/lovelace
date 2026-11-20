@@ -283,6 +283,13 @@ impl Mixer {
         })
     }
 
+    /// True when the mix has gone quiet and nothing in its buses or master
+    /// chain still holds sound, such as an echo on its way. A caller that
+    /// renders a song's tail asks this after each block.
+    pub fn is_silent(&self) -> bool {
+        self.engine.is_silent()
+    }
+
     /// Frames per [`Mixer::process`] call.
     pub fn block_frames(&self) -> usize {
         self.engine.config.block_size
