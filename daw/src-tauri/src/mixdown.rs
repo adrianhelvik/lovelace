@@ -307,9 +307,8 @@ fn render_config() -> lovelace::RenderConfig {
     }
 }
 
-/// A stem's compiled engine and how many frames it renders: its own scheduled
-/// length, or the song length when that is longer, so an insert reverb rings
-/// for as long as the song lasts.
+/// A stem's compiled engine and the frame at which its part of the song ends:
+/// its own scheduled length, or the song length when that is longer.
 pub struct StemEngine {
     pub engine: lovelace::AudioEngine,
     pub frames: u64,
@@ -397,27 +396,15 @@ pub fn render_mix(session: &Session, base: &std::path::Path, solo_track: Option<
     let mut stem_blocks: Vec<Vec<f32>> = vec![vec![0.0; frames * 2]; stems.len()];
     let mut block = vec![0.0; frames * channels];
     let mut out = Vec::with_capacity(total as usize * channels);
-    let mut at = 0u64;
-    while at < total {
-        for (stem, buf) in stems.iter_mut().zip(stem_blocks.iter_mut()) {
-            match stem {
-                Some(s) if at < s.frames => s.engine.process(buf),
-                _ => buf.fill(0.0),
-            }
-        }
-        mixer.process(&stem_blocks, &mut block);
-        let take = ((total - at) as usize).min(frames) * channels;
-        out.extend_from_slice(&block[..take]);
-        at += frames as u64;
-    }
-
-    // The song has ended. Releases, reverbs and echoes may still sound, so
-    // the render goes on until every track and the mix are silent.
-    let mut tail = 0u64;
+    // One pass from the first block until the song has ended and every track
+    // and the mix are silent. Releases, reverbs and echoes ring out, for at
+    // most `TAIL_MAX_FRAMES` past the song's end. Every block is kept whole,
+    // so the tail follows the song without a gap.
     let silent = |stems: &[Option<StemEngine>], mixer: &Mixer| {
         mixer.is_silent() && stems.iter().flatten().all(|s| s.engine.is_silent())
     };
-    while tail < TAIL_MAX_FRAMES && !silent(&stems, &mixer) {
+    let mut at = 0u64;
+    while at < total || (at < total + TAIL_MAX_FRAMES && !silent(&stems, &mixer)) {
         for (stem, buf) in stems.iter_mut().zip(stem_blocks.iter_mut()) {
             match stem {
                 Some(s) => s.engine.process(buf),
@@ -426,7 +413,7 @@ pub fn render_mix(session: &Session, base: &std::path::Path, solo_track: Option<
         }
         mixer.process(&stem_blocks, &mut block);
         out.extend_from_slice(&block);
-        tail += frames as u64;
+        at += frames as u64;
     }
     Ok(out)
 }
@@ -486,6 +473,16 @@ pub(crate) mod tests {
         let after_end = &samples[(song_end * super::SAMPLE_RATE as f64) as usize * 2..];
         let peak = after_end.iter().fold(0.0f32, |m, v| m.max(v.abs()));
         assert!(peak > 0.01, "the echo after the song's end is missing: peak {peak}");
+
+        // The delay is fully wet, so the first sound is the echo: the note's
+        // start at beat 3.5 (1.75 s at 120 BPM) plus 1.5 s. A render that drops
+        // or repeats frames where the tail begins moves it.
+        let expected = ((1.75 + 1.5) * super::SAMPLE_RATE as f64) as usize;
+        let first_audible = samples.chunks(2).position(|f| f[0].abs() > 1e-3).expect("the echo sounds");
+        assert!(
+            (expected..expected + 8).contains(&first_audible),
+            "the echo starts at frame {first_audible}, expected {expected}"
+        );
     }
 
     #[test]
