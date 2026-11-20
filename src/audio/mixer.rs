@@ -191,6 +191,10 @@ impl Processor for StemInput {
         }
     }
 
+    fn takes_input(&self) -> bool {
+        false
+    }
+
     fn set_param(&mut self, _name: &str, _value: f32) {}
 
     fn reset(&mut self) {

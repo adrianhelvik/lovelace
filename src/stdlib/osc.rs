@@ -86,6 +86,10 @@ impl Processor for Saw {
         }
     }
 
+    fn takes_input(&self) -> bool {
+        false
+    }
+
     fn set_param(&mut self, name: &str, value: f32) {
         match name {
             "freq" | "frequency" => self.freq = value as f64,
@@ -212,6 +216,10 @@ impl Processor for Sine {
         if let Some(source) = self.fm_source.as_mut() {
             source.prepare(sample_rate, max_frames);
         }
+    }
+
+    fn takes_input(&self) -> bool {
+        false
     }
 
     fn set_param(&mut self, name: &str, value: f32) {
@@ -362,6 +370,10 @@ impl Processor for Glottal {
         }
     }
 
+    fn takes_input(&self) -> bool {
+        false
+    }
+
     fn set_param(&mut self, name: &str, value: f32) {
         match name {
             "freq" | "frequency" => self.freq = (value as f64).clamp(20.0, 5000.0),
@@ -478,6 +490,10 @@ impl Processor for Square {
         if let Some(source) = self.fm_source.as_mut() {
             source.prepare(sample_rate, max_frames);
         }
+    }
+
+    fn takes_input(&self) -> bool {
+        false
     }
 
     fn set_param(&mut self, name: &str, value: f32) {
@@ -597,6 +613,10 @@ impl Processor for Triangle {
         if let Some(source) = self.fm_source.as_mut() {
             source.prepare(sample_rate, max_frames);
         }
+    }
+
+    fn takes_input(&self) -> bool {
+        false
     }
 
     fn set_param(&mut self, name: &str, value: f32) {
@@ -843,6 +863,10 @@ impl Processor for Pluck {
         }
     }
 
+    fn takes_input(&self) -> bool {
+        false
+    }
+
     fn set_param(&mut self, name: &str, value: f32) {
         match name {
             "freq" | "frequency" => {
@@ -915,6 +939,10 @@ impl Processor for Noise {
                 output[base + ch] = wet;
             }
         }
+    }
+
+    fn takes_input(&self) -> bool {
+        false
     }
 
     fn set_param(&mut self, _name: &str, _value: f32) {}
@@ -995,6 +1023,10 @@ impl Processor for PinkNoise {
         }
     }
 
+    fn takes_input(&self) -> bool {
+        false
+    }
+
     fn set_param(&mut self, _name: &str, _value: f32) {}
 
     fn reset(&mut self) {
@@ -1072,6 +1104,10 @@ impl Processor for Wavetable {
                 output[base + ch] = wet;
             }
         }
+    }
+
+    fn takes_input(&self) -> bool {
+        false
     }
 
     fn set_param(&mut self, name: &str, value: f32) {
@@ -1410,6 +1446,10 @@ impl Processor for WavetableMorph {
         if let Some(source) = self.morph_source.as_mut() {
             source.prepare(sample_rate, max_frames);
         }
+    }
+
+    fn takes_input(&self) -> bool {
+        false
     }
 
     fn set_param(&mut self, name: &str, value: f32) {
@@ -2012,6 +2052,10 @@ impl Processor for SuperSaw {
         if let Some(source) = self.fm_source.as_mut() {
             source.prepare(sample_rate, max_frames);
         }
+    }
+
+    fn takes_input(&self) -> bool {
+        false
     }
 
     fn set_param(&mut self, name: &str, value: f32) {
@@ -2684,6 +2728,10 @@ impl Processor for NotePitchTracker {
 
     fn prepare(&mut self, sample_rate: f64, max_frames: usize) {
         self.inner.prepare(sample_rate, max_frames);
+    }
+
+    fn takes_input(&self) -> bool {
+        self.inner.takes_input()
     }
 
     fn set_param(&mut self, name: &str, value: f32) {

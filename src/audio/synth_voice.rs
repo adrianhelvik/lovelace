@@ -515,6 +515,9 @@ pub struct SynthVoicePool {
     /// Where expressions the voices stop using go, so the audio thread does
     /// not free them. A pool outside a graph has none and drops them.
     outbox: Vec<NoteExpression>,
+    /// Expressions that found the outbox full and were kept forever. The
+    /// next hand-back counts them in the ring's lost count.
+    outbox_lost: usize,
 }
 
 /// A note event waiting for its frame in the next block.
@@ -573,6 +576,7 @@ impl SynthVoicePool {
             events: Vec::new(),
             sounded: false,
             outbox: Vec::with_capacity(2 * max_voices + 64),
+            outbox_lost: 0,
         })
     }
 
@@ -772,8 +776,10 @@ impl SynthVoicePool {
                 self.outbox.push(expression);
             } else {
                 // More live notes arrived between two blocks than there is
-                // room for. Keep the memory rather than free it here.
+                // room for. Keep the memory rather than free it here, and
+                // count it.
                 std::mem::forget(expression);
+                self.outbox_lost += 1;
             }
         }
     }
@@ -783,6 +789,7 @@ impl SynthVoicePool {
         for expression in self.outbox.drain(..) {
             retirer.retire_expression(expression);
         }
+        retirer.count_lost(std::mem::take(&mut self.outbox_lost));
     }
 
     /// Start note `note` now, before the next block. Live notes start this
@@ -951,6 +958,10 @@ impl Processor for VoicePoolNode {
 
     fn lanes(&self) -> usize {
         2
+    }
+
+    fn takes_input(&self) -> bool {
+        false
     }
 
     fn set_param(&mut self, _name: &str, _value: f32) {}

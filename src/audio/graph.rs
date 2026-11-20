@@ -115,6 +115,13 @@ pub trait Processor: Send {
         false
     }
 
+    /// Whether the processor reads its input. A source, such as an
+    /// oscillator, makes its own sound, so an arrow into it would connect a
+    /// signal that is never heard. Default: `true`.
+    fn takes_input(&self) -> bool {
+        true
+    }
+
     /// Whether this processor reads the note's amp envelope through
     /// `set_param("env_mod")`. A synth voice whose chain has one pushes the
     /// envelope every 16 samples instead of once per block. Default: `false`.
@@ -638,6 +645,10 @@ impl Processor for InjectableNode {
         if len < output.len() {
             output[len..].fill(0.0);
         }
+    }
+
+    fn takes_input(&self) -> bool {
+        false
     }
 
     fn set_param(&mut self, _name: &str, _value: f32) {}
@@ -1185,40 +1196,74 @@ impl SignalGraph {
         chain
     }
 
-    /// Clone processors from a chain of node IDs.
-    /// Returns None if any processor in the chain doesn't support cloning.
+    /// Clone processors from a chain of node IDs, from source to sink.
+    /// Returns `None` if any processor in the chain, or in a chain that
+    /// modulates one of them, cannot be cloned. The caller then plays the
+    /// graph's own nodes instead, which keeps every stage.
     ///
-    /// When a node has multiple inputs, the last input is the audio chain
-    /// (from Arrow operator) and earlier inputs are modulation side-chains
-    /// (from lpf_mod, etc.). Modulation sources are cloned and embedded
-    /// into the processor via `set_mod_source()` so they survive outside
-    /// the signal graph (e.g., in a polyphonic voice pool).
+    /// When a node has several inputs, the last is its audio (the one
+    /// [`SignalGraph::extract_chain`] follows) and the earlier ones are
+    /// modulation sources. Each modulation source is embedded into the
+    /// cloned processor with `set_mod_source()`, together with the whole
+    /// chain that feeds it, so a voice hears the same modulation as the
+    /// graph.
     #[must_use = "None means a processor in the chain cannot be cloned; ignoring it produces a silent voice pool"]
     pub fn clone_chain_processors(&self, chain: &[NodeId]) -> Option<Vec<Box<dyn Processor>>> {
         let mut processors = Vec::with_capacity(chain.len());
         for &id in chain {
-            if let Some(node) = self.nodes.get(&id) {
-                let mut cloned = node.processor.clone_processor()?;
-
-                // Embed modulation side-chain inputs.
-                // The last input is audio (followed by extract_chain);
-                // earlier inputs are modulation sources.
-                if node.inputs.len() > 1 {
-                    for &mod_input_id in &node.inputs[..node.inputs.len() - 1] {
-                        if let Some(mod_node) = self.nodes.get(&mod_input_id) {
-                            if let Some(mod_proc) = mod_node.processor.clone_processor() {
-                                cloned.set_mod_source(mod_proc);
-                            }
-                        }
-                    }
+            let node = self.nodes.get(&id)?;
+            let mut cloned = node.processor.clone_processor()?;
+            if node.inputs.len() > 1 {
+                for &mod_input_id in &node.inputs[..node.inputs.len() - 1] {
+                    cloned.set_mod_source(self.clone_source(mod_input_id)?);
                 }
-
-                processors.push(cloned);
-            } else {
-                return None;
             }
+            processors.push(cloned);
         }
         Some(processors)
+    }
+
+    /// A copy of the signal `id` carries, with every stage that feeds it, as
+    /// one processor.
+    fn clone_source(&self, id: NodeId) -> Option<Box<dyn Processor>> {
+        let chain = self.extract_chain(id);
+        let mut processors = self.clone_chain_processors(&chain)?;
+        if processors.len() == 1 {
+            processors.pop()
+        } else {
+            Some(Box::new(SeriesChain::new(processors)))
+        }
+    }
+
+    /// Every node whose output reaches `id`, through any input, with `id`.
+    pub fn upstream_of(&self, id: NodeId) -> HashSet<NodeId> {
+        let mut reached = HashSet::new();
+        let mut stack = vec![id];
+        while let Some(at) = stack.pop() {
+            if reached.insert(at) {
+                if let Some(node) = self.nodes.get(&at) {
+                    stack.extend(node.inputs.iter().copied());
+                }
+            }
+        }
+        reached
+    }
+
+    /// The nodes [`SignalGraph::clone_chain_processors`] copies for `chain`:
+    /// the chain and every chain that modulates one of its stages.
+    pub fn nodes_cloned_for(&self, chain: &[NodeId]) -> HashSet<NodeId> {
+        let mut cloned = HashSet::new();
+        for &id in chain {
+            cloned.insert(id);
+            if let Some(node) = self.nodes.get(&id) {
+                if node.inputs.len() > 1 {
+                    for &mod_input_id in &node.inputs[..node.inputs.len() - 1] {
+                        cloned.extend(self.nodes_cloned_for(&self.extract_chain(mod_input_id)));
+                    }
+                }
+            }
+        }
+        cloned
     }
 
     /// Create a new mixing bus.
@@ -1602,6 +1647,90 @@ impl SignalGraph {
     }
 }
 
+/// Processors run one after another as one processor. A modulation source
+/// that is a chain of stages is embedded in a voice this way.
+pub struct SeriesChain {
+    processors: Vec<Box<dyn Processor>>,
+    /// Two buffers the stages write in turn. `prepare` sizes them.
+    scratch: [Vec<f32>; 2],
+}
+
+impl SeriesChain {
+    pub fn new(processors: Vec<Box<dyn Processor>>) -> Self {
+        Self { processors, scratch: [Vec::new(), Vec::new()] }
+    }
+}
+
+impl Processor for SeriesChain {
+    fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
+        let len = output.len();
+        for buffer in &mut self.scratch {
+            if buffer.len() < len {
+                buffer.resize(len, 0.0);
+            }
+        }
+        let [first, second] = &mut self.scratch;
+        let mut current: &mut [f32] = &mut first[..len];
+        let mut other: &mut [f32] = &mut second[..len];
+        for (i, processor) in self.processors.iter_mut().enumerate() {
+            if i == 0 {
+                processor.process(ctx, inputs, current);
+            } else {
+                processor.process(ctx, &[&*current], other);
+                std::mem::swap(&mut current, &mut other);
+            }
+        }
+        if self.processors.is_empty() {
+            let input = inputs.last().copied().unwrap_or(&[]);
+            let n = input.len().min(len);
+            output[..n].copy_from_slice(&input[..n]);
+            output[n..].fill(0.0);
+        } else {
+            output.copy_from_slice(current);
+        }
+    }
+
+    fn set_param(&mut self, name: &str, value: f32) {
+        for processor in &mut self.processors {
+            processor.set_param(name, value);
+        }
+    }
+
+    fn reset(&mut self) {
+        for processor in &mut self.processors {
+            processor.reset();
+        }
+    }
+
+    fn prepare(&mut self, sample_rate: f64, max_frames: usize) {
+        for buffer in &mut self.scratch {
+            if buffer.len() < 2 * max_frames {
+                buffer.resize(2 * max_frames, 0.0);
+            }
+        }
+        for processor in &mut self.processors {
+            processor.prepare(sample_rate, max_frames);
+        }
+    }
+
+    fn holds_sound(&self) -> bool {
+        self.processors.iter().any(|p| p.holds_sound())
+    }
+
+    fn takes_input(&self) -> bool {
+        self.processors.first().is_none_or(|p| p.takes_input())
+    }
+
+    fn debug_name(&self) -> &'static str {
+        "SeriesChain"
+    }
+
+    fn clone_processor(&self) -> Option<Box<dyn Processor>> {
+        let processors = self.processors.iter().map(|p| p.clone_processor()).collect::<Option<Vec<_>>>()?;
+        Some(Box::new(SeriesChain::new(processors)))
+    }
+}
+
 /// A pass-through processor for testing.
 pub struct PassThrough;
 
@@ -1641,6 +1770,10 @@ impl Constant {
 impl Processor for Constant {
     fn process(&mut self, _ctx: &ProcessContext, _inputs: &[&[f32]], output: &mut [f32]) {
         output.fill(self.value);
+    }
+
+    fn takes_input(&self) -> bool {
+        false
     }
 
     fn set_param(&mut self, name: &str, value: f32) {

@@ -782,6 +782,18 @@ fn named_chains_inside_arithmetic_and_call_arguments_keep_every_stage() {
 }
 
 #[test]
+fn velocity_after_the_adsr_inside_a_block_or_a_conditional_is_a_compile_error() {
+    for body in [
+        "out = { saw(@pitch) -> adsr(0.001, 0.01, 1, 0.01) -> lpf(500 + @velocity * 4000) }",
+        "out = if true { saw(@pitch) -> adsr(0.001, 0.01, 1, 0.01) -> lpf(500 + @velocity * 4000) } else { saw(@pitch) }",
+        "node fx = { adsr(0.001, 0.01, 1, 0.01) -> lpf(500 + @velocity * 4000) }\nout = saw(@pitch) -> fx",
+    ] {
+        let message = render_error(&graph_song(body, "C4:4"));
+        assert!(message.contains("@velocity"), "`{body}` must be rejected for @velocity: {message}");
+    }
+}
+
+#[test]
 fn velocity_applied_to_the_summed_part_through_arithmetic_is_a_compile_error() {
     let message = render_error(&song(
         "(saw(@pitch) -> adsr(0.01, 0.1, 1, 0.1)) * (0.5 + @velocity * 0.5)",

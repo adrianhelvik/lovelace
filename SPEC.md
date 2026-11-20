@@ -1036,7 +1036,21 @@ and inside the arguments of a call, as in `lpf_mod(600, sine(3hz) -> fx,
 
 Arithmetic on a chain continues it for the per-note rule: in
 `(saw(@pitch) -> adsr(...)) * (0.5 + @velocity * 0.5)` the multiplication
-comes after the `adsr`, so its use of `@velocity` is a compile error.
+comes after the `adsr`, so its use of `@velocity` is a compile error. The
+check also sees through a block and a conditional to the chain they yield.
+
+An arrow into any chain connects to the chain's first stage, however the
+chain was made: written inline, held in a binding, returned by a function or
+a block, or read from an array or an object. With `fn tone() { lpf(80) ->
+amp(0.5) }`, the chain `saw(@pitch) -> tone() -> adsr(...)` plays the `lpf`.
+A chain can be used once. An arrow into a chain that already has an input,
+or into a stage that makes its own sound, such as an oscillator, fails to
+build with an error that says so. So does a chain whose stages the engine
+cannot copy whole for each note, a track, a bus or the master. A build never
+plays part of a chain.
+
+A modulation source can be a chain: in `lpf_mod(600, sine(3hz) -> amp(0.5),
+400)` each voice runs the whole chain to move its filter.
 
 A binding that is also read as a value, for example as an argument of another
 call, keeps one instance. It can be a stage once. Using it as a stage more

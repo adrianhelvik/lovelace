@@ -272,6 +272,10 @@ impl Processor for Adsr {
         }
     }
 
+    fn takes_input(&self) -> bool {
+        false
+    }
+
     fn set_param(&mut self, name: &str, value: f32) {
         match name {
             "attack" | "a" => self.attack = (value as f64).max(0.001),
@@ -441,6 +445,10 @@ impl Processor for Ar {
         }
     }
 
+    fn takes_input(&self) -> bool {
+        false
+    }
+
     fn set_param(&mut self, name: &str, value: f32) {
         match name {
             "attack" | "a" => self.attack = (value as f64).max(0.001),
@@ -569,6 +577,10 @@ impl Processor for Lfo {
         }
     }
 
+    fn takes_input(&self) -> bool {
+        false
+    }
+
     fn set_param(&mut self, name: &str, value: f32) {
         match name {
             "freq" | "frequency" | "rate" => {
@@ -682,6 +694,10 @@ impl Processor for LineEnvelope {
                 output[base + ch] = wet;
             }
         }
+    }
+
+    fn takes_input(&self) -> bool {
+        false
     }
 
     fn set_param(&mut self, _name: &str, _value: f32) {}
@@ -849,6 +865,10 @@ impl Processor for CurveEnvelope {
                 output[base + ch] = wet;
             }
         }
+    }
+
+    fn takes_input(&self) -> bool {
+        false
     }
 
     fn set_param(&mut self, _name: &str, _value: f32) {}

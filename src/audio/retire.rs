@@ -189,6 +189,14 @@ impl Retirer {
         overflow.reserve(items);
     }
 
+    /// Count `items` that were kept forever before they reached the ring,
+    /// so [`RetireCollector::lost`] reports them.
+    pub fn count_lost(&mut self, items: usize) {
+        if items > 0 {
+            self.ring.lost.fetch_add(items, Ordering::Relaxed);
+        }
+    }
+
     /// A collector for this ring, to send to another thread.
     pub fn collector(&self) -> RetireCollector {
         RetireCollector { ring: Arc::clone(&self.ring) }
@@ -237,8 +245,10 @@ impl RetireCollector {
         ring.tail.load(Ordering::Acquire).wrapping_sub(ring.head.load(Ordering::Acquire))
     }
 
-    /// How many items found the ring full because no room was reserved for
-    /// them. They are freed when the ring is dropped.
+    /// How many items found no room: in the ring, because none was reserved
+    /// for them, or before it, in a voice's set-aside buffer. Those that the
+    /// ring's spare store holds are freed when the ring is dropped. The rest
+    /// are kept forever.
     pub fn lost(&self) -> usize {
         self.ring.lost.load(Ordering::Relaxed)
     }

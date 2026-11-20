@@ -574,3 +574,24 @@ fn a_replaced_voice_pool_does_not_keep_its_engine_alive() {
     drop(engine);
     assert_eq!(std::sync::Arc::strong_count(&points), 1, "dropping the engine must free the replaced pool and its expression");
 }
+
+#[test]
+fn expressions_a_full_set_aside_buffer_cannot_take_are_counted_as_lost() {
+    use lovelace::audio::voice::VoiceId;
+    let (mut engine, _) = sine_engine_with(1);
+    let node = engine.tracks[0].voice_node.expect("a voice pool");
+    // 300 live notes between two blocks, straight on the pool: more than its
+    // set-aside buffer holds.
+    for _ in 0..300 {
+        let processor = &mut engine.graph.get_node_mut(node).unwrap().processor;
+        processor.start_note(VoiceId::new(), 69, 1.0, 0.0, None, expression_with_points());
+    }
+    let mut block = vec![0.0f32; 512];
+    engine.process(&mut block);
+    let collected = engine.collect_retired();
+    let lost = engine.retire_collector().lost();
+    assert!(lost > 0, "the expressions kept forever must be counted, lost is {lost}");
+    // Every replaced expression is either handed back or counted. The last
+    // one is still in the voice.
+    assert_eq!(collected + lost, 299, "{collected} handed back and {lost} counted lost, of 299 replaced");
+}

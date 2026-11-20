@@ -592,6 +592,8 @@ pub struct VoiceManager {
     /// Expressions the voices stopped using, waiting for
     /// [`VoiceManager::hand_back`].
     outbox: Vec<NoteExpression>,
+    /// Expressions that found the outbox full and were kept forever.
+    outbox_lost: usize,
 }
 
 /// The start of a block of sound from notes that lost their voice, for one
@@ -645,6 +647,7 @@ impl VoiceManager {
                 .map(|_| Fragment { track: None, samples: vec![0.0; block_size], len: 0 })
                 .collect(),
             outbox: Vec::with_capacity(2 * max_voices + 64),
+            outbox_lost: 0,
         }
     }
 
@@ -661,6 +664,7 @@ impl VoiceManager {
         for expression in self.outbox.drain(..) {
             retirer.retire_expression(expression);
         }
+        retirer.count_lost(std::mem::take(&mut self.outbox_lost));
     }
 
     /// How many distinct tracks `collect_active_tracks` can report: one per
@@ -832,8 +836,9 @@ impl VoiceManager {
                     self.outbox.push(previous);
                 } else {
                     // No room was made for it. Keep the memory rather than
-                    // free it on the audio thread.
+                    // free it on the audio thread, and count it.
                     std::mem::forget(previous);
+                    self.outbox_lost += 1;
                 }
             }
             self.voices[idx].pitch_bend(self.pitch_bend_semitones);

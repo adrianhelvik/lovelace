@@ -178,6 +178,10 @@ impl Processor for Sampler {
         }
     }
 
+    fn takes_input(&self) -> bool {
+        false
+    }
+
     fn set_param(&mut self, name: &str, value: f32) {
         match name {
             "trigger" => {
@@ -240,6 +244,10 @@ impl OneShotSampler {
 impl Processor for OneShotSampler {
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
         self.sampler.process(ctx, inputs, output);
+    }
+
+    fn takes_input(&self) -> bool {
+        false
     }
 
     fn set_param(&mut self, name: &str, value: f32) {

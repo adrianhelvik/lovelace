@@ -101,6 +101,7 @@ impl Processor for TimelineParamProcessor {
 
     fn prepare(&mut self, sample_rate: f64, max_frames: usize) { self.inner.prepare(sample_rate, max_frames); }
     fn holds_sound(&self) -> bool { self.inner.holds_sound() }
+    fn takes_input(&self) -> bool { self.inner.takes_input() }
     fn set_param(&mut self, name: &str, value: f32) { self.inner.set_param(name, value); }
     fn latency(&self, sample_rate: f64) -> usize { self.inner.latency(sample_rate) }
     fn reset(&mut self) { self.inner.reset(); }
@@ -217,6 +218,10 @@ impl Processor for ModulatedProcessor {
 
     fn holds_sound(&self) -> bool {
         self.inner.holds_sound()
+    }
+
+    fn takes_input(&self) -> bool {
+        self.inner.takes_input()
     }
 
     fn set_param(&mut self, name: &str, value: f32) {
@@ -357,6 +362,10 @@ impl Processor for GraphParamModulator {
 
     fn holds_sound(&self) -> bool {
         self.inner.holds_sound()
+    }
+
+    fn takes_input(&self) -> bool {
+        self.inner.takes_input()
     }
 
     fn set_param(&mut self, name: &str, value: f32) {
@@ -525,6 +534,10 @@ impl Processor for Lfo {
                 output[base + ch] = wet;
             }
         }
+    }
+
+    fn takes_input(&self) -> bool {
+        false
     }
 
     fn set_param(&mut self, name: &str, value: f32) {
@@ -727,6 +740,10 @@ impl Processor for Ramp {
             }
             self.elapsed_samples = self.elapsed_samples.saturating_add(1);
         }
+    }
+
+    fn takes_input(&self) -> bool {
+        false
     }
 
     fn set_param(&mut self, name: &str, value: f32) {
@@ -1066,6 +1083,10 @@ impl Processor for StepSequencer {
                 output[base + ch] = wet;
             }
         }
+    }
+
+    fn takes_input(&self) -> bool {
+        false
     }
 
     fn set_param(&mut self, name: &str, value: f32) {

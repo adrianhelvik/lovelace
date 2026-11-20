@@ -2063,6 +2063,13 @@ fn inline_chain_bindings(graph: &mut HirSignalGraph) -> Result<(), ResolveError>
     let mut inline: HashSet<DefId> = HashSet::new();
     for (id, uses) in &stage_uses {
         let (name, value) = &bindings[id];
+        // A binding whose expression declares locals, such as a block with
+        // `let`, keeps its one instance: its locals are only right where the
+        // binding itself is evaluated. The engine connects an arrow into its
+        // chain's first stage, and a second use as a stage fails to build.
+        if declares_locals(value) {
+            continue;
+        }
         if !value_uses.defs.contains(id) {
             inline.insert(*id);
             continue;
@@ -2212,6 +2219,22 @@ fn map_children(
     Ok(HirNode { node, span, ty })
 }
 
+/// Whether `expr` declares locals anywhere: a block with statements, a
+/// lambda, a loop or a match.
+fn declares_locals(expr: &HirNode<HirExpr>) -> bool {
+    let mut found = false;
+    fn walk(expr: HirNode<HirExpr>, found: &mut bool) -> HirNode<HirExpr> {
+        match &expr.node {
+            HirExpr::Block { stmts, .. } if !stmts.is_empty() => *found = true,
+            HirExpr::Lambda { .. } | HirExpr::For { .. } | HirExpr::Match { .. } => *found = true,
+            _ => {}
+        }
+        map_children(expr, &mut |child| Ok(walk(child, found))).unwrap_or_else(|_| unreachable!("the walk never fails"))
+    }
+    walk(expr.clone(), &mut found);
+    found
+}
+
 /// A copy of `expr` with every binding used as a stage of a chain left out,
 /// and those uses noted in `stage_uses` (`true` for the right side of an
 /// arrow). A chain anywhere in `expr` counts: inside arithmetic, inside the
@@ -2296,12 +2319,13 @@ fn synth_chain_stages<'a>(
     expr: &'a HirNode<HirExpr>,
     bindings: &std::collections::HashMap<DefId, &'a HirNode<HirExpr>>,
     depth: usize,
+    else_branches: bool,
     out: &mut Vec<&'a HirNode<HirExpr>>,
 ) {
     match &expr.node {
         HirExpr::Arrow { left, right } => {
-            synth_chain_stages(left, bindings, depth, out);
-            synth_chain_stages(right, bindings, depth, out);
+            synth_chain_stages(left, bindings, depth, else_branches, out);
+            synth_chain_stages(right, bindings, depth, else_branches, out);
         }
         // `signal * adsr(...)` places the envelope after the signal, the same
         // as `signal -> adsr(...)`.
@@ -2309,19 +2333,28 @@ fn synth_chain_stages<'a>(
             if is_envelope_call(&right.node) || is_envelope_call(&left.node) =>
         {
             let (signal, envelope) = if is_envelope_call(&right.node) { (left, right) } else { (right, left) };
-            synth_chain_stages(signal, bindings, depth, out);
+            synth_chain_stages(signal, bindings, depth, else_branches, out);
             out.push(envelope);
         }
         // Arithmetic on a chain continues the chain: `(saw -> adsr) * 0.5`
         // is the chain's stages and then the other operand.
         HirExpr::Binary { left, right, .. } if is_chain(&left.node, bindings) || is_chain(&right.node, bindings) => {
             let (chain, other) = if is_chain(&left.node, bindings) { (left, right) } else { (right, left) };
-            synth_chain_stages(chain, bindings, depth, out);
+            synth_chain_stages(chain, bindings, depth, else_branches, out);
             out.push(other);
         }
         HirExpr::Var(id) if depth < 16 && bindings.contains_key(id) => {
-            synth_chain_stages(bindings[id], bindings, depth + 1, out);
+            synth_chain_stages(bindings[id], bindings, depth + 1, else_branches, out);
         }
+        // A block yields its result. Its statements run first and are not
+        // stages.
+        HirExpr::Block { result: Some(result), .. } => synth_chain_stages(result, bindings, depth, else_branches, out),
+        // A conditional yields one of its branches: the else branch when
+        // `else_branches` asks for it and there is one, else the then branch.
+        HirExpr::If { then_branch, else_branch, .. } => match else_branch {
+            Some(other) if else_branches => synth_chain_stages(other, bindings, depth, else_branches, out),
+            _ => synth_chain_stages(then_branch, bindings, depth, else_branches, out),
+        },
         _ => out.push(expr),
     }
 }
@@ -2400,59 +2433,63 @@ fn check_synth_chain(
         }
     }
 
-    let mut stages = Vec::new();
-    synth_chain_stages(&graph.output, &bindings, 0, &mut stages);
-    let envelopes: Vec<usize> = stages
-        .iter()
-        .enumerate()
-        .filter(|(_, stage)| synth_stage_call(&stage.node).is_some_and(|c| AMP_ENVELOPE_CALLS.contains(&c)))
-        .map(|(i, _)| i)
-        .collect();
-    if envelopes.len() > 1 {
-        return Err(ResolveError::new(format!(
-            "Synth `{synth}` has more than one adsr stage. Keep one."
-        )));
-    }
-    if !envelopes.is_empty() && graph.nodes.iter().any(|(name, _, _)| name == "amp_env") {
-        return Err(ResolveError::new(format!(
-            "Synth `{synth}` has an adsr stage and an amp_env binding. Keep one of them."
-        )));
-    }
-
-    let (split, boundary, after) = match envelopes.first() {
-        Some(&i) => (i + 1, synth_stage_call(&stages[i].node).unwrap_or("adsr"), true),
-        None => match stages
+    // A conditional yields one of its branches, so the check runs once with
+    // every conditional taking its then branch, and once with its else branch.
+    for else_branches in [false, true] {
+        let mut stages = Vec::new();
+        synth_chain_stages(&graph.output, &bindings, 0, else_branches, &mut stages);
+        let envelopes: Vec<usize> = stages
             .iter()
-            .position(|stage| synth_stage_call(&stage.node).is_some_and(|c| SUMMED_EFFECT_CALLS.contains(&c)))
-        {
-            Some(i) => (i, synth_stage_call(&stages[i].node).unwrap_or("reverb"), false),
-            None => return Ok(()),
-        },
-    };
-
-    for stage in &stages[split..] {
-        let mut refs = HirReferences::default();
-        collect_referenced_defs(&stage.node, &mut refs);
-        let mut inputs = per_note_inputs(&refs, per_note_defs);
-        for def in &refs.defs {
-            if let Some(more) = binding_inputs.get(def) {
-                inputs.extend(more.iter().cloned());
-            }
+            .enumerate()
+            .filter(|(_, stage)| synth_stage_call(&stage.node).is_some_and(|c| AMP_ENVELOPE_CALLS.contains(&c)))
+            .map(|(i, _)| i)
+            .collect();
+        if envelopes.len() > 1 {
+            return Err(ResolveError::new(format!(
+                "Synth `{synth}` has more than one adsr stage. Keep one."
+            )));
         }
-        if let Some(input) = inputs.iter().next() {
-            let name = synth_stage_call(&stage.node).unwrap_or("this stage");
-            let message = if after {
-                format!(
-                    "In synth `{synth}`, the stages after `{boundary}` process all notes together, \
-                     so `{name}` cannot use @{input}. Move `{name}` before `{boundary}`."
-                )
-            } else {
-                format!(
-                    "In synth `{synth}`, the stages from `{boundary}` on process all notes together, \
-                     so `{name}` cannot use @{input}. Move `{name}` before `{boundary}`."
-                )
-            };
-            return Err(ResolveError::new(message).with_span(stage.span));
+        if !envelopes.is_empty() && graph.nodes.iter().any(|(name, _, _)| name == "amp_env") {
+            return Err(ResolveError::new(format!(
+                "Synth `{synth}` has an adsr stage and an amp_env binding. Keep one of them."
+            )));
+        }
+
+        let (split, boundary, after) = match envelopes.first() {
+            Some(&i) => (i + 1, synth_stage_call(&stages[i].node).unwrap_or("adsr"), true),
+            None => match stages
+                .iter()
+                .position(|stage| synth_stage_call(&stage.node).is_some_and(|c| SUMMED_EFFECT_CALLS.contains(&c)))
+            {
+                Some(i) => (i, synth_stage_call(&stages[i].node).unwrap_or("reverb"), false),
+                None => continue,
+            },
+        };
+
+        for stage in &stages[split..] {
+            let mut refs = HirReferences::default();
+            collect_referenced_defs(&stage.node, &mut refs);
+            let mut inputs = per_note_inputs(&refs, per_note_defs);
+            for def in &refs.defs {
+                if let Some(more) = binding_inputs.get(def) {
+                    inputs.extend(more.iter().cloned());
+                }
+            }
+            if let Some(input) = inputs.iter().next() {
+                let name = synth_stage_call(&stage.node).unwrap_or("this stage");
+                let message = if after {
+                    format!(
+                        "In synth `{synth}`, the stages after `{boundary}` process all notes together, \
+                         so `{name}` cannot use @{input}. Move `{name}` before `{boundary}`."
+                    )
+                } else {
+                    format!(
+                        "In synth `{synth}`, the stages from `{boundary}` on process all notes together, \
+                         so `{name}` cannot use @{input}. Move `{name}` before `{boundary}`."
+                    )
+                };
+                return Err(ResolveError::new(message).with_span(stage.span));
+            }
         }
     }
     Ok(())
