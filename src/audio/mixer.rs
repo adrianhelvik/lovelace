@@ -290,6 +290,12 @@ impl Mixer {
         self.engine.is_silent()
     }
 
+    /// Free what the mixer's engine handed back while it processed. See
+    /// [`AudioEngine::collect_retired`]. An export calls it between blocks.
+    pub fn collect_retired(&self) -> usize {
+        self.engine.collect_retired()
+    }
+
     /// Frames per [`Mixer::process`] call.
     pub fn block_frames(&self) -> usize {
         self.engine.config.block_size

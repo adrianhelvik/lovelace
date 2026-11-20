@@ -1029,7 +1029,14 @@ adsr(...)`, and the per-note rule and its check see every stage. Each use of
 filters. This holds for a binding of one stage, on either side of an arrow,
 and for a binding built from other bindings: `node low = lpf(80) -> amp(0.5)`
 and `node fx = low -> amp(0.5)` make `saw(@pitch) -> fx` the chain
-`saw(@pitch) -> lpf(80) -> amp(0.5) -> amp(0.5)`.
+`saw(@pitch) -> lpf(80) -> amp(0.5) -> amp(0.5)`. It also holds wherever the
+chain is written: inside arithmetic, as in `(saw(@pitch) -> fx) * adsr(...)`,
+and inside the arguments of a call, as in `lpf_mod(600, sine(3hz) -> fx,
+400)`.
+
+Arithmetic on a chain continues it for the per-note rule: in
+`(saw(@pitch) -> adsr(...)) * (0.5 + @velocity * 0.5)` the multiplication
+comes after the `adsr`, so its use of `@velocity` is a compile error.
 
 A binding that is also read as a value, for example as an argument of another
 call, keeps one instance. It can be a stage once. Using it as a stage more

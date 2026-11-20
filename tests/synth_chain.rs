@@ -753,6 +753,44 @@ fn chains_built_from_named_chains_keep_every_stage() {
 }
 
 #[test]
+fn named_chains_inside_arithmetic_and_call_arguments_keep_every_stage() {
+    let envelope = "adsr(0.001, 0.01, 1, 0.01)";
+    for (body, inline) in [
+        (
+            format!("node fx = lpf(80) -> amp(0.5)\nout = (saw(@pitch) -> fx) * {envelope}"),
+            format!("saw(@pitch) -> lpf(80) -> amp(0.5) -> {envelope}"),
+        ),
+        (
+            format!("node fx = lpf(80)\nout = (saw(@pitch) -> fx -> fx) * {envelope}"),
+            format!("saw(@pitch) -> lpf(80) -> lpf(80) -> {envelope}"),
+        ),
+        (
+            format!("node fx = lpf(80) -> amp(0.5)\nout = ((saw(@pitch) -> fx) * {envelope}) -> reverb(0.5)"),
+            format!("saw(@pitch) -> lpf(80) -> amp(0.5) -> {envelope} -> reverb(0.5)"),
+        ),
+        (
+            format!("node wobble = amp(0.5) -> amp(2)\nout = saw(@pitch) -> lpf_mod(600, sine(3hz) -> wobble, 400, 0.3) -> {envelope}"),
+            format!("saw(@pitch) -> lpf_mod(600, sine(3hz) -> amp(0.5) -> amp(2), 400, 0.3) -> {envelope}"),
+        ),
+    ] {
+        let named = render_to_samples(&graph_song(&body, "C4:4"), 1.0);
+        let flat = render(&inline, "C4:4", 1.0);
+        assert!(compute_rms(&flat) > 0.0005, "`{inline}` must sound");
+        let difference = largest_difference(&named, &flat);
+        assert!(difference < 1e-6, "`{body}` must sound like `{inline}`, difference {difference}");
+    }
+}
+
+#[test]
+fn velocity_applied_to_the_summed_part_through_arithmetic_is_a_compile_error() {
+    let message = render_error(&song(
+        "(saw(@pitch) -> adsr(0.01, 0.1, 1, 0.1)) * (0.5 + @velocity * 0.5)",
+        "C4:4",
+    ));
+    assert!(message.contains("@velocity"), "the error must mention @velocity: {message}");
+}
+
+#[test]
 fn an_instrument_with_a_named_chain_plays_the_same_in_two_synths() {
     let program = "instrument I() {\n\
                      node fx = lpf(80) -> amp(0.5)\n\

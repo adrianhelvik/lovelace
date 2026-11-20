@@ -589,9 +589,9 @@ pub struct VoiceManager {
     /// one track and is mixed into it this block. There are two per voice,
     /// made when the manager is made, so a steal never allocates.
     fragments: Vec<Fragment>,
-    /// Where expressions the voices stop using go, so the audio thread does
-    /// not free them. Without one they are dropped.
-    retire: Option<crate::audio::retire::RetireQueue>,
+    /// Expressions the voices stopped using, waiting for
+    /// [`VoiceManager::hand_back`].
+    outbox: Vec<NoteExpression>,
 }
 
 /// The start of a block of sound from notes that lost their voice, for one
@@ -644,13 +644,23 @@ impl VoiceManager {
             fragments: (0..2 * max_voices.max(1))
                 .map(|_| Fragment { track: None, samples: vec![0.0; block_size], len: 0 })
                 .collect(),
-            retire: None,
+            outbox: Vec::with_capacity(2 * max_voices + 64),
         }
     }
 
-    /// Use `queue` for the expressions the voices stop using.
-    pub fn set_retire_queue(&mut self, queue: crate::audio::retire::RetireQueue) {
-        self.retire = Some(queue);
+    /// Make room to set aside `events` expressions in one block.
+    pub fn reserve_outbox(&mut self, events: usize) {
+        let needed = events + self.voices.len() + 64;
+        if self.outbox.capacity() < needed {
+            self.outbox.reserve(needed - self.outbox.len());
+        }
+    }
+
+    /// Hand the expressions the voices stopped using to `retirer`.
+    pub fn hand_back(&mut self, retirer: &mut crate::audio::retire::Retirer) {
+        for expression in self.outbox.drain(..) {
+            retirer.retire_expression(expression);
+        }
     }
 
     /// How many distinct tracks `collect_active_tracks` can report: one per
@@ -817,9 +827,14 @@ impl VoiceManager {
     ) {
         if let Some(&idx) = self.voice_index.get(&voice_id) {
             let previous = std::mem::take(&mut self.voices[idx].note_expression);
-            match &self.retire {
-                Some(queue) => queue.retire_expression(previous),
-                None => drop(previous),
+            if previous.holds_memory() {
+                if self.outbox.len() < self.outbox.capacity() {
+                    self.outbox.push(previous);
+                } else {
+                    // No room was made for it. Keep the memory rather than
+                    // free it on the audio thread.
+                    std::mem::forget(previous);
+                }
             }
             self.voices[idx].pitch_bend(self.pitch_bend_semitones);
             self.voices[idx].note_on_expressive(pitch, velocity, expression);

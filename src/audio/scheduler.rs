@@ -7,7 +7,7 @@ use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
 
 use super::drum::DrumModel;
-use super::retire::RetireQueue;
+use super::retire::Retirer;
 use super::voice::{VoiceId, Waveform};
 
 /// Easing used by a note-local expression range. Values are intentionally
@@ -341,9 +341,12 @@ pub struct Scheduler {
     /// The buffer an engine block's events are drained into. Scheduling
     /// reserves room for `most_per_drain` events, so draining never grows it.
     drained: Vec<ScheduledEvent>,
-    /// Where an event that is dropped while draining goes, so the audio
-    /// thread does not free its memory.
-    retire: Option<RetireQueue>,
+    /// Expressions of events dropped from the queue (late, or cleared),
+    /// waiting for [`Scheduler::hand_back`]. Scheduling reserves room for
+    /// every pending event with an expression, so dropping never grows it.
+    outbox: Vec<NoteExpression>,
+    /// Pending events whose expression owns memory.
+    expressive_pending: usize,
 }
 
 impl Scheduler {
@@ -362,13 +365,32 @@ impl Scheduler {
             events_per_block: HashMap::new(),
             most_per_drain: 0,
             drained: Vec::new(),
-            retire: None,
+            outbox: Vec::new(),
+            expressive_pending: 0,
         }
     }
 
-    /// Hand the memory of events dropped while draining to `queue`.
-    pub fn set_retire_queue(&mut self, queue: RetireQueue) {
-        self.retire = Some(queue);
+    /// Hand the expressions of dropped events to `retirer`, to be freed off
+    /// the audio thread.
+    pub fn hand_back(&mut self, retirer: &mut Retirer) {
+        for expression in self.outbox.drain(..) {
+            retirer.retire_expression(expression);
+        }
+    }
+
+    /// Whether `event` carries an expression that owns memory.
+    fn is_expressive(event: &MusicalEvent) -> bool {
+        matches!(event, MusicalEvent::NoteOn { expression, .. } if expression.holds_memory())
+    }
+
+    /// Keep the expression of an event that leaves the queue without being
+    /// played, for [`Scheduler::hand_back`].
+    fn set_aside(&mut self, event: MusicalEvent) {
+        if let MusicalEvent::NoteOn { expression, .. } = event {
+            if expression.holds_memory() {
+                self.outbox.push(expression);
+            }
+        }
     }
 
     /// Set the frames per engine block that event counts are kept for.
@@ -428,6 +450,13 @@ impl Scheduler {
     /// Schedule an event.
     pub fn schedule(&mut self, event: ScheduledEvent) {
         self.count_event(event.time_samples);
+        if Self::is_expressive(&event.event) {
+            self.expressive_pending += 1;
+            let needed = self.outbox.len() + self.expressive_pending;
+            if self.outbox.capacity() < needed {
+                self.outbox.reserve(needed - self.outbox.len());
+            }
+        }
         self.events.push(Reverse(event));
     }
 
@@ -529,15 +558,15 @@ impl Scheduler {
             let in_range = event.time_samples >= start;
             let Some(Reverse(event)) = self.events.pop() else { break };
             self.uncount_event(event.time_samples);
+            if Self::is_expressive(&event.event) {
+                self.expressive_pending = self.expressive_pending.saturating_sub(1);
+            }
             if in_range {
                 out.push(event);
-            } else if let MusicalEvent::NoteOn { expression, .. } = event.event {
-                // The event is in the past. Its expression goes back to be
+            } else {
+                // The event is in the past. Its expression is set aside to be
                 // freed off the audio thread.
-                match &self.retire {
-                    Some(queue) => queue.retire_expression(expression),
-                    None => drop(expression),
-                }
+                self.set_aside(event.event);
             }
         }
     }
@@ -625,11 +654,12 @@ impl Scheduler {
         // The events go back to be freed off the audio thread, because a host
         // may clear the timeline from its audio callback. The buffers keep
         // their room.
-        for Reverse(event) in self.events.drain() {
-            if let (MusicalEvent::NoteOn { expression, .. }, Some(queue)) = (event.event, &self.retire) {
-                queue.retire_expression(expression);
-            }
+        let mut events = std::mem::take(&mut self.events);
+        for Reverse(event) in events.drain() {
+            self.set_aside(event.event);
         }
+        self.events = events;
+        self.expressive_pending = 0;
         self.events_per_block.clear();
         self.most_per_drain = 0;
     }

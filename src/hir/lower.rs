@@ -2092,46 +2092,172 @@ fn inline_chain_bindings(graph: &mut HirSignalGraph) -> Result<(), ResolveError>
     Ok(())
 }
 
-/// A copy of `expr` with every binding used as a stage of its chain left
-/// out, and those uses noted in `stage_uses` (`true` for the right side of
-/// an arrow).
+/// `expr` with `f` applied to each of its direct child expressions.
+///
+/// The match is exhaustive, with no `_` arm, so a new `HirExpr` variant is a
+/// compile error here until it is handled, and no kind of expression is
+/// skipped by the walks built on it.
+fn map_children(
+    expr: HirNode<HirExpr>,
+    f: &mut dyn FnMut(HirNode<HirExpr>) -> Result<HirNode<HirExpr>, ResolveError>,
+) -> Result<HirNode<HirExpr>, ResolveError> {
+    let HirNode { node, span, ty } = expr;
+    let boxed = |child: Box<HirNode<HirExpr>>, f: &mut dyn FnMut(HirNode<HirExpr>) -> Result<HirNode<HirExpr>, ResolveError>| {
+        f(*child).map(Box::new)
+    };
+    let node = match node {
+        leaf @ (HirExpr::Int(_)
+        | HirExpr::Float(_)
+        | HirExpr::Bool(_)
+        | HirExpr::None
+        | HirExpr::String(_)
+        | HirExpr::Pitch { .. }
+        | HirExpr::Frequency(_)
+        | HirExpr::Duration(_)
+        | HirExpr::Decibel(_)
+        | HirExpr::Ratio { .. }
+        | HirExpr::Time { .. }
+        | HirExpr::Key { .. }
+        | HirExpr::Var(_)
+        | HirExpr::CtxRef(_)
+        | HirExpr::ModRef(_)
+        | HirExpr::Break
+        | HirExpr::Continue
+        | HirExpr::Error) => leaf,
+        HirExpr::Array(items) => HirExpr::Array(items.into_iter().map(&mut *f).collect::<Result<_, _>>()?),
+        HirExpr::Tuple(items) => HirExpr::Tuple(items.into_iter().map(&mut *f).collect::<Result<_, _>>()?),
+        HirExpr::Object(fields) => HirExpr::Object(
+            fields.into_iter().map(|(name, value)| Ok((name, f(value)?))).collect::<Result<_, ResolveError>>()?,
+        ),
+        HirExpr::Binary { op, left, right } => HirExpr::Binary { op, left: boxed(left, f)?, right: boxed(right, f)? },
+        HirExpr::Unary { op, operand } => HirExpr::Unary { op, operand: boxed(operand, f)? },
+        HirExpr::Cast { expr, ty } => HirExpr::Cast { expr: boxed(expr, f)?, ty },
+        HirExpr::Call { callee, args } => HirExpr::Call {
+            callee: boxed(callee, f)?,
+            args: args
+                .into_iter()
+                .map(|arg| Ok(HirArg { name: arg.name, value: f(arg.value)? }))
+                .collect::<Result<_, ResolveError>>()?,
+        },
+        HirExpr::Member { object, field } => HirExpr::Member { object: boxed(object, f)?, field },
+        HirExpr::Index { object, index } => HirExpr::Index { object: boxed(object, f)?, index: boxed(index, f)? },
+        HirExpr::If { condition, then_branch, else_branch } => HirExpr::If {
+            condition: boxed(condition, f)?,
+            then_branch: boxed(then_branch, f)?,
+            else_branch: else_branch.map(|e| boxed(e, f)).transpose()?,
+        },
+        HirExpr::Match { scrutinee, arms } => HirExpr::Match {
+            scrutinee: boxed(scrutinee, f)?,
+            arms: arms
+                .into_iter()
+                .map(|arm| {
+                    Ok(HirMatchArm {
+                        pattern: arm.pattern,
+                        guard: arm.guard.map(&mut *f).transpose()?,
+                        body: f(arm.body)?,
+                    })
+                })
+                .collect::<Result<_, ResolveError>>()?,
+        },
+        HirExpr::For { binding, binding_id, iterable, body } => {
+            HirExpr::For { binding, binding_id, iterable: boxed(iterable, f)?, body: boxed(body, f)? }
+        }
+        HirExpr::While { condition, body } => HirExpr::While { condition: boxed(condition, f)?, body: boxed(body, f)? },
+        HirExpr::Return(value) => HirExpr::Return(value.map(|v| boxed(v, f)).transpose()?),
+        HirExpr::Lambda { params, body, captures } => HirExpr::Lambda {
+            params: params
+                .into_iter()
+                .map(|param| Ok(HirParam { default: param.default.map(&mut *f).transpose()?, ..param }))
+                .collect::<Result<_, ResolveError>>()?,
+            body: boxed(body, f)?,
+            captures,
+        },
+        HirExpr::Block { stmts, result } => HirExpr::Block {
+            stmts: stmts
+                .into_iter()
+                .map(|stmt| {
+                    Ok(match stmt {
+                        HirStmt::Let { id, name, mutable, value } => HirStmt::Let { id, name, mutable, value: f(value)? },
+                        HirStmt::Expr(value) => HirStmt::Expr(f(value)?),
+                        HirStmt::Assign { id, value } => HirStmt::Assign { id, value: f(value)? },
+                        HirStmt::IndexAssign { object_id, index, value } => {
+                            HirStmt::IndexAssign { object_id, index: f(index)?, value: f(value)? }
+                        }
+                        HirStmt::PropAssign { object_id, field, value } => {
+                            HirStmt::PropAssign { object_id, field, value: f(value)? }
+                        }
+                    })
+                })
+                .collect::<Result<_, ResolveError>>()?,
+            result: result.map(|r| boxed(r, f)).transpose()?,
+        },
+        HirExpr::Line { points } => HirExpr::Line {
+            points: points.into_iter().map(|(a, b)| Ok((f(a)?, f(b)?))).collect::<Result<_, ResolveError>>()?,
+        },
+        HirExpr::Curve { easing, points } => HirExpr::Curve {
+            easing: boxed(easing, f)?,
+            points: points.into_iter().map(|(a, b)| Ok((f(a)?, f(b)?))).collect::<Result<_, ResolveError>>()?,
+        },
+        HirExpr::Range { start, end, inclusive } => HirExpr::Range { start: boxed(start, f)?, end: boxed(end, f)?, inclusive },
+        HirExpr::Arrow { left, right } => HirExpr::Arrow { left: boxed(left, f)?, right: boxed(right, f)? },
+        HirExpr::Pipe { value, transform } => HirExpr::Pipe { value: boxed(value, f)?, transform: boxed(transform, f)? },
+        HirExpr::Parallel { left, right } => HirExpr::Parallel { left: boxed(left, f)?, right: boxed(right, f)? },
+        HirExpr::Sequence { left, right } => HirExpr::Sequence { left: boxed(left, f)?, right: boxed(right, f)? },
+        HirExpr::At { expr, time } => HirExpr::At { expr: boxed(expr, f)?, time: boxed(time, f)? },
+        HirExpr::WithDuration { expr, duration } => {
+            HirExpr::WithDuration { expr: boxed(expr, f)?, duration: boxed(duration, f)? }
+        }
+        HirExpr::FreqQualified { value, freq } => HirExpr::FreqQualified { value: boxed(value, f)?, freq: boxed(freq, f)? },
+    };
+    Ok(HirNode { node, span, ty })
+}
+
+/// A copy of `expr` with every binding used as a stage of a chain left out,
+/// and those uses noted in `stage_uses` (`true` for the right side of an
+/// arrow). A chain anywhere in `expr` counts: inside arithmetic, inside the
+/// arguments of a call, inside another chain.
 fn strip_stage_uses(
     expr: &HirNode<HirExpr>,
     bindings: &std::collections::HashMap<DefId, (String, HirNode<HirExpr>)>,
     stage_uses: &mut std::collections::HashMap<DefId, Vec<bool>>,
 ) -> HirNode<HirExpr> {
-    let HirExpr::Arrow { left, right } = &expr.node else {
-        return expr.clone();
-    };
-    let mut side = |operand: &HirNode<HirExpr>, on_right: bool| match &operand.node {
-        HirExpr::Var(id) if bindings.contains_key(id) => {
-            stage_uses.entry(*id).or_default().push(on_right);
-            HirNode::untyped(HirExpr::None, operand.span)
+    fn walk(
+        expr: HirNode<HirExpr>,
+        bindings: &std::collections::HashMap<DefId, (String, HirNode<HirExpr>)>,
+        stage_uses: &mut std::collections::HashMap<DefId, Vec<bool>>,
+    ) -> HirNode<HirExpr> {
+        if let HirExpr::Arrow { .. } = expr.node {
+            let HirNode { node: HirExpr::Arrow { left, right }, span, ty } = expr else { unreachable!() };
+            let mut side = |operand: HirNode<HirExpr>, on_right: bool| match &operand.node {
+                HirExpr::Var(id) if bindings.contains_key(id) => {
+                    stage_uses.entry(*id).or_default().push(on_right);
+                    HirNode::untyped(HirExpr::None, operand.span)
+                }
+                _ => walk(operand, bindings, stage_uses),
+            };
+            let left = side(*left, false);
+            let right = side(*right, true);
+            return HirNode { node: HirExpr::Arrow { left: Box::new(left), right: Box::new(right) }, span, ty };
         }
-        _ => strip_stage_uses(operand, bindings, stage_uses),
-    };
-    let left = side(left, false);
-    let right = side(right, true);
-    HirNode {
-        node: HirExpr::Arrow { left: Box::new(left), right: Box::new(right) },
-        span: expr.span,
-        ty: expr.ty.clone(),
+        map_children(expr, &mut |child| Ok(walk(child, bindings, stage_uses)))
+            .unwrap_or_else(|_| unreachable!("the walk never fails"))
     }
+    walk(expr.clone(), bindings, stage_uses)
 }
 
 /// `expr` with each stage use of a binding in `inline` replaced by a copy
-/// of the binding's own chain. `path` holds the bindings being copied, to
-/// catch one that uses itself.
+/// of the binding's own expression, wherever the chain is in `expr`. `path`
+/// holds the bindings being copied, to catch one that uses itself.
 fn inline_stages(
     expr: HirNode<HirExpr>,
     bindings: &std::collections::HashMap<DefId, (String, HirNode<HirExpr>)>,
     inline: &std::collections::HashSet<DefId>,
     path: &mut Vec<DefId>,
 ) -> Result<HirNode<HirExpr>, ResolveError> {
-    let HirNode { node, span, ty } = expr;
-    let HirExpr::Arrow { left, right } = node else {
-        return Ok(HirNode { node, span, ty });
-    };
+    if !matches!(expr.node, HirExpr::Arrow { .. }) {
+        return map_children(expr, &mut |child| inline_stages(child, bindings, inline, path));
+    }
+    let HirNode { node: HirExpr::Arrow { left, right }, span, ty } = expr else { unreachable!() };
     let side = |operand: HirNode<HirExpr>, path: &mut Vec<DefId>| -> Result<HirNode<HirExpr>, ResolveError> {
         match &operand.node {
             HirExpr::Var(id) if inline.contains(id) => {
@@ -2186,10 +2312,28 @@ fn synth_chain_stages<'a>(
             synth_chain_stages(signal, bindings, depth, out);
             out.push(envelope);
         }
+        // Arithmetic on a chain continues the chain: `(saw -> adsr) * 0.5`
+        // is the chain's stages and then the other operand.
+        HirExpr::Binary { left, right, .. } if is_chain(&left.node, bindings) || is_chain(&right.node, bindings) => {
+            let (chain, other) = if is_chain(&left.node, bindings) { (left, right) } else { (right, left) };
+            synth_chain_stages(chain, bindings, depth, out);
+            out.push(other);
+        }
         HirExpr::Var(id) if depth < 16 && bindings.contains_key(id) => {
             synth_chain_stages(bindings[id], bindings, depth + 1, out);
         }
         _ => out.push(expr),
+    }
+}
+
+/// Whether `expr` is a chain of stages: an arrow, arithmetic on a chain, or
+/// a binding.
+fn is_chain(expr: &HirExpr, bindings: &std::collections::HashMap<DefId, &HirNode<HirExpr>>) -> bool {
+    match expr {
+        HirExpr::Arrow { .. } => true,
+        HirExpr::Var(id) => bindings.contains_key(id),
+        HirExpr::Binary { left, right, .. } => is_chain(&left.node, bindings) || is_chain(&right.node, bindings),
+        _ => false,
     }
 }
 

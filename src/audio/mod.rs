@@ -301,6 +301,20 @@ struct BusInject {
     mix_right: Vec<f32>,
 }
 
+/// An audio clip taken off the timeline, waiting in the hand-back ring to be
+/// freed off the audio thread.
+pub struct RetiredClip(#[allow(dead_code)] ClipParts);
+
+// The parts are only held, so that dropping them frees their memory.
+#[allow(dead_code)]
+enum ClipParts {
+    /// A clip scheduled but not prepared yet: its sample, its strip and the
+    /// bus it goes to.
+    Scheduled(std::sync::Arc<sample::SampleData>, Option<OneshotStrip>, Option<String>),
+    /// A prepared clip with its sampler and its strip's effects.
+    Prepared(ScheduledSample),
+}
+
 /// A per-clip channel strip resolved for rendering: the track's insert chain,
 /// run in stereo, plus the track's volume and pan. Sprint 565.
 struct ClipStrip {
@@ -368,10 +382,6 @@ impl AudioEngine {
             soft_clip: true,
             quiet_frames: 0,
         };
-        // One hand-back ring takes everything the audio thread stops using.
-        let retire = engine.graph.retire_queue().clone();
-        engine.scheduler.set_retire_queue(retire.clone());
-        engine.voices.set_retire_queue(retire);
         let most_tracks = engine.voices.most_active_tracks();
         engine.active_track_ids.reserve(most_tracks);
         engine
@@ -632,6 +642,8 @@ impl AudioEngine {
             self.handle_event(event, Some(offset));
         }
         self.scheduler.return_events(events);
+        self.scheduler.hand_back(self.graph.retirer_mut());
+        self.voices.hand_back(self.graph.retirer_mut());
 
         // Fader curves set each track's level for this block.
         let seconds = self.time_samples as f64 / sample_rate;
@@ -1385,9 +1397,18 @@ impl AudioEngine {
     /// Remove prepared timeline events while retaining the configured graph,
     /// tracks, processors, and their state for immediate live rendering.
     pub fn clear_timeline(&mut self) {
+        // What the timeline lets go of goes to the hand-back ring, because a
+        // host may clear the timeline from its audio callback. The vectors
+        // keep their room.
         self.scheduler.clear();
-        self.scheduled_oneshots.clear();
-        self.oneshots.clear();
+        let retirer = self.graph.retirer_mut();
+        self.scheduler.hand_back(retirer);
+        for (sample, _, strip, bus) in self.scheduled_oneshots.drain(..) {
+            retirer.retire(retire::Retired::Clip(RetiredClip(ClipParts::Scheduled(sample, strip, bus))));
+        }
+        for clip in self.oneshots.drain(..) {
+            retirer.retire(retire::Retired::Clip(RetiredClip(ClipParts::Prepared(clip))));
+        }
         self.song_duration_samples = None;
         self.song_last_event_samples = None;
     }
@@ -1550,7 +1571,7 @@ impl AudioEngine {
         expression.duration_samples = duration_samples;
         expression.tempo_bpm = self.tempo;
 
-        self.scheduler.schedule(ScheduledEvent {
+        self.schedule_reserved(ScheduledEvent {
             time_samples: start_time,
             event: MusicalEvent::NoteOn {
                 pitch,
@@ -1566,7 +1587,7 @@ impl AudioEngine {
             },
         });
 
-        self.scheduler.schedule(ScheduledEvent {
+        self.schedule_reserved(ScheduledEvent {
             time_samples: start_time + duration_samples,
             event: MusicalEvent::NoteOff { voice: voice_id, pitch, track_id, },
         });
@@ -1577,7 +1598,7 @@ impl AudioEngine {
 
     /// Schedule `event` and give the voice pools room for it.
     pub fn schedule_event(&mut self, event: ScheduledEvent) {
-        self.scheduler.schedule(event);
+        self.schedule_reserved(event);
         self.reserve_pool_events();
     }
 
@@ -1594,16 +1615,26 @@ impl AudioEngine {
     /// a ring of fixed size, and this call empties the ring on the calling
     /// thread. A host that runs [`AudioEngine::process`] in an audio callback
     /// calls this from another thread, through a clone of
-    /// [`AudioEngine::retire_queue`], often enough that the ring never fills,
-    /// for example every 100 ms. An offline render calls it between blocks.
+    /// [`AudioEngine::retire_collector`], for example every 100 ms. The ring
+    /// grows when notes are scheduled, so it never fills, and whatever is
+    /// still in it is freed when the engine is dropped. An offline render calls it between blocks.
     pub fn collect_retired(&self) -> usize {
         self.graph.collect_retired()
     }
 
-    /// The hand-back ring, to empty from another thread with
-    /// [`retire::RetireQueue::collect`].
-    pub fn retire_queue(&self) -> retire::RetireQueue {
-        self.graph.retire_queue().clone()
+    /// A reader of the hand-back ring, to free its items from another thread
+    /// with [`retire::RetireCollector::collect`].
+    pub fn retire_collector(&self) -> retire::RetireCollector {
+        self.graph.retire_collector()
+    }
+
+    /// Schedule `event`, and reserve room in the hand-back ring for its
+    /// expression, which comes back once the note is over.
+    fn schedule_reserved(&mut self, event: ScheduledEvent) {
+        if matches!(&event.event, MusicalEvent::NoteOn { expression, .. } if expression.holds_memory()) {
+            self.graph.retirer_mut().reserve(1);
+        }
+        self.scheduler.schedule(event);
     }
 
     /// Give every voice pool's event queue room for the most events one
@@ -1619,6 +1650,7 @@ impl AudioEngine {
                 node.processor.reserve_events(needed);
             }
         }
+        self.voices.reserve_outbox(needed);
         self.pool_events_reserved = needed;
     }
 
@@ -1640,7 +1672,7 @@ impl AudioEngine {
         let voice_id = VoiceId::new();
         expression.duration_samples = duration_samples;
         expression.tempo_bpm = self.tempo;
-        self.scheduler.schedule(ScheduledEvent {
+        self.schedule_reserved(ScheduledEvent {
             time_samples: start_time,
             event: MusicalEvent::NoteOn {
                 pitch,
@@ -1655,7 +1687,7 @@ impl AudioEngine {
                 expression,
             },
         });
-        self.scheduler.schedule(ScheduledEvent {
+        self.schedule_reserved(ScheduledEvent {
             time_samples: start_time + duration_samples,
             event: MusicalEvent::NoteOff { voice: voice_id, pitch, track_id },
         });
@@ -1888,6 +1920,7 @@ impl AudioEngine {
 
     /// Schedule a one-shot event (sample trigger, etc.) at a specific beat.
     pub fn schedule_oneshot(&mut self, sample: std::sync::Arc<sample::SampleData>, beat: f64) {
+        self.graph.retirer_mut().reserve(1);
         self.scheduled_oneshots.push((sample, beat, None, None));
     }
 
@@ -1914,6 +1947,7 @@ impl AudioEngine {
                 BusInject { left, right, mix_left: vec![0.0; block_size], mix_right: vec![0.0; block_size] },
             );
         }
+        self.graph.retirer_mut().reserve(1);
         self.scheduled_oneshots
             .push((sample, beat, None, Some(bus_name)));
     }
@@ -1944,6 +1978,7 @@ impl AudioEngine {
                 BusInject { left, right, mix_left: vec![0.0; block_size], mix_right: vec![0.0; block_size] },
             );
         }
+        self.graph.retirer_mut().reserve(1);
         self.scheduled_oneshots.push((
             sample,
             beat,
@@ -1968,6 +2003,7 @@ impl AudioEngine {
         pan: f32,
         inserts: Vec<Box<dyn graph::Processor>>,
     ) {
+        self.graph.retirer_mut().reserve(1);
         self.scheduled_oneshots
             .push((
             sample, beat, Some(OneshotStrip { volume, pan, inserts, }),

@@ -228,10 +228,11 @@ pub trait Processor: Send {
         self.active_count() > 0
     }
 
-    /// Receive the engine's hand-back ring. A processor that stops using
-    /// memory while it runs, such as a voice pool replacing a note's
-    /// expression, retires it here instead of freeing it. Default: ignore.
-    fn set_retire_queue(&mut self, _queue: &super::retire::RetireQueue) {}
+    /// Hand what the processor stopped using during the block to `retirer`,
+    /// instead of freeing it. The graph calls it after each block. A voice
+    /// pool hands back the expressions its voices replaced. Default: nothing
+    /// to hand back.
+    fn hand_back(&mut self, _retirer: &mut super::retire::Retirer) {}
 
     /// Allocate everything the processor needs to run at `sample_rate` with
     /// blocks of up to `max_frames` frames of up to two channels, so that
@@ -689,10 +690,12 @@ pub struct SignalGraph {
     /// Pending node replacements for hot-swap: the new processor, prepared,
     /// and an output buffer sized for it.
     pending_replacements: Vec<(NodeId, Box<dyn Processor>, Vec<f32>)>,
-    /// The engine's hand-back ring. Processors and buffers a replacement takes
-    /// out of the graph go here, and every node added to the graph receives
-    /// it (see [`Processor::set_retire_queue`]).
-    retire: super::retire::RetireQueue,
+    /// The only writer of the engine's hand-back ring. Processors and
+    /// buffers a replacement takes out of the graph go into it, and so does
+    /// what each node hands back (see [`Processor::hand_back`]).
+    retirer: super::retire::Retirer,
+    /// A reader of the same ring, for [`SignalGraph::collect_retired`].
+    collector: super::retire::RetireCollector,
     /// The input slices of the node being processed. Its capacity covers the
     /// node with the most inputs, so filling it never allocates. It is empty
     /// between blocks.
@@ -713,6 +716,10 @@ impl SignalGraph {
     /// `add_node` will have an output buffer sized `channels * block_size` —
     /// see `SignalNode::new`. `channels` is clamped to a minimum of 1.
     pub fn new(sample_rate: f64, block_size: usize, channels: usize) -> Self {
+        let (mut retirer, collector) = super::retire::retire_channel(super::retire::RETIRE_CAPACITY);
+        // Room for items handed back without a reservation, so even those
+        // are freed when the graph is dropped.
+        retirer.reserve_overflow(super::retire::RETIRE_CAPACITY);
         Self {
             nodes: HashMap::new(),
             topology: Vec::new(),
@@ -724,7 +731,8 @@ impl SignalGraph {
             block_size,
             channels: channels.max(1),
             pending_replacements: Vec::new(),
-            retire: super::retire::RetireQueue::default(),
+            retirer,
+            collector,
             input_scratch: Vec::new(),
             blocks_processed: 0,
             busses: std::collections::BTreeMap::new(),
@@ -747,7 +755,6 @@ impl SignalGraph {
     #[must_use = "the NodeId is the only handle for connecting, reading, or removing the node"]
     pub fn add_node(&mut self, mut processor: Box<dyn Processor>) -> NodeId {
         processor.prepare(self._sample_rate, self.block_size);
-        processor.set_retire_queue(&self.retire);
         let node = SignalNode::new(processor, self.block_size, self.channels);
         let id = node.id;
         self.nodes.insert(id, node);
@@ -890,14 +897,19 @@ impl SignalGraph {
     /// hand-back ring, and [`SignalGraph::collect_retired`] frees it.
     pub fn queue_replacement(&mut self, id: NodeId, mut processor: Box<dyn Processor>) {
         processor.prepare(self._sample_rate, self.block_size);
-        processor.set_retire_queue(&self.retire);
+        self.retirer.reserve(1);
         let len = processor.lanes().max(1) * self.channels * self.block_size;
         self.pending_replacements.push((id, processor, vec![0.0; len]));
     }
 
-    /// The graph's hand-back ring. Clones share it.
-    pub fn retire_queue(&self) -> &super::retire::RetireQueue {
-        &self.retire
+    /// The writer of the hand-back ring, for the engine's own hand-backs.
+    pub fn retirer_mut(&mut self) -> &mut super::retire::Retirer {
+        &mut self.retirer
+    }
+
+    /// A reader of the hand-back ring, to free its items from any thread.
+    pub fn retire_collector(&self) -> super::retire::RetireCollector {
+        self.collector.clone()
     }
 
     /// Free everything the audio thread handed back: replaced processors,
@@ -905,7 +917,7 @@ impl SignalGraph {
     /// freed. Call it from a thread other than the audio thread, or between
     /// blocks of an offline render.
     pub fn collect_retired(&self) -> usize {
-        self.retire.collect()
+        self.collector.collect()
     }
 
     /// Process the graph and return the output node's buffer.
@@ -920,9 +932,9 @@ impl SignalGraph {
                 } else {
                     buffer
                 };
-                self.retire.retire(super::retire::Retired::Processor(old, old_buffer));
+                self.retirer.retire(super::retire::Retired::Processor(old, old_buffer));
             } else {
-                self.retire.retire(super::retire::Retired::Processor(processor, buffer));
+                self.retirer.retire(super::retire::Retired::Processor(processor, buffer));
             }
         }
 
@@ -951,6 +963,11 @@ impl SignalGraph {
         }
         inputs.clear();
         self.input_scratch = inputs;
+        for idx in 0..self.live.len() {
+            if let Some(node) = self.nodes.get_mut(&self.live[idx]) {
+                node.processor.hand_back(&mut self.retirer);
+            }
+        }
         self.blocks_processed = self.blocks_processed.wrapping_add(1);
 
         // Return output node's buffer

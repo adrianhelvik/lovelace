@@ -475,3 +475,102 @@ fn clearing_a_timeline_with_pending_expressive_notes_frees_nothing_there() {
     assert_eq!(frees, 0, "clearing the timeline freed {frees} times on the calling thread, which may be the audio thread");
     assert!(engine.collect_retired() >= 10, "the dropped notes' expressions must be handed back for freeing");
 }
+
+// ── Audio clips, stopping, and what an engine frees when it is dropped ─────
+
+/// A song with a half-second stereo clip that runs through two inserts.
+fn clip_song() -> String {
+    format!(
+        "sample v = file(\"{}\") |> lpf(800) |> delay(0.2, 0.3, 0.5)\n\
+         song s {{ section m {{ v at beat(0) }} }}\n\
+         play(s)\n",
+        sample_file().display()
+    )
+}
+
+#[test]
+fn clearing_or_stopping_audio_clips_mid_play_frees_nothing_on_the_calling_thread() {
+    for clear in [true, false] {
+        let config = lovelace::RenderConfig { sample_rate: 44100.0, duration_seconds: 2.0, channels: 2, rng_seed: Some(3) };
+        let mut engine = lovelace::prepare_audio_engine(&clip_song(), &config).expect("the song must build");
+        assert!(engine.prepared_oneshot_count() > 0, "the song must have a clip");
+        let mut block = vec![0.0f32; 512];
+        for _ in 0..4 {
+            engine.process(&mut block);
+        }
+        let ((), allocations, frees) = count(|| {
+            if clear {
+                engine.clear_timeline();
+            } else {
+                engine.stop_all_now();
+            }
+            for _ in 0..4 {
+                engine.process(&mut block);
+            }
+        });
+        let what = if clear { "clearing the timeline" } else { "stopping" };
+        assert_eq!((allocations, frees), (0, 0), "{what} mid-clip allocated {allocations} times and freed {frees} times");
+        if clear {
+            assert!(engine.collect_retired() >= 1, "the cleared clip must be handed back for freeing");
+        }
+    }
+}
+
+#[test]
+fn clearing_a_clip_that_was_never_prepared_frees_nothing_there() {
+    let mut engine = lovelace::AudioEngine::new(lovelace::AudioConfig::default());
+    let data = std::sync::Arc::new(lovelace::audio::SampleData {
+        buffer: vec![0.1; 44100],
+        channels: 1,
+        sample_rate: 44100,
+        length_samples: 44100,
+    });
+    let inserts: Vec<Box<dyn lovelace::Processor>> = vec![Box::new(lovelace::stdlib::Delay::new(0.2, 0.3, 0.5))];
+    engine.schedule_oneshot_with_strip(std::sync::Arc::clone(&data), 0.0, 1.0, 0.0, inserts);
+    let ((), _, frees) = count(|| engine.clear_timeline());
+    assert_eq!(frees, 0, "clearing an unprepared clip freed {frees} times on the calling thread");
+    assert_eq!(engine.collect_retired(), 1);
+    assert_eq!(std::sync::Arc::strong_count(&data), 1, "collecting must free the clip");
+}
+
+#[test]
+fn dropping_an_engine_frees_what_nobody_collected() {
+    use lovelace::audio::voice::Waveform;
+    let (mut engine, track) = sine_engine_with(1);
+    let envelope = Some((0.0, 0.0, 1.0, 0.0));
+    let mut points = Vec::new();
+    let mut block = vec![0.0f32; 512];
+    // More notes than the ring starts with, and nobody collects.
+    for n in 0..5000 {
+        let expression = expression_with_points();
+        points.push(expression.bend.as_ref().unwrap().points.clone());
+        let now = engine.time_samples;
+        engine.schedule_note_expressive(60 + (n % 12) as u8, 1.0, now, 100, Waveform::Sine, envelope, Some(track), None, None, expression);
+        engine.process(&mut block);
+    }
+    drop(engine);
+    let held = points.iter().filter(|p| std::sync::Arc::strong_count(p) > 1).count();
+    assert_eq!(held, 0, "{held} expressions are still alive after the engine was dropped");
+}
+
+#[test]
+fn a_replaced_voice_pool_does_not_keep_its_engine_alive() {
+    use lovelace::audio::voice::Waveform;
+    use lovelace::audio::{SynthVoicePool, VoicePoolNode};
+    use lovelace::Processor;
+    let (mut engine, track) = sine_engine_with(1);
+    let envelope = Some((0.0, 0.0, 1.0, 0.0));
+    let expression = expression_with_points();
+    let points = expression.bend.as_ref().unwrap().points.clone();
+    engine.schedule_note_expressive(69, 1.0, 0, 100, Waveform::Sine, envelope, Some(track), None, None, expression);
+    let mut block = vec![0.0f32; 512];
+    engine.process(&mut block);
+    // The pool that holds the expression is replaced and handed back.
+    let node = engine.tracks[0].voice_node.expect("a voice pool");
+    let template: Vec<Box<dyn Processor>> = vec![Box::new(lovelace::stdlib::Sine::new(440.0))];
+    let fresh = SynthVoicePool::new(&template, 1, 256, 44100.0).unwrap();
+    engine.graph.queue_replacement(node, Box::new(VoicePoolNode::new(fresh)));
+    engine.process(&mut block);
+    drop(engine);
+    assert_eq!(std::sync::Arc::strong_count(&points), 1, "dropping the engine must free the replaced pool and its expression");
+}

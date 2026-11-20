@@ -514,7 +514,7 @@ pub struct SynthVoicePool {
     sounded: bool,
     /// Where expressions the voices stop using go, so the audio thread does
     /// not free them. A pool outside a graph has none and drops them.
-    retire: Option<super::retire::RetireQueue>,
+    outbox: Vec<NoteExpression>,
 }
 
 /// A note event waiting for its frame in the next block.
@@ -572,7 +572,7 @@ impl SynthVoicePool {
             pitch_bend_semitones: 0.0,
             events: Vec::new(),
             sounded: false,
-            retire: None,
+            outbox: Vec::with_capacity(2 * max_voices + 64),
         })
     }
 
@@ -581,6 +581,12 @@ impl SynthVoicePool {
     pub fn reserve_events(&mut self, events: usize) {
         if self.events.capacity() < events {
             self.events.reserve(events - self.events.len());
+        }
+        // A block can replace an expression per event, and a stop can drop
+        // one per queued event.
+        let outbox = 2 * events + self.voices.len() + 64;
+        if self.outbox.capacity() < outbox {
+            self.outbox.reserve(outbox - self.outbox.len());
         }
     }
 
@@ -756,18 +762,27 @@ impl SynthVoicePool {
         }
     }
 
-    /// Hand the memory of an expression back, or drop it when the pool has
-    /// no hand-back ring.
-    fn retire_expression(&self, expression: NoteExpression) {
-        match &self.retire {
-            Some(queue) => queue.retire_expression(expression),
-            None => drop(expression),
+    /// Set aside an expression a voice stopped using, for
+    /// [`SynthVoicePool::hand_back`]. An expression that owns no memory is
+    /// dropped at once. The outbox has room for the events of a block and
+    /// one per voice, so setting aside does not allocate.
+    fn retire_expression(&mut self, expression: NoteExpression) {
+        if expression.holds_memory() {
+            if self.outbox.len() < self.outbox.capacity() {
+                self.outbox.push(expression);
+            } else {
+                // More live notes arrived between two blocks than there is
+                // room for. Keep the memory rather than free it here.
+                std::mem::forget(expression);
+            }
         }
     }
 
-    /// Use `queue` for the expressions the voices stop using.
-    pub fn set_retire_queue(&mut self, queue: &super::retire::RetireQueue) {
-        self.retire = Some(queue.clone());
+    /// Hand the expressions the voices stopped using to `retirer`.
+    pub fn hand_back(&mut self, retirer: &mut super::retire::Retirer) {
+        for expression in self.outbox.drain(..) {
+            retirer.retire_expression(expression);
+        }
     }
 
     /// Start note `note` now, before the next block. Live notes start this
@@ -1019,8 +1034,8 @@ impl Processor for VoicePoolNode {
         self.pool.release_note(note);
     }
 
-    fn set_retire_queue(&mut self, queue: &super::retire::RetireQueue) {
-        self.pool.set_retire_queue(queue);
+    fn hand_back(&mut self, retirer: &mut super::retire::Retirer) {
+        self.pool.hand_back(retirer);
     }
 
     fn active_count(&self) -> usize {
