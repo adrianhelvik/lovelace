@@ -22,6 +22,12 @@ impl NodeId {
     }
 }
 
+/// The id the next node made anywhere gets. Every node made after this call
+/// has this id or a higher one.
+pub fn next_node_id() -> u32 {
+    NODE_ID_COUNTER.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 impl Default for NodeId {
     fn default() -> Self {
         Self::new()

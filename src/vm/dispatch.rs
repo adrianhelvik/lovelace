@@ -384,6 +384,16 @@ impl TryFrom<u8> for OpCode {
     }
 }
 
+/// The per-note input `value` carries, as it is written in a synth.
+fn per_note_input(value: &Value) -> Option<&'static str> {
+    match value {
+        Value::NoteParam { .. } => Some("@velocity"),
+        Value::NotePitch { .. } => Some("@pitch"),
+        Value::Array(items) => items.iter().find_map(per_note_input),
+        _ => None,
+    }
+}
+
 /// The virtual machine.
 pub struct VM {
     stack: Stack,
@@ -435,6 +445,10 @@ pub struct VM {
     /// `a` feeds `b`. Following it back from a chain's last stage finds the
     /// chain's first stage, where a later arrow into the chain connects.
     chain_inputs: HashMap<u32, u32>,
+    /// Graph nodes built by a call that received a per-note input, with the
+    /// input: `@pitch` or `@velocity`. Such a stage follows each note only
+    /// when it runs per note, so the summed part of a synth refuses it.
+    per_note_nodes: HashMap<u32, &'static str>,
 }
 
 impl VM {
@@ -462,6 +476,7 @@ impl VM {
             summed_effect_nodes: std::collections::HashSet::new(),
             drum_chain_heads: HashMap::new(),
             chain_inputs: HashMap::new(),
+            per_note_nodes: HashMap::new(),
         };
         vm.register_natives();
         // Register `none` as a global constant so that user code can write
@@ -1366,7 +1381,8 @@ impl VM {
             .is_some_and(|inputs| inputs.contains(&crate::audio::NodeId(from)));
         if !connected {
             return Err(RuntimeError::new(format!(
-                "An arrow from `{}` into the chain that starts with `{}` would close a loop, so it cannot connect.                  A chain can be used once. Build a new chain for each use, for example with a function that returns it.",
+                "An arrow from `{}` into the chain that starts with `{}` would close a loop, so it cannot connect. \
+                 A chain can be used once. Build a new chain for each use, for example with a function that returns it.",
                 self.stage_name(from),
                 self.stage_name(head)
             )));
@@ -5076,6 +5092,7 @@ impl VM {
                 ),
             };
             let data = sample.data.clone();
+            self.check_summed_part(&synth_name, &inserts[split..])?;
             let audio = self.audio.as_mut().unwrap();
             let block_size = audio.config.block_size;
             let sample_rate = audio.config.sample_rate;
@@ -5127,7 +5144,6 @@ impl VM {
 
         let chain = audio.graph.extract_chain(output_node);
         self.check_whole_chain(output_node, &chain, &format!("Synth `{synth_name}`"))?;
-        let audio = self.audio.as_mut().unwrap();
 
         // A drum followed by effects (`kick() -> reverb(0.5)`): the drum plays
         // each hit, and every stage after it runs once on the track, so a
@@ -5138,6 +5154,8 @@ impl VM {
                     "Synth `{synth_name}` has an adsr stage after its drum. A drum has its own envelope. Remove the adsr stage."
                 )));
             }
+            self.check_summed_part(&synth_name, &chain)?;
+            let audio = self.audio.as_mut().unwrap();
             let Some(effects) = audio.graph.clone_chain_processors(&chain) else {
                 return Err(RuntimeError::new(format!(
                     "Synth `{synth_name}` has an effect after its drum that cannot run on the track."
@@ -5185,6 +5203,7 @@ impl VM {
             )));
         }
 
+        self.check_summed_part(&synth_name, summed)?;
         let audio = self.audio.as_mut().unwrap();
         let block_size = audio.config.block_size;
         let sample_rate = audio.config.sample_rate;
@@ -6099,14 +6118,26 @@ impl VM {
                             self.drum_chain_heads.insert(first, left.clone());
                             self.stack.push(right);
                         }
-                        // An `adsr` or `ar` stage after a sample sets the
-                        // envelope of a synth built on that sample. The
-                        // inserts before it run per note, the ones after it
-                        // on the sum of the notes.
-                        (Value::Sample(sample), Value::Signal(_)) if self.amp_envelope_of(&right).is_some() => {
+                        // A chain after a sample: each stage becomes an
+                        // insert of the sample, in order, however the chain
+                        // was made. An `adsr` or `ar` stage sets the envelope
+                        // of a synth built on the sample. The inserts before
+                        // it run per note, the ones after it on the sum of the
+                        // notes.
+                        (Value::Sample(sample), Value::Signal(node_id)) => {
                             let mut new_sample = (**sample).clone();
-                            if let Some(envelope) = self.amp_envelope_of(&right) {
-                                new_sample.strip.envelope = Some((envelope, new_sample.strip.inserts.len()));
+                            for stage in self.chain_stages(node_id.0)? {
+                                match self.amp_envelope_stages.get(&stage).copied() {
+                                    Some(_) if new_sample.strip.envelope.is_some() => {
+                                        return Err(RuntimeError::new(
+                                            "A sample has more than one adsr stage after it. Keep one.",
+                                        ));
+                                    }
+                                    Some(envelope) => {
+                                        new_sample.strip.envelope = Some((envelope, new_sample.strip.inserts.len()));
+                                    }
+                                    None => new_sample.strip.inserts.push(SignalId(stage)),
+                                }
                             }
                             self.stack.push(Value::Sample(self.heap.alloc(new_sample)));
                         }
@@ -6161,9 +6192,9 @@ impl VM {
                             // apply the transform to the pattern.
                             let try_factory = native.min_arity == 0;
                             let result = if try_factory {
-                                (native.func)(self, &[])?
+                                self.call_native(native, &[])?
                             } else {
-                                (native.func)(self, &[left.clone()])?
+                                self.call_native(native, &[left.clone()])?
                             };
 
                             if try_factory {
@@ -6211,18 +6242,6 @@ impl VM {
                             }
                             self.stack.push(Value::Sample(self.heap.alloc(new_sample)));
                         }
-                        // Sample |> <effect Signal> — an insert effect (lpf, reverb,
-                        // …) placed in the clip's channel strip. The engine clones
-                        // the referenced graph processor into an owned per-channel
-                        // chain at schedule time. See DAW sprint 565.
-                        (Value::Sample(sample), Value::Signal(node_id)) => {
-                            let mut new_sample = (**sample).clone();
-                            // Every stage of a chain of effects becomes an
-                            // insert, in order.
-                            let stages = self.chain_stages(node_id.0)?;
-                            new_sample.strip.inserts.extend(stages.into_iter().map(SignalId));
-                            self.stack.push(Value::Sample(self.heap.alloc(new_sample)));
-                        }
                         // General function application: value |> fn → fn(value)
                         (_, Value::Closure(_)) => {
                             self.stack.push(right); // callee first
@@ -6230,7 +6249,7 @@ impl VM {
                             self.call_value(1)?;
                         }
                         (_, Value::NativeFunction(native)) => {
-                            let result = (native.func)(self, &[left])?;
+                            let result = self.call_native(native, &[left])?;
                             self.stack.push(result);
                         }
                         // A `None` operand is transparent, so the live operand
@@ -7400,6 +7419,41 @@ impl VM {
         result
     }
 
+    /// Call a native function. When an argument is a per-note input, every
+    /// graph node the call builds is recorded in `per_note_nodes`.
+    fn call_native(&mut self, native: &NativeFunction, args: &[Value]) -> Result<Value, RuntimeError> {
+        let Some(input) = args.iter().find_map(per_note_input) else {
+            return (native.func)(self, args);
+        };
+        let first_new = crate::audio::graph::next_node_id();
+        let result = (native.func)(self, args)?;
+        if let Some(audio) = self.audio.as_ref() {
+            for id in audio.graph.node_ids().filter(|id| id.0 >= first_new) {
+                self.per_note_nodes.insert(id.0, input);
+            }
+        }
+        Ok(result)
+    }
+
+    /// Refuse a stage built from a per-note input in `summed`, the part of
+    /// synth `synth_name` that runs once on the sum of the notes, or in a
+    /// chain that feeds one of its stages.
+    fn check_summed_part(&self, synth_name: &str, summed: &[crate::audio::NodeId]) -> Result<(), RuntimeError> {
+        let Some(audio) = self.audio.as_ref() else { return Ok(()) };
+        let mut nodes: Vec<_> = audio.graph.nodes_cloned_for(summed).into_iter().collect();
+        nodes.sort();
+        match nodes.iter().find_map(|id| self.per_note_nodes.get(&id.0).map(|input| (id, *input))) {
+            Some((id, input)) => {
+                let stage = self.stage_name(id.0);
+                Err(RuntimeError::new(format!(
+                    "Synth `{synth_name}` uses {input} in `{stage}`, a stage that runs once on the sum of the notes. \
+                     A per-note input works only in the stages up to the adsr stage. Move `{stage}` before the adsr stage."
+                )))
+            }
+            None => Ok(()),
+        }
+    }
+
     fn call_value(&mut self, arg_count: usize) -> Result<(), RuntimeError> {
         let callee = self.stack.peek_at(arg_count).clone();
 
@@ -7510,7 +7564,7 @@ impl VM {
                     args.push(Value::None);
                 }
                 self.stack.pop(); // Pop the function itself
-                let result = (native.func)(self, &args)?;
+                let result = self.call_native(&native, &args)?;
                 self.stack.push(result);
                 Ok(())
             }

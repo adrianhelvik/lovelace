@@ -2290,19 +2290,34 @@ const AMP_ENVELOPE_CALLS: [&str; 2] = ["adsr", "ar"];
 /// `@` references that differ for every note.
 const PER_NOTE_INPUTS: [&str; 3] = ["pitch", "velocity", "gate"];
 
-/// The stages of a synth chain, in order. `a -> b -> c` gives `[a, b, c]`. A
-/// binding used as a stage is replaced by its value.
-fn synth_chain_stages<'a>(
+/// Most paths through a synth chain's conditionals that the per-note check
+/// walks. A chain with more is checked on these, and the engine refuses a
+/// per-note input in the summed part when it builds the synth.
+const MAX_CHAIN_PATHS: usize = 64;
+
+/// The stages of a synth chain, in order, once for each path through its
+/// conditionals. `a -> b -> c` gives `[[a, b, c]]`. A binding used as a stage
+/// is replaced by its value.
+fn synth_chain_paths<'a>(
     expr: &'a HirNode<HirExpr>,
     bindings: &std::collections::HashMap<DefId, &'a HirNode<HirExpr>>,
     depth: usize,
-    else_branches: bool,
-    out: &mut Vec<&'a HirNode<HirExpr>>,
-) {
+) -> Vec<Vec<&'a HirNode<HirExpr>>> {
+    // Every path of `first` followed by every path of `second`.
+    let then = |first: Vec<Vec<&'a HirNode<HirExpr>>>, second: Vec<Vec<&'a HirNode<HirExpr>>>| {
+        let mut paths = Vec::new();
+        for a in &first {
+            for b in &second {
+                if paths.len() < MAX_CHAIN_PATHS {
+                    paths.push(a.iter().chain(b).copied().collect());
+                }
+            }
+        }
+        paths
+    };
     match &expr.node {
         HirExpr::Arrow { left, right } => {
-            synth_chain_stages(left, bindings, depth, else_branches, out);
-            synth_chain_stages(right, bindings, depth, else_branches, out);
+            then(synth_chain_paths(left, bindings, depth), synth_chain_paths(right, bindings, depth))
         }
         // `signal * adsr(...)` places the envelope after the signal, the same
         // as `signal -> adsr(...)`.
@@ -2310,29 +2325,29 @@ fn synth_chain_stages<'a>(
             if is_envelope_call(&right.node) || is_envelope_call(&left.node) =>
         {
             let (signal, envelope) = if is_envelope_call(&right.node) { (left, right) } else { (right, left) };
-            synth_chain_stages(signal, bindings, depth, else_branches, out);
-            out.push(envelope);
+            then(synth_chain_paths(signal, bindings, depth), vec![vec![&**envelope]])
         }
         // Arithmetic on a chain continues the chain: `(saw -> adsr) * 0.5`
         // is the chain's stages and then the other operand.
         HirExpr::Binary { left, right, .. } if is_chain(&left.node, bindings) || is_chain(&right.node, bindings) => {
             let (chain, other) = if is_chain(&left.node, bindings) { (left, right) } else { (right, left) };
-            synth_chain_stages(chain, bindings, depth, else_branches, out);
-            out.push(other);
+            then(synth_chain_paths(chain, bindings, depth), vec![vec![&**other]])
         }
-        HirExpr::Var(id) if depth < 16 && bindings.contains_key(id) => {
-            synth_chain_stages(bindings[id], bindings, depth + 1, else_branches, out);
-        }
+        HirExpr::Var(id) if depth < 16 && bindings.contains_key(id) => synth_chain_paths(bindings[id], bindings, depth + 1),
         // A block yields its result. Its statements run first and are not
         // stages.
-        HirExpr::Block { result: Some(result), .. } => synth_chain_stages(result, bindings, depth, else_branches, out),
-        // A conditional yields one of its branches: the else branch when
-        // `else_branches` asks for it and there is one, else the then branch.
-        HirExpr::If { then_branch, else_branch, .. } => match else_branch {
-            Some(other) if else_branches => synth_chain_stages(other, bindings, depth, else_branches, out),
-            _ => synth_chain_stages(then_branch, bindings, depth, else_branches, out),
-        },
-        _ => out.push(expr),
+        HirExpr::Block { result: Some(result), .. } => synth_chain_paths(result, bindings, depth),
+        // A conditional yields one of its branches, so each branch adds its
+        // own paths.
+        HirExpr::If { then_branch, else_branch, .. } => {
+            let mut paths = synth_chain_paths(then_branch, bindings, depth);
+            if let Some(other) = else_branch {
+                paths.extend(synth_chain_paths(other, bindings, depth));
+                paths.truncate(MAX_CHAIN_PATHS);
+            }
+            paths
+        }
+        _ => vec![vec![expr]],
     }
 }
 
@@ -2410,11 +2425,9 @@ fn check_synth_chain(
         }
     }
 
-    // A conditional yields one of its branches, so the check runs once with
-    // every conditional taking its then branch, and once with its else branch.
-    for else_branches in [false, true] {
-        let mut stages = Vec::new();
-        synth_chain_stages(&graph.output, &bindings, 0, else_branches, &mut stages);
+    // A conditional yields one of its branches, so the check runs on every
+    // path through the conditionals.
+    for stages in synth_chain_paths(&graph.output, &bindings, 0) {
         let envelopes: Vec<usize> = stages
             .iter()
             .enumerate()
@@ -2453,16 +2466,16 @@ fn check_synth_chain(
                 }
             }
             if let Some(input) = inputs.iter().next() {
-                let name = synth_stage_call(&stage.node).unwrap_or("this stage");
+                let name = synth_stage_call(&stage.node).map_or("this stage".to_string(), |call| format!("`{call}`"));
                 let message = if after {
                     format!(
                         "In synth `{synth}`, the stages after `{boundary}` process all notes together, \
-                         so `{name}` cannot use @{input}. Move `{name}` before `{boundary}`."
+                         so {name} cannot use @{input}. Move it before `{boundary}`."
                     )
                 } else {
                     format!(
                         "In synth `{synth}`, the stages from `{boundary}` on process all notes together, \
-                         so `{name}` cannot use @{input}. Move `{name}` before `{boundary}`."
+                         so {name} cannot use @{input}. Move it before `{boundary}`."
                     )
                 };
                 return Err(ResolveError::new(message).with_span(stage.span));

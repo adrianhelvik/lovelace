@@ -1091,7 +1091,11 @@ Each track that plays a synth has its own copy of the summed stages. The
 summed stages run once for all notes, so they cannot use a per-note input such
 as `@pitch`, `@velocity` or `@gate`. Using one there is a compile error. Move
 the stage before the `adsr`. The rule holds for an envelope written as
-`signal * adsr(...)` and for the `out` chain of an instrument.
+`signal * adsr(...)`, for the `out` chain of an instrument, and on every path
+through nested conditionals. A stage that gets `@pitch` or `@velocity`
+through a function, as in `saw(@pitch) -> fx(@velocity)` with `fn fx(v) {
+adsr(...) -> lpf(500 + v * 4000) }`, fails to build with the same advice when
+it lands in the summed part.
 
 A wide source keeps its width through the per-note stages. When the chain
 starts with a spread `supersaw` or a stereo sample, every per-note stage runs
@@ -1105,8 +1109,9 @@ A synth body must make a sound: an oscillator chain, a drum, or a sample.
 A synth built on a sample, such as `synth vox = file("vox.wav") -> lpf(3000)
 -> adsr(0.01, 0.1, 1, 0.2) -> delay(0.25, 0.3, 0.3)`, retriggers the sample on
 every note and follows the same rule: the stages before the `adsr` run per
-note, the stages after it on the sum of the notes. A stereo file keeps its own
-left and right.
+note, the stages after it on the sum of the notes. This holds however the
+chain after the sample was made, for example returned by a function that
+holds the `adsr`. A stereo file keeps its own left and right.
 
 A drum followed by effects, such as `synth k = kick(0.8) -> reverb(0.5)`, plays
 each hit with the drum's own envelope. Every stage after the drum runs once on

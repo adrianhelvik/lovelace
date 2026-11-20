@@ -641,6 +641,55 @@ fn a_filter_before_the_adsr_of_a_sample_synth_shapes_each_note() {
     );
 }
 
+#[test]
+fn a_sample_synth_plays_every_stage_of_a_chain_however_it_was_made() {
+    let file = saw_wav("returned.wav");
+    let sample = format!("file(\"{}\")", file.display());
+    let envelope = "adsr(0.001, 0.01, 1, 0.01)";
+    for (definitions, made, inline) in [
+        (
+            format!("fn fx() {{ lpf(80) -> {envelope} }}"),
+            format!("{sample} -> fx()"),
+            format!("{sample} -> lpf(80) -> {envelope}"),
+        ),
+        (
+            format!("fn fx() {{ lpf(80) -> {envelope} -> amp(0.5) }}"),
+            format!("{sample} -> fx()"),
+            format!("{sample} -> lpf(80) -> {envelope} -> amp(0.5)"),
+        ),
+        (
+            format!("fn fx() {{ {envelope} -> delay(0.1, 0.4, 0.5) }}"),
+            format!("{sample} -> lpf(80) -> fx()"),
+            format!("{sample} -> lpf(80) -> {envelope} -> delay(0.1, 0.4, 0.5)"),
+        ),
+        (
+            String::new(),
+            format!("{sample} -> {{ let c = 80\n lpf(c) -> {envelope} }}"),
+            format!("{sample} -> lpf(80) -> {envelope}"),
+        ),
+    ] {
+        let program = |chain: &str| {
+            format!(
+                "{definitions}\nsynth S = {chain}\npattern p {{ A4:4 >> A4:4 }}\ntrack t {{ S plays p }}\nsection m {{ t }}\nsong s {{ section m {{ t }} }}\nplay(s)"
+            )
+        };
+        let got = render_to_samples(&program(&made), 1.5);
+        let expected = render_to_samples(&program(&inline), 1.5);
+        assert!(expected.iter().any(|s| s.abs() > 0.005), "`{inline}` must sound");
+        let difference = got.iter().zip(&expected).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+        assert!(difference < 1e-6, "`{made}` with `{definitions}` must sound like `{inline}`, difference {difference}");
+    }
+}
+
+#[test]
+fn an_adsr_inside_a_chain_after_a_drum_is_an_error() {
+    let message = render_error(&format!(
+        "fn fx() {{ lpf(800) -> adsr(0.001, 0.01, 1, 0.01) -> amp(0.5) }}\n{}",
+        song("kick() -> fx()", "C2:4")
+    ));
+    assert!(message.contains("adsr"), "the error must mention the adsr stage: {message}");
+}
+
 // ── A drum with effects ─────────────────────────────────────────────────────
 
 #[test]
@@ -853,6 +902,55 @@ fn velocity_after_the_adsr_of_a_chain_in_a_node_binding_is_a_compile_error() {
         "C4:4",
     ));
     assert!(message.contains("@velocity"), "the error must mention @velocity: {message}");
+}
+
+#[test]
+fn velocity_after_the_adsr_on_any_path_through_nested_conditionals_is_a_compile_error() {
+    let good = "saw(@pitch) -> adsr(0.001, 0.01, 1, 0.01)";
+    let bad = "saw(@pitch) -> adsr(0.001, 0.01, 1, 0.01) -> lpf(500 + @velocity * 4000)";
+    for body in [
+        format!("out = if true {{ if false {{ {good} }} else {{ {bad} }} }} else {{ {good} }}"),
+        format!("out = if false {{ {good} }} else {{ if true {{ {bad} }} else {{ {good} }} }}"),
+        format!("out = saw(@pitch) -> adsr(0.001, 0.01, 1, 0.01) -> if true {{ if false {{ lpf(800) }} else {{ lpf(500 + @velocity * 4000) }} }} else {{ lpf(800) }}"),
+    ] {
+        let message = render_error(&graph_song(&body, "C4:4"));
+        assert!(message.contains("@velocity"), "`{body}` must be rejected for @velocity: {message}");
+    }
+}
+
+#[test]
+fn a_per_note_input_that_reaches_the_summed_part_through_a_function_fails_to_build() {
+    let envelope = "adsr(0.001, 0.01, 1, 0.01)";
+    let sample = format!("file(\"{}\")", saw_wav("summed_velocity.wav").display());
+    for (definitions, chain, input) in [
+        (format!("fn fx(v) {{ {envelope} -> lpf(500 + v * 4000) }}"), "saw(@pitch) -> fx(@velocity)".to_string(), "@velocity"),
+        (format!("fn fx(p) {{ {envelope} -> lpf(p * 2) }}"), "saw(@pitch) -> fx(@pitch)".to_string(), "@pitch"),
+        ("fn fx(v) { lpf(500 + v * 4000) }".to_string(), format!("saw(@pitch) -> {envelope} -> fx(@velocity)"), "@velocity"),
+        ("fn fx(v) { amp(v) }".to_string(), format!("saw(@pitch) -> {envelope} -> fx(@velocity) -> lpf(800)"), "@velocity"),
+        ("fn fx(v) { lpf(500 + v * 4000) }".to_string(), format!("{sample} -> {envelope} -> fx(@velocity)"), "@velocity"),
+        ("fn fx(v) { lpf(500 + v * 4000) }".to_string(), "kick() -> fx(@velocity)".to_string(), "@velocity"),
+        ("fn fx(v) { lpf_mod(600, sine(3hz) -> amp(v), 400) }".to_string(), format!("saw(@pitch) -> {envelope} -> fx(@velocity)"), "@velocity"),
+    ] {
+        let message = render_error(&format!("{definitions}\n{}", song(&chain, "C4:4")));
+        assert!(
+            message.contains(input) && (message.contains("sum of the notes") || message.contains("all notes together")),
+            "`{chain}` with `{definitions}` must fail because {input} reaches the summed part: {message}"
+        );
+    }
+}
+
+#[test]
+fn a_per_note_input_through_a_function_before_the_adsr_still_follows_each_note() {
+    let envelope = "adsr(0.001, 0.01, 1, 0.01)";
+    let program = |definitions: &str, chain: &str| format!("{definitions}\n{}", song(chain, "C4:4(velocity: 0.2) >> C4:4(velocity: 1.0)"));
+    let through_function = render_to_samples(
+        &program("fn fx(v) { lpf(500 + v * 4000) }", &format!("saw(@pitch) -> fx(@velocity) -> {envelope}")),
+        1.0,
+    );
+    let inline = render_to_samples(&program("", &format!("saw(@pitch) -> lpf(500 + @velocity * 4000) -> {envelope}")), 1.0);
+    assert!(compute_rms(&inline) > 0.001, "the inline chain must sound");
+    let difference = largest_difference(&through_function, &inline);
+    assert!(difference < 1e-6, "the filter through a function must follow each note's velocity, difference {difference}");
 }
 
 // ── A sound source where effects go ────────────────────────────────────────
