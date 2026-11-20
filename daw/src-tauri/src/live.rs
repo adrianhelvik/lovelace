@@ -835,9 +835,12 @@ mod tests {
         let bounce = crate::mixdown::render_mix(&s, &std::env::temp_dir(), None).expect("bounce");
         assert!(bounce.iter().any(|x| x.abs() > 0.05), "the fixture is audible");
         let (mut player, _) = loaded(&s);
+        // Playback ends with the song. The bounce goes on while its tail fades.
+        let song_frames = crate::mixdown::song_frames(&s) as usize;
+        assert!(bounce.len() >= song_frames * 2, "the bounce covers the whole song");
         // An odd device buffer, so blocks and callbacks never line up.
-        let live = play(&mut player, 333, bounce.len() / 2);
-        assert_eq!(live.len(), bounce.len());
+        let live = play(&mut player, 333, song_frames);
+        assert_eq!(live.len(), song_frames * 2);
         let max_err = live.iter().zip(&bounce).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
         assert_eq!(max_err, 0.0, "playback must equal the bounce sample for sample");
     }
