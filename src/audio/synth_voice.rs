@@ -200,7 +200,7 @@ impl SynthVoice {
         adsr: Option<(f64, f64, f32, f64)>,
         sample_rate: f64,
         expression: NoteExpression,
-    ) {
+    ) -> NoteExpression {
         self.pitch = pitch;
         self.velocity = velocity;
         self.pan = pan.clamp(-1.0, 1.0);
@@ -208,7 +208,7 @@ impl SynthVoice {
         self.age = 0;
         self.release_time = 0;
         self.active = true;
-        self.note_expression = expression;
+        let previous = std::mem::replace(&mut self.note_expression, expression);
 
         // Apply ADSR if provided
         if let Some((attack, decay, sustain, release)) = adsr {
@@ -235,6 +235,7 @@ impl SynthVoice {
             proc.set_param("note", note);
             proc.set_param("velocity", velocity as f32);
         }
+        previous
     }
 
     /// Release this voice.
@@ -511,6 +512,9 @@ pub struct SynthVoicePool {
     /// Whether a voice rendered in the latest block, including a voice that
     /// started and ended inside it.
     sounded: bool,
+    /// Where expressions the voices stop using go, so the audio thread does
+    /// not free them. A pool outside a graph has none and drops them.
+    retire: Option<super::retire::RetireQueue>,
 }
 
 /// A note event waiting for its frame in the next block.
@@ -568,6 +572,7 @@ impl SynthVoicePool {
             pitch_bend_semitones: 0.0,
             events: Vec::new(),
             sounded: false,
+            retire: None,
         })
     }
 
@@ -699,7 +704,8 @@ impl SynthVoicePool {
         if let Some(i) = idx {
             let was_active = self.voices[i].active;
             self.voices[i].pitch_bend(self.pitch_bend_semitones);
-            self.voices[i].note_on(pitch, velocity, pan, adsr, self._sample_rate, expression);
+            let previous = self.voices[i].note_on(pitch, velocity, pan, adsr, self._sample_rate, expression);
+            self.retire_expression(previous);
             self.voices[i].note = None;
             if !was_active {
                 self.active_voice_count += 1;
@@ -732,13 +738,56 @@ impl SynthVoicePool {
         }
     }
 
-    /// Release all held voices, leaving existing release tails intact.
+    /// Release all held voices, leaving existing release tails intact, and
+    /// drop every note event still queued for the next block, so no note
+    /// starts after the stop.
     pub fn stop_all(&mut self) {
+        let mut events = std::mem::take(&mut self.events);
+        for queued in events.drain(..) {
+            if let PoolEvent::On { expression, .. } = queued.event {
+                self.retire_expression(expression);
+            }
+        }
+        self.events = events;
         for voice in &mut self.voices {
             if voice.active && voice.gate > 0.5 {
                 voice.note_off();
             }
         }
+    }
+
+    /// Hand the memory of an expression back, or drop it when the pool has
+    /// no hand-back ring.
+    fn retire_expression(&self, expression: NoteExpression) {
+        match &self.retire {
+            Some(queue) => queue.retire_expression(expression),
+            None => drop(expression),
+        }
+    }
+
+    /// Use `queue` for the expressions the voices stop using.
+    pub fn set_retire_queue(&mut self, queue: &super::retire::RetireQueue) {
+        self.retire = Some(queue.clone());
+    }
+
+    /// Start note `note` now, before the next block. Live notes start this
+    /// way, so they need no room in the queue.
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_note(
+        &mut self,
+        note: VoiceId,
+        pitch: u8,
+        velocity: f64,
+        pan: f32,
+        adsr: Option<(f64, f64, f32, f64)>,
+        expression: NoteExpression,
+    ) {
+        self.apply(PoolEvent::On { note, pitch, velocity, pan, adsr, expression });
+    }
+
+    /// Release note `note` now, before the next block.
+    pub fn release_note(&mut self, note: VoiceId) {
+        self.apply(PoolEvent::Off { note });
     }
 
     /// Process all active voices, summing into the stereo L/R mix, and return
@@ -952,6 +1001,26 @@ impl Processor for VoicePoolNode {
 
     fn stop_all(&mut self) {
         self.pool.stop_all();
+    }
+
+    fn start_note(
+        &mut self,
+        note: VoiceId,
+        pitch: u8,
+        velocity: f64,
+        pan: f32,
+        adsr: Option<(f64, f64, f32, f64)>,
+        expression: NoteExpression,
+    ) {
+        self.pool.start_note(note, pitch, velocity, pan, adsr, expression);
+    }
+
+    fn release_note(&mut self, note: VoiceId, _pitch: u8) {
+        self.pool.release_note(note);
+    }
+
+    fn set_retire_queue(&mut self, queue: &super::retire::RetireQueue) {
+        self.pool.set_retire_queue(queue);
     }
 
     fn active_count(&self) -> usize {

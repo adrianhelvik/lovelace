@@ -190,6 +190,27 @@ pub trait Processor: Send {
     /// Release a note on this processor. Default: ignore.
     fn note_off(&mut self, _pitch: u8) {}
 
+    /// Start note `note` now, before the next block. A voice pool uses the
+    /// note's identity for its note-off. Default: start it as
+    /// [`Processor::note_on_expressive`] does.
+    #[allow(clippy::too_many_arguments)]
+    fn start_note(
+        &mut self,
+        _note: super::voice::VoiceId,
+        pitch: u8,
+        velocity: f64,
+        pan: f32,
+        adsr: Option<(f64, f64, f32, f64)>,
+        expression: super::scheduler::NoteExpression,
+    ) {
+        self.note_on_expressive(pitch, velocity, pan, adsr, expression);
+    }
+
+    /// Release note `note` now. Default: release every note at `pitch`.
+    fn release_note(&mut self, _note: super::voice::VoiceId, pitch: u8) {
+        self.note_off(pitch);
+    }
+
     /// Release note `note` `offset` frames into the next block this
     /// processor renders. Default: release every note at `pitch` now.
     fn note_off_at(&mut self, _offset: usize, _note: super::voice::VoiceId, pitch: u8) {
@@ -206,6 +227,11 @@ pub trait Processor: Send {
     fn sounded_last_block(&self) -> bool {
         self.active_count() > 0
     }
+
+    /// Receive the engine's hand-back ring. A processor that stops using
+    /// memory while it runs, such as a voice pool replacing a note's
+    /// expression, retires it here instead of freeing it. Default: ignore.
+    fn set_retire_queue(&mut self, _queue: &super::retire::RetireQueue) {}
 
     /// Allocate everything the processor needs to run at `sample_rate` with
     /// blocks of up to `max_frames` frames of up to two channels, so that
@@ -408,8 +434,8 @@ pub struct SignalNode {
     /// nodes the graph runs.
     ran: bool,
     /// The graph's block count when the node left the nodes the graph runs
-    /// after it had run. A block processed since then is a block the node
-    /// missed.
+    /// after it had run. A different count when it returns means it missed
+    /// at least one block. The count wraps, so only inequality is compared.
     left_at_block: Option<u64>,
 }
 
@@ -663,10 +689,10 @@ pub struct SignalGraph {
     /// Pending node replacements for hot-swap: the new processor, prepared,
     /// and an output buffer sized for it.
     pending_replacements: Vec<(NodeId, Box<dyn Processor>, Vec<f32>)>,
-    /// Processors and buffers that a replacement took out of the graph. The
-    /// audio thread only moves them here, into capacity reserved when the
-    /// replacement was queued. [`SignalGraph::collect_retired`] frees them.
-    retired: Vec<(Box<dyn Processor>, Vec<f32>)>,
+    /// The engine's hand-back ring. Processors and buffers a replacement takes
+    /// out of the graph go here, and every node added to the graph receives
+    /// it (see [`Processor::set_retire_queue`]).
+    retire: super::retire::RetireQueue,
     /// The input slices of the node being processed. Its capacity covers the
     /// node with the most inputs, so filling it never allocates. It is empty
     /// between blocks.
@@ -698,7 +724,7 @@ impl SignalGraph {
             block_size,
             channels: channels.max(1),
             pending_replacements: Vec::new(),
-            retired: Vec::new(),
+            retire: super::retire::RetireQueue::default(),
             input_scratch: Vec::new(),
             blocks_processed: 0,
             busses: std::collections::BTreeMap::new(),
@@ -721,6 +747,7 @@ impl SignalGraph {
     #[must_use = "the NodeId is the only handle for connecting, reading, or removing the node"]
     pub fn add_node(&mut self, mut processor: Box<dyn Processor>) -> NodeId {
         processor.prepare(self._sample_rate, self.block_size);
+        processor.set_retire_queue(&self.retire);
         let node = SignalNode::new(processor, self.block_size, self.channels);
         let id = node.id;
         self.nodes.insert(id, node);
@@ -837,7 +864,7 @@ impl SignalGraph {
         for id in &live {
             if let Some(node) = self.nodes.get_mut(id) {
                 if let Some(left_at) = node.left_at_block.take() {
-                    if left_at < self.blocks_processed {
+                    if left_at != self.blocks_processed {
                         node.processor.reset();
                         node.output.fill(0.0);
                     } else {
@@ -859,27 +886,32 @@ impl SignalGraph {
 
     /// Queue a node replacement for hot-swap. The new processor is prepared
     /// and its output buffer is allocated here, so the swap at the next block
-    /// boundary only moves pointers. The replaced processor waits in the
-    /// graph until [`SignalGraph::collect_retired`] frees it.
+    /// boundary only moves pointers. The replaced processor goes into the
+    /// hand-back ring, and [`SignalGraph::collect_retired`] frees it.
     pub fn queue_replacement(&mut self, id: NodeId, mut processor: Box<dyn Processor>) {
-        self.collect_retired();
         processor.prepare(self._sample_rate, self.block_size);
+        processor.set_retire_queue(&self.retire);
         let len = processor.lanes().max(1) * self.channels * self.block_size;
         self.pending_replacements.push((id, processor, vec![0.0; len]));
-        self.retired.reserve(self.pending_replacements.len());
     }
 
-    /// Free the processors that replacements took out of the graph. Call it
-    /// from a thread other than the audio thread, or between renders.
-    pub fn collect_retired(&mut self) {
-        self.retired.clear();
+    /// The graph's hand-back ring. Clones share it.
+    pub fn retire_queue(&self) -> &super::retire::RetireQueue {
+        &self.retire
+    }
+
+    /// Free everything the audio thread handed back: replaced processors,
+    /// and note expressions voices stopped using. Returns how many items it
+    /// freed. Call it from a thread other than the audio thread, or between
+    /// blocks of an offline render.
+    pub fn collect_retired(&self) -> usize {
+        self.retire.collect()
     }
 
     /// Process the graph and return the output node's buffer.
     pub fn process(&mut self, ctx: &mut ProcessContext) -> Option<&[f32]> {
-        // Apply pending replacements at the block boundary. Each swap moves
-        // the old processor and, when the width changes, the old buffer into
-        // `retired`.
+        // Apply pending replacements at the block boundary. Each swap hands
+        // the old processor and, when the width changes, the old buffer back.
         for (id, processor, buffer) in self.pending_replacements.drain(..) {
             if let Some(node) = self.nodes.get_mut(&id) {
                 let old = std::mem::replace(&mut node.processor, processor);
@@ -888,9 +920,9 @@ impl SignalGraph {
                 } else {
                     buffer
                 };
-                self.retired.push((old, old_buffer));
+                self.retire.retire(super::retire::Retired::Processor(old, old_buffer));
             } else {
-                self.retired.push((processor, buffer));
+                self.retire.retire(super::retire::Retired::Processor(processor, buffer));
             }
         }
 
@@ -919,7 +951,7 @@ impl SignalGraph {
         }
         inputs.clear();
         self.input_scratch = inputs;
-        self.blocks_processed += 1;
+        self.blocks_processed = self.blocks_processed.wrapping_add(1);
 
         // Return output node's buffer
         self.output_node.and_then(|id|
@@ -1671,6 +1703,41 @@ mod tests {
         let id1 = NodeId::new();
         let id2 = NodeId::new();
         assert_ne!(id1, id2);
+    }
+
+    #[test]
+    fn a_node_that_missed_a_block_is_reset_when_the_block_count_wraps() {
+        let mut graph = SignalGraph::new(44100.0, 4, 1);
+        let source = graph.add_node(Box::new(Constant::new(1.0)));
+        let delay = graph.add_node(Box::new(crate::stdlib::Delay::new(0.0001, 0.0, 1.0)));
+        let sink = graph.add_node(Box::new(PassThrough));
+        graph.connect(source, delay);
+        graph.connect(delay, sink);
+        graph.pin(sink);
+        graph.set_output(sink);
+        graph.blocks_processed = u64::MAX;
+        let mut pool = BufferPool::new(4, 0);
+        let mut run = |graph: &mut SignalGraph| {
+            let mut ctx = ProcessContext {
+                sample_rate: 44100.0,
+                block_size: 4,
+                channels: 1,
+                buffers: &mut pool,
+                time_samples: 0,
+                tempo: 120.0,
+                time_sig: (4, 4),
+                mod_sources: None,
+            };
+            graph.process(&mut ctx);
+        };
+        run(&mut graph);
+        graph.disconnect(delay, sink);
+        run(&mut graph);
+        graph.connect(delay, sink);
+        assert!(
+            graph.get_node_output(delay).unwrap().iter().all(|v| *v == 0.0),
+            "the delay missed a block while the count wrapped to 0, so it must start clean"
+        );
     }
 
     #[test]

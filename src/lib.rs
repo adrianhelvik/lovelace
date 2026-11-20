@@ -437,23 +437,30 @@ where
         let mut block = vec![0.0f32; block_len];
         let mut rendered = 0usize;
         loop {
-            let wanted = if rendered < total_samples {
-                total_samples - rendered
-            } else {
+            if rendered >= total_samples {
                 match tail_limit {
-                    Some(limit) if rendered < limit && !audio.is_silent() => limit - rendered,
+                    Some(limit) if rendered < limit && !audio.is_silent() => {}
                     _ => break,
                 }
-            };
+            }
             audio.process(&mut block);
             let start = skip.min(block_size);
             skip -= start;
-            let frames = (block_size - start).min(wanted);
+            let available = block_size - start;
+            // When the song ends inside this block and the engine still
+            // sounds, the rest of the block is the start of the tail, so the
+            // tail continues the song with no frame dropped.
+            let end = match tail_limit {
+                Some(limit) if rendered + available > total_samples && !audio.is_silent() => limit,
+                _ => total_samples,
+            };
+            let frames = available.min(end.saturating_sub(rendered));
             if frames == 0 {
                 continue;
             }
             let out = &block[start * channels..(start + frames) * channels];
             rendered += frames;
+            audio.collect_retired();
             if !on_block(out) {
                 break;
             }

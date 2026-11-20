@@ -5,9 +5,9 @@
 
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
-use std::sync::Arc;
 
 use super::drum::DrumModel;
+use super::retire::RetireQueue;
 use super::voice::{VoiceId, Waveform};
 
 /// Easing used by a note-local expression range. Values are intentionally
@@ -157,6 +157,14 @@ pub struct NoteExpression {
     pub tremolo: Option<PeriodicNoteExpression>,
     pub duration_samples: u64,
     pub tempo_bpm: f64,
+}
+
+impl NoteExpression {
+    /// Whether the expression owns memory that dropping it would free: each
+    /// range shares its points.
+    pub fn holds_memory(&self) -> bool {
+        self.bend.is_some() || self.vibrato.is_some() || self.tremolo.is_some()
+    }
 }
 
 /// Copyable routing and synthesis settings for triggering a note outside the
@@ -321,19 +329,21 @@ pub struct Scheduler {
     samples_per_beat: f64,
     /// Frames per engine block. Event counts are kept per block of this size.
     block_size: usize,
-    /// How many scheduled events fall in each block, by block index.
+    /// How many pending events fall in each block, by block index. Draining
+    /// an event lowers its block's count.
     events_per_block: HashMap<u64, usize>,
-    /// The most events one engine block can drain: the largest count of two
-    /// neighbouring blocks, because a block that does not start on a block
-    /// boundary overlaps two of them.
+    /// The most events one engine block can drain from what is pending: the
+    /// largest count of two neighbouring blocks, because a block that does
+    /// not start on a block boundary overlaps two of them. It is worked out
+    /// again from the counts whenever nothing is pending or the counts are
+    /// tidied, so it follows what is pending and not the history.
     most_per_drain: usize,
     /// The buffer an engine block's events are drained into. Scheduling
     /// reserves room for `most_per_drain` events, so draining never grows it.
     drained: Vec<ScheduledEvent>,
-    /// The expression points of every scheduled note. A voice that replaces
-    /// a note's expression then only lowers a count and never frees memory
-    /// on the audio thread. `clear` lets them go.
-    kept_points: Vec<Arc<[NoteExpressionPoint]>>,
+    /// Where an event that is dropped while draining goes, so the audio
+    /// thread does not free its memory.
+    retire: Option<RetireQueue>,
 }
 
 impl Scheduler {
@@ -352,8 +362,13 @@ impl Scheduler {
             events_per_block: HashMap::new(),
             most_per_drain: 0,
             drained: Vec::new(),
-            kept_points: Vec::new(),
+            retire: None,
         }
+    }
+
+    /// Hand the memory of events dropped while draining to `queue`.
+    pub fn set_retire_queue(&mut self, queue: RetireQueue) {
+        self.retire = Some(queue);
     }
 
     /// Set the frames per engine block that event counts are kept for.
@@ -372,41 +387,47 @@ impl Scheduler {
         self.most_per_drain
     }
 
+    fn block_of(&self, time_samples: u64) -> u64 {
+        time_samples / self.block_size as u64
+    }
+
+    /// The events a drain over block `block` and one neighbour can hold.
+    fn pair_count(&self, block: u64) -> usize {
+        let count = |b: u64| self.events_per_block.get(&b).copied().unwrap_or(0);
+        let before = block.checked_sub(1).map_or(0, count);
+        count(block) + before.max(count(block + 1))
+    }
+
     fn count_event(&mut self, time_samples: u64) {
-        let block = time_samples / self.block_size as u64;
-        let count = {
-            let count = self.events_per_block.entry(block).or_insert(0);
-            *count += 1;
-            *count
-        };
-        let before = block.checked_sub(1).and_then(|b| self.events_per_block.get(&b)).copied().unwrap_or(0);
-        let after = self.events_per_block.get(&(block + 1)).copied().unwrap_or(0);
-        self.most_per_drain = self.most_per_drain.max(count + before.max(after));
+        if self.events.is_empty() {
+            self.events_per_block.clear();
+            self.most_per_drain = 0;
+        } else if self.events_per_block.len() > 2 * self.events.len() + 64 {
+            // Drop the blocks with nothing pending, and work the most out again.
+            self.events_per_block.retain(|_, count| *count > 0);
+            let blocks: Vec<u64> = self.events_per_block.keys().copied().collect();
+            self.most_per_drain = blocks.into_iter().map(|b| self.pair_count(b)).max().unwrap_or(0);
+        }
+        let block = self.block_of(time_samples);
+        *self.events_per_block.entry(block).or_insert(0) += 1;
+        self.most_per_drain = self.most_per_drain.max(self.pair_count(block));
         if self.drained.capacity() < self.most_per_drain {
             self.drained.reserve(self.most_per_drain - self.drained.len());
         }
     }
 
-    /// Keep the expression points of `event` until the timeline is cleared.
-    fn keep_points(&mut self, event: &MusicalEvent) {
-        if let MusicalEvent::NoteOn { expression, .. } = event {
-            let ranges = [
-                expression.bend.as_ref(),
-                expression.vibrato.as_ref().map(|v| &v.depth),
-                expression.tremolo.as_ref().map(|t| &t.depth),
-            ];
-            for range in ranges.into_iter().flatten() {
-                if !range.points.is_empty() {
-                    self.kept_points.push(Arc::clone(&range.points));
-                }
-            }
+    /// Lower the count of the block of an event that left the queue. It runs
+    /// on the audio thread and does not allocate.
+    fn uncount_event(&mut self, time_samples: u64) {
+        let block = self.block_of(time_samples);
+        if let Some(count) = self.events_per_block.get_mut(&block) {
+            *count = count.saturating_sub(1);
         }
     }
 
     /// Schedule an event.
     pub fn schedule(&mut self, event: ScheduledEvent) {
         self.count_event(event.time_samples);
-        self.keep_points(&event.event);
         self.events.push(Reverse(event));
     }
 
@@ -505,13 +526,18 @@ impl Scheduler {
             if event.time_samples >= end {
                 break;
             }
-            if event.time_samples >= start {
-                if let Some(Reverse(event)) = self.events.pop() {
-                    out.push(event);
+            let in_range = event.time_samples >= start;
+            let Some(Reverse(event)) = self.events.pop() else { break };
+            self.uncount_event(event.time_samples);
+            if in_range {
+                out.push(event);
+            } else if let MusicalEvent::NoteOn { expression, .. } = event.event {
+                // The event is in the past. Its expression goes back to be
+                // freed off the audio thread.
+                match &self.retire {
+                    Some(queue) => queue.retire_expression(expression),
+                    None => drop(expression),
                 }
-            } else {
-                // Event is in the past, discard it
-                self.events.pop();
             }
         }
     }
@@ -596,10 +622,16 @@ impl Scheduler {
 
     /// Clear all scheduled events.
     pub fn clear(&mut self) {
-        self.events.clear();
+        // The events go back to be freed off the audio thread, because a host
+        // may clear the timeline from its audio callback. The buffers keep
+        // their room.
+        for Reverse(event) in self.events.drain() {
+            if let (MusicalEvent::NoteOn { expression, .. }, Some(queue)) = (event.event, &self.retire) {
+                queue.retire_expression(expression);
+            }
+        }
         self.events_per_block.clear();
         self.most_per_drain = 0;
-        self.kept_points.clear();
     }
 
     /// Set the tempo.

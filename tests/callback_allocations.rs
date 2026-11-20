@@ -94,7 +94,11 @@ play(s)
 fn sample_file() -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("lovelace-callback-allocations-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("vox.wav");
+    // Each call writes its own file, because tests that run at the same time
+    // would otherwise read a file another one is still writing.
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let path = dir.join(format!("vox-{n}.wav"));
     let frames = 22050;
     let mut samples = Vec::with_capacity(2 * frames);
     for i in 0..frames {
@@ -277,12 +281,11 @@ fn a_block_with_thousands_of_events_allocates_nothing() {
         let _ = engine.schedule_note_full(60 + (i % 12) as u8, 0.5, 256 + i % 200, 100, Waveform::Sine, None, Some(track), None, None);
     }
     for _ in 0..1500 {
-        engine.scheduler.schedule(ScheduledEvent { time_samples: 600, event: MusicalEvent::SectionStart { id: 1 } });
+        engine.schedule_event(ScheduledEvent { time_samples: 600, event: MusicalEvent::SectionStart { id: 1 } });
     }
     let mut block = vec![0.0f32; 512];
-    engine.process(&mut block);
     let ((), allocations, frees) = count(|| {
-        for _ in 0..4 {
+        for _ in 0..5 {
             engine.process(&mut block);
         }
     });
@@ -308,17 +311,167 @@ fn notes_with_expression_points_and_parameter_events_free_nothing() {
         // Two voices play eight notes, so every note after the second reuses
         // a voice and replaces its expression.
         engine.schedule_note_expressive(69, 1.0, n * 300, 200, Waveform::Sine, Some((0.0, 0.0, 1.0, 0.0)), Some(track), None, None, expression);
-        engine.scheduler.schedule(ScheduledEvent {
+        engine.schedule_event(ScheduledEvent {
             time_samples: n * 300 + 50,
             event: MusicalEvent::ParamChange { node_id: gain.0, param: "gain".into(), value: 0.5 },
         });
     }
     let mut block = vec![0.0f32; 512];
-    engine.process(&mut block);
     let ((), allocations, frees) = count(|| {
-        for _ in 0..12 {
+        for _ in 0..13 {
             engine.process(&mut block);
         }
     });
     assert_eq!((allocations, frees), (0, 0), "expressions and parameter events allocated {allocations} times and freed {frees} times");
+}
+
+fn expression_with_points() -> lovelace::audio::scheduler::NoteExpression {
+    use lovelace::audio::scheduler::{NoteExpression, NoteExpressionPoint, NoteExpressionRange};
+    let points = vec![
+        NoteExpressionPoint { position: 0.0, value: 0.0 },
+        NoteExpressionPoint { position: 1.0, value: 1.0 },
+    ];
+    NoteExpression { bend: Some(NoteExpressionRange::default().with_points(points)), ..Default::default() }
+}
+
+/// An engine with one track whose pool has `voices` sine voices.
+fn sine_engine_with(voices: usize) -> (lovelace::AudioEngine, u32) {
+    use lovelace::audio::SynthVoicePool;
+    use lovelace::Processor;
+    let mut engine = lovelace::AudioEngine::new(lovelace::AudioConfig {
+        sample_rate: 44100.0,
+        block_size: 256,
+        channels: 2,
+        max_voices: 64,
+    });
+    let track = engine.register_track(vec![]);
+    let template: Vec<Box<dyn Processor>> = vec![Box::new(lovelace::stdlib::Sine::new(440.0))];
+    engine.set_track_synth_voices(track, SynthVoicePool::new(&template, voices, 256, 44100.0).unwrap());
+    (engine, track)
+}
+
+#[test]
+fn scheduled_notes_and_a_live_note_in_one_block_allocate_nothing() {
+    use lovelace::audio::voice::Waveform;
+    let (mut engine, track) = sine_engine_with(8);
+    for _ in 0..32 {
+        let _ = engine.schedule_note_full(69, 0.5, 16, 32, Waveform::Sine, None, Some(track), None, None);
+    }
+    let template = engine.note_template_for_track(Some(track)).expect("a template");
+    let _live = engine.note_on_now(72, 0.8, 0.0, template);
+    let mut block = vec![0.0f32; 512];
+    let ((), allocations, frees) = count(|| engine.process(&mut block));
+    assert_eq!((allocations, frees), (0, 0), "the block allocated {allocations} times and freed {frees} times");
+}
+
+#[test]
+fn stealing_drum_voices_allocates_nothing() {
+    use lovelace::audio::scheduler::{MusicalEvent, NoteExpression, ScheduledEvent};
+    use lovelace::audio::voice::{VoiceId, Waveform};
+    use lovelace::audio::DrumModel;
+    let mut engine = lovelace::AudioEngine::new(lovelace::AudioConfig {
+        sample_rate: 44100.0,
+        block_size: 256,
+        channels: 2,
+        max_voices: 64,
+    });
+    let tracks = [engine.register_track(vec![]), engine.register_track(vec![])];
+    let hit = |engine: &mut lovelace::AudioEngine, track: u32, at: u64| {
+        engine.schedule_event(ScheduledEvent {
+            time_samples: at,
+            event: MusicalEvent::NoteOn {
+                pitch: 36,
+                velocity: 1.0,
+                voice: VoiceId::new(),
+                waveform: Waveform::Sine,
+                adsr: None,
+                track_id: Some(track),
+                pitch_env: None,
+                drum: Some(DrumModel::kick(0.5)),
+                pan: None,
+                expression: NoteExpression::default(),
+            },
+        });
+    };
+    // 64 hits fill every voice. Later hits on both tracks steal them, some
+    // voices twice in one block.
+    for i in 0..64u64 {
+        hit(&mut engine, tracks[(i % 2) as usize], i);
+    }
+    for i in 0..40u64 {
+        hit(&mut engine, tracks[(i % 2) as usize], 256 + 128 + i);
+        hit(&mut engine, tracks[(i % 2) as usize], 256 + 200 + i);
+    }
+    let mut block = vec![0.0f32; 512];
+    let ((), allocations, frees) = count(|| {
+        for _ in 0..3 {
+            engine.process(&mut block);
+        }
+    });
+    assert_eq!((allocations, frees), (0, 0), "stealing allocated {allocations} times and freed {frees} times");
+}
+
+#[test]
+fn clearing_the_timeline_leaves_nothing_for_the_audio_thread_to_free() {
+    use lovelace::audio::voice::Waveform;
+    let (mut engine, track) = sine_engine_with(1);
+    let envelope = Some((0.0, 0.0, 1.0, 0.0));
+    engine.schedule_note_expressive(69, 1.0, 0, 100, Waveform::Sine, envelope, Some(track), None, None, expression_with_points());
+    let mut block = vec![0.0f32; 512];
+    engine.process(&mut block);
+    engine.clear_timeline();
+    let now = engine.time_samples;
+    engine.schedule_note_expressive(70, 1.0, now + 10, 100, Waveform::Sine, envelope, Some(track), None, None, expression_with_points());
+    let ((), allocations, frees) = count(|| {
+        for _ in 0..2 {
+            engine.process(&mut block);
+        }
+    });
+    assert_eq!((allocations, frees), (0, 0), "reusing the voice allocated {allocations} times and freed {frees} times");
+}
+
+#[test]
+fn finished_notes_hand_their_expressions_back_to_be_freed() {
+    use lovelace::audio::voice::Waveform;
+    let (mut engine, track) = sine_engine_with(1);
+    let envelope = Some((0.0, 0.0, 1.0, 0.0));
+    let mut points = Vec::new();
+    let mut block = vec![0.0f32; 512];
+    for n in 0..200 {
+        let expression = expression_with_points();
+        points.push(expression.bend.as_ref().unwrap().points.clone());
+        let now = engine.time_samples;
+        engine.schedule_note_expressive(60 + (n % 12) as u8, 1.0, now, 100, Waveform::Sine, envelope, Some(track), None, None, expression);
+        engine.process(&mut block);
+        engine.collect_retired();
+    }
+    // The last note's expression is still in the voice. Every earlier one
+    // must have been handed back and freed, so only this test holds it.
+    let held = points[..points.len() - 1].iter().filter(|p| std::sync::Arc::strong_count(p) > 1).count();
+    assert_eq!(held, 0, "{held} finished notes still have their expression points held by the engine");
+}
+
+#[test]
+fn the_room_for_events_follows_what_is_pending() {
+    use lovelace::audio::scheduler::{MusicalEvent, ScheduledEvent};
+    let (mut engine, _) = sine_engine_with(1);
+    let mut block = vec![0.0f32; 512];
+    for _ in 0..2000 {
+        engine.schedule_event(ScheduledEvent { time_samples: 0, event: MusicalEvent::SectionStart { id: 1 } });
+        engine.process(&mut block);
+    }
+    let most = engine.scheduler().most_events_per_block();
+    assert!(most <= 2, "one pending event at a time must not count as {most} events per block");
+}
+
+#[test]
+fn clearing_a_timeline_with_pending_expressive_notes_frees_nothing_there() {
+    use lovelace::audio::voice::Waveform;
+    let (mut engine, track) = sine_engine_with(4);
+    for n in 0..10u64 {
+        engine.schedule_note_expressive(69, 1.0, 10_000 + n * 300, 200, Waveform::Sine, None, Some(track), None, None, expression_with_points());
+    }
+    let ((), _, frees) = count(|| engine.clear_timeline());
+    assert_eq!(frees, 0, "clearing the timeline freed {frees} times on the calling thread, which may be the audio thread");
+    assert!(engine.collect_retired() >= 10, "the dropped notes' expressions must be handed back for freeing");
 }

@@ -12,6 +12,7 @@ pub mod graph;
 pub mod mixer;
 pub mod modulation;
 pub mod mp3;
+pub mod retire;
 pub mod sample;
 pub mod scheduler;
 pub mod stereo;
@@ -122,7 +123,10 @@ pub struct TrackState {
 pub struct AudioEngine {
     pub config: AudioConfig,
     pub graph: SignalGraph,
-    pub scheduler: Scheduler,
+    /// Scheduling goes through the engine's methods, such as
+    /// [`AudioEngine::schedule_event`], so the engine can give the voice
+    /// pools room for every event before the audio callback runs.
+    pub(crate) scheduler: Scheduler,
     pub voices: VoiceManager,
     pub buffers: BufferPool,
     /// Current playback time in samples.
@@ -311,7 +315,7 @@ impl AudioEngine {
         let block_size = config.block_size;
         let max_voices = config.max_voices;
 
-        Self {
+        let mut engine = Self {
             // α.3.3: the graph constructor now takes channels, but production
             // stays mono until α.3.4 widens the engine's internal buffers
             // (graph_output_buffer, track_buffer, effect_buffer, …) and the
@@ -363,7 +367,14 @@ impl AudioEngine {
             master_out: [mixer::Ramp::new(1.0), mixer::Ramp::new(1.0)],
             soft_clip: true,
             quiet_frames: 0,
-        }
+        };
+        // One hand-back ring takes everything the audio thread stops using.
+        let retire = engine.graph.retire_queue().clone();
+        engine.scheduler.set_retire_queue(retire.clone());
+        engine.voices.set_retire_queue(retire);
+        let most_tracks = engine.voices.most_active_tracks();
+        engine.active_track_ids.reserve(most_tracks);
+        engine
     }
 
     /// Whether the engine is silent and stays silent until it receives new
@@ -609,11 +620,6 @@ impl AudioEngine {
         let sample_rate = self.config.sample_rate;
         let channels = self.config.channels;
         let stereo_output = channels >= 2;
-
-        // Events scheduled straight on the scheduler, not through the
-        // engine's scheduling methods, may need more queue room. This grows
-        // the queues only then.
-        self.reserve_pool_events();
 
         // Each event takes effect at its own frame of the block: a voice pool
         // starts or releases the note there, and a drum hit starts there.
@@ -1285,7 +1291,10 @@ impl AudioEngine {
                     // Processor trait so the graph (not the engine) owns the pool.
                     let note_pan = if per_voice_pan { pan.unwrap_or(0.0) } else { 0.0 };
                     if let Some(node) = self.graph.get_node_mut(node_id) {
-                        node.processor.note_on_at(offset.unwrap_or(0), voice, pitch, velocity, note_pan, adsr, expression);
+                        match offset {
+                            Some(at) => node.processor.note_on_at(at, voice, pitch, velocity, note_pan, adsr, expression),
+                            None => node.processor.start_note(voice, pitch, velocity, note_pan, adsr, expression),
+                        }
                     }
                 } else {
                     // Route to the VoiceManager. The voice is picked now, when
@@ -1332,7 +1341,10 @@ impl AudioEngine {
 
                 if let Some(node_id) = voice_node {
                     if let Some(node) = self.graph.get_node_mut(node_id) {
-                        node.processor.note_off_at(offset.unwrap_or(0), voice, pitch);
+                        match offset {
+                            Some(at) => node.processor.note_off_at(at, voice, pitch),
+                            None => node.processor.release_note(voice, pitch),
+                        }
                     }
                 } else if let Some(playing) = self.note_voices.remove(&voice) {
                     self.voices.note_off_at(playing, offset.unwrap_or(0));
@@ -1440,9 +1452,12 @@ impl AudioEngine {
     }
 
     /// Release all currently held notes through their production voice
-    /// implementations. Envelope and downstream effect tails remain active.
+    /// implementations, and drop every note that has not started yet, so no
+    /// note sounds on after the stop. Envelope and downstream effect tails
+    /// remain active. A later note-off for a dropped note does nothing.
     pub fn stop_all_now(&mut self) {
         self.voices.stop_all();
+        self.note_voices.clear();
         for track in &self.tracks {
             if let Some(node_id) = track.voice_node {
                 if let Some(node) = self.graph.get_node_mut(node_id) {
@@ -1560,9 +1575,40 @@ impl AudioEngine {
         voice_id
     }
 
+    /// Schedule `event` and give the voice pools room for it.
+    pub fn schedule_event(&mut self, event: ScheduledEvent) {
+        self.scheduler.schedule(event);
+        self.reserve_pool_events();
+    }
+
+    /// The engine's scheduler, to read what is scheduled.
+    pub fn scheduler(&self) -> &Scheduler {
+        &self.scheduler
+    }
+
+    /// Free everything the audio thread handed back: processors replaced in
+    /// the graph and note expressions voices stopped using. Returns how many
+    /// items it freed.
+    ///
+    /// The audio thread never frees memory. It hands what it stops using to
+    /// a ring of fixed size, and this call empties the ring on the calling
+    /// thread. A host that runs [`AudioEngine::process`] in an audio callback
+    /// calls this from another thread, through a clone of
+    /// [`AudioEngine::retire_queue`], often enough that the ring never fills,
+    /// for example every 100 ms. An offline render calls it between blocks.
+    pub fn collect_retired(&self) -> usize {
+        self.graph.collect_retired()
+    }
+
+    /// The hand-back ring, to empty from another thread with
+    /// [`retire::RetireQueue::collect`].
+    pub fn retire_queue(&self) -> retire::RetireQueue {
+        self.graph.retire_queue().clone()
+    }
+
     /// Give every voice pool's event queue room for the most events one
-    /// block can hold, from what is scheduled. The engine's scheduling
-    /// methods call it, so the audio callback never grows a queue.
+    /// block can hold, from what is pending. The engine's scheduling methods
+    /// call it, so the audio callback never grows a queue.
     pub fn reserve_pool_events(&mut self) {
         let needed = self.scheduler.most_events_per_block().max(MIN_POOL_EVENTS);
         if needed <= self.pool_events_reserved {

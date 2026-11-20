@@ -217,7 +217,7 @@ impl LowerCtx {
             ast::Item::Synth(decl) => {
                 let id = self.resolve.lookup(&decl.name.node).unwrap();
                 let mut graph = self.lower_synth_body(&decl.body)?;
-                inline_chain_bindings(&mut graph);
+                inline_chain_bindings(&mut graph)?;
                 // Extract metadata from the synth's output expression
                 let metadata = extract_synth_metadata(&graph.output.node, &graph.nodes);
                 check_synth_chain(&decl.name.node, &graph, &std::collections::HashMap::new()).map_err(|e| match e.span {
@@ -242,7 +242,7 @@ impl LowerCtx {
 
                 let params = self.lower_instrument_params(&decl.params)?;
                 let mut graph = self.lower_instrument_body(&decl.body)?;
-                inline_chain_bindings(&mut graph);
+                inline_chain_bindings(&mut graph)?;
                 let macros = self.lower_macros(&decl.body.macros)?;
                 // An instrument plays as a synth, so its chain follows the
                 // same per-note rule.
@@ -2027,62 +2027,130 @@ fn arrow_chain(left: HirNode<HirExpr>, right: HirNode<HirExpr>) -> HirExpr {
     }
 }
 
-/// Replace every node binding that holds a chain, where a chain uses it as a
-/// later stage, with its own copy of that chain. `node fx = lpf(80) ->
-/// adsr(...)` followed by `saw(@pitch) -> fx` becomes `saw(@pitch) -> lpf(80)
-/// -> adsr(...)`, so the saw feeds the `lpf`. Each use gets its own copy, so
+/// Make every node binding that a chain uses as a stage behave like its
+/// expression written at that place.
+///
+/// `node fx = lpf(80) -> adsr(...)` followed by `saw(@pitch) -> fx` becomes
+/// `saw(@pitch) -> lpf(80) -> adsr(...)`, so the saw feeds the `lpf`. A stage
+/// is an operand of `->`, on either side and at any depth of the chain, also
+/// inside another binding. Each use gets its own copy of the stages, so
 /// `saw(@pitch) -> fx -> fx` runs two filters.
-fn inline_chain_bindings(graph: &mut HirSignalGraph) {
-    let chains: std::collections::HashMap<DefId, HirNode<HirExpr>> = graph
+///
+/// A binding that is also read as a value, such as an argument of another
+/// call, keeps its one instance. It may then be a stage once, where that one
+/// instance gives the same sound. Any other mix is a compile error, and so is
+/// a binding that uses itself as a stage.
+fn inline_chain_bindings(graph: &mut HirSignalGraph) -> Result<(), ResolveError> {
+    use std::collections::{HashMap, HashSet};
+    let bindings: HashMap<DefId, (String, HirNode<HirExpr>)> = graph
         .nodes
         .iter()
         .chain(graph.mods.iter())
-        .filter(|(_, _, value)| matches!(value.node, HirExpr::Arrow { .. }))
-        .map(|(_, id, value)| (*id, value.clone()))
+        .map(|(name, id, value)| (*id, (name.clone(), value.clone())))
         .collect();
-    if chains.is_empty() {
-        return;
+
+    // Where each binding is used: as a stage, and how, or as a value.
+    let mut stage_uses: HashMap<DefId, Vec<bool>> = HashMap::new();
+    let mut value_uses = HirReferences::default();
+    let roots: Vec<&HirNode<HirExpr>> =
+        std::iter::once(&graph.output).chain(graph.nodes.iter().chain(graph.mods.iter()).map(|(_, _, v)| v)).collect();
+    for root in &roots {
+        let stripped = strip_stage_uses(root, &bindings, &mut stage_uses);
+        collect_referenced_defs(&stripped.node, &mut value_uses);
     }
+
+    // The bindings whose stage uses get their own copies.
+    let mut inline: HashSet<DefId> = HashSet::new();
+    for (id, uses) in &stage_uses {
+        let (name, value) = &bindings[id];
+        if !value_uses.defs.contains(id) {
+            inline.insert(*id);
+            continue;
+        }
+        let one_instance_is_right = uses.len() == 1
+            && (!uses[0] || !matches!(value.node, HirExpr::Arrow { .. }));
+        if !one_instance_is_right {
+            return Err(ResolveError::new(format!(
+                "The node `{name}` is a stage of a chain and is also read as a value. \
+                 Make a separate node for each use."
+            ))
+            .with_span(value.span));
+        }
+    }
+    if inline.is_empty() {
+        return Ok(());
+    }
+
     let span = graph.output.span;
     let output = std::mem::replace(&mut graph.output, HirNode::untyped(HirExpr::None, span));
-    graph.output = inline_chains_in(output, &chains, 0);
+    graph.output = inline_stages(output, &bindings, &inline, &mut Vec::new())?;
     for (_, _, value) in graph.nodes.iter_mut().chain(graph.mods.iter_mut()) {
         let span = value.span;
         let current = std::mem::replace(value, HirNode::untyped(HirExpr::None, span));
-        *value = inline_chains_in(current, &chains, 0);
+        *value = inline_stages(current, &bindings, &inline, &mut Vec::new())?;
+    }
+    Ok(())
+}
+
+/// A copy of `expr` with every binding used as a stage of its chain left
+/// out, and those uses noted in `stage_uses` (`true` for the right side of
+/// an arrow).
+fn strip_stage_uses(
+    expr: &HirNode<HirExpr>,
+    bindings: &std::collections::HashMap<DefId, (String, HirNode<HirExpr>)>,
+    stage_uses: &mut std::collections::HashMap<DefId, Vec<bool>>,
+) -> HirNode<HirExpr> {
+    let HirExpr::Arrow { left, right } = &expr.node else {
+        return expr.clone();
+    };
+    let mut side = |operand: &HirNode<HirExpr>, on_right: bool| match &operand.node {
+        HirExpr::Var(id) if bindings.contains_key(id) => {
+            stage_uses.entry(*id).or_default().push(on_right);
+            HirNode::untyped(HirExpr::None, operand.span)
+        }
+        _ => strip_stage_uses(operand, bindings, stage_uses),
+    };
+    let left = side(left, false);
+    let right = side(right, true);
+    HirNode {
+        node: HirExpr::Arrow { left: Box::new(left), right: Box::new(right) },
+        span: expr.span,
+        ty: expr.ty.clone(),
     }
 }
 
-/// `expr` with each chain binding used as a later stage replaced by a copy
-/// of its chain. `depth` stops a binding that refers to itself.
-fn inline_chains_in(
+/// `expr` with each stage use of a binding in `inline` replaced by a copy
+/// of the binding's own chain. `path` holds the bindings being copied, to
+/// catch one that uses itself.
+fn inline_stages(
     expr: HirNode<HirExpr>,
-    chains: &std::collections::HashMap<DefId, HirNode<HirExpr>>,
-    depth: usize,
-) -> HirNode<HirExpr> {
+    bindings: &std::collections::HashMap<DefId, (String, HirNode<HirExpr>)>,
+    inline: &std::collections::HashSet<DefId>,
+    path: &mut Vec<DefId>,
+) -> Result<HirNode<HirExpr>, ResolveError> {
     let HirNode { node, span, ty } = expr;
-    match node {
-        HirExpr::Arrow { left, right } => {
-            let left = inline_chains_in(*left, chains, depth);
-            let right = match &right.node {
-                HirExpr::Var(id) if depth < 16 && chains.contains_key(id) => {
-                    inline_chains_in(chains[id].clone(), chains, depth + 1)
+    let HirExpr::Arrow { left, right } = node else {
+        return Ok(HirNode { node, span, ty });
+    };
+    let side = |operand: HirNode<HirExpr>, path: &mut Vec<DefId>| -> Result<HirNode<HirExpr>, ResolveError> {
+        match &operand.node {
+            HirExpr::Var(id) if inline.contains(id) => {
+                let (name, value) = &bindings[id];
+                if path.contains(id) {
+                    return Err(ResolveError::new(format!("The node `{name}` uses itself as a stage of its chain."))
+                        .with_span(value.span));
                 }
-                _ => inline_chains_in(*right, chains, depth),
-            };
-            HirNode { node: arrow_chain(left, right), span, ty }
+                path.push(*id);
+                let copy = inline_stages(value.clone(), bindings, inline, path);
+                path.pop();
+                copy
+            }
+            _ => inline_stages(operand, bindings, inline, path),
         }
-        HirExpr::Binary { op, left, right } => HirNode {
-            node: HirExpr::Binary {
-                op,
-                left: Box::new(inline_chains_in(*left, chains, depth)),
-                right: Box::new(inline_chains_in(*right, chains, depth)),
-            },
-            span,
-            ty,
-        },
-        node => HirNode { node, span, ty },
-    }
+    };
+    let left = side(*left, path)?;
+    let right = side(*right, path)?;
+    Ok(HirNode { node: arrow_chain(left, right), span, ty })
 }
 
 /// Calls that start the part of a synth chain that processes the sum of the

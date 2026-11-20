@@ -95,12 +95,6 @@ pub struct Voice {
     pub release_time: u64,
     /// Output buffer for this voice.
     output: Vec<f32>,
-    /// The start of the current block of a note this voice played until a
-    /// new note took the voice inside the block, and the track it belongs
-    /// to. Its first `carry_len` samples are mixed into that track.
-    carry: Vec<f32>,
-    carry_len: usize,
-    carry_track: Option<u32>,
     /// Oscillator buffer (filled by processor, before envelope).
     osc_buffer: Vec<f32>,
     /// Waveform type for this voice.
@@ -164,9 +158,6 @@ impl Voice {
             age: 0,
             release_time: 0,
             output: vec![0.0; block_size],
-            carry: vec![0.0; block_size],
-            carry_len: 0,
-            carry_track: None,
             osc_buffer: vec![0.0; block_size],
             waveform: Waveform::default(),
             oscillator: None,
@@ -307,7 +298,6 @@ impl Voice {
         self.choke_at = None;
         self.pitch_bend_semitones = 0.0;
         self.release_start_level = 0.0;
-        self.note_expression = NoteExpression::default();
         // Keep ADSR values (they're set per-voice at note_on)
     }
 
@@ -594,6 +584,22 @@ pub struct VoiceManager {
     scratch_block_size: usize,
     /// Bend inherited by active voices and notes triggered after the bend.
     pitch_bend_semitones: f32,
+    /// The samples, from the start of the current block, of notes whose
+    /// voice a later note took inside the block. Each fragment belongs to
+    /// one track and is mixed into it this block. There are two per voice,
+    /// made when the manager is made, so a steal never allocates.
+    fragments: Vec<Fragment>,
+    /// Where expressions the voices stop using go, so the audio thread does
+    /// not free them. Without one they are dropped.
+    retire: Option<crate::audio::retire::RetireQueue>,
+}
+
+/// The start of a block of sound from notes that lost their voice, for one
+/// track. `len` is 0 while the fragment is unused.
+struct Fragment {
+    track: Option<u32>,
+    samples: Vec<f32>,
+    len: usize,
 }
 
 impl VoiceManager {
@@ -635,7 +641,22 @@ impl VoiceManager {
             scratch_buffers: BufferPool::new(block_size, 8),
             scratch_block_size: block_size,
             pitch_bend_semitones: 0.0,
+            fragments: (0..2 * max_voices.max(1))
+                .map(|_| Fragment { track: None, samples: vec![0.0; block_size], len: 0 })
+                .collect(),
+            retire: None,
         }
+    }
+
+    /// Use `queue` for the expressions the voices stop using.
+    pub fn set_retire_queue(&mut self, queue: crate::audio::retire::RetireQueue) {
+        self.retire = Some(queue);
+    }
+
+    /// How many distinct tracks `collect_active_tracks` can report: one per
+    /// voice and one per fragment.
+    pub fn most_active_tracks(&self) -> usize {
+        self.voices.len() + self.fragments.len()
     }
 
     fn ensure_scratch_buffers(&mut self, block_size: usize) {
@@ -659,18 +680,36 @@ impl VoiceManager {
     pub fn allocate_at(&mut self, offset: usize) -> VoiceId {
         let id = self.allocate_voice();
         let Some(&idx) = self.voice_index.get(&id) else { return id };
-        let voice = &mut self.voices[idx];
-        if voice.state == VoiceState::Playing || voice.state == VoiceState::Releasing {
+        let sounding = matches!(self.voices[idx].state, VoiceState::Playing | VoiceState::Releasing);
+        if sounding {
             if offset > 0 {
-                let block_size = voice.carry.len();
+                let voice = &mut self.voices[idx];
+                let block_size = voice.output.len().max(offset);
                 let len = offset.min(block_size);
                 voice.process_with_buffers(len, self._sample_rate, &mut self.scratch_buffers);
-                voice.carry[..len].copy_from_slice(&voice.output[..len]);
-                voice.carry_len = len;
-                voice.carry_track = voice.track_id;
+                let track = voice.track_id;
+                // A fragment of the same track already holds what the voice
+                // played before an earlier steal in this block. The parts do
+                // not overlap, so adding them keeps both.
+                let fragment = match self.fragments.iter().position(|f| f.len > 0 && f.track == track) {
+                    Some(i) => Some(i),
+                    None => self.fragments.iter().position(|f| f.len == 0),
+                };
+                if let Some(i) = fragment {
+                    let fragment = &mut self.fragments[i];
+                    if fragment.len == 0 {
+                        fragment.samples.fill(0.0);
+                        fragment.track = track;
+                    }
+                    let len = len.min(fragment.samples.len());
+                    for (kept, sample) in fragment.samples[..len].iter_mut().zip(&voice.output[..len]) {
+                        *kept += *sample;
+                    }
+                    fragment.len = fragment.len.max(len);
+                }
                 voice.output.resize(block_size, 0.0);
             }
-            voice.free();
+            self.voices[idx].free();
         }
         id
     }
@@ -678,19 +717,19 @@ impl VoiceManager {
     /// Drop the kept starts of stolen notes. The engine calls it before a
     /// block's events.
     pub fn clear_carries(&mut self) {
-        for voice in &mut self.voices {
-            voice.carry_len = 0;
+        for fragment in &mut self.fragments {
+            fragment.len = 0;
         }
     }
 
     /// Add the kept starts of stolen notes of `track` to `out`.
     fn mix_carries(&mut self, track: Option<u32>, out: &mut [f32]) {
-        for voice in &mut self.voices {
-            if voice.carry_len > 0 && voice.carry_track == track {
-                for (sample, carried) in out.iter_mut().zip(&voice.carry[..voice.carry_len]) {
-                    *sample += *carried;
+        for fragment in &mut self.fragments {
+            if fragment.len > 0 && fragment.track == track {
+                for (sample, kept) in out.iter_mut().zip(&fragment.samples[..fragment.len]) {
+                    *sample += *kept;
                 }
-                voice.carry_len = 0;
+                fragment.len = 0;
             }
         }
     }
@@ -777,6 +816,11 @@ impl VoiceManager {
         expression: NoteExpression,
     ) {
         if let Some(&idx) = self.voice_index.get(&voice_id) {
+            let previous = std::mem::take(&mut self.voices[idx].note_expression);
+            match &self.retire {
+                Some(queue) => queue.retire_expression(previous),
+                None => drop(previous),
+            }
             self.voices[idx].pitch_bend(self.pitch_bend_semitones);
             self.voices[idx].note_on_expressive(pitch, velocity, expression);
         }
@@ -838,7 +882,16 @@ impl VoiceManager {
     pub fn stop_all(&mut self) {
         for voice in &mut self.voices {
             if voice.state == VoiceState::Playing {
-                voice.note_off();
+                if voice.start_pending {
+                    // The note has not started yet, so after the stop it
+                    // never does.
+                    voice.start_pending = false;
+                    voice.release_at = None;
+                    voice.choke_at = None;
+                    voice.state = VoiceState::Finished;
+                } else {
+                    voice.note_off();
+                }
             }
         }
     }
@@ -957,28 +1010,26 @@ impl VoiceManager {
         active_tracks.clear();
         let mut has_untracked = false;
 
+        // Each track goes in once, so the list never holds more entries than
+        // `most_active_tracks`, the room the engine reserves.
+        let mut add = |track: Option<u32>, has_untracked: &mut bool| match track {
+            Some(track_id) if !active_tracks.contains(&track_id) => active_tracks.push(track_id),
+            Some(_) => {}
+            None => *has_untracked = true,
+        };
         for voice in &self.voices {
-            match voice.state {
-                VoiceState::Playing | VoiceState::Releasing => {
-                    if let Some(track_id) = voice.track_id {
-                        active_tracks.push(track_id);
-                    } else {
-                        has_untracked = true;
-                    }
-                }
-                VoiceState::Free | VoiceState::Finished => {}
+            if matches!(voice.state, VoiceState::Playing | VoiceState::Releasing) {
+                add(voice.track_id, &mut has_untracked);
             }
-            // The kept start of a stolen note still plays on its track.
-            if voice.carry_len > 0 {
-                match voice.carry_track {
-                    Some(track_id) => active_tracks.push(track_id),
-                    None => has_untracked = true,
-                }
+        }
+        // The kept start of a stolen note still plays on its track.
+        for fragment in &self.fragments {
+            if fragment.len > 0 {
+                add(fragment.track, &mut has_untracked);
             }
         }
 
         active_tracks.sort_unstable();
-        active_tracks.dedup();
         has_untracked
     }
 

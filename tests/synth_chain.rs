@@ -716,6 +716,70 @@ fn a_chain_in_a_node_binding_sounds_like_the_same_chain_inline() {
 }
 
 #[test]
+fn chains_built_from_named_chains_keep_every_stage() {
+    let envelope = "adsr(0.001, 0.01, 1, 0.01)";
+    for (body, inline) in [
+        (
+            format!("node fx = lpf(80) -> amp(0.5)\nout = saw(@pitch) -> fx -> fx -> {envelope}"),
+            format!("saw(@pitch) -> lpf(80) -> amp(0.5) -> lpf(80) -> amp(0.5) -> {envelope}"),
+        ),
+        (
+            format!("node fx = lpf(80)\nout = saw(@pitch) -> fx -> {envelope}"),
+            format!("saw(@pitch) -> lpf(80) -> {envelope}"),
+        ),
+        (
+            format!("node fx = lpf(80)\nout = saw(@pitch) -> fx -> fx -> {envelope}"),
+            format!("saw(@pitch) -> lpf(80) -> lpf(80) -> {envelope}"),
+        ),
+        (
+            format!("node fx = saw(@pitch) -> lpf(80)\nout = fx -> {envelope}"),
+            format!("saw(@pitch) -> lpf(80) -> {envelope}"),
+        ),
+        (
+            format!("node low = lpf(80) -> amp(0.5)\nnode fx = low -> amp(0.5)\nout = saw(@pitch) -> fx -> {envelope}"),
+            format!("saw(@pitch) -> lpf(80) -> amp(0.5) -> amp(0.5) -> {envelope}"),
+        ),
+        (
+            format!("node low = lpf(80)\nnode fx = amp(0.5) -> low -> hpf(40)\nout = saw(@pitch) -> (fx -> low) -> {envelope}"),
+            format!("saw(@pitch) -> amp(0.5) -> lpf(80) -> hpf(40) -> lpf(80) -> {envelope}"),
+        ),
+    ] {
+        let named = render_to_samples(&graph_song(&body, "C4:4"), 1.0);
+        let flat = render(&inline, "C4:4", 1.0);
+        assert!(compute_rms(&flat) > 0.0005, "`{inline}` must sound");
+        let difference = largest_difference(&named, &flat);
+        assert!(difference < 1e-6, "`{body}` must sound like `{inline}`, difference {difference}");
+    }
+}
+
+#[test]
+fn an_instrument_with_a_named_chain_plays_the_same_in_two_synths() {
+    let program = "instrument I() {\n\
+                     node fx = lpf(80) -> amp(0.5)\n\
+                     out = saw(@pitch) -> fx -> fx -> adsr(0.001, 0.01, 1, 0.01)\n\
+                   }\n\
+                   synth A = I()\n\
+                   synth B = I()\n\
+                   pattern p { C4:4 }\n\
+                   track a { A plays p }\n\
+                   track b { B plays p }\n\
+                   section m { a b }\n\
+                   song s { section m { a b } }\n\
+                   play(s)";
+    let both = render_to_samples(program, 1.0);
+    let one = render("saw(@pitch) -> lpf(80) -> amp(0.5) -> lpf(80) -> amp(0.5) -> adsr(0.001, 0.01, 1, 0.01)", "C4:4", 1.0);
+    let doubled: Vec<f32> = one.iter().map(|v| 2.0 * v).collect();
+    let difference = largest_difference(&both, &doubled);
+    assert!(difference < 1e-5, "two synths from one instrument must each play the whole chain, difference {difference}");
+}
+
+#[test]
+fn a_named_chain_that_refers_to_itself_is_a_compile_error() {
+    let message = render_error(&graph_song("node fx = lpf(80) -> fx\nout = saw(@pitch) -> fx", "C4:4"));
+    assert!(message.contains("fx"), "the error must mention the binding: {message}");
+}
+
+#[test]
 fn velocity_after_the_adsr_of_a_chain_in_a_node_binding_is_a_compile_error() {
     let message = render_error(&graph_song(
         "node fx = adsr(0.01, 0.1, 1, 0.1) -> lpf(500 + @velocity * 4000)\nout = saw(@pitch) -> fx",

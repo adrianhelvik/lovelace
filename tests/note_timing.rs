@@ -23,7 +23,7 @@ fn sine_track(engine: &mut AudioEngine) -> u32 {
 
 fn note_on(engine: &mut AudioEngine, track: u32, at: u64, drum: Option<DrumModel>) -> VoiceId {
     let voice = VoiceId::new();
-    engine.scheduler.schedule(ScheduledEvent {
+    engine.schedule_event(ScheduledEvent {
         time_samples: at,
         event: MusicalEvent::NoteOn {
             pitch: 69,
@@ -42,7 +42,7 @@ fn note_on(engine: &mut AudioEngine, track: u32, at: u64, drum: Option<DrumModel
 }
 
 fn note_off(engine: &mut AudioEngine, track: u32, voice: VoiceId, at: u64) {
-    engine.scheduler.schedule(ScheduledEvent {
+    engine.schedule_event(ScheduledEvent {
         time_samples: at,
         event: MusicalEvent::NoteOff { voice, pitch: 69, track_id: Some(track) },
     });
@@ -172,7 +172,7 @@ fn engine_with_voices(max_voices: usize) -> AudioEngine {
 /// A note at `pitch` with no attack and no release.
 fn sharp_note_on(engine: &mut AudioEngine, track: u32, at: u64, pitch: u8, drum: Option<DrumModel>) -> VoiceId {
     let voice = VoiceId::new();
-    engine.scheduler.schedule(ScheduledEvent {
+    engine.schedule_event(ScheduledEvent {
         time_samples: at,
         event: MusicalEvent::NoteOn {
             pitch,
@@ -191,7 +191,7 @@ fn sharp_note_on(engine: &mut AudioEngine, track: u32, at: u64, pitch: u8, drum:
 }
 
 fn sharp_note_off(engine: &mut AudioEngine, track: u32, at: u64, pitch: u8, voice: VoiceId) {
-    engine.scheduler.schedule(ScheduledEvent {
+    engine.schedule_event(ScheduledEvent {
         time_samples: at,
         event: MusicalEvent::NoteOff { voice, pitch, track_id: Some(track) },
     });
@@ -338,6 +338,92 @@ fn a_full_render_keeps_a_quiet_echo_that_is_made_loud_after_the_delay() {
         .iter()
         .fold(0.0f32, |p, v| p.max(v.abs()));
     assert!(echo > 5e-4, "the echo at 1.5 s must be in the render, peak {echo}");
+    assert_full_render_is_continuous(source);
+}
+
+/// The full render of `source` must be the start of a longer capped render,
+/// frame for frame: its tail continues the song with no frame dropped.
+fn assert_full_render_is_continuous(source: &str) {
+    let full_config = RenderConfig { sample_rate: 44100.0, duration_seconds: 0.0, channels: 2, rng_seed: Some(1) };
+    let full = lovelace::render_to_samples(source, &full_config).expect("render");
+    let capped_config = RenderConfig {
+        sample_rate: 44100.0,
+        duration_seconds: full.len() as f64 / 2.0 / 44100.0 + 0.5,
+        channels: 2,
+        rng_seed: Some(1),
+    };
+    let capped = lovelace::render_to_samples_capped(source, &capped_config).expect("render");
+    let first_echo = |x: &[f32]| x.chunks(2).skip(44100).position(|f| f[0].abs() > 1e-5).map(|i| i + 44100);
+    assert_eq!(first_echo(&full), first_echo(&capped), "the echo must start at the same frame in the full render");
+    let mismatch = full.iter().zip(&capped).position(|(a, b)| a != b);
+    assert_eq!(mismatch.map(|i| i / 2), None, "the full render must match the capped render frame for frame");
+}
+
+#[test]
+fn a_full_render_continues_through_the_song_end_without_a_seam() {
+    assert_full_render_is_continuous(ECHO_SONG_TEXT);
+}
+
+const ECHO_SONG_TEXT: &str = "synth S = sine(@pitch) -> adsr(0.001, 0.01, 1, 0.01) -> delay(1.5, 0, 1)\n\
+                              pattern p { C4:1/40 }\n\
+                              track t { S plays p }\n\
+                              section m { t }\n\
+                              song s { section m { t } }\n\
+                              play(s)";
+
+// ── Stop silences everything, also notes that have not started yet ─────────
+
+#[test]
+fn a_live_note_followed_by_stop_never_sounds() {
+    let mut engine = engine();
+    let track = sine_track(&mut engine);
+    note_on(&mut engine, track, 0, None);
+    let template = engine.note_template_for_track(Some(track)).expect("a template");
+    engine.clear_timeline();
+    let handle = engine.note_on_now(69, 1.0, 0.0, template);
+    engine.stop_all_now();
+    let samples = run(&mut engine, 8);
+    let late = samples[4 * BLOCK..].iter().fold(0.0f32, |p, v| p.max(v.abs()));
+    assert!(late < 1e-6, "the note played before stop must not sound on, peak {late}");
+    let active = engine.tracks.iter().filter_map(|t| t.voice_node).filter_map(|id| engine.graph.get_node(id)).map(|n| n.processor.active_count()).sum::<usize>();
+    assert_eq!(active, 0, "no voice may stay active after stop");
+    // A note-off for the stopped note changes nothing.
+    engine.note_off_now(handle);
+    let after = run(&mut engine, 2).iter().fold(0.0f32, |p, v| p.max(v.abs()));
+    assert!(after < 1e-6, "the late note-off must not start anything, peak {after}");
+}
+
+#[test]
+fn a_live_drum_hit_followed_by_stop_never_sounds() {
+    let mut engine = engine();
+    let track = engine.register_track(vec![]);
+    note_on(&mut engine, track, 0, Some(DrumModel::kick(0.5)));
+    let template = engine.note_template_for_track(Some(track)).expect("a template");
+    engine.clear_timeline();
+    let _ = engine.note_on_now(36, 1.0, 0.0, template);
+    engine.stop_all_now();
+    let samples = run(&mut engine, 4);
+    let peak = samples.iter().fold(0.0f32, |p, v| p.max(v.abs()));
+    assert!(peak < 1e-6, "the hit played before stop must not sound, peak {peak}");
+}
+
+// ── Two steals of one voice in one block ────────────────────────────────────
+
+#[test]
+fn two_hits_that_take_the_only_voice_keep_every_earlier_hit() {
+    let render = |hits: &[u64]| {
+        let mut engine = engine_with_voices(1);
+        let track = engine.register_track(vec![]);
+        for &at in hits {
+            sharp_note_on(&mut engine, track, at, 36, Some(DrumModel::kick(0.5)));
+        }
+        run(&mut engine, 1)
+    };
+    let two = render(&[16, 100]);
+    let three = render(&[16, 100, 200]);
+    assert!(two[16..100].iter().any(|v| v.abs() > 0.01), "the first hit must sound");
+    let difference = largest_difference(&two[..200], &three[..200]);
+    assert!(difference < 1e-6, "a third hit at 200 must leave the first two hits before it as they were, difference {difference}");
 }
 
 const ECHO_SONG: &str = "synth S = sine(@pitch) -> adsr(0.001, 0.01, 1, 0.01) -> delay(1.5, 0, 1)\n\

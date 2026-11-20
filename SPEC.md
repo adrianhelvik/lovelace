@@ -1026,7 +1026,15 @@ A chain held in a node binding works the same way. With `node fx = lpf(80) ->
 adsr(...)`, the chain `saw(@pitch) -> fx` is `saw(@pitch) -> lpf(80) ->
 adsr(...)`, and the per-note rule and its check see every stage. Each use of
 `fx` gets its own copy of the stages, so `saw(@pitch) -> fx -> fx` runs two
-filters.
+filters. This holds for a binding of one stage, on either side of an arrow,
+and for a binding built from other bindings: `node low = lpf(80) -> amp(0.5)`
+and `node fx = low -> amp(0.5)` make `saw(@pitch) -> fx` the chain
+`saw(@pitch) -> lpf(80) -> amp(0.5) -> amp(0.5)`.
+
+A binding that is also read as a value, for example as an argument of another
+call, keeps one instance. It can be a stage once. Using it as a stage more
+than once, or as a stage on the right of an arrow when it holds a chain, is a
+compile error, and so is a binding that uses itself as a stage.
 
 #### 6.1.2 Per-Note and Summed Stages
 
