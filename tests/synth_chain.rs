@@ -953,6 +953,58 @@ fn a_per_note_input_through_a_function_before_the_adsr_still_follows_each_note()
     assert!(difference < 1e-6, "the filter through a function must follow each note's velocity, difference {difference}");
 }
 
+#[test]
+fn a_valid_chain_built_by_the_callback_of_map_filter_or_reduce_sounds_like_it_inline() {
+    let envelope = "adsr(0.001, 0.01, 1, 0.01)";
+    let inline = format!("saw(@pitch) -> lpf(500 + @velocity * 4000) -> {envelope} -> reverb(0.5)");
+    let pattern = "C4:4(velocity: 0.2) >> E4:4(velocity: 1.0)";
+    let expected = render(&inline, pattern, 1.5);
+    assert!(compute_rms(&expected) > 0.001, "the inline chain must sound");
+    for built in [
+        format!("map([[@pitch, @velocity]], fn(pv) {{ saw(pv[0]) -> lpf(500 + pv[1] * 4000) -> {envelope} -> reverb(0.5) }})[0]"),
+        format!("reduce([[@pitch, @velocity]], 0, fn(acc, pv) {{ saw(pv[0]) -> lpf(500 + pv[1] * 4000) -> {envelope} -> reverb(0.5) }})"),
+        format!("{{ let keep = filter([@pitch, @velocity], fn(x) {{ let unused = reverb(0.5)\n true }})\n saw(keep[0]) -> lpf(500 + keep[1] * 4000) -> {envelope} -> reverb(0.5) }}"),
+    ] {
+        let got = render_to_samples(&song(&built, pattern), 1.5);
+        let difference = largest_difference(&got, &expected);
+        assert!(difference < 1e-6, "`{built}` must sound like `{inline}`, difference {difference}");
+    }
+    // A callback that ignores the per-note value it receives.
+    let fixed = format!("saw(220hz) -> {envelope} -> reverb(0.5)");
+    let ignored = format!("map([@pitch, @velocity], fn(unused) {{ saw(220hz) -> {envelope} -> reverb(0.5) }})[1]");
+    let difference = largest_difference(&render_to_samples(&song(&ignored, pattern), 1.5), &render(&fixed, pattern, 1.5));
+    assert!(difference < 1e-6, "`{ignored}` must sound like `{fixed}`, difference {difference}");
+}
+
+#[test]
+fn velocity_that_reaches_a_summed_stage_inside_a_callback_fails_to_build() {
+    let envelope = "adsr(0.001, 0.01, 1, 0.01)";
+    for built in [
+        format!("map([[@pitch, @velocity]], fn(pv) {{ saw(pv[0]) -> {envelope} -> lpf(500 + pv[1] * 4000) }})[0]"),
+        format!("reduce([@velocity], saw(@pitch) -> {envelope}, fn(chain, v) {{ chain -> lpf(500 + v * 4000) }})"),
+    ] {
+        let message = render_error(&song(&built, "C4:4"));
+        assert!(
+            message.contains("@velocity") && message.contains("sum of the notes"),
+            "`{built}` must fail because @velocity reaches a summed stage: {message}"
+        );
+    }
+}
+
+#[test]
+fn len_of_a_deeply_shared_array_is_quick() {
+    let source = "fn f() { var a = [1]\n for i in 0..35 { a = [a, a] }\n len(a) }\nlet result = f()\n";
+    let started = std::time::Instant::now();
+    let parsed = lovelace::Parser::parse(source);
+    let program = lovelace::hir::lower::LowerCtx::new().lower_program(&parsed.ast.unwrap()).unwrap();
+    let chunk = lovelace::compile(&program).unwrap();
+    let mut vm = lovelace::VM::new();
+    vm.run(&chunk).unwrap();
+    let elapsed = started.elapsed();
+    assert_eq!(vm.get_global("result").and_then(|v| v.as_float()), Some(2.0));
+    assert!(elapsed.as_millis() < 500, "`len` of a shared nested array must not walk every path, it took {elapsed:?}");
+}
+
 // ── A sound source where effects go ────────────────────────────────────────
 
 /// A song whose synth plays through `routing`, the track, bus and master lines.

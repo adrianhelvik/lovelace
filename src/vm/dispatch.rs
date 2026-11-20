@@ -1,7 +1,7 @@
 //! Instruction dispatch loop for the Lovelace VM.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -384,12 +384,26 @@ impl TryFrom<u8> for OpCode {
     }
 }
 
-/// The per-note input `value` carries, as it is written in a synth.
-fn per_note_input(value: &Value) -> Option<&'static str> {
+/// The per-note input `value` carries, as it is written in a synth: itself,
+/// or an element of an array or a field of an object it holds. `seen` holds
+/// the arrays and objects already looked at, so one shared many times is
+/// looked at once.
+fn per_note_input(value: &Value, seen: &mut HashSet<usize>) -> Option<&'static str> {
     match value {
         Value::NoteParam { .. } => Some("@velocity"),
         Value::NotePitch { .. } => Some("@pitch"),
-        Value::Array(items) => items.iter().find_map(per_note_input),
+        Value::Array(items) => {
+            if !seen.insert(&**items as *const Vec<Value> as usize) {
+                return None;
+            }
+            items.iter().find_map(|item| per_note_input(item, seen))
+        }
+        Value::Object(fields) => {
+            if !seen.insert(&**fields as *const _ as *const u8 as usize) {
+                return None;
+            }
+            fields.values().find_map(|field| per_note_input(field, seen))
+        }
         _ => None,
     }
 }
@@ -449,6 +463,12 @@ pub struct VM {
     /// input: `@pitch` or `@velocity`. Such a stage follows each note only
     /// when it runs per note, so the summed part of a synth refuses it.
     per_note_nodes: HashMap<u32, &'static str>,
+    /// How many native calls are running, one inside another.
+    native_depth: usize,
+    /// The node ids handed out while a closure ran inside a native call, one
+    /// range per closure call. A native that calls back, such as `map`, did
+    /// not build the nodes its callback built.
+    callback_node_ranges: Vec<std::ops::Range<u32>>,
 }
 
 impl VM {
@@ -477,6 +497,8 @@ impl VM {
             drum_chain_heads: HashMap::new(),
             chain_inputs: HashMap::new(),
             per_note_nodes: HashMap::new(),
+            native_depth: 0,
+            callback_node_ranges: Vec::new(),
         };
         vm.register_natives();
         // Register `none` as a global constant so that user code can write
@@ -7396,7 +7418,11 @@ impl VM {
         self.return_depth = Some(saved_frames_len);
 
         // Run the dispatch loop until we return from this call
+        let first_new = crate::audio::graph::next_node_id();
         let result = self.dispatch();
+        if self.native_depth > 0 {
+            self.callback_node_ranges.push(first_new..crate::audio::graph::next_node_id());
+        }
 
         // Restore previous return depth
         self.return_depth = saved_return_depth;
@@ -7419,18 +7445,35 @@ impl VM {
         result
     }
 
-    /// Call a native function. When an argument is a per-note input, every
-    /// graph node the call builds is recorded in `per_note_nodes`.
+    /// Call a native function. When an argument carries a per-note input,
+    /// every graph node the native builds itself is recorded in
+    /// `per_note_nodes`. The nodes that a closure it calls builds are not:
+    /// they depend on what that closure passes to the natives it calls.
     fn call_native(&mut self, native: &NativeFunction, args: &[Value]) -> Result<Value, RuntimeError> {
-        let Some(input) = args.iter().find_map(per_note_input) else {
-            return (native.func)(self, args);
-        };
         let first_new = crate::audio::graph::next_node_id();
-        let result = (native.func)(self, args)?;
-        if let Some(audio) = self.audio.as_ref() {
-            for id in audio.graph.node_ids().filter(|id| id.0 >= first_new) {
-                self.per_note_nodes.insert(id.0, input);
-            }
+        let ranges_before = self.callback_node_ranges.len();
+        self.native_depth += 1;
+        let result = (native.func)(self, args);
+        self.native_depth -= 1;
+        let callbacks = self.callback_node_ranges.split_off(ranges_before);
+        let result = result?;
+        // Most calls build no node, and their arguments are not looked at.
+        if crate::audio::graph::next_node_id() == first_new {
+            return Ok(result);
+        }
+        let mut seen = HashSet::new();
+        let Some(input) = args.iter().find_map(|arg| per_note_input(arg, &mut seen)) else {
+            return Ok(result);
+        };
+        let Some(audio) = self.audio.as_ref() else { return Ok(result) };
+        let built: Vec<u32> = audio
+            .graph
+            .node_ids()
+            .map(|id| id.0)
+            .filter(|&id| id >= first_new && !callbacks.iter().any(|range| range.contains(&id)))
+            .collect();
+        for id in built {
+            self.per_note_nodes.insert(id, input);
         }
         Ok(result)
     }
