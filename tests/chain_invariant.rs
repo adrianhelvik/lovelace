@@ -147,3 +147,45 @@ fn a_modulation_chain_moves_the_filter_like_its_source_alone() {
     let difference = largest_difference(&chained, &direct);
     assert!(difference < 1e-5, "a modulation chain with unity gain must sound like its source alone, difference {difference}");
 }
+
+/// Write a one-second mono WAV of a bright 220 Hz saw and return its path.
+fn saw_wav(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("lovelace-chain-invariant-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(name);
+    let samples: Vec<f32> = (0..44100).map(|i| (0.5 * (2.0 * (i as f64 * 220.0 / 44100.0).fract() - 1.0)) as f32).collect();
+    lovelace::write_wav(&path, &samples, 44100, 1).unwrap();
+    path
+}
+
+#[test]
+fn every_way_of_writing_a_chain_after_a_sample_sounds_like_it_or_fails_to_build() {
+    let sample = format!("file(\"{}\")", saw_wav("invariant.wav").display());
+    let reference = build(&program("", &format!("= {sample} -> lpf(80) -> amp(0.5) -> {ENVELOPE}"))).expect("the inline chain must build");
+    assert!(compute_rms(&reference) > 0.0005, "the inline chain must sound");
+    let cases: Vec<(&str, String, Outcome)> = vec![
+        ("function before the envelope", program("fn tone() { lpf(80) -> amp(0.5) }", &format!("= {sample} -> tone() -> {ENVELOPE}")), Outcome::Same),
+        ("function that holds the envelope", program(&format!("fn tone() {{ lpf(80) -> amp(0.5) -> {ENVELOPE} }}"), &format!("= {sample} -> tone()")), Outcome::Same),
+        ("function that ends in the envelope", program(&format!("fn env() {{ amp(0.5) -> {ENVELOPE} }}"), &format!("= {sample} -> lpf(80) -> env()")), Outcome::Same),
+        ("block", program("", &format!("= {sample} -> {{ let cut = 80\n lpf(cut) -> amp(0.5) -> {ENVELOPE} }}")), Outcome::Same),
+        ("array element", program(&format!("let chains = [lpf(80) -> amp(0.5) -> {ENVELOPE}]"), &format!("= {sample} -> chains[0]")), Outcome::Same),
+    ];
+    for (name, source, expected) in cases {
+        assert_eq!(outcome(name, &source, &reference), expected, "{name}");
+    }
+}
+
+#[test]
+fn every_input_of_a_stage_with_several_inputs_is_played_or_the_build_fails() {
+    let reference = reference();
+    let tone = format!("lpf(80) -> amp(0.5) -> {ENVELOPE}");
+    let cases: Vec<(&str, String, Outcome)> = vec![
+        ("mix with a silent second input", program("", &format!("= mix(saw(@pitch), saw(@pitch) -> amp(0)) -> {tone}")), Outcome::Same),
+        ("mix with a silent first input", program("", &format!("= mix(saw(@pitch) -> amp(0), saw(@pitch)) -> {tone}")), Outcome::Same),
+        ("band_merge with silent inputs", program("", &format!("= band_merge(sine(@pitch) -> amp(0), saw(@pitch), sine(@pitch) -> amp(0)) -> {tone}")), Outcome::Same),
+        ("mix returned by a function", program("fn both(p) { mix(saw(p), saw(p) -> amp(0)) }", &format!("= both(@pitch) -> {tone}")), Outcome::Same),
+    ];
+    for (name, source, expected) in cases {
+        assert_eq!(outcome(name, &source, &reference), expected, "{name}");
+    }
+}
