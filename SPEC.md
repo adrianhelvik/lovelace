@@ -1043,9 +1043,12 @@ An arrow into any chain connects to the chain's first stage, however the
 chain was made: written inline, held in a binding, returned by a function or
 a block, or read from an array or an object. With `fn tone() { lpf(80) ->
 amp(0.5) }`, the chain `saw(@pitch) -> tone() -> adsr(...)` plays the `lpf`.
-A chain can be used once. An arrow into a chain that already has an input,
-or into a stage that makes its own sound, such as an oscillator, fails to
-build with an error that says so. So does a chain whose stages the engine
+Each use of a chain plays its own copy of the stages, after `->` and `|>`
+alike. With `let fx = lpf(800)`, the chain `saw(@pitch) -> fx -> fx` runs two
+filters, as `saw(@pitch) -> lpf(800) -> lpf(800)` does, and two tracks can
+use one chain. A chain with a stage that cannot be copied can be used once.
+An arrow into a stage that makes its own sound, such as an oscillator, fails
+to build with an error that says so. So does a chain whose stages the engine
 cannot copy whole for each note, a track, a bus or the master. A build never
 plays part of a chain.
 

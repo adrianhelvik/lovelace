@@ -103,11 +103,6 @@ fn every_way_of_writing_a_chain_sounds_like_it_or_fails_to_build() {
             Outcome::Same,
         ),
         (
-            "a chain stored once and used twice",
-            program(&format!("let c = {tone}"), &format!("= saw(@pitch) -> c -> c -> {ENVELOPE}")),
-            Outcome::Rejected,
-        ),
-        (
             "a chain that already starts with a source",
             program("let c = saw(220) -> lpf(80)", &format!("= saw(@pitch) -> c -> {ENVELOPE}")),
             Outcome::Rejected,
@@ -119,20 +114,33 @@ fn every_way_of_writing_a_chain_sounds_like_it_or_fails_to_build() {
 }
 
 #[test]
-fn a_chain_in_a_global_played_by_two_tracks_fails_to_build_instead_of_playing_half() {
-    let source = format!(
-        "let c = lpf(80) -> amp(0.5)\n\
-         synth S = saw(@pitch) -> c -> {ENVELOPE}\n\
-         pattern p {{ C4:4 }}\n\
-         track a {{ S plays p }}\n\
-         track b {{ S plays p }}\n\
-         section m {{ a b }}\n\
-         song s {{ section m {{ a b }} }}\n\
-         play(s)"
-    );
-    let message = build(&source).expect_err("the second track cannot reuse the first track's chain");
-    assert!(message.contains("chain"), "the error must explain the chain: {message}");
-    assert!(message.contains("`S`"), "the error must name the synth: {message}");
+fn a_chain_stored_once_and_used_twice_runs_its_stages_twice() {
+    let used_twice = build(&program("let c = lpf(80) -> amp(0.5)", &format!("= saw(@pitch) -> c -> c -> {ENVELOPE}"))).expect("the chain can be used twice");
+    let written_twice = build(&program("", &format!("= saw(@pitch) -> lpf(80) -> amp(0.5) -> lpf(80) -> amp(0.5) -> {ENVELOPE}"))).expect("the inline chain must build");
+    assert!(compute_rms(&written_twice) > 0.0005, "the inline chain must sound");
+    let difference = largest_difference(&used_twice, &written_twice);
+    assert!(difference < 1e-6, "a chain used twice must run its stages twice, difference {difference}");
+}
+
+#[test]
+fn a_chain_in_a_global_played_by_two_tracks_plays_whole_on_both() {
+    let song = |chain: &str, definitions: &str| {
+        format!(
+            "{definitions}\n\
+             synth S = saw(@pitch) -> {chain} -> {ENVELOPE}\n\
+             pattern p {{ C4:4 }}\n\
+             track a {{ S plays p }}\n\
+             track b {{ S plays p }}\n\
+             section m {{ a b }}\n\
+             song s {{ section m {{ a b }} }}\n\
+             play(s)"
+        )
+    };
+    let shared = build(&song("c", "let c = lpf(80) -> amp(0.5)")).expect("two tracks can use one chain");
+    let separate = build(&song("lpf(80) -> amp(0.5)", "")).expect("the inline chain must build");
+    assert!(compute_rms(&separate) > 0.0005, "the inline chain must sound");
+    let difference = largest_difference(&shared, &separate);
+    assert!(difference < 1e-6, "each track must play the whole chain, difference {difference}");
 }
 
 #[test]

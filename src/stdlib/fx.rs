@@ -3350,6 +3350,10 @@ impl Processor for LrHpf {
 pub struct BandSplitMid;
 
 impl Processor for BandSplitMid {
+    fn input_kind(&self, _index: usize, _count: usize) -> crate::audio::graph::InputKind {
+        crate::audio::graph::InputKind::Audio
+    }
+
     fn process(&mut self, _ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
         let original = inputs.first().copied().unwrap_or(&[]);
         let low = inputs.get(1).copied().unwrap_or(&[]);
@@ -3381,6 +3385,10 @@ impl Processor for BandSplitMid {
 pub struct BandMerge;
 
 impl Processor for BandMerge {
+    fn input_kind(&self, _index: usize, _count: usize) -> crate::audio::graph::InputKind {
+        crate::audio::graph::InputKind::Audio
+    }
+
     fn process(&mut self, _ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
         for (i, sample) in output.iter_mut().enumerate() {
             let mut sum = 0.0f32;

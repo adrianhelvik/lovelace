@@ -146,3 +146,126 @@ fn a_modulated_stage_first_takes_the_audio_the_chain_is_given() {
         assert!(difference > 0.005, "{name}: the modulated filter must change the audio, difference {difference}");
     }
 }
+
+// ── A stage value used more than once ──────────────────────────────────────
+
+/// Effects that a chain uses more than once: a filter, then a filter with a
+/// modulation input, then a delay, so a copy that shares or loses one of
+/// them sounds different.
+const REUSED: [(&str, &str); 3] = [
+    ("f", "lpf(1200, 0.3)"),
+    ("m", "lpf_mod(900, sine(3hz), 300, 0.3)"),
+    ("d", "delay(0.15, 0.4, 0.4)"),
+];
+
+/// `template` with each `{f}`, `{m}` and `{d}` read from one `let` value
+/// must sound like it with a separate call in each place.
+fn assert_reuse(name: &str, template: &str) {
+    let mut definitions = String::new();
+    let mut reused = template.to_string();
+    let mut separate = template.to_string();
+    for (key, call) in REUSED {
+        definitions.push_str(&format!("let {key}x = {call}\n"));
+        reused = reused.replace(&format!("{{{key}}}"), &format!("{key}x"));
+        separate = separate.replace(&format!("{{{key}}}"), call);
+    }
+    let reused = format!("{definitions}{reused}");
+    for sample_rate in [44100.0, 48000.0] {
+        let expected = render(&separate, sample_rate);
+        let got = render(&reused, sample_rate);
+        assert!(expected.iter().any(|s| s.abs() > 0.005), "{name}: the reference must sound\n{separate}");
+        assert_eq!(got.len(), expected.len(), "{name} at {sample_rate} Hz: both renders must last as long\n{reused}");
+        let difference = got.iter().zip(&expected).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+        assert!(difference < 1e-5, "{name} at {sample_rate} Hz: a value used again must sound like a separate call, difference {difference}\n{reused}");
+    }
+}
+
+/// Uses of the values: twice in a row, three times, and with another stage
+/// between.
+const REUSES: [&str; 4] = [
+    "{f} -> {f}",
+    "{f} -> {f} -> {f}",
+    "{f} -> amp(0.9) -> {f}",
+    "{m} -> {f} -> {m} -> {d} -> {d}",
+];
+
+#[test]
+fn a_value_used_again_in_a_chain_is_a_new_stage() {
+    for uses in REUSES {
+        let piped = uses.replace("->", "|>");
+        assert_reuse("notes", &song(&format!("saw(@pitch) -> {uses} -> {ENVELOPE}"), "", ""));
+        assert_reuse("summed part", &song(&format!("saw(@pitch) -> {ENVELOPE} -> {uses}"), "", ""));
+        assert_reuse("track", &song(&format!("saw(@pitch) -> {ENVELOPE}"), &format!(" -> {uses}"), ""));
+        assert_reuse("bus", &song(&format!("saw(@pitch) -> {ENVELOPE}"), "", &format!("bus b {{ inputs: [t]\n -> {uses} }}")));
+        assert_reuse("master", &song(&format!("saw(@pitch) -> {ENVELOPE}"), "", &format!("master {{ mix [t: 0db]\n -> {uses} }}")));
+        assert_reuse("drum", &song(&format!("kick() -> {uses}"), "", ""));
+        assert_reuse("sample synth", &song(&format!("file(\"tone.wav\") -> {uses} -> {ENVELOPE}"), "", ""));
+        assert_reuse(
+            "clip",
+            &format!("sample v = file(\"tone.wav\")\nsong s {{ section m {{ (v |> {piped}) at beat(0) }} }}\nplay(s)"),
+        );
+    }
+}
+
+// ── Stereo audio through a modulated stage ─────────────────────────────────
+
+/// The modulated stages, each with `{lfo}` as its modulation.
+const MODULATED: [&str; 5] = [
+    "lpf_mod(700, {lfo}, 500, 0.3)",
+    "hpf_mod(400, {lfo}, 300, 0.3)",
+    "bpf_mod(900, {lfo}, 400)",
+    "drive_mod(2, {lfo}, 1)",
+    "formant_mod({lfo}, 1)",
+];
+
+fn render_pan(synth: &str, pan: f32) -> Vec<f32> {
+    let source = format!(
+        "synth S = {synth} -> {ENVELOPE} -> amp(0.2)\npattern p {{ C4:2(pan: {pan}) }}\ntrack t {{ S plays p }}\nsection m {{ t }}\nsong s {{ section m {{ t }} }}\nplay(s)"
+    );
+    render(&source, 44100.0)
+}
+
+fn channel(stereo: &[f32], side: usize) -> Vec<f32> {
+    stereo.chunks_exact(2).map(|frame| frame[side]).collect()
+}
+
+fn largest_difference(a: &[f32], b: &[f32]) -> f32 {
+    a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0f32, f32::max)
+}
+
+#[test]
+fn the_modulation_of_a_stage_on_stereo_audio_does_not_depend_on_pan() {
+    let mut synths: Vec<String> =
+        MODULATED.iter().map(|stage| format!("supersaw(@pitch, 7, 25, 0.8) -> {}", stage.replace("{lfo}", "sine(3hz)"))).collect();
+    synths.push("fm(supersaw(@pitch, 7, 25, 0.8), sine(@pitch * 2), 300)".to_string());
+    synths.push("fm(supersaw(@pitch, 7, 25, 0.8), sine(@pitch * 2) -> lpf_mod(900, sine(3hz), 300), 300)".to_string());
+    for synth in synths {
+        // A stereo voice turns down only the far side: the left side at
+        // hard left and the right side at hard right sound as at centre.
+        let centre = render_pan(&synth, 0.0);
+        let left = render_pan(&synth, -1.0);
+        let right = render_pan(&synth, 1.0);
+        assert!(centre.iter().any(|s| s.abs() > 0.005), "`{synth}` must sound");
+        let difference = largest_difference(&channel(&left, 0), &channel(&centre, 0));
+        assert!(difference < 1e-6, "`{synth}`: the left side must not change between pan 0 and -1, difference {difference}");
+        let difference = largest_difference(&channel(&right, 1), &channel(&centre, 1));
+        assert!(difference < 1e-6, "`{synth}`: the right side must not change between pan 0 and 1, difference {difference}");
+    }
+}
+
+#[test]
+fn a_modulated_stage_after_a_mix_with_a_stereo_layer_moves_like_on_a_mono_voice() {
+    // The mono layer meets the stereo one at its panned level, so a stage
+    // that bends the level, such as `drive_mod`, sounds as on a mono voice
+    // only at centre and hard pan. The filters are linear and match at
+    // every pan.
+    for stage in MODULATED.iter().filter(|stage| !stage.starts_with("drive_mod")) {
+        let stage = stage.replace("{lfo}", "sine(3hz)");
+        for pan in [-1.0, -0.4, 0.0, 0.7, 1.0] {
+            let mono = render_pan(&format!("saw(@pitch) -> {stage}"), pan);
+            let beside = render_pan(&format!("mix(supersaw(@pitch, 7, 25, 0.8) -> amp(0), saw(@pitch)) -> {stage}"), pan);
+            let difference = largest_difference(&beside, &mono);
+            assert!(difference < 1e-5, "`{stage}` at pan {pan} must move as on a mono voice, difference {difference}");
+        }
+    }
+}

@@ -24,6 +24,10 @@ impl Default for Mixer {
 }
 
 impl Processor for Mixer {
+    fn input_kind(&self, _index: usize, _count: usize) -> crate::audio::graph::InputKind {
+        crate::audio::graph::InputKind::Audio
+    }
+
     fn process(&mut self, _ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
         output.fill(0.0);
         for input in inputs {

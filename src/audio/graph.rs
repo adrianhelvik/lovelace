@@ -72,6 +72,16 @@ pub struct ProcessContext<'a> {
     pub mod_sources: Option<&'a std::collections::HashMap<String, Vec<f32>>>,
 }
 
+/// What one input of a processor carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputKind {
+    /// Audio the processor processes or adds into its output.
+    Audio,
+    /// A signal that controls the processor, such as the modulation of
+    /// `lpf_mod`. Its value matters, not its loudness.
+    Control,
+}
+
 /// Trait for audio processors.
 pub trait Processor: Send {
     /// Process audio.
@@ -148,6 +158,18 @@ pub trait Processor: Send {
     /// to feed VoiceManager-rendered drum audio into the graph so bus effects
     /// can process it (sprint 400).
     fn inject(&mut self, _src: &[f32]) {}
+
+    /// What input `index` of the `count` inputs the processor receives
+    /// carries. Default: the last input is the audio the processor works on,
+    /// and each earlier one controls it, as the modulation of `lpf_mod`
+    /// does.
+    fn input_kind(&self, index: usize, count: usize) -> InputKind {
+        if index + 1 == count {
+            InputKind::Audio
+        } else {
+            InputKind::Control
+        }
+    }
 
     /// Start over for a new note. A synth voice calls it on the first
     /// processor of its chain when a note starts, after tuning it to the
@@ -1254,20 +1276,21 @@ impl SignalGraph {
         let index: HashMap<NodeId, usize> = plan.order.iter().enumerate().map(|(i, &id)| (id, i)).collect();
         let mut nodes = Vec::with_capacity(plan.order.len());
         for &id in &plan.order {
-            let inputs = &plan.inputs[&id];
+            let inputs = plan.inputs.get(&id)?;
             if inputs.len() > MAX_NODE_INPUTS {
                 return None;
             }
+            let at = nodes.len();
             let inputs = inputs
                 .iter()
                 .map(|input| match input {
-                    PlanInput::Node(from) => CopiedInput::Node { from: index[from], edge: None },
-                    PlanInput::Outside => CopiedInput::Outside,
+                    PlanInput::Node(from) => index.get(from).filter(|&&j| j < at).map(|&from| CopiedInput::Node { from, edge: None }),
+                    PlanInput::Outside => Some(CopiedInput::Outside),
                 })
-                .collect();
+                .collect::<Option<Vec<_>>>()?;
             nodes.push(CopiedNode { processor: self.nodes.get(&id)?.processor.clone_processor()?, inputs });
         }
-        Some(CopiedGraph::new(nodes, index[&plan.first]))
+        Some(CopiedGraph::new(nodes, *index.get(&plan.first)?))
     }
 
     /// Every node whose output reaches `id`, through any input, with `id`.
@@ -1720,6 +1743,11 @@ impl CopyPlan {
     fn new(graph: &SignalGraph, stages: &[NodeId], first_input: Option<NodeId>) -> Option<Self> {
         let (&first, &last) = (stages.first()?, stages.last()?);
         let position: HashMap<NodeId, usize> = stages.iter().enumerate().map(|(i, &id)| (id, i)).collect();
+        // A stage listed twice would read itself. The VM gives every use of
+        // a stage its own node, so a list like that cannot be copied.
+        if position.len() != stages.len() {
+            return None;
+        }
         // The inputs a node reads in the copy. The first stage reads the
         // audio the copy receives, in place of `first_input`, or after its
         // graph inputs when `first_input` is none of them. A later stage
@@ -1772,7 +1800,7 @@ impl CopyPlan {
         self.order.len() == stages.len()
             && stages.iter().enumerate().all(|(k, id)| {
                 let expected = if k == 0 { PlanInput::Outside } else { PlanInput::Node(stages[k - 1]) };
-                self.inputs[id] == [expected]
+                self.inputs.get(id).is_some_and(|inputs| inputs[..] == [expected])
             })
     }
 }
@@ -1818,16 +1846,28 @@ pub struct CopiedGraph {
 
 impl CopiedGraph {
     fn new(mut nodes: Vec<CopiedNode>, head: usize) -> Self {
-        let mut stereo = Vec::with_capacity(nodes.len());
+        // Stereo travels through audio inputs. A control input, such as a
+        // modulation source, does not make a node stereo, and its value is
+        // never scaled.
+        let mut stereo: Vec<bool> = Vec::with_capacity(nodes.len());
         for node in &nodes {
-            let from_stereo = node.inputs.iter().any(|input| matches!(input, CopiedInput::Node { from, .. } if stereo[*from]));
+            let count = node.inputs.len();
+            let from_stereo = node.inputs.iter().enumerate().any(|(k, input)| match input {
+                CopiedInput::Node { from, .. } => {
+                    node.processor.input_kind(k, count) == InputKind::Audio && stereo.get(*from).copied().unwrap_or(false)
+                }
+                CopiedInput::Outside => false,
+            });
             stereo.push(node.processor.is_stereo_source() || from_stereo);
         }
         let mut edges = 0;
         for (i, node) in nodes.iter_mut().enumerate() {
-            for input in &mut node.inputs {
+            let count = node.inputs.len();
+            for (k, input) in node.inputs.iter_mut().enumerate() {
                 if let CopiedInput::Node { from, edge } = input {
-                    *edge = (stereo[i] && !stereo[*from]).then(|| {
+                    let audio = node.processor.input_kind(k, count) == InputKind::Audio;
+                    let mono = !stereo.get(*from).copied().unwrap_or(false);
+                    *edge = (audio && stereo[i] && mono).then(|| {
                         edges += 1;
                         edges - 1
                     });
@@ -2162,6 +2202,10 @@ impl Default for BusMixer {
 }
 
 impl Processor for BusMixer {
+    fn input_kind(&self, _index: usize, _count: usize) -> InputKind {
+        InputKind::Audio
+    }
+
     fn process(&mut self, _ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
         // Clear output buffer
         output.fill(0.0);

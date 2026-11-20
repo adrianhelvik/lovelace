@@ -1395,14 +1395,21 @@ impl VM {
         stages
     }
 
-    /// Connect `from` into the first stage of the chain that ends at `to`,
-    /// so `from -> chain` plays every stage of the chain, the same as the
-    /// stages written after `from`. A connection the graph refuses, because
+    /// Connect `from` into the first stage of a copy of the chain that ends
+    /// at `to`, and return the copy's last stage. `from -> chain` plays every
+    /// stage of the chain, the same as the stages written after `from`.
+    ///
+    /// Every use of a chain gets its own copy, so a chain held in a value
+    /// can be used again: `fx -> fx` runs two filters, as two calls of
+    /// `lpf` do. A chain with a stage that cannot be copied is connected
+    /// itself, and can be used once. A connection the graph refuses, because
     /// it would close a loop, is an error rather than a missing stage.
-    fn connect_stage(&mut self, from: u32, to: u32) -> Result<(), RuntimeError> {
+    fn connect_stage(&mut self, from: u32, to: u32) -> Result<u32, RuntimeError> {
         if self.audio.is_none() {
-            return Ok(());
+            return Ok(to);
         }
+        self.chain_head(to)?;
+        let to = self.copy_chain(to).unwrap_or(to);
         let head = self.chain_head(to)?;
         let audio = self.audio.as_mut().unwrap();
         audio.graph.connect(crate::audio::NodeId(from), crate::audio::NodeId(head));
@@ -1413,13 +1420,60 @@ impl VM {
         if !connected {
             return Err(RuntimeError::new(format!(
                 "An arrow from `{}` into the chain that starts with `{}` would close a loop, so it cannot connect. \
-                 A chain can be used once. Build a new chain for each use, for example with a function that returns it.",
+                 The chain has a stage that cannot be copied, so it can be used once. \
+                 Build a new chain for each use, for example with a function that returns it.",
                 self.stage_name(from),
                 self.stage_name(head)
             )));
         }
         self.chain_inputs.insert(head, from);
-        Ok(())
+        Ok(to)
+    }
+
+    /// Copy the chain that ends at `tail` into new graph nodes, and return
+    /// the copy's last stage. Each stage reads the copy of the stage before
+    /// it, and every other input it has, such as the modulation of
+    /// `lpf_mod`, as the original does. What the VM knows about a stage, such
+    /// as the envelope of an `adsr` stage, holds for its copy. `None` when a
+    /// stage cannot be copied.
+    fn copy_chain(&mut self, tail: u32) -> Option<u32> {
+        use crate::audio::NodeId;
+        let stages = self.arrow_chain(tail);
+        let audio = self.audio.as_mut()?;
+        let processors = stages
+            .iter()
+            .map(|&stage| audio.graph.get_node(NodeId(stage))?.processor.clone_processor())
+            .collect::<Option<Vec<_>>>()?;
+        let mut previous: Option<u32> = None;
+        for (&stage, processor) in stages.iter().zip(processors) {
+            let inputs = audio.graph.node_inputs(NodeId(stage)).map(<[NodeId]>::to_vec).unwrap_or_default();
+            let arrow = self.chain_inputs.get(&stage).copied();
+            let copy = audio.graph.add_node(processor);
+            for input in inputs {
+                match (Some(input.0) == arrow, previous) {
+                    (true, Some(before)) => audio.graph.connect(NodeId(before), copy),
+                    (true, None) => {}
+                    (false, _) => audio.graph.connect(input, copy),
+                }
+            }
+            if let Some(before) = previous {
+                self.chain_inputs.insert(copy.0, before);
+            }
+            if let Some(envelope) = self.amp_envelope_stages.get(&stage).copied() {
+                self.amp_envelope_stages.insert(copy.0, envelope);
+            }
+            if self.summed_effect_nodes.contains(&stage) {
+                self.summed_effect_nodes.insert(copy.0);
+            }
+            if let Some(input) = self.per_note_nodes.get(&stage).copied() {
+                self.per_note_nodes.insert(copy.0, input);
+            }
+            if let Some(drum) = self.drum_chain_heads.get(&stage).cloned() {
+                self.drum_chain_heads.insert(copy.0, drum);
+            }
+            previous = Some(copy.0);
+        }
+        previous
     }
 
     /// The stages of the chain that ends at `tail`, in the order the arrows
@@ -5886,8 +5940,8 @@ impl VM {
                             } else {
                                 (y.0, x.0)
                             };
-                            self.connect_stage(from, to)?;
-                            self.stack.push(Value::Signal(SignalId(to)));
+                            let tail = self.connect_stage(from, to)?;
+                            self.stack.push(Value::Signal(SignalId(tail)));
                         }
                         _ => {
                             return Err(RuntimeError::new(format!(
@@ -6166,8 +6220,8 @@ impl VM {
                             // The left side feeds the first stage of the right
                             // side's chain, and the arrow's value is the
                             // chain's last stage.
-                            self.connect_stage(from_id.0, to_id.0)?;
-                            self.stack.push(right);
+                            let tail = self.connect_stage(from_id.0, to_id.0)?;
+                            self.stack.push(Value::Signal(SignalId(tail)));
                         }
                         // A drum has its own envelope, so an `adsr` or `ar`
                         // stage after it is an error.
@@ -6182,9 +6236,12 @@ impl VM {
                         // Effects after a drum: the drum heads a chain whose
                         // stages run on the drum's track.
                         (Value::DrumSynth { .. } | Value::DrumKit { .. }, Value::Signal(head)) => {
-                            let first = self.chain_head(head.0)?;
+                            self.chain_head(head.0)?;
+                            // The drum heads its own copy of the chain.
+                            let tail = self.copy_chain(head.0).unwrap_or(head.0);
+                            let first = self.chain_head(tail)?;
                             self.drum_chain_heads.insert(first, left.clone());
-                            self.stack.push(right);
+                            self.stack.push(Value::Signal(SignalId(tail)));
                         }
                         // A chain after a sample: each stage becomes an
                         // insert of the sample, in order, however the chain
@@ -6194,7 +6251,11 @@ impl VM {
                         // notes.
                         (Value::Sample(sample), Value::Signal(node_id)) => {
                             let mut new_sample = (**sample).clone();
-                            for stage in self.chain_stages(node_id.0)? {
+                            // The sample runs its own copy of the chain, so a
+                            // chain used again after it is a new stage.
+                            self.chain_head(node_id.0)?;
+                            let tail = self.copy_chain(node_id.0).unwrap_or(node_id.0);
+                            for stage in self.chain_stages(tail)? {
                                 match self.amp_envelope_stages.get(&stage).copied() {
                                     Some(_) if new_sample.strip.envelope.is_some() => {
                                         return Err(RuntimeError::new(
