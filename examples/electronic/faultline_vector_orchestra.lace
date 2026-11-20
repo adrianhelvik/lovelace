@@ -1,8 +1,7 @@
 // =============================================================================
 // Faultline Vector Orchestra
-// Large-form techno arrangement with mixed bus routing styles:
-// - declarative bus inputs lists
-// - imperative send(track, bus)
+// Large-form techno arrangement with every track routed through a bus's
+// declarative inputs list.
 // =============================================================================
 
 const BPM = 154
@@ -208,7 +207,7 @@ bus drums_bus {
 }
 
 bus low_bus {
-  inputs: []
+  inputs: [sub_track, bass_a_track, bass_b_track]
   -> compress(ratio: 2.4, threshold: -11db)
 }
 
@@ -216,11 +215,6 @@ bus lead_bus {
   inputs: [lead_a_track, lead_b_track, arp_track, pad_track]
   -> compress(ratio: 2.1, threshold: -12db)
 }
-
-// Route low-end tracks imperatively to demonstrate send(track, bus).
-send(sub_track, low_bus)
-send(bass_a_track, low_bus)
-send(bass_b_track, low_bus)
 
 master {
   mix [

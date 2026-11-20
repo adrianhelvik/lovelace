@@ -781,6 +781,40 @@ duck {
 
 The duck applies one gain to both sides of the target bus.
 
+### 4.14 Buses and Sends
+
+A track reaches the master in one of two ways: directly, or through the buses
+it is an input of. A send adds a copy of the track to another bus, the way an
+aux send on a mixer does.
+
+```lovelace
+bus drums {
+  inputs: [kick_track, snare_track]     // heard only through this bus
+  -> compress(ratio: 3, threshold: -12db)
+}
+
+bus space {
+  inputs: []
+  -> reverb(0.7, 0.3, 1.0)
+}
+
+send(snare_track, space)          // a copy of the snare goes to the reverb
+send(lead_track, space, -6db)     // a quieter copy; the lead still plays dry
+
+master { mix [drums: 0db, space: -4db] }
+```
+
+- **A bus input is exclusive.** A track listed in a bus's `inputs` is heard only
+  through that bus (and any other bus that lists it). It no longer reaches the
+  master directly.
+- **A send is a copy.** `send(track, bus[, level])` keeps the track's own path,
+  to the master or to the bus it is an input of, and adds a copy to `bus`.
+  `level` is linear from 0 to 1, or decibels (`-6db`). It defaults to 1.
+- The copy is taken after the track's fader, volume and pan.
+- `send(bus, other_bus)` adds a copy of a bus's output to another bus in the
+  same way. A bus that lists another bus in its `inputs` takes that bus
+  exclusively.
+
 ---
 
 ## 5. Expressions
@@ -1001,6 +1035,40 @@ ratio, so `fm(sine(@pitch), sine(@pitch * 2), 300)` keeps its 1:2 ratio on every
 key. A modulator at a fixed frequency (`sine(880hz)`) stays fixed. A chain the
 engine cannot build is an error.
 
+#### 6.1.4 Oscillators
+
+The oscillators are band-limited: a note's partials above half the sample rate
+are removed before they can fold back as aliases.
+
+- `saw`, `square` (with its pulse width) and `supersaw` correct every jump of
+  the waveform with a band-limited step, and `triangle` corrects every corner
+  with a band-limited ramp. The correction is a 64-sample windowed sinc, so
+  aliases stay more than 100 dB below the fundamental up to A7, and the
+  harmonics stay flat to 16 kHz at 44.1 kHz. The correction delays the
+  waveform by 32 samples. A note's oscillator starts that far ahead, so the
+  note still starts on time. An oscillator that runs without notes, such as
+  `play(saw(220))`, starts 32 samples (0.7 ms) late.
+- `wavetable`, `wavetable_mod`, `morph_env`, `morph_vel` and `wavetable_file`
+  keep each frame in 16 band-limited copies, about half an octave apart, with
+  1 to 256 harmonics. A note reads the copy with the most harmonics below half
+  the sample rate. A frame from a file is band-limited the same way.
+- `pluck` is a Karplus-Strong string. An allpass filter in its loop adds the
+  fraction of a sample the delay line cannot, so the string is in tune within
+  a few cents at every pitch and damping.
+
+#### 6.1.5 Modulation Within a Note
+
+The engine renders in blocks of 256 samples. Modulation that moves within a
+note is applied every 16 samples, not once per block:
+
+- a filter or wavetable that follows the amp envelope (`lpf_env`,
+  `morph_env`),
+- a note's bend and vibrato, which move the oscillator's pitch,
+- the control signal of `hpf_mod`, `bpf_mod`, `drive_mod`, `reverb_mod` and
+  `delay_mod`, and of a parameter bound to a named modulator (`~lfo`).
+
+`lpf_mod` and `fm` follow their modulator at every sample.
+
 ### 6.2 Graph Form
 
 ```
@@ -1168,9 +1236,32 @@ identity when it crosses DSL, GUI, preview, save, and render:
 | `ride` | 51 | D#3 / Ride |
 
 Grid dynamics are semantic: `X` emits velocity `1.0`, `x` emits `0.8`, and
-`o` emits `0.45`. The built-in kit currently supplies one synthesized voice
-per listed row. Custom row instruments, sample replacement, choke groups, and
-per-row routing are future rack capabilities rather than implied behavior.
+`o` emits `0.45`. The built-in kit supplies one synthesized voice per listed
+row. Custom row instruments, sample replacement and per-row routing are future
+rack capabilities rather than implied behavior.
+
+#### 7.5.1 Drum Voices
+
+The drum voices are synthesized in the style of the classic analog drum
+machines. Each hit plays to its natural end, whatever the note's length, and
+starts at its own sample. Its pitch and decay move at every sample.
+
+| Voice | Sound |
+|---|---|
+| `kick(drive)` | A sine whose pitch falls from a high start to its body pitch with a time constant of 10 to 16 ms, a short click, and an exponential decay. `drive` (0 to 1, default 0.3) starts it higher, shortens the decay and saturates the body. |
+| `snare(tone)` | A body of two sine partials with a short pitch drop, plus band-passed noise with its own, longer decay. `tone` (0 to 1, default 0.5) tunes the body up and makes the noise brighter and longer. |
+| `hat(decay)` | Six square oscillators at the inharmonic ratios of the TR-808, mixed with noise, through a high-pass at 7 kHz. `decay` (seconds, 0.005 to 1, default 0.05) is the time the hat takes to fall by 40 dB: a short decay is a closed hat, a long one an open hat. |
+| kit `clap` | Band-passed noise in four bursts about 10 ms apart, then a tail. |
+| kit toms | A sine that drops in pitch, with a soft click. |
+| kit `crash`, `ride` | The hat's metallic cluster with more noise and a long decay. |
+
+`drum_kit()` plays `kick(0.72)`, `snare(0.58)`, the clap, `hat(0.035)` as the
+closed hat, `hat(0.055)` as the pedal hat, `hat(0.3)` as the open hat, three
+toms, the crash and the ride. Every voice at full velocity peaks at the same
+level, within 3 dB.
+
+The hats form a choke group: on one track, a hat that starts fades out the hat
+that is still sounding, the way a closed hat stops an open one.
 
 ### 7.6 Pattern Transforms
 

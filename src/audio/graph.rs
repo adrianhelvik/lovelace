@@ -117,6 +117,13 @@ pub trait Processor: Send {
         false
     }
 
+    /// Whether this processor reads the note's amp envelope through
+    /// `set_param("env_mod")`. A synth voice whose chain has one pushes the
+    /// envelope every 16 samples instead of once per block. Default: `false`.
+    fn follows_envelope(&self) -> bool {
+        false
+    }
+
     /// Whether `fm(carrier, modulator, depth)` can use this processor as its
     /// carrier: it must read an embedded modulator set by `set_mod_source` as
     /// a frequency offset. Default: `false`.

@@ -537,49 +537,81 @@ fn test_parallel_drum_tracks_each_sound_at_solo_level() {
     }
 }
 
+/// RMS of a stereo render of `source`. The routing tests render in stereo,
+/// because a mono render adds a centred track at full level but folds a bus
+/// to the mean of its two sides, 3 dB lower.
+fn stereo_rms(source: &str) -> f64 {
+    let config = lovelace::RenderConfig {
+        sample_rate: 44100.0,
+        duration_seconds: 2.0,
+        channels: 2,
+        rng_seed: Some(1),
+    };
+    compute_rms(&lovelace::render_to_samples_capped(source, &config).expect("render"))
+}
+
+/// A program that plays one saw track `t` (or the `instrument` given) and
+/// adds `routing`: bus declarations, sends and a master block.
+fn routing_song(instrument: &str, routing: &str) -> String {
+    format!(
+        "pattern p = {{ C3:1/2 >> C3:1/2 >> G3:1/2 >> A3:1/2 }}\n\
+         synth S = saw(440hz) -> lpf(1200hz, res: 0.4)\n\
+         track t {{ {instrument} plays p }}\n\
+         section a {{ t }}\n\
+         song s {{ a a }}\n\
+         {routing}\n\
+         play(s)"
+    )
+}
+
+/// A send is a copy: the track keeps its direct path to the master, and the
+/// bus adds a copy at its own level. Through a bus at -18 dB the copy adds
+/// 0.126 of the track's amplitude.
 #[test]
-fn test_send_track_to_bus_routes_into_master_mix() {
-    let dry_source = r#"
-        pattern p = { C3:1/2 >> C3:1/2 >> G3:1/2 >> A3:1/2 }
-        synth S = saw(440hz) -> lpf(1200hz, res: 0.4)
-        track t { S plays p }
-        section a { t }
-        song s { a a }
-        play(s)
-    "#;
-
-    let send_source = r#"
-        pattern p = { C3:1/2 >> C3:1/2 >> G3:1/2 >> A3:1/2 }
-        synth S = saw(440hz) -> lpf(1200hz, res: 0.4)
-        track t { S plays p }
-        section a { t }
-        song s { a a }
-
-        bus low_bus {
-            inputs: []
-        }
-        send(t, low_bus)
-
-        master {
-            mix [low_bus: -18db]
-        }
-
-        play(s)
-    "#;
-
-    let dry = render_to_samples(dry_source, 2.0);
-    let sent = render_to_samples(send_source, 2.0);
-
-    let dry_rms = compute_rms(&dry);
-    let sent_rms = compute_rms(&sent);
-
-    assert!(dry_rms > 0.001, "dry render should be audible: {:.6}", dry_rms);
-    assert!(sent_rms > 0.0001, "send render should still be audible: {:.6}", sent_rms);
+fn test_send_adds_a_copy_and_keeps_the_direct_path() {
+    let dry = stereo_rms(&routing_song("S", ""));
+    let sent = stereo_rms(&routing_song("S", "bus low_bus { inputs: [] }\nsend(t, low_bus)\nmaster { mix [low_bus: -18db] }"));
+    let ratio = sent / dry;
+    assert!(dry > 0.001, "dry render should be audible: {dry:.6}");
     assert!(
-        sent_rms < dry_rms * 0.6,
-        "master bus level should attenuate track routed via send(): dry={:.6}, sent={:.6}",
-        dry_rms,
-        sent_rms
+        (ratio - 1.126).abs() < 0.02,
+        "a send to a bus at -18 dB must add a quiet copy to the dry track: {ratio:.3} x dry"
+    );
+}
+
+/// A drum track renders through the VoiceManager. Its send must also be a
+/// copy, so a full send through an empty bus at unity doubles the level.
+#[test]
+fn test_drum_track_send_adds_a_copy() {
+    let dry = stereo_rms(&routing_song("kick(0.5)", ""));
+    let sent = stereo_rms(&routing_song("kick(0.5)", "bus fx { inputs: [] }\nsend(t, fx)"));
+    let ratio = sent / dry;
+    assert!(dry > 0.001, "the kick should be audible: {dry:.6}");
+    assert!(
+        (ratio - 2.0).abs() < 0.1,
+        "a full send of a drum track must add a copy at its level: {ratio:.3} x dry"
+    );
+}
+
+/// A bus input is exclusive. A track that is an input of a muted bus and also
+/// sends to an open bus is heard once, through the send.
+#[test]
+fn test_a_bus_input_with_a_send_is_heard_through_the_send_only() {
+    let dry = stereo_rms(&routing_song("S", ""));
+    let muted_input = stereo_rms(&routing_song("S", "bus group { inputs: [t] }\nmaster { mix [group: -120db] }"));
+    let input_and_send = stereo_rms(&routing_song(
+            "S",
+            "bus group { inputs: [t] }\nbus fx { inputs: [] }\nsend(t, fx)\nmaster { mix [group: -120db, fx: 0db] }",
+        ));
+    assert!(
+        muted_input < dry * 0.001,
+        "a bus input must not reach the master directly: {:.6} vs dry {dry:.6}",
+        muted_input
+    );
+    let ratio = input_and_send / dry;
+    assert!(
+        (ratio - 1.0).abs() < 0.05,
+        "the send must carry one copy of the track: {ratio:.3} x dry"
     );
 }
 

@@ -6,6 +6,7 @@
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
+use super::drum::DrumModel;
 use super::voice::{VoiceId, Waveform};
 
 /// Easing used by a note-local expression range. Values are intentionally
@@ -173,6 +174,9 @@ pub struct NoteTemplate {
     pub track_id: Option<u32>,
     /// Optional pitch envelope (start_hz, end_hz, decay_seconds).
     pub pitch_env: Option<(f64, f64, f64)>,
+    /// The drum this note plays. A drum note ignores `waveform`, `adsr` and
+    /// `pitch_env`.
+    pub drum: Option<DrumModel>,
 }
 
 impl Default for NoteTemplate {
@@ -183,6 +187,7 @@ impl Default for NoteTemplate {
             adsr: None,
             track_id: None,
             pitch_env: None,
+            drum: None,
         }
     }
 }
@@ -238,9 +243,12 @@ pub enum MusicalEvent {
         adsr: Option<(f64, f64, f32, f64)>,
         /// Track this note belongs to (for per-track routing).
         track_id: Option<u32>,
-        /// Optional pitch envelope (start_hz, end_hz, decay_seconds).
-        /// Used for drum synthesis: kick sweeps from 150hz→40hz.
+        /// Optional pitch envelope (start_hz, end_hz, decay_seconds) of the
+        /// oscillator.
         pitch_env: Option<(f64, f64, f64)>,
+        /// The drum this note plays. A drum note ignores `waveform`, `adsr`
+        /// and `pitch_env`.
+        drum: Option<DrumModel>,
         /// Optional per-event pan override (-1..1). `None` = use the
         /// track's static pan; `Some(p)` overrides it (PL-000021 fix,
         /// sprint 369 — populated when the pan pattern transform was
@@ -377,6 +385,7 @@ impl Scheduler {
                 adsr,
                 track_id,
                 pitch_env: None,
+                drum: None,
                 pan: None,
                 expression: NoteExpression {
                     duration_samples,
@@ -445,6 +454,7 @@ impl Scheduler {
                     adsr,
                     track_id,
                     pitch_env,
+                    drum,
                     ..
                 } => Some((
                     scheduled.time_samples,
@@ -454,6 +464,7 @@ impl Scheduler {
                         adsr: *adsr,
                         track_id: *track_id,
                         pitch_env: *pitch_env,
+                        drum: *drum,
                     },
                 )),
                 _ => None,
@@ -475,6 +486,7 @@ impl Scheduler {
                     adsr,
                     track_id: event_track_id,
                     pitch_env,
+                    drum,
                     ..
                 } if *event_track_id == track_id => Some((
                     scheduled.time_samples,
@@ -484,6 +496,7 @@ impl Scheduler {
                         adsr: *adsr,
                         track_id: *event_track_id,
                         pitch_env: *pitch_env,
+                        drum: *drum,
                     },
                 )),
                 _ => None,
@@ -636,6 +649,7 @@ mod tests {
                 adsr: None,
                 track_id: None,
                 pitch_env: None,
+                drum: None,
                 pan: None,
                 expression: NoteExpression::default(),
             },
@@ -703,6 +717,7 @@ mod tests {
             adsr: Some((0.1, 0.2, 0.3, 0.4)),
             track_id: Some(9),
             pitch_env: Some((150.0, 40.0, 0.08)),
+            drum: None,
         };
         let earlier = NoteTemplate {
             source_pitch: 60,
@@ -721,6 +736,7 @@ mod tests {
                     adsr: template.adsr,
                     track_id: template.track_id,
                     pitch_env: template.pitch_env,
+                    drum: template.drum,
                     pan: None,
                     expression: NoteExpression::default(),
                 },

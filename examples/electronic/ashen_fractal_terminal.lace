@@ -207,7 +207,7 @@ bus drums_bus {
 }
 
 bus low_bus {
-  inputs: []
+  inputs: [sub_track, bass_a_track, bass_b_track]
   -> compress(ratio: 2.2, threshold: -11db)
 }
 
@@ -220,11 +220,6 @@ bus texture_bus {
   inputs: [pad_track]
   -> compress(ratio: 1.8, threshold: -13db)
 }
-
-// Use send() for low-end routing to show imperative bus graph flow.
-send(sub_track, low_bus)
-send(bass_a_track, low_bus)
-send(bass_b_track, low_bus)
 
 master {
   mix [

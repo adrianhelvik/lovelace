@@ -22,15 +22,10 @@ pub struct InstrumentId(pub u32);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct VoiceId(pub u32);
 
-/// One pitch-addressed voice in a [`Value::DrumKit`]. Keeping the synthesis
-/// recipe copyable lets scheduled playback and live preview choose the exact
-/// row sound without constructing audio graphs on the realtime thread.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct DrumVoice {
-    pub waveform: crate::audio::Waveform,
-    pub adsr: (f64, f64, f32, f64),
-    pub pitch_env: Option<(f64, f64, f64)>,
-}
+/// One pitch-addressed voice in a [`Value::DrumKit`]. The recipe is
+/// copyable, so scheduled playback and live preview choose the exact row
+/// sound without building audio graphs on the realtime thread.
+pub type DrumVoice = crate::audio::DrumModel;
 
 pub type DrumKitVoices = [Option<DrumVoice>; 128];
 
@@ -75,14 +70,10 @@ pub enum Value {
         /// Optional pitch envelope (start_hz, end_hz, decay_seconds) for drum synthesis.
         pitch_env: Option<(f64, f64, f64)>,
     },
-    /// A drum synth — no closure, just waveform + ADSR + pitch envelope.
-    /// Routes through VoiceManager for simple percussive synthesis.
+    /// A drum voice (`kick()`, `snare()`, `hat()`). It has no closure and
+    /// renders through the VoiceManager.
     DrumSynth {
-        waveform: crate::audio::Waveform,
-        /// ADSR (attack, decay, sustain, release in seconds).
-        adsr: (f64, f64, f32, f64),
-        /// Optional pitch envelope (start_hz, end_hz, decay_seconds).
-        pitch_env: Option<(f64, f64, f64)>,
+        model: crate::audio::DrumModel,
     },
     /// A pitch-addressed drum instrument. MIDI/GM row identity selects a
     /// distinct synthesis recipe at note-on, so one track can carry an actual
@@ -364,7 +355,7 @@ impl fmt::Display for Value {
                 };
                 write!(f, "<synth {} [{}]>", closure.function.name, wf_name)
             }
-            Value::DrumSynth { waveform, .. } => write!(f, "<drum {:?}>", waveform),
+            Value::DrumSynth { model } => write!(f, "<drum {:?}>", model),
             Value::DrumKit { .. } => write!(f, "<drum kit>"),
             Value::Pattern(_) => write!(f, "<pattern>"),
             Value::Track(_) => write!(f, "<track>"),

@@ -7,6 +7,54 @@ use std::collections::HashMap;
 use std::f64::consts::PI;
 
 use super::graph::{Processor, ProcessContext, ProcessingRate};
+use super::BufferPool;
+
+/// Frames between updates of a modulated parameter. A parameter that moves
+/// once per 256-sample block steps audibly on a fast sweep. At 16 frames
+/// (0.36 ms at 44.1 kHz) the steps are far above what a sweep resolves.
+pub const MOD_STEP: usize = 16;
+
+/// Most inputs [`process_in_steps`] passes on to the processor it drives.
+const MAX_STEP_INPUTS: usize = 8;
+
+/// Run `inner` over the block in chunks of [`MOD_STEP`] frames. Before each
+/// chunk, `before(inner, first_frame)` sets the parameters the chunk uses.
+/// Every chunk gets its own context, with `pool` as its buffer pool, so
+/// nothing allocates.
+pub(crate) fn process_in_steps(
+    inner: &mut dyn Processor,
+    pool: &mut BufferPool,
+    ctx: &ProcessContext,
+    inputs: &[&[f32]],
+    output: &mut [f32],
+    mut before: impl FnMut(&mut dyn Processor, usize),
+) {
+    let channels = ctx.channels.max(1);
+    let frames = output.len() / channels;
+    let count = inputs.len().min(MAX_STEP_INPUTS);
+    let mut start = 0;
+    while start < frames {
+        let n = MOD_STEP.min(frames - start);
+        before(inner, start);
+        let (lo, hi) = (start * channels, (start + n) * channels);
+        let mut chunk_inputs: [&[f32]; MAX_STEP_INPUTS] = [&[]; MAX_STEP_INPUTS];
+        for (slot, input) in chunk_inputs.iter_mut().zip(&inputs[..count]) {
+            *slot = &input[lo.min(input.len())..hi.min(input.len())];
+        }
+        let sub = ProcessContext {
+            sample_rate: ctx.sample_rate,
+            block_size: n,
+            channels,
+            buffers: pool,
+            time_samples: ctx.time_samples + start as u64,
+            tempo: ctx.tempo,
+            time_sig: ctx.time_sig,
+            mod_sources: ctx.mod_sources,
+        };
+        inner.process(&sub, &chunk_inputs[..count], &mut output[lo..hi]);
+        start += n;
+    }
+}
 
 /// Effect automation evaluated against transport time, including after a seek
 /// or a live graph swap. Envelopes are owned so cloning a track/master FX chain
@@ -56,6 +104,7 @@ impl Processor for TimelineParamProcessor {
     fn reset(&mut self) { self.inner.reset(); }
     fn rate(&self) -> ProcessingRate { self.inner.rate() }
     fn debug_name(&self) -> &'static str { self.inner.debug_name() }
+    fn follows_envelope(&self) -> bool { self.inner.follows_envelope() }
     fn clone_processor(&self) -> Option<Box<dyn Processor>> {
         let mut cloned = Self::new(self.inner.clone_processor()?);
         for (name, envelope, scale) in &self.envelopes {
@@ -82,6 +131,11 @@ pub struct ModulatedProcessor {
     inner: Box<dyn Processor>,
     /// Map of parameter name -> modulation spec.
     param_mods: HashMap<String, ModParam>,
+    /// Engine time of the first frame of the modulation buffers in
+    /// `ctx.mod_sources`. A synth voice can call this processor several times
+    /// per engine block, each time on a later part of the block.
+    buffer_start: u64,
+    pool: BufferPool,
 }
 
 impl ModulatedProcessor {
@@ -89,6 +143,8 @@ impl ModulatedProcessor {
         Self {
             inner,
             param_mods: HashMap::new(),
+            buffer_start: u64::MAX,
+            pool: BufferPool::new(0, 0),
         }
     }
 
@@ -114,22 +170,36 @@ impl ModulatedProcessor {
 
 impl Processor for ModulatedProcessor {
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
-        // The inner processor runs once per block, so apply each modulated
-        // parameter once using the most recent modulation sample in this block.
-        if let Some(mod_sources) = ctx.mod_sources {
-            // Modulation buffers hold one value per frame.
-            let sample_idx = (output.len() / ctx.channels.max(1)).saturating_sub(1);
-            for (param_name, mod_param) in &self.param_mods {
+        let Some(mod_sources) = ctx.mod_sources else {
+            self.inner.process(ctx, inputs, output);
+            return;
+        };
+        // Modulation buffers hold one value per frame of the engine block.
+        // Find where this call starts within them.
+        let buffer_len = self
+            .param_mods
+            .values()
+            .find_map(|m| mod_sources.get(&m.source))
+            .map_or(0, |b| b.len()) as u64;
+        let within = ctx.time_samples >= self.buffer_start
+            && ctx.time_samples < self.buffer_start.saturating_add(buffer_len);
+        if !within {
+            self.buffer_start = ctx.time_samples;
+        }
+        let offset = (ctx.time_samples - self.buffer_start) as usize;
+
+        // The parameters move every MOD_STEP frames, each chunk reading the
+        // modulation at its first frame.
+        let param_mods = &self.param_mods;
+        process_in_steps(self.inner.as_mut(), &mut self.pool, ctx, inputs, output, |inner, frame| {
+            for (param_name, mod_param) in param_mods {
                 if let Some(mod_buffer) = mod_sources.get(&mod_param.source) {
-                    let mod_value = mod_buffer.get(sample_idx).copied().unwrap_or(0.0) as f64;
+                    let mod_value = mod_buffer.get(offset + frame).copied().unwrap_or(0.0) as f64;
                     let value = mod_param.base + mod_value * mod_param.depth;
-                    self.inner.set_param(param_name, value as f32);
+                    inner.set_param(param_name, value as f32);
                 }
             }
-        }
-
-        // Process the inner processor
-        self.inner.process(ctx, inputs, output);
+        });
     }
 
     fn set_param(&mut self, name: &str, value: f32) {
@@ -157,6 +227,10 @@ impl Processor for ModulatedProcessor {
         "ModulatedProcessor"
     }
 
+    fn follows_envelope(&self) -> bool {
+        self.inner.follows_envelope()
+    }
+
     fn clone_processor(&self) -> Option<Box<dyn Processor>> {
         let inner = self.inner.clone_processor()?;
         let mut cloned = ModulatedProcessor::new(inner);
@@ -166,7 +240,7 @@ impl Processor for ModulatedProcessor {
 }
 
 /// Wraps any [`Processor`] so that one of its parameters is driven by a
-/// graph-connected control signal once per block.
+/// graph-connected control signal, updated every [`MOD_STEP`] frames.
 ///
 /// This is the bridge between Lovelace's two modulation systems:
 ///   • The named-source style (`~modref`, [`ModulatedProcessor`]) reads from
@@ -174,15 +248,15 @@ impl Processor for ModulatedProcessor {
 ///   • The graph-connected style (used by `lpf_mod`, our new `ramp`) feeds a
 ///     Signal through a graph edge into the target node's inputs.
 ///
-/// `GraphParamModulator` accepts a graph-connected Signal as `inputs[0]`,
-/// samples one value per block, and writes it to the inner processor via
+/// `GraphParamModulator` accepts a graph-connected Signal as `inputs[0]`.
+/// It runs the inner processor in steps of [`MOD_STEP`] frames and, before
+/// each step, writes the signal's value at the step's first frame to it via
 /// `inner.set_param(param_name, base + sample * depth)`. The audio is taken
 /// from the *other* inputs (typically `inputs[1]`). This means any effect
 /// with a `set_param` handler for the target name can be automated by a
 /// `ramp` or LFO without per-effect plumbing.
 ///
-/// Per-block update is fine for slow automation (filter sweeps, decay times,
-/// reverb size). For audio-rate FM, use processor-native mod paths.
+/// For audio-rate FM, use processor-native mod paths.
 pub struct GraphParamModulator {
     inner: Box<dyn Processor>,
     param_name: String,
@@ -194,6 +268,7 @@ pub struct GraphParamModulator {
     mod_source: Option<Box<dyn Processor>>,
     /// Scratch buffer for the embedded mod source's output.
     mod_buffer: Vec<f32>,
+    pool: BufferPool,
 }
 
 impl GraphParamModulator {
@@ -205,6 +280,7 @@ impl GraphParamModulator {
             depth,
             mod_source: None,
             mod_buffer: Vec::new(),
+            pool: BufferPool::new(0, 0),
         }
     }
 }
@@ -219,31 +295,37 @@ impl Processor for GraphParamModulator {
         //     processors and embeds modulation sources via set_mod_source().
         //     Here inputs[0] = audio, no mod input; we run mod_source
         //     ourselves into a scratch buffer.
-        // Use `&[&[f32]]` (a borrowed sub-slice) instead of `Vec<&[f32]>` so
-        // we never heap-allocate on the audio thread.  `.to_vec()` was the
-        // previous approach; it allocated a new Vec on every block.
-        let (mod_val, audio_inputs): (f64, &[&[f32]]) =
-            if let Some(mod_source) = self.mod_source.as_mut() {
-                // Voice-pool path: mod signal comes from the embedded source;
-                // all of `inputs` are audio inputs (no mod channel in the slice).
-                // The source writes interleaved frames, so the buffer holds
-                // every channel of the block.
-                self.mod_buffer.resize(ctx.block_size.max(1) * ctx.channels.max(1), 0.0);
-                mod_source.process(ctx, &[], &mut self.mod_buffer);
-                let sample = self.mod_buffer.first().copied().unwrap_or(0.0) as f64;
-                (sample, inputs)
-            } else if inputs.len() > 1 {
-                // Graph path: inputs[0] is the mod signal, inputs[1..] are audio.
-                let sample = inputs[0].first().copied().unwrap_or(0.0) as f64;
-                (sample, &inputs[1..])
-            } else {
-                // No modulation reachable — pass through with base value.
-                (0.0, inputs)
-            };
+        let channels = ctx.channels.max(1);
+        let embedded = self.mod_source.is_some();
+        let (graph_mod, audio_inputs): (Option<&[f32]>, &[&[f32]]) = if let Some(mod_source) = self.mod_source.as_mut() {
+            // The source writes interleaved frames, so the buffer holds every
+            // channel of the block.
+            self.mod_buffer.resize(output.len().max(1), 0.0);
+            mod_source.process(ctx, &[], &mut self.mod_buffer[..output.len().max(1)]);
+            (None, inputs)
+        } else if inputs.len() > 1 {
+            (Some(inputs[0]), &inputs[1..])
+        } else {
+            // No modulation reachable: pass through with the base value.
+            self.inner.set_param(&self.param_name, self.base as f32);
+            self.inner.process(ctx, inputs, output);
+            return;
+        };
 
-        let value = self.base + mod_val * self.depth;
-        self.inner.set_param(&self.param_name, value as f32);
-        self.inner.process(ctx, audio_inputs, output);
+        // The parameter moves every MOD_STEP frames, each chunk reading the
+        // modulation at its first frame.
+        let (base, depth) = (self.base, self.depth);
+        let name = self.param_name.as_str();
+        let mod_buffer = &self.mod_buffer;
+        process_in_steps(self.inner.as_mut(), &mut self.pool, ctx, audio_inputs, output, |inner, frame| {
+            let index = frame * channels;
+            let sample = if embedded {
+                mod_buffer.get(index).copied().unwrap_or(0.0)
+            } else {
+                graph_mod.and_then(|m| m.get(index).or_else(|| m.first())).copied().unwrap_or(0.0)
+            };
+            inner.set_param(name, (base + sample as f64 * depth) as f32);
+        });
     }
 
     fn set_param(&mut self, name: &str, value: f32) {
@@ -278,6 +360,10 @@ impl Processor for GraphParamModulator {
 
     fn debug_name(&self) -> &'static str {
         "GraphParamModulator"
+    }
+
+    fn follows_envelope(&self) -> bool {
+        self.inner.follows_envelope()
     }
 
     fn clone_processor(&self) -> Option<Box<dyn Processor>> {
@@ -1268,14 +1354,15 @@ mod tests {
     }
 
     #[test]
-    fn test_modulated_processor_updates_params_once_per_block() {
+    fn test_modulated_processor_updates_params_every_mod_step() {
         let block_size = 64usize;
         let mut _owned_buffers = BufferPool::new(block_size, 4);
         let buffers = &mut _owned_buffers;
 
+        // The LFO jumps to 1 at the start of the last 16-frame step.
         let mut mod_sources = HashMap::new();
         let mut lfo = vec![0.0f32; block_size];
-        lfo[block_size - 1] = 1.0;
+        lfo[block_size - MOD_STEP] = 1.0;
         mod_sources.insert("lfo".to_string(), lfo);
 
         let ctx = ProcessContext {
@@ -1304,13 +1391,13 @@ mod tests {
 
         assert_eq!(
             calls.load(Ordering::SeqCst),
-            1,
-            "modulated parameter should be set once per block"
+            block_size / MOD_STEP,
+            "the modulated parameter must be set once per MOD_STEP frames"
         );
         let last_cutoff = f32::from_bits(last_cutoff_bits.load(Ordering::SeqCst));
         assert!(
             (last_cutoff - 1500.0).abs() < 1e-3,
-            "expected cutoff of 1500Hz from final LFO sample, got {}",
+            "the last step must read the LFO at its first frame (1500 Hz), got {}",
             last_cutoff
         );
         assert_eq!(input, output, "inner processor should still process audio");

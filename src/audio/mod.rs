@@ -5,6 +5,7 @@ use std::collections::HashMap;
 
 pub mod buffer;
 pub mod cache;
+pub mod drum;
 pub mod ducker;
 pub mod edit;
 pub mod graph;
@@ -21,6 +22,7 @@ pub mod voice;
 pub mod warp;
 
 pub use buffer::BufferPool;
+pub use drum::{CymbalKind, DrumModel, DrumState};
 pub use ducker::Ducker;
 pub use graph::{NodeId, ProcessContext, Processor,SignalGraph, SignalNode, VelGain};
 pub use modulation::{Lfo, LfoShape, ModParam, ModulatedProcessor, ModulationRegistry};
@@ -97,15 +99,13 @@ pub struct TrackState {
     /// `None` means the track is on the legacy non-graph rendering path
     /// (VoiceManager voices + alternating-buffer effects).
     pub track_output_node: Option<graph::NodeId>,
-    /// True when this track has been wired to a named bus via `wire_track_to_bus`.
-    /// The track's audio flows through the bus effect chain and is contributed to
-    /// the final mix by the bus output read in the post-track loop, so its output
-    /// is skipped during the per-track direct-accumulation step to avoid doubling.
+    /// True when this track is an input of a bus (`wire_track_to_bus`). Its
+    /// audio reaches the master only through the bus output, so the per-track
+    /// direct mix skips it. A send (`send_track_to_bus`) leaves this false.
     pub routed_to_bus: bool,
     /// The left-side `TrackSend` node between this track's output and each
-    /// bus's left sum, one per bus the track is wired to (via
-    /// `wire_track_to_bus`). `set_track_volume` and `set_track_pan` update
-    /// every one of them.
+    /// bus's left sum, one per bus input or send. `set_track_volume` and
+    /// `set_track_pan` update every one of them.
     pub bus_send_gain_nodes: Vec<graph::NodeId>,
     /// The right-side `TrackSend` nodes, paired with `bus_send_gain_nodes`.
     pub bus_send_gain_nodes_r: Vec<graph::NodeId>,
@@ -757,11 +757,10 @@ impl AudioEngine {
             let has_track_effects = !self.tracks[track_idx].effects.is_empty();
 
             if self.tracks[track_idx].routed_to_bus {
-                // This track's audio is wired into a bus summing node via the
-                // graph (set up by wire_track_to_bus). graph.process() above has
-                // already pushed the track's audio through the bus effects chain.
-                // We read the bus output in the post-track loop below, so there is
-                // nothing to accumulate here. Skipping avoids double-counting.
+                // This track is an input of a bus. graph.process() above has
+                // already carried its audio through the bus, and the post-track
+                // loop below reads the bus output, so the track is not added
+                // to the mix here.
                 continue;
             }
 
@@ -1201,7 +1200,7 @@ impl AudioEngine {
 
     fn handle_event(&mut self, event: ScheduledEvent) {
         match event.event {
-            MusicalEvent::NoteOn { pitch, velocity, voice, waveform, adsr, track_id, pitch_env, pan, expression, } => {
+            MusicalEvent::NoteOn { pitch, velocity, voice, waveform, adsr, track_id, pitch_env, drum, pan, expression, } => {
                 let track_idx = track_id.and_then(|tid| self.track_indices.get(&tid).copied());
                 let voice_node = track_idx
                     .and_then(|idx| self.tracks.get(idx))
@@ -1232,12 +1231,20 @@ impl AudioEngine {
                     // the note starts, because only now is it known which
                     // voices are still sounding.
                     let note = voice;
+                    // A drum in a choke group cuts off the other drums of its
+                    // group on this track, as a closed hat stops an open one.
+                    if let (Some(group), Some(tid)) = (drum.and_then(|d| d.choke_group()), track_id) {
+                        self.voices.choke(tid, group);
+                    }
                     let voice = self.voices.allocate();
                     self.note_voices.retain(|_, playing| *playing != voice);
                     self.note_voices.insert(note, voice);
                     if let Some(v) = self.voices.get_mut(voice) {
                         v.waveform = waveform;
                         v.track_id = track_id;
+                        v.drum = drum;
+                        // A drum hit starts at its own sample within the block.
+                        v.drum_offset = event.time_samples.saturating_sub(self.time_samples) as usize;
                         if let Some((attack, decay, sustain, release)) = adsr {
                             let sr = self.config.sample_rate;
                             v.attack = (attack * sr) as u64;
@@ -1338,6 +1345,7 @@ impl AudioEngine {
                 adsr: template.adsr,
                 track_id: template.track_id,
                 pitch_env: template.pitch_env,
+                drum: template.drum,
                 pan: Some(pan),
                 expression: NoteExpression::default(),
             },
@@ -1476,6 +1484,7 @@ impl AudioEngine {
                 adsr,
                 track_id,
                 pitch_env,
+                drum: None,
                 pan,
                 expression,
             },
@@ -1486,6 +1495,46 @@ impl AudioEngine {
             event: MusicalEvent::NoteOff { voice: voice_id, pitch, track_id, },
         });
 
+        voice_id
+    }
+
+    /// Schedule one hit of a drum. The hit plays to its natural end, so the
+    /// note's duration only places its note-off and scales the expression's
+    /// ranges.
+    #[allow(clippy::too_many_arguments)]
+    pub fn schedule_drum_note(
+        &mut self,
+        pitch: u8,
+        velocity: f64,
+        start_time: u64,
+        duration_samples: u64,
+        drum: DrumModel,
+        track_id: Option<u32>,
+        pan: Option<f32>,
+        mut expression: NoteExpression,
+    ) -> VoiceId {
+        let voice_id = VoiceId::new();
+        expression.duration_samples = duration_samples;
+        expression.tempo_bpm = self.tempo;
+        self.scheduler.schedule(ScheduledEvent {
+            time_samples: start_time,
+            event: MusicalEvent::NoteOn {
+                pitch,
+                velocity,
+                voice: voice_id,
+                waveform: drum.waveform(),
+                adsr: None,
+                track_id,
+                pitch_env: None,
+                drum: Some(drum),
+                pan,
+                expression,
+            },
+        });
+        self.scheduler.schedule(ScheduledEvent {
+            time_samples: start_time + duration_samples,
+            event: MusicalEvent::NoteOff { voice: voice_id, pitch, track_id },
+        });
         voice_id
     }
 
@@ -1640,45 +1689,58 @@ impl AudioEngine {
         }
     }
 
-    /// Wire a track's final output node into the named bus's summing node so
-    /// the bus effects chain processes this track's audio. Must be called after
-    /// `set_track_synth_voices` / `set_track_synth_output` (which set
-    /// `track_output_node`). Returns `true` if both the track and the bus exist
-    /// and the connection was made; returns `false` and is a no-op otherwise
-    /// (e.g., legacy path tracks without a graph output node, or bus not found).
+    /// Make a track an input of the named bus. An input is exclusive: the
+    /// track reaches the master only through this bus (and any other bus it is
+    /// an input of), so the engine stops adding it to the master directly.
     ///
-    /// When this succeeds the engine skips the direct per-track accumulation
-    /// for this track and instead reads the bus output after all tracks have
-    /// been processed, avoiding double-counting while preserving bus effects.
-    /// Wire `track_id` into the named bus, scaling its contribution by `send_level`.
-    ///
-    /// `send_level` is a linear multiplier applied *on top of* the track's own
-    /// volume and pan.  1.0 = full-level send (the classic behaviour), 0.5 = −6 dB
-    /// pre-fader send, etc.  This is the signal-flow equivalent of an Ableton
-    /// send-return with the send knob at the chosen position.
+    /// `send_level` is a linear gain on top of the track's volume and pan.
+    /// The bus must exist and the track must have a graph output node (set by
+    /// `set_track_synth_voices`, `set_track_synth_output` or
+    /// `set_track_injectable_node`). Returns `false` and changes nothing
+    /// otherwise.
     pub fn wire_track_to_bus(&mut self, track_id: u32, bus_name: &str, send_level: f32) -> bool {
         let Some(&idx) = self.track_indices.get(&track_id) else { return false };
+        if !self.connect_track_to_bus(idx, bus_name, send_level) {
+            return false;
+        }
+        self.tracks[idx].routed_to_bus = true;
+        true
+    }
+
+    /// Send a copy of a track into the named bus at `send_level`, the way a
+    /// mixer's aux send does. The track keeps its own path: to the master, or
+    /// to the bus it is an input of. The copy is taken after the track's
+    /// volume and pan.
+    ///
+    /// Returns `false` and changes nothing when the bus or the track's graph
+    /// output node does not exist.
+    pub fn send_track_to_bus(&mut self, track_id: u32, bus_name: &str, send_level: f32) -> bool {
+        let Some(&idx) = self.track_indices.get(&track_id) else { return false };
+        self.connect_track_to_bus(idx, bus_name, send_level)
+    }
+
+    /// Connect a track's output node into a bus's left and right sums through
+    /// two `TrackSend` nodes that carry its volume, pan and `send_level`.
+    fn connect_track_to_bus(&mut self, idx: usize, bus_name: &str, send_level: f32) -> bool {
         let Some(output_node) = self.tracks[idx].track_output_node else { return false };
         let volume = self.tracks[idx].volume;
         let pan = self.tracks[idx].pan;
 
-        // Two `TrackSend` nodes carry this track into the bus's left and right
-        // sums with its volume, pan and send level. A one-lane track is placed
-        // with the constant-power pan law. A two-lane track (a voice pool, a
-        // stereo effect chain) keeps its own width around the pan position.
+        // A one-lane track is placed with the constant-power pan law. A
+        // two-lane track (a voice pool, a stereo effect chain) keeps its own
+        // width around the pan position.
         let send_l = self.graph.add_node(Box::new(stereo::TrackSend::new(false, volume, pan, send_level)));
         let send_r = self.graph.add_node(Box::new(stereo::TrackSend::new(true, volume, pan, send_level)));
         self.graph.connect(output_node, send_l);
         self.graph.connect(output_node, send_r);
 
         if self.graph.send_stereo_to_bus(send_l, send_r, bus_name) {
-            self.tracks[idx].routed_to_bus = true;
             self.tracks[idx].bus_send_gain_nodes.push(send_l);
             self.tracks[idx].bus_send_gain_nodes_r.push(send_r);
             return true;
         }
 
-        // Bus not found — remove the dangling send nodes.
+        // The bus does not exist. Remove the send nodes again.
         self.graph.remove_node(send_l);
         self.graph.remove_node(send_r);
         false
@@ -1906,6 +1968,7 @@ mod tests {
             adsr: Some((0.01, 0.02, 0.8, 0.1)),
             track_id: Some(17),
             pitch_env: Some((150.0, 40.0, 0.08)),
+            drum: None,
         };
         assert_eq!(engine.capture_note_templates(), vec![expected]);
         assert_eq!(engine.note_template_for_track(Some(17)), Some(expected));

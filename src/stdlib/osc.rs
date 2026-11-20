@@ -5,10 +5,11 @@
 use std::f64::consts::PI;
 
 use crate::audio::graph::{Processor, ProcessContext};
+use crate::stdlib::blep::{BandLimiter, ZERO_CROSSINGS};
 
-/// Sawtooth oscillator.
+/// Sawtooth oscillator, band-limited with [`BandLimiter`].
 pub struct Saw {
-    phase: f64,
+    core: SawCore,
     freq: f64,
     /// FM depth: scales the modulator signal before adding to carrier frequency (Hz/unit).
     /// Default 1.0 means the raw modulator sample value is added directly in Hz.
@@ -24,7 +25,7 @@ pub struct Saw {
 
 impl Saw {
     pub fn new(freq: f64) -> Self {
-        Self { phase: 0.0, freq, fm_depth: 1.0, fm_source: None, fm_buffer: Vec::new() }
+        Self { core: SawCore::new(0.0), freq, fm_depth: 1.0, fm_source: None, fm_buffer: Vec::new() }
     }
 
     pub fn with_fm_depth(mut self, depth: f64) -> Self {
@@ -37,6 +38,7 @@ impl Processor for Saw {
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
         let channels = ctx.channels.max(1);
         let frames = output.len() / channels;
+        self.core.preroll(self.freq / ctx.sample_rate);
 
         // Embedded FM modulator (set by fm() dispatch) takes priority over graph input.
         let use_embedded = self.fm_source.is_some();
@@ -66,20 +68,7 @@ impl Processor for Saw {
                 0.0
             };
             let freq = self.freq + fm_val * self.fm_depth;
-            let phase_inc = freq / ctx.sample_rate;
-
-            // Band-limited saw using polyBLEP
-            let mut out = 2.0 * self.phase - 1.0;
-            out -= poly_blep(self.phase, phase_inc);
-            let wet = out as f32;
-
-            self.phase += phase_inc;
-            if self.phase >= 1.0 {
-                self.phase -= 1.0;
-            }
-            if self.phase < 0.0 {
-                self.phase += 1.0;
-            }
+            let wet = self.core.next(freq / ctx.sample_rate);
 
             // Write same wet sample to every channel of this frame.
             for ch in 0..channels {
@@ -113,7 +102,7 @@ impl Processor for Saw {
     }
 
     fn reset(&mut self) {
-        self.phase = 0.0;
+        self.core.reset(0.0);
         if let Some(src) = &mut self.fm_source {
             src.reset();
         }
@@ -126,7 +115,7 @@ impl Processor for Saw {
     fn clone_processor(&self) -> Option<Box<dyn Processor>> {
         let fm_source = self.fm_source.as_ref().and_then(|s| s.clone_processor());
         Some(Box::new(Saw {
-            phase: self.phase,
+            core: self.core.clone(),
             freq: self.freq,
             fm_depth: self.fm_depth,
             fm_source,
@@ -384,9 +373,9 @@ impl Processor for Glottal {
     }
 }
 
-/// Square oscillator with pulse width.
+/// Square oscillator with pulse width, band-limited with [`BandLimiter`].
 pub struct Square {
-    phase: f64,
+    core: PulseCore,
     freq: f64,
     pulse_width: f64,
     fm_depth: f64,
@@ -398,7 +387,7 @@ pub struct Square {
 impl Square {
     pub fn new(freq: f64) -> Self {
         Self {
-            phase: 0.0,
+            core: PulseCore::new(),
             freq,
             pulse_width: 0.5,
             fm_depth: 1.0,
@@ -409,7 +398,7 @@ impl Square {
 
     pub fn with_pulse_width(freq: f64, pw: f64) -> Self {
         Self {
-            phase: 0.0,
+            core: PulseCore::new(),
             freq,
             pulse_width: pw.clamp(0.01, 0.99),
             fm_depth: 1.0,
@@ -428,6 +417,7 @@ impl Processor for Square {
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
         let channels = ctx.channels.max(1);
         let frames = output.len() / channels;
+        self.core.preroll(self.freq / ctx.sample_rate, self.pulse_width);
 
         let use_embedded = self.fm_source.is_some();
         if use_embedded {
@@ -455,26 +445,7 @@ impl Processor for Square {
                 0.0
             };
             let freq = self.freq + fm_val * self.fm_depth;
-            let phase_inc = freq / ctx.sample_rate;
-
-            // Band-limited square using polyBLEP
-            let mut out = if self.phase < self.pulse_width {
-                1.0
-            } else {
-                -1.0
-            };
-
-            out += poly_blep(self.phase, phase_inc);
-            out -= poly_blep((self.phase + 1.0 - self.pulse_width) % 1.0, phase_inc);
-            let wet = out as f32;
-
-            self.phase += phase_inc;
-            if self.phase >= 1.0 {
-                self.phase -= 1.0;
-            }
-            if self.phase < 0.0 {
-                self.phase += 1.0;
-            }
+            let wet = self.core.next(freq / ctx.sample_rate, self.pulse_width);
 
             for ch in 0..channels {
                 output[base + ch] = wet;
@@ -508,7 +479,7 @@ impl Processor for Square {
     }
 
     fn reset(&mut self) {
-        self.phase = 0.0;
+        self.core.reset();
         if let Some(src) = &mut self.fm_source {
             src.reset();
         }
@@ -521,7 +492,7 @@ impl Processor for Square {
     fn clone_processor(&self) -> Option<Box<dyn Processor>> {
         let fm_source = self.fm_source.as_ref().and_then(|s| s.clone_processor());
         Some(Box::new(Square {
-            phase: self.phase,
+            core: self.core.clone(),
             freq: self.freq,
             pulse_width: self.pulse_width,
             fm_depth: self.fm_depth,
@@ -531,9 +502,9 @@ impl Processor for Square {
     }
 }
 
-/// Triangle oscillator.
+/// Triangle oscillator, band-limited with [`BandLimiter`].
 pub struct Triangle {
-    phase: f64,
+    core: TriangleCore,
     freq: f64,
     fm_depth: f64,
     /// Embedded FM modulator set by `fm(carrier, modulator, depth)`.
@@ -543,7 +514,7 @@ pub struct Triangle {
 
 impl Triangle {
     pub fn new(freq: f64) -> Self {
-        Self { phase: 0.0, freq, fm_depth: 1.0, fm_source: None, fm_buffer: Vec::new() }
+        Self { core: TriangleCore::new(), freq, fm_depth: 1.0, fm_source: None, fm_buffer: Vec::new() }
     }
 
     pub fn with_fm_depth(mut self, depth: f64) -> Self {
@@ -556,6 +527,7 @@ impl Processor for Triangle {
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
         let channels = ctx.channels.max(1);
         let frames = output.len() / channels;
+        self.core.preroll(self.freq / ctx.sample_rate);
 
         let use_embedded = self.fm_source.is_some();
         if use_embedded {
@@ -583,23 +555,7 @@ impl Processor for Triangle {
                 0.0
             };
             let freq = self.freq + fm_val * self.fm_depth;
-            let phase_inc = freq / ctx.sample_rate;
-
-            // Triangle from integrated square
-            let out = if self.phase < 0.5 {
-                4.0 * self.phase - 1.0
-            } else {
-                3.0 - 4.0 * self.phase
-            };
-            let wet = out as f32;
-
-            self.phase += phase_inc;
-            if self.phase >= 1.0 {
-                self.phase -= 1.0;
-            }
-            if self.phase < 0.0 {
-                self.phase += 1.0;
-            }
+            let wet = self.core.next(freq / ctx.sample_rate);
 
             for ch in 0..channels {
                 output[base + ch] = wet;
@@ -632,7 +588,7 @@ impl Processor for Triangle {
     }
 
     fn reset(&mut self) {
-        self.phase = 0.0;
+        self.core.reset();
         if let Some(src) = &mut self.fm_source {
             src.reset();
         }
@@ -645,7 +601,7 @@ impl Processor for Triangle {
     fn clone_processor(&self) -> Option<Box<dyn Processor>> {
         let fm_source = self.fm_source.as_ref().and_then(|s| s.clone_processor());
         Some(Box::new(Triangle {
-            phase: self.phase,
+            core: self.core.clone(),
             freq: self.freq,
             fm_depth: self.fm_depth,
             fm_source,
@@ -654,50 +610,137 @@ impl Processor for Triangle {
     }
 }
 
-/// Karplus-Strong plucked-string oscillator.
+/// Karplus-Strong plucked-string oscillator (Jaffe and Smith, "Extensions of
+/// the Karplus-Strong Plucked-String Algorithm", Computer Music Journal 1983).
+///
+/// The loop is a delay line, a two-point average, a one-pole low-pass
+/// (`damping`), a first-order allpass and a gain (`decay`). The allpass adds
+/// the fraction of a sample the whole-sample delay line cannot, after the
+/// delays of the average and the low-pass at the played pitch are taken out,
+/// so the string is in tune at every pitch.
 pub struct Pluck {
     freq: f64,
     decay: f64,
     damping: f64,
     excite: f64,
     sample_rate: f64,
+    /// Ring buffer, long enough for the lowest pitch at 192 kHz. It is
+    /// allocated once, in `new`.
     delay_line: Vec<f32>,
     write_idx: usize,
+    /// Whole samples of delay in the ring buffer.
+    delay: usize,
+    /// Coefficient of the tuning allpass.
+    allpass_coef: f32,
+    prev_in: f32,
     lp_state: f32,
+    ap_x1: f32,
+    ap_y1: f32,
     noise_state: u64,
 }
 
+/// Lowest pitch the string plays.
+const PLUCK_MIN_HZ: f64 = 20.0;
+/// Highest pitch the string plays.
+const PLUCK_MAX_HZ: f64 = 5000.0;
+/// Ring buffer length: a power of two above 192 kHz / 20 Hz.
+const PLUCK_RING: usize = 16384;
+
 impl Pluck {
     pub fn new(freq: f64, decay: f64, damping: f64, excite: f64) -> Self {
-        let sample_rate = 44100.0;
         let mut pluck = Self {
-            freq: freq.clamp(20.0, 5000.0),
+            freq: freq.clamp(PLUCK_MIN_HZ, PLUCK_MAX_HZ),
             decay: decay.clamp(0.90, 0.9999),
             damping: damping.clamp(0.0, 1.0),
             excite: excite.clamp(0.0, 1.0),
-            sample_rate,
-            delay_line: Vec::new(),
+            sample_rate: 44100.0,
+            delay_line: vec![0.0; PLUCK_RING],
             write_idx: 0,
+            delay: 2,
+            allpass_coef: 0.0,
+            prev_in: 0.0,
             lp_state: 0.0,
+            ap_x1: 0.0,
+            ap_y1: 0.0,
             noise_state: 0x9e37_79b9_7f4a_7c15,
         };
-        pluck.rebuild_delay_line();
+        pluck.tune();
         pluck.excite_delay_line();
         pluck
     }
 
-    fn delay_len(freq: f64, sample_rate: f64) -> usize {
-        ((sample_rate / freq.max(1.0)).round() as usize).clamp(2, 8192)
+    /// Set the whole-sample delay and the allpass so the string sounds at
+    /// `freq`.
+    ///
+    /// The loop's phase delay is first made one period long at the pitch.
+    /// The low-pass also loses more at higher frequencies, which pulls the
+    /// resonance slightly flat, so the pitch the loop is tuned for is then
+    /// corrected until the loop's pole sits at `freq`.
+    fn tune(&mut self) {
+        let target = 2.0 * PI * self.freq / self.sample_rate;
+        let mut aim = target;
+        for _ in 0..6 {
+            self.tune_phase_delay(aim);
+            match self.pole_angle(target) {
+                Some(angle) => aim = (aim + target - angle).clamp(1e-4, PI * 0.95),
+                None => break,
+            }
+        }
     }
 
-    fn rebuild_delay_line(&mut self) {
-        let len = Self::delay_len(self.freq, self.sample_rate);
-        if self.delay_line.len() != len {
-            self.delay_line.resize(len, 0.0);
-            self.write_idx = 0;
-        } else if self.write_idx >= self.delay_line.len() {
-            self.write_idx = 0;
+    /// Make the loop's phase delay one period long at `w` radians per sample.
+    fn tune_phase_delay(&mut self, w: f64) {
+        let period = 2.0 * PI / w;
+        // Phase delay of the one-pole low-pass y = (1 - d) x + d y[n-1] at w.
+        let d = self.damping_coef() as f64;
+        let lowpass_delay = (d * w.sin()).atan2(1.0 - d * w.cos()) / w;
+        // The two-point average delays every frequency by half a sample.
+        let rest = period - 0.5 - lowpass_delay;
+        // Keep the allpass delay between 0.5 and 1.5 samples, where its
+        // coefficient stays well inside (-1, 1).
+        let whole = ((rest - 0.5).floor().max(1.0) as usize).min(PLUCK_RING - 2);
+        let fraction = (rest - whole as f64).clamp(0.1, 1.9);
+        // First-order allpass (a + z^-1) / (1 + a z^-1) with phase delay
+        // `fraction` at w: a = sin(t) / sin(w - t), t = (1 - fraction) w / 2.
+        let t = (1.0 - fraction) * w / 2.0;
+        let coef = t.sin() / (w - t).sin();
+        self.delay = whole;
+        self.allpass_coef = coef.clamp(-0.999, 0.999) as f32;
+    }
+
+    fn damping_coef(&self) -> f32 {
+        (self.damping as f32).clamp(0.0, 0.95)
+    }
+
+    /// Angle, in radians per sample, of the loop's pole nearest `w`: the
+    /// frequency the string rings at. Newton's method on `L(z) = 1`, where
+    /// `L` is the loop's transfer function.
+    fn pole_angle(&self, w: f64) -> Option<f64> {
+        use rustfft::num_complex::Complex;
+        let d = self.damping_coef() as f64;
+        let a = self.allpass_coef as f64;
+        let g = self.decay;
+        let n = self.delay as i32;
+        let one = Complex::new(1.0, 0.0);
+        let loop_gain = |z: Complex<f64>| {
+            let zi = one / z;
+            g * zi.powi(n) * (one + zi) * 0.5 * (1.0 - d) / (one - zi * d) * (zi + a) / (one + zi * a)
+        };
+        // Start on the pole's likely radius: the loop's gain at w, spread over
+        // the period.
+        let unit_gain = loop_gain(Complex::from_polar(1.0, w)).norm();
+        let mut z = Complex::from_polar(unit_gain.powf(1.0 / (n as f64 + 1.5)), w);
+        for _ in 0..12 {
+            let f = loop_gain(z) - one;
+            let h = Complex::new(1e-7, 0.0) * z.norm();
+            let slope = (loop_gain(z + h) - loop_gain(z - h)) / (h * 2.0);
+            if slope.norm() < 1e-12 {
+                return None;
+            }
+            z -= f / slope;
         }
+        let angle = z.arg();
+        (angle.is_finite() && (angle - w).abs() < 0.2 * w).then_some(angle)
     }
 
     fn next_noise(&mut self) -> f32 {
@@ -707,21 +750,24 @@ impl Pluck {
         (self.noise_state as f32 / u64::MAX as f32) * 2.0 - 1.0
     }
 
+    /// Fill one period of the loop with filtered noise, so each reset sounds
+    /// like a fresh pluck.
     fn excite_delay_line(&mut self) {
-        if self.delay_line.is_empty() {
-            return;
-        }
-
-        // Initialize with filtered noise so each reset behaves like a fresh pluck.
+        self.delay_line.fill(0.0);
         let smooth = (self.damping as f32).clamp(0.0, 0.95);
         let mut prev = 0.0f32;
-        for i in 0..self.delay_line.len() {
+        // The next `delay` reads come from the `delay` slots before the
+        // write position.
+        for k in 0..self.delay {
             let noise = self.next_noise() * self.excite as f32;
             prev = prev * smooth + noise * (1.0 - smooth);
-            self.delay_line[i] = prev;
+            let slot = (self.write_idx + PLUCK_RING - self.delay + k) % PLUCK_RING;
+            self.delay_line[slot] = prev;
         }
+        self.prev_in = 0.0;
         self.lp_state = 0.0;
-        self.write_idx = 0;
+        self.ap_x1 = 0.0;
+        self.ap_y1 = 0.0;
     }
 }
 
@@ -729,38 +775,34 @@ impl Processor for Pluck {
     fn process(&mut self, ctx: &ProcessContext, _inputs: &[&[f32]], output: &mut [f32]) {
         if self.sample_rate != ctx.sample_rate {
             self.sample_rate = ctx.sample_rate;
-            self.rebuild_delay_line();
+            self.tune();
             self.excite_delay_line();
         }
 
-        if self.delay_line.is_empty() {
-            output.fill(0.0);
-            return;
-        }
-
-        let len = self.delay_line.len();
-        let damp = self.damping as f32;
+        let damp = self.damping_coef();
         let decay = self.decay as f32;
+        let a = self.allpass_coef;
         let channels = ctx.channels.max(1);
         let frames = output.len() / channels;
 
         for frame_idx in 0..frames {
-            let read_idx = self.write_idx;
-            let next_idx = (read_idx + 1) % len;
-
+            let read_idx = (self.write_idx + PLUCK_RING - self.delay) % PLUCK_RING;
             let current = self.delay_line[read_idx];
-            let avg = 0.5 * (current + self.delay_line[next_idx]);
+
+            let avg = 0.5 * (current + self.prev_in);
+            self.prev_in = current;
             let filtered = avg * (1.0 - damp) + self.lp_state * damp;
             self.lp_state = filtered;
+            let tuned = a * filtered + self.ap_x1 - a * self.ap_y1;
+            self.ap_x1 = filtered;
+            self.ap_y1 = tuned;
 
-            self.delay_line[read_idx] = filtered * decay;
-            let wet = current;
-
-            self.write_idx = next_idx;
+            self.delay_line[self.write_idx] = tuned * decay;
+            self.write_idx = (self.write_idx + 1) % PLUCK_RING;
 
             let base = frame_idx * channels;
             for ch in 0..channels {
-                output[base + ch] = wet;
+                output[base + ch] = current;
             }
         }
     }
@@ -768,11 +810,17 @@ impl Processor for Pluck {
     fn set_param(&mut self, name: &str, value: f32) {
         match name {
             "freq" | "frequency" => {
-                self.freq = (value as f64).clamp(20.0, 5000.0);
-                self.rebuild_delay_line();
+                self.freq = (value as f64).clamp(PLUCK_MIN_HZ, PLUCK_MAX_HZ);
+                self.tune();
             }
-            "decay" | "feedback" => self.decay = (value as f64).clamp(0.90, 0.9999),
-            "damping" | "damp" | "tone" => self.damping = (value as f64).clamp(0.0, 1.0),
+            "decay" | "feedback" => {
+                self.decay = (value as f64).clamp(0.90, 0.9999);
+                self.tune();
+            }
+            "damping" | "damp" | "tone" => {
+                self.damping = (value as f64).clamp(0.0, 1.0);
+                self.tune();
+            }
             "excite" | "pluck" | "noise" => self.excite = (value as f64).clamp(0.0, 1.0),
             _ => {}
         }
@@ -933,17 +981,24 @@ impl Processor for PinkNoise {
     }
 }
 
-/// Wavetable oscillator.
+/// Wavetable oscillator over one single-cycle table. The table is
+/// band-limited per pitch through a [`MipFrame`].
 pub struct Wavetable {
-    table: Vec<f32>,
+    frame: std::sync::Arc<MipFrame>,
     phase: f64,
     freq: f64,
 }
 
 impl Wavetable {
+    /// A wavetable over `table`, one cycle of any length.
     pub fn new(table: Vec<f32>, freq: f64) -> Self {
+        let cycle = if table.is_empty() {
+            vec![0.0; MORPH_TABLE_SIZE]
+        } else {
+            resample_cycle(&table, MORPH_TABLE_SIZE)
+        };
         Self {
-            table,
+            frame: std::sync::Arc::new(MipFrame::from_cycle(&cycle)),
             phase: 0.0,
             freq,
         }
@@ -968,30 +1023,14 @@ impl Wavetable {
 
 impl Processor for Wavetable {
     fn process(&mut self, ctx: &ProcessContext, _inputs: &[&[f32]], output: &mut [f32]) {
-        if self.table.is_empty() {
-            output.fill(0.0);
-            return;
-        }
-
         let phase_inc = self.freq / ctx.sample_rate;
-        let table_len = self.table.len() as f64;
+        let table = self.frame.level(mip_level(phase_inc));
         let channels = ctx.channels.max(1);
         let frames = output.len() / channels;
 
         for frame_idx in 0..frames {
-            let pos = self.phase * table_len;
-            let idx0 = pos as usize;
-            let idx1 = (idx0 + 1) % self.table.len();
-            let frac = pos - idx0 as f64;
-
-            let wet = self.table[idx0] * (1.0 - frac) as f32
-                + self.table[idx1] * frac as f32;
-
-            self.phase += phase_inc;
-            if self.phase >= 1.0 {
-                self.phase -= 1.0;
-            }
-
+            let wet = sample_table(table, self.phase);
+            self.phase = (self.phase + phase_inc).rem_euclid(1.0);
             let base = frame_idx * channels;
             for ch in 0..channels {
                 output[base + ch] = wet;
@@ -1014,20 +1053,112 @@ impl Processor for Wavetable {
     }
 
     fn clone_processor(&self) -> Option<Box<dyn Processor>> {
-        Some(Box::new(Wavetable::new(self.table.clone(), self.freq)))
+        Some(Box::new(Wavetable { frame: self.frame.clone(), phase: self.phase, freq: self.freq }))
     }
 }
 
-/// Samples per single-cycle frame in the built-in morph bank. A power of two
-/// large enough that linear interpolation between table points is inaudible at
-/// musical pitches.
+/// Samples per single-cycle table. Large enough that linear interpolation
+/// between table points stays 80 dB below the harmonics it reads.
 pub const MORPH_TABLE_SIZE: usize = 2048;
 
-/// Harmonics summed when building the default frames additively. Capping the
-/// series (rather than using an ideal discontinuity) keeps each frame
-/// band-limited by construction — the cheap stand-in for per-octave mip-maps,
-/// matching the rest of this module's pragmatic anti-aliasing.
-const MORPH_HARMONICS: usize = 48;
+/// Harmonic counts of the band-limited copies of a frame, about half an
+/// octave apart. A note reads the copy with the most harmonics that all lie
+/// below Nyquist, so it never aliases and loses at most the top half octave.
+const MIP_HARMONICS: [usize; 16] = [1, 2, 3, 4, 6, 8, 11, 16, 23, 32, 45, 64, 91, 128, 181, 256];
+
+/// The copy of [`MIP_HARMONICS`] to read at a phase step of `phase_inc`
+/// cycles per sample: the most harmonics `h` with `h * phase_inc < 0.5`.
+fn mip_level(phase_inc: f64) -> usize {
+    let inc = phase_inc.abs();
+    if inc <= 0.0 {
+        return MIP_HARMONICS.len() - 1;
+    }
+    let allowed = 0.5 / inc;
+    MIP_HARMONICS
+        .iter()
+        .rposition(|&h| (h as f64) < allowed)
+        .unwrap_or(0)
+}
+
+/// One single-cycle frame as band-limited copies, one per entry of
+/// [`MIP_HARMONICS`], each `MORPH_TABLE_SIZE` long.
+pub struct MipFrame {
+    levels: Vec<Vec<f32>>,
+}
+
+impl MipFrame {
+    /// Band-limited copies of `cycle`, which is `MORPH_TABLE_SIZE` long.
+    fn from_cycle(cycle: &[f32]) -> Self {
+        use rustfft::{num_complex::Complex, FftPlanner};
+        let n = cycle.len();
+        let mut spectrum: Vec<Complex<f64>> = cycle.iter().map(|&x| Complex::new(x as f64, 0.0)).collect();
+        FftPlanner::new().plan_fft_forward(n).process(&mut spectrum);
+        for c in &mut spectrum {
+            *c /= n as f64;
+        }
+        Self::from_spectrum(&spectrum)
+    }
+
+    /// Band-limited copies of the cycle whose normalised spectrum (bin `h` is
+    /// harmonic `h`, bin `n - h` its mirror) is `spectrum`.
+    fn from_spectrum(spectrum: &[rustfft::num_complex::Complex<f64>]) -> Self {
+        use rustfft::{num_complex::Complex, FftPlanner};
+        let n = spectrum.len();
+        let inverse = FftPlanner::new().plan_fft_inverse(n);
+        let mut levels: Vec<Vec<f32>> = MIP_HARMONICS
+            .iter()
+            .map(|&harmonics| {
+                let mut bins: Vec<Complex<f64>> = (0..n)
+                    .map(|k| {
+                        let h = k.min(n - k);
+                        if h <= harmonics { spectrum[k] } else { Complex::new(0.0, 0.0) }
+                    })
+                    .collect();
+                inverse.process(&mut bins);
+                bins.iter().map(|c| c.re as f32).collect()
+            })
+            .collect();
+        // Every copy keeps the same gain, so a note's level does not jump
+        // when it changes copy. Only a copy that would peak above 1 is
+        // scaled down.
+        for level in &mut levels {
+            let peak = level.iter().fold(0.0f32, |m, &s| m.max(s.abs()));
+            if peak > 1.0 {
+                for s in level.iter_mut() {
+                    *s /= peak;
+                }
+            }
+        }
+        Self { levels }
+    }
+
+    /// A frame built from harmonic amplitudes: `amp(h)` is the amplitude of
+    /// `sin(h * theta)`. The full-band copy peaks at 1.
+    fn additive<F: Fn(usize) -> f64>(amp: F) -> Self {
+        use rustfft::num_complex::Complex;
+        let n = MORPH_TABLE_SIZE;
+        let top = *MIP_HARMONICS.last().unwrap();
+        let mut spectrum = vec![Complex::new(0.0, 0.0); n];
+        for h in 1..=top {
+            let a = amp(h);
+            spectrum[h] = Complex::new(0.0, -a / 2.0);
+            spectrum[n - h] = Complex::new(0.0, a / 2.0);
+        }
+        let full = Self::from_spectrum(&spectrum);
+        let peak = full.levels.last().unwrap().iter().fold(0.0f32, |m, &s| m.max(s.abs()));
+        if peak > 1e-9 {
+            for c in &mut spectrum {
+                *c /= peak as f64;
+            }
+        }
+        Self::from_spectrum(&spectrum)
+    }
+
+    #[inline]
+    fn level(&self, index: usize) -> &[f32] {
+        &self.levels[index.min(self.levels.len() - 1)]
+    }
+}
 
 /// Wavetable-morph oscillator.
 ///
@@ -1043,8 +1174,8 @@ const MORPH_HARMONICS: usize = 48;
 /// the baseline morph (DAFX, "wavetable synthesis"); spectral/phase morphing is
 /// a future refinement.
 pub struct WavetableMorph {
-    /// One single-cycle table per frame; all `MORPH_TABLE_SIZE` long.
-    frames: Vec<Vec<f32>>,
+    /// One band-limited frame per bank entry, shared between the voices.
+    frames: std::sync::Arc<Vec<MipFrame>>,
     phase: f64,
     freq: f64,
     /// Morph position in `[0, 1]` across the frame bank.
@@ -1054,10 +1185,10 @@ pub struct WavetableMorph {
     morph_depth: f64,
     /// How far the note's amp envelope displaces the morph position at its peak
     /// (morph units). 0 ⇒ no envelope tracking. When set, the synth voice pushes
-    /// its current envelope level each block (`set_param("env_mod")`), so the
+    /// its current envelope level every 16 samples (`set_param("env_mod")`), so the
     /// timbre evolves with the note — the wavetable analogue of `lpf_env`.
     env_depth: f64,
-    /// Latest amp-envelope level (0..1) pushed by the voice each block.
+    /// Latest amp-envelope level (0..1) pushed by the voice.
     env_level: f64,
     /// How far a full-velocity note displaces the morph position (morph units).
     /// 0 ⇒ velocity-independent. Mirrors `lpf_vel`: harder notes land brighter
@@ -1094,13 +1225,13 @@ impl WavetableMorph {
     /// resampled to `MORPH_TABLE_SIZE` and peak-normalised so cross-fades hold a
     /// steady level. Empty banks fall back to the default.
     pub fn from_frames(frames: Vec<Vec<f32>>, freq: f64, morph: f64) -> Self {
-        let frames: Vec<Vec<f32>> = frames
+        let frames: Vec<MipFrame> = frames
             .into_iter()
             .filter(|f| !f.is_empty())
-            .map(|f| normalize(resample_cycle(&f, MORPH_TABLE_SIZE)))
+            .map(|f| MipFrame::from_cycle(&normalize(resample_cycle(&f, MORPH_TABLE_SIZE))))
             .collect();
         Self {
-            frames: if frames.is_empty() { Self::default_bank() } else { frames },
+            frames: if frames.is_empty() { Self::default_bank() } else { std::sync::Arc::new(frames) },
             phase: 0.0,
             freq,
             morph: morph.clamp(0.0, 1.0),
@@ -1124,7 +1255,7 @@ impl WavetableMorph {
     /// Envelope-tracking morph: the note's amp envelope displaces the morph
     /// position by `env * depth`, so the timbre sweeps through the frame bank as
     /// the note evolves (`morph_env`). The synth voice pushes the envelope level
-    /// each block via `set_param("env_mod")`. Mirrors `Lpf::with_env_depth`.
+    /// every 16 samples via `set_param("env_mod")`. Mirrors `Lpf::with_env_depth`.
     pub fn with_env_depth(mut self, depth: f64) -> Self {
         self.env_depth = depth;
         self
@@ -1142,33 +1273,39 @@ impl WavetableMorph {
         self
     }
 
-    /// The default sine → triangle → saw → square frame bank, each frame an
-    /// additive (band-limited) single cycle, peak-normalised to ±1.
-    fn default_bank() -> Vec<Vec<f32>> {
-        vec![
-            additive_cycle(|n| if n == 1 { 1.0 } else { 0.0 }),       // sine
-            additive_cycle(triangle_harmonic),                         // triangle
-            additive_cycle(|n| 1.0 / n as f64),                        // saw
-            additive_cycle(|n| if n % 2 == 1 { 1.0 / n as f64 } else { 0.0 }), // square
-        ]
+    /// The default sine → triangle → saw → square frame bank, each frame
+    /// built from its Fourier series and peak-normalised to ±1. Built once
+    /// and shared.
+    fn default_bank() -> std::sync::Arc<Vec<MipFrame>> {
+        static BANK: std::sync::OnceLock<std::sync::Arc<Vec<MipFrame>>> = std::sync::OnceLock::new();
+        BANK.get_or_init(|| {
+            std::sync::Arc::new(vec![
+                MipFrame::additive(|n| if n == 1 { 1.0 } else { 0.0 }),       // sine
+                MipFrame::additive(triangle_harmonic),                         // triangle
+                MipFrame::additive(|n| 1.0 / n as f64),                        // saw
+                MipFrame::additive(|n| if n % 2 == 1 { 1.0 / n as f64 } else { 0.0 }), // square
+            ])
+        })
+        .clone()
     }
 
-    /// Sample the bank at the current phase and an effective morph position.
-    fn sample(&self, morph_eff: f64) -> f32 {
+    /// Sample the bank at the current phase, an effective morph position and
+    /// the band-limited copy `level`.
+    fn sample(&self, morph_eff: f64, level: usize) -> f32 {
         let n = self.frames.len();
         if n == 0 {
             return 0.0;
         }
         if n == 1 {
-            return sample_table(&self.frames[0], self.phase);
+            return sample_table(self.frames[0].level(level), self.phase);
         }
         // Map morph 0..1 onto the frame index range, cross-fading neighbours.
         let pos = morph_eff.clamp(0.0, 1.0) * (n - 1) as f64;
         let idx0 = pos.floor() as usize;
         let idx1 = (idx0 + 1).min(n - 1);
         let blend = (pos - idx0 as f64) as f32;
-        let a = sample_table(&self.frames[idx0], self.phase);
-        let b = sample_table(&self.frames[idx1], self.phase);
+        let a = sample_table(self.frames[idx0].level(level), self.phase);
+        let b = sample_table(self.frames[idx1].level(level), self.phase);
         a * (1.0 - blend) + b * blend
     }
 }
@@ -1189,6 +1326,7 @@ impl Processor for WavetableMorph {
         }
 
         let phase_inc = self.freq / ctx.sample_rate;
+        let level = mip_level(phase_inc);
 
         for frame_idx in 0..frames {
             let base = frame_idx * channels;
@@ -1213,7 +1351,7 @@ impl Processor for WavetableMorph {
                 + mod_val * self.morph_depth
                 + self.env_level * self.env_depth
                 + self.velocity * self.vel_depth;
-            let wet = self.sample(morph_eff);
+            let wet = self.sample(morph_eff, level);
 
             self.phase += phase_inc;
             if self.phase >= 1.0 {
@@ -1236,7 +1374,7 @@ impl Processor for WavetableMorph {
             "morph_depth" => self.morph_depth = value as f64,
             "morph_env_depth" => self.env_depth = value as f64,
             "morph_vel_depth" => self.vel_depth = value as f64,
-            // Pushed by the synth voice each block / at note-on. Inert unless
+            // Pushed by the synth voice every 16 samples / at note-on. Inert unless
             // this oscillator was built with an env/vel depth.
             "env_mod" => self.env_level = value as f64,
             "velocity" => self.velocity = value as f64,
@@ -1247,6 +1385,10 @@ impl Processor for WavetableMorph {
     fn set_mod_source(&mut self, source: Box<dyn Processor>) {
         self.morph_source = Some(source);
         self.morph_buffer = Vec::new();
+    }
+
+    fn follows_envelope(&self) -> bool {
+        self.env_depth != 0.0
     }
 
     fn reset(&mut self) {
@@ -1291,25 +1433,6 @@ fn sample_table(table: &[f32], phase: f64) -> f32 {
     table[idx0] * (1.0 - frac) + table[idx1] * frac
 }
 
-/// Build one band-limited single cycle from a Fourier series. `amp(n)` gives the
-/// (signed) amplitude of the n-th harmonic (n ≥ 1); the result is peak-
-/// normalised to ±1 so every frame mixes at a comparable level.
-fn additive_cycle<F: Fn(usize) -> f64>(amp: F) -> Vec<f32> {
-    let mut table = vec![0.0f32; MORPH_TABLE_SIZE];
-    for (i, s) in table.iter_mut().enumerate() {
-        let theta = (i as f64 / MORPH_TABLE_SIZE as f64) * 2.0 * PI;
-        let mut acc = 0.0;
-        for n in 1..=MORPH_HARMONICS {
-            let a = amp(n);
-            if a != 0.0 {
-                acc += a * (n as f64 * theta).sin();
-            }
-        }
-        *s = acc as f32;
-    }
-    normalize(table)
-}
-
 /// Triangle harmonic amplitudes: odd harmonics only, 1/n² with alternating sign
 /// (the Fourier series of a triangle wave).
 fn triangle_harmonic(n: usize) -> f64 {
@@ -1344,20 +1467,204 @@ fn resample_cycle(src: &[f32], size: usize) -> Vec<f32> {
         .collect()
 }
 
-/// PolyBLEP (polynomial band-limited step) for anti-aliasing.
-fn poly_blep(phase: f64, phase_inc: f64) -> f64 {
-    let t = phase;
+/// Largest phase step per sample. Above it a waveform would wrap more than
+/// once per sample, so FM is limited to Nyquist.
+const MAX_PHASE_INC: f64 = 0.5;
 
-    if t < phase_inc {
-        // Rising edge
-        let t = t / phase_inc;
-        2.0 * t - t * t - 1.0
-    } else if t > 1.0 - phase_inc {
-        // Falling edge
-        let t = (t - 1.0) / phase_inc;
-        t * t + 2.0 * t + 1.0
-    } else {
-        0.0
+/// Phase and band limiter of a saw from -1 to 1.
+///
+/// The limiter delays its output by `ZERO_CROSSINGS` samples. After a reset,
+/// the first block runs the saw that many samples ahead, so a note's first
+/// output sample is the waveform at its start phase.
+#[derive(Clone)]
+struct SawCore {
+    phase: f64,
+    start_phase: f64,
+    limiter: BandLimiter,
+    needs_preroll: bool,
+}
+
+impl SawCore {
+    fn new(start_phase: f64) -> Self {
+        Self { phase: start_phase, start_phase, limiter: BandLimiter::new(), needs_preroll: true }
+    }
+
+    fn reset(&mut self, start_phase: f64) {
+        self.phase = start_phase;
+        self.start_phase = start_phase;
+        self.limiter.clear();
+        self.needs_preroll = true;
+    }
+
+    fn preroll(&mut self, inc: f64) {
+        if std::mem::take(&mut self.needs_preroll) {
+            for _ in 0..ZERO_CROSSINGS {
+                self.advance(inc);
+                self.limiter.pop();
+            }
+        }
+    }
+
+    /// Advance the phase and feed the limiter, without taking output.
+    #[inline]
+    fn advance(&mut self, inc: f64) {
+        let inc = inc.clamp(-MAX_PHASE_INC, MAX_PHASE_INC);
+        let mut p = self.phase + inc;
+        let mut jump = 0.0;
+        let mut ago = 0.0;
+        if p >= 1.0 {
+            p -= 1.0;
+            jump = -2.0;
+            ago = p / inc;
+        } else if p < 0.0 {
+            p += 1.0;
+            jump = 2.0;
+            ago = (1.0 - p) / -inc;
+        }
+        self.phase = p;
+        self.limiter.push((2.0 * p - 1.0) as f32);
+        self.limiter.step(jump, ago.min(0.999_999));
+    }
+
+    /// The next output sample for a phase step of `inc` cycles per sample.
+    #[inline]
+    fn next(&mut self, inc: f64) -> f32 {
+        self.advance(inc);
+        self.limiter.pop()
+    }
+}
+
+/// Phase and band limiter of a pulse wave: 1 below the pulse width, -1 above.
+#[derive(Clone)]
+struct PulseCore {
+    phase: f64,
+    limiter: BandLimiter,
+    needs_preroll: bool,
+}
+
+impl PulseCore {
+    fn new() -> Self {
+        Self { phase: 0.0, limiter: BandLimiter::new(), needs_preroll: true }
+    }
+
+    fn reset(&mut self) {
+        self.phase = 0.0;
+        self.limiter.clear();
+        self.needs_preroll = true;
+    }
+
+    fn preroll(&mut self, inc: f64, width: f64) {
+        if std::mem::take(&mut self.needs_preroll) {
+            for _ in 0..ZERO_CROSSINGS {
+                self.advance(inc, width);
+                self.limiter.pop();
+            }
+        }
+    }
+
+    #[inline]
+    fn advance(&mut self, inc: f64, width: f64) {
+        let inc = inc.clamp(-MAX_PHASE_INC, MAX_PHASE_INC);
+        let start = self.phase;
+        let unwrapped = start + inc;
+        if inc > 0.0 {
+            // Falling edge where the phase passes the pulse width, rising edge
+            // where it wraps to 0.
+            if start < width && unwrapped >= width {
+                self.limiter.step(-2.0, ((unwrapped - width) / inc).min(0.999_999));
+            }
+            if unwrapped >= 1.0 {
+                self.limiter.step(2.0, ((unwrapped - 1.0) / inc).min(0.999_999));
+                if unwrapped - 1.0 >= width {
+                    self.limiter.step(-2.0, ((unwrapped - 1.0 - width) / inc).min(0.999_999));
+                }
+            }
+        } else if inc < 0.0 {
+            let speed = -inc;
+            if start >= width && unwrapped < width {
+                self.limiter.step(2.0, ((width - unwrapped) / speed).min(0.999_999));
+            }
+            if unwrapped < 0.0 {
+                self.limiter.step(-2.0, (-unwrapped / speed).min(0.999_999));
+                if unwrapped + 1.0 < width {
+                    self.limiter.step(2.0, ((width - unwrapped - 1.0) / speed).min(0.999_999));
+                }
+            }
+        }
+        let p = unwrapped.rem_euclid(1.0);
+        self.phase = p;
+        self.limiter.push(if p < width { 1.0 } else { -1.0 });
+    }
+
+    #[inline]
+    fn next(&mut self, inc: f64, width: f64) -> f32 {
+        self.advance(inc, width);
+        self.limiter.pop()
+    }
+}
+
+/// Phase and band limiter of a triangle from -1 to 1: rising over the first
+/// half of the cycle, falling over the second.
+#[derive(Clone)]
+struct TriangleCore {
+    phase: f64,
+    limiter: BandLimiter,
+    needs_preroll: bool,
+}
+
+impl TriangleCore {
+    fn new() -> Self {
+        Self { phase: 0.0, limiter: BandLimiter::new(), needs_preroll: true }
+    }
+
+    fn reset(&mut self) {
+        self.phase = 0.0;
+        self.limiter.clear();
+        self.needs_preroll = true;
+    }
+
+    fn preroll(&mut self, inc: f64) {
+        if std::mem::take(&mut self.needs_preroll) {
+            for _ in 0..ZERO_CROSSINGS {
+                self.advance(inc);
+                self.limiter.pop();
+            }
+        }
+    }
+
+    #[inline]
+    fn advance(&mut self, inc: f64) {
+        let inc = inc.clamp(-MAX_PHASE_INC, MAX_PHASE_INC);
+        let speed = inc.abs();
+        // The slope changes by 8 * speed per sample at each corner: down at
+        // the peak (phase 0.5), up at the trough (phase 0).
+        let turn = (8.0 * speed) as f32;
+        let start = self.phase;
+        let unwrapped = start + inc;
+        if speed > 0.0 {
+            let (lo, hi) = if inc > 0.0 { (start, unwrapped) } else { (unwrapped, start) };
+            // Corners at phases 0.5 + k, peaks, and k, troughs, inside the step.
+            for corner in [0.5, 1.0, 1.5, 0.0, -0.5] {
+                let crossed = if inc > 0.0 { lo < corner && hi >= corner } else { lo < corner && hi >= corner };
+                if !crossed {
+                    continue;
+                }
+                let ago = if inc > 0.0 { (unwrapped - corner) / speed } else { (corner - unwrapped) / speed };
+                let is_peak = (corner - 0.5f64).rem_euclid(1.0) == 0.0;
+                let change = if is_peak { -turn } else { turn };
+                self.limiter.corner(change, ago.min(0.999_999));
+            }
+        }
+        let p = unwrapped.rem_euclid(1.0);
+        self.phase = p;
+        let naive = if p < 0.5 { 4.0 * p - 1.0 } else { 3.0 - 4.0 * p };
+        self.limiter.push(naive as f32);
+    }
+
+    #[inline]
+    fn next(&mut self, inc: f64) -> f32 {
+        self.advance(inc);
+        self.limiter.pop()
     }
 }
 
@@ -1385,6 +1692,11 @@ pub struct SuperSaw {
     /// Embedded FM modulator set by `fm(carrier, modulator, depth)`.
     fm_source: Option<Box<dyn Processor>>,
     fm_buffer: Vec<f32>,
+    /// Band limiters of the left and right sums. Every voice adds its jumps,
+    /// scaled by its pan gains, to the same two limiters.
+    limiter_l: BandLimiter,
+    limiter_r: BandLimiter,
+    needs_preroll: bool,
 }
 
 #[derive(Clone)]
@@ -1423,6 +1735,9 @@ impl SuperSaw {
             fm_depth: 1.0,
             fm_source: None,
             fm_buffer: Vec::new(),
+            limiter_l: BandLimiter::new(),
+            limiter_r: BandLimiter::new(),
+            needs_preroll: true,
         };
         osc.init_voices();
         osc
@@ -1538,11 +1853,38 @@ impl SuperSaw {
         }
     }
 
-    /// Generate a single sample from one voice using polyBLEP saw.
-    fn generate_voice_sample(phase: f64, phase_inc: f64) -> f64 {
-        let mut out = 2.0 * phase - 1.0;
-        out -= poly_blep(phase, phase_inc);
-        out
+    /// Advance every voice by one sample at base frequency `freq` and feed
+    /// the left and right limiters. Each voice is a saw from -1 to 1.
+    #[inline]
+    fn advance_voices(&mut self, freq: f64, sample_rate: f64) {
+        let (mut sum_l, mut sum_r) = (0.0f32, 0.0f32);
+        for voice in &mut self.voices {
+            let inc = (freq * voice.detune_ratio / sample_rate).clamp(-MAX_PHASE_INC, MAX_PHASE_INC);
+            let mut p = voice.phase + inc;
+            let mut jump = 0.0f32;
+            let mut ago = 0.0;
+            if p >= 1.0 {
+                p -= 1.0;
+                jump = -2.0;
+                ago = p / inc;
+            } else if p < 0.0 {
+                p += 1.0;
+                jump = 2.0;
+                ago = (1.0 - p) / -inc;
+            }
+            voice.phase = p;
+            let naive = (2.0 * p - 1.0) as f32;
+            let (gl, gr) = (voice.pan_left as f32, voice.pan_right as f32);
+            sum_l += naive * gl;
+            sum_r += naive * gr;
+            if jump != 0.0 {
+                let ago = ago.min(0.999_999);
+                self.limiter_l.step(jump * gl, ago);
+                self.limiter_r.step(jump * gr, ago);
+            }
+        }
+        self.limiter_l.push(sum_l);
+        self.limiter_r.push(sum_r);
     }
 }
 
@@ -1551,6 +1893,15 @@ impl Processor for SuperSaw {
         let voice_gain = 1.0 / (self.num_voices as f64).sqrt();
         let channels = ctx.channels.max(1);
         let frames = output.len() / channels;
+        if std::mem::take(&mut self.needs_preroll) {
+            // The limiters delay by ZERO_CROSSINGS samples. Running the voices
+            // that far ahead puts a note's start phases at its first sample.
+            for _ in 0..ZERO_CROSSINGS {
+                self.advance_voices(self.freq, ctx.sample_rate);
+                self.limiter_l.pop();
+                self.limiter_r.pop();
+            }
+        }
 
         // Embedded FM modulator takes priority over graph input.
         let use_embedded = self.fm_source.is_some();
@@ -1587,26 +1938,9 @@ impl Processor for SuperSaw {
             // cf. DAFX 2e §7 on detuned-oscillator stacks). A mono bus collapses
             // to the center mix, which cannot exceed the stereo channel sums, so
             // the mono fold-down stays bounded and free of comb artifacts.
-            let mut sum_l = 0.0;
-            let mut sum_r = 0.0;
-
-            for voice in &mut self.voices {
-                let voice_freq = freq * voice.detune_ratio;
-                let phase_inc = voice_freq / ctx.sample_rate;
-
-                let voice_out = Self::generate_voice_sample(voice.phase, phase_inc);
-
-                sum_l += voice_out * voice.pan_left;
-                sum_r += voice_out * voice.pan_right;
-
-                voice.phase += phase_inc;
-                if voice.phase >= 1.0 {
-                    voice.phase -= 1.0;
-                }
-                if voice.phase < 0.0 {
-                    voice.phase += 1.0;
-                }
-            }
+            self.advance_voices(freq, ctx.sample_rate);
+            let sum_l = self.limiter_l.pop() as f64;
+            let sum_r = self.limiter_r.pop() as f64;
 
             if channels >= 2 {
                 let left = (sum_l * voice_gain) as f32;
@@ -1670,6 +2004,9 @@ impl Processor for SuperSaw {
         for voice in &mut self.voices {
             voice.phase = voice.start_phase;
         }
+        self.limiter_l.clear();
+        self.limiter_r.clear();
+        self.needs_preroll = true;
         if let Some(src) = &mut self.fm_source {
             src.reset();
         }
@@ -1787,6 +2124,26 @@ mod tests {
 
         for sample in &output {
             assert!(*sample >= -1.0 && *sample <= 1.0);
+        }
+    }
+
+    /// The loop's pole, the frequency the string rings at, lies on the played
+    /// pitch for every pitch and damping. A heavily damped high note rings
+    /// for only a few cycles, so this checks the loop itself rather than a
+    /// measured spectrum.
+    #[test]
+    fn the_pluck_loop_rings_at_the_played_pitch() {
+        for damping in [0.0, 0.5, 0.9, 1.0] {
+            for midi in [33.0, 45.0, 57.0, 69.0, 81.0, 93.0, 100.0, 105.0, 110.0] {
+                let freq = 440.0 * 2f64.powf((midi - 69.0) / 12.0);
+                let pluck = Pluck::new(freq, 0.996, damping, 1.0);
+                let target = 2.0 * PI * freq / 44100.0;
+                let angle = pluck
+                    .pole_angle(target)
+                    .unwrap_or_else(|| panic!("midi {midi} damping {damping}: the loop has no pole near the pitch"));
+                let cents = 1200.0 * (angle / target).log2();
+                assert!(cents.abs() < 1.0, "midi {midi} damping {damping}: the loop rings {cents:+.3} cents off");
+            }
         }
     }
 
@@ -2239,8 +2596,7 @@ mod tests {
 /// note reach the oscillator through this mapping: `freq` (sent to the first
 /// processor of a voice) and `note` (sent to every processor of a voice, and
 /// passed on by an FM carrier to its modulator). A retune only happens when
-/// the target frequency changes. `Pluck` rebuilds its delay line on every
-/// `freq`, so a second identical `freq` after its reset would clear it.
+/// the target frequency changes.
 pub struct NotePitchTracker {
     inner: Box<dyn Processor>,
     ratio: f64,
@@ -2306,6 +2662,10 @@ impl Processor for NotePitchTracker {
 
     fn is_stereo_source(&self) -> bool {
         self.inner.is_stereo_source()
+    }
+
+    fn follows_envelope(&self) -> bool {
+        self.inner.follows_envelope()
     }
 
     fn supports_fm(&self) -> bool {

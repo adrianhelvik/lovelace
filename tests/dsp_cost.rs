@@ -1,0 +1,146 @@
+//! CPU cost of the sources, in nanoseconds per output sample.
+//!
+//! Run with `cargo test --release --test dsp_cost -- --ignored --nocapture`.
+//! The 2-point polyBLEP saw is kept here as the reference the band-limited
+//! oscillators are compared with.
+
+use std::time::Instant;
+
+use lovelace::audio::{BufferPool, DrumModel, DrumState, ProcessContext, Processor, SynthVoicePool};
+use lovelace::stdlib::*;
+
+const SR: f64 = 44100.0;
+const BLOCK: usize = 256;
+const SECONDS: f64 = 4.0;
+/// Each cost is the fastest of this many runs, which filters out other load
+/// on the machine.
+const RUNS: usize = 5;
+
+fn ctx<'a>(pool: &'a mut BufferPool, time: u64) -> ProcessContext<'a> {
+    ProcessContext {
+        sample_rate: SR,
+        block_size: BLOCK,
+        channels: 1,
+        buffers: pool,
+        time_samples: time,
+        tempo: 120.0,
+        time_sig: (4, 4),
+        mod_sources: None,
+    }
+}
+
+/// Nanoseconds per sample of `p` over `SECONDS` of audio, the fastest of
+/// `RUNS` runs.
+fn cost(p: &mut dyn Processor) -> f64 {
+    (0..RUNS).map(|_| cost_once(p)).fold(f64::MAX, f64::min)
+}
+
+fn cost_once(p: &mut dyn Processor) -> f64 {
+    let mut pool = BufferPool::new(BLOCK, 4);
+    let mut out = vec![0.0f32; BLOCK];
+    let blocks = (SECONDS * SR) as usize / BLOCK;
+    let start = Instant::now();
+    let mut sink = 0.0f32;
+    for b in 0..blocks {
+        let c = ctx(&mut pool, (b * BLOCK) as u64);
+        p.process(&c, &[], &mut out);
+        sink += out[7];
+    }
+    let ns = start.elapsed().as_nanos() as f64 / (blocks * BLOCK) as f64;
+    std::hint::black_box(sink);
+    ns
+}
+
+/// The 2-point polyBLEP saw (Välimäki 2007) as a reference.
+struct PolyBlepSaw {
+    phase: f64,
+    freq: f64,
+}
+
+impl Processor for PolyBlepSaw {
+    fn process(&mut self, ctx: &ProcessContext, _inputs: &[&[f32]], output: &mut [f32]) {
+        let inc = self.freq / ctx.sample_rate;
+        for out in output.iter_mut() {
+            let t = self.phase;
+            let blep = if t < inc {
+                let t = t / inc;
+                2.0 * t - t * t - 1.0
+            } else if t > 1.0 - inc {
+                let t = (t - 1.0) / inc;
+                t * t + 2.0 * t + 1.0
+            } else {
+                0.0
+            };
+            *out = (2.0 * t - 1.0 - blep) as f32;
+            self.phase += inc;
+            if self.phase >= 1.0 {
+                self.phase -= 1.0;
+            }
+        }
+    }
+    fn set_param(&mut self, _name: &str, _value: f32) {}
+    fn reset(&mut self) {}
+}
+
+#[test]
+#[ignore]
+fn print_source_costs() {
+    for f in [110.0, 440.0, 3520.0] {
+        eprintln!("saw, 2-point polyBLEP     {f:>6} Hz: {:>6.1} ns/sample", cost(&mut PolyBlepSaw { phase: 0.0, freq: f }));
+        eprintln!("saw                       {f:>6} Hz: {:>6.1} ns/sample", cost(&mut Saw::new(f)));
+        eprintln!("square                    {f:>6} Hz: {:>6.1} ns/sample", cost(&mut Square::new(f)));
+        eprintln!("triangle                  {f:>6} Hz: {:>6.1} ns/sample", cost(&mut Triangle::new(f)));
+        eprintln!("sine                      {f:>6} Hz: {:>6.1} ns/sample", cost(&mut Sine::new(f)));
+        eprintln!("supersaw 7 voices         {f:>6} Hz: {:>6.1} ns/sample", cost(&mut SuperSaw::new(f, 7, 25.0)));
+        eprintln!("wavetable (saw frame)     {f:>6} Hz: {:>6.1} ns/sample", cost(&mut WavetableMorph::new(f, 2.0 / 3.0)));
+        eprintln!("pluck                     {f:>6} Hz: {:>6.1} ns/sample", cost(&mut Pluck::new(f, 0.996, 0.5, 1.0)));
+    }
+
+    for (label, model) in [
+        ("kick", DrumModel::kick(0.9)),
+        ("snare", DrumModel::snare(0.5)),
+        ("hat", DrumModel::hat(0.3)),
+        ("clap", DrumModel::Clap),
+    ] {
+        let mut state = DrumState::with_seed(1);
+        let mut out = vec![0.0f32; BLOCK];
+        let mut samples = 0usize;
+        let start = Instant::now();
+        for _ in 0..2000 {
+            state.trigger(model, 1.0, SR);
+            for _ in 0..40 {
+                state.render(&mut out);
+                samples += BLOCK;
+            }
+        }
+        let ns = start.elapsed().as_nanos() as f64 / samples as f64;
+        eprintln!("drum {label:<20}            {ns:>6.1} ns/sample");
+    }
+
+    // A synth voice with a filter that follows the envelope runs its chain in
+    // 16-sample steps. The same chain with a fixed filter runs once per block.
+    for (label, follows) in [("saw -> lpf, one block", false), ("saw -> lpf_env, 16-sample steps", true)] {
+        let lpf = if follows { Lpf::new(300.0, 0.3).with_env_depth(4000.0) } else { Lpf::new(300.0, 0.3) };
+        let template: Vec<Box<dyn Processor>> = vec![Box::new(Saw::new(220.0)), Box::new(lpf)];
+        let mut voices = SynthVoicePool::new(&template, 8, BLOCK, SR).expect("pool");
+        let mut pool = BufferPool::new(BLOCK, 4);
+        let blocks = (SECONDS * SR) as usize / BLOCK;
+        let start = Instant::now();
+        for b in 0..blocks {
+            if b % 40 == 0 {
+                for k in 0..8 {
+                    voices.note_on(48 + k * 3, 0.9, Some((0.005, 0.3, 0.4, 0.2)));
+                }
+            }
+            if b % 40 == 30 {
+                for k in 0..8 {
+                    voices.note_off(48 + k * 3);
+                }
+            }
+            let c = ctx(&mut pool, (b * BLOCK) as u64);
+            std::hint::black_box(voices.process(&c));
+        }
+        let ns = start.elapsed().as_nanos() as f64 / (blocks * BLOCK) as f64 / 8.0;
+        eprintln!("voice {label:<32} {ns:>6.1} ns/sample per voice");
+    }
+}

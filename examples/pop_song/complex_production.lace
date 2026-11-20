@@ -904,7 +904,7 @@ bus drum_transient_bus {
 }
 
 bus low_bus {
-  inputs: []
+  inputs: [sub_track, sub_chorus_track, sub_break_track, bass_verse_track, bass_pre_track, bass_chorus_track, bass_dropout_track]
   -> compress(ratio: 2.6, threshold: -11db)
   -> tilt(amount: -3.0, pivot: 180, mix: 0.70)
 }
@@ -960,14 +960,6 @@ bus air_bus {
   -> hpf(5000hz, 0.06)
   -> reverb(0.98, 0.16, 0.40, 0.90, 0.036)
 }
-
-send(sub_track, low_bus)
-send(sub_chorus_track, low_bus)
-send(sub_break_track, low_bus)
-send(bass_verse_track, low_bus)
-send(bass_pre_track, low_bus)
-send(bass_chorus_track, low_bus)
-send(bass_dropout_track, low_bus)
 
 duck {
   trigger: drum_bus

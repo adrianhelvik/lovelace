@@ -1327,16 +1327,30 @@ fn drum_grid_rows_select_distinct_kit_voices() {
         assert!(rms(hit) > 0.001, "{name} row must produce an audible hit");
     }
 
-    let kick_crossings = zero_crossings_l(kick);
-    let snare_crossings = zero_crossings_l(snare);
-    let hat_crossings = zero_crossings_l(hat);
+    // Spectral centroid of the left channel: a kick is low, a snare's noise
+    // sits in the middle, and a hat is high.
+    let centroid = |hit: &[f32]| {
+        use rustfft::{num_complex::Complex, FftPlanner};
+        let left: Vec<f32> = hit.iter().copied().step_by(2).collect();
+        let n = left.len();
+        let mut buf: Vec<Complex<f64>> = left.iter().map(|&x| Complex::new(x as f64, 0.0)).collect();
+        FftPlanner::new().plan_fft_forward(n).process(&mut buf);
+        let (mut weighted, mut total) = (0.0, 0.0);
+        for (k, c) in buf[..n / 2].iter().enumerate() {
+            let power = c.norm_sqr();
+            weighted += k as f64 * SR / n as f64 * power;
+            total += power;
+        }
+        weighted / total
+    };
+    let (kick_hz, snare_hz, hat_hz) = (centroid(kick), centroid(snare), centroid(hat));
     assert!(
-        snare_crossings > kick_crossings + 2,
-        "snare must have a brighter fingerprint than kick: kick={kick_crossings}, snare={snare_crossings}"
+        snare_hz > kick_hz * 3.0,
+        "snare must be brighter than kick: kick={kick_hz:.0} Hz, snare={snare_hz:.0} Hz"
     );
     assert!(
-        hat_crossings > snare_crossings * 4,
-        "hat must have a brighter fingerprint than snare: snare={snare_crossings}, hat={hat_crossings}"
+        hat_hz > snare_hz * 1.5,
+        "hat must be brighter than snare: snare={snare_hz:.0} Hz, hat={hat_hz:.0} Hz"
     );
 }
 

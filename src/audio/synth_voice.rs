@@ -137,6 +137,13 @@ pub struct SynthVoice {
     pitch_bend_semitones: f32,
     /// Note-local bend/vibrato/tremolo, reset independently for every voice.
     note_expression: NoteExpression,
+    /// Whether a processor in the chain reads the amp envelope (`env_mod`).
+    /// Such a chain runs in steps of `MOD_STEP` samples, each with the
+    /// envelope's current level, so a filter sweep moves smoothly.
+    follows_envelope: bool,
+    /// Buffer pool for the contexts of those steps. Processors never draw
+    /// from it, so it stays empty.
+    step_pool: BufferPool,
 }
 
 impl SynthVoice {
@@ -158,6 +165,7 @@ impl SynthVoice {
         // is rendered in true stereo; every other chain stays mono + pan-placed.
         let stereo_head = chain.len() == 1
             && chain[0].is_stereo_source();
+        let follows_envelope = chain.iter().any(|p| p.follows_envelope());
 
         Some(Self {
             chain,
@@ -179,6 +187,8 @@ impl SynthVoice {
             release_start_level: 0.0,
             pitch_bend_semitones: 0.0,
             note_expression: NoteExpression::default(),
+            follows_envelope,
+            step_pool: BufferPool::new(0, 0),
         })
     }
 
@@ -209,15 +219,9 @@ impl SynthVoice {
             self.release_samples = (release * sample_rate) as u64;
         }
 
-        // Set frequency on the first processor (oscillator).
-        //
-        // ORDER MATTERS for Karplus-Strong (Pluck): `set_param("freq")` calls
-        // `rebuild_delay_line()`, which resizes the delay buffer to the new
-        // frequency's period length.  If we called `reset()` first, it would
-        // excite the OLD-sized buffer; then `rebuild_delay_line()` would extend
-        // it with zeros, leaving the tail of every KS period silent for the
-        // rest of the note.  Setting freq first ensures `reset()` / `excite()`
-        // fills the correctly-sized delay line.
+        // Set the frequency on the first processor (the oscillator), then
+        // reset it. A plucked string tunes its loop to the frequency, and its
+        // reset fills exactly one period of that loop, so the order matters.
         let freq = 440.0 * 2.0_f64.powf((pitch as f64 - 69.0 + self.pitch_bend_semitones as f64) / 12.0);
         if let Some(osc) = self.chain.first_mut() {
             osc.set_param("freq", freq as f32);
@@ -349,30 +353,15 @@ impl SynthVoice {
             return;
         }
 
-        // Bend and vibrato are voice-local oscillator modulation, not a
-        // delay-line insert. Updating at the audio block boundary keeps the
-        // cloned chain architecture allocation-free while remaining smooth at
-        // the engine's ~5 ms blocks.
-        if self.note_expression.bend.is_some() || self.note_expression.vibrato.is_some() {
-            let semitones = self.expression_pitch_offset(0, ctx);
-            let freq = 440.0 * 2.0_f64.powf((self.pitch as f64 - 69.0 + semitones as f64) / 12.0);
-            if let Some(osc) = self.chain.first_mut() {
-                osc.set_param("freq", freq as f32);
-            }
-            let note = self.pitch as f32 + semitones;
-            for proc in self.chain.iter_mut() {
-                proc.set_param("note", note);
-            }
-        }
-
-        // Push the current amp-envelope level into the chain so envelope-tracking
-        // filters (`lpf_env`) sweep their cutoff with the note. Block-rate
-        // (~5 ms at 256 samples) — smooth enough for a filter sweep, and inert
-        // for every processor that doesn't read "env_mod".
-        let env_level = self.envelope(0);
-        for proc in self.chain.iter_mut() {
-            proc.set_param("env_mod", env_level);
-        }
+        // Bend and vibrato move the oscillator's pitch, and an envelope that
+        // a processor follows moves that processor. When either moves, the
+        // chain runs in steps of MOD_STEP samples, each with its own values.
+        let expression_moves = self.note_expression.bend.is_some() || self.note_expression.vibrato.is_some();
+        let step = if expression_moves || self.follows_envelope {
+            crate::audio::modulation::MOD_STEP
+        } else {
+            block_size
+        };
 
         if self.stereo_head {
             // Native-stereo path: drive the single head with an interleaved
@@ -381,17 +370,23 @@ impl SynthVoice {
             let frames = block_size;
             self.stereo_scratch.resize(frames * 2, 0.0);
             self.stereo_scratch.fill(0.0);
-            let stereo_ctx = ProcessContext {
-                sample_rate: ctx.sample_rate,
-                block_size: frames,
-                channels: 2,
-                buffers: &mut self.stereo_pool,
-                time_samples: ctx.time_samples,
-                tempo: ctx.tempo,
-                time_sig: ctx.time_sig,
-                mod_sources: ctx.mod_sources,
-            };
-            self.chain[0].process(&stereo_ctx, &[], &mut self.stereo_scratch);
+            let mut start = 0;
+            while start < frames {
+                let n = step.min(frames - start);
+                self.update_modulation(start as u64, n, expression_moves, ctx);
+                let stereo_ctx = ProcessContext {
+                    sample_rate: ctx.sample_rate,
+                    block_size: n,
+                    channels: 2,
+                    buffers: &mut self.stereo_pool,
+                    time_samples: ctx.time_samples + start as u64,
+                    tempo: ctx.tempo,
+                    time_sig: ctx.time_sig,
+                    mod_sources: ctx.mod_sources,
+                };
+                self.chain[0].process(&stereo_ctx, &[], &mut self.stereo_scratch[start * 2..(start + n) * 2]);
+                start += n;
+            }
 
             let (bal_l, bal_r) = stereo_balance(self.pan);
             let n = frames.min(out_l.len()).min(out_r.len());
@@ -407,19 +402,26 @@ impl SynthVoice {
             }
         } else {
             // Mono chain: each processor's output feeds the next's input.
-            for (i, proc) in self.chain.iter_mut().enumerate() {
-                let (input_buf, output_buf) = if i == 0 {
-                    let (left, right) = self.buffers.split_at_mut(1);
-                    (&left[0] as &[f32], &mut right[0])
-                } else {
-                    let (left, right) = self.buffers.split_at_mut(i + 1);
-                    (&left[i] as &[f32], &mut right[0])
-                };
-
-                if i == 0 {
-                    proc.process(ctx, &[], output_buf);
-                } else {
-                    proc.process(ctx, &[input_buf], output_buf);
+            if step >= block_size {
+                self.update_modulation(0, block_size, expression_moves, ctx);
+                Self::run_chain(&mut self.chain, &mut self.buffers, ctx, 0, block_size);
+            } else {
+                let mut start = 0;
+                while start < block_size {
+                    let n = step.min(block_size - start);
+                    self.update_modulation(start as u64, n, expression_moves, ctx);
+                    let sub = ProcessContext {
+                        sample_rate: ctx.sample_rate,
+                        block_size: n,
+                        channels: ctx.channels,
+                        buffers: &mut self.step_pool,
+                        time_samples: ctx.time_samples + start as u64,
+                        tempo: ctx.tempo,
+                        time_sig: ctx.time_sig,
+                        mod_sources: ctx.mod_sources,
+                    };
+                    Self::run_chain(&mut self.chain, &mut self.buffers, &sub, start, n);
+                    start += n;
                 }
             }
 
@@ -443,6 +445,50 @@ impl SynthVoice {
         }
 
         self.advance_timing(block_size);
+    }
+
+    /// Set the pitch (bend and vibrato) and the envelope level the chain uses
+    /// for the `len` samples that start `offset` samples into the block.
+    fn update_modulation(&mut self, offset: u64, len: usize, expression_moves: bool, ctx: &ProcessContext) {
+        if expression_moves {
+            let semitones = self.expression_pitch_offset(offset, ctx);
+            let freq = 440.0 * 2.0_f64.powf((self.pitch as f64 - 69.0 + semitones as f64) / 12.0);
+            if let Some(osc) = self.chain.first_mut() {
+                osc.set_param("freq", freq as f32);
+            }
+            let note = self.pitch as f32 + semitones;
+            for proc in self.chain.iter_mut() {
+                proc.set_param("note", note);
+            }
+        }
+        // A whole block reads the envelope at its start. A step reads it at
+        // its middle.
+        let at = if len >= ctx.block_size { offset } else { offset + len as u64 / 2 };
+        let env_level = self.envelope(at);
+        for proc in self.chain.iter_mut() {
+            proc.set_param("env_mod", env_level);
+        }
+    }
+
+    /// Run the chain over `len` samples from `offset`: each processor's
+    /// output feeds the next's input.
+    fn run_chain(
+        chain: &mut [Box<dyn Processor>],
+        buffers: &mut [Vec<f32>],
+        ctx: &ProcessContext,
+        offset: usize,
+        len: usize,
+    ) {
+        let range = offset..offset + len;
+        for (i, proc) in chain.iter_mut().enumerate() {
+            let (left, right) = buffers.split_at_mut(i + 1);
+            let output = &mut right[0][range.clone()];
+            if i == 0 {
+                proc.process(ctx, &[], output);
+            } else {
+                proc.process(ctx, &[&left[i][range.clone()]], output);
+            }
+        }
     }
 
     /// Advance the voice's age / release clocks by one block and deactivate once

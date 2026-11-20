@@ -222,98 +222,107 @@ fn bus_tracks_maintain_independent_stereo() {
     );
 }
 
-// Imperative send(track, bus) style should produce the same filtering
-// as the declarative `bus { inputs: [...] }` style.
+/// Energy of the left channel of an interleaved stereo render between `lo`
+/// and `hi` Hz.
+fn band_energy(samples: &[f32], lo: f64, hi: f64) -> f64 {
+    use rustfft::{num_complex::Complex, FftPlanner};
+    let left: Vec<f32> = samples.iter().copied().step_by(2).collect();
+    let n = left.len().next_power_of_two() / 2;
+    let mut buf: Vec<Complex<f64>> = left[..n]
+        .iter()
+        .enumerate()
+        .map(|(i, &x)| {
+            let w = 0.5 - 0.5 * (2.0 * std::f64::consts::PI * i as f64 / n as f64).cos();
+            Complex::new(x as f64 * w, 0.0)
+        })
+        .collect();
+    FftPlanner::new().plan_fft_forward(n).process(&mut buf);
+    let bin_hz = 44100.0 / n as f64;
+    buf[..n / 2]
+        .iter()
+        .enumerate()
+        .filter(|(k, _)| *k as f64 * bin_hz >= lo && (*k as f64 * bin_hz) < hi)
+        .map(|(_, c)| c.norm_sqr())
+        .sum()
+}
+
+/// A program that plays a saw on track `t` and adds `routing` (bus
+/// declarations and sends).
+fn send_song(routing: &str) -> String {
+    format!(r#"
+        synth S = saw(@pitch)
+        pattern p = {{ A4:4 }}
+        track t {{ S plays p }}
+        {routing}
+        section sec {{ t }}
+        song s {{ ctx tempo = 120; sec }}
+        play(s)
+    "#)
+}
+
+/// A send is a copy. The track keeps its direct path to the master, and the
+/// bus adds a filtered copy: the highs stay as they are, the lows get louder.
 #[test]
-fn bus_effects_via_send() {
-    // Declare a bus with empty inputs list and effects, then imperatively
-    // route the track into it via send().  This exercises the send() →
-    // add_track_route → play_track → wire_track_to_bus path.
-    fn make_source(use_bus: bool) -> String {
-        let bus_code = if use_bus {
-            r#"
-                bus fx {
-                    inputs: []
-                    -> lpf(500hz, 0.0)
-                }
-                send(t, fx)
-            "#
-        } else {
-            ""
-        };
-        format!(r#"
-            synth S = saw(@pitch)
-            pattern p = {{ A4:4 }}
-            track t {{ S plays p }}
-            {bus_code}
-            section sec {{ t }}
-            song s {{ ctx tempo = 120; sec }}
-            play(s)
-        "#)
-    }
+fn a_send_adds_a_bus_processed_copy_and_keeps_the_dry_track() {
+    let dry = render(send_song(""), 2.0);
+    let sent = render(
+        send_song("bus fx {\n inputs: []\n -> lpf(500hz, 0.0)\n }\n send(t, fx)"),
+        2.0,
+    );
+    assert_audible_no_clip(&dry, "dry");
+    assert_audible_no_clip(&sent, "dry plus the send to an lpf bus");
 
-    let dry = render(&make_source(false), 2.0);
-    let wet = render(&make_source(true),  2.0);
-
-    assert_audible_no_clip(&dry, "dry (no bus send)");
-    assert_audible_no_clip(&wet, "wet (send to lpf bus)");
-
-    let rms_dry = rms(&dry);
-    let rms_wet = rms(&wet);
-
+    let highs = 10.0 * (band_energy(&sent, 3000.0, 15000.0) / band_energy(&dry, 3000.0, 15000.0)).log10();
+    let lows = 10.0 * (band_energy(&sent, 100.0, 500.0) / band_energy(&dry, 100.0, 500.0)).log10();
     assert!(
-        rms_wet < rms_dry * 0.70,
-        "send(track, bus) with lpf(500hz) should reduce RMS by ≥30%: \
-         dry={rms_dry:.4}, wet={rms_wet:.4}"
+        highs.abs() < 1.0,
+        "the dry track must still reach the master unchanged above 3 kHz: {highs:+.2} dB"
+    );
+    assert!(
+        lows > 2.0,
+        "the lpf bus must add its copy below 500 Hz: {lows:+.2} dB"
     );
 }
 
-/// `send(track, bus, level)` — partial send level controls how much of the track
-/// reaches the bus.
-///
-/// This is the DAW equivalent of an Ableton send knob.  With `level=1.0` the
-/// track's full signal goes to the bus; with `level=0.5` only half the energy
-/// reaches it (≈−6 dB).
-///
-/// Verification: route a saw wave through a passthrough bus at level=1.0 and
-/// again at level=0.5.  Both should be audible and non-clipping, but the
-/// half-level bus must produce noticeably less RMS (≤ 70% of the full-level).
+/// A track that is an input of a bus reaches the master only through that bus.
+#[test]
+fn a_bus_input_is_heard_only_through_its_bus() {
+    let dry = render(send_song(""), 2.0);
+    let input = render(
+        send_song("bus fx {\n inputs: [t]\n -> lpf(500hz, 0.0)\n }"),
+        2.0,
+    );
+    let highs = 10.0 * (band_energy(&input, 3000.0, 15000.0) / band_energy(&dry, 3000.0, 15000.0)).log10();
+    assert!(
+        highs < -20.0,
+        "a bus input must not also reach the master directly: highs {highs:+.2} dB"
+    );
+}
+
+/// `send(track, bus, level)` sets the level of the copy. Through a bus with no
+/// effects, the copy adds to the dry track: a full send doubles the level and
+/// a half send makes it 1.5 times as loud.
 #[test]
 fn bus_partial_send_level() {
-    fn make(level: f64) -> String {
-        format!(r#"
-            synth S = saw(@pitch)
-            pattern p = {{ A4:4 }}
-            track t {{ S plays p }}
-            bus fx {{
-                inputs: []
-            }}
-            send(t, fx, {level})
-            section sec {{ t }}
-            song s {{ ctx tempo = 120; sec }}
-            play(s)
-        "#)
-    }
-
-    let full  = render(&make(1.0), 2.0);
-    let half  = render(&make(0.5), 2.0);
-
+    let send = |level: f64| {
+        render(send_song(&format!("bus fx {{\n inputs: []\n }}\n send(t, fx, {level})")), 2.0)
+    };
+    let dry = rms(&render(send_song(""), 2.0));
+    let full = send(1.0);
+    let half = send(0.5);
     assert_audible_no_clip(&full, "send(track, bus, 1.0)");
     assert_audible_no_clip(&half, "send(track, bus, 0.5)");
 
-    let rms_full = rms(&full);
-    let rms_half = rms(&half);
-
-    // With send_level=0.5 the GainNode halves the signal before summing,
-    // so the bus output RMS should be ≈50% of the full-level version.
-    // We allow ≤70% to tolerate minor headroom differences.
-    assert!(rms_half < rms_full * 0.70,
-        "send(bus, 0.5) should produce less energy than send(bus, 1.0): \
-         full_rms={rms_full:.4}  half_rms={rms_half:.4}");
-    // But still materially audible (not silent).
-    assert!(rms_half > rms_full * 0.20,
-        "send(bus, 0.5) should not be near-silent: \
-         full_rms={rms_full:.4}  half_rms={rms_half:.4}");
+    let full_ratio = rms(&full) / dry;
+    let half_ratio = rms(&half) / dry;
+    assert!(
+        (full_ratio - 2.0).abs() < 0.1,
+        "a full send must add a copy at the track's level: {full_ratio:.3} x dry"
+    );
+    assert!(
+        (half_ratio - 1.5).abs() < 0.1,
+        "a half send must add a copy at half the track's level: {half_ratio:.3} x dry"
+    );
 }
 
 /// A dB-typed send level must be read as dB, not as a raw linear amplitude.
@@ -326,7 +335,8 @@ fn bus_partial_send_level() {
 /// via `db_to_linear`), so `send` now honours the unit tag too.
 ///
 /// -3 dB is 10^(-3/20) = 0.7079 linear, so the dB form must match the explicit
-/// linear form and sit clearly between silence and full level.
+/// linear form. The send adds a copy to the dry track, so the result sits
+/// between the dry track and a full send.
 #[test]
 fn send_level_in_db_attenuates_instead_of_silencing() {
     fn make(level: &str) -> String {
@@ -353,9 +363,11 @@ fn send_level_in_db_attenuates_instead_of_silencing() {
     assert_audible_no_clip(&db, "send(t, fx, -3.0db)");
 
     let (rms_full, rms_db, rms_linear) = (rms(&full), rms(&db), rms(&linear));
+    // dry + 0.708 copy is 0.854 of dry + full copy. A silenced send leaves
+    // only the dry track, 0.5 of a full send.
     assert!(
-        rms_db > rms_full * 0.20,
-        "a -3db send must not silence the track: full={rms_full:.6} db={rms_db:.6}",
+        rms_db > rms_full * 0.75,
+        "a -3db send must not silence the copy: full={rms_full:.6} db={rms_db:.6}",
     );
     assert!(
         rms_db < rms_full * 0.95,

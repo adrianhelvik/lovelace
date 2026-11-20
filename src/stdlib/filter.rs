@@ -107,7 +107,7 @@ pub struct Lpf {
     vel_depth: f64,
     /// How many Hz the amp envelope adds to the cutoff at its peak. 0 ⇒ no
     /// envelope tracking. When set, the synth voice pushes its current envelope
-    /// value each block (`set_param("env_mod")`), so the filter opens and closes
+    /// value every 16 samples (`set_param("env_mod")`), so the filter opens and closes
     /// with the note — the classic "plucky / breathing" filter sweep.
     env_depth: f64,
     /// Retained per-note sources so velocity, envelope, and key tracking compose.
@@ -308,7 +308,7 @@ impl Processor for Lpf {
                     self.recompute_freq();
                 }
             }
-            // Current amp-envelope level (0..1), pushed by the voice each block.
+            // Current amp-envelope level (0..1), pushed by the voice every 16 samples.
             // Only moves the cutoff when this is an envelope-tracking filter.
             "env_mod" => {
                 if self.env_depth != 0.0 {
@@ -346,6 +346,10 @@ impl Processor for Lpf {
             filter.mod_source = source.clone_processor();
         }
         Some(Box::new(filter))
+    }
+
+    fn follows_envelope(&self) -> bool {
+        self.env_depth != 0.0
     }
 
     fn set_mod_source(&mut self, source: Box<dyn Processor>) {

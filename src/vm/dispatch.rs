@@ -41,81 +41,20 @@ impl ResolvedDrums {
     }
 }
 
-fn kick_voice(drive: f64) -> DrumVoice {
-    let drive = drive.clamp(0.0, 1.0);
-    DrumVoice {
-        waveform: if drive < 0.4 {
-            crate::audio::Waveform::Sine
-        } else if drive < 0.75 {
-            crate::audio::Waveform::Triangle
-        } else {
-            crate::audio::Waveform::Square
-        },
-        adsr: (
-            0.001,
-            0.09 - drive * 0.05,
-            0.0,
-            0.12 - drive * 0.06,
-        ),
-        pitch_env: Some((
-            120.0 + drive * 80.0,
-            35.0 + drive * 15.0,
-            0.065 - drive * 0.02,
-        )),
-    }
-}
-
-fn snare_voice(tone: f64) -> DrumVoice {
-    let tone = tone.clamp(0.0, 1.0);
-    DrumVoice {
-        waveform: crate::audio::Waveform::Saw,
-        adsr: (0.001, 0.02 + tone * 0.03, 0.0, 0.08 + tone * 0.10),
-        pitch_env: Some((
-            260.0 + tone * 340.0,
-            110.0 + tone * 130.0,
-            0.02,
-        )),
-    }
-}
-
-fn hat_voice(decay: f64) -> DrumVoice {
-    let decay = decay.clamp(0.005, 0.30);
-    DrumVoice {
-        waveform: crate::audio::Waveform::Square,
-        adsr: (0.001, decay, 0.0, 0.01),
-        pitch_env: Some((12000.0, 8000.0, 0.01)),
-    }
-}
-
-fn tom_voice(start_hz: f64, end_hz: f64) -> DrumVoice {
-    DrumVoice {
-        waveform: crate::audio::Waveform::Triangle,
-        adsr: (0.001, 0.10, 0.0, 0.12),
-        pitch_env: Some((start_hz, end_hz, 0.08)),
-    }
-}
-
 fn default_drum_kit() -> Rc<DrumKitVoices> {
+    use crate::audio::{CymbalKind, DrumModel};
     let mut voices = [None; 128];
-    voices[36] = Some(kick_voice(0.72));
-    voices[38] = Some(snare_voice(0.58));
-    voices[39] = Some(snare_voice(0.88));
-    voices[42] = Some(hat_voice(0.035));
-    voices[44] = Some(hat_voice(0.055));
-    voices[45] = Some(tom_voice(170.0, 80.0));
-    voices[46] = Some(hat_voice(0.18));
-    voices[47] = Some(tom_voice(220.0, 105.0));
-    voices[49] = Some(DrumVoice {
-        waveform: crate::audio::Waveform::Square,
-        adsr: (0.001, 0.22, 0.0, 0.30),
-        pitch_env: Some((14000.0, 6000.0, 0.12)),
-    });
-    voices[50] = Some(tom_voice(300.0, 145.0));
-    voices[51] = Some(DrumVoice {
-        waveform: crate::audio::Waveform::Square,
-        adsr: (0.001, 0.12, 0.0, 0.18),
-        pitch_env: Some((10000.0, 7000.0, 0.08)),
-    });
+    voices[36] = Some(DrumModel::kick(0.72));
+    voices[38] = Some(DrumModel::snare(0.58));
+    voices[39] = Some(DrumModel::Clap);
+    voices[42] = Some(DrumModel::hat(0.035));
+    voices[44] = Some(DrumModel::hat(0.055));
+    voices[45] = Some(DrumModel::tom(170.0, 80.0));
+    voices[46] = Some(DrumModel::hat(0.3));
+    voices[47] = Some(DrumModel::tom(220.0, 105.0));
+    voices[49] = Some(DrumModel::Cymbal { kind: CymbalKind::Crash });
+    voices[50] = Some(DrumModel::tom(300.0, 145.0));
+    voices[51] = Some(DrumModel::Cymbal { kind: CymbalKind::Ride });
     Rc::new(voices)
 }
 
@@ -366,10 +305,15 @@ pub struct VM {
     natives: HashMap<String, Gc<NativeFunction>>,
     /// Optional audio engine for signal processing.
     pub audio: Option<AudioEngine>,
-    /// Bus name -> (track name, send level 0.0–1.0) pairs.
-    /// The send level scales the track's contribution to the bus independent of
-    /// the track's own volume/pan.  1.0 = full level (default), 0.5 = half, etc.
+    /// Bus name -> (track name, level 0.0–1.0) for the tracks that are inputs
+    /// of the bus (`bus { inputs: [...] }`). An input reaches the master only
+    /// through its buses. The level scales the track's contribution on top of
+    /// its own volume and pan.
     bus_track_routes: HashMap<String, Vec<(String, f32)>>,
+    /// Bus name -> (track name, send level 0.0–1.0) for `send(track, bus)`. A
+    /// send adds a copy of the track to the bus, and the track keeps its own
+    /// path to the master or to the bus it is an input of.
+    bus_track_sends: HashMap<String, Vec<(String, f32)>>,
     /// VM-level RNG state used by random helpers.
     random_state: u64,
     /// Base path for resolving relative file references (e.g. in `file()`).
@@ -412,6 +356,7 @@ impl VM {
             natives: HashMap::new(),
             audio: None,
             bus_track_routes: HashMap::new(),
+            bus_track_sends: HashMap::new(),
             random_state: Self::DEFAULT_RANDOM_SEED,
             base_path: None,
             return_depth: None,
@@ -2448,6 +2393,29 @@ impl VM {
         }
     }
 
+    fn add_track_send(&mut self, bus_name: &str, track_name: &str, level: f32) {
+        let sends = self.bus_track_sends.entry(bus_name.to_string()).or_default();
+        if !sends.iter().any(|(name, _)| name == track_name) {
+            sends.push((track_name.to_string(), level));
+        }
+    }
+
+    /// The (bus name, level) pairs of `routes` that belong to `track_name`.
+    fn routes_of_track(
+        routes: &HashMap<String, Vec<(String, f32)>>,
+        track_name: &str,
+    ) -> Vec<(String, f32)> {
+        routes
+            .iter()
+            .flat_map(|(bus_name, tracks)| {
+                tracks
+                    .iter()
+                    .filter(|(name, _)| name == track_name)
+                    .map(|(_, level)| (bus_name.clone(), *level))
+            })
+            .collect()
+    }
+
     fn route_bus_input_value(&mut self, bus_name: &str, input: Value) -> Result<(), RuntimeError> {
         match input {
             Value::Array(values) => {
@@ -2512,10 +2480,11 @@ impl VM {
             return 1.0;
         }
 
-        // A track routed to a bus reaches the master only through that bus,
-        // and the engine applies each bus's level at the bus output. The
-        // track's own gain must stay at unity, or a track shared by a dry bus
-        // and a reverb bus would carry every bus's level into both.
+        // A track that is an input of a bus reaches the master only through
+        // that bus, and the engine applies each bus's level at the bus output.
+        // The track's own gain must stay at unity, or a track shared by a dry
+        // bus and a reverb bus would carry every bus's level into both. A send
+        // does not count: a track with only sends reaches the master directly.
         let routed_to_bus = self
             .bus_track_routes
             .values()
@@ -2669,7 +2638,7 @@ impl VM {
         //   morph_env(freq, env_depth, base)  — explicit base
         //
         // The morph position follows the note's amp envelope to `base + env *
-        // env_depth` each block, so the timbre sweeps through the frame bank as
+        // env_depth` every 16 samples, so the timbre sweeps through the frame bank as
         // the note attacks and releases — the per-note timbral gesture, the
         // wavetable analogue of `lpf_env`. No signal wiring needed: the synth
         // voice pushes the envelope level via `set_param("env_mod")`.
@@ -3028,7 +2997,7 @@ impl VM {
 
         // Envelope-tracking lowpass: lpf_env(base_freq, env_depth, res). The
         // cutoff follows the note's amp envelope to `base_freq + env * env_depth`
-        // Hz each block, so the filter opens on attack and closes on release —
+        // Hz every 16 samples, so the filter opens on attack and closes on release —
         // the "plucky / breathing" lead sweep.
         self.define_native_variadic("lpf_env", 1, 5, |vm, args| {
             let base_freq = args[0].as_float().unwrap_or(1000.0);
@@ -4122,16 +4091,13 @@ impl VM {
         // Bus routing
         // send(source, bus[, level])
         //
-        // Routes `source` (a Signal or a named Track) into `bus`.
+        // Sends a copy of `source` (a Signal, a named Track or a Bus) into
+        // `bus`. A track keeps its own path to the master, or to the bus it is
+        // an input of, and the bus receives a copy at the send level.
         //
         // The optional `level` argument (0.0–1.0 linear, default 1.0) is the
-        // send amount.  When level < 1.0 and `source` is a Signal, a GainNode
-        // is inserted between the source and the bus summing nodes so the bus
-        // only receives the scaled portion of the signal.
-        //
-        // Track-based sends (`source` = Track value) do not yet support partial
-        // levels; the level argument is accepted but ignored for Tracks.  This
-        // matches how Ableton Live treats sends on grouped/frozen tracks.
+        // send amount. For a Signal below 1.0, a GainNode between the source
+        // and the bus sums scales the copy.
         self.define_native_variadic("send", 2, 3, |vm, args| {
             // The send level is a LINEAR 0..1 amplitude, but `-3db` is the
             // natural way to write it and `master { bus: -3db }` already means
@@ -4182,7 +4148,7 @@ impl VM {
                 }
                 Value::Track(track) => {
                     if let Some(name) = track.name.as_deref() {
-                        vm.add_track_route(&bus.name, name, level);
+                        vm.add_track_send(&bus.name, name, level);
                         Ok(args[0].clone())
                     } else {
                         Err(RuntimeError::new(
@@ -4191,7 +4157,7 @@ impl VM {
                     }
                 }
                 Value::String(name) => {
-                    vm.add_track_route(&bus.name, name, level);
+                    vm.add_track_send(&bus.name, name, level);
                     Ok(args[0].clone())
                 }
                 Value::Bus(source) => {
@@ -4513,34 +4479,28 @@ impl VM {
 
         self.define_native("drums", 1, |_vm, args| Ok(args[0].clone()));
 
-        // Drum synthesis helpers return recipes for the VoiceManager path.
-        // The same small constructors also populate drum_kit(), keeping the
-        // standalone and kit versions of a voice audibly identical.
+        // Drum voices return recipes for the VoiceManager path. The same
+        // constructors also fill drum_kit(), so a standalone voice and its kit
+        // row sound the same.
+        //   kick(drive)  drive 0..1: higher starts higher, decays faster and
+        //                saturates the body. Default 0.3.
+        //   snare(tone)  tone 0..1: higher tunes the body up, brightens the
+        //                noise and lengthens it. Default 0.5.
+        //   hat(decay)   seconds to fall by 40 dB: short is closed, long is
+        //                open. Default 0.05.
         self.define_native_variadic("kick", 0, 1, |_vm, args| {
-            let voice = kick_voice(args[0].as_float().unwrap_or(0.3));
-            Ok(Value::DrumSynth {
-                waveform: voice.waveform,
-                adsr: voice.adsr,
-                pitch_env: voice.pitch_env,
-            })
+            let drive = args.first().and_then(|a| a.as_float()).unwrap_or(0.3);
+            Ok(Value::DrumSynth { model: crate::audio::DrumModel::kick(drive) })
         });
 
         self.define_native_variadic("snare", 0, 1, |_vm, args| {
-            let voice = snare_voice(args[0].as_float().unwrap_or(0.5));
-            Ok(Value::DrumSynth {
-                waveform: voice.waveform,
-                adsr: voice.adsr,
-                pitch_env: voice.pitch_env,
-            })
+            let tone = args.first().and_then(|a| a.as_float()).unwrap_or(0.5);
+            Ok(Value::DrumSynth { model: crate::audio::DrumModel::snare(tone) })
         });
 
         self.define_native_variadic("hat", 0, 1, |_vm, args| {
-            let voice = hat_voice(args[0].as_float().unwrap_or(0.05));
-            Ok(Value::DrumSynth {
-                waveform: voice.waveform,
-                adsr: voice.adsr,
-                pitch_env: voice.pitch_env,
-            })
+            let decay = args.first().and_then(|a| a.as_float()).unwrap_or(0.05);
+            Ok(Value::DrumSynth { model: crate::audio::DrumModel::hat(decay) })
         });
 
         // One track, one editor, multiple truthful row sounds. Named arguments
@@ -4757,12 +4717,8 @@ impl VM {
             _ => return Ok(0),
         };
 
-        let (synth_closure, mut synth_adsr, mut synth_pitch_env) = match &track.instrument {
+        let (synth_closure, mut synth_adsr, synth_pitch_env) = match &track.instrument {
             Value::Synth { closure, adsr, pitch_env, .. } => (Some(closure.clone()), *adsr, *pitch_env),
-            Value::DrumSynth { adsr, pitch_env, .. } => {
-                let (a, d, s, r) = *adsr;
-                (None, Some((a, d, s, r)), *pitch_env)
-            }
             _ => (None, None, None),
         };
 
@@ -4770,15 +4726,7 @@ impl VM {
         // pitch-addressed kit before scheduling and route both through the same
         // VoiceManager + track/bus path.
         let mut resolved_drums = match &track.instrument {
-            Value::DrumSynth {
-                waveform,
-                adsr,
-                pitch_env,
-            } => Some(ResolvedDrums::Voice(DrumVoice {
-                waveform: *waveform,
-                adsr: *adsr,
-                pitch_env: *pitch_env,
-            })),
+            Value::DrumSynth { model } => Some(ResolvedDrums::Voice(*model)),
             Value::DrumKit { voices } => Some(ResolvedDrums::Kit(voices.clone())),
             _ => None,
         };
@@ -4788,26 +4736,23 @@ impl VM {
                 synth_adsr = Some(envelope);
             }
             if let Some(drums) = setup.drums {
-                if let ResolvedDrums::Voice(voice) = &drums {
-                    synth_adsr = Some(voice.adsr);
-                    synth_pitch_env = voice.pitch_env;
-                }
                 resolved_drums = Some(drums);
             }
         }
         if resolved_drums.is_some() {
-            // DrumSynth tracks use the VoiceManager rather than a graph-based
-            // closure, so they normally can't be wired into bus effects chains
-            // (wire_track_to_bus requires track_output_node).  If this drum track
-            // is declared as an input to any bus, bridge the gap by creating an
-            // InjectableNode: the engine writes VoiceManager drum audio into it
-            // each block before graph.process(), letting the bus effects chain
-            // (compressor, transient shaper) see and process the drum audio.
+            // Drum tracks render in the VoiceManager and have no graph output
+            // node, which a bus input or a send needs. When this drum track
+            // feeds any bus, an InjectableNode becomes its graph source: the
+            // engine writes the drum audio into it each block before
+            // graph.process(), so the bus effects see the drums.
             let track_name = track.name.as_deref().unwrap_or("");
-            let is_bus_routed = self
-                .bus_track_routes
-                .values()
-                .any(|routes| routes.iter().any(|(n, _)| n == track_name));
+            let feeds_track = |routes: &HashMap<String, Vec<(String, f32)>>| {
+                routes
+                    .values()
+                    .any(|routes| routes.iter().any(|(n, _)| n == track_name))
+            };
+            let is_bus_routed =
+                feeds_track(&self.bus_track_routes) || feeds_track(&self.bus_track_sends);
             if is_bus_routed {
                 let audio = self.audio.as_mut().unwrap();
                 let block_size = audio.config.block_size;
@@ -4821,35 +4766,26 @@ impl VM {
             }
         }
 
-        // Wire this track into any buses it has been routed to (via send() or
-        // bus { inputs: [...] } declarations). This must run AFTER
-        // setup_synth_voices (or the InjectableNode setup above) because
-        // wire_track_to_bus needs track_output_node to be set.
-        // When wiring succeeds, the engine's per-block process loop skips the
-        // direct track accumulation and instead picks up the bus effect output.
+        // Wire this track into the buses it is an input of, and send copies
+        // of it to the buses of its send() calls. This runs after
+        // setup_synth_voices and the InjectableNode setup above, because both
+        // need the track's graph output node.
         if let Some(track_name) = track.name.as_deref() {
-            // Collect (bus_name, send_level) pairs for this track.
-            let bus_routes: Vec<(String, f32)> = self
-                .bus_track_routes
-                .iter()
-                .flat_map(|(bus_name, routes)| {
-                    routes.iter()
-                        .filter(|(n, _)| n == track_name)
-                        .map(|(_, level)| (bus_name.clone(), *level))
-                })
-                .collect();
-            if !bus_routes.is_empty() {
-                let audio = self.audio.as_mut().unwrap();
-                for (bus_name, level) in &bus_routes {
-                    audio.wire_track_to_bus(track_id, bus_name, *level);
-                }
+            let inputs = Self::routes_of_track(&self.bus_track_routes, track_name);
+            let sends = Self::routes_of_track(&self.bus_track_sends, track_name);
+            let audio = self.audio.as_mut().unwrap();
+            for (bus_name, level) in &inputs {
+                audio.wire_track_to_bus(track_id, bus_name, *level);
+            }
+            for (bus_name, level) in &sends {
+                audio.send_track_to_bus(track_id, bus_name, *level);
             }
         }
 
         let waveform = resolved_drums
             .as_ref()
             .and_then(|drums| drums.voice_for(36))
-            .map(|voice| voice.waveform)
+            .map(|voice| voice.waveform())
             .or(track.waveform)
             .unwrap_or(crate::audio::Waveform::Saw);
         let mut max_sample_extent = self.schedule_pattern(
@@ -4973,13 +4909,9 @@ impl VM {
         // evaluates to a DrumSynth. It has no signal-graph chain to clone into a
         // voice pool. Hand the drum params back so the caller routes it through
         // the VoiceManager drum path and wires it into any bus.
-        if let Value::DrumSynth { waveform, adsr, pitch_env } = &result {
+        if let Value::DrumSynth { model } = &result {
             return Ok(SynthSetup {
-                drums: Some(ResolvedDrums::Voice(DrumVoice {
-                    waveform: *waveform,
-                    adsr: *adsr,
-                    pitch_env: *pitch_env,
-                })),
+                drums: Some(ResolvedDrums::Voice(*model)),
                 amp_envelope: None,
             });
         }
@@ -5181,16 +5113,27 @@ impl VM {
                     }
 
                     let voice = resolved_drums.and_then(|drums| drums.voice_for(midi));
-                    if resolved_drums.is_none() || voice.is_some() {
+                    if let Some(drum) = voice {
+                        let _ = audio.schedule_drum_note(
+                            midi,
+                            *velocity,
+                            start_samples,
+                            dur_samples,
+                            drum,
+                            Some(track_id),
+                            pan.map(|p| p as f32),
+                            expression.clone(),
+                        );
+                    } else if resolved_drums.is_none() {
                         let _ = audio.schedule_note_expressive(
                             midi,
                             *velocity,
                             start_samples,
                             dur_samples,
-                            voice.map_or(waveform, |voice| voice.waveform),
-                            voice.map_or(synth_adsr, |voice| Some(voice.adsr)),
+                            waveform,
+                            synth_adsr,
                             Some(track_id),
-                            voice.map_or(pitch_env, |voice| voice.pitch_env),
+                            pitch_env,
                             pan.map(|p| p as f32),
                             expression.clone(),
                         );
@@ -5214,16 +5157,27 @@ impl VM {
                             _ => 60,
                         };
                         let voice = resolved_drums.and_then(|drums| drums.voice_for(midi));
-                        if resolved_drums.is_none() || voice.is_some() {
+                        if let Some(drum) = voice {
+                            let _ = audio.schedule_drum_note(
+                                midi,
+                                *velocity,
+                                start_samples,
+                                dur_samples,
+                                drum,
+                                Some(track_id),
+                                pan.map(|p| p as f32),
+                                expression.clone(),
+                            );
+                        } else if resolved_drums.is_none() {
                             let _ = audio.schedule_note_expressive(
                                 midi,
                                 *velocity,
                                 start_samples,
                                 dur_samples,
-                                voice.map_or(waveform, |voice| voice.waveform),
-                                voice.map_or(synth_adsr, |voice| Some(voice.adsr)),
+                                waveform,
+                                synth_adsr,
                                 Some(track_id),
-                                voice.map_or(pitch_env, |voice| voice.pitch_env),
+                                pitch_env,
                                 pan.map(|p| p as f32),
                                 expression.clone(),
                             );
@@ -6284,8 +6238,8 @@ impl VM {
                     // Extract waveform if the instrument is a Synth or DrumSynth
                     let waveform = match &instrument {
                         Value::Synth { waveform, .. } => *waveform,
-                        Value::DrumSynth { waveform, .. } => Some(*waveform),
-                        Value::DrumKit { voices } => voices[36].map(|voice| voice.waveform),
+                        Value::DrumSynth { model } => Some(model.waveform()),
+                        Value::DrumKit { voices } => voices[36].map(|voice| voice.waveform()),
                         _ => None,
                     };
                     let track = TrackValue {
@@ -6309,8 +6263,8 @@ impl VM {
                     // Extract waveform if the instrument is a Synth or DrumSynth
                     let waveform = match &instrument {
                         Value::Synth { waveform, .. } => *waveform,
-                        Value::DrumSynth { waveform, .. } => Some(*waveform),
-                        Value::DrumKit { voices } => voices[36].map(|voice| voice.waveform),
+                        Value::DrumSynth { model } => Some(model.waveform()),
+                        Value::DrumKit { voices } => voices[36].map(|voice| voice.waveform()),
                         _ => None,
                     };
                     let track = TrackValue {
@@ -6750,8 +6704,9 @@ impl VM {
                         Value::String(s) => s.to_string(),
                         _ => return Err(RuntimeError::new("MakeBus expects a string name")),
                     };
-                    // Reset routed track list for this bus on redefinition.
+                    // A redefined bus starts with no inputs and no sends.
                     self.bus_track_routes.insert(name.clone(), Vec::new());
+                    self.bus_track_sends.insert(name.clone(), Vec::new());
 
                     // Create the bus in the audio graph
                     let node_id = if let Some(audio) = &mut self.audio {
@@ -9745,8 +9700,9 @@ mod tests {
         let source = Value::String(Rc::from("phrase_lane_3"));
 
         (native.func)(&mut vm, &[source, bus, Value::Float(0.5)]).expect("deferred send");
+        assert_eq!(vm.bus_track_routes.get("delay"), None);
         assert_eq!(
-            vm.bus_track_routes.get("delay"),
+            vm.bus_track_sends.get("delay"),
             Some(&vec![("phrase_lane_3".to_string(), 0.5)]),
         );
     }
@@ -9911,46 +9867,27 @@ mod tests {
     }
 
     #[test]
-    fn test_kick_parameter_changes_drum_metadata() {
+    fn drum_constructors_keep_their_argument() {
+        use crate::audio::DrumModel;
         let mut vm = VM::new().with_audio(AudioConfig {
             sample_rate: 44100.0,
             block_size: 256,
             channels: 2,
             max_voices: 64,
         });
-
-        let native = *vm.natives.get("kick").expect("kick native should exist");
-
-        let low = (native.func)(&mut vm, &[Value::Float(0.0)]).expect("kick(0.0) should work");
-        let high = (native.func)(&mut vm, &[Value::Float(1.0)]).expect("kick(1.0) should work");
-
-        match (low, high) {
-            (
-                Value::DrumSynth {
-                    waveform: low_waveform,
-                    adsr: low_adsr,
-                    pitch_env: Some((low_start, low_end, _)),
-                    ..
-                },
-                Value::DrumSynth {
-                    waveform: high_waveform,
-                    adsr: high_adsr,
-                    pitch_env: Some((high_start, high_end, _)),
-                    ..
-                },
-            ) => {
-                assert!(high_start > low_start, "high drive kick should start at higher pitch");
-                assert!(high_end >= low_end, "high drive kick should end at same/higher pitch");
-                assert!(high_adsr.1 < low_adsr.1, "high drive kick should have shorter decay");
-                assert!(high_adsr.3 < low_adsr.3, "high drive kick should have shorter release");
-                assert_ne!(
-                    low_waveform,
-                    high_waveform,
-                    "kick drive should increase harmonic brightness"
-                );
+        let mut call = |name: &str, args: &[Value]| {
+            let native = *vm.natives.get(name).expect("drum native should exist");
+            match (native.func)(&mut vm, args).expect("drum native should work") {
+                Value::DrumSynth { model } => model,
+                other => panic!("{name}() should return a DrumSynth, got {}", other.type_name()),
             }
-            _ => panic!("kick() should return DrumSynth with pitch_env"),
-        }
+        };
+        assert_eq!(call("kick", &[Value::Float(0.9)]), DrumModel::kick(0.9));
+        assert_eq!(call("kick", &[]), DrumModel::kick(0.3));
+        assert_eq!(call("snare", &[Value::Float(0.82)]), DrumModel::snare(0.82));
+        assert_eq!(call("snare", &[]), DrumModel::snare(0.5));
+        assert_eq!(call("hat", &[Value::Float(0.3)]), DrumModel::hat(0.3));
+        assert_eq!(call("hat", &[]), DrumModel::hat(0.05));
     }
 
     // ─── Sprint 458: compound lvalue assignment ───────────────────────────────

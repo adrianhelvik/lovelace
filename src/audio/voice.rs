@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 
+use crate::audio::drum::{DrumModel, DrumState};
 use crate::audio::graph::{Processor, ProcessContext};
 use crate::audio::scheduler::NoteExpression;
 use crate::audio::BufferPool;
@@ -97,9 +98,18 @@ pub struct Voice {
     pub sustain: f32,
     /// ADSR release time in samples.
     pub release: u64,
-    /// Optional pitch envelope for drum synthesis (start_hz, end_hz, decay_samples).
-    /// When set, the oscillator frequency sweeps exponentially from start to end.
+    /// Optional pitch envelope (start_hz, end_hz, decay_samples). When set,
+    /// the oscillator frequency sweeps exponentially from start to end, once
+    /// per block.
     pub pitch_env: Option<(f64, f64, u64)>,
+    /// The drum this voice plays. A drum voice renders its hit through
+    /// `drum_state` and ignores the oscillator, the ADSR and the gate.
+    pub drum: Option<DrumModel>,
+    drum_state: DrumState,
+    /// Whether the next block starts a new drum hit.
+    drum_pending: bool,
+    /// Where in the next block the drum hit starts, in samples.
+    pub drum_offset: usize,
     /// Current signed pitch-bend offset in semitones.
     pitch_bend_semitones: f32,
     /// Envelope level captured at note_off time.
@@ -109,7 +119,14 @@ pub struct Voice {
 }
 
 impl Voice {
+    #[cfg(test)]
     fn new(block_size: usize, sample_rate: f64) -> Self {
+        Self::with_noise_seed(block_size, sample_rate, 0x2545_f491)
+    }
+
+    /// A voice whose drum noise starts from `seed`. Seeding by the voice's
+    /// place in its manager keeps renders reproducible.
+    fn with_noise_seed(block_size: usize, sample_rate: f64, seed: u32) -> Self {
         Self {
             id: VoiceId::new(),
             state: VoiceState::Free,
@@ -129,6 +146,10 @@ impl Voice {
             sustain: 0.7,
             release: (sample_rate * 0.1) as u64,
             pitch_env: None,
+            drum: None,
+            drum_state: DrumState::with_seed(seed),
+            drum_pending: false,
+            drum_offset: 0,
             pitch_bend_semitones: 0.0,
             release_start_level: 0.0,
             note_expression: NoteExpression::default(),
@@ -154,6 +175,13 @@ impl Voice {
         self.release_time = 0;
         self.state = VoiceState::Playing;
         self.note_expression = expression;
+
+        if self.drum.is_some() {
+            // The hit starts in the next block, which knows the sample rate.
+            self.drum_pending = true;
+            self.oscillator = None;
+            return;
+        }
 
         // Create a fresh polyBLEP oscillator at the note's frequency
         let freq = 440.0
@@ -208,6 +236,8 @@ impl Voice {
         self.oscillator = None;
         self.track_id = None;
         self.pitch_env = None;
+        self.drum = None;
+        self.drum_pending = false;
         self.pitch_bend_semitones = 0.0;
         self.release_start_level = 0.0;
         self.note_expression = NoteExpression::default();
@@ -311,6 +341,45 @@ impl Voice {
             return;
         }
 
+        if let Some(model) = self.drum {
+            let mut start = 0;
+            if self.drum_pending {
+                self.drum_pending = false;
+                start = self.drum_offset.min(block_size);
+                self.output[..start].fill(0.0);
+                self.drum_state.trigger(model, self.velocity, sample_rate);
+            }
+            let expressive = self.pitch_bend_semitones != 0.0
+                || self.note_expression.bend.is_some()
+                || self.note_expression.vibrato.is_some()
+                || self.note_expression.tremolo.is_some();
+            if expressive {
+                // Bend and vibrato move the drum's pitch every 16 samples, and
+                // tremolo scales every sample. The note's age counts from the
+                // start of the hit.
+                const STEP: usize = 16;
+                let mut i = start;
+                while i < block_size {
+                    let end = (i + STEP).min(block_size);
+                    let offset = (i - start) as u64;
+                    let semitones = self.expression_pitch_offset(offset, sample_rate);
+                    self.drum_state.set_pitch_ratio(2.0_f64.powf(semitones as f64 / 12.0));
+                    self.drum_state.render(&mut self.output[i..end]);
+                    for j in i..end {
+                        self.output[j] *= self.tremolo_gain((j - start) as u64, sample_rate);
+                    }
+                    i = end;
+                }
+            } else {
+                self.drum_state.render(&mut self.output[start..block_size]);
+            }
+            self.age += (block_size - start) as u64;
+            if !self.drum_state.is_active() {
+                self.state = VoiceState::Finished;
+            }
+            return;
+        }
+
         // Combine the drum pitch envelope, global pitch bend, and note-local
         // bend/vibrato at the audio block boundary.
         let expression_offset = self.expression_pitch_offset(0, sample_rate);
@@ -360,6 +429,18 @@ impl Voice {
             self.release_time += block_size as u64;
             if self.release_time > self.release {
                 self.state = VoiceState::Finished;
+            }
+        }
+    }
+
+    /// Fade out this voice's drum hit if it is in choke group `group`.
+    fn choke_drum(&mut self, group: u8) {
+        if self.drum.and_then(|d| d.choke_group()) == Some(group) {
+            if self.drum_pending {
+                self.drum_pending = false;
+                self.state = VoiceState::Finished;
+            } else {
+                self.drum_state.choke();
             }
         }
     }
@@ -423,7 +504,10 @@ impl VoiceManager {
     /// Create a new voice manager with full configuration.
     pub fn with_config(max_voices: usize, block_size: usize, sample_rate: f64) -> Self {
         let voices: Vec<Voice> = (0..max_voices)
-            .map(|_| Voice::new(block_size, sample_rate))
+            .map(|i| {
+                let seed = (i as u32).wrapping_mul(0x9e37_79b9) ^ 0x2545_f491;
+                Voice::with_noise_seed(block_size, sample_rate, seed)
+            })
             .collect();
 
         // Build the static ID→index map once.  Voices never move or change ID,
@@ -565,6 +649,16 @@ impl VoiceManager {
         for voice in &mut self.voices {
             if voice.state == VoiceState::Playing || voice.state == VoiceState::Releasing {
                 voice.pitch_bend(self.pitch_bend_semitones);
+            }
+        }
+    }
+
+    /// Fade out the sounding drum hits of `track_id` in choke group `group`.
+    pub fn choke(&mut self, track_id: u32, group: u8) {
+        for voice in &mut self.voices {
+            let sounding = voice.state == VoiceState::Playing || voice.state == VoiceState::Releasing;
+            if sounding && voice.track_id == Some(track_id) {
+                voice.choke_drum(group);
             }
         }
     }

@@ -260,7 +260,7 @@ bus drums_bus {
 }
 
 bus low_bus {
-  inputs: []
+  inputs: [sub_track, bass_a_track, bass_b_track, bass_c_track]
   -> compress(ratio: 2.4, threshold: -11db)
 }
 
@@ -273,11 +273,6 @@ bus air_bus {
   inputs: [air_track]
   -> compress(ratio: 1.8, threshold: -13db)
 }
-
-send(sub_track, low_bus)
-send(bass_a_track, low_bus)
-send(bass_b_track, low_bus)
-send(bass_c_track, low_bus)
 
 master {
   mix [
