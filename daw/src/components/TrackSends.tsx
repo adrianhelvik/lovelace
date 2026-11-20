@@ -45,7 +45,7 @@ export default function TrackSends(props: {
               type="button"
               class="min-w-0 truncate text-left leading-[14px] hover:text-(--color-text) disabled:hover:text-(--color-bus)"
               aria-label={`Open ${send().bus} effects`}
-              title={`${props.track.name} sends a copy to ${send().bus}. Click to open its effects.`}
+              title={`${props.track.name} keeps its own path and sends a copy to ${send().bus}. Click to open its effects.`}
               disabled={!busOf(send().bus)}
               onClick={() => { const bus = busOf(send().bus); if (bus) props.onOpenBus?.(bus.id); }}
             >

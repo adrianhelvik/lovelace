@@ -1,6 +1,7 @@
 import { Index, Show, createSignal, type JSX } from "solid-js";
 import type { Bus, Duck, EffectSpec, MasterMixEntry, Send, Track } from "../types";
 import Meter, { MeterBarV } from "./Meter";
+import LoudnessReadout from "./LoudnessReadout";
 import { formatGainDb, gainToDb } from "../units";
 import { menuItem, menuSeparator, menuSwatches, openContextMenu } from "../contextMenu";
 import type { UserEffectChain } from "../effects";
@@ -27,6 +28,8 @@ interface Props {
   /** Per-track colour, indexed the same way the arrangement does. */
   trackColor: (index: number) => string;
   masterVolume: number;
+  /** True while the transport plays. The master loudness shows only then. */
+  playing?: boolean;
   /** Master output peak (linear) for the L/R channels. */
   level: { l: number; r: number };
   /** Current playback peak (linear, 0..1+) for a track, by id. 0 when stopped
@@ -902,6 +905,7 @@ export default function Mixer(props: Props): JSX.Element {
             <div class="flex justify-center">
               <Meter l={props.level.l} r={props.level.r} showPeak={false} />
             </div>
+            <LoudnessReadout playing={props.playing ?? false} />
             <div class="flex-1 min-h-0 py-1 relative" classList={{ "opacity-40": props.masterMuted || props.masterVolumeAutomated }}>
               <VFader
                 value={props.masterVolume}

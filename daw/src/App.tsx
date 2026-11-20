@@ -20,7 +20,7 @@ import { effectiveClipNotes, sessionLengthBeats } from "./types";
 import { createTransport } from "./transport";
 import { sameTiming, tempoMapOf, type SongTiming } from "./tempoMap";
 import { ducksWithoutTracks, withDuckChanged, withTrackDuck } from "./trackDucks";
-import { newBus, withBusEffects, withBusLevel } from "./busRouting";
+import { newBus, renameBus, withBusEffects, withBusLevel } from "./busRouting";
 import { recordIntoCurve, type RecSample } from "./automationRecord";
 import { createTrackMeters } from "./trackMeters";
 import { createSongNavigation } from "./createSongNavigation";
@@ -185,6 +185,7 @@ import {
 import ShortcutsOverlay from "./components/ShortcutsOverlay";
 import AutomationOverlay from "./components/AutomationOverlay";
 import ProjectInfoOverlay from "./components/ProjectInfoOverlay";
+import ExportDialog from "./components/ExportDialog";
 import SectionsPanel from "./components/SectionsPanel";
 import BusesPanel from "./components/BusesPanel";
 import GraphSynthPanel from "./components/GraphSynthPanel";
@@ -1410,6 +1411,7 @@ export default function App() {
   }
   const [showShortcuts, setShowShortcuts] = createSignal(false);
   const [showProjectInfo, setShowProjectInfo] = createSignal(false);
+  const [showExport, setShowExport] = createSignal(false);
   const [showSections, setShowSections] = createSignal(false);
   const [showBuses, setShowBuses] = createSignal(false);
   const [showGraphSynths, setShowGraphSynths] = createSignal(false);
@@ -2184,7 +2186,7 @@ export default function App() {
     onUnmount(() => window.removeEventListener("beforeunload", beforeUnload));
 
     const handler = async (e: KeyboardEvent) => {
-      if (choiceDialog()) return;
+      if (choiceDialog() || showExport()) return;
       const target = e.target as HTMLElement | null;
       if (!workspaceHandlesKey(e.key, keyBelongsToField(e.key, target))) return;
       const mod = e.metaKey || e.ctrlKey;
@@ -3205,31 +3207,9 @@ export default function App() {
     if (next) setRecents(next);
   }
 
-  async function handleBounce() {
-    const s = session();
-    if (!s) return;
-    // A loop introduces two valid exports; cancellation must remain a third outcome.
-    const region = transport.loopRegion();
-    let range: [number, number] | null = null;
-    if (region && region[1] > region[0]) {
-      const bpb = s.time_signature[0];
-      const lbl = `bars ${(region[0] / bpb + 1).toFixed(2).replace(/\.00$/, "")}–${(region[1] / bpb + 1).toFixed(2).replace(/\.00$/, "")}`;
-      const scope = await choose({ title: "Export audio", message: `A loop region is set (${lbl}).`, options: [
-        { value: "region", label: "Export loop region", description: lbl, primary: true },
-        { value: "song", label: "Export whole song" },
-      ] });
-      if (scope == null) return;
-      if (scope === "region") range = [region[0], region[1]];
-    }
-    const ticket = status.begin("rendering…");
-    try {
-      const result = await bounceToWav(s, range, projectName());
-      if (result) ticket.finish(`bounced ${fileName(result.path)}`);
-      else ticket.clear();
-    } catch (e) {
-      ticket.clear();
-      reportExportFailure("the audio file", e);
-    }
+  /** Opens the export dialog. It picks the range, format and loudness. */
+  function handleBounce() {
+    if (session()) setShowExport(true);
   }
 
   async function handleExportMidi() {
@@ -7909,7 +7889,7 @@ export default function App() {
       { id: "sections", label: "Sections", group: "View", keywords: "song verse chorus", run: () => setShowSections(true) },
       { id: "save", label: "Save project", group: "Project", shortcut: "⌘S", run: () => void handleSave() },
       { id: "open", label: "Open project", group: "Project", shortcut: "⌘O", run: () => void handleOpen() },
-      { id: "bounce", label: "Bounce to WAV", group: "Export", shortcut: "⌘B", keywords: "render audio", run: () => void handleBounce() },
+      { id: "bounce", label: "Export audio", group: "Export", shortcut: "⌘B", keywords: "bounce render wav flac loudness", run: handleBounce },
       { id: "stems", label: "Export stems", group: "Export", run: () => void handleExportStems() },
       { id: "shortcuts", label: "Keyboard shortcuts", group: "Help", shortcut: "?", run: () => setShowShortcuts(true) },
     ];
@@ -8680,6 +8660,7 @@ export default function App() {
               <Show when={showMixer()}>
                 <Mixer
                   tracks={s().tracks}
+                  playing={playback.playState() === "playing"}
                   autoWriteActive={autoWriteActive()}
                   trackColor={resolveTrackColor}
                   masterVolume={masterVolume()}
@@ -9160,6 +9141,15 @@ export default function App() {
           </>
         )}
       </Show>
+      <Show when={showExport() && session()}>
+        <ExportDialog
+          session={session()!}
+          loopRegion={transport.loopRegion()}
+          projectName={projectName()}
+          onExported={(label) => status.flash(label)}
+          onClose={() => setShowExport(false)}
+        />
+      </Show>
       <Show when={showProjectInfo() && session()}>
         <ProjectInfoOverlay
           title={session()!.title ?? ""}
@@ -9241,6 +9231,10 @@ export default function App() {
         <BusesPanel
           session={session()!}
           onChangeBuses={handleChangeBuses}
+          onRenameBus={(busId, name) => {
+            history.beginTransaction();
+            setSession((cur) => (cur ? renameBus(cur, busId, name) : cur));
+          }}
           onChangeMasterMix={handleChangeMasterMix}
           onEditBusFx={(busId) => setBusRackId(busId)}
           onChangeTrackSends={handleChangeTrackSends}

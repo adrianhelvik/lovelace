@@ -35,7 +35,7 @@ const SECTIONS: Array<{ title: string; items: Array<[string, string]> }> = [
       [`${MOD}-O`, "Open project (or import a .mid file)"],
       [`${MOD}-S`, "Save"],
       [`${MOD}-Shift-S`, "Save as…"],
-      [`${MOD}-B`, "Bounce to .wav"],
+      [`${MOD}-B`, "Export audio"],
       ["Project menu → Export MIDI…", "Export to a Standard MIDI File"],
       [`${MOD}-Z`, "Undo"],
       [`${MOD}-Shift-Z / ${MOD}-Y`, "Redo"],

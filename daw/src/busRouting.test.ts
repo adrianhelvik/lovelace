@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { busChipLabel, busLevelDb, busRouteDescription, busesFedBy, tracksFeeding } from "./busRouting";
-import type { Bus, Track } from "./types";
+import { busChipLabel, busLevelDb, busRouteDescription, busesFedBy, playsStraightToMaster, renameBus, tracksFeeding } from "./busRouting";
+import type { Bus, Session, Track } from "./types";
 
 const kick: Track = { id: 1, name: "Kick", instrument: "sine()", clips: [] };
 const lead: Track = { id: 5, name: "Lead", instrument: "saw()", clips: [], sends: [{ bus: "verb" }] };
@@ -35,5 +35,39 @@ describe("a bus duck that names a track", () => {
     const lines = busRouteDescription(verb, [{ trigger: "t_1", target: "verb", amount_db: -6 }, { trigger: "verb", target: "t_5", amount_db: -3 }], [kick, lead]);
     expect(lines).toContain("Kick ducks verb by −6 dB when it plays.");
     expect(lines).toContain("verb ducks Lead by −3 dB.");
+  });
+});
+
+describe("a send is a copy", () => {
+  it("plays a track that only sends to a bus straight into the master", () => {
+    const buses: Bus[] = [{ id: 1, name: "verb", inputs: [] }];
+    expect(playsStraightToMaster({ id: 1, name: "Lead", instrument: "saw()", clips: [], sends: [{ bus: "verb" }] }, buses)).toBe(true);
+  });
+
+  it("plays a bus input only through its bus", () => {
+    const buses: Bus[] = [{ id: 1, name: "drums", inputs: [1] }];
+    expect(playsStraightToMaster({ id: 1, name: "Kick", instrument: "kick()", clips: [] }, buses)).toBe(false);
+  });
+
+  it("says a send-only bus gets a copy and the track keeps its own path", () => {
+    expect(busRouteDescription(verb, [], [], true)).toContain("This track keeps its own path and sends a copy to verb.");
+    expect(busRouteDescription(verb, [], [])).toContain("This track plays through verb.");
+  });
+});
+
+describe("renameBus", () => {
+  it("moves the master mix, the sends and the ducks to the new name", () => {
+    const s: Session = {
+      bpm: 120, time_signature: [4, 4],
+      tracks: [{ id: 1, name: "Lead", instrument: "saw()", clips: [], sends: [{ bus: "verb", gain_db: -6 }] }],
+      buses: [{ id: 1, name: "verb", inputs: [] }],
+      master_mix: [{ bus: "verb", gain_db: -3 }],
+      ducks: [{ trigger: "t_1", target: "verb", amount_db: -4 }],
+    };
+    const next = renameBus(s, 1, "hall");
+    expect(next.buses![0]!.name).toBe("hall");
+    expect(next.master_mix).toEqual([{ bus: "hall", gain_db: -3 }]);
+    expect(next.tracks[0]!.sends![0]!.bus).toBe("hall");
+    expect(next.ducks![0]!.target).toBe("hall");
   });
 });

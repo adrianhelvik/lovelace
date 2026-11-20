@@ -22,6 +22,8 @@ export default function BusRouteChip(props: {
   /** Show the effect count as the effects icon and a number, for a track
    *  header with little room. */
   compact?: boolean;
+  /** The track only sends a copy to the bus, and is not one of its inputs. */
+  viaSend?: boolean;
 }): JSX.Element {
   const effectCount = () => activeEffectCount(props.bus.effects);
   const duckedBy = () => ducksOn(props.bus.name, props.ducks);
@@ -32,7 +34,7 @@ export default function BusRouteChip(props: {
       classList={{ "h-5": !props.wrap, "flex-wrap justify-center py-0.5": !!props.wrap }}
       data-bus-route={props.bus.name}
       aria-label={`Open ${props.bus.name} effects`}
-      title={busRouteDescription(props.bus, props.ducks, props.tracks)}
+      title={busRouteDescription(props.bus, props.ducks, props.tracks, props.viaSend)}
       onClick={(event) => {
         event.stopPropagation();
         props.onOpen();

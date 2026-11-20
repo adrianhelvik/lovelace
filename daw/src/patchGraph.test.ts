@@ -5,15 +5,18 @@ import {
   OUTPUT_BOX_ID,
   buildPatchGraph,
   busBoxId,
-  cableShape,
   effectBoxId,
   effectSummary,
   faderBoxId,
   layoutPatchGraph,
   soundBoxId,
   soundEffectBoxId,
+  soundStages,
   type PatchCable,
   type PatchGraph,
+  type PatchLayout,
+  type Point,
+  type Rect,
 } from "./patchGraph";
 import { normalizePhraseWorkspace } from "./phraseWorkspace";
 import { demoProject } from "./project";
@@ -100,14 +103,23 @@ describe("buildPatchGraph on the demo song", () => {
 });
 
 describe("buildPatchGraph routing rules", () => {
-  it("sends a track only into its bus, because the engine stops its straight path", () => {
+  it("keeps a track's cable to the master when it sends a copy to a bus", () => {
     const s = session([track(1, "Lead", { sends: [{ bus: "verb", gain_db: -6 }] })], {
       buses: [{ id: 1, name: "verb", inputs: [], effects: [fx("reverb", [0.6, 0.5, 0.3])] }],
     });
     const graph = buildPatchGraph(s);
     expect(cablesFrom(graph, faderBoxId(1))).toEqual([
       expect.objectContaining({ kind: "send", to: busBoxId(1), trackId: 1, sendIndex: 0, levelDb: -6 }),
+      expect.objectContaining({ kind: "route", to: MIX_BOX_ID, trackId: 1 }),
     ]);
+  });
+
+  it("keeps a bus input's cable to its bus when the track also sends a copy to another bus", () => {
+    const s = session([track(1, "Snare", { sends: [{ bus: "verb" }] })], {
+      buses: [{ id: 1, name: "drums", inputs: [1] }, { id: 2, name: "verb", inputs: [] }],
+    });
+    const graph = buildPatchGraph(s);
+    expect(cablesFrom(graph, faderBoxId(1)).map((c) => [c.kind, c.to])).toEqual([["route", busBoxId(1)], ["send", busBoxId(2)]]);
   });
 
   it("plays a send set above 0 dB at 0 dB, as the engine caps it", () => {
@@ -221,8 +233,9 @@ describe("layoutPatchGraph", () => {
     const rects = [...layout.boxes.values()];
     rects.forEach((a, i) => rects.slice(i + 1).forEach((b) => expect(overlaps(a, b)).toBe(false)));
     for (const c of graph.cables.filter((x) => x.kind !== "duck")) {
-      const shape = cableShape(c.kind, layout.boxes.get(c.from)!, layout.boxes.get(c.to)!);
-      expect(shape.end.x, c.id).toBeGreaterThan(shape.start.x);
+      const points = layout.cables.get(c.id)!;
+      points.slice(1).forEach((p, i) => expect(p.x, c.id).toBeGreaterThanOrEqual(points[i]!.x));
+      expect(points[points.length - 1]!.x, c.id).toBeGreaterThan(points[0]!.x);
     }
   });
 
@@ -265,6 +278,113 @@ describe("layoutPatchGraph", () => {
     const master = layout.rows.get("master")!;
     expect(master.y).toBeGreaterThan(layout.height / 2 - 104);
     expect(master.y).toBeLessThan(layout.height / 2);
+  });
+});
+
+/** Each cable that runs through a box it does not connect to, as
+ *  "cable id crosses box id". A cable may touch the boxes at its two ends. */
+function crossings(graph: PatchGraph, layout: PatchLayout): string[] {
+  const hits: string[] = [];
+  for (const c of graph.cables) {
+    const points = layout.cables.get(c.id)!;
+    for (const [id, rect] of layout.boxes) {
+      if (id === c.from || id === c.to) continue;
+      if (points.slice(1).some((p, i) => segmentHitsRect(points[i]!, p, rect))) hits.push(`${c.id} crosses ${id}`);
+    }
+  }
+  return hits;
+}
+
+/** Whether the segment from `a` to `b` passes inside `r`, by clipping the
+ *  segment to the rectangle. */
+function segmentHitsRect(a: Point, b: Point, r: Rect): boolean {
+  let t0 = 0, t1 = 1;
+  const dx = b.x - a.x, dy = b.y - a.y;
+  const edges: [number, number][] = [[-dx, a.x - r.x], [dx, r.x + r.width - a.x], [-dy, a.y - r.y], [dy, r.y + r.height - a.y]];
+  for (const [p, q] of edges) {
+    if (p === 0) { if (q <= 0) return false; continue; }
+    const t = q / p;
+    if (p < 0) t0 = Math.max(t0, t); else t1 = Math.min(t1, t);
+    if (t0 >= t1) return false;
+  }
+  return true;
+}
+
+describe("cable routing", () => {
+  it("finds a cable that runs through a box, so the check below can fail", () => {
+    const graph = buildPatchGraph(session([track(1, "A"), track(2, "B")]));
+    const layout = layoutPatchGraph(graph);
+    const a = layout.boxes.get(faderBoxId(1))!, b = layout.boxes.get(faderBoxId(2))!;
+    layout.cables.set(graph.cables[0]!.id, [{ x: a.x - 10, y: b.y + 10 }, { x: b.x + b.width + 10, y: b.y + 10 }]);
+    expect(crossings(graph, layout).length).toBeGreaterThan(0);
+  });
+
+  it("runs no cable of the demo through a box it does not connect to", () => {
+    const graph = buildPatchGraph(rustDemo());
+    expect(crossings(graph, layoutPatchGraph(graph))).toEqual([]);
+  });
+
+  it("runs no cable of the demo through a box when tracks also send copies to the buses", () => {
+    const demo = rustDemo();
+    const s: Session = {
+      ...demo,
+      tracks: demo.tracks.map((t) => (t.name === "Lead" || t.name === "Arp" ? { ...t, sends: [{ bus: "pad_bus", gain_db: -9 }] } : t)),
+      ducks: [...(demo.ducks ?? []), { trigger: "t_1", target: "t_2", amount_db: -4 }, { trigger: "t_1", target: "t_6", amount_db: -3 }],
+    };
+    const graph = buildPatchGraph(s);
+    expect(crossings(graph, layoutPatchGraph(graph))).toEqual([]);
+  });
+
+  it("runs no cable through a box in a song with thirty tracks, four buses, sends and ducks", () => {
+    const tracks = Array.from({ length: 30 }, (_, i) => track(i + 1, `T${i + 1}`, {
+      effects: Array.from({ length: i % 4 }, () => fx("drive", [0.3])),
+      sends: i % 5 === 0 ? [{ bus: "verb", gain_db: -12 }] : i % 7 === 0 ? [{ bus: "delay" }] : [],
+    }));
+    const s = session(tracks, {
+      buses: [
+        { id: 1, name: "drums", inputs: [1, 2, 3, 4, 5], effects: [fx("compress", [-16, 3, 0.008, 0.14, 10.5])] },
+        { id: 2, name: "verb", inputs: [], effects: [fx("reverb", [0.7, 0.26, 0.22]), fx("lpf", [6000, 0.1])] },
+        { id: 3, name: "keys", inputs: [20, 21, 22], effects: [fx("chorus", [0.3, 5, 0.3]), fx("hpf", [200, 0.1]), fx("delay", [0.3, 0.3, 0.2])] },
+        { id: 4, name: "delay", inputs: [], effects: [fx("delay", [0.25, 0.4, 0.3])] },
+      ],
+      ducks: [
+        { trigger: "t_1", target: "keys", amount_db: -6 },
+        { trigger: "drums", target: "t_12", amount_db: -4 },
+        { trigger: "t_30", target: "t_2", amount_db: -3 },
+        { trigger: "verb", target: "delay", amount_db: -2 },
+      ],
+    });
+    const graph = buildPatchGraph(s);
+    const layout = layoutPatchGraph(graph);
+    expect(crossings(graph, layout)).toEqual([]);
+    const rects = [...layout.boxes.entries()];
+    rects.forEach(([a, ra], i) => rects.slice(i + 1).forEach(([b, rb]) =>
+      expect(ra.x < rb.x + rb.width && rb.x < ra.x + ra.width && ra.y < rb.y + rb.height && rb.y < ra.y + ra.height, `${a} on ${b}`).toBe(false)));
+  });
+
+  it("brings every cable into the master through one point on the mix", () => {
+    const graph = buildPatchGraph(rustDemo());
+    const layout = layoutPatchGraph(graph);
+    const ends = graph.cables.filter((c) => c.to === MIX_BOX_ID).map((c) => { const points = layout.cables.get(c.id)!; return points[points.length - 1]!; });
+    expect(new Set(ends.map((p) => `${p.x},${p.y}`)).size).toBe(1);
+  });
+});
+
+describe("soundStages", () => {
+  it("says the source and the main stages in plain words", () => {
+    expect(soundStages("supersaw(@pitch, 9, 20, 0.9) -> lpf(1200, 0.3) -> adsr(0.01, 0.2, 0.5, 0.3)")).toBe("supersaw → low-pass → envelope");
+    expect(soundStages("saw(@pitch) -> lpf(420 + @velocity*600, 0.5)")).toBe("saw → low-pass");
+    expect(soundStages("kick(0.9)")).toBe("kick drum");
+  });
+
+  it("leaves out the sound's own effects, which have boxes of their own", () => {
+    expect(soundStages("saw(@pitch) -> adsr(0.01, 0.2, 0.5, 0.3) -> chorus(0.3, 5, 0.3)")).toBe("saw → envelope");
+  });
+
+  it("says nothing for an expression it cannot read", () => {
+    expect(soundStages("not a synth")).toBeUndefined();
+    expect(soundStages("")).toBeUndefined();
+    expect(soundStages(undefined)).toBeUndefined();
   });
 });
 

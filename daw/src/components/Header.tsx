@@ -58,7 +58,7 @@ export default function Header(props: Props): JSX.Element {
         menuItem("Save as…", props.onSaveAs, { hint: "⌘⇧S" }),
         menuItem("Project details", props.onShowProjectInfo),
         menuSeparator,
-        menuItem("Bounce to WAV…", props.onBounce, { hint: "⌘B" }),
+        menuItem("Export audio…", props.onBounce, { hint: "⌘B" }),
         menuItem("Export stems…", props.onExportStems),
         menuItem("Export MIDI…", props.onExportMidi),
       ])}><UiIcon name="folder" size={16} /></button>

@@ -51,10 +51,11 @@ export function busChipLabel(bus: Bus): string {
   return count > 0 ? `→ ${bus.name} · ${count} fx` : `→ ${bus.name}`;
 }
 
-/** Plain sentences that say what a bus does to a track that feeds it. A duck
- *  end that is a track is said by the track's name. */
-export function busRouteDescription(bus: Bus, ducks: readonly Duck[], tracks: readonly Track[] = []): string {
-  const lines = [`This track plays through ${bus.name}.`];
+/** Plain sentences that say what a bus does to a track that feeds it. A
+ *  track that only sends to the bus keeps its own path and sends a copy. A
+ *  duck end that is a track is said by the track's name. */
+export function busRouteDescription(bus: Bus, ducks: readonly Duck[], tracks: readonly Track[] = [], viaSend = false): string {
+  const lines = [viaSend ? `This track keeps its own path and sends a copy to ${bus.name}.` : `This track plays through ${bus.name}.`];
   const effects = effectList(bus.effects);
   lines.push(effects ? `Effects on ${bus.name}: ${effects}.` : `${bus.name} has no effects.`);
   for (const duck of ducksOn(bus.name, ducks)) {
@@ -133,9 +134,8 @@ export function routeTrackToBus(session: Session, trackId: number, busId: number
   };
 }
 
-/** The session with track `trackId` taken out of every bus input. Its sends
- *  stay. The engine plays a track that sends to a bus only through its
- *  buses, so such a track still does not reach the master by itself. */
+/** The session with track `trackId` taken out of every bus input, so it
+ *  plays straight into the master. Its sends stay: each adds a copy. */
 export function routeTrackToMaster(session: Session, trackId: number): Session {
   if (!(session.buses ?? []).some((bus) => (bus.inputs ?? []).includes(trackId))) return session;
   return {
@@ -146,8 +146,9 @@ export function routeTrackToMaster(session: Session, trackId: number): Session {
   };
 }
 
-/** True when the engine plays `track` straight into the master. A track that
- *  is a bus input or sends to a bus plays only through its buses. */
+/** True when the engine plays `track` straight into the master: no bus has
+ *  it as an input. A send does not change this, because a send adds a copy
+ *  and leaves the track's own path as it is. */
 export function playsStraightToMaster(track: Track, buses: readonly Bus[]): boolean {
-  return busesFedBy(track, buses).length === 0 && (track.sends ?? []).length === 0;
+  return !buses.some((bus) => (bus.inputs ?? []).includes(track.id));
 }

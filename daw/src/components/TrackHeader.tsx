@@ -826,6 +826,7 @@ export default function TrackHeader(props: Props): JSX.Element {
           <Show when={routedBuses()[0]}>
             {(bus) => (
               <BusRouteChip bus={bus()} ducks={props.ducks ?? []} tracks={props.tracks} compact class="max-w-[70%]"
+                viaSend={!(bus().inputs ?? []).includes(props.track.id)}
                 onOpen={() => props.onOpenBusEffects?.(bus().id)} />
             )}
           </Show>
@@ -833,8 +834,8 @@ export default function TrackHeader(props: Props): JSX.Element {
             <button
               type="button"
               class="h-5 shrink-0 rounded px-1 font-mono text-[10px] leading-none text-(--color-bus) bg-(--color-bus-tint) hover:bg-(--color-hover)"
-              aria-label={`Open the effects of another bus that ${props.track.name} plays through`}
-              title={`Also plays through ${routedBuses().slice(1).map((bus) => bus.name).join(", ")}`}
+              aria-label={`Open the effects of another bus that ${props.track.name} feeds`}
+              title={`Also feeds ${routedBuses().slice(1).map((bus) => bus.name).join(", ")}`}
               onClick={(event) => {
                 event.stopPropagation();
                 openContextMenu(event, routedBuses().slice(1).map((bus) =>

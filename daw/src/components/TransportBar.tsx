@@ -9,6 +9,7 @@ import { meterFillFraction, meterIsClipping } from "../inputMeter";
 import { formatBarsAndBeats, formatGainDb } from "../units";
 import Meter, { METER_FILL_CLIPPING, METER_FILL_HORIZONTAL } from "./Meter";
 import MasterOutputPopover from "./MasterOutputPopover";
+import LoudnessReadout from "./LoudnessReadout";
 import TransportOptionsPopover from "./TransportOptionsPopover";
 import UiIcon from "./UiIcon";
 import { enterNumber } from "../choiceDialog";
@@ -705,6 +706,7 @@ export default function TransportBar(props: Props): JSX.Element {
           </button>
         </Show>
         <div class="max-[680px]:hidden"><Meter l={props.level.l} r={props.level.r} width={40} /></div>
+        <div class="max-[820px]:hidden"><LoudnessReadout compact playing={isPlaying()} /></div>
         <MasterOutputPopover
           compact
           volume={props.masterVolume}

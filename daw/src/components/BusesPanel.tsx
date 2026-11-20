@@ -12,6 +12,9 @@ interface Props {
   onChangeBuses: (buses: Bus[]) => void;
   /** Persist the master mix-matrix (per-bus gains summed into the master). */
   onChangeMasterMix: (mix: MasterMixEntry[]) => void;
+  /** Give bus `busId` a new name. The master mix, the sends and the ducks
+   *  that use the old name follow it. */
+  onRenameBus: (busId: number, name: string) => void;
   /** Open the shared EffectRack bound to this bus's FX chain. */
   onEditBusFx: (busId: number) => void;
   /** Persist a track's aux sends (Tier 3.2). Edits flip Send.modified. */
@@ -154,12 +157,13 @@ export default function BusesPanel(props: Props): JSX.Element {
                       value={b.name}
                       title="bus name (referenced by the master mix + ducks)"
                       onChange={(e) => {
-                        const old = b.name;
-                        const next = e.currentTarget.value.trim();
-                        if (!next || next === old) return;
-                        updateBus(b.id, { name: next });
-                        // Keep the master-mix reference pointing at the renamed bus.
-                        props.onChangeMasterMix(masterMix().map((m) => (m.bus === old ? { ...m, bus: next } : m)));
+                        const input = e.currentTarget;
+                        const next = input.value.trim();
+                        if (!next || next === b.name || buses().some((x) => x.name === next)) {
+                          input.value = b.name;
+                          return;
+                        }
+                        props.onRenameBus(b.id, next);
                       }}
                     />
                     <Show when={!b.modified && b.source}>

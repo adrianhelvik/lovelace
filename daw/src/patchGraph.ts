@@ -8,13 +8,15 @@
 // Ducks are dashed cables from the end that triggers them to the end they
 // lower.
 //
-// The rules follow the engine. A track that is a bus input or sends to a bus
-// reaches the master only through its buses. Every bus with something feeding
-// it reaches the master at its master-mix level, 0 dB when it has no entry.
+// The rules follow the engine. A track that is a bus input reaches the master
+// only through that bus. A send adds a copy into a bus and leaves the track's
+// own path as it is. Every bus with something feeding it reaches the master
+// at its master-mix level, 0 dB when it has no entry.
 
 import { busLevelDb, playsStraightToMaster } from "./busRouting";
 import { effectDef } from "./effects";
 import { readSoundExpressionEffects } from "./soundExpressionEffects";
+import { parseChain } from "./synthShape";
 import { trackOfDuckEnd } from "./trackDucks";
 import { soundName } from "./trackNames";
 import type { Bus, EffectSpec, Session, Track } from "./types";
@@ -302,9 +304,10 @@ export function sendLevelDb(gainDb: number | undefined): number {
 // ── Layout ──────────────────────────────────────────────────────────────
 
 export interface Rect { x: number; y: number; width: number; height: number }
+export interface Point { x: number; y: number }
 
 export const PATCH_SIZES: Record<PatchBoxKind, { width: number; height: number }> = {
-  sound: { width: 136, height: 64 },
+  sound: { width: 148, height: 64 },
   "sound-effect": { width: 112, height: 56 },
   effect: { width: 116, height: 56 },
   fader: { width: 196, height: 84 },
@@ -314,12 +317,20 @@ export const PATCH_SIZES: Record<PatchBoxKind, { width: number; height: number }
 };
 
 /** The height of one row, the gap between boxes in a row, and the room
- *  between the faders, the buses and the master for the cables to fan out. */
+ *  between the faders, the buses and the master for the cables to turn. */
 export const ROW_PITCH = 104;
 export const BOX_GAP = 28;
 export const ROUTE_GAP = 132;
 /** The space between a sound's outline and the boxes inside it. */
 export const OUTLINE_PAD = 8;
+/** The lanes in the space after the faders that the duck cables run along,
+ *  as distances from the faders' right edge. Each duck has a lane of its
+ *  own. The cables to each bus run along lanes to the right of them. */
+const DUCK_LANE = 18;
+const DUCK_LANE_STEP = 5;
+const FIRST_BUS_LANE = 48;
+/** How far below a box a duck cable turns, into the gap between rows. */
+const DUCK_DROP = 10;
 
 export interface PatchLayout {
   boxes: Map<string, Rect>;
@@ -328,14 +339,26 @@ export interface PatchLayout {
   soundOutlines: Map<string, Rect>;
   /** The outline around the master row. */
   masterOutline: Rect;
+  /** Each cable as the corners of its path, by cable id. Every part of a
+   *  path is level or upright. */
+  cables: Map<string, Point[]>;
+  /** Where a cable's label or "+" sits, by cable id. */
+  cableLabels: Map<string, Point>;
   width: number;
   height: number;
 }
 
-/** Positions for every box. Tracks run down in track order, signal flows to
- *  the right, the faders line up in one column, the buses stand in a column
- *  to the right of the faders, and the master sits at the far right. Each bus
- *  sits as near as it can to the tracks that feed it. */
+/** Positions for every box and the path of every cable.
+ *
+ *  Tracks run down in track order and signal flows to the right. The faders
+ *  line up in one column. To the right of the faders lies a space where
+ *  cables turn up or down, then the bus column, then a second space with the
+ *  trunk into the master, then the master.
+ *
+ *  A bus sits on the row of one of its own inputs, nearest the tracks that
+ *  feed it. No cable to the master passes that row, and the input's cable
+ *  runs straight into its bus. A bus with no free input row goes below the
+ *  tracks. So the cables from the faders to the master never pass a bus. */
 export function layoutPatchGraph(graph: PatchGraph): PatchLayout {
   const boxes = new Map<string, Rect>();
   const rows = new Map<string, Rect>();
@@ -353,7 +376,7 @@ export function layoutPatchGraph(graph: PatchGraph): PatchLayout {
 
   // Every fader in one column, after the longest chain. The sound's outline
   // takes its pad on both sides of the boxes inside it.
-  let finalFaderX = OUTLINE_PAD;
+  let faderX = OUTLINE_PAD;
   trackRows.forEach((row, index) => {
     const y = index * ROW_PITCH;
     let x = OUTLINE_PAD;
@@ -361,96 +384,131 @@ export function layoutPatchGraph(graph: PatchGraph): PatchLayout {
       x = place(id, x, y) + BOX_GAP;
       if (i === row.soundBoxIds.length - 1) x += OUTLINE_PAD;
     });
-    finalFaderX = Math.max(finalFaderX, x);
+    faderX = Math.max(faderX, x);
     const inner = row.soundBoxIds.map((id) => boxes.get(id)!);
     const left = Math.min(...inner.map((r) => r.x)), right = Math.max(...inner.map((r) => r.x + r.width));
     soundOutlines.set(row.id, { x: left - OUTLINE_PAD, y: y + 8, width: right - left + OUTLINE_PAD * 2, height: ROW_PITCH - 16 });
   });
   trackRows.forEach((row, index) => {
     const y = index * ROW_PITCH;
-    place(row.boxIds[row.boxIds.length - 1]!, finalFaderX, y);
-    rows.set(row.id, { x: 0, y, width: finalFaderX + PATCH_SIZES.fader.width, height: ROW_PITCH });
+    place(row.boxIds[row.boxIds.length - 1]!, faderX, y);
+    rows.set(row.id, { x: 0, y, width: faderX + PATCH_SIZES.fader.width, height: ROW_PITCH });
   });
-
+  const faderRight = faderX + PATCH_SIZES.fader.width;
   const tracksBottom = trackRows.length * ROW_PITCH;
-  const busX = finalFaderX + PATCH_SIZES.fader.width + ROUTE_GAP;
-  // Each bus wants the middle of the rows that feed it.
-  const feederRows = (busBox: string) => graph.cables
+  const busX = faderRight + ROUTE_GAP;
+
+  const taken = new Set<number>();
+  const below = busRows.map((_, i) => tracksBottom + i * ROW_PITCH);
+  const feeders = (busBox: string) => graph.cables
     .filter((c) => c.to === busBox && (c.kind === "route" || c.kind === "send"))
-    .map((c) => rows.get(graph.boxes.get(c.from)!.rowId))
-    .filter((r): r is Rect => r != null);
-  const wanted = busRows.map((row, order) => {
-    const feeders = feederRows(row.boxIds[0]!);
-    const y = feeders.length > 0 ? feeders.reduce((sum, r) => sum + r.y, 0) / feeders.length : tracksBottom + order * ROW_PITCH;
-    return { row, y, order };
-  }).sort((a, b) => a.y - b.y || a.order - b.order);
-  let nextFree = -Infinity;
-  for (const { row, y: want } of wanted) {
-    const y = Math.max(want, nextFree);
-    nextFree = y + ROW_PITCH;
+    .map((c) => ({ y: rows.get(graph.boxes.get(c.from)!.rowId)!.y, input: c.kind === "route" }));
+  const wants = busRows.map((row, order) => {
+    const from = feeders(row.boxIds[0]!);
+    const y = from.length > 0 ? from.reduce((sum, f) => sum + f.y, 0) / from.length : tracksBottom;
+    return { row, y, order, inputRows: from.filter((f) => f.input).map((f) => f.y) };
+  });
+  // A bus with inputs chooses first, among its own inputs' rows.
+  wants.sort((a, b) => Number(b.inputRows.length > 0) - Number(a.inputRows.length > 0) || a.y - b.y || a.order - b.order);
+  for (const want of wants) {
+    const own = want.inputRows.filter((y) => !taken.has(y));
+    const pool = own.length > 0 ? own : below.filter((y) => !taken.has(y));
+    const y = pool.reduce((best, y) => (Math.abs(y - want.y) < Math.abs(best - want.y) ? y : best));
+    taken.add(y);
     let x = busX;
-    for (const id of row.boxIds) x = place(id, x, y) + BOX_GAP;
-    rows.set(row.id, { x: busX, y, width: x - BOX_GAP - busX, height: ROW_PITCH });
+    for (const id of want.row.boxIds) x = place(id, x, y) + BOX_GAP;
+    rows.set(want.row.id, { x: busX, y, width: x - BOX_GAP - busX, height: ROW_PITCH });
   }
 
-  const busRight = Math.max(finalFaderX + PATCH_SIZES.fader.width, ...busRows.map((row) => {
-    const r = rows.get(row.id)!;
-    return r.x + r.width;
-  }));
-  const top = Math.min(0, ...busRows.map((row) => rows.get(row.id)!.y));
+  const busRight = Math.max(faderRight, ...busRows.map((row) => { const r = rows.get(row.id)!; return r.x + r.width; }));
   const bottom = Math.max(tracksBottom, ...busRows.map((row) => rows.get(row.id)!.y + ROW_PITCH));
   const masterX = busRight + ROUTE_GAP;
-  const masterY = Math.max(top, (top + bottom) / 2 - ROW_PITCH / 2);
+  const masterY = Math.max(0, bottom / 2 - ROW_PITCH / 2);
   let x = masterX;
   for (const id of masterRow.boxIds) x = place(id, x, masterY) + BOX_GAP;
   const masterWidth = x - BOX_GAP - masterX;
   rows.set(masterRow.id, { x: masterX, y: masterY, width: masterWidth, height: ROW_PITCH });
   const masterOutline = { x: masterX - OUTLINE_PAD, y: masterY + 4, width: masterWidth + OUTLINE_PAD * 2, height: ROW_PITCH - 8 };
 
+  // Cables. The buses take lanes in the order they stand, top to bottom.
+  const busOrder = [...busRows].sort((a, b) => rows.get(a.id)!.y - rows.get(b.id)!.y);
+  const laneStep = Math.min(16, (ROUTE_GAP - FIRST_BUS_LANE - 20) / Math.max(1, busOrder.length - 1));
+  const busLane = new Map(busOrder.map((row, i) => [row.boxIds[0]!, faderRight + FIRST_BUS_LANE + i * laneStep]));
+  const trunkX = busRight + ROUTE_GAP / 2;
+  const cables = new Map<string, Point[]>();
+  const cableLabels = new Map<string, Point>();
+  const rightMid = (r: Rect): Point => ({ x: r.x + r.width, y: r.y + r.height / 2 });
+  const leftMid = (r: Rect): Point => ({ x: r.x, y: r.y + r.height / 2 });
+  const middle = (a: Point, b: Point): Point => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+  /** Right from `start` to `turnX`, up or down, then right or left to `end`. */
+  const elbow = (start: Point, turnX: number, end: Point): Point[] => Math.abs(start.y - end.y) < 0.5
+    ? [start, end]
+    : [start, { x: turnX, y: start.y }, { x: turnX, y: end.y }, end];
+
+  for (const cable of graph.cables) {
+    const from = boxes.get(cable.from)!, to = boxes.get(cable.to)!;
+    const fromBox = graph.boxes.get(cable.from)!, toBox = graph.boxes.get(cable.to)!;
+    let points: Point[];
+    let label: Point;
+    if (cable.kind === "duck") {
+      // A bus has no sidechain port, so its duck leaves near its left end.
+      const start = { x: fromBox.kind === "fader" ? from.x + from.width * SIDECHAIN_PORT_X : from.x + 20, y: from.y + from.height };
+      const below = start.y + DUCK_DROP;
+      const lane = faderRight + DUCK_LANE + (cable.duckIndex % 5) * DUCK_LANE_STEP;
+      const end = toBox.kind === "fader" ? { x: to.x + to.width, y: to.y + to.height * 0.75 } : { x: to.x, y: to.y + to.height * 0.75 };
+      points = [start, { x: start.x, y: below }, { x: lane, y: below }, { x: lane, y: end.y }, end];
+      // The label sits in the gap between two rows, clear of the ports.
+      const low = Math.min(below, end.y), high = Math.max(below, end.y);
+      const gap = Math.round((low + high) / 2 / ROW_PITCH) * ROW_PITCH;
+      label = { x: lane, y: gap > low + 8 && gap < high - 8 ? gap : (low + high) / 2 };
+    } else if (cable.to === MIX_BOX_ID && fromBox.rowId !== MASTER_ROW_ID) {
+      points = elbow(rightMid(from), trunkX, leftMid(to));
+      label = middle(points[0]!, points[1]!);
+    } else if (toBox.kind === "bus") {
+      const start = rightMid(from), end = leftMid(to);
+      points = elbow(start, busLane.get(cable.to)!, end);
+      if (points.length === 2) label = middle(start, end);
+      else {
+        const toward = Math.sign(end.y - start.y);
+        label = { x: points[1]!.x, y: start.y + toward * Math.min(28, Math.abs(end.y - start.y) / 2) };
+      }
+    } else {
+      points = [rightMid(from), leftMid(to)];
+      label = middle(points[0]!, points[1]!);
+    }
+    cables.set(cable.id, points);
+    cableLabels.set(cable.id, label);
+  }
+
   return {
-    boxes, rows, soundOutlines, masterOutline,
+    boxes, rows, soundOutlines, masterOutline, cables, cableLabels,
     width: masterOutline.x + masterOutline.width + OUTLINE_PAD,
-    height: Math.max(bottom, masterY + ROW_PITCH) - Math.min(0, top),
+    height: Math.max(bottom, masterY + ROW_PITCH),
   };
 }
 
 // ── Cable shapes ────────────────────────────────────────────────────────
 
-export interface Point { x: number; y: number }
-export interface CableShape { start: Point; c1: Point; c2: Point; end: Point }
-
 /** Where a fader's sidechain port sits, as a share of its width from the
  *  left. */
 export const SIDECHAIN_PORT_X = 0.82;
 
-/** A smooth curve for a cable. Signal cables leave a box's right edge and
- *  enter the next box's left edge. A duck cable leaves the bottom of the box
- *  that triggers it and enters the right edge of the box it lowers. */
-export function cableShape(kind: PatchCable["kind"], from: Rect, to: Rect): CableShape {
-  if (kind === "duck") {
-    const start = { x: from.x + from.width * SIDECHAIN_PORT_X, y: from.y + from.height };
-    const end = { x: to.x + to.width, y: to.y + to.height * 0.72 };
-    const reach = Math.max(36, Math.abs(end.y - start.y) / 3);
-    return { start, c1: { x: start.x, y: start.y + reach }, c2: { x: end.x + reach, y: end.y }, end };
+/** An SVG path through a cable's corners, with each corner rounded. */
+export function cablePath(points: readonly Point[], radius = 10): string {
+  if (points.length === 0) return "";
+  const parts = [`M${points[0]!.x},${points[0]!.y}`];
+  for (let i = 1; i < points.length - 1; i++) {
+    const a = points[i - 1]!, p = points[i]!, b = points[i + 1]!;
+    const inLength = Math.hypot(p.x - a.x, p.y - a.y), outLength = Math.hypot(b.x - p.x, b.y - p.y);
+    const r = Math.min(radius, inLength / 2, outLength / 2);
+    if (r <= 0) { parts.push(`L${p.x},${p.y}`); continue; }
+    const before = { x: p.x - ((p.x - a.x) / inLength) * r, y: p.y - ((p.y - a.y) / inLength) * r };
+    const after = { x: p.x + ((b.x - p.x) / outLength) * r, y: p.y + ((b.y - p.y) / outLength) * r };
+    parts.push(`L${before.x},${before.y}`, `Q${p.x},${p.y} ${after.x},${after.y}`);
   }
-  const start = { x: from.x + from.width, y: from.y + from.height / 2 };
-  const end = { x: to.x, y: to.y + to.height / 2 };
-  const bend = Math.max(24, (end.x - start.x) / 2);
-  return { start, c1: { x: start.x + bend, y: start.y }, c2: { x: end.x - bend, y: end.y }, end };
-}
-
-export function cablePath(shape: CableShape): string {
-  const { start, c1, c2, end } = shape;
-  return `M${start.x},${start.y} C${c1.x},${c1.y} ${c2.x},${c2.y} ${end.x},${end.y}`;
-}
-
-/** The point halfway along a cable. */
-export function cableMidpoint(shape: CableShape): Point {
-  const { start, c1, c2, end } = shape;
-  return {
-    x: (start.x + 3 * c1.x + 3 * c2.x + end.x) / 8,
-    y: (start.y + 3 * c1.y + 3 * c2.y + end.y) / 8,
-  };
+  const last = points[points.length - 1]!;
+  parts.push(`L${last.x},${last.y}`);
+  return parts.join(" ");
 }
 
 // ── Words for a box ─────────────────────────────────────────────────────
@@ -480,15 +538,46 @@ export function formatEffectParam(kind: string, index: number, value: number): s
   }
 }
 
-/** The one or two settings that say most about an effect. */
-export function effectSummary(effect: EffectSpec): string {
+/** The one or two settings that say most about an effect, one per entry. */
+export function effectSummaryParts(effect: EffectSpec): string[] {
   const picks = TELLING_PARAMS[effect.kind] ?? [0, 1];
   return picks
     .filter((index) => index < effect.params.length)
     .map((index) => (effect.param_automation?.[index]?.length ?? 0) >= 2
       ? `${effectDef(effect.kind)?.params[index]?.name ?? "value"} auto`
-      : formatEffectParam(effect.kind, index, effect.params[index]!))
-    .join(" · ");
+      : formatEffectParam(effect.kind, index, effect.params[index]!));
+}
+
+/** The one or two settings that say most about an effect, on one line. */
+export function effectSummary(effect: EffectSpec): string {
+  return effectSummaryParts(effect).join(" · ");
+}
+
+/** Plain words for the stages of a synth expression that are not effects
+ *  the catalog knows. */
+const STAGE_WORDS: Record<string, string> = {
+  saw: "saw", sine: "sine", square: "square", triangle: "triangle", tri: "triangle", supersaw: "supersaw",
+  noise: "noise", pluck: "pluck", fm: "FM", morph: "wavetable", wavetable: "wavetable", file: "sample", sample: "sample",
+  kick: "kick drum", snare: "snare drum", hat: "hi-hat", clap: "clap", tom: "tom", glottal: "voice",
+  adsr: "envelope", env: "envelope", stretch: "time stretch", pitch: "pitch shift", lfo: "LFO",
+};
+
+/** The source and the main stages of a sound in plain words, such as
+ *  "supersaw → low-pass → envelope". Undefined when the expression cannot
+ *  be read. The sound's own effects after its envelope are left out, since
+ *  they have boxes of their own. */
+export function soundStages(expression: string | undefined, max = 4): string | undefined {
+  if (!expression) return undefined;
+  const { sourceExpression } = readSoundExpressionEffects(expression);
+  const calls = parseChain(sourceExpression);
+  if (calls.length === 0) return undefined;
+  const words = calls.map((call) => {
+    const known = STAGE_WORDS[call.fn];
+    if (known) return known;
+    const label = effectDef(call.fn)?.label;
+    return label ? label.replace(/ filter$/, "").toLowerCase() : call.fn;
+  }).filter((word, i, all) => i === 0 || word !== all[i - 1]);
+  return words.length > max ? `${words.slice(0, max).join(" → ")} …` : words.join(" → ");
 }
 
 /** A short name for an effect box: the catalog label without "filter". */

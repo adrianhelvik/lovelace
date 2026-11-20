@@ -86,7 +86,7 @@ describe("track header bus chip", () => {
     const verb: Bus = { id: 4, name: "verb", inputs: [], effects: [] };
     renderHeader({ id: 3, name: "Pad", instrument: "saw()", clips: [], sends: [{ bus: "verb" }] },
       { buses: [padBus, verb], ducks: [], onOpenBusEffects: open });
-    fireEvent.click(screen.getByRole("button", { name: "Open the effects of another bus that Pad plays through" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open the effects of another bus that Pad feeds" }));
     const item = contextMenu()!.items.find((entry) => entry.type === "item" && entry.label === "verb effects…");
     expect(item?.type).toBe("item");
     if (item?.type === "item") item.onSelect();

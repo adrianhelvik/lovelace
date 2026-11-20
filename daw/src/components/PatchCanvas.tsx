@@ -12,15 +12,14 @@ import {
   SIDECHAIN_PORT_X,
   buildPatchGraph,
   busBoxId,
-  cableMidpoint,
   cablePath,
-  cableShape,
   effectBoxId,
   effectShortLabel,
-  effectSummary,
+  effectSummaryParts,
   faderBoxId,
   layoutPatchGraph,
   ownerEffects,
+  soundStages,
   type EffectOwner,
   type EffectSlot,
   type PatchBox,
@@ -364,7 +363,7 @@ export default function PatchCanvas(props: PatchCanvasProps): JSX.Element {
       ...buses.map((bus) => menuItem(bus.name, () => props.onEdit((s) => routeTrackToBus(s, trackId, bus.id)),
         (bus.inputs ?? []).includes(trackId) ? { disabled: true, hint: "Already" } : undefined)),
       menuItem("Master", () => props.onEdit((s) => routeTrackToMaster(s, trackId)),
-        buses.some((bus) => (bus.inputs ?? []).includes(trackId)) ? undefined : { disabled: true, hint: (t.sends ?? []).length > 0 ? "Only through sends" : "Already" }),
+        buses.some((bus) => (bus.inputs ?? []).includes(trackId)) ? undefined : { disabled: true, hint: "Already" }),
       menuSeparator,
       menuItem("New bus", () => props.onEdit((s) => {
         const next = addBus(s);
@@ -439,7 +438,7 @@ export default function PatchCanvas(props: PatchCanvasProps): JSX.Element {
   }
 
   // ── Cables ────────────────────────────────────────────────────────────
-  const shapeOf = (c: PatchCable) => cableShape(c.kind, layout().boxes.get(c.from)!, layout().boxes.get(c.to)!);
+  const pointsOf = (c: PatchCable) => layout().cables.get(c.id) ?? [];
   const cableColor = (c: PatchCable) => {
     if (c.kind === "duck") return "var(--color-warning)";
     if (c.kind === "send") return "var(--color-bus)";
@@ -532,7 +531,7 @@ export default function PatchCanvas(props: PatchCanvasProps): JSX.Element {
                 return (
                   <Show when={c()}>
                     {(cable) => {
-                      const d = () => cablePath(shapeOf(cable()));
+                      const d = () => cablePath(pointsOf(cable()));
                       const dimmed = () => {
                         const g = drag();
                         if (!g) return false;
@@ -602,6 +601,11 @@ export default function PatchCanvas(props: PatchCanvasProps): JSX.Element {
                               <span class="w-full truncate text-xs font-semibold text-(--color-text)">
                                 {sound().sounds.length === 1 ? sound().sounds[0]!.name : `${sound().sounds.length} sounds`}
                               </span>
+                              <Show when={sound().sounds.length === 1 && soundStages(sound().sounds[0]!.expression)}>
+                                {(stages) => (
+                                  <span class="w-full truncate text-[10px] text-(--color-text-dim)" title={stages()}>{stages()}</span>
+                                )}
+                              </Show>
                               <Show when={sound().sounds.length > 1}>
                                 <span class="w-full truncate text-[10px] text-(--color-text-dim)" title={`${sound().sounds.map((s) => s.name).join(", ")}. Each phrase plays its own sound, with its own effects.`}>
                                   {sound().sounds.map((s) => s.name).join(", ")}
@@ -620,7 +624,7 @@ export default function PatchCanvas(props: PatchCanvasProps): JSX.Element {
                               onClick={() => props.onOpenSound(fx().trackId)}
                             >
                               <span class="w-full truncate text-[11px] font-medium text-(--color-text)">{effectShortLabel(fx().effect.kind)}</span>
-                              <span class="w-full truncate font-mono text-[10px] text-(--color-text-dim)">{effectSummary(fx().effect)}</span>
+                              <For each={effectSummaryParts(fx().effect)}>{(part) => <span class="w-full truncate font-mono text-[10px] leading-tight text-(--color-text-dim)">{part}</span>}</For>
                             </button>
                           )}
                         </Match>
@@ -645,7 +649,7 @@ export default function PatchCanvas(props: PatchCanvasProps): JSX.Element {
                                   onClick={(event) => openEffect(event, fx())}
                                 >
                                   <span class="w-full truncate text-[11px] font-medium text-(--color-text)" classList={{ "line-through": bypassed() }}>{effectShortLabel(fx().effect.kind)}</span>
-                                  <span class="w-full truncate font-mono text-[10px] text-(--color-text-dim)">{effectSummary(fx().effect)}</span>
+                                  <For each={effectSummaryParts(fx().effect)}>{(part) => <span class="w-full truncate font-mono text-[10px] leading-tight text-(--color-text-dim)">{part}</span>}</For>
                                 </button>
                                 <button
                                   class="absolute right-1.5 top-1.5 h-3 w-3 rounded-full border"
@@ -671,7 +675,6 @@ export default function PatchCanvas(props: PatchCanvasProps): JSX.Element {
                             onRouteClick={(event) => routeMenu(event, fader().trackId)}
                             onDuckPointerDown={(event) => startPortDrag(event, "duck", fader().trackId)}
                             onDuckClick={(event) => duckMenu(event, fader().trackId)}
-                            straightToMasterBlocked={(trackById(fader().trackId)?.sends ?? []).length > 0 && !(props.session.buses ?? []).some((b) => (b.inputs ?? []).includes(fader().trackId))}
                           />}
                         </Match>
                         <Match when={box().kind === "bus" && (box() as Extract<PatchBox, { kind: "bus" }>)}>
@@ -738,16 +741,16 @@ export default function PatchCanvas(props: PatchCanvasProps): JSX.Element {
             {(id) => (
               <Show when={cableById(id)}>
                 {(cable) => {
-                  const mid = () => cableMidpoint(shapeOf(cable()));
+                  const mid = () => layout().cableLabels.get(cable().id) ?? { x: 0, y: 0 };
                   const c = cable();
                   if (c.kind === "send") {
                     const t = () => trackById(c.trackId);
                     const busName = () => props.session.tracks.find((x) => x.id === c.trackId)?.sends?.[c.sendIndex]?.bus ?? "";
                     return (
-                      <button class="absolute -translate-x-1/2 -translate-y-1/2 rounded-full border border-(--color-bus) bg-(--color-bg) px-1.5 py-px font-mono text-[10px] text-(--color-bus) hover:bg-(--color-bus-tint)"
+                      <button class="absolute -translate-x-1/2 -translate-y-1/2 whitespace-nowrap rounded-full border border-(--color-bus) bg-(--color-bg) px-1.5 py-px font-mono text-[10px] text-(--color-bus) hover:bg-(--color-bus-tint)"
                         style={{ left: `${mid().x}px`, top: `${mid().y}px` }}
                         aria-label={`Send from ${t()?.name ?? ""} to ${busName()}, ${formatDb((cable() as typeof c).levelDb)}. Change or remove it.`}
-                        title={`${t()?.name ?? ""} sends to ${busName()}. A track with a send reaches the master only through its buses.`}
+                        title={`${t()?.name ?? ""} keeps its own path and sends a copy to ${busName()}.`}
                         onPointerDown={(event) => event.stopPropagation()}
                         onClick={(event) => setPopover({ kind: "send", trackId: c.trackId, sendIndex: c.sendIndex, at: anchorBelow(event.currentTarget, 220) })}>
                         send {formatDb((cable() as typeof c).levelDb)}
@@ -757,7 +760,7 @@ export default function PatchCanvas(props: PatchCanvasProps): JSX.Element {
                   if (c.kind === "duck") {
                     const duck = () => props.session.ducks?.[c.duckIndex];
                     return (
-                      <button class="absolute -translate-x-1/2 -translate-y-1/2 flex items-center gap-0.5 rounded-full border border-(--color-warning)/60 bg-(--color-bg) px-1.5 py-px font-mono text-[10px] text-(--color-warning) hover:bg-(--color-hover)"
+                      <button class="absolute -translate-x-1/2 -translate-y-1/2 flex items-center gap-0.5 whitespace-nowrap rounded-full border border-(--color-warning)/60 bg-(--color-bg) px-1.5 py-px font-mono text-[10px] text-(--color-warning) hover:bg-(--color-hover)"
                         style={{ left: `${mid().x}px`, top: `${mid().y}px` }}
                         aria-label={`Duck: ${boxName(c.from)} lowers ${boxName(c.to)} by ${formatDb((cable() as typeof c).amountDb)}. Change or remove it.`}
                         title={`While ${boxName(c.from)} plays, ${boxName(c.to)} gets ${formatDb((cable() as typeof c).amountDb)} quieter.`}
@@ -937,7 +940,6 @@ function FaderBox(p: {
   onRouteClick: (event: MouseEvent) => void;
   onDuckPointerDown: (event: PointerEvent) => void;
   onDuckClick: (event: MouseEvent) => void;
-  straightToMasterBlocked: boolean;
 }): JSX.Element {
   const volumeAutomated = () => (p.track.automation?.volume?.length ?? 0) >= 2;
   const panAutomated = () => (p.track.automation?.pan?.length ?? 0) >= 2;
@@ -981,7 +983,7 @@ function FaderBox(p: {
         class="absolute -right-2 top-1/2 h-4 w-4 -translate-y-1/2 cursor-crosshair rounded-full border-2 bg-(--color-bg) hover:scale-125"
         style={{ "border-color": p.color }}
         aria-label={`Route ${p.track.name}: drag to a bus or the master, or click to choose`}
-        title={p.straightToMasterBlocked ? "Drag to a bus or the master. This track has a send, and the engine plays a track with a send only through its buses." : "Drag to a bus or the master"}
+        title="Drag to a bus or the master"
         onPointerDown={p.onRoutePointerDown}
         onClick={p.onRouteClick}
       />

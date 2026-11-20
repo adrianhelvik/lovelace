@@ -4,6 +4,7 @@ import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialo
 
 import type { AutoPoint, EffectSpec, Note, ProjectDocument, Session } from "./types";
 import type { AudioPeaks } from "./types";
+import { fileExtension, fileFilter, type ExportFormat, type ExportOptions, type ExportReport, type LoudnessReport } from "./exportSettings";
 
 let cachedExtension: string | null = null;
 
@@ -267,6 +268,53 @@ export async function bounceToWav(
   const [startBeat, endBeat] = range ?? [0, 0];
   await invoke("bounce_session", { session, path, startBeat, endBeat });
   return { path };
+}
+
+/** Ask where to write the mix, with the extension and file type of `format`.
+ *  Resolves null when the dialog is cancelled. */
+export async function pickExportPath(name: string, format: ExportFormat): Promise<string | null> {
+  return await saveDialog({
+    defaultPath: suggestedFileName(name, fileExtension(format)),
+    filters: [fileFilter(format)],
+  });
+}
+
+/** Ask for the folder the stems go to. Resolves null when cancelled. */
+export async function pickStemsFolder(): Promise<string | null> {
+  const dir = await openDialog({ directory: true, title: "Choose a folder for the stems" });
+  return !dir || Array.isArray(dir) ? null : dir;
+}
+
+/** Write the mix to `path`. `range` is `[startBeat, endBeat]`, or null for
+ *  the whole song. */
+export async function exportMix(
+  session: Session,
+  path: string,
+  range: [number, number] | null,
+  options: ExportOptions,
+): Promise<ExportReport> {
+  const [startBeat, endBeat] = range ?? [0, 0];
+  return await invoke<ExportReport>("bounce_session", { session, path, startBeat, endBeat, options });
+}
+
+/** Write one file per track to `dir`, always the whole song. */
+export async function exportStemsWithOptions(
+  session: Session,
+  dir: string,
+  options: ExportOptions,
+): Promise<ExportReport[]> {
+  return await invoke<ExportReport[]>("export_stems_report", { session, dir, options });
+}
+
+/** Measure the mix as an export would write it, over `range` or the whole
+ *  song. */
+export async function measureLoudness(
+  session: Session,
+  range: [number, number] | null,
+): Promise<LoudnessReport> {
+  return await invoke<LoudnessReport>("measure_session_loudness", range
+    ? { session, startBeat: range[0], endBeat: range[1] }
+    : { session });
 }
 
 /** The file types the load dialogs for samples and audio clips offer. */
