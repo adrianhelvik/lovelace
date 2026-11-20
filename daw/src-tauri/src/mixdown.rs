@@ -359,7 +359,15 @@ impl MixPlan {
     }
 }
 
-/// Render the whole mix offline. `solo_track` renders one track through the
+/// The longest tail an offline render adds after the song's end.
+const TAIL_MAX_FRAMES: u64 = 10 * SAMPLE_RATE as u64;
+/// The tail ends once the mix has stayed below [`TAIL_QUIET_LEVEL`] this long.
+const TAIL_QUIET_FRAMES: u64 = SAMPLE_RATE as u64 / 10;
+/// −72 dBFS. The engine's own full-song render uses the same level.
+const TAIL_QUIET_LEVEL: f32 = 2.511_886_4e-4;
+
+/// Render the whole mix offline. The render runs past the song's end until
+/// releases and effect tails have faded. `solo_track` renders one track through the
 /// mixer with every other strip silent, ignoring that track's own mute.
 pub fn render_mix(session: &Session, base: &std::path::Path, solo_track: Option<u32>) -> Result<Vec<f32>, String> {
     let plan = MixPlan::of(session)?;
@@ -406,6 +414,24 @@ pub fn render_mix(session: &Session, base: &std::path::Path, solo_track: Option<
         out.extend_from_slice(&block[..take]);
         at += frames as u64;
     }
+
+    // The song has ended. Releases and effect tails may still sound, so the
+    // render goes on until the mix has been quiet for a moment.
+    let mut tail = 0u64;
+    let mut quiet = 0u64;
+    while tail < TAIL_MAX_FRAMES && quiet < TAIL_QUIET_FRAMES {
+        for (stem, buf) in stems.iter_mut().zip(stem_blocks.iter_mut()) {
+            match stem {
+                Some(s) => s.engine.process(buf),
+                None => buf.fill(0.0),
+            }
+        }
+        mixer.process(&stem_blocks, &mut block);
+        out.extend_from_slice(&block);
+        let audible = block.iter().any(|v| v.abs() >= TAIL_QUIET_LEVEL);
+        quiet = if audible { 0 } else { quiet + frames as u64 };
+        tail += frames as u64;
+    }
     Ok(out)
 }
 
@@ -431,6 +457,32 @@ pub(crate) mod tests {
         let mut s = crate::project::blank_session();
         s.tracks = tracks;
         s
+    }
+
+    fn seconds(samples: &[f32]) -> f64 {
+        samples.len() as f64 / 2.0 / super::SAMPLE_RATE as f64
+    }
+
+    #[test]
+    fn a_reverb_tail_rings_out_after_the_song_ends() {
+        let mut wet = track(1, "sine(@pitch) -> adsr(0.01, 0.1, 0.8, 0.1)", one_note(0.8));
+        wet.effects = vec![serde_json::from_value(serde_json::json!({ "kind": "reverb", "params": [0.8, 0.2, 0.5] })).unwrap()];
+        let song = session(vec![wet]);
+        let song_end = crate::estimate_duration_seconds(&song);
+        let samples = super::render_mix(&song, &crate::plugins::plugins_dir(), None).expect("render");
+
+        assert!(seconds(&samples) > song_end + 1.0, "the tail was cut at {:.2} s", seconds(&samples));
+        let last_tenth = &samples[samples.len() - super::SAMPLE_RATE as usize / 10 * 2..];
+        assert!(last_tenth.iter().all(|v| v.abs() < super::TAIL_QUIET_LEVEL), "the render ends while the tail still sounds");
+    }
+
+    #[test]
+    fn a_dry_song_ends_soon_after_its_last_note() {
+        let dry = track(1, "sine(@pitch) -> adsr(0.01, 0.1, 0.8, 0.1)", one_note(0.8));
+        let song = session(vec![dry]);
+        let song_end = crate::estimate_duration_seconds(&song);
+        let samples = super::render_mix(&song, &crate::plugins::plugins_dir(), None).expect("render");
+        assert!(seconds(&samples) < song_end + 1.0, "a dry song rendered {:.2} s", seconds(&samples));
     }
 
     /// Bounce through the `bounce_session` command and read the WAV back.
