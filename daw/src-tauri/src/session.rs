@@ -1370,6 +1370,18 @@ struct ResolvedPhraseLane {
     bus_name: String,
 }
 
+/// The silent sound an empty audio track carries, so the track is a valid
+/// part of the program before a recording lands on it.
+pub const SILENT_SOUND: &str = "sine(@pitch) -> amp(0)";
+
+/// A track's sound as it is written into the program. Projects saved by
+/// earlier versions spell the silent sound with `volume(0)`, which is not a
+/// stage of a signal chain, so that spelling is written as [`SILENT_SOUND`].
+fn sound_expression(instrument: &str) -> &str {
+    let spelled_with_volume = instrument.split_whitespace().eq(["sine(@pitch)", "->", "volume(0)"]);
+    if spelled_with_volume { SILENT_SOUND } else { instrument }
+}
+
 impl Session {
     pub fn to_lace(&self) -> Result<String, EmitError> {
         self.emit(false)
@@ -2569,7 +2581,7 @@ impl Session {
             if is_pure_audio(t) {
                 continue;
             }
-            buf.push_str(&format!("synth {} {{\n  out = {}\n}}\n\n", synth_ident, t.instrument));
+            buf.push_str(&format!("synth {} {{\n  out = {}\n}}\n\n", synth_ident, sound_expression(&t.instrument)));
         }
 
         // Audio-clip sources: one `sample <id> = <expr>` per distinct source
@@ -3204,7 +3216,7 @@ impl Session {
             if graph_synth_names.contains(synth_ident.as_str()) {
                 continue;
             }
-            buf.push_str(&format!("synth {} {{\n  out = {}\n}}\n\n", synth_ident, t.instrument));
+            buf.push_str(&format!("synth {} {{\n  out = {}\n}}\n\n", synth_ident, sound_expression(&t.instrument)));
         }
         self.emit_model_graph_synths(&mut buf);
         // Audio-clip sources: one `sample <id> = <expr>` per distinct source
@@ -8830,11 +8842,25 @@ mod tests {
     }
 
     #[test]
+    fn an_audio_track_saved_with_the_volume_spelling_still_renders_silence() {
+        let mut session = three_note_session();
+        session.tracks.truncate(1);
+        session.tracks[0].name = "Audio 1".into();
+        session.tracks[0].instrument = "sine(@pitch) -> volume(0)".into();
+        session.tracks[0].clips.clear();
+
+        let lace = session.to_lace().expect("the track emits");
+        let cfg = RenderConfig { sample_rate: 44_100.0, duration_seconds: 1.0, channels: 2, rng_seed: Some(23) };
+        let output = render_to_samples(&lace, &cfg).expect("a project from an earlier version renders");
+        assert!(output.iter().all(|sample| sample.abs() < 1e-8), "the empty audio track is silent");
+    }
+
+    #[test]
     fn empty_audio_capture_destination_emits_valid_silence() {
         let mut session = three_note_session();
         session.tracks.truncate(1);
         session.tracks[0].name = "Audio 1".into();
-        session.tracks[0].instrument = "sine(@pitch) -> amp(0)".into();
+        session.tracks[0].instrument = SILENT_SOUND.into();
         session.tracks[0].clips.clear();
 
         let lace = session.to_lace().expect("empty capture track must emit");
