@@ -114,13 +114,19 @@ export default function Meter(props: Props): JSX.Element {
 /** A thin vertical meter that sits beside a fader / inside a track header. The
  *  fill height tracks the peak (sqrt-scaled for a touch more low-level
  *  resolution); near clipping it goes solid red. */
-export function MeterBarV(props: { level: number; class?: string }): JSX.Element {
+export function MeterBarV(props: { level: number; class?: string; /** Names the meter for screen readers. */ label?: string }): JSX.Element {
   const pos = () => Math.min(1, Math.sqrt(Math.max(0, props.level)));
   const danger = () => props.level > 0.98;
   return (
     <div
       class={`relative w-1.5 h-full rounded-full overflow-hidden bg-(--color-meter-track) shrink-0 ${props.class ?? ""}`}
       title={`Peak ${formatGainDb(props.level)}`}
+      role={props.label ? "meter" : undefined}
+      aria-label={props.label}
+      aria-valuemin={props.label ? METER_FLOOR_DB : undefined}
+      aria-valuemax={props.label ? 0 : undefined}
+      aria-valuenow={props.label ? Math.max(METER_FLOOR_DB, Math.min(0, gainToDb(props.level))) : undefined}
+      aria-valuetext={props.label ? formatGainDb(props.level) : undefined}
     >
       <div
         class="absolute left-0 right-0 bottom-0 rounded-full pointer-events-none"

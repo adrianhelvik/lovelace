@@ -710,6 +710,12 @@ struct Shared {
     strip_levels: Mutex<Vec<[f32; 2]>>,
     /// Track id of each mixer strip, in strip order.
     strip_ids: Mutex<Vec<u32>>,
+    /// Held peak of each bus of the playing mixer. Written by the callback
+    /// when the lock is free, read by the position thread.
+    bus_levels: Mutex<HeldBusLevels>,
+    /// The number of the mixer last prepared and the bus id of each of its
+    /// buses. Set by the control thread when a song loads.
+    bus_ids: Mutex<(u64, Vec<Option<u32>>)>,
     /// Where the gain-reduction readings of the loaded song come from. Set
     /// when a song loads, read by the position thread. The audio callback
     /// never touches it.
@@ -744,6 +750,8 @@ impl Default for Shared {
             song_loaded: AtomicBool::new(false),
             strip_levels: Mutex::new(Vec::new()),
             strip_ids: Mutex::new(Vec::new()),
+            bus_levels: Mutex::new(HeldBusLevels::default()),
+            bus_ids: Mutex::new((0, Vec::new())),
             gain: Mutex::new(None),
             last_serial: AtomicU64::new(0),
             last_silence: AtomicU64::new(0),
@@ -786,6 +794,52 @@ pub struct TrackLevel {
     pub track_id: u32,
     pub l: f32,
     pub r: f32,
+}
+
+/// One stereo level per bus, after its effects and its level in the master
+/// mix, emitted with the track levels while playing.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct BusLevel {
+    pub bus_id: u32,
+    pub l: f32,
+    pub r: f32,
+}
+
+/// The held peak of each bus of one mixer, in the order of its bus names.
+#[derive(Debug, Default)]
+struct HeldBusLevels {
+    mixer_number: u64,
+    levels: Vec<[f32; 2]>,
+}
+
+impl HeldBusLevels {
+    /// Fall by `LEVEL_DECAY` and rise to the peaks of the newest block. The
+    /// readings of another mixer are dropped, because its buses differ. It
+    /// allocates only when there are more buses than the control thread
+    /// reserved room for.
+    fn hold(&mut self, mixer_number: u64, peaks: &[[f32; 2]]) {
+        if mixer_number != self.mixer_number {
+            self.mixer_number = mixer_number;
+            self.levels.clear();
+        }
+        self.levels.resize(peaks.len(), [0.0; 2]);
+        for (h, p) in self.levels.iter_mut().zip(peaks) {
+            h[0] = (h[0] * LEVEL_DECAY).max(p[0]).min(2.0);
+            h[1] = (h[1] * LEVEL_DECAY).max(p[1]).min(2.0);
+        }
+    }
+
+    /// The levels by bus id. Empty while the callback still plays a mixer
+    /// older than `ids`.
+    fn by_id(&self, (mixer_number, ids): (u64, &[Option<u32>])) -> Vec<BusLevel> {
+        if mixer_number != self.mixer_number {
+            return Vec::new();
+        }
+        ids.iter()
+            .zip(&self.levels)
+            .filter_map(|(id, l)| id.map(|bus_id| BusLevel { bus_id, l: l[0], r: l[1] }))
+            .collect()
+    }
 }
 
 /// The control thread's queue, and the numbers of the transport commands.
@@ -898,6 +952,15 @@ impl AudioEngine {
             on_error,
         )?;
         let strip_ids = cache.strip_ids().to_vec();
+        let (mixer_number, bus_ids) = cache.bus_ids();
+        if let Ok(mut held) = self.shared.bus_levels.lock() {
+            // Room for every bus, so the callback never grows the list.
+            let more = bus_ids.len().saturating_sub(held.levels.len());
+            held.levels.reserve(more);
+        }
+        if let Ok(mut ids) = self.shared.bus_ids.lock() {
+            *ids = (mixer_number, bus_ids.to_vec());
+        }
         if let Ok(mut gain) = self.shared.gain.lock() {
             *gain = Some(cache.gain());
         }
@@ -1301,6 +1364,10 @@ impl SongPlayback {
                 h[1] = (h[1] * LEVEL_DECAY).max(p[1]).min(2.0);
             }
         }
+        let (mixer_number, peaks) = self.player.bus_peaks();
+        if let Ok(mut held) = shared.bus_levels.try_lock() {
+            held.hold(mixer_number, peaks);
+        }
     }
 }
 
@@ -1466,6 +1533,11 @@ fn position_loop(shared: Arc<Shared>, app: AppHandle) {
                     .map(|(&track_id, l)| TrackLevel { track_id, l: l[0], r: l[1] })
                     .collect();
                 let _ = app.emit("transport://track-levels", tracks);
+                let buses = {
+                    let ids = shared.bus_ids.lock().map(|ids| ids.clone()).unwrap_or_default();
+                    shared.bus_levels.lock().map(|held| held.by_id((ids.0, &ids.1))).unwrap_or_default()
+                };
+                let _ = app.emit("transport://bus-levels", buses);
                 let gain = shared.gain.lock().ok().and_then(|g| g.clone());
                 if let Some(gain) = gain {
                     let frame = (pos / CHANNELS as usize) as u64;
@@ -1882,6 +1954,26 @@ mod tests {
         audio_callback(&s, &mut out);
         assert_eq!(out, [0.0, 1.0, 2.0, 3.0, 0.0, 0.0]);
         assert_eq!(s.state.load(Ordering::Acquire), STATE_STOPPED);
+    }
+
+    #[test]
+    fn bus_levels_fall_slowly_and_carry_the_bus_ids_of_their_mixer() {
+        let mut held = HeldBusLevels::default();
+        held.hold(1, &[[0.5, 0.4], [0.0, 0.0]]);
+        held.hold(1, &[[0.0, 0.0], [0.2, 0.3]]);
+        let ids = [Some(10), Some(11)];
+        assert_eq!(
+            held.by_id((1, &ids)),
+            vec![
+                BusLevel { bus_id: 10, l: 0.5 * LEVEL_DECAY, r: 0.4 * LEVEL_DECAY },
+                BusLevel { bus_id: 11, l: 0.2, r: 0.3 },
+            ]
+        );
+        assert_eq!(held.by_id((2, &ids)), vec![], "the ids of a newer mixer do not label the old readings");
+
+        held.hold(2, &[[0.1, 0.1]]);
+        assert_eq!(held.by_id((2, &[None])), vec![], "a bus the session does not have is left out");
+        assert_eq!(held.by_id((2, &[Some(12)])), vec![BusLevel { bus_id: 12, l: 0.1, r: 0.1 }], "a new mixer starts from its own readings");
     }
 
     fn play(serial: u64, only_if_playing: bool) -> Cmd {

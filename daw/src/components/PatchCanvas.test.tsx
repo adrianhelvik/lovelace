@@ -45,7 +45,7 @@ function demo(): Session {
   };
 }
 
-function mount(initial: Session) {
+function mount(initial: Session, busLevel?: (busId: number) => number) {
   const history = createSessionHistory(initial);
   const openSound = vi.fn();
   const close = vi.fn();
@@ -53,6 +53,7 @@ function mount(initial: Session) {
     <PatchCanvas
       session={history.session()!}
       trackColor={() => "#88aaff"}
+      busLevel={busLevel}
       onEdit={(update, options) => {
         if (!options?.live) history.beginTransaction();
         history.setSession((cur) => (cur ? update(cur) : cur));
@@ -109,6 +110,12 @@ describe("PatchCanvas shows the demo song", () => {
     expect(cables).not.toContain(`${faderBoxId(1)}->${MIX_BOX_ID}`);
     expect(cables).toContain(`${faderBoxId(4)}->${MIX_BOX_ID}`);
     expect(cables).toContain("duck0");
+  });
+
+  it("draws each bus's playback level on its node", () => {
+    mount(demo(), (busId) => (busId === 2 ? 0.25 : 0));
+    expect(screen.getByRole("meter", { name: "pad_bus playback level" }).getAttribute("aria-valuetext")).toBe("−12.0 dB");
+    expect(screen.getByRole("meter", { name: "kick_bus playback level" }).getAttribute("aria-valuenow")).toBe("-60");
   });
 
   it("labels the duck cable with what it does", () => {

@@ -1,5 +1,6 @@
 mod analysis;
 mod audio;
+mod browser_demo;
 mod cli;
 mod export;
 mod lace_import;

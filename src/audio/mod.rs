@@ -1020,8 +1020,7 @@ impl AudioEngine {
         // Collect bus outputs from the signal graph and add them to the track
         // mix. Tracks routed to buses via wire_track_to_bus were skipped above;
         // their audio flowed through the bus summing nodes inside graph.process().
-        // Each bus has a left and a right output node: its effect chain's two
-        // lane taps, a duck, or its two sums when it has no effects.
+        // Each bus has a left and a right output node, see `BusNode::outputs`.
         {
             let levels = self.graph.master_levels();
             for (name, bus_node) in self.graph.bus_entries() {
@@ -1030,8 +1029,7 @@ impl AudioEngine {
                 if self.graph.bus_is_exclusive_input(name) || bus_node.inputs.is_empty() {
                     continue;
                 }
-                let l_output_id = bus_node.effect_chain.unwrap_or(bus_node.summing_node);
-                let r_output_id = bus_node.effect_chain_r.unwrap_or(bus_node.summing_node_r);
+                let (l_output_id, r_output_id) = bus_node.outputs();
                 let level_db = levels.get(name).copied().unwrap_or(0.0);
                 let master_gain = Self::db_to_linear(level_db) as f32;
                 for (node_id, right) in [(l_output_id, false), (r_output_id, true)] {

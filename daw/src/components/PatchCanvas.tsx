@@ -78,6 +78,9 @@ export interface PatchCanvasProps {
   trackColor: (index: number) => string;
   /** A track's playback peak after its fader, linear. 0 while stopped. */
   trackLevel?: (trackId: number) => number;
+  /** A bus's playback peak after its effects and its level in the master
+   *  mix, linear. 0 while stopped. */
+  busLevel?: (busId: number) => number;
   /** Apply an edit. Each call is its own undo step, unless `live` is set:
    *  then it joins the step of the gesture in progress. */
   onEdit: (update: (session: Session) => Session, options?: { live?: boolean }) => void;
@@ -812,9 +815,10 @@ export default function PatchCanvas(props: PatchCanvasProps): JSX.Element {
                         <Match when={box().kind === "bus" && (box() as Extract<PatchBox, { kind: "bus" }>)}>
                           {(bus) => (
                             <div role="group" aria-label={`Bus ${bus().name}`}
-                              class="flex h-full w-full flex-col justify-center gap-1 rounded-lg border bg-(--color-bus-tint) px-2.5 transition-shadow"
+                              class="flex h-full w-full gap-2 rounded-lg border bg-(--color-bus-tint) py-1.5 pl-2.5 pr-3 transition-shadow"
                               classList={{ "ring-2 ring-(--color-bus)": state() === "valid" && (drag() as { target?: unknown })?.target === id }}
                               style={{ "border-color": "var(--color-bus)", "box-shadow": state() === "valid" ? "0 0 0 1px var(--color-bus), 0 0 12px color-mix(in srgb, var(--color-bus) 50%, transparent)" : undefined }}>
+                              <div class="flex min-w-0 flex-1 flex-col justify-center gap-1">
                               <div class="flex items-center gap-1 text-[10px] uppercase tracking-wider text-(--color-bus)">bus</div>
                               <InlineEdit value={bus().name} class="text-xs font-semibold" fullWidth
                                 onCommit={(name) => { const busId = bus().busId; props.onEdit((s) => renameBus(s, busId, name)); }} />
@@ -832,6 +836,8 @@ export default function PatchCanvas(props: PatchCanvasProps): JSX.Element {
                                 <span>dB</span>
                                 <Show when={!bus().fed}><span class="ml-auto text-(--color-text-muted)" title="Nothing feeds this bus, so the engine leaves it out of the mix.">silent</span></Show>
                               </label>
+                              </div>
+                              <MeterBarV level={props.busLevel?.(bus().busId) ?? 0} label={`${bus().name} playback level`} />
                             </div>
                           )}
                         </Match>

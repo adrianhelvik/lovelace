@@ -4,6 +4,7 @@ import { duckEndLabel } from "../trackDucks";
 import type { Bus, Duck, Track } from "../types";
 import { formatDb, formatGainDb } from "../units";
 import InlineEdit from "./InlineEdit";
+import { MeterBarV } from "./Meter";
 import VFader, { VOL_MAX } from "./VFader";
 
 /** A mixer strip for one bus: its name, its effects, the tracks that feed
@@ -14,6 +15,9 @@ export default function BusStrip(props: {
   ducks: readonly Duck[];
   /** The bus level in the master mix, in dB. */
   levelDb: number;
+  /** The playback peak of the bus after its effects and its level in the
+   *  master mix, linear. 0 while stopped. */
+  peak: number;
   onOpenEffects: () => void;
   /** Set the bus level in the master mix. Without it the level is read only. */
   onChangeLevel?: (gainDb: number) => void;
@@ -88,23 +92,26 @@ export default function BusStrip(props: {
         </For>
       </div>
 
-      <Show when={props.onChangeLevel}>
-        <div class="flex-1 min-h-[96px] py-1">
-          <VFader
-            value={busFaderGain(props.levelDb)}
-            max={VOL_MAX}
-            unity={1.0}
-            color="var(--color-bus)"
-            label={`${props.bus.name} level`}
-            onChange={(gain) => props.onChangeLevel!(busLevelFromFaderGain(gain))}
-          />
-        </div>
-      </Show>
-      <Show when={!props.onChangeLevel}>
-        <div class="flex-1" />
-      </Show>
+      <div class="flex-1 min-h-[96px] py-1 flex items-stretch justify-center gap-2">
+        <Show when={props.onChangeLevel}>
+          <div class="h-full flex">
+            <VFader
+              value={busFaderGain(props.levelDb)}
+              max={VOL_MAX}
+              unity={1.0}
+              color="var(--color-bus)"
+              label={`${props.bus.name} level`}
+              onChange={(gain) => props.onChangeLevel!(busLevelFromFaderGain(gain))}
+            />
+          </div>
+        </Show>
+        <MeterBarV level={props.peak} label={`${props.bus.name} playback level`} />
+      </div>
       <span class="text-[10px] font-mono text-center text-(--color-text-dim) tabular leading-tight" title="Bus level in the master mix">
         {formatGainDb(busFaderGain(props.levelDb))}
+      </span>
+      <span class="text-[10px] font-mono text-center text-(--color-text-muted) tabular leading-tight" title="Peak level">
+        {formatGainDb(props.peak)}
       </span>
     </div>
   );
