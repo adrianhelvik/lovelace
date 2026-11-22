@@ -54,6 +54,9 @@ pub fn params_for(native: &str) -> Option<Signature> {
             &["mix"],
         ],
 
+        // A pad of a drum kit.
+        "pad" => &[&["name"], &["sound"], &["level"], &["pan"], &["note"]],
+
         // Filters.
         "lpf" => &[&["freq"], &["res"], &["keytrack", "key_tracking"], &["root", "root_note"], &["slope"]],
         "lpf_vel" => &[

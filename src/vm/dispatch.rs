@@ -23,6 +23,24 @@ enum ResolvedDrums {
     Kit(Rc<DrumKitVoices>),
 }
 
+/// The parts that play a synth: what `voice_recipe` makes of a synth's body.
+enum VoiceRecipe {
+    /// A drum or a drum kit, played through the VoiceManager.
+    Drums { drums: ResolvedDrums, effects: Vec<Box<dyn crate::audio::Processor>> },
+    /// A voice pool, with the envelope each note gets. `None` when the pool
+    /// could not be built.
+    Voices {
+        pool: Option<crate::audio::SynthVoicePool>,
+        envelope: Option<(f64, f64, f32, f64)>,
+        effects: Vec<Box<dyn crate::audio::Processor>>,
+    },
+    /// A chain that cannot be copied for each note. Its graph output plays
+    /// on the track.
+    Graph(crate::audio::NodeId),
+    /// A kit whose pads are sounds of their own.
+    Kit { pads: Vec<crate::audio::kit::KitPad>, effects: Vec<Box<dyn crate::audio::Processor>> },
+}
+
 /// What `setup_synth_voices` built for a track.
 #[derive(Default)]
 struct SynthSetup {
@@ -122,6 +140,16 @@ fn drum_description(value: &Value) -> &'static str {
             DrumModel::Cymbal { .. } => "a cymbal",
         },
         _ => "a drum kit",
+    }
+}
+
+/// The MIDI pitch of a kit pad: a pitch literal such as `C2`, or a number
+/// from 0 to 127.
+fn kit_pitch(value: &Value) -> Option<u8> {
+    match value {
+        Value::Pitch { midi, .. } => Some(*midi),
+        Value::Int(n) if (0..=127).contains(n) => Some(*n as u8),
+        _ => None,
     }
 }
 
@@ -5073,6 +5101,93 @@ impl VM {
             })
         });
 
+        self.define_native("clap", 0, |_vm, _args| {
+            Ok(Value::DrumSynth { model: crate::audio::DrumModel::Clap })
+        });
+
+        //   pad(name, sound, level: 0db, pan: 0, note: <the pad's pitch>)
+        self.define_native_variadic("pad", 2, 5, |_vm, args| {
+            let name = match &args[0] {
+                Value::String(name) => Some(name.clone()),
+                Value::None => None,
+                other => {
+                    return Err(RuntimeError::new(format!(
+                        "The name of a pad is a string, like pad(\"Kick\", kick()). It got {}.",
+                        other.type_name()
+                    )))
+                }
+            };
+            let level_db = match args.get(2) {
+                None | Some(Value::None) => 0.0,
+                Some(Value::Decibel(db)) => *db,
+                Some(level) => match level.as_float() {
+                    Some(linear) if linear > 0.0 => 20.0 * linear.log10(),
+                    Some(_) => f64::NEG_INFINITY,
+                    None => return Err(RuntimeError::new("The level of a pad is a number or decibels, like -3db.")),
+                },
+            };
+            let pan = match args.get(3) {
+                None | Some(Value::None) => 0.0,
+                Some(pan) => pan
+                    .as_float()
+                    .ok_or_else(|| RuntimeError::new("The pan of a pad is a number from -1 (left) to 1 (right)."))?
+                    .clamp(-1.0, 1.0),
+            };
+            let note = match args.get(4) {
+                None | Some(Value::None) => None,
+                Some(note) => Some(kit_pitch(note).ok_or_else(|| {
+                    RuntimeError::new("The note of a pad is a pitch, like C4.")
+                })?),
+            };
+            Ok(Value::Pad(Rc::new(super::value::PadValue {
+                name,
+                sound: args[1].clone(),
+                level_db,
+                pan,
+                note,
+            })))
+        });
+
+        // kit { C2: pad("Kick", kick()), D2: snare() } calls kit(C2, pad, D2,
+        // snare()). A sound without pad() is a pad with no name.
+        self.define_native_variadic("kit", 0, 254, |_vm, args| {
+            let used = Self::provided_arg_count(args);
+            let mut pads: Vec<(u8, super::value::PadValue)> = Vec::new();
+            for entry in args[..used].chunks(2) {
+                let pitch = kit_pitch(&entry[0]).ok_or_else(|| {
+                    RuntimeError::new(format!(
+                        "A pad of a kit starts with a pitch, like C2. It got {}.",
+                        entry[0].type_name()
+                    ))
+                })?;
+                if pads.iter().any(|(used, _)| *used == pitch) {
+                    return Err(RuntimeError::new(format!(
+                        "The kit has two pads on {}. Give each pad its own pitch.",
+                        crate::drums::pitch_name(pitch)
+                    )));
+                }
+                let pad = match entry.get(1) {
+                    Some(Value::Pad(pad)) => (**pad).clone(),
+                    Some(Value::None) | None => {
+                        return Err(RuntimeError::new(format!(
+                            "The pad on {} of the kit has no sound.",
+                            crate::drums::pitch_name(pitch)
+                        )))
+                    }
+                    Some(sound) => super::value::PadValue {
+                        name: None,
+                        sound: sound.clone(),
+                        level_db: 0.0,
+                        pan: 0.0,
+                        note: None,
+                    },
+                };
+                pads.push((pitch, pad));
+            }
+            pads.sort_by_key(|(pitch, _)| *pitch);
+            Ok(Value::Kit(Rc::new(super::value::KitValue { pads })))
+        });
+
         self.define_native("pitch_shift", 1, |vm, args| {
             let semitones = args[0].as_float().unwrap_or(0.0);
             let audio = vm.audio.as_mut()
@@ -5277,6 +5392,13 @@ impl VM {
             _ => return Ok(0),
         };
 
+        // A kit written in place, `kit { … } plays beat`, builds its pads now.
+        let track_name = track.name.as_deref().unwrap_or("?").to_string();
+        if let Value::Kit(kit) = &track.instrument {
+            let recipe = self.kit_recipe(kit, &track_name, Vec::new())?;
+            self.apply_voice_recipe(recipe, track_id)?;
+        }
+
         let (synth_closure, mut synth_adsr, synth_pitch_env) = match &track.instrument {
             Value::Synth { closure, adsr, pitch_env, .. } => (Some(closure.clone()), *adsr, *pitch_env),
             _ => (None, None, None),
@@ -5443,12 +5565,20 @@ impl VM {
         track_id: u32,
     ) -> Result<SynthSetup, RuntimeError> {
         let synth_name = closure.function.name.clone();
+        let result = self.build_synth_body(closure, &synth_name)?;
+        let recipe = self.voice_recipe(result, &synth_name)?;
+        self.apply_voice_recipe(recipe, track_id)
+    }
+
+    /// Run a synth's body once and return what it builds: a drum, a kit, a
+    /// sample or the last stage of a signal chain.
+    fn build_synth_body(&mut self, closure: Gc<Closure>, synth_name: &str) -> Result<Value, RuntimeError> {
         // @pitch is a frequency that follows the note (`NotePitch`), so an
         // oscillator built from it retunes on every note. @velocity is a
         // per-note affine value (`0 + 1*velocity`), so an expression like
         // `500 + @velocity*4000` reaches the consuming native as a `NoteParam`
         // and is wired into the voice's per-note `set_param("velocity")`.
-        let result = self
+        self
             .call_closure_sync(
                 closure,
                 &[
@@ -5462,23 +5592,27 @@ impl VM {
                     "Synth `{synth_name}` could not be built. {}",
                     error.message
                 ))
-            })?;
+            })
+    }
+
+    /// Turn what a synth's body built into the parts that play it: the voices
+    /// or drums that play each note, and the effects that run on their sum.
+    /// `synth_name` names the synth in errors.
+    fn voice_recipe(&mut self, result: Value, synth_name: &str) -> Result<VoiceRecipe, RuntimeError> {
+        let synth_name = synth_name.to_string();
 
         // A named synth whose body is a bare drum generator (`synth s = kick()`)
         // evaluates to a DrumSynth. It has no signal-graph chain to clone into a
         // voice pool. Hand the drum params back so the caller routes it through
         // the VoiceManager drum path and wires it into any bus.
         if let Value::DrumSynth { model } = &result {
-            return Ok(SynthSetup {
-                drums: Some(ResolvedDrums::Voice(*model)),
-                amp_envelope: None,
-            });
+            return Ok(VoiceRecipe::Drums { drums: ResolvedDrums::Voice(*model), effects: Vec::new() });
         }
         if let Value::DrumKit { voices } = &result {
-            return Ok(SynthSetup {
-                drums: Some(ResolvedDrums::Kit(voices.clone())),
-                amp_envelope: None,
-            });
+            return Ok(VoiceRecipe::Drums { drums: ResolvedDrums::Kit(voices.clone()), effects: Vec::new() });
+        }
+        if let Value::Kit(kit) = &result {
+            return self.kit_recipe(kit, &synth_name, Vec::new());
         }
 
         // Sample-bodied instrument (`synth Vox = file("vox.wav") -> adsr(...)`,
@@ -5514,20 +5648,9 @@ impl VM {
                 vec![Box::new(crate::stdlib::OneShotSampler::new(data))];
             let per_note = if split > 0 { self.clone_sample_inserts(&inserts[..split]).ok_or_else(cannot_copy)? } else { Vec::new() };
             template.extend(per_note);
-            let summed = if split < inserts.len() { Some(self.clone_sample_inserts(&inserts[split..]).ok_or_else(cannot_copy)?) } else { None };
-            let audio = self.audio.as_mut().unwrap();
-            if let Some(effects) = summed {
-                audio.prepend_track_effects(track_id, effects);
-            }
-            if let Some(pool) =
-                crate::audio::SynthVoicePool::new(&template, 8, block_size, sample_rate)
-            {
-                audio.set_track_synth_voices(track_id, pool);
-            }
-            return Ok(SynthSetup {
-                drums: None,
-                amp_envelope,
-            });
+            let effects = if split < inserts.len() { self.clone_sample_inserts(&inserts[split..]).ok_or_else(cannot_copy)? } else { Vec::new() };
+            let pool = crate::audio::SynthVoicePool::new(&template, 8, block_size, sample_rate);
+            return Ok(VoiceRecipe::Voices { pool, envelope: amp_envelope, effects });
         }
 
         let Value::Signal(output_id) = result else {
@@ -5576,13 +5699,13 @@ impl VM {
                     "Synth `{synth_name}` has an effect after its drum that cannot run on the track."
                 )));
             };
-            audio.prepend_track_effects(track_id, effects);
             let drums = match drum {
                 Value::DrumSynth { model } => ResolvedDrums::Voice(model),
                 Value::DrumKit { voices } => ResolvedDrums::Kit(voices),
+                Value::Kit(kit) => return self.kit_recipe(&kit, &synth_name, effects),
                 _ => unreachable!("only drums are stored as chain heads"),
             };
-            return Ok(SynthSetup { drums: Some(drums), amp_envelope: None });
+            return Ok(VoiceRecipe::Drums { drums, effects });
         }
 
         let envelope_positions: Vec<usize> = chain
@@ -5630,22 +5753,108 @@ impl VM {
             });
         match pool {
             Some(pool) => {
-                if !summed.is_empty() {
-                    let Some(effects) = audio.graph.clone_chain_processors(summed) else {
-                        return Err(RuntimeError::new(format!(
+                let effects = if summed.is_empty() {
+                    Vec::new()
+                } else {
+                    audio.graph.clone_chain_processors(summed).ok_or_else(|| {
+                        RuntimeError::new(format!(
                             "Synth `{synth_name}` has an effect after its adsr stage that cannot run on the track."
-                        )));
-                    };
-                    audio.prepend_track_effects(track_id, effects);
-                }
-                audio.set_track_synth_voices(track_id, pool);
+                        ))
+                    })?
+                };
+                Ok(VoiceRecipe::Voices { pool: Some(pool), envelope: amp_envelope, effects })
             }
             // A chain with a processor that cannot be copied per voice plays
             // its graph output directly on the track, all stages included.
-            None => audio.set_track_synth_output(track_id, output_node),
+            None => Ok(VoiceRecipe::Graph(output_node)),
         }
+    }
 
-        Ok(SynthSetup { drums: None, amp_envelope })
+    /// Give a track the parts of `recipe`. The effects of the recipe come
+    /// before the track's own effects.
+    fn apply_voice_recipe(&mut self, recipe: VoiceRecipe, track_id: u32) -> Result<SynthSetup, RuntimeError> {
+        let audio = self.audio.as_mut().unwrap();
+        match recipe {
+            VoiceRecipe::Drums { drums, effects } => {
+                if !effects.is_empty() {
+                    audio.prepend_track_effects(track_id, effects);
+                }
+                Ok(SynthSetup { drums: Some(drums), amp_envelope: None })
+            }
+            VoiceRecipe::Voices { pool, envelope, effects } => {
+                if !effects.is_empty() {
+                    audio.prepend_track_effects(track_id, effects);
+                }
+                if let Some(pool) = pool {
+                    audio.set_track_synth_voices(track_id, pool);
+                }
+                Ok(SynthSetup { drums: None, amp_envelope: envelope })
+            }
+            VoiceRecipe::Graph(output_node) => {
+                audio.set_track_synth_output(track_id, output_node);
+                Ok(SynthSetup::default())
+            }
+            VoiceRecipe::Kit { pads, effects } => {
+                if !effects.is_empty() {
+                    audio.prepend_track_effects(track_id, effects);
+                }
+                let block_size = audio.config.block_size;
+                audio.set_track_kit(track_id, crate::audio::kit::KitNode::new(pads, block_size));
+                Ok(SynthSetup::default())
+            }
+        }
+    }
+
+    /// Build the pads of `kit`. Each pad's sound becomes its own voices or
+    /// drum, with the stages after its envelope run on the pad. `effects`
+    /// run on the sum of the kit, as the first effects of the track.
+    fn kit_recipe(
+        &mut self,
+        kit: &super::value::KitValue,
+        synth_name: &str,
+        effects: Vec<Box<dyn crate::audio::Processor>>,
+    ) -> Result<VoiceRecipe, RuntimeError> {
+        let block_size = self.audio.as_ref().unwrap().config.block_size;
+        let mut pads = Vec::with_capacity(kit.pads.len());
+        for (pitch, pad) in &kit.pads {
+            let label = match &pad.name {
+                Some(name) => format!("{synth_name}` pad `{name}"),
+                None => format!("{synth_name}` pad `{}", crate::drums::pitch_name(*pitch)),
+            };
+            let mut sound = pad.sound.clone();
+            // A pad can hold a named synth. Its body is built for this pad.
+            if let Value::Synth { closure, .. } = &sound {
+                sound = self.build_synth_body(*closure, &label)?;
+            }
+            let (sound, pad_effects) = match self.voice_recipe(sound, &label)? {
+                VoiceRecipe::Drums { drums: ResolvedDrums::Voice(model), effects } => {
+                    (crate::audio::kit::PadSound::Drum { model }, effects)
+                }
+                VoiceRecipe::Voices { pool: Some(pool), envelope, effects } => {
+                    (crate::audio::kit::PadSound::Voices { pool, envelope }, effects)
+                }
+                VoiceRecipe::Drums { .. } | VoiceRecipe::Kit { .. } => {
+                    return Err(RuntimeError::new(format!(
+                        "Synth `{label}` holds a kit. A pad holds one sound, such as kick() or saw(@pitch)."
+                    )));
+                }
+                VoiceRecipe::Voices { pool: None, .. } | VoiceRecipe::Graph(_) => {
+                    return Err(RuntimeError::new(format!(
+                        "Synth `{label}` has a stage that cannot be copied for each hit."
+                    )));
+                }
+            };
+            let gain = if pad.level_db.is_finite() { 10f64.powf(pad.level_db / 20.0) as f32 } else { 0.0 };
+            pads.push(crate::audio::kit::KitPad::new(
+                *pitch,
+                pad.note.unwrap_or(*pitch),
+                gain,
+                pad.pan as f32,
+                sound,
+                crate::audio::stereo::StereoChain::new(pad_effects, block_size),
+            ));
+        }
+        Ok(VoiceRecipe::Kit { pads, effects })
     }
 
     fn note_expression_from_object(obj: &HashMap<String, Value>) -> NoteExpression {
@@ -6518,7 +6727,7 @@ impl VM {
                         }
                         // A drum has its own envelope, so an `adsr` or `ar`
                         // stage after it is an error.
-                        (Value::DrumSynth { .. } | Value::DrumKit { .. }, Value::Signal(_))
+                        (Value::DrumSynth { .. } | Value::DrumKit { .. } | Value::Kit(_), Value::Signal(_))
                             if self.amp_envelope_of(&right).is_some() =>
                         {
                             return Err(RuntimeError::new(format!(
@@ -6528,7 +6737,7 @@ impl VM {
                         }
                         // Effects after a drum: the drum heads a chain whose
                         // stages run on the drum's track.
-                        (Value::DrumSynth { .. } | Value::DrumKit { .. }, Value::Signal(head)) => {
+                        (Value::DrumSynth { .. } | Value::DrumKit { .. } | Value::Kit(_), Value::Signal(head)) => {
                             self.chain_head(head.0)?;
                             // The drum heads its own copy of the chain.
                             let tail = self.copy_chain(head.0).unwrap_or(head.0);
@@ -8975,6 +9184,12 @@ impl VM {
             }
             Value::Sample(gc) => gc.mark(),
             Value::Bus(gc) => gc.mark(),
+            Value::Pad(pad) => self.mark_value(&pad.sound),
+            Value::Kit(kit) => {
+                for (_, pad) in &kit.pads {
+                    self.mark_value(&pad.sound);
+                }
+            }
             _ => {}
         }
     }

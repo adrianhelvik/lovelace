@@ -20,6 +20,12 @@ pub fn gm_pitch_for_name(name: &str) -> Option<u8> {
     }
 }
 
+/// The written name of a MIDI pitch, with sharps: 36 is `C2`, 42 is `F#2`.
+pub fn pitch_name(pitch: u8) -> String {
+    const NAMES: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+    format!("{}{}", NAMES[pitch as usize % 12], pitch as i32 / 12 - 1)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -32,5 +38,13 @@ mod tests {
         assert_eq!(gm_pitch_for_name("ch"), Some(42));
         assert_eq!(gm_pitch_for_name("open_hat"), Some(46));
         assert_eq!(gm_pitch_for_name("unknown"), None);
+    }
+
+    #[test]
+    fn pitch_names_match_the_pattern_names() {
+        assert_eq!(pitch_name(36), "C2");
+        assert_eq!(pitch_name(42), "F#2");
+        assert_eq!(pitch_name(60), "C4");
+        assert_eq!(pitch_name(0), "C-1");
     }
 }

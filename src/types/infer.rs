@@ -625,6 +625,13 @@ impl InferCtx {
             }
 
             // Music-specific
+            Expr::Kit { pads } => {
+                for (pitch, pad) in pads {
+                    self.infer_expr(&pitch.node)?;
+                    self.infer_expr(&pad.node)?;
+                }
+                Ok(Type::Any)
+            }
             Expr::Line { points } => {
                 for (time, value) in points {
                     let time_ty = self.infer_expr(&time.node)?;

@@ -351,7 +351,7 @@ impl CheckCtx {
                 Ok(())
             }
 
-            Expr::Line { points } => {
+            Expr::Line { points } | Expr::Kit { pads: points } => {
                 for (time, value) in points {
                     self.check_expr(&time.node)?;
                     self.check_expr(&value.node)?;
