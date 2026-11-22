@@ -147,6 +147,18 @@ fn split_generator_and_fx(expr: &Spanned<Expr>) -> (&Spanned<Expr>, Vec<&Spanned
 }
 
 /// Read a fixture into the editable model without command-level validation.
+/// The unit the effect rack stores the number at `index` of an effect of
+/// `kind` in, such as `"s"`, `"ms"` or `"Hz"`. `None` for a plain number and
+/// for an effect the catalogue does not have.
+fn rack_unit(kind: &str, index: usize) -> Option<&'static str> {
+    static CATALOGUE: std::sync::OnceLock<serde_json::Value> = std::sync::OnceLock::new();
+    let catalogue = CATALOGUE.get_or_init(|| {
+        serde_json::from_str(include_str!("../../src/effectCatalog.json")).expect("effectCatalog.json is valid")
+    });
+    let effect = catalogue.as_array()?.iter().find(|e| e["kind"] == kind)?;
+    effect["params"].get(index)?["unit"].as_str()
+}
+
 #[cfg(test)]
 pub fn import_lace_file<P: AsRef<Path>>(path: P) -> Result<Session, String> {
     let source = std::fs::read_to_string(path.as_ref())
@@ -1824,9 +1836,9 @@ impl<'a> Importer<'a> {
             }
         };
         for arg in args.iter().filter(|a| a.name.is_none()) {
-            match self.classify_effect_arg(&arg.value.node) {
+            let at = params.len();
+            match self.classify_effect_arg(&arg.value.node, rack_unit(kind, at)) {
                 Some(value) => {
-                    let at = params.len();
                     set(&mut params, at, value);
                 }
                 None if strict => return None,
@@ -1839,7 +1851,7 @@ impl<'a> Importer<'a> {
             let value = slot.and_then(|(l, i)| match (l.choice(i), &arg.value.node) {
                 (Some(texts), Expr::String(text)) => texts.iter().position(|t| t == text).map(|c| (i, EffectArg::Static(c as f64))),
                 (Some(_), _) => None,
-                (None, expr) => self.classify_effect_arg(expr).map(|v| (i, v)),
+                (None, expr) => self.classify_effect_arg(expr, rack_unit(kind, i)).map(|v| (i, v)),
             });
             match value {
                 Some((at, value)) => set(&mut params, at, value),
@@ -1871,7 +1883,7 @@ impl<'a> Importer<'a> {
         let mut params = vec![seconds, 0.4, 0.5, beats];
         let mut automation = HashMap::new();
         for (i, arg) in rest.iter().enumerate() {
-            match self.classify_effect_arg(&arg.value.node)? {
+            match self.classify_effect_arg(&arg.value.node, rack_unit("delay", 1 + i))? {
                 EffectArg::Static(v) => params[1 + i] = v,
                 EffectArg::Curve(points) => {
                     params[1 + i] = points.first().map(|p| p.value).unwrap_or(0.0);
@@ -1924,11 +1936,35 @@ impl<'a> Importer<'a> {
     /// represent it (a modulator like `lfo(2hz)`, a `@pitch` reference, …) — the
     /// single place that judgement is made, so the lossy and strict paths can
     /// never disagree about it.
-    fn classify_effect_arg(&self, expr: &Expr) -> Option<EffectArg> {
+    /// `unit` is the unit the rack stores the argument in, from the effect
+    /// catalogue.
+    fn classify_effect_arg(&self, expr: &Expr, unit: Option<&str>) -> Option<EffectArg> {
         if let Some(points) = self.envelope_to_points(expr) {
             return Some(EffectArg::Curve(points));
         }
-        self.eval_numeric(expr).map(EffectArg::Static)
+        self.effect_number(expr, unit).map(EffectArg::Static)
+    }
+
+    /// A static effect argument as the number the rack stores. A time with a
+    /// unit, such as `250ms` or `0.5beats`, becomes seconds at the song's
+    /// tempo, or milliseconds where the rack stores milliseconds.
+    fn effect_number(&self, expr: &Expr, unit: Option<&str>) -> Option<f64> {
+        use lovelace::lexer::DurationUnit;
+        match expr {
+            Expr::Paren(inner) => self.effect_number(&inner.node, unit),
+            Expr::Duration { value, unit: time_unit } => {
+                let beat = 60.0 / if self.bpm > 0.0 { self.bpm } else { 120.0 };
+                let beats_per_bar = if self.beats_per_bar > 0.0 { self.beats_per_bar } else { 4.0 };
+                let seconds = match time_unit {
+                    DurationUnit::Ms => value / 1000.0,
+                    DurationUnit::S => *value,
+                    DurationUnit::Beats => value * beat,
+                    DurationUnit::Bars => value * beats_per_bar * beat,
+                };
+                Some(if unit == Some("ms") { seconds * 1000.0 } else { seconds })
+            }
+            other => self.eval_numeric(other),
+        }
     }
 
     /// An effect call converted **only if nothing would be lost**. See
@@ -2015,7 +2051,10 @@ impl<'a> Importer<'a> {
             Expr::Integer(n) => Some(*n as f64),
             Expr::Float(f) => Some(*f),
             Expr::Decibel(db) => Some(*db),
-            Expr::Frequency { value, .. } => Some(*value),
+            Expr::Frequency { value, unit } => Some(match unit {
+                lovelace::lexer::FrequencyUnit::Hz => *value,
+                lovelace::lexer::FrequencyUnit::Khz => value * 1000.0,
+            }),
             Expr::Duration { value, .. } => Some(*value),
             Expr::Ratio { num, denom } => {
                 if *denom == 0 { None } else { Some(*num as f64 / *denom as f64) }
@@ -5859,6 +5898,23 @@ play(s)
         assert_eq!(delays(&session), vec![vec![0.1815, 0.3, 0.22, 0.375]]);
         let session = import_text(&song_with_delay("delay(beat(0.75), 0.3)"));
         assert_eq!(delays(&session), vec![vec![0.3629, 0.3, 0.5, 0.75]]);
+    }
+
+    #[test]
+    fn an_effect_argument_with_a_unit_opens_in_the_unit_the_rack_stores() {
+        let params = |call: &str| -> Vec<f64> {
+            let session = import_text(&song_with_delay(call));
+            session.tracks.iter().flat_map(|t| t.effects.iter()).next().unwrap_or_else(|| panic!("{call} opens as an effect")).params.clone()
+        };
+        assert_eq!(params("delay(250ms, 0.3, 0.2)"), vec![0.25, 0.3, 0.2]);
+        assert_eq!(params("delay(1s, 0.3, 0.2)"), vec![1.0, 0.3, 0.2]);
+        assert_eq!(params("lpf(2khz, 0.3)"), vec![2000.0, 0.3]);
+        assert_eq!(params("lpf(800hz, 0.3)"), vec![800.0, 0.3]);
+        assert_eq!(params("compress(-18db, 4, 10ms, 100ms)"), vec![-18.0, 4.0, 0.01, 0.1]);
+        assert_eq!(params("chorus(1hz, 8ms, 0.5)"), vec![1.0, 8.0, 0.5]);
+        // 124 BPM: half a beat is 60 / 124 / 2 seconds.
+        let attack = params("compress(-18, 4, 0.5beats, 0.1)")[2];
+        assert!((attack - 60.0 / 124.0 / 2.0).abs() < 1e-9, "half a beat at 124 BPM is {attack} s");
     }
 
     #[test]
