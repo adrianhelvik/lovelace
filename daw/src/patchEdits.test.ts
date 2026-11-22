@@ -137,7 +137,7 @@ describe("routing edits", () => {
   });
 
   it("adds a bus with a free name and id", () => {
-    expect(addBus(base()).buses![2]).toEqual({ id: 3, name: "bus_3", inputs: [], effects: [], modified: true });
+    expect(addBus(base()).buses![2]).toEqual({ id: 3, name: "Bus3", inputs: [], effects: [], modified: true });
   });
 
   it("renames a bus and every reference to it", () => {

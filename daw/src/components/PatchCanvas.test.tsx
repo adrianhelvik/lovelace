@@ -310,7 +310,7 @@ describe("PatchCanvas editing in place", () => {
   it("adds a bus from the + Bus control", async () => {
     const t = mount(demo());
     await fireEvent.click(screen.getByRole("button", { name: "+ Bus" }));
-    expect(t.history.session()!.buses!.map((b) => b.name)).toEqual(["kick_bus", "pad_bus", "bus_3"]);
+    expect(t.history.session()!.buses!.map((b) => b.name)).toEqual(["kick_bus", "pad_bus", "Bus3"]);
   });
 
   it("sets a bus level in the master mix", async () => {

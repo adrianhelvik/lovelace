@@ -14,6 +14,7 @@ import TransportOptionsPopover from "./TransportOptionsPopover";
 import UiIcon from "./UiIcon";
 import { enterNumber } from "../choiceDialog";
 import DecimalInput from "./DecimalInput";
+import { createWindowWidth, transportItems } from "../windowLayout";
 
 const DEFAULT_MARKER_COLOR = "var(--color-marker)";
 
@@ -76,6 +77,10 @@ interface Props {
    *  off. */
   masterMuted: boolean;
   onToggleMasterMute: () => void;
+  /** The number of master effects that are switched on. */
+  masterFxCount?: number;
+  /** Open the master's effects in the Track panel. */
+  onOpenMasterEffects?: () => void;
   /** Global swing/shuffle amount, 0..1. */
   swing: number;
   /** Master output peak (linear) for the L/R channels. */
@@ -163,6 +168,8 @@ interface Props {
 
 export default function TransportBar(props: Props): JSX.Element {
   const isPlaying = () => props.state === "playing";
+  const windowWidth = createWindowWidth();
+  const items = () => transportItems(windowWidth());
   const [bpmEditing, setBpmEditing] = createSignal(false);
   const [bpmDraft, setBpmDraft] = createSignal("");
   const [tsOpen, setTsOpen] = createSignal(false);
@@ -572,9 +579,10 @@ export default function TransportBar(props: Props): JSX.Element {
               {formatBBT(props.positionBeats, props.beatsPerBar)}
             </button>
           </Show>
-          <span class="mx-0.5 text-(--color-text-muted) max-[760px]:hidden">/</span>
+          <span class="mx-0.5 text-(--color-text-muted)" classList={{ hidden: !items().songLength }}>/</span>
           <span
-            class="max-[760px]:hidden text-(--color-text-muted)"
+            class="whitespace-nowrap text-(--color-text-muted)"
+            classList={{ hidden: !items().songLength }}
             aria-label={props.playbackTargetKind === "phrase" ? "Phrase length" : props.playbackTargetKind === "clip" ? "Clip length" : "Song length"}
             title={props.playbackTargetKind === "phrase" ? "Phrase length" : props.playbackTargetKind === "clip" ? "Clip length" : "Song length"}
           >
@@ -586,7 +594,7 @@ export default function TransportBar(props: Props): JSX.Element {
             currently-playing beat. Cheap visual metronome for verifying
             tempo / time-signature feel at a glance. Hidden when stopped. */}
         <Show when={isPlaying()}>
-          <div class="ml-1 flex items-center gap-0.5 max-[900px]:hidden" title="current beat in the bar">
+          <div class="ml-1 flex items-center gap-0.5" classList={{ hidden: !items().beatDots }} title="current beat in the bar">
             <For each={Array.from({ length: props.beatsPerBar }, (_, i) => i)}>
               {(beatIdx) => {
                 const live = () => {
@@ -607,7 +615,7 @@ export default function TransportBar(props: Props): JSX.Element {
           </div>
         </Show>
 
-        <div class="ml-1 flex items-center gap-0.5 border-l border-(--color-border) pl-1">
+        <div class="ml-1 flex shrink-0 items-center gap-0.5 whitespace-nowrap border-l border-(--color-border) pl-1">
           <Show
             when={!bpmEditing()}
             fallback={
@@ -709,11 +717,12 @@ export default function TransportBar(props: Props): JSX.Element {
             Master muted
           </button>
         </Show>
-        <div class="max-[680px]:hidden"><Meter l={props.level.l} r={props.level.r} width={40} /></div>
-        <div class="max-[820px]:hidden"><LoudnessReadout compact playing={isPlaying()} /></div>
+        <div classList={{ hidden: !items().meter }}><Meter l={props.level.l} r={props.level.r} width={40} /></div>
+        <div classList={{ hidden: !items().loudness }}><LoudnessReadout compact playing={isPlaying()} /></div>
         <Show when={props.onToggleMixCheck}>
           <button
-            class="toggle max-[820px]:hidden rounded px-1.5 h-6 text-[11px] border border-(--color-border)"
+            class="toggle rounded px-1.5 h-6 text-[11px] border border-(--color-border)"
+            classList={{ hidden: !items().mixCheck }}
             aria-pressed={props.mixCheckOpen ?? false}
             aria-label="Mix check"
             title="Mix check: measure the whole song's loudness, peaks, tone and stereo"
@@ -732,6 +741,8 @@ export default function TransportBar(props: Props): JSX.Element {
           onChangeVolume={props.onChangeMasterVolume}
           onChangePan={props.onChangeMasterPan}
           onToggleMute={props.onToggleMasterMute}
+          effectCount={props.masterFxCount}
+          onOpenEffects={props.onOpenMasterEffects}
         />
       </div>
     </section>

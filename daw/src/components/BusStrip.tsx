@@ -1,12 +1,13 @@
 import { For, Show, type JSX } from "solid-js";
-import { activeEffectCount, ducksFrom, ducksOn, effectList, tracksFeeding } from "../busRouting";
+import { activeEffectCount, busFaderGain, busLevelFromFaderGain, ducksFrom, ducksOn, effectList, tracksFeeding } from "../busRouting";
 import { duckEndLabel } from "../trackDucks";
 import type { Bus, Duck, Track } from "../types";
-import { formatDb, parseDecimal } from "../units";
-import DecimalInput from "./DecimalInput";
+import { formatDb, formatGainDb } from "../units";
+import InlineEdit from "./InlineEdit";
+import VFader, { VOL_MAX } from "./VFader";
 
-/** A mixer strip for one bus: its effects, the tracks that feed it, its
- *  level in the master mix and its ducks in words. */
+/** A mixer strip for one bus: its name, its effects, the tracks that feed
+ *  it, its ducks in words and a fader for its level in the master mix. */
 export default function BusStrip(props: {
   bus: Bus;
   tracks: readonly Track[];
@@ -16,6 +17,8 @@ export default function BusStrip(props: {
   onOpenEffects: () => void;
   /** Set the bus level in the master mix. Without it the level is read only. */
   onChangeLevel?: (gainDb: number) => void;
+  /** Rename the bus. Without it the name is read only. */
+  onRename?: (name: string) => void;
 }): JSX.Element {
   const effectCount = () => activeEffectCount(props.bus.effects);
   const feeders = () => tracksFeeding(props.bus, props.tracks);
@@ -31,9 +34,21 @@ export default function BusStrip(props: {
     >
       <div class="flex flex-col min-w-0">
         <span class="text-[10px] uppercase tracking-wider text-(--color-bus)">bus</span>
-        <span class="min-w-0 truncate text-[10px] font-semibold text-(--color-text)" title={props.bus.name}>
-          {props.bus.name}
-        </span>
+        <Show
+          when={props.onRename}
+          fallback={
+            <span class="min-w-0 truncate text-[10px] font-semibold text-(--color-text)" title={props.bus.name}>
+              {props.bus.name}
+            </span>
+          }
+        >
+          <InlineEdit
+            value={props.bus.name}
+            onCommit={(next) => props.onRename!(next)}
+            class="text-[10px] font-semibold text-(--color-text)"
+            fullWidth
+          />
+        </Show>
       </div>
 
       <button
@@ -73,23 +88,24 @@ export default function BusStrip(props: {
         </For>
       </div>
 
-      <div class="flex-1" />
-
-      <label class="flex items-center justify-center gap-1 text-[10px] font-mono text-(--color-text-dim)" title="Bus level in the master mix">
-        <Show when={props.onChangeLevel} fallback={<span class="tabular">{formatDb(props.levelDb)}</span>}>
-          <DecimalInput
-            step="0.5"
-            class="w-12 bg-(--color-panel) border border-(--color-border) rounded px-1 text-right tabular text-(--color-text)"
-            aria-label={`${props.bus.name} level in dB`}
-            value={props.levelDb}
-            onChange={(event) => {
-              const value = parseDecimal(event.currentTarget.value);
-              if (Number.isFinite(value)) props.onChangeLevel!(value);
-            }}
+      <Show when={props.onChangeLevel}>
+        <div class="flex-1 min-h-[96px] py-1">
+          <VFader
+            value={busFaderGain(props.levelDb)}
+            max={VOL_MAX}
+            unity={1.0}
+            color="var(--color-bus)"
+            label={`${props.bus.name} level`}
+            onChange={(gain) => props.onChangeLevel!(busLevelFromFaderGain(gain))}
           />
-          <span>dB</span>
-        </Show>
-      </label>
+        </div>
+      </Show>
+      <Show when={!props.onChangeLevel}>
+        <div class="flex-1" />
+      </Show>
+      <span class="text-[10px] font-mono text-center text-(--color-text-dim) tabular leading-tight" title="Bus level in the master mix">
+        {formatGainDb(busFaderGain(props.levelDb))}
+      </span>
     </div>
   );
 }

@@ -1,5 +1,6 @@
 import { For, type JSX } from "solid-js";
 import UiIcon from "./UiIcon";
+import type { RightDockLayout } from "../windowLayout";
 
 export type DockTab = "track" | "mix";
 
@@ -11,17 +12,24 @@ const TABS: { id: DockTab; label: string }[] = [
 /** The panel on the right of the window, with one tab per panel. Only the
  *  chosen tab's panel shows. Both panels stay mounted, so the Mix check
  *  keeps its results while the Track tab shows. Closing the dock hides
- *  both. */
+ *  both. `layout` says whether it sits beside the song, and how wide, or
+ *  under it. */
 export default function RightDock(props: {
   tab: DockTab;
   onTab: (tab: DockTab) => void;
   onClose: () => void;
   track: JSX.Element;
   mix: JSX.Element;
+  layout: RightDockLayout;
 }): JSX.Element {
   return (
     <aside aria-label="Right dock"
-      class="flex h-[42%] min-h-[220px] w-full shrink-0 flex-col border-t border-(--color-border-strong) bg-(--color-surface) lg:h-full lg:min-h-0 lg:w-[380px] lg:max-w-[42%] lg:border-l lg:border-t-0">
+      class="flex shrink-0 flex-col border-(--color-border-strong) bg-(--color-surface)"
+      classList={{
+        "h-full border-l": props.layout.side,
+        "h-[42%] min-h-[220px] w-full border-t": !props.layout.side,
+      }}
+      style={{ width: props.layout.side ? `${props.layout.width}px` : undefined }}>
       <div class="flex h-9 shrink-0 items-end gap-1 border-b border-(--color-border) px-2" role="tablist" aria-label="Right dock tabs">
         <For each={TABS}>
           {(tab) => (

@@ -100,9 +100,25 @@ function tidy(items: Array<MenuItem | false | null | undefined>): MenuItem[] {
   return out;
 }
 
-/** Open a context menu at the mouse position. Call from an `oncontextmenu`
- *  handler; it `preventDefault`s for you so the browser menu doesn't show.
- *  Falsy items are dropped, so `cond && menuItem(...)` works. */
+/** The gap between a button and the menu it opens, in pixels. */
+const MENU_GAP = 2;
+
+/** Where a menu opened by `e` stands. A click from Enter or Space, or one a
+ *  script sends, has no pointer position and reads 0,0. Then the menu opens
+ *  under the element that received the event, along its left edge. */
+export function menuPosition(e: MouseEvent): { x: number; y: number } {
+  if (e.clientX !== 0 || e.clientY !== 0) return { x: e.clientX, y: e.clientY };
+  const anchor = e.currentTarget instanceof Element ? e.currentTarget : e.target instanceof Element ? e.target : null;
+  if (!anchor) return { x: e.clientX, y: e.clientY };
+  const rect = anchor.getBoundingClientRect();
+  return { x: rect.left, y: rect.bottom + MENU_GAP };
+}
+
+/** Open a context menu at the mouse position, or under the element that
+ *  received the event when it has no mouse position. Call from an
+ *  `oncontextmenu` or `onclick` handler. It `preventDefault`s for you so the
+ *  browser menu doesn't show. Falsy items are dropped, so
+ *  `cond && menuItem(...)` works. */
 export function openContextMenu(
   e: MouseEvent,
   items: Array<MenuItem | false | null | undefined>,
@@ -111,7 +127,7 @@ export function openContextMenu(
   e.stopPropagation();
   const tidied = tidy(items);
   if (tidied.length === 0) return;
-  setOpenMenu({ x: e.clientX, y: e.clientY, items: tidied });
+  setOpenMenu({ ...menuPosition(e), items: tidied });
 }
 
 /** Open a context menu at a screen point, such as where an earlier menu

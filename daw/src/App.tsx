@@ -196,6 +196,7 @@ import Mixer from "./components/Mixer";
 import PatchCanvas from "./components/PatchCanvas";
 import MixCheckPanel from "./components/MixCheckPanel";
 import RightDock, { type DockTab } from "./components/RightDock";
+import { createWindowWidth, rightDockLayout } from "./windowLayout";
 import TrackPanel from "./components/TrackPanel";
 import type { PanelPart, PanelSubject } from "./trackPanel";
 import ContextMenuHost from "./components/ContextMenuHost";
@@ -1477,6 +1478,8 @@ export default function App() {
   const [userPatterns, setUserPatterns] = createSignal<UserPattern[]>([]);
   const [userEffectChains, setUserEffectChains] = createSignal<UserEffectChain[]>([]);
   const [favorites, setFavorites] = createSignal<ReadonlySet<string>>(new Set());
+  const windowWidth = createWindowWidth();
+  const dockLayout = () => rightDockLayout(windowWidth());
   const [showMixer, setShowMixer] = createSignal(false);
   // The patch canvas and the mixer fill the same place, so one hides the other.
   const [showPatch, setShowPatch] = createSignal(false);
@@ -2096,6 +2099,8 @@ export default function App() {
       if (raw) {
         const ws = JSON.parse(raw) as Partial<{
           showMixer: boolean;
+          songOpen: boolean;
+          songPresentation: ArrangementPresentation;
           showBrowser: boolean;
           showSource: boolean;
           followPlayhead: boolean;
@@ -2115,6 +2120,12 @@ export default function App() {
           setMidiInputPort(ws.midiInputPort);
         }
         if (typeof ws.showMixer === "boolean") setShowMixer(ws.showMixer);
+        // The song comes back with the mixer, so closing the mixer after a
+        // reload shows the view that was under it.
+        if (ws.songOpen === true) {
+          setArrangementPresentation(ws.songPresentation === "split" ? "split" : "focused");
+          setShowArrangement(true);
+        }
         // The two side workspaces intentionally share one width budget.
         // Source wins if an older persisted state happened to contain both.
         const restoreSource = ws.showSource === true;
@@ -2156,6 +2167,8 @@ export default function App() {
           WORKSPACE_KEY,
           JSON.stringify({
             showMixer: showMixer(),
+            songOpen: showArrangement(),
+            songPresentation: arrangementPresentation(),
             showBrowser: showBrowser(),
             showSource: showSource(),
             followPlayhead: followPlayhead(),
@@ -6742,9 +6755,17 @@ export default function App() {
     setSession((s) => (s ? { ...s, master_mix: next } : s));
   }
 
-  /** Set one bus's level in the master mix, adding its entry when it has none. */
+  /** Set one bus's level in the master mix, adding its entry when it has none.
+   *  No new undo step is started, so a fader drag stays one step, like a
+   *  track fader. */
   function handleChangeBusLevel(busName: string, gainDb: number) {
-    handleChangeMasterMix(withBusLevel(session()?.master_mix ?? [], busName, gainDb));
+    setSession((s) => (s ? { ...s, master_mix: withBusLevel(s.master_mix ?? [], busName, gainDb) } : s));
+  }
+
+  /** Rename a bus. The sends, ducks and master mix follow the new name. */
+  function handleRenameBus(busId: number, name: string) {
+    history.beginTransaction();
+    setSession((cur) => (cur ? renameBus(cur, busId, name) : cur));
   }
 
   // --- Tier 3.2 / 3.3: sends + ducks -------------------------------------
@@ -8056,6 +8077,8 @@ export default function App() {
             cur ? { ...cur, master_muted: !cur.master_muted } : cur,
           );
         }}
+        masterFxCount={(session()?.master_effects ?? []).filter((fx) => fx.enabled !== false).length}
+        onOpenMasterEffects={() => showPanel({ kind: "master" }, "effects")}
         onChangeSwing={handleChangeSwing}
         onChangeBpm={handleChangeBpm}
         onChangeTimeSignature={handleChangeTimeSignature}
@@ -8229,7 +8252,7 @@ export default function App() {
                 *content* width and pushing them partly or fully off-screen.
                 Opening one could also focus-scroll the clipped ancestor,
                 leaving the whole UI shifted after close. */}
-            <div class="flex-1 min-w-0 min-h-0 flex flex-col lg:flex-row">
+            <div class="flex-1 min-w-0 min-h-0 flex" classList={{ "flex-row": dockLayout().side, "flex-col": !dockLayout().side }}>
             <div ref={phraseWorkspaceEl} class="flex-1 min-w-0 min-h-0 relative flex flex-col">
               <Show when={!showArrangement()}>
               <div class="absolute right-3 top-3 z-20">
@@ -8953,6 +8976,7 @@ export default function App() {
                   masterMix={s().master_mix}
                   onOpenBusEffects={(busId) => showPanel({ kind: "bus", busId }, "effects")}
                   onChangeBusLevel={handleChangeBusLevel}
+                  onRenameBus={handleRenameBus}
                   onAddDuck={handleAddTrackDuck}
                   onChangeDuck={handleChangeDuck}
                   onRemoveDuck={handleRemoveDuck}
@@ -9041,7 +9065,7 @@ export default function App() {
               </Show>
             </div>
             <Show when={dockOpen()}>
-              <RightDock tab={dockTab()} onTab={setDockTab} onClose={closeDock}
+              <RightDock tab={dockTab()} onTab={setDockTab} onClose={closeDock} layout={dockLayout()}
                 track={<Show when={panelSubject()} fallback={
                   <p class="p-4 text-xs text-(--color-text-muted)">Select a track to see its sound, its effects and where it goes.</p>
                 }>
@@ -9218,10 +9242,7 @@ export default function App() {
         <BusesPanel
           session={session()!}
           onChangeBuses={handleChangeBuses}
-          onRenameBus={(busId, name) => {
-            history.beginTransaction();
-            setSession((cur) => (cur ? renameBus(cur, busId, name) : cur));
-          }}
+          onRenameBus={handleRenameBus}
           onChangeMasterMix={handleChangeMasterMix}
           onEditBusFx={(busId) => showPanel({ kind: "bus", busId }, "effects")}
           onChangeTrackSends={handleChangeTrackSends}

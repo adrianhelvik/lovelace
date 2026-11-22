@@ -4,6 +4,7 @@ import type { Bus, Duck, MasterMixEntry, Send, Session } from "../types";
 import DecimalInput from "./DecimalInput";
 import { formatDb } from "../units";
 import { duckEndLabel, duckNameFor } from "../trackDucks";
+import { busNameFromText } from "../busRouting";
 
 interface Props {
   session: Session;
@@ -158,7 +159,7 @@ export default function BusesPanel(props: Props): JSX.Element {
                       title="bus name (referenced by the master mix + ducks)"
                       onChange={(e) => {
                         const input = e.currentTarget;
-                        const next = input.value.trim();
+                        const next = busNameFromText(input.value);
                         if (!next || next === b.name || buses().some((x) => x.name === next)) {
                           input.value = b.name;
                           return;

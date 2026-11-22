@@ -246,15 +246,47 @@ describe("Mixer bus strips", () => {
     expect(document.querySelectorAll("[data-bus-route]")).toHaveLength(2);
   });
 
-  it("sets the bus level in the master mix", () => {
+  it("gives each bus a fader for its level in the master mix, with the level under it", () => {
     const change = vi.fn();
     routed({ onOpenBusEffects: vi.fn(), onChangeBusLevel: change, masterMix: [{ bus: "pad_bus", gain_db: -3 }] });
-    const padLevel = screen.getByRole("spinbutton", { name: "pad_bus level in dB" }) as HTMLInputElement;
-    const kickLevel = screen.getByRole("spinbutton", { name: "kick_bus level in dB" }) as HTMLInputElement;
-    expect(padLevel.value).toBe("-3");
-    expect(kickLevel.value).toBe("0");
-    fireEvent.change(kickLevel, { target: { value: "-4.5" } });
-    expect(change).toHaveBeenCalledWith("kick_bus", -4.5);
+    const padFader = screen.getByRole("slider", { name: "pad_bus level" });
+    const kickFader = screen.getByRole("slider", { name: "kick_bus level" });
+    expect(Number(padFader.getAttribute("aria-valuenow"))).toBeCloseTo(dbToGain(-3));
+    expect(screen.getByRole("group", { name: "Bus pad_bus" }).textContent).toContain("−3.0 dB");
+    expect(screen.getByRole("group", { name: "Bus kick_bus" }).textContent).toContain("+0.0 dB");
+    fireEvent.keyDown(kickFader, { key: "ArrowDown" });
+    expect(change).toHaveBeenLastCalledWith("kick_bus", -1);
+    fireEvent.keyDown(padFader, { key: "PageUp" });
+    expect(change).toHaveBeenLastCalledWith("pad_bus", 0);
+  });
+
+  it("puts a bus fader back at 0 dB on double-click and on right-click", () => {
+    const change = vi.fn();
+    routed({ onOpenBusEffects: vi.fn(), onChangeBusLevel: change, masterMix: [{ bus: "pad_bus", gain_db: -7.5 }] });
+    const padFader = screen.getByRole("slider", { name: "pad_bus level" });
+    fireEvent.dblClick(padFader);
+    expect(change).toHaveBeenLastCalledWith("pad_bus", 0);
+    change.mockClear();
+    fireEvent.contextMenu(padFader);
+    expect(change).toHaveBeenLastCalledWith("pad_bus", 0);
+  });
+
+  it("writes the floor level, not minus infinity, for a bus fader at the bottom", () => {
+    const change = vi.fn();
+    routed({ onOpenBusEffects: vi.fn(), onChangeBusLevel: change });
+    fireEvent.keyDown(screen.getByRole("slider", { name: "kick_bus level" }), { key: "Home" });
+    expect(change).toHaveBeenLastCalledWith("kick_bus", -96);
+  });
+
+  it("renames a bus in place on its strip", () => {
+    const rename = vi.fn();
+    routed({ onOpenBusEffects: vi.fn(), onRenameBus: rename });
+    const strip = screen.getByRole("group", { name: "Bus pad_bus" });
+    fireEvent.click(strip.querySelector("[title='click to edit']")!);
+    const input = strip.querySelector("input")!;
+    fireEvent.input(input, { target: { value: "Pads" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(rename).toHaveBeenCalledWith(2, "Pads");
   });
 });
 

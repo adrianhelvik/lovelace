@@ -13,6 +13,11 @@ interface Props {
   onChangeVolume: (next: number) => void;
   onChangePan: (next: number) => void;
   onToggleMute: () => void;
+  /** The number of master effects that are switched on. */
+  effectCount?: number;
+  /** Open the master's effects in the Track panel. Without it the button is
+   *  left out. */
+  onOpenEffects?: () => void;
 }
 
 
@@ -107,9 +112,20 @@ export default function MasterOutputPopover(props: Props): JSX.Element {
             <span class="w-16 text-right tabular">{balanceLabel()}</span>
           </label>
 
-          <p class="mt-3 border-t border-(--color-border) pt-2 text-[10px] leading-relaxed text-(--color-text-muted)">
-            The mixer keeps these controls visible for continuous balancing.
-          </p>
+          <Show when={props.onOpenEffects}>
+            <div class="mt-3 border-t border-(--color-border) pt-2">
+              <button
+                class="chip-button hover:chip-button-hover font-mono text-[10px]"
+                onClick={() => {
+                  setOpen(false);
+                  props.onOpenEffects!();
+                }}
+                title="Open the effects on the master in the Track panel"
+              >
+                Effects ({props.effectCount ?? 0})
+              </button>
+            </div>
+          </Show>
         </div>
       </Show>
     </div>
