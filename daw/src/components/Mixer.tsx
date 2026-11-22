@@ -22,6 +22,9 @@ import VFader, { VOL_MAX } from "./VFader";
 
 interface Props {
   tracks: Track[];
+  /** Effects in a track's sound and on the track, as the Track panel lists
+   *  them. Without it, only the track's own switched-on effects count. */
+  effectCount?: (track: Track) => number;
   /** Automation-write armed AND playing (sprint 577): faders / pan sliders show
    *  a red accent to signal that dragging them is recording automation. */
   autoWriteActive?: boolean;
@@ -357,7 +360,7 @@ export default function Mixer(props: Props): JSX.Element {
             {(track, i) => {
               const vol = () => track().volume ?? 1.0;
               const pan = () => track().pan ?? 0;
-              const fxCount = () => (track().effects ?? []).filter((e) => e.enabled !== false).length;
+              const fxCount = () => props.effectCount?.(track()) ?? (track().effects ?? []).filter((e) => e.enabled !== false).length;
               const fxAutomationCount = () =>
                 (track().effects ?? []).reduce(
                   (m, fx) =>

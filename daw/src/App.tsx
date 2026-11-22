@@ -2,6 +2,7 @@ import { newTrackName, soundName } from "./trackNames";
 import { formatBars, formatDb, formatSemitones } from "./units";
 import { songRegionDropAtPoint, songRegionSize } from "./components/songRegionGeometry";
 import { describeEdit } from "./describeEdit";
+import { trackEffectCount } from "./effectCount";
 import { addLoosePhrase, transferPlacement, type PlacementSource, type PlacementTarget } from "./canvasPlacements";
 import { occurrencePreview } from "./occurrencePreview";
 import { createStatusLabel, fileName, reportExportFailure, saveOrReport } from "./fileFeedback";
@@ -8749,6 +8750,7 @@ export default function App() {
               <Show when={showMixer()}>
                 <Mixer
                   tracks={s().tracks}
+                  effectCount={(track) => trackEffectCount(s(), track)}
                   playing={playback.playState() === "playing"}
                   autoWriteActive={autoWriteActive()}
                   trackColor={resolveTrackColor}
