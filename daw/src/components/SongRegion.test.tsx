@@ -72,6 +72,27 @@ describe("SongRegion", () => {
     expect(onRepeatPlacement).toHaveBeenCalledWith({ songId: 1, trackId: 6, clipId: 501 });
   });
 
+  it("draws every pass of a looping clip, with the repeats marked", () => {
+    const document = song(1, 1);
+    const clip = document.tracks[0].clips[0];
+    Object.assign(clip, { length_bars: 4, loop: true, loop_unit_beats: 4 });
+    const { container } = render(() => <SongRegion song={document} />);
+    const placement = container.querySelector("[data-song-placement]")!;
+    // One note per bar over four bars: the first pass and three repeats.
+    expect(placement.querySelectorAll("span.rounded-sm")).toHaveLength(4);
+    expect(placement.querySelectorAll("[data-repeat]")).toHaveLength(3);
+    expect(placement.querySelectorAll("[data-loop-boundary]")).toHaveLength(3);
+  });
+
+  it("draws the notes of a clip that does not loop once", () => {
+    const document = song(1, 1);
+    Object.assign(document.tracks[0].clips[0], { length_bars: 4, loop: false });
+    const { container } = render(() => <SongRegion song={document} />);
+    const placement = container.querySelector("[data-song-placement]")!;
+    expect(placement.querySelectorAll("span.rounded-sm")).toHaveLength(1);
+    expect(placement.querySelectorAll("[data-loop-boundary]")).toHaveLength(0);
+  });
+
   it("renames from the keyboard without opening the advanced editor", async () => {
     const onRename = vi.fn();
     const onOpen = vi.fn();

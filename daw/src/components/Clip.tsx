@@ -5,6 +5,7 @@ import { isCopyDrag, isMacPlatform, resizedClipLength, trimmedClipStart } from "
 import { PRESET_NAME_MIME } from "../presets";
 import { identifyChord } from "../chords";
 import { sliceWindow } from "../waveform";
+import { loopBoundaries as clipLoopBoundaries, loopPeriodBeats, tileLoopedNotes } from "../clipLoop";
 import UiIcon from "./UiIcon";
 import { formatBars, formatBeats, formatGainDb, formatSemitones } from "../units";
 
@@ -203,56 +204,20 @@ export default function Clip(props: Props): JSX.Element {
       ? props.clip.name
       : autoLabel();
 
-  // Loop period (beats), or null when the clip isn't looping or has no notes.
-  // Linked phrases carry their authored period (including trailing silence).
-  // Legacy clips infer the smallest whole number of bars containing all notes.
-  const loopPeriodBeats = createMemo(() => {
-    if (!props.clip.loop || props.clip.notes.length === 0) return null;
-    const contentEnd = props.clip.notes.reduce(
-      (m, n) => Math.max(m, n.start_beats + n.length_beats),
-      0,
-    );
-    if (contentEnd <= 1e-9) return null;
-    return props.clip.loop_unit_beats != null && props.clip.loop_unit_beats > 1e-9
-      ? props.clip.loop_unit_beats
-      : Math.max(
-        props.beatsPerBar,
-        Math.ceil(contentEnd / props.beatsPerBar) * props.beatsPerBar,
-      );
-  });
-  // The loop period when it repeats inside the clip, else null.
+  // The length of one pass, or null when the clip does not loop.
+  const clipLoopPeriod = createMemo(() => loopPeriodBeats(props.clip, props.clip.notes, props.beatsPerBar));
+  // The same, but only when a second pass starts inside the clip.
   const loopUnitBeats = createMemo(() => {
-    const unit = loopPeriodBeats();
+    const unit = clipLoopPeriod();
     return unit != null && unit < totalBeats() - 1e-9 ? unit : null;
   });
   const loopLengthLabel = () => {
-    const beats = loopPeriodBeats();
+    const beats = clipLoopPeriod();
     return beats == null ? null : lengthInBarsOrBeats(beats, props.beatsPerBar);
   };
-  const loopBoundaries = createMemo(() => {
-    const unit = loopUnitBeats();
-    if (unit == null) return [];
-    const out: number[] = [];
-    for (let b = unit; b < totalBeats() - 1e-9; b += unit) out.push(b);
-    return out;
-  });
-  // Notes drawn in the preview — tiled when the clip loops, clamped to the slot.
-  // `repeat` marks every copy after the first pass.
-  const previewNotes = createMemo(() => {
-    const unit = loopUnitBeats();
-    if (unit == null) return props.clip.notes.map((n) => ({ ...n, repeat: false }));
-    const slot = totalBeats();
-    const out: (ClipModel["notes"][number] & { repeat: boolean })[] = [];
-    for (let off = 0; off < slot - 1e-9; off += unit) {
-      for (const n of props.clip.notes) {
-        const start = off + n.start_beats;
-        if (start >= slot - 1e-9) continue;
-        const len = Math.min(start + n.length_beats, slot) - start;
-        if (len > 1e-9) out.push({ ...n, start_beats: start, length_beats: len, repeat: off > 0 });
-      }
-    }
-    return out;
-  });
+  const loopBoundaries = createMemo(() => clipLoopBoundaries(loopUnitBeats(), totalBeats()));
+  // Notes drawn in the preview: one copy per pass when the clip loops.
+  const previewNotes = createMemo(() => tileLoopedNotes(props.clip.notes, loopUnitBeats(), totalBeats()));
 
   // Is there any waveform to draw? (a non-empty left lane).
   const hasWaveform = () => {

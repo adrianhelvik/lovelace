@@ -2,7 +2,12 @@ import { For, Show, createMemo, createSignal, type JSX } from "solid-js";
 import type { InstrumentDefinition, Pattern, SongDocument } from "../types";
 import UiIcon from "./UiIcon";
 import { menuItem, menuSeparator, openContextMenu } from "../contextMenu";
+import { loopBoundaries, loopPeriodBeats, tileLoopedNotes } from "../clipLoop";
 import { SONG_REGION_CLIP_HEIGHT, SONG_REGION_CONTENT_PADDING, SONG_REGION_HEADER_HEIGHT, SONG_REGION_PX_PER_BAR, SONG_REGION_RULER_HEIGHT, songRegionClipY, songRegionSize, songRegionVisibleBars, type PlacedClip } from "./songRegionGeometry";
+
+/** The most notes one clip draws on the song card. A long clip of a busy
+ *  phrase would otherwise add thousands of elements. */
+const MAX_DRAWN_NOTES = 256;
 
 export interface SongPlacementSource { songId: number; trackId: number; clipId: number }
 export interface SongRegionProps {
@@ -129,6 +134,11 @@ export default function SongRegion(props: SongRegionProps): JSX.Element {
         const source = { songId: props.song.id, trackId: track.id, clipId: clip.id };
         const pattern = () => patternFor(clip.pattern_id);
         const notes = () => pattern()?.notes ?? clip.notes;
+        const spanBeats = () => Math.max(1, clip.length_bars * props.song.time_signature[0]);
+        // One pass of the clip's notes, repeated to the end of a looping clip.
+        const period = () => loopPeriodBeats(clip, notes(), props.song.time_signature[0]);
+        const passStarts = () => loopBoundaries(period(), spanBeats());
+        const drawnNotes = () => tileLoopedNotes(notes(), period(), spanBeats()).slice(0, MAX_DRAWN_NOTES);
         const label = () => placementName(clip as PlacedClip, track.name);
         const width = () => Math.max(26, clip.length_bars * SONG_REGION_PX_PER_BAR);
         const playing = () => playingClip(source);
@@ -141,7 +151,10 @@ export default function SongRegion(props: SongRegionProps): JSX.Element {
               <Show when={props.onRepeatPlacement}><button class="grid h-4 w-4 shrink-0 place-items-center rounded text-(--color-song-active)" aria-label={`Repeat ${label()}`} title="Repeat phrase" onPointerDown={event => event.stopPropagation()} onClick={event => { event.stopPropagation(); props.onRepeatPlacement?.(source); }}><UiIcon name="repeat" size={11} /></button></Show>
             </div>
           </Show>
-          <div class="absolute inset-x-1 bottom-1 h-3 overflow-hidden"><For each={notes().slice(0, 64)}>{note => <span class="absolute h-[3px] rounded-sm bg-(--color-song)/75" style={{ left: `${Math.max(0, note.start_beats / Math.max(1, clip.length_bars * props.song.time_signature[0]) * 100)}%`, top: `${Math.max(0, 9 - (note.pitch % 12) * .65)}px`, width: `${Math.max(2, note.length_beats / Math.max(1, clip.length_bars * props.song.time_signature[0]) * 100)}%` }} />}</For></div>
+          <div class="absolute inset-x-1 bottom-1 h-3 overflow-hidden">
+            <For each={passStarts()}>{beat => <span data-loop-boundary class="absolute inset-y-0 w-px bg-(--color-song)/35" style={{ left: `${beat / spanBeats() * 100}%` }} />}</For>
+            <For each={drawnNotes()}>{note => <span data-repeat={note.repeat || undefined} class={`absolute h-[3px] rounded-sm ${note.repeat ? "bg-(--color-song)/35" : "bg-(--color-song)/75"}`} style={{ left: `${Math.max(0, note.start_beats / spanBeats() * 100)}%`, top: `${Math.max(0, 9 - (note.pitch % 12) * .65)}px`, width: `${Math.max(note.repeat ? 0.5 : 2, note.length_beats / spanBeats() * 100)}%` }} />}</For>
+          </div>
         </div>;
       }}</For>}</For>
       <Show when={props.playheadBars != null}><span class="pointer-events-none absolute inset-y-0 z-20 w-px bg-(--color-song-active)/80" style={{ left: `${SONG_REGION_CONTENT_PADDING + props.playheadBars! * SONG_REGION_PX_PER_BAR}px` }} /></Show>
