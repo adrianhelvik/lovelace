@@ -3,7 +3,7 @@ import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import ContextMenuHost from "./components/ContextMenuHost";
-import { closeContextMenu, menuItem, openContextMenu } from "./contextMenu";
+import { closeContextMenu, contextMenu, menuItem, openContextMenu } from "./contextMenu";
 
 afterEach(() => closeContextMenu());
 
@@ -30,5 +30,30 @@ describe("context menu reachability", () => {
     await fireEvent.click(actions[actions.length - 1]!);
     expect(lastAction).toHaveBeenCalledOnce();
     expect(screen.queryByRole("menu")).toBeNull();
+  });
+});
+
+describe("menu position", () => {
+  function buttonAt(rect: { left: number; top: number; width: number; height: number }) {
+    const button = document.createElement("button");
+    button.getBoundingClientRect = () => DOMRect.fromRect({ x: rect.left, y: rect.top, width: rect.width, height: rect.height });
+    document.body.append(button);
+    return button;
+  }
+
+  it("opens a menu under its button when the click comes from the keyboard", () => {
+    const button = buttonAt({ left: 300, top: 200, width: 60, height: 20 });
+    button.addEventListener("click", (e) => openContextMenu(e, [menuItem("New bus", () => {})]));
+    button.click();
+    expect(contextMenu()).toMatchObject({ x: 300, y: 222 });
+    button.remove();
+  });
+
+  it("opens a menu at the pointer when the click has a pointer position", () => {
+    const button = buttonAt({ left: 300, top: 200, width: 60, height: 20 });
+    button.addEventListener("click", (e) => openContextMenu(e, [menuItem("New bus", () => {})]));
+    button.dispatchEvent(new MouseEvent("click", { clientX: 320, clientY: 210, bubbles: true }));
+    expect(contextMenu()).toMatchObject({ x: 320, y: 210 });
+    button.remove();
   });
 });
