@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
 import type { SongDocument, Track } from "../types";
 import SongRegion from "./SongRegion";
-import { SONG_REGION_HEADER_HEIGHT, SONG_REGION_RULER_HEIGHT, songRegionClipY, songRegionDropAtPoint, songRegionSize } from "./songRegionGeometry";
+import { SONG_REGION_HEADER_HEIGHT, SONG_REGION_RULER_HEIGHT, songRegionClipY, songCardSnapBars, songRegionDropAtPoint, songRegionSize } from "./songRegionGeometry";
 
 afterEach(cleanup);
 
@@ -27,13 +27,21 @@ describe("song region geometry", () => {
     expect(songRegionClipY(last, 5)).toBe(0);
   });
 
-  it("maps content coordinates to snapped bars and free vertical position", () => {
+  it("maps content coordinates to the nearest bar and a free vertical position", () => {
     const document = song();
     const rect = { left: 100, top: 200, width: 800, height: 240 };
-    expect(songRegionDropAtPoint(rect, document, 100 + 18 + 48 * 2.3, 237)).toEqual({ startBars: 2.25, y: 37 });
-    expect(songRegionDropAtPoint({ ...rect, width: 400, height: 120 }, document, 100 + (18 + 48 * 2.3) / 2, 218.5)).toEqual({ startBars: 2.25, y: 37 });
+    expect(songRegionDropAtPoint(rect, document, 100 + 18 + 48 * 2.3, 237)).toEqual({ startBars: 2, y: 37 });
+    expect(songRegionDropAtPoint({ ...rect, width: 400, height: 120 }, document, 100 + (18 + 48 * 2.3) / 2, 218.5)).toEqual({ startBars: 2, y: 37 });
     expect(songRegionDropAtPoint(rect, document, 99, 237)).toBeUndefined();
     expect(songRegionDropAtPoint(rect, document, 150, 441)).toBeUndefined();
+  });
+
+  it("lands a drop one beat past a bar on that bar, and lets Shift place it freely", () => {
+    const document = song();
+    const rect = { left: 100, top: 200, width: 800, height: 240 };
+    const oneBeatLate = 100 + 18 + 48 * 1.25;
+    expect(songRegionDropAtPoint(rect, document, oneBeatLate, 237, songCardSnapBars(false))?.startBars).toBe(1);
+    expect(songRegionDropAtPoint(rect, document, oneBeatLate, 237, songCardSnapBars(true))?.startBars).toBeCloseTo(1.25, 1);
   });
 });
 
