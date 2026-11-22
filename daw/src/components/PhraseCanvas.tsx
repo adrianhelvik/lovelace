@@ -98,6 +98,10 @@ export interface PhraseCanvasProps {
   auditioningSongId?: number | null;
   songPositionBars?: Readonly<Record<number, number>>;
   onTransferPlacement?: (source: PlacementSource, target: PlacementTarget, mode: "move" | "copy" | "repeat") => void;
+  /** Mute or unmute one clip in a song card. */
+  onMuteSongPlacement?: (ref: { songId: number; trackId: number; clipId: number }, muted: boolean) => void;
+  /** Take one clip out of a song card. */
+  onDeleteSongPlacement?: (ref: { songId: number; trackId: number; clipId: number }) => void;
   onEditSongPlacement?: (songId: number, trackId: number, clipId: number) => void;
   /** Make the song active and frame it. Only the zoom gesture does this; a click only selects. */
   onFocusSong?: (songId: number) => void;
@@ -268,6 +272,15 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
     const only = songs().length === 1 ? songs()[0] : undefined;
     if (only && props.onDropInstrumentInSong) placeSoundAndEdit(instrumentId, only.id);
     else props.onCreatePhrase(instrumentId, visibleCreationPosition());
+  }
+  /** Put a repeat (same phrase) or a copy (own phrase) of a song clip right
+   *  after it, on the same row. */
+  function placeAfter(song: SongDocument, source: { songId: number; trackId: number; clipId: number }, mode: "repeat" | "copy") {
+    const clip = song.tracks.find((track) => track.id === source.trackId)?.clips.find((item) => item.id === source.clipId);
+    if (!clip) return;
+    const row = Math.max(0, song.tracks.filter((item) => !item.is_group).findIndex((item) => item.id === source.trackId));
+    props.onTransferPlacement?.({ kind: "song", ...source }, { kind: "song", songId: source.songId,
+      startBeats: (clip.start_bars + clip.length_bars) * song.time_signature[0], y: songRegionClipY(clip, row) }, mode);
   }
   function focusSongRegion(id: number) {
     props.onFocusSong?.(id);
@@ -1032,10 +1045,9 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
               const trackIndex = song.tracks.filter((item) => !item.is_group).findIndex((item) => item.id === source.trackId);
               const origin = { x: songPosition(song).x + SONG_REGION_CONTENT_PADDING + clip.start_bars * SONG_REGION_PX_PER_BAR, y: songPosition(song).y + SONG_REGION_HEADER_HEIGHT + SONG_REGION_RULER_HEIGHT + songRegionClipY(clip, Math.max(0, trackIndex)) };
               startOccurrenceMove(event, { kind: "song", ...source }, name, origin);
-            }} onEditPlacement={(source) => props.onEditSongPlacement?.(source.songId, source.trackId, source.clipId)} onRepeatPlacement={(source) => {
-              const clip = song.tracks.find((track) => track.id === source.trackId)?.clips.find((item) => item.id === source.clipId);
-              if (clip) props.onTransferPlacement?.({ kind: "song", ...source }, { kind: "song", songId: source.songId, startBeats: (clip.start_bars + clip.length_bars) * (song.time_signature[0]), y: songRegionClipY(clip, Math.max(0, song.tracks.filter((item) => !item.is_group).findIndex((item) => item.id === source.trackId))) }, "repeat");
-            }} onSeek={props.onSeekSong} />}</For>
+            }} onEditPlacement={(source) => props.onEditSongPlacement?.(source.songId, source.trackId, source.clipId)} onRepeatPlacement={(source) => placeAfter(song, source, "repeat")}
+            onDuplicatePlacement={props.onTransferPlacement ? (source) => placeAfter(song, source, "copy") : undefined}
+            onMutePlacement={props.onMuteSongPlacement} onDeletePlacement={props.onDeleteSongPlacement} onSeek={props.onSeekSong} />}</For>
             <Show when={occurrenceDrag()?.target?.kind === "song" ? occurrenceDrag()?.target as Extract<PlacementTarget, { kind: "song" }> : undefined}>{(target) => {
               const song = () => songs().find((item) => item.id === target().songId);
               return <Show when={song()}>{(item) => <div data-song-drop-preview class="pointer-events-none absolute z-50 min-h-[42px] min-w-[86px] rounded-md border border-(--color-sound) bg-(--color-sound)/15 px-2 py-1 text-[10px] text-(--color-sound-pale) shadow-lg" style={{ left: `${songPosition(item()).x + SONG_REGION_CONTENT_PADDING + target().startBeats / (item().time_signature[0]) * SONG_REGION_PX_PER_BAR}px`, top: `${songPosition(item()).y + SONG_REGION_HEADER_HEIGHT + SONG_REGION_RULER_HEIGHT + target().y}px` }}>{occurrenceDrag()!.mode === "copy" ? "Copy" : "Move"} · bar {Math.round(target().startBeats / (item().time_signature[0]) * 4) / 4 + 1}</div>}</Show>;

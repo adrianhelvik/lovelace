@@ -3,7 +3,7 @@ import { formatBars, formatDb, formatSemitones } from "./units";
 import { songRegionDropAtPoint, songRegionSize } from "./components/songRegionGeometry";
 import { describeEdit } from "./describeEdit";
 import { trackEffectCount } from "./effectCount";
-import { addLoosePhrase, transferPlacement, type PlacementSource, type PlacementTarget } from "./canvasPlacements";
+import { addLoosePhrase, removePlacement, setPlacementMuted, transferPlacement, type PlacementSource, type PlacementTarget } from "./canvasPlacements";
 import { occurrencePreview } from "./occurrencePreview";
 import { createStatusLabel, fileName, reportExportFailure, saveOrReport } from "./fileFeedback";
 import { instrumentInput } from "./instrumentInput";
@@ -8292,6 +8292,8 @@ export default function App() {
                   onFocusSong={(id) => { void focusCanvasSong(id); }}
                   onSeekSong={(id, bars) => { void (async () => { await focusCanvasSong(id); const song = workspace.project()?.songs.find((item) => item.id === id); if (song) await transport.seek(bars * song.time_signature[0], song); })(); }}
                   onTransferPlacement={transferCanvasOccurrence}
+                  onMuteSongPlacement={(ref, muted) => workspace.editProject((project) => setPlacementMuted(project, ref, muted))}
+                  onDeleteSongPlacement={(ref) => workspace.editProject((project) => removePlacement(project, ref))}
                   onEditSongPlacement={(songId, _trackId, clipId) => { void (async () => { if (await focusCanvasSong(songId)) handleOpenClip(clipId); })(); }}
                   onAuditionPlacement={(source) => { void auditionCanvasPlacement(source); }}
                   onRenameSong={(id, name) => workspace.editProject((project) => renameSong(project, id, name))}
