@@ -832,4 +832,55 @@ pub(crate) mod tests {
         assert!(scale > 0.05, "the session is audible");
         assert!(max_err < scale * 1e-4, "the .lace text must mix like playback: error {max_err} of {scale}");
     }
+
+    /// The frame where a fully wet delay's first echo of one short note at
+    /// beat 0 starts, at `bpm`.
+    fn first_echo_frame(bpm: f64, delay: serde_json::Value) -> usize {
+        let mut t = track(1, "sine(@pitch) -> adsr(0.001, 0.01, 1, 0.01)", serde_json::json!([
+            { "pitch": 69, "start_beats": 0.0, "length_beats": 0.05, "velocity": 0.9 }
+        ]));
+        t.effects = vec![serde_json::from_value(delay).unwrap()];
+        let mut song = session(vec![t]);
+        song.bpm = bpm;
+        let samples = super::render_mix(&song, &crate::plugins::plugins_dir(), None).expect("render");
+        samples.chunks(2).position(|f| f[0].abs() > 1e-3).expect("the echo sounds")
+    }
+
+    #[test]
+    fn a_delay_that_follows_the_tempo_echoes_a_beat_later_at_any_tempo() {
+        let one_beat = serde_json::json!({ "kind": "delay", "params": [0.25, 0.0, 1.0, 1.0] });
+        for bpm in [120.0, 90.0] {
+            let expected = (60.0 / bpm * super::SAMPLE_RATE as f64) as usize;
+            let echo = first_echo_frame(bpm, one_beat.clone());
+            assert!((expected..expected + 8).contains(&echo), "at {bpm} BPM the echo starts at frame {echo}, expected {expected}");
+        }
+    }
+
+    #[test]
+    fn a_delay_in_seconds_keeps_its_time_when_the_tempo_changes() {
+        let quarter_second = serde_json::json!({ "kind": "delay", "params": [0.25, 0.0, 1.0] });
+        let expected = (0.25 * super::SAMPLE_RATE as f64) as usize;
+        for bpm in [120.0, 90.0] {
+            let echo = first_echo_frame(bpm, quarter_second.clone());
+            assert!((expected..expected + 8).contains(&echo), "at {bpm} BPM the echo starts at frame {echo}, expected {expected}");
+        }
+    }
+
+    #[test]
+    #[ignore = "the engine reads `beats` at the song's starting tempo, not at a tempo change inside the song"]
+    fn a_delay_that_follows_the_tempo_follows_a_tempo_change_inside_the_song() {
+        // 120 BPM, then 60 BPM from bar 1. The note at beat 4 sounds at 2 s,
+        // and its echo one 60 BPM beat later.
+        let mut t = track(1, "sine(@pitch) -> adsr(0.001, 0.01, 1, 0.01)", serde_json::json!([
+            { "pitch": 69, "start_beats": 4.0, "length_beats": 0.05, "velocity": 0.9 }
+        ]));
+        t.clips[0].length_bars = 3.0;
+        t.effects = vec![serde_json::from_value(serde_json::json!({ "kind": "delay", "params": [0.25, 0.0, 1.0, 1.0] })).unwrap()];
+        let mut song = session(vec![t]);
+        song.tempo_changes = vec![crate::session::TempoChange { bar: 1.0, bpm: 60.0, time_signature: None }];
+        let samples = super::render_mix(&song, &crate::plugins::plugins_dir(), None).expect("render");
+        let echo = samples.chunks(2).position(|f| f[0].abs() > 1e-3).expect("the echo sounds");
+        let expected = 3 * super::SAMPLE_RATE as usize;
+        assert!((expected..expected + 8).contains(&echo), "the echo starts at frame {echo}, expected {expected}");
+    }
 }

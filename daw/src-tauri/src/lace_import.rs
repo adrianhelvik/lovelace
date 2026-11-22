@@ -52,6 +52,25 @@ use crate::session::{
 /// only ever proved the emitter agreed with a mock — if this function drifted,
 /// every one of those tests stayed green. Identifier resolution still needs the
 /// importer's `const` table and stays on [`Importer::duration_to_beats`].
+/// A time written in beats, as `0.75beats` or `beat(0.75)`, in beats.
+/// `None` for any other time.
+fn beats_of(expr: &Expr) -> Option<f64> {
+    use lovelace::lexer::DurationUnit;
+    match expr {
+        Expr::Paren(inner) => beats_of(&inner.node),
+        Expr::Duration { value, unit: DurationUnit::Beats } => Some(*value),
+        Expr::Call { callee, args } if ident_name(&callee.node) == Some("beat") => match args.as_slice() {
+            [arg] if arg.name.is_none() => match &arg.value.node {
+                Expr::Integer(n) => Some(*n as f64),
+                Expr::Float(f) => Some(*f),
+                _ => None,
+            },
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 pub(crate) fn duration_expr_to_beats(expr: &Expr) -> Option<f64> {
     match expr {
         Expr::Integer(n) => { if *n == 0 { None } else { Some(4.0 / *n as f64) }
@@ -1769,6 +1788,11 @@ impl<'a> Importer<'a> {
                 }
             }
         }
+        if kind == "delay" {
+            if let Some(spec) = self.delay_in_beats(args) {
+                return Some(spec);
+            }
+        }
         if kind == "multiband" {
             match self.multiband_params(args) {
                 Some(params) => return Some(spec(kind, params, HashMap::new())),
@@ -1825,6 +1849,39 @@ impl<'a> Importer<'a> {
             }
         }
         Some(spec(kind, params, automation))
+    }
+
+    /// A delay whose time is in beats (`delay(0.75beats, 0.3, 0.2)`) as a
+    /// delay that follows the tempo: the note length goes to its fourth
+    /// number, and the first holds the same time in seconds at the song's
+    /// tempo, for when the user turns the following off. `None` for a delay
+    /// with a time in seconds, and for a call the stored numbers cannot hold.
+    fn delay_in_beats(&self, args: &[lovelace::ast::CallArg]) -> Option<EffectSpec> {
+        let [time, rest @ ..] = args else { return None };
+        if time.name.is_some() || rest.len() > 2 || rest.iter().any(|a| a.name.is_some()) {
+            return None;
+        }
+        let beats = beats_of(&time.value.node)?;
+        if !(beats > 0.0) {
+            return None;
+        }
+        let bpm = if self.bpm > 0.0 { self.bpm } else { 120.0 };
+        let seconds = (beats * 60.0 / bpm * 10_000.0).round() / 10_000.0;
+        // The engine's defaults for a feedback and a mix the call leaves out.
+        let mut params = vec![seconds, 0.4, 0.5, beats];
+        let mut automation = HashMap::new();
+        for (i, arg) in rest.iter().enumerate() {
+            match self.classify_effect_arg(&arg.value.node)? {
+                EffectArg::Static(v) => params[1 + i] = v,
+                EffectArg::Curve(points) => {
+                    params[1 + i] = points.first().map(|p| p.value).unwrap_or(0.0);
+                    if points.len() >= 2 {
+                        automation.insert(1 + i, points);
+                    }
+                }
+            }
+        }
+        Some(EffectSpec { kind: "delay".into(), params, enabled: true, param_automation: automation })
     }
 
     /// The twelve stored numbers of a four-band `multiband` call: three
@@ -5776,5 +5833,64 @@ play(s)
         // 0.5 linear is -6.02 dB.
         let db = send.gain_db.expect("linear level must convert, not vanish");
         assert!((db - (-6.0206)).abs() < 0.01, "0.5 linear should be about -6.02 dB, got {db}");
+    }
+
+    fn import_text(src: &str) -> Session {
+        let parse = lovelace::Parser::parse(src);
+        assert!(parse.errors.is_empty(), "parse errors: {:?}\n{src}", parse.errors);
+        Importer::new(src).import(&parse.ast.unwrap()).unwrap()
+    }
+
+    fn delays(session: &Session) -> Vec<Vec<f64>> {
+        session.tracks.iter().flat_map(|t| t.effects.iter()).filter(|e| e.kind == "delay").map(|e| e.params.clone()).collect()
+    }
+
+    fn song_with_delay(call: &str) -> String {
+        format!(
+            "synth Lead = saw(@pitch)\npattern p = {{ C4:4 }}\ntrack lead {{\n  Lead plays p -> {call}\n}}\n\
+             section main {{ lead }}\nsong s {{\n  ctx tempo = 124\n  structure {{ main }}\n}}\nplay(s)\n"
+        )
+    }
+
+    #[test]
+    fn a_delay_in_beats_opens_as_a_delay_that_follows_the_tempo() {
+        // The first number is the same time in seconds at the song's 124 BPM.
+        let session = import_text(&song_with_delay("delay(0.375beats, 0.3, 0.22)"));
+        assert_eq!(delays(&session), vec![vec![0.1815, 0.3, 0.22, 0.375]]);
+        let session = import_text(&song_with_delay("delay(beat(0.75), 0.3)"));
+        assert_eq!(delays(&session), vec![vec![0.3629, 0.3, 0.5, 0.75]]);
+    }
+
+    #[test]
+    fn a_delay_in_seconds_opens_with_a_free_time() {
+        let session = import_text(&song_with_delay("delay(0.25, 0.3, 0.22)"));
+        assert_eq!(delays(&session), vec![vec![0.25, 0.3, 0.22]]);
+    }
+
+    #[test]
+    fn both_kinds_of_delay_keep_their_time_through_the_song_text() {
+        let mut session = crate::project::blank_session();
+        session.bpm = 124.0;
+        let free: crate::session::EffectSpec = serde_json::from_value(serde_json::json!({ "kind": "delay", "params": [0.25, 0.3, 0.22] })).unwrap();
+        let free_four: crate::session::EffectSpec = serde_json::from_value(serde_json::json!({ "kind": "delay", "params": [0.4, 0.3, 0.22, 0.0] })).unwrap();
+        let following: crate::session::EffectSpec = serde_json::from_value(serde_json::json!({ "kind": "delay", "params": [0.1815, 0.3, 0.22, 0.375] })).unwrap();
+        let mut track = crate::mixdown::tests::track(1, "saw(@pitch)", crate::mixdown::tests::one_note(0.8));
+        track.effects = vec![free, free_four, following];
+        session.tracks = vec![track];
+
+        let chain = "delay(0.25, 0.3, 0.22) -> delay(0.4, 0.3, 0.22) -> delay(0.375beats, 0.3, 0.22)";
+        let text = session.to_lace().expect("emit");
+        assert!(text.contains(chain), "{text}");
+        let imported = import_text(&text);
+        assert_eq!(delays(&imported), vec![vec![0.25, 0.3, 0.22], vec![0.4, 0.3, 0.22], vec![0.1815, 0.3, 0.22, 0.375]]);
+        let again = imported.to_lace().expect("emit again");
+        assert!(again.contains(chain), "{again}");
+    }
+
+    #[test]
+    fn the_demo_songs_delays_follow_the_tempo() {
+        let text = crate::project::default_session().to_lace().expect("emit");
+        assert!(text.contains("delay(0.375beats, 0.3, 0.22)"), "the Arp's delay:\n{text}");
+        assert!(text.contains("delay(0.75beats, 0.3, 0.22)"), "the Lead's delay:\n{text}");
     }
 }

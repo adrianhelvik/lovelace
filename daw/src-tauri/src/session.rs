@@ -967,6 +967,18 @@ pub(crate) fn effect_layout(kind: &str) -> Option<EffectLayout> {
     }
 }
 
+/// The index of a delay's note length, its fourth stored number, in beats.
+/// A delay with a note length writes its time as `0.75beats`, so the engine
+/// reads it at the song's tempo and the echoes stay on the beat. A note
+/// length of 0, or a delay with three numbers, has a free time: the first
+/// number, in seconds.
+pub(crate) const DELAY_NOTE_LENGTH: usize = 3;
+
+/// A delay's note length as the `.lace` time, to a millionth of a beat.
+pub(crate) fn delay_beats_lace(beats: f64) -> String {
+    format!("{}beats", format_float((beats * 1e6).round() / 1e6))
+}
+
 /// The stored numbers of a four-band `multiband`: three crossovers, four
 /// thresholds, then one ratio, attack, release, makeup and knee for every
 /// band.
@@ -991,6 +1003,14 @@ impl EffectSpec {
                     Some(curve) => format!("fader({curve})"),
                     None => format!("fader({}db)", format_float(self.params[0])),
                 };
+            }
+            // A delay writes its time, its feedback and its mix. The time is
+            // the note length in beats when it has one, and seconds otherwise.
+            "delay" if self.params.len() > DELAY_NOTE_LENGTH => {
+                let beats = self.params[DELAY_NOTE_LENGTH];
+                let time = if beats > 0.0 { delay_beats_lace(beats) } else { arg(0) };
+                let rest: Vec<String> = (1..DELAY_NOTE_LENGTH).map(arg).collect();
+                return format!("delay({time}, {})", rest.join(", "));
             }
             "multiband" if self.params.len() == MULTIBAND_PARAMS => {
                 let p = |i: usize| format_float(self.params[i]);

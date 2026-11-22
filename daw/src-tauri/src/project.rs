@@ -331,9 +331,12 @@ fn fx(kind: &str, params: &[f64]) -> EffectSpec {
 /// arp open the song, the kick and the hats come in at bar 2, the bass and the
 /// sub at bar 4, and the lead plays the hook over the last eight bars.
 pub fn default_session() -> Session {
-    // A length in beats as seconds at 124 BPM, to a tenth of a millisecond.
-    // The delays are set in beats so that their echoes land on the grid.
-    let beats = |n: f64| (n * 60.0 / 124.0 * 10_000.0).round() / 10_000.0;
+    // A delay that follows the tempo at a note length of `beats`. The first
+    // number is the same time in seconds at 124 BPM, for when the following
+    // is turned off.
+    let delay = |beats: f64, feedback: f64, mix: f64| {
+        fx("delay", &[(beats * 60.0 / 124.0 * 10_000.0).round() / 10_000.0, feedback, mix, beats])
+    };
 
     // Pad: three-note chords, one whole note per bar, over a 4-bar loop.
     let pad_notes = vec![
@@ -513,7 +516,7 @@ pub fn default_session() -> Session {
     // further, so the accents are brighter. A light chorus widens it, and a
     // dotted-eighth delay and a short reverb carry it between the notes.
     let mut lead = base_track(4, "Lead", "saw(@pitch) -> lpf(2400 + @velocity*4200, 0.3) -> adsr(0.01, 0.35, 0.7, 0.25)");
-    lead.effects = vec![fx("chorus", &[0.5, 2.5, 0.25]), fx("delay", &[beats(0.75), 0.3, 0.22]), fx("reverb", &[0.5, 0.4, 0.25])];
+    lead.effects = vec![fx("chorus", &[0.5, 2.5, 0.25]), delay(0.75, 0.3, 0.22), fx("reverb", &[0.5, 0.4, 0.25])];
     lead.volume = 0.85;
     lead.pan = -0.1;
     lead.color = Some("#c77dbb".into());
@@ -527,7 +530,7 @@ pub fn default_session() -> Session {
     arp.effects = vec![
         fx("hpf", &[400.0, 0.1]),
         fx("clip", &[-12.0, 0.3]),
-        fx("delay", &[beats(0.375), 0.3, 0.22]),
+        delay(0.375, 0.3, 0.22),
         fx("reverb", &[0.5, 0.4, 0.3]),
     ];
     arp.volume = 1.45;
