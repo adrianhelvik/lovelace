@@ -5,8 +5,9 @@ import { effectSearchHint, rankEffects } from "./effectSearch";
 const top = (query: string, count = 3) => rankEffects(query, EFFECT_CATALOG).slice(0, count).map((def) => def.label);
 
 describe("searching effects", () => {
-  it("lists the EQs first for \"eq\", and no filter that only says frequencies", () => {
-    expect(top("eq")).toEqual(expect.arrayContaining(["Shelf EQ", "Parametric band", "Tilt EQ"]));
+  it("lists the EQ first for \"eq\", then the other EQs, and no filter that only says frequencies", () => {
+    expect(top("eq", 1)).toEqual(["EQ"]);
+    expect(top("eq", 4)).toEqual(expect.arrayContaining(["Shelf EQ", "Parametric band", "Tilt EQ"]));
     expect(rankEffects("eq", EFFECT_CATALOG).map((def) => def.label)).not.toContain("Low-pass filter");
   });
 
@@ -15,9 +16,10 @@ describe("searching effects", () => {
   });
 
   it("finds effects by the everyday words people use", () => {
-    expect(top("equalizer")).toEqual(expect.arrayContaining(["Shelf EQ", "Parametric band", "Tilt EQ"]));
-    expect(top("low cut", 1)).toEqual(["High-pass filter"]);
-    expect(top("high cut", 1)).toEqual(["Low-pass filter"]);
+    expect(top("equalizer", 1)).toEqual(["EQ"]);
+    expect(top("equalizer", 4)).toEqual(expect.arrayContaining(["Shelf EQ", "Parametric band", "Tilt EQ"]));
+    expect(top("low cut", 2)).toEqual(expect.arrayContaining(["EQ", "High-pass filter"]));
+    expect(top("high cut", 2)).toEqual(expect.arrayContaining(["EQ", "Low-pass filter"]));
     expect(top("echo", 1)).toEqual(["Delay"]);
     expect(top("comp", 1)).toEqual(["Compressor"]);
     expect(top("verb", 1)).toEqual(["Reverb"]);

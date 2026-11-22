@@ -30,6 +30,7 @@ const EVERYDAY_WORDS: Readonly<Record<string, readonly string[]>> = {
   width: ["stereo", "wide", "widen", "imager", "spread"],
   mono_below: ["mono", "bass", "width"],
   gain: ["volume", "level", "trim", "utility"],
+  equalizer: ["eq", "tone", "lowcut", "highcut", "bell", "shelf", "parametric"],
   eq: ["eq", "tone", "bass", "treble", "shelf"],
   eq_peak: ["eq", "bell", "peak", "boost", "cut"],
   tilt: ["eq", "tone", "brighter", "darker"],
