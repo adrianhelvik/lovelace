@@ -49,6 +49,9 @@ import {
 } from "../noteEntry";
 import { showToast } from "../toasts";
 import { duplicateDistance } from "../duplicateDistance";
+import { openingPitch, soundRange } from "../soundRange";
+import { fitsStepRow, toggleStep } from "../stepRow";
+import DrumStepRow from "./DrumStepRow";
 import type { MidiEvent } from "../midiInput";
 import { SUSTAIN_DOWN_THRESHOLD, midiVelocityToUnit, pitchBendSemitones } from "../midiInput";
 import {
@@ -541,6 +544,18 @@ export default function PianoRoll(props: Props): JSX.Element {
   }
 
   const clipId = createMemo(() => props.clip.id);
+  /** What the sound catalogue says about this phrase's sound. */
+  const range = createMemo(() => soundRange({ name: props.soundName, expression: props.instrument }));
+  /** The user's pick between the step row and the keys. Null follows the
+   *  phrase: the step row when it fits. */
+  const [stepRowChoice, setStepRowChoice] = createSignal<boolean | null>(null);
+  /** The drum the step row shows, or null while the keys show. A phrase with
+   *  a note off the drum's row shows the keys, so no note is hidden. */
+  const stepRowDrum = createMemo(() => {
+    const drum = range();
+    if (props.drumView || stepRowChoice() === false || !fitsStepRow(drum, props.clip.notes)) return null;
+    return drum;
+  });
   createEffect(on(clipId, () => clearSelection(), { defer: true }));
   createEffect(on(() => props.clip.notes, (notes) => {
     if (emitting || notes === knownNotes) {
@@ -988,24 +1003,21 @@ export default function PianoRoll(props: Props): JSX.Element {
     onCleanup(() => observer.disconnect());
   });
 
-  // Center the view on the existing notes' pitch range on first mount. In
-  // drum view we land on the kick / snare rows instead — that's where new
-  // hits land and where the eye expects to be.
-  onMount(() => {
+  // Open on the notes. An empty phrase opens on the rows that suit its sound,
+  // and drum view on the kick and snare rows.
+  function centreOnOpeningPitch() {
     requestAnimationFrame(() => {
       if (!gridRef) return;
-      const notes = props.clip.notes;
-      const center = props.drumView
-        ? DRUM_FOCUS_PITCH
-        : notes.length
-        ? notes.reduce((sum, n) => sum + n.pitch, 0) / notes.length
-        : 60;
-      const targetY = pitchToY(Math.round(center));
+      const pitch = props.drumView ? DRUM_FOCUS_PITCH : openingPitch(props.clip.notes, range(), DRUM_FOCUS_PITCH);
       const viewportH = gridRef.clientHeight;
-      gridRef.scrollTop = Math.max(0, targetY - viewportH / 2 + rowHeight() / 2);
+      gridRef.scrollTop = Math.max(0, pitchToY(pitch) - viewportH / 2 + rowHeight() / 2);
       if (keysScrollRef) keysScrollRef.scrollTop = gridRef.scrollTop;
     });
-  });
+  }
+  createEffect(on(clipId, () => {
+    setStepRowChoice(null);
+    centreOnOpeningPitch();
+  }, { defer: true }));
 
   // Drum view auto-enables step mode (drum-grid UX) — flip stepMode on when
   // the view turns on, but only on transitions (don't fight the user if they
@@ -3127,6 +3139,19 @@ export default function PianoRoll(props: Props): JSX.Element {
               ))}
             </select>
           </label>
+          <Show when={range().kind === "drum hit" && !props.drumView && !stepRowDrum()}>
+            <button
+              type="button"
+              class="h-7 shrink-0 rounded-md border border-(--color-border) px-2 text-xs text-(--color-text-muted) hover:bg-(--color-hover) hover:text-(--color-text) disabled:opacity-50"
+              disabled={!fitsStepRow(range(), props.clip.notes)}
+              title={fitsStepRow(range(), props.clip.notes)
+                ? "Show this drum as one row of steps"
+                : "Some notes are on other rows. Move them to the drum's row to show steps."}
+              onClick={() => setStepRowChoice(null)}
+            >
+              Show steps
+            </button>
+          </Show>
           <Show when={props.onOpenSound || props.onOpenEffects}>
             <div class="flex min-w-0 items-center gap-0.5 rounded-md border border-(--color-border) bg-(--color-surface)">
               <Show when={props.onOpenSound}>
@@ -3544,6 +3569,23 @@ export default function PianoRoll(props: Props): JSX.Element {
         onGestureDropAt={dropGestureAt}
       />
 
+      <Show when={!stepRowDrum()} fallback={
+        <DrumStepRow
+          name={stepRowDrum()!.name}
+          pitch={stepRowDrum()!.pitch}
+          notes={props.clip.notes}
+          totalBeats={totalBeats()}
+          beatsPerBar={props.beatsPerBar}
+          gridDenom={gridDenom()}
+          pixelsPerBeat={props.pixelsPerBeat}
+          color={clipColor()}
+          playheadBeats={props.playheadBeats}
+          isPlaying={props.isPlaying}
+          onToggle={(index) => commitNotes((notes) =>
+            toggleStep(notes, stepRowDrum()!.pitch, index, gridDenom(), inheritedNoteVelocity(lastVelocity())))}
+          onShowKeys={() => setStepRowChoice(false)}
+        />
+      }>
       <div class="flex-1 min-h-0 flex overflow-hidden">
         <div class="flex flex-col">
           <div
@@ -3580,7 +3622,12 @@ export default function PianoRoll(props: Props): JSX.Element {
         </div>
 
         <div
-          ref={gridRef}
+          ref={(element) => {
+            // The grid mounts when the roll opens and when the keys replace
+            // the step row. Both times it opens on the rows that suit.
+            gridRef = element;
+            centreOnOpeningPitch();
+          }}
           class="flex-1 overflow-auto relative"
           onPointerDown={onPanPointerDown}
           onPointerMove={onGridPointerMove}
@@ -3953,6 +4000,7 @@ export default function PianoRoll(props: Props): JSX.Element {
           </Show>
         </div>
       </div>
+      </Show>
 
       <Show when={noteInspector()} keyed>
         {(inspected) => {

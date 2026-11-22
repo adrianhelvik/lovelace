@@ -1313,3 +1313,69 @@ describe("PianoRoll audition follows the clip transpose", () => {
     expect(screen.queryByLabelText("Clip transpose")).toBeNull();
   });
 });
+
+describe("PianoRoll opens at the rows that suit the sound", () => {
+  beforeEach(() => {
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+      callback(0);
+      return 1;
+    });
+  });
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+  });
+  const SAW_BASS = "saw(@pitch) -> lpf(700, 0.45) -> adsr(0.003, 0.3, 0.6, 0.12)";
+  const SYNTH_KICK = "sine(@pitch) -> drive(0.3) -> amp(2.0) -> adsr(0.001, 0.3, 0.0, 0.05)";
+  /** The pitch of the row at the middle of the note grid's view. */
+  const middlePitch = (container: HTMLElement) => {
+    const scroller = container.querySelector<HTMLElement>("[data-grid]")!.parentElement!;
+    return 108 - Math.floor((scroller.scrollTop + scroller.clientHeight / 2) / 18);
+  };
+  const empty = (): Clip => ({ id: 1, start_bars: 0, length_bars: 1, notes: [] });
+
+  it("opens an empty bass phrase around C2", () => {
+    const { container } = renderRoll(empty(), { soundName: "Saw Bass", instrument: SAW_BASS });
+    expect(middlePitch(container)).toBe(36);
+  });
+
+  it("opens a phrase with notes on its notes", () => {
+    const { container } = renderRoll(
+      { id: 1, start_bars: 0, length_bars: 1, notes: [{ pitch: 72, start_beats: 0, length_beats: 1, velocity: 0.8 }] },
+      { soundName: "Saw Bass", instrument: SAW_BASS },
+    );
+    expect(middlePitch(container)).toBe(72);
+  });
+
+  it("shows a kick as one row of steps that toggle hits on C2", async () => {
+    const { clip } = renderRoll(empty(), { soundName: "Synth Kick", instrument: SYNTH_KICK });
+    const row = screen.getByRole("group", { name: "Synth Kick steps" });
+    const steps = within(row).getAllByRole("button", { name: /^Step / });
+    expect(steps).toHaveLength(16);
+
+    await fireEvent.click(steps[4]!);
+    expect(clip().notes).toEqual([{ pitch: 36, start_beats: 1, length_beats: 0.25, velocity: 0.8 }]);
+    expect(steps[4]!.getAttribute("aria-pressed")).toBe("true");
+
+    await fireEvent.click(steps[4]!);
+    expect(clip().notes).toEqual([]);
+  });
+
+  it("switches a kick phrase from steps to keys and back", async () => {
+    const { container } = renderRoll(empty(), { soundName: "Synth Kick", instrument: SYNTH_KICK });
+    await fireEvent.click(screen.getByRole("button", { name: "Show keys" }));
+    expect(screen.queryByRole("group", { name: "Synth Kick steps" })).toBeNull();
+    expect(middlePitch(container)).toBe(36);
+
+    await fireEvent.click(screen.getByRole("button", { name: "Show steps" }));
+    expect(screen.getByRole("group", { name: "Synth Kick steps" })).not.toBeNull();
+  });
+
+  it("shows keys for a kick phrase with notes on other rows, so none are hidden", () => {
+    renderRoll(
+      { id: 1, start_bars: 0, length_bars: 1, notes: [{ pitch: 60, start_beats: 0, length_beats: 1, velocity: 0.8 }] },
+      { soundName: "Synth Kick", instrument: SYNTH_KICK },
+    );
+    expect(screen.queryByRole("group", { name: "Synth Kick steps" })).toBeNull();
+  });
+});
