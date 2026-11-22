@@ -1,5 +1,5 @@
 import { For, Show, createEffect, createSignal, type JSX } from "solid-js";
-import { effectCatalog, loadFxFavorites, loadFxRecent, pushFxRecent, toggleFxFavorite, type EffectDef } from "../effects";
+import { effectCatalog, loadFxFavorites, loadFxRecent, pushFxRecent, toggleFxFavorite, type EffectDef, type UserEffectChain } from "../effects";
 
 /** The list of effect kinds to choose from, with a filter field. Favourites
  *  come first, then the recently added kinds, then the catalog by category.
@@ -12,6 +12,10 @@ export default function EffectPicker(props: {
   onPick: (kind: string) => void;
   /** Classes for the outer panel, which sets its size and place. */
   class?: string;
+  /** Chains saved with "Save as chain…". They show first, under "Saved
+   *  chains", and a typed filter finds them by name. */
+  chains?: readonly UserEffectChain[];
+  onPickChain?: (chain: UserEffectChain) => void;
 }): JSX.Element {
   const [query, setQuery] = createSignal("");
   const [highlight, setHighlight] = createSignal(0);
@@ -40,6 +44,12 @@ export default function EffectPicker(props: {
         def.label.toLowerCase().includes(q) ||
         (def.description?.toLowerCase().includes(q) ?? false),
     );
+  };
+
+  const chains = () => {
+    if (!props.onPickChain) return [];
+    const q = query().trim().toLowerCase();
+    return (props.chains ?? []).filter((chain) => q === "" || chain.name.toLowerCase().includes(q) || chain.description.toLowerCase().includes(q));
   };
 
   /** The rows: the flat list with section headers when no filter is typed.
@@ -103,9 +113,13 @@ export default function EffectPicker(props: {
             const list = filtered();
             if (e.key === "Enter") {
               const target = list[highlight()] ?? list[0];
+              const chain = chains()[0];
               if (target) {
                 e.preventDefault();
                 pick(target.kind);
+              } else if (chain) {
+                e.preventDefault();
+                props.onPickChain!(chain);
               }
             } else if (e.key === "ArrowDown") {
               e.preventDefault();
@@ -119,13 +133,30 @@ export default function EffectPicker(props: {
         />
       </div>
       <div class="flex-1 overflow-y-auto">
+        <Show when={chains().length > 0}>
+          <div class="px-3 pt-2 pb-1 text-[10px] uppercase tracking-widest text-(--color-text-muted) bg-(--color-bg)/60 border-b border-(--color-border) sticky top-0">
+            Saved chains
+          </div>
+          <For each={chains()}>
+            {(chain) => (
+              <button class="w-full text-left px-3 py-2 border-b border-(--color-border) flex items-center gap-2 hover:bg-(--color-panel-hi)"
+                aria-label={`Add the chain ${chain.name}`} onClick={() => props.onPickChain!(chain)}>
+                <span class="w-4 shrink-0 text-center text-(--color-text-muted)" aria-hidden="true">⛓</span>
+                <div class="flex-1 min-w-0">
+                  <div class="text-sm font-semibold">{chain.name}</div>
+                  <div class="truncate text-[11px] text-(--color-text-dim)">{chain.description}</div>
+                </div>
+              </button>
+            )}
+          </For>
+        </Show>
         <For
           each={rows()}
-          fallback={
+          fallback={chains().length > 0 ? undefined : (
             <div class="px-3 py-6 text-center text-[12px] text-(--color-text-muted)">
               No effects match "{query()}".
             </div>
-          }
+          )}
         >
           {(row) => {
             if ("header" in row) {

@@ -201,6 +201,7 @@ import PatchCanvas from "./components/PatchCanvas";
 import MixCheckPanel from "./components/MixCheckPanel";
 import RightDock, { type DockTab } from "./components/RightDock";
 import { createWindowWidth, rightDockLayout } from "./windowLayout";
+import { linkedNotice } from "./effectCopy";
 import TrackPanel from "./components/TrackPanel";
 import type { PanelPart, PanelSubject } from "./trackPanel";
 import ContextMenuHost from "./components/ContextMenuHost";
@@ -5178,14 +5179,12 @@ export default function App() {
     );
   }
 
-  /** Link the current track selection to ONE shared effect chain (Tier 1.3):
-   *  mints an {@link EffectChain} from the focused track's effects and points
-   *  every selected track at it. Editing the chain (via any linked track's rack)
-   *  then updates them all. */
-  function handleLinkTracksToChain(trackId: number) {
+  /** Link `trackId` and `otherIds` to one shared effect chain made from
+   *  `trackId`'s effects. A change on any linked track then changes them all. */
+  function handleLinkTracksToChain(trackId: number, otherIds: number[]) {
     const s = session();
     if (!s) return;
-    const ids = new Set<number>(targetTrackIds(trackId));
+    const ids = new Set<number>([trackId, ...otherIds]);
     const seed = s.tracks.find((t) => t.id === trackId);
     if (!seed) return;
     const cid = nextId((s.effect_chains ?? []).map((c) => c.id));
@@ -5201,7 +5200,7 @@ export default function App() {
           }
         : cur,
     );
-    showToast(`Linked ${ids.size} track${ids.size === 1 ? "" : "s"} to a shared FX chain — editing one updates all`, "success");
+    showToast(linkedNotice(s.tracks.filter((t) => ids.has(t.id)).map((t) => t.name)), "success");
   }
 
   /** Detach a track from its shared chain (Tier 1.3 "make unique"): clears
@@ -9191,7 +9190,8 @@ export default function App() {
                         if (current.kind === "track") handleAutomateParam(current.trackId, effect, param);
                         else if (current.kind === "master") handleAutomateMasterParam(effect, param);
                       }}
-                      onShareChain={subject().kind === "track" ? () => handleLinkTracksToChain((subject() as { trackId: number }).trackId) : undefined}
+                      onShareChain={subject().kind === "track" ? (otherId) => handleLinkTracksToChain((subject() as { trackId: number }).trackId, [otherId]) : undefined}
+                      savedChains={userEffectChains()}
                       onMakeChainUnique={subject().kind === "track" ? () => handleUnlinkTrackChain((subject() as { trackId: number }).trackId) : undefined}
                       onSaveChain={(effects, name) => { void saveEffectChain(effects, name); }}
                       onOpenBus={(busId) => showPanel({ kind: "bus", busId }, "effects")}

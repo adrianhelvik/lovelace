@@ -2,7 +2,9 @@
 import { cleanup, fireEvent, render, screen, within } from "@solidjs/testing-library";
 import { createSignal } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { choiceDialog, closeChoiceDialog } from "../choiceDialog";
 import { closeContextMenu, contextMenu } from "../contextMenu";
+import { clearCopiedEffects } from "../effectCopy";
 import { createDefaultEffect } from "../effects";
 import { readSoundExpressionEffects, writeSoundExpressionEffects } from "../soundExpressionEffects";
 import { SOUND_CAPTION, type PanelPart, type PanelSubject } from "../trackPanel";
@@ -10,7 +12,7 @@ import type { EffectSpec, Session, Track } from "../types";
 import TrackPanel, { type TrackPanelProps } from "./TrackPanel";
 
 Element.prototype.scrollIntoView = vi.fn();
-afterEach(() => { closeContextMenu(); cleanup(); });
+afterEach(() => { closeContextMenu(); closeChoiceDialog(); clearCopiedEffects(); cleanup(); });
 
 const SOURCE = "saw(@pitch) -> adsr(0.01, 0.1, 0.8, 0.2)";
 const fx = (kind: string, extra: Partial<EffectSpec> = {}): EffectSpec => ({ ...createDefaultEffect(kind), enabled: true, ...extra });
@@ -194,7 +196,7 @@ describe("the Track panel of a track", () => {
     const save = vi.fn();
     const { session } = mount(song(), { kind: "track", trackId: 1 }, { onShareChain: () => {}, onSaveChain: save });
     await fireEvent.click(screen.getByRole("button", { name: "More for the effects" }));
-    expect(menuLabels()).toEqual(["Share chain", "Bypass all", "Turn all off", "Save as chain…"]);
+    expect(menuLabels()).toEqual(["Copy all effects", "Paste effects", "Copy effects to…", "Link effects with…", "Bypass all", "Turn all off", "Save as chain…"]);
     chooseMenu("Bypass all");
     expect(session().tracks[0]!.fx_bypass).toBe(true);
     expect(screen.getByText("Bypassed. These effects do not play.")).toBeTruthy();
@@ -230,6 +232,92 @@ describe("the Track panel of a track", () => {
     ask("output");
     await Promise.resolve();
     expect(document.querySelector("[data-current]")!.getAttribute("data-part")).toBe("output");
+  });
+});
+
+describe("copying effects from the Track panel", () => {
+  it("copies one effect from its row's menu and pastes it on a bus", async () => {
+    mount(song());
+    await fireEvent.click(within(rowOf("Compressor")).getByRole("button", { name: "More for Compressor" }));
+    chooseMenu("Copy");
+    cleanup();
+    const { session } = mount(song(), { kind: "bus", busId: 1 });
+    await fireEvent.click(screen.getByRole("button", { name: "More for the effects" }));
+    chooseMenu("Paste effects");
+    expect(kinds(session().buses![0]!.effects)).toEqual(["reverb", "compress"]);
+    expect(screen.getByRole("status").textContent).toBe("Added 1 effect to Bus verb.");
+  });
+
+  it("copies all effects and pastes them on the master with ⌘V", async () => {
+    mount(song());
+    await fireEvent.click(screen.getByRole("button", { name: "More for the effects" }));
+    chooseMenu("Copy all effects");
+    cleanup();
+    const { session } = mount(song(), { kind: "master" });
+    await fireEvent.keyDown(screen.getByRole("region", { name: /^Track panel/ }), { key: "v", metaKey: true });
+    expect(kinds(session().master_effects)).toEqual(["limit", "lpf", "compress"]);
+  });
+
+  it("copies the focused effect row with ⌘C", async () => {
+    mount(song());
+    const name = within(rowOf("Low-pass filter")).getByRole("button", { name: /^Low-pass filter,/ });
+    name.focus();
+    await fireEvent.keyDown(name, { key: "c", metaKey: true });
+    cleanup();
+    const { session } = mount(song(), { kind: "track", trackId: 2 });
+    await fireEvent.keyDown(screen.getByRole("region", { name: /^Track panel/ }), { key: "v", metaKey: true });
+    expect(kinds(session().tracks[1]!.effects)).toEqual(["lpf"]);
+  });
+
+  it("has no paste before anything is copied", async () => {
+    mount(song());
+    await fireEvent.click(screen.getByRole("button", { name: "More for the effects" }));
+    const paste = contextMenu()!.items.find((item) => item.type === "item" && item.label === "Paste effects");
+    expect(paste && paste.type === "item" && paste.disabled).toBe(true);
+  });
+
+  it("copies the track's effects to another track it is given", async () => {
+    const { session } = mount(song());
+    await fireEvent.click(screen.getByRole("button", { name: "More for the effects" }));
+    chooseMenu("Copy effects to…");
+    expect(menuLabels()).toEqual(["Kick", "Bus verb", "Master"]);
+    chooseMenu("Kick");
+    expect(kinds(session().tracks[1]!.effects)).toEqual(["lpf", "compress"]);
+    expect(kinds(session().tracks[0]!.effects)).toEqual(["lpf", "compress"]);
+  });
+
+  it("asks before it links two tracks' effects, and says what linking does", async () => {
+    const share = vi.fn();
+    mount(song(), { kind: "track", trackId: 1 }, { onShareChain: share });
+    await fireEvent.click(screen.getByRole("button", { name: "More for the effects" }));
+    chooseMenu("Link effects with…");
+    chooseMenu("Kick");
+    const dialog = choiceDialog()!.request;
+    expect(dialog.title).toBe("Link the effects of Lead and Kick?");
+    expect(dialog.message).toContain("a change on either track changes both");
+    expect(share).not.toHaveBeenCalled();
+    closeChoiceDialog("confirm");
+    await Promise.resolve(); await Promise.resolve();
+    expect(share).toHaveBeenCalledWith(2);
+  });
+
+  it("lists saved chains in the Add effect picker and adds a chain's effects", async () => {
+    const { session } = mount(song(), { kind: "track", trackId: 1 }, {
+      savedChains: [{ name: "Warm vocal", description: "EQ → Reverb", chain: [fx("eq"), fx("reverb")] }],
+    });
+    await fireEvent.click(screen.getByRole("button", { name: "+ Add effect" }));
+    expect(screen.getByText("Saved chains")).toBeTruthy();
+    await fireEvent.click(screen.getByText("Warm vocal"));
+    expect(kinds(session().tracks[0]!.effects)).toEqual(["lpf", "compress", "eq", "reverb"]);
+  });
+
+  it("finds a saved chain by its name in the picker's filter", async () => {
+    mount(song(), { kind: "track", trackId: 1 }, {
+      savedChains: [{ name: "Warm vocal", description: "EQ → Reverb", chain: [fx("eq")] }],
+    });
+    await fireEvent.click(screen.getByRole("button", { name: "+ Add effect" }));
+    await fireEvent.input(screen.getByRole("textbox", { name: "Filter effects" }), { target: { value: "warm" } });
+    expect(screen.getByText("Warm vocal")).toBeTruthy();
   });
 });
 

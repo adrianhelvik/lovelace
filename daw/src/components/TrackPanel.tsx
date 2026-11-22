@@ -1,13 +1,16 @@
 import { soundUseLabel } from "../soundUse";
 import { For, Index, Show, createEffect, createMemo, createSignal, on, onCleanup, type JSX } from "solid-js";
 import { busLevelDb } from "../busRouting";
-import { menuItem, menuSeparator, openContextMenu, type MenuItem } from "../contextMenu";
-import { EFFECT_CHAIN_MIME, EFFECT_MIME, createDefaultEffect, effectsFromDrag } from "../effects";
-import type { SoundRef } from "../patchGraph";
+import { confirmAction } from "../choiceDialog";
+import { menuItem, menuSeparator, menuPosition, openContextMenu, openContextMenuAt, type MenuItem } from "../contextMenu";
+import { copiedEffects, copyEffects, destinationLabel, effectDestinations, linkEffectsQuestion, pasteEffects, pastedNotice } from "../effectCopy";
+import { EFFECT_CHAIN_MIME, EFFECT_MIME, createDefaultEffect, effectsFromDrag, type UserEffectChain } from "../effects";
+import type { EffectOwner, SoundRef } from "../patchGraph";
 import { routeTrackToBus, routeTrackToMaster } from "../patchEdits";
 import { readSoundExpressionEffects, replaceSoundExpressionSource, writeSoundExpressionEffects } from "../soundExpressionEffects";
 import {
   ownEffects,
+  ownOwner,
   planAllEnabled,
   planBypass,
   planEnabled,
@@ -77,9 +80,13 @@ export interface TrackPanelProps {
   /** Draw a curve for one value of one of the track's or the master's own
    *  effects. */
   onAutomate?: (effect: number, param: number) => void;
-  onShareChain?: () => void;
+  /** Link this track's effects with another track's. Both then play one
+   *  set of effects. */
+  onShareChain?: (otherTrackId: number) => void;
   onMakeChainUnique?: () => void;
   onSaveChain?: (effects: EffectSpec[], defaultName: string) => void;
+  /** The chains saved with "Save as chain…", for the Add effect picker. */
+  savedChains?: readonly UserEffectChain[];
 
   onOpenBus: (busId: number) => void;
   /** A fader or a pan drag starts. Every change until the next one is one
@@ -111,7 +118,7 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
   const [openKey, setOpenKey] = createSignal<string | null>(null);
   const [replacing, setReplacing] = createSignal<string | null>(null);
   const [adding, setAdding] = createSignal(false);
-  const [notice, setNotice] = createSignal<string | null>(null);
+  const [notice, setNotice] = createSignal<{ text: string; tone: "warning" | "done" } | null>(null);
   const [collapsed, setCollapsed] = createSignal<ReadonlySet<PanelPart>>(new Set());
   const [current, setCurrent] = createSignal<PanelPart>(props.focus.part);
   const [browsing, setBrowsing] = createSignal(false);
@@ -139,8 +146,8 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
   }, { defer: true }));
 
   let noticeTimer: ReturnType<typeof setTimeout> | undefined;
-  const say = (message: string | null) => {
-    setNotice(message);
+  const say = (message: string | null, tone: "warning" | "done" = "warning") => {
+    setNotice(message ? { text: message, tone } : null);
     clearTimeout(noticeTimer);
     if (message) noticeTimer = setTimeout(() => setNotice(null), 6000);
   };
@@ -173,6 +180,8 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
       items.push(menuItem(move.label, () => apply(planMove(ctx(), placeOf(row), move.to))), menuSeparator);
     }
     items.push(
+      menuItem("Copy", () => copyRows([row]), { hint: "⌘C" }),
+      menuSeparator,
       menuItem("Move up", () => apply(planMove(ctx(), placeOf(row), { group: row.group, index: row.index - 1 })), { disabled: row.index === 0 }),
       menuItem("Move down", () => apply(planMove(ctx(), placeOf(row), { group: row.group, index: row.index + 2 })), { disabled: row.index === rows.length - 1 }),
       menuSeparator,
@@ -188,11 +197,51 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
     apply(planRemove(ctx(), placeOf(row)));
   }
 
+  // ── Copy and paste ──────────────────────────────────────────────────────
+
+  function copyRows(rows: PanelRow[]) {
+    copyEffects(rows.map((row) => row.effect));
+    say(rows.length === 1 ? `Copied ${rows[0]!.label}.` : `Copied ${rows.length} effects.`, "done");
+  }
+
+  /** Add copies of `effects` after the effects `owner` already has. */
+  function addCopies(owner: EffectOwner, effects: EffectSpec[]) {
+    const where = destinationLabel(props.session, owner);
+    props.onEdit((session) => pasteEffects(session, owner, effects));
+    say(pastedNotice(effects.length, where), "done");
+  }
+
+  function paste() {
+    const owner = ownOwner(props.subject), effects = copiedEffects();
+    if (owner && effects) addCopies(owner, effects);
+  }
+
+  function copyToMenu(at: { x: number; y: number }) {
+    const own = ownEffects(props.session, props.subject);
+    openContextMenuAt(at.x, at.y, effectDestinations(props.session, ownOwner(props.subject))
+      .map((place) => menuItem(place.label, () => addCopies(place.owner, own))));
+  }
+
+  function linkMenu(at: { x: number; y: number }) {
+    const trackId = props.subject.kind === "track" ? props.subject.trackId : null;
+    const from = track();
+    if (trackId == null || !from) return;
+    openContextMenuAt(at.x, at.y, props.session.tracks.filter((t) => t.id !== trackId).map((other) => menuItem(other.name, async () => {
+      if (await confirmAction(linkEffectsQuestion(from.name, other.name))) props.onShareChain!(other.id);
+    })));
+  }
+
   function effectsMenu(event: MouseEvent) {
     const own = ownEffects(props.session, props.subject);
     const anyOn = own.some((fx) => fx.enabled !== false);
+    const at = menuPosition(event);
+    const pasting = copiedEffects();
     openContextMenu(event, [
-      view().canShareChain && props.onShareChain && menuItem("Share chain", () => props.onShareChain!()),
+      menuItem("Copy all effects", () => copyRows([...view().ownRows]), { disabled: own.length === 0 }),
+      menuItem("Paste effects", paste, pasting ? { hint: `${pasting.length} · ⌘V` } : { disabled: true }),
+      own.length > 0 && menuItem("Copy effects to…", () => copyToMenu(at)),
+      menuSeparator,
+      view().canShareChain && props.onShareChain && menuItem("Link effects with…", () => linkMenu(at)),
       view().sharedChain && props.onMakeChainUnique && menuItem("Make unique", () => props.onMakeChainUnique!()),
       view().canBypass && menuItem("Bypass all", () => apply(planBypass(ctx(), !view().bypassed)), { hint: view().bypassed ? "On" : undefined }),
       own.length > 0 && menuItem(anyOn ? "Turn all off" : "Turn all on", () => apply(planAllEnabled(ctx(), !anyOn))),
@@ -220,7 +269,7 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
     setDropAt("row" in target ? { key: target.row.key, mark: target.mark } : { group: target.group });
     const edit = planDrop(event, dropPlace(target));
     if (event.dataTransfer) event.dataTransfer.dropEffect = edit.kind === "refused" ? "none" : dragFrom() ? "move" : "copy";
-    if (edit.kind === "refused") { if (notice() !== edit.reason) say(edit.reason); } else if (notice()) say(null);
+    if (edit.kind === "refused") { if (notice()?.text !== edit.reason) say(edit.reason); } else if (notice()) say(null);
   }
   function drop(event: DragEvent, target: Parameters<typeof dropPlace>[0]) {
     event.preventDefault();
@@ -372,7 +421,7 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
     const row = p.row;
     const effect = () => row().effect;
     return (
-      <EffectRow label={row().label} summary={row().summary} on={row().on && !view().bypassed}
+      <EffectRow rowKey={row().key} label={row().label} summary={row().summary} on={row().on && !view().bypassed}
         onSwitch={row().canSwitch ? (on) => apply(planEnabled(ctx(), placeOf(row()), on)) : undefined}
         open={openKey() === row().key}
         onToggleOpen={() => { setReplacing(null); setOpenKey((key) => (key === row().key ? null : row().key)); }}
@@ -454,7 +503,8 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
         </Show>
       </ul>
       <Show when={notice()}>
-        {(text) => <p role="status" class="mt-2 rounded border border-(--color-warning)/40 px-2 py-1 text-[11px] leading-snug text-(--color-warning)">{text()}</p>}
+        {(shown) => <p role="status" class="mt-2 rounded border px-2 py-1 text-[11px] leading-snug"
+          classList={{ "border-(--color-warning)/40 text-(--color-warning)": shown().tone === "warning", "border-(--color-border) text-(--color-text-dim)": shown().tone === "done" }}>{shown().text}</p>}
       </Show>
       <div class="mt-2">
         <Show when={adding()} fallback={
@@ -464,6 +514,10 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
             setAdding(false);
             const group = view().addGroup, index = rowsOf(group).length;
             if (apply(planInsert(ctx(), { group, index }, [createDefaultEffect(kind)]))) setOpenKey(`${group}:${index}`);
+          }} chains={props.savedChains} onPickChain={(chain) => {
+            setAdding(false);
+            const group = view().addGroup;
+            apply(planInsert(ctx(), { group, index: rowsOf(group).length }, structuredClone(chain.chain)));
           }} />
           <button class="chip-button hover:chip-button-hover mt-1 w-full text-[11px]" onClick={() => setAdding(false)}>Cancel</button>
         </Show>
@@ -571,6 +625,20 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
       else if (adding()) setAdding(false);
       else if (browsing()) setBrowsing(false);
       else props.onClose();
+      return;
+    }
+    // ⌘C copies the effect row that has the focus. ⌘V adds the copied
+    // effects to this track, bus or the master.
+    const command = (event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey;
+    if (!typing && command && event.key.toLowerCase() === "c") {
+      const key = (event.target as Element | null)?.closest?.("[data-effect-key]")?.getAttribute("data-effect-key");
+      const row = [...view().soundRows, ...view().ownRows].find((r) => r.key === key);
+      if (row) { event.preventDefault(); event.stopPropagation(); copyRows([row]); }
+      return;
+    }
+    if (!typing && command && event.key.toLowerCase() === "v" && ownOwner(props.subject) && copiedEffects()) {
+      event.preventDefault(); event.stopPropagation();
+      paste();
       return;
     }
     if (typing) event.stopPropagation();

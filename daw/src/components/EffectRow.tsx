@@ -89,6 +89,8 @@ export type DropMark = "before" | "after" | null;
  *  the name, its telling values, a menu and a drag handle. A click on the
  *  line opens it, and the open row shows `children` below the line. */
 export default function EffectRow(props: {
+  /** The row's place in the list, such as "own:2". */
+  rowKey?: string;
   label: string;
   summary: string;
   on: boolean;
@@ -111,7 +113,7 @@ export default function EffectRow(props: {
     return event.clientY < rect.top + rect.height / 2 ? "before" : "after";
   };
   return (
-    <li class="relative list-none" data-effect-row={props.label}
+    <li class="relative list-none" data-effect-row={props.label} data-effect-key={props.rowKey}
       onDragOver={(event) => props.onDragOver(event, markOf(event))}
       onDrop={(event) => props.onDrop(event, markOf(event))}>
       <Show when={props.dropMark}>
