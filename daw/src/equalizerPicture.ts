@@ -1,6 +1,6 @@
 import { effectDef, fitEffectParam, paramAutomated, type EffectParam } from "./effects";
 import { equalizerBandResponse, frequencyResponse } from "./effectResponse";
-import { BANDS, EQUALIZER_KIND, bandHeard, bandParams, bandText, bandValues, isCut, type BandKind } from "./equalizer";
+import { BANDS, EQUALIZER_KIND, bandHeard, bandParams, bandText, bandValues, isCut } from "./equalizer";
 import { FREQUENCY_FRAME, frequencyGrid, type FrequencyPicture, type ParamChange } from "./frequencyPicture";
 import { HIGHEST_HZ, LOWEST_HZ, dbToY, freqToX, hzLabel, pathOf, plotHeight, shiftFreq, type PictureFrame } from "./pictureFrame";
 import type { EffectSpec } from "./types";
@@ -140,10 +140,6 @@ export function bandSwitched(effect: EffectSpec, band: number): ParamChange | nu
   return [p.on, bandValues(effect, band).on ? 0 : 1];
 }
 
-const KIND_WORDS: Record<BandKind, string> = {
-  "low cut": "Low cut", "low shelf": "Low shelf", bell: "Bell", "high shelf": "High shelf", "high cut": "High cut",
-};
-
 /** One value of the selected band, as a control below the picture. */
 export interface BandControl {
   param: number;
@@ -153,11 +149,10 @@ export interface BandControl {
   automated: boolean;
 }
 
-/** The controls of band `band`: its type, whether it is on, and its three
- *  values. */
+/** The controls of band `band`: its name, which says its type ("Low cut",
+ *  "Bell 2"), whether it is on, and its three values. */
 export interface BandEditor {
   label: string;
-  type: string;
   on: boolean;
   onParam: number;
   onAutomated: boolean;
@@ -171,7 +166,6 @@ export function bandEditor(effect: EffectSpec, band: number): BandEditor {
   const labels = isCut(values.kind) ? ["Frequency", "Resonance", "Slope"] : ["Frequency", "Gain", "Q"];
   return {
     label: values.label,
-    type: KIND_WORDS[values.kind],
     on: values.on,
     onParam: p.on,
     onAutomated: paramAutomated(effect, p.on),

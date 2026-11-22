@@ -114,7 +114,6 @@ export default function EqualizerPicture(props: {
         <div class="flex items-center gap-1.5 text-[11px]">
           <span class="h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: picture().handles[selected()]!.color }} />
           <span class="font-medium text-(--color-text)">{editor().label}</span>
-          <span class="text-(--color-text-muted)">{editor().type}</span>
           <button class="toggle ml-auto h-5 w-9 shrink-0 rounded text-[10px] font-semibold leading-none" aria-pressed={editor().on}
             classList={{ "opacity-40": editor().onAutomated }} disabled={editor().onAutomated}
             aria-label={`Turn ${editor().label} ${editor().on ? "off" : "on"}`}
@@ -128,7 +127,10 @@ export default function EqualizerPicture(props: {
         </div>
         <Index each={editor().controls}>
           {(control) => <div class="flex items-center gap-1.5">
-            <div class="min-w-0 flex-1" classList={{ "opacity-40": control().automated }} title={control().automated ? "A curve sets this value" : undefined}>
+            {/* Narrower columns than other effects' controls, so a value, its
+                slider and its curve button fit a narrow Track panel. */}
+            <div class="min-w-0 flex-1 [&>div]:grid-cols-[3.75rem_minmax(3rem,1fr)_5rem]" classList={{ "opacity-40": control().automated }}
+              title={control().automated ? "A curve sets this value" : undefined}>
               <ParameterControl label={control().label} value={props.effect.params[control().param] ?? control().spec.default}
                 min={control().spec.min} max={control().spec.max} step={control().spec.step} unit={control().spec.unit}
                 scale={effectParamScale(control().spec)} choices={control().spec.choices}

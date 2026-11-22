@@ -112,15 +112,15 @@ describe("the wheel and a double-click", () => {
 });
 
 describe("the controls below the picture", () => {
-  it("show a bell's type and its frequency, gain and Q", () => {
+  it("show a bell's name and its frequency, gain and Q", () => {
     const editor = bandEditor(eq(), BELL2);
-    expect(editor).toMatchObject({ label: "Bell 2", type: "Bell", on: true, onParam: bandParams(BELL2).on });
+    expect(editor).toMatchObject({ label: "Bell 2", on: true, onParam: bandParams(BELL2).on });
     expect(editor.controls.map((c) => c.label)).toEqual(["Frequency", "Gain", "Q"]);
   });
 
   it("show a cut's resonance and its slope as a choice", () => {
     const editor = bandEditor(eq(), LOW_CUT);
-    expect(editor.type).toBe("Low cut");
+    expect(editor.label).toBe("Low cut");
     expect(editor.controls.map((c) => c.label)).toEqual(["Frequency", "Resonance", "Slope"]);
     expect(editor.controls[2]!.spec.choices?.map((c) => c.value)).toEqual([12, 24, 48]);
   });

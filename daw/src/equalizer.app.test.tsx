@@ -48,7 +48,7 @@ const trackPanel = () => screen.getByRole("region", { name: /^Track panel · / }
 function playedEq(): EffectSpec {
   const calls = tauri.calls("transport_play");
   const session = (calls[calls.length - 1]![1] as { session: Session }).session;
-  return session.tracks[0]!.effects.find((e) => e.kind === EQUALIZER_KIND)!;
+  return session.tracks[0]!.effects!.find((e) => e.kind === EQUALIZER_KIND)!;
 }
 
 it("stores a bell's new frequency and gain from a drag of its point, and plays them", async () => {

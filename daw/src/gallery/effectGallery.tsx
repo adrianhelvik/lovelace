@@ -1,13 +1,32 @@
 import { For, createSignal, onCleanup } from "solid-js";
 import { render } from "solid-js/web";
 import { EffectControls } from "../components/EffectRow";
-import { effectLabel, withEffectParam } from "../effects";
+import { createDefaultEffect, effectLabel, withEffectParam } from "../effects";
+import { BANDS, EQUALIZER_KIND, bandParams } from "../equalizer";
 import type { EffectSpec } from "../types";
 import "../styles.css";
 
+/** An EQ with the values `changes` sets, by band name. */
+function eq(changes: [band: string, value: "freq" | "level" | "shape" | "on", to: number][]): EffectSpec {
+  const effect = createDefaultEffect(EQUALIZER_KIND);
+  for (const [name, value, to] of changes) effect.params[bandParams(BANDS.findIndex((b) => b.name === name))[value]] = to;
+  return effect;
+}
+
 /** Settings to show, a few per kind. The free delay times are note lengths
- *  at 124 BPM, as in the demo song. `?kind=delay` shows one kind only. */
+ *  at 124 BPM, as in the demo song. `?kind=delay` shows one kind only, and
+ *  `?width=288` sets the width of each sample, as the Track panel's. */
 const SAMPLES: EffectSpec[] = [
+  createDefaultEffect(EQUALIZER_KIND),
+  eq([["low_cut", "on", 1], ["bell1", "freq", 350], ["bell1", "level", -3], ["bell1", "shape", 0.8]]),
+  eq([
+    ["low_cut", "on", 1], ["low_cut", "freq", 80], ["low_cut", "shape", 48], ["low_shelf", "level", 4],
+    ["bell1", "freq", 300], ["bell1", "level", -6], ["bell1", "shape", 2], ["bell2", "freq", 1200], ["bell2", "level", 5],
+    ["bell3", "freq", 5000], ["bell3", "level", -8], ["bell3", "shape", 6], ["high_shelf", "level", 3],
+    ["high_cut", "on", 1], ["high_cut", "freq", 14000], ["high_cut", "level", 0.5], ["high_cut", "shape", 12],
+  ]),
+  { ...eq([["bell2", "level", 9], ["bell2", "on", 0], ["high_shelf", "level", -6]]),
+    param_automation: { [bandParams(5).level]: [{ beat: 0, value: -6 }, { beat: 4, value: 2 }] } as EffectSpec["param_automation"] },
   { kind: "lpf", params: [2000, 0.4, 12] },
   { kind: "lpf", params: [800, 0.8, 24] },
   { kind: "hpf", params: [150, 0.3, 48] },
@@ -36,6 +55,8 @@ const SAMPLES: EffectSpec[] = [
 ].map((effect) => ({ enabled: true, ...effect }))
   .filter((effect) => [effect.kind, null].includes(new URLSearchParams(location.search).get("kind")));
 
+const WIDTH = Number(new URLSearchParams(location.search).get("width")) || 300;
+
 function Gallery() {
   const [time, setTime] = createSignal(0);
   const timer = setInterval(() => setTime((t) => t + 0.05), 50);
@@ -44,7 +65,7 @@ function Gallery() {
   const fake = (seed: number) => (band = 0) => Math.max(0, 6 * Math.sin(time() * 1.7 + seed + band) + 2 + band);
   const peak = (seed: number) => (band = 0) => 8 + band + seed % 3;
   return (
-    <main class="grid gap-4 p-4" style={{ "grid-template-columns": "repeat(auto-fill, 300px)" }}>
+    <main class="grid gap-4 p-4" style={{ "grid-template-columns": `repeat(auto-fill, ${WIDTH}px)` }}>
       <For each={SAMPLES}>
         {(sample, i) => {
           const [effect, setEffect] = createSignal<EffectSpec>(sample);
