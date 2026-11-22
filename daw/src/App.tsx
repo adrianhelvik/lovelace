@@ -1,6 +1,7 @@
 import { newTrackName, soundName } from "./trackNames";
 import { formatBars, formatDb, formatSemitones } from "./units";
 import { songRegionDropAtPoint, songRegionSize } from "./components/songRegionGeometry";
+import { describeEdit } from "./describeEdit";
 import { addLoosePhrase, transferPlacement, type PlacementSource, type PlacementTarget } from "./canvasPlacements";
 import { occurrencePreview } from "./occurrencePreview";
 import { createStatusLabel, fileName, reportExportFailure, saveOrReport } from "./fileFeedback";
@@ -2448,11 +2449,7 @@ export default function App() {
         }
       } else if (mod && !e.shiftKey && (e.key === "z" || e.key === "Z")) {
         e.preventDefault();
-        if (recording() || countingIn()) {
-          showToast("Stop or cancel recording before undoing project structure", "warn", 4000);
-        } else {
-          void songNavigation.historyStep(history.undo);
-        }
+        stepHistory("undo");
       } else if (
         mod &&
         ((e.shiftKey && (e.key === "z" || e.key === "Z")) ||
@@ -2460,11 +2457,7 @@ export default function App() {
           e.key === "Y")
       ) {
         e.preventDefault();
-        if (recording() || countingIn()) {
-          showToast("Stop or cancel recording before redoing project structure", "warn", 4000);
-        } else {
-          void songNavigation.historyStep(history.redo);
-        }
+        stepHistory("redo");
       } else if (mod && (e.key === "=" || e.key === "+")) {
         e.preventDefault();
         zoomIn();
@@ -6177,6 +6170,21 @@ export default function App() {
     setAddingSharedSound(false);
   }
 
+  /** Undo or redo one edit. The views stay as they are, and a notice says
+   *  what changed, such as "Undid: Saw Bass volume". */
+  function stepHistory(direction: "undo" | "redo") {
+    if (recording() || countingIn()) {
+      showToast(`Stop or cancel recording before you ${direction}.`, "warn", 4000);
+      return;
+    }
+    const before = workspace.project();
+    void songNavigation.historyStep(direction === "undo" ? history.undo : history.redo).then((done) => {
+      const after = workspace.project();
+      if (!done || !before || !after || before === after) return;
+      showToast(`${direction === "undo" ? "Undid" : "Redid"}: ${describeEdit(before, after)}`, "info", 2500);
+    });
+  }
+
   let sourceApplyBusy = false;
   function clearSongScopedUi() {
     clearPanelSound(); setPanelSubject(null);
@@ -7954,8 +7962,8 @@ export default function App() {
       { id: "drums", label: "Program drums", group: "Create", keywords: "beat kit rhythm", disabled: structuralEdit, run: handleAddDrumTrack },
       { id: "audio", label: "Record audio", group: "Create", keywords: "microphone vocal", disabled: structuralEdit, run: handleAddAudioTrack },
       { id: "play", label: playback.isPlaying() ? "Stop playback" : "Play", group: "Transport", shortcut: "Space", run: () => void playback.togglePlay() },
-      { id: "undo", label: "Undo", group: "Edit", shortcut: "⌘Z", disabled: !history.canUndo() || structuralEdit, run: () => { void songNavigation.historyStep(history.undo); } },
-      { id: "redo", label: "Redo", group: "Edit", shortcut: "⌘⇧Z", disabled: !history.canRedo() || structuralEdit, run: () => { void songNavigation.historyStep(history.redo); } },
+      { id: "undo", label: "Undo", group: "Edit", shortcut: "⌘Z", disabled: !history.canUndo() || structuralEdit, run: () => stepHistory("undo") },
+      { id: "redo", label: "Redo", group: "Edit", shortcut: "⌘⇧Z", disabled: !history.canRedo() || structuralEdit, run: () => stepHistory("redo") },
       { id: "find-clip", label: "Find a clip", group: "Navigate", shortcut: "⌘F", run: () => setShowClipFinder(true) },
       { id: "browser", label: "Sounds", group: "View", shortcut: "⇧B", keywords: "browser presets samples effects", run: toggleBrowserSidebar },
       { id: "mixer", label: "Mixer", group: "View", shortcut: "⇧M", run: () => setShowMixer((open) => !open) },
@@ -7977,6 +7985,8 @@ export default function App() {
     <main class="h-screen w-screen flex flex-col bg-(--color-bg) text-(--color-text) overflow-hidden">
       <Header
         onShowCommands={() => setShowCommands(true)}
+        onUndo={() => stepHistory("undo")} onRedo={() => stepHistory("redo")}
+        canUndo={history.canUndo()} canRedo={history.canRedo()}
         projectName={projectName()}
         isDirty={hasUnsavedWork()}
         bounceStatus={bounceStatus()}
@@ -9128,8 +9138,8 @@ export default function App() {
                       onRemoveDuck={handleRemoveDuck}
                       onChangeBusLevel={handleChangeBusLevel}
                       onChangeMasterVolume={handleChangeMasterVolume}
-                      onUndo={() => { if (!recording() && !countingIn()) void songNavigation.historyStep(history.undo, true); }}
-                      onRedo={() => { if (!recording() && !countingIn()) void songNavigation.historyStep(history.redo, true); }}
+                      onUndo={() => stepHistory("undo")}
+                      onRedo={() => stepHistory("redo")}
                       onClose={closeDock} />
                   )}
                 </Show>}
