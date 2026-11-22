@@ -9048,7 +9048,7 @@ export default function App() {
                 <InstrumentLibrary
                   onDropPresetAt={(preset, x, y) => dropInstrumentAt(preset.expression, x, y, preset.name)}
                   currentExpression="sine(@pitch)"
-                  trackName="Add shared sound"
+                  trackName="Add a sound"
                   trackColor="var(--color-accent)"
                   auditionSource="Reference · C4"
                   onAudition={isTauri()

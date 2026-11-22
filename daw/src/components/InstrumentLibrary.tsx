@@ -1,5 +1,6 @@
 import { For, Show, createMemo, createSignal, onCleanup, type JSX } from "solid-js";
 import { Portal } from "solid-js/web";
+import { matchesLocalSoundSearch } from "../soundSearch";
 import { closeOnEscape } from "../escapeDismiss";
 import { INSTRUMENT_PRESETS, PRESET_CATEGORIES, PRESET_NAME_MIME, synthesisType, type InstrumentPreset } from "../presets";
 import { firstOscFn, waveformPath } from "../synthShape";
@@ -170,11 +171,7 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
     return allPresets().filter((p) => {
       if (activeCategory() && p.category !== activeCategory()) return false;
       if (!q) return true;
-      return (
-        p.name.toLowerCase().includes(q) ||
-        p.description.toLowerCase().includes(q) ||
-        p.expression.toLowerCase().includes(q)
-      );
+      return matchesLocalSoundSearch(q, [p.name, p.description, p.category, p.expression]);
     });
   });
   const presetGroups = createMemo(() => {

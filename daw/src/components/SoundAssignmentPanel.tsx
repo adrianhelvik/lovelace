@@ -1,3 +1,4 @@
+import { soundUseLabel } from "../soundUse";
 import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show, type JSX } from "solid-js";
 import type { ProjectDocument } from "../types";
 import UiIcon from "./UiIcon";
@@ -78,7 +79,7 @@ export default function SoundAssignmentPanel(props: Props): JSX.Element {
         <div class="flex items-center gap-1 border-b border-(--color-border) px-3 py-2">
           <div class="min-w-0 flex-1">
             <p class="truncate text-xs">{sound()?.name ?? "Choose a sound"}</p>
-            <Show when={sound()}><p class="text-[10px] text-(--color-text-muted)">Shared · {scope(sound()!.id)}</p></Show>
+            <Show when={sound() && soundUseLabel(uses(sound()!.id))}>{(label) => <p class="text-[10px] text-(--color-text-muted)" title={label().title}>{label().text}</p>}</Show>
           </div>
           <Show when={props.onAudition}>
             <button type="button" class="toggle flex h-7 w-7 items-center justify-center rounded"

@@ -183,3 +183,13 @@ it("shows the sound picker over the whole window, outside a pane that clips its 
   expect(screen.getByTestId("pane").contains(picker)).toBe(false);
   expect(picker.classList.contains("fixed")).toBe(true);
 });
+
+it.each([
+  ["hi-hat", "Noise Hat"], ["hihat", "Noise Hat"], ["hh", "Noise Hat"], ["hi hat", "Click Hat"],
+  ["bass drum", "Synth Kick"], ["808", "Synth Kick"], ["strings", "String Pad"], ["kick drum", "Synth Kick"],
+])("finds a sound by the everyday word %s", async (query, sound) => {
+  render(() => <InstrumentLibrary currentExpression="" trackName="Library" trackColor="#fff"
+    onSelect={() => {}} onClose={() => {}} onTweakInstrument={() => {}} />);
+  await fireEvent.input(screen.getByRole("searchbox"), { target: { value: query } });
+  expect(screen.getByRole("button", { name: sound })).toBeTruthy();
+});
