@@ -13,10 +13,6 @@ export interface EffectMeter {
   peak: (band?: number) => number;
 }
 
-/** Whether `kind` has a picture above its sliders. */
-export const hasEffectPicture = (kind: string) =>
-  FREQUENCY_PICTURE_KINDS.has(kind) || LEVEL_PICTURE_KINDS.has(kind) || kind === "delay" || kind === "reverb";
-
 /** A picture of what an effect does to the sound, for the kinds that have
  *  one. Every other kind shows nothing. The sliders below stay the way to set
  *  a value from the keyboard, so the picture takes no focus. */

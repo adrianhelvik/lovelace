@@ -29,6 +29,7 @@ import {
 import { alreadyDucks, duckTriggerChoices, ducksOnTrack } from "../trackDucks";
 import type { Duck, EffectSpec, Send, Session } from "../types";
 import { formatDb, formatGainDb, formatPan } from "../units";
+import { meterOf, type GainReduction } from "../gainReduction";
 import BusRouteChip from "./BusRouteChip";
 import EffectPicker from "./EffectPicker";
 import EffectRow, { EffectControls, type DropMark } from "./EffectRow";
@@ -93,6 +94,8 @@ export interface TrackPanelProps {
   onUndo?: () => void;
   onRedo?: () => void;
   onClose: () => void;
+  /** The live gain reduction of the effects on tracks, buses and the master. */
+  gainReduction?: GainReduction;
 }
 
 const PART_TITLES: Record<PanelPart, string> = { sound: "Sound", effects: "Effects", output: "Output" };
@@ -384,7 +387,9 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
               onAutomate={row().canAutomate && props.onAutomate ? (param) => props.onAutomate!(row().index, param) : undefined}
               onReplace={() => setReplacing(row().key)}
               onReset={() => apply(planReset(ctx(), placeOf(row())))}
-              onRemove={() => removeRow(row())} />
+              onRemove={() => removeRow(row())}
+              meter={row().group === "own" ? meterOf(props.gainReduction, props.subject, row().index) : undefined}
+              bpm={props.session.bpm} beatsPerBar={props.session.time_signature?.[0]} />
           </div>
         </Show>
       </EffectRow>

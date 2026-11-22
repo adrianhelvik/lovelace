@@ -56,6 +56,7 @@ import {
 } from "../patchEdits";
 import { resetEffect } from "../trackPanel";
 import { EffectControls } from "./EffectRow";
+import { meterOf, type GainReduction } from "../gainReduction";
 import { withBusLevel } from "../busRouting";
 import { PRESET_NAME_MIME } from "../presets";
 import { alreadyDucks, withDuckChanged } from "../trackDucks";
@@ -71,6 +72,8 @@ import UiIcon from "./UiIcon";
 
 export interface PatchCanvasProps {
   session: Session;
+  /** The live gain reduction of the effects on tracks, buses and the master. */
+  gainReduction?: GainReduction;
   /** A track's colour, by its place in `session.tracks`. */
   trackColor: (index: number) => string;
   /** A track's playback peak after its fader, linear. 0 while stopped. */
@@ -1246,7 +1249,9 @@ function EffectPopover(p: { owner: EffectOwner; index: number; at: Anchor; owner
               onParam={(paramIndex, next) => { const { owner, index } = p; p.props.onEdit((s) => setEffectParam(s, owner, index, paramIndex, next), { live: gesture }); }}
               onReplace={() => p.onReplace()}
               onReset={() => { const { owner, index } = p; p.props.onEdit((s) => withOwnerEffects(s, owner, ownerEffects(s, owner).map((e, i) => (i === index ? resetEffect(e) : e)))); }}
-              onRemove={() => { const { owner, index } = p; p.onClose(); p.props.onEdit((s) => removeEffect(s, owner, index)); }} />
+              onRemove={() => { const { owner, index } = p; p.onClose(); p.props.onEdit((s) => removeEffect(s, owner, index)); }}
+              meter={meterOf(p.props.gainReduction, p.owner, p.index)}
+              bpm={p.props.session.bpm} beatsPerBar={p.props.session.time_signature?.[0]} />
           </div>
         </FloatingPanel>
       )}

@@ -69,3 +69,24 @@ export function createGainReduction(opts: { playing: () => boolean }): GainReduc
     peak: (place, id, effect, band) => peaks().get(keyOf(place, id, effect, band)) ?? 0,
   };
 }
+
+/** The owner of an effect chain, as the Track panel and the patch canvas
+ *  name it. */
+type ChainOwner = { kind: "track"; trackId: number } | { kind: "bus"; busId: number } | { kind: "master" } | { kind: "sound" | string };
+
+/** The live reduction of effect `effect` of `owner`, by band. Undefined for
+ *  an effect inside a sound, which the engine does not meter. */
+export function meterOf(meters: GainReduction | undefined, owner: ChainOwner, effect: number):
+  { reduction: (band?: number) => number; peak: (band?: number) => number } | undefined {
+  if (!meters) return undefined;
+  const at: [ReductionPlace, number | null] | null =
+    owner.kind === "track" && "trackId" in owner ? ["track", owner.trackId]
+      : owner.kind === "bus" && "busId" in owner ? ["bus", owner.busId]
+        : owner.kind === "master" ? ["master", null] : null;
+  if (!at) return undefined;
+  const [place, id] = at;
+  return {
+    reduction: (band) => meters.reduction(place, id, effect, band),
+    peak: (band) => meters.peak(place, id, effect, band),
+  };
+}

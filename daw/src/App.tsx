@@ -23,6 +23,7 @@ import { ducksWithoutTracks, withDuckChanged, withTrackDuck } from "./trackDucks
 import { newBus, renameBus, withBusLevel } from "./busRouting";
 import { recordIntoCurve, type RecSample } from "./automationRecord";
 import { createTrackMeters } from "./trackMeters";
+import { createGainReduction } from "./gainReduction";
 import { createSongNavigation } from "./createSongNavigation";
 import { presentationForSongOpen, songSwitchBlockedMessage, workspaceEscapeAction, workspaceHandlesKey, type ArrangementPresentation } from "./workspaceNavigation";
 import { barAt, parseBarPosition } from "./barPosition";
@@ -1546,6 +1547,10 @@ export default function App() {
   };
   // Per-track meters: the engine's live post-fader level of each mixer strip.
   const trackMeters = createTrackMeters({
+    playing: () => transport.state() === "playing",
+  });
+  // The gain reduction of each compressor, limiter, clipper and gate.
+  const gainReduction = createGainReduction({
     playing: () => transport.state() === "playing",
   });
 
@@ -8959,6 +8964,7 @@ export default function App() {
               <Show when={showPatch()}>
                 <PatchCanvas
                   session={s()}
+                  gainReduction={gainReduction}
                   trackColor={resolveTrackColor}
                   trackLevel={trackMeters.level}
                   onEdit={(update, options) => {
@@ -9040,7 +9046,7 @@ export default function App() {
                   <p class="p-4 text-xs text-(--color-text-muted)">Select a track to see its sound, its effects and where it goes.</p>
                 }>
                   {(subject) => (
-                    <TrackPanel session={s()} subject={subject()} focus={panelFocus()}
+                    <TrackPanel session={s()} subject={subject()} focus={panelFocus()} gainReduction={gainReduction}
                       color={subject().kind === "track" ? resolveTrackColor(s().tracks.findIndex((t) => t.id === (subject() as { trackId: number }).trackId)) : undefined}
                       sound={panelSound()}
                       sounds={(() => { const current = subject(); if (current.kind !== "track") return undefined; const t = s().tracks.find((x) => x.id === current.trackId); return t ? trackSounds(s(), t) : undefined; })()}

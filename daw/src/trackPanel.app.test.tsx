@@ -10,6 +10,8 @@ vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => tauri.appWind
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn(async () => null), save: vi.fn(async () => null), ask: vi.fn(async () => true), confirm: vi.fn(async () => true), message: vi.fn() }));
 
 import App from "./App";
+import { FREQUENCY_FRAME } from "./frequencyPicture";
+import { freqToX, plotWidth } from "./pictureFrame";
 import { migrateSessionToProject } from "./projectDocument";
 
 Element.prototype.scrollIntoView = vi.fn();
@@ -88,4 +90,36 @@ it("shows the Track panel and the Mix check one at a time, in one dock", async (
   expect(selectedTab()).toBe("Mix check");
   await fireEvent.click(check);
   expect(screen.queryByRole("complementary", { name: "Right dock" })).toBeNull();
+}, 30000);
+
+it("sets a filter's cutoff from a drag in its picture", async () => {
+  await startWithSong();
+  await fireEvent.click(screen.getByRole("button", { name: /^Open effects for Keys/ }));
+  await fireEvent.click(within(trackPanel()!).getByRole("button", { name: /^Low-pass filter,/ }));
+  const picture = trackPanel()!.querySelector<SVGSVGElement>("[data-effect-picture=frequency]")!;
+  // The picture fills its view box one to one, so client units are view box units.
+  picture.getBoundingClientRect = () => ({ left: 0, top: 0, width: FREQUENCY_FRAME.width, height: FREQUENCY_FRAME.height }) as DOMRect;
+  const start = freqToX(FREQUENCY_FRAME, 2000);
+  const octave = plotWidth(FREQUENCY_FRAME) / Math.log2(1000);
+  await fireEvent.pointerDown(picture, { clientX: start, clientY: 40, button: 0 });
+  await fireEvent.pointerMove(picture, { clientX: start + octave, clientY: 40 });
+  await fireEvent.pointerUp(picture, { clientX: start + octave, clientY: 40 });
+  expect((within(trackPanel()!).getByLabelText("cutoff value") as HTMLInputElement).value).toBe("4000");
+}, 30000);
+
+it("shows the master limiter's live gain reduction while the song plays", async () => {
+  await startWithSong();
+  await fireEvent.click(screen.getByRole("button", { name: "Mixer" }));
+  await fireEvent.click(screen.getByTitle(/^Master effects \(1\)/));
+  await fireEvent.click(within(trackPanel()!).getByRole("button", { name: /^Limiter/ }));
+  const meter = () => within(trackPanel()!).getByRole("meter", { name: "GR reduction" });
+  expect(meter().getAttribute("aria-valuenow")).toBe("0");
+  await fireEvent.click(screen.getByRole("button", { name: /^(Play|Stop)$/ }));
+  await waitFor(() => expect(tauri.calls("transport_play")).toHaveLength(1));
+  // The engine sends a reading on every tick while the song plays.
+  await waitFor(async () => {
+    await tauri.emit("transport://gain-reduction", [{ place: "master", id: null, effect: 0, band: null, db: 3.25 }]);
+    expect(meter().getAttribute("aria-valuenow")).toBe("3.3");
+  });
+  expect(meter().textContent).toContain("−3.3");
 }, 30000);
