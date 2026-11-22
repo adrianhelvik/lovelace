@@ -92,6 +92,24 @@ describe("progressively disclosed transport controls", () => {
     expect(onToggleMute).toHaveBeenCalledOnce();
   });
 
+  it("uses the strips' pan slider for the master pan, and opens its curve", async () => {
+    const onChangePan = vi.fn();
+    const onAutomatePan = vi.fn();
+    render(() => (
+      <MasterOutputPopover
+        volume={1} volumeAutomated={false} pan={-0.25} panAutomated={false} muted={false}
+        onChangeVolume={() => {}} onChangePan={onChangePan} onToggleMute={() => {}} onAutomatePan={onAutomatePan}
+      />
+    ));
+    await fireEvent.click(screen.getByRole("button", { name: "master output controls" }));
+    const pan = screen.getByRole("slider", { name: "master pan" });
+    expect(pan.tagName).not.toBe("INPUT");
+    await fireEvent.contextMenu(pan);
+    expect(onChangePan).not.toHaveBeenCalled();
+    await fireEvent.click(screen.getByRole("button", { name: "Automate master pan" }));
+    expect(onAutomatePan).toHaveBeenCalledOnce();
+  });
+
   it("opens the master's effects from a button that shows how many there are", async () => {
     const onOpenEffects = vi.fn();
     render(() => (

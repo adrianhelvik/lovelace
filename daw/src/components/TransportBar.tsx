@@ -71,6 +71,10 @@ interface Props {
   /** True when a master-pan automation curve is active — same cohesion
    *  treatment as `masterVolumeAutomated`. */
   masterPanAutomated: boolean;
+  /** Show the master volume curve, or start one. */
+  onAutomateMasterVolume?: () => void;
+  /** Show the master pan curve, or start one. */
+  onAutomateMasterPan?: () => void;
   /** When true, the transport shows a "Master muted" pill so the
    *  silence is legible from views (arrangement / piano roll) that
    *  don't show the mixer's master strip. Click toggles the mute back
@@ -743,6 +747,8 @@ export default function TransportBar(props: Props): JSX.Element {
           onToggleMute={props.onToggleMasterMute}
           effectCount={props.masterFxCount}
           onOpenEffects={props.onOpenMasterEffects}
+          onAutomateVolume={props.onAutomateMasterVolume}
+          onAutomatePan={props.onAutomateMasterPan}
         />
       </div>
     </section>

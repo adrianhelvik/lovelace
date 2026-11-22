@@ -8177,6 +8177,8 @@ export default function App() {
         masterPan={session()?.master_pan ?? 0}
         onChangeMasterPan={handleChangeMasterPan}
         masterPanAutomated={(session()?.master_automation?.pan?.length ?? 0) >= 2}
+        onAutomateMasterVolume={handleAutomateMasterVolume}
+        onAutomateMasterPan={handleAutomateMasterPan}
         masterMuted={session()?.master_muted ?? false}
         onToggleMasterMute={() => {
           setSession((cur) =>
