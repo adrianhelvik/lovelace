@@ -36,7 +36,6 @@ interface Props {
   session: Session;
   /** Select one track in the app, as a click on its header does. */
   onSelectTrack: (trackId: number) => void;
-  onClose: () => void;
 }
 
 interface Checked {
@@ -57,7 +56,7 @@ const STATE_COLOUR: Record<HeadlineState, string> = {
   fine: "var(--color-meter-safe)",
 };
 
-/** The Mix Check panel, docked on the right. A check renders the song and
+/** The Mix Check panel, one tab of the right dock. A check renders the song and
  *  measures it. The panel shows the measurements and the books' advice. It
  *  runs a check only when the Check button is pressed. */
 export default function MixCheckPanel(props: Props): JSX.Element {
@@ -131,16 +130,13 @@ export default function MixCheckPanel(props: Props): JSX.Element {
   }
 
   return (
-    <aside
-      class="flex w-[380px] shrink-0 flex-col min-h-0 border-l border-(--color-border) bg-(--color-surface) text-xs"
+    <section
+      class="flex w-full min-w-0 flex-col min-h-0 bg-(--color-surface) text-xs"
       aria-labelledby="mix-check-title"
     >
       <header class="flex shrink-0 flex-col gap-2 border-b border-(--color-border) px-3 py-2.5">
         <div class="flex items-center gap-2">
           <h2 id="mix-check-title" class="text-sm font-semibold">Mix check</h2>
-          <button class="icon-button ml-auto grid h-6 w-6 place-items-center rounded" onClick={props.onClose} aria-label="Close mix check">
-            <UiIcon name="close" size={14} />
-          </button>
         </div>
         <div class="flex items-center gap-1.5">
           <label class="flex min-w-0 items-center gap-1.5">
@@ -269,7 +265,7 @@ export default function MixCheckPanel(props: Props): JSX.Element {
         </button>
         <span class="text-(--color-text-muted)" role="status">{copyStatus()}</span>
       </footer>
-    </aside>
+    </section>
   );
 }
 

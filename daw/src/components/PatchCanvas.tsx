@@ -1,8 +1,8 @@
-import { For, Index, Match, Show, Switch, createMemo, createSignal, onCleanup, onMount, type JSX } from "solid-js";
+import { For, Match, Show, Switch, createMemo, createSignal, onCleanup, onMount, type JSX } from "solid-js";
 import { Portal } from "solid-js/web";
 import { fitCanvasView } from "../canvasView";
 import { menuItem, menuSeparator, openContextMenuAt } from "../contextMenu";
-import { EFFECT_CHAIN_MIME, EFFECT_MIME, createDefaultEffect, effectDef, effectLabel, effectParamScale, effectsFromDrag } from "../effects";
+import { EFFECT_CHAIN_MIME, EFFECT_MIME, createDefaultEffect, effectLabel, effectsFromDrag } from "../effects";
 import { closeOnEscape } from "../escapeDismiss";
 import {
   BOX_GAP,
@@ -52,7 +52,10 @@ import {
   setEffectEnabled,
   setEffectParam,
   setSendLevel,
+  withOwnerEffects,
 } from "../patchEdits";
+import { resetEffect } from "../trackPanel";
+import { EffectControls } from "./EffectRow";
 import { withBusLevel } from "../busRouting";
 import { PRESET_NAME_MIME } from "../presets";
 import { alreadyDucks, withDuckChanged } from "../trackDucks";
@@ -64,7 +67,6 @@ import EffectPicker from "./EffectPicker";
 import InlineEdit from "./InlineEdit";
 import InstrumentLibrary from "./InstrumentLibrary";
 import { MeterBarV } from "./Meter";
-import ParameterControl from "./ParameterControl";
 import UiIcon from "./UiIcon";
 
 export interface PatchCanvasProps {
@@ -497,11 +499,11 @@ export default function PatchCanvas(props: PatchCanvasProps): JSX.Element {
     if (!t) return;
     const uses = otherUses(trackId);
     openContextMenuAt(x, y, [
-      menuItem("Replace sound…", () => setPopover({ kind: "sound-picker", trackId }),
+      menuItem("Change…", () => setPopover({ kind: "sound-picker", trackId }),
         takesSound(props.session, trackId) ? undefined : { disabled: true, hint: t.locked ? "Locked" : "Audio" }),
-      menuItem("Open in the sound editor", () => props.onOpenSound(trackId)),
+      menuItem("Open in the Track panel", () => props.onOpenSound(trackId)),
       menuSeparator,
-      menuItem("Make this sound private to this track", () => props.onEdit((s) => makeTrackSoundPrivate(s, trackId)),
+      menuItem("Make a private copy", () => props.onEdit((s) => makeTrackSoundPrivate(s, trackId)),
         uses > 0 ? { hint: `${uses} more` } : { disabled: true, hint: "Not shared" }),
     ]);
   }
@@ -619,7 +621,7 @@ export default function PatchCanvas(props: PatchCanvasProps): JSX.Element {
               return (
                 <span class="absolute -translate-x-full whitespace-nowrap rounded-full border border-(--color-warning)/50 bg-(--color-bg) px-1.5 text-[10px] leading-4 text-(--color-warning)"
                   data-shared-sound={row.trackId}
-                  title={`This sound also plays in ${uses()} other ${uses() === 1 ? "phrase" : "phrases"}. A change here changes it there too. Use "Make this sound private to this track" in the sound's menu to change it here only.`}
+                  title={`This sound also plays in ${uses()} other ${uses() === 1 ? "phrase" : "phrases"}. A change here changes it there too. To change it here only, choose "Make a private copy" in the sound's menu.`}
                   style={{ left: `${outline().x + outline().width - 6}px`, top: `${outline().y - 8}px` }}>
                   Shared · {uses()} more
                 </span>
@@ -742,7 +744,7 @@ export default function PatchCanvas(props: PatchCanvasProps): JSX.Element {
                             </button>
                             <button class="absolute right-1 top-1 grid h-5 w-5 place-items-center rounded text-(--color-text-muted) hover:bg-(--color-hover) hover:text-(--color-text)"
                               aria-label={`${trackById(sound().trackId)?.name ?? ""} sound options`}
-                              title="Replace the sound, or make it private to this track"
+                              title="Change the sound, or make a private copy"
                               onPointerDown={(event) => event.stopPropagation()}
                               onClick={(event) => { const r = event.currentTarget.getBoundingClientRect(); soundMenu(r.left, r.bottom + 4, sound().trackId); }}>
                               <UiIcon name="more" size={13} />
@@ -1213,11 +1215,10 @@ function FloatingPanel(p: { at: Anchor; width: number; label: string; onClose: (
   );
 }
 
-/** One effect's settings: on/off, every setting, replace and remove. A drag
+/** One effect's settings: on/off, every value, replace, reset and remove. A drag
  *  on a slider is one undo step. */
 function EffectPopover(p: { owner: EffectOwner; index: number; at: Anchor; ownerName: string; otherUses: number; props: PatchCanvasProps; onReplace: () => void; onClose: () => void }): JSX.Element {
   const effect = () => ownerEffects(p.props.session, p.owner)[p.index];
-  const def = () => effectDef(effect()?.kind ?? "");
   let gesture = false;
   const endGesture = () => { if (gesture) { gesture = false; p.props.onGestureEnd?.(); } };
   window.addEventListener("pointerup", endGesture);
@@ -1236,37 +1237,16 @@ function EffectPopover(p: { owner: EffectOwner; index: number; at: Anchor; owner
               <span class="text-sm font-semibold" classList={{ "line-through text-(--color-text-muted)": fx().enabled === false }}>{effectLabel(fx().kind)}</span>
               <span class="text-[11px] text-(--color-text-muted)">on {p.ownerName}</span>
             </div>
-            <Show when={def()?.description}><p class="text-[11px] text-(--color-text-dim)">{def()!.description}</p></Show>
-            <Show when={p.otherUses > 0}>
-              <p class="rounded border border-(--color-warning)/40 px-2 py-1 text-[11px] leading-snug text-(--color-warning)">
-                This sound also plays in {p.otherUses} other {p.otherUses === 1 ? "phrase" : "phrases"}. A change here changes it there too.
-              </p>
-            </Show>
-            <Index each={fx().params}>
-              {(value, paramIndex) => {
-                const param = () => def()?.params[paramIndex];
-                const automated = () => (fx().param_automation?.[paramIndex]?.length ?? 0) >= 2;
-                return (
-                  <div classList={{ "opacity-40": automated() }} title={automated() ? "An automation curve sets this value" : undefined}>
-                    <ParameterControl label={param()?.name ?? `arg ${paramIndex + 1}`} value={value()}
-                      min={param()?.min ?? 0} max={param()?.max ?? 1} step={param()?.step ?? 0.01} unit={param()?.unit}
-                      scale={effectParamScale(param())}
-                      choices={param()?.choices}
-                      onInput={(next) => { const { owner, index } = p; p.props.onEdit((s) => setEffectParam(s, owner, index, paramIndex, next), { live: gesture }); }}
-                      onReset={() => { const d = param(); const { owner, index } = p; if (d) p.props.onEdit((s) => setEffectParam(s, owner, index, paramIndex, d.default)); }} />
-                  </div>
-                );
-              }}
-            </Index>
-            <div class="mt-1 flex gap-2">
-              <button class="chip-button hover:chip-button-hover flex items-center gap-1 text-[11px]" onClick={() => p.onReplace()}>
-                <UiIcon name="swap" size={12} /> Replace
-              </button>
-              <button class="chip-button ml-auto flex items-center gap-1 text-[11px] hover:bg-(--color-danger-tint) hover:text-(--color-danger)"
-                onClick={() => { const { owner, index } = p; p.onClose(); p.props.onEdit((s) => removeEffect(s, owner, index)); }}>
-                <UiIcon name="trash" size={12} /> Remove
-              </button>
-            </div>
+            <EffectControls effect={fx()}
+              note={p.otherUses > 0 ? (
+                <p class="rounded border border-(--color-warning)/40 px-2 py-1 text-[11px] leading-snug text-(--color-warning)">
+                  This sound also plays in {p.otherUses} other {p.otherUses === 1 ? "phrase" : "phrases"}. A change here changes it there too.
+                </p>
+              ) : undefined}
+              onParam={(paramIndex, next) => { const { owner, index } = p; p.props.onEdit((s) => setEffectParam(s, owner, index, paramIndex, next), { live: gesture }); }}
+              onReplace={() => p.onReplace()}
+              onReset={() => { const { owner, index } = p; p.props.onEdit((s) => withOwnerEffects(s, owner, ownerEffects(s, owner).map((e, i) => (i === index ? resetEffect(e) : e)))); }}
+              onRemove={() => { const { owner, index } = p; p.onClose(); p.props.onEdit((s) => removeEffect(s, owner, index)); }} />
           </div>
         </FloatingPanel>
       )}

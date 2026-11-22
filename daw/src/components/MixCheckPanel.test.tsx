@@ -29,9 +29,8 @@ let answer: () => Promise<Report>;
 function setup() {
   const [session, setSession] = createSignal(song());
   const onSelectTrack = vi.fn();
-  const onClose = vi.fn();
-  render(() => <MixCheckPanel session={session()} onSelectTrack={onSelectTrack} onClose={onClose} />);
-  return { setSession, onSelectTrack, onClose };
+  render(() => <MixCheckPanel session={session()} onSelectTrack={onSelectTrack} />);
+  return { setSession, onSelectTrack };
 }
 
 const checkButton = () => screen.getByRole("button", { name: "Check" });
@@ -237,11 +236,5 @@ describe("MixCheckPanel", () => {
     fireEvent.click(copy);
     await waitFor(() => expect(screen.getByText("Copied the report.")).toBeTruthy());
     expect(JSON.parse(writeText.mock.calls[0][0])).toEqual(mixCheckReport());
-  });
-
-  it("closes from its close button", () => {
-    const { onClose } = setup();
-    fireEvent.click(screen.getByRole("button", { name: "Close mix check" }));
-    expect(onClose).toHaveBeenCalledOnce();
   });
 });

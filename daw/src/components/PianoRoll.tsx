@@ -62,9 +62,6 @@ import {
   isTypingNoteKey,
   pitchForTypingKey,
 } from "../midiTyping";
-import SynthShape from "./SynthShape";
-import { BASIC_WAVES, activeBasicWave, withBasicWaveChoice } from "../synthShape";
-import { readSoundExpressionEffects, replaceSoundExpressionSource } from "../soundExpressionEffects";
 import NoteExpressionInspector, { type NoteGestureKind } from "./NoteExpressionInspector";
 import NoteGestureLane from "./NoteGestureLane";
 import { expressionValueAt, readNoteExpressions } from "../noteExpression";
@@ -212,21 +209,16 @@ interface Props {
   instrument?: string;
   /** Display identity of the shared sound behind `instrument`. */
   soundName?: string;
-  /** Opens the complete contextual instrument editor without leaving the roll. */
+  /** Open the Track panel at the sound. */
   onOpenSound?: () => void;
-  onOpenSoundEffects?: () => void;
-  onOpenLaneEffects?: () => void;
+  /** Open the Track panel at the effects. */
+  onOpenEffects?: () => void;
   /** Number of project phrases currently referencing this sound. */
   soundUsageCount?: number;
   /** Full session + stable track id used to prepare the exact native playback
    * graph for piano-roll auditioning. */
   session?: Session;
   trackId?: number;
-  /** Continuous instrument edit (coalesced undo) — drives the in-roll "Sound"
-   *  sculpting popover. Absent for tracks whose instrument isn't tweakable. */
-  onTweakInstrument?: (expr: string) => void;
-  /** Fork the current phrase onto a private sound before sculpting further. */
-  onMakeSoundPrivate?: () => void;
   /** Browser assets can be dropped directly onto the open roll's track. */
   onDropInstrument?: (expression: string) => void;
   onDropEffect?: (kind: string) => void;
@@ -404,17 +396,6 @@ export default function PianoRoll(props: Props): JSX.Element {
   const [rowHeight, setRowHeight] = createSignal(BASE_ROW_HEIGHT);
   const [pcColors, setPcColors] = createSignal(false);
   const [showGhosts, setShowGhosts] = createSignal(false);
-  const [soundOpen, setSoundOpen] = createSignal(false);
-  let soundControlsRef: HTMLDivElement | undefined;
-  createEffect(() => {
-    if (!soundOpen() || !soundControlsRef) return;
-    const owner = soundControlsRef.ownerDocument;
-    const dismissOutside = (event: PointerEvent) => {
-      if (!event.composedPath().includes(soundControlsRef!)) setSoundOpen(false);
-    };
-    owner.addEventListener("pointerdown", dismissOutside, true);
-    onCleanup(() => owner.removeEventListener("pointerdown", dismissOutside, true));
-  });
   const [motionOpen, setMotionOpen] = createSignal(false);
   const [noteEditScope, setNoteEditScope] = createSignal<NoteEditScope>("selected");
   const [scopeHovered, setScopeHovered] = createSignal(false);
@@ -3131,93 +3112,24 @@ export default function PianoRoll(props: Props): JSX.Element {
               ))}
             </select>
           </label>
-          <Show when={props.onOpenSound || props.onTweakInstrument}>
-            <div ref={soundControlsRef} class="relative flex min-w-0 items-center gap-0.5 rounded-md border border-(--color-border) bg-(--color-surface)">
-              <Show when={props.onTweakInstrument}>
-                <button
-                  class="toggle flex h-8 max-w-36 shrink-0 items-center gap-1.5 rounded-l-md px-2 text-xs"
-                  onClick={() => {
-                    setSoundOpen((open) => !open);
-                    closeHeaderMenus();
-                  }}
-                  aria-label={`Shape ${props.soundName ?? "sound"}`}
-                  aria-expanded={soundOpen()}
-                  title="Shape waveform, envelope, and filter"
-                >
-                  <UiIcon name="sound" size={14} />
-                  <span class="truncate">{props.soundName ?? "Sound"}</span>
-                  <span aria-hidden="true" class="text-(--color-text-muted)">⌄</span>
-                </button>
-              </Show>
-              <Show when={(props.soundUsageCount ?? 0) > 1}>
-                <span class="shrink-0 px-1 text-[10px] text-(--color-text-muted)" title={`Sound changes affect ${props.soundUsageCount} phrases`}>Shared · {props.soundUsageCount}</span>
-              </Show>
-              <Show when={!props.onTweakInstrument && props.onOpenSound}>
+          <Show when={props.onOpenSound || props.onOpenEffects}>
+            <div class="flex min-w-0 items-center gap-0.5 rounded-md border border-(--color-border) bg-(--color-surface)">
+              <Show when={props.onOpenSound}>
                 <button class="flex h-8 max-w-36 items-center gap-1.5 rounded-l-md px-2 text-xs text-(--color-text) hover:bg-(--color-hover)"
-                  aria-label={`Edit instrument ${props.soundName ?? "sound"}`} onClick={() => props.onOpenSound?.()}>
+                  aria-label={`Open sound ${props.soundName ?? ""}`.trim()} title="Show the sound in the Track panel" onClick={() => props.onOpenSound?.()}>
                   <UiIcon name="sound" size={14} /><span class="truncate">{props.soundName ?? "Sound"}</span>
                 </button>
               </Show>
-              <Show when={props.onTweakInstrument && activeBasicWave(props.instrument ?? "")}>
-                <div class="hidden min-[1200px]:flex items-center gap-px border-l border-(--color-border) px-1" role="group" aria-label="Waveform">
-                  <For each={BASIC_WAVES}>
-                    {(wave) => (
-                      <button
-                        class="toggle rounded px-1.5 py-1 text-[10px] font-medium capitalize"
-                        aria-label={`Use ${wave} waveform`}
-                        aria-pressed={activeBasicWave(props.instrument ?? "") === wave}
-                        title={`${wave} waveform${(props.soundUsageCount ?? 0) > 1 ? ` · shared by ${props.soundUsageCount} phrases` : ""}`}
-                        onClick={() => props.onTweakInstrument?.(withBasicWaveChoice(props.instrument ?? "", wave))}
-                      >{wave}</button>
-                    )}
-                  </For>
-                </div>
+              <Show when={(props.soundUsageCount ?? 0) > 1}>
+                <span class="shrink-0 px-1 text-[10px] text-(--color-text-muted)" title={`A change to the sound changes ${props.soundUsageCount} phrases`}>Shared · {props.soundUsageCount}</span>
               </Show>
-              <Show when={props.onTweakInstrument}>
-                <Show when={soundOpen()}>
-                  <div
-                    role="dialog"
-                    aria-label={`Shape ${props.soundName ?? "sound"}`}
-                    class="absolute top-full left-0 mt-1 z-30 max-h-[min(30rem,calc(100dvh-25rem))] max-w-[calc(100vw-2rem)] overflow-y-auto overscroll-contain bg-(--color-surface) border border-(--color-border-strong) rounded-lg shadow-2xl p-3"
-                    onPointerDown={(e) => e.stopPropagation()}
-                    onKeyDown={(e) => {
-                      e.stopPropagation();
-                      if (e.key === "Escape") setSoundOpen(false);
-                    }}
-                  >
-                    <div class="mb-2 flex min-w-48 items-center gap-2">
-                      <div class="min-w-0 flex-1">
-                        <div class="truncate text-[11px] font-medium text-(--color-text)">
-                          {props.soundName ?? (props.instrument ? "Sound" : "No sculptable sound")}
-                        </div>
-                        <Show when={props.soundUsageCount != null}>
-                          <div class="text-[10px] text-(--color-text-muted)">Changes affect {props.soundUsageCount} {props.soundUsageCount === 1 ? "phrase" : "phrases"}</div>
-                        </Show>
-                      </div>
-                      <Show when={(props.soundUsageCount ?? 0) > 1 && props.onMakeSoundPrivate}>
-                        <button class="rounded border border-(--color-border) px-2 py-1 text-[10px] text-(--color-text-dim) hover:bg-(--color-panel-hi)" aria-label={`Make private variation of ${props.soundName ?? "sound"}`} title="Make a private sound for this phrase" onClick={() => props.onMakeSoundPrivate?.()}>Make private</button>
-                      </Show>
-                    </div>
-                    <p class="mb-2 text-[10px] text-(--color-text-muted)">Drag the envelope points or filter curve to shape the sound.</p>
-                    <SynthShape
-                      expression={readSoundExpressionEffects(props.instrument ?? "").sourceExpression}
-                      onChange={(source) => props.onTweakInstrument?.(replaceSoundExpressionSource(props.instrument ?? "", source))}
-                    />
-                    <Show when={props.onOpenSound}>
-                      <button class="w-full rounded border border-(--color-border) px-2 py-1 text-left text-[10px] text-(--color-text-dim) hover:bg-(--color-panel-hi)" onClick={() => { setSoundOpen(false); props.onOpenSound?.(); }}>
-                        Open full sound editor
-                      </button>
-                    </Show>
-                  </div>
-                </Show>
-              </Show>
-              <Show when={props.onOpenSoundEffects}>
-                <button class="icon-button" aria-label={`Edit sound effects for ${props.soundName ?? "sound"}`} title="Sound effects · follows this instrument everywhere" onClick={() => { setSoundOpen(false); props.onOpenSoundEffects?.(); }}><UiIcon name="effects" size={14} /></button>
+              <Show when={props.onOpenEffects}>
+                <button class="flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded px-1.5 text-[10px] text-(--color-text-muted) hover:bg-(--color-hover)"
+                  aria-label="Open effects" title="Show the effects in the Track panel" onClick={() => props.onOpenEffects?.()}>
+                  <UiIcon name="effects" size={13} />Effects
+                </button>
               </Show>
             </div>
-          </Show>
-          <Show when={props.onOpenLaneEffects}>
-            <button class="flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded px-1.5 text-[10px] text-(--color-text-muted) hover:bg-(--color-hover)" aria-label="Open track effects" title="Track effects · this track in this song only" onClick={() => props.onOpenLaneEffects?.()}><UiIcon name="effects" size={13} />Track FX</button>
           </Show>
           <Show when={props.onOpenMotion}>
             <button class="flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded px-1.5 text-[10px] text-(--color-text-muted) hover:bg-(--color-hover)" title="Change this track's sound over time" onClick={() => props.onOpenMotion?.()}><UiIcon name="automation" size={13} />Track motion</button>

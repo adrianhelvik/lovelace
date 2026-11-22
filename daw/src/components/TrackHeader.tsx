@@ -350,7 +350,7 @@ export default function TrackHeader(props: Props): JSX.Element {
     const clipCount = props.track.clips.length;
     const addClipBlocked = clipAddBlockedReason(props.track);
     openContextMenu(e, [
-      menuItem("Edit track sound…", () => props.onOpenLibrary()),
+      menuItem("Edit sound…", () => props.onOpenLibrary()),
       !multi && menuItem(
         isSampleInstrument() ? "Replace sample…" : "Load sample…",
         () => props.onLoadSample(),
@@ -434,7 +434,7 @@ export default function TrackHeader(props: Props): JSX.Element {
         () => props.onChangeInstrument(toggleSampleReverse(props.track.instrument)),
         { hint: sampleEdit()?.reverse ? "backwards" : "off" },
       ),
-      !multi && menuItem("Save instrument as preset…", () => props.onSaveAsPreset()),
+      !multi && menuItem("Save sound as preset…", () => props.onSaveAsPreset()),
       !multi && clipCount > 0 && menuItem(
         clipCount === 1 ? "Select 1 clip on this track" : `Select ${clipCount} clips on this track`,
         () => props.onSelectAllClipsOnTrack(),
@@ -451,16 +451,16 @@ export default function TrackHeader(props: Props): JSX.Element {
         { danger: true },
       ),
       menuItem(
-        fxCount() > 0 ? `Effect rack (${fxCount()})…` : "Effect rack…",
+        fxCount() > 0 ? `Effects (${fxCount()})…` : "Effects…",
         () => props.onOpenEffectRack(),
       ),
       fxCount() > 0 && menuItem(
         multi
-          ? (props.track.fx_bypass ? `Re-enable FX (${n})` : `Bypass FX (${n})`)
-          : (props.track.fx_bypass ? "Re-enable FX chain" : "Bypass FX chain"),
+          ? (props.track.fx_bypass ? `Play all effects again (${n})` : `Bypass all effects (${n})`)
+          : (props.track.fx_bypass ? "Play all effects again" : "Bypass all effects"),
         () => props.onToggleFxBypass(),
       ),
-      !multi && fxCount() > 0 && menuItem("Save FX chain as preset…", () => props.onSaveChainAsPreset()),
+      !multi && fxCount() > 0 && menuItem("Save effects as chain…", () => props.onSaveChainAsPreset()),
       menuSeparator,
       menuItem(
         multi ? (props.track.muted ? `Unmute ${n} tracks` : `Mute ${n} tracks`)
@@ -665,7 +665,7 @@ export default function TrackHeader(props: Props): JSX.Element {
       !multi && menuItem("Insert track below", () => props.onInsertBelow()),
       !multi && menuItem("Bounce this track…", () => props.onBounceTrack(), { hint: "→ WAV" }),
       !multi && menuItem(
-        "Copy instrument expression",
+        "Copy sound as code",
         async () => {
           try {
             await navigator.clipboard.writeText(props.track.instrument);
@@ -746,7 +746,7 @@ export default function TrackHeader(props: Props): JSX.Element {
       onDragLeave={onDragLeave}
       onDrop={onDrop}
       title={dragOverKind() === "instrument"
-        ? "Drop to apply this instrument to the track"
+        ? "Drop to give the track this sound"
         : dragOverKind() === "effect"
           ? "Drop to append this effect to the track"
           : dragOverKind() === "chain"
@@ -920,8 +920,8 @@ export default function TrackHeader(props: Props): JSX.Element {
         <Show when={!collapsed()}>
         <div class="flex h-6 min-w-0 items-center gap-0.5">
           <button class="flex h-6 min-w-0 flex-1 items-center gap-1 rounded-md px-1.5 text-[10px] text-(--color-text-muted) transition-colors hover:bg-(--color-hover) hover:text-(--color-text)"
-            aria-label={props.soundLabel ? `Edit instrument for ${props.track.name}: ${instrumentName()}` : `Edit fallback instrument for ${props.track.name}: ${instrumentName()}`}
-            title={props.soundLabel ? `Edit instrument · ${instrumentName()}` : `Fallback sound · ${instrumentName()}`}
+            aria-label={props.soundLabel ? `Edit sound for ${props.track.name}: ${instrumentName()}` : `Edit fallback sound for ${props.track.name}: ${instrumentName()}`}
+            title={props.soundLabel ? `Edit sound · ${instrumentName()}` : `Fallback sound · ${instrumentName()}`}
             onClick={(event) => { event.stopPropagation(); props.soundLabel && props.onOpenPhraseSounds ? props.onOpenPhraseSounds() : props.onOpenLibrary(); }}>
             <UiIcon name="sound" size={12} />
             <span class="truncate">{instrumentName()}</span>
@@ -968,12 +968,12 @@ export default function TrackHeader(props: Props): JSX.Element {
             }}
             title={
               fxCount() === 0
-                ? "Track effects · this song only"
+                ? "Effects · this track in this song"
                 : props.track.fx_bypass
-                  ? `Track effects (${fxCount()}), bypassed${fxAutomationCount() > 0 ? `. ${fxAutomationCount()} automated. Right-click to open a curve.` : ""}`
-                  : `Track effects (${fxCount()})${fxAutomationCount() > 0 ? `. ${fxAutomationCount()} automated. Right-click to open a curve.` : ""}`
+                  ? `Effects (${fxCount()}), bypassed${fxAutomationCount() > 0 ? `. ${fxAutomationCount()} automated. Right-click to open a curve.` : ""}`
+                  : `Effects (${fxCount()})${fxAutomationCount() > 0 ? `. ${fxAutomationCount()} automated. Right-click to open a curve.` : ""}`
             }
-            aria-label={`Open track effects for ${props.track.name}${fxCount() ? `, ${fxCount()} active` : ""}`}
+            aria-label={`Open effects for ${props.track.name}${fxCount() ? `, ${fxCount()} active` : ""}`}
           >
             <UiIcon name="effects" size={13} />
             <Show when={fxCount() > 0}><span class="absolute -right-0.5 -top-0.5 min-w-3 rounded-full bg-(--color-panel) px-0.5 text-center font-mono text-[10px] leading-3 text-(--color-accent-bright)">{fxCount()}</span></Show>

@@ -253,7 +253,7 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
             class="inline-block w-2 h-2 rounded-full"
             style={{ "background-color": props.trackColor }}
           />
-          <h2 id="instrument-library-title" class="sr-only">Instrument Library</h2>
+          <h2 id="instrument-library-title" class="sr-only">Sounds</h2>
           <span class="text-sm font-medium">{props.trackName}</span>
           {/* What kind of synth is this track playing right now? Derived from
               the expression's leading call — the affordance the raw `.lace`
@@ -275,7 +275,7 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
           <button
             class="h-7 w-7 flex items-center justify-center rounded text-(--color-text-muted) hover:bg-(--color-panel-hi) hover:text-(--color-text)"
             onClick={props.onClose}
-            aria-label="close instrument library (Esc)"
+            aria-label="Close the sounds (Esc)"
             title="Close · Esc"
           >
             <UiIcon name="close" size={16} />

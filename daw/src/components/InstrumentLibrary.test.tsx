@@ -148,7 +148,7 @@ it("keeps a new sound as a draft until Add sound is pressed", () => {
     onAdd={add} onClose={close} />);
   fireEvent.click(screen.getByRole("button", { name: /Design your own sound/ }));
   fireEvent.click(screen.getByRole("button", { name: "Use saw waveform" }));
-  fireEvent.click(screen.getByLabelText("close instrument library (Esc)"));
+  fireEvent.click(screen.getByLabelText("Close the sounds (Esc)"));
   expect(add).not.toHaveBeenCalled();
   expect(close).toHaveBeenCalledOnce();
 

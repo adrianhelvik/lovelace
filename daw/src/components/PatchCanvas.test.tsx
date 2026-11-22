@@ -262,7 +262,7 @@ describe("PatchCanvas editing in place", () => {
     await fireEvent.input(field, { target: { value: "800" } });
     await fireEvent.keyDown(field, { key: "Enter" });
     expect(t.history.session()!.tracks[3]!.effects![0]!.params[0]).toBe(800);
-    await fireEvent.click(screen.getByRole("button", { name: "Replace" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Replace Low-pass filter" }));
     await fireEvent.click(within(screen.getByRole("dialog", { name: "Replace the effect" })).getByText("High-pass filter"));
     expect(kinds(t.history.session()!.tracks[3]!.effects)).toEqual(["hpf", "delay", "reverb"]);
   });
@@ -395,9 +395,9 @@ describe("PatchCanvas plugging sounds", () => {
   it("replaces a sound from the sound picker the box's menu opens", async () => {
     const t = mount(sounds());
     await fireEvent.click(screen.getByRole("button", { name: "Lead sound options" }));
-    contextMenu()!.items.flatMap((item) => (item.type === "item" ? [item] : [])).find((item) => item.label === "Replace sound…")!.onSelect();
+    contextMenu()!.items.flatMap((item) => (item.type === "item" ? [item] : [])).find((item) => item.label === "Change…")!.onSelect();
     const preset = INSTRUMENT_PRESETS.find((p) => p.name === "Sub Sine")!;
-    const card = [...screen.getByRole("dialog", { name: "Instrument Library" }).querySelectorAll("li button")].find((b) => b.textContent?.includes("Sub Sine"))!;
+    const card = [...screen.getByRole("dialog", { name: "Sounds" }).querySelectorAll("li button")].find((b) => b.textContent?.includes("Sub Sine"))!;
     await fireEvent.click(card);
     const s = t.history.session()!;
     expect(s.tracks[2]!.instrument).toBe(preset.expression);
@@ -489,7 +489,7 @@ describe("PatchCanvas editing a sound's own effects", () => {
     expect(screen.getByText(/also plays in 1 other phrase/)).toBeTruthy();
     await fireEvent.keyDown(document.body, { key: "Escape" });
     await fireEvent.click(screen.getByRole("button", { name: "Pad sound options" }));
-    contextMenu()!.items.flatMap((item) => (item.type === "item" ? [item] : [])).find((item) => item.label === "Make this sound private to this track")!.onSelect();
+    contextMenu()!.items.flatMap((item) => (item.type === "item" ? [item] : [])).find((item) => item.label === "Make a private copy")!.onSelect();
     const s = t.history.session()!;
     expect(s.patterns!.map((p) => p.instrument_id)).toEqual([2, 1]);
     expect(t.isOneStep()).toBe(true);

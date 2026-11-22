@@ -20,7 +20,7 @@ import { effectiveClipNotes, sessionLengthBeats } from "./types";
 import { createTransport } from "./transport";
 import { sameTiming, tempoMapOf, type SongTiming } from "./tempoMap";
 import { ducksWithoutTracks, withDuckChanged, withTrackDuck } from "./trackDucks";
-import { newBus, renameBus, withBusEffects, withBusLevel } from "./busRouting";
+import { newBus, renameBus, withBusLevel } from "./busRouting";
 import { recordIntoCurve, type RecSample } from "./automationRecord";
 import { createTrackMeters } from "./trackMeters";
 import { createSongNavigation } from "./createSongNavigation";
@@ -168,7 +168,6 @@ import SessionDetails from "./components/SessionDetails";
 import PianoRoll from "./components/PianoRoll";
 import VocalEditor from "./components/VocalEditor";
 import InstrumentLibrary from "./components/InstrumentLibrary";
-import EffectRack from "./components/EffectRack";
 import MotionPanel from "./components/MotionPanel";
 import CommandPalette, { type Command } from "./components/CommandPalette";
 import { transformTrackNotes } from "./noteMotion";
@@ -195,10 +194,14 @@ import PatternManager from "./components/PatternManager";
 import Mixer from "./components/Mixer";
 import PatchCanvas from "./components/PatchCanvas";
 import MixCheckPanel from "./components/MixCheckPanel";
+import RightDock, { type DockTab } from "./components/RightDock";
+import TrackPanel from "./components/TrackPanel";
+import type { PanelPart, PanelSubject } from "./trackPanel";
 import ContextMenuHost from "./components/ContextMenuHost";
 import ChoiceDialogHost from "./components/ChoiceDialogHost";
 import BrowserSidebar from "./components/BrowserSidebar";
-import SoundEditor from "./components/SoundEditor";
+import { trackSounds } from "./patchGraph";
+import { makeTrackSoundPrivate } from "./patchEdits";
 import { appendSoundExpressionEffect, appendSoundExpressionEffects } from "./soundExpressionEffects";
 import ToastHost from "./components/ToastHost";
 import SourceWorkspace from "./components/SourceWorkspace";
@@ -343,11 +346,69 @@ export default function App() {
   type SoundTarget = { kind: "shared"; instrumentId: number; phraseId?: number; songId?: number; trackId?: number }
     | { kind: "lane"; songId: number; trackId: number };
   const [soundTarget, setSoundTarget] = createSignal<SoundTarget | null>(null);
-  const [soundSection, setSoundSection] = createSignal<"instrument" | "effects">("instrument");
-  const closeSoundEditor = () => { stopSoundListening(); setSoundTarget(null); };
-  function openSoundEditor(target: SoundTarget, section: "instrument" | "effects" = "instrument") {
-    stopSoundListening(); setSoundSection(section); setSoundTarget(target);
-    setAddingSharedSound(false); setLibraryTrackId(null); setSoundAssignmentPhraseIds([]);
+  const clearPanelSound = () => { stopSoundListening(); setSoundTarget(null); };
+  // The right dock holds the Track panel and the Mix check, one at a time.
+  const [dockOpen, setDockOpen] = createSignal(false);
+  const [dockTab, setDockTab] = createSignal<DockTab>("track");
+  /** Whose sound, effects and output the Track panel shows. */
+  const [panelSubject, setPanelSubject] = createSignal<PanelSubject | null>(null);
+  /** The part the Track panel scrolls to. Each request counts up `seq`, so
+   *  a second request for the same part scrolls to it again. */
+  const [panelFocus, setPanelFocus] = createSignal<{ part: PanelPart; seq: number }>({ part: "sound", seq: 0 });
+  function showPanel(subject: PanelSubject, part: PanelPart) {
+    setPanelSubject(subject);
+    setPanelFocus((focus) => ({ part, seq: focus.seq + 1 }));
+    setDockTab("track"); setDockOpen(true);
+  }
+  function closeDock() { setDockOpen(false); clearPanelSound(); }
+  /** Open the Track panel on a sound. The sound of a track in this song
+   *  shows with the track's effects and output. */
+  function openPanelOnSound(target: SoundTarget, part: PanelPart = "sound") {
+    stopSoundListening(); setSoundTarget(target);
+    setAddingSharedSound(false); setSoundAssignmentPhraseIds([]);
+    const onTrack = target.trackId != null && target.songId === workspace.activeSongId();
+    showPanel(onTrack ? { kind: "track", trackId: target.trackId! } : { kind: "sound" }, part);
+  }
+  /** The sound the Track panel edits for `trackId`: the one the panel shows
+   *  now when it belongs to the track, else the one sound the track plays.
+   *  Null when the track plays several sounds or an audio file. */
+  function trackSoundTarget(trackId: number): SoundTarget | null {
+    const current = session(), songId = workspace.activeSongId();
+    const track = current?.tracks.find((t) => t.id === trackId);
+    if (!current || !track || songId == null) return null;
+    const shown = soundTarget();
+    if (shown && shown.trackId === trackId && shown.songId === songId) return shown;
+    const sounds = trackSounds(current, track);
+    const only = sounds.length === 1 ? sounds[0]! : undefined;
+    if (!only || only.expression == null) return null;
+    if (only.instrumentId == null) return { kind: "lane", songId, trackId };
+    const phraseIds = [...new Set(track.clips.flatMap((clip) => (clip.pattern_id == null ? [] : [clip.pattern_id])))];
+    return { kind: "shared", instrumentId: only.instrumentId, phraseId: phraseIds.length === 1 ? phraseIds[0] : undefined, songId, trackId };
+  }
+  /** Open the Track panel on a track, scrolled to `part`. */
+  function openTrackPanel(trackId: number, part: PanelPart) {
+    const target = trackSoundTarget(trackId);
+    if (target !== soundTarget()) { stopSoundListening(); setSoundTarget(target); }
+    showPanel({ kind: "track", trackId }, part);
+  }
+  // The Track panel lets go of a track or a bus that is gone, and of a sound
+  // that is no longer open.
+  createEffect(() => {
+    const subject = panelSubject(), current = session();
+    if (!subject || !current) return;
+    const gone = subject.kind === "track" ? !current.tracks.some((t) => t.id === subject.trackId)
+      : subject.kind === "bus" ? !current.buses?.some((b) => b.id === subject.busId)
+      : subject.kind === "sound" ? !soundTarget() : false;
+    if (gone) setPanelSubject(null);
+  });
+  /** While the Track panel shows, it follows the selected track. */
+  function followTrackSelection(trackId: number) {
+    if (!dockOpen() || dockTab() !== "track") return;
+    const subject = panelSubject();
+    if (subject?.kind === "track" && subject.trackId === trackId) return;
+    const target = trackSoundTarget(trackId);
+    if (target !== soundTarget()) { stopSoundListening(); setSoundTarget(target); }
+    setPanelSubject({ kind: "track", trackId });
   }
   const [addingSharedSound, setAddingSharedSound] = createSignal(false);
   const [selectedPhraseId, setSelectedPhraseId] = createSignal<number | null>(null);
@@ -481,31 +542,6 @@ export default function App() {
   const [soundAssignmentPhraseIds, setSoundAssignmentPhraseIds] = createSignal<number[]>([]);
   const [usagePhraseId, setUsagePhraseId] = createSignal<number | null>(null);
   const [revealedPlacementTrackId, setRevealedPlacementTrackId] = createSignal<number | null>(null);
-  const [libraryTrackId, setLibraryTrackId] = createSignal<number | null>(null);
-
-  function openLibraryForLane(trackId: number) {
-    const current = session();
-    const track = current?.tracks.find(({ id }) => id === trackId);
-    const songId = workspace.activeSongId();
-    if (!current || !track || songId == null) return;
-    const phraseIds = [...new Set(track.clips.flatMap((clip) => clip.pattern_id == null ? [] : [clip.pattern_id]))];
-    const sounds = phraseIds.map((id) => getPhraseInstrument(current, id));
-    const sharedIds = new Set(sounds.flatMap((sound) => sound ? [sound.id] : []));
-    if (sharedIds.size === 1 && sounds.every(Boolean) && track.clips.every((clip) => clip.pattern_id != null)) {
-      openSoundEditor({ kind: "shared", instrumentId: [...sharedIds][0]!, phraseId: phraseIds.length === 1 ? phraseIds[0] : undefined, songId, trackId });
-    } else if (phraseIds.length > 0) {
-      closeSoundEditor(); setLibraryTrackId(null); setAddingSharedSound(false);
-      setSoundAssignmentPhraseIds(phraseIds);
-    } else openSoundEditor({ kind: "lane", songId, trackId });
-  }
-
-  let returnFromLaneEffects: { target: SoundTarget; section: "instrument" | "effects" } | null = null;
-  function closeEffectRack() {
-    setEffectRackTrackId(null);
-    const previous = returnFromLaneEffects; returnFromLaneEffects = null;
-    if (previous && previous.target.songId === workspace.activeSongId()) openSoundEditor(previous.target, previous.section);
-  }
-  const [effectRackTrackId, setEffectRackTrackId] = createSignal<number | null>(null);
   const [motionTarget, setMotionTarget] = createSignal<{ trackId: number; clipIds: Set<number>; selected: boolean } | null>(null);
 
   function openMotion(trackId: number, clipId?: number) {
@@ -514,7 +550,6 @@ export default function App() {
     const selected = clipId != null ? track.clips.filter((c) => c.id === clipId)
       : track.clips.filter((c) => selectedClipIds().has(c.id));
     setMotionTarget({ trackId, clipIds: new Set((selected.length ? selected : track.clips).map((c) => c.id)), selected: selected.length > 0 });
-    setEffectRackTrackId(null);
   }
   /** Track whose macro-knob panel is open (sprint 571), or null. */
   const [macroPanelTrackId, setMacroPanelTrackId] = createSignal<number | null>(null);
@@ -713,7 +748,7 @@ export default function App() {
   const auditioningPhraseId = () => playback.playingPhraseId();
   const phrasePositionBeats = phrasePlayback.positionBeats;
 
-  /** Stops the sound editor's and the browser's previews. The playback owner
+  /** Stops the Track panel's and the browser's previews. The playback owner
    *  calls this before it starts or stops sound. */
   function stopPreviews() {
     stopSoundListening();
@@ -1409,8 +1444,6 @@ export default function App() {
   const [showBuses, setShowBuses] = createSignal(false);
   const [showGraphSynths, setShowGraphSynths] = createSignal(false);
   const [showPreserved, setShowPreserved] = createSignal(false);
-  /** Which bus's FX chain is open in the shared EffectRack (Tier 3.1), or null. */
-  const [busRackId, setBusRackId] = createSignal<number | null>(null);
   const [showClipFinder, setShowClipFinder] = createSignal(false);
   const [showCommands, setShowCommands] = createSignal(false);
   // Register before asynchronous startup; commands also work inside editors.
@@ -1450,10 +1483,13 @@ export default function App() {
   createEffect(on(showPatch, (open) => { if (open) setShowMixer(false); }, { defer: true }));
   // The mix check panel docks on the right. After its first opening it stays
   // mounted while closed, so its last report is there when it opens again.
-  const [showMixCheck, setShowMixCheck] = createSignal(false);
+  const showMixCheck = () => dockOpen() && dockTab() === "mix";
   const [mixCheckMounted, setMixCheckMounted] = createSignal(false);
   createEffect(() => { if (showMixCheck()) setMixCheckMounted(true); });
-  const toggleMixCheck = () => setShowMixCheck((open) => !open);
+  const toggleMixCheck = () => {
+    if (showMixCheck()) { setDockOpen(false); return; }
+    setDockTab("mix"); setDockOpen(true);
+  };
   const [showBrowser, setShowBrowser] = createSignal(false);
   function openBrowserSidebar() {
     setShowSource(false);
@@ -1845,7 +1881,7 @@ export default function App() {
       setEditorTarget(null);
       playback.stopAuditions();
       playback.chooseTarget(null);
-      closeSoundEditor();
+      clearPanelSound();
       canvasStoragePath = null;
       workspace.resetProject(result.project);
       setProjectPath(result.path);
@@ -1962,8 +1998,7 @@ export default function App() {
       setRecordingRecovery(null);
       clearClipSelection();
       clearTrackSelection();
-      setLibraryTrackId(null);
-      setEffectRackTrackId(null);
+      setPanelSubject(null);
       setMotionTarget(null);
       setMacroPanelTrackId(null);
       setEditorTarget(null);
@@ -2037,7 +2072,7 @@ export default function App() {
     setEditorTarget(null);
     playback.stopAuditions();
     playback.chooseTarget(null);
-    closeSoundEditor();
+    clearPanelSound();
     restoreCanvasView(null);
     canvasStoragePath = null;
     history.resetSession(fresh);
@@ -3041,8 +3076,7 @@ export default function App() {
     setEmitted(canonical);
     clearClipSelection();
     clearTrackSelection();
-    setLibraryTrackId(null);
-    setEffectRackTrackId(null);
+    setPanelSubject(null);
     setMotionTarget(null);
     setMacroPanelTrackId(null);
     setEditorTarget(null);
@@ -3067,8 +3101,7 @@ export default function App() {
     setEmitted("");
     clearClipSelection();
     clearTrackSelection();
-    setLibraryTrackId(null);
-    setEffectRackTrackId(null);
+    setPanelSubject(null);
     setMotionTarget(null);
     setEditorTarget(null);
     setShowBrowser(false);
@@ -3093,8 +3126,7 @@ export default function App() {
     setEmitted("");
     clearClipSelection();
     clearTrackSelection();
-    setLibraryTrackId(null);
-    setEffectRackTrackId(null);
+    setPanelSubject(null);
     setMotionTarget(null);
     setEditorTarget(null);
     setShowBrowser(false);
@@ -3116,7 +3148,7 @@ export default function App() {
     setEditorTarget(null);
     playback.stopAuditions();
     playback.chooseTarget(null);
-    closeSoundEditor();
+    clearPanelSound();
     canvasStoragePath = null;
     workspace.resetProject(result.project);
     setProjectPath(result.path);
@@ -3124,8 +3156,7 @@ export default function App() {
     setEmitted("");
     clearClipSelection();
     clearTrackSelection();
-    setLibraryTrackId(null);
-    setEffectRackTrackId(null);
+    setPanelSubject(null);
     setMotionTarget(null);
     setShowSource(false);
     await playback.stopAll();
@@ -3147,7 +3178,7 @@ export default function App() {
       setEditorTarget(null);
       playback.stopAuditions();
       playback.chooseTarget(null);
-      closeSoundEditor();
+      clearPanelSound();
       canvasStoragePath = null;
       workspace.resetProject(result.project);
       setProjectPath(result.path);
@@ -3157,8 +3188,7 @@ export default function App() {
       setRecordingRecovery(null);
       clearClipSelection();
       clearTrackSelection();
-      setLibraryTrackId(null);
-      setEffectRackTrackId(null);
+      setPanelSubject(null);
       setMotionTarget(null);
       setShowSource(false);
       await playback.stopAll();
@@ -5021,9 +5051,8 @@ export default function App() {
     );
   }
 
-  /** Live instrument edit (plugin param knob drags) — no `beginTransaction`, so
-   *  a continuous drag coalesces into a single undo step, mirroring the
-   *  EffectRack's param-tweak path. */
+  /** Live sound edit, such as a knob drag. It starts no undo step, so a
+   *  continuous drag joins one step. */
   function handleTweakInstrument(trackId: number, instrument: string) {
     setSession((s) =>
       s
@@ -5079,24 +5108,8 @@ export default function App() {
     if (!path || !scopeIsCurrent()) return;
     replaceTrackSample(trackId, path);
   }
-
-  /** Replace the session's master FX chain. Param tweaks coalesce in the
-   *  current undo step (same shape as per-track FX param edits). */
-  function handleMasterEffectsParamChange(effects: EffectSpec[]) {
-    setSession((s) => (s ? { ...s, master_effects: effects } : s));
-  }
-  /** Master FX add / remove / reorder gets its own undo step. */
-  function handleMasterEffectsChainChange(effects: EffectSpec[]) {
-    history.beginTransaction();
-    setSession((s) => (s ? { ...s, master_effects: effects } : s));
-  }
-
   function setTrackEffects(trackId: number, effects: EffectSpec[]) {
     setSession((s) => (s ? applyTrackEffects(s, trackId, effects) : s));
-  }
-  /** Param tweaks coalesce in undo history. */
-  function handleEffectsParamChange(trackId: number, effects: EffectSpec[]) {
-    setTrackEffects(trackId, effects);
   }
   /** Add / remove / reorder is its own undo step. Also drops an fx-param
    *  automation view on that track (its `fx:<i>:<j>` index may now be stale)
@@ -5175,11 +5188,6 @@ export default function App() {
           }
         : cur,
     );
-  }
-
-  /** How many tracks reference the given effect-chain id (blast-radius label). */
-  function chainTrackCount(chainId: number): number {
-    return session()?.tracks.filter((t) => t.effect_chain_id === chainId).length ?? 0;
   }
 
   function handleToggleMute(trackId: number) {
@@ -5345,7 +5353,7 @@ export default function App() {
     if (!t) return;
     const defaultName = t.name?.trim() || "My preset";
     const songId = workspace.activeSongId();
-    const name = await enterText({ title: "Save instrument preset", label: "Preset name", value: defaultName,
+    const name = await enterText({ title: "Save sound as preset", label: "Preset name", value: defaultName,
       validate: (value) => value.trim() ? null : "Enter a preset name.", submitLabel: "Save" });
     if (workspace.activeSongId() !== songId || session()?.tracks.find((track) => track.id === trackId)?.instrument !== t.instrument) return;
     if (name == null || name.trim() === "") return;
@@ -5459,6 +5467,7 @@ export default function App() {
   function handleSelectTrack(trackId: number, additive: boolean, toggle: boolean) {
     clearClipSelection();
     setBrowserTargetTrackId(trackId);
+    if (!additive && !toggle) followTrackSelection(trackId);
     const s = session();
     if (toggle) {
       setSelectedTrackIds((sel) => {
@@ -5761,8 +5770,8 @@ export default function App() {
       setSelectedClipIds((sel) => new Set<number>([...sel].filter((id) => !removedClipIds.has(id))));
       setSelectedTrackIds((sel) => new Set<number>([...sel].filter((id) => !idSet.has(id))));
       if (trackSelectAnchor != null && idSet.has(trackSelectAnchor)) trackSelectAnchor = null;
-      if (libraryTrackId() != null && idSet.has(libraryTrackId()!)) setLibraryTrackId(null);
-      if (effectRackTrackId() != null && idSet.has(effectRackTrackId()!)) setEffectRackTrackId(null);
+      const subject = panelSubject();
+      if (subject?.kind === "track" && idSet.has(subject.trackId)) setPanelSubject(null);
       if (motionTarget() && idSet.has(motionTarget()!.trackId)) setMotionTarget(null);
       if (macroPanelTrackId() != null && idSet.has(macroPanelTrackId()!)) setMacroPanelTrackId(null);
       return next;
@@ -5877,7 +5886,7 @@ export default function App() {
 
   /** Start automating an effect's parameter: seed a flat 2-point curve at its
    *  current value (so the overlay opens with something to drag), point the
-   *  track's automation view at it, and close the effect rack. */
+   *  track's automation view at it. */
   function handleAutomateParam(trackId: number, effectIdx: number, paramIdx: number) {
     history.beginTransaction();
     const s = session();
@@ -5905,7 +5914,6 @@ export default function App() {
         ),
       };
     });
-    setEffectRackTrackId(null);
   }
 
   /** Start automating a master FX parameter — same shape as the per-track
@@ -5933,7 +5941,6 @@ export default function App() {
       });
       return { ...cur, master_effects: next, master_automation_view: `fx:${effectIdx}:${paramIdx}` };
     });
-    setEffectRackTrackId(null);
   }
 
   /** Replace the master FX curve at the current `master_automation_view`. */
@@ -6150,13 +6157,13 @@ export default function App() {
 
   let sourceApplyBusy = false;
   function clearSongScopedUi() {
-    closeSoundEditor(); returnFromLaneEffects = null;
+    clearPanelSound(); setPanelSubject(null);
     setRevealedPlacementTrackId(null);
     setUsagePhraseId(null);
     clearClipSelection(); clearTrackSelection(); setEditorTarget(null);
     setSoundAssignmentPhraseIds([]);
-    setArmedTrackId(null); setLibraryTrackId(null); setEffectRackTrackId(null);
-    setMotionTarget(null); setMacroPanelTrackId(null); setBusRackId(null);
+    setArmedTrackId(null);
+    setMotionTarget(null); setMacroPanelTrackId(null);
     setShowMixer(false); setShowPatch(false); setShowSource(false); setEmitted("");
     setSamplePeaks({}); setClipPeaks({}); setClipDurations({});
     if (arrangementScrollEl) arrangementScrollEl.scrollLeft = 0;
@@ -6430,7 +6437,9 @@ export default function App() {
     return info && current && info.clip.pattern_id != null ? getPhraseInstrument(current, info.clip.pattern_id) : undefined;
   }
 
-  function openEditingSound(section: "instrument" | "effects" = "instrument") {
+  /** Open the Track panel on the sound of the phrase in the piano roll,
+   *  scrolled to `part`. */
+  function openEditingSound(part: PanelPart) {
     const info = editingClipInfo();
     const current = session();
     if (!info || !current) return;
@@ -6438,12 +6447,12 @@ export default function App() {
     const sound = phraseId == null ? undefined : getPhraseInstrument(current, phraseId);
     const track = info.trackIdx < 0 ? undefined : current.tracks[info.trackIdx];
     const songId = workspace.activeSongId() ?? undefined;
-    if (sound) openSoundEditor({ kind: "shared", instrumentId: sound.id, phraseId, songId, trackId: track?.id }, section);
+    if (sound) openPanelOnSound({ kind: "shared", instrumentId: sound.id, phraseId, songId, trackId: track?.id }, part);
+    else if (track) openTrackPanel(track.id, part);
     else if (phraseId != null) setSoundAssignmentPhraseIds([phraseId]);
-    else if (track && songId != null) openSoundEditor({ kind: "lane", songId, trackId: track.id }, section);
   }
 
-  function currentSoundEditor() {
+  function soundTargetInfo() {
     const target = soundTarget();
     const project = workspace.project();
     if (!target || !project) return undefined;
@@ -6458,22 +6467,65 @@ export default function App() {
   }
 
   createEffect(() => {
-    if (soundTarget() && !currentSoundEditor()) closeSoundEditor();
+    if (soundTarget() && !soundTargetInfo()) clearPanelSound();
   });
 
-  function stepSoundHistory(step: () => void) {
-    if (recording() || countingIn()) return;
-    void songNavigation.historyStep(step, true);
-  }
 
   function changePanelSound(expression: string, discrete: boolean) {
     const target = soundTarget();
-    if (!target || !currentSoundEditor()) return;
+    if (!target || !soundTargetInfo()) return;
     if (target.kind === "shared") mutateWorkspace((current) => updateInstrumentDefinition(current, target.instrumentId, { expression }), discrete);
     else if (target.songId === workspace.activeSongId()) {
       if (discrete) handleChangeInstrument(target.trackId, expression);
       else handleTweakInstrument(target.trackId, expression);
     }
+  }
+
+  /** The sound the Track panel edits, with its usage when it is shared. */
+  function panelSound() {
+    const sound = soundTargetInfo();
+    return sound ? { name: sound.name, expression: sound.expression, usageCount: sound.usageCount } : undefined;
+  }
+
+  /** "Make a private copy" of the Track panel's sound. A copy is for one
+   *  phrase when the panel was opened on a phrase, else for every phrase of
+   *  the track. */
+  function panelMakePrivateCopy(): (() => void) | undefined {
+    const target = soundTarget();
+    if (target?.kind !== "shared") return undefined;
+    if (target.phraseId != null) {
+      const phraseId = target.phraseId;
+      return () => {
+        mutateWorkspace((current) => createPrivateInstrumentVariation(current, phraseId).session);
+        const instrument = session() && getPhraseInstrument(session()!, phraseId);
+        if (instrument) setSoundTarget({ ...target, instrumentId: instrument.id });
+      };
+    }
+    const trackId = target.trackId;
+    if (trackId == null || target.songId !== workspace.activeSongId()) return undefined;
+    return () => {
+      mutateWorkspace((current) => makeTrackSoundPrivate(current, trackId));
+      const current = session(), track = current?.tracks.find((t) => t.id === trackId);
+      const id = current && track ? trackSounds(current, track)[0]?.instrumentId : undefined;
+      if (id != null) setSoundTarget({ ...target, instrumentId: id });
+    };
+  }
+
+  async function saveSoundPreset(expression: string, defaultName: string) {
+    const songId = workspace.activeSongId();
+    const name = await enterText({ title: "Save sound as preset", label: "Preset name", value: defaultName.trim() || "My preset",
+      validate: (value) => value.trim() ? null : "Enter a preset name.", submitLabel: "Save" });
+    if (workspace.activeSongId() !== songId || name == null || name.trim() === "") return;
+    setUserPresets(addUserPreset(name, expression, ""));
+  }
+
+  async function saveEffectChain(effects: EffectSpec[], defaultName: string) {
+    if (effects.length === 0) return;
+    const songId = workspace.activeSongId();
+    const name = await enterText({ title: "Save as chain", label: "Chain name", value: defaultName,
+      validate: (value) => value.trim() ? null : "Enter a chain name.", submitLabel: "Save" });
+    if (workspace.activeSongId() !== songId || name == null || name.trim() === "") return;
+    setUserEffectChains(addUserEffectChain(name, effects, ""));
   }
 
   function changeEditingSound(expression: string, discrete = false) {
@@ -6745,13 +6797,6 @@ export default function App() {
   function handleChangeGraphSynths(graphSynths: GraphSynth[]) {
     history.beginTransaction();
     setSession((s) => (s ? { ...s, graph_synths: graphSynths } : s));
-  }
-
-  /** Replace a bus's FX chain (from the shared EffectRack), flagging it modified
-   *  so emit synthesizes from the model instead of the verbatim source. */
-  function handleBusEffectsChange(busId: number, effects: EffectSpec[]) {
-    history.beginTransaction();
-    setSession((s) => (s ? withBusEffects(s, busId, effects) : s));
   }
 
 
@@ -7865,7 +7910,8 @@ export default function App() {
       ...noteCommands(),
       { id: "sound", label: "Choose a sound", group: "Selection", keywords: "instrument preset synth", disabled: !track, run: () => { if (track) { setBrowserTargetTrackId(track.id); openBrowserSidebar(); } } },
       { id: "motion", label: "Shape motion", group: "Selection", keywords: "automate automation vibrato tremolo filter sweep delay drive expression", disabled: !track, run: () => { if (track) openMotion(track.id, edited?.clip.id); } },
-      { id: "effects", label: "Open effects", group: "Selection", keywords: "fx rack reverb compressor", disabled: !track, run: () => { if (track) setEffectRackTrackId(track.id); } },
+      { id: "effects", label: "Open effects", group: "Selection", keywords: "fx rack reverb compressor track panel", disabled: !track, run: () => { if (track) openTrackPanel(track.id, "effects"); } },
+      { id: "track-sound", label: "Open sound", group: "Selection", keywords: "instrument synth envelope filter track panel", disabled: !track, run: () => { if (track) openTrackPanel(track.id, "sound"); } },
       { id: "open-demo", label: "Open demo song", group: "Project", run: () => void handleOpenDemo() },
       { id: "edit-notes", label: "Edit notes", group: "Selection", disabled: editorTarget() != null || soleSelectedClipId() == null, run: () => { const id = soleSelectedClipId(); if (id != null) handleOpenClip(id); } },
       { id: "loop-selection", label: "Loop selection", group: "Selection", shortcut: "⇧L", disabled: !clipSelected, run: handleLoopSelection },
@@ -7873,7 +7919,7 @@ export default function App() {
       { id: "quantize-clips", label: "Quantize clips to 1/16 notes", group: "Selection", keywords: "timing snap notes", disabled: !clipSelected || editorTarget() != null, run: () => handleQuantizeSelectedClips(4) },
       { id: "duplicate-tracks", label: "Duplicate tracks", group: "Selection", disabled: selected.length === 0 || structuralEdit, run: handleDuplicateSelectedTracks },
       { id: "group", label: "Group tracks", group: "Selection", shortcut: "⌘G", disabled: selected.length === 0 || structuralEdit, run: handleGroupSelectedTracks },
-      { id: "instrument", label: "Add instrument", group: "Create", keywords: "synth keys melody", disabled: structuralEdit, run: handleAddTrack },
+      { id: "instrument", label: "Add sound", group: "Create", keywords: "synth keys melody", disabled: structuralEdit, run: handleAddTrack },
       { id: "sample", label: "Add sample", group: "Create", keywords: "wav audio file", disabled: structuralEdit, run: () => void handleAddSampleTrack() },
       { id: "drums", label: "Program drums", group: "Create", keywords: "beat kit rhythm", disabled: structuralEdit, run: handleAddDrumTrack },
       { id: "audio", label: "Record audio", group: "Create", keywords: "microphone vocal", disabled: structuralEdit, run: handleAddAudioTrack },
@@ -8173,7 +8219,7 @@ export default function App() {
             {/* min-w-0 is load-bearing: as a flex item this wrapper's
                 min-width defaults to its content's width, so a wide
                 arrangement silently stretched it past the viewport — and the
-                modal overlays (Instrument Library, Effect Rack, Piano Roll)
+                modal overlays (the sounds library, the piano roll)
                 anchor `absolute inset-0` to it, centring them in the
                 *content* width and pushing them partly or fully off-screen.
                 Opening one could also focus-scroll the clipped ancestor,
@@ -8223,7 +8269,7 @@ export default function App() {
                     setUsagePhraseId(id);
                   }}
                   onMakeInstrumentPrivate={(id) => mutateWorkspace((current) => createPrivateInstrumentVariation(current, id).session)}
-                  onAddInstrument={() => setAddingSharedSound(true)} onEditInstrument={(instrumentId) => openSoundEditor({ kind: "shared", instrumentId })}
+                  onAddInstrument={() => setAddingSharedSound(true)} onEditInstrument={(instrumentId) => openPanelOnSound({ kind: "shared", instrumentId })}
                   onRenameInstrument={(id, name) => mutateWorkspace((current) => updateInstrumentDefinition(current, id, { name }))}
                   onDuplicateInstrument={(id) => workspace.editProject((project) => duplicateInstrument(project, id).project)}
                   onDeleteInstrument={(id) => workspace.editProject((project) => deleteInstrument(project, id))}
@@ -8257,7 +8303,7 @@ export default function App() {
                 onCloseUndoStep={() => history.closeStep()}
                 onMakeClipUnique={(id) => { selectClips([id]); handleMakeClipUnique(id); handleOpenClip(id); }}
                 phraseUseCount={patternInstanceCount}
-                onOpenPhraseSounds={openLibraryForLane}
+                onOpenPhraseSounds={(trackId) => openTrackPanel(trackId, "sound")}
                 selectedPhraseId={selectedPhraseId()}
                 focusedClipId={clipIdForEditor(editorTarget())}
                 onBeginMixEdit={() => history.beginTransaction()}
@@ -8343,16 +8389,13 @@ export default function App() {
                 onChangeInstrument={handleChangeInstrument}
                 onToggleMute={handleToggleMute}
                 onToggleSolo={handleToggleSolo}
-                onOpenLibrary={(trackId) => {
-                  const songId = workspace.activeSongId();
-                  if (songId != null) openSoundEditor({ kind: "lane", songId, trackId });
-                }}
+                onOpenLibrary={(trackId) => openTrackPanel(trackId, "sound")}
                 onLoadSample={handleLoadSampleAsInstrument}
                 onAddAudioClip={handleAddAudioClip}
                 armedTrackId={armedTrackId()}
                 onToggleRecordArm={handleToggleRecordArm}
-                onOpenEffectRack={(trackId) => setEffectRackTrackId(trackId)}
-                onOpenBusEffects={(busId) => setBusRackId(busId)}
+                onOpenEffectRack={(trackId) => openTrackPanel(trackId, "effects")}
+                onOpenBusEffects={(busId) => showPanel({ kind: "bus", busId }, "effects")}
                 onAddDuck={handleAddTrackDuck}
                 onChangeDuck={handleChangeDuck}
                 onRemoveDuck={handleRemoveDuck}
@@ -8524,14 +8567,9 @@ export default function App() {
                   }>
                   <PianoRoll
                     soundName={editingSharedSound()?.name ?? (info().trackIdx >= 0 ? session()?.tracks[info().trackIdx]?.name : undefined)}
-                    onOpenSound={() => openEditingSound()}
-                    onOpenSoundEffects={() => openEditingSound("effects")}
-                    onOpenLaneEffects={info().trackIdx < 0 ? undefined : () => {
-                      const track = session()?.tracks[info().trackIdx];
-                      if (track) setEffectRackTrackId(track.id);
-                    }}
+                    onOpenSound={() => openEditingSound("sound")}
+                    onOpenEffects={() => openEditingSound("effects")}
                     soundUsageCount={editingSharedSound() ? workspace.project()?.patterns.filter((phrase) => phrase.instrument_id === editingSharedSound()!.id).length : 0}
-                    onMakeSoundPrivate={info().clip.pattern_id == null ? undefined : () => mutateWorkspace((current) => createPrivateInstrumentVariation(current, info().clip.pattern_id!).session)}
                     phraseMode={info().target.kind === "phrase"}
                     onChangePhraseLength={info().target.kind === "phrase" || info().clip.pattern_id == null ? undefined
                       : (bars) => mutateWorkspace((current) => updatePhraseContent(current, info().clip.pattern_id!, {
@@ -8543,11 +8581,17 @@ export default function App() {
                     onRegisterCommands={(commands) => setNoteCommands(commands ?? [])}
                     onDropInstrument={(expression) => changeEditingSound(expression, true)}
                     onDropEffect={(kind) => {
-                      const expression = editingSharedSound()?.expression ?? session()?.tracks[info().trackIdx]?.instrument;
+                      // An effect goes onto the track, as every other drop does.
+                      // A phrase opened without a track has only its sound.
+                      const track = session()?.tracks[info().trackIdx];
+                      if (track) { dropEffectOnTrack(track.id, kind); return; }
+                      const expression = editingSharedSound()?.expression;
                       if (expression) changeEditingSound(appendSoundExpressionEffect(expression, kind), true);
                     }}
                     onDropEffectChain={(json) => {
-                      const expression = editingSharedSound()?.expression ?? session()?.tracks[info().trackIdx]?.instrument;
+                      const track = session()?.tracks[info().trackIdx];
+                      if (track) { dropChainOnTrack(track.id, json); return; }
+                      const expression = editingSharedSound()?.expression;
                       if (!expression) return;
                       try {
                         const effects = JSON.parse(json);
@@ -8576,7 +8620,6 @@ export default function App() {
                       const id = session()?.tracks[info().trackIdx]?.id;
                       if (id != null) openMotion(id, info().clip.id);
                     }}
-                    onTweakInstrument={(expression) => changeEditingSound(expression)}
                     ghostNotes={ghostNotes()}
                     gridSubdivisions={gridSubdivisions()}
                     scaleRootPc={scaleRootPc()}
@@ -8745,7 +8788,7 @@ export default function App() {
                         : cur,
                     );
                   }}
-                  onOpenMasterEffectRack={() => setEffectRackTrackId(-1)}
+                  onOpenMasterEffectRack={() => showPanel({ kind: "master" }, "effects")}
                   level={transport.level()}
                   trackLevel={trackMeters.level}
                   anySolo={s().tracks.some((t) => t.solo)}
@@ -8890,18 +8933,12 @@ export default function App() {
                   }}
                   onAutoNameTracks={handleAutoNameTracks}
                   onSortTracksAlpha={handleSortTracksAlphabetically}
-                  onOpenEffectRack={(trackId) => {
-                    setShowMixer(false);
-                    setEffectRackTrackId(trackId);
-                  }}
+                  onOpenEffectRack={(trackId) => openTrackPanel(trackId, "effects")}
                   onOpenMacros={(trackId) => {
                     setShowMixer(false);
                     setMacroPanelTrackId(trackId);
                   }}
-                  onOpenLibrary={(trackId) => {
-                    setShowMixer(false);
-                    openLibraryForLane(trackId);
-                  }}
+                  onOpenLibrary={(trackId) => openTrackPanel(trackId, "sound")}
                   onChangeColor={handleChangeTrackColor}
                   onUngroup={handleUngroupGroup}
                   onMoveTrack={handleMoveTrack}
@@ -8909,7 +8946,7 @@ export default function App() {
                   buses={s().buses}
                   ducks={s().ducks}
                   masterMix={s().master_mix}
-                  onOpenBusEffects={(busId) => setBusRackId(busId)}
+                  onOpenBusEffects={(busId) => showPanel({ kind: "bus", busId }, "effects")}
                   onChangeBusLevel={handleChangeBusLevel}
                   onAddDuck={handleAddTrackDuck}
                   onChangeDuck={handleChangeDuck}
@@ -8936,7 +8973,7 @@ export default function App() {
                   onToggleSolo={handleToggleSolo}
                   onChangeMasterVolume={handleChangeMasterVolume}
                   onToggleMasterMute={() => setSession((cur) => (cur ? { ...cur, master_muted: !cur.master_muted } : cur))}
-                  onOpenSound={(trackId) => { setShowPatch(false); openLibraryForLane(trackId); }}
+                  onOpenSound={(trackId) => openTrackPanel(trackId, "sound")}
                   onAuditionSound={isTauri() ? auditionPreset : undefined}
                   onClose={() => setShowPatch(false)}
                 />
@@ -8952,7 +8989,7 @@ export default function App() {
                 <SoundAssignmentPanel project={workspace.project()!} phraseIds={soundAssignmentPhraseIds()}
                   onAudition={(id) => { void auditionCanvasPhrase(id); }} auditioningPhraseId={auditioningPhraseId()}
                   onAssign={(phraseId, instrumentId) => mutateWorkspace((current) => assignPhraseInstrument(current, phraseId, instrumentId).session)}
-                  onEditShared={(id, phraseId) => openSoundEditor({ kind: "shared", instrumentId: id, phraseId })}
+                  onEditShared={(id, phraseId) => openPanelOnSound({ kind: "shared", instrumentId: id, phraseId })}
                   onMakePrivate={(id) => mutateWorkspace((current) => createPrivateInstrumentVariation(current, id).session)}
                   onClose={() => setSoundAssignmentPhraseIds([])} />
               </Show>
@@ -8968,99 +9005,6 @@ export default function App() {
                     : undefined}
                   onAdd={(expression, name) => { playback.stopAuditions(); addSharedInstrument(expression, name); }}
                   onClose={() => { playback.stopAuditions(); setAddingSharedSound(false); }} />
-              </Show>
-              <Show when={(() => {
-                const id = libraryTrackId();
-                if (id == null) return null;
-                const t = s().tracks.find((t) => t.id === id);
-                return t ? { track: t, idx: s().tracks.indexOf(t) } : null;
-              })()}>
-                {(info) => (
-                  <InstrumentLibrary
-                    onDropPresetAt={(preset, x, y) => dropInstrumentAt(preset.expression, x, y, preset.name)}
-                    currentExpression={info().track.instrument}
-                    trackName={info().track.name}
-                    trackColor={resolveTrackColor(info().idx)}
-                    onAudition={isTauri()
-                      ? (expression) => auditionPreset(info().track.id, expression)
-                      : undefined}
-                    onSelect={(expr) => { playback.stopAuditions(); handleChangeInstrument(info().track.id, expr); }}
-                    onTweakInstrument={(expr) =>
-                      handleTweakInstrument(info().track.id, expr)
-                    }
-                    onClose={() => { playback.stopAuditions(); setLibraryTrackId(null); }}
-                  />
-                )}
-              </Show>
-              <Show when={(() => {
-                const id = effectRackTrackId();
-                if (id == null) return null;
-                if (id === -1) return { master: true as const };
-                const t = s().tracks.find((t) => t.id === id);
-                return t ? { master: false as const, track: t, idx: s().tracks.indexOf(t) } : null;
-              })()}>
-                {(info) => (
-                  <Show
-                    when={!info().master}
-                    fallback={
-                      <EffectRack
-                        trackName="Master"
-                        trackColor="var(--color-accent)"
-                        effects={s().master_effects ?? []}
-                        onChangeParams={handleMasterEffectsParamChange}
-                        onChangeChain={handleMasterEffectsChainChange}
-                        onAutomateParam={(ei, pj) => handleAutomateMasterParam(ei, pj)}
-                        chainBypass={s().master_fx_bypass ?? false}
-                        onSetChainBypass={(bypass) =>
-                          setSession((cur) =>
-                            cur ? { ...cur, master_fx_bypass: bypass } : cur,
-                          )
-                        }
-                        onClose={closeEffectRack}
-                      />
-                    }
-                  >
-                    <EffectRack
-                      scopeLabel="Track effects"
-                      trackName={(info() as { master: false; track: Track; idx: number }).track.name}
-                      trackColor={resolveTrackColor((info() as { master: false; track: Track; idx: number }).idx)}
-                      effects={(info() as { master: false; track: Track; idx: number }).track.effects ?? []}
-                      onChangeParams={(fx) =>
-                        handleEffectsParamChange((info() as { master: false; track: Track; idx: number }).track.id, fx)
-                      }
-                      onChangeChain={(fx) =>
-                        handleEffectsChainChange((info() as { master: false; track: Track; idx: number }).track.id, fx)
-                      }
-                      onAutomateParam={(ei, pj) => handleAutomateParam((info() as { master: false; track: Track; idx: number }).track.id, ei, pj)}
-                      chainBypass={!!(info() as { master: false; track: Track; idx: number }).track.fx_bypass}
-                      onSetChainBypass={(bypass) => {
-                        const tid = (info() as { master: false; track: Track; idx: number }).track.id;
-                        setSession((cur) =>
-                          cur
-                            ? {
-                                ...cur,
-                                tracks: cur.tracks.map((t) =>
-                                  t.id === tid ? { ...t, fx_bypass: bypass } : t,
-                                ),
-                              }
-                            : cur,
-                        );
-                      }}
-                      sharedChainCount={
-                        (info() as { master: false; track: Track; idx: number }).track.effect_chain_id != null
-                          ? chainTrackCount((info() as { master: false; track: Track; idx: number }).track.effect_chain_id!)
-                          : 0
-                      }
-                      onLinkChain={() => handleLinkTracksToChain((info() as { master: false; track: Track; idx: number }).track.id)}
-                      onUnlinkChain={
-                        (info() as { master: false; track: Track; idx: number }).track.effect_chain_id != null
-                          ? () => handleUnlinkTrackChain((info() as { master: false; track: Track; idx: number }).track.id)
-                          : undefined
-                      }
-                      onClose={closeEffectRack}
-                    />
-                  </Show>
-                )}
               </Show>
               {/* Macro-knob panel (sprint 571) — one knob sweeps a set of
                   effect / synth params. */}
@@ -9090,39 +9034,72 @@ export default function App() {
                 )}
               </Show>
             </div>
-            <Show when={currentSoundEditor()}>
-              <aside aria-label="Sound workspace" class="h-[42%] min-h-[220px] shrink-0 border-t border-(--color-border-strong) bg-(--color-surface) lg:h-full lg:min-h-0 lg:w-[380px] lg:max-w-[42%] lg:border-l lg:border-t-0">
-              <Show when={currentSoundEditor()}>{(sound) => <SoundEditor presentation="docked"
-                onToggleAudition={() => { void toggleSoundListening(); }}
-                onAuditionPreset={isTauri() ? auditionPresetForSoundTarget : undefined}
-                presetAuditionSource={sharedPresetSource()}
-                auditioning={soundAudition.playing()} auditionBusy={soundAudition.busy()}
-                auditionDisabled={!isTauri() || !soundAuditionContext() || recording() || countingIn()}
-                auditionLabel={isTauri() ? soundAuditionContext()?.label ?? "No sound to audition" : "Audition in the desktop app"}
-                name={sound().name} expression={sound().expression} usageCount={sound().usageCount}
-                scopeLabel={soundTarget()?.kind === "lane" ? "Track sound · this song" : undefined}
-                initialSection={soundSection()} onSectionChange={setSoundSection} onChange={changePanelSound} onClose={closeSoundEditor}
-                onUndo={() => stepSoundHistory(history.undo)} onRedo={() => stepSoundHistory(history.redo)}
-                onChooseSound={soundTarget()?.kind === "shared" && (soundTarget() as { phraseId?: number }).phraseId != null ? () => {
-                  const target = soundTarget(); closeSoundEditor();
-                  if (target?.kind === "shared" && target.phraseId != null) setSoundAssignmentPhraseIds([target.phraseId]);
-                } : undefined}
-                onMakePrivate={soundTarget()?.kind === "shared" && (soundTarget() as { phraseId?: number }).phraseId != null && (sound().usageCount ?? 0) > 1 ? () => {
-                  const target = soundTarget();
-                  if (target?.kind !== "shared" || target.phraseId == null) return;
-                  mutateWorkspace((current) => createPrivateInstrumentVariation(current, target.phraseId!).session);
-                  const instrument = session() && getPhraseInstrument(session()!, target.phraseId);
-                  if (instrument) setSoundTarget({ ...target, instrumentId: instrument.id });
-                } : undefined}
-                laneName={soundTarget()?.songId === workspace.activeSongId() ? session()?.tracks.find((track) => track.id === soundTarget()?.trackId)?.name : undefined}
-                onOpenLaneEffects={soundTarget()?.songId === workspace.activeSongId() && soundTarget()?.trackId != null ? () => {
-                  const target = soundTarget();
-                  if (target) returnFromLaneEffects = { target, section: soundSection() };
-                  closeSoundEditor();
-                  if (target?.songId === workspace.activeSongId() && target.trackId != null) setEffectRackTrackId(target.trackId);
-                } : undefined}
-              />}</Show>
-              </aside>
+            <Show when={dockOpen()}>
+              <RightDock tab={dockTab()} onTab={setDockTab} onClose={closeDock}
+                track={<Show when={panelSubject()} fallback={
+                  <p class="p-4 text-xs text-(--color-text-muted)">Select a track to see its sound, its effects and where it goes.</p>
+                }>
+                  {(subject) => (
+                    <TrackPanel session={s()} subject={subject()} focus={panelFocus()}
+                      color={subject().kind === "track" ? resolveTrackColor(s().tracks.findIndex((t) => t.id === (subject() as { trackId: number }).trackId)) : undefined}
+                      sound={panelSound()}
+                      sounds={(() => { const current = subject(); if (current.kind !== "track") return undefined; const t = s().tracks.find((x) => x.id === current.trackId); return t ? trackSounds(s(), t) : undefined; })()}
+                      onPickSound={(sound) => {
+                        const current = subject(), songId = workspace.activeSongId();
+                        if (current.kind !== "track" || songId == null) return;
+                        stopSoundListening();
+                        setSoundTarget(sound.instrumentId != null
+                          ? { kind: "shared", instrumentId: sound.instrumentId, songId, trackId: current.trackId }
+                          : { kind: "lane", songId, trackId: current.trackId });
+                      }}
+                      onSoundChange={changePanelSound}
+                      onMakePrivateCopy={panelMakePrivateCopy()}
+                      onChooseSound={soundTarget()?.kind === "shared" && (soundTarget() as { phraseId?: number }).phraseId != null ? () => {
+                        const target = soundTarget(); clearPanelSound();
+                        if (target?.kind === "shared" && target.phraseId != null) setSoundAssignmentPhraseIds([target.phraseId]);
+                      } : undefined}
+                      onSaveSoundPreset={(expression, name) => { void saveSoundPreset(expression, name); }}
+                      onAuditionPreset={isTauri() ? auditionPresetForSoundTarget : undefined}
+                      presetAuditionSource={sharedPresetSource()}
+                      audition={soundTarget() ? {
+                        playing: soundAudition.playing(), busy: soundAudition.busy(),
+                        disabled: !isTauri() || !soundAuditionContext() || recording() || countingIn(),
+                        label: isTauri() ? soundAuditionContext()?.label ?? "No sound to listen to" : "Listen in the desktop app",
+                        onToggle: () => { void toggleSoundListening(); },
+                      } : undefined}
+                      onEdit={(update, options) => {
+                        if (!options?.live) history.beginTransaction();
+                        setSession((cur) => (cur ? update(cur) : cur));
+                      }}
+                      onGestureStart={() => history.openStep()}
+                      onGestureEnd={() => history.closeStep()}
+                      onAutomate={(effect, param) => {
+                        const current = subject();
+                        if (current.kind === "track") handleAutomateParam(current.trackId, effect, param);
+                        else if (current.kind === "master") handleAutomateMasterParam(effect, param);
+                      }}
+                      onShareChain={subject().kind === "track" ? () => handleLinkTracksToChain((subject() as { trackId: number }).trackId) : undefined}
+                      onMakeChainUnique={subject().kind === "track" ? () => handleUnlinkTrackChain((subject() as { trackId: number }).trackId) : undefined}
+                      onSaveChain={(effects, name) => { void saveEffectChain(effects, name); }}
+                      onOpenBus={(busId) => showPanel({ kind: "bus", busId }, "effects")}
+                      onBeginEdit={() => history.beginTransaction()}
+                      onChangeVolume={handleChangeVolume}
+                      onChangePan={handleChangePan}
+                      onChangeTrackSends={handleChangeTrackSends}
+                      onSendToNewBus={handleSendToNewBus}
+                      onAddDuck={handleAddTrackDuck}
+                      onChangeDuck={handleChangeDuck}
+                      onRemoveDuck={handleRemoveDuck}
+                      onChangeBusLevel={handleChangeBusLevel}
+                      onChangeMasterVolume={handleChangeMasterVolume}
+                      onUndo={() => { if (!recording() && !countingIn()) void songNavigation.historyStep(history.undo, true); }}
+                      onRedo={() => { if (!recording() && !countingIn()) void songNavigation.historyStep(history.redo, true); }}
+                      onClose={closeDock} />
+                  )}
+                </Show>}
+                mix={<Show when={mixCheckMounted()}>
+                  <MixCheckPanel session={s()} onSelectTrack={(trackId) => { handleSelectTrack(trackId, false, false); openTrackPanel(trackId, "sound"); }} />
+                </Show>} />
             </Show>
             </div>
             <Show when={showSource()}>
@@ -9135,15 +9112,6 @@ export default function App() {
                 onApplyAndPlay={handleSourceApplyAndPlay}
                 onClose={() => setShowSource(false)}
               />
-            </Show>
-            <Show when={mixCheckMounted()}>
-              <div class="flex min-h-0" classList={{ hidden: !showMixCheck() }}>
-                <MixCheckPanel
-                  session={s()}
-                  onSelectTrack={(trackId) => handleSelectTrack(trackId, false, false)}
-                  onClose={() => setShowMixCheck(false)}
-                />
-              </div>
             </Show>
             </div>
             <Show when={showSource()}><SessionDetails
@@ -9249,7 +9217,7 @@ export default function App() {
             setSession((cur) => (cur ? renameBus(cur, busId, name) : cur));
           }}
           onChangeMasterMix={handleChangeMasterMix}
-          onEditBusFx={(busId) => setBusRackId(busId)}
+          onEditBusFx={(busId) => showPanel({ kind: "bus", busId }, "effects")}
           onChangeTrackSends={handleChangeTrackSends}
           onChangeDucks={handleChangeDucks}
           onClose={() => setShowBuses(false)}
@@ -9266,24 +9234,6 @@ export default function App() {
           onChange={handleChangeGraphSynths}
           onClose={() => setShowGraphSynths(false)}
         />
-      </Show>
-      {/* Bus FX rack (Tier 3.1) — the shared EffectRack bound to a bus's chain. */}
-      <Show when={busRackId() != null && session()?.buses?.some((b) => b.id === busRackId())}>
-        {(() => {
-          const bus = () => session()!.buses!.find((b) => b.id === busRackId())!;
-          return (
-            <div class="pointer-events-none absolute inset-0 z-50">
-              <EffectRack
-                scopeLabel={`${bus().name} effects`}
-                trackColor="var(--color-bus)"
-                effects={bus().effects ?? []}
-                onChangeParams={(fx) => handleBusEffectsChange(bus().id, fx)}
-                onChangeChain={(fx) => handleBusEffectsChange(bus().id, fx)}
-                onClose={() => setBusRackId(null)}
-              />
-            </div>
-          );
-        })()}
       </Show>
       {/* Master automation panel — a floating curve editor scoped to a master
           FX param. Opened from the master EffectRack's Automate button; the engine

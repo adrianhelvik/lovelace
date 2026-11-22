@@ -186,7 +186,7 @@ interface Props {
   /** Append a user FX-chain preset to the *master* rack — the master
    *  counterpart of the existing per-track `onAppendEffectChain`. */
   onAppendMasterEffectChain: (chain: EffectSpec[]) => void;
-  /** Open the per-track instrument library (modal). */
+  /** Open the Track panel at the track's sound. */
   onOpenLibrary: (trackId: number) => void;
   /** Pick a colour override (or undefined to fall back to the auto-colour). */
   onChangeColor: (trackId: number, color: string | undefined) => void;
@@ -556,11 +556,11 @@ export default function Mixer(props: Props): JSX.Element {
                             menuItem("Ungroup", () => props.onUngroup(track().id)),
                           ]
                         : [
-                            menuItem("Browse instruments…", () => props.onOpenLibrary(track().id)),
+                            menuItem("Edit sound…", () => props.onOpenLibrary(track().id)),
                             menuItem(
                               (track().effects?.length ?? 0) > 0
-                                ? `Effect rack (${track().effects!.length})…`
-                                : "Effect rack…",
+                                ? `Effects (${track().effects!.length})…`
+                                : "Effects…",
                               () => props.onOpenEffectRack(track().id),
                             ),
                             menuSeparator,
@@ -673,10 +673,10 @@ export default function Mixer(props: Props): JSX.Element {
                       }}
                       title={
                         track().fx_bypass
-                          ? `fx chain bypassed (${fxCount()} effects)${fxAutomationCount() > 0 ? `, ${fxAutomationCount()} param${fxAutomationCount() === 1 ? "" : "s"} automated (right-click to jump to a curve)` : ""}`
+                          ? `Effects bypassed (${fxCount()})${fxAutomationCount() > 0 ? `, ${fxAutomationCount()} param${fxAutomationCount() === 1 ? "" : "s"} automated (right-click to jump to a curve)` : ""}`
                           : fxAutomationCount() > 0
-                            ? `effect rack (${fxCount()}) — ${fxAutomationCount()} param${fxAutomationCount() === 1 ? "" : "s"} automated (right-click to jump to a curve)`
-                            : "open the effect rack"
+                            ? `Effects (${fxCount()}). ${fxAutomationCount()} param${fxAutomationCount() === 1 ? "" : "s"} automated (right-click to jump to a curve)`
+                            : "Open the effects"
                       }
                     >
                       fx {fxCount()}
@@ -1044,9 +1044,9 @@ export default function Mixer(props: Props): JSX.Element {
                 title={
                   props.masterFxCount > 0
                     ? props.masterFxBypass
-                      ? `master FX chain (${props.masterFxCount}) — BYPASSED (right-click to re-enable)`
-                      : `master FX chain (${props.masterFxCount}) — applied post-mix${props.masterFxAutomationCount > 0 ? `, ${props.masterFxAutomationCount} param${props.masterFxAutomationCount === 1 ? "" : "s"} automated (right-click to jump to a curve)` : ""}`
-                    : "open the master FX chain (limiter, EQ, compressor, …)"
+                      ? `Master effects (${props.masterFxCount}), bypassed. Right-click to play them again.`
+                      : `Master effects (${props.masterFxCount}), after the mix${props.masterFxAutomationCount > 0 ? `, ${props.masterFxAutomationCount} param${props.masterFxAutomationCount === 1 ? "" : "s"} automated (right-click to jump to a curve)` : ""}`
+                    : "Open the master's effects (limiter, EQ, compressor, …)"
                 }
               >
                 {props.masterFxCount > 0 ? `FX · ${props.masterFxCount}` : "FX"}
@@ -1095,7 +1095,7 @@ export default function Mixer(props: Props): JSX.Element {
                       hint: props.allFxBypassed ? "all bypassed" : undefined,
                     }),
                     menuSeparator,
-                    menuItem("Auto-colour by instrument category", () => {
+                    menuItem("Auto-colour by sound category", () => {
                       props.onAutoColorByCategory();
                       showToast("Tracks coloured by category", "info");
                     }),

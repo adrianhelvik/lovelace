@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AutoPoint, Track } from "../types";
 import Clip from "./Clip";
-import EffectRack from "./EffectRack";
+import { EffectControls } from "./EffectRow";
 import GroupHeader from "./GroupHeader";
 import MotionPanel from "./MotionPanel";
 import TrackHeader from "./TrackHeader";
@@ -12,23 +12,23 @@ Element.prototype.scrollIntoView = vi.fn();
 
 afterEach(cleanup);
 
-describe("effect rack row buttons", () => {
-  it("names the replace, reset, remove and automate buttons after the effect and parameter", () => {
+describe("effect control buttons", () => {
+  it("names the replace, reset, remove and automate buttons after the effect and the value", () => {
     const automate = vi.fn();
-    render(() => <EffectRack trackName="Lead" trackColor="#fff" effects={[{ kind: "lpf", params: [1000, 0.4] }]}
-      onChangeParams={() => {}} onChangeChain={() => {}} onAutomateParam={automate} onClose={() => {}} />);
+    render(() => <EffectControls effect={{ kind: "lpf", params: [1000, 0.4] }}
+      onParam={() => {}} onAutomate={automate} onReplace={() => {}} onReset={() => {}} onRemove={() => {}} />);
 
     for (const name of ["Replace Low-pass filter", "Reset Low-pass filter", "Remove Low-pass filter"]) {
       expect(screen.getByRole("button", { name })).not.toBeNull();
     }
     fireEvent.click(screen.getByRole("button", { name: "Automate cutoff" }));
-    expect(automate).toHaveBeenCalledWith(0, 0);
+    expect(automate).toHaveBeenCalledWith(0);
   });
 
-  it("says Show curve for a parameter that already has one", () => {
+  it("says Show curve for a value that already has one", () => {
     const points: AutoPoint[] = [{ beat: 0, value: 200 }, { beat: 4, value: 4000 }];
-    render(() => <EffectRack trackName="Lead" trackColor="#fff" effects={[{ kind: "lpf", params: [1000, 0.4], param_automation: { 0: points } }]}
-      onChangeParams={() => {}} onChangeChain={() => {}} onAutomateParam={() => {}} onClose={() => {}} />);
+    render(() => <EffectControls effect={{ kind: "lpf", params: [1000, 0.4], param_automation: { 0: points } }}
+      onParam={() => {}} onAutomate={() => {}} onReplace={() => {}} onReset={() => {}} onRemove={() => {}} />);
 
     expect(screen.getByRole("button", { name: "Show cutoff curve" })).not.toBeNull();
   });
