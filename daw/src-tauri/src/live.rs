@@ -845,6 +845,28 @@ mod tests {
         assert_eq!(max_err, 0.0, "playback must equal the bounce sample for sample");
     }
 
+    #[test]
+    fn the_demo_song_played_a_second_time_sounds_like_the_first() {
+        let s = crate::project::default_session();
+        let (mut player, _) = loaded(&s);
+        let song_frames = crate::mixdown::song_frames(&s) as usize;
+        let first = play(&mut player, 512, song_frames);
+        // Stop puts the cursor back at the start, and Play starts from there.
+        player.seek(0);
+        let second = play(&mut player, 512, song_frames);
+        assert_eq!(second.len(), first.len());
+        let peak = |x: &[f32]| x.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        let rms = |x: &[f32]| (x.iter().map(|v| (*v as f64).powi(2)).sum::<f64>() / x.len() as f64).sqrt();
+        assert!(second.iter().all(|v| v.is_finite()), "the second pass has only finite samples");
+        assert!(peak(&second) <= peak(&first) * 1.05, "second peak {} against first {}", peak(&second), peak(&first));
+        // After the first two seconds, where the first pass's tail still rings,
+        // the two passes are the same sound.
+        let from = 2 * 44_100 * 2;
+        let diff: Vec<f32> = first[from..].iter().zip(&second[from..]).map(|(a, b)| a - b).collect();
+        let ratio = rms(&diff) / rms(&first[from..]);
+        assert!(ratio < 0.02, "the second pass differs from the first by {ratio:.4} of its level");
+    }
+
     fn ramp_audio(frames: usize) -> Vec<f32> {
         (0..frames).flat_map(|i| [i as f32 * 1e-4, -(i as f32) * 2e-4]).collect()
     }
