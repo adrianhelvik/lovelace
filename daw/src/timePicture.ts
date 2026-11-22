@@ -1,4 +1,4 @@
-import { fitEffectParam, paramAutomated } from "./effects";
+import { effectDef, fitEffectParam, paramAutomated } from "./effects";
 import { dbToY, pathOf, plotHeight, plotWidth, type PictureFrame } from "./pictureFrame";
 import {
   DELAY_MAX_SECONDS, DELAY_NOTE_LENGTH, NOTE_LENGTHS, QUICK_NOTE_LENGTHS, delayBeats, delayEchoes, delaySeconds, noteLengthOf,
@@ -76,7 +76,12 @@ export function delayPicture(effect: EffectSpec, bpm: number, beatsPerBar = 4, f
  *  becomes the time the delay waited, inside the time setting's range. */
 export function delayFollowChanges(effect: EffectSpec, on: boolean, bpm: number): (readonly [number, number])[] {
   const seconds = delaySeconds(effect.params, bpm);
-  if (!on) return [[0, fitEffectParam("delay", 0, seconds)], [DELAY_NOTE_LENGTH, 0]];
+  if (!on) {
+    // To a tenth of a millisecond, not to the slider's step, so the echoes
+    // stay on the beat.
+    const range = effectDef("delay")!.params[0]!;
+    return [[0, Math.min(range.max, Math.max(range.min, Math.round(seconds * 10000) / 10000))], [DELAY_NOTE_LENGTH, 0]];
+  }
   const near = bpm > 0 ? noteLengthOf(seconds, bpm) : null;
   return [[DELAY_NOTE_LENGTH, near?.beats ?? 0.75]];
 }

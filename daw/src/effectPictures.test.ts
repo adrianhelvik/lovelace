@@ -166,6 +166,7 @@ describe("time pictures", () => {
     // A time that is no note length starts at 1/8 dotted.
     expect(delayFollowChanges({ kind: "delay", params: [0.41, 0.3, 0.3] }, true, 120)).toEqual([[3, 0.75]]);
     expect(delayFollowChanges({ kind: "delay", params: [0.1, 0.3, 0.3, 0.5] }, false, 120)).toEqual([[0, 0.25], [3, 0]]);
+    expect(delayFollowChanges({ kind: "delay", params: [0.1, 0.3, 0.3, 0.75] }, false, 124)).toEqual([[0, 0.3629], [3, 0]]);
   });
 
   it("pick the nearest note length when a delay that follows the tempo is dragged across", () => {
