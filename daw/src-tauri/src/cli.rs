@@ -4,6 +4,7 @@
 //! - `lovelace-daw render <project.lvld | song.lace | --demo> -o <out.wav | out.flac> [--song ...] [--format ...] [--normalize <lufs>]`
 //! - `lovelace-daw export <project> <out.wav | out.flac> [options]`, the same as `render`.
 //! - `lovelace-daw session <project.lvld | song.lace | --demo> -o <out.json> [--song ...]`
+//! - `lovelace-daw mcp`: an MCP server over stdin and stdout, for AI agents. See `mcp`.
 //!
 //! `analyze` and `render` go through `mixdown::render_mix`, the path the app
 //! plays. `session` writes one song as JSON, in the form the app hands to the
@@ -13,6 +14,7 @@
 
 use crate::export::{ExportFormat, ExportOptions, Normalize};
 use crate::project::{default_session, ProjectFile};
+use crate::project_document::ProjectDocument;
 use crate::session::Session;
 
 const USAGE: &str = "Usage:
@@ -20,6 +22,10 @@ const USAGE: &str = "Usage:
   lovelace-daw render  <project.lvld | song.lace | song.json | --demo> -o <out.wav | out.flac> [--song ...] [--format f] [--normalize lufs]
   lovelace-daw export  <project.lvld | song.lace | song.json | --demo> <out.wav | out.flac> [same options as render]
   lovelace-daw session <project.lvld | song.lace | --demo> -o <out.json> [--song ...]
+  lovelace-daw mcp
+
+mcp runs an MCP server over stdin and stdout, so an AI agent can read,
+change, measure and render songs. See docs/mcp.md.
 
 analyze and render play the song the way the app plays it. session writes
 one song as JSON, which analyze and render read back. --song picks a song of a
@@ -40,6 +46,7 @@ pub fn run_command_line() -> Option<i32> {
         Some("analyze") => analyze(&args[1..]),
         Some("render") | Some("export") => render(&args[1..], args[0] == "export"),
         Some("session") => write_session(&args[1..]),
+        Some("mcp") => return Some(crate::mcp::serve()),
         _ => return None,
     };
     Some(match code {
@@ -66,40 +73,61 @@ fn take_song(args: &mut Vec<String>) -> Result<Option<String>, String> {
     }
 }
 
-/// The session `target` stands for, with its plugin imports applied, and a
-/// title for the report.
-pub fn load_session(target: &str, song: Option<&str>) -> Result<(Session, String), String> {
-    let (mut session, title) = if target == "--demo" || target == "demo" {
-        (default_session(), "Demo song".to_string())
-    } else if target.ends_with(".json") {
+/// One song as it is stored, read from a project, a song file or the demo.
+pub struct LoadedSong {
+    /// The song with its plugin imports as stored. [`load_session`] applies
+    /// them for playing.
+    pub session: Session,
+    /// A title for reports: the file, and the song's name in a project.
+    pub title: String,
+    /// The project the song came from and the song's id in it, when the
+    /// song came from a `.lvld`.
+    pub project: Option<(ProjectDocument, u32)>,
+}
+
+/// The song `target` stands for, as stored: a `.lvld` project (with `song`
+/// picking one of its songs by name or number), a `.lace` song text, a
+/// `.json` song or the demo.
+pub fn load_song(target: &str, song: Option<&str>) -> Result<LoadedSong, String> {
+    if target == "--demo" || target == "demo" {
+        return Ok(LoadedSong { session: default_session(), title: "Demo song".to_string(), project: None });
+    }
+    if target.ends_with(".json") {
         let json = std::fs::read_to_string(target).map_err(|e| format!("Could not read {target}: {e}"))?;
         let session = serde_json::from_str(&json).map_err(|e| format!("{target} is not a song written by `lovelace-daw session`: {e}"))?;
-        (session, target.to_string())
-    } else if target.ends_with(".lace") {
+        return Ok(LoadedSong { session, title: target.to_string(), project: None });
+    }
+    if target.ends_with(".lace") {
         let path = std::path::Path::new(target);
         let source = std::fs::read_to_string(path).map_err(|e| format!("Could not read {target}: {e}"))?;
         let session = crate::lace_import::import_lace_source(&source, path.parent()).map_err(|e| format!("Could not import {target}: {e}"))?;
-        (session, target.to_string())
-    } else {
-        let project = ProjectFile::load(target).map_err(|e| format!("Could not open {target}: {e}"))?.project;
-        let songs = &project.songs;
-        if songs.is_empty() {
-            return Err(format!("{target} has no songs."));
-        }
-        let chosen = match song {
-            None => &songs[0],
-            Some(wanted) => songs
-                .iter()
-                .find(|s| s.name == wanted)
-                .or_else(|| wanted.parse::<usize>().ok().and_then(|n| n.checked_sub(1)).and_then(|i| songs.get(i)))
-                .ok_or_else(|| {
-                    let names: Vec<String> = songs.iter().enumerate().map(|(i, s)| format!("{} {}", i + 1, s.name)).collect();
-                    format!("{target} has no song `{wanted}`. Its songs: {}.", names.join(", "))
-                })?,
-        };
-        let session = project.project_song_session(chosen.id)?;
-        (session, format!("{target}, song {}", chosen.name))
+        return Ok(LoadedSong { session, title: target.to_string(), project: None });
+    }
+    let project = ProjectFile::load(target).map_err(|e| format!("Could not open {target}: {e}"))?.project;
+    let songs = &project.songs;
+    if songs.is_empty() {
+        return Err(format!("{target} has no songs."));
+    }
+    let chosen = match song {
+        None => &songs[0],
+        Some(wanted) => songs
+            .iter()
+            .find(|s| s.name == wanted)
+            .or_else(|| wanted.parse::<usize>().ok().and_then(|n| n.checked_sub(1)).and_then(|i| songs.get(i)))
+            .ok_or_else(|| {
+                let names: Vec<String> = songs.iter().enumerate().map(|(i, s)| format!("{} {}", i + 1, s.name)).collect();
+                format!("{target} has no song `{wanted}`. Its songs: {}.", names.join(", "))
+            })?,
     };
+    let (id, title) = (chosen.id, format!("{target}, song {}", chosen.name));
+    let session = project.project_song_session(id)?;
+    Ok(LoadedSong { session, title, project: Some((project, id)) })
+}
+
+/// The session `target` stands for, with its plugin imports applied, and a
+/// title for the report.
+pub fn load_session(target: &str, song: Option<&str>) -> Result<(Session, String), String> {
+    let LoadedSong { mut session, title, .. } = load_song(target, song)?;
     crate::apply_plugin_imports(&mut session);
     Ok((session, title))
 }

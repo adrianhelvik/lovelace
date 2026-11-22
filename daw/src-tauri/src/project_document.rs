@@ -217,6 +217,46 @@ impl ProjectDocument {
     }
 }
 
+impl ProjectDocument {
+    /// Puts `session` back as the song with `song_id`: the opposite of
+    /// [`ProjectDocument::project_song_session`]. The song keeps its id, name
+    /// and place on the canvas. The phrases, instruments, imports, graph
+    /// synths, title, author and notes belong to the whole project, so they
+    /// change for every song.
+    pub fn replace_song(&mut self, song_id: u32, session: Session) -> Result<(), String> {
+        let song = self.songs.iter_mut().find(|song| song.id == song_id).ok_or_else(|| format!("song {song_id} not found"))?;
+        song.bpm = session.bpm;
+        song.time_signature = session.time_signature;
+        song.tracks = session.tracks;
+        song.master_volume = session.master_volume;
+        song.master_pan = session.master_pan;
+        song.swing = session.swing;
+        song.markers = session.markers;
+        song.metronome_volume = session.metronome_volume;
+        song.master_effects = session.master_effects;
+        song.loop_region = session.loop_region;
+        song.master_automation_view = session.master_automation_view;
+        song.master_fx_bypass = session.master_fx_bypass;
+        song.master_automation = session.master_automation;
+        song.master_muted = session.master_muted;
+        song.preserved = session.preserved;
+        song.tempo_changes = session.tempo_changes;
+        song.effect_chains = session.effect_chains;
+        song.sections = session.sections;
+        song.buses = session.buses;
+        song.master_mix = session.master_mix;
+        song.ducks = session.ducks;
+        self.title = session.title;
+        self.author = session.author;
+        self.notes = session.notes;
+        self.imports = session.imports;
+        self.patterns = session.patterns;
+        self.instruments = session.instruments;
+        self.graph_synths = session.graph_synths;
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -325,5 +365,35 @@ mod tests {
         document.songs.pop();
         document.songs[0].tracks[0].clips[0].pattern_id = Some(u32::MAX);
         assert!(document.validate().is_err());
+    }
+
+    #[test]
+    fn a_song_put_back_unchanged_leaves_the_project_unchanged() {
+        let mut document = ProjectDocument::from(crate::project::default_session());
+        let mut second = document.songs[0].clone();
+        second.id = 2;
+        second.name = "Second".into();
+        second.bpm = 93.0;
+        document.songs.push(second);
+        document.next_song_id = 3;
+        let before = serde_json::to_value(&document).unwrap();
+        let session = document.project_song_session(2).unwrap();
+        document.replace_song(2, session).unwrap();
+        assert_eq!(serde_json::to_value(&document).unwrap(), before);
+    }
+
+    #[test]
+    fn a_changed_song_replaces_only_that_song() {
+        let mut document = ProjectDocument::from(crate::project::default_session());
+        let mut second = document.songs[0].clone();
+        second.id = 2;
+        document.songs.push(second);
+        document.next_song_id = 3;
+        let mut session = document.project_song_session(2).unwrap();
+        session.bpm = 140.0;
+        document.replace_song(2, session).unwrap();
+        assert_eq!(document.songs[1].bpm, 140.0);
+        assert_ne!(document.songs[0].bpm, 140.0);
+        assert!(document.replace_song(9, document.project_song_session(1).unwrap()).is_err());
     }
 }

@@ -1,0 +1,968 @@
+[
+  {
+    "kind": "lpf",
+    "category": "Filters",
+    "label": "Low-pass filter",
+    "description": "Rolls off high frequencies above the cutoff.",
+    "minParams": 2,
+    "params": [
+      {
+        "name": "cutoff",
+        "unit": "Hz",
+        "min": 20,
+        "max": 18000,
+        "step": 10,
+        "default": 2000
+      },
+      {
+        "name": "resonance",
+        "min": 0,
+        "max": 1,
+        "step": 0.01,
+        "default": 0.4,
+        "engineDefault": 0
+      },
+      {
+        "name": "slope",
+        "unit": "dB/oct",
+        "min": 12,
+        "max": 48,
+        "step": 12,
+        "default": 12,
+        "choices": [
+          {
+            "value": 12,
+            "label": "12 dB/oct"
+          },
+          {
+            "value": 24,
+            "label": "24 dB/oct"
+          },
+          {
+            "value": 48,
+            "label": "48 dB/oct"
+          }
+        ],
+        "arg": "slope"
+      }
+    ]
+  },
+  {
+    "kind": "hpf",
+    "category": "Filters",
+    "label": "High-pass filter",
+    "description": "Rolls off low frequencies below the cutoff.",
+    "minParams": 2,
+    "params": [
+      {
+        "name": "cutoff",
+        "unit": "Hz",
+        "min": 20,
+        "max": 8000,
+        "step": 10,
+        "default": 150
+      },
+      {
+        "name": "resonance",
+        "min": 0,
+        "max": 1,
+        "step": 0.01,
+        "default": 0.3,
+        "engineDefault": 0
+      },
+      {
+        "name": "slope",
+        "unit": "dB/oct",
+        "min": 12,
+        "max": 48,
+        "step": 12,
+        "default": 12,
+        "choices": [
+          {
+            "value": 12,
+            "label": "12 dB/oct"
+          },
+          {
+            "value": 24,
+            "label": "24 dB/oct"
+          },
+          {
+            "value": 48,
+            "label": "48 dB/oct"
+          }
+        ],
+        "arg": "slope"
+      }
+    ]
+  },
+  {
+    "kind": "bpf",
+    "category": "Filters",
+    "label": "Band-pass filter",
+    "description": "Passes a band around the centre frequency, attenuating the rest.",
+    "params": [
+      {
+        "name": "cutoff",
+        "unit": "Hz",
+        "min": 50,
+        "max": 16000,
+        "step": 10,
+        "default": 1000
+      },
+      {
+        "name": "resonance",
+        "min": 0,
+        "max": 1,
+        "step": 0.01,
+        "default": 0.5
+      }
+    ]
+  },
+  {
+    "kind": "ladder",
+    "category": "Filters",
+    "label": "Ladder filter",
+    "description": "4-pole Moog-style low-pass that self-oscillates at high resonance.",
+    "params": [
+      {
+        "name": "cutoff",
+        "unit": "Hz",
+        "min": 50,
+        "max": 16000,
+        "step": 10,
+        "default": 1200
+      },
+      {
+        "name": "resonance",
+        "min": 0,
+        "max": 1,
+        "step": 0.01,
+        "default": 0.5
+      }
+    ]
+  },
+  {
+    "kind": "compress",
+    "category": "Dynamics",
+    "label": "Compressor",
+    "description": "Levels out dynamics above the threshold by the chosen ratio.",
+    "minParams": 4,
+    "params": [
+      {
+        "name": "threshold",
+        "unit": "dB",
+        "min": -60,
+        "max": 0,
+        "step": 1,
+        "default": -20
+      },
+      {
+        "name": "ratio",
+        "min": 1,
+        "max": 20,
+        "step": 0.5,
+        "default": 4
+      },
+      {
+        "name": "attack",
+        "unit": "s",
+        "min": 0.001,
+        "max": 0.5,
+        "step": 0.001,
+        "default": 0.01
+      },
+      {
+        "name": "release",
+        "unit": "s",
+        "min": 0.01,
+        "max": 1,
+        "step": 0.01,
+        "default": 0.1
+      },
+      {
+        "name": "makeup",
+        "unit": "dB",
+        "min": 0,
+        "max": 24,
+        "step": 0.5,
+        "default": 0
+      },
+      {
+        "name": "knee",
+        "unit": "dB",
+        "min": 0,
+        "max": 24,
+        "step": 0.5,
+        "default": 6,
+        "arg": "knee"
+      },
+      {
+        "name": "detector",
+        "min": 0,
+        "max": 1,
+        "step": 1,
+        "default": 0,
+        "arg": "detector",
+        "texts": [
+          "peak",
+          "rms"
+        ],
+        "choices": [
+          {
+            "value": 0,
+            "label": "Peak"
+          },
+          {
+            "value": 1,
+            "label": "RMS"
+          }
+        ]
+      },
+      {
+        "name": "detector high-pass",
+        "unit": "Hz",
+        "min": 0,
+        "max": 500,
+        "step": 5,
+        "default": 0,
+        "arg": "detector_hpf"
+      },
+      {
+        "name": "mix",
+        "min": 0,
+        "max": 1,
+        "step": 0.01,
+        "default": 1,
+        "arg": "mix"
+      }
+    ]
+  },
+  {
+    "kind": "multiband",
+    "category": "Dynamics",
+    "label": "Multiband compressor",
+    "description": "Compresses four frequency bands on their own, for mastering.",
+    "params": [
+      {
+        "name": "low crossover",
+        "unit": "Hz",
+        "min": 40,
+        "max": 500,
+        "step": 5,
+        "default": 120
+      },
+      {
+        "name": "mid crossover",
+        "unit": "Hz",
+        "min": 300,
+        "max": 5000,
+        "step": 10,
+        "default": 1000
+      },
+      {
+        "name": "high crossover",
+        "unit": "Hz",
+        "min": 2000,
+        "max": 16000,
+        "step": 50,
+        "default": 6000
+      },
+      {
+        "name": "low threshold",
+        "unit": "dB",
+        "min": -60,
+        "max": 0,
+        "step": 1,
+        "default": -20
+      },
+      {
+        "name": "low mid threshold",
+        "unit": "dB",
+        "min": -60,
+        "max": 0,
+        "step": 1,
+        "default": -20
+      },
+      {
+        "name": "high mid threshold",
+        "unit": "dB",
+        "min": -60,
+        "max": 0,
+        "step": 1,
+        "default": -22
+      },
+      {
+        "name": "high threshold",
+        "unit": "dB",
+        "min": -60,
+        "max": 0,
+        "step": 1,
+        "default": -26
+      },
+      {
+        "name": "ratio",
+        "min": 1,
+        "max": 10,
+        "step": 0.1,
+        "default": 1.5
+      },
+      {
+        "name": "attack",
+        "unit": "s",
+        "min": 0.001,
+        "max": 0.2,
+        "step": 0.001,
+        "default": 0.02
+      },
+      {
+        "name": "release",
+        "unit": "s",
+        "min": 0.01,
+        "max": 1,
+        "step": 0.01,
+        "default": 0.2
+      },
+      {
+        "name": "makeup",
+        "unit": "dB",
+        "min": 0,
+        "max": 12,
+        "step": 0.5,
+        "default": 0
+      },
+      {
+        "name": "knee",
+        "unit": "dB",
+        "min": 0,
+        "max": 24,
+        "step": 0.5,
+        "default": 6
+      }
+    ]
+  },
+  {
+    "kind": "limit",
+    "category": "Dynamics",
+    "label": "Limiter",
+    "description": "Holds the true peak at the ceiling. Use it last on the master.",
+    "params": [
+      {
+        "name": "ceiling",
+        "unit": "dBTP",
+        "min": -12,
+        "max": 0,
+        "step": 0.1,
+        "default": -1
+      },
+      {
+        "name": "release",
+        "unit": "s",
+        "min": 0.01,
+        "max": 1,
+        "step": 0.01,
+        "default": 0.05
+      }
+    ]
+  },
+  {
+    "kind": "clip",
+    "category": "Dynamics",
+    "label": "Clipper",
+    "description": "Shaves the highest peaks before a limiter.",
+    "params": [
+      {
+        "name": "ceiling",
+        "unit": "dB",
+        "min": -12,
+        "max": 0,
+        "step": 0.1,
+        "default": -1
+      },
+      {
+        "name": "softness",
+        "min": 0,
+        "max": 1,
+        "step": 0.01,
+        "default": 0.2
+      }
+    ]
+  },
+  {
+    "kind": "gate",
+    "category": "Dynamics",
+    "label": "Noise gate",
+    "description": "Mutes signal below the threshold — tightens up tails and bleed.",
+    "params": [
+      {
+        "name": "threshold",
+        "unit": "dB",
+        "min": -80,
+        "max": 0,
+        "step": 1,
+        "default": -36
+      },
+      {
+        "name": "attack",
+        "unit": "s",
+        "min": 0.0001,
+        "max": 0.2,
+        "step": 0.001,
+        "default": 0.004
+      },
+      {
+        "name": "release",
+        "unit": "s",
+        "min": 0.001,
+        "max": 1,
+        "step": 0.01,
+        "default": 0.08
+      }
+    ]
+  },
+  {
+    "kind": "transient",
+    "category": "Dynamics",
+    "label": "Transient shaper",
+    "description": "Adds or softens the attack and sustain of percussive material.",
+    "params": [
+      {
+        "name": "attack",
+        "min": -1,
+        "max": 2,
+        "step": 0.05,
+        "default": 0.5
+      },
+      {
+        "name": "sustain",
+        "min": -1,
+        "max": 2,
+        "step": 0.05,
+        "default": 0
+      },
+      {
+        "name": "mix",
+        "min": 0,
+        "max": 1,
+        "step": 0.01,
+        "default": 1
+      }
+    ]
+  },
+  {
+    "kind": "width",
+    "category": "Stereo",
+    "label": "Stereo width",
+    "description": "Narrows or widens the stereo image. 0 is mono, 1 leaves it unchanged.",
+    "params": [
+      {
+        "name": "width",
+        "min": 0,
+        "max": 4,
+        "step": 0.05,
+        "default": 1
+      }
+    ]
+  },
+  {
+    "kind": "mono_below",
+    "category": "Stereo",
+    "label": "Mono low end",
+    "description": "Plays everything below the frequency in the centre.",
+    "params": [
+      {
+        "name": "below",
+        "unit": "Hz",
+        "min": 20,
+        "max": 500,
+        "step": 5,
+        "default": 120
+      }
+    ]
+  },
+  {
+    "kind": "gain",
+    "category": "Level",
+    "label": "Gain",
+    "description": "Turns the level up or down.",
+    "params": [
+      {
+        "name": "gain",
+        "unit": "dB",
+        "min": -24,
+        "max": 24,
+        "step": 0.1,
+        "default": 0
+      }
+    ]
+  },
+  {
+    "kind": "eq",
+    "category": "EQ",
+    "label": "Shelf EQ",
+    "description": "Low- and high-shelf tone control.",
+    "params": [
+      {
+        "name": "low freq",
+        "unit": "Hz",
+        "min": 30,
+        "max": 1000,
+        "step": 10,
+        "default": 120
+      },
+      {
+        "name": "low gain",
+        "unit": "dB",
+        "min": -24,
+        "max": 24,
+        "step": 0.5,
+        "default": 0
+      },
+      {
+        "name": "high freq",
+        "unit": "Hz",
+        "min": 1000,
+        "max": 16000,
+        "step": 50,
+        "default": 8000
+      },
+      {
+        "name": "high gain",
+        "unit": "dB",
+        "min": -24,
+        "max": 24,
+        "step": 0.5,
+        "default": 0
+      }
+    ]
+  },
+  {
+    "kind": "eq_peak",
+    "category": "EQ",
+    "label": "Parametric band",
+    "description": "A single bell — boost or cut a frequency with an adjustable Q.",
+    "params": [
+      {
+        "name": "freq",
+        "unit": "Hz",
+        "min": 30,
+        "max": 16000,
+        "step": 10,
+        "default": 1000
+      },
+      {
+        "name": "gain",
+        "unit": "dB",
+        "min": -24,
+        "max": 24,
+        "step": 0.5,
+        "default": 0
+      },
+      {
+        "name": "Q",
+        "min": 0.3,
+        "max": 10,
+        "step": 0.1,
+        "default": 1
+      }
+    ]
+  },
+  {
+    "kind": "tilt",
+    "category": "EQ",
+    "label": "Tilt EQ",
+    "description": "Pivots the spectrum around a point — darker on one side, brighter on the other.",
+    "params": [
+      {
+        "name": "amount",
+        "unit": "dB",
+        "min": -24,
+        "max": 24,
+        "step": 0.5,
+        "default": 0
+      },
+      {
+        "name": "pivot",
+        "unit": "Hz",
+        "min": 60,
+        "max": 12000,
+        "step": 10,
+        "default": 1200
+      },
+      {
+        "name": "mix",
+        "min": 0,
+        "max": 1,
+        "step": 0.01,
+        "default": 1
+      }
+    ]
+  },
+  {
+    "kind": "drive",
+    "category": "Distortion",
+    "label": "Overdrive",
+    "description": "Asymmetric soft-clipping warmth and grit.",
+    "params": [
+      {
+        "name": "amount",
+        "min": 0,
+        "max": 1,
+        "step": 0.01,
+        "default": 0.3
+      },
+      {
+        "name": "mix",
+        "min": 0,
+        "max": 1,
+        "step": 0.01,
+        "default": 1
+      }
+    ]
+  },
+  {
+    "kind": "saturate",
+    "category": "Distortion",
+    "label": "Saturation",
+    "description": "Smooth tape-style saturation.",
+    "params": [
+      {
+        "name": "amount",
+        "min": 0,
+        "max": 1,
+        "step": 0.01,
+        "default": 0.4
+      }
+    ]
+  },
+  {
+    "kind": "exciter",
+    "category": "Distortion",
+    "label": "Exciter",
+    "description": "Adds bright synthetic harmonics above a cutoff for air and presence.",
+    "params": [
+      {
+        "name": "amount",
+        "min": 0,
+        "max": 1,
+        "step": 0.01,
+        "default": 0.5
+      },
+      {
+        "name": "cutoff",
+        "unit": "Hz",
+        "min": 500,
+        "max": 12000,
+        "step": 100,
+        "default": 4500
+      },
+      {
+        "name": "mix",
+        "min": 0,
+        "max": 1,
+        "step": 0.01,
+        "default": 1
+      }
+    ]
+  },
+  {
+    "kind": "wavefold",
+    "category": "Distortion",
+    "label": "Wavefolder",
+    "description": "Folds the waveform back on itself — rich, metallic harmonics.",
+    "params": [
+      {
+        "name": "amount",
+        "min": 0,
+        "max": 10,
+        "step": 0.1,
+        "default": 2
+      },
+      {
+        "name": "symmetry",
+        "min": -1,
+        "max": 1,
+        "step": 0.05,
+        "default": 0
+      },
+      {
+        "name": "mix",
+        "min": 0,
+        "max": 1,
+        "step": 0.01,
+        "default": 1
+      }
+    ]
+  },
+  {
+    "kind": "bitcrush",
+    "category": "Distortion",
+    "label": "Bitcrush",
+    "description": "Reduces bit depth and sample rate for lo-fi crunch.",
+    "params": [
+      {
+        "name": "bits",
+        "min": 1,
+        "max": 16,
+        "step": 1,
+        "default": 8
+      },
+      {
+        "name": "downsample",
+        "min": 1,
+        "max": 32,
+        "step": 1,
+        "default": 4
+      }
+    ]
+  },
+  {
+    "kind": "chorus",
+    "category": "Modulation",
+    "label": "Chorus",
+    "description": "Doubled, slightly detuned voices for width.",
+    "params": [
+      {
+        "name": "rate",
+        "unit": "Hz",
+        "min": 0.1,
+        "max": 8,
+        "step": 0.05,
+        "default": 0.8
+      },
+      {
+        "name": "depth",
+        "unit": "ms",
+        "min": 0,
+        "max": 15,
+        "step": 0.1,
+        "default": 3
+      },
+      {
+        "name": "mix",
+        "min": 0,
+        "max": 1,
+        "step": 0.01,
+        "default": 0.35
+      }
+    ]
+  },
+  {
+    "kind": "doubler",
+    "category": "Modulation",
+    "label": "Doubler",
+    "description": "A short detuned delay tap — thickens a single voice into two.",
+    "params": [
+      {
+        "name": "time",
+        "unit": "s",
+        "min": 0.005,
+        "max": 0.08,
+        "step": 0.001,
+        "default": 0.022
+      },
+      {
+        "name": "depth",
+        "unit": "s",
+        "min": 0,
+        "max": 0.02,
+        "step": 0.0005,
+        "default": 0.0035
+      },
+      {
+        "name": "rate",
+        "unit": "Hz",
+        "min": 0.05,
+        "max": 3,
+        "step": 0.05,
+        "default": 0.35
+      },
+      {
+        "name": "mix",
+        "min": 0,
+        "max": 1,
+        "step": 0.01,
+        "default": 0.5
+      }
+    ]
+  },
+  {
+    "kind": "tremolo",
+    "category": "Modulation",
+    "label": "Tremolo",
+    "description": "Periodic amplitude modulation.",
+    "params": [
+      {
+        "name": "rate",
+        "unit": "Hz",
+        "min": 0.1,
+        "max": 20,
+        "step": 0.1,
+        "default": 4
+      },
+      {
+        "name": "depth",
+        "min": 0,
+        "max": 1,
+        "step": 0.01,
+        "default": 0.5
+      },
+      {
+        "name": "mix",
+        "min": 0,
+        "max": 1,
+        "step": 0.01,
+        "default": 1
+      }
+    ]
+  },
+  {
+    "kind": "vibrato",
+    "category": "Modulation",
+    "label": "Vibrato",
+    "description": "Periodic pitch modulation.",
+    "params": [
+      {
+        "name": "rate",
+        "unit": "Hz",
+        "min": 0.05,
+        "max": 12,
+        "step": 0.05,
+        "default": 5
+      },
+      {
+        "name": "depth",
+        "unit": "s",
+        "min": 0,
+        "max": 0.01,
+        "step": 0.0001,
+        "default": 0.0005
+      },
+      {
+        "name": "mix",
+        "min": 0,
+        "max": 1,
+        "step": 0.01,
+        "default": 1
+      }
+    ]
+  },
+  {
+    "kind": "flanger",
+    "category": "Modulation",
+    "label": "Flanger",
+    "description": "Sweeping comb filter with feedback — jet-plane whoosh.",
+    "params": [
+      {
+        "name": "rate",
+        "unit": "Hz",
+        "min": 0.05,
+        "max": 5,
+        "step": 0.05,
+        "default": 0.5
+      },
+      {
+        "name": "depth",
+        "min": 0,
+        "max": 1,
+        "step": 0.01,
+        "default": 0.7
+      },
+      {
+        "name": "feedback",
+        "min": 0,
+        "max": 0.95,
+        "step": 0.01,
+        "default": 0.5
+      }
+    ]
+  },
+  {
+    "kind": "phaser",
+    "category": "Modulation",
+    "label": "Phaser",
+    "description": "Sweeping all-pass stages — swirly, vowel-like motion.",
+    "params": [
+      {
+        "name": "rate",
+        "unit": "Hz",
+        "min": 0.05,
+        "max": 5,
+        "step": 0.05,
+        "default": 0.5
+      },
+      {
+        "name": "depth",
+        "min": 0,
+        "max": 1,
+        "step": 0.01,
+        "default": 0.7
+      },
+      {
+        "name": "stages",
+        "min": 2,
+        "max": 12,
+        "step": 1,
+        "default": 4
+      }
+    ]
+  },
+  {
+    "kind": "delay",
+    "category": "Time",
+    "label": "Delay",
+    "description": "Feedback echo.",
+    "params": [
+      {
+        "name": "time",
+        "unit": "s",
+        "min": 0.02,
+        "max": 1.5,
+        "step": 0.01,
+        "default": 0.25
+      },
+      {
+        "name": "feedback",
+        "min": 0,
+        "max": 0.95,
+        "step": 0.01,
+        "default": 0.35
+      },
+      {
+        "name": "mix",
+        "min": 0,
+        "max": 1,
+        "step": 0.01,
+        "default": 0.3
+      }
+    ]
+  },
+  {
+    "kind": "reverb",
+    "category": "Time",
+    "label": "Reverb",
+    "description": "Room-style spatial reverberation.",
+    "params": [
+      {
+        "name": "size",
+        "min": 0,
+        "max": 1,
+        "step": 0.01,
+        "default": 0.6
+      },
+      {
+        "name": "damping",
+        "min": 0,
+        "max": 1,
+        "step": 0.01,
+        "default": 0.5
+      },
+      {
+        "name": "mix",
+        "min": 0,
+        "max": 1,
+        "step": 0.01,
+        "default": 0.3
+      }
+    ]
+  }
+]

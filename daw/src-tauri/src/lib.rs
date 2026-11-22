@@ -4,6 +4,7 @@ mod browser_demo;
 mod cli;
 mod export;
 mod lace_import;
+mod mcp;
 mod live;
 use lovelace::analysis::loudness;
 pub mod menu;
