@@ -46,6 +46,18 @@ describe("canvas occurrence transactions", () => {
     expect(addLoosePhrase(original, 10, { x: 8, y: 9 }).loose_placements).toHaveLength(2);
   });
 
+  it("labels a copied clip with its new phrase's name, and keeps a name the clip was given", () => {
+    const named = (clipName: string) => {
+      const project = normalizeProjectDocument(base());
+      project.songs[0].tracks[0].clips[0].name = clipName;
+      const copied = transferPlacement(project, { source: { kind: "song", songId: 1, trackId: 7, clipId: 1 },
+        target: { kind: "song", songId: 1, startBeats: 16, y: 10 }, mode: "copy" });
+      return copied.project.songs[0].tracks[0].clips[1]!.name;
+    };
+    expect(named("Phrase")).toBe("Phrase copy");
+    expect(named("Chorus hook")).toBe("Chorus hook");
+  });
+
   it("preserves audio fades and rejects locked or unresolved routing without changing the input", () => {
     const project = createSong(normalizeProjectDocument(base())).project;
     project.songs[1].time_signature = [3, 4];
