@@ -218,13 +218,14 @@ export default function MixCheckPanel(props: Props): JSX.Element {
                     <For each={stemRows(stems(), props.session.tracks)}>{(row) => (
                       <li>
                         <button
-                          class="grid w-full grid-cols-[1fr_auto_auto] items-baseline gap-x-3 rounded px-1.5 py-1 text-left hover:bg-(--color-hover) disabled:cursor-default disabled:hover:bg-transparent"
+                          class="grid w-full grid-cols-[1fr_auto_auto_auto] items-baseline gap-x-3 rounded px-1.5 py-1 text-left hover:bg-(--color-hover) disabled:cursor-default disabled:hover:bg-transparent"
                           disabled={row.trackId == null}
                           title={row.trackId == null ? "No track in the song has this name." : `Select ${row.name}`}
                           onClick={() => row.trackId != null && props.onSelectTrack(row.trackId)}
                         >
                           <span class="min-w-0 truncate text-(--color-text)">{row.name}</span>
                           <span class="font-mono tabular text-(--color-text-dim)">{row.loudness}</span>
+                          <span class="font-mono tabular text-(--color-text-dim)" title="True peak of the track, before the master chain">{row.truePeak}</span>
                           <span class="w-[9ch] text-right text-(--color-text-muted)">{row.strongest ?? "–"}</span>
                         </button>
                       </li>
@@ -355,7 +356,7 @@ function FindingList(props: { findings: Finding[]; report: Report; session: Sess
 
 function FindingRow(props: { finding: Finding; report: Report; session: Session; onSelectTrack: (trackId: number) => void }): JSX.Element {
   const [open, setOpen] = createSignal(false);
-  const tracks = () => findingTracks(props.finding, props.report, props.session.tracks);
+  const tracks = () => findingTracks(props.finding, props.session.tracks);
   const colour = () => (props.finding.level === "problem" ? STATE_COLOUR.problem : props.finding.level === "check" ? STATE_COLOUR.check : "var(--color-border-strong)");
   return (
     <li class="rounded-md border border-(--color-border) bg-(--color-bg)/40" style={{ "box-shadow": `inset 3px 0 0 ${colour()}` }}>

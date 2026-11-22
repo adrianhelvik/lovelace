@@ -1251,6 +1251,7 @@ function EffectPopover(p: { owner: EffectOwner; index: number; at: Anchor; owner
                     <ParameterControl label={param()?.name ?? `arg ${paramIndex + 1}`} value={value()}
                       min={param()?.min ?? 0} max={param()?.max ?? 1} step={param()?.step ?? 0.01} unit={param()?.unit}
                       scale={effectParamScale(param())}
+                      choices={param()?.choices}
                       onInput={(next) => { const { owner, index } = p; p.props.onEdit((s) => setEffectParam(s, owner, index, paramIndex, next), { live: gesture }); }}
                       onReset={() => { const d = param(); const { owner, index } = p; if (d) p.props.onEdit((s) => setEffectParam(s, owner, index, paramIndex, d.default)); }} />
                   </div>

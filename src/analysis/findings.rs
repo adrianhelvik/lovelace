@@ -41,6 +41,17 @@ pub struct Finding {
     pub sources: Vec<String>,
     /// What this check cannot judge.
     pub cannot_judge: String,
+    /// The stems the finding is about, with their track ids. Empty for a
+    /// finding about the whole mix.
+    pub stems: Vec<FindingStem>,
+}
+
+/// A stem a finding is about.
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct FindingStem {
+    pub name: String,
+    /// The id the caller gave the stem, such as the DAW track id.
+    pub track_id: Option<u64>,
 }
 
 /// What a gain-reduction series did.
@@ -49,6 +60,7 @@ pub struct GainReductionSummary {
     pub name: String,
     pub stage: GainStage,
     pub processor: GainProcessor,
+    pub track_id: Option<u64>,
     pub max_db: f64,
     /// 95 % of the time the reduction is at or under this.
     pub p95_db: f64,
@@ -67,6 +79,7 @@ pub fn summarize_gain_reduction(series: &GainReductionSeries) -> GainReductionSu
         name: series.name.clone(),
         stage: series.stage,
         processor: series.processor,
+        track_id: series.track_id,
         max_db: round2(values.last().copied().unwrap_or(0.0)),
         p95_db: round2(at(&values, 0.95).unwrap_or(0.0)),
         median_active_db: at(&active, 0.5).map(round2),
@@ -98,7 +111,15 @@ impl Builder {
             advice: advice.to_string(),
             sources: sources.iter().map(|s| s.to_string()).collect(),
             cannot_judge: cannot_judge.to_string(),
+            stems: Vec::new(),
         });
+    }
+
+    /// Marks the finding added last as being about `stems`.
+    fn about(&mut self, stems: Vec<FindingStem>) {
+        if let Some(last) = self.out.last_mut() {
+            last.stems = stems;
+        }
     }
 }
 
@@ -128,6 +149,19 @@ pub const NEGATIVE_CORRELATION: f64 = -0.1;
 /// Over this mono loss part of the sound cancels: two unrelated channels
 /// of equal level lose 3 dB.
 pub const MONO_LOSS_DB: f64 = 3.5;
+/// Two bass stems sharing a low band raise a check when they sound in it
+/// together this share of the time or more. Under it they take turns. Ours:
+/// the books say who should own a range, not for how long.
+pub const LOW_TOGETHER_PCT: f64 = 30.0;
+
+/// A gain-reduction label as the subject of a sentence: "Master limiter"
+/// reads "The master limiter", "Pad: compressor" reads "The compressor on Pad".
+fn subject(label: &str) -> String {
+    match label.split_once(": ") {
+        Some((owner, kind)) => format!("The {kind} on {owner}"),
+        None => format!("The {}", label.to_lowercase()),
+    }
+}
 
 fn f(v: f64) -> String {
     format!("{v:.1}")
@@ -136,6 +170,10 @@ fn f(v: f64) -> String {
 /// Runs every check over `report`.
 pub fn check(report: &Report, options: &Options) -> Vec<Finding> {
     let mut b = Builder { out: Vec::new() };
+    let stem = |name: &str| FindingStem {
+        name: name.to_string(),
+        track_id: report.stems.as_ref().and_then(|s| s.stems.iter().find(|x| x.name == name)).and_then(|x| x.track_id),
+    };
     let level = &report.level;
     let profile = &options.profile;
     let tp = level.true_peak_dbtp;
@@ -444,9 +482,10 @@ pub fn check(report: &Report, options: &Options) -> Vec<Finding> {
             .collect();
         let tilt_off = t.tilt_deviation_db_per_octave.is_some_and(|d| d.abs() > t.tilt_tolerance_db_per_octave);
         if !off.is_empty() || tilt_off {
+            let span = format!("{} Hz to {} kHz", f(t.span_low_hz).trim_end_matches(".0"), f(t.span_high_hz / 1000.0).trim_end_matches(".0"));
             let mut sentence = format!(
-                "The spectrum tilts {} dB per octave, against {} for the rough target",
-                report.tone.tilt_db_per_octave.map_or("unknown".into(), f),
+                "From {span} the spectrum tilts {} dB per octave, against {} for the target",
+                t.tilt_in_span_db_per_octave.map_or("unknown".into(), f),
                 f(t.tilt_target_db_per_octave)
             );
             if !off.is_empty() {
@@ -456,11 +495,16 @@ pub fn check(report: &Report, options: &Options) -> Vec<Finding> {
             b.add(
                 "tonal-target",
                 Level::Note,
-                &[("tilt_db_per_octave", report.tone.tilt_db_per_octave), ("tilt_target_db_per_octave", Some(t.tilt_target_db_per_octave))],
+                &[
+                    ("tilt_in_span_db_per_octave", t.tilt_in_span_db_per_octave),
+                    ("tilt_target_db_per_octave", Some(t.tilt_target_db_per_octave)),
+                    ("span_low_hz", Some(t.span_low_hz)),
+                    ("span_high_hz", Some(t.span_high_hz)),
+                ],
                 sentence,
                 &t.note,
-                &[],
-                "Tonal balance. Styles differ, and the target is not from the books. A reference track in the same style is the books' tool for this.",
+                &t.sources.iter().map(String::as_str).collect::<Vec<_>>(),
+                "Tonal balance for this style. The target is the average of many released songs across styles, and a style can sit far from it and be right.",
             );
         }
     }
@@ -539,25 +583,59 @@ pub fn check(report: &Report, options: &Options) -> Vec<Finding> {
                 &[FREEMAN_TIPS, SENIOR_MISTAKES],
                 "Whether one part hides the other. Masking is heard: two parts can share a range and both stay clear.",
             );
+            let mut about: Vec<FindingStem> = Vec::new();
+            for m in &strong {
+                for name in [&m.stem_a, &m.stem_b] {
+                    if !about.iter().any(|s| &s.name == name) {
+                        about.push(stem(name));
+                    }
+                }
+            }
+            b.about(about);
         }
 
-        // Kick and bass in the same range.
-        for band in stems.low_end.bands.iter().filter(|b| (40.0..=125.0).contains(&b.center_hz)) {
-            let sharing: Vec<_> = band.shares.iter().filter(|s| s.share_pct >= 30.0).collect();
-            if sharing.len() >= 2 {
+        // Kick and bass in the same range at the same time.
+        for o in stems.low_end.overlaps.iter().filter(|o| (40.0..=125.0).contains(&o.center_hz)) {
+            let share = |name: &str| {
+                stems.low_end.bands.iter().find(|b| b.center_hz == o.center_hz)
+                    .and_then(|b| b.shares.iter().find(|s| s.stem == name)).map_or(0.0, |s| s.share_pct)
+            };
+            let (a, b_share) = (share(&o.stem_a), share(&o.stem_b));
+            let measured = [
+                ("center_hz", Some(o.center_hz)),
+                ("share_a_pct", Some(a)),
+                ("share_b_pct", Some(b_share)),
+                ("together_pct", Some(o.together_pct)),
+            ];
+            let advice = "Pick which part owns which range, or let them take turns in time. The sources disagree on who owns 60 to 80 Hz: Senior gives the bass 40 to 80 Hz in smooth styles and the kick 60 to 70 Hz in groove-driven ones; Owsinski's chart puts the kick at 80 to 100 Hz and the bass at 50 to 80 Hz; White boosts the kick at 70 to 90 Hz.";
+            if o.together_pct >= LOW_TOGETHER_PCT {
                 b.add(
                     "low-end-overlap",
                     Level::Check,
-                    &[("center_hz", Some(band.center_hz)), ("share_a_pct", Some(sharing[0].share_pct)), ("share_b_pct", Some(sharing[1].share_pct))],
+                    &measured,
                     format!(
-                        "{} ({:.0} %) and {} ({:.0} %) share the third octave around {} Hz, so neither owns it.",
-                        sharing[0].stem, sharing[0].share_pct, sharing[1].stem, sharing[1].share_pct, f(band.center_hz)
+                        "{} ({a:.0} %) and {} ({b_share:.0} %) share the third octave around {} Hz and sound in it together {:.0} % of the time, so neither owns it.",
+                        o.stem_a, o.stem_b, f(o.center_hz), o.together_pct
                     ),
-                    "Pick which part owns which range. The sources disagree on who owns 60 to 80 Hz: Senior gives the bass 40 to 80 Hz in smooth styles and the kick 60 to 70 Hz in groove-driven ones; Owsinski's chart puts the kick at 80 to 100 Hz and the bass at 50 to 80 Hz; White boosts the kick at 70 to 90 Hz.",
+                    advice,
                     &[SENIOR_BASS, OWSINSKI_FREQ, WHITE_KICK_BASS],
-                    "Which owner suits the song, and whether ducking already separates the two in time.",
+                    "Which owner suits the song. Whether the overlap is heard as mud depends on the notes and the sounds.",
+                );
+            } else {
+                b.add(
+                    "low-end-overlap",
+                    Level::Note,
+                    &measured,
+                    format!(
+                        "{} and {} share the third octave around {} Hz, but they take turns: they sound in it together only {:.0} % of the time.",
+                        o.stem_a, o.stem_b, f(o.center_hz), o.together_pct
+                    ),
+                    advice,
+                    &[SENIOR_BASS, OWSINSKI_FREQ, WHITE_KICK_BASS],
+                    "Whether the tails of one part still blur the next hit of the other.",
                 );
             }
+            b.about(vec![stem(&o.stem_a), stem(&o.stem_b)]);
         }
 
         // Ducks.
@@ -594,6 +672,7 @@ pub fn check(report: &Report, options: &Options) -> Vec<Finding> {
                 &[SENIOR_BASS, SENIOR_DRUMS, WHITE_KICK_BASS],
                 "Whether the pump grooves with the tempo, and whether the style wants it.",
             );
+            b.about(vec![stem(&duck.target), stem(&duck.trigger)]);
         }
 
         // Leaders.
@@ -611,31 +690,41 @@ pub fn check(report: &Report, options: &Options) -> Vec<Finding> {
                 &[WHITE_ESSENTIALS],
                 "Which part should lead. That is an artistic choice.",
             );
+            let mut about = vec![stem(loudest)];
+            if mid_leader != loudest {
+                about.push(stem(mid_leader));
+            }
+            b.about(about);
         }
     }
 
     // Gain reduction.
     for gr in &report.gain_reduction {
+        let before = b.out.len();
         match (gr.processor, gr.stage) {
             (GainProcessor::Limiter, _) if gr.p95_db > 3.0 => b.add(
                 "limiter-gain-reduction",
                 Level::Check,
                 &[("p95_db", Some(gr.p95_db)), ("max_db", Some(gr.max_db))],
-                format!("{} reduces the level by {} dB or more 5 % of the time, and by up to {} dB.", gr.name, f(gr.p95_db), f(gr.max_db)),
+                format!("{} reduces the level by {} dB or more 5 % of the time, and by up to {} dB.", subject(&gr.name), f(gr.p95_db), f(gr.max_db)),
                 "iZotope: a limiter doing 2 to 3 dB of gain reduction. Beyond about 3 dB, listen for pumping.",
                 &[IZOTOPE_TIPS],
                 "Whether it sounds squashed. Some styles want a hard-working limiter.",
             ),
-            (GainProcessor::Compressor, GainStage::Master | GainStage::Bus) if gr.p95_db > 4.0 => b.add(
+            (GainProcessor::Compressor | GainProcessor::Multiband, GainStage::Master | GainStage::Bus) if gr.p95_db > 4.0 => b.add(
                 "bus-compression",
                 Level::Check,
                 &[("p95_db", Some(gr.p95_db)), ("max_db", Some(gr.max_db))],
-                format!("{} reduces the level by {} dB or more 5 % of the time, and by up to {} dB.", gr.name, f(gr.p95_db), f(gr.max_db)),
+                format!("{} reduces the level by {} dB or more 5 % of the time, and by up to {} dB.", subject(&gr.name), f(gr.p95_db), f(gr.max_db)),
                 "Senior: glue compression at 2:1 with 2 to 4 dB of gain reduction. One Sound on Sound article allows 4 to 8 dB at most on the mix bus.",
                 &[SENIOR_DRUMS, MIX_COMPRESSION],
                 "Whether it still breathes. Listen at matched level with the compressor bypassed.",
             ),
             _ => {}
+        }
+        if b.out.len() > before && gr.stage == GainStage::Track {
+            let name = gr.name.split(':').next().unwrap_or(&gr.name);
+            b.about(vec![FindingStem { name: name.to_string(), track_id: gr.track_id }]);
         }
     }
 
@@ -713,6 +802,7 @@ mod tests {
             name: "master limiter".into(),
             stage: GainStage::Master,
             processor: GainProcessor::Limiter,
+            track_id: None,
             hop_ms: 10.0,
             values_db: vec![5.0; 400],
         });

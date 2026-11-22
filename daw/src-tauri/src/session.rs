@@ -918,19 +918,110 @@ impl Default for EffectSpec {
     }
 }
 
+/// How the stored numbers of an effect map onto its `.lace` call, for the
+/// effects whose call has named arguments.
+///
+/// An effect is stored as a plain list of numbers. Most effects write those
+/// numbers as positional arguments in order. The effects here write the
+/// first `positional` numbers that way and the rest as named arguments
+/// (`compress(-18, 2, 0.03, 0.2, 0, knee: 6, detector_hpf: 100)`). A text
+/// choice, such as the compressor's `detector`, is stored as the index of
+/// the choice. An effect saved with fewer numbers, as every effect from
+/// before these arguments existed was, writes only the numbers it has, so it
+/// emits exactly what it emitted before.
+pub(crate) struct EffectLayout {
+    /// The `.lace` name of every stored number, in order.
+    pub names: &'static [&'static str],
+    /// The engine's default for every stored number. The importer fills a
+    /// gap with it when a call names a later argument.
+    pub defaults: &'static [f64],
+    pub positional: usize,
+    /// For a text choice: the stored number's index and the texts it picks from.
+    pub choices: &'static [(usize, &'static [&'static str])],
+}
+
+impl EffectLayout {
+    pub(crate) fn choice(&self, index: usize) -> Option<&'static [&'static str]> {
+        self.choices.iter().find(|(i, _)| *i == index).map(|(_, c)| *c)
+    }
+}
+
+/// The compressor's detector choices, stored as 0 and 1.
+pub(crate) const DETECTORS: &[&str] = &["peak", "rms"];
+
+pub(crate) fn effect_layout(kind: &str) -> Option<EffectLayout> {
+    match kind {
+        "compress" => Some(EffectLayout {
+            names: &["threshold", "ratio", "attack", "release", "makeup", "knee", "detector", "detector_hpf", "mix"],
+            defaults: &[-20.0, 4.0, 0.01, 0.1, 0.0, 6.0, 0.0, 0.0, 1.0],
+            positional: 5,
+            choices: &[(6, DETECTORS)],
+        }),
+        "lpf" | "hpf" => Some(EffectLayout {
+            names: &["cutoff", "res", "slope"],
+            defaults: &[1000.0, 0.0, 12.0],
+            positional: 2,
+            choices: &[],
+        }),
+        _ => None,
+    }
+}
+
+/// The stored numbers of a four-band `multiband`: three crossovers, four
+/// thresholds, then one ratio, attack, release, makeup and knee for every
+/// band.
+pub(crate) const MULTIBAND_PARAMS: usize = 12;
+pub(crate) const MULTIBAND_SCALARS: [&str; 5] = ["ratio", "attack", "release", "makeup", "knee"];
+
 impl EffectSpec {
     fn to_call(&self, beats_per_bar: f64) -> String {
-        let args = self
-            .params
-            .iter()
-            .enumerate()
-            .map(|(i, p)| {
-                automation_curve_lace(self.param_automation.get(&i), 1.0, beats_per_bar)
-                    .unwrap_or_else(|| format_float(*p))
-            })
-            .collect::<Vec<_>>()
-            .join(", ");
-        format!("{}({})", self.kind, args)
+        let arg = |i: usize| {
+            automation_curve_lace(self.param_automation.get(&i), 1.0, beats_per_bar)
+                .unwrap_or_else(|| format_float(self.params[i]))
+        };
+        match self.kind.as_str() {
+            // A gain in dB. `fader` reads a decibel literal as a level. A
+            // curve becomes a curve of linear levels, one per point, so the
+            // level between two points moves linearly in amplitude.
+            "gain" if self.params.len() == 1 => {
+                let linear: Option<Vec<AutoPoint>> = self.param_automation.get(&0).map(|points| {
+                    points.iter().map(|p| AutoPoint { value: (10f64.powf(p.value / 20.0) * 1e6).round() / 1e6, ..p.clone() }).collect()
+                });
+                return match automation_curve_lace(linear.as_ref(), 1.0, beats_per_bar) {
+                    Some(curve) => format!("fader({curve})"),
+                    None => format!("fader({}db)", format_float(self.params[0])),
+                };
+            }
+            "multiband" if self.params.len() == MULTIBAND_PARAMS => {
+                let p = |i: usize| format_float(self.params[i]);
+                let mut out = format!("multiband([{}, {}, {}], threshold: [{}, {}, {}, {}]", p(0), p(1), p(2), p(3), p(4), p(5), p(6));
+                for (k, name) in MULTIBAND_SCALARS.iter().enumerate() {
+                    out.push_str(&format!(", {name}: {}", p(7 + k)));
+                }
+                out.push(')');
+                return out;
+            }
+            _ => {}
+        }
+        let args: Vec<String> = match effect_layout(&self.kind) {
+            Some(layout) => (0..self.params.len())
+                .map(|i| {
+                    if i < layout.positional {
+                        return arg(i);
+                    }
+                    let name = layout.names.get(i).copied().unwrap_or("arg");
+                    match layout.choice(i) {
+                        Some(texts) => {
+                            let at = (self.params[i].round().max(0.0) as usize).min(texts.len() - 1);
+                            format!("{name}: \"{}\"", texts[at])
+                        }
+                        None => format!("{name}: {}", arg(i)),
+                    }
+                })
+                .collect(),
+            None => (0..self.params.len()).map(arg).collect(),
+        };
+        format!("{}({})", self.kind, args.join(", "))
     }
 }
 
@@ -7889,12 +7980,17 @@ mod tests {
         // One entry per `EFFECT_CATALOG` kind in `daw/src/effects.ts` (with its
         // default params) — keep these two lists in sync.
         let chain = vec![
-            fx("lpf", vec![2000.0, 0.4]),
-            fx("hpf", vec![150.0, 0.3]),
+            fx("lpf", vec![2000.0, 0.4, 12.0]),
+            fx("hpf", vec![150.0, 0.3, 12.0]),
             fx("bpf", vec![1000.0, 0.5]),
             fx("ladder", vec![1200.0, 0.5]),
-            fx("compress", vec![-20.0, 4.0, 0.01, 0.1]),
-            fx("limit", vec![-0.3, 0.05]),
+            fx("compress", vec![-20.0, 4.0, 0.01, 0.1, 0.0, 6.0, 0.0, 0.0, 1.0]),
+            fx("multiband", vec![120.0, 1000.0, 6000.0, -20.0, -20.0, -22.0, -26.0, 1.5, 0.02, 0.2, 0.0, 6.0]),
+            fx("limit", vec![-1.0, 0.05]),
+            fx("clip", vec![-1.0, 0.2]),
+            fx("width", vec![1.0]),
+            fx("mono_below", vec![120.0]),
+            fx("gain", vec![0.0]),
             fx("gate", vec![-36.0, 0.004, 0.08]),
             fx("transient", vec![0.5, 0.0, 1.0]),
             fx("eq", vec![120.0, 0.0, 8000.0, 0.0]),
@@ -7941,6 +8037,105 @@ mod tests {
             let peak = samples.iter().map(|s| s.abs()).fold(0.0_f32, f32::max);
             assert!(peak > 0.001, "effect `{}` produced silence", fx.kind);
         }
+    }
+
+    fn effect(kind: &str, params: Vec<f64>) -> EffectSpec {
+        EffectSpec { kind: kind.into(), params, ..Default::default() }
+    }
+
+    #[test]
+    fn an_effect_saved_before_the_named_arguments_existed_emits_as_before() {
+        assert_eq!(effect("compress", vec![-20.0, 4.0, 0.01, 0.1]).to_call(4.0), "compress(-20.0, 4.0, 0.01, 0.1)");
+        assert_eq!(effect("lpf", vec![2000.0, 0.4]).to_call(4.0), "lpf(2000.0, 0.4)");
+        assert_eq!(effect("limit", vec![-0.3, 0.05]).to_call(4.0), "limit(-0.3, 0.05)");
+    }
+
+    #[test]
+    fn the_new_settings_emit_as_named_arguments() {
+        let compress = effect("compress", vec![-18.0, 2.0, 0.03, 0.2, 1.5, 6.0, 1.0, 100.0, 0.8]);
+        assert_eq!(
+            compress.to_call(4.0),
+            "compress(-18.0, 2.0, 0.03, 0.2, 1.5, knee: 6.0, detector: \"rms\", detector_hpf: 100.0, mix: 0.8)"
+        );
+        assert_eq!(effect("hpf", vec![180.0, 0.1, 24.0]).to_call(4.0), "hpf(180.0, 0.1, slope: 24.0)");
+        assert_eq!(effect("gain", vec![-3.5]).to_call(4.0), "fader(-3.5db)");
+        let multiband = effect("multiband", vec![150.0, 1200.0, 7000.0, -22.0, -21.0, -24.0, -26.0, 1.8, 0.02, 0.2, 1.0, 6.0]);
+        assert_eq!(
+            multiband.to_call(4.0),
+            "multiband([150.0, 1200.0, 7000.0], threshold: [-22.0, -21.0, -24.0, -26.0], ratio: 1.8, attack: 0.02, release: 0.2, makeup: 1.0, knee: 6.0)"
+        );
+    }
+
+    #[test]
+    fn a_gain_curve_in_db_emits_as_a_curve_of_levels() {
+        let mut gain = effect("gain", vec![0.0]);
+        gain.param_automation.insert(0, vec![
+            AutoPoint { beat: 0.0, value: 0.0, curve: CurveKind::Linear },
+            AutoPoint { beat: 4.0, value: -6.0206, curve: CurveKind::Linear },
+        ]);
+        let call = gain.to_call(4.0);
+        assert!(call.starts_with("fader(line {") && call.contains("1.0") && call.contains("0.5"), "{call}");
+    }
+
+    #[test]
+    fn mastering_effects_survive_emit_and_import() {
+        // The settings the demo song uses: a clipper on a track, a 24 dB
+        // high-pass, and a master chain with a detector high-pass and a
+        // true-peak limiter.
+        let mut session = three_note_session();
+        session.tracks[0].instrument = "saw(@pitch)".into();
+        let chain = vec![
+            effect("hpf", vec![180.0, 0.1, 24.0]),
+            effect("clip", vec![-3.0, 0.3]),
+            effect("compress", vec![-18.0, 2.0, 0.03, 0.2, 0.0, 6.0, 0.0, 100.0, 1.0]),
+            effect("multiband", vec![150.0, 1200.0, 7000.0, -22.0, -21.0, -24.0, -26.0, 1.8, 0.02, 0.2, 1.0, 6.0]),
+            effect("width", vec![0.8]),
+            effect("mono_below", vec![100.0]),
+            effect("gain", vec![-2.0]),
+            effect("limit", vec![-1.0, 0.1]),
+        ];
+        session.tracks[0].effects = chain.clone();
+        session.master_effects = vec![
+            effect("compress", vec![-18.0, 2.0, 0.03, 0.2, 0.0, 6.0, 0.0, 100.0, 1.0]),
+            effect("limit", vec![-1.0, 0.1]),
+        ];
+        let lace = session.to_lace().unwrap();
+        assert!(lace.contains("detector_hpf: 100.0"), "{lace}");
+        let samples = render_to_samples(&lace, &RenderConfig { sample_rate: 44100.0, duration_seconds: 1.0, channels: 2, rng_seed: None })
+            .unwrap_or_else(|e| panic!("render failed: {e}\n{lace}"));
+        assert!(samples.iter().any(|s| s.abs() > 0.001), "the chain is silent");
+
+        let imported = crate::lace_import::import_lace_source(&lace, None).unwrap();
+        let track = imported.tracks.iter().find(|t| !t.effects.is_empty()).expect("a track with effects");
+        let got: Vec<(String, Vec<f64>)> = track.effects.iter().map(|e| (e.kind.clone(), e.params.clone())).collect();
+        let want: Vec<(String, Vec<f64>)> = chain.iter().map(|e| (e.kind.clone(), e.params.clone())).collect();
+        assert_eq!(got, want);
+    }
+
+    #[test]
+    fn a_named_argument_fills_the_settings_before_it_with_the_engine_defaults() {
+        let mut session = three_note_session();
+        session.tracks[0].instrument = "saw(@pitch)".into();
+        session.tracks[0].effects = vec![effect("compress", vec![-20.0, 4.0]), effect("lpf", vec![800.0])];
+        let lace = session
+            .to_lace()
+            .unwrap()
+            .replace("compress(-20.0, 4.0)", "compress(ratio: 3, threshold: -12db, detector: \"rms\")")
+            .replace("lpf(800.0)", "lpf(800, slope: 48)");
+        assert!(lace.contains("detector: \"rms\""), "{lace}");
+        let imported = crate::lace_import::import_lace_source(&lace, None).unwrap();
+        let effects = &imported.tracks.iter().find(|t| !t.effects.is_empty()).expect("a track with effects").effects;
+        assert_eq!(effects[0].kind, "compress");
+        assert_eq!(effects[0].params, vec![-12.0, 3.0, 0.01, 0.1, 0.0, 6.0, 1.0]);
+        assert_eq!(effects[1].params, vec![800.0, 0.0, 48.0]);
+    }
+
+    #[test]
+    fn an_old_project_effect_loads_with_its_own_numbers() {
+        let json = serde_json::json!({ "kind": "compress", "params": [-20.0, 4.0, 0.01, 0.1] });
+        let loaded: EffectSpec = serde_json::from_value(json).unwrap();
+        assert_eq!(loaded.params.len(), 4);
+        assert_eq!(loaded.to_call(4.0), "compress(-20.0, 4.0, 0.01, 0.1)");
     }
 
     #[test]

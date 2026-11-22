@@ -13,7 +13,6 @@ import {
   sessionKey,
   statusLine,
   stemRows,
-  stemsInFinding,
   stereoRows,
   strongestRange,
   toneBar,
@@ -31,7 +30,7 @@ const tracks = [
   { id: 3, name: "Bass 2" },
 ];
 const stem = (name: string, track_id: StemSummary["track_id"] = null): StemSummary => ({
-  name, track_id, integrated_lufs: -20, relative_to_mix_lu: -5, ranges: [], crest_factor_db: 10,
+  name, track_id, integrated_lufs: -20, relative_to_mix_lu: -5, ranges: [], crest_factor_db: 10, true_peak_dbtp: -8, sample_peak_dbfs: -8.3,
 });
 const sentence = (text: string): Finding => ({
   id: "x", level: "note", measured: {}, finding: text, advice: "", sources: [], cannot_judge: "",
@@ -109,28 +108,6 @@ describe("measuredRow", () => {
   });
 });
 
-describe("stemsInFinding", () => {
-  const stems = [stem("Bass"), stem("Kick"), stem("Bass 2")];
-
-  it("finds the stems a sentence mentions, in the order they appear", () => {
-    const found = stemsInFinding(sentence("Bass dips 2.5 dB after each hit of Kick."), stems);
-    expect(found.map((s) => s.name)).toEqual(["Bass", "Kick"]);
-  });
-
-  it("does not read a shorter stem name inside a longer one", () => {
-    const found = stemsInFinding(sentence("Bass 2 is the loudest stem."), stems);
-    expect(found.map((s) => s.name)).toEqual(["Bass 2"]);
-  });
-
-  it("does not read a stem name inside another word", () => {
-    expect(stemsInFinding(sentence("The bassline and Kickstarter are not stems here."), stems)).toEqual([]);
-  });
-
-  it("finds no stem in a finding about the whole mix", () => {
-    expect(stemsInFinding(mixCheckReport().findings[1], stems)).toEqual([]);
-  });
-});
-
 describe("trackForStem", () => {
   it("finds the track by its id first", () => {
     expect(trackForStem(stem("Renamed", 2), tracks)).toBe(2);
@@ -158,12 +135,18 @@ describe("findingTracks", () => {
   it("gives a duck finding both the ducked track and the trigger track", () => {
     const report = mixCheckReport();
     const duck = report.findings.find((f) => f.id === "duck-depth")!;
-    expect(findingTracks(duck, report, tracks)).toEqual([{ name: "Bass", trackId: 2 }, { name: "Kick", trackId: 1 }]);
+    expect(findingTracks(duck, tracks)).toEqual([{ name: "Bass", trackId: 2 }, { name: "Kick", trackId: 1 }]);
   });
 
-  it("gives no track when the report has no stems", () => {
-    const report = mixCheckReport({ stems: null });
-    expect(findingTracks(report.findings[3], report, tracks)).toEqual([]);
+  it("uses the stems the report lists, not the names in the sentence", () => {
+    const f = { ...sentence("Kick and Bass share the third octave around 80 Hz."), stems: [{ name: "Renamed", track_id: 3 }] };
+    expect(findingTracks(f, tracks)).toEqual([{ name: "Renamed", trackId: 3 }]);
+  });
+
+  it("gives no track for a finding about the whole mix", () => {
+    const report = mixCheckReport();
+    expect(findingTracks(report.findings[1], tracks)).toEqual([]);
+    expect(findingTracks({ ...report.findings[1], stems: [] }, tracks)).toEqual([]);
   });
 });
 
@@ -245,11 +228,11 @@ describe("stereoRows", () => {
 });
 
 describe("stems", () => {
-  it("lists each stem with its loudness, its strongest range and its track", () => {
+  it("lists each stem with its loudness, its true peak, its strongest range and its track", () => {
     const rows = stemRows(mixCheckReport().stems!, tracks);
     expect(rows).toEqual([
-      { name: "Kick", trackId: 1, loudness: "−14.2 LUFS", strongest: "bass" },
-      { name: "Bass", trackId: 2, loudness: "−15.8 LUFS", strongest: "sub" },
+      { name: "Kick", trackId: 1, loudness: "−14.2 LUFS", truePeak: "−6.2 dBTP", strongest: "bass" },
+      { name: "Bass", trackId: 2, loudness: "−15.8 LUFS", truePeak: "−9.8 dBTP", strongest: "sub" },
     ]);
   });
 

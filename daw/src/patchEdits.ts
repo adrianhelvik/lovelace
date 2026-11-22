@@ -3,7 +3,7 @@
 // the mixer and the routing panel use, so every view stays one model.
 
 import { newBus, renameBus, routeTrackToBus, routeTrackToMaster, withBusEffects } from "./busRouting";
-import { effectDef, replacedEffect } from "./effects";
+import { effectDef, fitsParamCount, replacedEffect } from "./effects";
 import { instrumentInput } from "./instrumentInput";
 import { editableTrackSound, ownerEffects, sameOwner, type EffectOwner, type EffectSlot } from "./patchGraph";
 import { assignPhraseInstrument, createOrReuseInstrument, createPrivateInstrumentVariation, updateInstrumentDefinition } from "./phraseWorkspace";
@@ -50,7 +50,8 @@ export function soundRefusal(effect: EffectSpec): string | null {
   const curve = Object.entries(effect.param_automation ?? {}).find(([, points]) => points.length >= 2);
   if (curve) return `A curve moves its ${def.params[Number(curve[0])]?.name ?? "value"}. A sound cannot hold a curve.`;
   if (effect.enabled === false) return "It is switched off. Every effect in a sound plays.";
-  if (effect.params.length !== def.params.length) return `It sets ${effect.params.length} of its ${def.params.length} settings. A sound writes all of them.`;
+  if (effect.kind === "multiband") return "A sound cannot hold a multiband compressor. Put it on the track or the master.";
+  if (!fitsParamCount(def, effect.params.length)) return `It sets ${effect.params.length} of its ${def.params.length} settings. A sound writes all of them.`;
   if (!effect.params.every(Number.isFinite)) return "A sound can only hold settings that are plain numbers.";
   return null;
 }

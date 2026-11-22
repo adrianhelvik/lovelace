@@ -365,7 +365,16 @@ const TAIL_MAX_FRAMES: u64 = 10 * SAMPLE_RATE as u64;
 /// releases and effect tails have faded. `solo_track` renders one track through the
 /// mixer with every other strip silent, ignoring that track's own mute.
 pub fn render_mix(session: &Session, base: &std::path::Path, solo_track: Option<u32>) -> Result<Vec<f32>, String> {
-    render_mix_keeping_tracks(session, base, solo_track, false).map(|r| r.mix)
+    render_mix_keeping_tracks(session, base, solo_track, false, false).map(|r| r.mix)
+}
+
+/// Which engine a gain-reduction series was read from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GainSource {
+    /// The mix program: the master chain and the buses.
+    Mix,
+    /// The stem engine of the track with this id: the track's own effects.
+    Track(u32),
 }
 
 /// What [`render_mix_keeping_tracks`] returns.
@@ -376,15 +385,20 @@ pub struct MixRender {
     /// `mix`. Empty unless asked for.
     pub tracks: Vec<Vec<f32>>,
     pub plan: MixPlan,
+    /// Every compressor, limiter, multiband and clipper meter, one reading per
+    /// block, with the engine it was read from. Empty unless asked for.
+    pub gain: Vec<(GainSource, Vec<lovelace::audio::meter::GainReductionSeries>)>,
 }
 
 /// [`render_mix`], and with `keep_tracks` also the audio each track sends
-/// into the mixer, block for block. The mix is the same either way.
+/// into the mixer, block for block. With `record_gain` it also reads every
+/// gain-reduction meter after each block. The mix is the same either way.
 pub fn render_mix_keeping_tracks(
     session: &Session,
     base: &std::path::Path,
     solo_track: Option<u32>,
     keep_tracks: bool,
+    record_gain: bool,
 ) -> Result<MixRender, String> {
     let plan = MixPlan::of(session)?;
     let mut mixer = compile_mixer(&plan.mix, base, &plan.inputs)?;
@@ -414,6 +428,17 @@ pub fn render_mix_keeping_tracks(
 
     let frames = mixer.block_frames();
     let channels = mixer.channels();
+    let block_seconds = frames as f64 / SAMPLE_RATE as f64;
+    use lovelace::audio::meter::GainReductionRecorder;
+    let mut recorders: Vec<(GainSource, GainReductionRecorder)> = Vec::new();
+    if record_gain {
+        recorders.push((GainSource::Mix, GainReductionRecorder::new(mixer.gain_reduction_meters(), block_seconds)));
+        for ((id, _), stem) in plan.stems.iter().zip(&stems) {
+            if let Some(stem) = stem {
+                recorders.push((GainSource::Track(*id), GainReductionRecorder::new(stem.engine.gain_reduction_meters(), block_seconds)));
+            }
+        }
+    }
     let mut stem_blocks: Vec<Vec<f32>> = vec![vec![0.0; frames * 2]; stems.len()];
     let mut block = vec![0.0; frames * channels];
     // The render keeps whole blocks, so the song's length is rounded up to one.
@@ -438,6 +463,9 @@ pub fn render_mix_keeping_tracks(
             kept.extend_from_slice(buf);
         }
         mixer.process(&stem_blocks, &mut block);
+        for (_, recorder) in &mut recorders {
+            recorder.record();
+        }
         out.extend_from_slice(&block);
         at += frames as u64;
         // An engine hands back what it has stopped using, to be freed
@@ -447,7 +475,8 @@ pub fn render_mix_keeping_tracks(
         }
         mixer.collect_retired();
     }
-    Ok(MixRender { mix: out, tracks, plan })
+    let gain = recorders.into_iter().map(|(source, r)| (source, r.finish())).collect();
+    Ok(MixRender { mix: out, tracks, plan, gain })
 }
 
 /// The mix program with its master effects taken out and the soft clip off,

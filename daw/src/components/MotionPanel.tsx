@@ -199,11 +199,15 @@ function nativeParamDefault(kind: string, index: number, def: EffectDef): number
     : def.params[index]?.default ?? 0;
 }
 
+/** The effect's settings with the gaps filled, up to the settings every
+ *  version of the effect has. A later, optional setting (an `lpf` slope) is
+ *  left out, so the effect keeps the call it had. */
 function normalizedParams(fx: EffectSpec, def: EffectDef): number[] {
   const params = [...fx.params];
-  def.params.forEach((_param, index) => {
+  const count = Math.max(params.length, def.minParams ?? def.params.length);
+  for (let index = 0; index < count; index++) {
     if (params[index] == null) params[index] = nativeParamDefault(fx.kind, index, def);
-  });
+  }
   return params;
 }
 

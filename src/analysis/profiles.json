@@ -8,25 +8,43 @@
       "min_lufs": null,
       "max_lufs": null,
       "advice": "Spotify, YouTube, Amazon and Tidal play songs at about -14 LUFS, Apple Music at -16 LUFS and Deezer at -15 LUFS. A louder master is turned down, so it gains nothing. Ian Shepherd and iZotope advise against mastering to -14 LUFS as a goal: master to what suits the song and let the service adjust it.",
-      "sources": ["Spotify for Artists: Loudness normalization", "iZotope: Mastering for streaming platforms", "Ian Shepherd, Sound on Sound: Loudness and dynamics", "AES TD1008 (-16 LUFS for music)"]
+      "sources": [
+        "Spotify for Artists: Loudness normalization",
+        "iZotope: Mastering for streaming platforms",
+        "Ian Shepherd, Sound on Sound: Loudness and dynamics",
+        "AES TD1008 (-16 LUFS for music)"
+      ]
     },
     "true_peak": {
       "ceiling_dbtp": -1.0,
       "advice": "EBU R 128 and Spotify ask for a true peak at or under -1 dBTP. Spotify asks for -2 dBTP when the song is louder than -14 LUFS. Hugh Robjohns calls -1 dBTP the absolute limit and -3 dBTP safer for lossy codecs. iZotope suggests about -0.3 dBTP for lossless streams.",
-      "sources": ["EBU R 128 (2023)", "Spotify for Artists: Loudness normalization", "Hugh Robjohns, Sound on Sound: How loud should master tracks be for streaming", "iZotope: Mastering for streaming platforms"]
+      "sources": [
+        "EBU R 128 (2023)",
+        "Spotify for Artists: Loudness normalization",
+        "Hugh Robjohns, Sound on Sound: How loud should master tracks be for streaming",
+        "iZotope: Mastering for streaming platforms"
+      ]
     },
     "sample_peak": null,
     "crest_factor": {
       "min_db": 8.0,
       "max_db": 15.0,
       "advice": "iZotope gives 8 to 12 dB for masters that travel well, a warning above 14 to 15 dB (the drums may need work in the mix), and well under 9 to 10 dB as a sign of an over-processed mix. Bob Katz describes about 14 dB peak to average at K-14.",
-      "sources": ["iZotope: What is crest factor", "Bob Katz: Level practices part 2 (K-System)"]
+      "sources": [
+        "iZotope: What is crest factor",
+        "Bob Katz: Level practices part 2 (K-System)"
+      ]
     },
     "tonal_target": {
-      "tilt_db_per_octave": 0.0,
+      "tilt_db_per_octave": -2.0,
       "tilt_tolerance_db_per_octave": 1.5,
       "range_tolerance_db": 6.0,
-      "note": "A rough guide, not a target from the books: the slope of pink noise (equal power in every third octave), with a wide tolerance. None of the sources gives a pink-noise target. Compare with a reference track in the same style instead when you have one."
+      "span_low_hz": 100.0,
+      "span_high_hz": 4000.0,
+      "note": "The slope of released music: Pestana and colleagues found commercial recordings fall about 5 dB per octave from 100 Hz to 4 kHz in power per hertz, which is about -2 dB per octave in third octaves, and fall more steeply above, with a steep low cut around 60 Hz. Only 100 Hz to 4 kHz is judged. The tolerance is wide because styles differ: electronic music and hip-hop have far more low end and a brighter top than jazz and folk, by more than 10 dB at the top. A reference track in the same style is the better guide.",
+      "sources": [
+        "Pestana, Ma, Reiss, Barbosa and Black: Spectral characteristics of popular commercial recordings 1950-2010 (AES 135th Convention, 2013, paper 8960)"
+      ]
     }
   },
   {
@@ -38,25 +56,39 @@
       "min_lufs": -12.0,
       "max_lufs": null,
       "advice": "No standard sets a loudness for club play. iZotope uses about -12 LUFS integrated as the level of a loud master. Ian Shepherd keeps the loudest sections at or under about -10 LUFS short-term. Dance masters are often louder than both, and the sources disagree on whether that helps.",
-      "sources": ["iZotope: Mastering for streaming platforms", "Ian Shepherd, Sound on Sound: Loudness and dynamics"]
+      "sources": [
+        "iZotope: Mastering for streaming platforms",
+        "Ian Shepherd, Sound on Sound: Loudness and dynamics"
+      ]
     },
     "true_peak": {
       "ceiling_dbtp": -0.3,
       "advice": "A lossless file has no codec to overshoot, so the ceiling can sit closer to 0 dBTP. iZotope suggests about -0.3 dBTP for lossless delivery. A DJ who plays the file through a lossy format still needs -1 dBTP.",
-      "sources": ["iZotope: Mastering for streaming platforms", "EBU R 128 (2023)"]
+      "sources": [
+        "iZotope: Mastering for streaming platforms",
+        "EBU R 128 (2023)"
+      ]
     },
     "sample_peak": null,
     "crest_factor": {
       "min_db": 6.0,
       "max_db": 15.0,
       "advice": "iZotope gives 8 to 12 dB for masters that travel well and advises against going under about 6 dB between short-term level and peak. Dance masters often sit near the low end of that range.",
-      "sources": ["iZotope: What is crest factor", "iZotope: 9 tips for mastering your own mix"]
+      "sources": [
+        "iZotope: What is crest factor",
+        "iZotope: 9 tips for mastering your own mix"
+      ]
     },
     "tonal_target": {
-      "tilt_db_per_octave": 0.0,
+      "tilt_db_per_octave": -2.0,
       "tilt_tolerance_db_per_octave": 1.5,
       "range_tolerance_db": 6.0,
-      "note": "A rough guide, not a target from the books: the slope of pink noise, with a wide tolerance. Dance music often has more low end than this. Compare with a reference track in the same style instead when you have one."
+      "span_low_hz": 100.0,
+      "span_high_hz": 4000.0,
+      "note": "The slope of released music: Pestana and colleagues found commercial recordings fall about 5 dB per octave from 100 Hz to 4 kHz in power per hertz, which is about -2 dB per octave in third octaves, and fall more steeply above, with a steep low cut around 60 Hz. Only 100 Hz to 4 kHz is judged. The tolerance is wide because styles differ: electronic music and hip-hop have far more low end and a brighter top than jazz and folk, by more than 10 dB at the top. A reference track in the same style is the better guide.",
+      "sources": [
+        "Pestana, Ma, Reiss, Barbosa and Black: Spectral characteristics of popular commercial recordings 1950-2010 (AES 135th Convention, 2013, paper 8960)"
+      ]
     }
   },
   {
@@ -68,30 +100,40 @@
       "min_lufs": null,
       "max_lufs": null,
       "advice": "A mix sent to mastering has no loudness target. Bob Katz mixes at K-20 and masters at K-14. One Sound on Sound article gives an average mix level of about -18 dBFS.",
-      "sources": ["Bob Katz: Level practices part 2 (K-System)", "Sound on Sound: Gain staging in your DAW software"]
+      "sources": [
+        "Bob Katz: Level practices part 2 (K-System)",
+        "Sound on Sound: Gain staging in your DAW software"
+      ]
     },
     "true_peak": {
       "ceiling_dbtp": -3.0,
       "advice": "iZotope and others advise mix peaks of -3 to -6 dBFS, so the mastering engineer has room to work.",
-      "sources": ["iZotope: 9 tips for mastering your own mix"]
+      "sources": [
+        "iZotope: 9 tips for mastering your own mix"
+      ]
     },
     "sample_peak": {
       "highest_dbfs": -3.0,
       "lowest_dbfs": -6.0,
       "advice": "Peaks of -3 to -6 dBFS leave the mastering engineer room to work.",
-      "sources": ["iZotope: 9 tips for mastering your own mix"]
+      "sources": [
+        "iZotope: 9 tips for mastering your own mix"
+      ]
     },
     "crest_factor": {
       "min_db": 8.0,
       "max_db": null,
       "advice": "A mix keeps more of its dynamics than a master. iZotope reads well under 9 to 10 dB as a sign of an over-processed mix.",
-      "sources": ["iZotope: What is crest factor"]
+      "sources": [
+        "iZotope: What is crest factor"
+      ]
     },
     "tonal_target": {
       "tilt_db_per_octave": 0.0,
       "tilt_tolerance_db_per_octave": 1.5,
       "range_tolerance_db": 6.0,
-      "note": "A rough guide, not a target from the books: the slope of pink noise, with a wide tolerance. Compare with a reference track in the same style instead when you have one."
+      "note": "A rough guide, not a target from the books: the slope of pink noise, with a wide tolerance. Compare with a reference track in the same style instead when you have one.",
+      "sources": []
     }
   }
 ]

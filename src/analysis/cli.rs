@@ -106,7 +106,7 @@ Options:";
 /// song, analyses it and prints the report. Returns the process exit code.
 pub fn run(args: &[String]) -> i32 {
     use super::{self as analysis, Audio, Input, TimeGrid};
-    use crate::{render_file_to_samples, RenderConfig, DEFAULT_RNG_SEED};
+    use crate::{RenderConfig, DEFAULT_RNG_SEED};
     use std::fs;
     if args.iter().any(|a| a == "--help" || a == "-h") || args.is_empty() {
         eprintln!("{ANALYZE_USAGE}\n{}", COMMON_HELP);
@@ -128,9 +128,9 @@ pub fn run(args: &[String]) -> i32 {
     }
     let path = Path::new(input);
     let is_wav = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("wav"));
-    let (samples, channels, rate, grid) = if is_wav {
+    let (samples, channels, rate, grid, gain_reduction) = if is_wav {
         match read_wav(path) {
-            Ok((s, c, r)) => (s, c, r, TimeGrid::default()),
+            Ok((s, c, r)) => (s, c, r, TimeGrid::default(), Vec::new()),
             Err(e) => {
                 eprintln!("{e}");
                 return 1;
@@ -138,24 +138,29 @@ pub fn run(args: &[String]) -> i32 {
         }
     } else {
         let config = RenderConfig { sample_rate: 44_100.0, duration_seconds: 1.0, channels: 2, rng_seed: Some(DEFAULT_RNG_SEED) };
-        let samples = match render_file_to_samples(path, &config) {
+        let source = match fs::read_to_string(path) {
             Ok(s) => s,
+            Err(e) => {
+                eprintln!("Could not read {input}: {e}");
+                return 1;
+            }
+        };
+        let base = path.parent().map(Path::to_path_buf).unwrap_or_default();
+        let (samples, meters) = match crate::render_with_gain_reduction(&source, base.clone(), &config) {
+            Ok(r) => r,
             Err(e) => {
                 eprintln!("Could not render {input}: {e}");
                 return 1;
             }
         };
         // The tempo and meter the program set, for one value per bar.
-        let base = path.parent().map(Path::to_path_buf).unwrap_or_default();
-        let grid = fs::read_to_string(path)
-            .ok()
-            .and_then(|source| crate::prepare_audio_engine_with_base(&source, base, &config).ok())
+        let grid = crate::prepare_audio_engine_with_base(&source, base, &config)
             .map(|engine| {
                 let duration = samples.len() as f64 / 2.0 / 44_100.0;
                 TimeGrid::constant_tempo(engine.tempo, engine.time_sig.0.max(1) as f64, duration)
             })
             .unwrap_or_default();
-        (samples, 2, 44_100, grid)
+        (samples, 2, 44_100, grid, super::gain::from_meters(&meters, super::gain::lace_owner))
     };
     let reference = match &common.reference {
         Some(p) => match read_wav(p) {
@@ -169,6 +174,7 @@ pub fn run(args: &[String]) -> i32 {
     };
     let mut input_set = Input::mix(Audio::new(&samples, channels, rate));
     input_set.reference = reference.as_ref().map(|(s, c, r)| Audio::new(s, *c, *r));
+    input_set.gain_reduction = gain_reduction;
     let options = analysis::Options { grid, ..common.options() };
     let report = analysis::analyze(&input_set, &options);
     print(&report, input, common.json);

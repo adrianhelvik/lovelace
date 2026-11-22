@@ -1,4 +1,4 @@
-import { createDefaultEffect, effectDef } from "./effects";
+import { createDefaultEffect, effectCall, effectDef, fitsParamCount, parseEffectCall } from "./effects";
 import type { EffectSpec } from "./types";
 
 export const SOUND_EFFECTS_MARKER = "/* lovelace:sound-effects */";
@@ -45,15 +45,16 @@ function scan(expression: string): { arrows: number[]; marker: number } {
 }
 
 function numericEffect(stage: string): EffectSpec | null {
-  const match = stage.trim().match(/^([A-Za-z_][A-Za-z0-9_]*)\s*\(([\s\S]*)\)$/);
-  if (!match) return null;
-  const def = effectDef(match[1]!);
-  if (!def) return null;
-  const raw = match[2]!.trim();
-  const args = raw === "" ? [] : raw.split(",").map((arg) => arg.trim());
-  const numeric = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
-  if (args.length !== def.params.length || args.some((arg) => !numeric.test(arg))) return null;
-  return { kind: match[1]!, params: args.map(Number) };
+  return parseEffectCall(stage);
+}
+
+/** Whether a sound can hold `effect`: a catalog effect with plain numbers.
+ *  A sound writes each effect as text, and a multiband compressor's arrays
+ *  are not read back from it. */
+function soundCanHold(effect: EffectSpec): boolean {
+  const def = effectDef(effect?.kind);
+  return !!def && effect.kind !== "multiband" && Array.isArray(effect.params) && fitsParamCount(def, effect.params.length)
+    && effect.params.every(Number.isFinite) && effect.enabled !== false;
 }
 
 /** Read the explicitly managed sound-FX suffix. Existing expressions are only
@@ -85,11 +86,9 @@ export function readSoundExpressionEffects(expression: string): SoundExpressionP
 
 export function writeSoundExpressionEffects(expression: string, effects: EffectSpec[]): string {
   const { sourceExpression } = readSoundExpressionEffects(expression);
-  const valid = effects.filter((effect) => effect != null && effectDef(effect.kind)
-    && Array.isArray(effect.params) && effect.params.length === effectDef(effect.kind)!.params.length
-    && effect.params.every(Number.isFinite) && effect.enabled !== false);
+  const valid = effects.filter((effect) => effect != null && soundCanHold(effect));
   if (valid.length === 0) return sourceExpression;
-  const suffix = valid.map((effect) => `${effect.kind}(${effect.params.join(", ")})`).join(" -> ");
+  const suffix = valid.map(effectCall).join(" -> ");
   const source = sourceExpression.trim();
   const separator = /\/\/[^\n]*$/.test(source) ? "\n" : " ";
   return `${source}${separator}${SOUND_EFFECTS_MARKER} -> ${suffix}`;
@@ -104,11 +103,7 @@ export function appendSoundExpressionEffect(expression: string, kind: string): s
 
 /** Append a serialized browser chain, ignoring non-catalog entries. */
 export function appendSoundExpressionEffects(expression: string, effects: EffectSpec[]): string {
-  const valid = effects.filter((effect) => {
-    const def = effectDef(effect?.kind);
-    return !!def && Array.isArray(effect.params) && effect.params.length === def.params.length
-      && effect.params.every(Number.isFinite) && effect.enabled !== false;
-  });
+  const valid = effects.filter(soundCanHold);
   if (valid.length === 0) return expression;
   return writeSoundExpressionEffects(expression, [...readSoundExpressionEffects(expression).effects, ...valid]);
 }

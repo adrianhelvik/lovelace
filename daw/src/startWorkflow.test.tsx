@@ -206,12 +206,12 @@ describe("blank project to first instrument", () => {
     const lowPass = view.getByRole("button", { name: /low-pass filter/i });
     await fireEvent.click(lowPass);
     expect(auditionEffects).toHaveBeenCalledWith(1, [
-      { kind: "lpf", params: [2000, 0.4] },
+      { kind: "lpf", params: [2000, 0.4, 12] },
     ]);
     expect(applyEffects).toHaveBeenCalledTimes(1);
     await fireEvent.keyDown(lowPass, { key: "Enter" });
     expect(applyEffects).toHaveBeenLastCalledWith(1, [
-      { kind: "lpf", params: [2000, 0.4] },
+      { kind: "lpf", params: [2000, 0.4, 12] },
     ]);
 
     const highPass = view.getByRole("button", { name: /high-pass filter/i });
@@ -301,7 +301,7 @@ describe("blank project to first instrument", () => {
       view.getByRole("button", { name: /low-pass filter/i }),
     );
     expect(auditionEffects).toHaveBeenCalledWith(1, [
-      { kind: "lpf", params: [2000, 0.4] },
+      { kind: "lpf", params: [2000, 0.4, 12] },
     ]);
     expect(view.getByRole("status").textContent).toContain(
       "Previewing first audio clip with Low-pass filter on Vocal take",

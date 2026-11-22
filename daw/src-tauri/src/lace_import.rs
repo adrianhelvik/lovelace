@@ -1537,13 +1537,9 @@ impl<'a> Importer<'a> {
                         // positional), mirroring `collect_effect_calls` for the
                         // synth `-> fx` path.
                         Some(kind) => {
-                            let (params, param_automation) = self.effect_args_to_params(args);
-                            fx_rev.push(EffectSpec {
-                                kind: kind.to_string(),
-                                params,
-                                enabled: true,
-                                param_automation,
-                            });
+                            if let Some(spec) = self.effect_spec_from_call(kind, args, false) {
+                                fx_rev.push(spec);
+                            }
                         }
                         None => return None,
                     }
@@ -1735,56 +1731,135 @@ impl<'a> Importer<'a> {
             }
             Expr::Call { callee, args } => {
                 if let Some(name) = ident_name(&callee.node) {
-                    let (params, param_automation) = self.effect_args_to_params(args);
-                    out.push(EffectSpec {
-                        kind: name.to_string(),
-                        params,
-                        enabled: true,
-                        param_automation,
-                    });
+                    if let Some(spec) = self.effect_spec_from_call(name, args, false) {
+                        out.push(spec);
+                    }
                 }
             }
             _ => {}
         }
     }
 
-    /// Convert an effect call's argument list into the model's positional
-    /// `params` plus its `param_automation` map — the inverse of
-    /// [`crate::session::EffectSpec::to_call`].
+    /// An effect call as the model's stored numbers and curves: the inverse
+    /// of [`crate::session::EffectSpec::to_call`].
     ///
-    /// Positional args are walked **in order** and every one we can model
-    /// produces exactly one `params` slot, so indices survive the round trip. An
-    /// arg that is an automation envelope (`line { … }` / `curve("…") { … }`)
-    /// contributes its breakpoints to `param_automation` at that index and leaves
+    /// Positional args fill the stored numbers in order. An effect with a
+    /// [`crate::session::effect_layout`] also takes its named args: each goes
+    /// to its slot, and a gap before it is filled with the engine's default,
+    /// so the effect sounds as written. A text choice (`detector: "rms"`) is
+    /// stored as its index. A four-band `multiband` and a `fader` with a
+    /// decibel level (the rack's gain) have their own forms.
+    ///
+    /// An arg that is an automation envelope (`line { … }` / `curve("…") { … }`)
+    /// contributes its breakpoints to `param_automation` at its slot and leaves
     /// the first breakpoint's value in the static slot, which is what the DAW
     /// falls back to if the curve is later deleted.
     ///
-    /// Args we can't model are DROPPED, which shifts every later index — so this
-    /// is only safe on paths that were already lossy that way (a `track`/`bus`
-    /// decl chain, an audio clip's `|>` strip). Anywhere the drop would be a new
-    /// regression, gate on [`Self::effect_call_to_spec_strict`] first.
-    fn effect_args_to_params(
-        &self,
-        args: &[lovelace::ast::CallArg],
-    ) -> (Vec<f64>, HashMap<usize, Vec<AutoPoint>>) {
-        let mut params = Vec::new();
-        let mut automation: HashMap<usize, Vec<AutoPoint>> = HashMap::new();
-        for arg in args.iter().filter(|a| a.name.is_none()) {
-            match self.classify_effect_arg(&arg.value.node) {
-                Some(EffectArg::Curve(points)) => {
-                    // A one-point envelope can't re-emit as a curve (the emitter
-                    // needs ≥2), so it collapses to a plain static value.
-                    let first = points.first().map(|p| p.value).unwrap_or(0.0);
-                    if points.len() >= 2 {
-                        automation.insert(params.len(), points);
-                    }
-                    params.push(first);
+    /// With `strict`, `None` the moment something cannot be stored, so a caller
+    /// can leave the source untouched instead of emitting a mangled call.
+    /// Without it, an arg that cannot be stored is dropped, which shifts every
+    /// later positional slot: only safe on paths that were already lossy that
+    /// way (a `track`/`bus` decl chain, an audio clip's `|>` strip).
+    fn effect_spec_from_call(&self, kind: &str, args: &[lovelace::ast::CallArg], strict: bool) -> Option<EffectSpec> {
+        let spec = |kind: &str, params: Vec<f64>, param_automation| EffectSpec { kind: kind.to_string(), params, enabled: true, param_automation };
+        if kind == "fader" {
+            if let [arg] = args {
+                if let (None, Some(db)) = (&arg.name, decibels(&arg.value.node)) {
+                    return Some(spec("gain", vec![db], HashMap::new()));
                 }
-                Some(EffectArg::Static(v)) => params.push(v),
+            }
+        }
+        if kind == "multiband" {
+            match self.multiband_params(args) {
+                Some(params) => return Some(spec(kind, params, HashMap::new())),
+                None if strict => return None,
                 None => {}
             }
         }
-        (params, automation)
+        let layout = crate::session::effect_layout(kind);
+        let mut params: Vec<f64> = Vec::new();
+        let mut automation: HashMap<usize, Vec<AutoPoint>> = HashMap::new();
+        let mut set = |params: &mut Vec<f64>, at: usize, arg: EffectArg| {
+            if params.len() <= at {
+                let defaults = layout.as_ref().map_or(&[][..], |l| l.defaults);
+                for i in params.len()..at {
+                    params.push(defaults.get(i).copied().unwrap_or(0.0));
+                }
+                params.push(0.0);
+            }
+            match arg {
+                EffectArg::Curve(points) => {
+                    params[at] = points.first().map(|p| p.value).unwrap_or(0.0);
+                    // A one-point envelope can't re-emit as a curve (the emitter
+                    // needs ≥2), so it collapses to a plain static value.
+                    if points.len() >= 2 {
+                        automation.insert(at, points);
+                    }
+                }
+                EffectArg::Static(v) => params[at] = v,
+            }
+        };
+        for arg in args.iter().filter(|a| a.name.is_none()) {
+            match self.classify_effect_arg(&arg.value.node) {
+                Some(value) => {
+                    let at = params.len();
+                    set(&mut params, at, value);
+                }
+                None if strict => return None,
+                None => {}
+            }
+        }
+        for arg in args.iter().filter(|a| a.name.is_some()) {
+            let name = arg.name.as_ref().map(|n| n.node.as_str()).unwrap_or_default();
+            let slot = layout.as_ref().and_then(|l| l.names.iter().position(|n| *n == name).map(|i| (l, i)));
+            let value = slot.and_then(|(l, i)| match (l.choice(i), &arg.value.node) {
+                (Some(texts), Expr::String(text)) => texts.iter().position(|t| t == text).map(|c| (i, EffectArg::Static(c as f64))),
+                (Some(_), _) => None,
+                (None, expr) => self.classify_effect_arg(expr).map(|v| (i, v)),
+            });
+            match value {
+                Some((at, value)) => set(&mut params, at, value),
+                // A named arg the rack has no slot for cannot survive.
+                None if strict => return None,
+                None => {}
+            }
+        }
+        Some(spec(kind, params, automation))
+    }
+
+    /// The twelve stored numbers of a four-band `multiband` call: three
+    /// crossovers, four thresholds, and one ratio, attack, release, makeup and
+    /// knee. `None` for any other form, such as two crossovers or a ratio per
+    /// band, which the rack's four-band controls cannot hold.
+    fn multiband_params(&self, args: &[lovelace::ast::CallArg]) -> Option<Vec<f64>> {
+        let numbers = |expr: &Expr, len: usize| -> Option<Vec<f64>> {
+            match expr {
+                Expr::Array(items) if items.len() == len => items.iter().map(|i| self.eval_numeric(&i.node)).collect(),
+                other if len == 4 => self.eval_numeric(other).map(|v| vec![v; 4]),
+                _ => None,
+            }
+        };
+        // The rack's defaults for anything the call leaves out.
+        let mut params = vec![120.0, 1000.0, 6000.0, -20.0, -20.0, -22.0, -26.0, 1.5, 0.02, 0.2, 0.0, 6.0];
+        let mut positional = args.iter().filter(|a| a.name.is_none());
+        if let Some(first) = positional.next() {
+            params[..3].copy_from_slice(&numbers(&first.value.node, 3)?);
+        }
+        if positional.next().is_some() {
+            return None;
+        }
+        for arg in args.iter().filter(|a| a.name.is_some()) {
+            let name = arg.name.as_ref()?.node.as_str();
+            match name {
+                "crossovers" => params[..3].copy_from_slice(&numbers(&arg.value.node, 3)?),
+                "threshold" => params[3..7].copy_from_slice(&numbers(&arg.value.node, 4)?),
+                other => {
+                    let k = crate::session::MULTIBAND_SCALARS.iter().position(|n| *n == other)?;
+                    params[7 + k] = self.eval_numeric(&arg.value.node)?;
+                }
+            }
+        }
+        Some(params)
     }
 
     /// Classify one positional effect argument as either an automation envelope
@@ -1799,34 +1874,13 @@ impl<'a> Importer<'a> {
         self.eval_numeric(expr).map(EffectArg::Static)
     }
 
-    /// An effect call converted **only if nothing would be lost** — every arg is
-    /// positional and every one of them is modellable. `None` the moment that
-    /// isn't true, so a caller can leave the source untouched instead of
-    /// silently emitting a mangled call.
+    /// An effect call converted **only if nothing would be lost**. See
+    /// [`Self::effect_spec_from_call`].
     fn effect_call_to_spec_strict(&self, expr: &Expr) -> Option<EffectSpec> {
         let Expr::Call { callee, args } = expr else {
             return None;
         };
-        let kind = ident_name(&callee.node)?;
-        // A named arg has no slot in a positional rack, so it can't survive.
-        if args.iter().any(|a| a.name.is_some()) {
-            return None;
-        }
-        let mut params = Vec::new();
-        let mut param_automation: HashMap<usize, Vec<AutoPoint>> = HashMap::new();
-        for arg in args {
-            match self.classify_effect_arg(&arg.value.node)? {
-                EffectArg::Curve(points) => {
-                    let first = points.first().map(|p| p.value).unwrap_or(0.0);
-                    if points.len() >= 2 {
-                        param_automation.insert(params.len(), points);
-                    }
-                    params.push(first);
-                }
-                EffectArg::Static(v) => params.push(v),
-            }
-        }
-        Some(EffectSpec { kind: kind.to_string(), params, enabled: true, param_automation })
+        self.effect_spec_from_call(ident_name(&callee.node)?, args, true)
     }
 
     /// Parse a `line { 0: 0.2, 2bars: 0.9 }` / `curve("exponential") { … }`

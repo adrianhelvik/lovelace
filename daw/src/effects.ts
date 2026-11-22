@@ -9,7 +9,30 @@ export interface EffectParam {
   max: number;
   step: number;
   default: number;
+  /** A setting that picks one of a few options. The stored number is the
+   *  chosen option's `value`, so an effect stays a plain list of numbers. */
+  choices?: readonly EffectChoice[];
+  /** The `.lace` name of a setting written as a named argument
+   *  (`compress(…, knee: 6)`). Absent for a positional one. */
+  arg?: string;
+  /** For a named choice: the `.lace` text of each choice, by its `value`. */
+  texts?: readonly string[];
+  /** What the engine uses when a call leaves the setting out, when that
+   *  differs from `default` (the value a new effect starts with). */
+  engineDefault?: number;
 }
+
+export interface EffectChoice {
+  value: number;
+  label: string;
+}
+
+/** The filter slopes `lpf` and `hpf` offer, in dB per octave. */
+const SLOPES: readonly EffectChoice[] = [
+  { value: 12, label: "12 dB/oct" },
+  { value: 24, label: "24 dB/oct" },
+  { value: 48, label: "48 dB/oct" },
+];
 
 /** Frequencies are heard by ratio, so a slider for a Hz param spreads its range
  *  on a log scale. Every other param stays linear. */
@@ -25,6 +48,9 @@ export interface EffectDef {
    *  "Plugins" when absent. */
   category?: string;
   params: EffectParam[];
+  /** The fewest settings a stored effect may have. An effect saved before
+   *  later settings existed has fewer, and plays as it did. Default: all. */
+  minParams?: number;
   /** True for effects contributed by a plugin package (see `plugins.ts`),
    *  false/undefined for the built-in catalog below. The picker tags these so
    *  it's clear which effects come from a plugin. */
@@ -44,9 +70,11 @@ export const EFFECT_CATALOG: EffectDef[] = [
     category: "Filters",
     label: "Low-pass filter",
     description: "Rolls off high frequencies above the cutoff.",
+    minParams: 2,
     params: [
       { name: "cutoff", unit: "Hz", min: 20, max: 18000, step: 10, default: 2000 },
-      { name: "resonance", min: 0, max: 1, step: 0.01, default: 0.4 },
+      { name: "resonance", min: 0, max: 1, step: 0.01, default: 0.4, engineDefault: 0 },
+      { name: "slope", unit: "dB/oct", min: 12, max: 48, step: 12, default: 12, choices: SLOPES, arg: "slope" },
     ],
   },
   {
@@ -54,9 +82,11 @@ export const EFFECT_CATALOG: EffectDef[] = [
     category: "Filters",
     label: "High-pass filter",
     description: "Rolls off low frequencies below the cutoff.",
+    minParams: 2,
     params: [
       { name: "cutoff", unit: "Hz", min: 20, max: 8000, step: 10, default: 150 },
-      { name: "resonance", min: 0, max: 1, step: 0.01, default: 0.3 },
+      { name: "resonance", min: 0, max: 1, step: 0.01, default: 0.3, engineDefault: 0 },
+      { name: "slope", unit: "dB/oct", min: 12, max: 48, step: 12, default: 12, choices: SLOPES, arg: "slope" },
     ],
   },
   {
@@ -85,21 +115,61 @@ export const EFFECT_CATALOG: EffectDef[] = [
     category: "Dynamics",
     label: "Compressor",
     description: "Levels out dynamics above the threshold by the chosen ratio.",
+    minParams: 4,
     params: [
       { name: "threshold", unit: "dB", min: -60, max: 0, step: 1, default: -20 },
       { name: "ratio", min: 1, max: 20, step: 0.5, default: 4 },
       { name: "attack", unit: "s", min: 0.001, max: 0.5, step: 0.001, default: 0.01 },
       { name: "release", unit: "s", min: 0.01, max: 1, step: 0.01, default: 0.1 },
+      { name: "makeup", unit: "dB", min: 0, max: 24, step: 0.5, default: 0 },
+      { name: "knee", unit: "dB", min: 0, max: 24, step: 0.5, default: 6, arg: "knee" },
+      {
+        name: "detector", min: 0, max: 1, step: 1, default: 0, arg: "detector", texts: ["peak", "rms"],
+        choices: [{ value: 0, label: "Peak" }, { value: 1, label: "RMS" }],
+      },
+      // 0 is off. Around 100 Hz keeps a kick or a bass note from pumping the mix.
+      { name: "detector high-pass", unit: "Hz", min: 0, max: 500, step: 5, default: 0, arg: "detector_hpf" },
+      { name: "mix", min: 0, max: 1, step: 0.01, default: 1, arg: "mix" },
+    ],
+  },
+  {
+    kind: "multiband",
+    category: "Dynamics",
+    label: "Multiband compressor",
+    description: "Compresses four frequency bands on their own, for mastering.",
+    params: [
+      { name: "low crossover", unit: "Hz", min: 40, max: 500, step: 5, default: 120 },
+      { name: "mid crossover", unit: "Hz", min: 300, max: 5000, step: 10, default: 1000 },
+      { name: "high crossover", unit: "Hz", min: 2000, max: 16000, step: 50, default: 6000 },
+      { name: "low threshold", unit: "dB", min: -60, max: 0, step: 1, default: -20 },
+      { name: "low mid threshold", unit: "dB", min: -60, max: 0, step: 1, default: -20 },
+      { name: "high mid threshold", unit: "dB", min: -60, max: 0, step: 1, default: -22 },
+      { name: "high threshold", unit: "dB", min: -60, max: 0, step: 1, default: -26 },
+      { name: "ratio", min: 1, max: 10, step: 0.1, default: 1.5 },
+      { name: "attack", unit: "s", min: 0.001, max: 0.2, step: 0.001, default: 0.02 },
+      { name: "release", unit: "s", min: 0.01, max: 1, step: 0.01, default: 0.2 },
+      { name: "makeup", unit: "dB", min: 0, max: 12, step: 0.5, default: 0 },
+      { name: "knee", unit: "dB", min: 0, max: 24, step: 0.5, default: 6 },
     ],
   },
   {
     kind: "limit",
     category: "Dynamics",
     label: "Limiter",
-    description: "Brick-wall ceiling — catches peaks without audible pumping.",
+    description: "Holds the true peak at the ceiling. Use it last on the master.",
     params: [
-      { name: "ceiling", unit: "dB", min: -12, max: 0, step: 0.1, default: -0.3 },
+      { name: "ceiling", unit: "dBTP", min: -12, max: 0, step: 0.1, default: -1 },
       { name: "release", unit: "s", min: 0.01, max: 1, step: 0.01, default: 0.05 },
+    ],
+  },
+  {
+    kind: "clip",
+    category: "Dynamics",
+    label: "Clipper",
+    description: "Shaves the highest peaks before a limiter.",
+    params: [
+      { name: "ceiling", unit: "dB", min: -12, max: 0, step: 0.1, default: -1 },
+      { name: "softness", min: 0, max: 1, step: 0.01, default: 0.2 },
     ],
   },
   {
@@ -123,6 +193,28 @@ export const EFFECT_CATALOG: EffectDef[] = [
       { name: "sustain", min: -1, max: 2, step: 0.05, default: 0 },
       { name: "mix", min: 0, max: 1, step: 0.01, default: 1 },
     ],
+  },
+  // ── Stereo and level ───────────────────────────────────────────────────
+  {
+    kind: "width",
+    category: "Stereo",
+    label: "Stereo width",
+    description: "Narrows or widens the stereo image. 0 is mono, 1 leaves it unchanged.",
+    params: [{ name: "width", min: 0, max: 4, step: 0.05, default: 1 }],
+  },
+  {
+    kind: "mono_below",
+    category: "Stereo",
+    label: "Mono low end",
+    description: "Plays everything below the frequency in the centre.",
+    params: [{ name: "below", unit: "Hz", min: 20, max: 500, step: 5, default: 120 }],
+  },
+  {
+    kind: "gain",
+    category: "Level",
+    label: "Gain",
+    description: "Turns the level up or down.",
+    params: [{ name: "gain", unit: "dB", min: -24, max: 24, step: 0.1, default: 0 }],
   },
   // ── EQ ─────────────────────────────────────────────────────────────────
   {
@@ -334,6 +426,70 @@ export function effectLabel(kind: string): string {
   return effectDef(kind)?.label ?? kind;
 }
 
+/** Whether a stored effect has a number of settings its kind accepts: all
+ *  of them, or as few as an older version of the effect had. */
+export function fitsParamCount(def: EffectDef, count: number): boolean {
+  return count <= def.params.length && count >= (def.minParams ?? def.params.length);
+}
+
+/** The `.lace` call of an effect, as the DAW's backend writes it
+ *  (`EffectSpec::to_call` in `session.rs`): plain numbers in order, a named
+ *  argument for a setting with an `arg`, `fader(…db)` for a gain, and the
+ *  array form of a four-band `multiband`. Curves are not written here. */
+export function effectCall(effect: EffectSpec): string {
+  const def = effectDef(effect.kind);
+  const p = effect.params;
+  if (effect.kind === "gain" && p.length === 1) return `fader(${p[0]}db)`;
+  if (effect.kind === "multiband" && p.length === 12) {
+    return `multiband([${p.slice(0, 3).join(", ")}], threshold: [${p.slice(3, 7).join(", ")}], ratio: ${p[7]}, attack: ${p[8]}, release: ${p[9]}, makeup: ${p[10]}, knee: ${p[11]})`;
+  }
+  const args = p.map((value, i) => {
+    const param = def?.params[i];
+    if (!param?.arg) return String(value);
+    const text = param.texts?.[Math.round(value)];
+    return text != null ? `${param.arg}: "${text}"` : `${param.arg}: ${value}`;
+  });
+  return `${effect.kind}(${args.join(", ")})`;
+}
+
+/** An effect read back from a call that {@link effectCall} writes, or null
+ *  when the call is not one. Named arguments go to their settings, and a gap
+ *  before one gets the setting's default. */
+export function parseEffectCall(stage: string): EffectSpec | null {
+  const match = stage.trim().match(/^([A-Za-z_][A-Za-z0-9_]*)\s*\(([\s\S]*)\)$/);
+  if (!match) return null;
+  const numeric = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
+  const raw = match[2]!.trim();
+  if (match[1] === "fader") {
+    const db = raw.match(/^([+-]?(?:\d+(?:\.\d*)?|\.\d+))db$/);
+    return db ? { kind: "gain", params: [Number(db[1])] } : null;
+  }
+  const def = effectDef(match[1]!);
+  if (!def || match[1] === "multiband") return null;
+  const args = raw === "" ? [] : raw.split(",").map((arg) => arg.trim());
+  const params: number[] = [];
+  for (const arg of args) {
+    const named = arg.match(/^([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(.+)$/);
+    if (!named) {
+      if (!numeric.test(arg) || params.length >= def.params.length || def.params[params.length]?.arg) return null;
+      params.push(Number(arg));
+      continue;
+    }
+    const at = def.params.findIndex((param) => param.arg === named[1]);
+    if (at < 0) return null;
+    const param = def.params[at]!;
+    const text = named[2]!.match(/^"(.*)"$/);
+    const value = text ? param.texts?.indexOf(text[1]!) ?? -1 : numeric.test(named[2]!) ? Number(named[2]) : NaN;
+    if (!Number.isFinite(value) || value < 0 && text) return null;
+    while (params.length < at) {
+      const gap = def.params[params.length]!;
+      params.push(gap.engineDefault ?? gap.default);
+    }
+    params[at] = value;
+  }
+  return fitsParamCount(def, params.length) ? { kind: match[1]!, params } : null;
+}
+
 export function createDefaultEffect(kind: string): EffectSpec {
   const def = effectDef(kind);
   return { kind, params: def ? def.params.map((p) => p.default) : [], enabled: true };
@@ -486,7 +642,9 @@ export function effectsFromDrag(data: { getData: (type: string) => string } | nu
     if (!Array.isArray(parsed)) return null;
     const valid = parsed.filter((effect): effect is EffectSpec => {
       const def = effectDef((effect as EffectSpec)?.kind);
-      return !!def && Array.isArray(effect.params) && effect.params.length === def.params.length
+      // An effect saved before a setting was added has fewer numbers, which
+      // still play as they did.
+      return !!def && Array.isArray(effect.params) && fitsParamCount(def, effect.params.length)
         && effect.params.every((p: unknown) => typeof p === "number" && Number.isFinite(p));
     });
     return valid.length > 0 ? structuredClone(valid) : null;

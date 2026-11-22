@@ -523,6 +523,34 @@ pub fn frame_range_powers(audio: &Audio) -> (f64, Vec<[f64; 7]>) {
     ((n / 2) as f64 / audio.sample_rate as f64, out)
 }
 
+/// Per-frame power (channel mean) in each of `bands` (`(low_hz, high_hz)`),
+/// from the same frames as [`frame_range_powers`]. Returns
+/// `(hop_seconds, frames)`, each frame one value per band.
+pub fn frame_band_powers(audio: &Audio, bands: &[(f64, f64)]) -> (f64, Vec<Vec<f64>>) {
+    let n = (frame_length(audio.sample_rate as f64) / 8).max(1024);
+    let mut stft = Stft::new(n);
+    let df = audio.sample_rate as f64 / n as f64;
+    let weights: Vec<Vec<f64>> = (0..n / 2 + 1)
+        .map(|k| {
+            let (lo, hi) = ((k as f64 - 0.5) * df, (k as f64 + 0.5) * df);
+            bands.iter().map(|&(low, high)| (hi.min(high) - lo.max(low)).max(0.0) / df).collect()
+        })
+        .collect();
+    let starts = frame_starts(audio.frames(), n);
+    let mut out = Vec::with_capacity(starts.len());
+    for start in starts {
+        let mut powers = vec![0.0; bands.len()];
+        stft.frame(audio, start, |k, l, r, _| {
+            let p = (l + r) / 2.0;
+            for (slot, w) in powers.iter_mut().zip(&weights[k]) {
+                *slot += p * w;
+            }
+        });
+        out.push(powers);
+    }
+    ((n / 2) as f64 / audio.sample_rate as f64, out)
+}
+
 fn finite(v: f64) -> Option<f64> {
     v.is_finite().then_some(round2(v))
 }

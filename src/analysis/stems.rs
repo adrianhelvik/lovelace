@@ -16,7 +16,7 @@ use serde::Serialize;
 
 use super::level::LevelReport;
 use super::loudness::LoudnessMeter;
-use super::spectrum::{frame_range_powers, nearest_note, peaks_between, range_levels, round2, third_octave_bands, RangeLevel, Spectrum};
+use super::spectrum::{frame_band_powers, frame_range_powers, nearest_note, peaks_between, range_levels, round2, third_octave_bands, RangeLevel, Spectrum};
 use super::stereo::mono_fold;
 use super::{amplitude_db, finite2, power_db, Audio, DuckInput, Stem, RANGES};
 
@@ -32,6 +32,9 @@ pub struct StemSummary {
     pub ranges: Vec<RangeLevel>,
     pub spectral_centroid_hz: Option<f64>,
     pub crest_factor_db: Option<f64>,
+    /// True peak of the stem, as in [`super::level::LevelReport::true_peak_dbtp`].
+    pub true_peak_dbtp: Option<f64>,
+    pub sample_peak_dbfs: Option<f64>,
     pub side_to_mid_db: Option<f64>,
     pub correlation: Option<f64>,
     pub mono_loss_db: Option<f64>,
@@ -112,12 +115,54 @@ pub struct LowBand {
     pub owner: Option<String>,
 }
 
+/// Two bass stems that share a low band, and how much of the time they sound
+/// in it together.
+#[derive(Clone, Debug, Serialize)]
+pub struct LowOverlap {
+    pub center_hz: f64,
+    pub stem_a: String,
+    pub stem_b: String,
+    /// Of the moments either stem sounds in the band, the share in which
+    /// both do. See [`LOW_OVERLAP_RULE`].
+    pub together_pct: f64,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct LowEndReport {
     /// How the bass stems were picked.
     pub rule: &'static str,
     pub bass_stems: Vec<BassStem>,
     pub bands: Vec<LowBand>,
+    /// How `overlaps` is measured.
+    pub overlap_rule: &'static str,
+    /// Every pair of bass stems that each hold 30 % or more of a band.
+    pub overlaps: Vec<LowOverlap>,
+}
+
+/// A stem sounds in a band in a frame when its power there is within this
+/// many dB of its typical level in the band (its 90th percentile over the song).
+pub const LOW_ACTIVE_DB: f64 = 10.0;
+
+pub const LOW_OVERLAP_RULE: &str = "In frames of about 90 ms, a stem sounds in the band when its power there is within 10 dB of its own typical level in that band (its 90th percentile over the song). Together is the share of the frames where either sounds in which both do.";
+
+/// The third-octave bands from 20 to 200 Hz: `(centre, low, high)`.
+fn low_bands(nyquist: f64) -> Vec<(f64, f64, f64)> {
+    third_octave_bands(nyquist).into_iter().filter(|&(center, _, _)| center <= 200.0).collect()
+}
+
+/// Of the frames where `a` or `b` sounds in band `band`, the share where both do.
+fn together(a: &Measured, b: &Measured, band: usize) -> f64 {
+    let active = |m: &Measured| -> Vec<bool> {
+        let mut levels: Vec<f64> = m.low_frames.iter().map(|f| f[band]).collect();
+        levels.sort_by(f64::total_cmp);
+        let typical = levels.get(((levels.len().max(1) - 1) as f64 * 0.9).round() as usize).copied().unwrap_or(0.0);
+        let floor = typical * 10f64.powf(-LOW_ACTIVE_DB / 10.0);
+        m.low_frames.iter().map(|f| typical > 0.0 && f[band] >= floor).collect()
+    };
+    let (x, y) = (active(a), active(b));
+    let either = x.iter().zip(&y).filter(|(p, q)| **p || **q).count();
+    let both = x.iter().zip(&y).filter(|(p, q)| **p && **q).count();
+    if either == 0 { 0.0 } else { both as f64 / either as f64 }
 }
 
 /// The depth and recovery of one duck.
@@ -196,6 +241,8 @@ struct Measured {
     frames: Vec<[f64; 7]>,
     /// Time between two of `frames`.
     hop_s: f64,
+    /// Per frame, the power in each third octave up to 200 Hz.
+    low_frames: Vec<Vec<f64>>,
     summary: StemSummary,
     integrated: f64,
 }
@@ -203,11 +250,14 @@ struct Measured {
 fn measure_stem(name: &str, track_id: Option<u64>, audio: &Audio, mix_lufs: Option<f64>) -> Measured {
     let spectrum = Spectrum::of(audio);
     let (hop_s, frames) = frame_range_powers(audio);
+    let low: Vec<(f64, f64)> = low_bands(audio.sample_rate as f64 / 2.0).iter().map(|&(_, lo, hi)| (lo, hi)).collect();
+    let (_, low_frames) = frame_band_powers(audio, &low);
     let samples = if audio.channels > 2 { audio.to_stereo() } else { audio.samples.to_vec() };
     let channels = audio.channels.min(2);
     let mut meter = LoudnessMeter::new(channels, audio.sample_rate, true);
     meter.push(&samples);
     let integrated = meter.integrated();
+    let true_peak = super::loudness::true_peak_scan(&samples, channels).peak;
     let (mut peak, mut power, mut ll, mut rr, mut lr) = (0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64);
     for i in 0..audio.frames() {
         let (l, r) = audio.frame(i);
@@ -236,12 +286,14 @@ fn measure_stem(name: &str, track_id: Option<u64>, audio: &Audio, mix_lufs: Opti
         ranges: range_levels(&spectrum),
         spectral_centroid_hz: spectrum.centroid_hz().and_then(finite2),
         crest_factor_db: finite2(amplitude_db(peak) - rms),
+        true_peak_dbtp: finite2(amplitude_db(true_peak)),
+        sample_peak_dbfs: finite2(amplitude_db(peak)),
         side_to_mid_db: if stereo { whole.side_to_mid_db_floor().and_then(finite2) } else { None },
         correlation,
         mono_loss_db: if stereo { mono_fold(audio).mono_loss_db } else { None },
         level_1k_4k_dbfs: finite2(power_db(spectrum.band(1000.0, 4000.0).channel_mean())),
     };
-    Measured { spectrum, frames, hop_s, summary, integrated }
+    Measured { spectrum, frames, hop_s, low_frames, summary, integrated }
 }
 
 /// The value at `fraction` (0 to 1) of sorted `values`, read between
@@ -339,9 +391,8 @@ fn low_end(stems: &[(String, &Measured)]) -> LowEndReport {
     let total: f64 = below.iter().sum();
     let bass: Vec<usize> = (0..stems.len()).filter(|&i| total > 0.0 && below[i] / total >= 0.10).collect();
     let nyquist = stems.first().map_or(22_050.0, |(_, m)| m.spectrum.nyquist());
-    let bands = third_octave_bands(nyquist)
+    let bands: Vec<LowBand> = low_bands(nyquist)
         .into_iter()
-        .filter(|&(center, _, _)| center <= 200.0)
         .map(|(center, low, high)| {
             let powers: Vec<f64> = bass.iter().map(|&i| stems[i].1.spectrum.band(low, high).channel_mean()).collect();
             let sum: f64 = powers.iter().sum();
@@ -354,7 +405,28 @@ fn low_end(stems: &[(String, &Measured)]) -> LowEndReport {
             LowBand { center_hz: center, low_hz: round2(low), high_hz: round2(high), shares, owner }
         })
         .collect();
+    let mut overlaps = Vec::new();
+    for (index, band) in bands.iter().enumerate() {
+        for (i, a) in band.shares.iter().enumerate() {
+            for b in &band.shares[i + 1..] {
+                if a.share_pct < 30.0 || b.share_pct < 30.0 {
+                    continue;
+                }
+                let find = |name: &str| stems.iter().find(|(n, _)| n == name).map(|(_, m)| *m);
+                if let (Some(ma), Some(mb)) = (find(&a.stem), find(&b.stem)) {
+                    overlaps.push(LowOverlap {
+                        center_hz: band.center_hz,
+                        stem_a: a.stem.clone(),
+                        stem_b: b.stem.clone(),
+                        together_pct: round2(100.0 * together(ma, mb, index)),
+                    });
+                }
+            }
+        }
+    }
     LowEndReport {
+        overlap_rule: LOW_OVERLAP_RULE,
+        overlaps,
         rule: LOW_END_RULE,
         bass_stems: bass
             .iter()
@@ -673,8 +745,84 @@ mod tests {
         // Two unrelated stems of equal level: each is 3 dB under the mix.
         for s in &report.stems {
             assert!((s.relative_to_mix_lu.unwrap() + 3.01).abs() < 0.15, "{s:?}");
+            assert!(s.true_peak_dbtp.unwrap() >= s.sample_peak_dbfs.unwrap());
             assert!((s.correlation.unwrap() - 1.0).abs() < 1e-6);
             assert!(s.mono_loss_db.unwrap().abs() < 0.01);
         }
+    }
+}
+
+#[cfg(test)]
+mod peak_tests {
+    use super::*;
+    use crate::analysis::level::level_report;
+    use crate::analysis::signals::stereo_sine;
+
+    #[test]
+    fn each_stem_reads_its_own_peaks() {
+        let loud = stereo_sine(997.0, -3.0, 2.0, 48_000);
+        let quiet = stereo_sine(997.0, -20.0, 2.0, 48_000);
+        let mix: Vec<f32> = loud.iter().zip(&quiet).map(|(a, b)| a + b).collect();
+        let stems = [
+            Stem { name: "loud", track_id: Some(1), audio: Audio::new(&loud, 2, 48_000) },
+            Stem { name: "quiet", track_id: Some(2), audio: Audio::new(&quiet, 2, 48_000) },
+        ];
+        let mix_audio = Audio::new(&mix, 2, 48_000);
+        let report = stem_report(&mix_audio, &level_report(&mix_audio), &stems, &[]);
+        assert!((report.stems[0].sample_peak_dbfs.unwrap() + 3.0).abs() < 0.01);
+        assert!((report.stems[1].true_peak_dbtp.unwrap() + 20.0).abs() < 0.2);
+        assert_eq!(report.stems[1].track_id, Some(2));
+    }
+}
+
+#[cfg(test)]
+mod low_overlap_tests {
+    use super::*;
+    use crate::analysis::level::level_report;
+    use crate::analysis::signals::{interleave, sine};
+
+    const RATE: u32 = 44_100;
+
+    /// Two 80 Hz parts that play in turns (each 250 ms on, 250 ms off, the
+    /// second offset by 250 ms), or both all the time.
+    fn pair(alternate: bool) -> (Vec<f32>, Vec<f32>) {
+        let frames = RATE as usize * 8;
+        let mut a = sine(80.0, 0.4, 0.0, frames, RATE);
+        let mut b = sine(82.0, 0.35, 0.0, frames, RATE);
+        if alternate {
+            let half = RATE as usize / 4;
+            for i in 0..frames {
+                let on_a = (i / half) % 2 == 0;
+                // A 5 ms fade at each edge keeps the switch from clicking.
+                let edge = (i % half).min(half - 1 - i % half) as f32 / (RATE as f32 * 0.005);
+                let g = edge.min(1.0);
+                if on_a { a[i] *= g; b[i] = 0.0 } else { b[i] *= g; a[i] = 0.0 }
+            }
+        }
+        (interleave(&a, &a), interleave(&b, &b))
+    }
+
+    fn overlap(alternate: bool) -> LowOverlap {
+        let (a, b) = pair(alternate);
+        let mix: Vec<f32> = a.iter().zip(&b).map(|(x, y)| x + y).collect();
+        let stems = [
+            Stem { name: "Kick", track_id: Some(1), audio: Audio::new(&a, 2, RATE) },
+            Stem { name: "Bass", track_id: Some(2), audio: Audio::new(&b, 2, RATE) },
+        ];
+        let m = Audio::new(&mix, 2, RATE);
+        let report = stem_report(&m, &level_report(&m), &stems, &[]);
+        report.low_end.overlaps.iter().find(|o| o.center_hz == 80.0).cloned().expect("the two share 80 Hz")
+    }
+
+    #[test]
+    fn parts_that_take_turns_rarely_sound_together() {
+        let o = overlap(true);
+        assert!(o.together_pct < 30.0, "{o:?}");
+    }
+
+    #[test]
+    fn parts_that_play_at_once_sound_together_all_the_time() {
+        let o = overlap(false);
+        assert!(o.together_pct > 95.0, "{o:?}");
     }
 }

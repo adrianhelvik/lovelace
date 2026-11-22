@@ -21,6 +21,15 @@ export interface Finding {
   advice: string;
   sources: string[];
   cannot_judge: string;
+  /** The stems the finding is about, with their track ids. Empty for a
+   *  finding about the whole mix. Absent in a report written before the
+   *  field existed. */
+  stems?: FindingStem[];
+}
+
+export interface FindingStem {
+  name: string;
+  track_id?: number | string | null;
 }
 
 export interface LevelReport {
@@ -57,6 +66,9 @@ export interface Resonance {
 export interface RangeDeviation {
   name: string;
   deviation_db: number | null;
+  /** True when the range has bands inside the target's span, so it is judged. */
+  judged?: boolean;
+  /** Always false for a range that is not judged. */
   outside_tolerance: boolean;
 }
 
@@ -69,6 +81,10 @@ export interface ToneReport {
     tilt_tolerance_db_per_octave: number;
     range_tolerance_db: number;
     tilt_deviation_db_per_octave: number | null;
+    /** The band centres the target is fitted over and judged in. */
+    span_low_hz?: number;
+    span_high_hz?: number;
+    tilt_in_span_db_per_octave?: number | null;
     ranges: RangeDeviation[];
     note: string;
   };
@@ -110,7 +126,9 @@ export interface OverTimeReport {
 export interface GainReductionSummary {
   name: string;
   stage: "master" | "bus" | "track";
-  processor: "compressor" | "limiter";
+  processor: "compressor" | "limiter" | "multiband" | "clipper";
+  /** The track the processor sits on, for a track stage. */
+  track_id?: number | string | null;
   max_db: number;
   p95_db: number;
   median_active_db: number | null;
@@ -125,6 +143,8 @@ export interface StemSummary {
   relative_to_mix_lu: number | null;
   ranges: RangeLevel[];
   crest_factor_db: number | null;
+  true_peak_dbtp: number | null;
+  sample_peak_dbfs: number | null;
 }
 
 export interface MaskingCandidate {
@@ -344,27 +364,6 @@ export function measuredRows(measured: Record<string, number>): MeasuredRow[] {
   return Object.entries(measured).map(([key, value]) => measuredRow(key, value));
 }
 
-const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-
-/** The stems a finding's sentence mentions, in the order they appear. A
- *  longer stem name wins over a shorter one inside it, so "Bass 2" is not
- *  also read as "Bass". */
-export function stemsInFinding(finding: Finding, stems: readonly StemSummary[]): StemSummary[] {
-  let text = finding.finding;
-  const found: { stem: StemSummary; at: number }[] = [];
-  const longestFirst = [...stems].filter((s) => s.name.trim() !== "").sort((a, b) => b.name.length - a.name.length);
-  for (const stem of longestFirst) {
-    const pattern = new RegExp(`(^|[^\\p{L}\\p{N}])${escapeRegExp(stem.name)}(?![\\p{L}\\p{N}])`, "u");
-    const match = pattern.exec(text);
-    if (!match) continue;
-    const at = match.index + match[1].length;
-    found.push({ stem, at });
-    // Blank out every mention so a shorter name cannot match inside it.
-    text = text.replace(new RegExp(escapeRegExp(stem.name), "gu"), (m) => " ".repeat(m.length));
-  }
-  return found.sort((a, b) => a.at - b.at).map((f) => f.stem);
-}
-
 export interface TrackRef {
   id: number;
   name: string;
@@ -373,7 +372,7 @@ export interface TrackRef {
 
 /** The track a stem was rendered from: by its track id, or else by the
  *  track's display name. Null when no track matches. */
-export function trackForStem(stem: StemSummary, tracks: readonly TrackRef[]): number | null {
+export function trackForStem(stem: Pick<StemSummary, "name" | "track_id">, tracks: readonly TrackRef[]): number | null {
   if (stem.track_id != null) {
     const byId = tracks.find((t) => String(t.id) === String(stem.track_id));
     if (byId) return byId.id;
@@ -390,10 +389,10 @@ export interface FindingTrack {
   trackId: number;
 }
 
-/** The tracks a finding concerns, for its "Show track" buttons. */
-export function findingTracks(finding: Finding, report: Report, tracks: readonly TrackRef[]): FindingTrack[] {
-  const stems = report.stems?.stems ?? [];
-  return stemsInFinding(finding, stems).flatMap((stem) => {
+/** The tracks a finding concerns, for its "Show track" buttons: the stems
+ *  the report lists for it, matched to the song's tracks. */
+export function findingTracks(finding: Finding, tracks: readonly TrackRef[]): FindingTrack[] {
+  return (finding.stems ?? []).flatMap((stem) => {
     const trackId = trackForStem(stem, tracks);
     return trackId == null ? [] : [{ name: stem.name, trackId }];
   });
@@ -512,6 +511,8 @@ export interface StemRow {
   name: string;
   trackId: number | null;
   loudness: string;
+  /** The stem's true peak, taken before the master chain. */
+  truePeak: string;
   /** The named range where the stem has the most level. */
   strongest: string | null;
 }
@@ -530,6 +531,7 @@ export function stemRows(stems: StemReport, tracks: readonly TrackRef[]): StemRo
     name: stem.name,
     trackId: trackForStem(stem, tracks),
     loudness: formatLufs(stem.integrated_lufs),
+    truePeak: formatDbtp(stem.true_peak_dbtp),
     strongest: strongestRange(stem),
   }));
 }
@@ -596,12 +598,18 @@ export function loudnessChart(report: Report, targetLufs: number | null, width: 
 // --- Gain reduction ------------------------------------------------------------------------
 
 const STAGES: Record<GainReductionSummary["stage"], string> = { master: "master", bus: "a bus", track: "a track" };
+const PROCESSORS: Record<GainReductionSummary["processor"], string> = {
+  compressor: "compressor",
+  limiter: "limiter",
+  multiband: "multiband compressor",
+  clipper: "clipper",
+};
 
 export function gainReductionRow(gr: GainReductionSummary): LabelledValue {
   return {
     label: gr.name,
     value: `up to ${formatDbValue(gr.max_db)}, 95% of the time ${formatDbValue(gr.p95_db)} or less`,
-    hint: `A ${gr.processor} on ${STAGES[gr.stage]}. It reduces the level by more than 0.5 dB ${formatDecimal(gr.active_pct, 0)}% of the time.`,
+    hint: `A ${PROCESSORS[gr.processor]} on ${STAGES[gr.stage]}. It reduces the level by more than 0.5 dB ${formatDecimal(gr.active_pct, 0)}% of the time.`,
   };
 }
 

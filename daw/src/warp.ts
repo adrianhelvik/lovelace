@@ -27,7 +27,7 @@
 //! expression text, and they round-trip their own output so repeated edits stay
 //! clean rather than nesting forever.
 
-import { effectDef } from "./effects";
+import { effectDef, fitsParamCount } from "./effects";
 import { defaultVocalEdit, formatVocalArgs, parseVocalArgs, type VocalEdit } from "./vocal";
 
 /** All edits on a sample instrument. `null`/`0`/`false` mean "not applied". */
@@ -700,6 +700,7 @@ function keepsTimeAfterArrow(stage: string): "keep" | "reverse" | null {
   if (!call) return null;
   const [name, argText] = call;
   const count = bareCode(argText) === "" ? 0 : splitTopArgs(argText).length;
-  const wanted = name === "adsr" ? 4 : name === "ar" ? 2 : effectDef(name)?.params.length;
-  return wanted !== undefined && count === wanted ? "keep" : null;
+  if (name === "adsr" || name === "ar") return count === (name === "adsr" ? 4 : 2) ? "keep" : null;
+  const def = effectDef(name);
+  return def && fitsParamCount(def, count) ? "keep" : null;
 }

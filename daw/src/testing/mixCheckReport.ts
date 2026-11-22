@@ -43,6 +43,7 @@ export function mixCheckReport(patch: Partial<Report> = {}): Report {
         advice: "Senior ducks the bass about 2 to 3 dB per kick hit.",
         sources: ["Mike Senior, Sound on Sound: Mixing bass"],
         cannot_judge: "Whether the pump grooves with the tempo.",
+        stems: [{ name: "Bass", track_id: null }, { name: "Kick", track_id: 1 }],
       }),
       finding({
         id: "loudness-range",
@@ -117,11 +118,11 @@ export function mixCheckReport(patch: Partial<Report> = {}): Report {
     stems: {
       stems: [
         {
-          name: "Kick", track_id: 1, integrated_lufs: -14.2, relative_to_mix_lu: -4.6, crest_factor_db: 14,
+          name: "Kick", track_id: 1, integrated_lufs: -14.2, relative_to_mix_lu: -4.6, crest_factor_db: 14, true_peak_dbtp: -6.2, sample_peak_dbfs: -6.5,
           ranges: [{ name: "bass", low_hz: 60, high_hz: 250, level_dbfs: -18, relative_db: -3 }, { name: "mids", low_hz: 500, high_hz: 2000, level_dbfs: -30, relative_db: -15 }],
         },
         {
-          name: "Bass", track_id: null, integrated_lufs: -15.8, relative_to_mix_lu: -6.2, crest_factor_db: 9,
+          name: "Bass", track_id: null, integrated_lufs: -15.8, relative_to_mix_lu: -6.2, crest_factor_db: 9, true_peak_dbtp: -9.8, sample_peak_dbfs: -10,
           ranges: [{ name: "sub", low_hz: 20, high_hz: 60, level_dbfs: -17, relative_db: -2 }, { name: "bass", low_hz: 60, high_hz: 250, level_dbfs: -19, relative_db: -4 }],
         },
       ],

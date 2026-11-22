@@ -11,7 +11,7 @@ const LOG_POSITION_STEP = 0.001;
  * a frequency gets the same width. The number field always shows the value in
  * real units. A log scale needs `min > 0`, otherwise the slider stays linear.
  */
-export default function ParameterControl(props: { label: string; value: number; min: number; max: number; step: number; unit?: string; scale?: "linear" | "log"; onInput: (value: number) => void; onReset?: () => void }): JSX.Element {
+export default function ParameterControl(props: { label: string; value: number; min: number; max: number; step: number; unit?: string; scale?: "linear" | "log"; choices?: readonly { value: number; label: string }[]; onInput: (value: number) => void; onReset?: () => void }): JSX.Element {
   const [editing, setEditing] = createSignal(false);
   const [draft, setDraft] = createSignal(String(props.value));
   const clamp = (value: number) => Math.min(props.max, Math.max(props.min, value));
@@ -38,6 +38,16 @@ export default function ParameterControl(props: { label: string; value: number; 
     setEditing(false);
   };
   createEffect(() => { const value = props.value; if (!editing()) setDraft(String(value)); });
+  const choices = props.choices;
+  if (choices && choices.length > 0) {
+    return <div class="grid grid-cols-[5rem_minmax(5rem,1fr)_5.5rem] items-center gap-2 font-mono text-[10px] text-(--color-text-muted)">
+      <span class="truncate" title={props.label}>{props.label}</span>
+      <select aria-label={props.label} class="col-span-2 rounded border border-(--color-border) bg-(--color-bg) px-1.5 py-1 text-(--color-text)"
+        value={String(props.value)} onChange={(e) => props.onInput(Number(e.currentTarget.value))}>
+        {choices.map((c) => <option value={String(c.value)}>{c.label}</option>)}
+      </select>
+    </div>;
+  }
   return <div class="grid grid-cols-[5rem_minmax(5rem,1fr)_5.5rem] items-center gap-2 font-mono text-[10px] text-(--color-text-muted)">
     <span class="truncate" title={props.label}>{props.label}</span>
     <input aria-label={`${props.label} slider`} class="h-1 w-full accent-(--color-accent)" type="range"

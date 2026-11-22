@@ -96,6 +96,52 @@ pub struct RenderedStem {
 pub struct Rendered {
     pub mix: Vec<f32>,
     pub stems: Vec<RenderedStem>,
+    /// Every compressor, limiter, multiband and clipper in the master chain,
+    /// the buses and the tracks, as the report reads them.
+    pub gain_reduction: Vec<lovelace::analysis::GainReductionSeries>,
+}
+
+/// The id of the track a phrase-lane bus carries the effects of. The emitter
+/// names that bus `phrase_lane_<id>`.
+fn lane_track(bus: &str) -> Option<u32> {
+    bus.strip_prefix("phrase_lane_")?.parse().ok()
+}
+
+/// The report's gain-reduction series from the meters of one render, with a
+/// track's own effects labelled by the track's name. A track's effects sit
+/// in its stem engine, or in its phrase-lane bus in the mix program.
+fn gain_series(session: &Session, render: &mixdown::MixRender) -> Vec<lovelace::analysis::GainReductionSeries> {
+    use lovelace::analysis::gain::{from_owned, Owner};
+    use lovelace::analysis::GainStage;
+    use lovelace::audio::meter::ChainPlace;
+    let track = |id: u32| Owner {
+        stage: GainStage::Track,
+        name: session.tracks.iter().find(|t| t.id == id).map_or(format!("Track {id}"), |t| t.name.clone()),
+        track_id: Some(id as u64),
+    };
+    let owner = |source: mixdown::GainSource, place: &ChainPlace| -> Option<Owner> {
+        match (source, place) {
+            (mixdown::GainSource::Mix, ChainPlace::Master) => Some(Owner { stage: GainStage::Master, name: "Master".into(), track_id: None }),
+            (_, ChainPlace::Bus(name)) => Some(match lane_track(name) {
+                Some(id) => track(id),
+                None => Owner { stage: GainStage::Bus, name: name.clone(), track_id: None },
+            }),
+            (mixdown::GainSource::Track(id), ChainPlace::Track(_)) => Some(track(id)),
+            _ => None,
+        }
+    };
+    from_owned(
+        render
+            .gain
+            .iter()
+            .flat_map(|(source, series)| {
+                series.iter().filter_map(move |s| {
+                    // A track's stem chain is chain 0, its phrase-lane bus chain 1.
+                    let chain = usize::from(matches!(s.place, ChainPlace::Bus(_)));
+                    owner(*source, &s.place).map(|o| (o, chain, s))
+                })
+            }),
+    )
 }
 
 /// Display names, made unique by adding the track id to a repeated name.
@@ -115,9 +161,10 @@ fn stem_names(session: &Session, ids: &[u32]) -> HashMap<u32, String> {
 }
 
 pub fn render(session: &Session, base: &std::path::Path, stems: bool) -> Result<Rendered, String> {
-    let render = mixdown::render_mix_keeping_tracks(session, base, None, stems)?;
+    let render = mixdown::render_mix_keeping_tracks(session, base, None, stems, true)?;
+    let gain_reduction = gain_series(session, &render);
     if !stems {
-        return Ok(Rendered { mix: render.mix, stems: Vec::new() });
+        return Ok(Rendered { mix: render.mix, stems: Vec::new(), gain_reduction });
     }
     let ids: Vec<u32> = render.plan.inputs.iter().map(|(id, _)| *id).collect();
     let triggers = duck_triggers(session);
@@ -164,7 +211,7 @@ pub fn render(session: &Session, base: &std::path::Path, stems: bool) -> Result<
         };
         out.push(stem);
     }
-    Ok(Rendered { mix: render.mix, stems: out })
+    Ok(Rendered { mix: render.mix, stems: out, gain_reduction })
 }
 
 /// The start of every bar from the session's tempo map, up to `duration_s`.
@@ -237,6 +284,7 @@ pub fn analyze(session: &Session, base: &std::path::Path, request: &Request) -> 
             }
         }
     }
+    input.gain_reduction = rendered.gain_reduction.clone();
     input.reference = reference.as_ref().map(|r| Audio::new(&r.buffer, r.channels.max(1) as usize, r.sample_rate));
     let options = Options {
         profile,
@@ -343,5 +391,45 @@ mod tests {
         assert_eq!(stems.ducking.len(), 1);
         assert_eq!(report.over_time.grid, "bars");
         assert!(report.over_time.windows.len() >= 2, "{} bars", report.over_time.windows.len());
+    }
+
+    #[test]
+    fn a_hard_working_master_limiter_reads_the_reduction_it_applies() {
+        // A held sine through a master limiter with its ceiling 12 dB under
+        // the song's peak. What the limiter did is read from the audio: the
+        // RMS level of the held tone with and without it.
+        let mut s = session(vec![track(1, "sine(@pitch)", serde_json::json!([{ "pitch": 57, "start_beats": 0.0, "length_beats": 8.0, "velocity": 0.8 }]))]);
+        s.tracks[0].name = "Tone".into();
+        s.tracks[0].clips[0].length_bars = 2.0;
+        let base = crate::plugins::plugins_dir();
+        let open = mixdown::render_mix(&s, &base, None).unwrap();
+        let ceiling = 20.0 * (peak(&open) as f64).log10() - 12.0;
+        s.master_effects = vec![serde_json::from_value(serde_json::json!({ "kind": "limit", "params": [ceiling, 0.05] })).unwrap()];
+        crate::apply_plugin_imports(&mut s);
+        let limited = mixdown::render_mix(&s, &base, None).unwrap();
+        let held_rms = |v: &[f32]| {
+            let held = &v[v.len() / 4..v.len() / 2];
+            (held.iter().map(|x| (*x as f64).powi(2)).sum::<f64>() / held.len() as f64).sqrt()
+        };
+        let drop_db = 20.0 * (held_rms(&open) / held_rms(&limited)).log10();
+        assert!(drop_db > 6.0, "the limiter works hard: {drop_db:.1} dB");
+
+        let report = analyze(&s, &base, &Request::default()).unwrap();
+        let limiter = report.gain_reduction.iter().find(|g| g.name == "Master limiter").expect("the limiter is read");
+        let read = limiter.median_active_db.expect("the limiter works");
+        assert!((read - drop_db).abs() < 0.5, "the report reads {read:.2} dB, the level dropped {drop_db:.2} dB: {limiter:?}");
+        assert!(report.findings.iter().any(|f| f.id == "limiter-gain-reduction"), "{:?}", report.findings);
+    }
+
+    #[test]
+    fn a_tracks_own_compressor_is_read_and_labelled_by_the_track() {
+        let mut s = session(vec![track(1, "saw(@pitch)", serde_json::json!([{ "pitch": 57, "start_beats": 0.0, "length_beats": 4.0, "velocity": 0.8 }]))]);
+        s.tracks[0].name = "Lead".into();
+        s.tracks[0].effects = vec![serde_json::from_value(serde_json::json!({ "kind": "compress", "params": [-40.0, 4.0, 0.01, 0.1] })).unwrap()];
+        crate::apply_plugin_imports(&mut s);
+        let report = analyze(&s, &crate::plugins::plugins_dir(), &Request::default()).unwrap();
+        let comp = report.gain_reduction.iter().find(|g| g.name == "Lead: compressor").expect("the track compressor is read");
+        assert_eq!(comp.track_id, Some(1));
+        assert!(comp.max_db > 3.0, "{comp:?}");
     }
 }

@@ -32,6 +32,7 @@
 
 pub mod cli;
 pub mod findings;
+pub mod gain;
 pub mod level;
 pub mod loudness;
 pub mod profiles;
@@ -195,7 +196,7 @@ pub struct SectionSpan {
 }
 
 /// Where a gain-reduction series was read.
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
 pub enum GainStage {
     /// The master chain.
@@ -207,11 +208,15 @@ pub enum GainStage {
 }
 
 /// What kind of processor made a gain-reduction series.
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
 pub enum GainProcessor {
     Compressor,
     Limiter,
+    /// A multiband compressor, measured as one processor (its largest band).
+    Multiband,
+    /// A clipper, which shaves peaks instead of turning the level down.
+    Clipper,
 }
 
 /// The gain reduction of one compressor or limiter over time, as a caller
@@ -222,6 +227,9 @@ pub struct GainReductionSeries {
     pub name: String,
     pub stage: GainStage,
     pub processor: GainProcessor,
+    /// The track the processor sits on, for a track stage, as the caller's id.
+    #[serde(default)]
+    pub track_id: Option<u64>,
     /// Time between two values, in milliseconds.
     pub hop_ms: f64,
     /// Gain reduction in dB, one value per hop from the start of the song.

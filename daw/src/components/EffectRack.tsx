@@ -354,6 +354,7 @@ export default function EffectRack(props: Props): JSX.Element {
                                   step={pdef()?.step ?? 0.01}
                                   unit={pdef()?.unit}
                                   scale={effectParamScale(pdef())}
+                                  choices={pdef()?.choices}
                                   onInput={(next) => setParam(idx, pIdx, next)}
                                   onReset={() => {
                                     const p = pdef();
