@@ -2079,6 +2079,7 @@ dependencies = [
  "cpal",
  "crossbeam-channel",
  "flacenc",
+ "libc",
  "lovelace",
  "lovelace-vocal",
  "midir",
