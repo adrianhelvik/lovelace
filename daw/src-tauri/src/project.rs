@@ -441,9 +441,13 @@ pub fn default_session() -> Session {
     ];
 
     // Kick: drive 0.5 gives a short, punchy hit. Its body sits at about
-    // 52 Hz, close to A♭1, a note of the key.
+    // 52 Hz, close to A♭1, a note of the key. The click at the start of each
+    // hit stands about 3 dB above the body. A clipper takes that off, which
+    // costs 0.1 dB of loudness and lets the kick sit 3 dB higher in the mix
+    // for the same peak. The kick is the loudest part of the song.
     let mut kick = base_track(1, "Kick", "kick(0.5)");
-    kick.volume = 0.9;
+    kick.effects = vec![fx("clip", &[-13.0, 0.3])];
+    kick.volume = 1.3;
     kick.color = Some("#e8563f".into());
     kick.clips = vec![clip(10, 2.0, 14.0, true, kick_notes)];
 
@@ -451,10 +455,13 @@ pub fn default_session() -> Session {
     // offbeat note is a short pluck. A harder note opens the filter further.
     // On the track, a high-pass leaves the lowest octave to the sub, and a
     // little drive adds harmonics that keep the bass audible on small
-    // speakers.
+    // speakers. Each pluck starts with a spike of a few milliseconds that
+    // stands far above the note. The clipper takes 6 dB off those spikes
+    // for under 1 dB of loudness, so the bass does not set the peaks of the
+    // mix.
     let mut bass = base_track(2, "Bass", "saw(@pitch) -> lpf(300 + @velocity*900, 0.45) -> adsr(0.002, 0.22, 0.25, 0.06)");
-    bass.effects = vec![fx("hpf", &[70.0, 0.1]), fx("drive", &[0.25])];
-    bass.volume = 0.72;
+    bass.effects = vec![fx("hpf", &[70.0, 0.1]), fx("drive", &[0.25]), fx("clip", &[-9.0, 0.3])];
+    bass.volume = 0.82;
     bass.color = Some("#d99a3a".into());
     bass.clips = vec![clip(20, 4.0, 12.0, true, bass_notes)];
 
@@ -462,32 +469,42 @@ pub fn default_session() -> Session {
     // sine carries a lot of energy, so its fader sits low. The kick ducks it
     // (see `ducks` below), so the kick and the sub never peak together.
     let mut sub = base_track(8, "Sub", "sine(@pitch) -> adsr(0.01, 0.1, 1.0, 0.08)");
-    sub.volume = 0.14;
+    sub.volume = 0.17;
     sub.color = Some("#8a5a2a".into());
     sub.clips = vec![clip(80, 4.0, 12.0, true, sub_notes)];
 
     // Pad: a spread supersaw. Its detuned voices sit at different places
     // between left and right, which makes the pad wide. The slow attack
     // swells into each chord, and the long release lets one chord melt into
-    // the next. On the track, a high-pass leaves the low end to the bass, a
-    // low-pass keeps the saws warm, a chorus adds movement and a reverb of
-    // about 2 s gives the pad space. The kick ducks the whole track, reverb
-    // included, so the pad pumps in time.
+    // the next. On the track, a high-pass leaves the low end to the kick and
+    // the bass, a wide 3 dB dip at 350 Hz keeps the chords from crowding
+    // the low mids, a low-pass keeps the saws warm, a chorus adds movement
+    // and a reverb of about 2 s gives the pad space. At the end of the
+    // chain the pad is made 30 % wider, since it is the part that fills the
+    // sides while the kick, the bass and the sub hold the centre. The kick
+    // ducks the whole track, reverb included, so the pad pumps in time.
     //
     // Over the first four bars the low-pass opens from 600 Hz to 2 kHz and
-    // the fader rises from 0.5 to 0.75. The intro starts dark and quiet and
-    // grows into the drop.
+    // the fader rises from 0.55 to 0.825. The intro starts dark and quiet
+    // and grows into the drop.
     let mut pad = base_track(3, "Pad", "supersaw(@pitch, 7, 18, 0.8) -> adsr(0.45, 0.8, 0.85, 1.4)");
     let mut pad_filter = fx("lpf", &[2000.0, 0.2]);
     pad_filter.param_automation.insert(0, vec![
         AutoPoint { beat: 0.0, value: 600.0, curve: Default::default() },
         AutoPoint { beat: 16.0, value: 2000.0, curve: Default::default() },
     ]);
-    pad.effects = vec![fx("hpf", &[180.0, 0.1]), pad_filter, fx("chorus", &[0.6, 3.0, 0.3]), fx("reverb", &[0.62, 0.45, 0.3])];
-    pad.volume = 0.75;
+    pad.effects = vec![
+        fx("hpf", &[210.0, 0.1]),
+        fx("eq_peak", &[350.0, -3.0, 0.8]),
+        pad_filter,
+        fx("chorus", &[0.6, 3.0, 0.3]),
+        fx("reverb", &[0.62, 0.45, 0.3]),
+        fx("width", &[1.3]),
+    ];
+    pad.volume = 0.825;
     pad.automation.insert("volume".into(), vec![
-        AutoPoint { beat: 0.0, value: 0.5, curve: Default::default() },
-        AutoPoint { beat: 16.0, value: 0.75, curve: Default::default() },
+        AutoPoint { beat: 0.0, value: 0.55, curve: Default::default() },
+        AutoPoint { beat: 16.0, value: 0.825, curve: Default::default() },
     ]);
     pad.color = Some("#6a8cc7".into());
     pad.clips = vec![clip(30, 0.0, 16.0, true, pad_notes)];
@@ -495,19 +512,25 @@ pub fn default_session() -> Session {
     // Lead: a saw with a medium envelope. A harder note opens the filter
     // further, so the accents are brighter. A light chorus widens it, and a
     // dotted-eighth delay and a short reverb carry it between the notes.
-    let mut lead = base_track(4, "Lead", "saw(@pitch) -> lpf(2000 + @velocity*4000, 0.3) -> adsr(0.01, 0.35, 0.7, 0.25)");
+    let mut lead = base_track(4, "Lead", "saw(@pitch) -> lpf(2400 + @velocity*4200, 0.3) -> adsr(0.01, 0.35, 0.7, 0.25)");
     lead.effects = vec![fx("chorus", &[0.5, 2.5, 0.25]), fx("delay", &[beats(0.75), 0.3, 0.22]), fx("reverb", &[0.5, 0.4, 0.25])];
-    lead.volume = 0.95;
+    lead.volume = 0.85;
     lead.pan = -0.1;
     lead.color = Some("#c77dbb".into());
     lead.clips = vec![clip(40, 8.0, 8.0, false, lead_notes)];
 
     // Arp: a short square pluck whose filter closes as the note decays. A
-    // high-pass keeps it out of the pad's body, and a dotted-sixteenth delay
+    // high-pass keeps it out of the pad's body, a clipper takes 3 dB off
+    // the spike at the start of each pluck, and a dotted-sixteenth delay
     // fills the gaps between the notes.
     let mut arp = base_track(5, "Arp", "square(@pitch) -> lpf_env(1200, 4500, 0.3) -> adsr(0.002, 0.2, 0.0, 0.1)");
-    arp.effects = vec![fx("hpf", &[400.0, 0.1]), fx("delay", &[beats(0.375), 0.3, 0.22]), fx("reverb", &[0.5, 0.4, 0.3])];
-    arp.volume = 1.4;
+    arp.effects = vec![
+        fx("hpf", &[400.0, 0.1]),
+        fx("clip", &[-12.0, 0.3]),
+        fx("delay", &[beats(0.375), 0.3, 0.22]),
+        fx("reverb", &[0.5, 0.4, 0.3]),
+    ];
+    arp.volume = 1.45;
     arp.pan = 0.3;
     arp.color = Some("#5fb98e".into());
     arp.clips = vec![clip(50, 0.0, 16.0, true, arp_notes)];
@@ -517,17 +540,18 @@ pub fn default_session() -> Session {
     // makes peaks between the samples.
     let mut hats = base_track(6, "Hats", "hat(0.08)");
     hats.effects = vec![fx("lpf", &[14000.0, 0.1])];
-    hats.volume = 1.45;
+    hats.volume = 1.9;
     hats.pan = -0.25;
     hats.swing = Some(0.12);
     hats.color = Some("#9aa0a6".into());
     hats.clips = vec![clip(60, 2.0, 14.0, true, hat_notes)];
 
     // The kick ducks the pad and the sub, the way a sidechain compressor
-    // does on a house record. The pad dips by 8 dB and comes back within the
-    // beat, so it pumps. The sub dips by 12 dB and comes back faster, so the
-    // kick has the low end to itself at each hit. These are the ducks the
-    // track menu creates, between two tracks with no bus.
+    // does on a house record. Both dip by about 6 dB at each hit, the depth
+    // at which a duck is heard as pumping. The pad comes back within the
+    // beat. The sub comes back faster, so the kick has the low end to
+    // itself at each hit and the sub fills the gap after it. These are the
+    // ducks the track menu creates, between two tracks with no bus.
     let duck = |target: u32, amount_db: f64, attack_ms: f64, release_ms: f64| Duck {
         trigger: "t_1".into(),
         target: format!("t_{target}"),
@@ -549,12 +573,13 @@ pub fn default_session() -> Session {
         author: None,
         notes: None,
         metronome_volume: 0.5,
-        // A glue compressor, then a limiter for the peaks. The compressor
-        // takes about 2 dB off the loud parts at 2:1 and lets the first
-        // 10 ms of each kick through. The limiter's ceiling sits at -2.5 dB
-        // because the kick makes peaks between the samples, and the true
-        // peak has to stay under -1 dBTP.
-        master_effects: vec![fx("compress", &[-21.0, 2.0, 0.01, 0.15, 13.5]), fx("limit", &[-2.5, 0.05])],
+        // A gentle bus compressor, then a true-peak limiter. The mix reaches
+        // the master at about -21 LUFS with its peaks near -6.5 dBFS. The
+        // compressor works at 1.5:1 with a 30 ms attack, so every transient
+        // passes, and its makeup gain brings the song to about -14 LUFS, the
+        // level streaming services play at. The limiter holds the true peak
+        // at -1 dBTP and takes off under 2 dB, only on the highest peaks.
+        master_effects: vec![fx("compress", &[-16.0, 1.5, 0.03, 0.2, 7.3]), fx("limit", &[-1.0, 0.1])],
         loop_region: None,
         master_automation_view: None,
         master_fx_bypass: false,
@@ -568,7 +593,7 @@ pub fn default_session() -> Session {
         sections: Vec::new(),
         buses: Vec::new(),
         master_mix: Vec::new(),
-        ducks: vec![duck(3, -8.0, 4.0, 190.0), duck(8, -12.0, 2.0, 120.0)],
+        ducks: vec![duck(3, -6.5, 4.0, 190.0), duck(8, -8.0, 2.0, 120.0)],
         graph_synths: Vec::new(),
         master_automation: std::collections::HashMap::new(),
         tracks: vec![kick, bass, sub, pad, lead, arp, hats],
@@ -997,7 +1022,8 @@ mod tests {
         assert!(raised.is_empty(), "the demo must raise no problem or check; got {raised:?}");
 
         let lufs = report.level.integrated_lufs.expect("the demo is not silent");
-        assert!((-13.0..=-10.0).contains(&lufs), "integrated loudness {lufs:.2} LUFS, want -13 to -10");
+        // Within 1 LU of -14 LUFS, the level most streaming services play at.
+        assert!((-15.0..=-13.0).contains(&lufs), "integrated loudness {lufs:.2} LUFS, want -15 to -13");
         let true_peak = report.level.true_peak_dbtp.expect("the demo is not silent");
         assert!(true_peak <= -1.0, "true peak {true_peak:.2} dBTP, want at most -1");
 
