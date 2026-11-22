@@ -5,11 +5,23 @@
 //! callback. [`LivePlayer`] lives inside the callback: it reads every strip's
 //! stem at the playhead, hands the blocks to the mixer, and keeps a small FIFO
 //! because the mixer works in fixed blocks and the device asks for any size.
+//!
+//! ## Gain reduction
+//!
+//! A track's own effects run while its stem renders, ahead of the playhead.
+//! So the render records every meter of the stem engine once per block, in
+//! the stem, and [`GainReader`] looks the readings up at the playhead. The
+//! master and bus effects run in the mixer at the playhead, so the reader
+//! takes their meters' held peaks. Neither path touches the audio callback.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
+use lovelace::audio::meter::{ChainPlace, GainReductionMeter, PlacedMeter};
 use lovelace::audio::mixer::{MasterParams, Mixer, StripParams};
+use serde::Serialize;
+
+use crate::mixdown::{ChainOwner, EffectMap, GainSource};
 
 /// Frames per stored chunk. A chunk is published whole, so this is also how
 /// far the render must get before the callback can read the next part.
@@ -93,10 +105,29 @@ struct StemData {
     frontier: AtomicU64,
 }
 
+/// One meter of a stem engine: the largest reduction of every block, in dB
+/// as `f32` bits.
+struct StemMeter {
+    place: ChainPlace,
+    position: usize,
+    band: Option<usize>,
+    effect: &'static str,
+    peaks: Box<[AtomicU32]>,
+}
+
+/// Every meter of a stem engine, block by block.
+struct StemGain {
+    block_frames: u64,
+    meters: Box<[StemMeter]>,
+    /// Blocks recorded so far; every peak below it is set.
+    recorded: AtomicU64,
+}
+
 /// One track's pre-fader audio for the whole song, filled ahead of playback.
 #[derive(Default)]
 pub struct Stem {
     data: OnceLock<StemData>,
+    gain: OnceLock<StemGain>,
     failed: OnceLock<String>,
     cancelled: AtomicBool,
 }
@@ -149,6 +180,21 @@ impl Stem {
             let written = d.chunks.iter().filter(|c| c.get().is_some()).count() as u64;
             written * CHUNK_FRAMES as u64 * per_frame
         })
+    }
+
+    /// The largest reduction of meter `index` in the frames `from..to`, or in
+    /// the block at `from` when the range is empty. `None` while the render
+    /// has not reached those frames.
+    fn gain_peak(&self, index: usize, from: u64, to: u64) -> Option<f32> {
+        let gain = self.gain.get()?;
+        let meter = gain.meters.get(index)?;
+        let first = from / gain.block_frames;
+        let last = (to.max(from + 1) - 1) / gain.block_frames;
+        let recorded = gain.recorded.load(Ordering::Acquire);
+        if last >= recorded {
+            return None;
+        }
+        Some((first..=last).map(|b| f32::from_bits(meter.peaks[b as usize].load(Ordering::Relaxed))).fold(0.0, f32::max))
     }
 
     /// Read `out.len() / 2` stereo frames starting at `frame`.
@@ -237,17 +283,44 @@ impl StemWriter {
     }
 }
 
-/// Render a compiled stem engine into `stem` until done or cancelled.
+/// Render a compiled stem engine into `stem` until done or cancelled. Every
+/// gain-reduction meter of the engine is recorded once per block.
 pub fn render_stem(stem: Arc<Stem>, mut engine: crate::mixdown::StemEngine, format: StemFormat) {
     let block_frames = engine.engine.config.block_size;
+    let blocks = (engine.frames as usize).div_ceil(block_frames);
+    let meters = engine.engine.gain_reduction_meters();
+    let _ = stem.gain.set(StemGain {
+        block_frames: block_frames as u64,
+        meters: meters
+            .iter()
+            .map(|m| StemMeter {
+                place: m.place.clone(),
+                position: m.position,
+                band: m.band,
+                effect: m.effect,
+                peaks: (0..blocks).map(|_| AtomicU32::new(0)).collect(),
+            })
+            .collect(),
+        recorded: AtomicU64::new(0),
+    });
+    let gain = stem.gain.get().expect("set above");
+    for m in &meters {
+        m.meter.take_held_peak();
+    }
     let mut writer = StemWriter::start(stem.clone(), format, engine.frames);
     let mut block = vec![0.0f32; block_frames * 2];
     let mut at = 0u64;
+    let mut index = 0usize;
     while at < engine.frames {
         if stem.is_cancelled() {
             return;
         }
         engine.engine.process(&mut block);
+        for (m, series) in meters.iter().zip(gain.meters.iter()) {
+            series.peaks[index].store(m.meter.take_held_peak().to_bits(), Ordering::Relaxed);
+        }
+        index += 1;
+        gain.recorded.store(index as u64, Ordering::Release);
         let n = ((engine.frames - at) as usize).min(block_frames);
         writer.push(&block[..n * 2]);
         at += n as u64;
@@ -566,6 +639,9 @@ pub struct SongCache {
     metronome: Option<(String, Arc<Stem>)>,
     mix_key: Option<String>,
     strip_ids: Vec<u32>,
+    /// The meters of the mixer the player holds.
+    mix_meters: Vec<PlacedMeter>,
+    gain: Arc<LiveGain>,
 }
 
 /// Runs a stem render somewhere off the caller's thread.
@@ -592,7 +668,9 @@ impl SongCache {
         let mixer = if self.mix_key.as_deref() == Some(plan.mix.as_str()) {
             None
         } else {
-            Some(Box::new(compile_mixer(&plan.mix, base, &plan.inputs)?))
+            let mixer = compile_mixer(&plan.mix, base, &plan.inputs)?;
+            self.mix_meters = mixer.gain_reduction_meters();
+            Some(Box::new(mixer))
         };
         let format = StemFormat::for_song(plan.stems.len() + usize::from(metronome), plan.song_frames);
         let mut start = |lace: String, label: String| -> Arc<Stem> {
@@ -653,6 +731,11 @@ impl SongCache {
             self.mix_key = Some(plan.mix.clone());
         }
         self.strip_ids = plan.inputs.iter().map(|(id, _)| *id).collect();
+        self.gain = Arc::new(LiveGain::new(
+            EffectMap::of(session),
+            &self.mix_meters,
+            plan.stems.iter().map(|(id, _)| *id).zip(stems.iter().cloned()).collect(),
+        ));
         Ok(Load {
             mixer,
             stems,
@@ -675,11 +758,124 @@ impl SongCache {
         &self.strip_ids
     }
 
+    /// Where the gain-reduction readings of the song last prepared come from.
+    pub fn gain(&self) -> Arc<LiveGain> {
+        self.gain.clone()
+    }
+
     /// Memory held by every cached stem.
     #[cfg(test)]
     pub fn memory_bytes(&self) -> u64 {
         self.stems.values().map(|(_, s)| s.memory_bytes()).sum::<u64>()
             + self.metronome.as_ref().map_or(0, |(_, s)| s.memory_bytes())
+    }
+}
+
+/// Where an effect's meter sits on the page: its owner's kind and id, the
+/// index in that owner's `effects`, and the band of a multiband compressor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GainPlace {
+    Master,
+    Bus,
+    Track,
+}
+
+/// One meter's reading in a `transport://gain-reduction` event.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct GainReductionEntry {
+    pub place: GainPlace,
+    /// The track id for a track, the bus id for a bus, `None` for the master.
+    pub id: Option<u32>,
+    /// The index in the owner's `effects`, switched-off effects included.
+    pub effect: usize,
+    /// The band of a multiband compressor, from 0 (the lowest).
+    pub band: Option<usize>,
+    /// The largest reduction since the previous reading, in dB.
+    pub db: f32,
+}
+
+type GainKey = (GainPlace, Option<u32>, usize, Option<usize>);
+
+/// The page's key for a meter, or `None` for one the page has no row for.
+/// A multiband compressor has one entry per band, so its whole meter is left
+/// out.
+fn gain_key(map: &EffectMap, source: GainSource, place: &ChainPlace, position: usize, band: Option<usize>, effect: &str) -> Option<GainKey> {
+    if effect == "MultibandCompressor" && band.is_none() {
+        return None;
+    }
+    let owner = map.owner(source, place)?;
+    let index = map.effect_index(&owner, position)?;
+    Some(match owner {
+        ChainOwner::Master => (GainPlace::Master, None, index, band),
+        ChainOwner::Bus { id, .. } => (GainPlace::Bus, Some(id?), index, band),
+        ChainOwner::Track(id) => (GainPlace::Track, Some(id), index, band),
+    })
+}
+
+/// Where the gain-reduction readings of one prepared song come from: the
+/// mixer's meters, read live, and each strip's stem, which records its
+/// meters as it renders.
+#[derive(Default)]
+pub struct LiveGain {
+    map: EffectMap,
+    mixer: Vec<(GainKey, GainReductionMeter)>,
+    /// `(track id, stem)` per strip.
+    stems: Vec<(u32, Arc<Stem>)>,
+}
+
+impl LiveGain {
+    pub fn new(map: EffectMap, mix_meters: &[PlacedMeter], stems: Vec<(u32, Arc<Stem>)>) -> Self {
+        let mixer = mix_meters
+            .iter()
+            .filter_map(|m| Some((gain_key(&map, GainSource::Mix, &m.place, m.position, m.band, m.effect)?, m.meter.clone())))
+            .collect();
+        Self { map, mixer, stems }
+    }
+}
+
+/// Reads a [`LiveGain`] once per event, on the thread that sends the events.
+#[derive(Default)]
+pub struct GainReader {
+    /// The song read last, and the playhead then.
+    last: Option<(Arc<LiveGain>, u64)>,
+}
+
+impl GainReader {
+    /// The playhead moves at most this far between two readings while it
+    /// plays on. A larger step, or a step back, is a seek or a loop.
+    const MAX_STEP_FRAMES: u64 = crate::audio::SAMPLE_RATE as u64;
+
+    /// Every meter's largest reduction since the previous reading, with the
+    /// listener at `frame`. After a seek, a loop or a new song, the stems are
+    /// read over the `lookback` frames before `frame`. Entries come sorted by
+    /// place, id, effect and band, and the meters of one effect that plays in
+    /// several chains (one per section) merge into one entry.
+    pub fn read(&mut self, gain: &Arc<LiveGain>, frame: u64, lookback: u64) -> Vec<GainReductionEntry> {
+        let from = match &self.last {
+            Some((last, at)) if Arc::ptr_eq(last, gain) && *at <= frame && frame - at <= Self::MAX_STEP_FRAMES => *at,
+            _ => frame.saturating_sub(lookback),
+        };
+        self.last = Some((gain.clone(), frame));
+        let mut found: std::collections::BTreeMap<GainKey, f32> = std::collections::BTreeMap::new();
+        for (key, meter) in &gain.mixer {
+            let db = meter.take_held_peak();
+            let slot = found.entry(*key).or_default();
+            *slot = slot.max(db);
+        }
+        for (track, stem) in &gain.stems {
+            let Some(recorded) = stem.gain.get() else { continue };
+            for (index, m) in recorded.meters.iter().enumerate() {
+                let Some(key) = gain_key(&gain.map, GainSource::Track(*track), &m.place, m.position, m.band, m.effect) else { continue };
+                let db = stem.gain_peak(index, from, frame).unwrap_or(0.0);
+                let slot = found.entry(key).or_default();
+                *slot = slot.max(db);
+            }
+        }
+        found
+            .into_iter()
+            .map(|((place, id, effect, band), db)| GainReductionEntry { place, id, effect, band, db })
+            .collect()
     }
 }
 
@@ -742,6 +938,114 @@ mod tests {
 
     fn held_note() -> serde_json::Value {
         serde_json::json!([{ "pitch": 57, "start_beats": 0.0, "length_beats": 4.0, "velocity": 0.8 }])
+    }
+
+    fn effects(json: serde_json::Value) -> Vec<crate::session::EffectSpec> {
+        serde_json::from_value(json).expect("test effects")
+    }
+
+    /// A loud saw that a compressor works on, behind a switched-off filter,
+    /// and that feeds a bus with a compressor. A quiet sine whose compressor
+    /// never reaches its threshold. A limiter on the master.
+    fn dynamics_song() -> Session {
+        let mut s = session(vec![
+            track(1, "saw(@pitch)", held_note()),
+            track(2, "sine(@pitch)", serde_json::json!([{ "pitch": 69, "start_beats": 0.0, "length_beats": 4.0, "velocity": 0.05 }])),
+        ]);
+        s.tracks[0].effects = effects(serde_json::json!([
+            { "kind": "lpf", "params": [800.0, 0.2], "enabled": false },
+            { "kind": "compress", "params": [-30.0, 4.0, 0.005, 0.1] }
+        ]));
+        s.tracks[1].effects = effects(serde_json::json!([{ "kind": "compress", "params": [-6.0, 4.0, 0.005, 0.1] }]));
+        s.buses = serde_json::from_value(serde_json::json!([
+            { "id": 7, "name": "glue", "inputs": [1], "effects": [{ "kind": "compress", "params": [-30.0, 2.0, 0.005, 0.1] }] }
+        ]))
+        .unwrap();
+        s.master_effects = effects(serde_json::json!([{ "kind": "limit", "params": [-20.0, 0.05] }]));
+        s.imports = crate::plugins::resolve_imports(&s, &crate::plugins::plugins_dir());
+        s
+    }
+
+    /// [`loaded`] with the app's plugins, and where the song's readings come from.
+    fn loaded_with_gain(session: &Session) -> (LivePlayer, Arc<LiveGain>) {
+        let mut cache = SongCache::default();
+        let mut player = LivePlayer::new();
+        let load = cache
+            .prepare(session, false, &crate::plugins::plugins_dir(), false, &mut |job| job(), Arc::new(|e| panic!("{e}")))
+            .expect("prepare");
+        player.load(load, &mut drop);
+        (player, cache.gain())
+    }
+
+    fn entry(entries: &[GainReductionEntry], place: GainPlace, id: Option<u32>, effect: usize) -> GainReductionEntry {
+        *entries
+            .iter()
+            .find(|e| e.place == place && e.id == id && e.effect == effect && e.band.is_none())
+            .unwrap_or_else(|| panic!("no reading for {place:?} {id:?} effect {effect}: {entries:?}"))
+    }
+
+    #[test]
+    fn playback_reads_every_dynamics_effect_where_the_page_shows_it() {
+        let s = dynamics_song();
+        let (mut player, gain) = loaded_with_gain(&s);
+        let mut reader = GainReader::default();
+        play(&mut player, 512, 22_050);
+        let entries = reader.read(&gain, player.position(), 4_410);
+
+        assert!(entry(&entries, GainPlace::Master, None, 0).db > 3.0, "the master limiter works: {entries:?}");
+        assert!(entry(&entries, GainPlace::Bus, Some(7), 0).db > 1.0, "the bus compressor works: {entries:?}");
+        assert!(entry(&entries, GainPlace::Track, Some(1), 1).db > 3.0, "the saw's compressor works, after the switched-off filter: {entries:?}");
+        assert_eq!(entry(&entries, GainPlace::Track, Some(2), 0).db, 0.0, "the quiet sine stays under its compressor's threshold");
+        assert_eq!(entries.len(), 4, "one entry per dynamics effect: {entries:?}");
+
+        let next = reader.read(&gain, player.position(), 4_410);
+        assert_eq!(next.len(), 4, "a reading with no new audio still has every meter: {next:?}");
+        assert_eq!(entry(&next, GainPlace::Master, None, 0).db, 0.0, "nothing ran since the last reading");
+    }
+
+    #[test]
+    fn the_live_reading_of_a_clipper_reaches_the_largest_cut_of_a_sample() {
+        let hits: Vec<serde_json::Value> = (0..8)
+            .map(|b| serde_json::json!({ "pitch": 36, "start_beats": b as f64, "length_beats": 0.5, "velocity": 0.95 }))
+            .collect();
+        let mut s = session(vec![track(1, "kick(0.5)", serde_json::Value::Array(hits))]);
+        s.tracks[0].name = "Kick".into();
+        s.tracks[0].clips[0].length_bars = 2.0;
+        s.tracks[0].effects = effects(serde_json::json!([{ "kind": "clip", "params": [-16.0, 0.3] }]));
+        s.imports = crate::plugins::resolve_imports(&s, &crate::plugins::plugins_dir());
+        let report = crate::analysis::analyze(&s, &crate::plugins::plugins_dir(), &Default::default()).unwrap();
+        let largest = report.gain_reduction.iter().find(|g| g.name == "Kick: clipper").expect("the clipper is read").max_db;
+        assert!(largest > 2.0, "the clipper cuts the hits: {largest:.2} dB");
+
+        let (mut player, gain) = loaded_with_gain(&s);
+        let mut reader = GainReader::default();
+        let mut live = 0.0f32;
+        let tick = 1_470;
+        for _ in 0..(crate::mixdown::song_frames(&s) as usize / tick) {
+            play(&mut player, tick, tick);
+            live = live.max(entry(&reader.read(&gain, player.position(), tick as u64), GainPlace::Track, Some(1), 0).db);
+        }
+        assert!((live as f64 - largest).abs() < 0.05, "live {live:.2} dB, the report {largest:.2} dB");
+    }
+
+    #[test]
+    fn after_a_seek_the_readings_are_those_of_the_new_position() {
+        // The saw plays in the first bar only.
+        let mut s = dynamics_song();
+        s.tracks[0].clips[0].length_bars = 2.0;
+        let (mut player, gain) = loaded_with_gain(&s);
+        let mut reader = GainReader::default();
+        let bar = (crate::audio::SAMPLE_RATE as f64 * 4.0 * 60.0 / s.bpm) as u64;
+        player.seek(bar + bar / 2);
+        play(&mut player, 512, 4_410);
+        let silent = reader.read(&gain, player.position(), 4_410);
+        // The compressor's release decays toward 0 and is still a little above it.
+        assert!(entry(&silent, GainPlace::Track, Some(1), 1).db < 0.05, "the second bar is silent: {silent:?}");
+
+        player.seek(bar / 2);
+        play(&mut player, 512, 4_410);
+        let loud = reader.read(&gain, player.position(), 4_410);
+        assert!(entry(&loud, GainPlace::Track, Some(1), 1).db > 3.0, "the first bar plays the saw: {loud:?}");
     }
 
     #[test]

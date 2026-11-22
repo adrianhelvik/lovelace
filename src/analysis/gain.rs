@@ -56,7 +56,8 @@ pub fn lace_owner(place: &ChainPlace) -> Option<Owner> {
 /// sections, or in several voice lanes, has one chain for each, and only one
 /// of them runs at a time. A multiband compressor's per-band meters are left
 /// out: its whole meter (the largest band) stands for it. The value of each
-/// block is the block's mean reduction.
+/// block is the block's mean reduction, and the peak value is the block's
+/// largest.
 pub fn from_meters(series: &[meter::GainReductionSeries], owner: impl Fn(&ChainPlace) -> Option<Owner>) -> Vec<GainReductionSeries> {
     from_owned(series.iter().filter_map(|s| owner(&s.place).map(|o| (o, 0, s))))
 }
@@ -66,29 +67,41 @@ pub fn from_meters(series: &[meter::GainReductionSeries], owner: impl Fn(&ChainP
 /// number: series merge only when the owner, the chain number and the
 /// position all match, so one owner can have two chains.
 pub fn from_owned<'a>(items: impl IntoIterator<Item = (Owner, usize, &'a meter::GainReductionSeries)>) -> Vec<GainReductionSeries> {
-    let mut merged: BTreeMap<(Owner, usize, usize), (GainProcessor, f64, Vec<f32>)> = BTreeMap::new();
+    struct Merged {
+        kind: GainProcessor,
+        block_seconds: f64,
+        mean: Vec<f32>,
+        peak: Vec<f32>,
+    }
+    let larger = |into: &mut Vec<f32>, from: &[f32]| {
+        if into.len() < from.len() {
+            into.resize(from.len(), 0.0);
+        }
+        for (slot, &v) in into.iter_mut().zip(from) {
+            *slot = slot.max(v);
+        }
+    };
+    let mut merged: BTreeMap<(Owner, usize, usize), Merged> = BTreeMap::new();
     for (owner, chain, s) in items {
         if s.band.is_some() {
             continue;
         }
         let Some(kind) = processor_kind(s.effect) else { continue };
-        let entry = merged.entry((owner, chain, s.position)).or_insert_with(|| (kind, s.block_seconds, Vec::new()));
-        if entry.2.len() < s.mean_db.len() {
-            entry.2.resize(s.mean_db.len(), 0.0);
-        }
-        for (slot, &v) in entry.2.iter_mut().zip(&s.mean_db) {
-            *slot = slot.max(v);
-        }
+        let entry = merged
+            .entry((owner, chain, s.position))
+            .or_insert_with(|| Merged { kind, block_seconds: s.block_seconds, mean: Vec::new(), peak: Vec::new() });
+        larger(&mut entry.mean, &s.mean_db);
+        larger(&mut entry.peak, &s.peak_db);
     }
     // Number the processors of one kind in one chain when there are several.
     let mut count: BTreeMap<(Owner, GainProcessor), usize> = BTreeMap::new();
-    for ((owner, _, _), (kind, _, _)) in &merged {
-        *count.entry((owner.clone(), *kind)).or_default() += 1;
+    for ((owner, _, _), m) in &merged {
+        *count.entry((owner.clone(), m.kind)).or_default() += 1;
     }
     let mut seen: BTreeMap<(Owner, GainProcessor), usize> = BTreeMap::new();
     merged
         .into_iter()
-        .map(|((owner, _, _), (kind, block_seconds, values))| {
+        .map(|((owner, _, _), Merged { kind, block_seconds, mean, peak })| {
             let n = seen.entry((owner.clone(), kind)).or_default();
             *n += 1;
             let number = if count[&(owner.clone(), kind)] > 1 { format!(" {n}") } else { String::new() };
@@ -104,7 +117,8 @@ pub fn from_owned<'a>(items: impl IntoIterator<Item = (Owner, usize, &'a meter::
                 processor: kind,
                 track_id: owner.track_id,
                 hop_ms: block_seconds * 1000.0,
-                values_db: values,
+                values_db: mean,
+                peak_values_db: peak,
             }
         })
         .collect()

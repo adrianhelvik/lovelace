@@ -217,7 +217,7 @@ describe("MixCheckPanel", () => {
 
   it("shows one row per gain-reduction series", async () => {
     answer = async () => mixCheckReport({
-      gain_reduction: [{ name: "master limiter", stage: "master", processor: "limiter", max_db: 6, p95_db: 4.2, median_active_db: 3, active_pct: 40 }],
+      gain_reduction: [{ name: "master limiter", stage: "master", processor: "limiter", max_db: 6, mean_db: 1.5, p95_db: 4.2, median_active_db: 3, active_pct: 40 }],
     });
     setup();
     await runCheck();

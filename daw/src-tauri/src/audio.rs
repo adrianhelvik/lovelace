@@ -11,7 +11,7 @@ use crossbeam_channel::{
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 
-use crate::live::{Load, LivePlayer, LoopRegion, Retired, SongCache};
+use crate::live::{GainReader, LiveGain, Load, LivePlayer, LoopRegion, Retired, SongCache};
 use crate::mixdown::MixView;
 use crate::loudness::{finite, LoudnessMeter};
 use crate::monitor::{MonitorBus, MonitorReader, SpscRing};
@@ -710,6 +710,10 @@ struct Shared {
     strip_levels: Mutex<Vec<[f32; 2]>>,
     /// Track id of each mixer strip, in strip order.
     strip_ids: Mutex<Vec<u32>>,
+    /// Where the gain-reduction readings of the loaded song come from. Set
+    /// when a song loads, read by the position thread. The audio callback
+    /// never touches it.
+    gain: Mutex<Option<Arc<LiveGain>>>,
     /// The newest command number run so far. See `StateEvent::serial`.
     last_serial: AtomicU64,
     /// The newest number of a Stop or a Pause run so far. A start numbered
@@ -740,6 +744,7 @@ impl Default for Shared {
             song_loaded: AtomicBool::new(false),
             strip_levels: Mutex::new(Vec::new()),
             strip_ids: Mutex::new(Vec::new()),
+            gain: Mutex::new(None),
             last_serial: AtomicU64::new(0),
             last_silence: AtomicU64::new(0),
             ended: AtomicBool::new(false),
@@ -831,6 +836,7 @@ pub struct AudioEngine {
     song: crossbeam_channel::Sender<SongMsg>,
     /// Stems and mix program of the song last handed to the player.
     cache: Mutex<SongCache>,
+    shared: Arc<Shared>,
 }
 
 impl AudioEngine {
@@ -852,8 +858,9 @@ impl AudioEngine {
         });
 
         let pos_app = app.clone();
+        let pos_shared = shared.clone();
         std::thread::spawn(move || {
-            position_loop(shared, pos_app);
+            position_loop(pos_shared, pos_app);
         });
 
         Ok(Self {
@@ -861,6 +868,7 @@ impl AudioEngine {
             preview: PreviewSender(preview_tx),
             song: song_tx,
             cache: Mutex::new(SongCache::default()),
+            shared,
         })
     }
 
@@ -890,6 +898,9 @@ impl AudioEngine {
             on_error,
         )?;
         let strip_ids = cache.strip_ids().to_vec();
+        if let Ok(mut gain) = self.shared.gain.lock() {
+            *gain = Some(cache.gain());
+        }
         self.song
             .send(SongMsg::Load(Box::new(load)))
             .map_err(|e| format!("song send: {e}"))?;
@@ -1421,6 +1432,7 @@ fn position_loop(shared: Arc<Shared>, app: AppHandle) {
     let interval = Duration::from_millis(POSITION_INTERVAL_MS);
     let mut last_state = shared.state.load(Ordering::Relaxed);
     let mut loudness = LiveLoudness::new();
+    let mut gain_reader = GainReader::default();
     let mut tick: u64 = 0;
     loop {
         std::thread::sleep(interval);
@@ -1454,6 +1466,12 @@ fn position_loop(shared: Arc<Shared>, app: AppHandle) {
                     .map(|(&track_id, l)| TrackLevel { track_id, l: l[0], r: l[1] })
                     .collect();
                 let _ = app.emit("transport://track-levels", tracks);
+                let gain = shared.gain.lock().ok().and_then(|g| g.clone());
+                if let Some(gain) = gain {
+                    let frame = (pos / CHANNELS as usize) as u64;
+                    let tick_frames = SAMPLE_RATE as u64 * POSITION_INTERVAL_MS / 1000;
+                    let _ = app.emit("transport://gain-reduction", gain_reader.read(&gain, frame, tick_frames));
+                }
             }
         }
     }

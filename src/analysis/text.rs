@@ -158,7 +158,7 @@ pub fn render(report: &Report, title: &str) -> String {
     }
 
     for gr in &report.gain_reduction {
-        let _ = writeln!(o, "  gain reduction {}: 95 % of the time under {:.1} dB, max {:.1} dB", gr.name, gr.p95_db, gr.max_db);
+        let _ = writeln!(o, "  gain reduction {}: 95 % of the time under {:.1} dB, max {:.1} dB, mean {:.1} dB", gr.name, gr.p95_db, gr.max_db, gr.mean_db);
     }
 
     if let Some(st) = &report.stems {

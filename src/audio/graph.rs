@@ -322,7 +322,7 @@ pub trait Processor: Send {
     }
 
     /// Handles to the gain-reduction meters the processor writes each block
-    /// (see [`super::meter`]). A compressor, a limiter and a clipper have
+    /// (see [`super::meter`]). A compressor, a limiter, a clipper and a noise gate have
     /// one. A multiband compressor has one for the whole processor first,
     /// then one per band from the lowest. Default: none.
     fn gain_reduction_meters(&self) -> Vec<super::meter::GainReductionMeter> {

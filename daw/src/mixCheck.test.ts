@@ -295,9 +295,9 @@ describe("loudnessChart", () => {
 
 describe("gainReductionRow", () => {
   it("shows the deepest reduction and the reduction 95% of the time stays under", () => {
-    const row = gainReductionRow({ name: "master limiter", stage: "master", processor: "limiter", max_db: 6, p95_db: 4.2, median_active_db: 3, active_pct: 40 });
+    const row = gainReductionRow({ name: "master limiter", stage: "master", processor: "limiter", max_db: 6, mean_db: 1.5, p95_db: 4.2, median_active_db: 3, active_pct: 40 });
     expect(row.label).toBe("master limiter");
     expect(row.value).toBe("up to 6.0 dB, 95% of the time 4.2 dB or less");
-    expect(row.hint).toBe("A limiter on master. It reduces the level by more than 0.5 dB 40% of the time.");
+    expect(row.hint).toBe("A limiter on master. It reduces the level by 1.5 dB on average, and by more than 0.5 dB 40% of the time.");
   });
 });

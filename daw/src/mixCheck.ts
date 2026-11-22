@@ -129,7 +129,10 @@ export interface GainReductionSummary {
   processor: "compressor" | "limiter" | "multiband" | "clipper";
   /** The track the processor sits on, for a track stage. */
   track_id?: number | string | null;
+  /** The largest reduction at any sample. */
   max_db: number;
+  /** The mean reduction over the whole song. */
+  mean_db: number;
   p95_db: number;
   median_active_db: number | null;
   active_pct: number;
@@ -621,7 +624,7 @@ export function gainReductionRow(gr: GainReductionSummary): LabelledValue {
   return {
     label: gr.name,
     value: `up to ${formatDbValue(gr.max_db)}, 95% of the time ${formatDbValue(gr.p95_db)} or less`,
-    hint: `A ${PROCESSORS[gr.processor]} on ${STAGES[gr.stage]}. It reduces the level by more than 0.5 dB ${formatDecimal(gr.active_pct, 0)}% of the time.`,
+    hint: `A ${PROCESSORS[gr.processor]} on ${STAGES[gr.stage]}. It reduces the level by ${formatDbValue(gr.mean_db)} on average, and by more than 0.5 dB ${formatDecimal(gr.active_pct, 0)}% of the time.`,
   };
 }
 

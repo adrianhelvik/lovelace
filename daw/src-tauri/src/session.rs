@@ -1732,7 +1732,7 @@ impl Session {
     /// falls back to the track's own effects so emission never silently drops
     /// the whole chain. The shared chain is the single source of truth: editing
     /// it updates every referencing track (edit-once-update-all).
-    fn track_effects<'a>(&'a self, track: &'a Track) -> &'a [EffectSpec] {
+    pub(crate) fn track_effects<'a>(&'a self, track: &'a Track) -> &'a [EffectSpec] {
         if let Some(cid) = track.effect_chain_id {
             if let Some(chain) = self.effect_chains.iter().find(|c| c.id == cid) {
                 return &chain.effects;

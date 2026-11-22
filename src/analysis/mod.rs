@@ -232,10 +232,15 @@ pub struct GainReductionSeries {
     pub track_id: Option<u64>,
     /// Time between two values, in milliseconds.
     pub hop_ms: f64,
-    /// Gain reduction in dB, one value per hop from the start of the song.
-    /// Positive numbers: 3.0 means the processor turns the level down by
-    /// 3 dB. A negative value is read as its size.
+    /// Gain reduction in dB, one value per hop from the start of the song:
+    /// the mean over the hop. Positive numbers: 3.0 means the processor
+    /// turns the level down by 3 dB. A negative value is read as its size.
     pub values_db: Vec<f32>,
+    /// The largest reduction within each hop, in dB, as long as `values_db`.
+    /// A clipper cuts a few samples of a hit, so its hop mean is far under
+    /// its largest cut. Empty when the caller has only the means.
+    #[serde(default)]
+    pub peak_values_db: Vec<f32>,
 }
 
 /// A stem: one part of the mix, rendered on its own.

@@ -324,20 +324,17 @@ impl SoftClipper {
         bent.copysign(x)
     }
 
-    /// Clip one channel's sample. Returns the output and the reduction in dB
-    /// of the point the curve lowered most.
+    /// Clip one channel's sample. Returns the output and the input it
+    /// replaces, which is the input from [`Self::LATENCY`] frames ago.
     #[inline]
-    fn clip(&mut self, channel: usize, x: f32, knee: f64, ceiling: f64) -> (f32, f64) {
+    fn clip(&mut self, channel: usize, x: f32, knee: f64, ceiling: f64) -> (f32, f32) {
         let points = self.up[channel].push(x as f64);
         let mut removed = [0.0; 4];
-        let mut reduction = 0.0f64;
         let mut changed = false;
         for (out, &p) in removed.iter_mut().zip(&points) {
             if p.abs() > knee {
-                let shaped = Self::shape(p, knee, ceiling);
-                *out = shaped - p;
+                *out = Self::shape(p, knee, ceiling) - p;
                 changed = true;
-                reduction = reduction.max(20.0 * (p.abs() / shaped.abs().max(1e-12)).log10());
             }
         }
         if changed {
@@ -347,7 +344,19 @@ impl SoftClipper {
         }
         let correction = if self.quiet[channel] <= Self::QUIET_FRAMES { self.down[channel].push(removed) } else { 0.0 };
         let delayed = self.delay[channel][(self.delay_pos + 64 - Self::LATENCY) & 63];
-        ((delayed as f64 + correction) as f32, reduction)
+        ((delayed as f64 + correction) as f32, delayed)
+    }
+
+    /// How far the output sample `out` lies under the input sample `dry` it
+    /// replaces, in dB. Only an input above the knee counts: below it the
+    /// curve changes nothing, and what the filter adds there is not a cut.
+    #[inline(always)]
+    fn reduction_db(dry: f32, out: f32, knee: f64) -> f64 {
+        let dry = (dry as f64).abs();
+        if dry <= knee {
+            return 0.0;
+        }
+        (20.0 * (dry / (out as f64).abs().max(1e-12)).log10()).max(0.0)
     }
 }
 
@@ -358,10 +367,10 @@ impl Processor for SoftClipper {
         process_stereo_frames(ctx, inputs, output, |left, right| {
             self.delay[0][self.delay_pos] = left;
             self.delay[1][self.delay_pos] = right;
-            let (out_l, red_l) = self.clip(0, left, knee, ceiling);
-            let (out_r, red_r) = self.clip(1, right, knee, ceiling);
+            let (out_l, dry_l) = self.clip(0, left, knee, ceiling);
+            let (out_r, dry_r) = self.clip(1, right, knee, ceiling);
             self.delay_pos = (self.delay_pos + 1) & 63;
-            self.block.add(red_l.max(red_r));
+            self.block.add(Self::reduction_db(dry_l, out_l, knee).max(Self::reduction_db(dry_r, out_r, knee)));
             (out_l, out_r)
         });
         self.block.publish(&self.meter);
