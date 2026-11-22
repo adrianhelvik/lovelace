@@ -272,7 +272,8 @@
         {
           "kind": "drive",
           "params": [
-            0.25
+            0.25,
+            1.0
           ],
           "enabled": true,
           "param_automation": {}

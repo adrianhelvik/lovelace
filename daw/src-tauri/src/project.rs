@@ -463,7 +463,7 @@ pub fn default_session() -> Session {
     // for under 1 dB of loudness, so the bass does not set the peaks of the
     // mix.
     let mut bass = base_track(2, "Bass", "saw(@pitch) -> lpf(300 + @velocity*900, 0.45) -> adsr(0.002, 0.22, 0.25, 0.06)");
-    bass.effects = vec![fx("hpf", &[70.0, 0.1]), fx("drive", &[0.25]), fx("clip", &[-9.0, 0.3])];
+    bass.effects = vec![fx("hpf", &[70.0, 0.1]), fx("drive", &[0.25, 1.0]), fx("clip", &[-9.0, 0.3])];
     bass.volume = 0.82;
     bass.color = Some("#d99a3a".into());
     bass.clips = vec![clip(20, 4.0, 12.0, true, bass_notes)];

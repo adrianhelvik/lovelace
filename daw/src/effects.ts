@@ -175,7 +175,7 @@ export const EFFECT_CATALOG: EffectDef[] = [
     label: "Clipper",
     description: "Shaves the highest peaks before a limiter.",
     params: [
-      { name: "ceiling", unit: "dB", min: -12, max: 0, step: 0.1, default: -1 },
+      { name: "ceiling", unit: "dB", min: -36, max: 0, step: 0.1, default: -1 },
       { name: "softness", min: 0, max: 1, step: 0.01, default: 0.2 },
     ],
   },

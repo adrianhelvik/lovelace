@@ -110,11 +110,12 @@
         "default": 1000
       },
       {
-        "name": "resonance",
-        "min": 0,
-        "max": 1,
+        "name": "Q",
+        "min": 0.1,
+        "max": 20,
         "step": 0.01,
-        "default": 0.5
+        "default": 0.7,
+        "scale": "log"
       }
     ]
   },
@@ -373,7 +374,7 @@
       {
         "name": "ceiling",
         "unit": "dB",
-        "min": -12,
+        "min": -36,
         "max": 0,
         "step": 0.1,
         "default": -1
@@ -911,6 +912,7 @@
     "category": "Time",
     "label": "Delay",
     "description": "Feedback echo.",
+    "minParams": 3,
     "params": [
       {
         "name": "time",
@@ -933,6 +935,89 @@
         "max": 1,
         "step": 0.01,
         "default": 0.3
+      },
+      {
+        "name": "note length",
+        "unit": "beats",
+        "min": 0,
+        "max": 6,
+        "step": 0.0001,
+        "default": 0.75,
+        "engineDefault": 0,
+        "choices": [
+          {
+            "value": 0.08333333333333333,
+            "label": "1/32 triplet"
+          },
+          {
+            "value": 0.125,
+            "label": "1/32"
+          },
+          {
+            "value": 0.16666666666666666,
+            "label": "1/16 triplet"
+          },
+          {
+            "value": 0.1875,
+            "label": "1/32 dotted"
+          },
+          {
+            "value": 0.25,
+            "label": "1/16"
+          },
+          {
+            "value": 0.3333333333333333,
+            "label": "1/8 triplet"
+          },
+          {
+            "value": 0.375,
+            "label": "1/16 dotted"
+          },
+          {
+            "value": 0.5,
+            "label": "1/8"
+          },
+          {
+            "value": 0.6666666666666666,
+            "label": "1/4 triplet"
+          },
+          {
+            "value": 0.75,
+            "label": "1/8 dotted"
+          },
+          {
+            "value": 1,
+            "label": "1/4"
+          },
+          {
+            "value": 1.3333333333333333,
+            "label": "1/2 triplet"
+          },
+          {
+            "value": 1.5,
+            "label": "1/4 dotted"
+          },
+          {
+            "value": 2,
+            "label": "1/2"
+          },
+          {
+            "value": 2.6666666666666665,
+            "label": "1/1 triplet"
+          },
+          {
+            "value": 3,
+            "label": "1/2 dotted"
+          },
+          {
+            "value": 4,
+            "label": "1/1"
+          },
+          {
+            "value": 6,
+            "label": "1/1 dotted"
+          }
+        ]
       }
     ]
   },

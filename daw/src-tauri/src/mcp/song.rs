@@ -250,6 +250,11 @@ mod tests {
     }
 
     #[test]
+    fn the_demo_song_gets_no_warning() {
+        assert_eq!(effect_warnings(&crate::project::default_session()), Vec::<String>::new());
+    }
+
+    #[test]
     fn every_effect_at_its_defaults_gets_no_warning() {
         let mut s = crate::project::blank_session();
         s.master_effects = super::super::digest::catalogue()
