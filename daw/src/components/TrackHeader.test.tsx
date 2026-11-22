@@ -20,7 +20,7 @@ interface Routing {
   onRemoveDuck?: (index: number) => void;
 }
 
-function renderHeader(track: Track, routing: Routing = {}, handlers: { onRename?: (name: string) => void } = {}) {
+function renderHeader(track: Track, routing: Routing = {}, handlers: { onRename?: (name: string) => void; onMoveToGroup?: (groupId: number) => void } = {}) {
   return render(() => (
     <TrackHeader
       track={track}
@@ -37,6 +37,7 @@ function renderHeader(track: Track, routing: Routing = {}, handlers: { onRename?
       onSaveAsPreset={noop} onSaveChainAsPreset={noop} userEffectChains={[]} onAppendEffectChain={noop} onResetTrack={noop}
       onSelectAllClipsOnTrack={noop} mutedClipCount={0} onUnmuteAllClipsOnTrack={noop} onClearAllClipsOnTrack={noop}
       onDuplicateAsTemplate={noop} trackNumber={1} onChangeNotes={noop} onChangeIcon={noop}
+      onMoveToGroup={handlers.onMoveToGroup}
       buses={routing.buses} ducks={routing.ducks} onOpenBusEffects={routing.onOpenBusEffects}
       tracks={routing.tracks} onAddDuck={routing.onAddDuck} onChangeDuck={routing.onChangeDuck} onRemoveDuck={routing.onRemoveDuck}
     />
@@ -132,6 +133,15 @@ describe("track actions menu", () => {
     expect(menuRow("Clear 1 clip")).toBeDefined();
     expect(menuRow("Set track delay…")).toBeDefined();
     expect(menuRow("Insert track above")).toBeDefined();
+  });
+
+  it("moves the track into a group from the menu", () => {
+    const onMoveToGroup = vi.fn();
+    const drums: Track = { id: 10, name: "Drums", instrument: "", clips: [], is_group: true };
+    renderHeader(pad, { tracks: [drums, pad] }, { onMoveToGroup });
+    fireEvent.click(screen.getByRole("button", { name: "track actions for Pad" }));
+    menuRow("Drums")!.onSelect();
+    expect(onMoveToGroup).toHaveBeenCalledWith(10);
   });
 
   it("renames the track from the menu", async () => {

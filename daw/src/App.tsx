@@ -212,6 +212,7 @@ import { appendSoundExpressionEffect, appendSoundExpressionEffects } from "./sou
 import ToastHost from "./components/ToastHost";
 import SourceWorkspace from "./components/SourceWorkspace";
 import { CLIP_COLORS } from "./components/PianoRoll";
+import { dropTracks, moveTracksToGroup, type TrackDrop } from "./trackGroups";
 import { menuButtons, menuItem, menuSeparator, menuSubmenu, menuSwatches, openContextMenu } from "./contextMenu";
 import { showToast } from "./toasts";
 import { phrasePreviewSession } from "./phrasePreview";
@@ -5889,6 +5890,22 @@ export default function App() {
     handleGroupTracks(selectedTrackIds());
   }
 
+  /** Drop a dragged track (or the whole selection, if it's part of one) at
+   *  a place in the track list. The place decides its group. */
+  function handleDropTracks(trackId: number, drop: TrackDrop) {
+    const ids = new Set(targetTrackIds(trackId));
+    history.beginTransaction();
+    setSession((cur) => (cur ? { ...cur, tracks: dropTracks(cur.tracks, ids, drop) } : cur));
+  }
+
+  /** Move a track (or the whole selection, if it's part of one) into a group,
+   *  after the group's members. */
+  function handleMoveTracksToGroup(trackId: number, groupId: number) {
+    const ids = new Set(targetTrackIds(trackId));
+    history.beginTransaction();
+    setSession((cur) => (cur ? { ...cur, tracks: moveTracksToGroup(cur.tracks, ids, groupId) } : cur));
+  }
+
   /** Pull a track (or the whole selection, if it's part of one) out of its
    *  group/folder — `group_id` is cleared, the track stays where it is. */
   function handleRemoveFromGroup(trackId: number) {
@@ -8569,6 +8586,8 @@ export default function App() {
                 onRemoveTrack={handleRemoveTrack}
                 onGroupTrack={(id) => handleGroupTracks(targetTrackIds(id))}
                 onRemoveFromGroup={handleRemoveFromGroup}
+                onMoveTracksToGroup={handleMoveTracksToGroup}
+                onDropTracks={handleDropTracks}
                 onUngroup={handleUngroupGroup}
                 onAddTrackToGroup={handleAddTrackToGroup}
                 onSetAllCollapsed={handleSetAllCollapsed}

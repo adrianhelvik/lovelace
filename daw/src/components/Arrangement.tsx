@@ -12,6 +12,7 @@ import GroupHeader from "./GroupHeader";
 import TrackLane from "./TrackLane";
 import Playhead from "./Playhead";
 import { menuItem, openContextMenu } from "../contextMenu";
+import { TRACK_MIME, groupOfDrop, type TrackDrop } from "../trackGroups";
 
 const TRACK_COLORS = [
   "var(--color-track-1)",
@@ -137,6 +138,10 @@ interface Props {
   onGroupTrack: (trackId: number) => void;
   /** Pull a track (or the current selection) out of its group. */
   onRemoveFromGroup: (trackId: number) => void;
+  /** Move a track (or the selection it is part of) into a group. */
+  onMoveTracksToGroup?: (trackId: number, groupId: number) => void;
+  /** Drop a dragged track (or the selection it is part of) in the track list. */
+  onDropTracks?: (trackId: number, drop: TrackDrop) => void;
   /** Dissolve a group/folder track (members become top-level). */
   onUngroup: (groupId: number) => void;
   /** Add a fresh track as a member of the given group/folder. */
@@ -335,6 +340,37 @@ export default function Arrangement(props: Props): JSX.Element {
     }
     return { tracks: ordered, childIds };
   });
+  /** Where a track dragged in the track list would land now. */
+  const [trackDrop, setTrackDrop] = createSignal<TrackDrop | null>(null);
+  const draggingTrack = (e: DragEvent) => !!e.dataTransfer?.types.includes(TRACK_MIME);
+  /** Follow a dragged track over the row of `overId`, or below every row
+   *  when `overId` is null. */
+  function onTrackDragOver(e: DragEvent, overId: number | null) {
+    if (!draggingTrack(e)) return;
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+    if (overId == null) {
+      setTrackDrop({ end: true });
+      return;
+    }
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    setTrackDrop({ overId, half: e.clientY < rect.top + rect.height / 2 ? "upper" : "lower" });
+  }
+  function onTrackDrop(e: DragEvent) {
+    if (!draggingTrack(e)) return;
+    e.preventDefault();
+    const trackId = Number(e.dataTransfer?.getData(TRACK_MIME));
+    const drop = trackDrop();
+    setTrackDrop(null);
+    if (drop && Number.isFinite(trackId)) props.onDropTracks?.(trackId, drop);
+  }
+  /** The edge of this row where a dragged track would land, if any. */
+  function trackDropEdge(trackId: number): "top" | "bottom" | null {
+    const drop = trackDrop();
+    if (!drop || "end" in drop || drop.overId !== trackId) return null;
+    return drop.half === "upper" ? "top" : "bottom";
+  }
+
   const childCountOf = (groupId: number) =>
     props.session.tracks.filter((t) => t.group_id === groupId).length;
 
@@ -607,7 +643,25 @@ export default function Arrangement(props: Props): JSX.Element {
               return null;
             };
             return (
-              <div class="flex">
+              <div
+                class="relative flex"
+                data-track-row={track().id}
+                onDragOver={(e) => onTrackDragOver(e, track().id)}
+                onDrop={onTrackDrop}
+                onDragEnd={() => setTrackDrop(null)}
+              >
+                <Show when={trackDropEdge(track().id)}>
+                  {(edge) => (
+                    <div
+                      class="pointer-events-none absolute right-0 z-20 h-0.5 bg-(--color-accent)"
+                      classList={{ "top-0": edge() === "top", "bottom-0": edge() === "bottom" }}
+                      // The line starts one indent in when the track would join a group.
+                      style={{ left: groupOfDrop(props.session.tracks, trackDrop()!) != null ? "14px" : "0px" }}
+                      data-track-drop-line={edge()}
+                      data-track-drop-joins-group={groupOfDrop(props.session.tracks, trackDrop()!) != null ? "true" : undefined}
+                    />
+                  )}
+                </Show>
                 <Show
                   when={track().is_group}
                   fallback={
@@ -675,6 +729,7 @@ export default function Arrangement(props: Props): JSX.Element {
                         onRemove={() => props.onRemoveTrack(track().id)}
                         onGroup={() => props.onGroupTrack(track().id)}
                         onRemoveFromGroup={() => props.onRemoveFromGroup(track().id)}
+                        onMoveToGroup={props.onMoveTracksToGroup ? (groupId) => props.onMoveTracksToGroup!(track().id, groupId) : undefined}
                         onSetAutomationView={(param) => props.onSetAutomationView(track().id, param)}
                         automationView={track().automation_view}
                         onChangeDelay={(b) => props.onChangeTrackDelay(track().id, b)}
@@ -792,7 +847,14 @@ export default function Arrangement(props: Props): JSX.Element {
         </For>
 
         {/* Add track row + below-content empty workspace */}
-        <div class="flex flex-1 min-h-0">
+        <div
+          class="relative flex flex-1 min-h-0"
+          onDragOver={(e) => onTrackDragOver(e, null)}
+          onDrop={onTrackDrop}
+        >
+          <Show when={(() => { const drop = trackDrop(); return !!drop && "end" in drop; })()}>
+            <div class="pointer-events-none absolute inset-x-0 top-0 z-20 h-0.5 bg-(--color-accent)" data-track-drop-line="end" />
+          </Show>
           <button
             class="shrink-0 sticky left-0 z-10 bg-(--color-surface) border-r border-(--color-border) flex items-center justify-center text-xs text-(--color-text-muted) hover:text-(--color-text) hover:bg-(--color-panel-hi) cursor-pointer transition-colors"
             style={{ width: `${TRACK_HEADER_WIDTH}px`, height: `${TRACK_HEIGHT}px` }}

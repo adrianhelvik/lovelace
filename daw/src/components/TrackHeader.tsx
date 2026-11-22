@@ -3,6 +3,7 @@ import type { MenuItem } from "../contextMenu";
 import type { UserEffectChain } from "../effects";
 import type { Bus, Duck, EffectSpec, Track } from "../types";
 import InlineEdit from "./InlineEdit";
+import { TRACK_MIME, groupsToMoveTo } from "../trackGroups";
 import { menuButtons, menuItem, menuSeparator, menuSubmenu, menuSwatches, openContextMenu } from "../contextMenu";
 import {
   parseSampleWarp,
@@ -127,6 +128,8 @@ interface Props {
   onGroup: () => void;
   /** Pull this track (or the whole selection) out of its group, if any. */
   onRemoveFromGroup: () => void;
+  /** Move this track (or the selection it is part of) into a group. */
+  onMoveToGroup?: (groupId: number) => void;
   /** Visual indent depth (1 when this track is a member of a group). */
   depth: number;
   /** When true, the track won't be heard (muted / folder-muted / not-soloed) —
@@ -363,6 +366,10 @@ export default function TrackHeader(props: Props): JSX.Element {
         ? menuItem(`Duplicate ${n} tracks`, () => props.onBulkDuplicate())
         : menuItem("Duplicate track", () => props.onDuplicate()),
       menuItem(multi ? `Group ${n} tracks` : "Group track", () => props.onGroup()),
+      props.onMoveToGroup && menuSubmenu(
+        "Move to group",
+        groupsToMoveTo(props.tracks ?? [], props.track).map((group) => menuItem(group.name, () => props.onMoveToGroup!(group.id))),
+      ),
       ...(props.track.group_id != null
         ? [menuItem(multi ? `Remove ${n} tracks from group` : "Remove from group", () => props.onRemoveFromGroup())]
         : []),
@@ -780,7 +787,19 @@ export default function TrackHeader(props: Props): JSX.Element {
         class="flex min-w-0 flex-1 flex-col px-1.5 py-1 transition-opacity"
         classList={{ "opacity-40": props.dimmed }}
       >
-        <div class="flex h-6 min-w-0 items-center gap-0.5">
+        <div
+          class="flex h-6 min-w-0 items-center gap-0.5 cursor-grab active:cursor-grabbing"
+          draggable="true"
+          title="Drag to move the track, or into or out of a group"
+          onDragStart={(e) => {
+            if ((e.target as HTMLElement).closest("input, textarea")) {
+              e.preventDefault();
+              return;
+            }
+            e.dataTransfer?.setData(TRACK_MIME, String(props.track.id));
+            if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
+          }}
+        >
           <button
             class={`${quietButton} h-5 w-5`}
             onClick={(e) => {
