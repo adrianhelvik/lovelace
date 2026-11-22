@@ -385,6 +385,28 @@ describe("copying effects from the Track panel", () => {
   });
 });
 
+describe("the Track panel of a bus fed by sends", () => {
+  it("adds a reverb fully wet, and says why", async () => {
+    const s = song();
+    s.tracks[0] = { ...s.tracks[0]!, sends: [{ bus: "verb", gain_db: -12 }] };
+    s.buses = [{ id: 1, name: "verb", inputs: [], effects: [] }];
+    const { session } = mount(s, { kind: "bus", busId: 1 });
+    await fireEvent.click(screen.getByRole("button", { name: "+ Add effect" }));
+    await fireEvent.click(screen.getByText("Reverb"));
+    expect(session().buses![0]!.effects![0]!.params[2]).toBe(1);
+    expect(screen.getByRole("status").textContent).toMatch(/fully wet/);
+  });
+
+  it("keeps a reverb's own mix on a bus nothing sends to", async () => {
+    const s = song();
+    s.buses = [{ id: 1, name: "verb", inputs: [1], effects: [] }];
+    const { session } = mount(s, { kind: "bus", busId: 1 });
+    await fireEvent.click(screen.getByRole("button", { name: "+ Add effect" }));
+    await fireEvent.click(screen.getByText("Reverb"));
+    expect(session().buses![0]!.effects![0]!.params[2]).toBe(0.3);
+  });
+});
+
 describe("the Track panel of a bus and of the master", () => {
   it("shows a bus's effects and output, without a sound or curves", async () => {
     mount(song(), { kind: "bus", busId: 1 });

@@ -23,7 +23,7 @@ import { effectiveClipNotes, sessionLengthBeats } from "./types";
 import { createTransport } from "./transport";
 import { sameTiming, tempoMapOf, type SongTiming } from "./tempoMap";
 import { ducksWithoutTracks, withDuckChanged, withTrackDuck } from "./trackDucks";
-import { newBus, renameBus, withBusLevel } from "./busRouting";
+import { renameBus, withBusLevel } from "./busRouting";
 import { recordIntoCurve, type RecSample } from "./automationRecord";
 import { createBusMeters, createTrackMeters } from "./trackMeters";
 import { createGainReduction } from "./gainReduction";
@@ -202,6 +202,7 @@ import MixCheckPanel from "./components/MixCheckPanel";
 import RightDock, { type DockTab } from "./components/RightDock";
 import { createWindowWidth, rightDockLayout } from "./windowLayout";
 import { linkedNotice } from "./effectCopy";
+import { SendBusActions, sendToNewBus, type SendBusActionsValue, type SendBusKind } from "./sendBus";
 import TrackPanel from "./components/TrackPanel";
 import type { PanelPart, PanelSubject } from "./trackPanel";
 import ContextMenuHost from "./components/ContextMenuHost";
@@ -6878,20 +6879,18 @@ export default function App() {
   }
 
   /** Add a bus and send track `trackId` to it, in one undo step. */
-  function handleSendToNewBus(trackId: number) {
+  /** Add a bus and a send to it from `trackId`, in one undo step. A reverb
+   *  or delay bus starts with that effect, fully wet. */
+  function handleSendToNewBus(trackId: number, kind: SendBusKind = "empty") {
     history.beginTransaction();
-    setSession((s) => {
-      if (!s) return s;
-      const bus = newBus(s.buses ?? []);
-      return {
-        ...s,
-        buses: [...(s.buses ?? []), bus],
-        tracks: s.tracks.map((track) => track.id === trackId
-          ? { ...track, sends: [...(track.sends ?? []), { bus: bus.name, gain_db: 0, modified: true }] }
-          : track),
-      };
-    });
+    setSession((s) => (s ? sendToNewBus(s, trackId, kind) : s));
   }
+
+  const sendBusActions: SendBusActionsValue = {
+    sendToNewBus: handleSendToNewBus,
+    beginGesture: () => history.openStep(),
+    endGesture: () => history.closeStep(),
+  };
 
   // --- Tier 4.1: graph synths --------------------------------------------
   function handleChangeGraphSynths(graphSynths: GraphSynth[]) {
@@ -8044,6 +8043,7 @@ export default function App() {
   }
 
   return (
+    <SendBusActions.Provider value={sendBusActions}>
     <main class="h-screen w-screen flex flex-col bg-(--color-bg) text-(--color-text) overflow-hidden">
       <Header
         onShowCommands={() => setShowCommands(true)}
@@ -9465,5 +9465,6 @@ export default function App() {
       <ChoiceDialogHost />
       <ToastHost />
     </main>
+    </SendBusActions.Provider>
   );
 }

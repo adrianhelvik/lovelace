@@ -1,4 +1,5 @@
 import { soundUseLabel } from "../soundUse";
+import { FULLY_WET_NOTICE, busIsFedBySends, newBusEffect, startsFullyWet } from "../sendBus";
 import { For, Index, Show, createEffect, createMemo, createSignal, on, onCleanup, type JSX } from "solid-js";
 import { Portal } from "solid-js/web";
 import { DRAG_START_DISTANCE, dragHitOf, dropLineOf, placeOfHit, type DragHit } from "../effectDrag";
@@ -629,7 +630,12 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
           <EffectPicker class="h-[320px]" title="Add an effect" onPick={(kind) => {
             setAdding(false);
             const group = view().addGroup, index = rowsOf(group).length;
-            if (apply(planInsert(ctx(), { group, index }, [createDefaultEffect(kind)]))) setOpenKey(`${group}:${index}`);
+            const fedBySends = !!bus() && busIsFedBySends(props.session, bus()!);
+            const effect = bus() ? newBusEffect(kind, fedBySends) : createDefaultEffect(kind);
+            if (apply(planInsert(ctx(), { group, index }, [effect]))) {
+              setOpenKey(`${group}:${index}`);
+              if (bus() && startsFullyWet(kind, fedBySends)) say(FULLY_WET_NOTICE, "done");
+            }
           }} chains={props.savedChains} onPickChain={(chain) => {
             setAdding(false);
             const group = view().addGroup;

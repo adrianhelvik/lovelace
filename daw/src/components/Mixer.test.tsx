@@ -358,10 +358,10 @@ describe("Mixer track sends", () => {
     const group = screen.getByRole("group", { name: "Bass sends" });
     expect(group.textContent).toContain("verb");
     expect(group.textContent).toContain("delay");
-    const verbLevel = screen.getByRole("spinbutton", { name: "Send level from Bass to verb, in dB" }) as HTMLInputElement;
+    const verbLevel = screen.getByRole("slider", { name: "Send level from Bass to verb" }) as HTMLInputElement;
     expect(verbLevel.value).toBe("-6");
-    expect((screen.getByRole("spinbutton", { name: "Send level from Bass to delay, in dB" }) as HTMLInputElement).value).toBe("0");
-    fireEvent.change(verbLevel, { target: { value: "-9.5" } });
+    expect((screen.getByRole("slider", { name: "Send level from Bass to delay" }) as HTMLInputElement).value).toBe("0");
+    fireEvent.input(verbLevel, { target: { value: "-9.5" } });
     expect(onChangeTrackSends).toHaveBeenCalledWith(7, [{ bus: "verb", gain_db: -9.5, modified: true }, { bus: "delay" }]);
   });
 
@@ -378,9 +378,9 @@ describe("Mixer track sends", () => {
     fireEvent.click(screen.getByRole("button", { name: "Add a send from Bass" }));
     expect(menuRow("verb")?.disabled).toBe(true);
     menuRow("delay")!.onSelect();
-    expect(onChangeTrackSends).toHaveBeenCalledWith(7, [{ bus: "verb", gain_db: -6 }, { bus: "delay", gain_db: 0, modified: true }]);
+    expect(onChangeTrackSends).toHaveBeenCalledWith(7, [{ bus: "verb", gain_db: -6 }, { bus: "delay", gain_db: -12, modified: true }]);
     fireEvent.click(screen.getByRole("button", { name: "Add a send from Bass" }));
-    menuRow("New bus")!.onSelect();
+    menuRow("New empty bus")!.onSelect();
     expect(onSendToNewBus).toHaveBeenCalledWith(7);
   });
 
