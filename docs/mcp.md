@@ -111,6 +111,15 @@ Tempo, time signature, length, and each track with its id, JSON path, sound, vol
 {"song": "demo"}
 ```
 
+A track whose sound is a kit lists its pads. A note's pitch picks the pad, so to write a beat, give each note the `pitch` of the pad it should hit. A note on a pitch without a pad is silent.
+
+```json
+{"id": 3, "path": "/tracks/2", "name": "Drums", "sound": "kit of 3 pads",
+ "pads": [{"pitch": 36, "note": "C2", "name": "Kick", "sound": "kick(0.72)"},
+          {"pitch": 38, "note": "D2", "name": "Snare", "sound": "snare(0.58)", "level_db": -3.0},
+          {"pitch": 42, "note": "F#2", "name": "Closed hat", "sound": "hat(0.035)", "pan": 0.2}]}
+```
+
 ### `open_song_state`
 
 What the person sees in the window: the project path and whether it has unsaved edits, the song's name, the selected tracks and the track, bus or master in the Track panel, each with its JSON path, whether the song plays, the playhead and the loop. Positions are in bars from 0 at the song start, as `start_bars` is in the song JSON. `playhead_shown` is the position as the window shows it: bar.beat.tick, counted from 1.

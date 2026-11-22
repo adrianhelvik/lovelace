@@ -4,6 +4,7 @@ mod audio;
 mod browser_demo;
 mod cli;
 mod export;
+mod kit;
 mod lace_import;
 mod mcp;
 mod live;

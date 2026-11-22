@@ -93,8 +93,18 @@ pub fn summary(session: &Session, title: &str) -> Value {
                 out.insert("folder".into(), json!(true));
             } else {
                 let audio = t.clips.iter().any(|c| c.audio.is_some());
-                let sound = if t.instrument.trim().is_empty() && audio { "audio clips".to_string() } else { short(&t.instrument, 80) };
-                out.insert("sound".into(), json!(sound));
+                match crate::kit::pads(&t.instrument) {
+                    // A note's pitch picks the pad, so an agent writes a beat
+                    // by these pitches.
+                    Some(pads) => {
+                        out.insert("sound".into(), json!(format!("kit of {} pads", pads.len())));
+                        out.insert("pads".into(), json!(pads));
+                    }
+                    None => {
+                        let sound = if t.instrument.trim().is_empty() && audio { "audio clips".to_string() } else { short(&t.instrument, 80) };
+                        out.insert("sound".into(), json!(sound));
+                    }
+                }
             }
             if let Some(g) = t.group_id {
                 out.insert("in_folder".into(), json!(name_of(g)));
@@ -352,6 +362,18 @@ mod tests {
             })
             .collect();
         super::super::song::check(&s).unwrap();
+    }
+
+    #[test]
+    fn the_summary_lists_the_pads_of_a_kit_by_pitch() {
+        let mut session = crate::project::default_session();
+        session.tracks[0].instrument = r#"kit { C2: pad("Kick", kick(0.72)), F#2: pad("Closed hat", hat(0.035), pan: 0.2) }"#.into();
+        let summary = summary(&session, "demo");
+        let track = &summary["tracks"][0];
+        assert_eq!(track["sound"], "kit of 2 pads");
+        assert_eq!(track["pads"][0], json!({"pitch": 36, "note": "C2", "name": "Kick", "sound": "kick(0.72)"}));
+        assert_eq!(track["pads"][1]["pitch"], 42);
+        assert_eq!(track["pads"][1]["pan"], 0.2);
     }
 
     #[test]
