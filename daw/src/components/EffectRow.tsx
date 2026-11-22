@@ -1,13 +1,9 @@
 import { Index, Show, type JSX } from "solid-js";
-import { effectDef, effectLabel, effectParamScale } from "../effects";
+import { effectDef, effectLabel, effectParamScale, paramAutomated } from "../effects";
 import type { EffectSpec } from "../types";
+import EffectPicture, { type EffectMeter } from "./EffectPicture";
 import ParameterControl from "./ParameterControl";
 import UiIcon from "./UiIcon";
-
-/** True when a curve sets value `param` of `effect`. */
-export function paramAutomated(effect: EffectSpec, param: number): boolean {
-  return (effect.param_automation?.[param]?.length ?? 0) >= 2;
-}
 
 /** The controls of one effect: every value, a curve button per value, and
  *  Replace, Reset and Remove. The Track panel shows them in an open row and
@@ -22,6 +18,12 @@ export function EffectControls(props: {
   onRemove: () => void;
   /** A line above the values, such as a warning that the sound is shared. */
   note?: JSX.Element;
+  /** The live gain reduction, for an effect on a track, a bus or the master.
+   *  An effect inside a sound has none. */
+  meter?: EffectMeter;
+  /** The song's tempo, for a delay's note lengths. */
+  bpm?: number;
+  beatsPerBar?: number;
 }): JSX.Element {
   const def = () => effectDef(props.effect.kind);
   const name = () => effectLabel(props.effect.kind);
@@ -29,6 +31,7 @@ export function EffectControls(props: {
     <div class="flex flex-col gap-1.5" data-effect-controls={props.effect.kind}>
       <Show when={def()?.description}><p class="text-[11px] leading-snug text-(--color-text-dim)">{def()!.description}</p></Show>
       {props.note}
+      <EffectPicture effect={props.effect} onParam={props.onParam} meter={props.meter} bpm={props.bpm} beatsPerBar={props.beatsPerBar} />
       <Index each={props.effect.params}>
         {(value, param) => {
           const spec = () => def()?.params[param];

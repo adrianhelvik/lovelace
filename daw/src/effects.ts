@@ -422,6 +422,21 @@ export function effectDef(kind: string): EffectDef | undefined {
     ?? pluginEffectDefs().find((e) => e.kind === kind);
 }
 
+/** True when a curve sets value `param` of `effect`. */
+export function paramAutomated(effect: EffectSpec, param: number): boolean {
+  return (effect.param_automation?.[param]?.length ?? 0) >= 2;
+}
+
+/** `value` held inside the range of setting `param` of `kind` and moved to
+ *  its nearest step, as the setting's slider does. */
+export function fitEffectParam(kind: string, param: number, value: number): number {
+  const spec = effectDef(kind)?.params[param];
+  if (!spec || !Number.isFinite(value)) return value;
+  const held = Math.min(spec.max, Math.max(spec.min, value));
+  const step = spec.step > 0 ? spec.step : 1;
+  return Number((spec.min + Math.round((held - spec.min) / step) * step).toFixed(10));
+}
+
 export function effectLabel(kind: string): string {
   return effectDef(kind)?.label ?? kind;
 }
