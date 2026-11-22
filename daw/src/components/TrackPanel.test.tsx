@@ -52,20 +52,24 @@ function mount(initial: Session, subject: PanelSubject = { kind: "track", trackI
 const list = () => screen.getByRole("list", { name: /^Effects of / });
 const rowNames = () => [...list().querySelectorAll("[data-effect-row]")].map((row) => row.getAttribute("data-effect-row"));
 const rowOf = (label: string) => list().querySelector(`[data-effect-row="${label}"]`) as HTMLElement;
-const dragHandleOf = (label: string) => rowOf(label).querySelector("[draggable=true]") as HTMLElement;
 const captionOf = (group: "sound" | "own") => list().querySelector(`[data-caption="${group}"]`) as HTMLElement;
-const transfer = () => ({ types: [] as string[], data: {} as Record<string, string>, dropEffect: "", effectAllowed: "",
-  setData(type: string, value: string) { this.data[type] = value; this.types.push(type); }, getData(type: string) { return this.data[type] ?? ""; } });
 const menuLabels = () => contextMenu()!.items.flatMap((item) => (item.type === "item" ? [item.label] : []));
 const chooseMenu = (label: string) => contextMenu()!.items.flatMap((item) => (item.type === "item" ? [item] : [])).find((item) => item.label === label)!.onSelect();
 
-async function drag(from: string, onto: HTMLElement) {
-  const data = transfer();
-  await fireEvent.dragStart(dragHandleOf(from), { dataTransfer: data });
-  await fireEvent.dragOver(onto, { dataTransfer: data });
-  await fireEvent.drop(onto, { dataTransfer: data });
-  await fireEvent.dragEnd(dragHandleOf(from) ?? onto, { dataTransfer: data });
+/** The row's line, where a press starts a drag. */
+const lineOf = (label: string) => within(rowOf(label)).getByRole("button", { name: new RegExp(`^${label},`) });
+
+/** Press on the row `from`, move over `onto`, and let go there. `half` is the
+ *  half of `onto` under the pointer: jsdom puts every element at height 0. */
+async function pointerDrag(from: string, onto: Element, half: "upper" | "lower" = "upper", release = true) {
+  const y = half === "upper" ? -1 : 1;
+  document.elementFromPoint = () => onto;
+  await fireEvent.pointerDown(lineOf(from), { button: 0, clientX: 0, clientY: 50, pointerId: 1 });
+  await fireEvent.pointerMove(window, { clientX: 0, clientY: 30, pointerId: 1 });
+  await fireEvent.pointerMove(window, { clientX: 0, clientY: y, pointerId: 1 });
+  if (release) await fireEvent.pointerUp(window, { clientX: 0, clientY: y, pointerId: 1 });
 }
+const drag = (from: string, onto: Element) => pointerDrag(from, onto);
 
 describe("the Track panel of a track", () => {
   it("shows the sound, the effects and the output, in that order", () => {
@@ -118,13 +122,62 @@ describe("the Track panel of a track", () => {
     expect(rowNames()).toEqual(["Compressor", "Reverb", "Low-pass filter"]);
   });
 
-  it("shows the sound's caption while a row is dragged on a simple track", async () => {
+  it("keeps the rows in place when a drag starts, and offers the sound as a drop box below them", async () => {
     mount(song());
-    const data = transfer();
-    await fireEvent.dragStart(dragHandleOf("Compressor"), { dataTransfer: data });
-    expect(screen.getByText(SOUND_CAPTION)).toBeTruthy();
-    await fireEvent.dragEnd(dragHandleOf("Compressor"), { dataTransfer: data });
+    await pointerDrag("Compressor", rowOf("Low-pass filter"), "upper", false);
     expect(screen.queryByText(SOUND_CAPTION)).toBeNull();
+    expect(list().firstElementChild?.getAttribute("data-effect-row")).toBe("Low-pass filter");
+    expect(screen.getByText("Drop here to put it in the sound")).toBeTruthy();
+    await fireEvent.pointerUp(window, { clientX: 0, clientY: -1, pointerId: 1 });
+    expect(screen.queryByText("Drop here to put it in the sound")).toBeNull();
+  });
+
+  it("keeps a row on the track when it is dragged to the top of the list", async () => {
+    const { session } = mount(song());
+    await drag("Compressor", rowOf("Low-pass filter"));
+    expect(kinds(session().tracks[0]!.effects)).toEqual(["compress", "lpf"]);
+    expect(readSoundExpressionEffects(session().tracks[0]!.instrument).effects).toEqual([]);
+  });
+
+  it("draws a line where the row will land", async () => {
+    mount(song({ effects: [fx("lpf"), fx("compress"), fx("chorus")] }));
+    await pointerDrag("Chorus", rowOf("Compressor"), "upper", false);
+    expect(rowOf("Compressor").querySelector("[data-drop-line=before]")).toBeTruthy();
+    document.elementFromPoint = () => rowOf("Low-pass filter");
+    await fireEvent.pointerMove(window, { clientX: 0, clientY: -1, pointerId: 1 });
+    expect(rowOf("Low-pass filter").querySelector("[data-drop-line=before]")).toBeTruthy();
+    expect(rowOf("Compressor").querySelector("[data-drop-line]")).toBeNull();
+    await fireEvent.pointerUp(window, { clientX: 0, clientY: -1, pointerId: 1 });
+  });
+
+  it("moves a row into the sound when it is dropped on the sound's drop box, which lights up", async () => {
+    const { session } = mount(song());
+    await pointerDrag("Compressor", document.body, "upper", false);
+    const box = screen.getByText("Drop here to put it in the sound");
+    document.elementFromPoint = () => box;
+    await fireEvent.pointerMove(window, { clientX: 0, clientY: -1, pointerId: 1 });
+    expect(box.closest("[data-drop-into-sound]")!.getAttribute("data-lit")).toBe("true");
+    await fireEvent.pointerUp(window, { clientX: 0, clientY: -1, pointerId: 1 });
+    expect(kinds(readSoundExpressionEffects(session().tracks[0]!.instrument).effects)).toEqual(["compress"]);
+  });
+
+  it("copies a row dropped on another track's header", async () => {
+    const header = document.createElement("div");
+    header.setAttribute("data-track-id", "2");
+    document.body.append(header);
+    const { session } = mount(song());
+    await drag("Compressor", header);
+    expect(kinds(session().tracks[1]!.effects)).toEqual(["compress"]);
+    expect(kinds(session().tracks[0]!.effects)).toEqual(["lpf", "compress"]);
+    header.remove();
+  });
+
+  it("opens a row on a click that does not move", async () => {
+    mount(song());
+    await fireEvent.pointerDown(lineOf("Compressor"), { button: 0, clientX: 0, clientY: 50, pointerId: 1 });
+    await fireEvent.pointerUp(window, { clientX: 1, clientY: 50, pointerId: 1 });
+    await fireEvent.click(lineOf("Compressor"));
+    expect(lineOf("Compressor").getAttribute("aria-expanded")).toBe("true");
   });
 
   it("moves a sound effect onto the track when it is dropped on the track's caption", async () => {
@@ -137,10 +190,10 @@ describe("the Track panel of a track", () => {
   it("says why a switched-off effect cannot go into the sound, and changes nothing", async () => {
     const { session } = mount(song({ effects: [fx("lpf", { enabled: false })] }));
     const before = session();
-    const data = transfer();
-    await fireEvent.dragStart(dragHandleOf("Low-pass filter"), { dataTransfer: data });
-    await fireEvent.dragOver(captionOf("sound"), { dataTransfer: data });
-    await fireEvent.drop(captionOf("sound"), { dataTransfer: data });
+    await pointerDrag("Low-pass filter", document.body, "upper", false);
+    document.elementFromPoint = () => screen.getByText("Drop here to put it in the sound");
+    await fireEvent.pointerMove(window, { clientX: 0, clientY: -1, pointerId: 1 });
+    await fireEvent.pointerUp(window, { clientX: 0, clientY: -1, pointerId: 1 });
     expect(screen.getByRole("status").textContent).toBe("It is switched off. Every effect in a sound plays.");
     expect(session()).toBe(before);
   });

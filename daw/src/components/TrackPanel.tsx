@@ -1,5 +1,7 @@
 import { soundUseLabel } from "../soundUse";
 import { For, Index, Show, createEffect, createMemo, createSignal, on, onCleanup, type JSX } from "solid-js";
+import { Portal } from "solid-js/web";
+import { DRAG_START_DISTANCE, dragHitOf, dropLineOf, placeOfHit, type DragHit } from "../effectDrag";
 import { busLevelDb } from "../busRouting";
 import { confirmAction } from "../choiceDialog";
 import { menuItem, menuSeparator, menuPosition, openContextMenu, openContextMenuAt, type MenuItem } from "../contextMenu";
@@ -45,8 +47,24 @@ import UiIcon from "./UiIcon";
 import { isTextEntry } from "../keyTarget";
 import { parseKit } from "../kit";
 
-/** The drag type of a row dragged inside the panel. */
-const ROW_MIME = "application/x-lovelace-panel-effect";
+/** A row dragged with the pointer. `hit` is what the pointer is over, and
+ *  `zone` the outline of a track or bus outside the panel it is over. */
+interface RowDrag {
+  row: PanelRow;
+  startX: number;
+  startY: number;
+  x: number;
+  y: number;
+  started: boolean;
+  hit: DragHit | null;
+  zone: DOMRect | null;
+}
+
+/** What letting go of a dragged row does: move it in the list, or add a copy
+ *  of its effect to another track or bus. */
+type DragOutcome =
+  | { kind: "move"; place: RowPlace; edit: PanelEdit }
+  | { kind: "copy"; owner: EffectOwner; where: string };
 
 export interface TrackPanelProps {
   session: Session;
@@ -113,7 +131,7 @@ const PART_TITLES: Record<PanelPart, string> = { sound: "Sound", effects: "Effec
 /** One track's sound, effects and output, top to bottom in signal order.
  *  A bus and the master show their effects and output. */
 export default function TrackPanel(props: TrackPanelProps): JSX.Element {
-  const [dragFrom, setDragFrom] = createSignal<RowPlace | null>(null);
+  const [rowDrag, setRowDrag] = createSignal<RowDrag | null>(null);
   const [dropAt, setDropAt] = createSignal<{ key: string; mark: Exclude<DropMark, null> } | { group: RowGroup | "end" } | null>(null);
   const [openKey, setOpenKey] = createSignal<string | null>(null);
   const [replacing, setReplacing] = createSignal<string | null>(null);
@@ -126,7 +144,7 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
   const [codeDraft, setCodeDraft] = createSignal("");
   const partElements = new Map<PanelPart, HTMLElement>();
 
-  const view = createMemo(() => trackPanelView(props.session, props.subject, props.sound, dragFrom() != null));
+  const view = createMemo(() => trackPanelView(props.session, props.subject, props.sound));
   const ctx = (): PanelContext => ({ session: props.session, subject: props.subject, sound: props.sound });
   const track = () => (props.subject.kind === "track" ? props.session.tracks.find((t) => t.id === (props.subject as { trackId: number }).trackId) : undefined);
   const bus = () => (props.subject.kind === "bus" ? props.session.buses?.find((b) => b.id === (props.subject as { busId: number }).busId) : undefined);
@@ -250,7 +268,106 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
     ]);
   }
 
-  // ── Drag and drop ───────────────────────────────────────────────────────
+  // ── Dragging a row ──────────────────────────────────────────────────────
+  //
+  // A row moves with pointer events, which behave the same in every web view.
+  // A press becomes a drag after a short move. Each move asks what is under
+  // the pointer: a place in the list moves the row there, and a track header,
+  // a mixer strip or a bus strip gets a copy of the effect.
+
+  const shape = () => ({ sound: view().soundRows.length, own: view().ownRows.length, addGroup: view().addGroup });
+  const dragging = () => rowDrag()?.started === true;
+
+  const dragOutcome = createMemo((): DragOutcome | null => {
+    const drag = rowDrag();
+    if (!drag?.started || !drag.hit) return null;
+    const place = placeOfHit(drag.hit, shape());
+    if (place) return { kind: "move", place, edit: planMove(ctx(), placeOf(drag.row), place) };
+    const owner: EffectOwner | null = drag.hit.kind === "track"
+      ? { kind: "track", trackId: drag.hit.trackId }
+      : drag.hit.kind === "bus"
+        ? (() => { const name = (drag.hit as { busName: string }).busName; const id = props.session.buses?.find((b) => b.name === name)?.id; return id == null ? null : { kind: "bus", busId: id } as const; })()
+        : null;
+    const own = ownOwner(props.subject);
+    if (!owner || (own && JSON.stringify(own) === JSON.stringify(owner))) return null;
+    if (owner.kind === "track" && !props.session.tracks.some((t) => t.id === owner.trackId)) return null;
+    return { kind: "copy", owner, where: destinationLabel(props.session, owner) };
+  });
+
+  // A refused place says why while the pointer is over it.
+  createEffect(on(dragOutcome, (outcome) => {
+    if (outcome?.kind === "move" && outcome.edit.kind === "refused") { if (notice()?.text !== outcome.edit.reason) say(outcome.edit.reason); }
+    else if (dragging() && notice()?.tone === "warning") say(null);
+  }));
+
+  // The click that ends a drag must not open the row under the pointer.
+  let droppedAt = -Infinity;
+  const justDropped = () => performance.now() - droppedAt < 300;
+
+  function grabRow(event: PointerEvent, row: PanelRow) {
+    if (event.button !== 0 || (event.target as Element | null)?.closest?.("[data-no-drag]")) return;
+    setRowDrag({ row, startX: event.clientX, startY: event.clientY, x: event.clientX, y: event.clientY, started: false, hit: null, zone: null });
+  }
+
+  function moveDrag(event: PointerEvent) {
+    const drag = rowDrag();
+    if (!drag) return;
+    if (!drag.started && Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) < DRAG_START_DISTANCE) return;
+    if (!drag.started) setOpenKey(null);
+    const under = document.elementFromPoint?.(event.clientX, event.clientY) ?? null;
+    const hit = dragHitOf(under, event.clientY);
+    const zone = hit && (hit.kind === "track" || hit.kind === "bus")
+      ? under?.closest("[data-track-id], [data-mixer-strip], [data-bus-strip]")?.getBoundingClientRect() ?? null
+      : null;
+    setRowDrag({ ...drag, started: true, x: event.clientX, y: event.clientY, hit, zone });
+  }
+
+  function endDrag(event: PointerEvent) {
+    const drag = rowDrag();
+    if (!drag) return;
+    if (drag.started) moveDrag(event);
+    const outcome = dragOutcome();
+    setRowDrag(null);
+    if (!drag.started) return;
+    droppedAt = performance.now();
+    if (outcome?.kind === "move") { if (outcome.edit.kind === "refused") say(outcome.edit.reason); else apply(outcome.edit); }
+    else if (outcome?.kind === "copy") addCopies(outcome.owner, [drag.row.effect]);
+  }
+
+  const cancelDrag = (event: KeyboardEvent) => { if (event.key === "Escape" && rowDrag()) { event.stopPropagation(); setRowDrag(null); } };
+  window.addEventListener("pointermove", moveDrag);
+  window.addEventListener("pointerup", endDrag);
+  window.addEventListener("keydown", cancelDrag, true);
+  onCleanup(() => {
+    window.removeEventListener("pointermove", moveDrag);
+    window.removeEventListener("pointerup", endDrag);
+    window.removeEventListener("keydown", cancelDrag, true);
+  });
+
+  /** The line a row shows: where the dragged row lands, or where effects
+   *  dragged in from the Sounds browser land. */
+  const markFor = (row: PanelRow): DropMark => {
+    const outcome = dragOutcome();
+    if (outcome?.kind === "move" && outcome.edit.kind !== "refused") {
+      const line = dropLineOf(outcome.place, shape());
+      return line?.key === row.key ? line.edge : null;
+    }
+    const at = dropAt();
+    return at && "key" in at && at.key === row.key ? at.mark : null;
+  };
+  /** True when a drop now lands in `group` from the other group, or on the
+   *  box at the end of the list. That place then lights up. */
+  const groupTargeted = (group: RowGroup | "end") => {
+    const drag = rowDrag(), outcome = dragOutcome();
+    if (drag && outcome?.kind === "move") {
+      if (group === "end") return drag.hit?.kind === "end";
+      return outcome.place.group === group && group !== drag.row.group;
+    }
+    const at = dropAt();
+    return !!at && "group" in at && at.group === group;
+  };
+
+  // ── Effects dragged in from the Sounds browser ─────────────────────────
 
   function dropPlace(target: { row: PanelRow; mark: Exclude<DropMark, null> } | { group: RowGroup | "end" }): RowPlace {
     if ("row" in target) return { group: target.row.group, index: target.row.index + (target.mark === "after" ? 1 : 0) };
@@ -258,38 +375,28 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
     return { group: target.group, index: 0 };
   }
   function planDrop(event: DragEvent, place: RowPlace): PanelEdit {
-    const from = dragFrom();
-    if (from) return planMove(ctx(), from, place);
     const effects = effectsFromDrag(event.dataTransfer);
     return effects ? planInsert(ctx(), place, effects) : { kind: "none" };
-  }
-  function over(event: DragEvent, target: Parameters<typeof dropPlace>[0]) {
-    event.preventDefault();
-    event.stopPropagation();
-    setDropAt("row" in target ? { key: target.row.key, mark: target.mark } : { group: target.group });
-    const edit = planDrop(event, dropPlace(target));
-    if (event.dataTransfer) event.dataTransfer.dropEffect = edit.kind === "refused" ? "none" : dragFrom() ? "move" : "copy";
-    if (edit.kind === "refused") { if (notice()?.text !== edit.reason) say(edit.reason); } else if (notice()) say(null);
-  }
-  function drop(event: DragEvent, target: Parameters<typeof dropPlace>[0]) {
-    event.preventDefault();
-    event.stopPropagation();
-    const edit = planDrop(event, dropPlace(target));
-    setDragFrom(null); setDropAt(null);
-    if (edit.kind === "refused") say(edit.reason); else apply(edit);
-  }
-  function startDrag(event: DragEvent, row: PanelRow) {
-    setDragFrom(placeOf(row));
-    event.dataTransfer?.setData(ROW_MIME, row.key);
-    if (event.dataTransfer) event.dataTransfer.effectAllowed = "move";
   }
   const isEffectDrag = (event: DragEvent) => {
     const types = Array.from(event.dataTransfer?.types ?? []);
     return types.includes(EFFECT_MIME) || types.includes(EFFECT_CHAIN_MIME);
   };
-  const endDrag = () => { setDragFrom(null); setDropAt(null); };
-  const markFor = (row: PanelRow): DropMark => { const at = dropAt(); return at && "key" in at && at.key === row.key ? at.mark : null; };
-  const groupTargeted = (group: RowGroup | "end") => { const at = dropAt(); return !!at && "group" in at && at.group === group; };
+  function over(event: DragEvent, target: Parameters<typeof dropPlace>[0]) {
+    if (!isEffectDrag(event)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    setDropAt("row" in target ? { key: target.row.key, mark: target.mark } : { group: target.group });
+    if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
+  }
+  function drop(event: DragEvent, target: Parameters<typeof dropPlace>[0]) {
+    if (!isEffectDrag(event)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const edit = planDrop(event, dropPlace(target));
+    setDropAt(null);
+    if (edit.kind === "refused") say(edit.reason); else apply(edit);
+  }
 
   // ── Parts ───────────────────────────────────────────────────────────────
 
@@ -424,11 +531,12 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
       <EffectRow rowKey={row().key} label={row().label} summary={row().summary} on={row().on && !view().bypassed}
         onSwitch={row().canSwitch ? (on) => apply(planEnabled(ctx(), placeOf(row()), on)) : undefined}
         open={openKey() === row().key}
-        onToggleOpen={() => { setReplacing(null); setOpenKey((key) => (key === row().key ? null : row().key)); }}
+        onToggleOpen={() => { if (justDropped()) return; setReplacing(null); setOpenKey((key) => (key === row().key ? null : row().key)); }}
         onMenu={(event) => rowMenu(event, row())}
         color={row().group === "sound" ? "var(--color-sound)" : ownColor()}
         dropMark={markFor(row())}
-        onDragStart={(event) => startDrag(event, row())} onDragEnd={endDrag}
+        lifted={dragging() && rowDrag()?.row.key === row().key}
+        onGrab={(event) => grabRow(event, row())}
         onDragOver={(event, mark) => over(event, { row: row(), mark })}
         onDrop={(event, mark) => drop(event, { row: row(), mark })}>
         <Show when={replacing() !== row().key} fallback={
@@ -453,9 +561,9 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
   };
 
   const Caption = (p: { group: RowGroup; text: string }) => (
-    <li class="list-none rounded px-1 pb-0.5 pt-1.5 text-[10px] text-(--color-text-muted)"
-      classList={{ "bg-(--color-accent)/15 text-(--color-text)": groupTargeted(p.group), "text-(--color-sound)": p.group === "sound" }}
-      data-caption={p.group}
+    <li class="list-none rounded px-1 pb-0.5 pt-1.5 text-[10px] text-(--color-text-muted) transition-colors"
+      classList={{ "bg-(--color-accent)/20 text-(--color-text) outline outline-1 outline-(--color-accent-bright)": groupTargeted(p.group), "text-(--color-sound)": p.group === "sound" }}
+      data-caption={p.group} data-lit={groupTargeted(p.group) ? "true" : undefined}
       onDragOver={(event) => over(event, { group: p.group })} onDrop={(event) => drop(event, { group: p.group })}>
       {p.text}
     </li>
@@ -476,8 +584,8 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
         </div>
       </Show>
       <ul class="flex flex-col gap-1" aria-label={`Effects of ${title()}`}
-        onDragOver={(event) => { if (dragFrom() || isEffectDrag(event)) over(event, { group: "end" }); }}
-        onDrop={(event) => { if (dragFrom() || isEffectDrag(event)) drop(event, { group: "end" }); }}>
+        onDragOver={(event) => over(event, { group: "end" })} onDragLeave={() => setDropAt(null)}
+        onDrop={(event) => drop(event, { group: "end" })}>
         <Show when={view().soundCaption}>{(text) => <Caption group="sound" text={text()} />}</Show>
         <Index each={view().soundRows}>{(row) => <Row row={row} />}</Index>
         <Show when={view().ownCaption}>{(text) => <Caption group="own" text={text()} />}</Show>
@@ -494,11 +602,18 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
         <Show when={view().soundRows.length + view().ownRows.length === 0}>
           <li class="list-none rounded border border-dashed border-(--color-border) px-3 py-3 text-center text-[11px] text-(--color-text-muted)">No effects. The sound plays through unchanged.</li>
         </Show>
-        <Show when={dragFrom()}>
-          <li class="list-none rounded border border-dashed px-2 py-1.5 text-center text-[10px] text-(--color-text-muted)"
-            classList={{ "border-(--color-accent-bright)": groupTargeted("end"), "border-(--color-border)": !groupTargeted("end") }}
-            onDragOver={(event) => over(event, { group: "end" })} onDrop={(event) => drop(event, { group: "end" })}>
+        <Show when={dragging()}>
+          <li class="list-none rounded border border-dashed px-2 py-1.5 text-center text-[10px] text-(--color-text-muted)" data-drop-end
+            classList={{ "border-(--color-accent-bright) bg-(--color-accent)/15 text-(--color-text)": groupTargeted("end"), "border-(--color-border)": !groupTargeted("end") }}>
             Drop here to put it last
+          </li>
+        </Show>
+        <Show when={dragging() && rowDrag()?.row.group === "own" && view().soundDropBox}>
+          <li class="list-none rounded border border-dashed px-2 py-2 text-center text-[10px] text-(--color-sound) transition-colors" data-drop-into-sound
+            data-lit={rowDrag()?.hit?.kind === "into-sound" ? "true" : undefined}
+            classList={{ "border-(--color-sound) bg-(--color-sound)/15": rowDrag()?.hit?.kind === "into-sound", "border-(--color-sound)/40": rowDrag()?.hit?.kind !== "into-sound" }}>
+            <span class="block font-medium">Drop here to put it in the sound</span>
+            <span class="block text-(--color-text-muted)">It then goes wherever the sound plays</span>
           </li>
         </Show>
       </ul>
@@ -661,6 +776,20 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
         <Show when={view().parts.includes("effects")}><EffectsPart /></Show>
         <Show when={view().parts.includes("output")}><OutputPart /></Show>
       </div>
+      <Show when={dragging() && rowDrag()}>
+        {(drag) => (
+          <Portal>
+            <Show when={dragOutcome()?.kind === "copy" && drag().zone}>
+              {(zone) => <div class="pointer-events-none fixed z-[200] rounded border-2 border-(--color-accent-bright) bg-(--color-accent)/15"
+                style={{ left: `${zone().left}px`, top: `${zone().top}px`, width: `${zone().width}px`, height: `${zone().height}px` }} />}
+            </Show>
+            <div class="pointer-events-none fixed z-[201] rounded border border-(--color-border-strong) bg-(--color-surface) px-2 py-1 text-[11px] shadow-xl"
+              style={{ left: `${drag().x + 12}px`, top: `${drag().y + 10}px` }} data-drag-ghost>
+              {(() => { const outcome = dragOutcome(); return outcome?.kind === "copy" ? `Copy ${drag().row.label} to ${outcome.where}` : drag().row.label; })()}
+            </div>
+          </Portal>
+        )}
+      </Show>
     </div>
   );
 }
