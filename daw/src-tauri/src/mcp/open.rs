@@ -37,7 +37,7 @@ fn profile(app_profile: Option<&str>) -> Result<PathBuf, String> {
 
 fn call(app_profile: Option<&str>, request: Value) -> Result<(Value, PathBuf), String> {
     let dir = profile(app_profile)?;
-    let answer = agent_link::ask(&agent_link::socket_in(&dir), &request)?;
+    let answer = agent_link::ask(&dir, &request)?;
     match answer.get("ok") {
         Some(ok) => Ok((ok.clone(), dir)),
         None => Err(answer.get("error").and_then(Value::as_str).unwrap_or("The Lovelace app refused the call.").to_string()),
@@ -89,7 +89,7 @@ pub enum Refused {
 pub fn apply(app_profile: Option<&str>, base: &Value, song: &Value, changes: usize) -> Result<Value, Refused> {
     let dir = profile(app_profile).map_err(Refused::Other)?;
     let request = json!({"call": "apply", "base": base, "song": song, "changes": changes});
-    let answer = agent_link::ask(&agent_link::socket_in(&dir), &request).map_err(Refused::Other)?;
+    let answer = agent_link::ask(&dir, &request).map_err(Refused::Other)?;
     if let Some(ok) = answer.get("ok") {
         return Ok(ok.clone());
     }

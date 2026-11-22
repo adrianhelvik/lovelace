@@ -71,9 +71,59 @@ pub fn default_profile_dir() -> Option<PathBuf> {
     config.map(|c| c.join(IDENTIFIER))
 }
 
-/// The socket of the app whose profile folder is `profile`.
+/// The longest socket path this module binds, in bytes. A Unix socket
+/// address holds about 104 bytes on macOS and 108 on Linux.
+const LONGEST_SOCKET_PATH: usize = 100;
+
+/// The socket of the app whose profile folder is `profile`: `agent.sock` in
+/// that folder. When that path is too long for a socket address, the socket
+/// is a file named after the profile folder, in a private folder under
+/// `/tmp`. The app and the MCP process both work the path out from the
+/// profile folder, so they meet at the same file.
 pub fn socket_in(profile: &Path) -> PathBuf {
-    profile.join(SOCKET_NAME)
+    let direct = profile.join(SOCKET_NAME);
+    if direct.as_os_str().len() <= LONGEST_SOCKET_PATH {
+        return direct;
+    }
+    let profile = std::fs::canonicalize(profile).unwrap_or_else(|_| profile.to_path_buf());
+    short_socket_folder().join(format!("{:016x}.sock", path_number(&profile)))
+}
+
+/// The folder for sockets whose profile folder has a long path. It belongs
+/// to the user alone.
+fn short_socket_folder() -> PathBuf {
+    #[cfg(unix)]
+    let user = unsafe { libc::getuid() };
+    #[cfg(not(unix))]
+    let user = 0;
+    PathBuf::from(format!("/tmp/lovelace-agent-{user}"))
+}
+
+/// A number that stands for `path`, the same in every process (FNV-1a).
+fn path_number(path: &Path) -> u64 {
+    path.as_os_str().as_encoded_bytes().iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| (hash ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3))
+}
+
+/// Makes sure the socket's folder exists and, when it is the shared `/tmp`
+/// one, that it belongs to this user and nobody else can enter it. Another
+/// user could otherwise make the folder first and put their own socket in it.
+#[cfg(unix)]
+fn private_folder_for(socket: &Path) -> Result<(), String> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    let Some(folder) = socket.parent() else { return Ok(()) };
+    if folder != short_socket_folder() {
+        return std::fs::create_dir_all(folder).map_err(|e| format!("Could not make the folder {}: {e}", folder.display()));
+    }
+    match std::fs::DirBuilder::new().mode(0o700).create(folder) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(format!("Could not make the folder {}: {e}", folder.display())),
+    }
+    let meta = std::fs::symlink_metadata(folder).map_err(|e| format!("Could not read the folder {}: {e}", folder.display()))?;
+    if !meta.is_dir() || meta.uid() != unsafe { libc::getuid() } || meta.mode() & 0o077 != 0 {
+        return Err(format!("The folder {} is not private to this user, so the agent link does not use it. Remove it and start the app again.", folder.display()));
+    }
+    Ok(())
 }
 
 /// The answer to one request line. Refuses calls the link does not know,
@@ -144,9 +194,7 @@ pub fn listen(socket: &Path, page: std::sync::Arc<dyn Page>) -> Result<std::thre
         }
         std::fs::remove_file(socket).map_err(|e| format!("Could not remove the old socket {}: {e}", socket.display()))?;
     }
-    if let Some(folder) = socket.parent() {
-        std::fs::create_dir_all(folder).map_err(|e| format!("Could not make the folder {}: {e}", folder.display()))?;
-    }
+    private_folder_for(socket)?;
     let listener = UnixListener::bind(socket).map_err(|e| format!("Could not listen on {}: {e}", socket.display()))?;
     std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600)).map_err(|e| format!("Could not make {} private: {e}", socket.display()))?;
     Ok(std::thread::spawn(move || {
@@ -160,17 +208,21 @@ pub fn listen(socket: &Path, page: std::sync::Arc<dyn Page>) -> Result<std::thre
     }))
 }
 
-/// Sends `request` to the app whose socket is `socket` and returns its
-/// answer, an `{"ok": ...}` or `{"error": ...}` object.
+/// Sends `request` to the app whose profile folder is `profile` and returns
+/// its answer, an `{"ok": ...}` or `{"error": ...}` object.
 #[cfg(unix)]
-pub fn ask(socket: &Path, request: &Value) -> Result<Value, String> {
+pub fn ask(profile: &Path, request: &Value) -> Result<Value, String> {
     use std::io::ErrorKind;
     use std::os::unix::net::UnixStream;
 
-    let profile = socket.parent().unwrap_or(socket).display().to_string();
+    let socket = &socket_in(profile);
+    if socket.parent() == Some(short_socket_folder().as_path()) && socket.exists() {
+        private_folder_for(socket)?;
+    }
     let mut stream = UnixStream::connect(socket).map_err(|e| match e.kind() {
         ErrorKind::NotFound | ErrorKind::ConnectionRefused => format!(
-            "The Lovelace app is not running with the profile {profile}. Ask the person to start it and open the song, or give a song file instead of open."
+            "The Lovelace app is not running with the profile {}. Ask the person to start it and open the song, or give a song file instead of open.",
+            profile.display()
         ),
         _ => format!("Could not reach the Lovelace app at {}: {e}", socket.display()),
     })?;
@@ -282,6 +334,17 @@ mod tests {
     }
 
     #[test]
+    fn a_profile_folder_with_a_long_path_still_gets_a_socket_the_agent_reaches() {
+        let profile = PathBuf::from(format!("/tmp/lovelace-link-long-{}/{}", std::process::id(), "a-folder-name-that-is-long/".repeat(6)));
+        std::fs::create_dir_all(&profile).unwrap();
+        let socket = socket_in(&profile);
+        assert!(socket.as_os_str().len() <= LONGEST_SOCKET_PATH, "{}", socket.display());
+        let _server = listen(&socket, page(json!({"ok": "reached"}))).unwrap();
+        assert_eq!(ask(&profile, &json!({"call": "state"})).unwrap()["ok"], "reached");
+        let _ = std::fs::remove_file(&socket);
+    }
+
+    #[test]
     fn a_call_the_link_does_not_know_never_reaches_the_page() {
         let fake = page(json!({"ok": {}}));
         let answer = respond(r#"{"call": "eval", "code": "1"}"#, &*fake);
@@ -313,7 +376,7 @@ mod tests {
         let path = socket("reach");
         let fake = page(json!({"ok": {"playing": false}}));
         listen(&path, fake.clone()).unwrap();
-        let answer = ask(&path, &json!({"call": "state"})).unwrap();
+        let answer = ask(path.parent().unwrap(), &json!({"call": "state"})).unwrap();
         assert_eq!(answer, json!({"ok": {"playing": false}}));
         assert_eq!(fake.seen.lock().unwrap()[0], json!({"call": "state"}));
     }
@@ -332,7 +395,7 @@ mod tests {
         listen(&path, page(json!({"ok": "first"}))).unwrap();
         let error = listen(&path, page(json!({"ok": "second"}))).unwrap_err();
         assert!(error.contains("answers on"), "{error}");
-        assert_eq!(ask(&path, &json!({"call": "state"})).unwrap()["ok"], "first");
+        assert_eq!(ask(path.parent().unwrap(), &json!({"call": "state"})).unwrap()["ok"], "first");
     }
 
     #[test]
@@ -342,13 +405,13 @@ mod tests {
         drop(std::os::unix::net::UnixListener::bind(&path).unwrap());
         assert!(path.exists());
         listen(&path, page(json!({"ok": "new"}))).unwrap();
-        assert_eq!(ask(&path, &json!({"call": "state"})).unwrap()["ok"], "new");
+        assert_eq!(ask(path.parent().unwrap(), &json!({"call": "state"})).unwrap()["ok"], "new");
     }
 
     #[test]
     fn without_a_running_app_the_client_says_so_and_what_to_do() {
         let path = socket("none");
-        let error = ask(&path, &json!({"call": "read"})).unwrap_err();
+        let error = ask(path.parent().unwrap(), &json!({"call": "read"})).unwrap_err();
         assert!(error.starts_with("The Lovelace app is not running with the profile"), "{error}");
         assert!(error.contains("start it"), "{error}");
     }
