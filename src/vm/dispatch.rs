@@ -1947,6 +1947,90 @@ impl VM {
         Self::add_effect(vm, Box::new(MultibandCompressor::new(&crossovers, &settings, knee)))
     }
 
+    /// Build `equalizer`: seven bands, each a named argument holding a record
+    /// of its values, such as `low_cut: { freq: 40hz, slope: 24 }`. A band
+    /// that is written is on unless its record says `on: false`. A band that
+    /// is left out keeps its default: a cut is off and a bell or a shelf is
+    /// flat. A value may be a curve (`gain: line { 0: 0, 4bars: -6 }`), which
+    /// moves it along the song. The object form `equalizer({ low_cut: … })`
+    /// takes the same bands.
+    fn build_equalizer(vm: &mut VM, args: &[Value]) -> Result<Value, RuntimeError> {
+        use crate::stdlib::equalizer::{value_names, Equalizer, BANDS};
+        let object_form = match args.first() {
+            Some(Value::Object(obj)) => BANDS.iter().any(|slot| obj.get(slot.name).is_some()),
+            _ => false,
+        };
+        let band_value = |i: usize| -> Option<Value> {
+            if object_form {
+                let Some(Value::Object(obj)) = args.first() else { return None };
+                obj.get(BANDS[i].name).cloned()
+            } else {
+                args.get(i).filter(|v| !matches!(v, Value::None)).cloned()
+            }
+        };
+        let mut bands = BANDS.map(|slot| slot.default);
+        let mut curves: Vec<(String, Box<dyn crate::audio::Processor>)> = Vec::new();
+        for (i, slot) in BANDS.iter().enumerate() {
+            let Some(value) = band_value(i) else { continue };
+            let fields = value_names(slot.kind);
+            let example = if slot.kind.is_cut() { "{ freq: 40hz, slope: 24 }" } else { "{ freq: 350hz, gain: -3db, q: 0.8 }" };
+            let Value::Object(record) = &value else {
+                return Err(RuntimeError::new(format!(
+                    "The {} band of equalizer() takes a record of its values, such as {}: {example}. It got {}.",
+                    slot.name, slot.name, value.type_name()
+                )));
+            };
+            // A band that is written is on, unless it says otherwise.
+            let mut band = bands[i].with_value(slot.kind, 3, 1.0);
+            for (key, field_value) in record.iter() {
+                let field = match key.as_str() {
+                    "frequency" => "freq",
+                    "resonance" => "res",
+                    other => other,
+                };
+                let Some(index) = fields.iter().position(|f| *f == field) else {
+                    return Err(RuntimeError::new(format!(
+                        "The {} band of equalizer() has no value `{key}`. Its values are {}.",
+                        slot.name,
+                        fields.map(|f| format!("`{f}`")).join(", ")
+                    )));
+                };
+                let number = match field_value {
+                    Value::Bool(on) => Some(if *on { 1.0 } else { 0.0 }),
+                    Value::Signal(_) => match vm.extract_envelope_points(field_value) {
+                        Some(points) => {
+                            let envelope = vm.audio.as_ref().and_then(|audio| {
+                                let Value::Signal(sid) = field_value else { return None };
+                                audio.graph.get_node(crate::audio::NodeId(sid.0))?.processor.clone_processor()
+                            });
+                            if let Some(envelope) = envelope {
+                                curves.push((format!("{}_{field}", slot.name), envelope));
+                            }
+                            points.first().map(|p| p.1)
+                        }
+                        None => None,
+                    },
+                    other => other.as_float(),
+                };
+                let Some(number) = number else {
+                    return Err(RuntimeError::new(format!(
+                        "The {field} of the {} band of equalizer() must be a number{}. It got {}.",
+                        slot.name,
+                        if field == "on" { ", true or false" } else { " or a curve" },
+                        field_value.type_name()
+                    )));
+                };
+                band = band.with_value(slot.kind, index, number);
+            }
+            bands[i] = band;
+        }
+        let mut processor = crate::audio::modulation::TimelineParamProcessor::new(Box::new(Equalizer::new(bands)));
+        for (name, envelope) in curves {
+            processor = processor.with_envelope(&name, envelope, 1.0);
+        }
+        Self::add_effect(vm, processor.into_processor())
+    }
+
     /// Build `compress` from its arguments: the five positional ones, then
     /// `knee` (dB), `detector` ("peak" or "rms"), `window` (seconds, the RMS
     /// window), `detector_hpf` (Hz, 0 for none), `mix` (0 to 1) and
@@ -4138,6 +4222,10 @@ impl VM {
         // knee): a compressor with two to four bands. See
         // `build_multiband`.
         self.define_native_variadic("multiband", 0, 7, Self::build_multiband);
+
+        // equalizer(low_cut: { … }, …, high_cut: { … }): seven bands on one
+        // curve. See `build_equalizer`.
+        self.define_native_variadic("equalizer", 0, 7, Self::build_equalizer);
 
         // clip(ceiling, softness): an oversampled soft clipper.
         self.define_native_variadic("clip", 0, 2, |vm, args| {

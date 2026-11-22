@@ -189,7 +189,7 @@ impl ResolveCtx {
             "reverb", "reverb_mod", "delay", "delay_mod",
             "compress", "compressor", "gate",
             "drive", "drive_mod", "chorus", "tremolo", "vibrato", "doubler",
-            "bitcrush", "saturate", "exciter", "deess", "transient", "eq", "eq_peak", "tilt", "limit", "flanger", "phaser",
+            "bitcrush", "saturate", "exciter", "deess", "transient", "eq", "eq_peak", "equalizer", "tilt", "limit", "flanger", "phaser",
             "wavefold", "stutter",
             "formant", "formant_mod", "band_split", "band_merge",
             // Synthesis

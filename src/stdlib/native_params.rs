@@ -121,6 +121,17 @@ pub fn params_for(native: &str) -> Option<Signature> {
             &["knee"],
         ],
         "clip" => &[&["ceiling", "threshold"], &["softness", "soft"]],
+        // The bands of the equalizer, from low to high, as in
+        // `crate::stdlib::equalizer::BANDS`.
+        "equalizer" => &[
+            &["low_cut"],
+            &["low_shelf"],
+            &["bell1"],
+            &["bell2"],
+            &["bell3"],
+            &["high_shelf"],
+            &["high_cut"],
+        ],
 
         // Stereo tools.
         "width" => &[&["amount", "width"]],
