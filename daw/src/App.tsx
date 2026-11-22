@@ -8069,6 +8069,8 @@ export default function App() {
             cur ? { ...cur, master_muted: !cur.master_muted } : cur,
           );
         }}
+        masterFxCount={(session()?.master_effects ?? []).filter((fx) => fx.enabled !== false).length}
+        onOpenMasterEffects={() => showPanel({ kind: "master" }, "effects")}
         onChangeSwing={handleChangeSwing}
         onChangeBpm={handleChangeBpm}
         onChangeTimeSignature={handleChangeTimeSignature}

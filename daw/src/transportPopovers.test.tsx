@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
-import { fireEvent, render, screen } from "@solidjs/testing-library";
-import { describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import MasterOutputPopover from "./components/MasterOutputPopover";
 import TransportOptionsPopover from "./components/TransportOptionsPopover";
+
+afterEach(cleanup);
 
 describe("progressively disclosed transport controls", () => {
   it("keeps every loop and playback action reachable from transport options", async () => {
@@ -88,5 +90,21 @@ describe("progressively disclosed transport controls", () => {
     expect(onChangeVolume).toHaveBeenCalledWith(0.9);
     expect(onChangePan).toHaveBeenCalledWith(0);
     expect(onToggleMute).toHaveBeenCalledOnce();
+  });
+
+  it("opens the master's effects from a button that shows how many there are", async () => {
+    const onOpenEffects = vi.fn();
+    render(() => (
+      <MasterOutputPopover
+        volume={1} volumeAutomated={false} pan={0} panAutomated={false} muted={false}
+        onChangeVolume={() => {}} onChangePan={() => {}} onToggleMute={() => {}}
+        effectCount={2} onOpenEffects={onOpenEffects}
+      />
+    ));
+    await fireEvent.click(screen.getByRole("button", { name: "master output controls" }));
+    expect(screen.queryByText(/continuous balancing/)).toBeNull();
+    await fireEvent.click(screen.getByRole("button", { name: "Effects (2)" }));
+    expect(onOpenEffects).toHaveBeenCalledOnce();
+    expect(screen.queryByRole("slider", { name: "master volume" })).toBeNull();
   });
 });

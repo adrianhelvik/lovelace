@@ -76,6 +76,10 @@ interface Props {
    *  off. */
   masterMuted: boolean;
   onToggleMasterMute: () => void;
+  /** The number of master effects that are switched on. */
+  masterFxCount?: number;
+  /** Open the master's effects in the Track panel. */
+  onOpenMasterEffects?: () => void;
   /** Global swing/shuffle amount, 0..1. */
   swing: number;
   /** Master output peak (linear) for the L/R channels. */
@@ -732,6 +736,8 @@ export default function TransportBar(props: Props): JSX.Element {
           onChangeVolume={props.onChangeMasterVolume}
           onChangePan={props.onChangeMasterPan}
           onToggleMute={props.onToggleMasterMute}
+          effectCount={props.masterFxCount}
+          onOpenEffects={props.onOpenMasterEffects}
         />
       </div>
     </section>
