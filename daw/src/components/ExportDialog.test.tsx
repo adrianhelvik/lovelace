@@ -186,6 +186,17 @@ describe("ExportDialog", () => {
     expect(calls("measure_session_loudness")[1]).toEqual(["measure_session_loudness", { session, startBeat: 16, endBeat: 32 }]);
   });
 
+  it("says why the song could not be measured", async () => {
+    core.invoke.mockImplementation(async (command: string) => {
+      if (command === "measure_session_loudness") throw new Error("the song has no sound in this range");
+      return undefined;
+    });
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    renderDialog();
+    fireEvent.click(screen.getByRole("button", { name: "Measure" }));
+    expect(await screen.findByText("Couldn't measure the song. The error says: \"the song has no sound in this range\". Try again.")).toBeTruthy();
+  });
+
   it("opens with the settings used last time", () => {
     const first = renderDialog();
     fireEvent.click(screen.getByRole("button", { name: "FLAC 16-bit" }));

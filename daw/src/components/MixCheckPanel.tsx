@@ -1,3 +1,4 @@
+import { failureReason } from "../failureReason";
 import { For, Show, createMemo, createSignal, onCleanup, onMount, type JSX } from "solid-js";
 
 import { fileName } from "../fileFeedback";
@@ -125,7 +126,7 @@ export default function MixCheckPanel(props: Props): JSX.Element {
       setCopyStatus("Copied the report.");
     } catch (error) {
       console.error("couldn't copy the report", error);
-      setCopyStatus("Couldn't copy the report.");
+      setCopyStatus(`Couldn't copy the report.${failureReason(error)}`);
     }
   }
 

@@ -1,3 +1,4 @@
+import { failureReason } from "../failureReason";
 import { For, Show, createEffect, createSignal, on, onMount, type JSX } from "solid-js";
 
 import { closeOnEscape } from "../escapeDismiss";
@@ -49,7 +50,8 @@ export default function ExportDialog(props: Props): JSX.Element {
   const [settings, setSettings] = createSignal<ExportSettings>(loadExportSettings());
   const [busy, setBusy] = createSignal<"measuring" | "exporting" | null>(null);
   const [measured, setMeasured] = createSignal<LoudnessReport | null>(null);
-  const [measureFailed, setMeasureFailed] = createSignal(false);
+  /** Why the last measurement failed, or null. */
+  const [measureFailed, setMeasureFailed] = createSignal<string | null>(null);
   const [result, setResult] = createSignal<Result | null>(null);
   const update = (patch: Partial<ExportSettings>) => setSettings((current) => ({ ...current, ...patch }));
   createEffect(() => saveExportSettings(settings()));
@@ -58,7 +60,7 @@ export default function ExportDialog(props: Props): JSX.Element {
   const scope = () => (hasLoop() ? settings().scope : "song");
   const range = () => exportRange(scope(), props.loopRegion);
   // A measurement belongs to one range of the song.
-  createEffect(on(range, () => { setMeasured(null); setMeasureFailed(false); }, { defer: true }));
+  createEffect(on(range, () => { setMeasured(null); setMeasureFailed(null); }, { defer: true }));
 
   const beatsPerBar = () => Math.max(1, props.session.time_signature[0]);
   const loopLabel = () => {
@@ -74,13 +76,13 @@ export default function ExportDialog(props: Props): JSX.Element {
   async function measure() {
     if (busy()) return;
     setBusy("measuring");
-    setMeasureFailed(false);
+    setMeasureFailed(null);
     try {
       setMeasured(await measureLoudness(props.session, range()));
     } catch (error) {
       console.error("loudness measurement failed", error);
       setMeasured(null);
-      setMeasureFailed(true);
+      setMeasureFailed(`Couldn't measure the song.${failureReason(error)}`);
     } finally {
       setBusy(null);
     }
@@ -216,7 +218,7 @@ export default function ExportDialog(props: Props): JSX.Element {
             </button>
             <p class="text-(--color-text-dim)" role="status">
               <Show when={busy() === "measuring"} fallback={
-                <Show when={measured()} fallback={<span class="text-(--color-text-muted)">{measureFailed() ? "Couldn't measure the song." : "Shows the loudness now, before any change."}</span>}>
+                <Show when={measured()} fallback={<span class="text-(--color-text-muted)">{measureFailed() ?? "Shows the loudness now, before any change."}</span>}>
                   {(report) => <>Now <span class="font-mono text-(--color-text)">{formatLufs(report().integrated_lufs)}</span>, true peak <span class="font-mono text-(--color-text)">{formatDbtp(report().true_peak_dbtp)}</span></>}
                 </Show>
               }>Measuring…</Show>
