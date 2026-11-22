@@ -422,6 +422,39 @@ mod tests {
     }
 
     #[test]
+    fn a_clipper_on_a_kick_reports_the_largest_cut_its_output_shows_and_the_mean() {
+        // A clipper acts on a few samples of each hit. The largest reduction
+        // is read from the audio: each output sample of the kick against
+        // the same sample without the clipper.
+        let hits: Vec<serde_json::Value> = (0..8)
+            .map(|b| serde_json::json!({ "pitch": 36, "start_beats": b as f64, "length_beats": 0.5, "velocity": 0.95 }))
+            .collect();
+        let mut s = session(vec![track(1, "kick(0.5)", serde_json::Value::Array(hits))]);
+        s.tracks[0].name = "Kick".into();
+        s.tracks[0].clips[0].length_bars = 2.0;
+        let base = crate::plugins::plugins_dir();
+        let dry = mixdown::render_mix_keeping_tracks(&s, &base, None, true, false).unwrap().tracks.remove(0);
+        let ceiling = 20.0 * (peak(&dry) as f64).log10() - 4.0;
+        s.tracks[0].effects = vec![serde_json::from_value(serde_json::json!({ "kind": "clip", "params": [ceiling, 0.3] })).unwrap()];
+        crate::apply_plugin_imports(&mut s);
+        let clipped = mixdown::render_mix_keeping_tracks(&s, &base, None, true, false).unwrap().tracks.remove(0);
+        let knee = 10f64.powf(ceiling / 20.0) * 0.7;
+        let latency = 2 * lovelace::stdlib::SoftClipper::LATENCY;
+        let largest = dry
+            .iter()
+            .zip(&clipped[latency..])
+            .filter(|(d, _)| (**d as f64).abs() > knee)
+            .map(|(d, c)| 20.0 * ((*d as f64).abs() / (*c as f64).abs().max(1e-9)).log10())
+            .fold(0.0f64, f64::max);
+        assert!(largest > 2.5, "the clipper cuts the hits: {largest:.2} dB");
+
+        let report = analyze(&s, &base, &Request::default()).unwrap();
+        let clipper = report.gain_reduction.iter().find(|g| g.name == "Kick: clipper").expect("the clipper is read");
+        assert!((clipper.max_db - largest).abs() < 0.3, "the report reads up to {:.2} dB, the output came down by up to {largest:.2} dB", clipper.max_db);
+        assert!(clipper.mean_db > 0.0 && clipper.mean_db < clipper.max_db / 4.0, "the mean is small next to the largest cut: {clipper:?}");
+    }
+
+    #[test]
     fn a_tracks_own_compressor_is_read_and_labelled_by_the_track() {
         let mut s = session(vec![track(1, "saw(@pitch)", serde_json::json!([{ "pitch": 57, "start_beats": 0.0, "length_beats": 4.0, "velocity": 0.8 }]))]);
         s.tracks[0].name = "Lead".into();
@@ -433,3 +466,4 @@ mod tests {
         assert!(comp.max_db > 3.0, "{comp:?}");
     }
 }
+

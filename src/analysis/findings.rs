@@ -61,7 +61,10 @@ pub struct GainReductionSummary {
     pub stage: GainStage,
     pub processor: GainProcessor,
     pub track_id: Option<u64>,
+    /// The largest reduction at any sample.
     pub max_db: f64,
+    /// The mean reduction over the whole song.
+    pub mean_db: f64,
     /// 95 % of the time the reduction is at or under this.
     pub p95_db: f64,
     /// The median while the processor reduces by more than 0.5 dB.
@@ -75,12 +78,20 @@ pub fn summarize_gain_reduction(series: &GainReductionSeries) -> GainReductionSu
     values.sort_by(f64::total_cmp);
     let at = |list: &[f64], f: f64| list.get(((list.len().max(1) - 1) as f64 * f).round() as usize).copied();
     let active: Vec<f64> = values.iter().copied().filter(|&v| v > 0.5).collect();
+    let largest = series
+        .peak_values_db
+        .iter()
+        .map(|v| (*v as f64).abs())
+        .filter(|v| v.is_finite())
+        .chain(values.last().copied())
+        .fold(0.0, f64::max);
     GainReductionSummary {
         name: series.name.clone(),
         stage: series.stage,
         processor: series.processor,
         track_id: series.track_id,
-        max_db: round2(values.last().copied().unwrap_or(0.0)),
+        max_db: round2(largest),
+        mean_db: round2(if values.is_empty() { 0.0 } else { values.iter().sum::<f64>() / values.len() as f64 }),
         p95_db: round2(at(&values, 0.95).unwrap_or(0.0)),
         median_active_db: at(&active, 0.5).map(round2),
         active_pct: if values.is_empty() { 0.0 } else { round2(100.0 * active.len() as f64 / values.len() as f64) },
@@ -805,6 +816,7 @@ mod tests {
             track_id: None,
             hop_ms: 10.0,
             values_db: vec![5.0; 400],
+            peak_values_db: Vec::new(),
         });
         let report = analyze(&input, &Options::default());
         assert!(ids(&report).contains(&"limiter-gain-reduction"));

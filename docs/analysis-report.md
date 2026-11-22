@@ -130,7 +130,7 @@ Because stems are taken before the master chain, `relative_to_mix_lu` includes w
 - `over_time.grid`: `bars` or `windows`; `window_s` for windows. `windows[]`: `index`, `start_s`, `end_s`, `loudness_lufs` (ungated K-weighted mean; for a 3 s window this is EBU short-term), `peak_dbfs`, `rms_dbfs`, `crest_factor_db`, `side_to_mid_db`, `correlation`.
 - `over_time.sections[]`: per section of the session: `integrated_lufs` (gated, section alone), `max_short_term_lufs`, `peak_dbfs`, `crest_factor_db`, `side_to_mid_db`, `correlation`, `ranges[]`.
 - `dynamics.ranges[]`: `crest_factor_db`, `peak_dbfs`, `rms_dbfs` of each range, cut out with fourth-order Butterworth filters.
-- `gain_reduction[]`: `name` ("Master limiter", "Pad: compressor", "Drums bus: limiter"; a number is added when one chain has two of a kind), `stage` (`master`, `bus`, `track`), `processor` (`compressor`, `limiter`, `multiband`, `clipper`), `track_id` (for a track stage), `max_db`, `p95_db`, `median_active_db`, `active_pct` (time above 0.5 dB). Each value is the processor's mean reduction over one engine block (256 frames). A track that plays in several sections or voice lanes has one chain each; their series are merged by taking the larger reduction of each block. A multiband compressor reports its largest band. The input is `GainReductionSeries { name, stage, processor, track_id, hop_ms, values_db }`, with positive values for reduction; `lovelace::analysis::gain::from_meters` builds it from the engine's meter series.
+- `gain_reduction[]`: `name` ("Master limiter", "Pad: compressor", "Drums bus: limiter"; a number is added when one chain has two of a kind), `stage` (`master`, `bus`, `track`), `processor` (`compressor`, `limiter`, `multiband`, `clipper`), `track_id` (for a track stage), `max_db` (the largest reduction at any sample), `mean_db` (the mean reduction over the whole song), `p95_db`, `median_active_db`, `active_pct` (time above 0.5 dB). `p95_db`, `median_active_db` and `active_pct` read the processor's mean reduction over each engine block (256 frames). A clipper cuts a few samples of a hit, so these stay near 0 while `max_db` shows the cut. A clipper's reduction is read at the sample rate, after its filter back from four times the rate. A track that plays in several sections or voice lanes has one chain each; their series are merged by taking the larger reduction of each block. A multiband compressor reports its largest band. The input is `GainReductionSeries { name, stage, processor, track_id, hop_ms, values_db, peak_values_db }`, with positive values for reduction: `values_db` holds each block's mean, `peak_values_db` each block's largest (it may be empty, and then `values_db` stands in); `lovelace::analysis::gain::from_meters` builds it from the engine's meter series.
 
 ## `stems`
 
@@ -381,31 +381,45 @@ The demo song, `lovelace-daw analyze --demo --stems --json`, cut to one or two e
   },
   "gain_reduction": [
     {
-      "name": "Master compressor",
-      "stage": "master",
-      "processor": "compressor",
-      "track_id": null,
-      "max_db": 0.26,
-      "p95_db": 0.16,
-      "median_active_db": null,
-      "active_pct": 0.0
-    },
-    {
       "name": "Master limiter",
       "stage": "master",
       "processor": "limiter",
       "track_id": null,
-      "max_db": 1.73,
-      "p95_db": 0.45,
-      "median_active_db": 0.74,
-      "active_pct": 4.33
+      "max_db": 1.74,
+      "mean_db": 0.07,
+      "p95_db": 0.43,
+      "median_active_db": 0.73,
+      "active_pct": 4.0
     },
     {
       "name": "Arp: clipper",
       "stage": "track",
       "processor": "clipper",
       "track_id": 5,
-      "max_db": 0.33,
+      "max_db": 3.8,
+      "mean_db": 0.0,
+      "p95_db": 0.02,
+      "median_active_db": null,
+      "active_pct": 0.0
+    },
+    {
+      "name": "Bass: clipper",
+      "stage": "track",
+      "processor": "clipper",
+      "track_id": 2,
+      "max_db": 6.48,
+      "mean_db": 0.01,
+      "p95_db": 0.01,
+      "median_active_db": null,
+      "active_pct": 0.0
+    },
+    {
+      "name": "Kick: clipper",
+      "stage": "track",
+      "processor": "clipper",
+      "track_id": 1,
+      "max_db": 3.9,
+      "mean_db": 0.0,
       "p95_db": 0.02,
       "median_active_db": null,
       "active_pct": 0.0
