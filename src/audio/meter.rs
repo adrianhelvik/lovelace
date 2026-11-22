@@ -1,7 +1,7 @@
 //! Gain-reduction meters for the dynamics processors.
 //!
-//! A compressor, a multiband compressor, a limiter and a clipper each own a
-//! [`GainReductionMeter`]. At the end of every block the processor writes
+//! A compressor, a multiband compressor, a limiter, a clipper and a noise gate
+//! each own a [`GainReductionMeter`]. At the end of every block the processor writes
 //! how far it turned the level down: the reduction at the last frame, the
 //! mean and the largest reduction of the block, and a held peak that only a
 //! reader clears. Every value is one atomic, so the processor never locks or

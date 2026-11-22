@@ -1086,9 +1086,15 @@ pub struct Gate {
     mix: f64,
     envelope: f64,
     sample_rate: f64,
+    meter: crate::audio::meter::GainReductionMeter,
+    block: crate::audio::meter::BlockReduction,
 }
 
 impl Gate {
+    /// The deepest cut the meter reads. A gate with no floor turns a closed
+    /// signal down without end, which no meter can show.
+    const METER_FLOOR_DB: f64 = 120.0;
+
     pub fn new(threshold_db: f64, attack: f64, release: f64, range: f64, mix: f64) -> Self {
         Self {
             threshold_db: threshold_db.clamp(-80.0, 0.0),
@@ -1098,6 +1104,8 @@ impl Gate {
             mix: mix.clamp(0.0, 1.0),
             envelope: 0.0,
             sample_rate: 44100.0,
+            meter: crate::audio::meter::GainReductionMeter::new(),
+            block: crate::audio::meter::BlockReduction::default(),
         }
     }
 
@@ -1120,11 +1128,14 @@ impl Processor for Gate {
             let coef = if target > self.envelope { attack_coef } else { release_coef };
             self.envelope = coef * self.envelope + (1.0 - coef) * target;
             let gain = (self.range + (1.0 - self.range) * self.envelope) as f32;
+            let applied = (1.0 - mix + gain * mix) as f64;
+            self.block.add((-20.0 * applied.max(1e-12).log10()).min(Self::METER_FLOOR_DB));
             (
                 left * (1.0 - mix) + left * gain * mix,
                 right * (1.0 - mix) + right * gain * mix,
             )
         });
+        self.block.publish(&self.meter);
     }
 
     fn set_param(&mut self, name: &str, value: f32) {
@@ -1144,6 +1155,10 @@ impl Processor for Gate {
 
     fn debug_name(&self) -> &'static str {
         "Gate"
+    }
+
+    fn gain_reduction_meters(&self) -> Vec<crate::audio::meter::GainReductionMeter> {
+        vec![self.meter.clone()]
     }
 
     fn clone_processor(&self) -> Option<Box<dyn Processor>> {

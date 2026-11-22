@@ -691,6 +691,23 @@ fn the_clipper_meter_reads_the_largest_reduction_of_a_sample_in_the_output() {
     assert!((held - largest).abs() < 0.2, "the meter holds {held:.2} dB, the output came down by up to {largest:.2} dB");
 }
 
+#[test]
+fn the_noise_gate_meter_reads_its_range_while_closed_and_nothing_while_open() {
+    // A gate with its floor 20 dB down: a quiet tone under the threshold is
+    // turned down by 20 dB, a loud one passes.
+    let quiet = sine(SR as usize / 2, 440.0, from_db(-50.0));
+    let mut gate = Gate::new(-30.0, 0.001, 0.02, 0.1, 1.0);
+    run_both(&mut gate, &quiet);
+    let closed = gate.gain_reduction_meters()[0].read();
+    assert!((closed.current_db as f64 - 20.0).abs() < 0.1, "a closed gate reads {:.2} dB", closed.current_db);
+
+    let loud = sine(SR as usize / 2, 440.0, from_db(-6.0));
+    let mut gate = Gate::new(-30.0, 0.001, 0.02, 0.1, 1.0);
+    run_both(&mut gate, &loud);
+    let open = gate.gain_reduction_meters()[0].read();
+    assert!(open.block_peak_db < 0.1, "an open gate reads {:.2} dB", open.block_peak_db);
+}
+
 // ── 6. Steep filters ────────────────────────────────────────────────────────
 
 /// The digital Butterworth magnitude at `f` for `order` poles, by the
