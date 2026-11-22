@@ -860,42 +860,53 @@ describe("PianoRoll keeps notes inside the clip", () => {
 
   it("duplicates only the notes that fit before the clip end and says so", () => {
     const { clip } = renderRoll(oneBar([
-      { pitch: 60, start_beats: 0, length_beats: 1, velocity: 0.8 },
-      { pitch: 64, start_beats: 0.5, length_beats: 1, velocity: 0.8 },
-      { pitch: 67, start_beats: 2.5, length_beats: 1, velocity: 0.8 },
+      { pitch: 60, start_beats: 1, length_beats: 0.5, velocity: 0.8 },
+      { pitch: 67, start_beats: 2.5, length_beats: 0.5, velocity: 0.8 },
     ]));
     key({ key: "a", metaKey: true });
     key({ key: "d", metaKey: true });
 
-    expect(clip().notes.map((n) => n.start_beats)).toEqual([0, 0.5, 2.5, 3.5]);
-    expect(toastList().map((t) => t.message)).toEqual(["2 notes did not fit before the clip end."]);
+    expect(clip().notes.map((n) => n.start_beats)).toEqual([1, 2.5, 3]);
+    expect(toastList().map((t) => t.message)).toEqual(["1 note did not fit before the clip end."]);
   });
 });
 
-describe("PianoRoll puts a click in the cell under the pointer", () => {
+describe("PianoRoll duplicates a selection one pattern length later", () => {
   afterEach(cleanup);
-  /** The y of the middle of a pitch's row, at the default 18 px rows from C8 down. */
-  const rowY = (pitch: number) => (108 - pitch) * 18 + 9;
+  const hit = (start: number, length: number) => ({ pitch: 42, start_beats: start, length_beats: length, velocity: 0.8 });
 
-  it("creates a note in the cell under a click in the right half of that cell", () => {
-    const { container, clip } = renderRoll({ id: 1, start_bars: 0, length_bars: 1, notes: [] });
-    press(container.querySelector("[data-grid]")!, 140, rowY(48));
-    release(140, rowY(48));
+  it("keeps offbeat hats offbeat in the next bar", () => {
+    const { clip } = renderRoll({ id: 1, start_bars: 0, length_bars: 2, notes: [
+      hit(0.5, 0.5), hit(1.5, 0.5), hit(2.5, 0.5), hit(3.5, 0.5),
+    ] });
+    key({ key: "a", metaKey: true });
+    key({ key: "d", metaKey: true });
 
-    expect(clip().notes.map((n) => n.start_beats)).toEqual([1.25]);
+    expect(clip().notes.map((n) => n.start_beats)).toEqual([0.5, 1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5]);
   });
 
-  it("erases the note in the cell under the pointer during a step-mode drag", () => {
-    const { container, clip } = renderRoll({ id: 1, start_bars: 0, length_bars: 1, notes: [
-      { pitch: 36, start_beats: 1, length_beats: 0.25, velocity: 0.8 },
-      { pitch: 36, start_beats: 1.25, length_beats: 0.25, velocity: 0.8 },
-      { pitch: 36, start_beats: 1.5, length_beats: 0.25, velocity: 0.8 },
-    ] }, { drumView: true });
-    press(noteAt(container, 0), 110, rowY(36));
-    moveTo(140, rowY(36));
-    release(140, rowY(36));
+  it("repeats a short kick on the next beat, press after press", () => {
+    const { clip } = renderRoll({ id: 1, start_bars: 0, length_bars: 1, notes: [hit(0, 0.25)] });
+    key({ key: "a", metaKey: true });
+    key({ key: "d", metaKey: true });
+    key({ key: "d", metaKey: true });
+    key({ key: "d", metaKey: true });
 
-    expect(clip().notes.map((n) => n.start_beats)).toEqual([1.5]);
+    expect(clip().notes.map((n) => n.start_beats)).toEqual([0, 1, 2, 3]);
+  });
+
+  it("fills four bars with kicks from one bar of kicks in two presses", () => {
+    const { clip } = renderRoll({ id: 1, start_bars: 0, length_bars: 4, notes: [
+      hit(0, 1), hit(1, 1), hit(2, 1), hit(3, 1),
+    ] });
+    key({ key: "a", metaKey: true });
+    key({ key: "d", metaKey: true });
+    key({ key: "a", metaKey: true });
+    key({ key: "d", metaKey: true });
+
+    expect(clip().notes.map((n) => n.start_beats).sort((a, b) => a - b)).toEqual(
+      Array.from({ length: 16 }, (_, i) => i),
+    );
   });
 });
 

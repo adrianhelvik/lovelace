@@ -48,6 +48,7 @@ import {
   splitBySpan,
 } from "../noteEntry";
 import { showToast } from "../toasts";
+import { duplicateDistance } from "../duplicateDistance";
 import type { MidiEvent } from "../midiInput";
 import { SUSTAIN_DOWN_THRESHOLD, midiVelocityToUnit, pitchBendSemitones } from "../midiInput";
 import {
@@ -2080,18 +2081,18 @@ export default function PianoRoll(props: Props): JSX.Element {
     return inside;
   }
 
-  /** Duplicate the selected notes immediately after themselves (offset by the
-   *  selection's combined span) and select the copies. Copies that would start
-   *  past the clip end are left out. */
+  /** Repeat the selected notes one pattern length later and select the
+   *  copies. {@link duplicateDistance} gives the pattern length. Copies that
+   *  would start past the clip end are left out. */
   function duplicateSelectedNotes() {
     const sel = selection();
     if (sel.size === 0) return;
     const src = [...sel].sort((a, b) => a - b).map((i) => props.clip.notes[i]!);
     const minStart = Math.min(...src.map((n) => n.start_beats));
     const maxEnd = Math.max(...src.map((n) => n.start_beats + n.length_beats));
-    const span = Math.max(maxEnd - minStart, 1 / 64);
+    const distance = duplicateDistance(minStart, maxEnd, props.beatsPerBar);
     const base = props.clip.notes.length;
-    const copies = keepInsideClip(src.map((n) => ({ ...n, start_beats: n.start_beats + span })));
+    const copies = keepInsideClip(src.map((n) => ({ ...n, start_beats: n.start_beats + distance })));
     if (copies.length === 0) return;
     commitNotes([...props.clip.notes, ...copies]);
     setSelection(new Set<number>(copies.map((_, k) => base + k)));
