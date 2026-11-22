@@ -59,6 +59,61 @@ impl Coeffs {
         }
     }
 
+    /// Bell (peaking) section: `gain_db` at `freq`, with width `q`. At 0 dB
+    /// it passes the signal unchanged.
+    pub fn peak(freq: f64, gain_db: f64, q: f64, sample_rate: f64) -> Self {
+        let omega = 2.0 * PI * cutoff_for_rate(freq, sample_rate) / sample_rate;
+        let a = 10f64.powf(gain_db / 40.0);
+        let alpha = omega.sin() / (2.0 * q.max(0.1));
+        let cos = omega.cos();
+        let norm = 1.0 + alpha / a;
+        Coeffs {
+            b0: (1.0 + alpha * a) / norm,
+            b1: -2.0 * cos / norm,
+            b2: (1.0 - alpha * a) / norm,
+            a1: -2.0 * cos / norm,
+            a2: (1.0 - alpha / a) / norm,
+        }
+    }
+
+    /// Low shelf section: `gain_db` below `freq`. `steepness` is the
+    /// cookbook's shelf slope S, from 0.1 (a gentle step) to 1 (the steepest
+    /// step without a bump). At 0 dB it passes the signal unchanged.
+    pub fn low_shelf(freq: f64, gain_db: f64, steepness: f64, sample_rate: f64) -> Self {
+        let (a, cos, root) = Self::shelf_terms(freq, gain_db, steepness, sample_rate);
+        let a0 = a + 1.0 + (a - 1.0) * cos + root;
+        Coeffs {
+            b0: a * (a + 1.0 - (a - 1.0) * cos + root) / a0,
+            b1: 2.0 * a * (a - 1.0 - (a + 1.0) * cos) / a0,
+            b2: a * (a + 1.0 - (a - 1.0) * cos - root) / a0,
+            a1: -2.0 * (a - 1.0 + (a + 1.0) * cos) / a0,
+            a2: (a + 1.0 + (a - 1.0) * cos - root) / a0,
+        }
+    }
+
+    /// High shelf section: `gain_db` above `freq`. See [`Coeffs::low_shelf`].
+    pub fn high_shelf(freq: f64, gain_db: f64, steepness: f64, sample_rate: f64) -> Self {
+        let (a, cos, root) = Self::shelf_terms(freq, gain_db, steepness, sample_rate);
+        let a0 = a + 1.0 - (a - 1.0) * cos + root;
+        Coeffs {
+            b0: a * (a + 1.0 + (a - 1.0) * cos + root) / a0,
+            b1: -2.0 * a * (a - 1.0 + (a + 1.0) * cos) / a0,
+            b2: a * (a + 1.0 + (a - 1.0) * cos - root) / a0,
+            a1: 2.0 * (a - 1.0 - (a + 1.0) * cos) / a0,
+            a2: (a + 1.0 - (a - 1.0) * cos - root) / a0,
+        }
+    }
+
+    /// The amplitude `A`, `cos ω` and `2 √A α` of the cookbook's shelf
+    /// formulas.
+    fn shelf_terms(freq: f64, gain_db: f64, steepness: f64, sample_rate: f64) -> (f64, f64, f64) {
+        let omega = 2.0 * PI * cutoff_for_rate(freq, sample_rate) / sample_rate;
+        let a = 10f64.powf(gain_db / 40.0);
+        let s = steepness.clamp(0.1, 1.0);
+        let alpha = omega.sin() / 2.0 * ((a + 1.0 / a) * (1.0 / s - 1.0) + 2.0).max(0.0).sqrt();
+        (a, omega.cos(), 2.0 * a.sqrt() * alpha)
+    }
+
     /// All-pass section centred on `freq`. With the Butterworth Q it has the
     /// phase of a Linkwitz-Riley crossover at `freq`: its low-pass and its
     /// high-pass add up to this section.

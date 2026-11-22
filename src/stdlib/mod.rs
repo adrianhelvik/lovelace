@@ -10,6 +10,7 @@ pub mod native_params;
 pub mod osc;
 pub mod filter;
 pub mod env;
+pub mod equalizer;
 pub mod fx;
 pub mod mix;
 pub mod oversample;
@@ -20,6 +21,7 @@ pub use osc::{Saw, Sine, Square, Triangle, Glottal, Pluck, Noise, PinkNoise, Wav
 pub use filter::{Lpf, Hpf, Bpf, CombFilter, Svf, FilterMode, LadderFilter, FormantFilter, SteepFilter, SteepKind};
 pub use env::{Adsr, Ar, Lfo, EnvCurve};
 pub use fx::{Delay, Reverb, Compressor, Gate, Drive, Chorus, Tremolo, TremoloShape, Vibrato, Doubler, Bitcrush, Saturate, SaturateMode, Exciter, DeEsser, Detector, Transient, Eq, TiltEq, Limiter, Flanger, Phaser, Wavefolder, Stutter, StutterDirection, PitchShift, LrLpf, LrHpf, BandSplitMid, BandMerge};
+pub use equalizer::Equalizer;
 pub use mix::Mixer;
 pub use dynamics::{BandSettings, MultibandCompressor, SoftClipper};
 pub use stereo_fx::{MidSide, MidSidePart, MonoBelow, Width};

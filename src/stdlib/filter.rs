@@ -10,7 +10,7 @@ use crate::audio::graph::{Processor, ProcessContext};
 /// Map normalized resonance (0.0–1.0) to Q factor.
 /// Starts at Butterworth Q (0.707) for flat response, ramps to 10 for resonant peak.
 /// Quadratic curve keeps low resonance near-flat (musical default).
-fn resonance_to_q(resonance: f64) -> f64 {
+pub(crate) fn resonance_to_q(resonance: f64) -> f64 {
     0.707 + resonance * resonance * 9.293
 }
 
