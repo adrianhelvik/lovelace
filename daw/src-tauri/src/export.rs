@@ -375,7 +375,7 @@ fn flac_bytes(samples: &[i32], bits: u32, sample_rate: u32, channels: u16) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::loudness::tests::stereo_sine;
+    use lovelace::analysis::signals::stereo_sine;
 
     const RATE: u32 = 44_100;
 

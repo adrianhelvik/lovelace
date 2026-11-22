@@ -2042,7 +2042,7 @@ mod tests {
     fn the_live_meter_reads_the_loudness_of_the_output_blocks() {
         let shared = Shared::default();
         let mut live = LiveLoudness::new();
-        let sine = crate::loudness::tests::stereo_sine(997.0, -23.0, 4.0, SAMPLE_RATE);
+        let sine = lovelace::analysis::signals::stereo_sine(997.0, -23.0, 4.0, SAMPLE_RATE);
         // 512-frame callbacks, measured every 16 callbacks as a 30 Hz
         // position thread would.
         for (i, block) in sine.chunks(1024).enumerate() {

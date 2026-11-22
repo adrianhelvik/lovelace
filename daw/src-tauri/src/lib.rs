@@ -1,8 +1,10 @@
+mod analysis;
 mod audio;
+mod cli;
 mod export;
 mod lace_import;
 mod live;
-mod loudness;
+use lovelace::analysis::loudness;
 pub mod menu;
 mod midi;
 mod mixdown;
@@ -22,6 +24,7 @@ mod sound_search;
 mod tempo_map;
 mod vocal;
 
+pub use cli::run_command_line;
 use audio::{AudioEngine, CHANNELS, SAMPLE_RATE};
 use midi_input::MidiListener;
 use monitor::MonitorBus;
@@ -590,6 +593,32 @@ async fn measure_session_loudness(
     .map_err(|e| format!("loudness join: {e}"))?
 }
 
+/// Renders the session the way the app plays it (render_mix, with per-track
+/// stems, the session's ducks and the bar grid from the tempo map) and
+/// returns the engine's analysis report. See `analysis.rs` for what a stem
+/// contains. The engine cannot report gain reduction yet, so the report has
+/// none.
+#[tauri::command]
+async fn analyze_session(
+    mut session: Session,
+    profile: Option<String>,
+    reference_path: Option<String>,
+) -> Result<lovelace::analysis::Report, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        apply_plugin_imports(&mut session);
+        let request = analysis::Request { profile, reference_path, stems: true, low_end_crossover_hz: None };
+        analysis::analyze(&session, &plugins::plugins_dir(), &request)
+    })
+    .await
+    .map_err(|e| format!("analysis join: {e}"))?
+}
+
+/// The delivery profiles, for the panel's picker.
+#[tauri::command]
+fn analysis_profiles() -> Vec<lovelace::analysis::Profile> {
+    lovelace::analysis::profiles::all()
+}
+
 /// Render every (non-folder) track to its own file in `dir`, named after the
 /// track. Each stem is that track alone through the mixer: its fader, pan,
 /// sends, the buses it feeds and the master chain. Its own mute and solo are
@@ -969,6 +998,8 @@ pub fn run() {
             preview_dispose,
             bounce_session,
             measure_session_loudness,
+            analyze_session,
+            analysis_profiles,
             export_stems,
             export_stems_report,
             export_midi,

@@ -365,6 +365,27 @@ const TAIL_MAX_FRAMES: u64 = 10 * SAMPLE_RATE as u64;
 /// releases and effect tails have faded. `solo_track` renders one track through the
 /// mixer with every other strip silent, ignoring that track's own mute.
 pub fn render_mix(session: &Session, base: &std::path::Path, solo_track: Option<u32>) -> Result<Vec<f32>, String> {
+    render_mix_keeping_tracks(session, base, solo_track, false).map(|r| r.mix)
+}
+
+/// What [`render_mix_keeping_tracks`] returns.
+pub struct MixRender {
+    pub mix: Vec<f32>,
+    /// Each strip's audio before the mixer (instrument, clips and insert
+    /// effects, fader at unity), in the order of `plan.inputs`, as long as
+    /// `mix`. Empty unless asked for.
+    pub tracks: Vec<Vec<f32>>,
+    pub plan: MixPlan,
+}
+
+/// [`render_mix`], and with `keep_tracks` also the audio each track sends
+/// into the mixer, block for block. The mix is the same either way.
+pub fn render_mix_keeping_tracks(
+    session: &Session,
+    base: &std::path::Path,
+    solo_track: Option<u32>,
+    keep_tracks: bool,
+) -> Result<MixRender, String> {
     let plan = MixPlan::of(session)?;
     let mut mixer = compile_mixer(&plan.mix, base, &plan.inputs)?;
     let mut params = plan.strip_params(&plan.view);
@@ -397,6 +418,7 @@ pub fn render_mix(session: &Session, base: &std::path::Path, solo_track: Option<
     let mut block = vec![0.0; frames * channels];
     // The render keeps whole blocks, so the song's length is rounded up to one.
     let mut out = Vec::with_capacity((total as usize).div_ceil(frames) * frames * channels);
+    let mut tracks: Vec<Vec<f32>> = if keep_tracks { vec![Vec::with_capacity(out.capacity()); stems.len()] } else { Vec::new() };
     // One pass from the first block until the song has ended and every track
     // and the mix are silent. Releases, reverbs and echoes ring out, for at
     // most `TAIL_MAX_FRAMES` past the song's end. Every block is kept whole,
@@ -412,6 +434,9 @@ pub fn render_mix(session: &Session, base: &std::path::Path, solo_track: Option<
                 None => buf.fill(0.0),
             }
         }
+        for (kept, buf) in tracks.iter_mut().zip(&stem_blocks) {
+            kept.extend_from_slice(buf);
+        }
         mixer.process(&stem_blocks, &mut block);
         out.extend_from_slice(&block);
         at += frames as u64;
@@ -422,6 +447,49 @@ pub fn render_mix(session: &Session, base: &std::path::Path, solo_track: Option<
         }
         mixer.collect_retired();
     }
+    Ok(MixRender { mix: out, tracks, plan })
+}
+
+/// The mix program with its master effects taken out and the soft clip off,
+/// so its output is what reaches the master chain, after the master fader.
+fn compile_premaster_mixer(lace: &str, base: &std::path::Path, inputs: &[(u32, Vec<String>)]) -> Result<Mixer, String> {
+    let mut engine = lovelace::prepare_audio_engine_with_base(lace, base, &render_config())
+        .map_err(|e| format!("mix: {e}"))?;
+    engine.master_effects.clear();
+    engine.soft_clip = false;
+    let names: Vec<Vec<String>> = inputs.iter().map(|(_, n)| n.clone()).collect();
+    Mixer::new(engine, &names)
+}
+
+/// Runs the kept track audio of `render` through a pre-master mixer with
+/// only the strips in `heard` audible, each with its fader, pan and
+/// automation as in the app. Returns interleaved stereo as long as the mix.
+pub fn premaster_pass(render: &MixRender, base: &std::path::Path, heard: &[u32]) -> Result<Vec<f32>, String> {
+    let plan = &render.plan;
+    let mut mixer = compile_premaster_mixer(&plan.mix, base, &plan.inputs)?;
+    let params = plan.strip_params(&plan.view);
+    for (i, ((id, _), p)) in plan.inputs.iter().zip(params).enumerate() {
+        mixer.set_strip(i, StripParams { mute: !heard.contains(id), solo: false, solo_defeat: false, ..p });
+    }
+    mixer.set_master(plan.view.master());
+    let frames = mixer.block_frames();
+    let channels = mixer.channels();
+    let total = render.mix.len() / channels.max(1);
+    let mut out = Vec::with_capacity(render.mix.len());
+    let mut block = vec![0.0; frames * channels];
+    let mut start = 0;
+    while start < total {
+        let inputs: Vec<&[f32]> = render
+            .tracks
+            .iter()
+            .map(|t| &t[(start * 2).min(t.len())..((start + frames) * 2).min(t.len())])
+            .collect();
+        mixer.process(&inputs, &mut block);
+        out.extend_from_slice(&block);
+        start += frames;
+        mixer.collect_retired();
+    }
+    out.truncate(render.mix.len());
     Ok(out)
 }
 

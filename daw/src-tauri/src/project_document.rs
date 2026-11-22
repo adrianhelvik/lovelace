@@ -181,7 +181,7 @@ impl ProjectDocument {
         Ok(())
     }
 
-    #[cfg(test)]
+    /// The session of one song, as the app builds it to play the song.
     pub fn project_song_session(&self, song_id: u32) -> Result<Session, String> {
         let song = self.songs.iter().find(|song| song.id == song_id).ok_or_else(|| format!("song {song_id} not found"))?;
         Ok(Session {

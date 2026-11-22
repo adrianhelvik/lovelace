@@ -78,6 +78,9 @@ fn complexity_label(score: usize) -> &'static str {
 
 fn main() {
     let args: Vec<String> = env::args().collect();
+    if args.get(1).map(String::as_str) == Some("analyze") {
+        process::exit(run_analyze(&args[2..]));
+    }
     let opts = match parse_args(&args) {
         Ok(opts) => opts,
         Err(exit_code) => process::exit(exit_code),
@@ -158,6 +161,7 @@ fn default_config() -> RenderConfig {
 fn print_usage(binary: &str) {
     eprintln!(
         "Usage: {binary} <file.lace> [--lex | --parse | --render] [options]\n\
+         or:    {binary} analyze <song.lace | file.wav> [analysis options] (see {binary} analyze --help)\n\
          or:    {binary} --example <name|path> [--lex | --parse | --render] [options]\n\
          Options:\n\
          --output <path.wav>     Output path for --render (default: output.wav)\n\
@@ -170,9 +174,9 @@ fn print_usage(binary: &str) {
          --randomize-seed        Use a fresh RNG seed for this run (prints seed)\n\
          --print-seed            Print effective RNG seed used for this run\n\
          --seed-out <path>       Write effective RNG seed to file\n\
-         --analyze               Print overall + per-channel audio stats\n\
-         --analyze-json          Print audio stats as single-line JSON\n\
-         --analyze-json-out <p>  Write audio stats JSON to path <p>\n\
+         --analyze               Print the mix analysis report (as `analyze` does)\n\
+         --analyze-json          Print the mix analysis report as JSON\n\
+         --analyze-json-out <p>  Write the mix analysis JSON to path <p>\n\
          --list-examples [query] List available .lace examples (optional filter)\n\
          --describe-example <p>  Print quick metadata for one example\n\
          --example-smoke [query] Compile-smoke examples (parse/resolve/compile)\n\
@@ -1212,107 +1216,6 @@ fn parse_args(args: &[String]) -> Result<CliOptions, i32> {
     })
 }
 
-struct AudioStats {
-    peak: f64,
-    rms: f64,
-    mean_abs: f64,
-    crest_factor: f64,
-    dc_offset: f64,
-    clip_samples: usize,
-    silent_samples: usize,
-    total_samples: usize,
-}
-
-#[derive(Clone, Copy)]
-struct StatsAccumulator {
-    peak: f64,
-    sum_sq: f64,
-    sum_abs: f64,
-    sum: f64,
-    clip_samples: usize,
-    silent_samples: usize,
-    total_samples: usize,
-}
-
-const SILENCE_THRESHOLD: f64 = 1e-4;
-
-impl StatsAccumulator {
-    fn update(&mut self, sample: f32) {
-        let s = sample as f64;
-        let abs = s.abs();
-        self.peak = self.peak.max(abs);
-        self.sum_sq += s * s;
-        self.sum_abs += abs;
-        self.sum += s;
-        if abs >= 1.0 {
-            self.clip_samples += 1;
-        }
-        if abs <= SILENCE_THRESHOLD {
-            self.silent_samples += 1;
-        }
-        self.total_samples += 1;
-    }
-
-    fn finalize(self) -> AudioStats {
-        if self.total_samples == 0 {
-            return AudioStats {
-                peak: 0.0,
-                rms: 0.0,
-                mean_abs: 0.0,
-                crest_factor: 0.0,
-                dc_offset: 0.0,
-                clip_samples: 0,
-                silent_samples: 0,
-                total_samples: 0,
-            };
-        }
-        let rms = (self.sum_sq / self.total_samples as f64).sqrt();
-        let mean_abs = self.sum_abs / self.total_samples as f64;
-        let dc_offset = self.sum / self.total_samples as f64;
-        let crest_factor = if rms > 0.0 { self.peak / rms } else { 0.0 };
-        AudioStats {
-            peak: self.peak,
-            rms,
-            mean_abs,
-            crest_factor,
-            dc_offset,
-            clip_samples: self.clip_samples,
-            silent_samples: self.silent_samples,
-            total_samples: self.total_samples,
-        }
-    }
-}
-
-fn analyze_interleaved_audio(samples: &[f32], channels: usize) -> (AudioStats, Vec<AudioStats>) {
-    let ch_count = channels.max(1);
-    let mut overall = StatsAccumulator {
-        peak: 0.0,
-        sum_sq: 0.0,
-        sum_abs: 0.0,
-        sum: 0.0,
-        clip_samples: 0,
-        silent_samples: 0,
-        total_samples: 0,
-    };
-    let mut per_channel = vec![overall; ch_count];
-
-    for (idx, &sample) in samples.iter().enumerate() {
-        overall.update(sample);
-        per_channel[idx % ch_count].update(sample);
-    }
-
-    let channel_stats = per_channel.into_iter().map(StatsAccumulator::finalize).collect();
-    (overall.finalize(), channel_stats)
-}
-
-fn linear_to_dbfs(linear: f64) -> f64 {
-    if linear <= 0.0 {
-        -120.0
-    } else {
-        20.0 * linear.log10()
-    }
-}
-
 fn random_u64_seed() -> u64 {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1349,106 +1252,10 @@ fn effective_rng_seed(
     }
 }
 
-#[cfg(test)]
-fn analyze_audio(samples: &[f32]) -> AudioStats {
-    analyze_interleaved_audio(samples, 1).0
-}
-
-fn print_audio_stats_line(label: &str, stats: &AudioStats) {
-    let clip_pct = if stats.total_samples > 0 {
-        (stats.clip_samples as f64 / stats.total_samples as f64) * 100.0
-    } else {
-        0.0
-    };
-    let silence_pct = if stats.total_samples > 0 {
-        (stats.silent_samples as f64 / stats.total_samples as f64) * 100.0
-    } else {
-        0.0
-    };
-    let headroom_db = (-linear_to_dbfs(stats.peak)).max(0.0);
-    println!("{label}");
-    println!("    Peak:  {:.4} ({:.1} dBFS)", stats.peak, linear_to_dbfs(stats.peak));
-    println!("    RMS:   {:.4} ({:.1} dBFS)", stats.rms, linear_to_dbfs(stats.rms));
-    println!("    Mean:  {:.4} (abs avg)", stats.mean_abs);
-    println!("    Crest: {:.2}x ({:.1} dB)", stats.crest_factor, linear_to_dbfs(stats.crest_factor));
-    println!("    Headroom: {:.2} dB", headroom_db);
-    println!("    DC:    {:.6}", stats.dc_offset);
-    println!(
-        "    Clips: {} / {} samples ({:.3}%)",
-        stats.clip_samples, stats.total_samples, clip_pct
-    );
-    println!(
-        "    Silence (<= {:.1} dBFS): {} / {} samples ({:.3}%)",
-        linear_to_dbfs(SILENCE_THRESHOLD),
-        stats.silent_samples,
-        stats.total_samples,
-        silence_pct
-    );
-}
-
-fn audio_stats_to_json(stats: &AudioStats) -> String {
-    let clip_pct = if stats.total_samples > 0 {
-        (stats.clip_samples as f64 / stats.total_samples as f64) * 100.0
-    } else {
-        0.0
-    };
-    let silence_pct = if stats.total_samples > 0 {
-        (stats.silent_samples as f64 / stats.total_samples as f64) * 100.0
-    } else {
-        0.0
-    };
-    let headroom_db = (-linear_to_dbfs(stats.peak)).max(0.0);
-    format!(
-        "{{\"peak\":{:.6},\"peak_dbfs\":{:.3},\"headroom_db\":{:.3},\"rms\":{:.6},\"rms_dbfs\":{:.3},\"mean_abs\":{:.6},\"crest_factor\":{:.6},\"crest_db\":{:.3},\"dc_offset\":{:.9},\"clip_samples\":{},\"total_samples\":{},\"clip_percent\":{:.6},\"silent_samples\":{},\"silence_percent\":{:.6}}}",
-        stats.peak,
-        linear_to_dbfs(stats.peak),
-        headroom_db,
-        stats.rms,
-        linear_to_dbfs(stats.rms),
-        stats.mean_abs,
-        stats.crest_factor,
-        linear_to_dbfs(stats.crest_factor),
-        stats.dc_offset,
-        stats.clip_samples,
-        stats.total_samples,
-        clip_pct,
-        stats.silent_samples,
-        silence_pct
-    )
-}
-
-fn audio_analysis_to_json(
-    overall: &AudioStats,
-    per_channel: &[AudioStats],
-    channels: usize,
-    sample_rate: f64,
-    rng_seed: u64,
-    rng_seed_source: &str,
-) -> String {
-    let ch_count = channels.max(1);
-    let frame_count = overall.total_samples / ch_count;
-    let duration_seconds = if sample_rate > 0.0 {
-        frame_count as f64 / sample_rate
-    } else {
-        0.0
-    };
-    let per_channel_json = per_channel
-        .iter()
-        .map(audio_stats_to_json)
-        .collect::<Vec<_>>()
-        .join(",");
-    format!(
-        "{{\"sample_rate\":{:.1},\"channels\":{},\"frame_count\":{},\"duration_seconds\":{:.6},\"rng_seed\":{},\"rng_seed_source\":\"{}\",\"silence_threshold_dbfs\":{:.1},\"overall\":{},\"per_channel\":[{}]}}",
-        sample_rate,
-        ch_count,
-        frame_count,
-        duration_seconds,
-        rng_seed,
-        rng_seed_source,
-        linear_to_dbfs(SILENCE_THRESHOLD),
-        audio_stats_to_json(overall),
-        per_channel_json
-    )
+/// The mix analysis report of rendered samples. See `lovelace::analysis`.
+fn analysis_report(samples: &[f32], channels: usize, sample_rate: f64) -> lovelace::analysis::Report {
+    let audio = lovelace::analysis::Audio::new(samples, channels, sample_rate as u32);
+    lovelace::analysis::analyze(&lovelace::analysis::Input::mix(audio), &lovelace::analysis::Options::default())
 }
 
 fn print_audio_analysis(
@@ -1460,17 +1267,9 @@ fn print_audio_analysis(
     as_json: bool,
     json_out: Option<&str>,
 ) {
-    let (overall, per_channel) = analyze_interleaved_audio(samples, channels);
-    let ch_count = channels.max(1);
+    let report = analysis_report(samples, channels, sample_rate);
     if as_json {
-        let json = audio_analysis_to_json(
-            &overall,
-            &per_channel,
-            ch_count,
-            sample_rate,
-            rng_seed,
-            rng_seed_source,
-        );
+        let json = serde_json::to_string(&report).expect("the report serialises");
         if let Some(path) = json_out {
             if let Err(err) = fs::write(path, &json) {
                 eprintln!("Failed to write analysis JSON to {}: {}", path, err);
@@ -1482,15 +1281,12 @@ fn print_audio_analysis(
         }
         return;
     }
-    println!("Audio Analysis ({} channels):", ch_count);
-    println!("  RNG seed: {} ({})", rng_seed, rng_seed_source);
-    print_audio_stats_line("  Overall:", &overall);
-    if ch_count > 1 {
-        for (idx, stats) in per_channel.iter().enumerate() {
-            let label = format!("  Channel {}:", idx + 1);
-            print_audio_stats_line(&label, stats);
-        }
-    }
+    print!("{}", lovelace::analysis::text::render(&report, &format!("Render (RNG seed {rng_seed}, {rng_seed_source})")));
+}
+
+/// `lovelace analyze`: returns the process exit code.
+fn run_analyze(args: &[String]) -> i32 {
+    lovelace::analysis::cli::run(args)
 }
 
 fn write_seed_out(path: Option<&str>, rng_seed: u64, rng_seed_source: &str) {
@@ -2174,53 +1970,25 @@ mod tests {
     }
 
     #[test]
-    fn test_analyze_audio_reports_clip_count_and_peak() {
-        let stats = analyze_audio(&[0.0, 0.5, -1.2, 0.2]);
-        assert!((stats.peak - 1.2).abs() < 1e-5, "unexpected peak: {}", stats.peak);
-        assert_eq!(stats.clip_samples, 1);
-        assert_eq!(stats.silent_samples, 1);
-        assert_eq!(stats.total_samples, 4);
-        assert!(stats.rms > 0.0);
-        assert!(stats.mean_abs > 0.0);
+    fn the_analyze_flags_report_clipping_from_the_analysis_library() {
+        // One second of stereo with three full-scale samples in a row on the left.
+        let mut samples = vec![0.1f32; 44_100 * 2];
+        for i in 0..3 {
+            samples[1000 + 2 * i] = 1.0;
+        }
+        let report = analysis_report(&samples, 2, 44_100.0);
+        assert_eq!(report.level.clipped_samples, 3);
+        assert_eq!(report.level.clip_runs, 1);
+        assert!(report.findings.iter().any(|f| f.id == "clipping"));
+        let json = serde_json::to_string(&report).unwrap();
+        assert!(json.contains("\"integrated_lufs\""), "{json}");
+        assert!(json.contains("\"true_peak_dbtp\""), "{json}");
     }
 
     #[test]
-    fn test_analyze_interleaved_audio_reports_per_channel_stats() {
-        // Stereo interleaved: ch1 = [1.0, -1.0], ch2 = [0.0, 0.0]
-        let samples = [1.0f32, 0.0, -1.0, 0.0];
-        let (overall, per_channel) = analyze_interleaved_audio(&samples, 2);
-
-        assert_eq!(overall.total_samples, 4);
-        assert_eq!(overall.clip_samples, 2);
-        assert!((overall.peak - 1.0).abs() < 1e-9);
-
-        assert_eq!(per_channel.len(), 2);
-        assert_eq!(per_channel[0].total_samples, 2);
-        assert_eq!(per_channel[0].clip_samples, 2);
-        assert!((per_channel[0].rms - 1.0).abs() < 1e-9);
-
-        assert_eq!(per_channel[1].total_samples, 2);
-        assert_eq!(per_channel[1].clip_samples, 0);
-        assert_eq!(per_channel[1].rms, 0.0);
-        assert_eq!(per_channel[1].silent_samples, 2);
-    }
-
-    #[test]
-    fn test_audio_analysis_to_json_contains_expected_keys() {
-        let samples = [1.0f32, 0.0, -1.0, 0.0];
-        let (overall, per_channel) = analyze_interleaved_audio(&samples, 2);
-        let json = audio_analysis_to_json(&overall, &per_channel, 2, 48000.0, 777, "explicit");
-        assert!(json.contains("\"sample_rate\":48000.0"), "json should contain sample_rate: {}", json);
-        assert!(json.contains("\"channels\":2"), "json should contain channels: {}", json);
-        assert!(json.contains("\"frame_count\":2"), "json should contain frame_count: {}", json);
-        assert!(json.contains("\"duration_seconds\":"), "json should contain duration_seconds: {}", json);
-        assert!(json.contains("\"rng_seed\":777"), "json should contain rng_seed: {}", json);
-        assert!(json.contains("\"rng_seed_source\":\"explicit\""), "json should contain rng_seed_source: {}", json);
-        assert!(json.contains("\"overall\""), "json should contain overall section: {}", json);
-        assert!(json.contains("\"per_channel\""), "json should contain per_channel section: {}", json);
-        assert!(json.contains("\"clip_samples\":2"), "json should include clip count: {}", json);
-        assert!(json.contains("\"silent_samples\""), "json should include silence stats: {}", json);
-        assert!(json.contains("\"headroom_db\""), "json should include headroom: {}", json);
+    fn analyze_needs_one_song_file() {
+        assert_eq!(run_analyze(&["a.wav".into(), "b.wav".into()]), 1);
+        assert_eq!(run_analyze(&["song.wav".into(), "--profile".into(), "loud".into()]), 1);
     }
 
     #[test]

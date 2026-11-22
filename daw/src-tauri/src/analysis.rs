@@ -1,0 +1,347 @@
+//! The mix analysis of a session, rendered the way the app plays it.
+//!
+//! The mix is [`mixdown::render_mix`]: every track as a stem engine, then the
+//! mixer with its faders, buses, sends, ducks and the master chain. The
+//! analysis itself is `lovelace::analysis`.
+//!
+//! ## What a stem contains
+//!
+//! A stem is one track's sound as it arrives at the master chain: its
+//! instrument, clips and insert effects, its fader, pan and automation, its
+//! sends and the buses it feeds, the ducks that act on it, and the master
+//! fader. The master effects and the final soft clip are left out. So with no
+//! master effects and no shared bus processing, the stems add up to the mix.
+//!
+//! A duck needs its trigger to play. For a track that a duck turns down, the
+//! stem is the pre-master render of the track together with the duck's
+//! trigger tracks, less the pre-master render of the trigger tracks alone.
+//! That leaves the track as it sounds in the mix, ducked, without the
+//! trigger's sound. The subtraction is exact unless the trigger and the
+//! track pass through the same non-linear stage (a compressor on a bus both
+//! feed). The same track rendered without its triggers is the unducked
+//! version, which the duck measurement compares against.
+//!
+//! A track that feeds a bus with a compressor is heard through that
+//! compressor as if it played alone on the bus.
+
+use std::collections::{BTreeSet, HashMap};
+
+use lovelace::analysis::{self, Audio, DuckInput, Input, Options, Profile, Report, SectionSpan, Stem, TimeGrid};
+
+use crate::audio::{CHANNELS, SAMPLE_RATE};
+use crate::mixdown;
+use crate::session::Session;
+use crate::tempo_map::TempoMap;
+
+/// How to analyse a session.
+#[derive(Clone, Debug, Default)]
+pub struct Request {
+    /// A profile id from `profiles.json`. Default `streaming`.
+    pub profile: Option<String>,
+    /// An audio file (WAV or MP3) to compare against. It is read at its own
+    /// sample rate: the analysis compares spectra and loudness, which need
+    /// no resampling.
+    pub reference_path: Option<String>,
+    pub stems: bool,
+    pub low_end_crossover_hz: Option<f64>,
+}
+
+/// For every track a duck turns down, the tracks that trigger it.
+pub fn duck_triggers(session: &Session) -> HashMap<u32, Vec<u32>> {
+    let audible: Vec<&crate::session::Track> = session.tracks.iter().filter(|t| !t.is_group).collect();
+    let resolve = |name: &str| -> Vec<u32> {
+        if let Some(bus) = session.buses.iter().find(|b| b.name == name) {
+            return audible
+                .iter()
+                .filter(|t| bus.inputs.contains(&t.id) || t.group_id.is_some_and(|g| bus.inputs.contains(&g)))
+                .map(|t| t.id)
+                .collect();
+        }
+        audible
+            .iter()
+            .filter(|t| {
+                let ident = format!("t_{}", t.id);
+                name == ident || name.starts_with(&format!("{ident}_")) || t.name == name
+            })
+            .map(|t| t.id)
+            .collect()
+    };
+    let mut out: HashMap<u32, Vec<u32>> = HashMap::new();
+    for duck in &session.ducks {
+        let triggers = resolve(&duck.trigger);
+        for target in resolve(&duck.target) {
+            let entry = out.entry(target).or_default();
+            for &t in &triggers {
+                if t != target && !entry.contains(&t) {
+                    entry.push(t);
+                }
+            }
+        }
+    }
+    out.retain(|_, triggers| !triggers.is_empty());
+    out
+}
+
+/// One track's stem. See the module docs.
+pub struct RenderedStem {
+    pub track_id: u32,
+    pub name: String,
+    pub audio: Vec<f32>,
+    /// The track without the ducks that act on it, when there are any.
+    pub unducked: Option<Vec<f32>>,
+    pub triggers: Vec<u32>,
+}
+
+/// The mix as the app plays it, and the stems when asked for.
+pub struct Rendered {
+    pub mix: Vec<f32>,
+    pub stems: Vec<RenderedStem>,
+}
+
+/// Display names, made unique by adding the track id to a repeated name.
+fn stem_names(session: &Session, ids: &[u32]) -> HashMap<u32, String> {
+    let name_of = |id: u32| session.tracks.iter().find(|t| t.id == id).map_or(format!("Track {id}"), |t| t.name.clone());
+    let mut count: HashMap<String, usize> = HashMap::new();
+    for &id in ids {
+        *count.entry(name_of(id)).or_default() += 1;
+    }
+    ids.iter()
+        .map(|&id| {
+            let name = name_of(id);
+            let name = if count[&name] > 1 { format!("{name} ({id})") } else { name };
+            (id, name)
+        })
+        .collect()
+}
+
+pub fn render(session: &Session, base: &std::path::Path, stems: bool) -> Result<Rendered, String> {
+    let render = mixdown::render_mix_keeping_tracks(session, base, None, stems)?;
+    if !stems {
+        return Ok(Rendered { mix: render.mix, stems: Vec::new() });
+    }
+    let ids: Vec<u32> = render.plan.inputs.iter().map(|(id, _)| *id).collect();
+    let triggers = duck_triggers(session);
+    // Every set of audible strips that a stem needs, rendered once each.
+    let mut sets: BTreeSet<Vec<u32>> = BTreeSet::new();
+    for &id in &ids {
+        sets.insert(vec![id]);
+        if let Some(t) = triggers.get(&id) {
+            let mut with: Vec<u32> = t.iter().copied().filter(|x| ids.contains(x)).collect();
+            if with.is_empty() {
+                continue;
+            }
+            with.sort();
+            sets.insert(with.clone());
+            with.push(id);
+            with.sort();
+            sets.insert(with);
+        }
+    }
+    let sets: Vec<Vec<u32>> = sets.into_iter().collect();
+    let passes: Vec<Result<Vec<f32>, String>> = std::thread::scope(|scope| {
+        let handles: Vec<_> = sets.iter().map(|set| scope.spawn(|| mixdown::premaster_pass(&render, base, set))).collect();
+        handles.into_iter().map(|h| h.join().unwrap_or_else(|_| Err("a stem render panicked".into()))).collect()
+    });
+    let mut by_set: HashMap<Vec<u32>, Vec<f32>> = HashMap::new();
+    for (set, pass) in sets.into_iter().zip(passes) {
+        by_set.insert(set, pass?);
+    }
+    let names = stem_names(session, &ids);
+    let mut out = Vec::new();
+    for &id in &ids {
+        let alone = by_set[&vec![id]].clone();
+        let trig: Vec<u32> = triggers.get(&id).map(|t| t.iter().copied().filter(|x| ids.contains(x)).collect()).unwrap_or_default();
+        let stem = if trig.is_empty() {
+            RenderedStem { track_id: id, name: names[&id].clone(), audio: alone, unducked: None, triggers: trig }
+        } else {
+            let mut t_sorted = trig.clone();
+            t_sorted.sort();
+            let mut with = t_sorted.clone();
+            with.push(id);
+            with.sort();
+            let audio: Vec<f32> = by_set[&with].iter().zip(&by_set[&t_sorted]).map(|(a, b)| a - b).collect();
+            RenderedStem { track_id: id, name: names[&id].clone(), audio, unducked: Some(alone), triggers: trig }
+        };
+        out.push(stem);
+    }
+    Ok(Rendered { mix: render.mix, stems: out })
+}
+
+/// The start of every bar from the session's tempo map, up to `duration_s`.
+pub fn bar_grid(session: &Session, duration_s: f64) -> TimeGrid {
+    let tempo = TempoMap::of(session);
+    let beats_per_bar = session.time_signature.0.max(1) as f64;
+    let mut starts = Vec::new();
+    let mut bar = 0.0;
+    loop {
+        let s = tempo.seconds_at(bar * beats_per_bar);
+        if s >= duration_s || starts.len() > 100_000 {
+            break;
+        }
+        starts.push(s);
+        bar += 1.0;
+    }
+    TimeGrid::Bars { bar_starts_s: starts }
+}
+
+/// The session's sections, in seconds.
+pub fn sections(session: &Session) -> Vec<SectionSpan> {
+    let tempo = TempoMap::of(session);
+    let beats_per_bar = session.time_signature.0.max(1) as f64;
+    session
+        .sections
+        .iter()
+        .map(|s| SectionSpan {
+            name: s.name.clone(),
+            start_s: tempo.seconds_at(s.start_bar * beats_per_bar),
+            end_s: tempo.seconds_at((s.start_bar + s.length_bars) * beats_per_bar),
+        })
+        .collect()
+}
+
+pub fn profile(id: Option<&str>) -> Result<Profile, String> {
+    let id = id.unwrap_or("streaming");
+    analysis::profiles::by_id(id).ok_or_else(|| {
+        let ids: Vec<String> = analysis::profiles::all().into_iter().map(|p| p.id).collect();
+        format!("There is no profile `{id}`. Use one of: {}.", ids.join(", "))
+    })
+}
+
+/// Renders and analyses `session`. The session's plugin imports must be
+/// applied already.
+pub fn analyze(session: &Session, base: &std::path::Path, request: &Request) -> Result<Report, String> {
+    let profile = profile(request.profile.as_deref())?;
+    let reference = match &request.reference_path {
+        Some(path) => Some(
+            lovelace::audio::sample::load_audio_cached(std::path::Path::new(path))
+                .map_err(|e| format!("Could not read the reference {path}: {e}"))?,
+        ),
+        None => None,
+    };
+    let rendered = render(session, base, request.stems)?;
+    let mix = Audio::new(&rendered.mix, CHANNELS as usize, SAMPLE_RATE);
+    let mut input = Input::mix(mix);
+    input.stems = rendered
+        .stems
+        .iter()
+        .map(|s| Stem { name: &s.name, track_id: Some(s.track_id as u64), audio: Audio::new(&s.audio, 2, SAMPLE_RATE) })
+        .collect();
+    for stem in &rendered.stems {
+        for trigger in &stem.triggers {
+            if let Some(t) = rendered.stems.iter().find(|s| s.track_id == *trigger) {
+                input.ducks.push(DuckInput {
+                    target: &stem.name,
+                    trigger: &t.name,
+                    unducked: stem.unducked.as_deref().map(|u| Audio::new(u, 2, SAMPLE_RATE)),
+                });
+            }
+        }
+    }
+    input.reference = reference.as_ref().map(|r| Audio::new(&r.buffer, r.channels.max(1) as usize, r.sample_rate));
+    let options = Options {
+        profile,
+        low_end_crossover_hz: request.low_end_crossover_hz.unwrap_or(analysis::DEFAULT_LOW_END_CROSSOVER_HZ),
+        grid: bar_grid(session, mix.duration_s()),
+        sections: sections(session),
+        ..Options::default()
+    };
+    Ok(analysis::analyze(&input, &options))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mixdown::tests::{session, track};
+
+    /// A kick on every beat that ducks a held pad, with no master effects.
+    fn ducked_song() -> Session {
+        let kicks: Vec<serde_json::Value> = (0..8)
+            .map(|b| serde_json::json!({ "pitch": 36, "start_beats": b as f64, "length_beats": 0.25, "velocity": 0.9 }))
+            .collect();
+        let mut s = session(vec![
+            track(1, "sine(@pitch) -> adsr(0.001, 0.08, 0.0, 0.02)", serde_json::Value::Array(kicks)),
+            track(2, "saw(@pitch) -> lpf(1500, 0.2)", serde_json::json!([{ "pitch": 57, "start_beats": 0.0, "length_beats": 8.0, "velocity": 0.7 }])),
+        ]);
+        s.tracks[0].name = "Kick".into();
+        s.tracks[1].name = "Pad".into();
+        for t in &mut s.tracks {
+            t.clips[0].length_bars = 2.0;
+        }
+        s.ducks = vec![serde_json::from_value(serde_json::json!({
+            "trigger": "t_1", "target": "t_2", "amount_db": -6.0, "attack_ms": 2.0, "release_ms": 120.0
+        }))
+        .unwrap()];
+        s
+    }
+
+    fn peak(v: &[f32]) -> f32 {
+        v.iter().fold(0.0f32, |m, x| m.max(x.abs()))
+    }
+
+    #[test]
+    fn the_mix_of_the_analysis_is_the_mix_the_app_plays() {
+        let s = ducked_song();
+        let base = crate::plugins::plugins_dir();
+        let played = mixdown::render_mix(&s, &base, None).unwrap();
+        let analysed = render(&s, &base, true).unwrap();
+        assert_eq!(played, analysed.mix);
+    }
+
+    #[test]
+    fn stems_add_up_to_the_mix_when_there_is_no_master_chain() {
+        let s = ducked_song();
+        assert!(s.master_effects.is_empty());
+        let rendered = render(&s, &crate::plugins::plugins_dir(), true).unwrap();
+        assert_eq!(rendered.stems.len(), 2);
+        let mut sum = vec![0.0f32; rendered.mix.len()];
+        for stem in &rendered.stems {
+            for (a, b) in sum.iter_mut().zip(&stem.audio) {
+                *a += b;
+            }
+        }
+        let scale = peak(&rendered.mix);
+        let err = sum.iter().zip(&rendered.mix).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+        assert!(scale > 0.05, "the song is audible");
+        assert!(err < scale * 1e-3, "stems sum to the mix: error {err} of {scale}");
+    }
+
+    #[test]
+    fn a_ducked_stem_keeps_its_duck_and_drops_its_trigger() {
+        let s = ducked_song();
+        let rendered = render(&s, &crate::plugins::plugins_dir(), true).unwrap();
+        let pad = rendered.stems.iter().find(|x| x.name == "Pad").unwrap();
+        assert_eq!(pad.triggers, vec![1]);
+        let unducked = pad.unducked.as_ref().expect("the pad has an unducked render");
+        let samples = |v: &[f32]| v.to_vec();
+        let pad_audio = samples(&pad.audio);
+        let report = lovelace::analysis::stems::measure_duck(
+            "Pad",
+            "Kick",
+            &Audio::new(&pad_audio, 2, SAMPLE_RATE),
+            &Audio::new(&rendered.stems[0].audio, 2, SAMPLE_RATE),
+            Some(&Audio::new(unducked, 2, SAMPLE_RATE)),
+        );
+        // The ducker's depth follows the trigger's level, so the dip is
+        // smaller than the 6 dB the rule allows, but it is there.
+        let depth = report.depth_db_median.expect("the duck is measured");
+        assert!(depth > 1.0, "the pad dips under each kick: {report:?}");
+        // The kick (a 65 Hz sine) is not in the pad's stem: under 100 Hz the
+        // pad stem holds far less than the kick's stem.
+        let low = |v: &[f32]| lovelace::analysis::spectrum::Spectrum::of(&Audio::new(v, 2, SAMPLE_RATE)).band(40.0, 100.0).channel_mean();
+        let (kick, pad) = (low(&rendered.stems[0].audio), low(&pad_audio));
+        assert!(pad < kick * 1e-2, "kick energy left in the pad stem: {pad} against {kick}");
+    }
+
+    #[test]
+    fn the_session_report_names_stems_by_track_and_measures_the_duck() {
+        let mut s = ducked_song();
+        crate::apply_plugin_imports(&mut s);
+        let report = analyze(&s, &crate::plugins::plugins_dir(), &Request { stems: true, ..Request::default() }).unwrap();
+        let stems = report.stems.as_ref().unwrap();
+        let names: Vec<(&str, Option<u64>)> = stems.stems.iter().map(|x| (x.name.as_str(), x.track_id)).collect();
+        assert_eq!(names, [("Kick", Some(1)), ("Pad", Some(2))]);
+        assert_eq!(stems.ducking.len(), 1);
+        assert_eq!(report.over_time.grid, "bars");
+        assert!(report.over_time.windows.len() >= 2, "{} bars", report.over_time.windows.len());
+    }
+}

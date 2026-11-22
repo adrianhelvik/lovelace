@@ -827,18 +827,8 @@ mod tests {
         let lace = session.to_lace().expect("default session emits valid .lace");
         assert!(lace.contains("play("), "emitted program must end in a play(...)");
 
-        // Render the first ~6 seconds and check the peak. (A full 16-bar render
-        // is unnecessary to prove non-clipping; the loudest material — the drop —
-        // is exercised well within a longer window, but 6s keeps the test fast
-        // while still covering the pad/arp/kick/bass build-up.)
-        let config = lovelace::RenderConfig {
-            sample_rate: 44_100.0,
-            duration_seconds: 6.0,
-            channels: 2,
-            rng_seed: Some(lovelace::DEFAULT_RNG_SEED),
-        };
-        let samples = lovelace::render_to_samples(&lace, &config)
-            .expect("default session renders without error");
+        // Render the whole song the way the app plays it and check the peak.
+        let samples = render_whole(&session);
         assert!(!samples.is_empty(), "render produced no audio");
         let peak = samples.iter().fold(0.0f32, |m, &s| m.max(s.abs()));
         assert!(peak > 0.0, "render is silent");
@@ -855,16 +845,10 @@ mod tests {
         session
     }
 
-    /// Renders `session` in stereo, from its start to the end of its tail.
+    /// Renders `session` the way the app plays it (`mixdown::render_mix`),
+    /// from its start to the end of its tail.
     fn render_whole(session: &Session) -> Vec<f32> {
-        let lace = session.to_lace().expect("emit");
-        let config = lovelace::RenderConfig {
-            sample_rate: 44_100.0,
-            duration_seconds: 1.0, // the render extends to the full scheduled tail
-            channels: 2,
-            rng_seed: Some(lovelace::DEFAULT_RNG_SEED),
-        };
-        lovelace::render_to_samples(&lace, &config).expect("render")
+        crate::mixdown::render_mix(session, &crate::plugins::plugins_dir(), None).expect("render")
     }
 
     /// What `target` adds to the mix: the render with it, less the render
@@ -963,11 +947,20 @@ mod tests {
         );
     }
 
+    /// The analysis report of `session`, rendered the way the app plays it.
+    fn report_of(session: &Session) -> lovelace::analysis::Report {
+        let mut session = session.clone();
+        crate::apply_plugin_imports(&mut session);
+        crate::analysis::analyze(&session, &crate::plugins::plugins_dir(), &crate::analysis::Request::default()).expect("analysis")
+    }
+
     #[test]
-    fn debug_analyze_catches_copper_sunrise_known_bad() {
+    fn the_analysis_catches_copper_sunrise_known_bad() {
         // The analyzer must catch a weak mix without being told what to look
         // for. `scripts/fixtures/copper_sunrise.lace` is a frozen copy of an
-        // early demo that is quiet and narrow. Do not regenerate it.
+        // early demo that is quiet and narrow. Do not regenerate it. It is a
+        // .lace program, so it is rendered by the engine, as `lovelace
+        // analyze` renders a .lace file.
         let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../scripts/fixtures/copper_sunrise.lace");
         let lace = std::fs::read_to_string(&fixture)
@@ -979,45 +972,53 @@ mod tests {
             rng_seed: Some(lovelace::DEFAULT_RNG_SEED),
         };
         let samples = lovelace::render_to_samples(&lace, &cfg).expect("render");
-        let a = lovelace::analysis::analyze(&samples, 2, 44_100.0, 124.0);
+        let audio = lovelace::analysis::Audio::new(&samples, 2, 44_100);
+        let report = lovelace::analysis::analyze(&lovelace::analysis::Input::mix(audio), &lovelace::analysis::Options::default());
 
-        assert!(a.stereo, "the render must be stereo for the width analysis");
-        let codes: Vec<&str> = a.flags.iter().map(|f| f.code.as_str()).collect();
-        assert!(codes.contains(&"low-loudness"), "expected the low-loudness flag; flags: {codes:?}");
+        let stereo = report.stereo.as_ref().expect("the render must be stereo for the width analysis");
+        let loudness = report.findings.iter().find(|f| f.id == "loudness-target").expect("a loudness finding");
+        assert_eq!(loudness.level, lovelace::analysis::Level::Check, "a quiet master is a check: {loudness:?}");
+        assert!(loudness.measured["integrated_lufs"] < -16.0, "{loudness:?}");
         // Its spread supersaw pad keeps some width, so it is not mono. It is
         // still narrower than the width the demo song must reach.
-        let width = a.side_mid_db.expect("stereo render has side/mid");
+        let width = stereo.side_to_mid_db.expect("stereo render has side/mid");
         assert!(width < -12.0, "side/mid {width:.1} dB, want narrower than -12 dB");
     }
 
     #[test]
-    fn new_default_song_is_flag_free_and_full_bodied() {
-        let samples = render_whole(&default_session());
-        let a = lovelace::analysis::analyze(&samples, 2, 44_100.0, 124.0);
-        let codes: Vec<&str> = a.flags.iter().map(|f| f.code.as_str()).collect();
-        assert!(codes.is_empty(), "the demo must raise no analyzer flags; got {codes:?}");
+    fn new_default_song_raises_no_problem_or_check_and_is_full_bodied() {
+        let report = report_of(&default_session());
+        let raised: Vec<(&str, String)> = report
+            .findings
+            .iter()
+            .filter(|f| f.level != lovelace::analysis::Level::Note)
+            .map(|f| (f.id, f.finding.clone()))
+            .collect();
+        assert!(raised.is_empty(), "the demo must raise no problem or check; got {raised:?}");
 
-        let loudness = crate::loudness::measure(&samples, 2, 44_100);
-        let lufs = loudness.integrated_lufs.expect("the demo is not silent");
+        let lufs = report.level.integrated_lufs.expect("the demo is not silent");
         assert!((-13.0..=-10.0).contains(&lufs), "integrated loudness {lufs:.2} LUFS, want -13 to -10");
-        let true_peak = loudness.true_peak_dbtp.expect("the demo is not silent");
+        let true_peak = report.level.true_peak_dbtp.expect("the demo is not silent");
         assert!(true_peak <= -1.0, "true peak {true_peak:.2} dBTP, want at most -1");
 
-        let width = a.side_mid_db.expect("stereo render has side/mid");
+        let width = report.stereo.as_ref().and_then(|s| s.side_to_mid_db).expect("stereo render has side/mid");
         assert!(width > -12.0, "side/mid {width:.1} dB, want wider than -12 dB");
 
-        // No band strays far from the analyzer's reference curve. A house
-        // kick puts its body in the sub band, so that band reads high.
-        for band in &a.bands {
-            assert!(band.dev_db.abs() <= 8.0, "{} is {:+.1} dB from the reference", band.name, band.dev_db);
+        // No range strays far from the rough tonal target (the slope of pink
+        // noise, placed at the song's mean level).
+        for range in &report.tone.target.ranges {
+            let deviation = range.deviation_db.expect("every range has energy");
+            assert!(deviation.abs() <= 8.0, "{} is {deviation:+.1} dB from the target", range.name);
         }
 
         // The arrangement builds: pad and arp (bars 0-1), then the kick and
         // hats (2-3), then the bass and sub (4-7), then the lead (8-15). Each
         // stage is louder than the one before, and the drop is clearly louder
         // than the intro.
-        let bar_rms = |bars: std::ops::Range<usize>| {
-            let rms: Vec<f64> = a.timeseries[bars].iter().map(|bar| bar.rms_dbfs).collect();
+        let bars = &report.over_time.windows;
+        assert_eq!(report.over_time.grid, "bars");
+        let bar_rms = |range: std::ops::Range<usize>| {
+            let rms: Vec<f64> = bars[range].iter().map(|bar| bar.rms_dbfs.expect("bar is not silent")).collect();
             rms.iter().sum::<f64>() / rms.len() as f64
         };
         let stages = [bar_rms(0..2), bar_rms(2..4), bar_rms(4..8), bar_rms(8..16)];
@@ -1037,19 +1038,12 @@ mod tests {
         }
     }
 
-    /// Not a real test — renders the default song to a WAV at `WAV_EMIT_OUT`
-    /// when set, so the composition can be auditioned.
+    /// Not a real test — renders the default song the way the app plays it
+    /// to a WAV at `WAV_EMIT_OUT` when set, so it can be auditioned.
     #[test]
     fn dump_default_wav() {
         if let Ok(out) = std::env::var("WAV_EMIT_OUT") {
-            let lace = default_session().to_lace().unwrap();
-            let cfg = lovelace::RenderConfig {
-                sample_rate: 44_100.0,
-                duration_seconds: 1.0, // extended to the full scheduled tail
-                channels: 2,
-                rng_seed: Some(lovelace::DEFAULT_RNG_SEED),
-            };
-            let samples = lovelace::render_to_samples(&lace, &cfg).expect("render");
+            let samples = render_whole(&default_session());
             lovelace::write_wav(&out, &samples, 44_100, 2).expect("write wav");
         }
     }

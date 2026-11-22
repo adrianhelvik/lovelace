@@ -20,7 +20,8 @@
 //!
 //! [`LoudnessMeter`] measures a stream fed in blocks. The pure functions
 //! ([`measure`], [`integrated_loudness`], [`true_peak`]) run it over a whole
-//! buffer.
+//! buffer. [`k_weighted_frame_power`] gives the weighted power of every frame,
+//! so a caller can measure the loudness of any stretch of time, such as a bar.
 
 use serde::Serialize;
 
@@ -126,6 +127,26 @@ fn k_weighting(sample_rate: f64) -> [Biquad; 2] {
         }
     };
     [shelf, high_pass]
+}
+
+/// The K-weighted power of every frame of interleaved samples: the squares of
+/// the weighted channels, summed. The mean of a stretch of these values,
+/// passed to [`power_to_lufs`], is the ungated loudness of that stretch.
+pub fn k_weighted_frame_power(samples: &[f32], channels: usize, sample_rate: u32) -> Vec<f32> {
+    let channels = channels.max(1);
+    let [shelf, high_pass] = k_weighting(sample_rate as f64);
+    let mut states = vec![[BiquadState::default(); 2]; channels];
+    samples
+        .chunks_exact(channels)
+        .map(|frame| {
+            let mut sum = 0.0;
+            for ([shelf_state, high_pass_state], &x) in states.iter_mut().zip(frame) {
+                let y = high_pass.run(high_pass_state, shelf.run(shelf_state, x as f64));
+                sum += y * y;
+            }
+            sum as f32
+        })
+        .collect()
 }
 
 /// A loudness meter for one interleaved stream.
@@ -340,31 +361,57 @@ fn true_peak_phases() -> [[f64; TRUE_PEAK_TAPS]; OVERSAMPLING - 1] {
     phases
 }
 
-/// The true peak of interleaved samples, as a linear amplitude: the largest
-/// absolute value over every channel after upsampling four times.
-pub fn true_peak(samples: &[f32], channels: usize) -> f64 {
+/// What [`true_peak_scan`] finds.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TruePeakScan {
+    /// The largest absolute value over every channel after upsampling four
+    /// times, as a linear amplitude.
+    pub peak: f64,
+    /// The same per channel.
+    pub per_channel: Vec<f64>,
+    /// Inter-sample overs: how many of the points between samples that the
+    /// upsampling adds (three per sample, per channel) lie above full scale.
+    /// The samples themselves are not counted here.
+    pub inter_sample_overs: u64,
+}
+
+/// Upsamples every channel four times, as BS.1770-4 Annex 2 describes, and
+/// returns the true peak and the inter-sample overs.
+pub fn true_peak_scan(samples: &[f32], channels: usize) -> TruePeakScan {
     let channels = channels.max(1);
     let frames = samples.len() / channels;
     let phases = true_peak_phases();
     let pad = TRUE_PEAK_HALF_TAPS;
     let mut padded = vec![0.0f64; frames + 2 * pad];
-    let mut peak = 0.0f64;
-    for c in 0..channels {
+    let mut per_channel = vec![0.0f64; channels];
+    let mut overs = 0u64;
+    for (c, channel_peak) in per_channel.iter_mut().enumerate() {
         for (n, slot) in padded[pad..pad + frames].iter_mut().enumerate() {
             *slot = samples[n * channels + c] as f64;
         }
+        let mut peak = 0.0f64;
         for n in 0..frames {
             let x = padded[pad + n];
             peak = peak.max(x.abs());
             // Samples n - 7 ..= n + 8 in the padded buffer.
             let window = &padded[n + 1..n + 1 + TRUE_PEAK_TAPS];
             for phase in &phases {
-                let y: f64 = window.iter().zip(phase).map(|(a, b)| a * b).sum();
-                peak = peak.max(y.abs());
+                let y: f64 = window.iter().zip(phase).map(|(a, b)| a * b).sum::<f64>().abs();
+                if y > 1.0 {
+                    overs += 1;
+                }
+                peak = peak.max(y);
             }
         }
+        *channel_peak = peak;
     }
-    peak
+    TruePeakScan { peak: per_channel.iter().copied().fold(0.0, f64::max), per_channel, inter_sample_overs: overs }
+}
+
+/// The true peak of interleaved samples, as a linear amplitude: the largest
+/// absolute value over every channel after upsampling four times.
+pub fn true_peak(samples: &[f32], channels: usize) -> f64 {
+    true_peak_scan(samples, channels).peak
 }
 
 /// The largest absolute sample value, as a linear amplitude.
@@ -408,21 +455,9 @@ pub fn measure(samples: &[f32], channels: usize, sample_rate: u32) -> LoudnessRe
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+mod tests {
     use super::*;
-
-    /// Interleaved stereo sine with the same signal in both channels.
-    pub(crate) fn stereo_sine(hz: f64, peak_dbfs: f64, seconds: f64, rate: u32) -> Vec<f32> {
-        let amplitude = 10f64.powf(peak_dbfs / 20.0);
-        let frames = (seconds * rate as f64).round() as usize;
-        let mut out = Vec::with_capacity(frames * 2);
-        for n in 0..frames {
-            let x = (amplitude * (2.0 * std::f64::consts::PI * hz * n as f64 / rate as f64).sin()) as f32;
-            out.push(x);
-            out.push(x);
-        }
-        out
-    }
+    use crate::analysis::signals::stereo_sine;
 
     #[test]
     fn k_weighting_at_48k_matches_the_coefficients_printed_in_the_standard() {
@@ -520,6 +555,41 @@ pub(crate) mod tests {
         assert!((sample_db + 3.01).abs() < 0.01, "sample peak {sample_db}");
         assert!(true_db > sample_db + 2.5, "true peak {true_db}, sample peak {sample_db}");
         assert!(true_db.abs() < 0.2, "true peak {true_db}");
+    }
+
+    #[test]
+    fn samples_at_full_scale_hide_a_true_peak_of_plus_3_dbtp() {
+        // The classic case: a sine at a quarter of the sample rate, shifted by
+        // 45 degrees, with every sample at full scale. The waveform between
+        // the samples reaches the square root of two, +3.01 dBTP.
+        let samples: Vec<f32> = (0..4800).flat_map(|n| {
+            let x = if n % 4 < 2 { 1.0f32 } else { -1.0 };
+            [x, x]
+        }).collect();
+        let scan = true_peak_scan(&samples, 2);
+        let true_db = amplitude_to_db(scan.peak);
+        assert!((true_db - 3.01).abs() < 0.2, "true peak {true_db}");
+        assert_eq!(amplitude_to_db(sample_peak(&samples)), 0.0);
+        // Every gap between two samples holds points above full scale, except
+        // near the ends where the filter sees the silence around the signal.
+        assert!(scan.inter_sample_overs > 2 * 4700, "{} overs", scan.inter_sample_overs);
+    }
+
+    #[test]
+    fn a_sine_under_full_scale_has_no_inter_sample_overs() {
+        let samples = stereo_sine(997.0, -1.0, 2.0, 48_000);
+        assert_eq!(true_peak_scan(&samples, 2).inter_sample_overs, 0);
+    }
+
+    #[test]
+    fn the_k_weighted_frame_power_of_a_calibration_tone_reads_its_loudness() {
+        let samples = stereo_sine(997.0, -23.0, 5.0, 48_000);
+        let power = k_weighted_frame_power(&samples, 2, 48_000);
+        // Skip the first second, where the filters settle.
+        let tail = &power[48_000..];
+        let mean = tail.iter().map(|&p| p as f64).sum::<f64>() / tail.len() as f64;
+        let lufs = power_to_lufs(mean);
+        assert!((lufs + 23.0).abs() < 0.1, "{lufs}");
     }
 
     #[test]

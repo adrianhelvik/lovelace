@@ -2067,6 +2067,8 @@ dependencies = [
  "cpal",
  "lovelace-vocal",
  "rustfft",
+ "serde",
+ "serde_json",
  "symphonia",
 ]
 
