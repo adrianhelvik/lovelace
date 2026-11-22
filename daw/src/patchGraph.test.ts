@@ -61,8 +61,8 @@ describe("buildPatchGraph on the demo song", () => {
   it("gives the browser demo one row per track, in track order, and the master last", async () => {
     const graph = buildPatchGraph(normalizePhraseWorkspace(await demoProject()));
     expect(graph.rows.map((r) => r.id)).toEqual(["track:1", "track:2", "track:8", "track:3", "track:4", "track:5", "track:6", "master"]);
-    expect(rowKinds(graph, "track:3")).toEqual(["sound", "effect:hpf", "effect:lpf", "effect:chorus", "effect:reverb", "fader"]);
-    expect(rowKinds(graph, "master")).toEqual(["mix", "effect:compress", "effect:limit", "output"]);
+    expect(rowKinds(graph, "track:3")).toEqual(["sound", "effect:hpf", "effect:eq_peak", "effect:lpf", "effect:chorus", "effect:reverb", "effect:width", "fader"]);
+    expect(rowKinds(graph, "master")).toEqual(["mix", "effect:gain", "effect:limit", "output"]);
     expect(graph.problems).toEqual([]);
   });
 
@@ -78,8 +78,8 @@ describe("buildPatchGraph on the demo song", () => {
   it("draws the kick ducking the pad and the sub straight from track to track", async () => {
     const graph = buildPatchGraph(normalizePhraseWorkspace(await demoProject()));
     expect(graph.cables.filter((c) => c.kind === "duck").map((c) => [c.from, c.to, c.kind === "duck" && c.amountDb])).toEqual([
-      [faderBoxId(1), faderBoxId(3), -8],
-      [faderBoxId(1), faderBoxId(8), -12],
+      [faderBoxId(1), faderBoxId(3), -6.5],
+      [faderBoxId(1), faderBoxId(8), -8],
     ]);
   });
 
