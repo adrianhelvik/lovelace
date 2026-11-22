@@ -2,16 +2,24 @@
 // sound is one drum hit that needs one row instead of a keyboard.
 
 import drumLanes from "./drumLanes.json";
+import { padLabel, parseKit } from "./kit";
 import { INSTRUMENT_PRESETS } from "./presets";
 import type { Note } from "./types";
 
 export type SoundRange =
   /** One drum sound, like a kick or a hat. It is written at one pitch. */
   | { kind: "drum hit"; name: string; pitch: number }
-  /** A drum kit: each pitch plays a different drum. */
-  | { kind: "kit" }
+  /** A drum kit: each pitch plays a different drum. A kit made of sounds
+   *  lists its pads, in pitch order. The built-in kit has none. */
+  | { kind: "kit"; pads?: KitRow[] }
   /** A sound played across the keyboard, best between `low` and `high`. */
   | { kind: "notes"; low: number; high: number };
+
+/** One pad of a kit, as the note editor shows it: a row with a name. */
+export interface KitRow {
+  pitch: number;
+  name: string;
+}
 
 const lanePitch = (name: string) => drumLanes.find((lane) => lane.name === name)!.pitch;
 
@@ -45,6 +53,8 @@ const baseName = (name: string) => name.trim().replace(/\s+\d+$/, "");
 export function soundRange(sound: { name?: string; expression?: string }): SoundRange {
   const expression = sound.expression?.trim() ?? "";
   if (expression.startsWith("drum_kit(")) return { kind: "kit" };
+  const kit = parseKit(expression);
+  if (kit) return { kind: "kit", pads: kit.pads.map((pad) => ({ pitch: pad.pitch, name: padLabel(pad) })) };
   const name = baseName(sound.name ?? "");
   const preset =
     INSTRUMENT_PRESETS.find((p) => expression !== "" && p.expression.trim() === expression) ??
@@ -64,6 +74,6 @@ export function soundRange(sound: { name?: string; expression?: string }): Sound
 export function openingPitch(notes: readonly Note[], range: SoundRange, kitFocusPitch: number): number {
   if (notes.length > 0) return Math.round(notes.reduce((sum, n) => sum + n.pitch, 0) / notes.length);
   if (range.kind === "drum hit") return range.pitch;
-  if (range.kind === "kit") return kitFocusPitch;
+  if (range.kind === "kit") return range.pads?.[0]?.pitch ?? kitFocusPitch;
   return Math.round((range.low + range.high) / 2);
 }

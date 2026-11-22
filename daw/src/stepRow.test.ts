@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { fitsStepRow, stepsOf, toggleStep } from "./stepRow";
+import { fitsStepRow, fitsStepRows, setStepVelocity, stepRowsOf, stepsOf, toggleStep } from "./stepRow";
 
 const hit = (pitch: number, start: number) => ({ pitch, start_beats: start, length_beats: 0.25, velocity: 0.8 });
 const kick = { kind: "drum hit" as const, name: "Synth Kick", pitch: 36 };
@@ -32,5 +32,34 @@ describe("fitsStepRow", () => {
   it("does not fit a drum with a note on another row, or a pitched sound", () => {
     expect(fitsStepRow(kick, [hit(36, 0), hit(60, 1)])).toBe(false);
     expect(fitsStepRow({ kind: "notes", low: 24, high: 48 }, [])).toBe(false);
+  });
+});
+
+describe("a kit's step rows", () => {
+  const kit = { kind: "kit" as const, pads: [{ pitch: 36, name: "Kick" }, { pitch: 42, name: "Closed hat" }] };
+
+  it("shows one row per pad", () => {
+    expect(stepRowsOf(kit)).toEqual(kit.pads);
+    expect(stepRowsOf({ kind: "kit" })).toBeNull();
+    expect(stepRowsOf(kick)).toEqual([{ pitch: 36, name: "Synth Kick" }]);
+  });
+
+  it("fits a phrase whose notes are all on the pads' rows", () => {
+    expect(fitsStepRows(kit, [hit(36, 0), hit(42, 0.5)])).toBe(true);
+    expect(fitsStepRows(kit, [hit(36, 0), hit(38, 1)])).toBe(false);
+  });
+
+  it("toggles a hit on the pad's own pitch", () => {
+    const on = toggleStep([hit(36, 0)], 42, 2, 4, 0.8);
+    expect(on.map((n) => [n.pitch, n.start_beats])).toEqual([[36, 0], [42, 0.5]]);
+  });
+});
+
+describe("setStepVelocity", () => {
+  it("changes the velocity of the step's hit and no other", () => {
+    const notes = [hit(36, 0), hit(36, 0.25), hit(42, 0)];
+    const next = setStepVelocity(notes, 36, 1, 4, 0.3);
+    expect(next.map((n) => n.velocity)).toEqual([0.8, 0.3, 0.8]);
+    expect(stepsOf(next, 36, 1, 4).map((s) => s.velocity)).toEqual([0.8, 0.3, 0, 0]);
   });
 });

@@ -23,10 +23,21 @@ describe("soundRange", () => {
   });
 
   it("puts every catalogue drum on a kit row", () => {
-    const drums = INSTRUMENT_PRESETS.filter((p) => p.category === "Synth Drums");
+    const drums = INSTRUMENT_PRESETS.filter((p) => p.category === "Synth Drums" && !/kit\b/i.test(p.name));
     for (const drum of drums) {
       expect(soundRange({ name: drum.name, expression: drum.expression }).kind, drum.name).toBe("drum hit");
     }
+  });
+
+  it("shows a kit of sounds as one row per pad, in pitch order", () => {
+    expect(soundRange({ name: "Drum kit", expression: preset("Drum kit").expression })).toEqual({
+      kind: "kit",
+      pads: [
+        { pitch: 36, name: "Kick" }, { pitch: 38, name: "Snare" }, { pitch: 39, name: "Clap" },
+        { pitch: 42, name: "Closed hat" }, { pitch: 46, name: "Open hat" },
+      ],
+    });
+    expect(soundRange({ name: "GM drum kit", expression: "drum_kit()" })).toEqual({ kind: "kit" });
   });
 
   it("judges a sound the catalogue lacks by the words in its name", () => {
