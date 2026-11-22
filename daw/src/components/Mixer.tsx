@@ -771,6 +771,9 @@ export default function Mixer(props: Props): JSX.Element {
                 unity={1.0}
                 color={props.autoWriteActive ? "var(--color-record)" : "var(--color-accent)"}
                 label="Master volume"
+                owner="Master"
+                automated={props.masterVolumeAutomated}
+                onAutomate={props.onAutomateMasterVolume}
                 onChange={props.onChangeMasterVolume}
               />
             </div>
@@ -818,31 +821,9 @@ export default function Mixer(props: Props): JSX.Element {
                 transform at emit. -1 fully left, 0 centre, +1 fully right.
                 Dims when an automation curve overrides the static value. */}
             <div class="flex flex-col items-center gap-0.5">
-              <input
-                type="range"
-                min="-1"
-                max="1"
-                step="0.01"
-                value={props.masterPan}
-                aria-label="Master pan"
-                onInput={(e) => props.onChangeMasterPan(Number(e.currentTarget.value))}
-                onDblClick={() => props.onChangeMasterPan(0)}
-                onContextMenu={(e) => {
-                  e.preventDefault();
-                  props.onChangeMasterPan(0);
-                }}
-                class="w-full h-1"
-                classList={{
-                  "opacity-40": props.masterPanAutomated,
-                  "accent-(--color-record)": props.autoWriteActive,
-                  "accent-(--color-accent)": !props.autoWriteActive,
-                }}
-                title={
-                  props.masterPanAutomated
-                    ? "master pan is automated — edit the curve in the master automation panel"
-                    : `master pan ${props.masterPan.toFixed(2)} (double-click or right-click to centre)`
-                }
-              />
+              <PanSlider value={props.masterPan} label="Master pan" owner="Master" automated={props.masterPanAutomated}
+                writing={props.autoWriteActive} onAutomate={props.onAutomateMasterPan}
+                onChange={props.onChangeMasterPan} />
               <div class="flex items-center justify-center gap-1">
                 <span
                   class="text-[10px] font-mono tabular"

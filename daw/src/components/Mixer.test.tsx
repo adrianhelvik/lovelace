@@ -160,6 +160,31 @@ describe("Mixer fader keyboard control", () => {
   });
 });
 
+describe("Mixer right-click on a fader or pan slider", () => {
+  it("opens a menu and leaves the volume as it was", () => {
+    const { handler } = setup({ volume: dbToGain(-1.7) });
+    fireEvent.contextMenu(screen.getByRole("slider", { name: "Bass volume" }));
+    expect(handler("onChangeVolume")).not.toHaveBeenCalled();
+    expect(menuRow("Reset to 0 dB")).toBeDefined();
+    expect(menuRow("Type a value…")).toBeDefined();
+  });
+
+  it("opens a menu and leaves the pan as it was, on a track and on the master", () => {
+    const { handler } = setup({ tracks: [{ id: 7, name: "Bass", instrument: "sine", clips: [], pan: 0.4 }] });
+    fireEvent.contextMenu(screen.getByRole("slider", { name: "Bass pan" }));
+    expect(handler("onChangePan")).not.toHaveBeenCalled();
+    expect(menuRow("Reset to centre")).toBeDefined();
+    fireEvent.contextMenu(screen.getByRole("slider", { name: "Master pan" }));
+    expect(handler("onChangeMasterPan")).not.toHaveBeenCalled();
+  });
+
+  it("still resets the volume on double-click", () => {
+    const { handler } = setup({ volume: dbToGain(-1.7) });
+    fireEvent.dblClick(screen.getByRole("slider", { name: "Bass volume" }));
+    expect(handler("onChangeVolume")).toHaveBeenLastCalledWith(7, 1);
+  });
+});
+
 describe("Mixer strip names", () => {
   it("names the pan sliders after their strip", () => {
     setup();
@@ -270,7 +295,7 @@ describe("Mixer bus strips", () => {
     expect(change).toHaveBeenLastCalledWith("pad_bus", 0);
   });
 
-  it("puts a bus fader back at 0 dB on double-click and on right-click", () => {
+  it("puts a bus fader back at 0 dB on double-click, and from its right-click menu", () => {
     const change = vi.fn();
     routed({ onOpenBusEffects: vi.fn(), onChangeBusLevel: change, masterMix: [{ bus: "pad_bus", gain_db: -7.5 }] });
     const padFader = screen.getByRole("slider", { name: "pad_bus level" });
@@ -278,6 +303,8 @@ describe("Mixer bus strips", () => {
     expect(change).toHaveBeenLastCalledWith("pad_bus", 0);
     change.mockClear();
     fireEvent.contextMenu(padFader);
+    expect(change).not.toHaveBeenCalled();
+    menuRow("Reset to 0 dB")!.onSelect();
     expect(change).toHaveBeenLastCalledWith("pad_bus", 0);
   });
 

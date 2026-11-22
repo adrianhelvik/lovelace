@@ -1,4 +1,6 @@
 import type { JSX } from "solid-js";
+import { openContextMenu } from "../contextMenu";
+import { mixControlMenu } from "../mixControlMenu";
 import { panAfterDrag, panAfterKey, panLabel } from "../panDrag";
 
 interface PanSliderProps {
@@ -8,17 +10,27 @@ interface PanSliderProps {
   automated?: boolean;
   /** Colours the knob red while automation is being written. */
   writing?: boolean;
+  /** Whose pan it is, as the user knows it: "Bass", "Master". */
+  owner?: string;
+  /** Show the pan curve, or start one. */
+  onAutomate?: () => void;
   onChange: (pan: number) => void;
 }
 
 /** A pan slider for a narrow mixer strip. A drag moves the pan from where it
  *  was, by the distance dragged, so the narrow width does not make it jump.
- *  Shift makes it finer. Double-click or right-click centres it. */
+ *  Shift makes it finer. Double-click centres it. Right-click opens a menu to
+ *  centre it, type a value, or open its curve. While a curve sets the pan, a
+ *  click opens the curve instead. */
 export default function PanSlider(props: PanSliderProps): JSX.Element {
   function start(event: PointerEvent) {
     if (event.button !== 0) return;
     event.preventDefault();
     (event.currentTarget as HTMLElement).focus();
+    if (props.automated && props.onAutomate) {
+      props.onAutomate();
+      return;
+    }
     const owner = (event.currentTarget as HTMLElement).ownerDocument.defaultView!;
     const startX = event.clientX;
     const startPan = props.value;
@@ -48,12 +60,21 @@ export default function PanSlider(props: PanSliderProps): JSX.Element {
       aria-valuemax={1}
       aria-valuenow={props.value}
       aria-valuetext={panLabel(props.value)}
-      title={props.automated ? "Automated. Edit the curve on the lane." : "Drag sideways. Shift for fine steps. Double-click to centre."}
+      title={props.automated
+        ? `A curve sets this pan.${props.onAutomate ? " Click to show it." : ""}`
+        : "Drag sideways. Shift for fine steps. Double-click to centre. Right-click for more."}
       class="relative h-3 w-full cursor-ew-resize touch-none rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-(--color-accent)"
       classList={{ "opacity-40": props.automated }}
       onPointerDown={start}
-      onDblClick={() => props.onChange(0)}
-      onContextMenu={(event) => { event.preventDefault(); props.onChange(0); }}
+      onDblClick={() => { if (!props.automated) props.onChange(0); }}
+      onContextMenu={(event) => openContextMenu(event, mixControlMenu({
+        kind: "pan",
+        owner: props.owner ?? props.label.replace(/ pan$/, ""),
+        value: props.value,
+        automated: props.automated,
+        onChange: props.onChange,
+        onAutomate: props.onAutomate,
+      }))}
       onKeyDown={(event) => {
         const pan = panAfterKey(props.value, event.key);
         if (pan == null) return;
