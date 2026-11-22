@@ -1,17 +1,18 @@
 import { For, createSignal, onCleanup } from "solid-js";
 import { render } from "solid-js/web";
 import { EffectControls } from "../components/EffectRow";
-import { effectLabel } from "../effects";
+import { effectLabel, withEffectParam } from "../effects";
 import type { EffectSpec } from "../types";
 import "../styles.css";
 
-/** Settings to show, a few per kind. The delay times are note lengths at
- *  124 BPM, as in the demo song. */
+/** Settings to show, a few per kind. The free delay times are note lengths
+ *  at 124 BPM, as in the demo song. `?kind=delay` shows one kind only. */
 const SAMPLES: EffectSpec[] = [
   { kind: "lpf", params: [2000, 0.4, 12] },
   { kind: "lpf", params: [800, 0.8, 24] },
   { kind: "hpf", params: [150, 0.3, 48] },
   { kind: "bpf", params: [1000, 0.5] },
+  { kind: "bpf", params: [2000, 10] },
   { kind: "ladder", params: [1200, 0.5] },
   { kind: "ladder", params: [400, 0.95] },
   { kind: "eq", params: [120, 6, 8000, -4] },
@@ -25,12 +26,15 @@ const SAMPLES: EffectSpec[] = [
   { kind: "gate", params: [-36, 0.004, 0.08] },
   { kind: "clip", params: [-6, 0.6] },
   { kind: "limit", params: [-1, 0.05] },
+  { kind: "delay", params: [0.3629, 0.35, 0.3, 0.75] },
+  { kind: "delay", params: [0.1, 0.5, 0.4, 1 / 3] },
   { kind: "delay", params: [0.3629, 0.35, 0.3] },
   { kind: "delay", params: [0.25, 0.7, 0.5] },
   { kind: "reverb", params: [0.6, 0.5, 0.3] },
   { kind: "reverb", params: [1, 0.9, 0.4] },
   { kind: "chorus", params: [0.8, 3, 0.35] },
-].map((effect) => ({ enabled: true, ...effect }));
+].map((effect) => ({ enabled: true, ...effect }))
+  .filter((effect) => [effect.kind, null].includes(new URLSearchParams(location.search).get("kind")));
 
 function Gallery() {
   const [time, setTime] = createSignal(0);
@@ -49,7 +53,7 @@ function Gallery() {
               <h2 class="mb-1 text-xs font-medium text-(--color-text)">{effectLabel(sample.kind)}</h2>
               <EffectControls effect={effect()} bpm={124} beatsPerBar={4}
                 meter={{ reduction: fake(i()), peak: peak(i()) }}
-                onParam={(param, value) => setEffect((e) => ({ ...e, params: e.params.map((v, j) => (j === param ? value : v)) }))}
+                onParam={(param, value) => setEffect((e) => withEffectParam(e, param, value))}
                 onAutomate={() => {}} onReplace={() => {}} onReset={() => setEffect(sample)} onRemove={() => {}} />
             </section>
           );

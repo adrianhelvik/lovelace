@@ -17,6 +17,7 @@ import { busLevelDb, playsStraightToMaster } from "./busRouting";
 import { effectDef } from "./effects";
 import { readSoundExpressionEffects } from "./soundExpressionEffects";
 import { parseChain } from "./synthShape";
+import { delayBeats, noteLengthOfBeats } from "./timeEffects";
 import { trackOfDuckEnd } from "./trackDucks";
 import { soundName } from "./trackNames";
 import type { Bus, EffectSpec, Session, Track } from "./types";
@@ -567,9 +568,13 @@ export function formatEffectParam(kind: string, index: number, value: number): s
 /** The one or two settings that say most about an effect, one per entry. */
 export function effectSummaryParts(effect: EffectSpec): string[] {
   const picks = TELLING_PARAMS[effect.kind] ?? [0, 1];
+  // A delay that follows the tempo tells its note length in place of a time.
+  const beats = effect.kind === "delay" ? delayBeats(effect.params) : null;
   return picks
     .filter((index) => index < effect.params.length)
-    .map((index) => (effect.param_automation?.[index]?.length ?? 0) >= 2
+    .map((index) => index === 0 && beats != null
+      ? noteLengthOfBeats(beats)?.label ?? `${formatDecimal(beats, 3)} beats`
+      : (effect.param_automation?.[index]?.length ?? 0) >= 2
       ? `${effectDef(effect.kind)?.params[index]?.name ?? "value"} auto`
       : formatEffectParam(effect.kind, index, effect.params[index]!));
 }

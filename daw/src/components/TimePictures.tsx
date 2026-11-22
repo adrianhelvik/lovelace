@@ -1,21 +1,28 @@
 import { For, Show, createMemo, type JSX } from "solid-js";
 import { paramAutomated } from "../effects";
-import { TIME_FRAME, delayDrag, delayPicture, delayTitle, noteLengthSeconds, reverbPicture, secondsText } from "../timePicture";
+import { TIME_FRAME, delayDrag, delayFollowChanges, delayPicture, delayTitle, reverbPicture, secondsText } from "../timePicture";
+import { DELAY_NOTE_LENGTH, delayBeats } from "../timeEffects";
 import type { EffectSpec } from "../types";
 import { pictureDrag } from "./pictureDrag";
 
 const F = TIME_FRAME;
 
-/** The echoes of a delay as bars, with the time as a note length at the
- *  song's tempo and buttons for the common note lengths. */
+/** The echoes of a delay as bars, with the switch that makes the time
+ *  follow the tempo. Following, the time is a note length, set with buttons
+ *  for the common ones or a drop-down of all of them, and the milliseconds
+ *  at the song's tempo show beside it. Free, the time is in milliseconds. */
 export function DelayPicture(props: { effect: EffectSpec; onParam: (param: number, value: number) => void; bpm?: number; beatsPerBar?: number }): JSX.Element {
-  const picture = createMemo(() => delayPicture(props.effect, props.bpm ?? 0, props.beatsPerBar ?? 4));
+  const bpm = () => props.bpm ?? 0;
+  const picture = createMemo(() => delayPicture(props.effect, bpm(), props.beatsPerBar ?? 4));
   const drag = pictureDrag<{ start: EffectSpec }>(F,
     () => ({ start: structuredClone(props.effect) }),
     ({ start }, dx, dy) => {
-      for (const [param, value] of delayDrag(start, dx, dy)) if (props.effect.params[param] !== value) props.onParam(param, value);
+      for (const [param, value] of delayDrag(start, dx, dy, bpm())) if (props.effect.params[param] !== value) props.onParam(param, value);
     });
-  const timeLocked = () => paramAutomated(props.effect, 0);
+  const follows = () => picture().follows;
+  const setLength = (beats: number) => props.onParam(DELAY_NOTE_LENGTH, beats);
+  const switchLocked = () => !follows() && paramAutomated(props.effect, 0);
+  const toggle = () => { for (const [param, value] of delayFollowChanges(props.effect, !follows(), bpm())) props.onParam(param, value); };
   return (
     <div class="flex flex-col gap-1">
       <svg viewBox={`0 0 ${F.width} ${F.height}`} class="block w-full touch-none select-none" style={{ cursor: "grab" }}
@@ -35,25 +42,50 @@ export function DelayPicture(props: { effect: EffectSpec; onParam: (param: numbe
         <text x={F.left + 3} y={F.height - 2} font-size="8" fill="var(--color-text-muted)">0</text>
         <text x={F.right - 3} y={F.height - 2} font-size="8" text-anchor="end" fill="var(--color-text-muted)">3 s</text>
       </svg>
-      <div class="flex flex-wrap items-center gap-1">
-        <span class="mr-auto font-mono text-[10px] tabular text-(--color-text)" data-delay-time>
-          {picture().time}<Show when={picture().noteLength}>{(label) => <span class="text-(--color-accent-bright)"> · {label()}</span>}</Show>
+      <div class="flex items-center gap-2">
+        <button role="switch" aria-checked={follows()} disabled={switchLocked() || bpm() <= 0}
+          class="flex items-center gap-1.5 text-[11px] text-(--color-text) disabled:opacity-40"
+          title={switchLocked() ? "A curve sets the time" : follows() ? "The time is a note length. A tempo change keeps the echoes on the beat." : "The time is in milliseconds and stays the same at any tempo."}
+          onClick={toggle} data-delay-follow>
+          <span class="relative h-3.5 w-6 shrink-0 rounded-full transition-colors"
+            classList={{ "bg-(--color-accent)": follows(), "bg-(--color-border-strong)": !follows() }}>
+            <span class="absolute top-0.5 h-2.5 w-2.5 rounded-full bg-(--color-text) transition-all" classList={{ "left-3": follows(), "left-0.5": !follows() }} />
+          </span>
+          Follow the tempo
+        </button>
+        <span class="ml-auto font-mono text-[10px] tabular text-(--color-text)" data-delay-time
+          title={picture().tooLong ? "The delay waits at most 2 s" : undefined}>
+          <Show when={picture().noteLength}>{(label) => <span class="text-(--color-accent-bright)">{label()} · </span>}</Show>
+          <span classList={{ "text-(--color-text-muted)": follows() }}>{picture().time}{picture().tooLong ? " (longest)" : ""}</span>
         </span>
-        <For each={picture().quick}>
-          {(length) => (
-            <button class="rounded border px-1.5 py-0.5 font-mono text-[10px] transition-colors disabled:opacity-40"
-              classList={{
-                "border-(--color-accent) bg-(--color-accent)/20 text-(--color-accent-bright)": length.current,
-                "border-(--color-border) text-(--color-text-muted) hover:bg-(--color-panel-hi)": !length.current,
-              }}
-              aria-pressed={length.current} aria-label={`Echo every ${length.label} note`} disabled={timeLocked()}
-              title={timeLocked() ? "A curve sets the time" : `${secondsText(length.seconds)} at the song's tempo`}
-              onClick={() => props.onParam(0, noteLengthSeconds(length.seconds))}>
-              {length.label}
-            </button>
-          )}
-        </For>
       </div>
+      <Show when={follows()}>
+        <div class="flex flex-wrap items-center gap-1">
+          <For each={picture().quick}>
+            {(length) => (
+              <button class="rounded border px-1.5 py-0.5 font-mono text-[10px] transition-colors"
+                classList={{
+                  "border-(--color-accent) bg-(--color-accent)/20 text-(--color-accent-bright)": length.current,
+                  "border-(--color-border) text-(--color-text-muted) hover:bg-(--color-panel-hi)": !length.current,
+                }}
+                aria-pressed={length.current} aria-label={`Echo every ${length.label} note`}
+                title={`${secondsText(length.seconds)} at the song's tempo`}
+                onClick={() => setLength(length.beats)}>
+                {length.label}
+              </button>
+            )}
+          </For>
+          <select aria-label="Note length" class="ml-auto rounded border border-(--color-border) bg-(--color-bg) px-1 py-0.5 font-mono text-[10px] text-(--color-text)"
+            onChange={(e) => setLength(Number(e.currentTarget.value))}>
+            <Show when={!picture().lengths.some((length) => length.label === picture().noteLength)}>
+              <option value={String(delayBeats(props.effect.params) ?? 0)} selected>{picture().noteLength}</option>
+            </Show>
+            <For each={picture().lengths}>
+              {(length) => <option value={String(length.beats)} selected={length.label === picture().noteLength}>{`${length.label} · ${secondsText(length.seconds)}`}</option>}
+            </For>
+          </select>
+        </div>
+      </Show>
     </div>
   );
 }

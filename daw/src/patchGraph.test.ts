@@ -402,6 +402,7 @@ describe("effectSummary", () => {
     expect(effectSummary(fx("lpf", [2400, 0.2]))).toBe("2.4 kHz · resonance 0.2");
     expect(effectSummary(fx("compress", [-16, 3, 0.008, 0.14]))).toBe("−16 dB · 3:1");
     expect(effectSummary(fx("delay", [0.3629, 0.28, 0.24]))).toBe("363 ms · feedback 0.28");
+    expect(effectSummary(fx("delay", [0.3629, 0.28, 0.24, 0.75]))).toBe("1/8 dotted · feedback 0.28");
     expect(effectSummary(fx("reverb", [0.7, 0.26, 0.22]))).toBe("size 0.7 · mix 0.22");
   });
 

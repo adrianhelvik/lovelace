@@ -3,7 +3,7 @@
 // the mixer and the routing panel use, so every view stays one model.
 
 import { newBus, renameBus, routeTrackToBus, routeTrackToMaster, withBusEffects } from "./busRouting";
-import { effectDef, fitsParamCount, replacedEffect } from "./effects";
+import { effectDef, fitsParamCount, replacedEffect, withEffectParam } from "./effects";
 import { instrumentInput } from "./instrumentInput";
 import { editableTrackSound, ownerEffects, sameOwner, type EffectOwner, type EffectSlot } from "./patchGraph";
 import { assignPhraseInstrument, createOrReuseInstrument, createPrivateInstrumentVariation, updateInstrumentDefinition } from "./phraseWorkspace";
@@ -111,7 +111,7 @@ export function replaceEffect(session: Session, owner: EffectOwner, index: numbe
 export function setEffectParam(session: Session, owner: EffectOwner, index: number, param: number, value: number): Session {
   const chain = ownerEffects(session, owner);
   if (!chain[index]) return session;
-  const next = chain.map((fx, i) => (i === index ? { ...fx, params: fx.params.map((p, j) => (j === param ? value : p)) } : fx));
+  const next = chain.map((fx, i) => (i === index ? withEffectParam(fx, param, value) : fx));
   // A setting is not a change of chain shape. A track keeps its macros and
   // its automation view, as with the rack's sliders.
   if (owner.kind === "track") return applyTrackEffects(session, owner.trackId, next);

@@ -1,5 +1,6 @@
 import { Index, Show, type JSX } from "solid-js";
 import { effectDef, effectLabel, effectParamScale, paramAutomated } from "../effects";
+import { delayHidesParam } from "../timePicture";
 import type { EffectSpec } from "../types";
 import EffectPicture, { type EffectMeter } from "./EffectPicture";
 import ParameterControl from "./ParameterControl";
@@ -37,27 +38,32 @@ export function EffectControls(props: {
           const spec = () => def()?.params[param];
           const label = () => spec()?.name ?? `value ${param + 1}`;
           const automated = () => paramAutomated(props.effect, param);
+          // A delay's picture sets its note length. A delay that follows the
+          // tempo has no free time to set.
+          const hidden = () => props.effect.kind === "delay" && delayHidesParam(props.effect, param);
           return (
-            <div class="flex items-center gap-1.5">
-              <div class="min-w-0 flex-1" classList={{ "opacity-40": automated() }} title={automated() ? "A curve sets this value" : undefined}>
-                <ParameterControl label={label()} value={value()} min={spec()?.min ?? 0} max={spec()?.max ?? 1} step={spec()?.step ?? 0.01}
-                  unit={spec()?.unit} scale={effectParamScale(spec())} choices={spec()?.choices}
-                  onInput={(next) => props.onParam(param, next)}
-                  onReset={() => { const fallback = spec()?.default; if (fallback != null) props.onParam(param, fallback); }} />
+            <Show when={!hidden()}>
+              <div class="flex items-center gap-1.5">
+                <div class="min-w-0 flex-1" classList={{ "opacity-40": automated() }} title={automated() ? "A curve sets this value" : undefined}>
+                  <ParameterControl label={label()} value={value()} min={spec()?.min ?? 0} max={spec()?.max ?? 1} step={spec()?.step ?? 0.01}
+                    unit={spec()?.unit} scale={effectParamScale(spec())} choices={spec()?.choices}
+                    onInput={(next) => props.onParam(param, next)}
+                    onReset={() => { const fallback = spec()?.default; if (fallback != null) props.onParam(param, fallback); }} />
+                </div>
+                <Show when={props.onAutomate}>
+                  <button class="grid h-6 w-6 shrink-0 place-items-center rounded transition-colors"
+                    classList={{
+                      "bg-(--color-accent) text-(--color-on-accent)": automated(),
+                      "text-(--color-text-muted) hover:bg-(--color-panel-hi) hover:text-(--color-text)": !automated(),
+                    }}
+                    aria-label={automated() ? `Show ${label()} curve` : `Automate ${label()}`}
+                    title={automated() ? "Show this value's curve on the track" : "Draw a curve for this value on the track"}
+                    onClick={() => props.onAutomate!(param)}>
+                    <UiIcon name="automation" size={12} />
+                  </button>
+                </Show>
               </div>
-              <Show when={props.onAutomate}>
-                <button class="grid h-6 w-6 shrink-0 place-items-center rounded transition-colors"
-                  classList={{
-                    "bg-(--color-accent) text-(--color-on-accent)": automated(),
-                    "text-(--color-text-muted) hover:bg-(--color-panel-hi) hover:text-(--color-text)": !automated(),
-                  }}
-                  aria-label={automated() ? `Show ${label()} curve` : `Automate ${label()}`}
-                  title={automated() ? "Show this value's curve on the track" : "Draw a curve for this value on the track"}
-                  onClick={() => props.onAutomate!(param)}>
-                  <UiIcon name="automation" size={12} />
-                </button>
-              </Show>
-            </div>
+            </Show>
           );
         }}
       </Index>

@@ -3,8 +3,8 @@ import { describe, expect, it } from "vitest";
 import { FREQUENCY_FRAME, frequencyDrag, frequencyPicture, frequencyTitle, grabAt, widthAfterWheel } from "./frequencyPicture";
 import { LEVEL_FRAME as LEVEL, levelDrag, levelPicture, levelTitle } from "./levelPicture";
 import { freqToX, plotHeight, plotWidth } from "./pictureFrame";
-import { delayDrag, delayPicture, noteLengthSeconds, reverbPicture } from "./timePicture";
-import { noteLengthOf } from "./timeEffects";
+import { DELAY_SPAN_SECONDS, TIME_FRAME, delayDrag, delayFollowChanges, delayHidesParam, delayPicture, reverbPicture } from "./timePicture";
+import { NOTE_LENGTHS, noteLengthOf } from "./timeEffects";
 import type { EffectSpec } from "./types";
 
 const curve = (param: number, from: number, to: number): EffectSpec["param_automation"] =>
@@ -122,15 +122,63 @@ describe("time pictures", () => {
     expect(noteLengthOf(0.3629, 124)?.label).toBe("1/8 dotted");
     expect(noteLengthOf(0.5, 120)?.label).toBe("1/4");
     expect(noteLengthOf(0.41, 120)).toBeNull();
-    expect(delayPicture({ kind: "delay", params: [0.3629, 0.3, 0.22] }, 124).noteLength).toBe("1/8 dotted");
+    expect(delayPicture({ kind: "delay", params: [0.3629, 0.3, 0.22] }, 124)).toMatchObject({ follows: false, noteLength: "1/8 dotted" });
   });
 
-  it("offer the common note lengths at the tempo, with the one in use marked", () => {
-    const quick = delayPicture({ kind: "delay", params: [0.25, 0.3, 0.3] }, 120).quick;
+  it("offer the note lengths from 1/32 to 1/1, plain, dotted and as triplets", () => {
+    expect(NOTE_LENGTHS).toHaveLength(18);
+    expect(NOTE_LENGTHS[0]).toEqual({ label: "1/32 triplet", beats: 1 / 12 });
+    expect(NOTE_LENGTHS[NOTE_LENGTHS.length - 1]).toEqual({ label: "1/1 dotted", beats: 6 });
+    expect(NOTE_LENGTHS.find((length) => length.label === "1/8 dotted")!.beats).toBe(0.75);
+  });
+
+  it("label a delay that follows the tempo by its note length, with its milliseconds at the tempo", () => {
+    const delay: EffectSpec = { kind: "delay", params: [0.25, 0.3, 0.22, 0.75] };
+    const at124 = delayPicture(delay, 124);
+    expect([at124.follows, at124.noteLength, at124.time]).toEqual([true, "1/8 dotted", "363 ms"]);
+    expect(delayPicture(delay, 100).time).toBe("450 ms");
+    // A song text writes a triplet to a millionth of a beat.
+    expect(delayPicture({ kind: "delay", params: [0.25, 0.3, 0.22, 0.333333] }, 120).noteLength).toBe("1/8 triplet");
+  });
+
+  it("move the echoes of a delay that follows the tempo with the tempo", () => {
+    const quarter: EffectSpec = { kind: "delay", params: [0.25, 0, 1, 1] };
+    const first = (bpm: number) => delayPicture(quarter, bpm).echoes[0]!.x;
+    expect(first(60) - TIME_FRAME.left).toBeCloseTo(2 * (first(120) - TIME_FRAME.left));
+    const free: EffectSpec = { kind: "delay", params: [0.25, 0, 1] };
+    expect(delayPicture(free, 60).echoes[0]!.x).toBeCloseTo(delayPicture(free, 120).echoes[0]!.x);
+  });
+
+  it("say when a note length is longer than the delay holds", () => {
+    const picture = delayPicture({ kind: "delay", params: [0.25, 0.3, 0.3, 6] }, 60);
+    expect([picture.time, picture.tooLong]).toEqual(["2.00 s", true]);
+  });
+
+  it("offer the common note lengths only for a delay that follows the tempo, with the one in use marked", () => {
+    const quick = delayPicture({ kind: "delay", params: [0.25, 0.3, 0.3, 0.5] }, 120).quick;
     expect(quick.find((length) => length.current)?.label).toBe("1/8");
-    expect(noteLengthSeconds(quick.find((length) => length.label === "1/8 dotted")!.seconds)).toBe(0.375);
-    // A half note at 40 BPM is 3 s, longer than the delay can wait.
-    expect(delayPicture({ kind: "delay", params: [0.25, 0.3, 0.3] }, 40).quick.map((length) => length.label)).not.toContain("1/2");
+    expect(quick.find((length) => length.label === "1/8 dotted")).toMatchObject({ beats: 0.75, seconds: 0.375 });
+    expect(delayPicture({ kind: "delay", params: [0.25, 0.3, 0.3] }, 120).quick).toEqual([]);
+  });
+
+  it("keep the echoes where they are when the following is turned on or off", () => {
+    expect(delayFollowChanges({ kind: "delay", params: [0.375, 0.3, 0.3] }, true, 120)).toEqual([[3, 0.75]]);
+    // A time that is no note length starts at 1/8 dotted.
+    expect(delayFollowChanges({ kind: "delay", params: [0.41, 0.3, 0.3] }, true, 120)).toEqual([[3, 0.75]]);
+    expect(delayFollowChanges({ kind: "delay", params: [0.1, 0.3, 0.3, 0.5] }, false, 120)).toEqual([[0, 0.25], [3, 0]]);
+  });
+
+  it("pick the nearest note length when a delay that follows the tempo is dragged across", () => {
+    const delay: EffectSpec = { kind: "delay", params: [0.1, 0.3, 0.3, 0.5] };
+    const quarterSecond = (0.25 * plotWidth(TIME_FRAME)) / DELAY_SPAN_SECONDS;
+    expect(new Map(delayDrag(delay, quarterSecond, 0, 120)).get(3)).toBe(1);
+    expect(new Map(delayDrag(delay, quarterSecond, 0, 120)).has(0)).toBe(false);
+  });
+
+  it("leave the note length to the picture, and the free time out while the delay follows the tempo", () => {
+    const following: EffectSpec = { kind: "delay", params: [0.1, 0.3, 0.3, 0.5] };
+    expect([0, 1, 2, 3].map((param) => delayHidesParam(following, param))).toEqual([true, false, false, true]);
+    expect(delayHidesParam({ kind: "delay", params: [0.1, 0.3, 0.3, 0] }, 0)).toBe(false);
   });
 
   it("space the echoes by the delay time and make each quieter by the feedback", () => {

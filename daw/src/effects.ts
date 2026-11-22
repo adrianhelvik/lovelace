@@ -1,4 +1,5 @@
 import { createSignal } from "solid-js";
+import { NOTE_LENGTHS } from "./timeEffects";
 import type { EffectSpec } from "./types";
 
 export interface EffectParam {
@@ -387,10 +388,18 @@ export const EFFECT_CATALOG: EffectDef[] = [
     category: "Time",
     label: "Delay",
     description: "Feedback echo.",
+    minParams: 3,
     params: [
       { name: "time", unit: "s", min: 0.02, max: 1.5, step: 0.01, default: 0.25 },
       { name: "feedback", min: 0, max: 0.95, step: 0.01, default: 0.35 },
       { name: "mix", min: 0, max: 1, step: 0.01, default: 0.3 },
+      // The note length in beats when the delay follows the tempo. The call
+      // then writes it as the time (`delay(0.75beats, …)`) in place of the
+      // seconds. 0, or a delay with three settings, has a free time.
+      {
+        name: "note length", unit: "beats", min: 0, max: 6, step: 0.0001, default: 0.75, engineDefault: 0,
+        choices: NOTE_LENGTHS.map((length) => ({ value: length.beats, label: length.label })),
+      },
     ],
   },
   {
@@ -461,6 +470,12 @@ export function effectCall(effect: EffectSpec): string {
   const def = effectDef(effect.kind);
   const p = effect.params;
   if (effect.kind === "gain" && p.length === 1) return `fader(${p[0]}db)`;
+  // A delay with a note length writes it as the time, so the engine reads it
+  // at the song's tempo.
+  if (effect.kind === "delay" && p.length > 3) {
+    const time = p[3]! > 0 ? `${Number(p[3]!.toFixed(6))}beats` : String(p[0]);
+    return `delay(${time}, ${p[1]}, ${p[2]})`;
+  }
   if (effect.kind === "multiband" && p.length === 12) {
     return `multiband([${p.slice(0, 3).join(", ")}], threshold: [${p.slice(3, 7).join(", ")}], ratio: ${p[7]}, attack: ${p[8]}, release: ${p[9]}, makeup: ${p[10]}, knee: ${p[11]})`;
   }
@@ -488,6 +503,14 @@ export function parseEffectCall(stage: string): EffectSpec | null {
   const def = effectDef(match[1]!);
   if (!def || match[1] === "multiband") return null;
   const args = raw === "" ? [] : raw.split(",").map((arg) => arg.trim());
+  const beats = match[1] === "delay" ? args[0]?.match(/^([+-]?(?:\d+(?:\.\d*)?|\.\d+))beats?$|^beat\(\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+))\s*\)$/) : null;
+  if (beats) {
+    // A delay in beats follows the tempo. Its free time keeps the default,
+    // and a left-out feedback and mix get the engine's 0.4 and 0.5.
+    const rest = args.slice(1);
+    if (rest.length > 2 || !rest.every((arg) => numeric.test(arg))) return null;
+    return { kind: "delay", params: [def.params[0]!.default, Number(rest[0] ?? 0.4), Number(rest[1] ?? 0.5), Number(beats[1] ?? beats[2])] };
+  }
   const params: number[] = [];
   for (const arg of args) {
     const named = arg.match(/^([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(.+)$/);
@@ -509,6 +532,18 @@ export function parseEffectCall(stage: string): EffectSpec | null {
     params[at] = value;
   }
   return fitsParamCount(def, params.length) ? { kind: match[1]!, params } : null;
+}
+
+/** `effect` with setting `param` at `value`. A setting past the stored ones
+ *  is added, and a gap before it gets the engine's default, so an effect
+ *  saved before a setting existed can still take it. */
+export function withEffectParam(effect: EffectSpec, param: number, value: number): EffectSpec {
+  const specs = effectDef(effect.kind)?.params ?? [];
+  if (param >= Math.max(specs.length, effect.params.length)) return effect;
+  const params = [...effect.params];
+  while (params.length < param) params.push(specs[params.length]!.engineDefault ?? specs[params.length]!.default);
+  params[param] = value;
+  return { ...effect, params };
 }
 
 export function createDefaultEffect(kind: string): EffectSpec {

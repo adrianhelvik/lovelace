@@ -3,9 +3,10 @@
  * - `delay`: each echo of a sound, from `Delay` in `src/stdlib/fx.rs`,
  * - `reverb`: how long the tail rings, from `Reverb` in the same file.
  *
- * A delay stores its time in seconds and the `.lace` call gets the same
- * number, so a delay keeps its time when the tempo changes. The note
- * lengths here are read at the song's tempo.
+ * A delay has a free time in seconds, its first setting. A delay that
+ * follows the tempo has a note length in beats, its fourth setting, and the
+ * `.lace` call writes it as `0.75beats`. The engine reads that at the song's
+ * tempo, so the echoes stay on the beat when the tempo changes.
  */
 
 const clamp = (x: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, x));
@@ -21,6 +22,7 @@ export interface Echo {
 const SAMPLE_RATE = 48000;
 
 /** The echoes of a delay that are louder than `floorDb`, at most `limit`.
+ *  `params` start with the time in seconds, as {@link delaySeconds} gives it.
  *  The first echo plays at the wet level, and each next one is quieter by the
  *  feedback. The delay counts its time in whole samples. */
 export function delayEchoes(params: readonly number[], floorDb = -60, limit = 16): Echo[] {
@@ -43,33 +45,57 @@ export interface NoteLength {
   beats: number;
 }
 
-/** The note lengths the delay offers, shortest first. */
-export const NOTE_LENGTHS: readonly NoteLength[] = [
-  { label: "1/16", beats: 0.25 },
-  { label: "1/8 triplet", beats: 1 / 3 },
-  { label: "1/16 dotted", beats: 0.375 },
-  { label: "1/8", beats: 0.5 },
-  { label: "1/4 triplet", beats: 2 / 3 },
-  { label: "1/8 dotted", beats: 0.75 },
-  { label: "1/4", beats: 1 },
-  { label: "1/2 triplet", beats: 4 / 3 },
-  { label: "1/4 dotted", beats: 1.5 },
-  { label: "1/2", beats: 2 },
-];
+/** The note lengths the delay offers, shortest first: 1/32 to 1/1, each
+ *  plain, dotted and as a triplet. */
+export const NOTE_LENGTHS: readonly NoteLength[] = [1, 2, 4, 8, 16, 32]
+  .flatMap((n) => [
+    { label: `1/${n} triplet`, beats: (4 / n) * (2 / 3) },
+    { label: `1/${n}`, beats: 4 / n },
+    { label: `1/${n} dotted`, beats: (4 / n) * 1.5 },
+  ])
+  .sort((a, b) => a.beats - b.beats);
 
 /** The note lengths the delay row shows as buttons. */
 export const QUICK_NOTE_LENGTHS: readonly string[] = ["1/16", "1/8", "1/8 dotted", "1/4", "1/4 dotted", "1/2"];
 
+/** The longest time the engine's delay holds, in seconds. */
+export const DELAY_MAX_SECONDS = 2;
+
 /** The note length a delay time matches at `bpm`, within 2 %, or null. */
 export function noteLengthOf(seconds: number, bpm: number): NoteLength | null {
   if (!(bpm > 0) || !(seconds > 0)) return null;
-  const beats = (seconds * bpm) / 60;
-  return NOTE_LENGTHS.find((length) => Math.abs(beats / length.beats - 1) < 0.02) ?? null;
+  return noteLengthOfBeats((seconds * bpm) / 60, 0.02);
+}
+
+/** The note length of `beats`, within `tolerance` as a share, or null. A
+ *  song text writes a triplet to a millionth of a beat, so the default is
+ *  tight but not exact. */
+export function noteLengthOfBeats(beats: number, tolerance = 1e-4): NoteLength | null {
+  if (!(beats > 0)) return null;
+  return NOTE_LENGTHS.find((length) => Math.abs(beats / length.beats - 1) < tolerance) ?? null;
 }
 
 /** The delay time in seconds of a note length at `bpm`. */
 export function secondsOf(length: NoteLength, bpm: number): number {
   return (length.beats * 60) / bpm;
+}
+
+/** The index of a delay's note length setting. */
+export const DELAY_NOTE_LENGTH = 3;
+
+/** The note length in beats of a delay that follows the tempo, or null for
+ *  a delay with a free time. */
+export function delayBeats(params: readonly number[]): number | null {
+  const beats = params[DELAY_NOTE_LENGTH] ?? 0;
+  return beats > 0 ? beats : null;
+}
+
+/** The time in seconds a delay waits at `bpm`, before the engine's limit.
+ *  A delay that follows the tempo reads its note length at `bpm`. Without a
+ *  tempo it falls back to its free time. */
+export function delaySeconds(params: readonly number[], bpm: number): number {
+  const beats = delayBeats(params);
+  return beats != null && bpm > 0 ? (beats * 60) / bpm : (params[0] ?? 0.3);
 }
 
 /** How long a reverb's tail rings, from its settings. `size` sets the time

@@ -1,6 +1,9 @@
-import { effectDef, fitEffectParam, paramAutomated } from "./effects";
+import { fitEffectParam, paramAutomated } from "./effects";
 import { dbToY, pathOf, plotHeight, plotWidth, type PictureFrame } from "./pictureFrame";
-import { NOTE_LENGTHS, QUICK_NOTE_LENGTHS, delayEchoes, noteLengthOf, reverbTail, secondsOf } from "./timeEffects";
+import {
+  DELAY_MAX_SECONDS, DELAY_NOTE_LENGTH, NOTE_LENGTHS, QUICK_NOTE_LENGTHS, delayBeats, delayEchoes, delaySeconds, noteLengthOf,
+  noteLengthOfBeats, reverbTail, secondsOf,
+} from "./timeEffects";
 import type { EffectSpec } from "./types";
 
 /** The frame of a time picture: a strip with room for the time labels. */
@@ -24,55 +27,89 @@ export interface DelayPicture {
   echoes: { x: number; y: number }[];
   /** A faint line on each beat at the song's tempo, stronger on each bar. */
   beats: { x: number; bar: boolean }[];
-  /** "1/8 dotted" when the time matches a note length at the tempo. */
+  /** True when the time is a note length that follows the tempo. */
+  follows: boolean;
+  /** "1/8 dotted": the note length the delay follows, or the one a free
+   *  time matches at the tempo. */
   noteLength: string | null;
+  /** The time the echoes wait at the song's tempo: "363 ms". */
   time: string;
-  /** The note lengths the user can pick, with the one in use marked. */
-  quick: { label: string; seconds: number; current: boolean }[];
+  /** True when the time is longer than the delay holds, so it waits 2 s. */
+  tooLong: boolean;
+  /** The note length buttons, with the one in use marked. Empty for a free time. */
+  quick: { label: string; beats: number; seconds: number; current: boolean }[];
+  /** Every note length, for the drop-down, with its time at the tempo. */
+  lengths: { label: string; beats: number; seconds: number }[];
 }
 
 /** The picture of a delay at `bpm`: the echoes of one short sound. */
 export function delayPicture(effect: EffectSpec, bpm: number, beatsPerBar = 4, frame: PictureFrame = TIME_FRAME): DelayPicture {
-  const echoes = delayEchoes(effect.params, FLOOR_DB, 32).filter((echo) => echo.seconds <= DELAY_SPAN_SECONDS);
+  const following = delayBeats(effect.params);
+  const follows = following != null && bpm > 0;
+  const wanted = delaySeconds(effect.params, bpm);
+  const seconds = Math.min(wanted, DELAY_MAX_SECONDS);
+  const echoes = delayEchoes([seconds, effect.params[1] ?? 0.4, effect.params[2] ?? 0.5], FLOOR_DB, 32).filter((echo) => echo.seconds <= DELAY_SPAN_SECONDS);
   const mix = Math.min(Math.max(effect.params[2] ?? 0.5, 0), 1);
   const dryDb = 20 * Math.log10(Math.max(1 - mix, 1e-12));
-  const time = effect.params[0] ?? 0.3;
-  const spec = effectDef("delay")!.params[0]!;
   const beats: DelayPicture["beats"] = [];
   if (bpm > 0) for (let beat = 1; beat * 60 / bpm < DELAY_SPAN_SECONDS; beat++) beats.push({ x: x(frame, (beat * 60) / bpm, DELAY_SPAN_SECONDS), bar: beat % beatsPerBar === 0 });
-  const current = noteLengthOf(time, bpm);
+  const current = follows ? noteLengthOfBeats(following) : noteLengthOf(wanted, bpm);
+  const lengths = bpm > 0 ? NOTE_LENGTHS.map((length) => ({ label: length.label, beats: length.beats, seconds: secondsOf(length, bpm) })) : [];
   return {
     dry: dryDb > FLOOR_DB ? { x: frame.left, y: dbToY(frame, dryDb, FLOOR_DB, 0) } : null,
     echoes: echoes.map((echo) => ({ x: x(frame, echo.seconds, DELAY_SPAN_SECONDS), y: dbToY(frame, echo.db, FLOOR_DB, 0) })),
     beats,
-    noteLength: current?.label ?? null,
-    time: secondsText(time),
-    quick: bpm > 0
-      ? QUICK_NOTE_LENGTHS.map((label) => NOTE_LENGTHS.find((length) => length.label === label)!)
-        .map((length) => ({ label: length.label, seconds: secondsOf(length, bpm), current: current?.label === length.label }))
-        .filter((length) => length.seconds >= spec.min && length.seconds <= spec.max)
+    follows,
+    noteLength: current?.label ?? (follows ? `${Number(following.toFixed(3))} beats` : null),
+    time: secondsText(seconds),
+    tooLong: wanted > DELAY_MAX_SECONDS,
+    quick: follows
+      ? lengths.filter((length) => QUICK_NOTE_LENGTHS.includes(length.label)).map((length) => ({ ...length, current: current?.label === length.label }))
       : [],
+    lengths,
   };
 }
 
-/** The delay time of a note length, as the quick buttons set it: to a tenth
- *  of a millisecond, so the echoes stay on the beat. */
-export const noteLengthSeconds = (seconds: number) => Math.round(seconds * 10000) / 10000;
+/** The settings that turn a delay's following of the tempo on or off at
+ *  `bpm`, so the echoes stay where they are. On, the time becomes the note
+ *  length nearest to it, or 1/8 dotted when none is near. Off, the free time
+ *  becomes the time the delay waited, inside the time setting's range. */
+export function delayFollowChanges(effect: EffectSpec, on: boolean, bpm: number): (readonly [number, number])[] {
+  const seconds = delaySeconds(effect.params, bpm);
+  if (!on) return [[0, fitEffectParam("delay", 0, seconds)], [DELAY_NOTE_LENGTH, 0]];
+  const near = bpm > 0 ? noteLengthOf(seconds, bpm) : null;
+  return [[DELAY_NOTE_LENGTH, near?.beats ?? 0.75]];
+}
 
 /** The time and the feedback a drag gives, from the delay at its start and
  *  the pointer's move in view box units. Across moves the time, up and down
- *  moves the feedback by its whole range over the picture's height. */
-export function delayDrag(start: EffectSpec, dx: number, dy: number, frame: PictureFrame = TIME_FRAME): (readonly [number, number])[] {
+ *  moves the feedback by its whole range over the picture's height. A delay
+ *  that follows the tempo moves to the note length nearest the new time. */
+export function delayDrag(start: EffectSpec, dx: number, dy: number, bpm = 0, frame: PictureFrame = TIME_FRAME): (readonly [number, number])[] {
   const changes: (readonly [number, number])[] = [];
-  if (!paramAutomated(start, 0)) changes.push([0, fitEffectParam("delay", 0, (start.params[0] ?? 0.3) + (dx * DELAY_SPAN_SECONDS) / plotWidth(frame))]);
+  const moved = delaySeconds(start.params, bpm) + (dx * DELAY_SPAN_SECONDS) / plotWidth(frame);
+  if (delayBeats(start.params) != null && bpm > 0) {
+    const beats = (Math.max(moved, 1e-3) * bpm) / 60;
+    const nearest = NOTE_LENGTHS.reduce((best, length) => (Math.abs(Math.log(length.beats / beats)) < Math.abs(Math.log(best.beats / beats)) ? length : best));
+    changes.push([DELAY_NOTE_LENGTH, nearest.beats]);
+  } else if (!paramAutomated(start, 0)) changes.push([0, fitEffectParam("delay", 0, moved)]);
   if (!paramAutomated(start, 1)) changes.push([1, fitEffectParam("delay", 1, (start.params[1] ?? 0.4) - (dy * 0.95) / plotHeight(frame))]);
   return changes;
 }
 
+/** Whether the delay's controls below the picture leave out setting `param`.
+ *  The picture sets the note length, and a delay that follows the tempo has
+ *  no free time to set. */
+export function delayHidesParam(effect: EffectSpec, param: number): boolean {
+  return param === DELAY_NOTE_LENGTH || (param === 0 && delayBeats(effect.params) != null);
+}
+
 /** The help text of a delay picture. */
 export function delayTitle(effect: EffectSpec): string {
-  const locked = [paramAutomated(effect, 0) && "A curve sets the time.", paramAutomated(effect, 1) && "A curve sets the feedback."].filter(Boolean);
-  return ["The echoes of one short sound. Drag across to set the time, up and down to set the feedback.", ...locked].join(" ");
+  const follows = delayBeats(effect.params) != null;
+  const locked = [!follows && paramAutomated(effect, 0) && "A curve sets the time.", paramAutomated(effect, 1) && "A curve sets the feedback."].filter(Boolean);
+  const across = follows ? "Drag across to pick a note length" : "Drag across to set the time";
+  return [`The echoes of one short sound. ${across}, up and down to set the feedback.`, ...locked].join(" ");
 }
 
 export interface ReverbPicture {

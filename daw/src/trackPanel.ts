@@ -10,7 +10,7 @@
 // in that group, and every edit of a row goes through the edits the patch
 // canvas uses, so every view stays one model.
 
-import { createDefaultEffect, effectDef, effectLabel, replacedEffect } from "./effects";
+import { createDefaultEffect, effectDef, effectLabel, replacedEffect, withEffectParam } from "./effects";
 import { editableTrackSound, effectSummary, ownerEffects, type EffectOwner, type EffectSlot } from "./patchGraph";
 import { insertEffects, moveEffect, moveRefusal, removeEffect, replaceEffect, setEffectEnabled, setEffectParam, soundRefusal, withOwnerEffects } from "./patchEdits";
 import { readSoundExpressionEffects, writeSoundExpressionEffects } from "./soundExpressionEffects";
@@ -228,7 +228,7 @@ export function planMove(ctx: PanelContext, from: RowPlace, to: RowPlace): Panel
 /** The edit that sets one value of the row at `place`. */
 export function planParam(ctx: PanelContext, place: RowPlace, param: number, value: number): PanelEdit {
   if (place.group === "sound") {
-    return soundEdit(ctx, (effects) => effects.map((fx, i) => (i === place.index ? { ...fx, params: fx.params.map((v, j) => (j === param ? value : v)) } : fx)));
+    return soundEdit(ctx, (effects) => effects.map((fx, i) => (i === place.index ? withEffectParam(fx, param, value) : fx)));
   }
   return ownEdit(ctx, (session, owner) => setEffectParam(session, owner, place.index, param, value));
 }

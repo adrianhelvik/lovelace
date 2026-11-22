@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createDefaultEffect, effectCall, effectDef, effectParamScale, effectsFromDrag, fitsParamCount, parseEffectCall } from "./effects";
+import { createDefaultEffect, effectCall, effectDef, effectParamScale, effectsFromDrag, fitsParamCount, parseEffectCall, withEffectParam } from "./effects";
 import { readSoundExpressionEffects, writeSoundExpressionEffects } from "./soundExpressionEffects";
 
 describe("effect calls", () => {
@@ -16,7 +16,7 @@ describe("effect calls", () => {
   });
 
   it("reads back every call it writes", () => {
-    for (const kind of ["lpf", "hpf", "compress", "limit", "clip", "width", "mono_below", "gain"]) {
+    for (const kind of ["lpf", "hpf", "compress", "limit", "clip", "width", "mono_below", "gain", "delay"]) {
       const effect = createDefaultEffect(kind);
       expect(parseEffectCall(effectCall(effect))).toEqual({ kind, params: effect.params });
     }
@@ -26,6 +26,30 @@ describe("effect calls", () => {
     expect(effectCall({ kind: "bpf", params: [1000, 0.5] })).toBe("bpf(1000, 0.5)");
     const q = effectDef("bpf")!.params[1]!;
     expect([q.name, q.min, q.max, effectParamScale(q)]).toEqual(["Q", 0.1, 20, "log"]);
+  });
+
+  it("writes a delay that follows the tempo with its time in beats, and a free delay in seconds", () => {
+    expect(effectCall({ kind: "delay", params: [0.1815, 0.3, 0.22, 0.375] })).toBe("delay(0.375beats, 0.3, 0.22)");
+    expect(effectCall({ kind: "delay", params: [0.1, 0.3, 0.22, 1 / 3] })).toBe("delay(0.333333beats, 0.3, 0.22)");
+    expect(effectCall({ kind: "delay", params: [0.4, 0.3, 0.22, 0] })).toBe("delay(0.4, 0.3, 0.22)");
+    expect(effectCall({ kind: "delay", params: [0.25, 0.3, 0.22] })).toBe("delay(0.25, 0.3, 0.22)");
+  });
+
+  it("reads a delay in beats as one that follows the tempo, and a delay in seconds as a free one", () => {
+    expect(parseEffectCall("delay(0.375beats, 0.3, 0.22)")).toEqual({ kind: "delay", params: [0.25, 0.3, 0.22, 0.375] });
+    expect(parseEffectCall("delay(beat(0.5), 0.3)")).toEqual({ kind: "delay", params: [0.25, 0.3, 0.5, 0.5] });
+    expect(parseEffectCall("delay(0.25, 0.3, 0.22)")).toEqual({ kind: "delay", params: [0.25, 0.3, 0.22] });
+    expect(parseEffectCall("delay(0.5bars, 0.3, 0.22)")).toBeNull();
+  });
+
+  it("starts a new delay following the tempo at 1/8 dotted", () => {
+    expect(createDefaultEffect("delay").params[3]).toBe(0.75);
+  });
+
+  it("adds a setting to an effect saved before the setting existed", () => {
+    const old = { kind: "delay", params: [0.25, 0.3, 0.22] };
+    expect(withEffectParam(old, 3, 0.5).params).toEqual([0.25, 0.3, 0.22, 0.5]);
+    expect(withEffectParam(old, 4, 1)).toBe(old);
   });
 
   it("fills a gap before a named setting with its default", () => {
