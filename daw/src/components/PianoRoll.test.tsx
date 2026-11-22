@@ -831,6 +831,33 @@ describe("PianoRoll keeps notes inside the clip", () => {
   });
 });
 
+describe("PianoRoll puts a click in the cell under the pointer", () => {
+  afterEach(cleanup);
+  /** The y of the middle of a pitch's row, at the default 18 px rows from C8 down. */
+  const rowY = (pitch: number) => (108 - pitch) * 18 + 9;
+
+  it("creates a note in the cell under a click in the right half of that cell", () => {
+    const { container, clip } = renderRoll({ id: 1, start_bars: 0, length_bars: 1, notes: [] });
+    press(container.querySelector("[data-grid]")!, 140, rowY(48));
+    release(140, rowY(48));
+
+    expect(clip().notes.map((n) => n.start_beats)).toEqual([1.25]);
+  });
+
+  it("erases the note in the cell under the pointer during a step-mode drag", () => {
+    const { container, clip } = renderRoll({ id: 1, start_bars: 0, length_bars: 1, notes: [
+      { pitch: 36, start_beats: 1, length_beats: 0.25, velocity: 0.8 },
+      { pitch: 36, start_beats: 1.25, length_beats: 0.25, velocity: 0.8 },
+      { pitch: 36, start_beats: 1.5, length_beats: 0.25, velocity: 0.8 },
+    ] }, { drumView: true });
+    press(noteAt(container, 0), 110, rowY(36));
+    moveTo(140, rowY(36));
+    release(140, rowY(36));
+
+    expect(clip().notes.map((n) => n.start_beats)).toEqual([1.5]);
+  });
+});
+
 describe("PianoRoll undo steps", () => {
   let now = 0;
   beforeEach(() => {

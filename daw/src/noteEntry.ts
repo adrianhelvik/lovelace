@@ -36,6 +36,13 @@ export function beatToCellIdx(beat: number, gridDenom: number): number {
   return Math.round(beat * Math.max(1, gridDenom));
 }
 
+/** Which grid cell a pointer at `beat` is over. A click anywhere inside a cell
+ *  belongs to that cell, also in its right half. A pointer a hair left of a
+ *  cell line, from float error, still counts as on the line. */
+export function cellUnderPointer(beat: number, gridDenom: number): number {
+  return Math.floor(beat * Math.max(1, gridDenom) + 1e-6);
+}
+
 /** The left edge (in beats) of grid cell `cellIdx`. */
 export function cellStartBeats(cellIdx: number, gridDenom: number): number {
   return cellIdx / Math.max(1, gridDenom);

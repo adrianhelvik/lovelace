@@ -36,6 +36,8 @@ import { createNoteMotionBrush, type NoteMotionBrushPreview, type NoteMotionKind
 import DecimalInput from "./DecimalInput";
 import {
   beatToCellIdx,
+  cellStartBeats,
+  cellUnderPointer,
   clampShiftToLatest,
   fallbackNoteLength,
   inheritedNoteLength,
@@ -1314,7 +1316,7 @@ export default function PianoRoll(props: Props): JSX.Element {
     // chooses a one-cell length, while normal mode inherits the last-drawn
     // length and velocity.
     const { beat, pitch } = eventToCell(e);
-    const startBeats = Math.min(snap(beat), latestStart());
+    const startBeats = Math.min(cellStartBeats(cellUnderPointer(beat, gridDenom()), gridDenom()), latestStart());
     const length = stepMode()
       ? fallbackNoteLength(gridDenom())
       : inheritedNoteLength(lastLength(), gridDenom());
@@ -1648,7 +1650,7 @@ export default function PianoRoll(props: Props): JSX.Element {
       setSelection(next);
     } else if (d.kind === "stepErase") {
       const { beat, pitch } = eventToCell(e);
-      const cellIdx = cellIdxAt(snap(beat));
+      const cellIdx = cellUnderPointer(beat, gridDenom());
       const pitches = stampPitches(pitch);
       if (pitches.length === 0) return;
       const denom = gridDenom();

@@ -5,6 +5,7 @@ import {
   beatToCellIdx,
   cellKey,
   cellStartBeats,
+  cellUnderPointer,
   clampShiftToLatest,
   fallbackNoteLength,
   inheritedNoteLength,
@@ -65,6 +66,16 @@ describe("cell math", () => {
     expect(beatToCellIdx(0.26, 4)).toBe(1);
     expect(beatToCellIdx(0.5, 4)).toBe(2);
     expect(cellStartBeats(2, 4)).toBe(0.5);
+  });
+  it("puts a pointer in the cell it is over, also in the right half of the cell", () => {
+    expect(cellUnderPointer(0.24, 4)).toBe(0);
+    expect(cellUnderPointer(0.2, 4)).toBe(0);
+    expect(cellUnderPointer(1.6, 1)).toBe(1);
+    expect(cellUnderPointer(0.5, 4)).toBe(2);
+  });
+  it("keeps a pointer on a cell's left line in that cell despite float error", () => {
+    expect(cellUnderPointer(0.3 / 0.1 / 10, 10)).toBe(3);
+    expect(cellUnderPointer(1 / 3, 3)).toBe(1);
   });
   it("keys are distinct per pitch and cell", () => {
     expect(cellKey(60, 3)).toBe("60:3");
