@@ -1,4 +1,5 @@
 import { For, Show, createEffect, createSignal, type JSX } from "solid-js";
+import { effectSearchHint, rankEffects } from "../effectSearch";
 import { effectCatalog, loadFxFavorites, loadFxRecent, pushFxRecent, toggleFxFavorite, type EffectDef, type UserEffectChain } from "../effects";
 
 /** The list of effect kinds to choose from, with a filter field. Favourites
@@ -38,12 +39,7 @@ export default function EffectPicker(props: {
         ...catalog.filter((def) => !favs.has(def.kind) && !recentSet.has(def.kind)),
       ];
     }
-    return catalog.filter(
-      (def) =>
-        def.kind.toLowerCase().includes(q) ||
-        def.label.toLowerCase().includes(q) ||
-        (def.description?.toLowerCase().includes(q) ?? false),
-    );
+    return rankEffects(q, catalog);
   };
 
   const chains = () => {
@@ -133,6 +129,9 @@ export default function EffectPicker(props: {
         />
       </div>
       <div class="flex-1 overflow-y-auto">
+        <Show when={effectSearchHint(query())}>
+          {(hint) => <p class="px-3 py-2 border-b border-(--color-border) text-[11px] leading-snug text-(--color-text-dim)" role="note">{hint()}</p>}
+        </Show>
         <Show when={chains().length > 0}>
           <div class="px-3 pt-2 pb-1 text-[10px] uppercase tracking-widest text-(--color-text-muted) bg-(--color-bg)/60 border-b border-(--color-border) sticky top-0">
             Saved chains
