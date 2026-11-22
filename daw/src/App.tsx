@@ -195,6 +195,7 @@ import Mixer from "./components/Mixer";
 import PatchCanvas from "./components/PatchCanvas";
 import MixCheckPanel from "./components/MixCheckPanel";
 import RightDock, { type DockTab } from "./components/RightDock";
+import { createWindowWidth, rightDockLayout } from "./windowLayout";
 import TrackPanel from "./components/TrackPanel";
 import type { PanelPart, PanelSubject } from "./trackPanel";
 import ContextMenuHost from "./components/ContextMenuHost";
@@ -1476,6 +1477,8 @@ export default function App() {
   const [userPatterns, setUserPatterns] = createSignal<UserPattern[]>([]);
   const [userEffectChains, setUserEffectChains] = createSignal<UserEffectChain[]>([]);
   const [favorites, setFavorites] = createSignal<ReadonlySet<string>>(new Set());
+  const windowWidth = createWindowWidth();
+  const dockLayout = () => rightDockLayout(windowWidth());
   const [showMixer, setShowMixer] = createSignal(false);
   // The patch canvas and the mixer fill the same place, so one hides the other.
   const [showPatch, setShowPatch] = createSignal(false);
@@ -8244,7 +8247,7 @@ export default function App() {
                 *content* width and pushing them partly or fully off-screen.
                 Opening one could also focus-scroll the clipped ancestor,
                 leaving the whole UI shifted after close. */}
-            <div class="flex-1 min-w-0 min-h-0 flex flex-col lg:flex-row">
+            <div class="flex-1 min-w-0 min-h-0 flex" classList={{ "flex-row": dockLayout().side, "flex-col": !dockLayout().side }}>
             <div ref={phraseWorkspaceEl} class="flex-1 min-w-0 min-h-0 relative flex flex-col">
               <Show when={!showArrangement()}>
               <div class="absolute right-3 top-3 z-20">
@@ -9056,7 +9059,7 @@ export default function App() {
               </Show>
             </div>
             <Show when={dockOpen()}>
-              <RightDock tab={dockTab()} onTab={setDockTab} onClose={closeDock}
+              <RightDock tab={dockTab()} onTab={setDockTab} onClose={closeDock} layout={dockLayout()}
                 track={<Show when={panelSubject()} fallback={
                   <p class="p-4 text-xs text-(--color-text-muted)">Select a track to see its sound, its effects and where it goes.</p>
                 }>

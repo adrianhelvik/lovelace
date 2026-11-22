@@ -3,13 +3,15 @@ import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
 import { createSignal } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
 import RightDock, { type DockTab } from "./RightDock";
+import { rightDockLayout } from "../windowLayout";
 
 afterEach(cleanup);
 
-function mount(start: DockTab = "track") {
+function mount(start: DockTab = "track", windowWidth = 1400) {
   const [tab, setTab] = createSignal<DockTab>(start);
   const close = vi.fn();
-  render(() => <RightDock tab={tab()} onTab={setTab} onClose={close} track={<p>Track part</p>} mix={<p>Mix part</p>} />);
+  render(() => <RightDock tab={tab()} onTab={setTab} onClose={close} track={<p>Track part</p>} mix={<p>Mix part</p>}
+    layout={rightDockLayout(windowWidth)} />);
   return { tab, close };
 }
 
@@ -31,4 +33,18 @@ it("closes the whole dock from its close button", async () => {
   const { close } = mount("mix");
   await fireEvent.click(screen.getByRole("button", { name: "Close the right dock" }));
   expect(close).toHaveBeenCalledOnce();
+});
+
+it("sits beside the song at the width the layout gives", () => {
+  mount("track", 1100);
+  const dock = screen.getByRole("complementary", { name: "Right dock" });
+  expect(dock.style.width).toBe("330px");
+  expect(dock.classList.contains("h-full")).toBe(true);
+});
+
+it("sits under the song, full width, in a window narrower than the desktop minimum", () => {
+  mount("track", 860);
+  const dock = screen.getByRole("complementary", { name: "Right dock" });
+  expect(dock.style.width).toBe("");
+  expect(dock.classList.contains("w-full")).toBe(true);
 });

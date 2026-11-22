@@ -173,3 +173,26 @@ describe("transport details", () => {
     expect(screen.getByLabelText("Phrase length").textContent).toBe("2 bars");
   });
 });
+
+describe("TransportBar at a narrow window", () => {
+  afterEach(() => { Object.defineProperty(window, "innerWidth", { configurable: true, value: 1024 }); });
+  const setWidth = (width: number) => Object.defineProperty(window, "innerWidth", { configurable: true, value: width });
+  const hidden = (element: Element) => element.closest(".hidden") != null;
+
+  it("hides the loudness number first and keeps the song length, the tempo and Check when the window narrows", async () => {
+    setWidth(1200);
+    renderTransport({ onToggleMixCheck: () => {} });
+    const loudness = () => screen.getByRole("meter", { name: "Momentary loudness" });
+    expect(hidden(loudness())).toBe(false);
+    setWidth(860);
+    await fireEvent(window, new Event("resize"));
+    expect(hidden(loudness())).toBe(true);
+    expect(hidden(screen.getByLabelText("Song length"))).toBe(false);
+    expect(hidden(screen.getByRole("button", { name: "Mix check" }))).toBe(false);
+  });
+
+  it("keeps the song length on one line", () => {
+    renderTransport();
+    expect(screen.getByLabelText("Song length").classList.contains("whitespace-nowrap")).toBe(true);
+  });
+});
