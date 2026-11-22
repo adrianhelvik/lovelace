@@ -1580,6 +1580,17 @@ impl LowerCtx {
                     .collect::<Result<Vec<_>, _>>()?,
             },
 
+            // A kit is a call of the `kit` built-in with each pitch followed by
+            // its pad.
+            ast::Expr::Kit { pads } => HirExpr::Call {
+                callee: Box::new(HirNode::new(HirExpr::ModRef("kit".to_string()), expr.span, Type::Any)),
+                args: pads
+                    .iter()
+                    .flat_map(|(pitch, pad)| [pitch, pad])
+                    .map(|value| Ok(HirArg { name: None, value: self.lower_expr(value)? }))
+                    .collect::<Result<Vec<_>, _>>()?,
+            },
+
             ast::Expr::Curve { easing, points } => HirExpr::Curve {
                 easing: Box::new(self.lower_expr(easing)?),
                 points: points

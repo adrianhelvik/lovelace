@@ -35,10 +35,12 @@ import BusRouteChip from "./BusRouteChip";
 import EffectPicker from "./EffectPicker";
 import EffectRow, { EffectControls, type DropMark } from "./EffectRow";
 import InstrumentLibrary from "./InstrumentLibrary";
+import KitPads from "./KitPads";
 import TrackDuckChip from "./TrackDuckChip";
 import TrackSends from "./TrackSends";
 import UiIcon from "./UiIcon";
 import { isTextEntry } from "../keyTarget";
+import { parseKit } from "../kit";
 
 /** The drag type of a row dragged inside the panel. */
 const ROW_MIME = "application/x-lovelace-panel-effect";
@@ -337,9 +339,16 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
                   onTweakInstrument={() => {}} />
               </div>
             </Show>
-            <InstrumentLibrary embedded="controls" currentExpression={sourceExpression()} trackName={sound().name} trackColor="var(--color-sound)" onClose={() => {}}
-              onSelect={(next) => props.onSoundChange(replaceSoundExpressionSource(sound().expression, next), true)}
-              onTweakInstrument={(next) => props.onSoundChange(writeSoundExpressionEffects(next, soundEffects()), false)} />
+            <Show when={parseKit(sourceExpression())} fallback={
+              <InstrumentLibrary embedded="controls" currentExpression={sourceExpression()} trackName={sound().name} trackColor="var(--color-sound)" onClose={() => {}}
+                onSelect={(next) => props.onSoundChange(replaceSoundExpressionSource(sound().expression, next), true)}
+                onTweakInstrument={(next) => props.onSoundChange(writeSoundExpressionEffects(next, soundEffects()), false)} />
+            }>
+              {(kit) => (
+                <KitPads kit={kit()} onAudition={props.onAuditionPreset} auditionSource={props.presetAuditionSource}
+                  onChange={(next, discrete) => props.onSoundChange(replaceSoundExpressionSource(sound().expression, next), discrete)} />
+              )}
+            </Show>
             <Show when={coding()}>
               <div class="flex flex-col gap-2 rounded-lg border border-(--color-border) bg-(--color-bg)/55 p-2">
                 <textarea class="min-h-20 resize-y rounded border border-(--color-border) bg-(--color-bg) p-2 font-mono text-xs text-(--color-text) outline-none focus:border-(--color-accent)"

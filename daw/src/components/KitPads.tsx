@@ -1,0 +1,111 @@
+import { For, Show, createSignal, type JSX } from "solid-js";
+
+import { addPad, nextFreePitch, padAudition, padLabel, pitchName, printKit, removePad, updatePad, type Kit, type Pad } from "../kit";
+import { INSTRUMENT_PRESETS, loadUserPresets } from "../presets";
+import { formatPan } from "../units";
+import InstrumentLibrary from "./InstrumentLibrary";
+import UiIcon from "./UiIcon";
+
+interface Props {
+  kit: Kit;
+  /** Write the kit's text. `discrete` makes the change its own undo step. */
+  onChange: (expression: string, discrete: boolean) => void;
+  /** Play a sound's text once. */
+  onAudition?: (expression: string) => void;
+  auditionSource?: string;
+}
+
+/** The library name of a pad's sound, or the sound's text. */
+function soundName(sound: string): string {
+  const preset = [...loadUserPresets(), ...INSTRUMENT_PRESETS].find((p) => p.expression.trim() === sound.trim());
+  return preset?.name ?? sound;
+}
+
+/** The pads of a kit as a list: name, sound, level and pan of each, and a
+ *  button that adds a pad on the next free row. */
+export default function KitPads(props: Props): JSX.Element {
+  /** The pitch whose sound the picker changes, or "new" for a new pad. */
+  const [picking, setPicking] = createSignal<number | "new" | null>(null);
+  const write = (kit: Kit, discrete = true) => props.onChange(printKit(kit), discrete);
+  let list: HTMLUListElement | undefined;
+  /** Remove a pad. Its button goes with it, so the list keeps the focus, and
+   *  the panel's own keys, such as undo, still reach the panel. */
+  function remove(pad: Pad) {
+    list?.focus();
+    write(removePad(props.kit, pad.pitch));
+  }
+  const play = (pad: Pad) => props.onAudition?.(padAudition(pad));
+
+  function pick(sound: string, name: string) {
+    const target = picking();
+    list?.focus();
+    setPicking(null);
+    if (target === "new") write(addPad(props.kit, name, sound));
+    else if (target != null) write(updatePad(props.kit, target, { sound }));
+  }
+
+  const Picker = () => (
+    <div class="max-h-[40dvh] overflow-hidden rounded-lg border border-(--color-border)">
+      <InstrumentLibrary embedded="browser" currentExpression="" trackName="Pad" trackColor="var(--color-drums)"
+        onClose={() => setPicking(null)} onAudition={props.onAudition} auditionSource={props.auditionSource}
+        onSelect={(expression, name) => pick(expression, name)} onTweakInstrument={() => {}} />
+    </div>
+  );
+
+  return (
+    <div class="flex flex-col gap-1.5">
+      <p class="text-[11px] text-(--color-text-muted)">Each pad plays its own sound on its row of the phrase.</p>
+      <ul ref={list} tabIndex={-1} class="flex flex-col gap-1 outline-none" aria-label="Pads">
+        <For each={props.kit.pads}>
+          {(pad) => (
+            <li class="flex flex-col gap-1 rounded border border-(--color-border) bg-(--color-bg)/60 px-2 py-1.5">
+              <div class="flex min-w-0 items-center gap-1.5">
+                <span class="w-8 shrink-0 font-mono text-[10px] text-(--color-text-muted)">{pitchName(pad.pitch)}</span>
+                <button class="icon-button h-6 w-6 shrink-0" aria-label={`Play ${padLabel(pad)}`} title="Play the pad" disabled={!props.onAudition}
+                  onClick={() => play(pad)}>
+                  <UiIcon name="play" size={12} />
+                </button>
+                <input class="min-w-0 flex-1 rounded border border-transparent bg-transparent px-1 py-0.5 text-xs font-medium text-(--color-text) outline-none hover:border-(--color-border) focus:border-(--color-accent)"
+                  aria-label={`Name of the pad on ${pitchName(pad.pitch)}`} value={pad.name} placeholder={pitchName(pad.pitch)}
+                  onChange={(e) => write(updatePad(props.kit, pad.pitch, { name: e.currentTarget.value.trim() }))}
+                  onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }} />
+                <button class="icon-button h-6 w-6 shrink-0" aria-label={`Remove ${padLabel(pad)}`} title="Remove the pad"
+                  onClick={() => remove(pad)}>
+                  <UiIcon name="close" size={12} />
+                </button>
+              </div>
+              <div class="flex min-w-0 items-center gap-1.5 pl-9.5">
+                <button class="chip-button hover:chip-button-hover min-w-0 max-w-full truncate text-[11px]" aria-label={`Change the sound of ${padLabel(pad)}`}
+                  aria-pressed={picking() === pad.pitch} title={pad.sound} onClick={() => setPicking((p) => (p === pad.pitch ? null : pad.pitch))}>
+                  {soundName(pad.sound)}
+                </button>
+              </div>
+              <div class="grid grid-cols-[2.5rem_1fr_3rem] items-center gap-x-1.5 gap-y-0.5 pl-9.5 text-[10px] text-(--color-text-muted)">
+                <span>Level</span>
+                <input type="range" class="h-1 min-w-0 accent-(--color-accent)" min="-24" max="6" step="0.5" aria-label={`Level of ${padLabel(pad)}`}
+                  value={Number.isFinite(pad.levelDb) ? pad.levelDb : -24}
+                  onInput={(e) => write(updatePad(props.kit, pad.pitch, { levelDb: Number(e.currentTarget.value) }), false)} />
+                <span class="tabular text-right">{Number.isFinite(pad.levelDb) ? `${pad.levelDb > 0 ? "+" : ""}${pad.levelDb.toFixed(1)} dB` : "Off"}</span>
+                <span>Pan</span>
+                <input type="range" class="h-1 min-w-0 accent-(--color-accent)" min="-1" max="1" step="0.05" aria-label={`Pan of ${padLabel(pad)}`} value={pad.pan}
+                  onInput={(e) => write(updatePad(props.kit, pad.pitch, { pan: Number(e.currentTarget.value) }), false)} />
+                <span class="tabular text-right">{formatPan(pad.pan)}</span>
+              </div>
+              <Show when={picking() === pad.pitch}><Picker /></Show>
+            </li>
+          )}
+        </For>
+      </ul>
+      <Show when={nextFreePitch(props.kit) != null}>
+        <button class="self-start rounded border border-dashed border-(--color-border) px-2 py-1 text-[11px] text-(--color-text-muted) hover:bg-(--color-hover) hover:text-(--color-text)"
+          aria-pressed={picking() === "new"} onClick={() => setPicking((p) => (p === "new" ? null : "new"))}>
+          + Add pad
+        </button>
+      </Show>
+      <Show when={picking() === "new"}>
+        <p class="text-[11px] text-(--color-text-muted)">Choose the new pad's sound. It goes on the next free row.</p>
+        <Picker />
+      </Show>
+    </div>
+  );
+}

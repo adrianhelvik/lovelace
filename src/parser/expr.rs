@@ -313,6 +313,9 @@ impl<'a> Parser<'a> {
                 if name == "curve" {
                     return self.parse_curve();
                 }
+                if name == "kit" && self.peek_nth(1).map(|t| &t.kind) == Some(&TokenKind::LBrace) {
+                    return self.parse_kit();
+                }
 
                 self.advance();
 
@@ -1215,6 +1218,27 @@ impl<'a> Parser<'a> {
             Expr::Line { points },
             self.span_from(start_span, end_token.span),
         ))
+    }
+
+    /// Parse a drum kit: `kit { C2: pad("Kick", kick()), D2: snare(), }`.
+    /// Entries are separated by commas, and a comma may follow the last one.
+    fn parse_kit(&mut self) -> Result<Spanned<Expr>, ParseError> {
+        let start_span = self.advance().span; // consume 'kit'
+        self.expect(&TokenKind::LBrace)?;
+        let mut pads = Vec::new();
+        while !self.check(&TokenKind::RBrace) && !self.is_at_end() {
+            // The pitch stops before the colon, so `C2:` is not read as a
+            // note with a length.
+            let pitch = self.parse_prefix()?;
+            self.expect(&TokenKind::Colon)?;
+            let pad = self.parse_expr()?;
+            pads.push((pitch, pad));
+            if !self.check(&TokenKind::RBrace) {
+                self.expect(&TokenKind::Comma)?;
+            }
+        }
+        let end_token = self.expect(&TokenKind::RBrace)?;
+        Ok(Spanned::new(Expr::Kit { pads }, self.span_from(start_span, end_token.span)))
     }
 
     /// Parse a curve envelope.

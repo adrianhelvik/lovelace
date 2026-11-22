@@ -1,3 +1,4 @@
+import { isKit } from "./kit";
 import { pluginInstrumentPresets } from "./plugins";
 import { INSTRUMENT_PRESETS, loadUserPresets } from "./presets";
 import type { InstrumentDefinition } from "./types";
@@ -10,6 +11,6 @@ export function instrumentInput(expression: string, name?: string): Omit<Instrum
   return {
     expression,
     name: name ?? preset?.name ?? "Custom sound",
-    kind: expression.trimStart().startsWith("drum_kit(") ? "drums" : "melodic",
+    kind: expression.trimStart().startsWith("drum_kit(") || isKit(expression) ? "drums" : "melodic",
   };
 }

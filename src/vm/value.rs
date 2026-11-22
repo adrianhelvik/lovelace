@@ -29,6 +29,30 @@ pub type DrumVoice = crate::audio::DrumModel;
 
 pub type DrumKitVoices = [Option<DrumVoice>; 128];
 
+/// One pad of a [`Value::Kit`]: a sound that plays when a note hits the
+/// pad's pitch.
+#[derive(Debug, Clone)]
+pub struct PadValue {
+    /// The name the editor shows for the pad, like "Kick".
+    pub name: Option<Rc<str>>,
+    /// What the pad plays: a drum, a synth chain, a sample or a named synth.
+    pub sound: Value,
+    /// The pad's level in decibels. 0 is unity.
+    pub level_db: f64,
+    /// The pad's place in the stereo field, from -1 (left) to 1 (right).
+    pub pan: f64,
+    /// The pitch the pad's sound plays at. `None` plays it at the pad's own
+    /// pitch.
+    pub note: Option<u8>,
+}
+
+/// A drum kit made of sounds: `kit { C2: pad("Kick", kick()), … }`. A note's
+/// pitch picks the pad. The pads are in pitch order.
+#[derive(Debug, Clone)]
+pub struct KitValue {
+    pub pads: Vec<(u8, PadValue)>,
+}
+
 /// The note a synth is built at. A `NotePitch` reads as this frequency
 /// wherever a plain number is needed.
 pub const NOTE_PITCH_BUILD_HZ: f64 = 440.0;
@@ -81,6 +105,10 @@ pub enum Value {
     DrumKit {
         voices: Rc<DrumKitVoices>,
     },
+    /// One pad of a kit, made by `pad(name, sound, level:, pan:, note:)`.
+    Pad(Rc<PadValue>),
+    /// A kit whose pads are sounds of their own.
+    Kit(Rc<KitValue>),
     Pattern(Gc<PatternValue>),
     Track(Gc<TrackValue>),
     Section(Gc<SectionValue>),
@@ -158,6 +186,8 @@ impl Value {
             Value::Synth { .. } => "Synth",
             Value::DrumSynth { .. } => "DrumSynth",
             Value::DrumKit { .. } => "DrumKit",
+            Value::Pad(_) => "Pad",
+            Value::Kit(_) => "Kit",
             Value::Pattern(_) => "Pattern",
             Value::Track(_) => "Track",
             Value::Section(_) => "Section",
@@ -357,6 +387,8 @@ impl fmt::Display for Value {
             }
             Value::DrumSynth { model } => write!(f, "<drum {:?}>", model),
             Value::DrumKit { .. } => write!(f, "<drum kit>"),
+            Value::Pad(pad) => write!(f, "<pad {}>", pad.name.as_deref().unwrap_or("")),
+            Value::Kit(kit) => write!(f, "<kit of {} pads>", kit.pads.len()),
             Value::Pattern(_) => write!(f, "<pattern>"),
             Value::Track(_) => write!(f, "<track>"),
             Value::Section(_) => write!(f, "<section>"),

@@ -9,6 +9,7 @@ pub mod drum;
 pub mod ducker;
 pub mod edit;
 pub mod graph;
+pub mod kit;
 pub mod meter;
 pub mod mixer;
 pub mod modulation;
@@ -1859,6 +1860,18 @@ impl AudioEngine {
         if let Some(&idx) = self.track_indices.get(&track_id) {
             pool.reserve_events(self.pool_events_reserved.max(MIN_POOL_EVENTS));
             let node_id = self.graph.add_node(Box::new(VoicePoolNode::new(pool)));
+            self.tracks[idx].voice_node = Some(node_id);
+            self.migrate_effects_to_graph(idx, node_id);
+        }
+    }
+
+    /// Play a track's notes through a kit. Like a voice pool, the kit is a
+    /// graph node, so the track's effects, buses and sends follow it.
+    pub fn set_track_kit(&mut self, track_id: u32, mut kit: kit::KitNode) {
+        if let Some(&idx) = self.track_indices.get(&track_id) {
+            kit.reserve_events(self.pool_events_reserved.max(MIN_POOL_EVENTS));
+            kit.prepare(self.config.sample_rate, self.config.block_size);
+            let node_id = self.graph.add_node(Box::new(kit));
             self.tracks[idx].voice_node = Some(node_id);
             self.migrate_effects_to_graph(idx, node_id);
         }

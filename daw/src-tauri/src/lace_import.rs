@@ -1440,7 +1440,7 @@ impl<'a> Importer<'a> {
 
     fn build_track(&mut self, decl: &TrackDecl) -> Track {
         let instrument = self.instrument_for_track(decl);
-        let drum_view = instrument.trim_start().starts_with("drum_kit(");
+        let drum_view = instrument.trim_start().starts_with("drum_kit(") || crate::kit::is_kit(&instrument);
         // Phase 0.2: when the track's instrument is a bare reference to a named
         // `synth`, carry that identifier through so the emitter can name the
         // per-track synth after it instead of regenerating `s_<id>`. Inline
@@ -1712,6 +1712,10 @@ impl<'a> Importer<'a> {
             Some(s) => s,
             None => return "saw(@pitch)".to_string(),
         };
+        // A kit's pads keep their own sounds, as written.
+        if crate::kit::is_kit(raw) {
+            return raw.to_string();
+        }
         rewrite_first_arg_to_at_pitch(raw)
     }
 
@@ -3088,7 +3092,7 @@ fn seed_or_record_override(
 
 /// Convert a parsed `Pitch { note, accidental, octave }` to MIDI. Returns
 /// None when the expression isn't a pitch literal.
-fn pitch_to_midi(expr: &Expr) -> Option<u8> {
+pub(crate) fn pitch_to_midi(expr: &Expr) -> Option<u8> {
     let (note, accidental, octave) = match expr {
         Expr::Pitch { note, accidental, octave } => (note, accidental, *octave),
         Expr::Paren(inner) => return pitch_to_midi(&inner.node),
@@ -3690,6 +3694,56 @@ mod tests {
         assert!(reopened_track.drum_view);
         assert_eq!(reopened_track.instrument, "drum_kit()");
         assert_eq!(reopened_track.clips[0].notes.len(), 3);
+    }
+
+    #[test]
+    fn a_kit_of_sounds_round_trips_through_the_song_text() {
+        let kit = r#"kit {
+  C2: pad("Kick", kick(0.72)),
+  D2: pad("Snare", noise() -> bpf(1800, 0.5) -> adsr(0.001, 0.18, 0.0, 0.05), level: -3db, pan: -0.2),
+  F#2: pad("Closed hat", sine(880hz) -> adsr(0.001, 0.05, 0.0, 0.02), note: C5),
+}"#;
+        let source = format!(
+            "synth Drums = {kit}\n\
+             drums beat [8] {{\n\
+               kick:  x . x . x . x .\n\
+               snare: . . x . . . x .\n\
+               hat:   . x . x . x . x\n\
+             }}\n\
+             track Beat {{ Drums plays beat }}\n\
+             section main {{ Beat }}\n\
+             song s {{ ctx tempo = 120; main }}\n\
+             play(s)\n"
+        );
+        let session = import_lace_source(&source, None).expect("import a kit");
+        let track = session.tracks.iter().find(|t| t.name == "Beat").unwrap();
+        assert_eq!(track.instrument, kit, "the kit is kept as written, pad sounds included");
+        assert!(track.drum_view);
+        // The hits in time order, as (eighth step, pitch).
+        let pitches = |notes: &[Note]| {
+            let mut hits: Vec<(i64, u8)> = notes.iter().map(|n| ((n.start_beats * 2.0).round() as i64, n.pitch)).collect();
+            hits.sort();
+            hits
+        };
+        assert_eq!(
+            pitches(&track.clips[0].notes),
+            [(0, 36), (1, 42), (2, 36), (2, 38), (3, 42), (4, 36), (5, 42), (6, 36), (6, 38), (7, 42)]
+        );
+
+        let emitted = session.to_lace().expect("emit the kit");
+        let reopened = import_lace_source(&emitted, None).expect("re-import the emitted kit");
+        let again = reopened.tracks.iter().find(|t| !t.is_group).unwrap();
+        assert_eq!(again.instrument, kit);
+        assert_eq!(pitches(&again.clips[0].notes), pitches(&track.clips[0].notes));
+        assert_eq!(crate::kit::pads(&again.instrument), crate::kit::pads(kit));
+
+        let config = lovelace::RenderConfig { sample_rate: 44_100.0, duration_seconds: 2.0, channels: 2, rng_seed: Some(1) };
+        let before = lovelace::render_to_samples_capped(&source, &config).expect("render the source");
+        let after = lovelace::render_to_samples_capped(&emitted, &config).expect("render the emitted text");
+        let peak = |s: &[f32]| s.iter().fold(0.0f32, |m, x| m.max(x.abs()));
+        assert!(peak(&before) > 0.05);
+        let worst = before.iter().zip(&after).fold(0.0f32, |m, (a, b)| m.max((a - b).abs()));
+        assert!(worst < 1e-4, "the emitted song sounds the same, worst difference {worst}");
     }
 
     #[test]

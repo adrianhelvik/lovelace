@@ -1474,8 +1474,7 @@ identity when it crosses DSL, GUI, preview, save, and render:
 
 Grid dynamics are semantic: `X` emits velocity `1.0`, `x` emits `0.8`, and
 `o` emits `0.45`. The built-in kit supplies one synthesized voice per listed
-row. Custom row instruments, sample replacement and per-row routing are future
-rack capabilities rather than implied behavior.
+row. To choose the sound of each row, build a kit of your own (7.5.2).
 
 #### 7.5.1 Drum Voices
 
@@ -1488,7 +1487,7 @@ starts at its own sample. Its pitch and decay move at every sample.
 | `kick(drive)` | A sine whose pitch falls from a high start to its body pitch with a time constant of 10 to 16 ms, a short click, and an exponential decay. `drive` (0 to 1, default 0.3) starts it higher, shortens the decay and saturates the body. |
 | `snare(tone)` | A body of two sine partials with a short pitch drop, plus band-passed noise with its own, longer decay. `tone` (0 to 1, default 0.5) tunes the body up and makes the noise brighter and longer. |
 | `hat(decay)` | Six square oscillators at the inharmonic ratios of the TR-808, mixed with noise, through a high-pass at 7 kHz. `decay` (seconds, 0.005 to 1, default 0.05) is the time the hat takes to fall by 40 dB: a short decay is a closed hat, a long one an open hat. |
-| kit `clap` | Band-passed noise in four bursts about 10 ms apart, then a tail. |
+| `clap()` | Band-passed noise in four bursts about 10 ms apart, then a tail. |
 | kit toms | A sine that drops in pitch, with a soft click. |
 | kit `crash`, `ride` | The hat's metallic cluster with more noise and a long decay. |
 
@@ -1500,6 +1499,63 @@ level, within 3 dB.
 The hats form a choke group: on one track, a hat that starts fades out the hat
 that is still sounding, the way a closed hat stops an open one. The earlier
 hat sounds until the sample where the later one starts.
+
+#### 7.5.2 Kits Made of Sounds
+
+A kit holds pads. Each pad sits on a pitch and plays a sound of its own: a
+drum, a synth chain, a sample or a named synth. One track and one pattern then
+play a whole beat, because the pitch of a note picks the pad.
+
+```lovelace
+synth Bell = sine(@pitch) -> adsr(0.001, 0.4, 0.0, 0.1)
+
+synth Drums = kit {
+  C2:  pad("Kick", kick(0.72)),
+  D2:  pad("Snare", snare(0.58), level: -2db),
+  F#2: pad("Closed hat", noise() -> hpf(8000, 0.4) -> adsr(0.002, 0.12, 0.0, 0.03), pan: 0.2),
+  A#2: pad("Open hat", hat(0.3), pan: 0.2),
+  C4:  pad("Bell", Bell, note: E5),
+}
+
+drums beat [8] {
+  kick:  x . x . x . x .
+  snare: . . x . . . x .
+  hat:   . x . x . x . x
+}
+
+track kit_track { Drums plays beat }
+```
+
+Each entry of `kit { … }` is a pitch, a colon and a pad, and a comma
+separates the entries. The pitch is a note name such as `F#2` or a MIDI number
+from 0 to 127. Two pads on one pitch are an error.
+
+`pad(name, sound, level: 0db, pan: 0, note: <the pad's pitch>)` makes a pad:
+
+| Argument | Meaning |
+|---|---|
+| `name` | The name the DAW shows for the pad's row, a string. |
+| `sound` | What the pad plays. |
+| `level` | The pad's level, in decibels (`-6db`) or linear (`0.5`). |
+| `pan` | The pad's place, from -1 (left) to 1 (right). |
+| `note` | The pitch the pad's sound plays at. |
+
+A sound without `pad(…)`, such as `C2: kick()`, is a pad with no name.
+
+- **Every hit plays the pad's own sound with that sound's own envelope.** The
+  stages after the sound's `adsr`, or after its drum, run on the sum of the
+  pad's hits, so a reverb on one pad rings out on that pad only.
+- **The pitch of a note picks the pad, and is not passed on.** The pad's sound
+  plays at the pad's own pitch, so `sine(@pitch)` on `A3` plays 220 Hz. A pad
+  with `note: E5` plays its sound at E5 instead, whatever row it sits on.
+- **A note on a pitch without a pad is silent.**
+- A hat made with `hat(…)` stops the other `hat(…)` pads of the kit when it
+  starts, as on a single drum track (7.5.1).
+- Stages after the kit, as in `kit { … } -> reverb(0.4)`, run on the sum of
+  all pads, before the track's own effects. The whole kit is one mixer strip.
+- Rows of a `drums` block lower to the pitches of 7.5, so a kit with its kick
+  on `C2`, its snare on `D2` and its hat on `F#2` plays the rows `kick`,
+  `snare` and `hat`.
 
 ### 7.6 Pattern Transforms
 
@@ -1933,6 +1989,8 @@ params         = param ("," param)* ;
 param          = IDENTIFIER ":" type ("=" expression)? ;
 
 // Expressions
+kit_expr       = "kit" "{" (kit_pad ("," kit_pad)* ","?)? "}" ;
+kit_pad        = (pitch | integer) ":" expression ;
 while_expr     = "while" expression block ;
 at_expr        = expression "at" time_expr (":" duration)? ;
 

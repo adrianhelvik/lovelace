@@ -571,6 +571,11 @@ pub enum Expr {
         easing: Box<Spanned<Expr>>,
         points: Vec<(Spanned<Expr>, Spanned<Expr>)>,
     },
+    /// Drum kit: `kit { C2: pad("Kick", kick()), D2: snare() }`. Each entry
+    /// is a pitch and the pad that plays at it.
+    Kit {
+        pads: Vec<(Spanned<Expr>, Spanned<Expr>)>,
+    },
     /// Range: `0..10`
     Range {
         start: Box<Spanned<Expr>>,

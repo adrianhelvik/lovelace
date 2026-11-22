@@ -50,7 +50,7 @@ import {
 import { showToast } from "../toasts";
 import { duplicateDistance } from "../duplicateDistance";
 import { openingPitch, soundRange } from "../soundRange";
-import { fitsStepRow, toggleStep } from "../stepRow";
+import { fitsStepRows, setStepVelocity, stepRowsOf, toggleStep } from "../stepRow";
 import DrumStepRow from "./DrumStepRow";
 import type { MidiEvent } from "../midiInput";
 import { SUSTAIN_DOWN_THRESHOLD, midiVelocityToUnit, pitchBendSemitones } from "../midiInput";
@@ -549,12 +549,17 @@ export default function PianoRoll(props: Props): JSX.Element {
   /** The user's pick between the step row and the keys. Null follows the
    *  phrase: the step row when it fits. */
   const [stepRowChoice, setStepRowChoice] = createSignal<boolean | null>(null);
-  /** The drum the step row shows, or null while the keys show. A phrase with
-   *  a note off the drum's row shows the keys, so no note is hidden. */
+  /** The rows the step grid shows, or null while the keys show: the drum's
+   *  row, or a row per pad of a kit. A phrase with a note off those rows shows
+   *  the keys, so no note is hidden. The built-in kit keeps its drum view. */
+  const stepRows = createMemo(() => stepRowsOf(range()), null, {
+    equals: (a, b) => a === b || (!!a && !!b && a.length === b.length && a.every((row, i) => row.pitch === b[i]!.pitch && row.name === b[i]!.name)),
+  });
   const stepRowDrum = createMemo(() => {
-    const drum = range();
-    if (props.drumView || stepRowChoice() === false || !fitsStepRow(drum, props.clip.notes)) return null;
-    return drum;
+    const sound = range();
+    if (stepRowChoice() === false || !fitsStepRows(sound, props.clip.notes)) return null;
+    if (props.drumView && sound.kind !== "kit") return null;
+    return stepRows();
   });
   createEffect(on(clipId, () => clearSelection(), { defer: true }));
   createEffect(on(() => props.clip.notes, (notes) => {
@@ -3139,14 +3144,16 @@ export default function PianoRoll(props: Props): JSX.Element {
               ))}
             </select>
           </label>
-          <Show when={range().kind === "drum hit" && !props.drumView && !stepRowDrum()}>
+          <Show when={stepRowsOf(range()) && (!props.drumView || range().kind === "kit") && !stepRowDrum()}>
             <button
               type="button"
               class="h-7 shrink-0 rounded-md border border-(--color-border) px-2 text-xs text-(--color-text-muted) hover:bg-(--color-hover) hover:text-(--color-text) disabled:opacity-50"
-              disabled={!fitsStepRow(range(), props.clip.notes)}
-              title={fitsStepRow(range(), props.clip.notes)
-                ? "Show this drum as one row of steps"
-                : "Some notes are on other rows. Move them to the drum's row to show steps."}
+              disabled={!fitsStepRows(range(), props.clip.notes)}
+              title={fitsStepRows(range(), props.clip.notes)
+                ? range().kind === "kit" ? "Show the kit as one row of steps per pad" : "Show this drum as one row of steps"
+                : range().kind === "kit"
+                  ? "Some notes are on rows without a pad. Move them to a pad's row to show steps."
+                  : "Some notes are on other rows. Move them to the drum's row to show steps."}
               onClick={() => setStepRowChoice(null)}
             >
               Show steps
@@ -3571,8 +3578,7 @@ export default function PianoRoll(props: Props): JSX.Element {
 
       <Show when={!stepRowDrum()} fallback={
         <DrumStepRow
-          name={stepRowDrum()!.name}
-          pitch={stepRowDrum()!.pitch}
+          rows={stepRowDrum()!}
           notes={props.clip.notes}
           totalBeats={totalBeats()}
           beatsPerBar={props.beatsPerBar}
@@ -3581,8 +3587,13 @@ export default function PianoRoll(props: Props): JSX.Element {
           color={clipColor()}
           playheadBeats={props.playheadBeats}
           isPlaying={props.isPlaying}
-          onToggle={(index) => commitNotes((notes) =>
-            toggleStep(notes, stepRowDrum()!.pitch, index, gridDenom(), inheritedNoteVelocity(lastVelocity())))}
+          onToggle={(pitch, index) =>
+            commitNotes((notes) => toggleStep(notes, pitch, index, gridDenom(), inheritedNoteVelocity(lastVelocity())))}
+          onVelocity={(pitch, index, velocity) =>
+            commitNotes((notes) => setStepVelocity(notes, pitch, index, gridDenom(), velocity))}
+          onGestureStart={openPointerUndoStep}
+          onGestureEnd={closePointerUndoStep}
+          onPlayRow={onKeyPress}
           onShowKeys={() => setStepRowChoice(false)}
         />
       }>

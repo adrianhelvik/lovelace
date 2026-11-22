@@ -1371,6 +1371,60 @@ describe("PianoRoll opens at the rows that suit the sound", () => {
     expect(screen.getByRole("group", { name: "Synth Kick steps" })).not.toBeNull();
   });
 
+  const KIT = `kit {
+  C2: pad("Kick", kick(0.72)),
+  D2: pad("Snare", snare(0.58)),
+  F#2: pad("Closed hat", hat(0.035)),
+}`;
+
+  it("shows a kit as one row of steps per pad, named after the pad", () => {
+    renderRoll(empty(), { soundName: "Drum kit", instrument: KIT, drumView: true });
+    for (const name of ["Kick", "Snare", "Closed hat"]) {
+      expect(within(screen.getByRole("group", { name: `${name} steps` })).getAllByRole("button", { name: /^Step / })).toHaveLength(16);
+    }
+  });
+
+  it("writes a click on a kit row as a hit on that pad's pitch", async () => {
+    const { clip } = renderRoll(empty(), { soundName: "Drum kit", instrument: KIT, drumView: true });
+    const step = (pad: string, index: number) =>
+      within(screen.getByRole("group", { name: `${pad} steps` })).getAllByRole("button", { name: /^Step / })[index]!;
+    await fireEvent.click(step("Kick", 0));
+    await fireEvent.click(step("Closed hat", 2));
+    await fireEvent.click(step("Snare", 4));
+    expect(clip().notes.map((n) => [n.pitch, n.start_beats])).toEqual([[36, 0], [42, 0.5], [38, 1]]);
+    await fireEvent.click(step("Closed hat", 2));
+    expect(clip().notes.map((n) => n.pitch)).toEqual([36, 38]);
+  });
+
+  it("sets a hit's velocity by dragging it up or down, as one undo step", async () => {
+    const opened = vi.fn();
+    const closed = vi.fn();
+    const { clip } = renderRoll(
+      { id: 1, start_bars: 0, length_bars: 1, notes: [{ pitch: 36, start_beats: 0, length_beats: 0.25, velocity: 0.5 }] },
+      { soundName: "Drum kit", instrument: KIT, onOpenUndoStep: opened, onCloseUndoStep: closed },
+    );
+    const hit = within(screen.getByRole("group", { name: "Kick steps" })).getAllByRole("button", { name: /^Step / })[0]!;
+    await fireEvent.pointerDown(hit, { button: 0, clientY: 100, pointerId: 1 });
+    await fireEvent.pointerMove(hit, { clientY: 70, pointerId: 1 });
+    await fireEvent.pointerUp(hit, { clientY: 70, pointerId: 1 });
+    await fireEvent.click(hit);
+    expect(clip().notes).toHaveLength(1);
+    expect(clip().notes[0]!.velocity).toBeCloseTo(0.75);
+    expect(opened).toHaveBeenCalledTimes(1);
+    expect(closed).toHaveBeenCalledTimes(1);
+    await fireEvent.keyDown(hit, { key: "ArrowDown" });
+    expect(clip().notes[0]!.velocity).toBeCloseTo(0.7);
+  });
+
+  it("shows keys for a kit phrase with a note on a row without a pad", () => {
+    renderRoll(
+      { id: 1, start_bars: 0, length_bars: 1, notes: [{ pitch: 40, start_beats: 0, length_beats: 1, velocity: 0.8 }] },
+      { soundName: "Drum kit", instrument: KIT },
+    );
+    expect(screen.queryByRole("group", { name: "Kick steps" })).toBeNull();
+    expect((screen.getByRole("button", { name: "Show steps" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
   it("shows keys for a kick phrase with notes on other rows, so none are hidden", () => {
     renderRoll(
       { id: 1, start_bars: 0, length_bars: 1, notes: [{ pitch: 60, start_beats: 0, length_beats: 1, velocity: 0.8 }] },
