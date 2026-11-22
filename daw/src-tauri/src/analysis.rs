@@ -101,12 +101,6 @@ pub struct Rendered {
     pub gain_reduction: Vec<lovelace::analysis::GainReductionSeries>,
 }
 
-/// The id of the track a phrase-lane bus carries the effects of. The emitter
-/// names that bus `phrase_lane_<id>`.
-fn lane_track(bus: &str) -> Option<u32> {
-    bus.strip_prefix("phrase_lane_")?.parse().ok()
-}
-
 /// The report's gain-reduction series from the meters of one render, with a
 /// track's own effects labelled by the track's name. A track's effects sit
 /// in its stem engine, or in its phrase-lane bus in the mix program.
@@ -114,34 +108,25 @@ fn gain_series(session: &Session, render: &mixdown::MixRender) -> Vec<lovelace::
     use lovelace::analysis::gain::{from_owned, Owner};
     use lovelace::analysis::GainStage;
     use lovelace::audio::meter::ChainPlace;
-    let track = |id: u32| Owner {
-        stage: GainStage::Track,
-        name: session.tracks.iter().find(|t| t.id == id).map_or(format!("Track {id}"), |t| t.name.clone()),
-        track_id: Some(id as u64),
+    use mixdown::ChainOwner;
+    let map = mixdown::EffectMap::of(session);
+    let owner = |owner: ChainOwner| match owner {
+        ChainOwner::Master => Owner { stage: GainStage::Master, name: "Master".into(), track_id: None },
+        ChainOwner::Bus { name, .. } => Owner { stage: GainStage::Bus, name, track_id: None },
+        ChainOwner::Track(id) => Owner {
+            stage: GainStage::Track,
+            name: session.tracks.iter().find(|t| t.id == id).map_or(format!("Track {id}"), |t| t.name.clone()),
+            track_id: Some(id as u64),
+        },
     };
-    let owner = |source: mixdown::GainSource, place: &ChainPlace| -> Option<Owner> {
-        match (source, place) {
-            (mixdown::GainSource::Mix, ChainPlace::Master) => Some(Owner { stage: GainStage::Master, name: "Master".into(), track_id: None }),
-            (_, ChainPlace::Bus(name)) => Some(match lane_track(name) {
-                Some(id) => track(id),
-                None => Owner { stage: GainStage::Bus, name: name.clone(), track_id: None },
-            }),
-            (mixdown::GainSource::Track(id), ChainPlace::Track(_)) => Some(track(id)),
-            _ => None,
-        }
-    };
-    from_owned(
-        render
-            .gain
-            .iter()
-            .flat_map(|(source, series)| {
-                series.iter().filter_map(move |s| {
-                    // A track's stem chain is chain 0, its phrase-lane bus chain 1.
-                    let chain = usize::from(matches!(s.place, ChainPlace::Bus(_)));
-                    owner(*source, &s.place).map(|o| (o, chain, s))
-                })
-            }),
-    )
+    let map = &map;
+    from_owned(render.gain.iter().flat_map(|(source, series)| {
+        series.iter().filter_map(move |s| {
+            // A track's stem chain is chain 0, its phrase-lane bus chain 1.
+            let chain = usize::from(matches!(s.place, ChainPlace::Bus(_)));
+            map.owner(*source, &s.place).map(|o| (owner(o), chain, s))
+        })
+    }))
 }
 
 /// Display names, made unique by adding the track id to a repeated name.

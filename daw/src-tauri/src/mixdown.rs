@@ -377,6 +377,82 @@ pub enum GainSource {
     Track(u32),
 }
 
+/// Who an effect chain in a compiled program belongs to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChainOwner {
+    Master,
+    /// A bus, with its [`crate::session::Bus::id`] when the session has a bus
+    /// of that name.
+    Bus { id: Option<u32>, name: String },
+    /// A track's own effects: in its stem engine, or in the phrase-lane bus
+    /// the mix program gives it.
+    Track(u32),
+}
+
+/// For each chain of a session, the index in the session's `effects` array
+/// of each effect the program runs. Only switched-on effects reach the
+/// program, so the effect at chain position `p` is the `p`-th switched-on
+/// one. Stages after the effects, such as the master fader, have no index.
+#[derive(Debug, Clone, Default)]
+pub struct EffectMap {
+    master: Vec<usize>,
+    /// By bus name: the bus id and its effects.
+    buses: HashMap<String, (u32, Vec<usize>)>,
+    tracks: HashMap<u32, Vec<usize>>,
+}
+
+/// The id of the track a phrase-lane bus carries the effects of. The emitter
+/// names that bus `phrase_lane_<id>`, with `_` added while a session bus has
+/// that name.
+fn lane_track(bus: &str) -> Option<u32> {
+    bus.strip_prefix("phrase_lane_")?.trim_end_matches('_').parse().ok()
+}
+
+impl EffectMap {
+    pub fn of(session: &Session) -> Self {
+        let switched_on = |effects: &[crate::session::EffectSpec], bypass: bool| -> Vec<usize> {
+            if bypass {
+                return Vec::new();
+            }
+            effects.iter().enumerate().filter(|(_, e)| e.enabled).map(|(i, _)| i).collect()
+        };
+        Self {
+            master: switched_on(&session.master_effects, session.master_fx_bypass),
+            buses: session.buses.iter().map(|b| (b.name.clone(), (b.id, switched_on(&b.effects, false)))).collect(),
+            tracks: session
+                .tracks
+                .iter()
+                .map(|t| (t.id, switched_on(session.track_effects(t), t.fx_bypass)))
+                .collect(),
+        }
+    }
+
+    /// Who the chain at `place` belongs to, in the engine `source`.
+    pub fn owner(&self, source: GainSource, place: &lovelace::audio::meter::ChainPlace) -> Option<ChainOwner> {
+        use lovelace::audio::meter::ChainPlace;
+        match (source, place) {
+            (GainSource::Mix, ChainPlace::Master) => Some(ChainOwner::Master),
+            (_, ChainPlace::Bus(name)) => Some(match (self.buses.get(name), lane_track(name)) {
+                (Some((id, _)), _) => ChainOwner::Bus { id: Some(*id), name: name.clone() },
+                (None, Some(track)) => ChainOwner::Track(track),
+                (None, None) => ChainOwner::Bus { id: None, name: name.clone() },
+            }),
+            (GainSource::Track(id), ChainPlace::Track(_)) => Some(ChainOwner::Track(id)),
+            _ => None,
+        }
+    }
+
+    /// The index in `owner`'s `effects` of the effect at `position` in its chain.
+    pub fn effect_index(&self, owner: &ChainOwner, position: usize) -> Option<usize> {
+        let effects = match owner {
+            ChainOwner::Master => &self.master,
+            ChainOwner::Bus { name, .. } => &self.buses.get(name)?.1,
+            ChainOwner::Track(id) => self.tracks.get(id)?,
+        };
+        effects.get(position).copied()
+    }
+}
+
 /// What [`render_mix_keeping_tracks`] returns.
 pub struct MixRender {
     pub mix: Vec<f32>,
