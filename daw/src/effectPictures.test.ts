@@ -61,6 +61,16 @@ describe("frequency pictures", () => {
     expect(widthAfterWheel(bell, -300)).toEqual([2, 2]);
   });
 
+  it("set a band-pass's Q by ratio, narrower going up, inside 0.1 to 20", () => {
+    const bpf: EffectSpec = { kind: "bpf", params: [1000, 1] };
+    const grab = grabAt(frequencyPicture(bpf), 0, 0)!;
+    expect(new Map(frequencyDrag(bpf, grab, 0, -30)).get(1)).toBe(2);
+    expect(new Map(frequencyDrag(bpf, grab, 0, 60)).get(1)).toBe(0.25);
+    expect(new Map(frequencyDrag(bpf, grab, 0, -1000)).get(1)).toBe(20);
+    expect(new Map(frequencyDrag({ kind: "bpf", params: [1000, 0] }, grab, 0, 0)).get(1)).toBe(0.1);
+    expect(frequencyTitle(bpf)).toContain("set the Q");
+  });
+
   it("leave a value that a curve sets where it is, and say so", () => {
     const lpf: EffectSpec = { kind: "lpf", params: [1000, 0.4], param_automation: curve(0, 500, 4000) };
     const grab = grabAt(frequencyPicture(lpf), 0, 0)!;

@@ -20,6 +20,9 @@ export interface EffectParam {
   /** What the engine uses when a call leaves the setting out, when that
    *  differs from `default` (the value a new effect starts with). */
   engineDefault?: number;
+  /** "log" spreads the slider by ratio, as for a filter's Q. A Hz setting
+   *  is on a log scale without it. */
+  scale?: "linear" | "log";
 }
 
 export interface EffectChoice {
@@ -37,6 +40,7 @@ const SLOPES: readonly EffectChoice[] = [
 /** Frequencies are heard by ratio, so a slider for a Hz param spreads its range
  *  on a log scale. Every other param stays linear. */
 export function effectParamScale(param: EffectParam | undefined): "linear" | "log" {
+  if (param?.scale) return param.scale;
   return param?.unit === "Hz" && param.min > 0 ? "log" : "linear";
 }
 
@@ -96,7 +100,9 @@ export const EFFECT_CATALOG: EffectDef[] = [
     description: "Passes a band around the centre frequency, attenuating the rest.",
     params: [
       { name: "cutoff", unit: "Hz", min: 50, max: 16000, step: 10, default: 1000 },
-      { name: "resonance", min: 0, max: 1, step: 0.01, default: 0.5 },
+      // The filter's Q: the centre frequency over the band's width. 0.7 is
+      // about two octaves wide, 10 is a narrow peak.
+      { name: "Q", min: 0.1, max: 20, step: 0.01, default: 0.7, scale: "log" },
     ],
   },
   {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createDefaultEffect, effectCall, effectDef, effectsFromDrag, fitsParamCount, parseEffectCall } from "./effects";
+import { createDefaultEffect, effectCall, effectDef, effectParamScale, effectsFromDrag, fitsParamCount, parseEffectCall } from "./effects";
 import { readSoundExpressionEffects, writeSoundExpressionEffects } from "./soundExpressionEffects";
 
 describe("effect calls", () => {
@@ -20,6 +20,12 @@ describe("effect calls", () => {
       const effect = createDefaultEffect(kind);
       expect(parseEffectCall(effectCall(effect))).toEqual({ kind, params: effect.params });
     }
+  });
+
+  it("writes a band-pass's Q as the number the engine plays, on a log slider from 0.1 to 20", () => {
+    expect(effectCall({ kind: "bpf", params: [1000, 0.5] })).toBe("bpf(1000, 0.5)");
+    const q = effectDef("bpf")!.params[1]!;
+    expect([q.name, q.min, q.max, effectParamScale(q)]).toEqual(["Q", 0.1, 20, "log"]);
   });
 
   it("fills a gap before a named setting with its default", () => {

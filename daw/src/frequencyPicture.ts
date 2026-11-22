@@ -139,7 +139,8 @@ export type ParamChange = readonly [param: number, value: number];
  * The settings a drag gives, from the settings at its start and the pointer's
  * move (`dx`, `dy`) in view box units. Across, a handle or a line moves its
  * frequency along the log axis. Up and down, a handle moves its gain with the
- * dB axis, or its resonance by the whole range over the picture's height.
+ * dB axis, or its resonance by the whole range over the picture's height. A
+ * band-pass's Q doubles for every 30 units up.
  * With `width` set, as Alt does, up and down set the width of a bell instead.
  * A setting a curve sets does not move.
  */
@@ -154,6 +155,9 @@ export function frequencyDrag(start: EffectSpec, grab: FrequencyGrab, dx: number
   const level = "handle" in grab ? grab.handle.levelParam : null;
   if (width && kind === "eq_peak") {
     set(2, (start.params[2] ?? 1) * 2 ** (-dy / 30));
+  } else if (kind === "bpf" && level != null) {
+    // A Q is heard by ratio, so a move doubles or halves it.
+    set(level, Math.max(start.params[level] ?? 0.7, 0.1) * 2 ** (-dy / 30));
   } else if (level != null) {
     const spec = effectDef(kind)?.params[level];
     const isGain = spec?.unit === "dB";
@@ -184,7 +188,7 @@ export function frequencyTitle(effect: EffectSpec): string {
   const how: Record<string, string> = {
     lpf: "Drag across to set the cutoff, up and down to set the resonance.",
     hpf: "Drag across to set the cutoff, up and down to set the resonance.",
-    bpf: "Drag across to set the centre, up and down to set the resonance.",
+    bpf: "Drag across to set the centre, up and down to set the Q. Up makes the band narrower.",
     ladder: "Drag across to set the cutoff, up and down to set the resonance.",
     eq: "Drag a point across to set its frequency, up and down to set its gain.",
     eq_peak: "Drag across to set the frequency, up and down to set the gain. Turn the wheel or drag with Alt to set the width.",

@@ -245,6 +245,8 @@ fn measure() -> Value {
         frequency_case("bpf", &[1000.0, 0.5], &[1000.0]),
         frequency_case("bpf", &[3000.0, 1.0], &[3000.0]),
         frequency_case("bpf", &[200.0, 0.1], &[200.0]),
+        // A narrow band: 10 is the Q of a sharp peak.
+        frequency_case("bpf", &[2000.0, 10.0], &[1800.0, 2000.0, 2200.0]),
         frequency_case("ladder", &[1200.0, 0.5], &[1200.0]),
         frequency_case("ladder", &[500.0, 0.2], &[500.0]),
         frequency_case("ladder", &[3000.0, 0.8], &[3000.0]),
