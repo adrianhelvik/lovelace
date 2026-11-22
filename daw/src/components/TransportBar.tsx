@@ -43,6 +43,9 @@ interface Props {
   playbackTargetKind?: "phrase" | "song" | "clip";
   playbackTargetName?: string;
   phraseTargetAvailable?: boolean;
+  /** The phrase the phrase side of the switch plays: the selected phrase,
+   *  or the phrase that last played. */
+  phraseTargetName?: string;
   onChoosePlaybackTarget?: (kind: "phrase" | "song") => void;
   state: PlayState;
   positionBeats: number;
@@ -305,12 +308,16 @@ export default function TransportBar(props: Props): JSX.Element {
   return (
     <section data-testid="transport-bar" class="flex h-10 min-w-0 shrink-0 items-center gap-1 overflow-visible border-b border-(--color-border) bg-(--color-surface) px-2">
       <Show when={props.onChoosePlaybackTarget}>
-        <div role="group" aria-label={`Playback target: ${props.playbackTargetName ?? "Song"}`} class="flex shrink-0 items-center rounded-md border border-(--color-border-strong) px-0.5">
-          <button class="icon-button toggle !h-7 !w-7" aria-label="Target song playback" aria-pressed={props.playbackTargetKind === "song"} title="Play the song with Space" onClick={() => props.onChoosePlaybackTarget?.("song")}><UiIcon name="song" size={14} /></button>
-          <button class="icon-button toggle !h-7 !w-7" disabled={!props.phraseTargetAvailable} aria-label="Target phrase playback" aria-pressed={props.playbackTargetKind === "phrase"} title="Play the selected phrase with Space" onClick={() => props.onChoosePlaybackTarget?.("phrase")}><UiIcon name="notes" size={14} /></button>
-          <span class="max-w-24 sm:max-w-36 truncate pr-2 text-[10px] text-(--color-text-muted)" title={props.playbackTargetName}>
-            <span class="text-(--color-text-dim)">{props.playbackTargetKind === "phrase" ? "Phrase" : props.playbackTargetKind === "clip" ? "Clip" : "Song"} · </span>{props.playbackTargetName}
-          </span>
+        <div role="group" aria-label={`Playback target: ${props.playbackTargetName ?? "Song"}`} class="flex shrink-0 items-center gap-0.5 rounded-md border border-(--color-border-strong) p-0.5 text-[10px]">
+          <span class="px-1 text-(--color-text-muted)">Plays</span>
+          <button class="toggle h-6 max-w-28 truncate rounded px-2" aria-label="Target song playback" aria-pressed={props.playbackTargetKind === "song"}
+            title={props.playbackTargetKind === "song" ? `Space plays the song ${props.playbackTargetName ?? ""}` : "Make Space play the song"}
+            onClick={() => props.onChoosePlaybackTarget?.("song")}>Song</button>
+          <button class="toggle h-6 max-w-36 truncate rounded px-2" disabled={!props.phraseTargetAvailable} aria-label="Target phrase playback" aria-pressed={props.playbackTargetKind !== "song" && props.playbackTargetKind != null}
+            title={props.playbackTargetKind === "song" ? "Make Space play the selected phrase" : `Space plays ${props.playbackTargetName ?? "the phrase"}`}
+            onClick={() => props.onChoosePlaybackTarget?.("phrase")}>
+            {props.playbackTargetKind === "phrase" || props.playbackTargetKind === "clip" ? props.playbackTargetName : (props.phraseTargetName ?? "Phrase")}
+          </button>
         </div>
       </Show>
       <div class="flex shrink-0 items-center gap-0.5">
@@ -591,6 +598,9 @@ export default function TransportBar(props: Props): JSX.Element {
             title={props.playbackTargetKind === "phrase" ? "Phrase length" : props.playbackTargetKind === "clip" ? "Clip length" : "Song length"}
           >
             {formatBarsAndBeats(props.totalBeats, props.beatsPerBar)}
+          </span>
+          <span class="ml-1 whitespace-nowrap text-(--color-text-muted)" classList={{ hidden: !items().songLength }} aria-hidden="true">
+            · {props.playbackTargetKind === "phrase" ? "phrase" : props.playbackTargetKind === "clip" ? "clip" : "song"}
           </span>
         </div>
 

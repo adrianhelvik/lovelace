@@ -273,6 +273,25 @@ describe("choosing a target", () => {
   }, 30000);
 });
 
+describe("the playback target follows the last thing clicked", () => {
+  it("makes a phrase the target when its card is clicked while nothing plays", async () => {
+    await songWithClipAndIdea();
+    await fireEvent.click(screen.getByLabelText("Target song playback"));
+    expect(playTarget()).toBe("Playback target: Song 1");
+    await fireEvent.click(await ideaCard());
+    await waitFor(() => expect(playTarget()).toBe("Playback target: voice"));
+  }, 30000);
+
+  it("keeps the song as the target while it plays, when a phrase card is clicked", async () => {
+    await songWithClipAndIdea();
+    await playSong();
+    await fireEvent.click(await ideaCard());
+    await drain();
+    expect(playTarget()).toBe("Playback target: Song 1");
+    expect(playButton().getAttribute("aria-label")).toBe("Stop");
+  }, 30000);
+});
+
 describe("undo while the song plays", () => {
   it("keeps the song playing through an undo and a redo", async () => {
     await songWithClipAndIdea();

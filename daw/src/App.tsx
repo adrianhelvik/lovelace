@@ -425,6 +425,9 @@ export default function App() {
    *  track. The panel, the sound list and the phrase then agree. */
   function selectCanvasPhrase(phraseId: number | null) {
     setSelectedPhraseId(phraseId);
+    // The last phrase clicked is what Space plays. While something plays,
+    // that stays the target, so the switch keeps saying what is heard.
+    if (phraseId != null && playback.playState() === "stopped") playback.chooseTarget({ kind: "phrase", id: phraseId });
     if (phraseId == null || !dockOpen() || dockTab() !== "track") return;
     const instrumentId = session()?.patterns?.find((phrase) => phrase.id === phraseId)?.instrument_id;
     if (instrumentId == null) return;
@@ -8114,6 +8117,11 @@ export default function App() {
       <TransportBar
         playbackTargetKind={playback.chip()?.kind ?? "song"} playbackTargetName={playback.chip()?.name ?? "Song"}
         phraseTargetAvailable={(workspace.project()?.patterns.length ?? 0) > 0}
+        phraseTargetName={(() => {
+          const current = playbackTarget();
+          const id = selectedPhraseId() ?? (current?.kind === "phrase" ? current.id : workspace.project()?.patterns[0]?.id);
+          return workspace.project()?.patterns.find((phrase) => phrase.id === id)?.name;
+        })()}
         onChoosePlaybackTarget={(kind) => {
           const current = playbackTarget();
           const id = kind === "phrase"
