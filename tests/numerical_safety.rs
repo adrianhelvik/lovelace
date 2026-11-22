@@ -5,7 +5,8 @@ use lovelace::audio::{BufferPool, ProcessContext};
 use lovelace::stdlib::{
     Bitcrush, Bpf, Chorus, CombFilter, Compressor, DeEsser, Delay, Doubler, Drive, Eq, Exciter, FilterMode,
     Flanger, FormantFilter, Gate, Hpf, LadderFilter, Limiter, Lpf, LrHpf, LrLpf, Phaser, PitchShift, Reverb,
-    Saturate, Stutter, Svf, TiltEq, Transient, Tremolo, Vibrato, Wavefolder,
+    Saturate, Stutter, Svf, TiltEq, Transient, Tremolo, Vibrato, Wavefolder, Detector, MidSide, MidSidePart,
+    MonoBelow, MultibandCompressor, SoftClipper, SteepFilter, SteepKind, Width,
 };
 use lovelace::Processor;
 
@@ -49,6 +50,10 @@ fn filters(cutoff: f64) -> Vec<(&'static str, Box<dyn Processor>)> {
         ("eq high shelf", Box::new(Eq::new().high_shelf(cutoff, 6.0))),
         ("eq band", Box::new(Eq::new().add_band(cutoff, 6.0, 1.0))),
         ("tilt eq", Box::new(TiltEq::new(6.0, cutoff, 1.0))),
+        ("24 dB low-pass", Box::new(SteepFilter::new(SteepKind::LowPass, cutoff, 0.3, 24))),
+        ("48 dB high-pass", Box::new(SteepFilter::new(SteepKind::HighPass, cutoff, 0.3, 48))),
+        ("mono below", Box::new(MonoBelow::new(cutoff))),
+        ("multiband", Box::new(MultibandCompressor::new(&[cutoff / 4.0, cutoff], &[], 6.0))),
     ]
 }
 
@@ -80,6 +85,12 @@ fn recursive_processors(cutoff: f64) -> Vec<(&'static str, Box<dyn Processor>)> 
         ("bitcrush", Box::new(Bitcrush::new(8.0, 2.0))),
         ("stutter", Box::new(Stutter::new(2048, 512))),
         ("pitch shift", Box::new(PitchShift::new(5.0, 44100.0))),
+        ("rms compressor with a detector filter", Box::new(
+            Compressor::new(-20.0, 4.0, 0.005, 0.1).with_detector(Detector::Rms, 0.02).with_detector_hpf(100.0),
+        )),
+        ("clipper", Box::new(SoftClipper::new(-6.0, 0.3))),
+        ("width", Box::new(Width::new(2.0))),
+        ("side chain", Box::new(MidSide::new(MidSidePart::Side, vec![Box::new(Lpf::new(cutoff, 0.3)), Box::new(Reverb::new(0.5, 0.4, 0.5))]))),
     ];
     list.extend(more);
     list

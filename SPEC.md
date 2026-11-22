@@ -474,7 +474,7 @@ keeps its width through all of them.
 - Filters, EQ, delay, drive, saturate, bitcrush and the other per-sample effects
   run the left and the right channel separately, each with its own state. A
   mono source sounds exactly as it does through one channel.
-- `compress`, `limit`, `gate`, `transient` and `deess` measure both channels
+- `compress`, `multiband`, `limit`, `gate`, `transient` and `deess` measure both channels
   together (the louder one) and apply one gain to both, so the image does not
   move.
 - `reverb` and `chorus` give the left and the right channel different signals
@@ -501,19 +501,139 @@ clearing the tail. `diffusion` and `predelay` are optional named parameters.
 apart and centre delays of 17, 20 and 23 ms. `depth` is the sweep in
 milliseconds. The right channel's LFOs run a quarter cycle ahead of the left's.
 
-`limit(ceiling, release)` looks 5 ms ahead and smooths its gain over that
-window, so the output never exceeds the ceiling and a steady tone stays clean.
-The lookahead delays the signal by 5 ms (220 samples at 44.1 kHz). A render
-skips the delay of the master chain, so a rendered song stays on its timeline.
-Live playback hears the master 5 ms late. A limiter on a track or a bus makes
-that track or bus 5 ms late against the others, because nothing delays the
-rest of the mix to match.
+`limit(ceiling, release)` is a true-peak limiter. It measures the wave a
+converter rebuilds from the samples, not only the samples: each channel is
+oversampled four times (the rate ITU-R BS.1770 measures true peak at), and a
+parabola through the points around each peak finds the top between them. It
+looks 5 ms ahead, holds the lowest gain it needs, recovers with `release`,
+and smooths the gain over the lookahead, so a steady tone stays clean. One
+gain applies to both channels. The detector aims 0.1 dB under the ceiling, so
+the output's true peak stays at or under `ceiling`, in dBTP.
+
+| Parameter | Unit | Default | Range |
+|---|---|---|---|
+| `ceiling` | dBTP | -0.3 | 0 or lower |
+| `release` | seconds | 0.05 | 1 ms or longer |
+
+```lovelace
+master { mix -> limit(-1db, 0.05) }   // streaming services ask for -1 dBTP
+```
+
+The limiter delays the signal by 5 ms of lookahead plus 24 frames for the
+oversampling (244 frames at 44.1 kHz). A render skips the delay of the master
+chain, so a rendered song stays on its timeline. Live playback hears the
+master that much late. A limiter on a track or a bus makes that track or bus
+late against the others, because nothing delays the rest of the mix to match.
 
 `compress(threshold, ratio, attack, release, makeup)` follows the louder
-channel with an envelope and takes the top of that envelope over the last
-12 ms as the level, so a low note does not make the gain wobble within each
-cycle. It applies a 6 dB soft knee and smooths the gain reduction in decibels
-with the attack and release times.
+channel and applies one gain to both. The static curve gives no reduction
+below the knee, `1 - 1/ratio` dB of reduction per dB above the threshold, and
+a quadratic curve `knee` dB wide centred on the threshold between the two.
+The reduction rises with `attack` and falls with `release`, smoothed in
+decibels. The optional named parameters:
+
+| Parameter | Unit | Default | What it does |
+|---|---|---|---|
+| `threshold` | dB | -20 | Level where compression starts |
+| `ratio` | | 4 | dB in per dB out above the threshold |
+| `attack`, `release` | seconds | 0.01, 0.1 | How fast the reduction rises and falls |
+| `makeup` | dB | 0 | Gain after compression |
+| `knee` | dB | 6 | Width of the soft knee. 0 is a hard knee |
+| `detector` | | `"peak"` | `"peak"`: the top of an envelope of the louder channel over the last 12 ms, so a low note does not make the gain wobble. `"rms"`: the RMS of the louder channel over `window` |
+| `window` | seconds | 0.05 | RMS window, 1 ms to 1 s |
+| `detector_hpf` | Hz | 0 (off) | High-pass on what the detector hears, 24 dB per octave, so a kick or a bass note does not pump the whole mix |
+| `mix` | 0 to 1 | 1 | Share of the compressed signal. Below 1 it blends with the dry signal (parallel compression) |
+| `auto_makeup` | true or false | false | Adds the reduction the curve gives a level halfway between the threshold and 0 dBFS to `makeup` |
+
+For a mix bus, the books give a ratio of 1.5:1 to 2:1 with a few dB of
+reduction (2 to 4 dB for "glue"), a slow enough attack to keep the drum hits,
+and a detector high-pass near 100 Hz:
+
+```lovelace
+master { mix -> compress(-18, 2, 0.03, 0.2, knee: 6, detector_hpf: 100) -> limit(-1db) }
+```
+
+`multiband(crossovers, threshold, ratio, attack, release, makeup, knee)` splits
+the signal into two to four bands and compresses each with the curve and the
+peak detector of `compress`. `crossovers` is one frequency or an array of up
+to three. Fourth-order Linkwitz-Riley crossovers split the bands, and each
+band passes through the all-pass of every crossover above it, so with nothing
+compressing the bands add up to the input's magnitude at every frequency.
+`threshold`, `ratio`, `attack`, `release` and `makeup` take one value for every
+band or an array with one per band, from the lowest. Each band detects on
+the louder channel and applies one gain to both. The defaults are a gentle
+mastering voicing: crossovers `[120, 1000, 6000]`, thresholds
+`[-20, -20, -22, -26]` dB, ratios `[2, 1.5, 1.5, 2]`, attacks
+`[0.03, 0.02, 0.01, 0.005]` s, releases `[0.25, 0.2, 0.15, 0.1]` s, makeup 0 dB
+and a 6 dB knee. With two crossovers the three bands take the first, the
+third and the fourth of those settings.
+
+```lovelace
+master { mix -> multiband([150, 2500], threshold: [-22, -24, -26], ratio: 1.5) -> limit(-1db) }
+```
+
+`clip(ceiling, softness)` shaves the highest peaks before a limiter. Each
+channel is oversampled four times and shaped on its own. Up to the knee, `ceiling · (1 - softness)`,
+the signal passes unchanged. Above it the signal bends toward the ceiling on a
+`tanh` curve. Only the part the curve removes is filtered back to the sample
+rate and added to the input, so a signal under the knee passes bit for bit
+and the removed part does not alias. The ceiling holds for the oversampled
+signal, and the filter back to the sample rate can leave a peak a little above
+it, so a `limit` after it sets the final ceiling. The clipper delays the
+signal by 32 frames.
+
+| Parameter | Unit | Default | Range |
+|---|---|---|---|
+| `ceiling` | dB | -1 | 0 or lower |
+| `softness` | | 0.2 | 0 (hard clip) to 1 |
+
+```lovelace
+master { mix -> clip(-0.5, 0.3) -> limit(-1db) }
+```
+
+`width(amount)` scales the side signal `(L - R) / 2` by `amount` and leaves
+the mid `(L + R) / 2` as it is: 0 is mono, 1 leaves the sound unchanged, and
+above 1 (up to 4) widens it. A centred sound and the mono sum keep their
+level at every setting. Default 1.
+
+`mono_below(freq)` removes the side signal below `freq` Hz, so the low end
+plays in the centre, and keeps the stereo image above it. The side passes
+through the high-pass half of a fourth-order Linkwitz-Riley crossover, and
+the mid through that crossover's all-pass, so the two keep one phase: the mono
+sum keeps its level at every frequency, and a sound panned to one side moves
+smoothly to the centre through the crossover, with no dip and no bump. The
+books give no one frequency, and 80 to 150 Hz is common. Default 120.
+
+`mid(chain)` and `side(chain)` run a chain of effects on the mid or on the
+side signal only, as a one-channel signal, and rebuild left and right. The
+other part is delayed by the chain's latency, so the two stay in time. Each
+use copies the chain, so the chain can be held in a binding and used again.
+
+```lovelace
+master { mix -> side(hpf(150, slope: 24)) -> mid(eq_peak(3000, 1.5, 1)) -> limit(-1db) }
+```
+
+They take the chain as an argument, the way `lpf_mod` takes its modulation
+source, so the chain reads the same as anywhere else, and a mid/side EQ is
+one stage in the master chain instead of a split and a merge.
+
+`lpf` and `hpf` take an optional `slope` of 12, 24 or 48 dB per octave. 12 is
+the default and the two-pole filter it always was. 24 and 48 chain two or four
+second-order Butterworth sections, so the passband is flat and the response
+falls by the slope beyond the cutoff: a 24 dB filter is 24 dB down one octave
+past the cutoff, a 48 dB filter 48 dB. Their `res` defaults to 0, the plain
+Butterworth response. A higher `res` adds a peak at the cutoff.
+
+```lovelace
+track bass { B plays p -> hpf(30, slope: 48) }
+```
+
+Every compressor, multiband compressor, limiter and clipper reports how far
+it turned the level down, in dB, after every block: the reduction at the end
+of the block, the mean and the largest reduction of the block, and a held
+peak. A host reads these without touching the audio: live through
+`AudioEngine::gain_reduction_meters`, and over a whole render through
+`render_with_gain_reduction`, which keeps one reading per block.
 
 `saturate(amount)` passes the signal unchanged at `amount` 0. Its tape mode is
 asymmetric, so a DC blocker follows it. `drive` is symmetric and adds no DC.

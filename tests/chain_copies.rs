@@ -91,6 +91,15 @@ fn a_track_a_bus_and_the_master() {
 }
 
 #[test]
+fn a_mid_or_side_chain_on_a_track_a_bus_and_the_master() {
+    let synth = format!("supersaw(@pitch, 7, 25, 0.8) -> {ENVELOPE}");
+    let effects = "side(lpf(900) {n} -> delay(0.2, 0.5, 0.5) {n}) -> mid(limit(-6db) {n}) {n}";
+    assert_neutral("track", &song(&synth, &format!(" -> {effects}"), ""));
+    assert_neutral("bus", &song(&synth, "", &format!("bus b {{ inputs: [t]\n -> {effects} }}")));
+    assert_neutral("master", &song(&synth, "", &format!("master {{ mix [t: 0db]\n -> {effects} }}")));
+}
+
+#[test]
 fn a_clip() {
     // A clip's effects follow `|>`, which reads like `->` here.
     assert_neutral(

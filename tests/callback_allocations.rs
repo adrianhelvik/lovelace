@@ -211,7 +211,7 @@ fn every_processor_call() -> Vec<(String, bool)> {
 fn the_sweep_finds_the_effects_and_filters_of_the_language() {
     let calls = every_processor_call();
     let names: Vec<&str> = calls.iter().map(|(call, _)| call.split('(').next().unwrap()).collect();
-    for expected in ["lpf", "hpf", "bpf", "ladder", "comb", "phaser", "flanger", "chorus", "reverb", "delay", "compress", "limit", "eq", "drive", "bitcrush"] {
+    for expected in ["lpf", "hpf", "bpf", "ladder", "comb", "phaser", "flanger", "chorus", "reverb", "delay", "compress", "limit", "eq", "drive", "bitcrush", "width", "mono_below", "multiband", "clip"] {
         assert!(names.contains(&expected), "the sweep must find `{expected}`, it found {names:?}");
     }
 }
@@ -268,6 +268,9 @@ fn stages_with_several_inputs_run_without_allocating() {
         "mix(sine(@pitch), supersaw(@pitch, 7, 25, 0.8)) -> adsr(0.01, 0.05, 0.7, 0.05)",
         "{ let s = saw(@pitch)\n let a = mix(s -> amp(0.5), s -> amp(0.5))\n mix(a -> amp(0.5), a -> lpf(800)) } -> adsr(0.01, 0.05, 0.7, 0.05)",
         "{ let f = saw(@pitch) -> adsr(0.01, 0.05, 0.7, 0.05) -> delay(0.1, 0.4, 0.5)\n mix(f -> amp(0.5), f -> lpf(900)) }",
+        "supersaw(@pitch, 7, 25, 0.8) -> adsr(0.01, 0.05, 0.7, 0.05) -> side(hpf(300, slope: 24) -> compress(-20, 2)) -> mid(limit(-6db))",
+        "saw(@pitch) -> adsr(0.01, 0.05, 0.7, 0.05) -> mid(lpf(900) -> mix(sine(1hz) -> amp(0), sine(2hz) -> amp(0)))",
+        "saw(@pitch) -> adsr(0.01, 0.05, 0.7, 0.05) -> compress(-20, 2, detector: \"rms\", detector_hpf: 100, mix: 0.5, auto_makeup: true) -> multiband([200, 2000]) -> clip(-3, 0.5) -> lpf(2000, slope: 48)",
     ];
     let mut source = String::new();
     let mut section = Vec::new();

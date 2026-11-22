@@ -186,3 +186,62 @@ fn print_cost_of_notes_inside_a_block() {
         eprintln!("eight voices, {label:<40} {ns:>6.1} ns/sample");
     }
 }
+
+/// Nanoseconds per stereo frame of the effect `p` on stereo noise, the
+/// fastest of `RUNS` runs.
+fn effect_cost(p: &mut dyn Processor) -> f64 {
+    p.prepare(SR, BLOCK);
+    let mut state = 17u64;
+    let input: Vec<f32> = (0..2 * BLOCK)
+        .map(|_| {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((state >> 33) as f64 / (1u64 << 31) as f64 * 2.0 - 1.0) as f32 * 0.8
+        })
+        .collect();
+    let mut out = vec![0.0f32; 2 * BLOCK];
+    let blocks = (SECONDS * SR) as usize / BLOCK;
+    (0..RUNS)
+        .map(|_| {
+            let mut pool = BufferPool::new(BLOCK, 4);
+            let start = Instant::now();
+            for b in 0..blocks {
+                let c = ProcessContext {
+                    sample_rate: SR,
+                    block_size: BLOCK,
+                    channels: 2,
+                    buffers: &mut pool,
+                    time_samples: (b * BLOCK) as u64,
+                    tempo: 120.0,
+                    time_sig: (4, 4),
+                    mod_sources: None,
+                };
+                p.process(&c, &[&input], &mut out);
+                std::hint::black_box(&out);
+            }
+            start.elapsed().as_nanos() as f64 / (blocks * BLOCK) as f64
+        })
+        .fold(f64::MAX, f64::min)
+}
+
+#[test]
+#[ignore]
+fn print_mastering_effect_costs() {
+    let effects: Vec<(&str, Box<dyn Processor>)> = vec![
+        ("compress (peak)", Box::new(Compressor::new(-20.0, 2.0, 0.01, 0.1))),
+        ("compress (rms, detector hpf, mix)", Box::new(
+            Compressor::new(-20.0, 2.0, 0.01, 0.1).with_detector(Detector::Rms, 0.05).with_detector_hpf(100.0).with_mix(0.5),
+        )),
+        ("limit (true peak)", Box::new(Limiter::new(-1.0, 0.05))),
+        ("multiband, 4 bands", Box::new(MultibandCompressor::default_voicing())),
+        ("clip", Box::new(SoftClipper::new(-1.0, 0.2))),
+        ("width", Box::new(Width::new(1.5))),
+        ("mono_below", Box::new(MonoBelow::new(120.0))),
+        ("side(hpf(120))", Box::new(MidSide::new(MidSidePart::Side, vec![Box::new(Hpf::new(120.0, 0.0))]))),
+        ("lpf slope 12", Box::new(Lpf::new(1000.0, 0.0))),
+        ("lpf slope 24", Box::new(SteepFilter::new(SteepKind::LowPass, 1000.0, 0.0, 24))),
+        ("lpf slope 48", Box::new(SteepFilter::new(SteepKind::LowPass, 1000.0, 0.0, 48))),
+    ];
+    for (name, mut effect) in effects {
+        eprintln!("{name:<40} {:>6.1} ns per stereo frame", effect_cost(effect.as_mut()));
+    }
+}
