@@ -1,20 +1,27 @@
 export type ArrangementPresentation = "focused" | "split";
-export type WorkspaceEscapeAction = "close-motion" | "defer-to-editor" | "close-mixer" | "leave-song" | "leave-phrase" | "clear-clips" | "clear-tracks" | "stop";
+export type WorkspaceEscapeAction = "leave-field" | "close-motion" | "defer-to-editor" | "close-mixer" | "leave-song" | "leave-phrase" | "clear-clips" | "clear-tracks" | "stop";
 
 export interface WorkspaceEscapeState {
+  /** A text field has the focus and did not keep the Escape for itself. */
+  fieldFocused: boolean;
   motionOpen: boolean; editorOpen: boolean; mixerOpen: boolean; songOpen: boolean;
   phraseSelected: boolean; clipsSelected: boolean; tracksSelected: boolean;
 }
 
-/** One dismissal ladder for the workspace. Local editors consume Escape first. */
+/** What one Escape does in the workspace. It closes the innermost thing only:
+ *  a text field's edit, then an open panel, then a selection in the view in
+ *  front, then that view. Menus and popovers take their Escape before this. */
 export function workspaceEscapeAction(state: WorkspaceEscapeState): WorkspaceEscapeAction {
+  if (state.fieldFocused) return "leave-field";
   if (state.motionOpen) return "close-motion";
   if (state.editorOpen) return "defer-to-editor";
-  if (state.mixerOpen) return "close-mixer";
-  if (state.songOpen) return "leave-song";
-  if (state.phraseSelected) return "leave-phrase";
+  // The Mixer covers the arrangement. Its strips show the track selection,
+  // and clips are out of sight.
+  if (state.mixerOpen) return state.tracksSelected ? "clear-tracks" : "close-mixer";
   if (state.clipsSelected) return "clear-clips";
   if (state.tracksSelected) return "clear-tracks";
+  if (state.songOpen) return "leave-song";
+  if (state.phraseSelected) return "leave-phrase";
   return "stop";
 }
 

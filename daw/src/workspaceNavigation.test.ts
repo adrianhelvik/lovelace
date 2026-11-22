@@ -1,7 +1,29 @@
 import { describe, expect, it } from "vitest";
 import { presentationForSongOpen, songSwitchBlockedMessage, workspaceEscapeAction, workspaceHandlesKey, type WorkspaceEscapeState } from "./workspaceNavigation";
 
-const base: WorkspaceEscapeState = { motionOpen: false, editorOpen: false, mixerOpen: false, songOpen: false, phraseSelected: false, clipsSelected: false, tracksSelected: false };
+const base: WorkspaceEscapeState = { fieldFocused: false, motionOpen: false, editorOpen: false, mixerOpen: false, songOpen: false, phraseSelected: false, clipsSelected: false, tracksSelected: false };
+
+describe("Escape closes the innermost thing only", () => {
+  it("leaves a text field before it closes the Mixer or the song", () => {
+    expect(workspaceEscapeAction({ ...base, fieldFocused: true, mixerOpen: true, songOpen: true })).toBe("leave-field");
+  });
+
+  it("clears a selection in the arrangement before it leaves the song", () => {
+    expect(workspaceEscapeAction({ ...base, songOpen: true, clipsSelected: true, tracksSelected: true })).toBe("clear-clips");
+    expect(workspaceEscapeAction({ ...base, songOpen: true, tracksSelected: true })).toBe("clear-tracks");
+    expect(workspaceEscapeAction({ ...base, songOpen: true })).toBe("leave-song");
+  });
+
+  it("clears the selected strips in the Mixer before it closes the Mixer", () => {
+    expect(workspaceEscapeAction({ ...base, mixerOpen: true, songOpen: true, tracksSelected: true, clipsSelected: true })).toBe("clear-tracks");
+    expect(workspaceEscapeAction({ ...base, mixerOpen: true, songOpen: true, clipsSelected: true })).toBe("close-mixer");
+  });
+
+  it("leaves the song before it clears the canvas's phrase selection", () => {
+    expect(workspaceEscapeAction({ ...base, songOpen: true, phraseSelected: true })).toBe("leave-song");
+    expect(workspaceEscapeAction({ ...base, phraseSelected: true })).toBe("leave-phrase");
+  });
+});
 
 describe("workspace navigation", () => {
   it("focuses direct song navigation and preserves the canvas for a drag", () => {

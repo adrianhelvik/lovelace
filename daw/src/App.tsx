@@ -218,7 +218,7 @@ import { showToast } from "./toasts";
 import { phrasePreviewSession } from "./phrasePreview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { connectMenuBar, windowTitle } from "./menuBar";
-import { keyBelongsToField } from "./keyTarget";
+import { isTextEntry, keyBelongsToField } from "./keyTarget";
 import { choiceDialog, choose, confirmAction, enterNumber, enterText } from "./choiceDialog";
 import {
   createRecoveryStore,
@@ -2278,11 +2278,17 @@ export default function App() {
       if (e.key === "Escape") {
         if (e.defaultPrevented) return;
         const action = workspaceEscapeAction({
+          fieldFocused: isTextEntry(target),
           motionOpen: motionTarget() != null, editorOpen: editorTarget() != null,
           mixerOpen: showMixer(), songOpen: showArrangement(),
           phraseSelected: selectedPhraseId() != null, clipsSelected: selectedClipIds().size > 0,
           tracksSelected: selectedTrackIds().size > 0,
         });
+        if (action === "leave-field") {
+          e.preventDefault();
+          target?.blur();
+          return;
+        }
         if (action === "close-motion") {
           e.stopImmediatePropagation();
           setMotionTarget(null);

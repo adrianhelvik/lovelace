@@ -82,7 +82,7 @@ export default function ScrubValue(props: ScrubValueProps): JSX.Element {
       onBlur={commit} onKeyDown={(event) => {
         event.stopPropagation();
         if (event.key === "Enter") { event.preventDefault(); commit(); }
-        if (event.key === "Escape") { event.preventDefault(); setEditing(false); }
+        if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); setEditing(false); }
       }} />
   </Show>;
 }

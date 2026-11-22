@@ -51,3 +51,20 @@ it("keeps the clip menu short and puts the rest in submenus", async () => {
   expect(findMenuItem(items, "Delete clip")).toBeDefined();
   expect(findMenuItem(items, "Humanize notes")).toBeDefined();
 }, 30000);
+
+it("leaves a text field on Escape and keeps the Mixer open, then closes only the Mixer", async () => {
+  await startWithSong();
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Back to canvas" })).not.toBeNull());
+  await fireEvent.click(screen.getByRole("button", { name: "Mixer" }));
+  const mixer = await screen.findByRole("dialog", { name: "Mixer" });
+  const field = document.createElement("input");
+  field.setAttribute("aria-label", "Send level");
+  mixer.append(field);
+  field.focus();
+  await fireEvent.keyDown(field, { key: "Escape" });
+  expect(document.activeElement).not.toBe(field);
+  expect(screen.queryByRole("dialog", { name: "Mixer" })).not.toBeNull();
+  await fireEvent.keyDown(document.body, { key: "Escape" });
+  expect(screen.queryByRole("dialog", { name: "Mixer" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Back to canvas" })).not.toBeNull();
+}, 30000);
