@@ -1,6 +1,7 @@
 import { createSignal } from "solid-js";
 import { printKit, type Kit } from "./kit";
 import presetLibrary from "./presets.json";
+import { firstOscFn, type BasicWave } from "./synthShape";
 
 /** Drag data that carries a preset's name next to its expression
  *  (`application/x-lovelace-instrument`), so a dropped preset keeps its name. */
@@ -277,4 +278,17 @@ export function toggleFavorite(current: ReadonlySet<string>, name: string): Set<
   else next.add(name);
   saveFavorites(next);
   return next;
+}
+
+/** The picture on a sound's tile in the picker: the wave of a plain
+ *  oscillator, a drum for a kit or a drum voice, and two letters for the
+ *  rest, such as "FM". */
+export type PresetTileIcon = { kind: "wave"; wave: BasicWave } | { kind: "drum" } | { kind: "text"; text: string };
+
+export function presetTileIcon(expression: string): PresetTileIcon {
+  const family = synthesisType(expression);
+  if (family.id === "kit" || family.id === "drum") return { kind: "drum" };
+  const wave = firstOscFn(expression);
+  if (wave) return { kind: "wave", wave };
+  return { kind: "text", text: family.id === "supersaw" ? "7×" : family.label.slice(0, 2).toUpperCase() };
 }

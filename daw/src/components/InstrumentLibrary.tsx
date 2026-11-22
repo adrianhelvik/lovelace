@@ -2,8 +2,8 @@ import { For, Show, createMemo, createSignal, onCleanup, type JSX } from "solid-
 import { Portal } from "solid-js/web";
 import { rankSearch } from "../soundSearch";
 import { closeOnEscape } from "../escapeDismiss";
-import { INSTRUMENT_PRESETS, PRESET_CATEGORIES, PRESET_NAME_MIME, YOUR_SOUNDS, synthesisType, userPresetList, type InstrumentPreset } from "../presets";
-import { firstOscFn, waveformPath } from "../synthShape";
+import { INSTRUMENT_PRESETS, PRESET_CATEGORIES, PRESET_NAME_MIME, YOUR_SOUNDS, presetTileIcon, synthesisType, userPresetList, type InstrumentPreset } from "../presets";
+import { waveformPath } from "../synthShape";
 import SynthShape from "./SynthShape";
 import UiIcon from "./UiIcon";
 import {
@@ -421,7 +421,6 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
                       {(preset) => {
                         const isActive = preset.expression === expression();
                         const family = synthesisType(preset.expression);
-                        const oscillator = firstOscFn(preset.expression);
                         return (
                           <li class="flex min-w-0 rounded-md border border-(--color-border) bg-(--color-bg) transition-colors hover:border-(--color-border-strong) hover:bg-(--color-panel)/55 focus-within:border-(--color-accent)">
                             <button
@@ -442,9 +441,12 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
                               onDragEnd={endPresetDrag}
                             >
                               <span class="grid h-9 w-9 shrink-0 place-items-center rounded-md border border-(--color-accent)/20 bg-(--color-accent)/10 font-mono text-[11px] font-semibold text-(--color-accent-bright)" aria-hidden="true">
-                                <Show when={oscillator} fallback={family.id === "supersaw" ? "7×" : family.label.slice(0, 2).toUpperCase()}>
-                                  <svg width="28" height="20" viewBox="0 0 28 20" fill="none"><path d={waveformPath(oscillator!, 28, 20, 2)} stroke="currentColor" stroke-width="1.5" /></svg>
-                                </Show>
+                                {(() => {
+                                  const icon = presetTileIcon(preset.expression);
+                                  if (icon.kind === "wave") return <svg width="28" height="20" viewBox="0 0 28 20" fill="none"><path d={waveformPath(icon.wave, 28, 20, 2)} stroke="currentColor" stroke-width="1.5" /></svg>;
+                                  if (icon.kind === "drum") return <UiIcon name="drums" size={20} />;
+                                  return icon.text;
+                                })()}
                               </span>
                               <span class="flex min-w-0 flex-1 flex-col gap-1">
                                 <span class="truncate text-xs font-semibold text-(--color-text)">{preset.name}</span>

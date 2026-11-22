@@ -56,3 +56,15 @@ describe("saving a sound as a preset", async () => {
     expect(userPresetList().map((p) => p.name)).not.toContain("Glass Keys");
   });
 });
+
+describe("the picture on a sound's tile", async () => {
+  const { presetTileIcon, KIT_PRESETS } = await import("./presets");
+  it("draws a drum for both kits and for a drum voice", () => {
+    for (const kit of KIT_PRESETS) expect(presetTileIcon(kit.expression)).toEqual({ kind: "drum" });
+    expect(presetTileIcon("kick(0.5)")).toEqual({ kind: "drum" });
+  });
+  it("draws the wave of a plain oscillator, and two letters for the rest", () => {
+    expect(presetTileIcon("saw(@pitch) -> lpf(800)")).toEqual({ kind: "wave", wave: "saw" });
+    expect(presetTileIcon("fm(@pitch, 2, 300)")).toEqual({ kind: "text", text: "FM" });
+  });
+});
