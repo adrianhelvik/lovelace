@@ -20,3 +20,11 @@ describe("failureReason", () => {
     expect(failureReason("x".repeat(500)).length).toBeLessThan(200);
   });
 });
+
+describe("a refused copy to the clipboard", () => {
+
+  it("says the browser did not allow it, and what to do", () => {
+    const refused = Object.assign(new Error("Document is not focused."), { name: "NotAllowedError" });
+    expect(failureReason(refused)).toBe(" The browser did not allow it. Click in the window and try again.");
+  });
+});

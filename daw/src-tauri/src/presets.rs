@@ -21,12 +21,16 @@ struct Library {
     starter_kit: Vec<StarterPad>,
 }
 
-/// A pad of the kit the "Drum kit" entry makes, and the preset it plays.
+/// A pad of the kit the "Drum kit" entry makes, the preset it plays, and
+/// its level in dB.
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct StarterPad {
     pitch: u8,
     name: String,
     preset: String,
+    #[serde(default)]
+    level_db: f64,
 }
 
 #[derive(Deserialize)]
@@ -214,18 +218,25 @@ fn every_drum_view_row_plays_a_kit_voice() {
     assert!(failures.is_empty(), "{} problems:\n{}", failures.len(), failures.join("\n"));
 }
 
-#[test]
-fn every_pad_of_the_starter_kit_plays_its_library_drum() {
-    let library = library();
+/// The starter kit as the frontend writes it: one pad per row, with its
+/// level when it has one.
+fn starter_kit(library: &Library) -> String {
     let pads: Vec<String> = library
         .starter_kit
         .iter()
         .map(|pad| {
             let preset = library.instruments.iter().find(|p| p.name == pad.preset).expect("the starter kit's preset is in the library");
-            format!("  {}: pad({:?}, {}),", lovelace_pitch_name(pad.pitch), pad.name, preset.expression)
+            let level = if pad.level_db.abs() > 1e-9 { format!(", level: {}db", pad.level_db) } else { String::new() };
+            format!("  {}: pad({:?}, {}{level}),", lovelace_pitch_name(pad.pitch), pad.name, preset.expression)
         })
         .collect();
-    let kit = format!("kit {{\n{}\n}}", pads.join("\n"));
+    format!("kit {{\n{}\n}}", pads.join("\n"))
+}
+
+#[test]
+fn every_pad_of_the_starter_kit_plays_its_library_drum() {
+    let library = library();
+    let kit = starter_kit(&library);
     let mut failures = Vec::new();
     for pad in &library.starter_kit {
         match render_note(&kit, &[lovelace_pitch_name(pad.pitch).as_str()]) {
@@ -234,6 +245,40 @@ fn every_pad_of_the_starter_kit_plays_its_library_drum() {
         }
     }
     assert!(failures.is_empty(), "{} problems:\n{}", failures.len(), failures.join("\n"));
+}
+
+/// Renders `instrument` playing one bar of `pattern` four times at 120 BPM,
+/// and returns its integrated loudness and its sample peak.
+fn render_bars(instrument: &str, pattern: &str) -> Result<(f64, f64), String> {
+    let lace = format!(
+        "ctx tempo = 120\nctx time = 4/4\n\n\
+         synth s_1 {{\n  out = {instrument}\n}}\n\n\
+         pattern p_1 = {{\n  {pattern}\n}}\n\n\
+         track t_1 {{\n  s_1 plays p_1\n}}\n\n\
+         section main {{\n  t_1:4bars\n}}\n\n\
+         song beat {{\n  ctx tempo = 120\n  ctx time = 4/4\n  structure {{ main }}\n}}\n\n\
+         play(beat)\n"
+    );
+    let config = lovelace::RenderConfig { sample_rate: 44_100.0, duration_seconds: 8.0, channels: 2, rng_seed: Some(lovelace::DEFAULT_RNG_SEED) };
+    let samples = lovelace::render_to_samples(&lace, &config).map_err(|e| e.to_string())?;
+    let loudness = crate::loudness::integrated_loudness(&samples, 2, 44_100);
+    Ok((loudness, crate::loudness::amplitude_to_db(crate::loudness::sample_peak(&samples))))
+}
+
+/// A first beat on the starter kit plays about as loud as a first bassline
+/// on a library bass, and leaves room below full scale.
+#[test]
+fn a_first_beat_on_the_starter_kit_sits_with_a_first_bassline() {
+    let library = library();
+    // Kick on every beat, snare on two and four, closed hat on every eighth.
+    let beat = "[C2 F#2]:8 >> F#2:8 >> [C2 D2 F#2]:8 >> F#2:8 >> [C2 F#2]:8 >> F#2:8 >> [C2 D2 F#2]:8 >> F#2:8";
+    let bass = library.instruments.iter().find(|p| p.name == "Saw Bass").expect("the library has Saw Bass");
+    let line = "C2:8 >> C2:8 >> C3:8 >> C2:8 >> D#2:8 >> C2:8 >> G2:8 >> A#1:8";
+    let (beat_lufs, beat_peak) = render_bars(&starter_kit(&library), beat).expect("the beat renders");
+    let (bass_lufs, _) = render_bars(&bass.expression, line).expect("the bassline renders");
+    println!("beat {beat_lufs:.1} LUFS, peak {beat_peak:.1} dBFS · bassline {bass_lufs:.1} LUFS");
+    assert!((beat_lufs - bass_lufs).abs() <= 2.0, "the beat measures {beat_lufs:.1} LUFS and the bassline {bass_lufs:.1} LUFS, want within 2 dB");
+    assert!(beat_peak <= -1.0, "the beat peaks at {beat_peak:.1} dBFS, want at most -1 dBFS");
 }
 
 /// The pattern name of a MIDI pitch, with sharps: 36 is C2.

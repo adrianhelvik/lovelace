@@ -45,3 +45,26 @@ describe("synthesisType", () => {
     }
   });
 });
+
+describe("saving a sound as a preset", async () => {
+  const { saveSoundAsPreset, userPresetList, removeUserPreset } = await import("./presets");
+  it("keeps the sound, lists it at once, and says where to find it", () => {
+    const notice = saveSoundAsPreset("  Glass Keys ", "sine(@pitch)");
+    expect(notice).toBe("Saved “Glass Keys”. Find it under Your sounds in the sound picker.");
+    expect(userPresetList().map((p) => p.name)).toContain("Glass Keys");
+    removeUserPreset("Glass Keys");
+    expect(userPresetList().map((p) => p.name)).not.toContain("Glass Keys");
+  });
+});
+
+describe("the picture on a sound's tile", async () => {
+  const { presetTileIcon, KIT_PRESETS } = await import("./presets");
+  it("draws a drum for both kits and for a drum voice", () => {
+    for (const kit of KIT_PRESETS) expect(presetTileIcon(kit.expression)).toEqual({ kind: "drum" });
+    expect(presetTileIcon("kick(0.5)")).toEqual({ kind: "drum" });
+  });
+  it("draws the wave of a plain oscillator, and two letters for the rest", () => {
+    expect(presetTileIcon("saw(@pitch) -> lpf(800)")).toEqual({ kind: "wave", wave: "saw" });
+    expect(presetTileIcon("fm(@pitch, 2, 300)")).toEqual({ kind: "text", text: "FM" });
+  });
+});

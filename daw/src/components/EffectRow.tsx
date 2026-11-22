@@ -26,6 +26,9 @@ export function EffectControls(props: {
   /** The song's tempo, for a delay's note lengths. */
   bpm?: number;
   beatsPerBar?: number;
+  /** True when the effect does not play, such as when its whole list is
+   *  bypassed. An effect switched off never plays. */
+  off?: boolean;
 }): JSX.Element {
   const def = () => effectDef(props.effect.kind);
   const name = () => effectLabel(props.effect.kind);
@@ -33,7 +36,8 @@ export function EffectControls(props: {
     <div class="flex flex-col gap-1.5" data-effect-controls={props.effect.kind}>
       <Show when={def()?.description}><p class="text-[11px] leading-snug text-(--color-text-dim)">{def()!.description}</p></Show>
       {props.note}
-      <EffectPicture effect={props.effect} onParam={props.onParam} meter={props.meter} bpm={props.bpm} beatsPerBar={props.beatsPerBar} onAutomate={props.onAutomate} />
+      <EffectPicture effect={props.effect} onParam={props.onParam} meter={props.meter} bpm={props.bpm} beatsPerBar={props.beatsPerBar}
+        onAutomate={props.onAutomate} off={props.off || props.effect.enabled === false} />
       <Index each={props.effect.params}>
         {(value, param) => {
           const spec = () => def()?.params[param];
@@ -91,6 +95,8 @@ export type DropMark = "before" | "after" | null;
  *  the name, its telling values, a menu and a drag handle. A click on the
  *  line opens it, and the open row shows `children` below the line. */
 export default function EffectRow(props: {
+  /** The row's place in the list, such as "own:2". */
+  rowKey?: string;
   label: string;
   summary: string;
   on: boolean;
@@ -102,8 +108,10 @@ export default function EffectRow(props: {
   /** The colour of the row's group, for its left edge. */
   color: string;
   dropMark?: DropMark;
-  onDragStart: (event: DragEvent) => void;
-  onDragEnd: () => void;
+  /** True while the row is dragged. It then shows faded. */
+  lifted?: boolean;
+  /** A press on the row's line, which may become a drag. */
+  onGrab: (event: PointerEvent) => void;
   onDragOver: (event: DragEvent, mark: Exclude<DropMark, null>) => void;
   onDrop: (event: DragEvent, mark: Exclude<DropMark, null>) => void;
   children?: JSX.Element;
@@ -113,23 +121,24 @@ export default function EffectRow(props: {
     return event.clientY < rect.top + rect.height / 2 ? "before" : "after";
   };
   return (
-    <li class="relative list-none" data-effect-row={props.label}
+    <li class="relative list-none" data-effect-row={props.label} data-effect-key={props.rowKey}
       onDragOver={(event) => props.onDragOver(event, markOf(event))}
       onDrop={(event) => props.onDrop(event, markOf(event))}>
       <Show when={props.dropMark}>
-        <div class="pointer-events-none absolute inset-x-0 z-10 h-0.5 rounded bg-(--color-accent-bright)"
-          classList={{ "-top-px": props.dropMark === "before", "-bottom-px": props.dropMark === "after" }} />
+        <div class="pointer-events-none absolute inset-x-0 z-10 h-[3px] rounded bg-(--color-accent-bright) shadow-[0_0_6px_var(--color-accent-bright)]"
+          data-drop-line={props.dropMark}
+          classList={{ "-top-[3px]": props.dropMark === "before", "-bottom-[3px]": props.dropMark === "after" }} />
       </Show>
       <div class="rounded-md border bg-(--color-bg)/60 transition-colors"
-        classList={{ "border-(--color-border-strong)": props.open, "border-(--color-border)": !props.open }}
+        classList={{ "border-(--color-border-strong)": props.open, "border-(--color-border)": !props.open, "opacity-40": props.lifted }}
         style={{ "border-left-color": props.color }}>
-        <div class="group flex h-9 cursor-pointer items-center gap-1.5 pl-1.5 pr-1" draggable="true"
-          onDragStart={(event) => props.onDragStart(event)} onDragEnd={() => props.onDragEnd()}
+        <div class="group flex h-9 cursor-pointer select-none items-center gap-1.5 pl-1.5 pr-1"
+          onPointerDown={(event) => props.onGrab(event)}
           onClick={() => props.onToggleOpen()}>
           <Show when={props.onSwitch} fallback={
             <span class="grid h-5 w-7 shrink-0 place-items-center text-[10px] text-(--color-text-muted)" title="An effect inside the sound always plays">·</span>
           }>
-            <button class="toggle h-5 w-7 shrink-0 rounded text-[10px] font-semibold leading-none" aria-pressed={props.on}
+            <button class="toggle h-5 w-7 shrink-0 rounded text-[10px] font-semibold leading-none" data-no-drag aria-pressed={props.on}
               aria-label={`Turn ${props.label} ${props.on ? "off" : "on"}`} title={props.on ? "On. Click to switch it off." : "Off. Click to switch it on."}
               onClick={(event) => { event.stopPropagation(); props.onSwitch!(!props.on); }}>
               {props.on ? "ON" : "OFF"}
@@ -141,7 +150,7 @@ export default function EffectRow(props: {
             <span class="truncate text-xs font-medium" classList={{ "line-through text-(--color-text-muted)": !props.on }}>{props.label}</span>
             <span class="min-w-0 flex-1 truncate text-right font-mono text-[10px] tabular text-(--color-text-muted)">{props.summary}</span>
           </button>
-          <button class="icon-button h-6 w-6 shrink-0" aria-label={`More for ${props.label}`} aria-haspopup="menu"
+          <button class="icon-button h-6 w-6 shrink-0" data-no-drag aria-label={`More for ${props.label}`} aria-haspopup="menu"
             onClick={(event) => { event.stopPropagation(); props.onMenu(event); }}>
             <UiIcon name="more" size={13} />
           </button>

@@ -75,3 +75,17 @@ export function fitsStepRows(range: SoundRange, notes: readonly Note[]): boolean
 export function fitsStepRow(range: SoundRange, notes: readonly Note[]): range is Extract<SoundRange, { kind: "drum hit" }> {
   return range.kind === "drum hit" && fitsStepRows(range, notes);
 }
+
+/** The widest a step cell grows, in pixels. Wider cells stop reading as a
+ *  row of steps. */
+export const LARGEST_STEP_CELL = 48;
+
+/** The pixels per beat the step rows use. They fill `available` pixels when
+ *  the editor's zoom leaves room, with cells no wider than
+ *  `LARGEST_STEP_CELL`. A closer zoom than that wins. */
+export function stepRowPixelsPerBeat(available: number, totalBeats: number, gridDenom: number, zoomPixelsPerBeat: number): number {
+  if (!(available > 0) || !(totalBeats > 0)) return zoomPixelsPerBeat;
+  const fit = available / totalBeats;
+  const largest = LARGEST_STEP_CELL * Math.max(1, gridDenom);
+  return Math.max(zoomPixelsPerBeat, Math.min(fit, largest));
+}

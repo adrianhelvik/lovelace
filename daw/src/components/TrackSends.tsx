@@ -1,8 +1,8 @@
-import { Index, type JSX } from "solid-js";
+import { Index, useContext, type JSX } from "solid-js";
 import { menuItem, menuSeparator, openContextMenu } from "../contextMenu";
+import { NEW_SEND_DB, SEND_BUS_CHOICES, SEND_DB_RANGE, SendBusActions, formatSendDb } from "../sendBus";
 import type { Bus, Send, Track } from "../types";
-import { parseDecimal } from "../units";
-import DecimalInput from "./DecimalInput";
+import ScrubValue from "./ScrubValue";
 
 /** The sends of one track on its mixer strip: one row per send with the bus
  *  and the send level, and a "+ send" control that lists the buses and
@@ -12,11 +12,13 @@ export default function TrackSends(props: {
   buses: readonly Bus[];
   /** Replace the track's sends. One undo step. */
   onChangeSends: (sends: Send[]) => void;
-  /** Add a new bus and a send to it, in one undo step. */
+  /** Add a new empty bus and a send to it, in one undo step. A reverb or a
+   *  delay send goes through `SendBusActions` when the app provides it. */
   onSendToNewBus: () => void;
   /** Open a bus's effect rack. */
   onOpenBus?: (busId: number) => void;
 }): JSX.Element {
+  const actions = useContext(SendBusActions);
   const sends = () => props.track.sends ?? [];
   const busOf = (name: string) => props.buses.find((bus) => bus.name === name);
   const change = (index: number, patch: Partial<Send>) =>
@@ -30,9 +32,12 @@ export default function TrackSends(props: {
         ? menuItem(bus.name, () => {}, { disabled: true, hint: "Already" })
         : (bus.inputs ?? []).includes(props.track.id)
           ? menuItem(bus.name, () => {}, { disabled: true, hint: "Plays through it" })
-          : menuItem(bus.name, () => props.onChangeSends([...sends(), { bus: bus.name, gain_db: 0, modified: true }]))),
+          : menuItem(bus.name, () => props.onChangeSends([...sends(), { bus: bus.name, gain_db: NEW_SEND_DB, modified: true }]))),
       menuSeparator,
-      menuItem("New bus", () => props.onSendToNewBus()),
+      ...SEND_BUS_CHOICES.filter((choice) => actions || choice.kind === "empty").map((choice) => menuItem(choice.label, () => {
+        if (actions) actions.sendToNewBus(props.track.id, choice.kind);
+        else props.onSendToNewBus();
+      })),
     ]);
   }
 
@@ -51,28 +56,29 @@ export default function TrackSends(props: {
             >
               → {send().bus}
             </button>
-            <div class="flex items-center gap-0.5 text-(--color-text-dim)">
-              <DecimalInput
-                step="0.5"
-                class="w-9 min-w-0 rounded bg-(--color-panel) px-0.5 text-right tabular text-(--color-text) outline-none focus:outline focus:outline-1 focus:outline-(--color-accent)"
-                aria-label={`Send level from ${props.track.name} to ${send().bus}, in dB`}
-                title={`Send level to ${send().bus}, in dB`}
-                value={send().gain_db ?? 0}
-                onChange={(event) => {
-                  const value = parseDecimal(event.currentTarget.value);
-                  if (Number.isFinite(value)) change(index, { gain_db: value });
-                }}
-              />
-              <span>dB</span>
+            <div class="flex items-center gap-1 text-(--color-text-dim)">
+              <input type="range" class="h-1 min-w-0 flex-1 cursor-ew-resize accent-(--color-bus)"
+                min={SEND_DB_RANGE.min} max={SEND_DB_RANGE.max} step={SEND_DB_RANGE.step} value={send().gain_db ?? 0}
+                aria-label={`Send level from ${props.track.name} to ${send().bus}`} aria-valuetext={`${formatSendDb(send().gain_db ?? 0)} dB`}
+                title={`Send level to ${send().bus} · drag · double-click for ${NEW_SEND_DB} dB`}
+                onPointerDown={() => actions?.beginGesture()} onPointerUp={() => actions?.endGesture()} onLostPointerCapture={() => actions?.endGesture()}
+                onInput={(event) => change(index, { gain_db: Number(event.currentTarget.value) })}
+                onDblClick={() => change(index, { gain_db: NEW_SEND_DB })} />
               <button
                 type="button"
-                class="ml-auto shrink-0 px-0.5 text-(--color-text-muted) hover:text-(--color-danger)"
+                class="shrink-0 px-0.5 text-(--color-text-muted) hover:text-(--color-danger)"
                 aria-label={`Remove the send from ${props.track.name} to ${send().bus}`}
                 title="Remove send"
                 onClick={() => remove(index)}
               >
                 ×
               </button>
+            </div>
+            <div class="-mt-0.5 flex items-center justify-end text-(--color-text-dim)">
+              <ScrubValue value={send().gain_db ?? 0} min={SEND_DB_RANGE.min} max={SEND_DB_RANGE.max} step={SEND_DB_RANGE.step}
+                label={`Send level from ${props.track.name} to ${send().bus}, in dB`} format={formatSendDb}
+                onBegin={() => {}} onChange={(value) => change(index, { gain_db: value })} />
+              <span>dB</span>
             </div>
           </div>
         )}

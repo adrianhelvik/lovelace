@@ -1,6 +1,6 @@
 import { newTrackName, soundName } from "./trackNames";
 import type { Clip, LoosePlacement, Pattern, ProjectDocument, SongDocument, Track } from "./types";
-import { normalizeProjectDocument } from "./projectDocument";
+import { copiedClipName, normalizeProjectDocument } from "./projectDocument";
 
 export type PlacementSource = { kind: "loose"; id: number } | { kind: "song"; songId: number; trackId: number; clipId: number };
 export type PlacementTarget = { kind: "loose"; position: { x: number; y: number } } | { kind: "song"; songId: number; startBeats: number; y: number };
@@ -88,8 +88,9 @@ export function transferPlacement(inputProject: ProjectDocument, input: Transfer
     const sourcePattern = patterns.find(({ id }) => id === clip.pattern_id);
     if (!sourcePattern) return fail("Source phrase was not found");
     const id = nextId(patterns.map((pattern) => pattern.id));
-    patterns = [...patterns, copyPattern(sourcePattern, id)];
-    clip = { ...clip, pattern_id: id, notes: patterns[patterns.length - 1].notes };
+    const copy = copyPattern(sourcePattern, id);
+    patterns = [...patterns, copy];
+    clip = { ...clip, pattern_id: id, notes: copy.notes, name: copiedClipName(clip.name, sourcePattern.name, copy.name) };
   }
   clip.length_bars = sourceClip.length_bars * originalMeter / targetMeter;
   let songs = project.songs;

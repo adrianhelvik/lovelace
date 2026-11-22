@@ -23,7 +23,7 @@ import { effectiveClipNotes, sessionLengthBeats } from "./types";
 import { createTransport } from "./transport";
 import { sameTiming, tempoMapOf, type SongTiming } from "./tempoMap";
 import { ducksWithoutTracks, withDuckChanged, withTrackDuck } from "./trackDucks";
-import { newBus, renameBus, withBusLevel } from "./busRouting";
+import { renameBus, withBusLevel } from "./busRouting";
 import { recordIntoCurve, type RecSample } from "./automationRecord";
 import { createBusMeters, createTrackMeters } from "./trackMeters";
 import { createGainReduction } from "./gainReduction";
@@ -47,7 +47,7 @@ import { copyClips, hasClips, pasteClips } from "./clipboard";
 import { DEFAULT_SNAP_BARS, MIN_CLIP_BARS, snapToGrid } from "./snap";
 import { addUserEffectChain, effectDef, loadUserEffectChains, removeUserEffectChain } from "./effects";
 import type { UserEffectChain } from "./effects";
-import { addUserPreset, DEFAULT_INSTRUMENTS, INSTRUMENT_PRESETS, loadFavorites, loadUserPresets, removeUserPreset, toggleFavorite } from "./presets";
+import { DEFAULT_INSTRUMENTS, INSTRUMENT_PRESETS, loadFavorites, loadUserPresets, removeUserPreset, saveSoundAsPreset, toggleFavorite, userPresetList } from "./presets";
 import { addUserPattern, loadUserPatterns, patternNameTaken, removeUserPattern, renameUserPattern } from "./patterns";
 import { loadPlugins } from "./plugins";
 import type { UserPattern } from "./patterns";
@@ -201,6 +201,8 @@ import PatchCanvas from "./components/PatchCanvas";
 import MixCheckPanel from "./components/MixCheckPanel";
 import RightDock, { type DockTab } from "./components/RightDock";
 import { createWindowWidth, rightDockLayout } from "./windowLayout";
+import { linkedNotice } from "./effectCopy";
+import { SendBusActions, sendToNewBus, type SendBusActionsValue, type SendBusKind } from "./sendBus";
 import TrackPanel from "./components/TrackPanel";
 import type { PanelPart, PanelSubject } from "./trackPanel";
 import ContextMenuHost from "./components/ContextMenuHost";
@@ -5178,14 +5180,12 @@ export default function App() {
     );
   }
 
-  /** Link the current track selection to ONE shared effect chain (Tier 1.3):
-   *  mints an {@link EffectChain} from the focused track's effects and points
-   *  every selected track at it. Editing the chain (via any linked track's rack)
-   *  then updates them all. */
-  function handleLinkTracksToChain(trackId: number) {
+  /** Link `trackId` and `otherIds` to one shared effect chain made from
+   *  `trackId`'s effects. A change on any linked track then changes them all. */
+  function handleLinkTracksToChain(trackId: number, otherIds: number[]) {
     const s = session();
     if (!s) return;
-    const ids = new Set<number>(targetTrackIds(trackId));
+    const ids = new Set<number>([trackId, ...otherIds]);
     const seed = s.tracks.find((t) => t.id === trackId);
     if (!seed) return;
     const cid = nextId((s.effect_chains ?? []).map((c) => c.id));
@@ -5201,7 +5201,7 @@ export default function App() {
           }
         : cur,
     );
-    showToast(`Linked ${ids.size} track${ids.size === 1 ? "" : "s"} to a shared FX chain — editing one updates all`, "success");
+    showToast(linkedNotice(s.tracks.filter((t) => ids.has(t.id)).map((t) => t.name)), "success");
   }
 
   /** Detach a track from its shared chain (Tier 1.3 "make unique"): clears
@@ -5389,7 +5389,8 @@ export default function App() {
       validate: (value) => value.trim() ? null : "Enter a preset name.", submitLabel: "Save" });
     if (workspace.activeSongId() !== songId || session()?.tracks.find((track) => track.id === trackId)?.instrument !== t.instrument) return;
     if (name == null || name.trim() === "") return;
-    setUserPresets(addUserPreset(name, t.instrument, ""));
+    showToast(saveSoundAsPreset(name, t.instrument), "success");
+    setUserPresets(userPresetList());
   }
 
   function handleRemoveUserPreset(name: string) {
@@ -6609,7 +6610,8 @@ export default function App() {
     const name = await enterText({ title: "Save sound as preset", label: "Preset name", value: defaultName.trim() || "My preset",
       validate: (value) => value.trim() ? null : "Enter a preset name.", submitLabel: "Save" });
     if (workspace.activeSongId() !== songId || name == null || name.trim() === "") return;
-    setUserPresets(addUserPreset(name, expression, ""));
+    showToast(saveSoundAsPreset(name, expression), "success");
+    setUserPresets(userPresetList());
   }
 
   async function saveEffectChain(effects: EffectSpec[], defaultName: string) {
@@ -6879,20 +6881,18 @@ export default function App() {
   }
 
   /** Add a bus and send track `trackId` to it, in one undo step. */
-  function handleSendToNewBus(trackId: number) {
+  /** Add a bus and a send to it from `trackId`, in one undo step. A reverb
+   *  or delay bus starts with that effect, fully wet. */
+  function handleSendToNewBus(trackId: number, kind: SendBusKind = "empty") {
     history.beginTransaction();
-    setSession((s) => {
-      if (!s) return s;
-      const bus = newBus(s.buses ?? []);
-      return {
-        ...s,
-        buses: [...(s.buses ?? []), bus],
-        tracks: s.tracks.map((track) => track.id === trackId
-          ? { ...track, sends: [...(track.sends ?? []), { bus: bus.name, gain_db: 0, modified: true }] }
-          : track),
-      };
-    });
+    setSession((s) => (s ? sendToNewBus(s, trackId, kind) : s));
   }
+
+  const sendBusActions: SendBusActionsValue = {
+    sendToNewBus: handleSendToNewBus,
+    beginGesture: () => history.openStep(),
+    endGesture: () => history.closeStep(),
+  };
 
   // --- Tier 4.1: graph synths --------------------------------------------
   function handleChangeGraphSynths(graphSynths: GraphSynth[]) {
@@ -8045,6 +8045,7 @@ export default function App() {
   }
 
   return (
+    <SendBusActions.Provider value={sendBusActions}>
     <main class="h-screen w-screen flex flex-col bg-(--color-bg) text-(--color-text) overflow-hidden">
       <Header
         onShowCommands={() => setShowCommands(true)}
@@ -9191,7 +9192,8 @@ export default function App() {
                         if (current.kind === "track") handleAutomateParam(current.trackId, effect, param);
                         else if (current.kind === "master") handleAutomateMasterParam(effect, param);
                       }}
-                      onShareChain={subject().kind === "track" ? () => handleLinkTracksToChain((subject() as { trackId: number }).trackId) : undefined}
+                      onShareChain={subject().kind === "track" ? (otherId) => handleLinkTracksToChain((subject() as { trackId: number }).trackId, [otherId]) : undefined}
+                      savedChains={userEffectChains()}
                       onMakeChainUnique={subject().kind === "track" ? () => handleUnlinkTrackChain((subject() as { trackId: number }).trackId) : undefined}
                       onSaveChain={(effects, name) => { void saveEffectChain(effects, name); }}
                       onOpenBus={(busId) => showPanel({ kind: "bus", busId }, "effects")}
@@ -9465,5 +9467,6 @@ export default function App() {
       <ChoiceDialogHost />
       <ToastHost />
     </main>
+    </SendBusActions.Provider>
   );
 }

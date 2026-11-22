@@ -9,7 +9,6 @@ import {
   filterResponsePath,
   freqToX,
   xToFreq,
-  withChainArg,
   withEnvelope,
   withDefaultEnvelope,
   withDefaultFilter,
@@ -32,8 +31,16 @@ import {
   withOscillatorMode,
   drumVoice,
   withDrumVoiceSetting,
+  ENVELOPE_FIELDS,
+  FILTER_FIELDS,
+  envelopeFieldValue,
+  envelopeHandleLabel,
+  formatEnvelopeTime,
+  withEnvelopeField,
+  withFilterValues,
   type OscillatorMode,
   type Envelope,
+  type EnvelopeKey,
 } from "../synthShape";
 import ParameterControl from "./ParameterControl";
 import { pickWavetableFile } from "../project";
@@ -45,16 +52,22 @@ interface Props {
   /** When given, the filter curve becomes a draggable XY pad (x = cutoff,
    *  y = resonance) that rewrites the expression. Omit for a read-only view. */
   onChange?: (expression: string) => void;
+  /** True where the pictures can use a whole column, as in the Track panel.
+   *  The envelope and the filter then draw larger, one under the other. */
+  wide?: boolean;
 }
-
-const W = 132;
-const H = 46;
 
 /** A live picture of an instrument's two timbral shapes — the amplitude
  *  envelope and the filter's frequency response — read straight from its source
  *  expression. Renders nothing it can't parse, so it never shows a wrong curve.
  *  Reactive: as the knobs rewrite the expression, these redraw. */
 export default function SynthShape(props: Props): JSX.Element {
+  // The pictures' size in view box units. A wide picture also scales to the
+  // width of its column.
+  const W = props.wide ? 288 : 132;
+  const H = props.wide ? 96 : 46;
+  const [hovered, setHovered] = createSignal<"a" | "ds" | "r" | null>(null);
+  const [filterHover, setFilterHover] = createSignal(false);
   const env = createMemo(() => extractEnvelope(props.expression));
   const filter = createMemo(() => extractFilter(props.expression));
   const osc = createMemo(() => activeBasicWave(props.expression));
@@ -69,17 +82,14 @@ export default function SynthShape(props: Props): JSX.Element {
   const drum = createMemo(() => drumVoice(props.expression));
 
   const hz = (f: number) => (f >= 1000 ? `${(f / 1000).toFixed(1)} kHz` : `${Math.round(f)} Hz`);
-  const secs = (s: number) => (s >= 1 ? `${s.toFixed(2)} s` : `${Math.round(s * 1000)} ms`);
+  const secs = formatEnvelopeTime;
 
   /** Write a cutoff + resonance into the filter call. Targets the real source
    *  call (`lpf` / `lpf_vel`) and the resonance arg at its correct index. */
   function setFilter(cutoff: number, res: number) {
     const f = filter();
     if (!f || !props.onChange) return;
-    const fn = f.srcFn ?? f.kind;
-    let next = withChainArg(props.expression, fn, "freq", 0, Math.round(cutoff));
-    next = withChainArg(next, fn, f.resKey ?? "res", f.resIndex ?? 1, Math.round(res * 100) / 100);
-    props.onChange(next);
+    props.onChange(withFilterValues(props.expression, f, cutoff, res));
   }
 
   /** A drag on the filter picture. Sideways moves the cutoff, up and down
@@ -200,7 +210,7 @@ export default function SynthShape(props: Props): JSX.Element {
             </For>
           </div>
         </Show>
-        <div class="flex gap-2 flex-wrap">
+        <div class="flex gap-2" classList={{ "flex-col": props.wide, "flex-wrap": !props.wide }}>
         <Show when={osc()}>
           {(o) => (
             <figure class="bg-(--color-bg) border border-(--color-border) rounded p-1.5">
@@ -366,12 +376,13 @@ export default function SynthShape(props: Props): JSX.Element {
         <Show when={env()}>
           {(e) => {
             return (
-              <figure class="bg-(--color-bg) border border-(--color-border) rounded p-1.5">
+              <figure class="bg-(--color-bg) border border-(--color-border) rounded p-1.5" classList={{ "w-full": props.wide, "min-w-56": !!props.onChange && !props.wide }}>
                 <svg
-                  width={W}
-                  height={H}
+                  width={props.wide ? undefined : W}
+                  height={props.wide ? undefined : H}
                   viewBox={`0 0 ${W} ${H}`}
                   class="block"
+                  classList={{ "w-full h-auto": props.wide }}
                   role="img"
                   aria-label={`amplitude envelope: attack ${secs(e().attack)}, decay ${secs(e().decay)}, sustain ${e().sustain.toFixed(2)}, release ${secs(e().release)}`}
                 >
@@ -398,6 +409,9 @@ export default function SynthShape(props: Props): JSX.Element {
                             r="9"
                             fill="transparent"
                             class={`touch-none ${cursor}`}
+                            data-envelope-handle={kind}
+                            on:pointerenter={() => setHovered(kind)}
+                            on:pointerleave={() => setHovered((now) => (now === kind ? null : now))}
                             on:pointerdown={(ev: PointerEvent & { currentTarget: Element }) => startEnv(kind, ev)}
                             on:pointermove={moveEnv}
                             on:pointerup={endEnv}
@@ -408,8 +422,22 @@ export default function SynthShape(props: Props): JSX.Element {
                           <circle cx={pt().x} cy={pt().y} r="3.5" fill="var(--color-accent-bright)" stroke="var(--color-bg)" stroke-width="1" pointer-events="none" />
                         </g>
                       );
+                      const labelAt = (kind: "a" | "ds" | "r") => (kind === "a" ? pts().peak : kind === "ds" ? pts().sustain : relMid());
                       return (
                         <>
+                          <Show when={hovered() ?? (envDrag()?.kind ?? null)}>
+                            {(kind) => {
+                              const at = () => labelAt(kind());
+                              const text = () => envelopeHandleLabel(kind(), e());
+                              const anchor = () => (at().x > W * 0.6 ? "end" : at().x < W * 0.25 ? "start" : "middle");
+                              return (
+                                <text x={at().x} y={Math.max(9, at().y - 7)} text-anchor={anchor()} font-size={props.wide ? "9" : "7"}
+                                  fill="var(--color-text)" stroke="var(--color-bg)" stroke-width="2.5" style={{ "paint-order": "stroke" }} pointer-events="none">
+                                  {text()}
+                                </text>
+                              );
+                            }}
+                          </Show>
                           {handle("a", () => pts().peak, "cursor-ew-resize", "drag: attack · shift = fine · dbl-click resets")}
                           {handle("ds", () => pts().sustain, "cursor-move", "drag: decay (x) · sustain (y) · dbl-click resets")}
                           {handle("r", relMid, "cursor-ew-resize", "drag: release · shift = fine · dbl-click resets")}
@@ -418,9 +446,26 @@ export default function SynthShape(props: Props): JSX.Element {
                     })()}
                   </Show>
                 </svg>
-                <figcaption class="text-[10px] text-(--color-text-muted) tracking-wide text-center mt-0.5 tabular">
-                  A {secs(e().attack)} · D {secs(e().decay)} · S {e().sustain.toFixed(2)} · R {secs(e().release)}
-                </figcaption>
+                <Show when={props.onChange} fallback={
+                  <figcaption class="text-[10px] text-(--color-text-muted) tracking-wide text-center mt-0.5 tabular">
+                    A {secs(e().attack)} · D {secs(e().decay)} · S {e().sustain.toFixed(2)} · R {secs(e().release)}
+                  </figcaption>
+                }>
+                  <figcaption class="sr-only">Amplitude envelope</figcaption>
+                  <div class="mt-1.5 flex flex-col gap-1">
+                    <For each={["attack", "decay", "sustain", "release"] as EnvelopeKey[]}>
+                      {(key) => {
+                        const field = ENVELOPE_FIELDS[key];
+                        return (
+                          <ParameterControl label={field.name} value={envelopeFieldValue(e(), key)} min={field.min} max={field.max} step={field.step}
+                            unit={field.unit} scale={field.scale}
+                            onInput={(value) => props.onChange?.(withEnvelopeField(props.expression, e(), key, value))}
+                            onReset={() => props.onChange?.(withEnvelopeField(props.expression, e(), key, field.default))} />
+                        );
+                      }}
+                    </For>
+                  </div>
+                </Show>
               </figure>
             );
           }}
@@ -430,13 +475,13 @@ export default function SynthShape(props: Props): JSX.Element {
           {(f) => {
             const cx = () => freqToX(f().cutoff, W);
             return (
-              <figure class="bg-(--color-bg) border border-(--color-border) rounded p-1.5">
+              <figure class="bg-(--color-bg) border border-(--color-border) rounded p-1.5" classList={{ "w-full": props.wide, "min-w-56": !!props.onChange && !props.wide }}>
                 <svg
-                  width={W}
-                  height={H}
+                  width={props.wide ? undefined : W}
+                  height={props.wide ? undefined : H}
                   viewBox={`0 0 ${W} ${H}`}
                   class="block"
-                  classList={{ "cursor-ew-resize touch-none": !!props.onChange }}
+                  classList={{ "cursor-ew-resize touch-none": !!props.onChange, "w-full h-auto": props.wide }}
                   role="img"
                   aria-label={`${f().kind} response, cutoff ${hz(f().cutoff)}, resonance ${(f().res ?? 0).toFixed(2)}`}
                   on:pointerdown={props.onChange ? filterDrag.onPointerDown : undefined}
@@ -463,12 +508,29 @@ export default function SynthShape(props: Props): JSX.Element {
                   />
                   <path d={filterResponsePath(f(), W, H)} fill="none" stroke="var(--color-accent-bright)" stroke-width="1.5" />
                   <Show when={props.onChange}>
-                    <circle cx={cx()} cy="5" r="3" fill="var(--color-accent-bright)" stroke="var(--color-bg)" stroke-width="1" />
+                    <circle cx={cx()} cy="5" r={props.wide ? 4 : 3} fill="var(--color-accent-bright)" stroke="var(--color-bg)" stroke-width="1"
+                      data-filter-handle on:pointerenter={() => setFilterHover(true)} on:pointerleave={() => setFilterHover(false)} />
+                    <Show when={filterHover()}>
+                      <text x={cx()} y={props.wide ? 20 : 15} text-anchor={cx() > W * 0.6 ? "end" : cx() < W * 0.25 ? "start" : "middle"} font-size={props.wide ? "9" : "7"}
+                        fill="var(--color-text)" stroke="var(--color-bg)" stroke-width="2.5" style={{ "paint-order": "stroke" }} pointer-events="none">
+                        Cutoff {hz(f().cutoff)} · resonance {(f().res ?? 0).toFixed(2)}
+                      </text>
+                    </Show>
                   </Show>
                 </svg>
                 <figcaption class="text-[10px] text-(--color-text-muted) tracking-wide text-center mt-0.5 tabular">
                   <span class="uppercase">{f().kind}</span> · {hz(f().cutoff)} · res {(f().res ?? 0).toFixed(2)}
                 </figcaption>
+                <Show when={props.onChange}>
+                  <div class="mt-1.5 flex flex-col gap-1">
+                    <ParameterControl label={FILTER_FIELDS.cutoff.name} value={Math.round(f().cutoff)} min={FILTER_FIELDS.cutoff.min} max={FILTER_FIELDS.cutoff.max}
+                      step={FILTER_FIELDS.cutoff.step} unit={FILTER_FIELDS.cutoff.unit} scale={FILTER_FIELDS.cutoff.scale}
+                      onInput={(value) => setFilter(value, f().res ?? 0)} onReset={() => setFilter(FILTER_FIELDS.cutoff.default, f().res ?? 0)} />
+                    <ParameterControl label={FILTER_FIELDS.resonance.name} value={Math.round((f().res ?? 0) * 100) / 100} min={FILTER_FIELDS.resonance.min} max={FILTER_FIELDS.resonance.max}
+                      step={FILTER_FIELDS.resonance.step} scale={FILTER_FIELDS.resonance.scale}
+                      onInput={(value) => setFilter(f().cutoff, value)} onReset={() => setFilter(f().cutoff, FILTER_FIELDS.resonance.default)} />
+                  </div>
+                </Show>
                 <Show when={props.onChange && f().kind === "lpf"}>
                   {(() => {
                     const mode = (): "fixed" | "vel" | "env" =>

@@ -54,12 +54,12 @@ describe("the effect list of a track", () => {
     expect(view.ownCaption).toBe("On this track");
   });
 
-  it("shows one plain list when the sound has no effects, and both captions while a row is dragged", () => {
+  it("shows one plain list when the sound has no effects, and offers a box below it to drop into the sound", () => {
     const s = session();
     expect(trackPanelView(s, TRACK, soundOf(s)).soundCaption).toBeNull();
     expect(trackPanelView(s, TRACK, soundOf(s)).ownCaption).toBeNull();
-    expect(trackPanelView(s, TRACK, soundOf(s), true).soundCaption).toBe(SOUND_CAPTION);
-    expect(trackPanelView(s, TRACK, soundOf(s), true).ownCaption).toBe("On this track");
+    expect(trackPanelView(s, TRACK, soundOf(s)).soundDropBox).toBe(true);
+    expect(trackPanelView(s, { kind: "master" }, undefined).soundDropBox).toBe(false);
   });
 
   it("gives each row its telling values", () => {
@@ -111,7 +111,7 @@ describe("the effect list of a bus, the master and a sound alone", () => {
   });
 
   it("shows the master's effects with curves and a bypass", () => {
-    const view = trackPanelView({ ...session(), master_fx_bypass: true }, { kind: "master" }, undefined, true);
+    const view = trackPanelView({ ...session(), master_fx_bypass: true }, { kind: "master" }, undefined);
     expect(view.parts).toEqual(["effects", "output"]);
     expect(view.ownRows[0]).toMatchObject({ canAutomate: true });
     expect(view.soundCaption).toBeNull();

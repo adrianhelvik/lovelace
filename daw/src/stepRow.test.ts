@@ -63,3 +63,19 @@ describe("setStepVelocity", () => {
     expect(stepsOf(next, 36, 1, 4).map((s) => s.velocity)).toEqual([0.8, 0.3, 0, 0]);
   });
 });
+
+describe("the width of step cells", async () => {
+  const { stepRowPixelsPerBeat, LARGEST_STEP_CELL } = await import("./stepRow");
+  it("uses the width there is for a one-bar phrase, up to the largest cell", () => {
+    // 16 steps in a 988 px wide area: 61 px each would be too wide.
+    expect(stepRowPixelsPerBeat(988, 4, 4, 64) / 4).toBe(LARGEST_STEP_CELL);
+    // 32 steps in the same area fit at about 31 px each.
+    expect(stepRowPixelsPerBeat(988, 8, 4, 64) / 4).toBeCloseTo(988 / 32);
+  });
+  it("keeps a closer zoom", () => {
+    expect(stepRowPixelsPerBeat(988, 4, 4, 400)).toBe(400);
+  });
+  it("keeps the zoom before the width is known", () => {
+    expect(stepRowPixelsPerBeat(0, 4, 4, 64)).toBe(64);
+  });
+});

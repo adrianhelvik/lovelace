@@ -12,6 +12,10 @@ function rawText(error: unknown): string {
  */
 export function failureReason(error: unknown): string {
   const raw = rawText(error).trim();
+  // The browser refuses a copy to the clipboard while the window has no focus.
+  if ((error instanceof Error && error.name === "NotAllowedError") || /document is not focused|clipboard/i.test(raw)) {
+    return " The browser did not allow it. Click in the window and try again.";
+  }
   // The page runs outside the Lovelace app, so the bridge to the engine is missing.
   if (/reading 'invoke'|__TAURI|ipc\.localhost|not running in tauri/i.test(raw)) {
     return " This browser has no Lovelace engine. Open the project in the Lovelace app.";

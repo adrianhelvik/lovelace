@@ -11,6 +11,7 @@
 
 import type { MenuItem } from "./contextMenu";
 import { menuItem, menuSeparator } from "./contextMenu";
+import { copiedEffects, copyEffects } from "./effectCopy";
 import { effectDef } from "./effects";
 import type { UserEffectChain } from "./effects";
 import type { EffectSpec } from "./types";
@@ -81,6 +82,15 @@ export function buildFxChipMenu(opts: FxChipMenuOptions): Array<MenuItem | false
     }
   }
 
+  // Copy and paste, as in the Track panel. A paste appends the copied
+  // effects, so it needs the append handler.
+  const pasting = copiedEffects();
+  presetItems.unshift(
+    fxTotal > 0 && menuItem("Copy all effects", () => copyEffects(opts.effects)),
+    !!opts.onAppendEffectChain && menuItem("Paste effects", () => { const next = copiedEffects(); if (next) opts.onAppendEffectChain!(next); },
+      pasting ? { hint: String(pasting.length) } : { disabled: true }),
+  );
+
   // (3) Bypass toggle — only meaningful with ≥1 effect.
   const bypassItem: MenuItem | false =
     opts.onToggleBypass && fxTotal > 0
@@ -92,13 +102,13 @@ export function buildFxChipMenu(opts: FxChipMenuOptions): Array<MenuItem | false
   const openRackItem = menuItem(fxCount > 0 ? "Effects…" : "Effects (empty)…", opts.onOpenRack);
 
   const sectionsHaveContent =
-    automationItems.length > 0 || presetItems.length > 0 || bypassItem !== false;
+    automationItems.length > 0 || presetItems.some(Boolean) || bypassItem !== false;
 
   return [
     ...automationItems,
-    automationItems.length > 0 && presetItems.length > 0 && menuSeparator,
+    automationItems.length > 0 && presetItems.some(Boolean) && menuSeparator,
     ...presetItems,
-    (automationItems.length > 0 || presetItems.length > 0) && bypassItem !== false && menuSeparator,
+    (automationItems.length > 0 || presetItems.some(Boolean)) && bypassItem !== false && menuSeparator,
     bypassItem,
     sectionsHaveContent && menuSeparator,
     openRackItem,

@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
 import { afterEach, expect, it, vi } from "vitest";
+import { addUserPreset, removeUserPreset } from "../presets";
 import InstrumentLibrary from "./InstrumentLibrary";
 
-afterEach(cleanup);
+afterEach(() => { removeUserPreset("Bright Bell"); cleanup(); });
 
 function pointer(type: string, x: number, y: number) {
   const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y });
@@ -192,4 +193,14 @@ it.each([
     onSelect={() => {}} onClose={() => {}} onTweakInstrument={() => {}} />);
   await fireEvent.input(screen.getByRole("searchbox"), { target: { value: query } });
   expect(screen.getByRole("button", { name: sound })).toBeTruthy();
+});
+
+it("lists a saved sound under Your sounds, and finds it by its name", async () => {
+  addUserPreset("Bright Bell", "sine(@pitch) -> adsr(0.01, 0.4, 0.2, 0.5)", "");
+  render(() => <InstrumentLibrary currentExpression="" trackName="Library" trackColor="#fff"
+    onSelect={() => {}} onClose={() => {}} onTweakInstrument={() => {}} />);
+  expect(screen.getByRole("heading", { name: /^Your sounds/ })).toBeTruthy();
+  await fireEvent.input(screen.getByRole("searchbox"), { target: { value: "bright" } });
+  const cards = [...screen.getByRole("dialog").querySelectorAll("li button")].map((card) => card.textContent ?? "");
+  expect(cards[0]).toContain("Bright Bell");
 });

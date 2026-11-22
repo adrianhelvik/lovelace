@@ -285,6 +285,13 @@ export function deleteSong(project: ProjectDocument, songId: number): ProjectDoc
   return { ...project, songs, patterns: project.patterns.filter(({ id }) => !onlyHere.has(id)) };
 }
 
+/** The name of a clip whose phrase was copied. A clip that showed its
+ *  phrase's name, or had none, shows the copy's name. A name the clip was
+ *  given on its own stays. */
+export function copiedClipName(clipName: string | undefined, phraseName: string | undefined, copyName: string | undefined): string | undefined {
+  return clipName == null || clipName === phraseName ? copyName : clipName;
+}
+
 /** Copy a song below the original. Each phrase it plays is copied once, so editing the copy leaves the original alone. */
 export function duplicateSong(project: ProjectDocument, songId: number): { project: ProjectDocument; songId?: number } {
   const source = project.songs.find(({ id }) => id === songId);
@@ -300,7 +307,7 @@ export function duplicateSong(project: ProjectDocument, songId: number): { proje
     const copy = clip.pattern_id == null ? undefined : copies.get(clip.pattern_id);
     if (!copy) return clip;
     const original = project.patterns.find(({ id }) => id === clip.pattern_id);
-    return { ...clip, pattern_id: copy.id, name: clip.name == null || clip.name === original?.name ? copy.name : clip.name };
+    return { ...clip, pattern_id: copy.id, name: copiedClipName(clip.name, original?.name, copy.name) };
   };
   const copy: SongDocument = {
     ...structuredClone(source),

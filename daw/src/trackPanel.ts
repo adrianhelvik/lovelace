@@ -75,6 +75,10 @@ export interface TrackPanelView {
   canShareChain: boolean;
   /** Where "+ Add effect" puts a new effect. */
   addGroup: RowGroup;
+  /** True when a dragged row can go into a sound that has no effects yet.
+   *  The panel then shows a box below the list to drop it on, so that the
+   *  rows above stay where they are. */
+  soundDropBox: boolean;
 }
 
 export const SOUND_CAPTION = "In the sound · goes wherever it plays";
@@ -121,9 +125,8 @@ export function soundEffects(sound: PanelSound | undefined): EffectSpec[] {
   return sound ? readSoundExpressionEffects(sound.expression).effects : [];
 }
 
-/** What the panel shows for `subject`. `dragging` is true while a row is
- *  dragged, which shows the sound's caption as a place to drop. */
-export function trackPanelView(session: Session, subject: PanelSubject, sound: PanelSound | undefined, dragging = false): TrackPanelView {
+/** What the panel shows for `subject`. */
+export function trackPanelView(session: Session, subject: PanelSubject, sound: PanelSound | undefined): TrackPanelView {
   const track = subject.kind === "track" ? session.tracks.find((t) => t.id === subject.trackId) : undefined;
   const linked = soundIsTrackSound(session, subject, sound);
   const inSound = soundEffects(subject.kind === "bus" || subject.kind === "master" ? undefined : sound);
@@ -152,7 +155,7 @@ export function trackPanelView(session: Session, subject: PanelSubject, sound: P
     } : undefined,
   }));
 
-  const showCaptions = subject.kind === "track" && (soundRows.length > 0 || (dragging && !!sound));
+  const showCaptions = subject.kind === "track" && soundRows.length > 0;
   const chainId = track?.effect_chain_id;
   const chainCount = chainId == null ? 0 : session.tracks.filter((t) => t.effect_chain_id === chainId).length;
   return {
@@ -165,6 +168,7 @@ export function trackPanelView(session: Session, subject: PanelSubject, sound: P
     canBypass: subject.kind === "track" || subject.kind === "master",
     canShareChain: subject.kind === "track" && chainCount <= 1 && own.length > 0,
     addGroup: subject.kind === "sound" ? "sound" : "own",
+    soundDropBox: subject.kind === "track" && !!sound && soundRows.length === 0,
   };
 }
 

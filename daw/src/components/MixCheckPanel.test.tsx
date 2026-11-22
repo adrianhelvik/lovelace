@@ -237,4 +237,14 @@ describe("MixCheckPanel", () => {
     await waitFor(() => expect(screen.getByText("Copied the report.")).toBeTruthy());
     expect(JSON.parse(writeText.mock.calls[0][0])).toEqual(mixCheckReport());
   });
+
+  it("says why the report could not be copied", async () => {
+    const refused = Object.assign(new Error("Document is not focused."), { name: "NotAllowedError" });
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: vi.fn(async () => { throw refused; }) } });
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    setup();
+    await runCheck();
+    fireEvent.click(screen.getByRole("button", { name: "Copy report as JSON" }));
+    await waitFor(() => expect(screen.getByText(/^Couldn't copy the report\. The browser did not allow it/)).toBeTruthy());
+  });
 });

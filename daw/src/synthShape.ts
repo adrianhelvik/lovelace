@@ -1046,3 +1046,56 @@ function round(n: number): number {
 function fmt(n: number): string {
   return Number.isInteger(n) ? String(n) : String(Number(n.toFixed(4)));
 }
+
+// ── Exact values under the pictures ────────────────────────────────────────
+
+/** One value the sound designer shows as a field under a picture. Times are
+ *  in milliseconds there, since envelope times are mostly short. */
+export interface ShapeField { name: string; unit?: string; min: number; max: number; step: number; scale: "linear" | "log"; default: number }
+
+export type EnvelopeKey = keyof Envelope;
+
+export const ENVELOPE_FIELDS: Readonly<Record<EnvelopeKey, ShapeField>> = {
+  attack: { name: "attack", unit: "ms", min: 0.5, max: 8000, step: 0.5, scale: "log", default: 5 },
+  decay: { name: "decay", unit: "ms", min: 0.5, max: 8000, step: 0.5, scale: "log", default: 100 },
+  sustain: { name: "sustain", min: 0, max: 1, step: 0.01, scale: "linear", default: 0.7 },
+  release: { name: "release", unit: "ms", min: 0.5, max: 8000, step: 0.5, scale: "log", default: 200 },
+};
+
+/** The value an envelope field shows: milliseconds for a time, the level
+ *  for the sustain. */
+export function envelopeFieldValue(env: Envelope, key: EnvelopeKey): number {
+  return key === "sustain" ? round(env.sustain) : Math.round(env[key] * 1000 * 2) / 2;
+}
+
+/** `expr` with one envelope field set from the value the field shows. */
+export function withEnvelopeField(expr: string, env: Envelope, key: EnvelopeKey, value: number): string {
+  const field = ENVELOPE_FIELDS[key];
+  const shown = clamp(value, field.min, field.max);
+  return withEnvelope(expr, { ...env, [key]: key === "sustain" ? shown : shown / 1000 });
+}
+
+export const FILTER_FIELDS = {
+  cutoff: { name: "cutoff", unit: "Hz", min: 20, max: 20000, step: 1, scale: "log", default: 1000 },
+  resonance: { name: "resonance", min: 0, max: 1, step: 0.01, scale: "linear", default: 0.3 },
+} as const satisfies Record<string, ShapeField>;
+
+/** `expr` with the filter's cutoff and resonance set. It writes the real
+ *  source call (`lpf`, `lpf_vel`, …) and the resonance at its own place. */
+export function withFilterValues(expr: string, filter: Filter, cutoff: number, resonance: number): string {
+  const fn = filter.srcFn ?? filter.kind;
+  const next = withChainArg(expr, fn, "freq", 0, Math.round(clamp(cutoff, FILTER_FIELDS.cutoff.min, FILTER_FIELDS.cutoff.max)));
+  return withChainArg(next, fn, filter.resKey ?? "res", filter.resIndex ?? 1, round(clamp01(resonance)));
+}
+
+/** A time as people read it: "10 ms", "1.20 s". */
+export function formatEnvelopeTime(seconds: number): string {
+  return seconds >= 1 ? `${seconds.toFixed(2)} s` : `${Math.round(seconds * 1000)} ms`;
+}
+
+/** The label an envelope handle shows while the pointer is over it. */
+export function envelopeHandleLabel(handle: "a" | "ds" | "r", env: Envelope): string {
+  if (handle === "a") return `Attack ${formatEnvelopeTime(env.attack)}`;
+  if (handle === "r") return `Release ${formatEnvelopeTime(env.release)}`;
+  return `Decay ${formatEnvelopeTime(env.decay)} · Sustain ${env.sustain.toFixed(2)}`;
+}

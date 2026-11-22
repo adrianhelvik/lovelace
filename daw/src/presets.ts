@@ -1,5 +1,7 @@
+import { createSignal } from "solid-js";
 import { printKit, type Kit } from "./kit";
 import presetLibrary from "./presets.json";
+import { firstOscFn, type BasicWave } from "./synthShape";
 
 /** Drag data that carries a preset's name next to its expression
  *  (`application/x-lovelace-instrument`), so a dropped preset keeps its name. */
@@ -134,12 +136,14 @@ export function synthesisType(expression: string): SynthesisType {
 const LIBRARY_PRESETS: InstrumentPreset[] = presetLibrary.instruments;
 
 /** The kit the "Drum kit" entry makes: the library's own kick, snare, clap
- *  and hats, each on its General MIDI row. */
+ *  and hats, each on its General MIDI row. The pads play louder than the
+ *  library's drums alone, so that a first beat sits at the level of a first
+ *  bassline. A test in daw/src-tauri/src/presets.rs measures both. */
 export const STARTER_KIT: Kit = {
-  pads: presetLibrary.starterKit.map(({ pitch, name, preset }) => {
+  pads: presetLibrary.starterKit.map(({ pitch, name, preset, levelDb }: { pitch: number; name: string; preset: string; levelDb?: number }) => {
     const sound = LIBRARY_PRESETS.find((p) => p.name === preset);
     if (!sound) throw new Error(`The starter kit uses "${preset}", which the sound library does not have.`);
-    return { pitch, name, sound: sound.expression, levelDb: 0, pan: 0 };
+    return { pitch, name, sound: sound.expression, levelDb: levelDb ?? 0, pan: 0 };
   }),
 };
 
@@ -179,6 +183,8 @@ export const PRESET_CATEGORIES = Array.from(
 // browser sidebar.
 const USER_PRESETS_KEY = "lovelace-daw:user-presets:v1";
 export const USER_CATEGORY = "User";
+/** The heading the sound picker shows above the presets a person saved. */
+export const YOUR_SOUNDS = "Your sounds";
 
 export function loadUserPresets(): InstrumentPreset[] {
   try {
@@ -211,7 +217,7 @@ export function saveUserPresets(presets: InstrumentPreset[]): void {
  *  name). Returns the updated list so callers can refresh their state. */
 export function addUserPreset(name: string, expression: string, description: string): InstrumentPreset[] {
   const trimmed = name.trim() || "Untitled";
-  const existing = loadUserPresets();
+  const existing = userPresetList();
   const next = existing.filter((p) => p.name !== trimmed);
   next.unshift({
     category: USER_CATEGORY,
@@ -220,13 +226,27 @@ export function addUserPreset(name: string, expression: string, description: str
     expression,
   });
   saveUserPresets(next);
+  setUserPresetList(next);
   return next;
 }
 
 export function removeUserPreset(name: string): InstrumentPreset[] {
-  const next = loadUserPresets().filter((p) => p.name !== name);
+  const next = userPresetList().filter((p) => p.name !== name);
   saveUserPresets(next);
+  setUserPresetList(next);
   return next;
+}
+
+/** The presets a person saved, newest first. Every picker reads this list,
+ *  so a sound saved in one place shows in all of them at once. */
+const [userPresetList, setUserPresetList] = createSignal<InstrumentPreset[]>(typeof window === "undefined" ? [] : loadUserPresets());
+export { userPresetList };
+
+/** Save `expression` as a preset called `name`, and return the notice that
+ *  says where to find it. */
+export function saveSoundAsPreset(name: string, expression: string): string {
+  const saved = addUserPreset(name, expression, "")[0]!;
+  return `Saved \u201c${saved.name}\u201d. Find it under ${YOUR_SOUNDS} in the sound picker.`;
 }
 
 // Favourite-preset names (by preset.name). Surfaced in a pinned "Favorites"
@@ -260,4 +280,17 @@ export function toggleFavorite(current: ReadonlySet<string>, name: string): Set<
   else next.add(name);
   saveFavorites(next);
   return next;
+}
+
+/** The picture on a sound's tile in the picker: the wave of a plain
+ *  oscillator, a drum for a kit or a drum voice, and two letters for the
+ *  rest, such as "FM". */
+export type PresetTileIcon = { kind: "wave"; wave: BasicWave } | { kind: "drum" } | { kind: "text"; text: string };
+
+export function presetTileIcon(expression: string): PresetTileIcon {
+  const family = synthesisType(expression);
+  if (family.id === "kit" || family.id === "drum") return { kind: "drum" };
+  const wave = firstOscFn(expression);
+  if (wave) return { kind: "wave", wave };
+  return { kind: "text", text: family.id === "supersaw" ? "7×" : family.label.slice(0, 2).toUpperCase() };
 }
