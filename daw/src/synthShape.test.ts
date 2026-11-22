@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  drumVoice,
+  withDrumVoiceSetting,
   parseChain,
   parseScalar,
   extractEnvelope,
@@ -648,5 +650,24 @@ describe("extractOscType for fm chains", () => {
   it("voices the FM carrier's wave instead of the saw fallback", () => {
     expect(extractOscType("fm(sine(@pitch), sine(@pitch * 14), 120) -> adsr(0.002, 0.6, 0.15, 0.4)")).toBe("sine");
     expect(extractOscType("fm(saw(@pitch), sine(@pitch * 0.5), 800) -> lpf(1800, 0.5)")).toBe("sawtooth");
+  });
+});
+
+describe("drum voices", () => {
+  it("reads the one setting of a kick, a snare and a hi-hat", () => {
+    expect(drumVoice("kick(0.5)")).toMatchObject({ fn: "kick", label: "Kick drum", value: 0.5, setting: { name: "drive" } });
+    expect(drumVoice("snare()")).toMatchObject({ fn: "snare", value: 0.5, setting: { name: "tone" } });
+    expect(drumVoice("hat(80ms) -> reverb(0.3)")).toMatchObject({ fn: "hat", value: 0.08, setting: { name: "decay", unit: "s" } });
+  });
+
+  it("knows a drum kit has no setting, and a synth is no drum", () => {
+    expect(drumVoice("drum_kit()")).toMatchObject({ fn: "drum_kit", setting: null, value: null });
+    expect(drumVoice("saw(@pitch) -> adsr(0.01, 0.1, 0.8, 0.2)")).toBeNull();
+  });
+
+  it("writes the setting back into the call and keeps what follows it", () => {
+    expect(withDrumVoiceSetting("kick(0.5) -> reverb(0.3)", 0.7)).toBe("kick(0.7) -> reverb(0.3)");
+    expect(withDrumVoiceSetting("snare()", 0.6)).toBe("snare(0.6)");
+    expect(withDrumVoiceSetting("hat(80ms)", 0.12)).toBe("hat(120ms)");
   });
 });

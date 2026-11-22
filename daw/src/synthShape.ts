@@ -652,6 +652,47 @@ export function withDefaultEnvelope(expr: string): string {
   return effects.length ? writeSoundExpressionEffects(source, effects) : source;
 }
 
+// ── drum voices ──────────────────────────────────────────────────────────
+
+/** The one setting of a drum voice, as SPEC.md describes it. */
+export interface DrumVoiceSetting { name: string; unit?: string; min: number; max: number; step: number; default: number }
+
+/** The drum voices and their one setting. A drum kit has none. A drum has
+ *  its own envelope, so an `adsr` or `ar` after it is an error. */
+const DRUM_VOICES: Record<string, { label: string; setting: DrumVoiceSetting | null }> = {
+  kick: { label: "Kick drum", setting: { name: "drive", min: 0, max: 1, step: 0.01, default: 0.3 } },
+  snare: { label: "Snare drum", setting: { name: "tone", min: 0, max: 1, step: 0.01, default: 0.5 } },
+  hat: { label: "Hi-hat", setting: { name: "decay", unit: "s", min: 0.005, max: 1, step: 0.005, default: 0.05 } },
+  drum_kit: { label: "Drum kit", setting: null },
+};
+
+export interface DrumVoice {
+  fn: string;
+  label: string;
+  setting: DrumVoiceSetting | null;
+  /** The setting's value. The default when the call leaves it out, and null
+   *  when it is not a plain number. */
+  value: number | null;
+}
+
+/** The drum voice a sound starts with, or null when it starts with
+ *  something else. */
+export function drumVoice(expr: string): DrumVoice | null {
+  const first = parseChain(readSoundExpressionEffects(expr).sourceExpression)[0];
+  const voice = first && DRUM_VOICES[first.fn];
+  if (!first || !voice) return null;
+  const raw = first.args[0]?.raw;
+  const value = !voice.setting ? null : raw == null ? voice.setting.default : parseScalar(raw);
+  return { fn: first.fn, label: voice.label, setting: voice.setting, value };
+}
+
+/** The sound with its drum voice's setting at `value`. */
+export function withDrumVoiceSetting(expr: string, value: number): string {
+  const voice = drumVoice(expr);
+  if (!voice?.setting) return expr;
+  return withChainArg(expr, voice.fn, voice.setting.name, 0, value);
+}
+
 // ── filter response ──────────────────────────────────────────────────────
 
 export type FilterKind = "lpf" | "hpf" | "bpf" | "ladder";

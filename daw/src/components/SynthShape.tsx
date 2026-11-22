@@ -29,9 +29,12 @@ import {
   oscillatorMode,
   withFmShape,
   withOscillatorMode,
+  drumVoice,
+  withDrumVoiceSetting,
   type OscillatorMode,
   type Envelope,
 } from "../synthShape";
+import ParameterControl from "./ParameterControl";
 import { pickWavetableFile } from "../project";
 import { readSoundExpressionEffects } from "../soundExpressionEffects";
 
@@ -60,6 +63,9 @@ export default function SynthShape(props: Props): JSX.Element {
   const sourceCalls = createMemo(() => parseChain(readSoundExpressionEffects(props.expression).sourceExpression));
   const hasEnvelopeStage = createMemo(() => sourceCalls().some(({ fn }) => fn === "adsr" || fn === "ar"));
   const hasFilterStage = createMemo(() => sourceCalls().some(({ fn }) => ["lpf", "hpf", "bpf", "ladder", "lpf_vel", "lpf_env"].includes(fn)));
+  /** A drum voice has its own envelope, so it offers no envelope and no
+   *  filter to add. */
+  const drum = createMemo(() => drumVoice(props.expression));
 
   const hz = (f: number) => (f >= 1000 ? `${(f / 1000).toFixed(1)} kHz` : `${Math.round(f)} Hz`);
   const secs = (s: number) => (s >= 1 ? `${s.toFixed(2)} s` : `${Math.round(s * 1000)} ms`);
@@ -177,7 +183,7 @@ export default function SynthShape(props: Props): JSX.Element {
   }
 
   return (
-    <Show when={env() || filter() || osc() || fm() || morph() || (props.onChange && sourceCalls().length > 0)}>
+    <Show when={env() || filter() || osc() || fm() || morph() || drum() || (props.onChange && sourceCalls().length > 0)}>
       <div class="mb-3">
         <Show when={props.onChange && mode()}>
           <div class="mb-2 flex flex-wrap items-center gap-1" role="group" aria-label="Oscillator mode">
@@ -527,12 +533,28 @@ export default function SynthShape(props: Props): JSX.Element {
             );
           }}
         </Show>
-        <Show when={props.onChange && sourceCalls().length > 0 && !hasEnvelopeStage()}>
+        <Show when={drum()}>
+          {(voice) => (
+            <figure class="min-w-56 flex-1 rounded border border-(--color-border) bg-(--color-bg) p-2" aria-label={voice().label}>
+              <figcaption class="mb-1.5 text-[10px] uppercase tracking-wider text-(--color-text-muted)">{voice().label}</figcaption>
+              <Show when={voice().setting} fallback={<p class="text-[11px] text-(--color-text-dim)">Each drum plays its own voice. The kit has no settings.</p>}>
+                {(setting) => (
+                  <Show when={voice().value != null} fallback={<p class="text-[11px] text-(--color-text-dim)">The {setting().name} is set by code. Edit it as code.</p>}>
+                    <ParameterControl label={setting().name} value={voice().value!} min={setting().min} max={setting().max} step={setting().step} unit={setting().unit}
+                      onInput={(value) => props.onChange?.(withDrumVoiceSetting(props.expression, value))}
+                      onReset={() => props.onChange?.(withDrumVoiceSetting(props.expression, setting().default))} />
+                  </Show>
+                )}
+              </Show>
+            </figure>
+          )}
+        </Show>
+        <Show when={props.onChange && sourceCalls().length > 0 && !hasEnvelopeStage() && !drum()}>
           <button class="self-start rounded border border-(--color-border) px-2 py-1 text-[10px] text-(--color-text-dim) hover:bg-(--color-panel-hi)" onClick={() => props.onChange?.(withDefaultEnvelope(props.expression))}>
             Add envelope
           </button>
         </Show>
-        <Show when={props.onChange && sourceCalls().length > 0 && !hasFilterStage()}>
+        <Show when={props.onChange && sourceCalls().length > 0 && !hasFilterStage() && !drum()}>
           <button class="self-start rounded border border-(--color-border) px-2 py-1 text-[10px] text-(--color-text-dim) hover:bg-(--color-panel-hi)" onClick={() => props.onChange?.(withDefaultFilter(props.expression))}>
             Add filter
           </button>
