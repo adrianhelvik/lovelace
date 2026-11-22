@@ -1,19 +1,8 @@
+import { failureReason } from "./failureReason";
 import { showToast } from "./toasts";
 
 export function fileName(path: string): string {
   return path.slice(path.lastIndexOf("/") + 1);
-}
-
-/** A second sentence for the file system failures a user can fix, or "". */
-function fileProblem(raw: string): string {
-  if (/permission denied|read-only file system/i.test(raw)) return " You don't have permission to write there.";
-  if (/no such file or directory/i.test(raw)) return " Its folder no longer exists.";
-  if (/no space left/i.test(raw)) return " The disk is full.";
-  return "";
-}
-
-function rawText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 /** Run one project save. A failure logs the raw error, shows an error toast and
@@ -28,7 +17,7 @@ export async function saveOrReport(
   } catch (error) {
     console.error("save failed", error);
     const what = target ? fileName(target) : "the project";
-    showToast(`Couldn't save ${what}.${fileProblem(rawText(error))}`, "error");
+    showToast(`Couldn't save ${what}.${failureReason(error)}`, "error");
     return null;
   }
 }
@@ -37,7 +26,7 @@ export async function saveOrReport(
  *  "Couldn't export …", for example "the audio file". */
 export function reportExportFailure(what: string, error: unknown): void {
   console.error(`export of ${what} failed`, error);
-  showToast(`Couldn't export ${what}.${fileProblem(rawText(error))}`, "error");
+  showToast(`Couldn't export ${what}.${failureReason(error)}`, "error");
 }
 
 export interface StatusTicket {

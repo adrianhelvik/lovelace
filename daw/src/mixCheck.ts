@@ -5,6 +5,7 @@
 // `null`. Only the fields the panel reads are typed. The functions here are
 // pure, so `components/MixCheckPanel.tsx` only lays them out.
 
+import { failureReason } from "./failureReason";
 import { formatDecimal, formatDbtp, formatHz, formatLufs, formatMs } from "./units";
 
 // --- Report types ------------------------------------------------------------
@@ -407,8 +408,9 @@ export function findingTracks(finding: Finding, tracks: readonly TrackRef[]): Fi
 export type CheckState =
   | { kind: "idle" }
   | { kind: "running" }
-  /** `reference` is true when the reference file could not be read. */
-  | { kind: "failed"; reference: boolean }
+  /** `reference` is true when the reference file could not be read.
+   *  `reason` says why and what to do, from the backend's error. */
+  | { kind: "failed"; reference: boolean; reason?: string }
   | { kind: "done"; checkedAt: number };
 
 export interface StatusInput {
@@ -425,7 +427,7 @@ export function statusLine(input: StatusInput): string {
   const { state } = input;
   if (state.kind === "idle") return "Not checked yet. A check renders the whole song, which takes a few seconds.";
   if (state.kind === "running") return "Checking…";
-  if (state.kind === "failed") return state.reference ? "Couldn't read the reference file." : "Couldn't check the song.";
+  if (state.kind === "failed") return `${state.reference ? "Couldn't read the reference file." : "Couldn't check the song."}${state.reason ?? ""}`;
   if (input.songChanged) return "The song changed since this check.";
   if (input.settingsChanged) return "The profile or the reference changed since this check.";
   const minutes = Math.floor((input.now - state.checkedAt) / 60_000);
@@ -437,7 +439,8 @@ export function statusLine(input: StatusInput): string {
 /** The failed check's state, from the backend's error. */
 export function failedCheck(error: unknown): CheckState {
   const text = error instanceof Error ? error.message : String(error);
-  return { kind: "failed", reference: text.startsWith("Could not read the reference") };
+  const reference = text.startsWith("Could not read the reference");
+  return { kind: "failed", reference, reason: reference ? undefined : failureReason(error) };
 }
 
 /** A fixed text form of a session, to tell whether the song changed since a

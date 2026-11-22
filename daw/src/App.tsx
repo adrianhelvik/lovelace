@@ -2,6 +2,7 @@ import { newTrackName, soundName } from "./trackNames";
 import { formatBars, formatDb, formatSemitones } from "./units";
 import { songRegionDropAtPoint, songRegionSize } from "./components/songRegionGeometry";
 import { describeEdit } from "./describeEdit";
+import { failureReason } from "./failureReason";
 import { trackEffectCount } from "./effectCount";
 import { addLoosePhrase, removePlacement, setPlacementMuted, transferPlacement, type PlacementSource, type PlacementTarget } from "./canvasPlacements";
 import { occurrencePreview } from "./occurrencePreview";
@@ -1091,7 +1092,7 @@ export default function App() {
     } catch (e) {
       take.discard();
       if (waitingTake === take) waitingTake = null;
-      showToast(`Couldn't start recording: ${String(e)}`, "error", 6000);
+      showToast(`Couldn't start recording.${failureReason(e)}`, "error", 6000);
       return;
     }
     progress.opened = true;
@@ -1903,7 +1904,7 @@ export default function App() {
       await restoreLoopFromSession(session()!);
     } catch (error) {
       // Leave the blank project and let the user pick another.
-      if (requestedPath != null) showToast(`Couldn't open ${requestedPath}: ${String(error)}`, "error", 6000);
+      if (requestedPath != null) showToast(`Couldn't open ${requestedPath}.${failureReason(error)}`, "error", 6000);
     }
   }
 
@@ -2028,7 +2029,7 @@ export default function App() {
         4500,
       );
     } catch (error) {
-      showToast(`Couldn't recover work: ${String(error)}`, "error", 6000);
+      showToast(`Couldn't recover your work.${failureReason(error)}`, "error", 6000);
     } finally {
       setRecoveryBusy(false);
     }
@@ -3154,7 +3155,7 @@ export default function App() {
 
   async function handleOpen() {
     const result = await openProject().catch((e) => {
-      showToast(`Couldn't open file: ${String(e)}`, "error", 6000);
+      showToast(`Couldn't open the file.${failureReason(e)}`, "error", 6000);
       return null;
     });
     if (!result) return;
@@ -3212,7 +3213,7 @@ export default function App() {
       const next = await pushRecent(result.path);
       if (next) setRecents(next);
     } catch (e) {
-      showToast(`Couldn't open ${path}: ${String(e)}`, "error", 6000);
+      showToast(`Couldn't open ${path}.${failureReason(e)}`, "error", 6000);
     }
   }
 

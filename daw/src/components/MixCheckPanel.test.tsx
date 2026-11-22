@@ -91,12 +91,12 @@ describe("MixCheckPanel", () => {
     expect((checkButton() as HTMLButtonElement).disabled).toBe(false);
   });
 
-  it("shows a failed check as one sentence", async () => {
+  it("shows a failed check with the reason it received", async () => {
     answer = async () => { throw new Error("render failed: no tracks"); };
     vi.spyOn(console, "error").mockImplementation(() => {});
     setup();
     fireEvent.click(checkButton());
-    await waitFor(() => expect(status().textContent).toBe("Couldn't check the song."));
+    await waitFor(() => expect(status().textContent).toBe('Couldn\'t check the song. The error says: "render failed: no tracks". Try again.'));
   });
 
   it("shows the four headline numbers, each with its state", async () => {

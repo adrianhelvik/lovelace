@@ -11,7 +11,7 @@ const KIND_CLASS: Record<Toast["kind"], string> = {
 export default function ToastHost() {
   return (
     <div
-      class="fixed top-3 right-3 z-[120] flex flex-col gap-1.5 pointer-events-none"
+      class="fixed bottom-14 left-1/2 z-[120] flex -translate-x-1/2 flex-col items-center gap-1.5 pointer-events-none"
       aria-live="polite"
       role="status"
     >

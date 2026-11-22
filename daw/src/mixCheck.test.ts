@@ -162,7 +162,9 @@ describe("statusLine", () => {
   });
 
   it("says when the check failed", () => {
-    expect(statusLine({ ...base, state: failedCheck(new Error("render failed")) })).toBe("Couldn't check the song.");
+    expect(statusLine({ ...base, state: failedCheck(new Error("render failed")) })).toBe('Couldn\'t check the song. The error says: "render failed". Try again.');
+    expect(statusLine({ ...base, state: failedCheck(new TypeError("Cannot read properties of undefined (reading 'invoke')")) }))
+      .toBe("Couldn't check the song. This browser has no Lovelace engine. Open the project in the Lovelace app.");
   });
 
   it("says when the reference file could not be read", () => {

@@ -212,14 +212,15 @@ describe("preview error messages", () => {
     ["audio preview preparation found no playable region", "Bass has no audio to play."],
     ["track 4 has no audible audio region", "Bass has no audio to play."],
     ["preview command queue: full", "The audio engine is busy. Try again."],
-    ["track 4 is a group, not an instrument track", "Couldn't play Bass."],
+    ["track 4 is a group, not an instrument track", 'Couldn\'t play Bass. The error says: "track 4 is a group, not an instrument track". Try again.'],
+    ["Cannot read properties of undefined (reading 'invoke')", "Couldn't play Bass. This browser has no Lovelace engine. Open the project in the Lovelace app."],
   ])("maps %j to a plain sentence", (raw, message) => {
     expect(previewErrorMessage(raw, "Bass")).toBe(message);
   });
 
   it("falls back to a generic subject without a track name", () => {
     expect(previewErrorMessage("preview compile: oops", undefined)).toBe("Couldn't build this sound. Check its source.");
-    expect(previewErrorMessage(new Error("boom"), undefined)).toBe("Couldn't play this sound.");
+    expect(previewErrorMessage(new Error("boom"), undefined)).toBe('Couldn\'t play this sound. The error says: "boom". Try again.');
   });
 });
 
