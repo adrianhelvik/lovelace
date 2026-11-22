@@ -236,6 +236,36 @@
     },
     {
       "category": "Synth Drums",
+      "name": "Analog Kick",
+      "description": "A sine that drops in pitch, with a click — the classic drum-machine kick",
+      "expression": "kick(0.72)"
+    },
+    {
+      "category": "Synth Drums",
+      "name": "Analog Snare",
+      "description": "Two tuned partials and a burst of noise",
+      "expression": "snare(0.58)"
+    },
+    {
+      "category": "Synth Drums",
+      "name": "Clap",
+      "description": "Noise in four quick bursts, then a short tail",
+      "expression": "clap()"
+    },
+    {
+      "category": "Synth Drums",
+      "name": "Closed Hat",
+      "description": "Six metallic squares and noise, cut short",
+      "expression": "hat(0.035)"
+    },
+    {
+      "category": "Synth Drums",
+      "name": "Open Hat",
+      "description": "The closed hat left to ring",
+      "expression": "hat(0.3)"
+    },
+    {
+      "category": "Synth Drums",
       "name": "Synth Kick",
       "description": "Sine thump with a fast decay — play it low",
       "expression": "sine(@pitch) -> drive(0.3) -> amp(2.0) -> adsr(0.001, 0.3, 0.0, 0.05)"
@@ -343,5 +373,32 @@
     "square(@pitch) -> lpf(1500, 0.4) -> amp(0.6) -> adsr(0.005, 0.15, 0.5, 0.25)",
     "triangle(@pitch) -> amp(1.25) -> adsr(0.05, 0.3, 0.4, 0.4)",
     "saw(@pitch) -> lpf(2000, 0.7) -> drive(0.3) -> amp(0.88) -> adsr(0.01, 0.2, 0.5, 0.3)"
+  ],
+  "starterKit": [
+    {
+      "pitch": 36,
+      "name": "Kick",
+      "preset": "Analog Kick"
+    },
+    {
+      "pitch": 38,
+      "name": "Snare",
+      "preset": "Analog Snare"
+    },
+    {
+      "pitch": 39,
+      "name": "Clap",
+      "preset": "Clap"
+    },
+    {
+      "pitch": 42,
+      "name": "Closed hat",
+      "preset": "Closed Hat"
+    },
+    {
+      "pitch": 46,
+      "name": "Open hat",
+      "preset": "Open Hat"
+    }
   ]
 }

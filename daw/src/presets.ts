@@ -1,3 +1,4 @@
+import { printKit, type Kit } from "./kit";
 import presetLibrary from "./presets.json";
 
 /** Drag data that carries a preset's name next to its expression
@@ -16,7 +17,7 @@ export interface InstrumentPreset {
  *  wavetable, physical model… — which the expression alone doesn't telegraph
  *  to non-readers of `.lace`. */
 export interface SynthesisType {
-  id: "subtractive" | "fm" | "wavetable" | "physical" | "vocal" | "noise" | "supersaw" | "sample" | "custom";
+  id: "subtractive" | "fm" | "wavetable" | "physical" | "vocal" | "noise" | "supersaw" | "sample" | "drum" | "kit" | "custom";
   /** Short badge text ("Subtractive", "FM", …). */
   label: string;
   /** One-line tooltip explaining the family. */
@@ -64,6 +65,16 @@ const SYNTHESIS_TYPES: Record<SynthesisType["id"], SynthesisType> = {
     label: "Sample",
     blurb: "Plays an audio file.",
   },
+  drum: {
+    id: "drum",
+    label: "Drum",
+    blurb: "A drum-machine voice. Each hit plays to its natural end.",
+  },
+  kit: {
+    id: "kit",
+    label: "Kit",
+    blurb: "Pads on rows. Each row plays a sound of its own, so one phrase plays a whole beat.",
+  },
   custom: {
     id: "custom",
     label: "Custom",
@@ -73,8 +84,16 @@ const SYNTHESIS_TYPES: Record<SynthesisType["id"], SynthesisType> = {
 
 /** Classify an instrument expression by its leading call. */
 export function synthesisType(expression: string): SynthesisType {
+  if (/^\s*kit\s*\{/.test(expression)) return SYNTHESIS_TYPES.kit;
   const m = /^\s*([a-z_][a-z0-9_]*)\s*\(/.exec(expression.trim());
   switch (m?.[1]) {
+    case "drum_kit":
+      return SYNTHESIS_TYPES.kit;
+    case "kick":
+    case "snare":
+    case "clap":
+    case "hat":
+      return SYNTHESIS_TYPES.drum;
     case "fm":
       return SYNTHESIS_TYPES.fm;
     case "wavetable":
@@ -112,7 +131,40 @@ export function synthesisType(expression: string): SynthesisType {
 // render every preset through the engine. Each preset sets its level with an
 // `amp(…)` stage just before its `adsr`. The levels bring one held note of
 // each preset to about the same loudness.
-export const INSTRUMENT_PRESETS: InstrumentPreset[] = presetLibrary.instruments;
+const LIBRARY_PRESETS: InstrumentPreset[] = presetLibrary.instruments;
+
+/** The kit the "Drum kit" entry makes: the library's own kick, snare, clap
+ *  and hats, each on its General MIDI row. */
+export const STARTER_KIT: Kit = {
+  pads: presetLibrary.starterKit.map(({ pitch, name, preset }) => {
+    const sound = LIBRARY_PRESETS.find((p) => p.name === preset);
+    if (!sound) throw new Error(`The starter kit uses "${preset}", which the sound library does not have.`);
+    return { pitch, name, sound: sound.expression, levelDb: 0, pan: 0 };
+  }),
+};
+
+/** The two kits the sound picker offers at the top of the drums. */
+export const KIT_PRESETS: InstrumentPreset[] = [
+  {
+    category: "Synth Drums",
+    name: "Drum kit",
+    description: "Kick, snare, clap and two hats in one sound. Click a beat into its rows.",
+    expression: printKit(STARTER_KIT),
+  },
+  {
+    category: "Synth Drums",
+    name: "GM drum kit",
+    description: "The built-in kit: eleven drums on the General MIDI rows.",
+    expression: "drum_kit()",
+  },
+];
+
+/** The library, with the kits first among the drums. */
+export const INSTRUMENT_PRESETS: InstrumentPreset[] = (() => {
+  const firstDrum = LIBRARY_PRESETS.findIndex((p) => p.category === "Synth Drums");
+  const at = firstDrum < 0 ? LIBRARY_PRESETS.length : firstDrum;
+  return [...LIBRARY_PRESETS.slice(0, at), ...KIT_PRESETS, ...LIBRARY_PRESETS.slice(at)];
+})();
 
 /** The sounds a new instrument track takes in turn. */
 export const DEFAULT_INSTRUMENTS: readonly string[] = presetLibrary.newTrackInstruments;

@@ -18,6 +18,15 @@ struct Preset {
 struct Library {
     instruments: Vec<Preset>,
     new_track_instruments: Vec<String>,
+    starter_kit: Vec<StarterPad>,
+}
+
+/// A pad of the kit the "Drum kit" entry makes, and the preset it plays.
+#[derive(Deserialize)]
+struct StarterPad {
+    pitch: u8,
+    name: String,
+    preset: String,
 }
 
 #[derive(Deserialize)]
@@ -148,13 +157,34 @@ fn every_preset_builds_and_plays_one_note_at_the_shared_level() {
             (format!("new track sound {}", i + 1), expression.as_str(), notes_for(""))
         }));
     let sounds: Vec<_> = sounds.collect();
-    for (label, result) in render_all(&sounds) {
+    let mut drum_peaks = Vec::new();
+    for ((label, expression, _), (_, result)) in sounds.iter().zip(render_all(&sounds)) {
         match result {
             Err(error) => failures.push(format!("{label}: does not build: {error}")),
-            Ok(note) => failures.extend(problems(&note, true).into_iter().map(|p| format!("{label} {p}"))),
+            Ok(note) => {
+                // A drum hit is short, so its loudness over 400 ms says little
+                // about how loud it sounds. Drum voices are levelled by peak,
+                // as the rows of the drum view are.
+                let drum = is_drum_voice(expression);
+                if drum {
+                    drum_peaks.push((label.clone(), note.peak_dbfs));
+                }
+                failures.extend(problems(&note, !drum).into_iter().map(|p| format!("{label} {p}")));
+            }
+        }
+    }
+    let loudest = drum_peaks.iter().map(|(_, p)| *p).fold(f64::NEG_INFINITY, f64::max);
+    for (label, peak) in &drum_peaks {
+        if loudest - peak > 3.0 {
+            failures.push(format!("{label} peaks {:.1} dB below the loudest drum, want within 3 dB", loudest - peak));
         }
     }
     assert!(failures.is_empty(), "{} problems:\n{}", failures.len(), failures.join("\n"));
+}
+
+/// Whether a sound is one of the language's drum voices, like `kick(0.72)`.
+fn is_drum_voice(expression: &str) -> bool {
+    ["kick(", "snare(", "clap(", "hat("].iter().any(|voice| expression.trim_start().starts_with(voice))
 }
 
 #[test]
@@ -179,6 +209,28 @@ fn every_drum_view_row_plays_a_kit_voice() {
     for (name, peak) in &peaks {
         if loudest - peak > 3.0 {
             failures.push(format!("{name} peaks {:.1} dB below the loudest row, want within 3 dB", loudest - peak));
+        }
+    }
+    assert!(failures.is_empty(), "{} problems:\n{}", failures.len(), failures.join("\n"));
+}
+
+#[test]
+fn every_pad_of_the_starter_kit_plays_its_library_drum() {
+    let library = library();
+    let pads: Vec<String> = library
+        .starter_kit
+        .iter()
+        .map(|pad| {
+            let preset = library.instruments.iter().find(|p| p.name == pad.preset).expect("the starter kit's preset is in the library");
+            format!("  {}: pad({:?}, {}),", lovelace_pitch_name(pad.pitch), pad.name, preset.expression)
+        })
+        .collect();
+    let kit = format!("kit {{\n{}\n}}", pads.join("\n"));
+    let mut failures = Vec::new();
+    for pad in &library.starter_kit {
+        match render_note(&kit, &[lovelace_pitch_name(pad.pitch).as_str()]) {
+            Err(error) => failures.push(format!("{}: does not build: {error}", pad.name)),
+            Ok(note) => failures.extend(problems(&note, false).into_iter().map(|p| format!("{} {p}", pad.name))),
         }
     }
     assert!(failures.is_empty(), "{} problems:\n{}", failures.len(), failures.join("\n"));
