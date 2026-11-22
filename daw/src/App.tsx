@@ -6737,9 +6737,17 @@ export default function App() {
     setSession((s) => (s ? { ...s, master_mix: next } : s));
   }
 
-  /** Set one bus's level in the master mix, adding its entry when it has none. */
+  /** Set one bus's level in the master mix, adding its entry when it has none.
+   *  No new undo step is started, so a fader drag stays one step, like a
+   *  track fader. */
   function handleChangeBusLevel(busName: string, gainDb: number) {
-    handleChangeMasterMix(withBusLevel(session()?.master_mix ?? [], busName, gainDb));
+    setSession((s) => (s ? { ...s, master_mix: withBusLevel(s.master_mix ?? [], busName, gainDb) } : s));
+  }
+
+  /** Rename a bus. The sends, ducks and master mix follow the new name. */
+  function handleRenameBus(busId: number, name: string) {
+    history.beginTransaction();
+    setSession((cur) => (cur ? renameBus(cur, busId, name) : cur));
   }
 
   // --- Tier 3.2 / 3.3: sends + ducks -------------------------------------
@@ -8948,6 +8956,7 @@ export default function App() {
                   masterMix={s().master_mix}
                   onOpenBusEffects={(busId) => showPanel({ kind: "bus", busId }, "effects")}
                   onChangeBusLevel={handleChangeBusLevel}
+                  onRenameBus={handleRenameBus}
                   onAddDuck={handleAddTrackDuck}
                   onChangeDuck={handleChangeDuck}
                   onRemoveDuck={handleRemoveDuck}
@@ -9212,10 +9221,7 @@ export default function App() {
         <BusesPanel
           session={session()!}
           onChangeBuses={handleChangeBuses}
-          onRenameBus={(busId, name) => {
-            history.beginTransaction();
-            setSession((cur) => (cur ? renameBus(cur, busId, name) : cur));
-          }}
+          onRenameBus={handleRenameBus}
           onChangeMasterMix={handleChangeMasterMix}
           onEditBusFx={(busId) => showPanel({ kind: "bus", busId }, "effects")}
           onChangeTrackSends={handleChangeTrackSends}

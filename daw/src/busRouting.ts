@@ -5,7 +5,7 @@
 import { effectLabel } from "./effects";
 import type { Bus, Duck, EffectSpec, MasterMixEntry, Session, Track } from "./types";
 import { duckEndLabel } from "./trackDucks";
-import { formatDb } from "./units";
+import { formatDb, gainToDb } from "./units";
 
 /** The buses that a track's sound passes through, in bus order. */
 export function busesFedBy(track: Track, buses: readonly Bus[]): Bus[] {
@@ -36,6 +36,24 @@ export function activeEffectCount(effects: readonly EffectSpec[] | undefined): n
 /** The bus level in the master mix. A bus that has no entry plays at 0 dB. */
 export function busLevelDb(bus: Bus, masterMix: readonly MasterMixEntry[] | undefined): number {
   return masterMix?.find((entry) => entry.bus === bus.name)?.gain_db ?? 0;
+}
+
+/** The quietest bus level the fader writes, in dB. The song text needs a
+ *  number, so a fader at the bottom writes this level and not minus infinity. */
+export const BUS_FLOOR_DB = -96;
+
+/** A bus level in dB as the linear gain a fader shows. The floor is silence. */
+export function busFaderGain(levelDb: number): number {
+  return levelDb <= BUS_FLOOR_DB ? 0 : 10 ** (levelDb / 20);
+}
+
+/** A fader position as a bus level in dB, rounded to 0.1 dB so the song text
+ *  stays short. A fader at the bottom gives the floor. */
+export function busLevelFromFaderGain(gain: number): number {
+  const db = gainToDb(gain);
+  if (db <= BUS_FLOOR_DB) return BUS_FLOOR_DB;
+  const rounded = Math.round(db * 10) / 10;
+  return rounded === 0 ? 0 : rounded;
 }
 
 /** "Low-pass filter, Chorus (off), Reverb". */
@@ -84,20 +102,43 @@ export function withBusEffects(session: Session, busId: number, effects: EffectS
   };
 }
 
-/** A new, empty bus for `buses`: the next free id and a `bus_<id>` name. */
+/** A new, empty bus for `buses`: the next free id and a name such as
+ *  "Bus3". The number is the id, or the next one no other bus is called. */
 export function newBus(buses: readonly Bus[]): Bus {
   const id = buses.reduce((max, bus) => Math.max(max, bus.id), 0) + 1;
-  let name = `bus_${id}`;
-  while (buses.some((bus) => bus.name === name)) name += "_";
-  return { id, name, inputs: [], effects: [], modified: true };
+  let number = id;
+  while (buses.some((bus) => bus.name === `Bus${number}`)) number += 1;
+  return { id, name: `Bus${number}`, inputs: [], effects: [], modified: true };
+}
+
+/** Words the `.lace` language keeps for itself. */
+const LACE_KEYWORDS = new Set([
+  "fn", "let", "var", "const", "ctx", "type", "match", "if", "else", "for", "while", "in",
+  "return", "break", "continue", "import", "export", "from", "as", "synth", "instrument",
+  "effect", "track", "pattern", "drums", "section", "song", "piece", "layer", "bus", "master",
+  "node", "mod", "audio", "sample", "duck", "true", "false", "none", "and", "or", "not",
+  "with", "at", "plays", "over", "out",
+]);
+
+/** The bus name for what the user typed, or null when no name fits. The song
+ *  text writes a bus name as one bare word, so spaces become underscores and
+ *  other signs are dropped. A name cannot start with a digit, be a word of the
+ *  language, look like a note ("A4") or look like a track ("t_3"). */
+export function busNameFromText(text: string): string | null {
+  const name = text.replace(/[^\p{L}\p{N}_\s]/gu, "").trim().replace(/\s+/g, "_");
+  if (!name || !/^[\p{L}_]/u.test(name)) return null;
+  if (LACE_KEYWORDS.has(name)) return null;
+  if (/^[A-G][#b]?(-1|\d)$/.test(name)) return null;
+  if (/^t_\d+$/.test(name)) return null;
+  return name;
 }
 
 /** The session with bus `busId` called `name`. The master mix, the sends and
  *  the ducks that use the old name follow it, so no reference is left
- *  pointing at nothing. Returns the session unchanged when the name is empty
- *  or another bus has it. */
+ *  pointing at nothing. The name goes through `busNameFromText`. Returns the
+ *  session unchanged when no name fits or another bus has it. */
 export function renameBus(session: Session, busId: number, name: string): Session {
-  const next = name.trim();
+  const next = busNameFromText(name);
   const buses = session.buses ?? [];
   const bus = buses.find((b) => b.id === busId);
   if (!bus || !next || next === bus.name || buses.some((b) => b.name === next)) return session;
