@@ -25,6 +25,9 @@ export function EffectControls(props: {
   /** The song's tempo, for a delay's note lengths. */
   bpm?: number;
   beatsPerBar?: number;
+  /** True when the effect does not play, such as when its whole list is
+   *  bypassed. An effect switched off never plays. */
+  off?: boolean;
 }): JSX.Element {
   const def = () => effectDef(props.effect.kind);
   const name = () => effectLabel(props.effect.kind);
@@ -32,7 +35,8 @@ export function EffectControls(props: {
     <div class="flex flex-col gap-1.5" data-effect-controls={props.effect.kind}>
       <Show when={def()?.description}><p class="text-[11px] leading-snug text-(--color-text-dim)">{def()!.description}</p></Show>
       {props.note}
-      <EffectPicture effect={props.effect} onParam={props.onParam} meter={props.meter} bpm={props.bpm} beatsPerBar={props.beatsPerBar} />
+      <EffectPicture effect={props.effect} onParam={props.onParam} meter={props.meter} bpm={props.bpm} beatsPerBar={props.beatsPerBar}
+        off={props.off || props.effect.enabled === false} />
       <Index each={props.effect.params}>
         {(value, param) => {
           const spec = () => def()?.params[param];

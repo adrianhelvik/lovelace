@@ -108,6 +108,17 @@ describe("the Track panel of a track", () => {
     expect(screen.getByRole("slider", { name: "threshold slider" })).toBeTruthy();
   });
 
+  it("dims the picture of an effect that is off, and of a bypassed list", async () => {
+    const { session } = mount(song());
+    await fireEvent.click(lineOf("Low-pass filter"));
+    const picture = () => rowOf("Low-pass filter").querySelector("[data-picture-frame]")!;
+    expect(picture().getAttribute("data-off")).toBeNull();
+    await fireEvent.click(within(rowOf("Low-pass filter")).getByRole("button", { name: "Turn Low-pass filter off" }));
+    expect(session().tracks[0]!.effects![0]!.enabled).toBe(false);
+    expect(picture().getAttribute("data-off")).toBe("true");
+    expect(within(rowOf("Low-pass filter")).getByText("Off. This effect does not play.")).toBeTruthy();
+  });
+
   it("switches an effect off from its row", async () => {
     const { session } = mount(song());
     await fireEvent.click(within(rowOf("Low-pass filter")).getByRole("button", { name: "Turn Low-pass filter off" }));

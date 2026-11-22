@@ -553,6 +553,7 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
               onReset={() => apply(planReset(ctx(), placeOf(row())))}
               onRemove={() => removeRow(row())}
               meter={row().group === "own" ? meterOf(props.gainReduction, props.subject, row().index) : undefined}
+              off={!row().on || view().bypassed}
               bpm={props.session.bpm} beatsPerBar={props.session.time_signature?.[0]} />
           </div>
         </Show>
