@@ -655,6 +655,42 @@ fn the_clipper_meter_reads_how_far_it_shaved_the_peaks() {
     assert!((shaved - 3.0).abs() < 0.3, "the peaks came down by {shaved:.2} dB");
 }
 
+/// One hit of the engine's `kick` synth, mono, at its own level.
+fn kick_hit() -> Vec<f32> {
+    let config = lovelace::RenderConfig { sample_rate: SR, duration_seconds: 0.5, channels: 1, rng_seed: Some(1) };
+    let source = "
+        synth k { out = kick(0.5) }
+        pattern p = { C2:4 }
+        track t { k plays p }
+        section main { t:1bars }
+        song s { structure { main } }
+        play(s)
+    ";
+    lovelace::render_to_samples(source, &config).expect("the kick renders")
+}
+
+#[test]
+fn the_clipper_meter_reads_the_largest_reduction_of_a_sample_in_the_output() {
+    // A kick's click makes the four-times curve cut deeper than what is left
+    // after the filter back to the sample rate.
+    let hit = kick_hit();
+    let gain = from_db(-13.0) / sample_peak(&hit) * from_db(4.0);
+    let x: Vec<f32> = hit.iter().map(|v| v * gain as f32).collect();
+    let mut clipper = SoftClipper::new(-13.0, 0.3);
+    let out = run_both(&mut clipper, &x);
+    let latency = SoftClipper::LATENCY;
+    let knee = from_db(-13.0) * 0.7;
+    let largest = x
+        .iter()
+        .zip(&out[latency..])
+        .filter(|(i, _)| (**i as f64).abs() > knee)
+        .map(|(i, o)| db((*i as f64).abs() / (*o as f64).abs().max(1e-9)))
+        .fold(0.0f64, f64::max);
+    let held = clipper.gain_reduction_meters()[0].read().held_peak_db as f64;
+    assert!(largest > 3.0, "the kick is clipped hard: {largest:.2} dB");
+    assert!((held - largest).abs() < 0.2, "the meter holds {held:.2} dB, the output came down by up to {largest:.2} dB");
+}
+
 // ── 6. Steep filters ────────────────────────────────────────────────────────
 
 /// The digital Butterworth magnitude at `f` for `order` poles, by the
