@@ -1,3 +1,4 @@
+import { createSignal } from "solid-js";
 import { printKit, type Kit } from "./kit";
 import presetLibrary from "./presets.json";
 
@@ -179,6 +180,8 @@ export const PRESET_CATEGORIES = Array.from(
 // browser sidebar.
 const USER_PRESETS_KEY = "lovelace-daw:user-presets:v1";
 export const USER_CATEGORY = "User";
+/** The heading the sound picker shows above the presets a person saved. */
+export const YOUR_SOUNDS = "Your sounds";
 
 export function loadUserPresets(): InstrumentPreset[] {
   try {
@@ -211,7 +214,7 @@ export function saveUserPresets(presets: InstrumentPreset[]): void {
  *  name). Returns the updated list so callers can refresh their state. */
 export function addUserPreset(name: string, expression: string, description: string): InstrumentPreset[] {
   const trimmed = name.trim() || "Untitled";
-  const existing = loadUserPresets();
+  const existing = userPresetList();
   const next = existing.filter((p) => p.name !== trimmed);
   next.unshift({
     category: USER_CATEGORY,
@@ -220,13 +223,27 @@ export function addUserPreset(name: string, expression: string, description: str
     expression,
   });
   saveUserPresets(next);
+  setUserPresetList(next);
   return next;
 }
 
 export function removeUserPreset(name: string): InstrumentPreset[] {
-  const next = loadUserPresets().filter((p) => p.name !== name);
+  const next = userPresetList().filter((p) => p.name !== name);
   saveUserPresets(next);
+  setUserPresetList(next);
   return next;
+}
+
+/** The presets a person saved, newest first. Every picker reads this list,
+ *  so a sound saved in one place shows in all of them at once. */
+const [userPresetList, setUserPresetList] = createSignal<InstrumentPreset[]>(typeof window === "undefined" ? [] : loadUserPresets());
+export { userPresetList };
+
+/** Save `expression` as a preset called `name`, and return the notice that
+ *  says where to find it. */
+export function saveSoundAsPreset(name: string, expression: string): string {
+  const saved = addUserPreset(name, expression, "")[0]!;
+  return `Saved \u201c${saved.name}\u201d. Find it under ${YOUR_SOUNDS} in the sound picker.`;
 }
 
 // Favourite-preset names (by preset.name). Surfaced in a pinned "Favorites"

@@ -2,7 +2,7 @@ import { For, Show, createMemo, createSignal, onCleanup, type JSX } from "solid-
 import { Portal } from "solid-js/web";
 import { rankSearch } from "../soundSearch";
 import { closeOnEscape } from "../escapeDismiss";
-import { INSTRUMENT_PRESETS, PRESET_CATEGORIES, PRESET_NAME_MIME, synthesisType, type InstrumentPreset } from "../presets";
+import { INSTRUMENT_PRESETS, PRESET_CATEGORIES, PRESET_NAME_MIME, YOUR_SOUNDS, synthesisType, userPresetList, type InstrumentPreset } from "../presets";
 import { firstOscFn, waveformPath } from "../synthShape";
 import SynthShape from "./SynthShape";
 import UiIcon from "./UiIcon";
@@ -159,10 +159,12 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
   // Plugin instruments surface as presets under a "Plugins" category alongside
   // the built-ins. Plugins are listed first so freshly-installed packages are
   // easy to find.
-  const allPresets = createMemo(() => [...pluginInstrumentPresets(), ...INSTRUMENT_PRESETS]);
+  const yourSounds = createMemo(() => userPresetList().map((preset) => ({ ...preset, category: YOUR_SOUNDS })));
+  const allPresets = createMemo(() => [...yourSounds(), ...pluginInstrumentPresets(), ...INSTRUMENT_PRESETS]);
   const allCategories = createMemo(() => {
     const cats = [...PRESET_CATEGORIES];
     if (pluginInstrumentPresets().length > 0) cats.unshift("Plugins");
+    if (yourSounds().length > 0) cats.unshift(YOUR_SOUNDS);
     return cats;
   });
 
@@ -333,7 +335,7 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
             </section>
           </Show>
           <Show when={props.embedded !== "browser" && !creating()}>
-          <SynthShape expression={expression()} onChange={tweak} />
+          <SynthShape expression={expression()} onChange={tweak} wide={props.embedded === "controls"} />
           <Show when={knobDevice()}>
             {(device) => {
               const controls = createMemo(() => paramControls(device()));

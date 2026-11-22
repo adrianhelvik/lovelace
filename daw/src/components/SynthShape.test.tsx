@@ -49,3 +49,45 @@ it("changes only the cutoff on a mostly sideways drag of the filter picture", ()
   expect(Number(cutoff)).toBeGreaterThan(700);
   expect(Number(res)).toBe(0.45);
 });
+
+it("shows the envelope as fields to type into, in milliseconds", async () => {
+  const change = vi.fn();
+  render(() => <SynthShape expression="saw(@pitch) -> adsr(0.01, 0.2, 0.7, 0.3)" onChange={change} />);
+  expect((screen.getByRole("spinbutton", { name: "attack value" }) as HTMLInputElement).value).toBe("10");
+  expect((screen.getByRole("spinbutton", { name: "decay value" }) as HTMLInputElement).value).toBe("200");
+  expect((screen.getByRole("spinbutton", { name: "sustain value" }) as HTMLInputElement).value).toBe("0.7");
+  expect((screen.getByRole("spinbutton", { name: "release value" }) as HTMLInputElement).value).toBe("300");
+  const attack = screen.getByRole("spinbutton", { name: "attack value" });
+  await fireEvent.focus(attack);
+  await fireEvent.input(attack, { target: { value: "25" } });
+  await fireEvent.keyDown(attack, { key: "Enter" });
+  expect(change).toHaveBeenLastCalledWith("saw(@pitch) -> adsr(0.025, 0.2, 0.7, 0.3)");
+});
+
+it("shows the filter's cutoff and resonance as fields to type into", async () => {
+  const change = vi.fn();
+  render(() => <SynthShape expression="saw(@pitch) -> lpf(700, 0.45)" onChange={change} />);
+  const cutoff = screen.getByRole("spinbutton", { name: "cutoff value" });
+  expect((cutoff as HTMLInputElement).value).toBe("700");
+  await fireEvent.focus(cutoff);
+  await fireEvent.input(cutoff, { target: { value: "2000" } });
+  await fireEvent.keyDown(cutoff, { key: "Enter" });
+  expect(change).toHaveBeenLastCalledWith("saw(@pitch) -> lpf(2000, 0.45)");
+  await fireEvent.input(screen.getByRole("slider", { name: "resonance slider" }), { target: { value: "0.6" } });
+  expect(change).toHaveBeenLastCalledWith("saw(@pitch) -> lpf(700, 0.6)");
+});
+
+it("labels an envelope handle while the pointer is over it", async () => {
+  render(() => <SynthShape expression="saw(@pitch) -> adsr(0.01, 0.2, 0.7, 0.3)" onChange={() => {}} />);
+  const handle = document.querySelector("[data-envelope-handle=a]")!;
+  await fireEvent.pointerEnter(handle);
+  expect(screen.getByText("Attack 10 ms")).toBeTruthy();
+  await fireEvent.pointerLeave(handle);
+  expect(screen.queryByText("Attack 10 ms")).toBeNull();
+});
+
+it("draws larger pictures when it has the room", () => {
+  render(() => <SynthShape expression="saw(@pitch) -> adsr(0.01, 0.2, 0.7, 0.3) -> lpf(700, 0.45)" onChange={() => {}} wide />);
+  const envelope = screen.getByRole("img", { name: /amplitude envelope/ });
+  expect(Number(envelope.getAttribute("viewBox")!.split(" ")[2])).toBeGreaterThanOrEqual(260);
+});

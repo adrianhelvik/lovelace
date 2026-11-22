@@ -119,6 +119,13 @@ describe("the Track panel of a track", () => {
     expect(within(rowOf("Low-pass filter")).getByText("Off. This effect does not play.")).toBeTruthy();
   });
 
+  it("saves the sound as a preset from a button in the Sound part", async () => {
+    const save = vi.fn();
+    mount(song(), { kind: "track", trackId: 1 }, { onSaveSoundPreset: save });
+    await fireEvent.click(screen.getByRole("button", { name: "Save as preset" }));
+    expect(save).toHaveBeenCalledWith(SOURCE, "Lead");
+  });
+
   it("switches an effect off from its row", async () => {
     const { session } = mount(song());
     await fireEvent.click(within(rowOf("Low-pass filter")).getByRole("button", { name: "Turn Low-pass filter off" }));

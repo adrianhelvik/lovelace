@@ -435,7 +435,6 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
       props.onMakePrivateCopy && menuItem("Make a private copy", () => props.onMakePrivateCopy!(),
         (sound.usageCount ?? 0) > 1 ? undefined : { disabled: true, hint: shared() ? "Only here" : "Private" }),
       props.onChooseSound && menuItem("Choose sound…", () => props.onChooseSound!()),
-      props.onSaveSoundPreset && menuItem("Save as preset…", () => props.onSaveSoundPreset!(sound.expression, sound.name)),
       menuSeparator,
       ...(props.onPickSound && (props.sounds?.length ?? 0) > 1
         ? [...props.sounds!.filter((other) => other.expression != null && other.expression !== sound.expression)
@@ -505,6 +504,13 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
                 <KitPads kit={kit()} onAudition={props.onAuditionPreset} auditionSource={props.presetAuditionSource}
                   onChange={(next, discrete) => props.onSoundChange(replaceSoundExpressionSource(sound().expression, next), discrete)} />
               )}
+            </Show>
+            <Show when={props.onSaveSoundPreset}>
+              <button class="chip-button hover:chip-button-hover flex items-center justify-center gap-1 self-start text-[11px]"
+                title="Keep this sound to use again. It shows under Your sounds in the sound picker."
+                onClick={() => props.onSaveSoundPreset!(sound().expression, sound().name)}>
+                <UiIcon name="save" size={12} /> Save as preset
+              </button>
             </Show>
             <Show when={coding()}>
               <div class="flex flex-col gap-2 rounded-lg border border-(--color-border) bg-(--color-bg)/55 p-2">

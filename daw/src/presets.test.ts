@@ -45,3 +45,14 @@ describe("synthesisType", () => {
     }
   });
 });
+
+describe("saving a sound as a preset", async () => {
+  const { saveSoundAsPreset, userPresetList, removeUserPreset } = await import("./presets");
+  it("keeps the sound, lists it at once, and says where to find it", () => {
+    const notice = saveSoundAsPreset("  Glass Keys ", "sine(@pitch)");
+    expect(notice).toBe("Saved “Glass Keys”. Find it under Your sounds in the sound picker.");
+    expect(userPresetList().map((p) => p.name)).toContain("Glass Keys");
+    removeUserPreset("Glass Keys");
+    expect(userPresetList().map((p) => p.name)).not.toContain("Glass Keys");
+  });
+});

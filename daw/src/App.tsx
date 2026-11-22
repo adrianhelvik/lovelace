@@ -47,7 +47,7 @@ import { copyClips, hasClips, pasteClips } from "./clipboard";
 import { DEFAULT_SNAP_BARS, MIN_CLIP_BARS, snapToGrid } from "./snap";
 import { addUserEffectChain, effectDef, loadUserEffectChains, removeUserEffectChain } from "./effects";
 import type { UserEffectChain } from "./effects";
-import { addUserPreset, DEFAULT_INSTRUMENTS, INSTRUMENT_PRESETS, loadFavorites, loadUserPresets, removeUserPreset, toggleFavorite } from "./presets";
+import { DEFAULT_INSTRUMENTS, INSTRUMENT_PRESETS, loadFavorites, loadUserPresets, removeUserPreset, saveSoundAsPreset, toggleFavorite, userPresetList } from "./presets";
 import { addUserPattern, loadUserPatterns, patternNameTaken, removeUserPattern, renameUserPattern } from "./patterns";
 import { loadPlugins } from "./plugins";
 import type { UserPattern } from "./patterns";
@@ -5389,7 +5389,8 @@ export default function App() {
       validate: (value) => value.trim() ? null : "Enter a preset name.", submitLabel: "Save" });
     if (workspace.activeSongId() !== songId || session()?.tracks.find((track) => track.id === trackId)?.instrument !== t.instrument) return;
     if (name == null || name.trim() === "") return;
-    setUserPresets(addUserPreset(name, t.instrument, ""));
+    showToast(saveSoundAsPreset(name, t.instrument), "success");
+    setUserPresets(userPresetList());
   }
 
   function handleRemoveUserPreset(name: string) {
@@ -6609,7 +6610,8 @@ export default function App() {
     const name = await enterText({ title: "Save sound as preset", label: "Preset name", value: defaultName.trim() || "My preset",
       validate: (value) => value.trim() ? null : "Enter a preset name.", submitLabel: "Save" });
     if (workspace.activeSongId() !== songId || name == null || name.trim() === "") return;
-    setUserPresets(addUserPreset(name, expression, ""));
+    showToast(saveSoundAsPreset(name, expression), "success");
+    setUserPresets(userPresetList());
   }
 
   async function saveEffectChain(effects: EffectSpec[], defaultName: string) {
