@@ -3791,20 +3791,27 @@ impl VM {
         });
 
         // Effects
-        // delay(time, feedback, mix). A plain number is seconds. A duration
-        // such as `0.75beats` is read at the song's tempo.
+        // delay(time, feedback, mix). A plain number is seconds. A time in
+        // beats or bars, such as `0.75beats`, follows the tempo at the
+        // playhead. Other durations are read at the declaration's tempo.
         self.define_native_variadic("delay", 1, 3, |vm, args| {
             use crate::stdlib::Delay;
-            let time = match &args[0] {
-                duration @ Value::Duration(_) => {
-                    let (tempo, time_sig, sample_rate) = vm.envelope_timing_context();
-                    duration.duration_to_seconds(tempo, time_sig, sample_rate).unwrap_or(0.3)
-                }
-                value => value.as_float().unwrap_or(0.3),
-            };
             let feedback = args[1].as_float().unwrap_or(0.4);
             let mix = args[2].as_float().unwrap_or(0.5);
-            let processor = Box::new(Delay::new(time, feedback, mix));
+            let (tempo, time_sig, sample_rate) = vm.envelope_timing_context();
+            let delay = match &args[0] {
+                Value::Duration(DurationRepr::Beats(beats)) => Delay::in_beats(*beats, tempo, feedback, mix),
+                Value::Duration(DurationRepr::Bars(bars)) => {
+                    let beats_per_bar = time_sig.0 as f64 * 4.0 / time_sig.1.max(1) as f64;
+                    Delay::in_beats(bars * beats_per_bar, tempo, feedback, mix)
+                }
+                duration @ Value::Duration(_) => {
+                    let seconds = duration.duration_to_seconds(tempo, time_sig, sample_rate).unwrap_or(0.3);
+                    Delay::new(seconds, feedback, mix)
+                }
+                value => Delay::new(value.as_float().unwrap_or(0.3), feedback, mix),
+            };
+            let processor = Box::new(delay);
             let processor = vm.with_timeline_envelopes(processor, args, &[
                 ("time", &["time", "delay"]),
                 ("feedback", &["feedback", "fb"]),
@@ -5114,6 +5121,7 @@ impl VM {
         // through the section tempo map so a clip after a tempo change lands at
         // the right wall-clock sample (sprint 568). With no tempo map the
         // timeline is linear at the song tempo, reproducing the old behaviour.
+        audio.set_tempo_map(&timeline);
         let oneshot_end = audio.prepare_scheduled_oneshots_mapped(&timeline, song.tempo);
         let last_event = audio.scheduler.last_event_time().max(oneshot_end);
         let release_tail = (audio.config.sample_rate as f64 * 0.4) as u64;
