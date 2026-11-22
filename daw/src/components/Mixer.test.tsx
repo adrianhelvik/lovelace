@@ -185,6 +185,29 @@ describe("Mixer right-click on a fader or pan slider", () => {
   });
 });
 
+describe("Mixer volume and pan curves", () => {
+  const fading: Track = { id: 7, name: "Pad", instrument: "saw", clips: [], volume: 0.82,
+    automation: { volume: [{ beat: 0, value: 0.55 }, { beat: 16, value: 0.82 }] } };
+
+  it("says a curve sets the volume and opens that curve when the fader is clicked", () => {
+    const { handler } = setup({ tracks: [fading] });
+    const strip = screen.getByRole("slider", { name: "Pad volume" }).closest("[data-mixer-strip]") as HTMLElement;
+    expect(strip.textContent).toContain("curve");
+    fireEvent.pointerDown(screen.getByRole("slider", { name: "Pad volume" }), { button: 0, pointerId: 1 });
+    expect(handler("onOpenTrackCurve")).toHaveBeenCalledWith(7, "volume");
+    expect(handler("onChangeVolume")).not.toHaveBeenCalled();
+  });
+
+  it("opens a curve from the curve button and from the right-click menu", () => {
+    const { handler } = setup();
+    fireEvent.click(screen.getByRole("button", { name: "Automate Bass pan" }));
+    expect(handler("onOpenTrackCurve")).toHaveBeenLastCalledWith(7, "pan");
+    fireEvent.contextMenu(screen.getByRole("slider", { name: "Bass volume" }));
+    menuRow("Automate volume")!.onSelect();
+    expect(handler("onOpenTrackCurve")).toHaveBeenLastCalledWith(7, "volume");
+  });
+});
+
 describe("Mixer strip names", () => {
   it("names the pan sliders after their strip", () => {
     setup();

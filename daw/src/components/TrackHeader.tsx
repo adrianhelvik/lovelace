@@ -35,6 +35,7 @@ import { buildFxChipMenu } from "../fxChipMenu";
 import { MeterBarV } from "./Meter";
 import UiIcon from "./UiIcon";
 import TrackMixPad from "./TrackMixPad";
+import { curveRangeText } from "../mixControlMenu";
 import BusRouteChip from "./BusRouteChip";
 import TrackDuckChip from "./TrackDuckChip";
 import { busesFedBy } from "../busRouting";
@@ -1021,6 +1022,8 @@ export default function TrackHeader(props: Props): JSX.Element {
         <Show when={!collapsed() && liveHeight() >= 64}>
           <TrackMixPad trackName={props.track.name} volume={volume()} pan={pan()}
             volumeAutomated={volAutomated()} panAutomated={panAutomated()}
+            volumeCurveText={curveRangeText("volume", props.track.automation?.volume)}
+            panCurveText={curveRangeText("pan", props.track.automation?.pan)}
             onBeginEdit={props.onBeginEdit} onChangeVolume={props.onChangeVolume} onChangePan={props.onChangePan}
             automationView={props.automationView}
             onAutomate={(parameter) => props.onSetAutomationView(props.automationView === parameter ? undefined : parameter)} />

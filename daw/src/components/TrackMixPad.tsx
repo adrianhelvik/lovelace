@@ -1,5 +1,8 @@
-import { onCleanup, type JSX } from "solid-js";
+import { Show, onCleanup, type JSX } from "solid-js";
 import { formatGainDb, formatPan } from "../units";
+import { menuSeparator, openContextMenu } from "../contextMenu";
+import { mixControlMenu } from "../mixControlMenu";
+import UiIcon from "./UiIcon";
 
 interface Props {
   trackName: string;
@@ -7,6 +10,10 @@ interface Props {
   pan: number;
   volumeAutomated: boolean;
   panAutomated: boolean;
+  /** The range a volume curve covers, such as "−5.2 to −1.7 dB". */
+  volumeCurveText?: string | null;
+  /** The range a pan curve covers, such as "L20 to R40". */
+  panCurveText?: string | null;
   /** The automation lane open on the track, if any. Its readout shows pressed. */
   automationView?: string;
   onBeginEdit?: () => void;
@@ -84,8 +91,41 @@ export default function TrackMixPad(props: Props): JSX.Element {
 
   onCleanup(() => stopDrag?.());
 
+  /** Right-click: reset, type, or open the curve of the volume and the pan. */
+  function openMenu(event: MouseEvent) {
+    const change = (apply: (value: number) => void) => (value: number) => { props.onBeginEdit?.(); apply(value); };
+    openContextMenu(event, [
+      ...mixControlMenu({ kind: "volume", owner: props.trackName, value: props.volume, max: 1.5, automated: props.volumeAutomated,
+        named: true, onChange: change(props.onChangeVolume), onAutomate: props.onAutomate ? () => props.onAutomate!("volume") : undefined }),
+      menuSeparator,
+      ...mixControlMenu({ kind: "pan", owner: props.trackName, value: props.pan, automated: props.panAutomated,
+        named: true, onChange: change(props.onChangePan), onAutomate: props.onAutomate ? () => props.onAutomate!("pan") : undefined }),
+    ]);
+  }
+
+  /** A readout that shows the value, or says that a curve sets it. A click
+   *  shows or hides the curve on the track. */
+  function Readout(p: { parameter: "volume" | "pan"; automated: boolean; text: string; curveText?: string | null }) {
+    const open = () => props.automationView === p.parameter;
+    return (
+      <button class="flex h-3 cursor-pointer items-center justify-end gap-0.5 truncate text-right hover:text-(--color-text)"
+        classList={{ "text-(--color-accent)": p.automated }}
+        aria-label={`Draw ${p.parameter} automation for ${props.trackName}`} aria-pressed={open()}
+        title={p.automated
+          ? `A curve sets the ${p.parameter}${p.curveText ? `, ${p.curveText}` : ""}. Click to ${open() ? "hide" : "show"} it.`
+          : `${open() ? "Hide" : "Show"} the ${p.parameter} curve · ${p.text}`}
+        onClick={(event) => { event.stopPropagation(); props.onAutomate?.(p.parameter); }}>
+        <UiIcon name="automation" size={9} class={p.automated || open() ? "" : "opacity-50"} />
+        <Show when={p.automated} fallback={<span class="truncate underline decoration-dotted underline-offset-2">{p.text}</span>}>
+          <span class="truncate">curve</span>
+        </Show>
+      </button>
+    );
+  }
+
   return (
-    <div class="flex h-6 min-w-0 flex-1 items-center gap-1" role="group" aria-label={`Mix position for ${props.trackName}`}>
+    <div class="flex h-6 min-w-0 flex-1 items-center gap-1" role="group" aria-label={`Mix position for ${props.trackName}`}
+      onContextMenu={openMenu}>
       <div ref={(element) => { padRef = element; }}
         class="group/mix relative h-5 min-w-12 flex-1 touch-none select-none overflow-hidden rounded-md border border-(--color-border) bg-(--color-bg)/40 cursor-grab active:cursor-grabbing focus-within:border-(--color-accent)/60"
         classList={{ "opacity-40 cursor-default": props.volumeAutomated && props.panAutomated }}
@@ -103,15 +143,9 @@ export default function TrackMixPad(props: Props): JSX.Element {
           disabled={props.panAutomated} aria-label={`${props.trackName} pan`} aria-valuetext={panText()}
           onInput={(event) => { props.onBeginEdit?.(); props.onChangePan(Number(event.currentTarget.value)); }} onKeyDown={(event) => event.stopPropagation()} />
       </div>
-      <span class="flex w-14 shrink-0 flex-col items-stretch font-mono text-[10px] leading-3 tabular text-(--color-text-muted)">
-        <button class="h-3 cursor-pointer truncate text-right underline decoration-dotted underline-offset-2 hover:text-(--color-text)" classList={{ "text-(--color-accent)": props.volumeAutomated }}
-          aria-label={`Draw volume automation for ${props.trackName}`} aria-pressed={props.automationView === "volume"}
-          title={`${props.automationView === "volume" ? "Hide" : "Show"} volume automation · ${formatGainDb(props.volume)}`}
-          onClick={(event) => { event.stopPropagation(); props.onAutomate?.("volume"); }}>{formatGainDb(props.volume)}</button>
-        <button class="h-3 cursor-pointer truncate text-right underline decoration-dotted underline-offset-2 hover:text-(--color-text)" classList={{ "text-(--color-accent)": props.panAutomated }}
-          aria-label={`Draw pan automation for ${props.trackName}`} aria-pressed={props.automationView === "pan"}
-          title={`${props.automationView === "pan" ? "Hide" : "Show"} pan automation · ${panText()}`}
-          onClick={(event) => { event.stopPropagation(); props.onAutomate?.("pan"); }}>{panText()}</button>
+      <span class="flex w-16 shrink-0 flex-col items-stretch font-mono text-[10px] leading-3 tabular text-(--color-text-muted)">
+        <Readout parameter="volume" automated={props.volumeAutomated} text={formatGainDb(props.volume)} curveText={props.volumeCurveText} />
+        <Readout parameter="pan" automated={props.panAutomated} text={panText()} curveText={props.panCurveText} />
       </span>
     </div>
   );

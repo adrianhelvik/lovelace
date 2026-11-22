@@ -18,6 +18,9 @@ export interface MixControl {
   /** Show the control's curve, or start one. Without it the menu has no
    *  curve row. */
   onAutomate?: () => void;
+  /** Name the control in each row, for a menu that holds both volume and
+   *  pan: "Type a volume…" instead of "Type a value…". */
+  named?: boolean;
 }
 
 /** The volume a control resets to: unity gain, 0 dB. */
@@ -71,11 +74,11 @@ export function mixControlMenu(control: MixControl): MenuItem[] {
   const current = volume ? formatGainDb(control.value) : formatPan(control.value);
   const curveHint = control.automated ? "a curve sets it" : undefined;
   return [
-    menuItem(volume ? "Reset to 0 dB" : "Reset to centre", () => control.onChange(resetValue), {
+    menuItem(volume ? (control.named ? "Reset volume to 0 dB" : "Reset to 0 dB") : (control.named ? "Reset pan to centre" : "Reset to centre"), () => control.onChange(resetValue), {
       disabled: control.value === resetValue || control.automated,
       hint: curveHint,
     }),
-    menuItem("Type a value…", () => { void typeValue(control); }, {
+    menuItem(control.named ? `Type a ${name}…` : "Type a value…", () => { void typeValue(control); }, {
       disabled: control.automated,
       hint: curveHint ?? current,
     }),
@@ -83,4 +86,16 @@ export function mixControlMenu(control: MixControl): MenuItem[] {
       ? [menuItem(control.automated ? `Show ${name} curve` : `Automate ${name}`, () => control.onAutomate!())]
       : []),
   ];
+}
+
+/** How a curve's values read, for a control that a curve sets: "−5.2 to
+ *  −1.7 dB" or "L20 to R40". Null for fewer than two points. */
+export function curveRangeText(kind: "volume" | "pan", points: readonly { value: number }[] | undefined): string | null {
+  if (!points || points.length < 2) return null;
+  const values = points.map((point) => point.value);
+  const low = Math.min(...values);
+  const high = Math.max(...values);
+  if (kind === "pan") return low === high ? formatPan(low) : `${formatPan(low)} to ${formatPan(high)}`;
+  if (low === high) return formatGainDb(low);
+  return `${formatGainDb(low).replace(" dB", "")} to ${formatGainDb(high)}`;
 }

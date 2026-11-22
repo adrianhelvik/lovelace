@@ -6107,6 +6107,18 @@ export default function App() {
     setSession((s) => (s ? { ...s, master_automation_view: undefined } : s));
   }
 
+  /** Show a track's volume or pan curve on its lane in the arrangement. The
+   *  Mixer closes and the arrangement opens, so the curve is in view. Showing
+   *  a curve adds no points: a curve starts with the first point drawn. */
+  function handleOpenTrackCurve(trackId: number, param: "volume" | "pan") {
+    setShowMixer(false);
+    if (!showArrangement()) void openSong();
+    if (session()?.tracks.find((t) => t.id === trackId)?.automation_view !== param) handleSetAutomationView(trackId, param);
+    requestAnimationFrame(() => {
+      document.querySelector(`[data-track-row="${trackId}"]`)?.scrollIntoView({ block: "nearest" });
+    });
+  }
+
   /** Show / hide an automation overlay on a track's lane (cosmetic). */
   function handleSetAutomationView(trackId: number, param: string | undefined) {
     history.beginTransaction();
@@ -8868,6 +8880,7 @@ export default function App() {
                     )
                   }
                   onSetTrackAutomationView={handleSetAutomationView}
+                  onOpenTrackCurve={handleOpenTrackCurve}
                   userEffectChains={userEffectChains()}
                   onSaveMasterChainAsPreset={async () => {
                     const fx = session()?.master_effects ?? [];
@@ -9240,6 +9253,8 @@ export default function App() {
                       onRemoveDuck={handleRemoveDuck}
                       onChangeBusLevel={handleChangeBusLevel}
                       onChangeMasterVolume={handleChangeMasterVolume}
+                      onOpenTrackCurve={handleOpenTrackCurve}
+                      onAutomateMasterVolume={handleAutomateMasterVolume}
                       onUndo={() => stepHistory("undo")}
                       onRedo={() => stepHistory("redo")}
                       onClose={closeDock} />

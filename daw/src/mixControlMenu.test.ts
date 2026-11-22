@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { choiceDialog, closeChoiceDialog } from "./choiceDialog";
 import type { MenuItem } from "./contextMenu";
-import { mixControlMenu, typedValueOf, valueFromTyped } from "./mixControlMenu";
+import { curveRangeText, mixControlMenu, typedValueOf, valueFromTyped } from "./mixControlMenu";
 
 afterEach(() => closeChoiceDialog());
 
@@ -58,5 +58,19 @@ describe("typed values", () => {
     expect(valueFromTyped({ kind: "volume", max: 1.5 }, 12)).toBe(1.5);
     expect(valueFromTyped({ kind: "volume" }, -96)).toBe(0);
     expect(valueFromTyped({ kind: "pan" }, 140)).toBe(1);
+  });
+});
+
+describe("the range of a curve, in words", () => {
+  it("reads a volume fade-in from its quietest to its loudest point", () => {
+    expect(curveRangeText("volume", [{ value: 0.55 }, { value: 0.82 }])).toBe("−5.2 to −1.7 dB");
+  });
+
+  it("reads a pan sweep from left to right", () => {
+    expect(curveRangeText("pan", [{ value: 0.4 }, { value: -0.2 }])).toBe("L20 to R40");
+  });
+
+  it("has nothing to say for an empty curve", () => {
+    expect(curveRangeText("volume", [])).toBeNull();
   });
 });
