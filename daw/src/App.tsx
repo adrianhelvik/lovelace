@@ -212,6 +212,7 @@ import { appendSoundExpressionEffect, appendSoundExpressionEffects } from "./sou
 import ToastHost from "./components/ToastHost";
 import SourceWorkspace from "./components/SourceWorkspace";
 import { CLIP_COLORS } from "./components/PianoRoll";
+import { placeForNewPhrase } from "./soundTrack";
 import { dropTracks, moveTracksToGroup, type TrackDrop } from "./trackGroups";
 import { menuButtons, menuItem, menuSeparator, menuSubmenu, menuSwatches, openContextMenu } from "./contextMenu";
 import { showToast } from "./toasts";
@@ -6410,6 +6411,16 @@ export default function App() {
     return placement;
   }
 
+  /** A sound's plus button on the canvas: a new phrase goes on the track
+   *  that already plays the sound, after its last clip. A new track is made
+   *  only when no track plays it. */
+  function addPhraseForSound(instrumentId: number, songId: number) {
+    const project = workspace.project();
+    const song = project ? projectSongSession(project, songId) : undefined;
+    const place = song ? placeForNewPhrase(song, instrumentId) : undefined;
+    return dropSoundInSong({ id: instrumentId }, songId, place?.trackId, place?.startBars ?? 0);
+  }
+
   function assignExpressionToPhrase(phraseId: number, expression: string, name?: string) {
     mutateWorkspace((current) => {
       const sound = createOrReuseInstrument(current, instrumentInput(expression, name));
@@ -8378,7 +8389,7 @@ export default function App() {
                   onAuditionPlacement={(source) => { void auditionCanvasPlacement(source); }}
                   onRenameSong={(id, name) => workspace.editProject((project) => renameSong(project, id, name))}
                   onMoveSong={(id, position) => workspace.editProject((project) => moveSong(project, id, position))}
-                  onPlacePhraseInSong={placePhraseInSong} onDropInstrumentInSong={dropSoundInSong}
+                  onPlacePhraseInSong={placePhraseInSong} onDropInstrumentInSong={dropSoundInSong} onAddPhraseForSound={addPhraseForSound}
                   session={s()} selectedPhraseId={selectedPhraseId()} auditioningPlacement={auditioningPlacement()}
                   onChoosePhraseSound={(id) => setSoundAssignmentPhraseIds([id])}
                   onCreatePhrase={createCanvasPhrase}

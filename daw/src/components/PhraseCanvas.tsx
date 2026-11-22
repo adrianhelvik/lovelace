@@ -94,6 +94,9 @@ export interface PhraseCanvasProps {
   onViewChange?: (view: CanvasView) => void;
   onPlacePhraseInSong?: (phraseId: number, songId: number, trackId?: number, startBars?: number, y?: number) => void;
   onDropInstrumentInSong?: (instrument: { id?: number; expression?: string; name?: string }, songId: number, trackId?: number, startBars?: number, y?: number) => { trackId: number; clipId: number } | undefined;
+  /** Add a phrase for a sound to a song: on the track that already plays
+   *  it, or on a new track when none does. Returns where it went. */
+  onAddPhraseForSound?: (instrumentId: number, songId: number) => { trackId: number; clipId: number } | undefined;
   onAuditionSong?: (songId: number) => void;
   auditioningSongId?: number | null;
   songPositionBars?: Readonly<Record<number, number>>;
@@ -267,12 +270,16 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
     const placement = props.onDropInstrumentInSong?.({ id: instrumentId }, songId);
     if (placement) props.onEditSongPlacement?.(songId, placement.trackId, placement.clipId);
   }
-  /** A sound's plus button. With one song on the canvas, the phrase joins it
-   *  at bar 1 on a new track. With more songs there is no clear target, so
+  /** A sound's plus button. With one song on the canvas, the phrase joins
+   *  it: after the last clip of the track that plays the sound, or on a new
+   *  track when no track does. With more songs there is no clear target, so
    *  the phrase becomes a loose card. */
   function createPhraseWithSound(instrumentId: number) {
     const only = songs().length === 1 ? songs()[0] : undefined;
-    if (only && props.onDropInstrumentInSong) placeSoundAndEdit(instrumentId, only.id);
+    if (only && props.onAddPhraseForSound) {
+      const placement = props.onAddPhraseForSound(instrumentId, only.id);
+      if (placement) props.onEditSongPlacement?.(only.id, placement.trackId, placement.clipId);
+    } else if (only && props.onDropInstrumentInSong) placeSoundAndEdit(instrumentId, only.id);
     else props.onCreatePhrase(instrumentId, visibleCreationPosition());
   }
   /** Put a repeat (same phrase) or a copy (own phrase) of a song clip right

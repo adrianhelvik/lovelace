@@ -68,3 +68,22 @@ it("leaves a text field on Escape and keeps the Mixer open, then closes only the
   expect(screen.queryByRole("dialog", { name: "Mixer" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Back to canvas" })).not.toBeNull();
 }, 30000);
+
+it("puts a new phrase for a sound on the track that already plays it", async () => {
+  const project = migrateSessionToProject({
+    bpm: 120, time_signature: [4, 4],
+    instruments: [{ id: 1, name: "Arp", expression: "saw(@pitch)" }],
+    patterns: [{ id: 10, name: "Phrase 1", instrument_id: 1, length_beats: 16, notes: [] }],
+    tracks: [{ id: 6, name: "Arp", instrument: "saw(@pitch)", effects: [{ kind: "delay", params: [0.25, 0.4, 0.3] }],
+      clips: [{ id: 60, pattern_id: 10, start_bars: 0, length_bars: 4, notes: [] }] }],
+  } as unknown as Session);
+  tauri.respond("recents_get", ["/projects/arp.lvld"]);
+  tauri.respond("open_project", project);
+  render(() => <App />);
+  await waitFor(() => expect(tauri.calls("open_project")).toHaveLength(1));
+  await fireEvent.click(await screen.findByRole("button", { name: "Create phrase with Arp" }));
+  await fireEvent.click(await screen.findByRole("button", { name: "Show arrangement" }));
+  await waitFor(() => expect(document.querySelectorAll("[data-track-row]")).toHaveLength(1));
+  const clips = [...document.querySelectorAll('[data-track-row="6"] [data-clip-id]')];
+  expect(clips).toHaveLength(2);
+}, 30000);
