@@ -568,6 +568,12 @@ export function formatEffectParam(kind: string, index: number, value: number): s
 
 /** The one or two settings that say most about an effect, one per entry. */
 export function effectSummaryParts(effect: EffectSpec): string[] {
+  // An EQ tells the first two bands that change the sound, and how many more
+  // do, not its first two numbers.
+  if (effect.kind === EQUALIZER_KIND) {
+    const bands = equalizerSummary(effect).split(" · ");
+    return bands.length > 2 ? [...bands.slice(0, 2), `+${bands.length - 2} more`] : bands;
+  }
   const picks = TELLING_PARAMS[effect.kind] ?? [0, 1];
   // A delay that follows the tempo tells its note length in place of a time.
   const beats = effect.kind === "delay" ? delayBeats(effect.params) : null;
@@ -582,7 +588,6 @@ export function effectSummaryParts(effect: EffectSpec): string[] {
 
 /** The one or two settings that say most about an effect, on one line. */
 export function effectSummary(effect: EffectSpec): string {
-  if (effect.kind === EQUALIZER_KIND) return equalizerSummary(effect);
   return effectSummaryParts(effect).join(" · ");
 }
 

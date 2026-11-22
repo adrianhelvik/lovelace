@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { EFFECT_CATALOG, effectCall, parseEffectCall } from "./effects";
+import { effectSummary } from "./patchGraph";
 import { BANDS, EQUALIZER_KIND, bandParams, bandValues, equalizerSummary } from "./equalizer";
 import type { EffectSpec } from "./types";
 
@@ -76,6 +77,11 @@ describe("the EQ's .lace call", () => {
 describe("the EQ's closed row", () => {
   it("names the bands that change the sound", () => {
     expect(equalizerSummary(eq([["low_cut", "on", 1], ["bell1", "level", -3]]))).toBe("Low cut 40 Hz · Bell 1 −3 dB");
+  });
+
+  it("names two bands and counts the rest", () => {
+    const effect = eq([["low_cut", "on", 1], ["bell1", "level", -3], ["bell2", "level", 2], ["high_shelf", "level", 1]]);
+    expect(effectSummary(effect)).toBe("Low cut 40 Hz · Bell 1 −3 dB · +2 more");
   });
 
   it("says auto for a band a curve moves", () => {
