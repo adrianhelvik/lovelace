@@ -105,7 +105,7 @@ section drop {
   stab_track
 }
 
-section break {
+section breakdown {
   pad_track
   bass_track
   snare_track
@@ -123,7 +123,7 @@ song machine_ritual {
   ritual
   drop
   drop
-  break
+  breakdown
   outro
 }
 

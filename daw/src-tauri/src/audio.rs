@@ -705,14 +705,16 @@ struct Shared {
     song_total: AtomicUsize,
     /// A song has been handed to the player and can be resumed.
     song_loaded: AtomicBool,
-    /// Held post-fader peak of each mixer strip, in strip order. Written by the
-    /// callback when the lock is free, read by the position thread.
-    strip_levels: Mutex<Vec<[f32; 2]>>,
-    /// Track id of each mixer strip, in strip order.
-    strip_ids: Mutex<Vec<u32>>,
+    /// Held post-fader peak of each strip of the playing mixer, in strip
+    /// order. Written by the callback when the lock is free, read by the
+    /// position thread.
+    strip_levels: Mutex<HeldLevels>,
+    /// The number of the mixer last prepared and the track id of each of its
+    /// strips. Set by the control thread when a song loads.
+    strip_ids: Mutex<(u64, Vec<u32>)>,
     /// Held peak of each bus of the playing mixer. Written by the callback
     /// when the lock is free, read by the position thread.
-    bus_levels: Mutex<HeldBusLevels>,
+    bus_levels: Mutex<HeldLevels>,
     /// The number of the mixer last prepared and the bus id of each of its
     /// buses. Set by the control thread when a song loads.
     bus_ids: Mutex<(u64, Vec<Option<u32>>)>,
@@ -748,9 +750,9 @@ impl Default for Shared {
             seek_gen: AtomicU64::new(0),
             song_total: AtomicUsize::new(0),
             song_loaded: AtomicBool::new(false),
-            strip_levels: Mutex::new(Vec::new()),
-            strip_ids: Mutex::new(Vec::new()),
-            bus_levels: Mutex::new(HeldBusLevels::default()),
+            strip_levels: Mutex::new(HeldLevels::default()),
+            strip_ids: Mutex::new((0, Vec::new())),
+            bus_levels: Mutex::new(HeldLevels::default()),
             bus_ids: Mutex::new((0, Vec::new())),
             gain: Mutex::new(None),
             last_serial: AtomicU64::new(0),
@@ -779,7 +781,7 @@ enum Cmd {
     /// The song player received a song; play it from the current cursor.
     /// `only_if_playing` is set for a re-render of the playing song, which must
     /// not start a song that has stopped meanwhile.
-    PlaySong { strip_ids: Vec<u32>, serial: u64, only_if_playing: bool },
+    PlaySong { serial: u64, only_if_playing: bool },
 }
 
 /// Messages for the song player inside the audio callback.
@@ -789,7 +791,7 @@ enum SongMsg {
 }
 
 /// One stereo level per track, emitted with the master level while playing.
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub struct TrackLevel {
     pub track_id: u32,
     pub l: f32,
@@ -807,15 +809,15 @@ pub struct BusLevel {
 
 /// The held peak of each bus of one mixer, in the order of its bus names.
 #[derive(Debug, Default)]
-struct HeldBusLevels {
+struct HeldLevels {
     mixer_number: u64,
     levels: Vec<[f32; 2]>,
 }
 
-impl HeldBusLevels {
+impl HeldLevels {
     /// Fall by `LEVEL_DECAY` and rise to the peaks of the newest block. The
-    /// readings of another mixer are dropped, because its buses differ. It
-    /// allocates only when there are more buses than the control thread
+    /// readings of another mixer are dropped, because its strips and buses
+    /// differ. It allocates only when there are more than the control thread
     /// reserved room for.
     fn hold(&mut self, mixer_number: u64, peaks: &[[f32; 2]]) {
         if mixer_number != self.mixer_number {
@@ -839,6 +841,15 @@ impl HeldBusLevels {
             .zip(&self.levels)
             .filter_map(|(id, l)| id.map(|bus_id| BusLevel { bus_id, l: l[0], r: l[1] }))
             .collect()
+    }
+
+    /// The levels by track id. Empty while the callback still plays a mixer
+    /// older than `ids`.
+    fn by_track(&self, (mixer_number, ids): (u64, &[u32])) -> Vec<TrackLevel> {
+        if mixer_number != self.mixer_number {
+            return Vec::new();
+        }
+        ids.iter().zip(&self.levels).map(|(&track_id, l)| TrackLevel { track_id, l: l[0], r: l[1] }).collect()
     }
 }
 
@@ -928,7 +939,6 @@ impl AudioEngine {
 
     /// Hand `session` to the song player. Stems and the mix program that did
     /// not change are reused; changed stems render on background threads.
-    /// Returns the track id of each mixer strip.
     ///
     /// With `live_update`, playback carries on: a changed stem keeps playing
     /// until its re-render reaches the playhead, then crossfades. Without it
@@ -939,7 +949,7 @@ impl AudioEngine {
         metronome: bool,
         live_update: bool,
         on_error: crate::live::Report,
-    ) -> Result<Vec<u32>, String> {
+    ) -> Result<(), String> {
         let mut cache = self.cache.lock().map_err(|e| format!("song cache: {e}"))?;
         let load = cache.prepare(
             session,
@@ -953,10 +963,17 @@ impl AudioEngine {
         )?;
         let strip_ids = cache.strip_ids().to_vec();
         let (mixer_number, bus_ids) = cache.bus_ids();
+        // Room for every strip and bus, so the callback never grows a list.
+        if let Ok(mut held) = self.shared.strip_levels.lock() {
+            let more = strip_ids.len().saturating_sub(held.levels.len());
+            held.levels.reserve(more);
+        }
         if let Ok(mut held) = self.shared.bus_levels.lock() {
-            // Room for every bus, so the callback never grows the list.
             let more = bus_ids.len().saturating_sub(held.levels.len());
             held.levels.reserve(more);
+        }
+        if let Ok(mut ids) = self.shared.strip_ids.lock() {
+            *ids = (mixer_number, strip_ids);
         }
         if let Ok(mut ids) = self.shared.bus_ids.lock() {
             *ids = (mixer_number, bus_ids.to_vec());
@@ -966,8 +983,7 @@ impl AudioEngine {
         }
         self.song
             .send(SongMsg::Load(Box::new(load)))
-            .map_err(|e| format!("song send: {e}"))?;
-        Ok(strip_ids)
+            .map_err(|e| format!("song send: {e}"))
     }
 
     /// Reserves the number of a start that is sent later, after a render.
@@ -991,11 +1007,11 @@ impl AudioEngine {
         serial: u64,
         only_if_playing: bool,
     ) -> Result<(), String> {
-        let strip_ids = self.load_song(session, metronome, false, on_error)?;
+        self.load_song(session, metronome, false, on_error)?;
         self.cmd
             .lock()
             .map_err(|e| format!("cmd lock: {e}"))?
-            .send_reserved(serial, Cmd::PlaySong { strip_ids, serial, only_if_playing })
+            .send_reserved(serial, Cmd::PlaySong { serial, only_if_playing })
     }
 
     /// Bring an edit into the song while it keeps playing. It starts nothing,
@@ -1006,7 +1022,7 @@ impl AudioEngine {
         metronome: bool,
         on_error: crate::live::Report,
     ) -> Result<(), String> {
-        self.load_song(session, metronome, true, on_error).map(|_| ())
+        self.load_song(session, metronome, true, on_error)
     }
 
     /// Apply new fader, pan, mute, solo and master settings to the song that
@@ -1253,12 +1269,11 @@ fn apply_command(shared: &Shared, cmd: Cmd) -> bool {
             shared.seek_gen.fetch_add(1, Ordering::AcqRel);
             true
         }
-        Cmd::PlaySong { strip_ids, serial, only_if_playing } => {
+        Cmd::PlaySong { serial, only_if_playing } => {
             let stopped = shared.state.load(Ordering::Acquire) != STATE_PLAYING;
             if overtaken(shared, serial) || (only_if_playing && stopped) {
                 return false;
             }
-            *shared.strip_ids.lock().unwrap() = strip_ids;
             shared.source.store(SOURCE_SONG, Ordering::Release);
             shared.song_loaded.store(true, Ordering::Release);
             shared.filling.store(true, Ordering::Release);
@@ -1301,12 +1316,11 @@ struct SongPlayback {
     player: LivePlayer,
     seek_gen: u64,
     was_playing: bool,
-    levels: Vec<[f32; 2]>,
 }
 
 impl SongPlayback {
     fn new(rx: crossbeam_channel::Receiver<SongMsg>, retire: crossbeam_channel::Sender<Retired>) -> Self {
-        Self { rx, retire, player: LivePlayer::new(), seek_gen: 0, was_playing: false, levels: Vec::with_capacity(64) }
+        Self { rx, retire, player: LivePlayer::new(), seek_gen: 0, was_playing: false }
     }
 
     fn drain(&mut self) {
@@ -1355,14 +1369,9 @@ impl SongPlayback {
         } else {
             shared.cursor.store(self.player.position() as usize * ch, Ordering::Release);
         }
-        self.levels.clear();
-        self.levels.extend_from_slice(self.player.strip_peaks());
+        let (mixer_number, peaks) = self.player.strip_peaks();
         if let Ok(mut held) = shared.strip_levels.try_lock() {
-            held.resize(self.levels.len(), [0.0; 2]);
-            for (h, p) in held.iter_mut().zip(&self.levels) {
-                h[0] = (h[0] * LEVEL_DECAY).max(p[0]).min(2.0);
-                h[1] = (h[1] * LEVEL_DECAY).max(p[1]).min(2.0);
-            }
+            held.hold(mixer_number, peaks);
         }
         let (mixer_number, peaks) = self.player.bus_peaks();
         if let Ok(mut held) = shared.bus_levels.try_lock() {
@@ -1525,14 +1534,7 @@ fn position_loop(shared: Arc<Shared>, app: AppHandle) {
                 let _ = app.emit("transport://loudness", loudness.event());
             }
             if shared.source.load(Ordering::Relaxed) == SOURCE_SONG {
-                let ids = shared.strip_ids.lock().map(|ids| ids.clone()).unwrap_or_default();
-                let levels = shared.strip_levels.lock().map(|l| l.clone()).unwrap_or_default();
-                let tracks: Vec<TrackLevel> = ids
-                    .iter()
-                    .zip(levels.iter())
-                    .map(|(&track_id, l)| TrackLevel { track_id, l: l[0], r: l[1] })
-                    .collect();
-                let _ = app.emit("transport://track-levels", tracks);
+                let _ = app.emit("transport://track-levels", track_levels(&shared));
                 let buses = {
                     let ids = shared.bus_ids.lock().map(|ids| ids.clone()).unwrap_or_default();
                     shared.bus_levels.lock().map(|held| held.by_id((ids.0, &ids.1))).unwrap_or_default()
@@ -1547,6 +1549,12 @@ fn position_loop(shared: Arc<Shared>, app: AppHandle) {
             }
         }
     }
+}
+
+/// The held level of each mixer strip, with the track id of the strip.
+fn track_levels(shared: &Shared) -> Vec<TrackLevel> {
+    let ids = shared.strip_ids.lock().map(|ids| ids.clone()).unwrap_or_default();
+    shared.strip_levels.lock().map(|held| held.by_track((ids.0, &ids.1))).unwrap_or_default()
 }
 
 fn emit_state(app: &AppHandle, shared: &Shared) {
@@ -1958,7 +1966,7 @@ mod tests {
 
     #[test]
     fn bus_levels_fall_slowly_and_carry_the_bus_ids_of_their_mixer() {
-        let mut held = HeldBusLevels::default();
+        let mut held = HeldLevels::default();
         held.hold(1, &[[0.5, 0.4], [0.0, 0.0]]);
         held.hold(1, &[[0.0, 0.0], [0.2, 0.3]]);
         let ids = [Some(10), Some(11)];
@@ -1976,8 +1984,73 @@ mod tests {
         assert_eq!(held.by_id((2, &[Some(12)])), vec![BusLevel { bus_id: 12, l: 0.1, r: 0.1 }], "a new mixer starts from its own readings");
     }
 
+    /// An engine with no sound device and no app. Its transport commands and
+    /// its song messages go to the receivers it returns.
+    fn engine_without_a_device() -> (AudioEngine, mpsc::Receiver<Cmd>, crossbeam_channel::Receiver<SongMsg>) {
+        let (tx, cmd_rx) = mpsc::channel::<Cmd>();
+        let (preview_tx, _preview_rx) = crossbeam_channel::bounded::<PreviewCmd>(1);
+        let (song_tx, song_rx) = crossbeam_channel::unbounded::<SongMsg>();
+        let engine = AudioEngine {
+            cmd: Mutex::new(CommandQueue::new(tx)),
+            preview: PreviewSender(preview_tx),
+            song: song_tx,
+            cache: Mutex::new(SongCache::default()),
+            shared: Arc::new(Shared::default()),
+        };
+        (engine, cmd_rx, song_rx)
+    }
+
+    /// The number of the mixer that the song message `msg` loads.
+    fn mixer_number_of(msg: SongMsg) -> u64 {
+        match msg {
+            SongMsg::Load(load) => load.mixer_number,
+            SongMsg::SetMix(..) => panic!("expected a song load"),
+        }
+    }
+
+    /// What the audio callback writes after a block of the mixer numbered
+    /// `mixer_number`, with these strip peaks.
+    fn callback_plays(shared: &Shared, mixer_number: u64, peaks: &[[f32; 2]]) {
+        shared.strip_levels.lock().unwrap().hold(mixer_number, peaks);
+    }
+
+    #[test]
+    fn track_levels_stay_with_their_track_when_a_live_edit_changes_the_strips() {
+        use crate::mixdown::tests::{one_note, session, track};
+        let (engine, cmd_rx, song_rx) = engine_without_a_device();
+        let report: crate::live::Report = Arc::new(|_| {});
+        let first = session(vec![track(1, "sine(@pitch)", one_note(0.8)), track(2, "saw(@pitch)", one_note(0.8))]);
+        let serial = engine.number().expect("a number");
+        engine.play_song(&first, false, report.clone(), serial, false).expect("play");
+        run_command(&engine.shared, cmd_rx.try_recv().expect("the start"));
+        let first_mixer = mixer_number_of(song_rx.try_recv().expect("a load"));
+        callback_plays(&engine.shared, first_mixer, &[[0.5, 0.5], [0.25, 0.25]]);
+        let first_levels = vec![TrackLevel { track_id: 1, l: 0.5, r: 0.5 }, TrackLevel { track_id: 2, l: 0.25, r: 0.25 }];
+        assert_eq!(track_levels(&engine.shared), first_levels);
+
+        // An edit while the song plays puts track 2 first and adds track 3.
+        let mut edited = first.clone();
+        edited.tracks.reverse();
+        edited.tracks.push(track(3, "sine(@pitch)", one_note(0.8)));
+        engine.swap_song(&edited, false, report).expect("swap");
+        let edited_mixer = mixer_number_of(song_rx.try_recv().expect("a load"));
+        // The callback still plays the old strips.
+        let shown = track_levels(&engine.shared);
+        assert!(shown.iter().all(|l| first_levels.contains(l)), "a level of the old strips is under the wrong track: {shown:?}");
+
+        callback_plays(&engine.shared, edited_mixer, &[[0.3, 0.3], [0.1, 0.1], [0.2, 0.2]]);
+        assert_eq!(
+            track_levels(&engine.shared),
+            vec![
+                TrackLevel { track_id: 2, l: 0.3, r: 0.3 },
+                TrackLevel { track_id: 1, l: 0.1, r: 0.1 },
+                TrackLevel { track_id: 3, l: 0.2, r: 0.2 },
+            ]
+        );
+    }
+
     fn play(serial: u64, only_if_playing: bool) -> Cmd {
-        Cmd::PlaySong { strip_ids: Vec::new(), serial, only_if_playing }
+        Cmd::PlaySong { serial, only_if_playing }
     }
 
     #[test]

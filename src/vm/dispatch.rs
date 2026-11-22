@@ -1325,6 +1325,29 @@ impl VM {
         }
     }
 
+    /// The arguments of an effect whose times are numbers of seconds, with
+    /// every duration such as `30ms` or `1beats` turned into that number. A
+    /// named argument whose name ends in `_ms` gets milliseconds instead.
+    /// Beats and bars are read at the declaration's tempo.
+    fn times_in_seconds(vm: &VM, args: &[Value]) -> Vec<Value> {
+        let (tempo, time_sig, rate) = vm.envelope_timing_context();
+        let number = |value: &Value, scale: f64| match value {
+            Value::Duration(d) => Value::Float(d.to_seconds(tempo, time_sig, rate) * scale),
+            Value::Time { seconds } => Value::Float(seconds * scale),
+            other => other.clone(),
+        };
+        args.iter()
+            .map(|arg| match arg {
+                Value::Object(obj) => Value::Object(vm.heap.alloc(
+                    obj.iter()
+                        .map(|(key, value)| (key.clone(), number(value, if key.ends_with("_ms") { 1000.0 } else { 1.0 })))
+                        .collect::<HashMap<_, _>>(),
+                )),
+                other => number(other, 1.0),
+            })
+            .collect()
+    }
+
     /// Read the sustain level of `adsr`, a number from 0 to 1.
     fn envelope_level(value: &Value) -> Result<f64, RuntimeError> {
         match value.as_float() {
@@ -1902,6 +1925,7 @@ impl VM {
     /// `auto_makeup` (true or false). The object form takes the same keys.
     fn build_compressor(vm: &mut VM, args: &[Value]) -> Result<Value, RuntimeError> {
         use crate::stdlib::{Compressor, Detector};
+        let args = &Self::times_in_seconds(vm, args)[..];
         let (threshold, ratio, attack, release, makeup) = Self::parse_compressor_params(args);
         let named = |key: &str, slot: usize| -> Option<&Value> {
             match args.first() {
@@ -3791,20 +3815,27 @@ impl VM {
         });
 
         // Effects
-        // delay(time, feedback, mix). A plain number is seconds. A duration
-        // such as `0.75beats` is read at the song's tempo.
+        // delay(time, feedback, mix). A plain number is seconds. A time in
+        // beats or bars, such as `0.75beats`, follows the tempo at the
+        // playhead. Other durations are read at the declaration's tempo.
         self.define_native_variadic("delay", 1, 3, |vm, args| {
             use crate::stdlib::Delay;
-            let time = match &args[0] {
-                duration @ Value::Duration(_) => {
-                    let (tempo, time_sig, sample_rate) = vm.envelope_timing_context();
-                    duration.duration_to_seconds(tempo, time_sig, sample_rate).unwrap_or(0.3)
-                }
-                value => value.as_float().unwrap_or(0.3),
-            };
             let feedback = args[1].as_float().unwrap_or(0.4);
             let mix = args[2].as_float().unwrap_or(0.5);
-            let processor = Box::new(Delay::new(time, feedback, mix));
+            let (tempo, time_sig, sample_rate) = vm.envelope_timing_context();
+            let delay = match &args[0] {
+                Value::Duration(DurationRepr::Beats(beats)) => Delay::in_beats(*beats, tempo, feedback, mix),
+                Value::Duration(DurationRepr::Bars(bars)) => {
+                    let beats_per_bar = time_sig.0 as f64 * 4.0 / time_sig.1.max(1) as f64;
+                    Delay::in_beats(bars * beats_per_bar, tempo, feedback, mix)
+                }
+                duration @ Value::Duration(_) => {
+                    let seconds = duration.duration_to_seconds(tempo, time_sig, sample_rate).unwrap_or(0.3);
+                    Delay::new(seconds, feedback, mix)
+                }
+                value => Delay::new(value.as_float().unwrap_or(0.3), feedback, mix),
+            };
+            let processor = Box::new(delay);
             let processor = vm.with_timeline_envelopes(processor, args, &[
                 ("time", &["time", "delay"]),
                 ("feedback", &["feedback", "fb"]),
@@ -3821,6 +3852,7 @@ impl VM {
 
         self.define_native_variadic("reverb", 1, 5, |vm, args| {
             use crate::stdlib::Reverb;
+            let args = &Self::times_in_seconds(vm, args)[..];
             let (size, damping, mix, diffusion, predelay) = Self::parse_reverb_params(args);
             let mut reverb = Reverb::new(size, damping, mix).with_diffusion(diffusion);
             if let Some(predelay_sec) = predelay {
@@ -3846,6 +3878,7 @@ impl VM {
 
         self.define_native_variadic("gate", 1, 5, |vm, args| {
             use crate::stdlib::Gate;
+            let args = &Self::times_in_seconds(vm, args)[..];
             let (threshold, attack, release, range, mix) = Self::parse_gate_params(args);
             let processor = Box::new(Gate::new(threshold, attack, release, range, mix));
 
@@ -3875,7 +3908,12 @@ impl VM {
         self.define_native_variadic("chorus", 1, 3, |vm, args| {
             use crate::stdlib::Chorus;
             let rate = args[0].as_float().unwrap_or(1.0);
-            let depth = args[1].as_float().unwrap_or(5.0);
+            // The depth is in milliseconds.
+            let depth = match &args[1] {
+                Value::Duration(_) | Value::Time { .. } => Self::times_in_seconds(vm, &args[1..2])[0].as_float().map(|s| s * 1000.0),
+                other => other.as_float(),
+            }
+            .unwrap_or(5.0);
             let mix = args[2].as_float().unwrap_or(0.5);
             let processor = Box::new(Chorus::new(rate, depth, mix));
 
@@ -3905,6 +3943,7 @@ impl VM {
 
         self.define_native_variadic("vibrato", 1, 3, |vm, args| {
             use crate::stdlib::Vibrato;
+            let args = &Self::times_in_seconds(vm, args)[..];
             let (rate, depth, mix) = Self::parse_vibrato_params(args);
             let processor = vm.with_timeline_envelopes(Box::new(Vibrato::new(rate, depth, mix)), args, &[
                 ("rate", &["rate", "speed", "freq"]),
@@ -3923,6 +3962,7 @@ impl VM {
         // shorthand `doubler()` is valid in both synth and track-effect chains.
         self.define_native_variadic("doubler", 0, 4, |vm, args| {
             use crate::stdlib::Doubler;
+            let args = &Self::times_in_seconds(vm, args)[..];
             let (time, depth, rate, mix) = Self::parse_doubler_params(args);
             let processor = Box::new(Doubler::new(time, depth, rate, mix));
 
@@ -4038,6 +4078,7 @@ impl VM {
 
         self.define_native_variadic("limit", 1, 2, |vm, args| {
             use crate::stdlib::Limiter;
+            let args = &Self::times_in_seconds(vm, args)[..];
             let (ceiling, release) = Self::parse_limiter_params(args);
             let processor = Box::new(Limiter::new(ceiling, release));
 
@@ -5114,6 +5155,7 @@ impl VM {
         // through the section tempo map so a clip after a tempo change lands at
         // the right wall-clock sample (sprint 568). With no tempo map the
         // timeline is linear at the song tempo, reproducing the old behaviour.
+        audio.set_tempo_map(&timeline);
         let oneshot_end = audio.prepare_scheduled_oneshots_mapped(&timeline, song.tempo);
         let last_event = audio.scheduler.last_event_time().max(oneshot_end);
         let release_tail = (audio.config.sample_rate as f64 * 0.4) as u64;

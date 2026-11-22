@@ -1772,6 +1772,31 @@ impl Session {
             .collect()
     }
 
+    /// The name of the synth each track plays. A track reuses its
+    /// `source_synth` when that is a graph synth, or when no other track
+    /// claims the name, since two tracks would otherwise declare one synth
+    /// twice. Every other track gets `s_<id>`, with `_` added while a reused
+    /// name already has it.
+    fn synth_ident_for<'a>(&'a self, graph_synth_names: &'a std::collections::HashSet<&'a str>) -> impl Fn(&Track) -> String + 'a {
+        let mut claims: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+        for t in self.tracks.iter().filter(|t| !t.is_group) {
+            if let Some(name) = t.source_synth.as_deref() {
+                *claims.entry(name).or_insert(0) += 1;
+            }
+        }
+        let reused = move |name: &str| graph_synth_names.contains(name) || claims.get(name).copied() == Some(1);
+        move |t: &Track| match t.source_synth.as_deref() {
+            Some(name) if reused(name) => name.to_string(),
+            _ => {
+                let mut ident = format!("s_{}", t.id);
+                while reused(&ident) {
+                    ident.push('_');
+                }
+                ident
+            }
+        }
+    }
+
     /// Tier 4.1: the set of names that are declared by a graph-synth decl —
     /// either a preserved `PreservedKind::GraphSynth` region (imported, verbatim)
     /// or a model [`GraphSynth`] (UI-authored / edited). The generated synth-decl
@@ -2654,29 +2679,7 @@ impl Session {
         // `synth_ident_for` returns the name to reference; the loop below emits
         // the generated `synth … { out = … }` only for non-graph synths.
         let graph_synth_names = self.graph_synth_names();
-        // How many tracks claim each `source_synth` name — only a uniquely-owned
-        // name is safe to reuse verbatim (otherwise two tracks would emit two
-        // `synth Foo { … }` decls with the same name).
-        let mut synth_name_claims: std::collections::HashMap<&str, usize> =
-            std::collections::HashMap::new();
-        for t in self.tracks.iter().filter(|t| !t.is_group) {
-            if let Some(name) = t.source_synth.as_deref() {
-                *synth_name_claims.entry(name).or_insert(0) += 1;
-            }
-        }
-        let synth_ident_for = |t: &Track| -> String {
-            match t.source_synth.as_deref() {
-                // Reuse the preserved identifier when it's a graph
-                // synth, or when exactly one track claims this name.
-                Some(name)
-                    if graph_synth_names.contains(name)
-                        || synth_name_claims.get(name).copied() == Some(1) =>
-                {
-                    name.to_string()
-                }
-                _ => format!("s_{}", t.id),
-            }
-        };
+        let synth_ident_for = self.synth_ident_for(&graph_synth_names);
 
         for t in self.tracks.iter().filter(|t| !t.is_group) {
             let synth_ident = synth_ident_for(t);
@@ -3304,24 +3307,7 @@ impl Session {
         // else `s_<id>`; never re-declare a graph synth (its decl is emitted by
         // its own path).
         let graph_synth_names = self.graph_synth_names();
-        let mut synth_name_claims: std::collections::HashMap<&str, usize> =
-            std::collections::HashMap::new();
-        for t in self.tracks.iter().filter(|t| !t.is_group) {
-            if let Some(name) = t.source_synth.as_deref() {
-                *synth_name_claims.entry(name).or_insert(0) += 1;
-            }
-        }
-        let synth_ident_for = |t: &Track| -> String {
-            match t.source_synth.as_deref() {
-                Some(name)
-                    if graph_synth_names.contains(name)
-                        || synth_name_claims.get(name).copied() == Some(1) =>
-                {
-                    name.to_string()
-                }
-                _ => format!("s_{}", t.id),
-            }
-        };
+        let synth_ident_for = self.synth_ident_for(&graph_synth_names);
         for t in self.tracks.iter().filter(|t| !t.is_group) {
             let synth_ident = synth_ident_for(t);
             if graph_synth_names.contains(synth_ident.as_str()) {

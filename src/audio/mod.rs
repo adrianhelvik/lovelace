@@ -132,8 +132,13 @@ pub struct AudioEngine {
     pub buffers: BufferPool,
     /// Current playback time in samples.
     pub time_samples: u64,
-    /// Current tempo in BPM.
+    /// Current tempo in BPM. While a program runs, it is the tempo of the
+    /// part being played. While the engine processes, it is the tempo at the
+    /// playhead, read from `tempo_map`.
     pub tempo: f64,
+    /// Where each tempo of the song starts, as `(start sample, BPM)` in time
+    /// order. Empty for a program without sections, whose tempo is constant.
+    tempo_map: Vec<(u64, f64)>,
     /// Current time signature.
     pub time_sig: (u8, u8),
     /// Active effect node IDs (applied to voice output in order) — legacy global path.
@@ -353,6 +358,7 @@ impl AudioEngine {
             buffers,
             time_samples: 0,
             tempo: 120.0,
+            tempo_map: Vec::new(),
             time_sig: (4, 4),
             config,
             active_effects: Vec::new(),
@@ -692,6 +698,9 @@ impl AudioEngine {
 
     /// Process one block of audio.
     pub fn process(&mut self, output: &mut [f32]) {
+        if let Some(tempo) = self.tempo_at(self.time_samples) {
+            self.tempo = tempo;
+        }
         let block_size = self.config.block_size;
         let sample_rate = self.config.sample_rate;
         let channels = self.config.channels;
@@ -2138,6 +2147,19 @@ impl AudioEngine {
         if !src_is_main {
             buffer.copy_from_slice(&self.effect_buffer);
         }
+    }
+
+    /// Set where each tempo of the song starts. While the engine processes,
+    /// every effect, LFO and voice reads the tempo at the playhead from it.
+    pub fn set_tempo_map(&mut self, timeline: &[SectionTiming]) {
+        self.tempo_map = timeline.iter().map(|s| (s.start_sample, s.tempo)).collect();
+    }
+
+    /// The tempo in force at `sample`, or `None` when the song has no tempo map.
+    fn tempo_at(&self, sample: u64) -> Option<f64> {
+        let first = self.tempo_map.first()?;
+        let (_, tempo) = self.tempo_map.iter().rev().find(|(start, _)| *start <= sample).unwrap_or(first);
+        Some(*tempo)
     }
 
     /// Set tempo.

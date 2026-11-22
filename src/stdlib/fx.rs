@@ -17,6 +17,9 @@ pub struct Delay {
     write_pos: [usize; MAX_CHANNELS],
     delay_samples: usize,
     delay_time: f64,
+    /// The delay time in beats, for a delay that follows the tempo. Each
+    /// block reads `delay_time` from it at the tempo of that block.
+    beats: Option<f64>,
     feedback: f64,
     mix: f64,
     sample_rate: f64,
@@ -39,11 +42,20 @@ impl Delay {
             write_pos: [0; MAX_CHANNELS],
             delay_samples,
             delay_time: time,
+            beats: None,
             feedback: feedback.clamp(0.0, 0.99),
             mix: mix.clamp(0.0, 1.0),
             sample_rate,
             since_loud: usize::MAX,
         }
+    }
+
+    /// Create a delay whose time is `beats` at the tempo of each block.
+    /// `tempo` gives its time until the first block.
+    pub fn in_beats(beats: f64, tempo: f64, feedback: f64, mix: f64) -> Self {
+        let mut delay = Self::new(beats * 60.0 / tempo.max(1e-9), feedback, mix);
+        delay.beats = Some(beats);
+        delay
     }
 
     fn max_delay_samples(sample_rate: f64) -> usize {
@@ -83,6 +95,13 @@ impl Processor for Delay {
             self.sample_rate = ctx.sample_rate;
             self.rebuild_buffer_for_sample_rate(self.sample_rate);
             self.recalculate_delay();
+        }
+        if let Some(beats) = self.beats {
+            let time = beats * 60.0 / ctx.tempo.max(1e-9);
+            if time != self.delay_time {
+                self.delay_time = time;
+                self.recalculate_delay();
+            }
         }
         let delay_samples = self.delay_samples;
         let feedback = self.feedback as f32;
@@ -137,6 +156,7 @@ impl Processor for Delay {
         match name {
             "time" | "delay" => {
                 self.delay_time = value as f64;
+                self.beats = None;
                 self.recalculate_delay();
             }
             "feedback" | "fb" => self.feedback = (value as f64).clamp(0.0, 0.99),
@@ -158,7 +178,9 @@ impl Processor for Delay {
     }
 
     fn clone_processor(&self) -> Option<Box<dyn Processor>> {
-        Some(Box::new(Delay::new(self.delay_time, self.feedback, self.mix)))
+        let mut delay = Delay::new(self.delay_time, self.feedback, self.mix);
+        delay.beats = self.beats;
+        Some(Box::new(delay))
     }
 }
 

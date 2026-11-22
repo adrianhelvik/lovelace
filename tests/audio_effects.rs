@@ -98,6 +98,40 @@ fn a_delay_time_in_beats_is_read_at_the_song_tempo() {
     }
 }
 
+/// A loud low saw through `fx`, for one second.
+fn through(fx: &str) -> Vec<f32> {
+    let source = format!(r#"
+        ctx tempo = 120
+        pattern p = {{ C2:2 }}
+        synth S = saw(@pitch)
+        track t {{ S plays p -> {fx} }}
+        section m {{ t }}
+        song s {{ section m {{ t }} }}
+        play(s)
+    "#);
+    render_to_samples(&source, 1.0)
+}
+
+#[test]
+fn an_effect_time_with_a_unit_is_that_many_seconds() {
+    let pairs = [
+        ("compress(-30, 10, 0.2, 1.0)", "compress(-30, 10, 200ms, 1s)"),
+        ("compress(threshold: -30, ratio: 10, attack: 0.25, release: 0.5)", "compress(threshold: -30, ratio: 10, attack: 0.5beats, release: 1beats)"),
+        ("gate(-20, 0.05, 0.3)", "gate(-20, 50ms, 300ms)"),
+        ("limit(-12, 0.4)", "limit(ceiling: -12db, release: 400ms)"),
+        ("reverb(size: 0.8, damping: 0.3, mix: 0.5, predelay: 0.03)", "reverb(size: 0.8, damping: 0.3, mix: 0.5, predelay: 30ms)"),
+        ("doubler(0.03, 0.004)", "doubler(30ms, 4ms)"),
+        ("vibrato(5, 0.004)", "vibrato(5hz, 4ms)"),
+        ("chorus(1, 8, 0.5)", "chorus(1hz, 8ms, 0.5)"),
+        ("delay(0.25, 0.3, 0.5)", "delay(250ms, 0.3, 0.5)"),
+    ];
+    for (number, unit) in pairs {
+        let (a, b) = (through(number), through(unit));
+        let diff = a.iter().zip(&b).map(|(x, y)| (x - y).abs()).fold(0.0f32, f32::max);
+        assert!(diff < 1e-5, "{unit} sounds different from {number}: max difference {diff}");
+    }
+}
+
 #[test]
 fn test_delay_feedback_creates_multiple_echoes() {
     // With feedback, delay should create multiple decaying echoes

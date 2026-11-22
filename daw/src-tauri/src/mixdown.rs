@@ -833,6 +833,24 @@ pub(crate) mod tests {
         assert!(max_err < scale * 1e-4, "the .lace text must mix like playback: error {max_err} of {scale}");
     }
 
+    #[test]
+    fn a_track_with_a_graph_synth_is_a_plain_input_of_the_mix() {
+        // The importer keeps `s_4` as a graph synth, because its filter
+        // follows the velocity. Its delay and reverb make it no plain input.
+        let text = "synth s_4 {\n  out = saw(@pitch) -> lpf(700 + @velocity*3200, 0.4) -> delay(0.36, 0.28, 0.24) -> reverb(0.6, 0.25, 0.18)\n}\n\
+                    pattern p_4 = {\n  C5:4 >> A#4:4\n}\n\
+                    track t_4 {\n  s_4 plays p_4\n}\n\
+                    section main {\n  t_4:1bars\n}\n\
+                    song s {\n  structure { main }\n}\n\
+                    play(s)\n";
+        let mut session = crate::lace_import::import_lace_source(text, None).expect("import");
+        // The mix program names the track's synth `s_<id>`, which is also
+        // the name of the graph synth when the id is 4.
+        session.tracks[0].id = 4;
+        let plan = super::MixPlan::of(&session).expect("plan");
+        super::compile_mixer(&plan.mix, &std::env::temp_dir(), &plan.inputs).map(|_| ()).expect("the mix program compiles");
+    }
+
     /// The frame where a fully wet delay's first echo of one short note at
     /// beat 0 starts, at `bpm`.
     fn first_echo_frame(bpm: f64, delay: serde_json::Value) -> usize {
@@ -867,7 +885,32 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[ignore = "the engine reads `beats` at the song's starting tempo, not at a tempo change inside the song"]
+    #[ignore = "a curve point in bars becomes seconds at the tempo where the curve is declared"]
+    fn an_effect_curve_follows_a_tempo_change_inside_the_song() {
+        // 120 BPM, then 60 BPM from bar 1. Bar 1 starts at 2 s and bar 2 at
+        // 6 s. A fader effect falls from 1 at bar 1 to 0 at bar 2, so it is
+        // at half its level at 4 s, in the middle of the fall.
+        let mut t = track(1, "sine(@pitch)", serde_json::json!([
+            { "pitch": 69, "start_beats": 0.0, "length_beats": 12.0, "velocity": 0.9 }
+        ]));
+        t.clips[0].length_bars = 3.0;
+        t.effects = vec![serde_json::from_value(serde_json::json!({
+            "kind": "fader", "params": [1.0],
+            "param_automation": { "0": [{ "beat": 4.0, "value": 1.0 }, { "beat": 8.0, "value": 0.0 }] },
+        })).unwrap()];
+        let mut song = session(vec![t]);
+        song.tempo_changes = vec![crate::session::TempoChange { bar: 1.0, bpm: 60.0, time_signature: None }];
+        let samples = super::render_mix(&song, &crate::plugins::plugins_dir(), None).expect("render");
+        let level_at = |seconds: f64| {
+            let start = (seconds * super::SAMPLE_RATE as f64) as usize * 2;
+            peak(&samples[start..start + 2 * 2205])
+        };
+        let (full, middle) = (level_at(1.0), level_at(4.0));
+        assert!(full > 0.05, "the note sounds before the fall");
+        assert!((middle / full - 0.5).abs() < 0.05, "at 4 s the fader is at {} of full, expected 0.5", middle / full);
+    }
+
+    #[test]
     fn a_delay_that_follows_the_tempo_follows_a_tempo_change_inside_the_song() {
         // 120 BPM, then 60 BPM from bar 1. The note at beat 4 sounds at 2 s,
         // and its echo one 60 BPM beat later.
