@@ -1012,6 +1012,11 @@ impl EffectSpec {
                 let rest: Vec<String> = (1..DELAY_NOTE_LENGTH).map(arg).collect();
                 return format!("delay({time}, {})", rest.join(", "));
             }
+            crate::equalizer::KIND => {
+                return crate::equalizer::to_call(&self.params, |i| {
+                    automation_curve_lace(self.param_automation.get(&i), 1.0, beats_per_bar)
+                });
+            }
             "multiband" if self.params.len() == MULTIBAND_PARAMS => {
                 let p = |i: usize| format_float(self.params[i]);
                 let mut out = format!("multiband([{}, {}, {}], threshold: [{}, {}, {}, {}]", p(0), p(1), p(2), p(3), p(4), p(5), p(6));
@@ -8001,6 +8006,7 @@ mod tests {
             fx("transient", vec![0.5, 0.0, 1.0]),
             fx("eq", vec![120.0, 0.0, 8000.0, 0.0]),
             fx("eq_peak", vec![1000.0, 0.0, 1.0]),
+            fx("equalizer", crate::equalizer::default_params()),
             fx("tilt", vec![0.0, 1200.0, 1.0]),
             fx("drive", vec![0.3]),
             fx("saturate", vec![0.4]),
@@ -8116,6 +8122,51 @@ mod tests {
         let got: Vec<(String, Vec<f64>)> = track.effects.iter().map(|e| (e.kind.clone(), e.params.clone())).collect();
         let want: Vec<(String, Vec<f64>)> = chain.iter().map(|e| (e.kind.clone(), e.params.clone())).collect();
         assert_eq!(got, want);
+    }
+
+    #[test]
+    fn an_equalizer_survives_emit_and_import_with_every_band_and_curve() {
+        let mut params = crate::equalizer::default_params();
+        let mut set = |band: &str, field: &str, v: f64| params[crate::equalizer::param_of(band, field).unwrap()] = v;
+        set("low_cut", "on", 1.0);
+        set("low_cut", "freq", 38.5);
+        set("low_cut", "slope", 48.0);
+        set("low_cut", "res", 0.15);
+        set("bell1", "freq", 350.0);
+        set("bell1", "gain", -3.0);
+        set("bell1", "q", 0.8);
+        set("bell3", "on", 0.0);
+        set("high_shelf", "gain", 2.5);
+        set("high_shelf", "q", 0.5);
+        set("high_cut", "freq", 15000.0);
+        let mut eq = effect("equalizer", params);
+        let gain = crate::equalizer::param_of("bell2", "gain").unwrap();
+        eq.param_automation.insert(gain, vec![
+            AutoPoint { beat: 0.0, value: 0.0, curve: CurveKind::Linear },
+            AutoPoint { beat: 4.0, value: -6.0, curve: CurveKind::Linear },
+        ]);
+        let mut session = three_note_session();
+        session.tracks[0].instrument = "saw(@pitch)".into();
+        session.tracks[0].effects = vec![eq.clone()];
+        session.master_effects = vec![eq.clone()];
+        let lace = session.to_lace().unwrap();
+        assert!(
+            lace.contains("equalizer(low_cut: { freq: 38.5hz, res: 0.15, slope: 48 }, bell1: { freq: 350hz, gain: -3db, q: 0.8 }, bell2: { freq: 1000hz, gain: line {"),
+            "{lace}"
+        );
+        let samples = render_to_samples(&lace, &RenderConfig { sample_rate: 44100.0, duration_seconds: 1.0, channels: 2, rng_seed: None })
+            .unwrap_or_else(|e| panic!("render failed: {e}\n{lace}"));
+        assert!(samples.iter().any(|s| s.abs() > 0.001), "the equalizer is silent");
+
+        let imported = crate::lace_import::import_lace_source(&lace, None).unwrap();
+        let track = imported.tracks.iter().find(|t| !t.effects.is_empty()).expect("a track with effects");
+        let got = &track.effects[0];
+        assert_eq!(got.kind, "equalizer");
+        assert_eq!(got.params, eq.params);
+        assert_eq!(serde_json::to_value(&got.param_automation).unwrap(), serde_json::to_value(&eq.param_automation).unwrap());
+        // The importer keeps the master chain as written, so a second emit
+        // writes the same master.
+        assert_eq!(imported.to_lace().unwrap(), lace, "a second emit writes the same song");
     }
 
     #[test]

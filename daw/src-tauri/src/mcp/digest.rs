@@ -43,7 +43,14 @@ fn effect(fx: &EffectSpec, catalogue: &[Value]) -> Value {
             format!("{name} {}{unit}{choice}{curve}", round(*v, 4))
         })
         .collect();
-    let mut out = json!({"kind": fx.kind, "settings": settings.join(", ")});
+    // An equalizer's 28 numbers say little one by one, so its bands are
+    // told in words.
+    let settings = if fx.kind == crate::equalizer::KIND {
+        crate::equalizer::describe(&fx.params, |i| fx.param_automation.get(&i).is_some_and(|p| p.len() >= 2))
+    } else {
+        settings.join(", ")
+    };
+    let mut out = json!({"kind": fx.kind, "settings": settings});
     if let Some(label) = def.and_then(|d| d["label"].as_str()) {
         out["label"] = json!(label);
     }
@@ -380,6 +387,16 @@ mod tests {
     fn the_summary_names_effect_settings_in_params_order() {
         let fx = EffectSpec { kind: "lpf".into(), params: vec![800.0, 0.2], ..Default::default() };
         assert_eq!(effect(&fx, &catalogue())["settings"], "cutoff 800 Hz, resonance 0.2");
+    }
+
+    #[test]
+    fn the_summary_tells_an_equalizers_bands_in_words() {
+        let mut params = crate::equalizer::default_params();
+        for (band, field, v) in [("low_cut", "on", 1.0), ("bell1", "freq", 350.0), ("bell1", "gain", -3.0), ("bell1", "q", 0.8)] {
+            params[crate::equalizer::param_of(band, field).unwrap()] = v;
+        }
+        let fx = EffectSpec { kind: "equalizer".into(), params, ..Default::default() };
+        assert_eq!(effect(&fx, &catalogue())["settings"], "low cut at 40 Hz 24 dB/oct, bell 1 at 350 Hz -3 dB Q 0.8");
     }
 
     #[test]

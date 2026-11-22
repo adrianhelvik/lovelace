@@ -1809,6 +1809,9 @@ impl<'a> Importer<'a> {
                 return Some(spec);
             }
         }
+        if kind == crate::equalizer::KIND {
+            return self.equalizer_spec(args, strict);
+        }
         if kind == "multiband" {
             match self.multiband_params(args) {
                 Some(params) => return Some(spec(kind, params, HashMap::new())),
@@ -1898,6 +1901,48 @@ impl<'a> Importer<'a> {
             }
         }
         Some(EffectSpec { kind: "delay".into(), params, enabled: true, param_automation: automation })
+    }
+
+    /// An `equalizer(…)` call as its 28 stored numbers and curves. Each named
+    /// argument is a band, holding a record of its values. A written band is
+    /// on unless its record says `on: false`, and a band left out keeps its
+    /// default, as the engine reads the call. With `strict`, `None` for
+    /// anything the stored numbers cannot hold: a positional argument, a band
+    /// or a value the equalizer does not have, or a value that is not a
+    /// number, a bool or a curve.
+    fn equalizer_spec(&self, args: &[lovelace::ast::CallArg], strict: bool) -> Option<EffectSpec> {
+        let mut params = crate::equalizer::default_params();
+        let mut automation: HashMap<usize, Vec<AutoPoint>> = HashMap::new();
+        for arg in args {
+            let Some(band) = arg.name.as_ref().map(|n| n.node.as_str()) else {
+                if strict { return None } else { continue }
+            };
+            let (Some(on), Expr::Object(fields)) = (crate::equalizer::on_param(band), &arg.value.node) else {
+                if strict { return None } else { continue }
+            };
+            params[on] = 1.0;
+            for (field, value) in fields {
+                let Some(at) = crate::equalizer::param_of(band, &field.node) else {
+                    if strict { return None } else { continue }
+                };
+                let read = match &value.node {
+                    Expr::Bool(b) => Some(EffectArg::Static(if *b { 1.0 } else { 0.0 })),
+                    other => self.classify_effect_arg(other, None),
+                };
+                match read {
+                    Some(EffectArg::Static(v)) => params[at] = v,
+                    Some(EffectArg::Curve(points)) => {
+                        params[at] = points.first().map(|p| p.value).unwrap_or(params[at]);
+                        if points.len() >= 2 {
+                            automation.insert(at, points);
+                        }
+                    }
+                    None if strict => return None,
+                    None => {}
+                }
+            }
+        }
+        Some(EffectSpec { kind: crate::equalizer::KIND.into(), params, enabled: true, param_automation: automation })
     }
 
     /// The twelve stored numbers of a four-band `multiband` call: three

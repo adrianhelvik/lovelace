@@ -3,6 +3,7 @@ mod analysis;
 mod audio;
 mod browser_demo;
 mod cli;
+mod equalizer;
 mod export;
 mod kit;
 mod lace_import;
