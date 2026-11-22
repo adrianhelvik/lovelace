@@ -212,7 +212,7 @@ import { appendSoundExpressionEffect, appendSoundExpressionEffects } from "./sou
 import ToastHost from "./components/ToastHost";
 import SourceWorkspace from "./components/SourceWorkspace";
 import { CLIP_COLORS } from "./components/PianoRoll";
-import { menuButtons, menuItem, menuSeparator, menuSwatches, openContextMenu } from "./contextMenu";
+import { menuButtons, menuItem, menuSeparator, menuSubmenu, menuSwatches, openContextMenu } from "./contextMenu";
 import { showToast } from "./toasts";
 import { phrasePreviewSession } from "./phrasePreview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -4383,330 +4383,346 @@ export default function App() {
       menuSwatches(multi ? `Colour (${n} clips)` : "Colour", CLIP_COLORS, clip.color, handleColorSelectedClips, {
         clearLabel: "Track colour",
       }),
-      ...((): ReturnType<typeof menuItem>[] => {
-        // Select all clips whose effective colour matches this one. Useful
-        // when colour is used semantically (chorus / verse / bridge) and you
-        // want to grab the whole role across the arrangement.
-        const targetColor = clip.color ?? resolveTrackColor(info.trackIdx);
-        const matches: number[] = [];
-        s.tracks.forEach((t, ti) => {
-          const trackEff = resolveTrackColor(ti);
-          for (const c of t.clips) {
-            const eff = c.color ?? trackEff;
-            if (eff === targetColor) matches.push(c.id);
+      menuSubmenu("More colours", [
+        menuItem("🎲 Random colour", () => handleColorSelectedClips(CLIP_COLORS[Math.floor(Math.random() * CLIP_COLORS.length)]!)),
+        menuItem("Custom colour…", async () => {
+          const songId = workspace.activeSongId();
+          const next = await enterText({ title: "Custom clip colour", label: "Hex colour", value: clip.color ?? "", placeholder: "#2a6fdc",
+            validate: (value) => !value.trim() || /^#[0-9a-fA-F]{3,8}$/.test(value.trim()) ? null : "Use a hex colour such as #2a6fdc." });
+          if (next == null) return;
+          if (workspace.activeSongId() !== songId) return;
+          const trimmed = next.trim();
+          if (!trimmed) {
+            handleColorSelectedClips(undefined);
+            return;
           }
-        });
-        if (matches.length <= 1) return [];
-        return [menuItem(`Select all of this colour (${matches.length})`, () => selectClips(matches))];
-      })(),
-      ...((): ReturnType<typeof menuItem>[] => {
-        // Select all clips whose explicit name matches. Skipped when the
-        // clip is nameless — auto-generated labels would match every other
-        // nameless clip in the session, which is rarely what the user wants.
-        const target = clip.name?.trim();
-        if (!target) return [];
-        const matches: number[] = [];
-        for (const t of s.tracks) {
-          for (const c of t.clips) {
-            if ((c.name?.trim() ?? "") === target) matches.push(c.id);
+          if (!/^#[0-9a-fA-F]{3,8}$/.test(trimmed)) {
+            showToast(`Not a valid hex colour: "${trimmed}". Expected #rrggbb`, "error");
+            return;
           }
-        }
-        if (matches.length <= 1) return [];
-        return [menuItem(`Select all named "${target}" (${matches.length})`, () => selectClips(matches))];
-      })(),
-      menuItem("🎲 Random colour", () => handleColorSelectedClips(CLIP_COLORS[Math.floor(Math.random() * CLIP_COLORS.length)]!)),
-      menuItem("Custom colour…", async () => {
-        const songId = workspace.activeSongId();
-        const next = await enterText({ title: "Custom clip colour", label: "Hex colour", value: clip.color ?? "", placeholder: "#2a6fdc",
-          validate: (value) => !value.trim() || /^#[0-9a-fA-F]{3,8}$/.test(value.trim()) ? null : "Use a hex colour such as #2a6fdc." });
-        if (next == null) return;
-        if (workspace.activeSongId() !== songId) return;
-        const trimmed = next.trim();
-        if (!trimmed) {
-          handleColorSelectedClips(undefined);
-          return;
-        }
-        if (!/^#[0-9a-fA-F]{3,8}$/.test(trimmed)) {
-          showToast(`Not a valid hex colour: "${trimmed}". Expected #rrggbb`, "error");
-          return;
-        }
-        handleColorSelectedClips(trimmed);
-      }),
-      menuSeparator,
-      // Note-only transpose: hidden for a single audio clip (no notes to shift;
-      // use "Pitch" below to repitch the audio instead).
-      (multi || !isAudioClip) && menuButtons(
-        multi ? `Transpose (${n})` : "Transpose",
-        [
-          { label: "−12", title: "octave down", onSelect: () => patchSelectedClips((c) => ({ transpose: (c.transpose ?? 0) - 12 })) },
-          { label: "−7", title: "down a fifth", onSelect: () => patchSelectedClips((c) => ({ transpose: (c.transpose ?? 0) - 7 })) },
-          { label: "−5", title: "down a fourth", onSelect: () => patchSelectedClips((c) => ({ transpose: (c.transpose ?? 0) - 5 })) },
-          { label: "−2", title: "down a tone", onSelect: () => patchSelectedClips((c) => ({ transpose: (c.transpose ?? 0) - 2 })) },
-          { label: "−1", title: "down a semitone", onSelect: () => patchSelectedClips((c) => ({ transpose: (c.transpose ?? 0) - 1 })) },
-          { label: "0", title: "reset", onSelect: () => patchSelectedClips(() => ({ transpose: 0 })) },
-          { label: "+1", title: "up a semitone", onSelect: () => patchSelectedClips((c) => ({ transpose: (c.transpose ?? 0) + 1 })) },
-          { label: "+2", title: "up a tone", onSelect: () => patchSelectedClips((c) => ({ transpose: (c.transpose ?? 0) + 2 })) },
-          { label: "+5", title: "up a fourth", onSelect: () => patchSelectedClips((c) => ({ transpose: (c.transpose ?? 0) + 5 })) },
-          { label: "+7", title: "up a fifth", onSelect: () => patchSelectedClips((c) => ({ transpose: (c.transpose ?? 0) + 7 })) },
-          { label: "+12", title: "octave up", onSelect: () => patchSelectedClips((c) => ({ transpose: (c.transpose ?? 0) + 12 })) },
-        ],
-        { hint: !multi && (clip.transpose ?? 0) !== 0 ? formatSemitones(clip.transpose ?? 0) : undefined },
-      ),
-      // ── Audio-clip editing (single audio clip): the sprint-536 toolkit on
-      // this clip's own `audio` expression, round-tripping via warp.ts. ──────
-      isAudioClip && menuSeparator,
-      isAudioClip && menuButtons(
-        "Pitch",
-        [
-          { label: "−12", title: "octave down", onSelect: () => editAudio((x) => nudgeSampleTranspose(x, -12)) },
-          { label: "−7", title: "down a fifth", onSelect: () => editAudio((x) => nudgeSampleTranspose(x, -7)) },
-          { label: "−5", title: "down a fourth", onSelect: () => editAudio((x) => nudgeSampleTranspose(x, -5)) },
-          { label: "−2", title: "down a tone", onSelect: () => editAudio((x) => nudgeSampleTranspose(x, -2)) },
-          { label: "−1", title: "down a semitone", onSelect: () => editAudio((x) => nudgeSampleTranspose(x, -1)) },
-          { label: "0", title: "recorded pitch", onSelect: () => editAudio((x) => nudgeSampleTranspose(x, -(audioEdit?.semitones ?? 0))) },
-          { label: "+1", title: "up a semitone", onSelect: () => editAudio((x) => nudgeSampleTranspose(x, 1)) },
-          { label: "+2", title: "up a tone", onSelect: () => editAudio((x) => nudgeSampleTranspose(x, 2)) },
-          { label: "+5", title: "up a fourth", onSelect: () => editAudio((x) => nudgeSampleTranspose(x, 5)) },
-          { label: "+7", title: "up a fifth", onSelect: () => editAudio((x) => nudgeSampleTranspose(x, 7)) },
-          { label: "+12", title: "octave up", onSelect: () => editAudio((x) => nudgeSampleTranspose(x, 12)) },
-        ],
-        { hint: (audioEdit?.semitones ?? 0) !== 0 ? formatSemitones(audioEdit?.semitones ?? 0) : "recorded pitch" },
-      ),
-      isAudioClip && menuButtons(
-        "Time-stretch",
-        [
-          { label: "0.5×", title: "half length, pitch held", onSelect: () => editAudio((x) => setSampleStretch(x, 0.5)) },
-          { label: "0.75×", title: "shorter, pitch held", onSelect: () => editAudio((x) => setSampleStretch(x, 0.75)) },
-          { label: "1×", title: "original length", onSelect: () => editAudio((x) => setSampleStretch(x, 1)) },
-          { label: "1.5×", title: "longer, pitch held", onSelect: () => editAudio((x) => setSampleStretch(x, 1.5)) },
-          { label: "2×", title: "double length, pitch held", onSelect: () => editAudio((x) => setSampleStretch(x, 2)) },
-        ],
-        { hint: (audioEdit?.factor ?? 1) !== 1 ? `${audioEdit?.factor ?? 1}×` : "original" },
-      ),
-      isAudioClip && menuButtons(
-        "Gain",
-        [
-          { label: "−6", title: "−6 dB", onSelect: () => editAudio((x) => nudgeSampleGain(x, -6)) },
-          { label: "−3", title: "−3 dB", onSelect: () => editAudio((x) => nudgeSampleGain(x, -3)) },
-          { label: "0", title: "recorded level", onSelect: () => editAudio(resetSampleGain) },
-          { label: "+3", title: "+3 dB", onSelect: () => editAudio((x) => nudgeSampleGain(x, 3)) },
-          { label: "+6", title: "+6 dB", onSelect: () => editAudio((x) => nudgeSampleGain(x, 6)) },
-        ],
-        { hint: (audioEdit?.gainDb ?? 0) !== 0 ? formatDb(audioEdit?.gainDb ?? 0) : "0 dB" },
-      ),
-      isAudioClip && menuButtons(
-        "Edge fade",
-        [
-          { label: "off", title: "no edge fades", onSelect: () => editAudio((x) => setSampleFade(x, 0, 0)) },
-          { label: "5 ms", title: "5 ms in and out, removes clicks", onSelect: () => editAudio((x) => setSampleFade(x, 0.005, 0.005)) },
-          { label: "20 ms", title: "20 ms in and out", onSelect: () => editAudio((x) => setSampleFade(x, 0.02, 0.02)) },
-          { label: "50 ms", title: "50 ms in and out", onSelect: () => editAudio((x) => setSampleFade(x, 0.05, 0.05)) },
-          { label: "100 ms", title: "100 ms in and out", onSelect: () => editAudio((x) => setSampleFade(x, 0.1, 0.1)) },
-        ],
-        { hint: Math.max(audioEdit?.fadeIn ?? 0, audioEdit?.fadeOut ?? 0) > 0 ? `${Math.round(Math.max(audioEdit?.fadeIn ?? 0, audioEdit?.fadeOut ?? 0) * 1000)} ms` : "none" },
-      ),
-      isAudioClip && menuItem(
-        audioEdit?.normalize ? "Normalize ✓" : "Normalize",
-        () => editAudio(toggleSampleNormalize),
-        { hint: audioEdit?.normalize ? "peak → 0 dBFS" : "off" },
-      ),
-      isAudioClip && menuItem(
-        audioEdit?.reverse ? "Reverse ✓" : "Reverse",
-        () => editAudio(toggleSampleReverse),
-        { hint: audioEdit?.reverse ? "backwards" : "off" },
-      ),
-      menuSeparator,
-      (multi || !isAudioClip) && menuButtons(
-        multi ? `Fade in (${n})` : "Fade in",
-        [
-          { label: "1/4", title: "fade in over a quarter-bar", onSelect: () => patchSelectedClips((c) => ({ fade_in_beats: Math.min(bpb / 4, c.length_bars * bpb) })) },
-          { label: "1/2", title: "fade in over a half-bar", onSelect: () => patchSelectedClips((c) => ({ fade_in_beats: Math.min(bpb / 2, c.length_bars * bpb) })) },
-          { label: "1", title: "fade in over a bar", onSelect: () => patchSelectedClips((c) => ({ fade_in_beats: oneBarFade(c) })) },
-          { label: "2", title: "fade in over two bars", onSelect: () => patchSelectedClips((c) => ({ fade_in_beats: Math.min(bpb * 2, c.length_bars * bpb) })) },
-        ],
-        { hint: !multi && (clip.fade_in_beats ?? 0) > 0 ? `${((clip.fade_in_beats ?? 0) / bpb).toFixed(2)} bar` : undefined },
-      ),
-      (multi || !isAudioClip) && menuButtons(
-        multi ? `Fade out (${n})` : "Fade out",
-        [
-          { label: "1/4", title: "fade out over a quarter-bar", onSelect: () => patchSelectedClips((c) => ({ fade_out_beats: Math.min(bpb / 4, c.length_bars * bpb) })) },
-          { label: "1/2", title: "fade out over a half-bar", onSelect: () => patchSelectedClips((c) => ({ fade_out_beats: Math.min(bpb / 2, c.length_bars * bpb) })) },
-          { label: "1", title: "fade out over a bar", onSelect: () => patchSelectedClips((c) => ({ fade_out_beats: oneBarFade(c) })) },
-          { label: "2", title: "fade out over two bars", onSelect: () => patchSelectedClips((c) => ({ fade_out_beats: Math.min(bpb * 2, c.length_bars * bpb) })) },
-        ],
-        { hint: !multi && (clip.fade_out_beats ?? 0) > 0 ? `${((clip.fade_out_beats ?? 0) / bpb).toFixed(2)} bar` : undefined },
-      ),
-      hasNextClip && menuItem("Crossfade with next", () => handleCrossfadeWithNext(clipId)),
-      !multi && menuItem("Stretch to next clip", () => handleStretchToNextClip(clipId), {
-        hint: hasNextClip ? "fill the gap" : "fill to song end",
-      }),
-      anyFades && menuItem("Clear fades", () => patchSelectedClips(() => ({ fade_in_beats: undefined, fade_out_beats: undefined }))),
+          handleColorSelectedClips(trimmed);
+        }),
+      ]),
       menuSeparator,
       !multi && menuItem(clip.muted ? "Unmute clip" : "Mute clip", () => handleToggleClipMute(clipId)),
-      menuItem(
-        multi
-          ? (s.tracks.flatMap((t) => t.clips).filter((c) => sel.has(c.id)).every((c) => !!c.locked) ? `Unlock ${n} clips` : `Lock ${n} clips`)
-          : (clip.locked ? "Unlock clip" : "Lock clip"),
-        () => {
-          const anyLocked = s.tracks.flatMap((t) => t.clips).some((c) => sel.has(c.id) && !!c.locked);
-          patchSelectedClips(() => ({ locked: !anyLocked }));
-        },
-        { hint: "no move / resize" },
-      ),
-      menuItem(multi ? `Isolate ${n} clips on track(s)` : "Isolate clip on track",
-        () => handleIsolateSelectedClipsOnTrack(),
-      ),
-      menuItem(
-        multi ? `Solo ${n} clips' tracks` : "Solo this clip's track",
-        () => handleSoloSelectionTracks(),
-        { hint: "across the mix" },
-      ),
       !multi &&
         menuItem(clip.loop ? "Stop looping content" : "Loop content to fill", () =>
           handleToggleClipLoop(clipId),
         ),
-      !multi && menuSeparator,
-      menuItem(multi ? `Move ${n} clips to start` : "Move to start", () => handleMoveSelectedClipsToStart()),
-      multi && menuItem(`Pack ${n} clips back-to-back`, () => handlePackSelectedClips(), {
-        hint: "close gaps, no overlap",
-      }),
-      multi && menuItem(`Distribute ${n} clips evenly`, () => handleDistributeSelectedClipsEvenly(), {
-        hint: "uniform gaps",
-      }),
-      multi && menuItem(`Stagger ${n} clips…`, async () => {
-        const songId = workspace.activeSongId(), ids = new Set(selectedClipIds());
-        const step = await enterNumber({ title: `Stagger ${n} clips`, label: "Interval in bars", value: 2, min: 0.01, step: 0.01 });
-        const liveIds = selectedClipIds();
-        if (workspace.activeSongId() !== songId || !step || liveIds.size !== ids.size || ![...ids].every((id) => liveIds.has(id))) return;
-        handleStaggerSelectedClips(step);
-      }, { hint: "fixed step" }),
-      menuItem(multi ? `Snap ${n} clips to whole bars` : "Snap to whole bars", () => handleSnapSelectedClipsToBars(), {
-        hint: "round start + length",
-      }),
-      menuItem(multi ? `Reverse notes (${n} clips)` : "Reverse notes", () => handleReverseSelectedClipNotes()),
-      menuItem(multi ? `Humanize (${n} clips)` : "Humanize notes", () => handleHumanizeSelectedClips(), {
-        hint: "jitter timing & velocity",
-      }),
-      ...(scaleIsActive(SCALES.find((s) => s.name === scaleName()) ?? SCALES[0]!)
-        ? [
-            menuItem(
-              multi ? `Snap to scale (${n} clips)` : "Snap notes to scale",
-              () => handleSnapSelectedClipsToScale(),
-              { hint: `${PITCH_CLASS_NAMES[scaleRootPc()]} ${scaleName()}` },
-            ),
-          ]
-        : []),
-      menuItem(multi ? `Crop notes to span (${n} clips)` : "Crop notes to span", () => handleCropSelectedClipsToSpan()),
-      menuItem(
-        multi ? `Save first clip as phrase…` : "Save as phrase…",
-        () => handleSaveSelectedClipAsPattern(),
-        { hint: "to the library" },
-      ),
-      // List up to 8 most-recent user patterns inline; the full library is
-      // available via "Manage patterns…" below.
-      ...(userPatterns().length > 0
-        ? userPatterns().slice(0, 8).map((p) =>
-            menuItem(
-              `Use saved phrase: ${p.name}`,
-              async () => {
-                const targetIds = new Set(selectedClipIds());
-                const targetSongId = workspace.activeSongId();
-                const sizing = await choose({ title: `Apply ${p.name}`, message: "Choose how the saved phrase fits the selected clips.", options: [
-                  { value: "resize", label: "Resize clips to phrase", primary: true },
-                  { value: "keep", label: "Keep clip lengths", description: "Notes past each clip's end won't sound." },
-                ] });
-                if (sizing != null) handleApplyPatternToSelectedClips(p, sizing === "resize", targetIds, targetSongId);
-              },
-              { hint: `${formatBars(p.length_bars)} · ${p.notes.length} notes` },
-            ),
-          )
-        : []),
-      userPatterns().length > 0 && menuItem(
-        userPatterns().length > 8
-          ? `Manage saved phrases… (${userPatterns().length - 8} more)`
-          : "Manage saved phrases…",
-        () => setShowPatternManager(true),
-      ),
-      menuItem(multi ? `Fit length to notes (${n} clips)` : "Fit length to notes", () => handleFitSelectedClipsToNotes()),
-      menuItem(multi ? `Trim leading silence (${n} clips)` : "Trim leading silence", () => handleTrimLeadingSilence(), {
-        hint: "tighten the start",
-      }),
-      menuItem(multi ? `Stretch notes to span (${n} clips)` : "Stretch notes to span", () => handleStretchSelectedClipNotes(), {
-        hint: "inverse of fit",
-      }),
-      multi && menuItem(`Match lengths to first (${n} clips)`, () => handleMatchSelectedClipLengths(), {
-        hint: "uniform length",
-      }),
-      menuButtons(
-        multi ? `Quantize (${n})` : "Quantize",
-        [
-          { label: "1/1", title: "snap note starts + lengths to whole-note grid", onSelect: () => handleQuantizeSelectedClips(1 / 4) },
-          { label: "1/2", title: "snap to half notes (2 beats)", onSelect: () => handleQuantizeSelectedClips(1 / 2) },
-          { label: "1/4", title: "snap to quarter notes (every beat)", onSelect: () => handleQuantizeSelectedClips(1) },
-          { label: "1/8", title: "snap to eighth notes", onSelect: () => handleQuantizeSelectedClips(2) },
-          { label: "1/16", title: "snap to sixteenth notes", onSelect: () => handleQuantizeSelectedClips(4) },
-          { label: "1/32", title: "snap to thirty-second notes", onSelect: () => handleQuantizeSelectedClips(8) },
-        ],
-      ),
-      menuButtons(
-        multi ? `Length (${n})` : "Length",
-        [
-          { label: "÷2", title: "halve the clip's length (truncates if not looped)", onSelect: () => patchSelectedClips((c) => ({ length_bars: Math.max(0.25, c.length_bars / 2) })) },
-          { label: "×2", title: "double the clip's length (silent tail if not looped)", onSelect: () => patchSelectedClips((c) => ({ length_bars: c.length_bars * 2 })) },
-        ],
-        { hint: !multi ? `${clip.length_bars.toFixed(2).replace(/\.00$/, "")} bars` : undefined },
-      ),
-      menuButtons(
-        multi ? `Note length (${n})` : "Note length",
-        [
-          { label: "÷2", title: "halve every note's duration (faster phrasing)", onSelect: () => handleScaleSelectedClipNoteLengths(0.5) },
-          { label: "×2", title: "double every note's duration (slower phrasing)", onSelect: () => handleScaleSelectedClipNoteLengths(2) },
-        ],
-      ),
-      menuItem(multi ? `Loop selection (${n} clips)` : "Loop this clip", () => {
-        if (multi) {
-          handleLoopSelection();
-        } else {
-          const bpb = beatsPerBar();
-          const start = clip.start_bars * bpb;
-          const end = (clip.start_bars + clip.length_bars) * bpb;
-          void setSongLoop(start, end);
-          if (!transport.loopEnabled()) void toggleSongLoop();
-        }
-      }, { hint: "⇧L" }),
       menuSeparator,
-      !multi && menuItem(
-        clip.comment && clip.comment.length > 0 ? "Comment… (edit)" : "Comment…",
-        async () => {
+      menuSubmenu("Transpose", [
+        // Note-only transpose: hidden for a single audio clip (no notes to shift;
+        // use "Pitch" below to repitch the audio instead).
+        (multi || !isAudioClip) && menuButtons(
+          multi ? `Transpose (${n})` : "Transpose",
+          [
+            { label: "−12", title: "octave down", onSelect: () => patchSelectedClips((c) => ({ transpose: (c.transpose ?? 0) - 12 })) },
+            { label: "−7", title: "down a fifth", onSelect: () => patchSelectedClips((c) => ({ transpose: (c.transpose ?? 0) - 7 })) },
+            { label: "−5", title: "down a fourth", onSelect: () => patchSelectedClips((c) => ({ transpose: (c.transpose ?? 0) - 5 })) },
+            { label: "−2", title: "down a tone", onSelect: () => patchSelectedClips((c) => ({ transpose: (c.transpose ?? 0) - 2 })) },
+            { label: "−1", title: "down a semitone", onSelect: () => patchSelectedClips((c) => ({ transpose: (c.transpose ?? 0) - 1 })) },
+            { label: "0", title: "reset", onSelect: () => patchSelectedClips(() => ({ transpose: 0 })) },
+            { label: "+1", title: "up a semitone", onSelect: () => patchSelectedClips((c) => ({ transpose: (c.transpose ?? 0) + 1 })) },
+            { label: "+2", title: "up a tone", onSelect: () => patchSelectedClips((c) => ({ transpose: (c.transpose ?? 0) + 2 })) },
+            { label: "+5", title: "up a fourth", onSelect: () => patchSelectedClips((c) => ({ transpose: (c.transpose ?? 0) + 5 })) },
+            { label: "+7", title: "up a fifth", onSelect: () => patchSelectedClips((c) => ({ transpose: (c.transpose ?? 0) + 7 })) },
+            { label: "+12", title: "octave up", onSelect: () => patchSelectedClips((c) => ({ transpose: (c.transpose ?? 0) + 12 })) },
+          ],
+          { hint: !multi && (clip.transpose ?? 0) !== 0 ? formatSemitones(clip.transpose ?? 0) : undefined },
+        ),
+        // ── Audio-clip editing (single audio clip): the sprint-536 toolkit on
+        // this clip's own `audio` expression, round-tripping via warp.ts. ──────
+        isAudioClip && menuSeparator,
+        isAudioClip && menuButtons(
+          "Pitch",
+          [
+            { label: "−12", title: "octave down", onSelect: () => editAudio((x) => nudgeSampleTranspose(x, -12)) },
+            { label: "−7", title: "down a fifth", onSelect: () => editAudio((x) => nudgeSampleTranspose(x, -7)) },
+            { label: "−5", title: "down a fourth", onSelect: () => editAudio((x) => nudgeSampleTranspose(x, -5)) },
+            { label: "−2", title: "down a tone", onSelect: () => editAudio((x) => nudgeSampleTranspose(x, -2)) },
+            { label: "−1", title: "down a semitone", onSelect: () => editAudio((x) => nudgeSampleTranspose(x, -1)) },
+            { label: "0", title: "recorded pitch", onSelect: () => editAudio((x) => nudgeSampleTranspose(x, -(audioEdit?.semitones ?? 0))) },
+            { label: "+1", title: "up a semitone", onSelect: () => editAudio((x) => nudgeSampleTranspose(x, 1)) },
+            { label: "+2", title: "up a tone", onSelect: () => editAudio((x) => nudgeSampleTranspose(x, 2)) },
+            { label: "+5", title: "up a fourth", onSelect: () => editAudio((x) => nudgeSampleTranspose(x, 5)) },
+            { label: "+7", title: "up a fifth", onSelect: () => editAudio((x) => nudgeSampleTranspose(x, 7)) },
+            { label: "+12", title: "octave up", onSelect: () => editAudio((x) => nudgeSampleTranspose(x, 12)) },
+          ],
+          { hint: (audioEdit?.semitones ?? 0) !== 0 ? formatSemitones(audioEdit?.semitones ?? 0) : "recorded pitch" },
+        ),
+        isAudioClip && menuButtons(
+          "Time-stretch",
+          [
+            { label: "0.5×", title: "half length, pitch held", onSelect: () => editAudio((x) => setSampleStretch(x, 0.5)) },
+            { label: "0.75×", title: "shorter, pitch held", onSelect: () => editAudio((x) => setSampleStretch(x, 0.75)) },
+            { label: "1×", title: "original length", onSelect: () => editAudio((x) => setSampleStretch(x, 1)) },
+            { label: "1.5×", title: "longer, pitch held", onSelect: () => editAudio((x) => setSampleStretch(x, 1.5)) },
+            { label: "2×", title: "double length, pitch held", onSelect: () => editAudio((x) => setSampleStretch(x, 2)) },
+          ],
+          { hint: (audioEdit?.factor ?? 1) !== 1 ? `${audioEdit?.factor ?? 1}×` : "original" },
+        ),
+        isAudioClip && menuButtons(
+          "Gain",
+          [
+            { label: "−6", title: "−6 dB", onSelect: () => editAudio((x) => nudgeSampleGain(x, -6)) },
+            { label: "−3", title: "−3 dB", onSelect: () => editAudio((x) => nudgeSampleGain(x, -3)) },
+            { label: "0", title: "recorded level", onSelect: () => editAudio(resetSampleGain) },
+            { label: "+3", title: "+3 dB", onSelect: () => editAudio((x) => nudgeSampleGain(x, 3)) },
+            { label: "+6", title: "+6 dB", onSelect: () => editAudio((x) => nudgeSampleGain(x, 6)) },
+          ],
+          { hint: (audioEdit?.gainDb ?? 0) !== 0 ? formatDb(audioEdit?.gainDb ?? 0) : "0 dB" },
+        ),
+        isAudioClip && menuButtons(
+          "Edge fade",
+          [
+            { label: "off", title: "no edge fades", onSelect: () => editAudio((x) => setSampleFade(x, 0, 0)) },
+            { label: "5 ms", title: "5 ms in and out, removes clicks", onSelect: () => editAudio((x) => setSampleFade(x, 0.005, 0.005)) },
+            { label: "20 ms", title: "20 ms in and out", onSelect: () => editAudio((x) => setSampleFade(x, 0.02, 0.02)) },
+            { label: "50 ms", title: "50 ms in and out", onSelect: () => editAudio((x) => setSampleFade(x, 0.05, 0.05)) },
+            { label: "100 ms", title: "100 ms in and out", onSelect: () => editAudio((x) => setSampleFade(x, 0.1, 0.1)) },
+          ],
+          { hint: Math.max(audioEdit?.fadeIn ?? 0, audioEdit?.fadeOut ?? 0) > 0 ? `${Math.round(Math.max(audioEdit?.fadeIn ?? 0, audioEdit?.fadeOut ?? 0) * 1000)} ms` : "none" },
+        ),
+        isAudioClip && menuItem(
+          audioEdit?.normalize ? "Normalize ✓" : "Normalize",
+          () => editAudio(toggleSampleNormalize),
+          { hint: audioEdit?.normalize ? "peak → 0 dBFS" : "off" },
+        ),
+        isAudioClip && menuItem(
+          audioEdit?.reverse ? "Reverse ✓" : "Reverse",
+          () => editAudio(toggleSampleReverse),
+          { hint: audioEdit?.reverse ? "backwards" : "off" },
+        ),
+      ]),
+      menuSubmenu("Fades", [
+        (multi || !isAudioClip) && menuButtons(
+          multi ? `Fade in (${n})` : "Fade in",
+          [
+            { label: "1/4", title: "fade in over a quarter-bar", onSelect: () => patchSelectedClips((c) => ({ fade_in_beats: Math.min(bpb / 4, c.length_bars * bpb) })) },
+            { label: "1/2", title: "fade in over a half-bar", onSelect: () => patchSelectedClips((c) => ({ fade_in_beats: Math.min(bpb / 2, c.length_bars * bpb) })) },
+            { label: "1", title: "fade in over a bar", onSelect: () => patchSelectedClips((c) => ({ fade_in_beats: oneBarFade(c) })) },
+            { label: "2", title: "fade in over two bars", onSelect: () => patchSelectedClips((c) => ({ fade_in_beats: Math.min(bpb * 2, c.length_bars * bpb) })) },
+          ],
+          { hint: !multi && (clip.fade_in_beats ?? 0) > 0 ? `${((clip.fade_in_beats ?? 0) / bpb).toFixed(2)} bar` : undefined },
+        ),
+        (multi || !isAudioClip) && menuButtons(
+          multi ? `Fade out (${n})` : "Fade out",
+          [
+            { label: "1/4", title: "fade out over a quarter-bar", onSelect: () => patchSelectedClips((c) => ({ fade_out_beats: Math.min(bpb / 4, c.length_bars * bpb) })) },
+            { label: "1/2", title: "fade out over a half-bar", onSelect: () => patchSelectedClips((c) => ({ fade_out_beats: Math.min(bpb / 2, c.length_bars * bpb) })) },
+            { label: "1", title: "fade out over a bar", onSelect: () => patchSelectedClips((c) => ({ fade_out_beats: oneBarFade(c) })) },
+            { label: "2", title: "fade out over two bars", onSelect: () => patchSelectedClips((c) => ({ fade_out_beats: Math.min(bpb * 2, c.length_bars * bpb) })) },
+          ],
+          { hint: !multi && (clip.fade_out_beats ?? 0) > 0 ? `${((clip.fade_out_beats ?? 0) / bpb).toFixed(2)} bar` : undefined },
+        ),
+        hasNextClip && menuItem("Crossfade with next", () => handleCrossfadeWithNext(clipId)),
+        !multi && menuItem("Stretch to next clip", () => handleStretchToNextClip(clipId), {
+          hint: hasNextClip ? "fill the gap" : "fill to song end",
+        }),
+        anyFades && menuItem("Clear fades", () => patchSelectedClips(() => ({ fade_in_beats: undefined, fade_out_beats: undefined }))),
+      ]),
+      menuSubmenu("Length and position", [
+        menuItem(multi ? `Move ${n} clips to start` : "Move to start", () => handleMoveSelectedClipsToStart()),
+        multi && menuItem(`Pack ${n} clips back-to-back`, () => handlePackSelectedClips(), {
+          hint: "close gaps, no overlap",
+        }),
+        multi && menuItem(`Distribute ${n} clips evenly`, () => handleDistributeSelectedClipsEvenly(), {
+          hint: "uniform gaps",
+        }),
+        multi && menuItem(`Stagger ${n} clips…`, async () => {
           const songId = workspace.activeSongId(), ids = new Set(selectedClipIds());
-          const next = await enterText({ title: "Clip comment", label: "Comment", value: clip.comment ?? "", multiline: true, submitLabel: "Save" });
-          if (next == null) return;
+          const step = await enterNumber({ title: `Stagger ${n} clips`, label: "Interval in bars", value: 2, min: 0.01, step: 0.01 });
           const liveIds = selectedClipIds();
-          if (workspace.activeSongId() !== songId || liveIds.size !== ids.size || ![...ids].every((id) => liveIds.has(id))) return;
-          const trimmed = next.trim();
-          patchSelectedClips(() => ({ comment: trimmed.length === 0 ? undefined : trimmed }));
-        },
-        { hint: clip.comment && clip.comment.length > 0 ? `📝 ${clip.comment.slice(0, 24)}${clip.comment.length > 24 ? "…" : ""}` : undefined },
-      ),
-      menuItem(multi ? `Bake ${n} clips` : "Bake clip", () => handleBakeSelectedClips(), {
-        hint: "flatten transpose/gain/loop/fades into notes",
-      }),
-      menuItem(multi ? `Clear ${n} clips' notes` : "Clear notes", () => handleClearSelectedClipNotes(), {
-        hint: "empty the note list, keep the clip",
-      }),
-      menuItem(
-        multi ? `Send ${n} clips to a new track` : "Send to a new track",
-        () => handleSendClipsToNewTrack(),
-        { hint: "copies channel strip" },
-      ),
-      !multi && menuItem(
-        "Export clip to MIDI…",
-        () => handleExportClipMidi(clipId),
-        { hint: "→ .mid" },
-      ),
-      menuItem(multi ? `Reset ${n} clips` : "Reset clip", () => handleResetSelectedClips(), {
-        hint: "clears gain/transpose/fades/color/name",
-      }),
+          if (workspace.activeSongId() !== songId || !step || liveIds.size !== ids.size || ![...ids].every((id) => liveIds.has(id))) return;
+          handleStaggerSelectedClips(step);
+        }, { hint: "fixed step" }),
+        menuItem(multi ? `Snap ${n} clips to whole bars` : "Snap to whole bars", () => handleSnapSelectedClipsToBars(), {
+          hint: "round start + length",
+        }),
+        menuItem(multi ? `Fit length to notes (${n} clips)` : "Fit length to notes", () => handleFitSelectedClipsToNotes()),
+        menuItem(multi ? `Trim leading silence (${n} clips)` : "Trim leading silence", () => handleTrimLeadingSilence(), {
+          hint: "tighten the start",
+        }),
+        menuItem(multi ? `Stretch notes to span (${n} clips)` : "Stretch notes to span", () => handleStretchSelectedClipNotes(), {
+          hint: "inverse of fit",
+        }),
+        multi && menuItem(`Match lengths to first (${n} clips)`, () => handleMatchSelectedClipLengths(), {
+          hint: "uniform length",
+        }),
+        menuButtons(
+          multi ? `Length (${n})` : "Length",
+          [
+            { label: "÷2", title: "halve the clip's length (truncates if not looped)", onSelect: () => patchSelectedClips((c) => ({ length_bars: Math.max(0.25, c.length_bars / 2) })) },
+            { label: "×2", title: "double the clip's length (silent tail if not looped)", onSelect: () => patchSelectedClips((c) => ({ length_bars: c.length_bars * 2 })) },
+          ],
+          { hint: !multi ? `${clip.length_bars.toFixed(2).replace(/\.00$/, "")} bars` : undefined },
+        ),
+      ]),
+      menuSubmenu("Notes", [
+        menuButtons(
+          multi ? `Quantize (${n})` : "Quantize",
+          [
+            { label: "1/1", title: "snap note starts + lengths to whole-note grid", onSelect: () => handleQuantizeSelectedClips(1 / 4) },
+            { label: "1/2", title: "snap to half notes (2 beats)", onSelect: () => handleQuantizeSelectedClips(1 / 2) },
+            { label: "1/4", title: "snap to quarter notes (every beat)", onSelect: () => handleQuantizeSelectedClips(1) },
+            { label: "1/8", title: "snap to eighth notes", onSelect: () => handleQuantizeSelectedClips(2) },
+            { label: "1/16", title: "snap to sixteenth notes", onSelect: () => handleQuantizeSelectedClips(4) },
+            { label: "1/32", title: "snap to thirty-second notes", onSelect: () => handleQuantizeSelectedClips(8) },
+          ],
+        ),
+        menuButtons(
+          multi ? `Note length (${n})` : "Note length",
+          [
+            { label: "÷2", title: "halve every note's duration (faster phrasing)", onSelect: () => handleScaleSelectedClipNoteLengths(0.5) },
+            { label: "×2", title: "double every note's duration (slower phrasing)", onSelect: () => handleScaleSelectedClipNoteLengths(2) },
+          ],
+        ),
+        menuItem(multi ? `Reverse notes (${n} clips)` : "Reverse notes", () => handleReverseSelectedClipNotes()),
+        menuItem(multi ? `Humanize (${n} clips)` : "Humanize notes", () => handleHumanizeSelectedClips(), {
+          hint: "jitter timing & velocity",
+        }),
+        ...(scaleIsActive(SCALES.find((s) => s.name === scaleName()) ?? SCALES[0]!)
+          ? [
+              menuItem(
+                multi ? `Snap to scale (${n} clips)` : "Snap notes to scale",
+                () => handleSnapSelectedClipsToScale(),
+                { hint: `${PITCH_CLASS_NAMES[scaleRootPc()]} ${scaleName()}` },
+              ),
+            ]
+          : []),
+        menuItem(multi ? `Crop notes to span (${n} clips)` : "Crop notes to span", () => handleCropSelectedClipsToSpan()),
+        menuItem(multi ? `Bake ${n} clips` : "Bake clip", () => handleBakeSelectedClips(), {
+          hint: "flatten transpose/gain/loop/fades into notes",
+        }),
+        menuItem(multi ? `Clear ${n} clips' notes` : "Clear notes", () => handleClearSelectedClipNotes(), {
+          hint: "empty the note list, keep the clip",
+        }),
+      ]),
+      menuSubmenu("Saved phrases", [
+        menuItem(
+          multi ? `Save first clip as phrase…` : "Save as phrase…",
+          () => handleSaveSelectedClipAsPattern(),
+          { hint: "to the library" },
+        ),
+        // List up to 8 most-recent user patterns inline; the full library is
+        // available via "Manage patterns…" below.
+        ...(userPatterns().length > 0
+          ? userPatterns().slice(0, 8).map((p) =>
+              menuItem(
+                `Use saved phrase: ${p.name}`,
+                async () => {
+                  const targetIds = new Set(selectedClipIds());
+                  const targetSongId = workspace.activeSongId();
+                  const sizing = await choose({ title: `Apply ${p.name}`, message: "Choose how the saved phrase fits the selected clips.", options: [
+                    { value: "resize", label: "Resize clips to phrase", primary: true },
+                    { value: "keep", label: "Keep clip lengths", description: "Notes past each clip's end won't sound." },
+                  ] });
+                  if (sizing != null) handleApplyPatternToSelectedClips(p, sizing === "resize", targetIds, targetSongId);
+                },
+                { hint: `${formatBars(p.length_bars)} · ${p.notes.length} notes` },
+              ),
+            )
+          : []),
+        userPatterns().length > 0 && menuItem(
+          userPatterns().length > 8
+            ? `Manage saved phrases… (${userPatterns().length - 8} more)`
+            : "Manage saved phrases…",
+          () => setShowPatternManager(true),
+        ),
+      ]),
+      menuSubmenu("Select", [
+        ...((): ReturnType<typeof menuItem>[] => {
+          // Select all clips whose effective colour matches this one. Useful
+          // when colour is used semantically (chorus / verse / bridge) and you
+          // want to grab the whole role across the arrangement.
+          const targetColor = clip.color ?? resolveTrackColor(info.trackIdx);
+          const matches: number[] = [];
+          s.tracks.forEach((t, ti) => {
+            const trackEff = resolveTrackColor(ti);
+            for (const c of t.clips) {
+              const eff = c.color ?? trackEff;
+              if (eff === targetColor) matches.push(c.id);
+            }
+          });
+          if (matches.length <= 1) return [];
+          return [menuItem(`Select all of this colour (${matches.length})`, () => selectClips(matches))];
+        })(),
+        ...((): ReturnType<typeof menuItem>[] => {
+          // Select all clips whose explicit name matches. Skipped when the
+          // clip is nameless — auto-generated labels would match every other
+          // nameless clip in the session, which is rarely what the user wants.
+          const target = clip.name?.trim();
+          if (!target) return [];
+          const matches: number[] = [];
+          for (const t of s.tracks) {
+            for (const c of t.clips) {
+              if ((c.name?.trim() ?? "") === target) matches.push(c.id);
+            }
+          }
+          if (matches.length <= 1) return [];
+          return [menuItem(`Select all named "${target}" (${matches.length})`, () => selectClips(matches))];
+        })(),
+      ]),
+      menuSubmenu("Playback", [
+        menuItem(
+          multi
+            ? (s.tracks.flatMap((t) => t.clips).filter((c) => sel.has(c.id)).every((c) => !!c.locked) ? `Unlock ${n} clips` : `Lock ${n} clips`)
+            : (clip.locked ? "Unlock clip" : "Lock clip"),
+          () => {
+            const anyLocked = s.tracks.flatMap((t) => t.clips).some((c) => sel.has(c.id) && !!c.locked);
+            patchSelectedClips(() => ({ locked: !anyLocked }));
+          },
+          { hint: "no move / resize" },
+        ),
+        menuItem(multi ? `Isolate ${n} clips on track(s)` : "Isolate clip on track",
+          () => handleIsolateSelectedClipsOnTrack(),
+        ),
+        menuItem(
+          multi ? `Solo ${n} clips' tracks` : "Solo this clip's track",
+          () => handleSoloSelectionTracks(),
+          { hint: "across the mix" },
+        ),
+        menuItem(multi ? `Loop selection (${n} clips)` : "Loop this clip", () => {
+          if (multi) {
+            handleLoopSelection();
+          } else {
+            const bpb = beatsPerBar();
+            const start = clip.start_bars * bpb;
+            const end = (clip.start_bars + clip.length_bars) * bpb;
+            void setSongLoop(start, end);
+            if (!transport.loopEnabled()) void toggleSongLoop();
+          }
+        }, { hint: "⇧L" }),
+      ]),
+      menuSubmenu("More clip options", [
+        !multi && menuItem(
+          clip.comment && clip.comment.length > 0 ? "Comment… (edit)" : "Comment…",
+          async () => {
+            const songId = workspace.activeSongId(), ids = new Set(selectedClipIds());
+            const next = await enterText({ title: "Clip comment", label: "Comment", value: clip.comment ?? "", multiline: true, submitLabel: "Save" });
+            if (next == null) return;
+            const liveIds = selectedClipIds();
+            if (workspace.activeSongId() !== songId || liveIds.size !== ids.size || ![...ids].every((id) => liveIds.has(id))) return;
+            const trimmed = next.trim();
+            patchSelectedClips(() => ({ comment: trimmed.length === 0 ? undefined : trimmed }));
+          },
+          { hint: clip.comment && clip.comment.length > 0 ? `📝 ${clip.comment.slice(0, 24)}${clip.comment.length > 24 ? "…" : ""}` : undefined },
+        ),
+        menuItem(
+          multi ? `Send ${n} clips to a new track` : "Send to a new track",
+          () => handleSendClipsToNewTrack(),
+          { hint: "copies channel strip" },
+        ),
+        !multi && menuItem(
+          "Export clip to MIDI…",
+          () => handleExportClipMidi(clipId),
+          { hint: "→ .mid" },
+        ),
+        menuItem(multi ? `Reset ${n} clips` : "Reset clip", () => handleResetSelectedClips(), {
+          hint: "clears gain/transpose/fades/color/name",
+        }),
+      ]),
+      menuSeparator,
       menuItem(multi ? `Delete ${n} clips` : "Delete clip", () => handleRemoveSelectedClips(), {
         danger: true,
         hint: "⌫",

@@ -4,7 +4,7 @@ import { cleanup, fireEvent, render } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Session } from "../types";
-import { closeContextMenu, contextMenu } from "../contextMenu";
+import { closeContextMenu, contextMenu, findMenuItem } from "../contextMenu";
 import Arrangement from "./Arrangement";
 
 type ArrangementProps = Parameters<typeof Arrangement>[0];
@@ -301,8 +301,8 @@ describe("Arrangement semantic timeline zoom", () => {
 
 describe("Arrangement track removal", () => {
   function chooseMenuItem(label: string) {
-    const item = contextMenu()?.items.find((entry) => entry.type === "item" && entry.label === label);
-    if (item?.type !== "item") throw new Error(`No menu item "${label}"`);
+    const item = findMenuItem(contextMenu()?.items ?? [], label);
+    if (!item) throw new Error(`No menu item "${label}"`);
     closeContextMenu();
     item.onSelect();
   }

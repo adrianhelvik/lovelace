@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { closeContextMenu, contextMenu } from "../contextMenu";
+import { choiceDialog, closeChoiceDialog } from "../choiceDialog";
+import { closeContextMenu, contextMenu, findMenuItem } from "../contextMenu";
 import type { Bus, Duck, Track } from "../types";
 import TrackHeader from "./TrackHeader";
 
@@ -19,13 +20,13 @@ interface Routing {
   onRemoveDuck?: (index: number) => void;
 }
 
-function renderHeader(track: Track, routing: Routing = {}) {
+function renderHeader(track: Track, routing: Routing = {}, handlers: { onRename?: (name: string) => void } = {}) {
   return render(() => (
     <TrackHeader
       track={track}
       index={0} isLast trackColor="#66d9b4" selected={false} selectedCount={0} height={100} width={207}
       recordArmed={false}
-      onSelect={noop} onBulkRemove={noop} onBulkDuplicate={noop} onRename={noop} onChangeInstrument={noop}
+      onSelect={noop} onBulkRemove={noop} onBulkDuplicate={noop} onRename={handlers.onRename ?? noop} onChangeInstrument={noop}
       onToggleMute={noop} onToggleSolo={noop} onToggleSoloDefeat={noop} onToggleFxBypass={noop}
       onOpenLibrary={noop} onLoadSample={noop} onAddAudioClip={noop} onToggleRecordArm={noop} onOpenEffectRack={noop}
       onChangeVolume={noop} onChangePan={noop} onChangeTranspose={noop} onChangeColor={noop} onToggleCollapse={noop}
@@ -99,11 +100,50 @@ describe("track header bus chip", () => {
   });
 });
 
-/** The clickable row of the open menu with `label`. */
+/** The clickable row of the open menu with `label`, in the menu or one of
+ *  its submenus. */
 function menuRow(label: string) {
-  const row = contextMenu()?.items.find((entry) => entry.type === "item" && entry.label === label);
-  return row?.type === "item" ? row : undefined;
+  return findMenuItem(contextMenu()?.items ?? [], label);
 }
+
+/** The labels of the open menu's own rows, without the rows of its submenus. */
+function topLabels() {
+  return (contextMenu()?.items ?? []).flatMap((entry) =>
+    entry.type === "item" || entry.type === "submenu" || entry.type === "swatches" ? [entry.label] : []);
+}
+
+describe("track actions menu", () => {
+  const pad: Track = {
+    id: 3, name: "Pad", instrument: "saw()", clips: [{ id: 1, start_bars: 0, length_bars: 4, notes: [] }],
+    effects: [{ kind: "reverb", params: [0.5, 0.5, 0.3] }],
+  };
+
+  it("keeps the common actions in the menu and the rest in submenus", () => {
+    renderHeader(pad);
+    fireEvent.click(screen.getByRole("button", { name: "track actions for Pad" }));
+    expect(topLabels()).toEqual([
+      "Rename…", "Duplicate track", "Group track", "Move up", "Move down",
+      "Mute", "Solo",
+      "Colour", "More colours",
+      "Sound", "Effects", "Clips", "Automation", "Timing and pitch", "More track options",
+      "Remove track",
+    ]);
+    expect(menuRow("Edit sound…")).toBeDefined();
+    expect(menuRow("Clear 1 clip")).toBeDefined();
+    expect(menuRow("Set track delay…")).toBeDefined();
+    expect(menuRow("Insert track above")).toBeDefined();
+  });
+
+  it("renames the track from the menu", async () => {
+    const onRename = vi.fn();
+    renderHeader(pad, {}, { onRename });
+    fireEvent.click(screen.getByRole("button", { name: "track actions for Pad" }));
+    menuRow("Rename…")!.onSelect();
+    expect(choiceDialog()?.request).toMatchObject({ kind: "text", value: "Pad" });
+    closeChoiceDialog("Warm pad");
+    await vi.waitFor(() => expect(onRename).toHaveBeenCalledWith("Warm pad"));
+  });
+});
 
 describe("ducking a track from its header", () => {
   const kick: Track = { id: 1, name: "Kick", instrument: "kick()", clips: [] };

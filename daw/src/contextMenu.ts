@@ -1,8 +1,9 @@
 import { createSignal } from "solid-js";
 
 /** One row of a context menu: a clickable item, a divider, a colour-swatch
- *  row, or a button strip (small inline buttons for one-click adjustments
- *  like ±transpose nudges that don't deserve a full menu item each). */
+ *  row, a button strip (small inline buttons for one-click adjustments
+ *  like ±transpose nudges that don't deserve a full menu item each), or a
+ *  row that opens a second menu beside it. */
 export type MenuItem =
   | {
       type: "item";
@@ -40,6 +41,14 @@ export type MenuItem =
       /** Optional right-aligned hint shown next to the label (e.g. the
        *  current parameter value). */
       hint?: string;
+    }
+  | {
+      type: "submenu";
+      label: string;
+      /** The rows of the menu that opens beside this row. */
+      items: MenuItem[];
+      /** Optional right-aligned hint, shown before the arrow. */
+      hint?: string;
     };
 
 /** Build a clickable menu item without spelling out `type: "item"` every time. */
@@ -63,6 +72,65 @@ export function menuSwatches(
 }
 
 export const menuSeparator: MenuItem = { type: "separator" };
+
+/** Build a row that opens a second menu beside it. A submenu with no rows
+ *  left after tidying is dropped, so `cond && menuItem(...)` works inside. */
+export function menuSubmenu(
+  label: string,
+  items: Array<MenuItem | false | null | undefined>,
+  opts?: { hint?: string },
+): MenuItem | false {
+  const tidied = tidy(items);
+  if (tidied.length === 0) return false;
+  return { type: "submenu", label, items: tidied, ...opts };
+}
+
+/** The clickable row with `label` in `items` or in one of its submenus. */
+export function findMenuItem(
+  items: readonly MenuItem[],
+  label: string,
+): Extract<MenuItem, { type: "item" }> | undefined {
+  for (const entry of items) {
+    if (entry.type === "item" && entry.label === label) return entry;
+    if (entry.type === "submenu") {
+      const found = findMenuItem(entry.items, label);
+      if (found) return found;
+    }
+  }
+  return undefined;
+}
+
+/** The gap kept between a menu and the window edge, in pixels. */
+const EDGE = 4;
+
+/** Where a menu of `size` stands when it opens at `point`. It moves up and
+ *  left so it stays inside the window. A menu taller than the window starts
+ *  at the top edge and scrolls inside itself. */
+export function placeMenu(
+  point: { x: number; y: number },
+  size: { width: number; height: number },
+  viewport: { width: number; height: number },
+): { left: number; top: number } {
+  return {
+    left: Math.max(EDGE, Math.min(point.x, viewport.width - size.width - EDGE)),
+    top: Math.max(EDGE, Math.min(point.y, viewport.height - size.height - EDGE)),
+  };
+}
+
+/** Where a submenu of `size` stands next to the row that opens it. It opens
+ *  to the right of the row, or to the left when the right has no room. */
+export function placeSubmenu(
+  row: { left: number; right: number; top: number },
+  size: { width: number; height: number },
+  viewport: { width: number; height: number },
+): { left: number; top: number } {
+  const fitsRight = row.right + size.width + EDGE <= viewport.width;
+  const left = fitsRight ? row.right : row.left - size.width;
+  return {
+    left: Math.max(EDGE, left),
+    top: Math.max(EDGE, Math.min(row.top, viewport.height - size.height - EDGE)),
+  };
+}
 
 /** Build a button-strip row. */
 export function menuButtons(
