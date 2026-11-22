@@ -429,9 +429,10 @@ impl LivePlayer {
         }
     }
 
-    /// Post-fader peaks of each strip's last block.
-    pub fn strip_peaks(&self) -> &[[f32; 2]] {
-        &self.peaks
+    /// Post-fader peaks of each strip's last block, and the number of the
+    /// mixer the strips belong to.
+    pub fn strip_peaks(&self) -> (u64, &[[f32; 2]]) {
+        (self.mixer_number, &self.peaks)
     }
 
     /// Peak of each bus over the last block, in the order of the mixer's
