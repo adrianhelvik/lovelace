@@ -3,20 +3,26 @@
 //! - `lovelace-daw analyze <project.lvld | song.lace | --demo> [--song <name or number>] [analysis options]`
 //! - `lovelace-daw render <project.lvld | song.lace | --demo> -o <out.wav | out.flac> [--song ...] [--format ...] [--normalize <lufs>]`
 //! - `lovelace-daw export <project> <out.wav | out.flac> [options]`, the same as `render`.
+//! - `lovelace-daw session <project.lvld | song.lace | --demo> -o <out.json> [--song ...]`
 //!
-//! Both render through `mixdown::render_mix`, the path the app plays. They
-//! run before any window or audio device is opened.
+//! `analyze` and `render` go through `mixdown::render_mix`, the path the app
+//! plays. `session` writes one song as JSON, in the form the app hands to the
+//! audio engine. `analyze` and `render` read such a file back, so a script
+//! or an agent can change a song and hear or measure the result without the
+//! app. All of them run before any window or audio device is opened.
 
 use crate::export::{ExportFormat, ExportOptions, Normalize};
 use crate::project::{default_session, ProjectFile};
 use crate::session::Session;
 
 const USAGE: &str = "Usage:
-  lovelace-daw analyze <project.lvld | song.lace | --demo> [--song <name or number>] [options]
-  lovelace-daw render  <project.lvld | song.lace | --demo> -o <out.wav | out.flac> [--song ...] [--format f] [--normalize lufs]
-  lovelace-daw export  <project.lvld | song.lace | --demo> <out.wav | out.flac> [same options as render]
+  lovelace-daw analyze <project.lvld | song.lace | song.json | --demo> [--song <name or number>] [options]
+  lovelace-daw render  <project.lvld | song.lace | song.json | --demo> -o <out.wav | out.flac> [--song ...] [--format f] [--normalize lufs]
+  lovelace-daw export  <project.lvld | song.lace | song.json | --demo> <out.wav | out.flac> [same options as render]
+  lovelace-daw session <project.lvld | song.lace | --demo> -o <out.json> [--song ...]
 
-Both render the song the way the app plays it. --song picks a song of a
+analyze and render play the song the way the app plays it. session writes
+one song as JSON, which analyze and render read back. --song picks a song of a
 project by its name or by its number in the project (from 1). Without it,
 the first song is used.
 
@@ -33,6 +39,7 @@ pub fn run_command_line() -> Option<i32> {
     let code = match args.first().map(String::as_str) {
         Some("analyze") => analyze(&args[1..]),
         Some("render") | Some("export") => render(&args[1..], args[0] == "export"),
+        Some("session") => write_session(&args[1..]),
         _ => return None,
     };
     Some(match code {
@@ -64,6 +71,10 @@ fn take_song(args: &mut Vec<String>) -> Result<Option<String>, String> {
 pub fn load_session(target: &str, song: Option<&str>) -> Result<(Session, String), String> {
     let (mut session, title) = if target == "--demo" || target == "demo" {
         (default_session(), "Demo song".to_string())
+    } else if target.ends_with(".json") {
+        let json = std::fs::read_to_string(target).map_err(|e| format!("Could not read {target}: {e}"))?;
+        let session = serde_json::from_str(&json).map_err(|e| format!("{target} is not a song written by `lovelace-daw session`: {e}"))?;
+        (session, target.to_string())
     } else if target.ends_with(".lace") {
         let path = std::path::Path::new(target);
         let source = std::fs::read_to_string(path).map_err(|e| format!("Could not read {target}: {e}"))?;
@@ -91,6 +102,21 @@ pub fn load_session(target: &str, song: Option<&str>) -> Result<(Session, String
     };
     crate::apply_plugin_imports(&mut session);
     Ok((session, title))
+}
+
+/// `lovelace-daw session <target> -o <out.json>`: writes one song as JSON.
+fn write_session(args: &[String]) -> Result<(), String> {
+    let mut args = args.to_vec();
+    let song = take_song(&mut args)?;
+    let [target, flag, out] = args.as_slice() else {
+        return Err(format!("lovelace-daw session needs a song and `-o <out.json>`.\n{USAGE}"));
+    };
+    if flag != "-o" {
+        return Err(format!("lovelace-daw session needs `-o <out.json>`. It received `{flag}`."));
+    }
+    let (session, _) = load_session(target, song.as_deref())?;
+    let json = serde_json::to_string_pretty(&session).map_err(|e| format!("Could not write the song as JSON: {e}"))?;
+    std::fs::write(out, json).map_err(|e| format!("Could not write {out}: {e}"))
 }
 
 fn analyze(args: &[String]) -> Result<(), String> {
@@ -172,4 +198,20 @@ fn render(args: &[String], positional_out: bool) -> Result<(), String> {
         report.gain_db
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_song_written_as_json_loads_back_as_the_same_song() {
+        let out = std::env::temp_dir().join(format!("lovelace-cli-session-{}.json", std::process::id()));
+        let out_text = out.to_string_lossy().into_owned();
+        write_session(&["--demo".to_string(), "-o".to_string(), out_text.clone()]).expect("write the demo song");
+        let (loaded, _) = load_session(&out_text, None).expect("load it back");
+        let (demo, _) = load_session("--demo", None).expect("the demo song");
+        let _ = std::fs::remove_file(&out);
+        assert_eq!(serde_json::to_value(&loaded).unwrap(), serde_json::to_value(&demo).unwrap());
+    }
 }
