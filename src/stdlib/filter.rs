@@ -1353,6 +1353,188 @@ impl Processor for FormantFilter {
     }
 }
 
+/// Which side of the cutoff a [`SteepFilter`] passes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SteepKind {
+    LowPass,
+    HighPass,
+}
+
+/// Most second-order sections a [`SteepFilter`] chains: eight poles, 48 dB
+/// per octave.
+const STEEP_SECTIONS: usize = 4;
+
+/// A Butterworth low-pass or high-pass of 24 or 48 dB per octave: two or four
+/// second-order sections in a row, each with the Q of one pole pair, so the
+/// passband is as flat as it can be and the response falls by the slope
+/// beyond the cutoff. `lpf` and `hpf` build one when they get a slope above
+/// 12.
+///
+/// `res` 0 is the plain Butterworth response. A higher `res` raises the Q of
+/// the section with the highest Q by the factor `lpf` and `hpf` use at
+/// 12 dB per octave, which adds a peak at the cutoff.
+pub struct SteepFilter {
+    kind: SteepKind,
+    /// 2 or 4.
+    sections: usize,
+    base_freq: f64,
+    freq: f64,
+    resonance: f64,
+    keytrack: f64,
+    root_note: f64,
+    note: f64,
+    vel_depth: f64,
+    velocity: f64,
+    coeffs: [crate::stdlib::biquad::Coeffs; STEEP_SECTIONS],
+    state: [[crate::stdlib::biquad::Section; STEEP_SECTIONS]; FILTER_CHANNELS],
+    sample_rate: f64,
+    needs_update: bool,
+}
+
+impl SteepFilter {
+    /// A filter of `slope` dB per octave: 24 or 48. Any other slope gives 24.
+    pub fn new(kind: SteepKind, freq: f64, resonance: f64, slope: u32) -> Self {
+        Self {
+            kind,
+            sections: if slope >= 48 { 4 } else { 2 },
+            base_freq: freq,
+            freq,
+            resonance: resonance.clamp(0.0, 1.0),
+            keytrack: 0.0,
+            root_note: 60.0,
+            note: 60.0,
+            vel_depth: 0.0,
+            velocity: 0.0,
+            coeffs: [crate::stdlib::biquad::Coeffs::IDENTITY; STEEP_SECTIONS],
+            state: Default::default(),
+            sample_rate: 44100.0,
+            needs_update: true,
+        }
+    }
+
+    /// The slope in dB per octave.
+    pub fn slope(&self) -> u32 {
+        12 * self.sections as u32
+    }
+
+    pub fn with_key_tracking(mut self, amount: f64, root_note: f64) -> Self {
+        self.keytrack = amount.clamp(-2.0, 2.0);
+        self.root_note = root_note;
+        self.recompute_freq();
+        self
+    }
+
+    /// A note-on at velocity `v` sets the cutoff to `base + v · depth`.
+    pub fn with_vel_depth(mut self, depth: f64) -> Self {
+        self.vel_depth = depth;
+        self
+    }
+
+    fn recompute_freq(&mut self) {
+        let base = self.base_freq + self.velocity * self.vel_depth;
+        self.freq = key_tracked_freq(base, self.note, self.keytrack, self.root_note);
+        self.needs_update = true;
+    }
+
+    /// The Q of pole pair `k` of a Butterworth filter of `order` poles.
+    fn butterworth_q(order: usize, k: usize) -> f64 {
+        let angle = PI * (2 * k + 1) as f64 / (2 * order) as f64;
+        1.0 / (2.0 * angle.cos())
+    }
+
+    fn update_coefficients(&mut self) {
+        use crate::stdlib::biquad::Coeffs;
+        let order = 2 * self.sections;
+        let boost = resonance_to_q(self.resonance) / resonance_to_q(0.0);
+        for k in 0..self.sections {
+            let mut q = Self::butterworth_q(order, k);
+            // The last pole pair has the highest Q.
+            if k + 1 == self.sections {
+                q *= boost;
+            }
+            self.coeffs[k] = match self.kind {
+                SteepKind::LowPass => Coeffs::low_pass(self.freq, q, self.sample_rate),
+                SteepKind::HighPass => Coeffs::high_pass(self.freq, q, self.sample_rate),
+            };
+        }
+        self.needs_update = false;
+    }
+}
+
+impl Processor for SteepFilter {
+    fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
+        if self.sample_rate != ctx.sample_rate {
+            self.sample_rate = ctx.sample_rate;
+            self.needs_update = true;
+        }
+        if self.needs_update {
+            self.update_coefficients();
+        }
+        let input = inputs.last().copied().unwrap_or(&[]);
+        let channels = ctx.channels.max(1);
+        let filtered = channels.min(FILTER_CHANNELS);
+        let frames = output.len() / channels;
+        let sections = self.sections;
+        for frame_idx in 0..frames {
+            let base = frame_idx * channels;
+            for ch in 0..filtered {
+                let mut x = input_sample(input, base + ch);
+                for (section, coeffs) in self.state[ch].iter_mut().zip(&self.coeffs).take(sections) {
+                    x = section.run(x, coeffs);
+                }
+                output[base + ch] = x as f32;
+            }
+            fill_extra_channels(&mut output[base..base + channels]);
+        }
+    }
+
+    fn set_param(&mut self, name: &str, value: f32) {
+        match name {
+            "freq" | "frequency" | "cutoff" => {
+                self.base_freq = (value as f64).clamp(20.0, 20000.0);
+                self.recompute_freq();
+            }
+            "res" | "resonance" | "q" => {
+                self.resonance = (value as f64).clamp(0.0, 1.0);
+                self.needs_update = true;
+            }
+            "velocity" => {
+                if self.vel_depth != 0.0 {
+                    self.velocity = (value as f64).clamp(0.0, 1.0);
+                    self.recompute_freq();
+                }
+            }
+            "note" | "midi_note" => {
+                self.note = value as f64;
+                if self.keytrack != 0.0 {
+                    self.recompute_freq();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn reset(&mut self) {
+        self.state = Default::default();
+    }
+
+    fn debug_name(&self) -> &'static str {
+        match self.kind {
+            SteepKind::LowPass => "Lpf",
+            SteepKind::HighPass => "Hpf",
+        }
+    }
+
+    fn clone_processor(&self) -> Option<Box<dyn Processor>> {
+        let mut filter = SteepFilter::new(self.kind, self.base_freq, self.resonance, self.slope())
+            .with_vel_depth(self.vel_depth)
+            .with_key_tracking(self.keytrack, self.root_note);
+        filter.base_freq = self.base_freq;
+        filter.recompute_freq();
+        Some(Box::new(filter))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

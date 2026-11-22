@@ -55,7 +55,7 @@ pub fn params_for(native: &str) -> Option<Signature> {
         ],
 
         // Filters.
-        "lpf" => &[&["freq"], &["res"], &["keytrack", "key_tracking"], &["root", "root_note"]],
+        "lpf" => &[&["freq"], &["res"], &["keytrack", "key_tracking"], &["root", "root_note"], &["slope"]],
         "lpf_vel" => &[
             &["freq"], &["depth", "vel_depth"], &["res"],
             &["keytrack", "key_tracking"], &["root", "root_note"],
@@ -64,7 +64,7 @@ pub fn params_for(native: &str) -> Option<Signature> {
             &["freq"], &["depth", "env_depth"], &["res"],
             &["keytrack", "key_tracking"], &["root", "root_note"],
         ],
-        "hpf" => &[&["freq"], &["res"], &["keytrack", "key_tracking"], &["root", "root_note"]],
+        "hpf" => &[&["freq"], &["res"], &["keytrack", "key_tracking"], &["root", "root_note"], &["slope"]],
         "bpf" => &[&["freq"], &["q"], &["keytrack", "key_tracking"], &["root", "root_note"]],
         "ladder" => &[
             &["freq"], &["res", "resonance"], &["drive"], &["mod_depth", "depth"],
@@ -94,14 +94,35 @@ pub fn params_for(native: &str) -> Option<Signature> {
         // site writes `ratio:` first — which only rendered correctly because of
         // a sign heuristic in `parse_compress_params`. Naming the slots makes
         // the written order authoritative and the heuristic redundant.
-        "compress" => &[
+        "compress" | "compressor" => &[
             &["threshold", "thresh"],
             &["ratio"],
             &["attack"],
             &["release"],
             &["makeup", "gain"],
+            &["knee"],
+            &["detector", "mode"],
+            &["window", "rms_window"],
+            &["detector_hpf", "sidechain_hpf"],
+            &["mix", "wet"],
+            &["auto_makeup", "auto"],
         ],
         "limit" => &[&["ceiling", "threshold"], &["release"]],
+        "multiband" => &[
+            &["crossovers", "crossover", "split"],
+            &["threshold", "thresh"],
+            &["ratio"],
+            &["attack"],
+            &["release"],
+            &["makeup", "gain"],
+            &["knee"],
+        ],
+        "clip" => &[&["ceiling", "threshold"], &["softness", "soft"]],
+
+        // Stereo tools.
+        "width" => &[&["amount", "width"]],
+        "mono_below" => &[&["freq", "crossover", "cutoff"]],
+        "mid" | "side" => &[&["chain", "effects"]],
         "gate" => &[
             &["threshold", "thresh"],
             &["attack"],

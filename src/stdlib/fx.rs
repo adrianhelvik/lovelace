@@ -716,16 +716,136 @@ impl SlidingMax {
     }
 }
 
+/// Gain reduction in dB that a compressor's static curve gives a level of
+/// `level_db`: none below the knee, `(1 - 1/ratio)` dB per dB over the
+/// threshold above it, and a quadratic curve `knee` dB wide centred on the
+/// threshold between the two. A knee of 0 is a hard knee.
+#[inline]
+pub fn knee_reduction_db(level_db: f64, threshold: f64, ratio: f64, knee: f64) -> f64 {
+    let over = level_db - threshold;
+    let slope = 1.0 - 1.0 / ratio;
+    if 2.0 * over <= -knee {
+        0.0
+    } else if 2.0 * over.abs() < knee {
+        let x = over + knee * 0.5;
+        slope * x * x / (2.0 * knee)
+    } else {
+        slope * over
+    }
+}
+
+/// What a compressor's level detector measures.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Detector {
+    /// The top of an envelope that follows the louder channel's peaks.
+    Peak,
+    /// The root mean square of the louder channel over a sliding window.
+    Rms,
+}
+
+/// The peak detector of a compressor: an envelope that follows the louder
+/// channel with the attack and release times, held at its top over the last
+/// 12 ms, so the level of any tone above about 40 Hz is steady within a
+/// cycle and a fast attack still catches a drum hit.
+pub(crate) struct PeakDetector {
+    envelope: f64,
+    hold: SlidingMax,
+}
+
+impl PeakDetector {
+    const HOLD_SECONDS: f64 = 0.012;
+
+    pub(crate) fn new(sample_rate: f64) -> Self {
+        Self { envelope: 0.0, hold: SlidingMax::new(Self::hold_len(sample_rate)) }
+    }
+
+    fn hold_len(sample_rate: f64) -> usize {
+        (Self::HOLD_SECONDS * sample_rate).round().max(1.0) as usize
+    }
+
+    /// Follow one frame's level `x` and return the detected level.
+    #[inline]
+    pub(crate) fn push(&mut self, x: f64, attack_coef: f64, release_coef: f64) -> f64 {
+        let coef = if x > self.envelope { attack_coef } else { release_coef };
+        self.envelope = coef * self.envelope + (1.0 - coef) * x;
+        self.hold.push(self.envelope)
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.envelope = 0.0;
+        self.hold.clear();
+    }
+}
+
+/// The mean square of a signal over a sliding window, from a ring of squares
+/// and their running sum. The sum is added up again each time the ring wraps,
+/// so rounding cannot build up.
+///
+/// The ring holds the window it was made for. A longer window set later is
+/// cut to that length, because the ring cannot grow while audio runs.
+struct RmsWindow {
+    squares: Vec<f64>,
+    len: usize,
+    pos: usize,
+    sum: f64,
+}
+
+impl RmsWindow {
+    /// The longest window, in seconds.
+    const MAX_SECONDS: f64 = 1.0;
+
+    /// A window of `seconds`. With `used` false it holds no ring, for a
+    /// compressor in peak mode.
+    fn new(seconds: f64, sample_rate: f64, used: bool) -> Self {
+        let capacity = if used { (seconds * sample_rate).round().max(1.0) as usize } else { 1 };
+        let mut window = Self { squares: vec![0.0; capacity], len: 1, pos: 0, sum: 0.0 };
+        window.set_seconds(seconds, sample_rate);
+        window
+    }
+
+    fn set_seconds(&mut self, seconds: f64, sample_rate: f64) {
+        let len = (seconds * sample_rate).round().max(1.0) as usize;
+        self.len = len.min(self.squares.len());
+        self.clear();
+    }
+
+    #[inline]
+    fn push(&mut self, square: f64) -> f64 {
+        self.sum += square - self.squares[self.pos];
+        self.squares[self.pos] = square;
+        self.pos += 1;
+        if self.pos == self.len {
+            self.pos = 0;
+            self.sum = self.squares[..self.len].iter().sum();
+        }
+        (self.sum / self.len as f64).max(0.0)
+    }
+
+    fn clear(&mut self) {
+        self.squares.fill(0.0);
+        self.pos = 0;
+        self.sum = 0.0;
+    }
+}
+
 /// Stereo compressor with a soft knee and gain smoothing in decibels.
 ///
-/// Per frame, an envelope follows the louder of the two channels with the
-/// attack and release times. The detected level is the top of that envelope
-/// over the last 12 ms, so the level of any tone above about 40 Hz is steady
-/// within a cycle, and a fast attack still catches a drum hit. The gain computer turns that level into a gain
-/// reduction in decibels, with a soft knee `knee` dB wide around the
-/// threshold. The reduction rises with the attack time and falls with the
-/// release time, both as one-pole curves in decibels. One gain applies to both
-/// channels, so the stereo image stays in place.
+/// The detector reads the louder of the two channels, after an optional
+/// high-pass filter (fourth-order Butterworth, 24 dB per octave), so a kick
+/// or a bass note does not pull the whole mix down. In peak mode an
+/// envelope follows the louder channel with the attack and release times,
+/// and the detected level is the top of that envelope over the last 12 ms.
+/// In RMS mode the level is the root mean square over a sliding window. The
+/// static curve turns the level into a gain reduction in decibels, with a
+/// soft knee `knee` dB wide around the threshold (see
+/// [`knee_reduction_db`]). The reduction rises with the attack time and
+/// falls with the release time, both as one-pole curves in decibels. One gain
+/// applies to both channels, so the stereo image stays in place.
+///
+/// The compressed signal gets the makeup gain, and automatic makeup adds the
+/// reduction the curve gives a level halfway between the threshold and
+/// 0 dBFS. A mix below 1 blends the compressed signal with the input
+/// (parallel compression): `out = input + mix · (compressed - input)`.
 pub struct Compressor {
     threshold: f64, // dB
     ratio: f64,
@@ -733,32 +853,56 @@ pub struct Compressor {
     release: f64,   // seconds
     makeup: f64,    // dB
     knee: f64,      // dB
+    detector: Detector,
+    /// RMS window in seconds.
+    window: f64,
+    /// Cutoff of the detector's high-pass filter in Hz. 0 turns it off.
+    detector_hpf: f64,
+    /// Share of the compressed signal in the output, 0 to 1.
+    mix: f64,
+    auto_makeup: bool,
     /// Gain reduction in use, in dB.
     reduction: f64,
-    /// Level envelope of the louder channel.
-    envelope: f64,
-    hold: SlidingMax,
+    peak: PeakDetector,
+    rms: RmsWindow,
+    hpf_coeffs: crate::stdlib::biquad::Coeffs,
+    hpf_coeffs_2: crate::stdlib::biquad::Coeffs,
+    hpf_state: [[crate::stdlib::biquad::Section; 2]; MAX_CHANNELS],
     sample_rate: f64,
+    meter: crate::audio::meter::GainReductionMeter,
+    block: crate::audio::meter::BlockReduction,
 }
 
 impl Compressor {
-    const HOLD_SECONDS: f64 = 0.012;
     const DEFAULT_KNEE_DB: f64 = 6.0;
+    const DEFAULT_WINDOW_SECONDS: f64 = 0.05;
 
     pub fn new(threshold: f64, ratio: f64, attack: f64, release: f64) -> Self {
         let sample_rate = 44100.0;
-        Self {
+        let mut compressor = Self {
             threshold,
             ratio: ratio.max(1.0),
             attack: attack.max(0.0001),
             release: release.max(0.001),
             makeup: 0.0,
             knee: Self::DEFAULT_KNEE_DB,
+            detector: Detector::Peak,
+            window: Self::DEFAULT_WINDOW_SECONDS,
+            detector_hpf: 0.0,
+            mix: 1.0,
+            auto_makeup: false,
             reduction: 0.0,
-            envelope: 0.0,
-            hold: SlidingMax::new(Self::hold_len(sample_rate)),
+            peak: PeakDetector::new(sample_rate),
+            rms: RmsWindow::new(Self::DEFAULT_WINDOW_SECONDS, sample_rate, false),
+            hpf_coeffs: crate::stdlib::biquad::Coeffs::IDENTITY,
+            hpf_coeffs_2: crate::stdlib::biquad::Coeffs::IDENTITY,
+            hpf_state: Default::default(),
             sample_rate,
-        }
+            meter: crate::audio::meter::GainReductionMeter::new(),
+            block: Default::default(),
+        };
+        compressor.update_hpf();
+        compressor
     }
 
     pub fn with_makeup(mut self, makeup: f64) -> Self {
@@ -772,56 +916,113 @@ impl Compressor {
         self
     }
 
-    fn hold_len(sample_rate: f64) -> usize {
-        (Self::HOLD_SECONDS * sample_rate).round().max(1.0) as usize
+    /// Measure the level as peaks or as RMS over `window` seconds (1 ms to
+    /// 1 s).
+    pub fn with_detector(mut self, detector: Detector, window: f64) -> Self {
+        self.detector = detector;
+        self.window = window.clamp(0.001, RmsWindow::MAX_SECONDS);
+        self.rms = RmsWindow::new(self.window, self.sample_rate, detector == Detector::Rms);
+        self
+    }
+
+    /// High-pass the detector's input at `freq` Hz. 0 turns the filter off.
+    pub fn with_detector_hpf(mut self, freq: f64) -> Self {
+        self.detector_hpf = freq.max(0.0);
+        self.update_hpf();
+        self
+    }
+
+    /// Blend the compressed signal with the input: 1 is fully compressed,
+    /// 0 is the input unchanged.
+    pub fn with_mix(mut self, mix: f64) -> Self {
+        self.mix = mix.clamp(0.0, 1.0);
+        self
+    }
+
+    /// Add the reduction the curve gives a level halfway between the
+    /// threshold and 0 dBFS to the makeup gain.
+    pub fn with_auto_makeup(mut self, on: bool) -> Self {
+        self.auto_makeup = on;
+        self
     }
 
     /// Gain reduction in dB for an input level in dB.
     #[inline]
     fn reduction_db(&self, level_db: f64) -> f64 {
-        let over = level_db - self.threshold;
-        let slope = 1.0 - 1.0 / self.ratio;
-        if 2.0 * over <= -self.knee {
-            0.0
-        } else if 2.0 * over.abs() < self.knee {
-            let x = over + self.knee * 0.5;
-            slope * x * x / (2.0 * self.knee)
+        knee_reduction_db(level_db, self.threshold, self.ratio, self.knee)
+    }
+
+    /// The makeup gain in dB, with the automatic part when it is on.
+    pub fn total_makeup_db(&self) -> f64 {
+        let auto = if self.auto_makeup && self.threshold < 0.0 { self.reduction_db(self.threshold / 2.0) } else { 0.0 };
+        self.makeup + auto
+    }
+
+    fn update_hpf(&mut self) {
+        use crate::stdlib::biquad::Coeffs;
+        if self.detector_hpf > 0.0 {
+            // A fourth-order Butterworth high-pass: two sections with the Q
+            // of each pole pair.
+            self.hpf_coeffs = Coeffs::high_pass(self.detector_hpf, 0.541_196_100_146_197, self.sample_rate);
+            self.hpf_coeffs_2 = Coeffs::high_pass(self.detector_hpf, 1.306_562_964_876_376_7, self.sample_rate);
         } else {
-            slope * over
+            self.hpf_coeffs = Coeffs::IDENTITY;
+            self.hpf_coeffs_2 = Coeffs::IDENTITY;
         }
+    }
+
+    fn set_sample_rate(&mut self, sample_rate: f64) {
+        self.sample_rate = sample_rate;
+        self.peak = PeakDetector::new(sample_rate);
+        self.rms = RmsWindow::new(self.window, sample_rate, self.detector == Detector::Rms);
+        self.update_hpf();
     }
 }
 
 impl Processor for Compressor {
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
         if self.sample_rate != ctx.sample_rate {
-            self.sample_rate = ctx.sample_rate;
-            self.hold = SlidingMax::new(Self::hold_len(self.sample_rate));
+            self.set_sample_rate(ctx.sample_rate);
         }
 
         let attack_coef = (-1.0 / (self.attack * self.sample_rate)).exp();
         let release_coef = (-1.0 / (self.release * self.sample_rate)).exp();
+        let makeup = self.total_makeup_db();
+        let mix = self.mix;
+        let filtered = self.detector_hpf > 0.0;
 
         process_stereo_frames(ctx, inputs, output, |left, right| {
-            // The envelope follows the louder channel with the attack and
-            // release times. Its ripple within a cycle is held at its top.
-            let x = left.abs().max(right.abs()) as f64;
-            let coef = if x > self.envelope { attack_coef } else { release_coef };
-            self.envelope = coef * self.envelope + (1.0 - coef) * x;
-            let level = self.hold.push(self.envelope);
+            let (mut dl, mut dr) = (left as f64, right as f64);
+            if filtered {
+                let [l, r] = &mut self.hpf_state;
+                dl = l[0].run(dl, &self.hpf_coeffs);
+                dl = l[1].run(dl, &self.hpf_coeffs_2);
+                dr = r[0].run(dr, &self.hpf_coeffs);
+                dr = r[1].run(dr, &self.hpf_coeffs_2);
+            }
+            let level = match self.detector {
+                Detector::Peak => self.peak.push(dl.abs().max(dr.abs()), attack_coef, release_coef),
+                Detector::Rms => self.rms.push((dl * dl).max(dr * dr)).sqrt(),
+            };
             let level_db = 20.0 * level.max(1e-10).log10();
             let target = self.reduction_db(level_db);
             let coef = if target > self.reduction { attack_coef } else { release_coef };
             self.reduction = target + (self.reduction - target) * coef;
-            let gain = 10f64.powf((self.makeup - self.reduction) / 20.0);
-            ((left as f64 * gain) as f32, (right as f64 * gain) as f32)
+            self.block.add(self.reduction);
+            let gain = 10f64.powf((makeup - self.reduction) / 20.0);
+            if mix >= 1.0 {
+                ((left as f64 * gain) as f32, (right as f64 * gain) as f32)
+            } else {
+                let blend = 1.0 + mix * (gain - 1.0);
+                ((left as f64 * blend) as f32, (right as f64 * blend) as f32)
+            }
         });
+        self.block.publish(&self.meter);
     }
 
     fn prepare(&mut self, sample_rate: f64, _max_frames: usize) {
         if self.sample_rate != sample_rate {
-            self.sample_rate = sample_rate;
-            self.hold = SlidingMax::new(Self::hold_len(self.sample_rate));
+            self.set_sample_rate(sample_rate);
         }
     }
 
@@ -833,24 +1034,44 @@ impl Processor for Compressor {
             "release" => self.release = (value as f64).max(0.001),
             "makeup" | "gain" => self.makeup = value as f64,
             "knee" => self.knee = (value as f64).max(0.0),
+            "mix" | "wet" => self.mix = (value as f64).clamp(0.0, 1.0),
+            "detector_hpf" | "sidechain_hpf" => {
+                self.detector_hpf = (value as f64).max(0.0);
+                self.update_hpf();
+            }
+            "window" => {
+                self.window = (value as f64).clamp(0.001, RmsWindow::MAX_SECONDS);
+                self.rms.set_seconds(self.window, self.sample_rate);
+            }
             _ => {}
         }
     }
 
     fn reset(&mut self) {
         self.reduction = 0.0;
-        self.envelope = 0.0;
-        self.hold.clear();
+        self.peak.clear();
+        self.rms.clear();
+        self.hpf_state = Default::default();
     }
 
     fn debug_name(&self) -> &'static str {
         "Compressor"
     }
 
+    fn gain_reduction_meters(&self) -> Vec<crate::audio::meter::GainReductionMeter> {
+        vec![self.meter.clone()]
+    }
+
     fn clone_processor(&self) -> Option<Box<dyn Processor>> {
-        let cloned = Compressor::new(self.threshold, self.ratio, self.attack, self.release)
+        let mut cloned = Compressor::new(self.threshold, self.ratio, self.attack, self.release)
             .with_makeup(self.makeup)
-            .with_knee(self.knee);
+            .with_knee(self.knee)
+            .with_detector_hpf(self.detector_hpf)
+            .with_mix(self.mix)
+            .with_auto_makeup(self.auto_makeup);
+        cloned.detector = self.detector;
+        cloned.window = self.window;
+        cloned.set_sample_rate(self.sample_rate);
         Some(Box::new(cloned))
     }
 }
@@ -2316,19 +2537,28 @@ impl Processor for TiltEq {
     }
 }
 
-/// Brick-wall lookahead limiter.
+/// True-peak lookahead limiter.
 ///
-/// Per frame, the gain each sample needs to stay under the ceiling is
-/// `ceiling / max(|L|, |R|)`, capped at 1. The limiter takes the smallest
-/// needed gain of the last 10 ms (the hold), lets it recover toward the held
-/// value with the release time, and averages it over the lookahead window.
-/// It then applies that gain to the input delayed by the lookahead. The
-/// average over the window can only include gains that are at most what the
-/// delayed sample needs, so the output never exceeds the ceiling, and the gain
-/// moves smoothly, so a steady tone stays clean. One gain applies to both
-/// channels, so the image stays in place.
+/// The limiter measures the level of the signal a converter rebuilds, not
+/// only of its samples. Each channel runs through a four-times interpolator
+/// (see [`crate::stdlib::oversample`]), and a parabola through the three
+/// points around each local peak finds the top between them. The frame's
+/// true peak is the largest of these on either channel.
 ///
-/// The lookahead delays the signal by [`Limiter::latency_samples`] frames.
+/// The gain the frame needs is `ceiling / true_peak`, capped at 1. The
+/// limiter takes the smallest needed gain of the last `lookahead + 2·spread`
+/// frames (the hold), lets it recover toward the held value with the release
+/// time, and averages it over the lookahead window. It applies that gain to
+/// the input delayed to line up with the middle of the hold. Every gain in
+/// the window is at most what the frames up to `spread` either side of the
+/// output frame need, so the gain stays under the ceiling across the span
+/// the converter's rebuild reads, and the gain moves smoothly, so a steady
+/// tone stays clean. One gain applies to both channels, so the image stays
+/// in place.
+///
+/// The output is delayed by [`Limiter::latency_samples`] frames: 5 ms of
+/// lookahead, the interpolator's 16 frames and the 8 frames of spread. The
+/// detector aims 0.1 dB under the ceiling (see `MARGIN_DB`).
 pub struct Limiter {
     ceiling: f64,      // dB
     release: f64,      // seconds
@@ -2337,6 +2567,11 @@ pub struct Limiter {
     /// Delayed input, per channel.
     delay: [Vec<f32>; MAX_CHANNELS],
     delay_pos: usize,
+    /// Four-times interpolators that measure the true peak, per channel.
+    interpolators: [crate::stdlib::oversample::Interpolator; MAX_CHANNELS],
+    /// The last two interpolated points per channel, for the parabola that
+    /// finds a peak between them and the next one.
+    recent: [[f64; 2]; MAX_CHANNELS],
     /// Smallest needed gain over the hold window, kept as the largest
     /// `1 / gain`.
     hold: SlidingMax,
@@ -2346,13 +2581,25 @@ pub struct Limiter {
     window: Vec<f64>,
     window_pos: usize,
     window_sum: f64,
+    meter: crate::audio::meter::GainReductionMeter,
+    /// Smallest and summed gain of the current block, for the meter.
+    block_min_gain: f64,
+    block_gain_sum: f64,
 }
 
 impl Limiter {
     const LOOKAHEAD_SECONDS: f64 = 0.005;
-    const HOLD_SECONDS: f64 = 0.005;
+    /// Frames either side of an output frame whose need the gain respects.
+    const SPREAD: usize = 8;
+    /// How far under the ceiling the detector aims, in dB. While the gain
+    /// moves, the rebuilt wave of the output is not exactly the gain times
+    /// the rebuilt wave of the input, and dense content near the Nyquist
+    /// frequency can rise up to about 0.15 dB above the target. The margin
+    /// keeps that under the ceiling.
+    const MARGIN_DB: f64 = 0.1;
 
     pub fn new(ceiling: f64, release: f64) -> Self {
+        crate::stdlib::oversample::warm_up();
         let mut limiter = Self {
             ceiling: ceiling.min(0.0),
             release: release.max(0.001),
@@ -2360,19 +2607,24 @@ impl Limiter {
             lookahead: 1,
             delay: [Vec::new(), Vec::new()],
             delay_pos: 0,
+            interpolators: Default::default(),
+            recent: [[0.0; 2]; MAX_CHANNELS],
             hold: SlidingMax::new(1),
             released: 1.0,
             window: Vec::new(),
             window_pos: 0,
             window_sum: 0.0,
+            meter: crate::audio::meter::GainReductionMeter::new(),
+            block_min_gain: 1.0,
+            block_gain_sum: 0.0,
         };
         limiter.build();
         limiter
     }
 
-    /// How many frames the lookahead delays the signal at `sample_rate`.
+    /// How many frames the limiter delays the signal at `sample_rate`.
     pub fn latency_samples(sample_rate: f64) -> usize {
-        Self::lookahead_len(sample_rate) - 1
+        Self::lookahead_len(sample_rate) - 1 + Self::SPREAD + crate::stdlib::oversample::Interpolator::DELAY
     }
 
     fn lookahead_len(sample_rate: f64) -> usize {
@@ -2386,14 +2638,50 @@ impl Limiter {
     /// Allocate the buffers for the current sample rate and clear the state.
     fn build(&mut self) {
         self.lookahead = Self::lookahead_len(self.sample_rate);
-        let hold = ((Self::HOLD_SECONDS * self.sample_rate).round() as usize).max(self.lookahead);
-        self.delay = [vec![0.0; self.lookahead], vec![0.0; self.lookahead]];
-        self.delay_pos = 0;
-        self.hold = SlidingMax::new(hold);
-        self.released = 1.0;
+        let delay = Self::latency_samples(self.sample_rate) + 1;
+        self.delay = [vec![0.0; delay], vec![0.0; delay]];
+        self.hold = SlidingMax::new(self.lookahead + 2 * Self::SPREAD);
         self.window = vec![1.0; self.lookahead];
+        self.clear_state();
+    }
+
+    fn clear_state(&mut self) {
+        for line in &mut self.delay {
+            line.fill(0.0);
+        }
+        self.delay_pos = 0;
+        for interpolator in &mut self.interpolators {
+            interpolator.clear();
+        }
+        self.recent = [[0.0; 2]; MAX_CHANNELS];
+        self.hold.clear();
+        self.released = 1.0;
+        self.window.fill(1.0);
         self.window_pos = 0;
         self.window_sum = self.lookahead as f64;
+        self.block_min_gain = 1.0;
+        self.block_gain_sum = 0.0;
+    }
+
+    /// The true peak of one channel over the four points of a frame: the
+    /// largest point, or the top of a parabola through a point that is
+    /// larger than both of its neighbours.
+    #[inline]
+    fn true_peak(points: [f64; 4], recent: &mut [f64; 2]) -> f64 {
+        let mut peak = 0.0f64;
+        for x in points {
+            let [a, b] = *recent;
+            let size = b.abs();
+            peak = peak.max(size);
+            // Look at `b` as a positive peak, whatever its sign.
+            let (a, c) = if b < 0.0 { (-a, -x) } else { (a, x) };
+            let curve = 2.0 * size - a - c;
+            if size >= a && size >= c && curve > 0.0 {
+                peak = peak.max(size + (a - c) * (a - c) / (8.0 * curve));
+            }
+            *recent = [b, x];
+        }
+        peak.max(points[3].abs())
     }
 }
 
@@ -2405,14 +2693,20 @@ impl Processor for Limiter {
         }
 
         let ceiling = Self::db_to_linear(self.ceiling);
+        let target = Self::db_to_linear(self.ceiling - Self::MARGIN_DB);
         let release_coef = (-1.0 / (self.release * self.sample_rate)).exp();
         let inv_len = 1.0 / self.lookahead as f64;
+        let delay_len = self.delay[0].len();
 
         process_stereo_frames(ctx, inputs, output, |left, right| {
+            let points_l = self.interpolators[0].push(left as f64);
+            let points_r = self.interpolators[1].push(right as f64);
+            let level = Self::true_peak(points_l, &mut self.recent[0])
+                .max(Self::true_peak(points_r, &mut self.recent[1]));
+
             // The gain this frame needs, held as its reciprocal so the hold
             // can keep the largest.
-            let level = left.abs().max(right.abs()) as f64;
-            let need = (level / ceiling).max(1.0);
+            let need = (level / target).max(1.0);
             let held = 1.0 / self.hold.push(need);
 
             // Fall at once, recover with the release time.
@@ -2427,12 +2721,14 @@ impl Processor for Limiter {
             self.window[self.window_pos] = self.released;
             self.window_pos = (self.window_pos + 1) % self.lookahead;
             let gain = (self.window_sum * inv_len).min(1.0);
+            self.block_min_gain = self.block_min_gain.min(gain);
+            self.block_gain_sum += gain;
 
-            // Apply it to the input from `lookahead - 1` frames ago: the slot
-            // after the one just written.
+            // Apply it to the input from `latency` frames ago: the slot after
+            // the one just written.
             self.delay[0][self.delay_pos] = left;
             self.delay[1][self.delay_pos] = right;
-            self.delay_pos = (self.delay_pos + 1) % self.lookahead;
+            self.delay_pos = (self.delay_pos + 1) % delay_len;
             let out_l = self.delay[0][self.delay_pos];
             let out_r = self.delay[1][self.delay_pos];
 
@@ -2442,6 +2738,19 @@ impl Processor for Limiter {
                 ((out_r as f64) * gain).clamp(-ceiling, ceiling) as f32,
             )
         });
+
+        let frames = output.len() / ctx.channels.max(1);
+        if frames > 0 {
+            let reduction = |gain: f64| -20.0 * gain.max(1e-10).log10();
+            let last = self.window_sum * inv_len;
+            self.meter.publish(
+                reduction(last.min(1.0)),
+                reduction(self.block_gain_sum / frames as f64),
+                reduction(self.block_min_gain),
+            );
+        }
+        self.block_min_gain = 1.0;
+        self.block_gain_sum = 0.0;
     }
 
     fn prepare(&mut self, sample_rate: f64, _max_frames: usize) {
@@ -2460,15 +2769,7 @@ impl Processor for Limiter {
     }
 
     fn reset(&mut self) {
-        for line in &mut self.delay {
-            line.fill(0.0);
-        }
-        self.delay_pos = 0;
-        self.hold.clear();
-        self.released = 1.0;
-        self.window.fill(1.0);
-        self.window_pos = 0;
-        self.window_sum = self.lookahead as f64;
+        self.clear_state();
     }
 
     fn debug_name(&self) -> &'static str {
@@ -2479,8 +2780,17 @@ impl Processor for Limiter {
         Self::latency_samples(sample_rate)
     }
 
+    fn gain_reduction_meters(&self) -> Vec<crate::audio::meter::GainReductionMeter> {
+        vec![self.meter.clone()]
+    }
+
     fn clone_processor(&self) -> Option<Box<dyn Processor>> {
-        Some(Box::new(Limiter::new(self.ceiling, self.release)))
+        let mut cloned = Limiter::new(self.ceiling, self.release);
+        if cloned.sample_rate != self.sample_rate {
+            cloned.sample_rate = self.sample_rate;
+            cloned.build();
+        }
+        Some(Box::new(cloned))
     }
 }
 

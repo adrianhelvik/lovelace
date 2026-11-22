@@ -1716,6 +1716,236 @@ impl VM {
         (threshold, ratio.max(1.0), attack, release, makeup)
     }
 
+    /// The slope of `lpf` or `hpf` when it is steeper than 12 dB per octave:
+    /// `None` for no slope or 12, the slope for 24 or 48, and an error for
+    /// any other value.
+    fn filter_slope(args: &[Value], call: &str) -> Result<Option<u32>, RuntimeError> {
+        let Some(value) = args.get(4).filter(|v| !matches!(v, Value::None)) else { return Ok(None) };
+        match value.as_float() {
+            Some(slope) if slope == 12.0 => Ok(None),
+            Some(slope) if slope == 24.0 || slope == 48.0 => Ok(Some(slope as u32)),
+            _ => Err(RuntimeError::new(format!(
+                "The slope of {call}() is 12, 24 or 48 dB per octave. It got {}.",
+                match value.as_float() {
+                    Some(slope) => slope.to_string(),
+                    None => value.type_name().to_string(),
+                }
+            ))),
+        }
+    }
+
+    /// Build a 24 or 48 dB per octave `lpf` or `hpf`. Its resonance defaults
+    /// to 0, the plain Butterworth response.
+    fn build_steep_filter(
+        vm: &mut VM,
+        args: &[Value],
+        kind: crate::stdlib::SteepKind,
+        slope: u32,
+    ) -> Result<Value, RuntimeError> {
+        use crate::stdlib::SteepFilter;
+        let res = args[1].as_float().unwrap_or(0.0);
+        let keytrack = args[2].as_float().unwrap_or(0.0);
+        let root_note = Self::filter_root_note(&args[3]);
+        let processor: Box<dyn crate::audio::Processor> = match &args[0] {
+            Value::ModulatedParam { base, source, depth } => {
+                let filter = Box::new(SteepFilter::new(kind, *base, res, slope).with_key_tracking(keytrack, root_note));
+                Box::new(crate::audio::ModulatedProcessor::new(filter).with_mod("freq", *base, source, *depth))
+            }
+            value => match value.as_affine() {
+                Some((base, vel)) if vel != 0.0 => Box::new(
+                    SteepFilter::new(kind, base, res, slope).with_vel_depth(vel).with_key_tracking(keytrack, root_note),
+                ),
+                _ => {
+                    let freq = value.as_float().unwrap_or(1000.0);
+                    Box::new(SteepFilter::new(kind, freq, res, slope).with_key_tracking(keytrack, root_note))
+                }
+            },
+        };
+        let processor = vm.with_timeline_envelopes(processor, args, &[
+            ("cutoff", &["cutoff", "freq", "frequency"]),
+            ("resonance", &["resonance", "res", "q"]),
+        ]);
+        let audio = vm.audio.as_mut().ok_or_else(|| RuntimeError::new("no audio engine"))?;
+        let node_id = audio.graph.add_node(processor);
+        Ok(Value::Signal(SignalId(node_id.0)))
+    }
+
+    /// Add `processor` to the graph as a new stage.
+    fn add_effect(vm: &mut VM, processor: Box<dyn crate::audio::Processor>) -> Result<Value, RuntimeError> {
+        let audio = vm.audio.as_mut().ok_or_else(|| RuntimeError::new("no audio engine"))?;
+        let node_id = audio.graph.add_node(processor);
+        Ok(Value::Signal(SignalId(node_id.0)))
+    }
+
+    /// Build `mid(chain)` or `side(chain)`: a copy of `chain` that runs on
+    /// the mid or the side signal only.
+    fn build_mid_side(vm: &mut VM, args: &[Value], part: crate::stdlib::MidSidePart) -> Result<Value, RuntimeError> {
+        let call = match part {
+            crate::stdlib::MidSidePart::Mid => "mid",
+            crate::stdlib::MidSidePart::Side => "side",
+        };
+        let Some(Value::Signal(tail)) = args.first() else {
+            return Err(RuntimeError::new(format!(
+                "{call}() takes a chain of effects, such as {call}(hpf(120)) or {call}(eq_peak(3000, 2, 1) -> compress(-20, 2)). It got {}.",
+                args.first().map_or("nothing", |v| v.type_name())
+            )));
+        };
+        let stages: Vec<crate::audio::NodeId> = vm.arrow_chain(tail.0).into_iter().map(crate::audio::NodeId).collect();
+        let audio = vm.audio.as_ref().ok_or_else(|| RuntimeError::new("no audio engine"))?;
+        if let Some(head) = stages.first().and_then(|id| audio.graph.get_node(*id)) {
+            if !head.processor.takes_input() {
+                let name = head.processor.debug_name().to_lowercase();
+                return Err(RuntimeError::new(format!(
+                    "{call}() takes a chain of effects that processes the {call} signal, but the chain starts with `{name}`, \
+                     which makes its own sound. Start the chain with an effect, such as {call}(hpf(120))."
+                )));
+            }
+        }
+        let chain = audio.graph.clone_stages(&stages, None).ok_or_else(|| {
+            RuntimeError::new(format!("{call}() cannot copy the chain it got, because a stage in it cannot be copied."))
+        })?;
+        let summed = stages.iter().any(|id| vm.summed_effect_nodes.contains(&id.0));
+        let value = Self::add_effect(vm, Box::new(crate::stdlib::MidSide::new(part, chain)))?;
+        if let (true, Value::Signal(id)) = (summed, &value) {
+            vm.summed_effect_nodes.insert(id.0);
+        }
+        Ok(value)
+    }
+
+    /// One value per band from `value`: a number for every band, or an
+    /// array with one number per band. Times may be durations.
+    fn per_band(
+        vm: &VM,
+        value: Option<&Value>,
+        bands: usize,
+        name: &str,
+        seconds: bool,
+        default: impl Fn(usize) -> f64,
+    ) -> Result<Vec<f64>, RuntimeError> {
+        let read = |v: &Value| -> Result<f64, RuntimeError> {
+            if seconds {
+                Self::envelope_seconds(vm, v, "multiband", name)
+            } else {
+                v.as_float().ok_or_else(|| {
+                    RuntimeError::new(format!("The {name} of multiband() must be a number. It got {}.", v.type_name()))
+                })
+            }
+        };
+        match value {
+            None | Some(Value::None) => Ok((0..bands).map(default).collect()),
+            Some(Value::Array(items)) => {
+                if items.len() != bands {
+                    return Err(RuntimeError::new(format!(
+                        "multiband() has {bands} bands, so its {name} takes one value or {bands}. It got {}.",
+                        items.len()
+                    )));
+                }
+                items.iter().map(read).collect()
+            }
+            Some(other) => Ok(vec![read(other)?; bands]),
+        }
+    }
+
+    /// Build `multiband`. `crossovers` is an array of one to three
+    /// frequencies, so two to four bands. `threshold`, `ratio`, `attack`,
+    /// `release` and `makeup` take one value for every band or an array with
+    /// one per band. `knee` is in dB. Every parameter has a default: the
+    /// voicing of [`crate::stdlib::MultibandCompressor`].
+    fn build_multiband(vm: &mut VM, args: &[Value]) -> Result<Value, RuntimeError> {
+        use crate::stdlib::{BandSettings, MultibandCompressor};
+        let arg = |key: &str, slot: usize| -> Option<Value> {
+            match args.first() {
+                Some(Value::Object(obj)) => obj.get(key).cloned(),
+                _ => args.get(slot).filter(|v| !matches!(v, Value::None)).cloned(),
+            }
+        };
+        let crossovers: Vec<f64> = match arg("crossovers", 0) {
+            None => MultibandCompressor::DEFAULT_CROSSOVERS.to_vec(),
+            Some(Value::Array(items)) if (1..=3).contains(&items.len()) => items
+                .iter()
+                .map(|v| v.as_float().ok_or_else(|| RuntimeError::new("The crossovers of multiband() must be frequencies.")))
+                .collect::<Result<_, _>>()?,
+            Some(Value::Array(items)) => {
+                return Err(RuntimeError::new(format!(
+                    "multiband() takes one to three crossovers, for two to four bands. It got {}.",
+                    items.len()
+                )))
+            }
+            Some(other) => vec![other.as_float().ok_or_else(|| {
+                RuntimeError::new("The crossovers of multiband() must be a frequency or an array of frequencies.")
+            })?],
+        };
+        let bands = crossovers.len() + 1;
+        let defaults = MultibandCompressor::DEFAULT_BANDS;
+        let voice = |i: usize| defaults[((i * (defaults.len() - 1)) as f64 / (bands - 1) as f64).round() as usize];
+        let threshold = Self::per_band(vm, arg("threshold", 1).as_ref(), bands, "threshold", false, |i| voice(i).threshold)?;
+        let ratio = Self::per_band(vm, arg("ratio", 2).as_ref(), bands, "ratio", false, |i| voice(i).ratio)?;
+        let attack = Self::per_band(vm, arg("attack", 3).as_ref(), bands, "attack", true, |i| voice(i).attack)?;
+        let release = Self::per_band(vm, arg("release", 4).as_ref(), bands, "release", true, |i| voice(i).release)?;
+        let makeup = Self::per_band(vm, arg("makeup", 5).as_ref(), bands, "makeup", false, |i| voice(i).makeup)?;
+        let knee = arg("knee", 6).and_then(|v| v.as_float()).unwrap_or(MultibandCompressor::DEFAULT_KNEE_DB);
+        let settings: Vec<BandSettings> = (0..bands)
+            .map(|i| BandSettings {
+                threshold: threshold[i],
+                ratio: ratio[i],
+                attack: attack[i],
+                release: release[i],
+                makeup: makeup[i],
+            })
+            .collect();
+        Self::add_effect(vm, Box::new(MultibandCompressor::new(&crossovers, &settings, knee)))
+    }
+
+    /// Build `compress` from its arguments: the five positional ones, then
+    /// `knee` (dB), `detector` ("peak" or "rms"), `window` (seconds, the RMS
+    /// window), `detector_hpf` (Hz, 0 for none), `mix` (0 to 1) and
+    /// `auto_makeup` (true or false). The object form takes the same keys.
+    fn build_compressor(vm: &mut VM, args: &[Value]) -> Result<Value, RuntimeError> {
+        use crate::stdlib::{Compressor, Detector};
+        let (threshold, ratio, attack, release, makeup) = Self::parse_compressor_params(args);
+        let named = |key: &str, slot: usize| -> Option<&Value> {
+            match args.first() {
+                Some(Value::Object(obj)) => obj.get(key),
+                _ => args.get(slot).filter(|v| !matches!(v, Value::None)),
+            }
+        };
+        let knee = named("knee", 5).and_then(Value::as_float).unwrap_or(6.0);
+        let detector = match named("detector", 6) {
+            None => Detector::Peak,
+            Some(Value::String(mode)) if mode.eq_ignore_ascii_case("peak") => Detector::Peak,
+            Some(Value::String(mode)) if mode.eq_ignore_ascii_case("rms") => Detector::Rms,
+            Some(other) => {
+                return Err(RuntimeError::new(format!(
+                    "The detector of compress() is \"peak\" or \"rms\". It got {}.",
+                    other.type_name()
+                )))
+            }
+        };
+        let window = match named("window", 7) {
+            Some(value) => Self::envelope_seconds(vm, value, "compress", "window")?,
+            None => 0.05,
+        };
+        let detector_hpf = named("detector_hpf", 8).and_then(Value::as_float).unwrap_or(0.0);
+        let mix = named("mix", 9).and_then(Value::as_float).unwrap_or(1.0);
+        let auto_makeup = match named("auto_makeup", 10) {
+            Some(Value::Bool(on)) => *on,
+            Some(other) => other.as_float().is_some_and(|v| v != 0.0),
+            None => false,
+        };
+        let processor = Box::new(
+            Compressor::new(threshold, ratio, attack, release)
+                .with_makeup(makeup)
+                .with_knee(knee)
+                .with_detector(detector, window)
+                .with_detector_hpf(detector_hpf)
+                .with_mix(mix)
+                .with_auto_makeup(auto_makeup),
+        );
+        let audio = vm.audio.as_mut().ok_or_else(|| RuntimeError::new("no audio engine"))?;
+        let node_id = audio.graph.add_node(processor);
+        Ok(Value::Signal(SignalId(node_id.0)))
+    }
+
     fn parse_gate_params(args: &[Value]) -> (f64, f64, f64, f64, f64) {
         let default_threshold = -36.0;
         let default_attack = 0.004;
@@ -3252,7 +3482,10 @@ impl VM {
         });
 
         // Filters - these create filter nodes but need to be connected to inputs
-        self.define_native_variadic("lpf", 1, 4, |vm, args| {
+        self.define_native_variadic("lpf", 1, 5, |vm, args| {
+            if let Some(slope) = Self::filter_slope(args, "lpf")? {
+                return Self::build_steep_filter(vm, args, crate::stdlib::SteepKind::LowPass, slope);
+            }
             let res = args[1].as_float().unwrap_or(0.5);
             let keytrack = args[2].as_float().unwrap_or(0.0);
             let root_note = Self::filter_root_note(&args[3]);
@@ -3478,7 +3711,10 @@ impl VM {
             Ok(Value::Signal(SignalId(node_id.0)))
         });
 
-        self.define_native_variadic("hpf", 1, 4, |vm, args| {
+        self.define_native_variadic("hpf", 1, 5, |vm, args| {
+            if let Some(slope) = Self::filter_slope(args, "hpf")? {
+                return Self::build_steep_filter(vm, args, crate::stdlib::SteepKind::HighPass, slope);
+            }
             let res = args[1].as_float().unwrap_or(0.5);
             let keytrack = args[2].as_float().unwrap_or(0.0);
             let root_note = Self::filter_root_note(&args[3]);
@@ -3592,36 +3828,13 @@ impl VM {
             Ok(Value::Signal(SignalId(node_id.0)))
         });
 
-        self.define_native_variadic("compress", 1, 5, |vm, args| {
-            use crate::stdlib::Compressor;
-            let (threshold, ratio, attack, release, makeup) = Self::parse_compressor_params(args);
-            let processor = Box::new(
-                Compressor::new(threshold, ratio, attack, release)
-                    .with_makeup(makeup)
-            );
-
-            let audio = vm.audio.as_mut()
-                .ok_or_else(|| RuntimeError::new("no audio engine"))?;
-            let node_id = audio.graph.add_node(processor);
-
-            Ok(Value::Signal(SignalId(node_id.0)))
-        });
+        // compress(threshold, ratio, attack, release, makeup) with the
+        // optional named parameters knee, detector, window, detector_hpf, mix
+        // and auto_makeup. See `build_compressor`.
+        self.define_native_variadic("compress", 1, 11, Self::build_compressor);
 
         // Alias: compressor = compress (for convenience/clarity in user code)
-        self.define_native_variadic("compressor", 1, 5, |vm, args| {
-            use crate::stdlib::Compressor;
-            let (threshold, ratio, attack, release, makeup) = Self::parse_compressor_params(args);
-            let processor = Box::new(
-                Compressor::new(threshold, ratio, attack, release)
-                    .with_makeup(makeup)
-            );
-
-            let audio = vm.audio.as_mut()
-                .ok_or_else(|| RuntimeError::new("no audio engine"))?;
-            let node_id = audio.graph.add_node(processor);
-
-            Ok(Value::Signal(SignalId(node_id.0)))
-        });
+        self.define_native_variadic("compressor", 1, 11, Self::build_compressor);
 
         self.define_native_variadic("gate", 1, 5, |vm, args| {
             use crate::stdlib::Gate;
@@ -3825,6 +4038,35 @@ impl VM {
             let node_id = audio.graph.add_node(processor);
 
             Ok(Value::Signal(SignalId(node_id.0)))
+        });
+
+        // width(amount): scale the side signal. 0 is mono, 1 unchanged.
+        self.define_native_variadic("width", 1, 1, |vm, args| {
+            let amount = args[0].as_float().unwrap_or(1.0);
+            Self::add_effect(vm, Box::new(crate::stdlib::Width::new(amount)))
+        });
+
+        // mono_below(freq): centre everything below `freq` Hz.
+        self.define_native_variadic("mono_below", 1, 1, |vm, args| {
+            let freq = args[0].as_float().unwrap_or(120.0);
+            Self::add_effect(vm, Box::new(crate::stdlib::MonoBelow::new(freq)))
+        });
+
+        // mid(chain) and side(chain): run a chain of effects on the mid or
+        // the side signal only, such as `side(hpf(120))`.
+        self.define_native("mid", 1, |vm, args| Self::build_mid_side(vm, args, crate::stdlib::MidSidePart::Mid));
+        self.define_native("side", 1, |vm, args| Self::build_mid_side(vm, args, crate::stdlib::MidSidePart::Side));
+
+        // multiband(crossovers, threshold, ratio, attack, release, makeup,
+        // knee): a compressor with two to four bands. See
+        // `build_multiband`.
+        self.define_native_variadic("multiband", 0, 7, Self::build_multiband);
+
+        // clip(ceiling, softness): an oversampled soft clipper.
+        self.define_native_variadic("clip", 0, 2, |vm, args| {
+            let ceiling = args.first().and_then(Value::as_float).unwrap_or(-1.0);
+            let softness = args.get(1).and_then(Value::as_float).unwrap_or(0.2);
+            Self::add_effect(vm, Box::new(crate::stdlib::SoftClipper::new(ceiling, softness)))
         });
 
         self.define_native_variadic("flanger", 1, 3, |vm, args| {
@@ -8966,11 +9208,11 @@ mod tests {
 
         let native = vm.natives.get("compress").expect("compress should exist");
         assert_eq!(native.min_arity, 1);
-        assert_eq!(native.arity, 5);
+        assert_eq!(native.arity, 11);
 
         let native = vm.natives.get("compressor").expect("compressor should exist");
         assert_eq!(native.min_arity, 1);
-        assert_eq!(native.arity, 5);
+        assert_eq!(native.arity, 11);
 
         let native = vm.natives.get("eq").expect("eq should exist");
         assert_eq!(native.min_arity, 1);
