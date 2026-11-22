@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, screen, within } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { closeContextMenu, contextMenu } from "../contextMenu";
 import type { Bus, Duck, Track } from "../types";
@@ -225,6 +225,16 @@ describe("Mixer bus strips", () => {
     const order = [...document.querySelectorAll("[data-bus-strip], [aria-label='Lead volume'], [aria-label='Master volume']")]
       .map((el) => el.getAttribute("data-bus-strip") ?? el.getAttribute("aria-label"));
     expect(order).toEqual(["Lead volume", "kick_bus", "pad_bus", "Master volume"]);
+  });
+
+  it("draws each bus's playback level beside its fader, with its peak", () => {
+    routed({ onOpenBusEffects: vi.fn(), onChangeBusLevel: vi.fn(), busLevel: (busId: number) => (busId === 2 ? 0.5 : 0) });
+    const padBus = screen.getByRole("group", { name: "Bus pad_bus" });
+    const meter = within(padBus).getByRole("meter", { name: "pad_bus playback level" });
+    expect(meter.getAttribute("aria-valuetext")).toBe("−6.0 dB");
+    expect(within(padBus).getByTitle("Peak level").textContent).toBe("−6.0 dB");
+    const kickBus = screen.getByRole("group", { name: "Bus kick_bus" });
+    expect(within(kickBus).getByRole("meter", { name: "kick_bus playback level" }).getAttribute("aria-valuenow")).toBe("-60");
   });
 
   it("shows no bus strips when the song has no buses", () => {

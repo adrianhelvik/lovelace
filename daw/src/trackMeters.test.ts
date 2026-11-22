@@ -2,7 +2,7 @@ import { listen } from "@tauri-apps/api/event";
 import { createRoot, createSignal } from "solid-js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { createTrackMeters } from "./trackMeters";
+import { createBusMeters, createTrackMeters } from "./trackMeters";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(), isTauri: () => true }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
@@ -32,5 +32,25 @@ describe("track meters", () => {
     expect(meters.level(99)).toBe(0);
     setPlaying(false);
     expect(meters.level(3)).toBe(0);
+  });
+});
+
+describe("bus meters", () => {
+  it("show each bus's live level while playing and 0 when the song is not playing", async () => {
+    let emitBus: (levels: { bus_id: number; l: number; r: number }[]) => void = () => {};
+    vi.mocked(listen).mockImplementation(async (name, handler) => {
+      if (name === "transport://bus-levels") emitBus = (payload) => (handler as (e: { payload: typeof payload }) => void)({ payload });
+      return () => {};
+    });
+    const [playing, setPlaying] = createSignal(true);
+    const meters = createRoot(() => createBusMeters({ playing }));
+    await vi.waitFor(() => expect(listen).toHaveBeenCalledWith("transport://bus-levels", expect.any(Function)));
+
+    emitBus([{ bus_id: 7, l: 0.6, r: 0.3 }]);
+
+    expect(meters.level(7)).toBe(0.6);
+    expect(meters.level(8)).toBe(0);
+    setPlaying(false);
+    expect(meters.level(7)).toBe(0);
   });
 });

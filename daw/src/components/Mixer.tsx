@@ -35,6 +35,9 @@ interface Props {
   /** Current playback peak (linear, 0..1+) for a track, by id. 0 when stopped
    *  or before analysis runs. (Group strips show the max over their members.) */
   trackLevel: (trackId: number) => number;
+  /** Current playback peak (linear, 0..1+) for a bus, by id, after its
+   *  effects and its level in the master mix. 0 when stopped. */
+  busLevel?: (busId: number) => number;
   /** Whether any track is soloed (for the dimmed-when-not-soloed look). */
   anySolo: boolean;
   /** Tracks marked as selected in the arrangement — the mixer matches the
@@ -751,6 +754,7 @@ export default function Mixer(props: Props): JSX.Element {
                     tracks={props.tracks}
                     ducks={props.ducks ?? []}
                     levelDb={busLevelDb(bus(), props.masterMix)}
+                    peak={props.busLevel?.(bus().id) ?? 0}
                     onOpenEffects={() => props.onOpenBusEffects!(bus().id)}
                     onChangeLevel={props.onChangeBusLevel ? (gainDb) => props.onChangeBusLevel!(bus().name, gainDb) : undefined}
                     onRename={props.onRenameBus ? (name) => props.onRenameBus!(bus().id, name) : undefined}

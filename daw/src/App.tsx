@@ -22,7 +22,7 @@ import { sameTiming, tempoMapOf, type SongTiming } from "./tempoMap";
 import { ducksWithoutTracks, withDuckChanged, withTrackDuck } from "./trackDucks";
 import { newBus, renameBus, withBusLevel } from "./busRouting";
 import { recordIntoCurve, type RecSample } from "./automationRecord";
-import { createTrackMeters } from "./trackMeters";
+import { createBusMeters, createTrackMeters } from "./trackMeters";
 import { createGainReduction } from "./gainReduction";
 import { createSongNavigation } from "./createSongNavigation";
 import { presentationForSongOpen, songSwitchBlockedMessage, workspaceEscapeAction, workspaceHandlesKey, type ArrangementPresentation } from "./workspaceNavigation";
@@ -1550,6 +1550,10 @@ export default function App() {
   };
   // Per-track meters: the engine's live post-fader level of each mixer strip.
   const trackMeters = createTrackMeters({
+    playing: () => transport.state() === "playing",
+  });
+  // Per-bus meters: the engine's live level of each bus after its effects.
+  const busMeters = createBusMeters({
     playing: () => transport.state() === "playing",
   });
   // The gain reduction of each compressor, limiter, clipper and gate.
@@ -8819,6 +8823,7 @@ export default function App() {
                   onOpenMasterEffectRack={() => showPanel({ kind: "master" }, "effects")}
                   level={transport.level()}
                   trackLevel={trackMeters.level}
+                  busLevel={busMeters.level}
                   anySolo={s().tracks.some((t) => t.solo)}
                   selectedTrackIds={selectedTrackIds()}
                   onSelectTrack={handleSelectTrack}
@@ -8991,6 +8996,7 @@ export default function App() {
                   gainReduction={gainReduction}
                   trackColor={resolveTrackColor}
                   trackLevel={trackMeters.level}
+                  busLevel={busMeters.level}
                   onEdit={(update, options) => {
                     if (!options?.live) history.beginTransaction();
                     setSession((cur) => (cur ? update(cur) : cur));
