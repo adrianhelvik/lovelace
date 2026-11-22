@@ -106,6 +106,8 @@ export interface PhraseCanvasProps {
   /** Make the song active and frame it. Only the zoom gesture does this; a click only selects. */
   onFocusSong?: (songId: number) => void;
   onSeekSong?: (songId: number, bars: number) => void;
+  /** Set a song's loop to whole bars, counted from 0. */
+  onSetSongLoop?: (songId: number, startBar: number, endBar: number) => void;
   onAuditionPlacement?: (source: PlacementSource) => void;
 }
 
@@ -380,6 +382,13 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
     onCleanup(() => observer.disconnect());
   });
   const overview = createMemo(() => isCanvasOverview(view().zoom));
+  /** The loop of the open song in bars. Only the open song's loop is known. */
+  const songLoop = (song: { id: number; time_signature: [number, number] }) => {
+    const loop = props.session.loop_region;
+    if (!loop || song.id !== props.activeSongId) return undefined;
+    const beatsPerBar = song.time_signature[0];
+    return { startBar: loop.start_beats / beatsPerBar, endBar: loop.end_beats / beatsPerBar, enabled: loop.enabled };
+  };
   const relationships = createMemo(() => canvasRelationships(props.project, phrases(), props.selectedPhraseId, props.activeSongId));
   const openSong = (id: number, intent: CanvasOpenSongOptions["intent"] = "default") => {
     const rect = intent === "drag" ? undefined : viewport.querySelector<HTMLElement>(`[data-song-drop="${id}"]`)?.getBoundingClientRect();
@@ -1047,7 +1056,8 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
               startOccurrenceMove(event, { kind: "song", ...source }, name, origin);
             }} onEditPlacement={(source) => props.onEditSongPlacement?.(source.songId, source.trackId, source.clipId)} onRepeatPlacement={(source) => placeAfter(song, source, "repeat")}
             onDuplicatePlacement={props.onTransferPlacement ? (source) => placeAfter(song, source, "copy") : undefined}
-            onMutePlacement={props.onMuteSongPlacement} onDeletePlacement={props.onDeleteSongPlacement} onSeek={props.onSeekSong} />}</For>
+            onMutePlacement={props.onMuteSongPlacement} onDeletePlacement={props.onDeleteSongPlacement} onSeek={props.onSeekSong}
+            onSetLoop={props.onSetSongLoop} loop={songLoop(song)} />}</For>
             <Show when={occurrenceDrag()?.target?.kind === "song" ? occurrenceDrag()?.target as Extract<PlacementTarget, { kind: "song" }> : undefined}>{(target) => {
               const song = () => songs().find((item) => item.id === target().songId);
               return <Show when={song()}>{(item) => <div data-song-drop-preview class="pointer-events-none absolute z-50 min-h-[42px] min-w-[86px] rounded-md border border-(--color-sound) bg-(--color-sound)/15 px-2 py-1 text-[10px] text-(--color-sound-pale) shadow-lg" style={{ left: `${songPosition(item()).x + SONG_REGION_CONTENT_PADDING + target().startBeats / (item().time_signature[0]) * SONG_REGION_PX_PER_BAR}px`, top: `${songPosition(item()).y + SONG_REGION_HEADER_HEIGHT + SONG_REGION_RULER_HEIGHT + target().y}px` }}>{occurrenceDrag()!.mode === "copy" ? "Copy" : "Move"} · bar {Math.round(target().startBeats / (item().time_signature[0]) * 4) / 4 + 1}</div>}</Show>;

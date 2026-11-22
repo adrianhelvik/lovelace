@@ -170,3 +170,45 @@ describe("SongRegion clip menu", () => {
     expect(onDeletePlacement).toHaveBeenCalledWith({ songId: 1, trackId: 1, clipId: 1 });
   });
 });
+
+describe("the song card's ruler", () => {
+  /** The ruler at its natural size: bar 0 starts 18 px in, 48 px per bar. */
+  function ruler(props: { onSeek?: (songId: number, bars: number) => void; onSetLoop?: (songId: number, startBar: number, endBar: number) => void }) {
+    const document = song(1, 1);
+    render(() => <SongRegion song={document} {...props} />);
+    const element = screen.getByRole("button", { name: "Seek in Song" });
+    const width = songRegionSize(document).width;
+    element.getBoundingClientRect = () => DOMRect.fromRect({ x: 0, y: 0, width, height: 20 });
+    return element;
+  }
+  const xOfBar = (bar: number) => 18 + bar * 48;
+
+  it("seeks on a click", () => {
+    const onSeek = vi.fn();
+    const onSetLoop = vi.fn();
+    const element = ruler({ onSeek, onSetLoop });
+    fireEvent.pointerDown(element, { button: 0, pointerId: 1, clientX: xOfBar(6) });
+    fireEvent.pointerUp(window, { button: 0, pointerId: 1, clientX: xOfBar(6) });
+    expect(onSeek).toHaveBeenCalledWith(1, 6);
+    expect(onSetLoop).not.toHaveBeenCalled();
+  });
+
+  it("sets the loop on a drag, like the arrangement's ruler", () => {
+    const onSeek = vi.fn();
+    const onSetLoop = vi.fn();
+    const element = ruler({ onSeek, onSetLoop });
+    fireEvent.pointerDown(element, { button: 0, pointerId: 1, clientX: xOfBar(4.1) });
+    fireEvent.pointerMove(window, { pointerId: 1, clientX: xOfBar(6) });
+    fireEvent.pointerUp(window, { button: 0, pointerId: 1, clientX: xOfBar(7.9) });
+    expect(onSetLoop).toHaveBeenCalledWith(1, 4, 8);
+    expect(onSeek).not.toHaveBeenCalled();
+  });
+
+  it("shows the loop of the song", () => {
+    const document = song(1, 1);
+    const { container } = render(() => <SongRegion song={document} loop={{ startBar: 4, endBar: 8, enabled: true }} />);
+    const band = container.querySelector<HTMLElement>("[data-song-loop]")!;
+    expect(band.style.left).toBe(`${xOfBar(4)}px`);
+    expect(band.style.width).toBe(`${4 * 48}px`);
+  });
+});

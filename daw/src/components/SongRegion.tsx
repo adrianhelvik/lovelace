@@ -1,6 +1,7 @@
 import { For, Show, createMemo, createSignal, type JSX } from "solid-js";
 import type { InstrumentDefinition, Pattern, SongDocument } from "../types";
 import UiIcon from "./UiIcon";
+import { rulerRelease } from "../rulerGesture";
 import { menuItem, menuSeparator, openContextMenu } from "../contextMenu";
 import { loopBoundaries, loopPeriodBeats, tileLoopedNotes } from "../clipLoop";
 import { SONG_REGION_CLIP_HEIGHT, SONG_REGION_CONTENT_PADDING, SONG_REGION_HEADER_HEIGHT, SONG_REGION_PX_PER_BAR, SONG_REGION_RULER_HEIGHT, songRegionClipY, songRegionSize, songRegionVisibleBars, type PlacedClip } from "./songRegionGeometry";
@@ -42,6 +43,10 @@ export interface SongRegionProps {
   onMutePlacement?: (source: SongPlacementSource, muted: boolean) => void;
   onDeletePlacement?: (source: SongPlacementSource) => void;
   onSeek?: (songId: number, bars: number) => void;
+  /** Set the song's loop to whole bars, counted from 0. */
+  onSetLoop?: (songId: number, startBar: number, endBar: number) => void;
+  /** The song's loop in bars, shown as a band on the ruler. */
+  loop?: { startBar: number; endBar: number; enabled: boolean };
   onChooseSound?: () => void;
   onPlaceSound?: (instrumentId: number) => void;
 }
@@ -114,13 +119,46 @@ export default function SongRegion(props: SongRegionProps): JSX.Element {
     else return;
     event.preventDefault(); event.stopPropagation();
   }
-  function seek(event: MouseEvent) {
-    if (!props.onSeek) return;
+  const [loopPreview, setLoopPreview] = createSignal<[number, number] | null>(null);
+  /** A press on the ruler: a click seeks, a drag sets the loop, as on the
+   *  arrangement's ruler. */
+  function onRulerPointerDown(event: PointerEvent) {
+    if (event.button !== 0 || (!props.onSeek && !props.onSetLoop)) return;
+    event.preventDefault();
+    event.stopPropagation();
     const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
-    const scale = rect.width / size().width;
-    const raw = Math.max(0, ((event.clientX - rect.left) / scale - SONG_REGION_CONTENT_PADDING) / SONG_REGION_PX_PER_BAR);
-    props.onSeek(props.song.id, Math.round(raw * 4) / 4);
+    const scale = rect.width / size().width || 1;
+    const barAt = (clientX: number) => Math.max(0, ((clientX - rect.left) / scale - SONG_REGION_CONTENT_PADDING) / SONG_REGION_PX_PER_BAR);
+    const downX = event.clientX;
+    const downBar = barAt(downX);
+    const pointerId = event.pointerId;
+    const owner = (event.currentTarget as HTMLElement).ownerDocument.defaultView ?? window;
+    const move = (next: PointerEvent) => {
+      if (next.pointerId !== pointerId) return;
+      const gesture = rulerRelease(downBar, barAt(next.clientX), next.clientX - downX);
+      setLoopPreview(gesture.kind === "loop" ? [gesture.startBar, gesture.endBar] : null);
+    };
+    const up = (next: PointerEvent) => {
+      if (next.pointerId !== pointerId) return;
+      owner.removeEventListener("pointermove", move);
+      owner.removeEventListener("pointerup", up);
+      owner.removeEventListener("pointercancel", up);
+      setLoopPreview(null);
+      if (next.type === "pointercancel") return;
+      const gesture = rulerRelease(downBar, barAt(next.clientX), next.clientX - downX);
+      if (gesture.kind === "loop") props.onSetLoop?.(props.song.id, gesture.startBar, gesture.endBar);
+      else props.onSeek?.(props.song.id, Math.round(gesture.bar * 4) / 4);
+    };
+    owner.addEventListener("pointermove", move);
+    owner.addEventListener("pointerup", up);
+    owner.addEventListener("pointercancel", up);
   }
+  /** The loop band shown on the ruler: the drag in progress, else the song's loop. */
+  const loopBand = () => {
+    const preview = loopPreview();
+    if (preview) return { startBar: preview[0], endBar: preview[1], enabled: true };
+    return props.loop;
+  };
   return <article data-song-drop={props.song.id} data-selected={props.selected || undefined} tabIndex={0} class={`canvas-song-region group absolute overflow-hidden rounded-xl border bg-(--color-song-bg)/95 shadow-xl shadow-black/30 ${props.active ? "border-(--color-song-active)/70" : "border-(--color-song)/35"} ${props.selected ? "ring-2 ring-(--color-accent-bright)" : ""}`} style={{ left: `${props.song.canvas_position.x}px`, top: `${props.song.canvas_position.y}px`, width: `${size().width}px`, height: `${size().height}px` }} aria-label={`Song ${props.song.name}`} onKeyDown={onKeyDown} onContextMenu={openMenu}>
     <header class="flex cursor-grab items-center gap-2 border-b border-(--color-border-strong) bg-(--color-song-header) px-3 active:cursor-grabbing" style={{ height: `${SONG_REGION_HEADER_HEIGHT}px` }} onPointerDown={event => { if (!control(event.target)) props.onMove?.(props.song.id, event); }} onClick={event => { if (!control(event.target)) props.onSelect?.(props.song.id); }} onDblClick={event => { if (!control(event.target)) props.onOpen?.(props.song.id); }}>
       <button class="grid h-7 w-6 cursor-grab place-items-center text-(--color-text-muted) active:cursor-grabbing" aria-label={`Move ${props.song.name}`} onPointerDown={event => props.onMove?.(props.song.id, event)}><UiIcon name="grip" size={14} /></button>
@@ -131,7 +169,11 @@ export default function SongRegion(props: SongRegionProps): JSX.Element {
       <Show when={props.onPlay}><button class="grid h-7 w-7 place-items-center rounded text-(--color-song-active) hover:bg-(--color-hover)" aria-label={`${props.playing ? "Stop" : "Play"} ${props.song.name}`} onClick={() => props.onPlay?.(props.song.id)}><UiIcon name={props.playing ? "stop" : "play"} size={13} /></button></Show>
       <Show when={props.onOpen}><button class="grid h-7 w-7 place-items-center rounded text-(--color-song) hover:bg-(--color-hover)" aria-label={`Open advanced editor for ${props.song.name}`} title="Open advanced editor" onClick={() => props.onOpen?.(props.song.id)}><UiIcon name="expand" size={13} /></button></Show>
     </header>
-    <div class="relative border-b border-(--color-border) bg-(--color-song-ruler)" style={{ height: `${SONG_REGION_RULER_HEIGHT}px` }} onClick={seek} role={props.onSeek ? "button" : undefined} tabIndex={props.onSeek ? 0 : undefined} aria-label={props.onSeek ? `Seek in ${props.song.name}` : undefined} onKeyDown={event => { if (props.onSeek && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); event.stopPropagation(); props.onSeek(props.song.id, 0); } }}>
+    <div class="relative border-b border-(--color-border) bg-(--color-song-ruler)" style={{ height: `${SONG_REGION_RULER_HEIGHT}px` }} onPointerDown={onRulerPointerDown} onClick={event => event.stopPropagation()} role={props.onSeek ? "button" : undefined} title={props.onSeek ? "Click to move the playhead. Drag to set the loop." : undefined} tabIndex={props.onSeek ? 0 : undefined} aria-label={props.onSeek ? `Seek in ${props.song.name}` : undefined} onKeyDown={event => { if (props.onSeek && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); event.stopPropagation(); props.onSeek(props.song.id, 0); } }}>
+      <Show when={loopBand()}>
+        {(band) => <span data-song-loop class="pointer-events-none absolute inset-y-0 border-x" classList={{ "bg-(--color-accent)/25 border-(--color-accent)": band().enabled, "bg-(--color-text)/10 border-(--color-border-strong)": !band().enabled }}
+          style={{ left: `${SONG_REGION_CONTENT_PADDING + band().startBar * SONG_REGION_PX_PER_BAR}px`, width: `${(band().endBar - band().startBar) * SONG_REGION_PX_PER_BAR}px` }} />}
+      </Show>
       <For each={Array.from({ length: Math.ceil(bars() / 4) + 1 }, (_, index) => index * 4)}>{bar => <span class="absolute bottom-1 text-[10px] text-(--color-text-muted)" style={{ left: `${SONG_REGION_CONTENT_PADDING + bar * SONG_REGION_PX_PER_BAR}px` }}><span class="absolute bottom-3 h-2 w-px bg-(--color-text)/25" />{bar + 1}</span>}</For>
     </div>
     <div data-song-miniature={props.song.id} class="relative cursor-grab bg-(--color-song-lane) active:cursor-grabbing" style={{ height: `${size().height - SONG_REGION_HEADER_HEIGHT - SONG_REGION_RULER_HEIGHT}px`, "background-image": `repeating-linear-gradient(to right, transparent 0px, transparent ${SONG_REGION_PX_PER_BAR - 1}px, color-mix(in srgb, var(--color-song) 7%, transparent) ${SONG_REGION_PX_PER_BAR - 1}px, color-mix(in srgb, var(--color-song) 7%, transparent) ${SONG_REGION_PX_PER_BAR}px)`, "background-position-x": `${SONG_REGION_CONTENT_PADDING}px` }} onPointerDown={event => { if (!(event.target as Element).closest("[data-song-placement],button,input")) props.onMove?.(props.song.id, event); }} onClick={event => { if (!(event.target as Element).closest("[data-song-placement],button,input")) props.onSelect?.(props.song.id); }} onDblClick={event => { if (!(event.target as Element).closest("[data-song-placement],button,input")) props.onOpen?.(props.song.id); }}>

@@ -1,4 +1,5 @@
 import { For, Show, createSignal, type JSX } from "solid-js";
+import { RULER_DRAG_PX, loopBarsBetween } from "../rulerGesture";
 import type { Marker, Section, TempoChange } from "../types";
 import { menuButtons, menuItem, menuSeparator, menuSwatches, openContextMenu } from "../contextMenu";
 import { timeRangeLabels } from "../timeEdit";
@@ -78,7 +79,7 @@ function parseTimeSig(s: string): [number, number] | undefined {
   return undefined;
 }
 
-const DRAG_THRESHOLD_PX = 3;
+const DRAG_THRESHOLD_PX = RULER_DRAG_PX;
 const MARKER_COLOR = "var(--color-marker)";
 const TEMPO_COLOR = "var(--color-tempo)";
 
@@ -112,8 +113,7 @@ export default function Ruler(props: Props): JSX.Element {
       Math.max(0, (clientX - rect.left) / props.pixelsPerBeat);
 
     const snapRegion = (b: number): [number, number] => {
-      const aBar = Math.min(Math.floor(downBeat / bpb), Math.floor(b / bpb));
-      const bBar = Math.max(Math.ceil(downBeat / bpb), Math.ceil(b / bpb));
+      const [aBar, bBar] = loopBarsBetween(downBeat / bpb, b / bpb);
       return [aBar * bpb, bBar * bpb];
     };
 

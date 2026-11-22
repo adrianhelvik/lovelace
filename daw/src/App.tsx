@@ -8370,6 +8370,7 @@ export default function App() {
                   onCreateSong={createCanvasSong} onOpenSong={(id, options) => { void openSong(id, options); }}
                   onFocusSong={(id) => { void focusCanvasSong(id); }}
                   onSeekSong={(id, bars) => { void (async () => { await focusCanvasSong(id); const song = workspace.project()?.songs.find((item) => item.id === id); if (song) await transport.seek(bars * song.time_signature[0], song); })(); }}
+                  onSetSongLoop={(id, startBar, endBar) => { void (async () => { if (!await focusCanvasSong(id)) return; const beatsPerBar = session()?.time_signature[0] ?? 4; setSongLoop(startBar * beatsPerBar, endBar * beatsPerBar); })(); }}
                   onTransferPlacement={transferCanvasOccurrence}
                   onMuteSongPlacement={(ref, muted) => workspace.editProject((project) => setPlacementMuted(project, ref, muted))}
                   onDeleteSongPlacement={(ref) => workspace.editProject((project) => removePlacement(project, ref))}
