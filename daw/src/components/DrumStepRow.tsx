@@ -1,8 +1,8 @@
-import { For, Index, Show, type JSX } from "solid-js";
+import { For, Index, Show, createSignal, onCleanup, onMount, type JSX } from "solid-js";
 
 import type { Note } from "../types";
 import type { KitRow } from "../soundRange";
-import { stepsOf } from "../stepRow";
+import { stepRowPixelsPerBeat, stepsOf } from "../stepRow";
 import { midiToName } from "./PianoKeys";
 import Playhead from "./Playhead";
 
@@ -42,14 +42,27 @@ interface Props {
 /** Drum sounds as rows of grid steps on one time axis. A click on a step adds
  *  or removes a hit. Dragging a hit up or down sets its velocity. */
 export default function DrumStepRow(props: Props): JSX.Element {
+  // The steps fill the width the editor gives them, so a one-bar phrase is
+  // not a short strip at the left of a wide editor.
+  const [available, setAvailable] = createSignal(0);
+  let scroller: HTMLDivElement | undefined;
+  onMount(() => {
+    if (!scroller || typeof ResizeObserver === "undefined") return;
+    const measure = () => setAvailable(scroller!.clientWidth);
+    const observer = new ResizeObserver(measure);
+    observer.observe(scroller);
+    measure();
+    onCleanup(() => observer.disconnect());
+  });
+  const pixelsPerBeat = () => stepRowPixelsPerBeat(available() - 8, props.totalBeats, props.gridDenom, props.pixelsPerBeat);
   const rowHeight = () => (props.rows.length > 1 ? KIT_ROW_HEIGHT : SINGLE_ROW_HEIGHT);
-  const stepWidth = () => props.pixelsPerBeat / Math.max(1, props.gridDenom);
-  const width = () => props.totalBeats * props.pixelsPerBeat;
+  const stepWidth = () => pixelsPerBeat() / Math.max(1, props.gridDenom);
+  const width = () => props.totalBeats * pixelsPerBeat();
   const bars = () => Array.from({ length: Math.ceil(props.totalBeats / props.beatsPerBar) }, (_, i) => i);
   const isBeat = (startBeats: number) => Math.abs(startBeats - Math.round(startBeats)) < 1e-6;
   const isBar = (startBeats: number) => isBeat(startBeats) && Math.round(startBeats) % props.beatsPerBar === 0;
   const lit = (startBeats: number) =>
-    props.isPlaying && props.playheadBeats >= startBeats && props.playheadBeats < startBeats + stepWidth() / props.pixelsPerBeat;
+    props.isPlaying && props.playheadBeats >= startBeats && props.playheadBeats < startBeats + stepWidth() / pixelsPerBeat();
 
   /** Set when a press on a hit became a velocity drag, so its click does not
    *  also remove the hit. */
@@ -119,13 +132,13 @@ export default function DrumStepRow(props: Props): JSX.Element {
           Show keys
         </button>
       </div>
-      <div class="flex-1 overflow-auto relative">
+      <div class="flex-1 overflow-auto relative" ref={scroller}>
         <div class="sticky top-0 z-10 relative border-b border-(--color-border) bg-(--color-surface)" style={{ height: `${RULER_HEIGHT}px`, width: `${width()}px` }}>
           <For each={bars()}>
             {(bar) => (
               <span
                 class="absolute top-1.5 px-1 text-[10px] leading-none text-(--color-text-muted) tabular border-l border-(--color-border-strong)"
-                style={{ left: `${bar * props.beatsPerBar * props.pixelsPerBeat}px` }}
+                style={{ left: `${bar * props.beatsPerBar * pixelsPerBeat()}px` }}
               >
                 {bar + 1}
               </span>
@@ -185,7 +198,7 @@ export default function DrumStepRow(props: Props): JSX.Element {
           <Show when={props.playheadBeats >= -1e-6 && props.playheadBeats <= props.totalBeats + 1e-6}>
             <Playhead
               positionBeats={Math.max(0, Math.min(props.totalBeats, props.playheadBeats))}
-              pixelsPerBeat={props.pixelsPerBeat}
+              pixelsPerBeat={pixelsPerBeat()}
               smooth={props.isPlaying}
               head={false}
             />
