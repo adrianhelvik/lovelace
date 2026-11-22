@@ -3791,9 +3791,17 @@ impl VM {
         });
 
         // Effects
+        // delay(time, feedback, mix). A plain number is seconds. A duration
+        // such as `0.75beats` is read at the song's tempo.
         self.define_native_variadic("delay", 1, 3, |vm, args| {
             use crate::stdlib::Delay;
-            let time = args[0].as_float().unwrap_or(0.3);
+            let time = match &args[0] {
+                duration @ Value::Duration(_) => {
+                    let (tempo, time_sig, sample_rate) = vm.envelope_timing_context();
+                    duration.duration_to_seconds(tempo, time_sig, sample_rate).unwrap_or(0.3)
+                }
+                value => value.as_float().unwrap_or(0.3),
+            };
             let feedback = args[1].as_float().unwrap_or(0.4);
             let mix = args[2].as_float().unwrap_or(0.5);
             let processor = Box::new(Delay::new(time, feedback, mix));

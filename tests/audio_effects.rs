@@ -64,6 +64,40 @@ fn test_delay_creates_echo() {
     }
 }
 
+/// The time of the first echo of one short note through a fully wet delay.
+/// The tempo is set before the track, as the DAW writes it. The delay reads
+/// the tempo in force where the track is declared.
+fn first_echo_seconds(fx: &str, bpm: u32) -> f64 {
+    let source = format!(r#"
+        ctx tempo = {bpm}
+        pattern note = {{ A4:1/16 }}
+        synth S = saw(440hz) {{ amp_env = adsr(0.001, 0.01, 0.0, 0.001) }}
+        track t {{
+            S plays note
+            fx = {fx}
+        }}
+        section m {{ t }}
+        song s {{ section m {{ t }} }}
+        play(s)
+    "#);
+    let samples = render_to_samples(&source, 1.5);
+    let first = samples.iter().position(|v| v.abs() > 0.01).expect("the echo sounds");
+    first as f64 / SAMPLE_RATE
+}
+
+#[test]
+fn a_delay_time_in_beats_is_read_at_the_song_tempo() {
+    for bpm in [120, 90] {
+        let beat = 60.0 / bpm as f64;
+        for fx in ["delay(0.5beats, 0.0, 1.0)", "delay(beat(0.5), 0.0, 1.0)", "delay(time: 0.5beats, feedback: 0.0, mix: 1.0)"] {
+            let echo = first_echo_seconds(fx, bpm);
+            assert!((echo - beat / 2.0).abs() < 0.002, "{fx} at {bpm} BPM echoes at {echo:.4} s, expected {:.4} s", beat / 2.0);
+        }
+        let echo = first_echo_seconds("delay(0.25, 0.0, 1.0)", bpm);
+        assert!((echo - 0.25).abs() < 0.002, "a time in seconds at {bpm} BPM echoes at {echo:.4} s");
+    }
+}
+
 #[test]
 fn test_delay_feedback_creates_multiple_echoes() {
     // With feedback, delay should create multiple decaying echoes
