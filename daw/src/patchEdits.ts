@@ -216,7 +216,7 @@ export function takesSound(session: Session, trackId: number): boolean {
     && session.patterns?.find((p) => p.id === clip.pattern_id)?.audio == null);
 }
 
-/** The session with one more track that plays `sound`, as "Add instrument"
+/** The session with one more track that plays `sound`, as "Add sound"
  *  makes it: one empty clip at the start of the song. */
 export function addTrackWithSound(session: Session, sound: DroppedSound): Session {
   const resolved = resolveSound(session, sound);
@@ -232,7 +232,7 @@ export function addTrackWithSound(session: Session, sound: DroppedSound): Sessio
 
 /** The session with track `trackId` playing a private copy of its shared
  *  sound, so an edit there leaves the other phrases as they are. The copy is
- *  made as "Copy for this phrase" makes it, and every phrase of the track gets
+ *  made as "Make a private copy" makes it, and every phrase of the track gets
  *  it. */
 export function makeTrackSoundPrivate(session: Session, trackId: number): Session {
   const track = session.tracks.find((t) => t.id === trackId);

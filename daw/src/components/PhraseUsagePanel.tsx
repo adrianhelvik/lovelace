@@ -139,7 +139,7 @@ export default function PhraseUsagePanel(props: Props): JSX.Element {
         <span>Make variation</span>
       </button>
       <Show when={props.onMakeSoundPrivate && soundShareCount() > 1}>
-        <button type="button" class="flex h-8 w-full items-center justify-center gap-2 rounded text-xs text-(--color-sound-bright) hover:bg-(--color-sound)/8 focus-visible:outline focus-visible:outline-(--color-accent)" aria-label="Give this phrase its own sound" title="Copy the sound for this phrase. Every clip of the phrase keeps sharing it." onClick={() => props.onMakeSoundPrivate?.(props.phraseId)}><UiIcon name="unlink" size={14} /><span>Give phrase its own sound</span></button>
+        <button type="button" class="flex h-8 w-full items-center justify-center gap-2 rounded text-xs text-(--color-sound-bright) hover:bg-(--color-sound)/8 focus-visible:outline focus-visible:outline-(--color-accent)" aria-label="Make a private copy of the sound" title="Copy the sound for this phrase. Every clip of the phrase keeps sharing it." onClick={() => props.onMakeSoundPrivate?.(props.phraseId)}><UiIcon name="unlink" size={14} /><span>Make a private copy</span></button>
       </Show>
     </footer>
   </div>;

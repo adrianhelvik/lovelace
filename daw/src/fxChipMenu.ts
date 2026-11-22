@@ -23,9 +23,7 @@ export interface FxChipMenuOptions {
   automationView: string | undefined;
   /** Set / clear the visible automation curve. Pass `undefined` to hide. */
   onSetAutomationView: (key: string | undefined) => void;
-  /** When true, the chain is master-level — labels say "master FX chain"
-   *  instead of "FX chain", and the "open rack" footer reads accordingly.
-   *  Defaults to `false` (per-track chain). */
+  /** True for the master's effects. Defaults to `false`, a track's. */
   isMaster?: boolean;
   /** User-effect-chain library to surface as "Append <preset>" entries.
    *  When omitted or empty, the preset section is hidden. */
@@ -40,8 +38,8 @@ export interface FxChipMenuOptions {
    *  hidden (some surfaces don't expose chain-level bypass). */
   bypass?: boolean;
   onToggleBypass?: () => void;
-  /** Open the full effect-rack modal for this chain. The footer falls
-   *  back to "(empty)" wording when the chain has no effects. */
+  /** Open the effects in the Track panel. The footer says "(empty)" when
+   *  there are no effects. */
   onOpenRack: () => void;
 }
 
@@ -49,8 +47,6 @@ export interface FxChipMenuOptions {
  *  `openContextMenu`, so conditional separators stay tidy when a section
  *  is empty. */
 export function buildFxChipMenu(opts: FxChipMenuOptions): Array<MenuItem | false> {
-  const chainWord = opts.isMaster ? "master FX chain" : "FX chain";
-  const rackLabel = opts.isMaster ? "master rack" : "effect rack";
   const fxCount = opts.effects.filter((fx) => fx.enabled !== false).length;
   const fxTotal = opts.effects.length;
 
@@ -76,8 +72,7 @@ export function buildFxChipMenu(opts: FxChipMenuOptions): Array<MenuItem | false
   // (2) Preset section — save + append-per-preset.
   const presetItems: Array<MenuItem | false> = [];
   if (opts.onSaveChainAsPreset && fxTotal > 0) {
-    const label = opts.isMaster ? "Save master FX chain as preset…" : "Save FX chain as preset…";
-    presetItems.push(menuItem(label, opts.onSaveChainAsPreset));
+    presetItems.push(menuItem("Save as chain…", opts.onSaveChainAsPreset));
   }
   if (opts.onAppendEffectChain && opts.userEffectChains) {
     for (const p of opts.userEffectChains) {
@@ -89,17 +84,12 @@ export function buildFxChipMenu(opts: FxChipMenuOptions): Array<MenuItem | false
   // (3) Bypass toggle — only meaningful with ≥1 effect.
   const bypassItem: MenuItem | false =
     opts.onToggleBypass && fxTotal > 0
-      ? menuItem(
-          opts.bypass ? `Re-enable ${chainWord}` : `Bypass ${chainWord}`,
-          opts.onToggleBypass,
-        )
+      ? menuItem("Bypass all", opts.onToggleBypass, { hint: opts.bypass ? "On" : undefined })
       : false;
 
-  // (4) Open rack — always included so the submenu is never a dead-end.
-  const openRackItem = menuItem(
-    fxCount > 0 ? `Open ${rackLabel}…` : `Open ${rackLabel} (empty)…`,
-    opts.onOpenRack,
-  );
+  // (4) Open the effects — always included so the submenu is never a
+  // dead end.
+  const openRackItem = menuItem(fxCount > 0 ? "Effects…" : "Effects (empty)…", opts.onOpenRack);
 
   const sectionsHaveContent =
     automationItems.length > 0 || presetItems.length > 0 || bypassItem !== false;

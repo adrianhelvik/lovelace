@@ -554,7 +554,7 @@ export default function BrowserSidebar(props: Props): JSX.Element {
             sidebar?.querySelector<HTMLButtonElement>(`#browser-tab-${tabs[next]}`)?.focus();
           }}>
           <For each={[
-            { key: "instruments" as Tab, icon: "sound", label: "Instruments" },
+            { key: "instruments" as Tab, icon: "sound", label: "Sounds" },
             { key: "effects" as Tab, icon: "effects", label: "Effects" },
             { key: "patterns" as Tab, icon: "pattern", label: "Saved phrases" },
           ]}>

@@ -906,7 +906,7 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
       menuItem("Duplicate", () => props.onDuplicatePhrase(phraseId)),
       ...(props.onPlacePhraseInSong ? songs().map((song) => menuItem(`Add to ${song.name}`, () => props.onPlacePhraseInSong?.(phraseId, song.id))) : []),
       props.onShowPhraseUsage && menuItem("Show where it's used", () => props.onShowPhraseUsage?.(phraseId)),
-      sharedSound && menuItem("Give phrase its own sound", () => props.onMakeInstrumentPrivate(phraseId)),
+      sharedSound && menuItem("Make a private copy", () => props.onMakeInstrumentPrivate(phraseId)),
       menuSeparator,
       props.onDeletePhrase && menuItem("Delete", () => { void deletePhraseCard(placementId, phraseId, name); }, { danger: true, hint: "⌫" }),
     ]);
@@ -944,7 +944,7 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
         <div class="flex h-11 items-center border-b border-(--color-border) px-3">
           <UiIcon name="sound" size={15} />
           <span class="shelf-label ml-2 text-[11px] font-semibold uppercase tracking-[.12em] text-(--color-text-dim)">Instruments</span>
-          <button class="icon-button ml-auto !h-7 !w-7" aria-label="Add instrument" title="Add instrument" onClick={props.onAddInstrument}><UiIcon name="plus" size={15} /></button>
+          <button class="icon-button ml-auto !h-7 !w-7" aria-label="Add sound" title="Add sound" onClick={props.onAddInstrument}><UiIcon name="plus" size={15} /></button>
         </div>
         <div class="flex-1 space-y-1 overflow-y-auto p-2">
           <For each={instruments()} fallback={<button class="w-full rounded-md border border-dashed border-(--color-border-strong) py-7 text-(--color-text-muted) hover:text-(--color-text-dim)" onClick={props.onAddInstrument} aria-label="Add your first instrument"><UiIcon name="plus" class="mx-auto" /></button>}>

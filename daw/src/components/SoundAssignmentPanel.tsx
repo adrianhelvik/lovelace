@@ -91,7 +91,7 @@ export default function SoundAssignmentPanel(props: Props): JSX.Element {
           </Show>
           <Show when={sound()}>
             <button type="button" class={iconButton} aria-label={`Edit shared sound ${sound()!.name}`} title={`Edit ${sound()!.name} for ${scope(sound()!.id)}`} onClick={() => props.onEditShared(sound()!.id, phrase()!.id)}><UiIcon name="sound" size={14} /></button>
-            <button type="button" class={iconButton} aria-label={`Make private sound for ${title()}`} title="Make a private sound for this phrase" onClick={() => props.onMakePrivate(phrase()!.id)}><UiIcon name="unlink" size={14} /></button>
+            <button type="button" class={iconButton} aria-label={`Make a private copy of the sound for ${title()}`} title="Make a private copy of the sound for this phrase" onClick={() => props.onMakePrivate(phrase()!.id)}><UiIcon name="unlink" size={14} /></button>
           </Show>
         </div>
         <div class="overflow-y-auto p-2" role="group" aria-label={`Assign sound to ${title()}`}>

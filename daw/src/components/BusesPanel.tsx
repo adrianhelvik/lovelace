@@ -172,7 +172,7 @@ export default function BusesPanel(props: Props): JSX.Element {
                     <button
                       class="chip-button hover:chip-button-hover text-[11px]"
                       onClick={() => props.onEditBusFx(b.id)}
-                      title="edit this bus's FX chain"
+                      title="Edit this bus's effects"
                     >
                       FX{(b.effects?.length ?? 0) > 0 ? ` · ${b.effects!.length}` : ""}
                     </button>

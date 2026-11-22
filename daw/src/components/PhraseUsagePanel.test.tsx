@@ -66,7 +66,7 @@ describe("PhraseUsagePanel", () => {
     await fireEvent.click(variation);
     expect(view.variation).toHaveBeenCalledWith(41);
     expect(view.open).not.toHaveBeenCalled();
-    const sound = screen.getByRole("button", { name: "Give this phrase its own sound" });
+    const sound = screen.getByRole("button", { name: "Make a private copy of the sound" });
     expect(sound.title).toBe("Copy the sound for this phrase. Every clip of the phrase keeps sharing it.");
     await fireEvent.click(sound);
     expect(view.privateSound).toHaveBeenCalledWith(41);
@@ -95,7 +95,7 @@ describe("PhraseUsagePanel", () => {
 
   it("does not offer a redundant sound copy when this melody already owns it", () => {
     renderPanel({ ...project, patterns: [project.patterns[0]!] });
-    expect(screen.queryByRole("button", { name: "Give this phrase its own sound" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Make a private copy of the sound" })).toBeNull();
   });
 
   it("consumes Escape without triggering a hidden action", () => {

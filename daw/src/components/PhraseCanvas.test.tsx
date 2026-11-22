@@ -492,7 +492,7 @@ describe("PhraseCanvas menus and deleting", () => {
     project.patterns = [...project.patterns, second];
     const { canvas, calls } = setup({ session, project });
     fireEvent.contextMenu(canvas.querySelector("[data-loose-placement]")!);
-    menuEntry("Give phrase its own sound").onSelect();
+    menuEntry("Make a private copy").onSelect();
     expect(calls.makePrivate).toHaveBeenCalledWith(7);
   });
 

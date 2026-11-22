@@ -35,7 +35,7 @@ it("assigns only the chosen phrase and uses correct IDs for shared edits and pri
   expect(onAssign).toHaveBeenLastCalledWith(11, 40);
   fireEvent.click(screen.getByRole("button", { name: "Edit shared sound Saw" }));
   expect(onEditShared).toHaveBeenCalledWith(41, 11);
-  fireEvent.click(screen.getByRole("button", { name: "Make private sound for Bass" }));
+  fireEvent.click(screen.getByRole("button", { name: "Make a private copy of the sound for Bass" }));
   expect(onMakePrivate).toHaveBeenCalledWith(11);
 });
 

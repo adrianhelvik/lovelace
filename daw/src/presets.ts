@@ -122,7 +122,7 @@ export const PRESET_CATEGORIES = Array.from(
 );
 
 // User-defined presets — saved from the track header context menu's
-// "Save instrument as preset…" action. Persisted to localStorage so they
+// "Save sound as preset…" action. Persisted to localStorage so they
 // survive reloads. The "User" category sorts above the built-ins in the
 // browser sidebar.
 const USER_PRESETS_KEY = "lovelace-daw:user-presets:v1";

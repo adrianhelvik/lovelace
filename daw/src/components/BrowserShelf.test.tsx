@@ -66,7 +66,7 @@ describe("compact sound shelf", () => {
 
   it("uses keyboard-accessible icon tabs and keeps descriptions out of rows", async () => {
     const view = renderShelf();
-    const tab = view.getByRole("tab", { name: "Instruments" });
+    const tab = view.getByRole("tab", { name: "Sounds" });
     expect(tab.textContent).toBe("");
     const sound = view.getByRole("button", { name: "Sub Sine" });
     const description = INSTRUMENT_PRESETS.find((preset) => preset.name === "Sub Sine")!.description;
