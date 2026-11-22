@@ -14,6 +14,8 @@ interface Props {
   bounceStatus?: string | null;
   onNew: () => void;
   onOpen: () => void;
+  /** Opens the demo song. Without it the menu leaves the item out. */
+  onOpenDemo?: () => void;
   onSave: () => void;
   onSaveAs: () => void;
   onBounce: () => void;
@@ -57,6 +59,7 @@ export default function Header(props: Props): JSX.Element {
       <button class={iconButton} aria-label="Project menu" aria-haspopup="menu" title="Project · new, open, save, export" onClick={(e) => openMenu(e, [
         menuItem("New project", props.onNew, { hint: "⌘N" }),
         menuItem("Open…", props.onOpen, { hint: "⌘O" }),
+        ...(props.onOpenDemo ? [menuItem("Open demo song", props.onOpenDemo)] : []),
         ...props.recents.slice(0, 5).map((path) => menuItem(path.split("/").pop() ?? path, () => props.onOpenRecent(path))),
         menuSeparator,
         menuItem("Save", props.onSave, { hint: "⌘S" }),

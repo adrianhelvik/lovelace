@@ -7992,6 +7992,7 @@ export default function App() {
         bounceStatus={bounceStatus()}
         onNew={handleNew}
         onOpen={handleOpen}
+        onOpenDemo={() => void handleOpenDemo()}
         onSave={handleSave}
         onSaveAs={handleSaveAs}
         onBounce={handleBounce}
