@@ -136,12 +136,14 @@ export function synthesisType(expression: string): SynthesisType {
 const LIBRARY_PRESETS: InstrumentPreset[] = presetLibrary.instruments;
 
 /** The kit the "Drum kit" entry makes: the library's own kick, snare, clap
- *  and hats, each on its General MIDI row. */
+ *  and hats, each on its General MIDI row. The pads play louder than the
+ *  library's drums alone, so that a first beat sits at the level of a first
+ *  bassline. A test in daw/src-tauri/src/presets.rs measures both. */
 export const STARTER_KIT: Kit = {
-  pads: presetLibrary.starterKit.map(({ pitch, name, preset }) => {
+  pads: presetLibrary.starterKit.map(({ pitch, name, preset, levelDb }: { pitch: number; name: string; preset: string; levelDb?: number }) => {
     const sound = LIBRARY_PRESETS.find((p) => p.name === preset);
     if (!sound) throw new Error(`The starter kit uses "${preset}", which the sound library does not have.`);
-    return { pitch, name, sound: sound.expression, levelDb: 0, pan: 0 };
+    return { pitch, name, sound: sound.expression, levelDb: levelDb ?? 0, pan: 0 };
   }),
 };
 

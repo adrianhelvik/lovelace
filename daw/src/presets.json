@@ -378,27 +378,27 @@
     {
       "pitch": 36,
       "name": "Kick",
-      "preset": "Analog Kick"
+      "preset": "Analog Kick", "levelDb": 4.5
     },
     {
       "pitch": 38,
       "name": "Snare",
-      "preset": "Analog Snare"
+      "preset": "Analog Snare", "levelDb": 4.5
     },
     {
       "pitch": 39,
       "name": "Clap",
-      "preset": "Clap"
+      "preset": "Clap", "levelDb": 4.5
     },
     {
       "pitch": 42,
       "name": "Closed hat",
-      "preset": "Closed Hat"
+      "preset": "Closed Hat", "levelDb": 4.5
     },
     {
       "pitch": 46,
       "name": "Open hat",
-      "preset": "Open Hat"
+      "preset": "Open Hat", "levelDb": 4.5
     }
   ]
 }
