@@ -84,7 +84,7 @@ An agent's change is an ordinary edit, made through the same path as a person's 
 
 ### Safety
 
-- **Same user only.** The running app listens on a Unix domain socket, `agent.sock` in its profile folder. Only the owner can read or write the socket file.
+- **Same user only.** The running app listens on a Unix domain socket, `agent.sock` in its profile folder. Only the owner can read or write the socket file. When the profile folder's path is too long for a socket address (about 100 bytes), the socket lives in `/tmp/lovelace-agent-<user id>/`, a folder only the owner can enter.
 - **Three calls only.** The socket takes `read` (the song), `state` (what the person is looking at) and `apply` (a changed song). It never runs code.
 - **Checked before the window sees it.** `edit_song` checks the changes as it does for a file: all apply or none do, and the song must still read and compile. The error sentences are the same, and end with "Nothing changed in the window." The app checks again that the song reads as a song before it hands it to the page.
 - **A drag is never broken.** While the person holds the mouse button down, or a control holds an undo step open, a change waits. It applies when they let go. If they still hold on after 10 seconds, the change is refused with "The person is dragging in the window. Try again in a moment."
