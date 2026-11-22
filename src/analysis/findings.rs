@@ -397,7 +397,7 @@ pub fn check(report: &Report, options: &Options) -> Vec<Finding> {
             Level::Check,
             &[("dc_offset_dbfs", Some(round2(dc_worst)))],
             format!("The signal is shifted off zero by {} dBFS (DC offset), which wastes headroom and can click at edits.", f(dc_worst)),
-            "No source gives a limit. This check uses -60 dBFS. A high pass at a few hertz removes the offset.",
+            "No source gives a limit. This check uses -60 dBFS. A high pass at a few hertz removes the offset, and so does the low cut of the EQ at 20 Hz.",
             &[],
             "Where the offset comes from. A synth with an uneven waveform, or a saturation stage, can add it.",
         );
@@ -476,7 +476,7 @@ pub fn check(report: &Report, options: &Options) -> Vec<Finding> {
             Level::Note,
             &[("frequency_hz", Some(first.frequency_hz)), ("height_db", Some(first.height_db)), ("threshold_db", Some(report.tone.resonance_threshold_db))],
             format!("Narrow peaks stand out of the spectrum: {}.", top.join(", ")),
-            "Senior finds a resonance by sweeping a narrow cut (start at Q 8) over a looped note. Peaks that match the song's notes are the notes themselves.",
+            "Senior finds a resonance by sweeping a narrow cut (start at Q 8) over a looped note. A bell of the EQ with Q 8 and a negative gain is that cut. Peaks that match the song's notes are the notes themselves.",
             &[SENIOR_BASS],
             "Whether a peak is a resonance or a held note, and whether it sounds musical or harsh.",
         );
@@ -590,7 +590,7 @@ pub fn check(report: &Report, options: &Options) -> Vec<Finding> {
                 Level::Note,
                 &[("overlap_pct", Some(first.overlap_pct)), ("median_level_difference_db", Some(first.median_level_difference_db))],
                 format!("These stems are strong in the same range at the same time: {}.", list.join("; ")),
-                "Senior solves masking with EQ in mono first, then panning. Izhaki gives each instrument its own place in the spectrum. No book gives a masking threshold.",
+                "Senior solves masking with EQ in mono first, then panning: a cut in one part's range with a bell of the EQ makes room for the other. Izhaki gives each instrument its own place in the spectrum. No book gives a masking threshold.",
                 &[FREEMAN_TIPS, SENIOR_MISTAKES],
                 "Whether one part hides the other. Masking is heard: two parts can share a range and both stay clear.",
             );
