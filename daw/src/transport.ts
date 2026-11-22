@@ -160,11 +160,11 @@ export function createTransport(): TransportApi {
   /** Tells the engine `loop`. The loop command has no number: the engine
    *  queues it in order with the other commands, so it is done when queued. */
   async function sendLoop(loop: EngineLoop): Promise<boolean> {
+    setEngineLoop(loop);
     if (!isTauri()) {
       setError(null);
       return true;
     }
-    setEngineLoop(loop);
     try {
       await invoke("transport_set_loop", { ...loop });
       return true;
