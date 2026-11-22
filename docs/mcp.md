@@ -1,0 +1,182 @@
+# The MCP server: Lovelace for AI agents
+
+`lovelace-daw mcp` runs an MCP server (Model Context Protocol) over stdin and stdout. With it, an AI agent can make and improve a song without the app's window. The agent can read a song, change it, measure the mix, render it to a file, and leave a project that a person opens in the app and carries on with.
+
+The server plays songs the way the app plays them, through the same mixer, but it never opens an audio device. Nothing is heard. Everything is measured.
+
+**Out of scope:** the song that is open in the app's window. The server works on files. To hand a song to a person, save it as a `.lvld` project and open that in the app.
+
+## Add it to Claude Code
+
+Build the DAW binary once:
+
+```bash
+cargo build -p lovelace-daw --release
+```
+
+Then add the server, in the folder you want the agent to work in:
+
+```bash
+claude mcp add lovelace -- /path/to/lovelace/target/release/lovelace-daw mcp
+claude mcp list        # lovelace: ... - ✔ Connected
+```
+
+Pass `--scope user` to have it in every folder.
+
+## Add it to another MCP client
+
+Any client that starts a stdio server takes the same command. In the common JSON form:
+
+```json
+{
+  "mcpServers": {
+    "lovelace": {
+      "command": "/path/to/lovelace/target/release/lovelace-daw",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+Set `LOVELACE_PLUGINS_DIR` in the server's environment to use a plugins folder other than the repo's `plugins/`.
+
+## Songs
+
+Every tool that reads a song takes `song`:
+
+- a path to a `.lvld` project, a `.lace` song text or a `.json` song,
+- or the word `demo`, for the demo song.
+
+A `.lvld` project can hold several songs. `project_song` picks one by its name, or by its number from 1. Without it, the tools use the first song.
+
+Relative paths start from the server's working folder, which is the folder the client started it in. Absolute paths are safer.
+
+A `.json` song is the form the app hands to the audio engine: tempo, tracks, clips, notes, effects, buses, sends, ducks, master effects. `get_song` shows it, and `edit_song` changes it.
+
+## The loop
+
+1. **`song_summary`**: get your bearings. Note each track's `path`.
+2. **`analyze_song`**: measure the mix. Read the findings and their advice.
+3. **`edit_song`** (or **`write_song_text`**): change the song, and save it to a new file.
+4. **`analyze_song`** on the saved file: check that the change did what you meant.
+5. Repeat 3 and 4.
+6. **`render_song`**: write a WAV or FLAC for a person to hear.
+7. Save as `.lvld` when a person should carry on in the app.
+
+## The tools
+
+Results are compact JSON, without the notes, unless a tool's options ask for more. An error is a tool result with `isError: true` and a sentence that says what to do next.
+
+### `song_summary`
+
+Tempo, time signature, length, and each track with its id, JSON path, sound, volume in dB and as a linear gain, pan, mute, effects with their settings, sends and clip count. Then the buses, ducks and master. Effect settings are listed in the order of the effect's `params`.
+
+```json
+{"song": "demo"}
+```
+
+### `get_song`
+
+The song as JSON, the form `edit_song` patches. The notes are left out unless `notes` is true: each list of notes becomes a `note_count`. `tracks` returns only the tracks with those ids, each with its JSON path.
+
+```json
+{"song": "/songs/night.lvld", "tracks": [2, 5]}
+```
+
+### `get_song_text`
+
+The song in the Lovelace song language, as the app plays it.
+
+```json
+{"song": "/songs/night.lvld", "project_song": "Verse idea"}
+```
+
+### `edit_song`
+
+Applies JSON Patch operations ([RFC 6902](https://www.rfc-editor.org/rfc/rfc6902)) to the song JSON and saves the result to `save_to`. The extension picks the form: `.lvld`, `.json` or `.lace`.
+
+```json
+{
+  "song": "demo",
+  "changes": [
+    {"op": "test", "path": "/tracks/1/name", "value": "Bass"},
+    {"op": "replace", "path": "/tracks/1/volume", "value": 0.58},
+    {"op": "add", "path": "/tracks/1/effects/-", "value": {"kind": "eq_peak", "params": [250, -3, 1.2]}}
+  ],
+  "save_to": "/songs/demo-2.lvld"
+}
+```
+
+- **All changes apply, or none do.** The changed song must read as a song and compile the way the app plays it. If it does not, nothing is saved, and the error gives the number of the change that broke it.
+- **Track volume is a linear gain.** To change it by `d` dB, multiply it by `10^(d/20)`. A `gain` effect is in dB.
+- **A `test` operation** checks a value before the changes after it apply. Use it to make sure a path points at the track you mean.
+- **A bus, send, duck or graph synth that came from `.lace` text** plays from that text until it is marked as changed. `edit_song` marks it when a change touches it, as the app does, and says so in `notes`.
+- **Warnings** list effect settings outside the range of the app's controls, a wrong number of settings, and effect kinds the catalogue does not hold. The song is saved anyway.
+- **The input is never overwritten** unless `save_to` is the input and `overwrite` is true. Any file at `save_to` needs `overwrite: true`.
+- **A `.lvld` from a `.lvld`** is the same project with this song replaced. The other songs stay. A `.lvld` from any other song is a new project with one song.
+
+### `write_song_text`
+
+Makes a song from `.lace` text and saves it. The text must parse, import and compile, or nothing is saved. A parse error gives its line and column. A `.lace` save keeps the text as written. A `.lvld` save makes a new project with this one song.
+
+```json
+{
+  "text": "synth s = sine(440hz)\npattern p { A4:1 C5:1 }\ntrack t { s plays p }\nsection m { t }\nsong x { section m { t } }\nplay(x)\n",
+  "save_to": "/songs/sketch.lace"
+}
+```
+
+Relative `file("…")` paths in the text start from the folder of `save_to`.
+
+### `analyze_song`
+
+Renders the song without sound and measures the mix. The digest holds the findings with their advice, the integrated loudness, true peak, loudness range, crest factor, stereo width, the tone against the profile's target, the most gain reduction of each compressor, limiter and clipper, and each track's loudness. `full: true` returns the whole report, which [analysis-report.md](analysis-report.md) describes.
+
+```json
+{"song": "/songs/demo-2.lvld", "profile": "streaming", "reference": "/refs/track.wav"}
+```
+
+`tracks: false` skips the per-track measurements, which is faster and leaves out the per-track findings.
+
+### `render_song`
+
+Writes a WAV or FLAC. `format` is `wav16`, `wav24`, `wav32f`, `flac16` or `flac24`. `normalize_lufs` turns the file to that loudness, held under a true peak of -1 dBTP. Returns the path, length, loudness and true peak of what was written.
+
+```json
+{"song": "/songs/demo-2.lvld", "save_to": "/songs/demo-2.wav", "normalize_lufs": -14}
+```
+
+### `list_effects`
+
+The effects a track, bus or the master can hold: kind, label, what it does, and each setting with name, unit, range and default, in the order of `params`.
+
+```json
+{"kind": "compress"}
+```
+
+### `list_profiles`
+
+The analysis profiles: `streaming`, `club` and `mix`, with their loudness and peak targets.
+
+```json
+{}
+```
+
+## The effect catalogue
+
+The catalogue lives in `daw/src/effects.ts` (`EFFECT_CATALOG`). The server reads `daw/src/effectCatalog.json`, a copy that a frontend test keeps equal. After a change to `EFFECT_CATALOG`, write the copy again and commit it:
+
+```bash
+cd daw
+UPDATE_EFFECT_CATALOG=1 pnpm vitest run src/effectCatalog.test.ts
+```
+
+## Protocol
+
+- Transport: stdio. One JSON-RPC message per line, UTF-8. stdout carries protocol messages only. Logs go to stderr.
+- Revisions: the `initialize` handshake of 2025-11-25 (and 2025-06-18, 2025-03-26, 2024-11-05), and the 2026-07-28 form, where each request carries its version in `_meta` and `server/discover` replaces the handshake.
+- Methods: `initialize`, `notifications/initialized`, `server/discover`, `ping`, `tools/list`, `tools/call`.
+- Requests run one at a time, in the order they arrive.
+- The song language has a `print` function. On macOS and Linux, the server points stdout at stderr before it compiles anything, so a print lands in the log.
+
+The code is `daw/src-tauri/src/mcp/`. The tests that drive the server through its stdin and stdout are `daw/src-tauri/tests/mcp_stdio.rs`.
