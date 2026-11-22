@@ -2091,6 +2091,8 @@ export default function App() {
       if (raw) {
         const ws = JSON.parse(raw) as Partial<{
           showMixer: boolean;
+          songOpen: boolean;
+          songPresentation: ArrangementPresentation;
           showBrowser: boolean;
           showSource: boolean;
           followPlayhead: boolean;
@@ -2110,6 +2112,12 @@ export default function App() {
           setMidiInputPort(ws.midiInputPort);
         }
         if (typeof ws.showMixer === "boolean") setShowMixer(ws.showMixer);
+        // The song comes back with the mixer, so closing the mixer after a
+        // reload shows the view that was under it.
+        if (ws.songOpen === true) {
+          setArrangementPresentation(ws.songPresentation === "split" ? "split" : "focused");
+          setShowArrangement(true);
+        }
         // The two side workspaces intentionally share one width budget.
         // Source wins if an older persisted state happened to contain both.
         const restoreSource = ws.showSource === true;
@@ -2151,6 +2159,8 @@ export default function App() {
           WORKSPACE_KEY,
           JSON.stringify({
             showMixer: showMixer(),
+            songOpen: showArrangement(),
+            songPresentation: arrangementPresentation(),
             showBrowser: showBrowser(),
             showSource: showSource(),
             followPlayhead: followPlayhead(),
