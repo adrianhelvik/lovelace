@@ -1,0 +1,36 @@
+import { describe, expect, it } from "vitest";
+import { fitsStepRow, stepsOf, toggleStep } from "./stepRow";
+
+const hit = (pitch: number, start: number) => ({ pitch, start_beats: start, length_beats: 0.25, velocity: 0.8 });
+const kick = { kind: "drum hit" as const, name: "Synth Kick", pitch: 36 };
+
+describe("stepsOf", () => {
+  it("makes one step per grid cell and marks the steps with a hit", () => {
+    const steps = stepsOf([hit(36, 1), hit(38, 2)], 36, 4, 4);
+    expect(steps).toHaveLength(16);
+    expect(steps.filter((s) => s.on).map((s) => s.index)).toEqual([4]);
+  });
+});
+
+describe("toggleStep", () => {
+  it("adds a one-step hit to an empty step and removes it again", () => {
+    const on = toggleStep([], 36, 6, 4, 0.7);
+    expect(on).toEqual([{ pitch: 36, start_beats: 1.5, length_beats: 0.25, velocity: 0.7 }]);
+    expect(toggleStep(on, 36, 6, 4, 0.7)).toEqual([]);
+  });
+
+  it("leaves hits on other rows alone", () => {
+    expect(toggleStep([hit(38, 1.5)], 36, 6, 4, 0.8)).toHaveLength(2);
+  });
+});
+
+describe("fitsStepRow", () => {
+  it("fits a drum whose notes are all on its row", () => {
+    expect(fitsStepRow(kick, [])).toBe(true);
+    expect(fitsStepRow(kick, [hit(36, 0)])).toBe(true);
+  });
+  it("does not fit a drum with a note on another row, or a pitched sound", () => {
+    expect(fitsStepRow(kick, [hit(36, 0), hit(60, 1)])).toBe(false);
+    expect(fitsStepRow({ kind: "notes", low: 24, high: 48 }, [])).toBe(false);
+  });
+});

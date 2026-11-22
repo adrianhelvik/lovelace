@@ -5,6 +5,8 @@ import {
   beatToCellIdx,
   cellKey,
   cellStartBeats,
+  cellUnderPointer,
+  drawnNoteLength,
   clampShiftToLatest,
   fallbackNoteLength,
   inheritedNoteLength,
@@ -65,6 +67,16 @@ describe("cell math", () => {
     expect(beatToCellIdx(0.26, 4)).toBe(1);
     expect(beatToCellIdx(0.5, 4)).toBe(2);
     expect(cellStartBeats(2, 4)).toBe(0.5);
+  });
+  it("puts a pointer in the cell it is over, also in the right half of the cell", () => {
+    expect(cellUnderPointer(0.24, 4)).toBe(0);
+    expect(cellUnderPointer(0.2, 4)).toBe(0);
+    expect(cellUnderPointer(1.6, 1)).toBe(1);
+    expect(cellUnderPointer(0.5, 4)).toBe(2);
+  });
+  it("keeps a pointer on a cell's left line in that cell despite float error", () => {
+    expect(cellUnderPointer(0.3 / 0.1 / 10, 10)).toBe(3);
+    expect(cellUnderPointer(1 / 3, 3)).toBe(1);
   });
   it("keys are distinct per pitch and cell", () => {
     expect(cellKey(60, 3)).toBe("60:3");
@@ -135,5 +147,18 @@ describe("keeping notes inside the clip", () => {
     const { inside, outside } = splitBySpan([note(60, 0), note(62, 3.75), note(64, 4), note(65, 5)], 4);
     expect(inside.map((n) => n.pitch)).toEqual([60, 62]);
     expect(outside).toBe(2);
+  });
+});
+
+describe("drawnNoteLength", () => {
+  it("covers the pressed cell, the cell under the pointer and every cell between", () => {
+    expect(drawnNoteLength(4, 7, 4, 8)).toBe(1);
+    expect(drawnNoteLength(4, 4, 4, 8)).toBe(0.25);
+  });
+  it("gives one cell when the pointer is left of the pressed cell", () => {
+    expect(drawnNoteLength(4, 1, 4, 8)).toBe(0.25);
+  });
+  it("ends the note at the span end", () => {
+    expect(drawnNoteLength(12, 40, 4, 4)).toBe(1);
   });
 });

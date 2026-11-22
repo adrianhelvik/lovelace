@@ -485,25 +485,66 @@ describe("PianoRoll pointer gestures", () => {
     expect(clip().notes[0]?.start_beats).toBe(0.5);
   });
 
-  it("moves the note created by an empty-grid drag instead of painting more notes", () => {
-    const { container, clip } = renderRoll({
-      id: 1,
-      start_bars: 0,
-      length_bars: 2,
-      notes: [],
-    });
-    const grid = container.querySelector<HTMLElement>("[data-grid]");
-    expect(grid).not.toBeNull();
+  it("draws a note from the pressed cell to the cell under the pointer on an empty-grid drag", () => {
+    const { container, clip } = renderRoll({ id: 1, start_bars: 0, length_bars: 2, notes: [] });
+    const grid = container.querySelector<HTMLElement>("[data-grid]")!;
 
-    grid!.dispatchEvent(pointerEvent("pointerdown", { clientX: 100, clientY: 180 }));
+    grid.dispatchEvent(pointerEvent("pointerdown", { clientX: 110, clientY: 180 }));
+    window.dispatchEvent(pointerEvent("pointermove", { clientX: 160, clientY: 180 }));
+    window.dispatchEvent(pointerEvent("pointermove", { clientX: 190, clientY: 180 }));
+    window.dispatchEvent(pointerEvent("pointerup", { clientX: 190, clientY: 180 }));
+
     expect(clip().notes).toHaveLength(1);
-    expect(clip().notes[0]?.start_beats).toBe(1);
+    expect(clip().notes[0]).toMatchObject({ start_beats: 1, length_beats: 1 });
+  });
 
-    window.dispatchEvent(pointerEvent("pointermove", { clientX: 200, clientY: 180 }));
-    expect(clip().notes).toHaveLength(1);
-    expect(clip().notes[0]?.start_beats).toBe(2);
+  it("keeps the drawn note one grid step long when the drag goes left of the pressed cell", () => {
+    const { container, clip } = renderRoll({ id: 1, start_bars: 0, length_bars: 2, notes: [] });
+    const grid = container.querySelector<HTMLElement>("[data-grid]")!;
 
-    window.dispatchEvent(pointerEvent("pointerup", { clientX: 200, clientY: 180 }));
+    grid.dispatchEvent(pointerEvent("pointerdown", { clientX: 110, clientY: 180 }));
+    window.dispatchEvent(pointerEvent("pointermove", { clientX: 160, clientY: 180 }));
+    window.dispatchEvent(pointerEvent("pointermove", { clientX: 40, clientY: 180 }));
+    window.dispatchEvent(pointerEvent("pointerup", { clientX: 40, clientY: 180 }));
+
+    expect(clip().notes[0]).toMatchObject({ start_beats: 1, length_beats: 0.25 });
+  });
+
+  it("makes a clicked note as long as the last note drawn by a drag", () => {
+    const { container, clip } = renderRoll({ id: 1, start_bars: 0, length_bars: 2, notes: [] });
+    const grid = container.querySelector<HTMLElement>("[data-grid]")!;
+    grid.dispatchEvent(pointerEvent("pointerdown", { clientX: 10, clientY: 180 }));
+    window.dispatchEvent(pointerEvent("pointermove", { clientX: 60, clientY: 180 }));
+    window.dispatchEvent(pointerEvent("pointerup", { clientX: 60, clientY: 180 }));
+
+    grid.dispatchEvent(pointerEvent("pointerdown", { clientX: 210, clientY: 180 }));
+    window.dispatchEvent(pointerEvent("pointerup", { clientX: 210, clientY: 180 }));
+
+    expect(clip().notes.map((n) => [n.start_beats, n.length_beats])).toEqual([[0, 0.75], [2, 0.75]]);
+  });
+
+  it("stops a drawn note at the clip end", () => {
+    const { container, clip } = renderRoll({ id: 1, start_bars: 0, length_bars: 1, notes: [] });
+    const grid = container.querySelector<HTMLElement>("[data-grid]")!;
+    grid.dispatchEvent(pointerEvent("pointerdown", { clientX: 310, clientY: 180 }));
+    window.dispatchEvent(pointerEvent("pointermove", { clientX: 900, clientY: 180 }));
+    window.dispatchEvent(pointerEvent("pointerup", { clientX: 900, clientY: 180 }));
+
+    expect(clip().notes[0]).toMatchObject({ start_beats: 3, length_beats: 1 });
+  });
+
+  it("resizes a one-step note from its right edge", () => {
+    const { container, clip } = renderRoll({ id: 1, start_bars: 0, length_bars: 1, notes: [
+      { pitch: 60, start_beats: 1, length_beats: 0.25, velocity: 0.8 },
+    ] });
+    const handle = noteAt(container, 0).querySelector<HTMLElement>("[data-note-resize]");
+    expect(handle).not.toBeNull();
+    expect(handle!.className).toContain("cursor-ew-resize");
+    handle!.dispatchEvent(pointerEvent("pointerdown", { clientX: 123, clientY: 200 }));
+    window.dispatchEvent(pointerEvent("pointermove", { clientX: 173, clientY: 200 }));
+    window.dispatchEvent(pointerEvent("pointerup", { clientX: 173, clientY: 200 }));
+
+    expect(clip().notes[0]?.length_beats).toBe(0.75);
   });
 
   it("double-click expands the note's row, keeps its note body, and collapses cleanly", async () => {
@@ -819,15 +860,53 @@ describe("PianoRoll keeps notes inside the clip", () => {
 
   it("duplicates only the notes that fit before the clip end and says so", () => {
     const { clip } = renderRoll(oneBar([
-      { pitch: 60, start_beats: 0, length_beats: 1, velocity: 0.8 },
-      { pitch: 64, start_beats: 0.5, length_beats: 1, velocity: 0.8 },
-      { pitch: 67, start_beats: 2.5, length_beats: 1, velocity: 0.8 },
+      { pitch: 60, start_beats: 1, length_beats: 0.5, velocity: 0.8 },
+      { pitch: 67, start_beats: 2.5, length_beats: 0.5, velocity: 0.8 },
     ]));
     key({ key: "a", metaKey: true });
     key({ key: "d", metaKey: true });
 
-    expect(clip().notes.map((n) => n.start_beats)).toEqual([0, 0.5, 2.5, 3.5]);
-    expect(toastList().map((t) => t.message)).toEqual(["2 notes did not fit before the clip end."]);
+    expect(clip().notes.map((n) => n.start_beats)).toEqual([1, 2.5, 3]);
+    expect(toastList().map((t) => t.message)).toEqual(["1 note did not fit before the clip end."]);
+  });
+});
+
+describe("PianoRoll duplicates a selection one pattern length later", () => {
+  afterEach(cleanup);
+  const hit = (start: number, length: number) => ({ pitch: 42, start_beats: start, length_beats: length, velocity: 0.8 });
+
+  it("keeps offbeat hats offbeat in the next bar", () => {
+    const { clip } = renderRoll({ id: 1, start_bars: 0, length_bars: 2, notes: [
+      hit(0.5, 0.5), hit(1.5, 0.5), hit(2.5, 0.5), hit(3.5, 0.5),
+    ] });
+    key({ key: "a", metaKey: true });
+    key({ key: "d", metaKey: true });
+
+    expect(clip().notes.map((n) => n.start_beats)).toEqual([0.5, 1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5]);
+  });
+
+  it("repeats a short kick on the next beat, press after press", () => {
+    const { clip } = renderRoll({ id: 1, start_bars: 0, length_bars: 1, notes: [hit(0, 0.25)] });
+    key({ key: "a", metaKey: true });
+    key({ key: "d", metaKey: true });
+    key({ key: "d", metaKey: true });
+    key({ key: "d", metaKey: true });
+
+    expect(clip().notes.map((n) => n.start_beats)).toEqual([0, 1, 2, 3]);
+  });
+
+  it("fills four bars with kicks from one bar of kicks in two presses", () => {
+    const { clip } = renderRoll({ id: 1, start_bars: 0, length_bars: 4, notes: [
+      hit(0, 1), hit(1, 1), hit(2, 1), hit(3, 1),
+    ] });
+    key({ key: "a", metaKey: true });
+    key({ key: "d", metaKey: true });
+    key({ key: "a", metaKey: true });
+    key({ key: "d", metaKey: true });
+
+    expect(clip().notes.map((n) => n.start_beats).sort((a, b) => a - b)).toEqual(
+      Array.from({ length: 16 }, (_, i) => i),
+    );
   });
 });
 
@@ -1232,5 +1311,71 @@ describe("PianoRoll audition follows the clip transpose", () => {
   it("shows no transpose badge at 0", () => {
     renderRoll(transposed(undefined));
     expect(screen.queryByLabelText("Clip transpose")).toBeNull();
+  });
+});
+
+describe("PianoRoll opens at the rows that suit the sound", () => {
+  beforeEach(() => {
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+      callback(0);
+      return 1;
+    });
+  });
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+  });
+  const SAW_BASS = "saw(@pitch) -> lpf(700, 0.45) -> adsr(0.003, 0.3, 0.6, 0.12)";
+  const SYNTH_KICK = "sine(@pitch) -> drive(0.3) -> amp(2.0) -> adsr(0.001, 0.3, 0.0, 0.05)";
+  /** The pitch of the row at the middle of the note grid's view. */
+  const middlePitch = (container: HTMLElement) => {
+    const scroller = container.querySelector<HTMLElement>("[data-grid]")!.parentElement!;
+    return 108 - Math.floor((scroller.scrollTop + scroller.clientHeight / 2) / 18);
+  };
+  const empty = (): Clip => ({ id: 1, start_bars: 0, length_bars: 1, notes: [] });
+
+  it("opens an empty bass phrase around C2", () => {
+    const { container } = renderRoll(empty(), { soundName: "Saw Bass", instrument: SAW_BASS });
+    expect(middlePitch(container)).toBe(36);
+  });
+
+  it("opens a phrase with notes on its notes", () => {
+    const { container } = renderRoll(
+      { id: 1, start_bars: 0, length_bars: 1, notes: [{ pitch: 72, start_beats: 0, length_beats: 1, velocity: 0.8 }] },
+      { soundName: "Saw Bass", instrument: SAW_BASS },
+    );
+    expect(middlePitch(container)).toBe(72);
+  });
+
+  it("shows a kick as one row of steps that toggle hits on C2", async () => {
+    const { clip } = renderRoll(empty(), { soundName: "Synth Kick", instrument: SYNTH_KICK });
+    const row = screen.getByRole("group", { name: "Synth Kick steps" });
+    const steps = within(row).getAllByRole("button", { name: /^Step / });
+    expect(steps).toHaveLength(16);
+
+    await fireEvent.click(steps[4]!);
+    expect(clip().notes).toEqual([{ pitch: 36, start_beats: 1, length_beats: 0.25, velocity: 0.8 }]);
+    expect(steps[4]!.getAttribute("aria-pressed")).toBe("true");
+
+    await fireEvent.click(steps[4]!);
+    expect(clip().notes).toEqual([]);
+  });
+
+  it("switches a kick phrase from steps to keys and back", async () => {
+    const { container } = renderRoll(empty(), { soundName: "Synth Kick", instrument: SYNTH_KICK });
+    await fireEvent.click(screen.getByRole("button", { name: "Show keys" }));
+    expect(screen.queryByRole("group", { name: "Synth Kick steps" })).toBeNull();
+    expect(middlePitch(container)).toBe(36);
+
+    await fireEvent.click(screen.getByRole("button", { name: "Show steps" }));
+    expect(screen.getByRole("group", { name: "Synth Kick steps" })).not.toBeNull();
+  });
+
+  it("shows keys for a kick phrase with notes on other rows, so none are hidden", () => {
+    renderRoll(
+      { id: 1, start_bars: 0, length_bars: 1, notes: [{ pitch: 60, start_beats: 0, length_beats: 1, velocity: 0.8 }] },
+      { soundName: "Synth Kick", instrument: SYNTH_KICK },
+    );
+    expect(screen.queryByRole("group", { name: "Synth Kick steps" })).toBeNull();
   });
 });
