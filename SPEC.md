@@ -617,6 +617,39 @@ They take the chain as an argument, the way `lpf_mod` takes its modulation
 source, so the chain reads the same as anywhere else, and a mid/side EQ is
 one stage in the master chain instead of a split and a merge.
 
+`equalizer(…)` is a whole EQ in one effect: seven bands on one curve, from
+low to high. Each band is a named argument that holds a record of its values.
+
+```lovelace
+track bass { B plays p -> equalizer(low_cut: { freq: 40hz, slope: 24 }, bell1: { freq: 350hz, gain: -3db, q: 0.8 }) }
+```
+
+| Band | What it does | Values | Starts at |
+|---|---|---|---|
+| `low_cut` | Removes what is below `freq`. The same filter as `hpf` | `freq`, `res`, `slope` | 40 Hz, 0, 24, off |
+| `low_shelf` | Turns down or up what is below `freq`. The low shelf of `eq` | `freq`, `gain`, `q` | 100 Hz, 0 dB, 0.707 |
+| `bell1`, `bell2`, `bell3` | Turn down or up a band around `freq`. The same bell as `eq_peak` | `freq`, `gain`, `q` | 250 Hz, 1 kHz, 4 kHz, 0 dB, 1 |
+| `high_shelf` | Turns down or up what is above `freq`. The high shelf of `eq` | `freq`, `gain`, `q` | 8 kHz, 0 dB, 0.707 |
+| `high_cut` | Removes what is above `freq`. The same filter as `lpf` | `freq`, `res`, `slope` | 18 kHz, 0, 24, off |
+
+- `freq` is in Hz, 20 to 20000. `gain` is in dB, −30 to 30.
+- A bell's `q` is its width: the frequency over the width of the band, 0.1 to
+  18. A shelf's `q` is how steep its step is, from 0.1 to 1. 0.707 is the
+  shelf of `eq`, and 1 is the steepest step without a bump.
+- A cut's `res` is its resonance, 0 to 1, as for `lpf` and `hpf`. Its `slope`
+  is 12, 24 or 48 dB per octave.
+- Every band also takes `on: true` or `on: false`.
+
+A band that is written is on, unless its record says `on: false`. A band that
+is left out keeps the values in the table: a cut is off, and a bell or a shelf
+is flat. So `equalizer()` leaves the sound unchanged, and each band alone
+sounds the same as the effect it stands for. A value can follow a curve, such
+as `gain: line { 0: 0, 4bars: -6 }`.
+
+Every value moves smoothly, with no click. A new value glides there over about
+20 ms. A band that turns on or off fades in or out, and a cut with a new slope
+blends from the old filter to the new one.
+
 `lpf` and `hpf` take an optional `slope` of 12, 24 or 48 dB per octave. 12 is
 the default and the two-pole filter it always was. 24 and 48 chain two or four
 second-order Butterworth sections, so the passband is flat and the response
