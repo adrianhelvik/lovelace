@@ -941,7 +941,8 @@
           "params": [
             0.3629,
             0.3,
-            0.22
+            0.22,
+            0.75
           ],
           "enabled": true,
           "param_automation": {}
@@ -1288,7 +1289,8 @@
           "params": [
             0.1815,
             0.3,
-            0.22
+            0.22,
+            0.375
           ],
           "enabled": true,
           "param_automation": {}
