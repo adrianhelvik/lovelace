@@ -83,15 +83,15 @@ describe("compact sound shelf", () => {
     vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => { frame = callback; return 1; });
     const close = vi.fn();
     const select = vi.fn();
-    const view = render(() => <InstrumentLibrary
+    render(() => <InstrumentLibrary
       currentExpression="sine(@pitch)" trackName="Lead" trackColor="#52c6a8"
       onSelect={select} onTweakInstrument={() => {}} onClose={close}
     />);
-    const sound = view.getByRole("button", { name: "Sub Sine" });
+    const sound = screen.getByRole("button", { name: "Sub Sine" });
     const transfer = { setData: vi.fn(), effectAllowed: "none", dropEffect: "copy" };
     await fireEvent.dragStart(sound, { dataTransfer: transfer });
     frame?.(0);
-    expect(view.getByRole("dialog").classList.contains("pointer-events-none")).toBe(true);
+    expect(screen.getByRole("dialog").classList.contains("pointer-events-none")).toBe(true);
     expect(select).not.toHaveBeenCalled();
     expect(transfer.setData).toHaveBeenCalledWith("application/x-lovelace-instrument",
       INSTRUMENT_PRESETS.find((preset) => preset.name === "Sub Sine")!.expression);

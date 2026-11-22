@@ -151,6 +151,28 @@ describe("PhraseCanvas occurrences and regions", () => {
     expect(edit).toHaveBeenCalledWith(1, 12, 44);
   });
 
+  it("puts a phrase made with a sound's plus button into the only song, at bar 1, and opens it", () => {
+    const drop = vi.fn(() => ({ trackId: 12, clipId: 44 }));
+    const edit = vi.fn();
+    const { calls } = setup({ onDropInstrumentInSong: drop, onEditSongPlacement: edit });
+
+    fireEvent.click(screen.getByRole("button", { name: "Create phrase with Soft Pulse" }));
+    expect(drop).toHaveBeenCalledWith({ id: 2 }, 1);
+    expect(edit).toHaveBeenCalledWith(1, 12, 44);
+    expect(calls.create).not.toHaveBeenCalled();
+  });
+
+  it("keeps a phrase made with the plus button loose when the canvas holds two songs", () => {
+    const { session, project } = fixture();
+    project.songs = [...project.songs, { ...project.songs[0]!, id: 2, name: "Second", canvas_position: { x: 300, y: 400 } }];
+    const drop = vi.fn();
+    const { calls } = setup({ session, project, onDropInstrumentInSong: drop });
+
+    fireEvent.click(screen.getByRole("button", { name: "Create phrase with Soft Pulse" }));
+    expect(drop).not.toHaveBeenCalled();
+    expect(calls.create).toHaveBeenCalledWith(2, expect.any(Object));
+  });
+
   it("renders one loose occurrence and a full song region without a definition card", () => {
     const { canvas } = setup();
     expect(canvas.querySelectorAll("[data-loose-placement]")).toHaveLength(1);

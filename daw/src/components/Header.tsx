@@ -5,10 +5,17 @@ import UiIcon from "./UiIcon";
 interface Props {
   projectName: string;
   onShowCommands?: () => void;
+  /** Undo and redo buttons. Without them the buttons are left out. */
+  onUndo?: () => void;
+  onRedo?: () => void;
+  canUndo?: boolean;
+  canRedo?: boolean;
   isDirty?: boolean;
   bounceStatus?: string | null;
   onNew: () => void;
   onOpen: () => void;
+  /** Opens the demo song. Without it the menu leaves the item out. */
+  onOpenDemo?: () => void;
   onSave: () => void;
   onSaveAs: () => void;
   onBounce: () => void;
@@ -52,6 +59,7 @@ export default function Header(props: Props): JSX.Element {
       <button class={iconButton} aria-label="Project menu" aria-haspopup="menu" title="Project · new, open, save, export" onClick={(e) => openMenu(e, [
         menuItem("New project", props.onNew, { hint: "⌘N" }),
         menuItem("Open…", props.onOpen, { hint: "⌘O" }),
+        ...(props.onOpenDemo ? [menuItem("Open demo song", props.onOpenDemo)] : []),
         ...props.recents.slice(0, 5).map((path) => menuItem(path.split("/").pop() ?? path, () => props.onOpenRecent(path))),
         menuSeparator,
         menuItem("Save", props.onSave, { hint: "⌘S" }),
@@ -67,6 +75,11 @@ export default function Header(props: Props): JSX.Element {
         <span class="min-w-0 truncate text-[11px] font-medium text-(--color-text-dim)">{props.projectName}</span>
         <Show when={props.isDirty}><span class="h-1.5 w-1.5 shrink-0 rounded-full bg-(--color-accent-bright)" aria-label="Unsaved changes" /></Show>
       </button>
+      <Show when={props.onUndo && props.onRedo}>
+        <span class="mx-1 h-3.5 w-px bg-(--color-border)" aria-hidden="true" />
+        <button class={`${iconButton} disabled:opacity-35`} aria-label="Undo" title="Undo · ⌘Z" disabled={!props.canUndo} onClick={() => props.onUndo!()}><UiIcon name="undo" size={15} /></button>
+        <button class={`${iconButton} disabled:opacity-35`} aria-label="Redo" title="Redo · ⌘⇧Z" disabled={!props.canRedo} onClick={() => props.onRedo!()}><UiIcon name="redo" size={15} /></button>
+      </Show>
       <Show when={props.bounceStatus}><span class="ml-1 max-w-48 truncate text-[10px] text-(--color-text-muted)" role="status">{props.bounceStatus}</span></Show>
       <span class="ml-auto" />
       <button class={toggleButton} aria-label="Sounds" aria-pressed={props.browserOpen} onClick={props.onToggleBrowser} title="Sounds · ⇧B"><UiIcon name="sound" size={16} /></button>

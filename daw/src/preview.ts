@@ -1,3 +1,4 @@
+import { failureReason } from "./failureReason";
 import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 
 import type { Session } from "./types";
@@ -50,7 +51,7 @@ export function previewErrorMessage(error: unknown, trackName: string | undefine
     return `${subject} has no audio to play.`;
   }
   if (raw.startsWith("preview command queue:")) return "The audio engine is busy. Try again.";
-  return `Couldn't play ${trackName ?? "this sound"}.`;
+  return `Couldn't play ${trackName ?? "this sound"}.${failureReason(error)}`;
 }
 
 let nextClientId = 1;

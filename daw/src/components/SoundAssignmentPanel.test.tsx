@@ -27,7 +27,7 @@ function setup(phraseIds = [10, 11], auditioningPhraseId?: number) {
 
 it("assigns only the chosen phrase and uses correct IDs for shared edits and private variations", () => {
   const { onAssign, onEditShared, onMakePrivate } = setup();
-  expect(screen.getByText("Shared · 2 phrases")).toBeTruthy();
+  expect(screen.getByText("Shared by 2 phrases")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Assign Saw to Hook" }));
   expect(onAssign).toHaveBeenLastCalledWith(10, 41);
   fireEvent.click(screen.getByRole("button", { name: "Bass" }));

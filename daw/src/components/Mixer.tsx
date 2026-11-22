@@ -1,3 +1,5 @@
+import PanSlider from "./PanSlider";
+import { panLabel } from "../panDrag";
 import { Index, Show, createSignal, type JSX } from "solid-js";
 import type { Bus, Duck, EffectSpec, MasterMixEntry, Send, Track } from "../types";
 import Meter, { MeterBarV } from "./Meter";
@@ -22,6 +24,9 @@ import VFader, { VOL_MAX } from "./VFader";
 
 interface Props {
   tracks: Track[];
+  /** Effects in a track's sound and on the track, as the Track panel lists
+   *  them. Without it, only the track's own switched-on effects count. */
+  effectCount?: (track: Track) => number;
   /** Automation-write armed AND playing (sprint 577): faders / pan sliders show
    *  a red accent to signal that dragging them is recording automation. */
   autoWriteActive?: boolean;
@@ -357,7 +362,7 @@ export default function Mixer(props: Props): JSX.Element {
             {(track, i) => {
               const vol = () => track().volume ?? 1.0;
               const pan = () => track().pan ?? 0;
-              const fxCount = () => (track().effects ?? []).filter((e) => e.enabled !== false).length;
+              const fxCount = () => props.effectCount?.(track()) ?? (track().effects ?? []).filter((e) => e.enabled !== false).length;
               const fxAutomationCount = () =>
                 (track().effects ?? []).reduce(
                   (m, fx) =>
@@ -622,44 +627,15 @@ export default function Mixer(props: Props): JSX.Element {
                   </div>
                   <div>
                     <Show when={!isGroup()}>
-                    {/* pan — dims when an automation curve overrides the
-                        slider (mirrors the volume fader's auto-dim) */}
-                    <div class="flex flex-col items-center gap-0.5">
-                      <input
-                        type="range"
-                        min="-1"
-                        max="1"
-                        step="0.01"
-                        value={pan()}
-                        aria-label={`${track().name} pan`}
-                        onInput={(e) => props.onChangePan(track().id, Number(e.currentTarget.value))}
-                        onDblClick={() => props.onChangePan(track().id, 0)}
-                        onContextMenu={(e) => {
-                          e.preventDefault();
-                          props.onChangePan(track().id, 0);
-                        }}
-                        class="w-full h-1"
-                        classList={{
-                          "opacity-40": panAutomated(),
-                          "accent-(--color-record)": props.autoWriteActive,
-                          "accent-(--color-accent)": !props.autoWriteActive,
-                        }}
-                        title={
-                          panAutomated()
-                            ? "automated — edit the curve on the lane"
-                            : `pan ${pan().toFixed(2)} (double-click or right-click to centre)`
-                        }
-                      />
-                      <span
-                        class="text-[10px] font-mono text-(--color-text-muted) tabular"
-                        classList={{ "text-(--color-accent-bright)": panAutomated() }}
-                      >
-                        {panAutomated()
-                          ? "auto"
-                          : pan() === 0
-                            ? "C"
-                            : (pan() < 0 ? "L" : "R") + Math.abs(pan() * 100).toFixed(0)}
-                      </span>
+                    <div data-pan-control class="flex flex-col gap-0.5 px-0.5">
+                      <div class="flex items-baseline justify-between text-[10px]">
+                        <span class="text-(--color-text-muted)">Pan</span>
+                        <span class="font-mono tabular text-(--color-text-muted)" classList={{ "text-(--color-accent-bright)": panAutomated() }}>
+                          {panAutomated() ? "auto" : panLabel(pan())}
+                        </span>
+                      </div>
+                      <PanSlider value={pan()} label={`${track().name} pan`} automated={panAutomated()} writing={props.autoWriteActive}
+                        onChange={(next) => props.onChangePan(track().id, next)} />
                     </div>
                     </Show>
                   </div>

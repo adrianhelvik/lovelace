@@ -66,13 +66,13 @@ it("communicates preset differences and previews without selecting", () => {
   const audition = vi.fn();
   const select = vi.fn();
   const close = vi.fn();
-  const { container } = render(() => <InstrumentLibrary currentExpression="sine(@pitch)" trackName="Add shared sound" trackColor="#fff"
+  render(() => <InstrumentLibrary currentExpression="sine(@pitch)" trackName="Add shared sound" trackColor="#fff"
     onAdd={select} onAudition={audition} onClose={close} />);
 
   expect(screen.getByText("Pure sine wave — the cleanest sub bass")).toBeTruthy();
   expect(screen.getByText("Two detuned saws beating slowly — the growling DnB bass")).toBeTruthy();
   expect(screen.getByRole("region", { name: "Bass sounds" })).toBeTruthy();
-  const presetMarks = container.querySelectorAll("li button:first-child svg path");
+  const presetMarks = screen.getByRole("dialog").querySelectorAll("li button:first-child svg path");
   expect(presetMarks[0]?.getAttribute("d")).not.toBe(presetMarks[1]?.getAttribute("d"));
   expect(screen.queryByRole("img", { name: "waveform: sine" })).toBeNull();
 
@@ -172,4 +172,24 @@ it("passes the preset name when a preset replaces a sound", () => {
   const card = screen.getByRole("dialog").querySelector("li button") as HTMLButtonElement;
   fireEvent.click(card);
   expect(select).toHaveBeenCalledWith(expect.any(String), card.getAttribute("aria-label"));
+});
+
+it("shows the sound picker over the whole window, outside a pane that clips its content", () => {
+  render(() => <div data-testid="pane" style={{ overflow: "hidden", height: "200px" }}>
+    <InstrumentLibrary currentExpression="" trackName="Library" trackColor="#fff"
+      onSelect={() => {}} onClose={() => {}} onTweakInstrument={() => {}} />
+  </div>);
+  const picker = screen.getByRole("dialog");
+  expect(screen.getByTestId("pane").contains(picker)).toBe(false);
+  expect(picker.classList.contains("fixed")).toBe(true);
+});
+
+it.each([
+  ["hi-hat", "Noise Hat"], ["hihat", "Noise Hat"], ["hh", "Noise Hat"], ["hi hat", "Click Hat"],
+  ["bass drum", "Synth Kick"], ["808", "Synth Kick"], ["strings", "String Pad"], ["kick drum", "Synth Kick"],
+])("finds a sound by the everyday word %s", async (query, sound) => {
+  render(() => <InstrumentLibrary currentExpression="" trackName="Library" trackColor="#fff"
+    onSelect={() => {}} onClose={() => {}} onTweakInstrument={() => {}} />);
+  await fireEvent.input(screen.getByRole("searchbox"), { target: { value: query } });
+  expect(screen.getByRole("button", { name: sound })).toBeTruthy();
 });

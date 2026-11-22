@@ -37,7 +37,9 @@ export default function ChoiceDialogHost(): JSX.Element {
     setDraft(current.kind === "number" ? String(current.value ?? "") : current.kind === "text" ? current.value ?? "" : "");
     const previous = document.activeElement as HTMLElement | null;
     const id = window.setTimeout(() => {
-      const control = panel?.querySelector<HTMLElement>(current.kind === "confirm" ? "[data-primary]" : current.kind === "choice" ? "[data-primary], button" : "input, textarea");
+      // A confirmation guards a destructive action, so Cancel takes focus and
+      // a stray Enter keeps the work.
+      const control = panel?.querySelector<HTMLElement>(current.kind === "confirm" ? "[data-cancel]" : current.kind === "choice" ? "[data-primary], button" : "input, textarea");
       control?.focus();
       if (control instanceof HTMLInputElement || control instanceof HTMLTextAreaElement) control.select();
     });
@@ -96,7 +98,7 @@ export default function ChoiceDialogHost(): JSX.Element {
           </Match>
           <Match when={open().request.kind === "confirm"}>
             <div class="mt-4 flex justify-end gap-2 border-t border-(--color-border) pt-3">
-              <button type="button" class="rounded-md px-3 py-1.5 text-xs text-(--color-text-muted) hover:bg-(--color-hover)" onClick={() => closeChoiceDialog()}>{open().request.cancelLabel ?? "Cancel"}</button>
+              <button type="button" data-cancel class="rounded-md px-3 py-1.5 text-xs text-(--color-text-muted) hover:bg-(--color-hover) focus-visible:outline focus-visible:outline-2 focus-visible:outline-(--color-accent)" onClick={() => closeChoiceDialog()}>{open().request.cancelLabel ?? "Cancel"}</button>
               <button type="button" data-primary class="rounded-md bg-(--color-danger-tint) px-3 py-1.5 text-xs font-medium text-(--color-danger) hover:bg-(--color-danger-tint)" onClick={() => closeChoiceDialog("confirm")}>{(open().request as ConfirmRequest).confirmLabel}</button>
             </div>
           </Match>

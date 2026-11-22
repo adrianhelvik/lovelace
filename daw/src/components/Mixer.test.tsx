@@ -422,7 +422,32 @@ describe("Mixer strip rows", () => {
       expect(strip.children).toHaveLength(9);
     }
     const rowOf = (strip: HTMLElement, selector: string) => [...strip.children].findIndex((row) => row.matches(selector) || row.querySelector(selector));
-    expect(strips.slice(0, 2).map((strip) => rowOf(strip, "input[aria-label$=' pan']"))).toEqual([4, 4]);
-    expect(strips.map((strip) => rowOf(strip, "[role=slider]"))).toEqual([5, 5, 5]);
+    expect(strips.slice(0, 2).map((strip) => rowOf(strip, "[role=slider][aria-label$=' pan']"))).toEqual([4, 4]);
+    expect(strips.map((strip) => rowOf(strip, "[role=slider][aria-label$=' volume']"))).toEqual([5, 5, 5]);
+  });
+});
+
+describe("Mixer pan", () => {
+  function pointer(type: string, x: number, options: { shiftKey?: boolean } = {}) {
+    const event = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, clientX: x, clientY: 10, ...options });
+    Object.defineProperty(event, "pointerId", { value: 1 });
+    return event;
+  }
+
+  it("labels the pan control on the strip", () => {
+    setup();
+    const pan = screen.getByRole("slider", { name: "Bass pan" });
+    expect(pan.closest("[data-pan-control]")?.textContent).toContain("Pan");
+  });
+
+  it("moves pan a third of the way on a 32 px drag and centres it on double-click", () => {
+    const { handler } = setup();
+    const pan = screen.getByRole("slider", { name: "Bass pan" });
+    pan.dispatchEvent(pointer("pointerdown", 100));
+    window.dispatchEvent(pointer("pointermove", 132));
+    window.dispatchEvent(pointer("pointerup", 132));
+    expect(handler("onChangePan")).toHaveBeenLastCalledWith(7, 0.32);
+    fireEvent.dblClick(pan);
+    expect(handler("onChangePan")).toHaveBeenLastCalledWith(7, 0);
   });
 });

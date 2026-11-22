@@ -152,3 +152,25 @@ export function transferPlacement(inputProject: ProjectDocument, input: Transfer
     : song.tracks.map((track) => track.id === destTrack!.id ? { ...track, clips: [...track.clips, clip] } : track) }));
   return { project: { ...project, patterns, songs, loose_placements: placements }, selection: { kind: "song", songId: destSong.id, trackId: destTrack.id, clipId: id } };
 }
+
+/** One clip in a song, as the song card on the canvas shows it. */
+export interface SongClipRef { songId: number; trackId: number; clipId: number }
+
+function editSongClip(project: ProjectDocument, ref: SongClipRef, edit: (clips: Clip[], clip: Clip) => Clip[]): ProjectDocument {
+  const song = project.songs.find(({ id }) => id === ref.songId);
+  const track = song?.tracks.find(({ id }) => id === ref.trackId);
+  const clip = track?.clips.find(({ id }) => id === ref.clipId);
+  if (!song || !track || !clip || clip.locked || track.locked) return project;
+  return { ...project, songs: project.songs.map((item) => item !== song ? item : ({ ...item,
+    tracks: item.tracks.map((row) => row !== track ? row : ({ ...row, clips: edit(row.clips, clip) })) })) };
+}
+
+/** Mute or unmute one clip in a song. A locked clip stays as it is. */
+export function setPlacementMuted(project: ProjectDocument, ref: SongClipRef, muted: boolean): ProjectDocument {
+  return editSongClip(project, ref, (clips, clip) => clips.map((item) => item === clip ? { ...item, muted } : item));
+}
+
+/** Take one clip out of a song. Its phrase stays in the project. */
+export function removePlacement(project: ProjectDocument, ref: SongClipRef): ProjectDocument {
+  return editSongClip(project, ref, (clips, clip) => clips.filter((item) => item !== clip));
+}

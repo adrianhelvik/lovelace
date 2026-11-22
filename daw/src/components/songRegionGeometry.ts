@@ -28,8 +28,14 @@ export function songRegionSize(song: SongDocument): { width: number; height: num
   };
 }
 
+/** The song card draws one line per bar, so a drop lands on a bar.
+ *  Holding Shift places it where the pointer is. */
+export function songCardSnapBars(free: boolean): number {
+  return free ? 0 : 1;
+}
+
 /** Rect is the content surface immediately below the region's ruler. */
-export function songRegionDropAtPoint(rect: SongRegionRect, song: SongDocument, clientX: number, clientY: number, snapBars = .25): SongRegionDropTarget | undefined {
+export function songRegionDropAtPoint(rect: SongRegionRect, song: SongDocument, clientX: number, clientY: number, snapBars = songCardSnapBars(false)): SongRegionDropTarget | undefined {
   if (rect.width <= 0 || rect.height <= 0 || clientX < rect.left || clientX > rect.left + rect.width || clientY < rect.top || clientY > rect.top + rect.height) return undefined;
   const size = songRegionSize(song);
   const scaleX = rect.width / size.width;

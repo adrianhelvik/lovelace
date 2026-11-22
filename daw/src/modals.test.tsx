@@ -5,7 +5,7 @@ import InstrumentLibrary from "./components/InstrumentLibrary";
 
 describe("modal overlays mount with their content", () => {
   it("InstrumentLibrary renders content", () => {
-    const { container } = render(() => (
+    render(() => (
       <InstrumentLibrary
         currentExpression="saw(@pitch) -> lpf(800, 0.5) -> adsr(0.005, 0.2, 0.7, 0.2)"
         trackName="t"
@@ -15,7 +15,8 @@ describe("modal overlays mount with their content", () => {
         onClose={() => {}}
       />
     ));
-    expect(container.textContent).toContain("Sounds");
-    expect(container.textContent).toContain("Saw Bass");
+    // The picker shows over the whole window, outside the render container.
+    expect(document.body.textContent).toContain("Sounds");
+    expect(document.body.textContent).toContain("Saw Bass");
   });
 });

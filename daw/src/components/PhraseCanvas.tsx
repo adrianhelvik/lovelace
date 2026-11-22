@@ -8,7 +8,7 @@ import { PRESET_NAME_MIME } from "../presets";
 import { instrumentUses, phraseUses } from "../projectDocument";
 import { canvasRelationships, isCanvasOverview } from "./canvasRelationships";
 import SongRegion from "./SongRegion";
-import { SONG_REGION_CONTENT_PADDING, SONG_REGION_HEADER_HEIGHT, SONG_REGION_PX_PER_BAR, SONG_REGION_RULER_HEIGHT, songRegionClipY, songRegionDropAtPoint, songRegionSize } from "./songRegionGeometry";
+import { SONG_REGION_CONTENT_PADDING, SONG_REGION_HEADER_HEIGHT, SONG_REGION_PX_PER_BAR, SONG_REGION_RULER_HEIGHT, songRegionClipY, songCardSnapBars, songRegionDropAtPoint, songRegionSize } from "./songRegionGeometry";
 import { samePlacement, type PlacementSource, type PlacementTarget } from "../canvasPlacements";
 import { boundCanvasView, fitCanvasView, freeCardPosition } from "../canvasView";
 import { samplePath } from "../warp";
@@ -98,6 +98,10 @@ export interface PhraseCanvasProps {
   auditioningSongId?: number | null;
   songPositionBars?: Readonly<Record<number, number>>;
   onTransferPlacement?: (source: PlacementSource, target: PlacementTarget, mode: "move" | "copy" | "repeat") => void;
+  /** Mute or unmute one clip in a song card. */
+  onMuteSongPlacement?: (ref: { songId: number; trackId: number; clipId: number }, muted: boolean) => void;
+  /** Take one clip out of a song card. */
+  onDeleteSongPlacement?: (ref: { songId: number; trackId: number; clipId: number }) => void;
   onEditSongPlacement?: (songId: number, trackId: number, clipId: number) => void;
   /** Make the song active and frame it. Only the zoom gesture does this; a click only selects. */
   onFocusSong?: (songId: number) => void;
@@ -261,6 +265,23 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
     const placement = props.onDropInstrumentInSong?.({ id: instrumentId }, songId);
     if (placement) props.onEditSongPlacement?.(songId, placement.trackId, placement.clipId);
   }
+  /** A sound's plus button. With one song on the canvas, the phrase joins it
+   *  at bar 1 on a new track. With more songs there is no clear target, so
+   *  the phrase becomes a loose card. */
+  function createPhraseWithSound(instrumentId: number) {
+    const only = songs().length === 1 ? songs()[0] : undefined;
+    if (only && props.onDropInstrumentInSong) placeSoundAndEdit(instrumentId, only.id);
+    else props.onCreatePhrase(instrumentId, visibleCreationPosition());
+  }
+  /** Put a repeat (same phrase) or a copy (own phrase) of a song clip right
+   *  after it, on the same row. */
+  function placeAfter(song: SongDocument, source: { songId: number; trackId: number; clipId: number }, mode: "repeat" | "copy") {
+    const clip = song.tracks.find((track) => track.id === source.trackId)?.clips.find((item) => item.id === source.clipId);
+    if (!clip) return;
+    const row = Math.max(0, song.tracks.filter((item) => !item.is_group).findIndex((item) => item.id === source.trackId));
+    props.onTransferPlacement?.({ kind: "song", ...source }, { kind: "song", songId: source.songId,
+      startBeats: (clip.start_bars + clip.length_bars) * song.time_signature[0], y: songRegionClipY(clip, row) }, mode);
+  }
   function focusSongRegion(id: number) {
     props.onFocusSong?.(id);
     const song = songs().find((item) => item.id === id);
@@ -285,7 +306,7 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
     props.onSelectPhrase?.(null);
     element?.focus({ preventScroll: true });
   }
-  function regionTarget(clientX: number, clientY: number, snapBars = .25, offset: CanvasPosition = { x: 0, y: 0 }): PlacementTarget | undefined {
+  function regionTarget(clientX: number, clientY: number, snapBars = songCardSnapBars(false), offset: CanvasPosition = { x: 0, y: 0 }): PlacementTarget | undefined {
     const hit = viewport.ownerDocument.elementFromPoint?.(clientX, clientY)?.closest<HTMLElement>("[data-song-drop]");
     const id = Number(hit?.dataset.songDrop);
     const song = songs().find((item) => item.id === id);
@@ -313,7 +334,7 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
       if (next.pointerId !== event.pointerId) return;
       moved ||= cardDragStarted(start, next);
       if (!moved) return;
-      const target = regionTarget(next.clientX, next.clientY, next.shiftKey ? 0 : .25, offset);
+      const target = regionTarget(next.clientX, next.clientY, songCardSnapBars(next.shiftKey), offset);
       const point = clientToCanvas(next.clientX, next.clientY);
       setOccurrenceDrag({ x: point.x - offset.x, y: point.y - offset.y, label, mode, target });
     };
@@ -593,7 +614,7 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
       suppressInstrumentClickTimer = owner.setTimeout(() => {
         if (suppressInstrumentClick === instrument.id) suppressInstrumentClick = null;
       }, 0);
-      const region = regionTarget(next.clientX, next.clientY, next.shiftKey ? 0 : .25);
+      const region = regionTarget(next.clientX, next.clientY, songCardSnapBars(next.shiftKey));
       if (region?.kind === "song") {
         const song = songs().find((item) => item.id === region.songId);
         const beatsPerBar = song ? song.time_signature[0] : 4;
@@ -954,7 +975,7 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
                 <Show when={renamingInstrument()?.id === instrument.id} fallback={<button class="instrument-name min-w-0 flex-1 truncate text-left text-xs font-medium text-(--color-text) focus-visible:outline-2 focus-visible:outline-(--color-accent-bright)" onClick={(event) => { if (suppressInstrumentClick === instrument.id) { event.preventDefault(); suppressInstrumentClick = null; return; } props.onEditInstrument(instrument.id); }} title={`Edit ${instrument.name}`}>{instrument.name}</button>}>
                   <input ref={element => queueMicrotask(() => { if (element.isConnected) { element.focus(); element.select(); } })} class="h-6 min-w-0 flex-1 rounded border border-(--color-accent-bright) bg-(--color-bg) px-1.5 text-xs outline-none" aria-label={`Rename ${instrument.name}`} value={renamingInstrument()!.value} onInput={event => setRenamingInstrument({ id: instrument.id, value: event.currentTarget.value })} onKeyDown={event => { if (event.key === "Enter" || event.key === "Escape") { event.preventDefault(); event.stopPropagation(); finishInstrumentRename(event.key === "Enter"); } }} onBlur={() => finishInstrumentRename(true)} />
                 </Show>
-                <button data-no-drag class="instrument-create icon-button !h-6 !w-6" aria-label={`Create phrase with ${instrument.name}`} title="Create a phrase with this sound" onClick={() => props.onCreatePhrase(instrument.id, visibleCreationPosition())}><UiIcon name="plus" size={12} /></button>
+                <button data-no-drag class="instrument-create icon-button !h-6 !w-6" aria-label={`Create phrase with ${instrument.name}`} title="Create a phrase with this sound" onClick={() => createPhraseWithSound(instrument.id)}><UiIcon name="plus" size={12} /></button>
 
               </div>
             )}
@@ -1024,10 +1045,9 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
               const trackIndex = song.tracks.filter((item) => !item.is_group).findIndex((item) => item.id === source.trackId);
               const origin = { x: songPosition(song).x + SONG_REGION_CONTENT_PADDING + clip.start_bars * SONG_REGION_PX_PER_BAR, y: songPosition(song).y + SONG_REGION_HEADER_HEIGHT + SONG_REGION_RULER_HEIGHT + songRegionClipY(clip, Math.max(0, trackIndex)) };
               startOccurrenceMove(event, { kind: "song", ...source }, name, origin);
-            }} onEditPlacement={(source) => props.onEditSongPlacement?.(source.songId, source.trackId, source.clipId)} onRepeatPlacement={(source) => {
-              const clip = song.tracks.find((track) => track.id === source.trackId)?.clips.find((item) => item.id === source.clipId);
-              if (clip) props.onTransferPlacement?.({ kind: "song", ...source }, { kind: "song", songId: source.songId, startBeats: (clip.start_bars + clip.length_bars) * (song.time_signature[0]), y: songRegionClipY(clip, Math.max(0, song.tracks.filter((item) => !item.is_group).findIndex((item) => item.id === source.trackId))) }, "repeat");
-            }} onSeek={props.onSeekSong} />}</For>
+            }} onEditPlacement={(source) => props.onEditSongPlacement?.(source.songId, source.trackId, source.clipId)} onRepeatPlacement={(source) => placeAfter(song, source, "repeat")}
+            onDuplicatePlacement={props.onTransferPlacement ? (source) => placeAfter(song, source, "copy") : undefined}
+            onMutePlacement={props.onMuteSongPlacement} onDeletePlacement={props.onDeleteSongPlacement} onSeek={props.onSeekSong} />}</For>
             <Show when={occurrenceDrag()?.target?.kind === "song" ? occurrenceDrag()?.target as Extract<PlacementTarget, { kind: "song" }> : undefined}>{(target) => {
               const song = () => songs().find((item) => item.id === target().songId);
               return <Show when={song()}>{(item) => <div data-song-drop-preview class="pointer-events-none absolute z-50 min-h-[42px] min-w-[86px] rounded-md border border-(--color-sound) bg-(--color-sound)/15 px-2 py-1 text-[10px] text-(--color-sound-pale) shadow-lg" style={{ left: `${songPosition(item()).x + SONG_REGION_CONTENT_PADDING + target().startBeats / (item().time_signature[0]) * SONG_REGION_PX_PER_BAR}px`, top: `${songPosition(item()).y + SONG_REGION_HEADER_HEIGHT + SONG_REGION_RULER_HEIGHT + target().y}px` }}>{occurrenceDrag()!.mode === "copy" ? "Copy" : "Move"} · bar {Math.round(target().startBeats / (item().time_signature[0]) * 4) / 4 + 1}</div>}</Show>;

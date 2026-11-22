@@ -125,14 +125,16 @@ describe("ChoiceDialogHost", () => {
   describe("confirmAction", () => {
     const ask = () => confirmAction({ title: 'Remove the preset "Warm pad"?', confirmLabel: "Remove" });
 
-    it("shows the title with one action button and Cancel, and focuses the action", async () => {
+    it("shows the title with one action button and Cancel, and focuses Cancel so Enter keeps the work", async () => {
       renderHost();
       const result = ask();
       const dialog = await screen.findByRole("dialog", { name: 'Remove the preset "Warm pad"?' });
       const buttons = [...dialog.querySelectorAll("button")].map((button) => button.textContent);
       expect(buttons).toEqual(["Cancel", "Remove"]);
-      await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "Remove" })));
-      closeChoiceDialog();
+      const cancel = screen.getByRole("button", { name: "Cancel" });
+      await waitFor(() => expect(document.activeElement).toBe(cancel));
+      // A browser turns Enter on a focused button into a click.
+      fireEvent.click(document.activeElement!);
       await expect(result).resolves.toBe(false);
     });
 

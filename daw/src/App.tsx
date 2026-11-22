@@ -1,7 +1,10 @@
 import { newTrackName, soundName } from "./trackNames";
 import { formatBars, formatDb, formatSemitones } from "./units";
 import { songRegionDropAtPoint, songRegionSize } from "./components/songRegionGeometry";
-import { addLoosePhrase, transferPlacement, type PlacementSource, type PlacementTarget } from "./canvasPlacements";
+import { describeEdit } from "./describeEdit";
+import { failureReason } from "./failureReason";
+import { trackEffectCount } from "./effectCount";
+import { addLoosePhrase, removePlacement, setPlacementMuted, transferPlacement, type PlacementSource, type PlacementTarget } from "./canvasPlacements";
 import { occurrencePreview } from "./occurrencePreview";
 import { createStatusLabel, fileName, reportExportFailure, saveOrReport } from "./fileFeedback";
 import { instrumentInput } from "./instrumentInput";
@@ -415,6 +418,20 @@ export default function App() {
   }
   const [addingSharedSound, setAddingSharedSound] = createSignal(false);
   const [selectedPhraseId, setSelectedPhraseId] = createSignal<number | null>(null);
+  /** Select a phrase on the canvas. While the Track panel shows, it follows
+   *  the selection to the phrase's sound, the same as it follows a selected
+   *  track. The panel, the sound list and the phrase then agree. */
+  function selectCanvasPhrase(phraseId: number | null) {
+    setSelectedPhraseId(phraseId);
+    if (phraseId == null || !dockOpen() || dockTab() !== "track") return;
+    const instrumentId = session()?.patterns?.find((phrase) => phrase.id === phraseId)?.instrument_id;
+    if (instrumentId == null) return;
+    const shown = soundTarget();
+    if (shown?.kind === "shared" && shown.instrumentId === instrumentId) return;
+    stopSoundListening();
+    setSoundTarget({ kind: "shared", instrumentId, phraseId });
+    setPanelSubject({ kind: "sound" });
+  }
   createEffect(() => {
     const id = selectedPhraseId();
     if (id != null && !session()?.patterns?.some((phrase) => phrase.id === id)) setSelectedPhraseId(null);
@@ -1090,7 +1107,7 @@ export default function App() {
     } catch (e) {
       take.discard();
       if (waitingTake === take) waitingTake = null;
-      showToast(`Couldn't start recording: ${String(e)}`, "error", 6000);
+      showToast(`Couldn't start recording.${failureReason(e)}`, "error", 6000);
       return;
     }
     progress.opened = true;
@@ -1902,7 +1919,7 @@ export default function App() {
       await restoreLoopFromSession(session()!);
     } catch (error) {
       // Leave the blank project and let the user pick another.
-      if (requestedPath != null) showToast(`Couldn't open ${requestedPath}: ${String(error)}`, "error", 6000);
+      if (requestedPath != null) showToast(`Couldn't open ${requestedPath}.${failureReason(error)}`, "error", 6000);
     }
   }
 
@@ -2027,7 +2044,7 @@ export default function App() {
         4500,
       );
     } catch (error) {
-      showToast(`Couldn't recover work: ${String(error)}`, "error", 6000);
+      showToast(`Couldn't recover your work.${failureReason(error)}`, "error", 6000);
     } finally {
       setRecoveryBusy(false);
     }
@@ -2449,11 +2466,7 @@ export default function App() {
         }
       } else if (mod && !e.shiftKey && (e.key === "z" || e.key === "Z")) {
         e.preventDefault();
-        if (recording() || countingIn()) {
-          showToast("Stop or cancel recording before undoing project structure", "warn", 4000);
-        } else {
-          void songNavigation.historyStep(history.undo);
-        }
+        stepHistory("undo");
       } else if (
         mod &&
         ((e.shiftKey && (e.key === "z" || e.key === "Z")) ||
@@ -2461,11 +2474,7 @@ export default function App() {
           e.key === "Y")
       ) {
         e.preventDefault();
-        if (recording() || countingIn()) {
-          showToast("Stop or cancel recording before redoing project structure", "warn", 4000);
-        } else {
-          void songNavigation.historyStep(history.redo);
-        }
+        stepHistory("redo");
       } else if (mod && (e.key === "=" || e.key === "+")) {
         e.preventDefault();
         zoomIn();
@@ -3161,7 +3170,7 @@ export default function App() {
 
   async function handleOpen() {
     const result = await openProject().catch((e) => {
-      showToast(`Couldn't open file: ${String(e)}`, "error", 6000);
+      showToast(`Couldn't open the file.${failureReason(e)}`, "error", 6000);
       return null;
     });
     if (!result) return;
@@ -3219,7 +3228,7 @@ export default function App() {
       const next = await pushRecent(result.path);
       if (next) setRecents(next);
     } catch (e) {
-      showToast(`Couldn't open ${path}: ${String(e)}`, "error", 6000);
+      showToast(`Couldn't open ${path}.${failureReason(e)}`, "error", 6000);
     }
   }
 
@@ -6178,6 +6187,21 @@ export default function App() {
     setAddingSharedSound(false);
   }
 
+  /** Undo or redo one edit. The views stay as they are, and a notice says
+   *  what changed, such as "Undid: Saw Bass volume". */
+  function stepHistory(direction: "undo" | "redo") {
+    if (recording() || countingIn()) {
+      showToast(`Stop or cancel recording before you ${direction}.`, "warn", 4000);
+      return;
+    }
+    const before = workspace.project();
+    void songNavigation.historyStep(direction === "undo" ? history.undo : history.redo).then((done) => {
+      const after = workspace.project();
+      if (!done || !before || !after || before === after) return;
+      showToast(`${direction === "undo" ? "Undid" : "Redid"}: ${describeEdit(before, after)}`, "info", 2500);
+    });
+  }
+
   let sourceApplyBusy = false;
   function clearSongScopedUi() {
     clearPanelSound(); setPanelSubject(null);
@@ -8001,8 +8025,8 @@ export default function App() {
       { id: "drums", label: "Program drums", group: "Create", keywords: "beat kit rhythm", disabled: structuralEdit, run: handleAddDrumTrack },
       { id: "audio", label: "Record audio", group: "Create", keywords: "microphone vocal", disabled: structuralEdit, run: handleAddAudioTrack },
       { id: "play", label: playback.isPlaying() ? "Stop playback" : "Play", group: "Transport", shortcut: "Space", run: () => void playback.togglePlay() },
-      { id: "undo", label: "Undo", group: "Edit", shortcut: "⌘Z", disabled: !history.canUndo() || structuralEdit, run: () => { void songNavigation.historyStep(history.undo); } },
-      { id: "redo", label: "Redo", group: "Edit", shortcut: "⌘⇧Z", disabled: !history.canRedo() || structuralEdit, run: () => { void songNavigation.historyStep(history.redo); } },
+      { id: "undo", label: "Undo", group: "Edit", shortcut: "⌘Z", disabled: !history.canUndo() || structuralEdit, run: () => stepHistory("undo") },
+      { id: "redo", label: "Redo", group: "Edit", shortcut: "⌘⇧Z", disabled: !history.canRedo() || structuralEdit, run: () => stepHistory("redo") },
       { id: "find-clip", label: "Find a clip", group: "Navigate", shortcut: "⌘F", run: () => setShowClipFinder(true) },
       { id: "browser", label: "Sounds", group: "View", shortcut: "⇧B", keywords: "browser presets samples effects", run: toggleBrowserSidebar },
       { id: "mixer", label: "Mixer", group: "View", shortcut: "⇧M", run: () => setShowMixer((open) => !open) },
@@ -8024,11 +8048,14 @@ export default function App() {
     <main class="h-screen w-screen flex flex-col bg-(--color-bg) text-(--color-text) overflow-hidden">
       <Header
         onShowCommands={() => setShowCommands(true)}
+        onUndo={() => stepHistory("undo")} onRedo={() => stepHistory("redo")}
+        canUndo={history.canUndo()} canRedo={history.canRedo()}
         projectName={projectName()}
         isDirty={hasUnsavedWork()}
         bounceStatus={bounceStatus()}
         onNew={handleNew}
         onOpen={handleOpen}
+        onOpenDemo={() => void handleOpenDemo()}
         onSave={handleSave}
         onSaveAs={handleSaveAs}
         onBounce={handleBounce}
@@ -8327,6 +8354,8 @@ export default function App() {
                   onFocusSong={(id) => { void focusCanvasSong(id); }}
                   onSeekSong={(id, bars) => { void (async () => { await focusCanvasSong(id); const song = workspace.project()?.songs.find((item) => item.id === id); if (song) await transport.seek(bars * song.time_signature[0], song); })(); }}
                   onTransferPlacement={transferCanvasOccurrence}
+                  onMuteSongPlacement={(ref, muted) => workspace.editProject((project) => setPlacementMuted(project, ref, muted))}
+                  onDeleteSongPlacement={(ref) => workspace.editProject((project) => removePlacement(project, ref))}
                   onEditSongPlacement={(songId, _trackId, clipId) => { void (async () => { if (await focusCanvasSong(songId)) handleOpenClip(clipId); })(); }}
                   onAuditionPlacement={(source) => { void auditionCanvasPlacement(source); }}
                   onRenameSong={(id, name) => workspace.editProject((project) => renameSong(project, id, name))}
@@ -8336,7 +8365,7 @@ export default function App() {
                   onChoosePhraseSound={(id) => setSoundAssignmentPhraseIds([id])}
                   onCreatePhrase={createCanvasPhrase}
                   onRenamePhrase={(id, name) => mutateWorkspace((current) => updatePhraseContent(current, id, { name }))}
-                  onSelectPhrase={setSelectedPhraseId} onEditPhrase={openPhrase} onZoomIntoPhrase={openPhrase}
+                  onSelectPhrase={selectCanvasPhrase} onEditPhrase={openPhrase} onZoomIntoPhrase={openPhrase}
                   onAssignInstrument={(phraseId, instrumentId) => mutateWorkspace((current) => assignPhraseInstrument(current, phraseId, instrumentId).session)}
                   onDuplicatePhrase={(id) => duplicateCanvasPhrase(id, false)}
                   onDeletePhrase={(id) => { if (usagePhraseId() === id) setUsagePhraseId(null); workspace.editProject((project) => deletePhrase(project, id)); }}
@@ -8785,6 +8814,7 @@ export default function App() {
               <Show when={showMixer()}>
                 <Mixer
                   tracks={s().tracks}
+                  effectCount={(track) => trackEffectCount(s(), track)}
                   playing={playback.playState() === "playing"}
                   autoWriteActive={autoWriteActive()}
                   trackColor={resolveTrackColor}
@@ -9080,7 +9110,7 @@ export default function App() {
                 <InstrumentLibrary
                   onDropPresetAt={(preset, x, y) => dropInstrumentAt(preset.expression, x, y, preset.name)}
                   currentExpression="sine(@pitch)"
-                  trackName="Add shared sound"
+                  trackName="Add a sound"
                   trackColor="var(--color-accent)"
                   auditionSource="Reference · C4"
                   onAudition={isTauri()
@@ -9175,8 +9205,8 @@ export default function App() {
                       onRemoveDuck={handleRemoveDuck}
                       onChangeBusLevel={handleChangeBusLevel}
                       onChangeMasterVolume={handleChangeMasterVolume}
-                      onUndo={() => { if (!recording() && !countingIn()) void songNavigation.historyStep(history.undo, true); }}
-                      onRedo={() => { if (!recording() && !countingIn()) void songNavigation.historyStep(history.redo, true); }}
+                      onUndo={() => stepHistory("undo")}
+                      onRedo={() => stepHistory("redo")}
                       onClose={closeDock} />
                   )}
                 </Show>}

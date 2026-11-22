@@ -1,4 +1,6 @@
 import { For, Show, createMemo, createSignal, onCleanup, type JSX } from "solid-js";
+import { Portal } from "solid-js/web";
+import { matchesLocalSoundSearch } from "../soundSearch";
 import { closeOnEscape } from "../escapeDismiss";
 import { INSTRUMENT_PRESETS, PRESET_CATEGORIES, PRESET_NAME_MIME, synthesisType, type InstrumentPreset } from "../presets";
 import { firstOscFn, waveformPath } from "../synthShape";
@@ -169,11 +171,7 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
     return allPresets().filter((p) => {
       if (activeCategory() && p.category !== activeCategory()) return false;
       if (!q) return true;
-      return (
-        p.name.toLowerCase().includes(q) ||
-        p.description.toLowerCase().includes(q) ||
-        p.expression.toLowerCase().includes(q)
-      );
+      return matchesLocalSoundSearch(q, [p.name, p.description, p.category, p.expression]);
     });
   });
   const presetGroups = createMemo(() => {
@@ -234,9 +232,9 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
   // The dialog's own key handler covers Escape while focus is inside it.
   closeOnEscape(() => props.onClose(), () => !props.embedded);
 
-  return (
+  const picker = (
     <div
-      class={props.embedded ? "min-h-0" : "absolute inset-0 z-40 flex items-center justify-center bg-(--color-scrim) backdrop-blur-sm p-4"}
+      class={props.embedded ? "min-h-0" : "fixed inset-0 z-[100] flex items-center justify-center bg-(--color-scrim) backdrop-blur-sm p-4"}
       classList={{ "pointer-events-none opacity-0": dragging() }}
       onClick={props.embedded ? undefined : props.onClose}
       role={props.embedded ? "group" : "dialog"}
@@ -484,4 +482,7 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
       </div>
     </div>
   );
+  // As a dialog, the picker covers the window. Inside a pane it would be cut
+  // off when the piano roll or another panel shrinks that pane.
+  return props.embedded ? picker : <Portal>{picker}</Portal>;
 }

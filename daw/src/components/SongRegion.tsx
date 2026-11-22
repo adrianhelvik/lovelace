@@ -37,6 +37,10 @@ export interface SongRegionProps {
   onEditPlacement?: (source: SongPlacementSource) => void;
   onAuditionPlacement?: (source: SongPlacementSource) => void;
   onRepeatPlacement?: (source: SongPlacementSource) => void;
+  /** Places a copy with its own phrase right after the clip. */
+  onDuplicatePlacement?: (source: SongPlacementSource) => void;
+  onMutePlacement?: (source: SongPlacementSource, muted: boolean) => void;
+  onDeletePlacement?: (source: SongPlacementSource) => void;
   onSeek?: (songId: number, bars: number) => void;
   onChooseSound?: () => void;
   onPlaceSound?: (instrumentId: number) => void;
@@ -79,6 +83,26 @@ export default function SongRegion(props: SongRegionProps): JSX.Element {
       props.onDelete && menuItem("Delete", () => props.onDelete?.(id), props.canDelete === false
         ? { disabled: true, hint: "Only song" } : { danger: true, hint: "⌫" }),
     ]);
+  }
+  function openClipMenu(event: MouseEvent, source: SongPlacementSource, muted: boolean) {
+    event.stopPropagation();
+    openContextMenu(event, [
+      props.onEditPlacement && menuItem("Open", () => props.onEditPlacement?.(source), { hint: "↵" }),
+      props.onRepeatPlacement && menuItem("Repeat", () => props.onRepeatPlacement?.(source)),
+      props.onDuplicatePlacement && menuItem("Duplicate", () => props.onDuplicatePlacement?.(source), { hint: "⌘D" }),
+      props.onMutePlacement && menuItem(muted ? "Unmute" : "Mute", () => props.onMutePlacement?.(source, !muted)),
+      menuSeparator,
+      props.onDeletePlacement && menuItem("Delete", () => props.onDeletePlacement?.(source), { danger: true, hint: "⌫" }),
+    ]);
+  }
+  function onClipKeyDown(event: KeyboardEvent, source: SongPlacementSource) {
+    if (event.target !== event.currentTarget) return;
+    if (event.key === "Enter") props.onEditPlacement?.(source);
+    else if (event.key === " ") props.onAuditionPlacement?.(source);
+    else if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "d" && props.onDuplicatePlacement) props.onDuplicatePlacement(source);
+    else if ((event.key === "Delete" || event.key === "Backspace") && props.onDeletePlacement) props.onDeletePlacement(source);
+    else return;
+    event.preventDefault(); event.stopPropagation();
   }
   function onKeyDown(event: KeyboardEvent) {
     if (event.target !== event.currentTarget) return;
@@ -143,7 +167,7 @@ export default function SongRegion(props: SongRegionProps): JSX.Element {
         const width = () => Math.max(26, clip.length_bars * SONG_REGION_PX_PER_BAR);
         const playing = () => playingClip(source);
         const selected = () => clip.pattern_id != null && clip.pattern_id === props.selectedPhraseId;
-        return <div data-song-placement={clip.id} data-track-id={track.id} data-clip-id={clip.id} data-selected={selected() || undefined} class={`group/clip absolute overflow-hidden rounded-md border bg-(--color-song-clip)/95 ${clip.muted || track.muted ? "border-(--color-border-strong) opacity-45" : "border-(--color-song)/65"} ${selected() ? "ring-2 ring-(--color-accent-bright)" : ""}`} style={{ left: `${SONG_REGION_CONTENT_PADDING + clip.start_bars * SONG_REGION_PX_PER_BAR}px`, top: `${songRegionClipY(clip as PlacedClip, trackIndex())}px`, width: `${width()}px`, height: `${SONG_REGION_CLIP_HEIGHT}px`, "border-color": clip.color || track.color || undefined }} onPointerDown={event => props.onPlacementPointerDown?.(source, event)} onClick={event => { if (!(event.target as Element).closest("button")) props.onPlacementClick?.(source); }} onDblClick={event => { if (!(event.target as Element).closest("button")) { event.stopPropagation(); props.onEditPlacement?.(source); } }} role="button" tabIndex={0} aria-label={`${label()}, bar ${clip.start_bars + 1}${clip.muted || track.muted ? ", muted" : ""}`} onKeyDown={event => { if (event.target !== event.currentTarget) return; if (event.key === "Enter") { event.preventDefault(); event.stopPropagation(); props.onEditPlacement?.(source); } else if (event.key === " ") { event.preventDefault(); event.stopPropagation(); props.onAuditionPlacement?.(source); } }}>
+        return <div data-song-placement={clip.id} data-track-id={track.id} data-clip-id={clip.id} data-selected={selected() || undefined} class={`group/clip absolute overflow-hidden rounded-md border bg-(--color-song-clip)/95 ${clip.muted || track.muted ? "border-(--color-border-strong) opacity-45" : "border-(--color-song)/65"} ${selected() ? "ring-2 ring-(--color-accent-bright)" : ""}`} style={{ left: `${SONG_REGION_CONTENT_PADDING + clip.start_bars * SONG_REGION_PX_PER_BAR}px`, top: `${songRegionClipY(clip as PlacedClip, trackIndex())}px`, width: `${width()}px`, height: `${SONG_REGION_CLIP_HEIGHT}px`, "border-color": clip.color || track.color || undefined }} onPointerDown={event => props.onPlacementPointerDown?.(source, event)} onClick={event => { if (!(event.target as Element).closest("button")) props.onPlacementClick?.(source); }} onDblClick={event => { if (!(event.target as Element).closest("button")) { event.stopPropagation(); props.onEditPlacement?.(source); } }} role="button" tabIndex={0} aria-label={`${label()}, bar ${clip.start_bars + 1}${clip.muted || track.muted ? ", muted" : ""}`} onKeyDown={event => onClipKeyDown(event, source)} onContextMenu={event => openClipMenu(event, source, !!clip.muted)}>
           <div class="relative z-10 flex h-5 items-center gap-1 px-1.5 text-[10px] text-(--color-text)"><span class="min-w-0 flex-1 truncate">{label()}</span><Show when={width() >= 2 * SONG_REGION_PX_PER_BAR && soundName(pattern()?.instrument_id)}>{sound => <span class="truncate text-[10px] text-(--color-song-active)/75">{sound()}</span>}</Show></div>
           <Show when={props.onAuditionPlacement || props.onRepeatPlacement}>
             <div data-placement-actions class={`absolute right-0.5 top-0.5 z-20 flex gap-0.5 rounded bg-(--color-song-clip) group-hover/clip:opacity-100 focus-within:opacity-100 ${playing() ? "opacity-100" : "opacity-0"}`}>

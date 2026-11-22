@@ -25,7 +25,12 @@ describe("save feedback", () => {
 
   it("shows a general sentence when the file is not known yet", async () => {
     await saveOrReport(null, () => Promise.reject(new Error("json: key must be a string")));
-    expect(toastList()).toMatchObject([{ kind: "error", message: "Couldn't save the project." }]);
+    expect(toastList()).toMatchObject([{ kind: "error", message: 'Couldn\'t save the project. The error says: "json: key must be a string". Try again.' }]);
+  });
+
+  it("says the engine is missing in a plain browser, and where to save instead", async () => {
+    await saveOrReport(null, () => Promise.reject(new TypeError("Cannot read properties of undefined (reading 'invoke')")));
+    expect(toastList()).toMatchObject([{ kind: "error", message: "Couldn't save the project. This browser has no Lovelace engine. Open the project in the Lovelace app." }]);
   });
 
   it("returns null without a toast when the save dialog is cancelled", async () => {

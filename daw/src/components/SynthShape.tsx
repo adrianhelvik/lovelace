@@ -1,3 +1,4 @@
+import { pictureDrag } from "./pictureDrag";
 import { For, Show, createMemo, createSignal, type JSX } from "solid-js";
 import {
   parseChain,
@@ -81,23 +82,20 @@ export default function SynthShape(props: Props): JSX.Element {
     props.onChange(next);
   }
 
-  /** Map a pointer event over the filter SVG to a new cutoff (from x) and
-   *  resonance (from y, top = full). With Shift held, the move is damped toward
-   *  the current value for fine adjustment. */
-  function dragFilter(e: PointerEvent, svg: SVGSVGElement) {
-    const f = filter();
-    if (!f) return;
-    const r = svg.getBoundingClientRect();
-    const x = ((e.clientX - r.left) / r.width) * W;
-    const y = (e.clientY - r.top) / r.height; // 0 top … 1 bottom
-    let cutoff = xToFreq(x, W);
-    let res = Math.max(0, Math.min(1, 1 - y));
-    if (e.shiftKey) {
-      cutoff = f.cutoff + (cutoff - f.cutoff) * 0.25;
-      res = (f.res ?? 0) + (res - (f.res ?? 0)) * 0.25;
-    }
-    setFilter(cutoff, res);
-  }
+  /** A drag on the filter picture. Sideways moves the cutoff, up and down
+   *  the resonance. Both move from where they were at the press, and the
+   *  drag locks to its first axis, as in the effect pictures. Shift makes
+   *  the move four times finer. */
+  const filterDrag = pictureDrag<{ cutoff: number; res: number }>(
+    { width: W, height: H, left: 2, right: W - 2, top: 0, bottom: H },
+    () => { const f = filter(); return f ? { cutoff: f.cutoff, res: f.res ?? 0 } : null; },
+    (start, dx, dy, event) => {
+      const scale = event.shiftKey ? 0.25 : 1;
+      const cutoff = dx === 0 ? start.cutoff : xToFreq(freqToX(start.cutoff, W) + dx * scale, W);
+      const res = Math.max(0, Math.min(1, start.res - (dy / H) * scale));
+      setFilter(cutoff, res);
+    },
+  );
 
   /** Map a horizontal pointer position over the morph display to a morph
    *  position (0 = sine at the left, 1 = square at the right) and rewrite it
@@ -441,22 +439,10 @@ export default function SynthShape(props: Props): JSX.Element {
                   classList={{ "cursor-ew-resize touch-none": !!props.onChange }}
                   role="img"
                   aria-label={`${f().kind} response, cutoff ${hz(f().cutoff)}, resonance ${(f().res ?? 0).toFixed(2)}`}
-                  on:pointerdown={
-                    props.onChange
-                      ? (e: PointerEvent & { currentTarget: SVGSVGElement }) => {
-                          e.preventDefault();
-                          e.currentTarget.setPointerCapture(e.pointerId);
-                          dragFilter(e, e.currentTarget);
-                        }
-                      : undefined
-                  }
-                  on:pointermove={
-                    props.onChange
-                      ? (e: PointerEvent & { currentTarget: SVGSVGElement }) => {
-                          if (e.currentTarget.hasPointerCapture(e.pointerId)) dragFilter(e, e.currentTarget);
-                        }
-                      : undefined
-                  }
+                  on:pointerdown={props.onChange ? filterDrag.onPointerDown : undefined}
+                  on:pointermove={props.onChange ? filterDrag.onPointerMove : undefined}
+                  on:pointerup={props.onChange ? filterDrag.onPointerUp : undefined}
+                  on:pointercancel={props.onChange ? filterDrag.onPointerUp : undefined}
                   on:dblclick={props.onChange ? () => setFilter(1000, 0.3) : undefined}
                 >
                   {/* 0 dB reference line (dbMin -36, dbMax 18 → 0 dB at this y) */}

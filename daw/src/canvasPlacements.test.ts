@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { addLoosePhrase, transferPlacement } from "./canvasPlacements";
+import { addLoosePhrase, removePlacement, setPlacementMuted, transferPlacement } from "./canvasPlacements";
 import { createSong, normalizeProjectDocument } from "./projectDocument";
 import type { ProjectDocument } from "./types";
 
@@ -101,4 +101,24 @@ describe("canvas occurrence transactions", () => {
     result.project.patterns.find(({ id }) => id === copiedId)!.notes[0].expression!.bend!.points![0].value = 5;
     expect(project.patterns[0].notes[0].expression!.bend!.points![0].value).toBe(0);
   });
+
+  it("mutes, unmutes and removes one clip in a song without touching its phrase", () => {
+    const project = normalizeProjectDocument(base());
+    const source = { songId: 1, trackId: 7, clipId: 1 };
+    const muted = setPlacementMuted(project, source, true);
+    expect(muted.songs[0].tracks[0].clips[0].muted).toBe(true);
+    expect(setPlacementMuted(muted, source, false).songs[0].tracks[0].clips[0].muted).toBe(false);
+    const removed = removePlacement(project, source);
+    expect(removed.songs[0].tracks[0].clips).toEqual([]);
+    expect(removed.patterns.map(({ id }) => id)).toEqual(project.patterns.map(({ id }) => id));
+  });
+
+  it("leaves a locked clip as it is", () => {
+    const project = normalizeProjectDocument(base());
+    project.songs[0].tracks[0].clips[0].locked = true;
+    const source = { songId: 1, trackId: 7, clipId: 1 };
+    expect(removePlacement(project, source)).toBe(project);
+    expect(setPlacementMuted(project, source, true)).toBe(project);
+  });
 });
+

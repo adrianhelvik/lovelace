@@ -76,12 +76,12 @@ describe("createSongNavigation", () => {
     expect(h.restored).toEqual([0]);
   });
 
-  it("preserves a sound editor during same-song undo but clears scope across songs", async () => {
+  it("keeps open views during same-song undo but clears scope across songs", async () => {
     const h = harness();
-    expect(await h.navigation.historyStep(() => {}, true)).toBe(true);
+    expect(await h.navigation.historyStep(() => {})).toBe(true);
     expect(h.clear).not.toHaveBeenCalled();
     expect(h.invalidate).toHaveBeenCalledOnce();
-    expect(await h.navigation.historyStep(() => h.setActive(2), true)).toBe(true);
+    expect(await h.navigation.historyStep(() => h.setActive(2))).toBe(true);
     expect(h.clear).toHaveBeenCalledOnce();
   });
 

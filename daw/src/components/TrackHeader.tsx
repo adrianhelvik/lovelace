@@ -43,6 +43,9 @@ import { formatDb, formatMs, formatPercent, formatSemitones } from "../units";
 
 interface Props {
   track: Track;
+  /** Effects in the track's sound and on the track, as the Track panel
+   *  lists them. Without it, only the track's own effects count. */
+  effectCount?: number;
   /** Phrase-derived sound label for lanes whose shared sounds override the legacy track fallback. */
   soundLabel?: string;
   /** Opens the phrase-sound scope UI when this lane contains shared sounds. */
@@ -215,7 +218,8 @@ export default function TrackHeader(props: Props): JSX.Element {
   const volume = () => props.track.volume ?? 1.0;
   const pan = () => props.track.pan ?? 0.0;
   const transpose = () => props.track.transpose ?? 0;
-  const fxCount = () => props.track.effects?.length ?? 0;
+  const ownFxCount = () => props.track.effects?.length ?? 0;
+  const fxCount = () => props.effectCount ?? ownFxCount();
   // Count of effect-param automation curves across the track's whole FX chain.
   // Used to flag the `fx·N` chip with an automation mark so the user spots
   // automation-density without opening the rack (mirrors sprint 340's header
@@ -454,13 +458,13 @@ export default function TrackHeader(props: Props): JSX.Element {
         fxCount() > 0 ? `Effects (${fxCount()})…` : "Effects…",
         () => props.onOpenEffectRack(),
       ),
-      fxCount() > 0 && menuItem(
+      ownFxCount() > 0 && menuItem(
         multi
           ? (props.track.fx_bypass ? `Play all effects again (${n})` : `Bypass all effects (${n})`)
           : (props.track.fx_bypass ? "Play all effects again" : "Bypass all effects"),
         () => props.onToggleFxBypass(),
       ),
-      !multi && fxCount() > 0 && menuItem("Save effects as chain…", () => props.onSaveChainAsPreset()),
+      !multi && ownFxCount() > 0 && menuItem("Save effects as chain…", () => props.onSaveChainAsPreset()),
       menuSeparator,
       menuItem(
         multi ? (props.track.muted ? `Unmute ${n} tracks` : `Mute ${n} tracks`)
@@ -973,7 +977,7 @@ export default function TrackHeader(props: Props): JSX.Element {
                   ? `Effects (${fxCount()}), bypassed${fxAutomationCount() > 0 ? `. ${fxAutomationCount()} automated. Right-click to open a curve.` : ""}`
                   : `Effects (${fxCount()})${fxAutomationCount() > 0 ? `. ${fxAutomationCount()} automated. Right-click to open a curve.` : ""}`
             }
-            aria-label={`Open effects for ${props.track.name}${fxCount() ? `, ${fxCount()} active` : ""}`}
+            aria-label={`Open effects for ${props.track.name}${fxCount() ? `, ${fxCount()} effects` : ""}`}
           >
             <UiIcon name="effects" size={13} />
             <Show when={fxCount() > 0}><span class="absolute -right-0.5 -top-0.5 min-w-3 rounded-full bg-(--color-panel) px-0.5 text-center font-mono text-[10px] leading-3 text-(--color-accent-bright)">{fxCount()}</span></Show>

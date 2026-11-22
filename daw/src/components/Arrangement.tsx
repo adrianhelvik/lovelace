@@ -1,3 +1,4 @@
+import { trackEffectCount } from "../effectCount";
 import { installArrangementErase } from "../arrangementErase";
 import { For, Show, createEffect, createMemo, createSignal, onMount, onCleanup, type JSX } from "solid-js";
 import type { AutoPoint, Duck, EffectSpec, Marker, Section, Session, TempoChange, Track, AudioPeaks } from "../types";
@@ -614,6 +615,7 @@ export default function Arrangement(props: Props): JSX.Element {
                       <TrackHeader
                         onBeginEdit={props.onBeginMixEdit}
                         track={track()}
+                        effectCount={trackEffectCount(props.session, track())}
                         soundLabel={(() => {
                           const ids = [...new Set(track().clips.flatMap((clip) => {
                             const phrase = props.session.patterns?.find(({ id }) => id === clip.pattern_id);

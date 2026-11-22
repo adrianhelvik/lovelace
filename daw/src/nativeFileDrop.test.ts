@@ -58,7 +58,7 @@ describe("native file drop routing", () => {
     const placement = chrome(); placement.dataset.trackId = "5";
     content.append(placement); region.append(content);
     expect(nativeFileDropTarget({ hit: placement, clientX: 100 + 18 + 48 * 2.3, clientY: 237, project: twoSongs, activeSongId: 1,
-      arrangement: arrangement() })).toEqual({ kind: "destination", destination: { kind: "song", songId: 2, offsetBars: 2.25, y: 37 } });
+      arrangement: arrangement() })).toEqual({ kind: "destination", destination: { kind: "song", songId: 2, offsetBars: 2, y: 37 } });
     // The header has no content-space time or lane. It still targets the named song.
     expect(nativeFileDropTarget({ hit: region, clientX: 150, clientY: 180, project: twoSongs, activeSongId: 1 }))
       .toEqual({ kind: "destination", destination: { kind: "song", songId: 2, offsetBars: 0 } });

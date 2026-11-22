@@ -1,3 +1,4 @@
+import { soundUseLabel } from "../soundUse";
 import { For, Index, Show, createEffect, createMemo, createSignal, on, onCleanup, type JSX } from "solid-js";
 import { busLevelDb } from "../busRouting";
 import { menuItem, menuSeparator, openContextMenu, type MenuItem } from "../contextMenu";
@@ -266,10 +267,7 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
   const soundEffects = () => (props.sound ? readSoundExpressionEffects(props.sound.expression).effects : []);
   const sourceExpression = () => (props.sound ? readSoundExpressionEffects(props.sound.expression).sourceExpression : "");
   const shared = () => (props.sound?.usageCount ?? 0) > 0;
-  const scopeLabel = () => {
-    const n = props.sound?.usageCount;
-    return n != null ? `Shared · ${n} ${n === 1 ? "phrase" : "phrases"}` : "This track only";
-  };
+  const scopeLabel = () => soundUseLabel(props.sound?.usageCount);
 
   function soundMenu(event: MouseEvent) {
     const sound = props.sound;
@@ -307,7 +305,7 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
         {(sound) => (
           <div class="-mt-1 mb-2 flex min-w-0 items-baseline gap-2 pr-2">
             <span class="truncate text-sm font-semibold" title={sound().name}>{sound().name}</span>
-            <span class="shrink-0 text-[10px]" classList={{ "text-(--color-sound)": shared(), "text-(--color-text-muted)": !shared() }}>{scopeLabel()}</span>
+            <Show when={scopeLabel()}>{(label) => <span class="shrink-0 text-[10px]" classList={{ "text-(--color-sound)": shared(), "text-(--color-text-muted)": !shared() }} title={label().title}>{label().text}</span>}</Show>
           </div>
         )}
       </Show>}>
