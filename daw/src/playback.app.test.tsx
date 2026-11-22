@@ -273,6 +273,20 @@ describe("choosing a target", () => {
   }, 30000);
 });
 
+describe("undo while the song plays", () => {
+  it("keeps the song playing through an undo and a redo", async () => {
+    await songWithClipAndIdea();
+    await playSong();
+    const stopsBefore = calls("transport_stop").length;
+    await fireEvent.keyDown(window, { key: "z", metaKey: true });
+    await drain();
+    await fireEvent.keyDown(window, { key: "z", metaKey: true, shiftKey: true });
+    await drain();
+    expect(calls("transport_stop").length).toBe(stopsBefore);
+    expect(playButton().getAttribute("aria-label")).toBe("Stop");
+  }, 30000);
+});
+
 describe("Space on a focused idea card", () => {
   it("plays the idea once, and a second Space stops it", async () => {
     await songWithClipAndIdea();

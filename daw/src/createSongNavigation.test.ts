@@ -85,6 +85,19 @@ describe("createSongNavigation", () => {
     expect(h.clear).toHaveBeenCalledOnce();
   });
 
+  it("keeps playing through an undo or redo in the same song", async () => {
+    const h = harness();
+    expect(await h.navigation.historyStep(() => {})).toBe(true);
+    expect(h.stopTransport).not.toHaveBeenCalled();
+    expect(h.invalidate).toHaveBeenCalledOnce();
+  });
+
+  it("stops playing when an undo changes the open song", async () => {
+    const h = harness();
+    expect(await h.navigation.historyStep(() => h.setActive(2))).toBe(true);
+    expect(h.stopTransport).toHaveBeenCalledOnce();
+  });
+
   it("queues every rapid history step instead of coalescing undo requests", async () => {
     const h = harness();
     const steps: number[] = [];
