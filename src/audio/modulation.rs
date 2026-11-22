@@ -108,6 +108,7 @@ impl Processor for TimelineParamProcessor {
     fn rate(&self) -> ProcessingRate { self.inner.rate() }
     fn debug_name(&self) -> &'static str { self.inner.debug_name() }
     fn follows_envelope(&self) -> bool { self.inner.follows_envelope() }
+    fn gain_reduction_meters(&self) -> Vec<super::meter::GainReductionMeter> { self.inner.gain_reduction_meters() }
     fn clone_processor(&self) -> Option<Box<dyn Processor>> {
         let mut cloned = Self::new(self.inner.clone_processor()?);
         for (name, envelope, scale) in &self.envelopes {

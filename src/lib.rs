@@ -391,6 +391,57 @@ fn render_chunk_with_callback<F>(
 where
     F: FnMut(&[f32]) -> bool,
 {
+    render_chunk_observed(chunk, config, base_path, include_scheduled_tail, on_block, &mut |_| {})
+}
+
+/// Render the song in `source`, with imports anchored to `base_path`, and
+/// record every gain-reduction meter in its track, bus and master chains
+/// after each block. Returns the interleaved samples, as
+/// [`render_to_samples_with_base`] does, and one series per meter, with one
+/// reading per engine block (256 frames).
+pub fn render_with_gain_reduction<P: Into<PathBuf>>(
+    source: &str,
+    base_path: P,
+    config: &RenderConfig,
+) -> Result<(Vec<f32>, Vec<audio::meter::GainReductionSeries>), RenderError> {
+    let base = base_path.into();
+    let chunk = source_to_chunk(source, Some(base.clone()))?;
+    let mut output = Vec::new();
+    let mut recorder: Option<audio::meter::GainReductionRecorder> = None;
+    render_chunk_observed(
+        &chunk,
+        config,
+        Some(base),
+        true,
+        &mut |block| {
+            output.extend_from_slice(block);
+            true
+        },
+        &mut |engine| {
+            recorder
+                .get_or_insert_with(|| {
+                    let block_seconds = engine.config.block_size as f64 / engine.config.sample_rate;
+                    audio::meter::GainReductionRecorder::new(engine.gain_reduction_meters(), block_seconds)
+                })
+                .record();
+        },
+    )?;
+    Ok((output, recorder.map(|r| r.finish()).unwrap_or_default()))
+}
+
+/// [`render_chunk_with_callback`], calling `observe` with the engine after
+/// each block it processes, before the block is emitted.
+fn render_chunk_observed<F>(
+    chunk: &Chunk,
+    config: &RenderConfig,
+    base_path: Option<PathBuf>,
+    include_scheduled_tail: bool,
+    on_block: &mut F,
+    observe: &mut dyn FnMut(&AudioEngine),
+) -> Result<(), RenderError>
+where
+    F: FnMut(&[f32]) -> bool,
+{
     let block_size = 256;
     let audio_config = AudioConfig {
         sample_rate: config.sample_rate,
@@ -448,6 +499,7 @@ where
                 }
             }
             audio.process(&mut block);
+            observe(audio);
             let start = skip.min(block_size);
             skip -= start;
             let available = block_size - start;

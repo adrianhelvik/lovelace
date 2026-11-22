@@ -9,6 +9,7 @@ pub mod drum;
 pub mod ducker;
 pub mod edit;
 pub mod graph;
+pub mod meter;
 pub mod mixer;
 pub mod modulation;
 pub mod mp3;
@@ -551,6 +552,66 @@ impl AudioEngine {
             .iter()
             .map(|p| p.latency(self.config.sample_rate))
             .sum()
+    }
+
+    /// Every gain-reduction meter in the master chain, the track chains and
+    /// the bus chains, with where its processor sits. Each meter is a handle
+    /// to lock-free values the processor writes every block, so a caller
+    /// takes the list once, before the engine moves to the audio thread, and
+    /// reads the meters from any thread while it plays. See [`meter`].
+    ///
+    /// A chain counts from 0 in the order its stages are written. A chain
+    /// with a stage that reads more than one input, such as `mix`, runs as
+    /// one copied graph and reports no meters.
+    pub fn gain_reduction_meters(&self) -> Vec<meter::PlacedMeter> {
+        let mut found = Vec::new();
+        Self::place_meters(meter::ChainPlace::Master, &self.master_effects, &mut found);
+        for track in &self.tracks {
+            let Some(name) = track.name.clone() else { continue };
+            let place = meter::ChainPlace::Track(name);
+            if !track.effects.is_empty() {
+                Self::place_meters(place, &track.effects, &mut found);
+            } else if let Some(chain) = track.effect_nodes.first().and_then(|&id| self.stereo_chain_of(id)) {
+                Self::place_meters(place, chain.processors(), &mut found);
+            }
+        }
+        for (name, id) in self.graph.bus_effect_nodes() {
+            if let Some(chain) = self.stereo_chain_of(id) {
+                Self::place_meters(meter::ChainPlace::Bus(name.to_string()), chain.processors(), &mut found);
+            }
+        }
+        found
+    }
+
+    /// The meters of one processor in one chain: [`AudioEngine::gain_reduction_meters`]
+    /// narrowed to `place` and `position`. A multiband compressor gives its
+    /// whole meter first, then one per band.
+    pub fn gain_reduction_meter(&self, place: &meter::ChainPlace, position: usize) -> Vec<meter::PlacedMeter> {
+        self.gain_reduction_meters()
+            .into_iter()
+            .filter(|m| &m.place == place && m.position == position)
+            .collect()
+    }
+
+    fn stereo_chain_of(&self, id: graph::NodeId) -> Option<&stereo::StereoChain> {
+        let node = self.graph.get_node(id)?;
+        node.processor.as_any()?.downcast_ref::<stereo::StereoFxNode>().map(|fx| fx.chain())
+    }
+
+    fn place_meters(place: meter::ChainPlace, chain: &[Box<dyn graph::Processor>], found: &mut Vec<meter::PlacedMeter>) {
+        for (position, processor) in chain.iter().enumerate() {
+            let effect = processor.debug_name();
+            let banded = effect == "MultibandCompressor";
+            for (index, meter) in processor.gain_reduction_meters().into_iter().enumerate() {
+                found.push(meter::PlacedMeter {
+                    place: place.clone(),
+                    position,
+                    band: if banded && index > 0 { Some(index - 1) } else { None },
+                    effect,
+                    meter,
+                });
+            }
+        }
     }
 
     /// Run an effect chain on a left and a right buffer in place, as

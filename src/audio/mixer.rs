@@ -338,6 +338,12 @@ impl Mixer {
         self.master = params;
     }
 
+    /// Every gain-reduction meter in the mix program's track, bus and master
+    /// chains. See [`AudioEngine::gain_reduction_meters`].
+    pub fn gain_reduction_meters(&self) -> Vec<super::meter::PlacedMeter> {
+        self.engine.gain_reduction_meters()
+    }
+
     /// Peak level after the fader of each strip's last block, left and right.
     pub fn strip_peaks(&self) -> impl Iterator<Item = [f32; 2]> + '_ {
         self.strips.iter().map(|s| s.peak)

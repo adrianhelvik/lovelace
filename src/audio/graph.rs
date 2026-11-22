@@ -320,6 +320,14 @@ pub trait Processor: Send {
     fn active_count(&self) -> usize {
         0
     }
+
+    /// Handles to the gain-reduction meters the processor writes each block
+    /// (see [`super::meter`]). A compressor, a limiter and a clipper have
+    /// one. A multiband compressor has one for the whole processor first,
+    /// then one per band from the lowest. Default: none.
+    fn gain_reduction_meters(&self) -> Vec<super::meter::GainReductionMeter> {
+        Vec::new()
+    }
 }
 
 /// Level under which sound counts as silence for the end of a render and for
@@ -1279,6 +1287,12 @@ impl SignalGraph {
             }
         }
         conns
+    }
+
+    /// Each bus's name and the node that runs its stereo effect chain, for
+    /// the buses that have one, in name order.
+    pub fn bus_effect_nodes(&self) -> impl Iterator<Item = (&str, NodeId)> + '_ {
+        self.busses.iter().filter_map(|(name, bus)| bus.effect_chain_head.map(|head| (name.as_str(), head)))
     }
 
     /// Get input node IDs for a given node.
