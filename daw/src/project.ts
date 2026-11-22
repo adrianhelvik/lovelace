@@ -5,6 +5,7 @@ import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialo
 import type { EffectSpec, Note, ProjectDocument, Session } from "./types";
 import type { AudioPeaks } from "./types";
 import { fileExtension, fileFilter, type ExportFormat, type ExportOptions, type ExportReport, type LoudnessReport } from "./exportSettings";
+import type { Profile, Report } from "./mixCheck";
 
 let cachedExtension: string | null = null;
 
@@ -316,6 +317,25 @@ export async function measureLoudness(
     : { session });
 }
 
+/** Render the song as the app plays it and measure it: loudness, peaks,
+ *  tone, stereo, stems and the checks. It takes several seconds. Without a
+ *  profile the engine uses streaming. */
+export async function analyzeSession(
+  session: Session,
+  profile: string | null,
+  referencePath: string | null,
+): Promise<Report> {
+  const args: Record<string, unknown> = { session };
+  if (profile) args.profile = profile;
+  if (referencePath) args.referencePath = referencePath;
+  return await invoke<Report>("analyze_session", args);
+}
+
+/** The delivery profiles a mix check can use. */
+export async function loadAnalysisProfiles(): Promise<Profile[]> {
+  return await invoke<Profile[]>("analysis_profiles");
+}
+
 /** The file types the load dialogs for samples and audio clips offer. */
 export const AUDIO_FILE_FILTERS = [{ name: "Audio", extensions: ["wav", "mp3"] }];
 /** A wavetable is read as single-cycle frames, which an MP3 encoder's padding
@@ -332,6 +352,12 @@ async function pickOneFile(filters: { name: string; extensions: string[] }[]): P
  *  an audio clip. Returns the absolute path, or `null` if the dialog was
  *  cancelled. */
 export function pickSampleFile(): Promise<string | null> {
+  return pickOneFile(AUDIO_FILE_FILTERS);
+}
+
+/** Open the file dialog for picking a reference track for a mix check.
+ *  Returns the absolute path, or `null` if the dialog was cancelled. */
+export function pickReferenceFile(): Promise<string | null> {
   return pickOneFile(AUDIO_FILE_FILTERS);
 }
 

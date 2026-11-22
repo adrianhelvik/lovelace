@@ -194,6 +194,7 @@ import ClipFinder from "./components/ClipFinder";
 import PatternManager from "./components/PatternManager";
 import Mixer from "./components/Mixer";
 import PatchCanvas from "./components/PatchCanvas";
+import MixCheckPanel from "./components/MixCheckPanel";
 import ContextMenuHost from "./components/ContextMenuHost";
 import ChoiceDialogHost from "./components/ChoiceDialogHost";
 import BrowserSidebar from "./components/BrowserSidebar";
@@ -1447,6 +1448,12 @@ export default function App() {
   const [showPatch, setShowPatch] = createSignal(false);
   createEffect(on(showMixer, (open) => { if (open) setShowPatch(false); }, { defer: true }));
   createEffect(on(showPatch, (open) => { if (open) setShowMixer(false); }, { defer: true }));
+  // The mix check panel docks on the right. After its first opening it stays
+  // mounted while closed, so its last report is there when it opens again.
+  const [showMixCheck, setShowMixCheck] = createSignal(false);
+  const [mixCheckMounted, setMixCheckMounted] = createSignal(false);
+  createEffect(() => { if (showMixCheck()) setMixCheckMounted(true); });
+  const toggleMixCheck = () => setShowMixCheck((open) => !open);
   const [showBrowser, setShowBrowser] = createSignal(false);
   function openBrowserSidebar() {
     setShowSource(false);
@@ -7800,6 +7807,7 @@ export default function App() {
         exportMidi: () => void handleExportMidi(),
         toggleMixer: () => setShowMixer((open) => !open),
         togglePatch: () => setShowPatch((open) => !open),
+        toggleMixCheck,
         toggleSounds: toggleBrowserSidebar,
         showShortcuts: () => setShowShortcuts(true),
         openRecent: (path) => void handleOpenRecent(path),
@@ -7876,6 +7884,7 @@ export default function App() {
       { id: "browser", label: "Sounds", group: "View", shortcut: "⇧B", keywords: "browser presets samples effects", run: toggleBrowserSidebar },
       { id: "mixer", label: "Mixer", group: "View", shortcut: "⇧M", run: () => setShowMixer((open) => !open) },
       { id: "patch", label: "Patch canvas", group: "View", shortcut: "⇧P", keywords: "signal path routing cables effects buses sidechain duck", run: () => setShowPatch((open) => !open) },
+      { id: "mix-check", label: "Mix check", group: "View", keywords: "loudness lufs true peak tone stereo analyze master reference", run: toggleMixCheck },
       { id: "source", label: "Source editor", group: "View", shortcut: "⌘⇧L", keywords: "code lovelace dsl", run: toggleSourceWorkspace },
       { id: "buses", label: "Routing & buses", group: "View", keywords: "send sidechain mixing", run: () => setShowBuses(true) },
       { id: "sections", label: "Sections", group: "View", keywords: "song verse chorus", run: () => setShowSections(true) },
@@ -7952,6 +7961,8 @@ export default function App() {
         masterVolume={masterVolume()}
         swing={swing()}
         level={transport.level()}
+        mixCheckOpen={showMixCheck()}
+        onToggleMixCheck={toggleMixCheck}
         recording={recording()}
         recordArmed={armedTrackId() != null}
         recordElapsedMs={recordElapsedMs()}
@@ -9124,6 +9135,15 @@ export default function App() {
                 onApplyAndPlay={handleSourceApplyAndPlay}
                 onClose={() => setShowSource(false)}
               />
+            </Show>
+            <Show when={mixCheckMounted()}>
+              <div class="flex min-h-0" classList={{ hidden: !showMixCheck() }}>
+                <MixCheckPanel
+                  session={s()}
+                  onSelectTrack={(trackId) => handleSelectTrack(trackId, false, false)}
+                  onClose={() => setShowMixCheck(false)}
+                />
+              </div>
             </Show>
             </div>
             <Show when={showSource()}><SessionDetails

@@ -80,6 +80,10 @@ interface Props {
   swing: number;
   /** Master output peak (linear) for the L/R channels. */
   level: { l: number; r: number };
+  /** True while the mix check panel is open. */
+  mixCheckOpen?: boolean;
+  /** Open or close the mix check panel. Without it the button is left out. */
+  onToggleMixCheck?: () => void;
   /** Play↔stop toggle (Space). Stopping rewinds to the start. */
   onPlayStop: () => void;
   /** True while a microphone capture is in flight. */
@@ -707,6 +711,17 @@ export default function TransportBar(props: Props): JSX.Element {
         </Show>
         <div class="max-[680px]:hidden"><Meter l={props.level.l} r={props.level.r} width={40} /></div>
         <div class="max-[820px]:hidden"><LoudnessReadout compact playing={isPlaying()} /></div>
+        <Show when={props.onToggleMixCheck}>
+          <button
+            class="toggle max-[820px]:hidden rounded px-1.5 h-6 text-[11px] border border-(--color-border)"
+            aria-pressed={props.mixCheckOpen ?? false}
+            aria-label="Mix check"
+            title="Mix check: measure the whole song's loudness, peaks, tone and stereo"
+            onClick={() => props.onToggleMixCheck?.()}
+          >
+            Check
+          </button>
+        </Show>
         <MasterOutputPopover
           compact
           volume={props.masterVolume}
