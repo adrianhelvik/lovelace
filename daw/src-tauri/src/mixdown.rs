@@ -833,6 +833,24 @@ pub(crate) mod tests {
         assert!(max_err < scale * 1e-4, "the .lace text must mix like playback: error {max_err} of {scale}");
     }
 
+    #[test]
+    fn a_track_with_a_graph_synth_is_a_plain_input_of_the_mix() {
+        // The importer keeps `s_4` as a graph synth, because its filter
+        // follows the velocity. Its delay and reverb make it no plain input.
+        let text = "synth s_4 {\n  out = saw(@pitch) -> lpf(700 + @velocity*3200, 0.4) -> delay(0.36, 0.28, 0.24) -> reverb(0.6, 0.25, 0.18)\n}\n\
+                    pattern p_4 = {\n  C5:4 >> A#4:4\n}\n\
+                    track t_4 {\n  s_4 plays p_4\n}\n\
+                    section main {\n  t_4:1bars\n}\n\
+                    song s {\n  structure { main }\n}\n\
+                    play(s)\n";
+        let mut session = crate::lace_import::import_lace_source(text, None).expect("import");
+        // The mix program names the track's synth `s_<id>`, which is also
+        // the name of the graph synth when the id is 4.
+        session.tracks[0].id = 4;
+        let plan = super::MixPlan::of(&session).expect("plan");
+        super::compile_mixer(&plan.mix, &std::env::temp_dir(), &plan.inputs).map(|_| ()).expect("the mix program compiles");
+    }
+
     /// The frame where a fully wet delay's first echo of one short note at
     /// beat 0 starts, at `bpm`.
     fn first_echo_frame(bpm: f64, delay: serde_json::Value) -> usize {

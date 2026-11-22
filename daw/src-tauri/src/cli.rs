@@ -242,4 +242,12 @@ mod tests {
         let _ = std::fs::remove_file(&out);
         assert_eq!(serde_json::to_value(&loaded).unwrap(), serde_json::to_value(&demo).unwrap());
     }
+
+    #[test]
+    fn the_copper_sunrise_fixture_analyzes() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/fixtures/copper_sunrise.lace");
+        let (session, _) = load_session(&path.to_string_lossy(), None).expect("the fixture opens");
+        let request = crate::analysis::Request { profile: None, reference_path: None, stems: false, low_end_crossover_hz: None };
+        crate::analysis::analyze(&session, &crate::plugins::plugins_dir(), &request).expect("the fixture renders and analyzes");
+    }
 }
