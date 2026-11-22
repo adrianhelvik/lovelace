@@ -1,3 +1,4 @@
+pub mod agent_link;
 mod analysis;
 mod audio;
 mod browser_demo;
@@ -966,6 +967,7 @@ pub fn run() {
             app.manage(MidiListener::default());
             app.manage(monitor);
             app.manage(sound_search::SoundSearchState::default());
+            agent_link::start(app.handle());
             #[cfg(debug_assertions)]
             qa::watch(app.handle().clone());
             Ok(())
@@ -978,6 +980,7 @@ pub fn run() {
             demo_project_session,
             startup_request,
             qa::qa_result,
+            agent_link::agent_reply,
             save_project,
             open_project,
             project_extension,

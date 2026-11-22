@@ -16,8 +16,15 @@ struct Server {
 
 impl Server {
     fn start() -> Self {
+        Self::start_with_profile(&std::env::temp_dir().join(format!("lovelace-mcp-{}-no-app", std::process::id())))
+    }
+
+    /// A server whose default app profile is `profile`. Every server gets
+    /// one, so no test reaches an app a person runs on this computer.
+    fn start_with_profile(profile: &std::path::Path) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_lovelace-daw"))
             .arg("mcp")
+            .env("LOVELACE_PROFILE_DIR", profile)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -46,6 +53,14 @@ impl Server {
         let reply: Value = serde_json::from_str(&line).unwrap_or_else(|e| panic!("stdout held a line that is not JSON ({e}): {line}"));
         assert_eq!(reply["id"], id);
         reply
+    }
+
+    /// The second text of a tool's result: for the song open in the app,
+    /// which app, project and song it was.
+    fn about(&mut self, tool: &str, arguments: Value) -> String {
+        let reply = self.request("tools/call", json!({"name": tool, "arguments": arguments}));
+        assert_eq!(reply["result"]["isError"], false, "{tool} failed: {reply}");
+        reply["result"]["content"][1]["text"].as_str().unwrap_or_else(|| panic!("{tool} gave no second text: {reply}")).to_string()
     }
 
     /// The text of a tool's result, and whether it is an error.
@@ -100,7 +115,7 @@ fn the_tool_list_describes_every_tool_with_an_object_schema() {
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     assert_eq!(
         names,
-        ["song_summary", "get_song", "get_song_text", "edit_song", "write_song_text", "analyze_song", "render_song", "list_effects", "list_profiles"]
+        ["song_summary", "get_song", "get_song_text", "edit_song", "write_song_text", "analyze_song", "render_song", "list_effects", "list_profiles", "open_song_state"]
     );
     for tool in tools {
         assert!(tool["description"].as_str().unwrap().len() > 40, "{tool}");
@@ -254,4 +269,170 @@ fn stdout_holds_only_protocol_messages_when_song_text_prints() {
     // any line that is not a reply.
     let _ = server.call("write_song_text", json!({"text": text, "save_to": path(&dir, "p.lace")}));
     assert_eq!(server.request("ping", json!({}))["result"], json!({}));
+}
+
+// The song open in the app. The test plays the app: it listens on the agent
+// link's socket with a fake page that holds a song.
+
+use lovelace_daw_lib::agent_link;
+use std::sync::{Arc, Mutex};
+
+/// A page that holds `song` as the app's page does. Each change it takes
+/// counts up `revision`, and an apply must carry the revision its read gave.
+struct FakeWindow {
+    song: Mutex<Value>,
+    revision: Mutex<u64>,
+    /// How many reads are followed by an edit of the person's.
+    edits_after_read: Mutex<u32>,
+    applies: Mutex<Vec<Value>>,
+}
+
+impl agent_link::Page for FakeWindow {
+    fn ask(&self, request: Value) -> Result<Value, String> {
+        let mut revision = self.revision.lock().unwrap();
+        match request["call"].as_str().unwrap() {
+            "read" => {
+                let answer = json!({"ok": {"song": *self.song.lock().unwrap(), "base": revision.to_string(), "song_name": "Night", "project_path": "/songs/night.lvld", "unsaved": true}});
+                let mut edits = self.edits_after_read.lock().unwrap();
+                if *edits > 0 {
+                    *edits -= 1;
+                    *revision += 1;
+                }
+                Ok(answer)
+            }
+            "state" => Ok(json!({"ok": {"project_path": "/songs/night.lvld", "unsaved": true, "song_name": "Night", "playing": false, "playhead_bars": 4.0}})),
+            "apply" => {
+                if request["base"] != revision.to_string() {
+                    return Ok(json!({"error": "The song changed in the window since it was read. Read it again.", "stale": true}));
+                }
+                *revision += 1;
+                *self.song.lock().unwrap() = request["song"].clone();
+                self.applies.lock().unwrap().push(request.clone());
+                Ok(json!({"ok": {"notice": format!("Agent: {} changes", request["changes"])}}))
+            }
+            other => panic!("the link passed on the call {other}"),
+        }
+    }
+}
+
+/// The demo song as the page holds it, with a field the backend does not
+/// know.
+fn window_song() -> Value {
+    let mut song = Server::start().ok_json("get_song", json!({"song": "demo", "notes": true}));
+    song["page_only"] = json!({"kept": true});
+    song
+}
+
+/// An app with a fake page, listening in a new profile folder.
+fn open_app(tag: &str, edits_after_read: u32) -> (Arc<FakeWindow>, PathBuf) {
+    // A short folder, since a socket path holds about 100 bytes at most.
+    let profile = PathBuf::from(format!("/tmp/lovelace-app-{}-{tag}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&profile);
+    let window = Arc::new(FakeWindow { song: Mutex::new(window_song()), revision: Mutex::new(1), edits_after_read: Mutex::new(edits_after_read), applies: Mutex::new(Vec::new()) });
+    agent_link::listen(&agent_link::socket_in(&profile), window.clone()).unwrap();
+    (window, profile)
+}
+
+#[test]
+fn the_read_tools_read_the_song_open_in_the_app() {
+    let (_window, profile) = open_app("read", 0);
+    let mut server = Server::start_with_profile(&profile);
+    let summary = server.ok_json("song_summary", json!({"song": "open"}));
+    assert!(summary["tracks"].as_array().unwrap().iter().any(|t| t["name"] == "Bass"), "{summary}");
+    let song = server.ok_json("get_song", json!({"song": "open"}));
+    assert_eq!(song["page_only"], json!({"kept": true}), "get_song shows the song as the page holds it");
+    let about = server.about("get_song_text", json!({"song": "open"}));
+    assert!(about.contains("`Night`") && about.contains("/songs/night.lvld") && about.contains("unsaved edits"), "{about}");
+    assert!(about.contains(&profile.display().to_string()), "{about}");
+}
+
+#[test]
+fn a_change_to_the_open_song_reaches_the_window_and_keeps_what_the_backend_does_not_know() {
+    let (window, profile) = open_app("edit", 0);
+    let mut server = Server::start_with_profile(&profile);
+    let result = server.ok_json("edit_song", json!({"song": "open", "changes": [
+        {"op": "test", "path": "/tracks/1/name", "value": "Bass"},
+        {"op": "replace", "path": "/tracks/1/volume", "value": 0.5},
+    ]}));
+    assert_eq!(result["applied"], "in the window");
+    assert_eq!(result["notice"], "Agent: 2 changes");
+    let applies = window.applies.lock().unwrap();
+    assert_eq!(applies.len(), 1);
+    assert_eq!(applies[0]["changes"], 2);
+    let song = window.song.lock().unwrap();
+    assert_eq!(song["tracks"][1]["volume"], 0.5);
+    assert_eq!(song["page_only"], json!({"kept": true}));
+}
+
+#[test]
+fn a_bad_change_to_the_open_song_never_reaches_the_window() {
+    let (window, profile) = open_app("bad", 0);
+    let mut server = Server::start_with_profile(&profile);
+    let error = server.error("edit_song", json!({"song": "open", "changes": [
+        {"op": "replace", "path": "/tracks/1/volume", "value": 0.5},
+        {"op": "replace", "path": "/tracks/1/volume", "value": "loud"},
+    ]}));
+    assert!(error.starts_with("Change 2 (replace /tracks/1/volume) makes the song unreadable"), "{error}");
+    assert!(error.ends_with("Nothing changed in the window."), "{error}");
+    let error = server.error("edit_song", json!({"song": "open", "changes": [{"op": "replace", "path": "/tracks/1/instrument", "value": "nosuchsynth(@pitch)"}]}));
+    assert!(error.starts_with("The changed song does not compile"), "{error}");
+    assert!(window.applies.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_change_made_while_the_person_edits_is_checked_again_on_their_newest_song() {
+    let (window, profile) = open_app("busy", 1);
+    let mut server = Server::start_with_profile(&profile);
+    server.ok_json("edit_song", json!({"song": "open", "changes": [{"op": "replace", "path": "/bpm", "value": 100}]}));
+    assert_eq!(window.applies.lock().unwrap().len(), 1);
+    assert_eq!(window.song.lock().unwrap()["bpm"], 100.0);
+}
+
+#[test]
+fn a_song_that_keeps_changing_in_the_window_is_left_alone_with_a_sentence() {
+    let (window, profile) = open_app("restless", 99);
+    let mut server = Server::start_with_profile(&profile);
+    let error = server.error("edit_song", json!({"song": "open", "changes": [{"op": "replace", "path": "/bpm", "value": 100}]}));
+    assert!(error.starts_with("The song changed in the window"), "{error}");
+    assert!(window.applies.lock().unwrap().is_empty());
+}
+
+#[test]
+fn the_open_song_saves_to_a_file_when_the_call_gives_save_to() {
+    let (window, profile) = open_app("save", 0);
+    let dir = folder("open-save");
+    let out = path(&dir, "night.json");
+    let mut server = Server::start_with_profile(&profile);
+    server.ok_json("edit_song", json!({"song": "open", "save_to": out, "changes": [{"op": "replace", "path": "/bpm", "value": 90}]}));
+    assert!(window.applies.lock().unwrap().is_empty(), "a save leaves the window alone");
+    assert_eq!(server.ok_json("song_summary", json!({"song": out}))["tempo_bpm"], 90.0);
+}
+
+#[test]
+fn without_a_running_app_a_call_for_the_open_song_says_what_to_do() {
+    let profile = PathBuf::from(format!("/tmp/lovelace-app-{}-none", std::process::id()));
+    let mut server = Server::start_with_profile(&profile);
+    let error = server.error("song_summary", json!({"song": "open"}));
+    assert!(error.starts_with("The Lovelace app is not running"), "{error}");
+    assert!(server.error("edit_song", json!({"song": "demo", "changes": [{"op": "replace", "path": "/bpm", "value": 90}]})).contains("save_to"));
+}
+
+#[test]
+fn app_profile_picks_another_copy_of_the_app() {
+    let (_default, default_profile) = open_app("default", 0);
+    let (other, other_profile) = open_app("other", 0);
+    let mut server = Server::start_with_profile(&default_profile);
+    server.ok_json("edit_song", json!({"song": "open", "app_profile": other_profile, "changes": [{"op": "replace", "path": "/bpm", "value": 80}]}));
+    assert_eq!(other.song.lock().unwrap()["bpm"], 80.0);
+    let about = server.about("song_summary", json!({"song": "open"}));
+    assert!(about.contains(&default_profile.display().to_string()), "{about}");
+}
+
+#[test]
+fn open_song_state_says_what_the_person_is_looking_at() {
+    let (_window, profile) = open_app("state", 0);
+    let mut server = Server::start_with_profile(&profile);
+    let state = server.ok_json("open_song_state", json!({}));
+    assert_eq!(state["playhead_bars"], 4.0);
+    assert_eq!(state["playing"], false);
 }

@@ -2,10 +2,13 @@
 
 use serde_json::{json, Map, Value};
 
+use super::open::{self, OPEN};
 use super::{digest, patch, song};
+use crate::cli::LoadedSong;
 use crate::session::Session;
 
-const SONG: &str = "The song: a path to a .lvld project, a .lace song text or a .json song, or the word demo for the demo song. Relative paths start from the server's working folder, so absolute paths are safer.";
+const SONG: &str = "The song: a path to a .lvld project, a .lace song text or a .json song, the word demo for the demo song, or the word open for the song open in the Lovelace app's window, with its unsaved edits. Relative paths start from the server's working folder, so absolute paths are safer.";
+const APP_PROFILE: &str = "With song: open, the profile folder of the app to reach, for a copy started with LOVELACE_PROFILE_DIR. Without it, the default profile.";
 const PROJECT_SONG: &str = "For a .lvld project with several songs: the song's name, or its number from 1. Without it, the first song.";
 const SAVE_TO: &str = "Where to save. The extension picks the form: .lvld is a project a person can open in the app, .json is a song for the other tools, .lace is song text.";
 const OVERWRITE: &str = "Replace the file at save_to if it exists. Default false, so nothing is overwritten by accident.";
@@ -14,6 +17,7 @@ fn song_args() -> Value {
     json!({
         "song": {"type": "string", "description": SONG},
         "project_song": {"type": ["string", "integer"], "description": PROJECT_SONG},
+        "app_profile": {"type": "string", "description": APP_PROFILE},
     })
 }
 
@@ -30,7 +34,7 @@ fn with(mut base: Value, extra: Value) -> Value {
 }
 
 const NAMES: &[&str] = &[
-    "song_summary", "get_song", "get_song_text", "edit_song", "write_song_text", "analyze_song", "render_song", "list_effects", "list_profiles",
+    "song_summary", "get_song", "get_song_text", "edit_song", "write_song_text", "analyze_song", "render_song", "list_effects", "list_profiles", "open_song_state",
 ];
 
 pub fn exists(name: &str) -> bool {
@@ -66,7 +70,7 @@ pub fn definitions() -> Vec<Value> {
         json!({
             "name": "edit_song",
             "title": "Change a song",
-            "description": "Applies a list of changes to a song and saves the result to save_to. The changes are JSON Patch operations (RFC 6902) against the song JSON of get_song, for example {\"op\": \"replace\", \"path\": \"/tracks/1/volume\", \"value\": 0.5}. Track volume is a linear gain: multiply by 10^(dB/20) to change it by dB. Paths come from song_summary. All changes apply, or none do. The changed song must still load and compile, or nothing is saved and the error says why. A changed bus, send or duck that came from .lace text is marked changed so the change is heard. The result lists warnings for effect settings outside the range of the app's controls. The input file is never overwritten unless save_to is that file and overwrite is true.",
+            "description": "Applies a list of changes to a song. With song: open and no save_to, the changes apply in the app's window as one step the person can undo, and they see a notice. Otherwise the result is saved to save_to. The changes are JSON Patch operations (RFC 6902) against the song JSON of get_song, for example {\"op\": \"replace\", \"path\": \"/tracks/1/volume\", \"value\": 0.5}. Track volume is a linear gain: multiply by 10^(dB/20) to change it by dB. Paths come from song_summary. All changes apply, or none do. The changed song must still load and compile, or nothing is saved and the error says why. A changed bus, send or duck that came from .lace text is marked changed so the change is heard. The result lists warnings for effect settings outside the range of the app's controls. The input file is never overwritten unless save_to is that file and overwrite is true.",
             "inputSchema": schema(with(song_args(), json!({
                 "changes": {"type": "array", "minItems": 1, "items": {"type": "object", "properties": {
                     "op": {"enum": ["add", "remove", "replace", "move", "copy", "test"]},
@@ -74,9 +78,9 @@ pub fn definitions() -> Vec<Value> {
                     "from": {"type": "string"},
                     "value": {},
                 }, "required": ["op", "path"]}, "description": "JSON Patch operations, applied in order."},
-                "save_to": {"type": "string", "description": SAVE_TO},
+                "save_to": {"type": "string", "description": "Where to save. The extension picks the form: .lvld is a project a person can open in the app, .json is a song for the other tools, .lace is song text. Leave it out with song: open to change the song in the window."},
                 "overwrite": {"type": "boolean", "description": OVERWRITE},
-            })), &["song", "changes", "save_to"]),
+            })), &["song", "changes"]),
             "annotations": {"readOnlyHint": false, "destructiveHint": false},
         }),
         json!({
@@ -126,6 +130,13 @@ pub fn definitions() -> Vec<Value> {
             "title": "List the analysis profiles",
             "description": "Returns the profiles analyze_song can judge a mix against, and what each is for: streaming, club, or a mix that leaves headroom for mastering.",
             "inputSchema": schema(json!({}), &[]),
+            "annotations": {"readOnlyHint": true},
+        }),
+        json!({
+            "name": "open_song_state",
+            "title": "What the person is looking at",
+            "description": "Returns what the person sees in the Lovelace app's window, so you can act on \"this track\" or \"from here\": the project path and whether it has unsaved edits, the song, the selected tracks and the track or bus in the Track panel with their JSON paths, the playhead in bars, whether the song plays, and the loop. Bars count from 0 at the song start, as start_bars does in the song JSON. The shown fields are the text the window shows, with bars from 1.",
+            "inputSchema": schema(json!({"app_profile": {"type": "string", "description": APP_PROFILE}}), &[]),
             "annotations": {"readOnlyHint": true},
         }),
     ]
@@ -185,32 +196,79 @@ fn compact(value: &Value) -> String {
     serde_json::to_string(value).expect("a value serialises")
 }
 
-pub fn call(name: &str, arguments: &Value) -> Result<String, String> {
+/// What a tool returns: its text, and for the song open in the app, a
+/// sentence about which app, project and song it was.
+#[derive(Debug)]
+pub struct Output {
+    pub text: String,
+    pub about: Option<String>,
+}
+
+impl From<String> for Output {
+    fn from(text: String) -> Self {
+        Self { text, about: None }
+    }
+}
+
+pub fn call(name: &str, arguments: &Value) -> Result<Output, String> {
     let args = Args::of(name, arguments)?;
     match name {
         "song_summary" => {
-            let loaded = song::load(args.text("song")?, args.project_song()?.as_deref())?;
-            Ok(compact(&digest::summary(&loaded.session, &loaded.title)))
+            let (loaded, open) = load(&args)?;
+            Ok(about(compact(&digest::summary(&loaded.session, &loaded.title)), &open))
         }
         "get_song" => get_song(&args),
         "get_song_text" => {
-            let loaded = song::load(args.text("song")?, args.project_song()?.as_deref())?;
-            song::playable(&loaded.session).to_lace().map_err(|e| format!("The song could not be written as .lace text: {e}"))
+            let (loaded, open) = load(&args)?;
+            let text = song::playable(&loaded.session).to_lace().map_err(|e| format!("The song could not be written as .lace text: {e}"))?;
+            Ok(about(text, &open))
         }
         "edit_song" => edit_song(&args),
-        "write_song_text" => write_song_text(&args),
+        "write_song_text" => write_song_text(&args).map(Output::from),
         "analyze_song" => analyze_song(&args),
         "render_song" => render_song(&args),
-        "list_effects" => Ok(compact(&digest::effect_list(args.maybe_text("kind")?)?)),
-        "list_profiles" => Ok(compact(&digest::profiles())),
+        "list_effects" => Ok(compact(&digest::effect_list(args.maybe_text("kind")?)?).into()),
+        "list_profiles" => Ok(compact(&digest::profiles()).into()),
+        "open_song_state" => {
+            let (state, sentence) = open::state(args.maybe_text("app_profile")?)?;
+            Ok(Output { text: compact(&state), about: Some(sentence) })
+        }
         _ => unreachable!("exists() is checked first"),
     }
 }
 
-fn get_song(args: &Args) -> Result<String, String> {
-    let loaded = song::load(args.text("song")?, args.project_song()?.as_deref())?;
+fn about(text: String, open: &Option<open::OpenSong>) -> Output {
+    Output { text, about: open.as_ref().map(|o| o.about.clone()) }
+}
+
+/// The song a call points at. For `open`, also the song as the window holds
+/// it.
+fn load(args: &Args) -> Result<(LoadedSong, Option<open::OpenSong>), String> {
+    let song = args.text("song")?;
+    let profile = args.maybe_text("app_profile")?;
+    if song != OPEN {
+        if profile.is_some() {
+            return Err("`app_profile` picks the app for song: open. A song file needs no app.".into());
+        }
+        return Ok((song::load(song, args.project_song()?.as_deref())?, None));
+    }
+    if args.project_song()?.is_some() {
+        return Err("With song: open, the tools use the song showing in the window. `project_song` does not apply. Ask the person to open the other song, or give the project file.".into());
+    }
+    let open = open::read(profile)?;
+    let loaded = LoadedSong { session: open.session.clone(), title: open.name.clone(), project: None };
+    Ok((loaded, Some(open)))
+}
+
+fn get_song(args: &Args) -> Result<Output, String> {
+    let (loaded, open) = load(args)?;
     let notes = args.flag("notes", false)?;
-    let mut value = serde_json::to_value(&loaded.session).map_err(|e| e.to_string())?;
+    // The window's song as the page sent it, so the paths match what
+    // edit_song patches.
+    let mut value = match &open {
+        Some(o) => o.raw.clone(),
+        None => serde_json::to_value(&loaded.session).map_err(|e| e.to_string())?,
+    };
     let wanted: Option<Vec<u64>> = match args.0.get("tracks") {
         None | Some(Value::Null) => None,
         Some(Value::Array(ids)) => Some(ids.iter().map(|v| v.as_u64().ok_or("`tracks` must be a list of track ids.")).collect::<Result<_, _>>()?),
@@ -232,50 +290,124 @@ fn get_song(args: &Args) -> Result<String, String> {
     if left_out > 0 {
         value["notes_left_out"] = json!(format!("{left_out} notes. Pass notes: true to get them."));
     }
-    Ok(compact(&value))
+    Ok(about(compact(&value), &open))
 }
 
-fn edit_song(args: &Args) -> Result<String, String> {
-    let save_to = args.text("save_to")?;
-    song::Format::of(save_to)?;
-    song::writable(save_to, args.flag("overwrite", false)?)?;
+fn edit_song(args: &Args) -> Result<Output, String> {
+    let song = args.text("song")?;
+    let save_to = args.maybe_text("save_to")?.filter(|s| !s.is_empty());
+    match save_to {
+        Some(path) => {
+            song::Format::of(path)?;
+            song::writable(path, args.flag("overwrite", false)?)?;
+        }
+        None if song == OPEN => {}
+        None => return Err("edit_song needs `save_to`, the file to save the changed song to. Only song: open without save_to changes the song in the app's window.".into()),
+    }
     let changes = match args.0.get("changes") {
         Some(Value::Array(c)) if !c.is_empty() => c,
         _ => return Err("`changes` must be a list of JSON Patch operations, such as [{\"op\": \"replace\", \"path\": \"/tracks/0/volume\", \"value\": 0.5}].".into()),
     };
-    let loaded = song::load(args.text("song")?, args.project_song()?.as_deref())?;
-    let before = serde_json::to_value(&loaded.session).map_err(|e| e.to_string())?;
-    let after = patch::apply(&before, changes).map_err(|e| format!("{e} Nothing was saved."))?;
-    let mut edited: Session = match serde_json::from_value(after) {
+    let Some(save_to) = save_to else { return edit_open(args, changes) };
+    let (loaded, open) = load(args)?;
+    let before = match &open {
+        Some(o) => o.raw.clone(),
+        None => serde_json::to_value(&loaded.session).map_err(|e| e.to_string())?,
+    };
+    let edited = changed_song(&before, &loaded.session, changes, "Nothing was saved.")?;
+    let format = song::save(&edited.session, loaded.project.as_ref(), save_to, None)?;
+    let mut out = json!({"saved": save_to, "as": format.describe(), "changes": changes.len()});
+    edited.describe(&mut out);
+    Ok(about(compact(&out), &open))
+}
+
+/// How often edit_song reads the open song again when the person changed
+/// it while the changes were checked.
+const OPEN_EDIT_ATTEMPTS: usize = 3;
+
+/// Applies `changes` to the song open in the window, as one undo step.
+fn edit_open(args: &Args, changes: &[Value]) -> Result<Output, String> {
+    if args.project_song()?.is_some() {
+        return Err("With song: open, the tools use the song showing in the window. `project_song` does not apply. Ask the person to open the other song, or give the project file.".into());
+    }
+    let profile = args.maybe_text("app_profile")?;
+    let mut attempt = 0;
+    loop {
+        attempt += 1;
+        let current = open::read(profile)?;
+        let edited = changed_song(&current.raw, &current.session, changes, "Nothing changed in the window.")?;
+        match open::apply(profile, &current.base, &edited.value, changes.len()) {
+            Ok(shown) => {
+                let mut out = json!({
+                    "applied": "in the window",
+                    "changes": changes.len(),
+                    "undo": "The person can undo it as one step, with Undo in the notice or the app's Undo.",
+                });
+                if let Some(notice) = shown.get("notice") {
+                    out["notice"] = notice.clone();
+                }
+                edited.describe(&mut out);
+                return Ok(Output { text: compact(&out), about: Some(current.about) });
+            }
+            Err(open::Refused::Stale(_)) if attempt < OPEN_EDIT_ATTEMPTS => continue,
+            Err(open::Refused::Stale(sentence) | open::Refused::Other(sentence)) => return Err(sentence),
+        }
+    }
+}
+
+/// A song after a list of changes, checked.
+struct Edited {
+    /// The song JSON after the changes, with changed routing marked.
+    value: Value,
+    session: Session,
+    notes: Vec<String>,
+    warnings: Vec<String>,
+}
+
+impl Edited {
+    fn describe(&self, out: &mut Value) {
+        if !self.notes.is_empty() {
+            out["notes"] = json!(self.notes);
+        }
+        if !self.warnings.is_empty() {
+            out["warnings"] = json!(self.warnings);
+        }
+    }
+}
+
+/// Applies `changes` to `before`, the JSON of `old`, and checks that the
+/// result reads as a song and compiles the way the app plays it. All
+/// changes apply, or the error says which one broke the song. `nothing`
+/// ends each error, and says what did not happen.
+fn changed_song(before: &Value, old: &Session, changes: &[Value], nothing: &str) -> Result<Edited, String> {
+    let mut after = patch::apply(before, changes).map_err(|e| format!("{e} {nothing}"))?;
+    let mut edited: Session = match serde_json::from_value(after.clone()) {
         Ok(s) => s,
         Err(whole) => {
             // Find the first change after which the song no longer reads.
             let first = (1..=changes.len())
-                .find(|&n| patch::apply_prefix(&before, changes, n).ok().is_some_and(|v| serde_json::from_value::<Session>(v).is_err()))
+                .find(|&n| patch::apply_prefix(before, changes, n).ok().is_some_and(|v| serde_json::from_value::<Session>(v).is_err()))
                 .unwrap_or(changes.len());
-            let e = patch::apply_prefix(&before, changes, first).ok().and_then(|v| serde_json::from_value::<Session>(v).err()).unwrap_or(whole);
+            let e = patch::apply_prefix(before, changes, first).ok().and_then(|v| serde_json::from_value::<Session>(v).err()).unwrap_or(whole);
             let op = &changes[first - 1];
             return Err(format!(
-                "Change {first} ({} {}) makes the song unreadable: {}. get_song shows the field names and their kinds. Nothing was saved.",
+                "Change {first} ({} {}) makes the song unreadable: {}. get_song shows the field names and their kinds. {nothing}",
                 op["op"].as_str().unwrap_or("?"),
                 op["path"].as_str().unwrap_or("?"),
                 strip_position(&e.to_string())
             ));
         }
     };
-    let notes = song::mark_changed_routing(&loaded.session, &mut edited);
-    song::check(&edited).map_err(|e| format!("The changed song does not compile: {e}. Nothing was saved."))?;
-    let old_warnings = song::effect_warnings(&loaded.session);
-    let warnings: Vec<String> = song::effect_warnings(&edited).into_iter().filter(|w| !old_warnings.contains(w)).collect();
-    let format = song::save(&edited, loaded.project.as_ref(), save_to, None)?;
-    let mut out = json!({"saved": save_to, "as": format.describe(), "changes": changes.len()});
-    if !notes.is_empty() {
-        out["notes"] = json!(notes);
+    let marks = song::mark_changed_routing(old, &mut edited);
+    for mark in &marks {
+        if let Some(object) = after.pointer_mut(&mark.pointer).and_then(Value::as_object_mut) {
+            object.insert("modified".into(), json!(true));
+        }
     }
-    if !warnings.is_empty() {
-        out["warnings"] = json!(warnings);
-    }
-    Ok(compact(&out))
+    song::check(&edited).map_err(|e| format!("The changed song does not compile: {e}. {nothing}"))?;
+    let old_warnings = song::effect_warnings(old);
+    let warnings = song::effect_warnings(&edited).into_iter().filter(|w| !old_warnings.contains(w)).collect();
+    Ok(Edited { value: after, session: edited, notes: marks.into_iter().map(|m| m.note).collect(), warnings })
 }
 
 /// A serde error without "at line 1 column 3456", which points into JSON
@@ -308,8 +440,7 @@ fn write_song_text(args: &Args) -> Result<String, String> {
     Ok(compact(&json!({"saved": save_to, "as": format.describe(), "tracks": tracks, "length_bars": bars, "length_s": seconds})))
 }
 
-fn analyze_song(args: &Args) -> Result<String, String> {
-    let loaded = song::load(args.text("song")?, args.project_song()?.as_deref())?;
+fn analyze_song(args: &Args) -> Result<Output, String> {
     let reference = args.maybe_text("reference")?;
     if let Some(r) = reference {
         if !std::path::Path::new(r).exists() {
@@ -322,12 +453,13 @@ fn analyze_song(args: &Args) -> Result<String, String> {
         stems: args.flag("tracks", true)?,
         low_end_crossover_hz: None,
     };
+    let (loaded, open) = load(args)?;
     let report = crate::analysis::analyze(&song::playable(&loaded.session), &crate::plugins::plugins_dir(), &request)?;
     let value = serde_json::to_value(&report).map_err(|e| e.to_string())?;
-    Ok(compact(&if args.flag("full", false)? { value } else { digest::analysis(&value) }))
+    Ok(about(compact(&if args.flag("full", false)? { value } else { digest::analysis(&value) }), &open))
 }
 
-fn render_song(args: &Args) -> Result<String, String> {
+fn render_song(args: &Args) -> Result<Output, String> {
     use crate::export::{ExportFormat, ExportOptions, Normalize};
     let save_to = args.text("save_to")?;
     let lower = save_to.to_lowercase();
@@ -344,17 +476,17 @@ fn render_song(args: &Args) -> Result<String, String> {
         None | Some(Value::Null) => None,
         Some(v) => Some(Normalize { target_lufs: v.as_f64().ok_or("`normalize_lufs` must be a number, such as -14.")?, ceiling_dbtp: crate::export::DEFAULT_CEILING_DBTP }),
     };
-    let loaded = song::load(args.text("song")?, args.project_song()?.as_deref())?;
+    let (loaded, open) = load(args)?;
     let samples = crate::mixdown::render_mix(&song::playable(&loaded.session), &crate::plugins::plugins_dir(), None)?;
     let report = crate::export::write_audio(std::path::Path::new(save_to), &samples, crate::audio::SAMPLE_RATE, crate::audio::CHANNELS, &ExportOptions { format, normalize })?;
-    Ok(compact(&json!({
+    Ok(about(compact(&json!({
         "saved": report.path,
         "format": report.format,
         "duration_s": (report.duration_seconds * 10.0).round() / 10.0,
         "integrated_lufs": report.integrated_lufs,
         "true_peak_dbtp": report.true_peak_dbtp,
         "gain_db": report.gain_db,
-    })))
+    })), &open))
 }
 
 #[cfg(test)]
@@ -398,6 +530,17 @@ mod tests {
         assert_eq!(project.songs[0].bpm, 124.0);
         assert_eq!(project.songs[1].bpm, 90.0);
         assert_eq!(project.songs[1].name, "Second");
+    }
+
+    #[test]
+    fn a_changed_bus_from_lace_text_is_marked_in_the_song_json_the_window_receives() {
+        let mut old = crate::project::default_session();
+        old.buses.push(crate::session::Bus { id: 7, name: "verb".into(), source: Some("bus verb { inputs: [] }".into()), ..Default::default() });
+        let before = serde_json::to_value(&old).unwrap();
+        let changes = [json!({"op": "add", "path": "/buses/0/effects/-", "value": {"kind": "gain", "params": [-3]}})];
+        let edited = changed_song(&before, &old, &changes, "Nothing changed.").unwrap();
+        assert_eq!(edited.value["buses"][0]["modified"], true);
+        assert_eq!(edited.notes.len(), 1);
     }
 
     #[test]

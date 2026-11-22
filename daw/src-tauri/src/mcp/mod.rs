@@ -1,6 +1,8 @@
 //! `lovelace-daw mcp`: an MCP server (Model Context Protocol) over stdin and
 //! stdout. It lets an AI agent read a song, change it, measure the mix and
-//! render it, all without the app's window. `docs/mcp.md` describes the tools.
+//! render it. A song is a file, or the song open in the app's window, which
+//! the server reaches over the agent link (`crate::agent_link`).
+//! `docs/mcp.md` describes the tools.
 //!
 //! The protocol layer is written by hand over `serde_json`. The server needs
 //! five methods and one transport, and the official SDK would add an async
@@ -28,6 +30,7 @@
 //! descriptor 1 at stderr before it compiles anything.
 
 mod digest;
+mod open;
 mod patch;
 mod song;
 mod tools;
@@ -47,7 +50,7 @@ const META_SERVER_INFO: &str = "io.modelcontextprotocol/serverInfo";
 /// new build.
 const TOOL_LIST_TTL_MS: u64 = 24 * 60 * 60 * 1000;
 
-const INSTRUCTIONS: &str = "Lovelace is a DAW with its own song language. These tools read, change, measure and render songs without the app's window. A song is a path to a .lvld project, a .lace song text or a .json song, or the word demo. The loop: song_summary to get your bearings, analyze_song to measure the mix, edit_song or write_song_text to change it, analyze_song again to check the change, render_song to listen. Changes are saved to the path you give, and a person can open a saved .lvld in the app.";
+const INSTRUCTIONS: &str = "Lovelace is a DAW with its own song language. These tools read, change, measure and render songs. A song is a path to a .lvld project, a .lace song text or a .json song, the word demo, or the word open for the song the person has open in the app's window. edit_song with song: open and no save_to changes the song in the window, as one step the person can undo. open_song_state says what the person is looking at. The loop: song_summary to get your bearings, analyze_song to measure the mix, edit_song or write_song_text to change it, analyze_song again to check the change, render_song to listen. Changes are saved to the path you give, and a person can open a saved .lvld in the app.";
 
 /// Runs the server on stdin and stdout until stdin closes. Returns the exit code.
 pub fn serve() -> i32 {
@@ -222,7 +225,13 @@ fn handle(method: &str, params: &Value) -> Result<Value, Fault> {
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tools::call(name, &arguments)))
                 .unwrap_or_else(|_| Err("The tool stopped on an internal error. The log on stderr has the details. Try again with a simpler change, or report it.".into()));
             match outcome {
-                Ok(text) => json!({"content": [{"type": "text", "text": text}], "isError": false}),
+                Ok(tools::Output { text, about }) => {
+                    let mut content = vec![json!({"type": "text", "text": text})];
+                    if let Some(about) = about {
+                        content.push(json!({"type": "text", "text": about}));
+                    }
+                    json!({"content": content, "isError": false})
+                }
                 Err(message) => json!({"content": [{"type": "text", "text": message}], "isError": true}),
             }
         }

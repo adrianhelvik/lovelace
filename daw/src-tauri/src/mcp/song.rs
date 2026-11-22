@@ -12,7 +12,7 @@ use crate::session::Session;
 pub fn load(song: &str, project_song: Option<&str>) -> Result<LoadedSong, String> {
     let known = song == "demo" || [".lvld", ".lace", ".json"].iter().any(|ext| song.ends_with(ext));
     if !known {
-        return Err(format!("`{song}` is not a song. Give a path that ends in .lvld, .lace or .json, or the word demo."));
+        return Err(format!("`{song}` is not a song. Give a path that ends in .lvld, .lace or .json, the word demo, or the word open for the song open in the app."));
     }
     if song != "demo" && !Path::new(song).exists() {
         return Err(format!("There is no file {song}. Relative paths start from {}. An absolute path is safer.", cwd()));
@@ -122,10 +122,18 @@ pub fn save(session: &Session, origin: Option<&(crate::project_document::Project
     Ok(format)
 }
 
+/// One bus, send, duck or graph synth that [`mark_changed_routing`] marked.
+pub struct Mark {
+    /// The JSON Pointer of the marked object in the song JSON.
+    pub pointer: String,
+    /// A sentence for the agent.
+    pub note: String,
+}
+
 /// A bus, send, duck or graph synth that came from `.lace` text plays from
 /// that text until it is marked as changed. When an edit changes one, it is
-/// marked, as the app does, so the edit is heard. Returns a line per mark.
-pub fn mark_changed_routing(before: &Session, after: &mut Session) -> Vec<String> {
+/// marked, as the app does, so the edit is heard. Returns one mark each.
+pub fn mark_changed_routing(before: &Session, after: &mut Session) -> Vec<Mark> {
     fn differs<T: serde::Serialize>(a: &T, b: &T) -> bool {
         let strip = |v: &T| {
             let mut v = serde_json::to_value(v).unwrap_or(Value::Null);
@@ -137,36 +145,39 @@ pub fn mark_changed_routing(before: &Session, after: &mut Session) -> Vec<String
         };
         strip(a) != strip(b)
     }
-    let mut notes = Vec::new();
-    let note = |what: String| format!("{what} changed, so it now plays from its settings instead of its original .lace text.");
-    for bus in after.buses.iter_mut().filter(|b| b.source.is_some() && !b.modified) {
+    let mut marks = Vec::new();
+    let mut mark = |pointer: String, what: String| {
+        marks.push(Mark { pointer, note: format!("{what} changed, so it now plays from its settings instead of its original .lace text.") });
+    };
+    for (i, bus) in after.buses.iter_mut().enumerate().filter(|(_, b)| b.source.is_some() && !b.modified) {
         if before.buses.iter().find(|b| b.id == bus.id).is_some_and(|old| differs(old, bus)) {
             bus.modified = true;
-            notes.push(note(format!("Bus `{}`", bus.name)));
+            mark(format!("/buses/{i}"), format!("Bus `{}`", bus.name));
         }
     }
-    for track in after.tracks.iter_mut() {
-        let Some(old) = before.tracks.iter().find(|t| t.id == track.id) else { continue };
+    for (t, track) in after.tracks.iter_mut().enumerate() {
+        let Some(old) = before.tracks.iter().find(|o| o.id == track.id) else { continue };
+        let name = track.name.clone();
         for (i, send) in track.sends.iter_mut().enumerate().filter(|(_, s)| s.source.is_some() && !s.modified) {
             if old.sends.get(i).is_some_and(|o| differs(o, send)) {
                 send.modified = true;
-                notes.push(note(format!("The send from `{}` to `{}`", track.name, send.bus)));
+                mark(format!("/tracks/{t}/sends/{i}"), format!("The send from `{name}` to `{}`", send.bus));
             }
         }
     }
     for (i, duck) in after.ducks.iter_mut().enumerate().filter(|(_, d)| d.source.is_some() && !d.modified) {
         if before.ducks.get(i).is_some_and(|o| differs(o, duck)) {
             duck.modified = true;
-            notes.push(note(format!("The duck of `{}` by `{}`", duck.target, duck.trigger)));
+            mark(format!("/ducks/{i}"), format!("The duck of `{}` by `{}`", duck.target, duck.trigger));
         }
     }
-    for synth in after.graph_synths.iter_mut().filter(|g| g.source.is_some() && !g.modified) {
+    for (i, synth) in after.graph_synths.iter_mut().enumerate().filter(|(_, g)| g.source.is_some() && !g.modified) {
         if before.graph_synths.iter().find(|g| g.name == synth.name).is_some_and(|o| differs(o, synth)) {
             synth.modified = true;
-            notes.push(note(format!("Synth `{}`", synth.name)));
+            mark(format!("/graph_synths/{i}"), format!("Synth `{}`", synth.name));
         }
     }
-    notes
+    marks
 }
 
 /// Every effect chain of a song, with its JSON Pointer: tracks, shared
@@ -226,9 +237,10 @@ mod tests {
         before.buses.push(crate::session::Bus { id: 7, name: "drums".into(), source: Some("bus drums { inputs: [] }".into()), ..Default::default() });
         let mut after = before.clone();
         after.buses[0].effects.push(crate::session::EffectSpec { kind: "gain".into(), params: vec![-3.0], ..Default::default() });
-        let notes = mark_changed_routing(&before, &mut after);
+        let marks = mark_changed_routing(&before, &mut after);
         assert!(after.buses[0].modified);
-        assert_eq!(notes.len(), 1);
+        assert_eq!(marks.len(), 1);
+        assert_eq!(marks[0].pointer, "/buses/0");
     }
 
     #[test]
