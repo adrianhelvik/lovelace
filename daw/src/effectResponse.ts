@@ -10,6 +10,9 @@
  * - `ladder`: `LadderFilter`, as heard by a quiet signal (its stages bend a
  *   loud one),
  * - `eq`, `eq_peak`: `Eq` in `src/stdlib/fx.rs`,
+ * - `equalizer`: `Equalizer` in `src/stdlib/equalizer.rs`, whose bands are
+ *   the cuts of `lpf` and `hpf`, the bell of `eq_peak` and the shelves of
+ *   `eq` with a steepness of their own,
  * - `tilt`: `TiltEq` in the same file,
  * - `mono_below`: what `MonoBelow` in `src/stdlib/stereo_fx.rs` leaves of the
  *   side signal.
@@ -17,6 +20,8 @@
  * `effectResponse.fixture.test.ts` checks every curve against the real
  * processors, measured by `tests/effect_response_fixture.rs`.
  */
+
+import { BANDS, EQUALIZER_KIND, bandParams } from "./equalizer";
 
 /** The sample rate the pictures assume. Only the top octave depends on it. */
 export const PICTURE_SAMPLE_RATE = 48000;
@@ -106,13 +111,15 @@ function steepSections(highPassKind: boolean, freq: number, resonance: number, s
 }
 
 /** The low or high shelf of `Eq`. A gain within 0.001 dB of zero passes
- *  the sound unchanged, as the engine skips the section. */
-function shelf(high: boolean, freq: number, gainDb: number, sampleRate: number): Coeffs | null {
+ *  the sound unchanged, as the engine skips the section. `steepness` is the
+ *  cookbook's shelf slope, from 0.1 to 1. `eq` uses 0.707. */
+function shelf(high: boolean, freq: number, gainDb: number, sampleRate: number, steepness = 0.707): Coeffs | null {
   if (Math.abs(gainDb) <= 0.001) return null;
   const w = (2 * Math.PI * cutoffForRate(freq, sampleRate)) / sampleRate;
   const a = 10 ** (gainDb / 40);
   const cos = Math.cos(w);
-  const alpha = (Math.sin(w) / 2) * Math.sqrt((a + 1 / a) * (1 / 0.707 - 1) + 2);
+  const s = clamp(steepness, 0.1, 1);
+  const alpha = (Math.sin(w) / 2) * Math.sqrt(Math.max(0, (a + 1 / a) * (1 / s - 1) + 2));
   const root = 2 * Math.sqrt(a) * alpha;
   if (!high) {
     const a0 = a + 1 + (a - 1) * cos + root;
@@ -189,8 +196,43 @@ function linkwitzRileyHigh(freq: number, sampleRate: number) {
   return sections([c, c]);
 }
 
+/** The sections of a low-pass or a high-pass at `slope` dB per octave, as
+ *  `lpf` and `hpf` make them. */
+function cutSections(high: boolean, freq: number, resonance: number, slope: number, sampleRate: number): Coeffs[] {
+  if (slope > 12) return steepSections(high, freq, resonance, slope, sampleRate);
+  const q = resonanceToQ(clamp(resonance, 0, 1));
+  return [high ? highPass(freq, q, sampleRate) : lowPass(freq, q, sampleRate)];
+}
+
+/** The sections of band `band` of an EQ with `params`, as the engine runs
+ *  them (see `equalizer.ts` for the layout). A band that is off, or a bell
+ *  or a shelf at 0 dB, has none. */
+function bandSections(params: readonly number[], band: number, sampleRate: number): Coeffs[] {
+  const slot = BANDS[band]!;
+  const p = bandParams(band);
+  const at = (i: number, fallback: number) => params[i] ?? fallback;
+  const freq = clamp(at(p.freq, slot.freq), 20, 20000);
+  if (at(p.on, slot.on ? 1 : 0) < 0.5) return [];
+  const level = at(p.level, slot.level);
+  const shape = at(p.shape, slot.shape);
+  switch (slot.kind) {
+    case "low cut": return cutSections(true, freq, level, shape >= 36 ? 48 : shape >= 18 ? 24 : 12, sampleRate);
+    case "high cut": return cutSections(false, freq, level, shape >= 36 ? 48 : shape >= 18 ? 24 : 12, sampleRate);
+    case "low shelf": return [shelf(false, freq, clamp(level, -30, 30), sampleRate, shape)].filter((c): c is Coeffs => c != null);
+    case "high shelf": return [shelf(true, freq, clamp(level, -30, 30), sampleRate, shape)].filter((c): c is Coeffs => c != null);
+    case "bell": return [peak(freq, clamp(level, -30, 30), clamp(shape, 0.1, 18), sampleRate)].filter((c): c is Coeffs => c != null);
+  }
+}
+
+/** The gain in dB at a frequency of band `band` alone of an EQ with
+ *  `params`. 0 dB everywhere for a band that is off. */
+export function equalizerBandResponse(params: readonly number[], band: number, sampleRate = PICTURE_SAMPLE_RATE): (freq: number) => number {
+  const at = sections(bandSections(params, band, sampleRate));
+  return (freq) => 20 * Math.log10(Math.max(magnitude(at(delayAt(freq, sampleRate))), 1e-12));
+}
+
 /** The kinds that have a frequency response. */
-export const FREQUENCY_KINDS = ["lpf", "hpf", "bpf", "ladder", "eq", "eq_peak", "tilt", "mono_below"] as const;
+export const FREQUENCY_KINDS = ["lpf", "hpf", "bpf", "ladder", "eq", "eq_peak", "equalizer", "tilt", "mono_below"] as const;
 
 /** A function that gives the gain in dB at a frequency for `kind` with
  *  `params`, or null for a kind with no frequency response. Settings a stored
@@ -221,6 +263,9 @@ export function frequencyResponse(kind: string, params: readonly number[], sampl
       break;
     case "eq_peak":
       response = sections([peak(p(0, 1000), p(1, 0), p(2, 1), sampleRate)]);
+      break;
+    case EQUALIZER_KIND:
+      response = sections(BANDS.flatMap((_, band) => bandSections(params, band, sampleRate)));
       break;
     case "tilt":
       response = tilt(p(0, 0), p(1, 1200), p(2, 1), sampleRate);

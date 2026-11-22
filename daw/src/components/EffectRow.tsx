@@ -1,5 +1,6 @@
 import { Index, Show, type JSX } from "solid-js";
 import { effectDef, effectLabel, effectParamScale, paramAutomated } from "../effects";
+import { EQUALIZER_KIND } from "../equalizer";
 import { delayHidesParam } from "../timePicture";
 import type { EffectSpec } from "../types";
 import EffectPicture, { type EffectMeter } from "./EffectPicture";
@@ -32,7 +33,7 @@ export function EffectControls(props: {
     <div class="flex flex-col gap-1.5" data-effect-controls={props.effect.kind}>
       <Show when={def()?.description}><p class="text-[11px] leading-snug text-(--color-text-dim)">{def()!.description}</p></Show>
       {props.note}
-      <EffectPicture effect={props.effect} onParam={props.onParam} meter={props.meter} bpm={props.bpm} beatsPerBar={props.beatsPerBar} />
+      <EffectPicture effect={props.effect} onParam={props.onParam} meter={props.meter} bpm={props.bpm} beatsPerBar={props.beatsPerBar} onAutomate={props.onAutomate} />
       <Index each={props.effect.params}>
         {(value, param) => {
           const spec = () => def()?.params[param];
@@ -40,7 +41,8 @@ export function EffectControls(props: {
           const automated = () => paramAutomated(props.effect, param);
           // A delay's picture sets its note length. A delay that follows the
           // tempo has no free time to set.
-          const hidden = () => props.effect.kind === "delay" && delayHidesParam(props.effect, param);
+          // The EQ's picture holds the values of its selected band.
+          const hidden = () => (props.effect.kind === "delay" && delayHidesParam(props.effect, param)) || props.effect.kind === EQUALIZER_KIND;
           return (
             <Show when={!hidden()}>
               <div class="flex items-center gap-1.5">

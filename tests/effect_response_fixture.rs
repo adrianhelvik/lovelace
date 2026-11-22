@@ -83,6 +83,7 @@ fn build(kind: &str, p: &[f64]) -> Box<dyn Processor> {
         "eq" => Box::new(Eq::new().low_shelf(p[0], p[1]).high_shelf(p[2], p[3])),
         "eq_peak" => Box::new(Eq::new().add_band(p[0], p[1], p[2])),
         "tilt" => Box::new(TiltEq::new(p[0], p[1], p[2])),
+        "equalizer" => Box::new(Equalizer::from_values(p)),
         "mono_below" => Box::new(MonoBelow::new(p[0])),
         "compress" => {
             let detector = if p[6] >= 0.5 { Detector::Rms } else { Detector::Peak };
@@ -102,6 +103,19 @@ fn build(kind: &str, p: &[f64]) -> Box<dyn Processor> {
         "reverb" => Box::new(Reverb::new(p[0], p[1], p[2]).with_diffusion(0.5)),
         other => panic!("no processor for {other}"),
     }
+}
+
+/// The 28 stored numbers of an equalizer with the values `changes` sets,
+/// by their names in the engine (`bell2_gain`), and every other value at its
+/// default.
+fn equalizer(changes: &[(&str, f64)]) -> Vec<f64> {
+    use lovelace::stdlib::equalizer::{value_of_name, BANDS, VALUES_PER_BAND};
+    let mut values: Vec<f64> = BANDS.iter().flat_map(|slot| slot.default.values(slot.kind)).collect();
+    for (name, value) in changes {
+        let (band, index) = value_of_name(name).unwrap_or_else(|| panic!("the equalizer has no value {name}"));
+        values[band * VALUES_PER_BAND + index] = *value;
+    }
+    values
 }
 
 fn db(x: f64) -> f64 {
@@ -259,6 +273,32 @@ fn measure() -> Value {
         frequency_case("tilt", &[-9.0, 300.0, 0.5], &[300.0]),
         frequency_case("mono_below", &[120.0], &[120.0]),
         frequency_case("mono_below", &[300.0], &[300.0]),
+        // A bass: cut under 40 Hz and a dip in the low mids.
+        frequency_case(
+            "equalizer",
+            &equalizer(&[("low_cut_on", 1.0), ("bell1_freq", 350.0), ("bell1_gain", -3.0), ("bell1_q", 0.8)]),
+            &[40.0, 350.0],
+        ),
+        // Every band at work.
+        frequency_case(
+            "equalizer",
+            &equalizer(&[
+                ("low_cut_on", 1.0), ("low_cut_freq", 80.0), ("low_cut_slope", 48.0), ("low_cut_res", 0.3),
+                ("low_shelf_freq", 120.0), ("low_shelf_gain", 4.0), ("low_shelf_q", 0.5),
+                ("bell1_freq", 300.0), ("bell1_gain", -6.0), ("bell1_q", 2.0),
+                ("bell2_freq", 1200.0), ("bell2_gain", 5.0), ("bell2_q", 0.7),
+                ("bell3_freq", 5000.0), ("bell3_gain", -8.0), ("bell3_q", 6.0),
+                ("high_shelf_freq", 9000.0), ("high_shelf_gain", 3.0), ("high_shelf_q", 1.0),
+                ("high_cut_on", 1.0), ("high_cut_freq", 14000.0), ("high_cut_slope", 12.0), ("high_cut_res", 0.5),
+            ]),
+            &[80.0, 120.0, 300.0, 1200.0, 5000.0, 9000.0, 14000.0],
+        ),
+        // A band that is off is not heard, whatever its gain.
+        frequency_case(
+            "equalizer",
+            &equalizer(&[("bell2_gain", 9.0), ("bell2_on", 0.0), ("low_shelf_gain", -12.0), ("high_cut_on", 1.0), ("high_cut_freq", 6000.0), ("high_cut_slope", 48.0)]),
+            &[100.0, 1000.0, 6000.0],
+        ),
     ];
     let level = vec![
         level_case("compress", &[-20.0, 4.0, 0.01, 0.1, 0.0, 6.0, 0.0, 0.0, 1.0]),

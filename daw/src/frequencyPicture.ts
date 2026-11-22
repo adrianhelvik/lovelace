@@ -74,6 +74,17 @@ const FREQ_GRID: { freq: number; label: string | null }[] = [
   { freq: 1000, label: "1k" }, { freq: 2000, label: null }, { freq: 5000, label: null }, { freq: 10000, label: "10k" },
 ];
 
+/** The gridlines of a frequency picture: frequencies across, and levels
+ *  every 12 dB (24 dB for a range over 50 dB) from `min` to `max`. */
+export function frequencyGrid(frame: PictureFrame, min: number, max: number): Pick<FrequencyPicture, "freqGrid" | "levelGrid"> {
+  const step = max - min > 50 ? 24 : 12;
+  const levelGrid: { y: number; label: string }[] = [];
+  for (let db = Math.ceil(min / step) * step; db <= max; db += step) {
+    if (db > min) levelGrid.push({ y: dbToY(frame, db, min, max), label: db > 0 ? `+${db}` : db < 0 ? `−${-db}` : "0" });
+  }
+  return { freqGrid: FREQ_GRID.map(({ freq, label }) => ({ x: freqToX(frame, freq), label })), levelGrid };
+}
+
 /** The picture of `effect`: its response curve, the handles and the lines. */
 export function frequencyPicture(effect: EffectSpec, frame: PictureFrame = FREQUENCY_FRAME): FrequencyPicture {
   const { min, max } = rangeOf(effect.kind);

@@ -13,6 +13,7 @@
 // own path as it is. Every bus with something feeding it reaches the master
 // at its master-mix level, 0 dB when it has no entry.
 
+import { EQUALIZER_KIND, equalizerSummary } from "./equalizer";
 import { busLevelDb, playsStraightToMaster } from "./busRouting";
 import { effectDef } from "./effects";
 import { readSoundExpressionEffects } from "./soundExpressionEffects";
@@ -581,6 +582,7 @@ export function effectSummaryParts(effect: EffectSpec): string[] {
 
 /** The one or two settings that say most about an effect, on one line. */
 export function effectSummary(effect: EffectSpec): string {
+  if (effect.kind === EQUALIZER_KIND) return equalizerSummary(effect);
   return effectSummaryParts(effect).join(" · ");
 }
 

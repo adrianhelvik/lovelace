@@ -1,4 +1,5 @@
 import { createSignal } from "solid-js";
+import { EQUALIZER_KIND, EQUALIZER_PARAMS, equalizerCall, parseEqualizerCall } from "./equalizer";
 import { NOTE_LENGTHS } from "./timeEffects";
 import type { EffectSpec } from "./types";
 
@@ -224,6 +225,13 @@ export const EFFECT_CATALOG: EffectDef[] = [
     params: [{ name: "gain", unit: "dB", min: -24, max: 24, step: 0.1, default: 0 }],
   },
   // ── EQ ─────────────────────────────────────────────────────────────────
+  {
+    kind: EQUALIZER_KIND,
+    category: "EQ",
+    label: "EQ",
+    description: "An equalizer with seven bands on one curve: low cut, low shelf, three bells, high shelf and high cut.",
+    params: EQUALIZER_PARAMS,
+  },
   {
     kind: "eq",
     category: "EQ",
@@ -476,6 +484,7 @@ export function effectCall(effect: EffectSpec): string {
     const time = p[3]! > 0 ? `${Number(p[3]!.toFixed(6))}beats` : String(p[0]);
     return `delay(${time}, ${p[1]}, ${p[2]})`;
   }
+  if (effect.kind === EQUALIZER_KIND) return equalizerCall(effect);
   if (effect.kind === "multiband" && p.length === 12) {
     return `multiband([${p.slice(0, 3).join(", ")}], threshold: [${p.slice(3, 7).join(", ")}], ratio: ${p[7]}, attack: ${p[8]}, release: ${p[9]}, makeup: ${p[10]}, knee: ${p[11]})`;
   }
@@ -500,6 +509,7 @@ export function parseEffectCall(stage: string): EffectSpec | null {
     const db = raw.match(/^([+-]?(?:\d+(?:\.\d*)?|\.\d+))db$/);
     return db ? { kind: "gain", params: [Number(db[1])] } : null;
   }
+  if (match[1] === EQUALIZER_KIND) return parseEqualizerCall(raw);
   const def = effectDef(match[1]!);
   if (!def || match[1] === "multiband") return null;
   const args = raw === "" ? [] : raw.split(",").map((arg) => arg.trim());
