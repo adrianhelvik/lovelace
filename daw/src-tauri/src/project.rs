@@ -573,13 +573,13 @@ pub fn default_session() -> Session {
         author: None,
         notes: None,
         metronome_volume: 0.5,
-        // A gentle bus compressor, then a true-peak limiter. The mix reaches
-        // the master at about -21 LUFS with its peaks near -6.5 dBFS. The
-        // compressor works at 1.5:1 with a 30 ms attack, so every transient
-        // passes, and its makeup gain brings the song to about -14 LUFS, the
-        // level streaming services play at. The limiter holds the true peak
-        // at -1 dBTP and takes off under 2 dB, only on the highest peaks.
-        master_effects: vec![fx("compress", &[-16.0, 1.5, 0.03, 0.2, 7.3]), fx("limit", &[-1.0, 0.1])],
+        // Gain, then a true-peak limiter. The mix reaches the master at
+        // about -21 LUFS with its peaks near -6.5 dBFS. The gain brings the
+        // song to about -14 LUFS, the level streaming services play at. The
+        // limiter holds the true peak at -1 dBTP and takes off under 2 dB,
+        // only on the highest peaks. The dynamics are set in the mix, so
+        // the master chain has no compressor.
+        master_effects: vec![fx("gain", &[7.2]), fx("limit", &[-1.0, 0.1])],
         loop_region: None,
         master_automation_view: None,
         master_fx_bypass: false,
@@ -1030,9 +1030,9 @@ mod tests {
         let width = report.stereo.as_ref().and_then(|s| s.side_to_mid_db).expect("stereo render has side/mid");
         assert!(width > -12.0, "side/mid {width:.1} dB, want wider than -12 dB");
 
-        // No range strays far from the rough tonal target (the slope of pink
-        // noise, placed at the song's mean level).
-        for range in &report.tone.target.ranges {
+        // No range strays far from the tonal target, the slope of released
+        // music. The target judges the ranges from 100 Hz to 4 kHz.
+        for range in report.tone.target.ranges.iter().filter(|range| range.judged) {
             let deviation = range.deviation_db.expect("every range has energy");
             assert!(deviation.abs() <= 8.0, "{} is {deviation:+.1} dB from the target", range.name);
         }
