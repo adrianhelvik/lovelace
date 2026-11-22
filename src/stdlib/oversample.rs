@@ -62,6 +62,9 @@ fn prototype(cutoff: f64) -> [f64; PROTOTYPE_TAPS] {
 /// a constant input stays constant.
 struct InterpolatorTaps {
     phases: [[f64; PHASE_TAPS]; 3],
+    /// The largest sum of the sizes of one phase's taps: no point can be
+    /// larger than this times the largest input it reads.
+    gain_bound: f64,
 }
 
 fn interpolator_taps() -> &'static InterpolatorTaps {
@@ -78,7 +81,11 @@ fn interpolator_taps() -> &'static InterpolatorTaps {
                 *tap /= sum;
             }
         }
-        InterpolatorTaps { phases }
+        let gain_bound = phases
+            .iter()
+            .map(|phase| phase.iter().map(|t| t.abs()).sum::<f64>())
+            .fold(1.0, f64::max);
+        InterpolatorTaps { phases, gain_bound }
     })
 }
 
@@ -119,6 +126,24 @@ impl Default for Interpolator {
 impl Interpolator {
     /// Frames between an input and the point that equals it.
     pub const DELAY: usize = PHASE_TAPS / 2;
+
+    /// How many inputs the points of one push read.
+    pub const SPAN: usize = PHASE_TAPS;
+
+    /// No point is larger than this times the largest of the last
+    /// [`Interpolator::SPAN`] inputs.
+    pub fn gain_bound() -> f64 {
+        interpolator_taps().gain_bound
+    }
+
+    /// Push one input without computing the points, for a caller that knows
+    /// they are too small to matter.
+    #[inline]
+    pub fn push_only(&mut self, x: f64) {
+        self.pos = (self.pos + 63) & 63;
+        self.history[self.pos] = x;
+        self.history[self.pos + 64] = x;
+    }
 
     /// Push one input and return four points at four times the rate: the
     /// input from [`Interpolator::DELAY`] frames ago, then the three points

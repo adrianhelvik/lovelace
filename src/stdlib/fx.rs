@@ -2575,6 +2575,8 @@ pub struct Limiter {
     /// Smallest needed gain over the hold window, kept as the largest
     /// `1 / gain`.
     hold: SlidingMax,
+    /// The largest input of the frames the interpolator reads.
+    input_peak: SlidingMax,
     /// Needed gain after release smoothing.
     released: f64,
     /// Ring of the last `lookahead` released gains and their running sum.
@@ -2610,6 +2612,7 @@ impl Limiter {
             interpolators: Default::default(),
             recent: [[0.0; 2]; MAX_CHANNELS],
             hold: SlidingMax::new(1),
+            input_peak: SlidingMax::new(crate::stdlib::oversample::Interpolator::SPAN),
             released: 1.0,
             window: Vec::new(),
             window_pos: 0,
@@ -2655,6 +2658,7 @@ impl Limiter {
         }
         self.recent = [[0.0; 2]; MAX_CHANNELS];
         self.hold.clear();
+        self.input_peak.clear();
         self.released = 1.0;
         self.window.fill(1.0);
         self.window_pos = 0;
@@ -2694,15 +2698,25 @@ impl Processor for Limiter {
 
         let ceiling = Self::db_to_linear(self.ceiling);
         let target = Self::db_to_linear(self.ceiling - Self::MARGIN_DB);
+        let bound = crate::stdlib::oversample::Interpolator::gain_bound();
         let release_coef = (-1.0 / (self.release * self.sample_rate)).exp();
         let inv_len = 1.0 / self.lookahead as f64;
         let delay_len = self.delay[0].len();
 
         process_stereo_frames(ctx, inputs, output, |left, right| {
-            let points_l = self.interpolators[0].push(left as f64);
-            let points_r = self.interpolators[1].push(right as f64);
-            let level = Self::true_peak(points_l, &mut self.recent[0])
-                .max(Self::true_peak(points_r, &mut self.recent[1]));
+            // While every input the interpolator reads is too small for any
+            // point to reach the target, the points need not be computed.
+            let loudest = self.input_peak.push(left.abs().max(right.abs()) as f64);
+            let level = if loudest * bound < target {
+                self.interpolators[0].push_only(left as f64);
+                self.interpolators[1].push_only(right as f64);
+                self.recent = [[0.0; 2]; MAX_CHANNELS];
+                0.0
+            } else {
+                let points_l = self.interpolators[0].push(left as f64);
+                let points_r = self.interpolators[1].push(right as f64);
+                Self::true_peak(points_l, &mut self.recent[0]).max(Self::true_peak(points_r, &mut self.recent[1]))
+            };
 
             // The gain this frame needs, held as its reciprocal so the hold
             // can keep the largest.
