@@ -485,25 +485,66 @@ describe("PianoRoll pointer gestures", () => {
     expect(clip().notes[0]?.start_beats).toBe(0.5);
   });
 
-  it("moves the note created by an empty-grid drag instead of painting more notes", () => {
-    const { container, clip } = renderRoll({
-      id: 1,
-      start_bars: 0,
-      length_bars: 2,
-      notes: [],
-    });
-    const grid = container.querySelector<HTMLElement>("[data-grid]");
-    expect(grid).not.toBeNull();
+  it("draws a note from the pressed cell to the cell under the pointer on an empty-grid drag", () => {
+    const { container, clip } = renderRoll({ id: 1, start_bars: 0, length_bars: 2, notes: [] });
+    const grid = container.querySelector<HTMLElement>("[data-grid]")!;
 
-    grid!.dispatchEvent(pointerEvent("pointerdown", { clientX: 100, clientY: 180 }));
+    grid.dispatchEvent(pointerEvent("pointerdown", { clientX: 110, clientY: 180 }));
+    window.dispatchEvent(pointerEvent("pointermove", { clientX: 160, clientY: 180 }));
+    window.dispatchEvent(pointerEvent("pointermove", { clientX: 190, clientY: 180 }));
+    window.dispatchEvent(pointerEvent("pointerup", { clientX: 190, clientY: 180 }));
+
     expect(clip().notes).toHaveLength(1);
-    expect(clip().notes[0]?.start_beats).toBe(1);
+    expect(clip().notes[0]).toMatchObject({ start_beats: 1, length_beats: 1 });
+  });
 
-    window.dispatchEvent(pointerEvent("pointermove", { clientX: 200, clientY: 180 }));
-    expect(clip().notes).toHaveLength(1);
-    expect(clip().notes[0]?.start_beats).toBe(2);
+  it("keeps the drawn note one grid step long when the drag goes left of the pressed cell", () => {
+    const { container, clip } = renderRoll({ id: 1, start_bars: 0, length_bars: 2, notes: [] });
+    const grid = container.querySelector<HTMLElement>("[data-grid]")!;
 
-    window.dispatchEvent(pointerEvent("pointerup", { clientX: 200, clientY: 180 }));
+    grid.dispatchEvent(pointerEvent("pointerdown", { clientX: 110, clientY: 180 }));
+    window.dispatchEvent(pointerEvent("pointermove", { clientX: 160, clientY: 180 }));
+    window.dispatchEvent(pointerEvent("pointermove", { clientX: 40, clientY: 180 }));
+    window.dispatchEvent(pointerEvent("pointerup", { clientX: 40, clientY: 180 }));
+
+    expect(clip().notes[0]).toMatchObject({ start_beats: 1, length_beats: 0.25 });
+  });
+
+  it("makes a clicked note as long as the last note drawn by a drag", () => {
+    const { container, clip } = renderRoll({ id: 1, start_bars: 0, length_bars: 2, notes: [] });
+    const grid = container.querySelector<HTMLElement>("[data-grid]")!;
+    grid.dispatchEvent(pointerEvent("pointerdown", { clientX: 10, clientY: 180 }));
+    window.dispatchEvent(pointerEvent("pointermove", { clientX: 60, clientY: 180 }));
+    window.dispatchEvent(pointerEvent("pointerup", { clientX: 60, clientY: 180 }));
+
+    grid.dispatchEvent(pointerEvent("pointerdown", { clientX: 210, clientY: 180 }));
+    window.dispatchEvent(pointerEvent("pointerup", { clientX: 210, clientY: 180 }));
+
+    expect(clip().notes.map((n) => [n.start_beats, n.length_beats])).toEqual([[0, 0.75], [2, 0.75]]);
+  });
+
+  it("stops a drawn note at the clip end", () => {
+    const { container, clip } = renderRoll({ id: 1, start_bars: 0, length_bars: 1, notes: [] });
+    const grid = container.querySelector<HTMLElement>("[data-grid]")!;
+    grid.dispatchEvent(pointerEvent("pointerdown", { clientX: 310, clientY: 180 }));
+    window.dispatchEvent(pointerEvent("pointermove", { clientX: 900, clientY: 180 }));
+    window.dispatchEvent(pointerEvent("pointerup", { clientX: 900, clientY: 180 }));
+
+    expect(clip().notes[0]).toMatchObject({ start_beats: 3, length_beats: 1 });
+  });
+
+  it("resizes a one-step note from its right edge", () => {
+    const { container, clip } = renderRoll({ id: 1, start_bars: 0, length_bars: 1, notes: [
+      { pitch: 60, start_beats: 1, length_beats: 0.25, velocity: 0.8 },
+    ] });
+    const handle = noteAt(container, 0).querySelector<HTMLElement>("[data-note-resize]");
+    expect(handle).not.toBeNull();
+    expect(handle!.className).toContain("cursor-ew-resize");
+    handle!.dispatchEvent(pointerEvent("pointerdown", { clientX: 123, clientY: 200 }));
+    window.dispatchEvent(pointerEvent("pointermove", { clientX: 173, clientY: 200 }));
+    window.dispatchEvent(pointerEvent("pointerup", { clientX: 173, clientY: 200 }));
+
+    expect(clip().notes[0]?.length_beats).toBe(0.75);
   });
 
   it("double-click expands the note's row, keeps its note body, and collapses cleanly", async () => {

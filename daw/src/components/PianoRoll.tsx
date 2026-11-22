@@ -38,6 +38,7 @@ import {
   beatToCellIdx,
   cellStartBeats,
   cellUnderPointer,
+  drawnNoteLength,
   clampShiftToLatest,
   fallbackNoteLength,
   inheritedNoteLength,
@@ -265,6 +266,17 @@ type Drag =
       // Last pitch the preview voiced, so dragging only retriggers on a row
       // change (and a plain click stays silent).
       lastPreviewPitch: number;
+    }
+  // Press on empty grid and drag: the new notes stretch from the pressed cell
+  // to the cell under the pointer. Until the pointer leaves the pressed cell
+  // they keep the length a plain click gives.
+  | {
+      kind: "draw";
+      indices: number[];
+      startCell: number;
+      clickLength: number;
+      stretched: boolean;
+      length: number;
     }
   | { kind: "resize"; origins: { index: number; length: number }[]; originLength: number; pointerStartX: number }
   | { kind: "velocity"; noteIndex: number; stripTop: number; alsoSelected: number[] }
@@ -1310,16 +1322,17 @@ export default function PianoRoll(props: Props): JSX.Element {
       startWindowPointerTracking(e);
       return;
     }
-    // Draw a note (or, in chord mode, a whole chord) and immediately grab the
-    // new selection. Continuing the same pointer gesture moves what was just
-    // placed; it never sprays more notes across later cells. Step mode still
-    // chooses a one-cell length, while normal mode inherits the last-drawn
-    // length and velocity.
+    // Draw a note (or, in chord mode, a whole chord) in the cell under the
+    // pointer. Dragging right stretches it to the cell under the pointer. Step
+    // mode gives a one-cell note, normal mode the last-drawn length and
+    // velocity.
     const { beat, pitch } = eventToCell(e);
-    const startBeats = Math.min(cellStartBeats(cellUnderPointer(beat, gridDenom()), gridDenom()), latestStart());
-    const length = stepMode()
-      ? fallbackNoteLength(gridDenom())
-      : inheritedNoteLength(lastLength(), gridDenom());
+    const startCell = Math.min(cellUnderPointer(beat, gridDenom()), cellUnderPointer(latestStart(), gridDenom()));
+    const startBeats = cellStartBeats(startCell, gridDenom());
+    const length = Math.min(
+      stepMode() ? fallbackNoteLength(gridDenom()) : inheritedNoteLength(lastLength(), gridDenom()),
+      totalBeats() - startBeats,
+    );
     const velocity = inheritedNoteVelocity(lastVelocity());
     const stamped = stampPitches(pitch);
     const pitches = stamped.filter(inPitchRange);
@@ -1336,22 +1349,9 @@ export default function PianoRoll(props: Props): JSX.Element {
     const newIndices = added.map((_, k) => base + k);
     setSelection(new Set<number>(newIndices));
     // Audition what was just placed (the whole chord in chord mode). The voices
-    // hold while the new selection is dragged and release on pointer-up.
+    // hold while the note is stretched and release on pointer-up.
     soundNotes(new Map(added.map((n) => [n.pitch, { velocity: n.velocity, pan: n.attributes?.pan ?? 0 }])));
-    setDrag({
-      kind: "move",
-      origins: added.map((n, k) => ({
-        index: base + k,
-        startBeats: n.start_beats,
-        pitch: n.pitch,
-      })),
-      pointerStartX: e.clientX,
-      pointerStartGridY: eventToGridXY(e).y,
-      pitchAtY: rowLayout().yToPitch,
-      altAtStart: false,
-      anchorIndex: base,
-      lastPreviewPitch: added[0]?.pitch ?? -1,
-    });
+    setDrag({ kind: "draw", indices: newIndices, startCell, clickLength: length, stretched: false, length });
     startWindowPointerTracking(e);
   }
 
@@ -1608,6 +1608,16 @@ export default function PianoRoll(props: Props): JSX.Element {
         d.lastPreviewPitch = moved.pitch;
         soundNotes(new Map([[moved.pitch, { velocity: moved.velocity, pan: moved.attributes?.pan ?? 0 }]]));
       }
+    } else if (d.kind === "draw") {
+      const pointerCell = cellUnderPointer(eventToCell(e).beat, gridDenom());
+      if (pointerCell !== d.startCell) d.stretched = true;
+      const length = d.stretched
+        ? drawnNoteLength(d.startCell, pointerCell, gridDenom(), totalBeats())
+        : d.clickLength;
+      if (length === d.length) return;
+      d.length = length;
+      const drawn = new Set(d.indices);
+      commitNotes(props.clip.notes.map((n, i) => (drawn.has(i) ? { ...n, length_beats: length } : n)));
     } else if (d.kind === "resize") {
       const dx = (e.clientX - d.pointerStartX) * beatsPerPx;
       // ⌥ while resizing sizes on the fine grid (16× finer, one fine step as
@@ -1690,6 +1700,8 @@ export default function PianoRoll(props: Props): JSX.Element {
   function onPointerUp() {
     stopWindowPointerTracking();
     const d = drag();
+    // A note drawn by a drag sets the length the next clicked note takes.
+    if (d?.kind === "draw" && d.stretched) setLastLength(d.length);
     if (d?.kind === "scrub") endScrub();
     // Release any placement / drag preview voices (scrub cleans up its own).
     else if (d) preview.stopAll();
@@ -3106,7 +3118,7 @@ export default function PianoRoll(props: Props): JSX.Element {
             <select
               class="bg-(--color-bg) border border-(--color-border) rounded px-1 py-0.5 text-(--color-text) outline-none focus:border-(--color-accent)"
               value={props.gridSubdivisions}
-              aria-label="Note grid" title="Note grid. Notes snap to this note length."
+              aria-label="Note grid" title="Note grid. Notes snap to it. A click draws a note one grid step long, or as long as the last note you drew or resized. Drag right to draw a longer note."
               onChange={(e) => props.onChangeGrid(Number(e.currentTarget.value))}
             >
               {GRID_OPTIONS.map((o) => (
@@ -4068,6 +4080,9 @@ function PianoNote(props: PianoNoteProps): JSX.Element {
   const left = () => props.note.start_beats * props.pixelsPerBeat;
   const top = () => props.pitchToY(props.note.pitch);
   const width = () => Math.max(4, props.note.length_beats * props.pixelsPerBeat);
+  /** The right-edge strip that resizes the note. It stays narrow enough on a
+   *  short note to leave room to grab and move the note. */
+  const resizeHandleWidth = () => Math.max(3, Math.min(8, width() * 0.35));
   // Shade the note by velocity: full track colour at 1.0, fading toward black
   // for quiet notes — dynamics are visible in the note lane, not just the strip.
   const fill = () => {
@@ -4200,7 +4215,10 @@ function PianoNote(props: PianoNoteProps): JSX.Element {
         )}
       </Show>
       <div
-        class="w-1.5 cursor-ew-resize hover:bg-white/40"
+        data-note-resize
+        class="shrink-0 cursor-ew-resize rounded-r-sm bg-white/0 group-hover/note:bg-white/25 hover:!bg-white/50"
+        style={{ width: `${resizeHandleWidth()}px` }}
+        title="Drag to change the length"
         onPointerDown={(e) => {
           e.stopPropagation();
           props.onPointerDown(e, "resize");

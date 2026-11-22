@@ -6,6 +6,7 @@ import {
   cellKey,
   cellStartBeats,
   cellUnderPointer,
+  drawnNoteLength,
   clampShiftToLatest,
   fallbackNoteLength,
   inheritedNoteLength,
@@ -146,5 +147,18 @@ describe("keeping notes inside the clip", () => {
     const { inside, outside } = splitBySpan([note(60, 0), note(62, 3.75), note(64, 4), note(65, 5)], 4);
     expect(inside.map((n) => n.pitch)).toEqual([60, 62]);
     expect(outside).toBe(2);
+  });
+});
+
+describe("drawnNoteLength", () => {
+  it("covers the pressed cell, the cell under the pointer and every cell between", () => {
+    expect(drawnNoteLength(4, 7, 4, 8)).toBe(1);
+    expect(drawnNoteLength(4, 4, 4, 8)).toBe(0.25);
+  });
+  it("gives one cell when the pointer is left of the pressed cell", () => {
+    expect(drawnNoteLength(4, 1, 4, 8)).toBe(0.25);
+  });
+  it("ends the note at the span end", () => {
+    expect(drawnNoteLength(12, 40, 4, 4)).toBe(1);
   });
 });
