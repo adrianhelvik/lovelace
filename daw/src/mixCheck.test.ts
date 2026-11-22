@@ -194,8 +194,15 @@ describe("sessionKey", () => {
 describe("tone", () => {
   it("shows each range's distance from the line, and no reference without one", () => {
     const rows = toneRows(mixCheckReport());
-    expect(rows[0]).toEqual({ name: "sub", fromLine: 7.5, outsideTolerance: true, fromReference: null });
+    expect(rows[0]).toEqual({ name: "sub", fromLine: 7.5, outsideTolerance: true, judged: true, fromReference: null });
     expect(rows).toHaveLength(7);
+  });
+
+  it("marks a range the profile's target gives no verdict on", () => {
+    const report = mixCheckReport();
+    report.tone.target.ranges[0] = { ...report.tone.target.ranges[0], judged: false, outside_tolerance: false };
+    expect(toneRows(report)[0].judged).toBe(false);
+    expect(toneRows(report)[1].judged).toBe(true);
   });
 
   it("adds the distance from the reference when one was loaded", () => {
@@ -255,6 +262,18 @@ describe("loudnessChart", () => {
     expect(chart.bars[0].label).toBe("Bar 1: −14.0 LUFS");
     expect(chart.topLufs).toBe(-8);
     expect(chart.bottomLufs).toBe(-17);
+  });
+
+  it("keeps a few dB between loud bars visible when the song ends in a quiet tail", () => {
+    const report = mixCheckReport();
+    const last = report.over_time.windows.length - 1;
+    report.over_time.windows[last] = { ...report.over_time.windows[last], loudness_lufs: -80 };
+    const chart = loudnessChart(report, -14, 120, 60)!;
+    // The scale still ends a few dB under the quietest loud bar, so the
+    // tail sits at the bottom and the loud bars differ in height.
+    expect(chart.bottomLufs).toBeGreaterThan(-30);
+    expect(chart.bars[last].height).toBe(0);
+    expect(chart.bars[3].height - chart.bars[0].height).toBeGreaterThan(10);
   });
 
   it("marks where each section starts and where the target sits", () => {

@@ -448,6 +448,9 @@ export interface ToneRow {
   /** dB from the profile's line. Positive means more energy than the line. */
   fromLine: number | null;
   outsideTolerance: boolean;
+  /** False for a range the profile's target gives no verdict on, such as
+   *  the sub and the air for a target that covers 100 Hz to 4 kHz. */
+  judged: boolean;
   /** dB from the reference after the loudness match. Null without one. */
   fromReference: number | null;
 }
@@ -459,6 +462,7 @@ export function toneRows(report: Report): ToneRow[] {
     name: range.name,
     fromLine: target.get(range.name)?.deviation_db ?? null,
     outsideTolerance: target.get(range.name)?.outside_tolerance ?? false,
+    judged: target.get(range.name)?.judged ?? true,
     fromReference: reference.get(range.name) ?? null,
   }));
 }
@@ -570,6 +574,9 @@ export interface LoudnessChart {
   targetY: number | null;
 }
 
+/** How far under the loudest stretch the loudness chart reaches, in LU. */
+export const CHART_RANGE_LU = 20;
+
 /** Short-term loudness per bar or window as bars in a `width` by `height`
  *  box, with section starts. Null when no stretch has a reading. */
 export function loudnessChart(report: Report, targetLufs: number | null, width: number, height: number): LoudnessChart | null {
@@ -578,8 +585,13 @@ export function loudnessChart(report: Report, targetLufs: number | null, width: 
   const end = Math.max(report.input.duration_s, ...report.over_time.windows.map((w) => w.end_s));
   if (!(end > 0)) return null;
   const values = windows.map((w) => w.loudness_lufs!);
-  const topLufs = Math.ceil(Math.max(...values) + 1);
-  const bottomLufs = Math.max(-70, Math.floor(Math.min(...values) - 3));
+  const loudest = Math.max(...values);
+  const topLufs = Math.ceil(loudest + 1);
+  // The scale covers the stretches within CHART_RANGE_LU of the loudest
+  // one, so that a few dB between two bars can be seen. A fading tail far
+  // below that sits at the bottom of the chart.
+  const inRange = values.filter((v) => v >= loudest - CHART_RANGE_LU);
+  const bottomLufs = Math.floor(Math.min(...inRange) - 3);
   const span = Math.max(1, topLufs - bottomLufs);
   const yOf = (lufs: number) => height - ((Math.max(bottomLufs, Math.min(topLufs, lufs)) - bottomLufs) / span) * height;
   const xOf = (s: number) => (Math.max(0, Math.min(end, s)) / end) * width;

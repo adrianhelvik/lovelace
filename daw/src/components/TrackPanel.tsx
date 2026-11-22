@@ -571,7 +571,7 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
         <span class="h-2.5 w-2.5 shrink-0 rounded-full" style={{ "background-color": props.subject.kind === "track" ? ownColor() : props.subject.kind === "bus" ? "var(--color-bus)" : props.subject.kind === "sound" ? "var(--color-sound)" : "var(--color-accent)" }} />
         <h2 class="min-w-0 flex-1 truncate text-sm font-semibold">{title()}</h2>
       </header>
-      <div class="relative min-h-0 flex-1 overflow-y-auto pt-1">
+      <div class="relative min-h-0 flex-1 overflow-y-auto pr-1 pt-1 [scrollbar-gutter:stable]">
         <div class="pointer-events-none absolute bottom-3 left-[14px] top-3 w-px bg-(--color-border-strong)" aria-hidden="true" />
         <Show when={view().parts.includes("sound")}><SoundPart /></Show>
         <Show when={view().parts.includes("effects")}><EffectsPart /></Show>

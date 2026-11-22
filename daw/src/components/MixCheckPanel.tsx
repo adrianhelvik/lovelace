@@ -416,6 +416,7 @@ function Tone(props: { report: Report }): JSX.Element {
       <h3 id="mix-check-tone" class={heading}>Tone</h3>
       <p class="text-[11px] text-(--color-text-muted)">
         How far each range sits from the profile's line, in dB. The shaded part is within {formatDbValue(tolerance())}.
+        <Show when={rows().some((row) => !row.judged)}> The profile does not judge the ranges in grey.</Show>
         <Show when={hasReference()}> The thin blue bar is the distance from the reference.</Show>
       </p>
       <ul class="flex flex-col gap-1">
@@ -425,15 +426,17 @@ function Tone(props: { report: Report }): JSX.Element {
             <div class="relative h-3 rounded-sm bg-(--color-meter-track)">
               <div class="absolute inset-y-0 bg-(--color-hover)" style={{ left: `${(0.5 - zone()) * 100}%`, width: `${zone() * 200}%` }} aria-hidden="true" />
               <Show when={row.fromLine != null}>
-                <ToneBar db={row.fromLine!} colour={row.outsideTolerance ? "var(--color-warning)" : "var(--color-accent)"}
-                  label={`${row.name}: ${formatDbValue(row.fromLine!, true)} from the line`} />
+                <ToneBar db={row.fromLine!}
+                  colour={!row.judged ? "var(--color-border-strong)" : row.outsideTolerance ? "var(--color-warning)" : "var(--color-accent)"}
+                  label={`${row.name}: ${formatDbValue(row.fromLine!, true)} from the line${row.judged ? "" : ", not judged"}`} />
               </Show>
               <Show when={row.fromReference != null}>
                 <ToneBar thin db={row.fromReference!} colour="var(--color-bus)" label={`${row.name}: ${formatDbValue(row.fromReference!, true)} from the reference`} />
               </Show>
               <div class="absolute inset-y-0 left-1/2 w-px bg-(--color-text-muted)" aria-hidden="true" />
             </div>
-            <span class="text-right font-mono tabular text-[11px] text-(--color-text)">
+            <span class="text-right font-mono tabular text-[11px]" classList={{ "text-(--color-text)": row.judged, "text-(--color-text-muted)": !row.judged }}
+              data-judged={row.judged ? undefined : "false"}>
               {row.fromLine == null ? "–" : formatDbValue(row.fromLine, true)}
             </span>
           </li>
