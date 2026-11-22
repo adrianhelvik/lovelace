@@ -135,7 +135,7 @@ pub fn definitions() -> Vec<Value> {
         json!({
             "name": "open_song_state",
             "title": "What the person is looking at",
-            "description": "Returns what the person sees in the Lovelace app's window, so you can act on \"this track\" or \"from here\": the project path and whether it has unsaved edits, the song, the selected tracks and the track or bus in the Track panel with their JSON paths, the playhead in bars, whether the song plays, and the loop. Bars count from 0 at the song start, as start_bars does in the song JSON. The shown fields are the text the window shows, with bars from 1.",
+            "description": "Returns what the person sees in the Lovelace app's window, so you can act on \"this track\" or \"from here\": the project path and whether it has unsaved edits, the song, the selected tracks and the track or bus in the Track panel with their JSON paths, the playhead in bars, whether the song plays, and the loop. Bars count from 0 at the song start, as start_bars does in the song JSON. playhead_shown is the position as the window shows it: bar.beat.tick, counted from 1.",
             "inputSchema": schema(json!({"app_profile": {"type": "string", "description": APP_PROFILE}}), &[]),
             "annotations": {"readOnlyHint": true},
         }),

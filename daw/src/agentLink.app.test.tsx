@@ -60,7 +60,7 @@ async function read(): Promise<Read> {
   return reply.ok as Read;
 }
 
-const lastTitle = () => tauri.appWindow.setTitle.mock.calls.at(-1)?.[0] ?? "";
+const lastTitle = () => tauri.appWindow.setTitle.mock.lastCall?.[0] ?? "";
 const withVolume = (song: Session, volume: number): Session =>
   ({ ...song, tracks: song.tracks.map((track) => (track.name === "Keys" ? { ...track, volume } : track)) });
 

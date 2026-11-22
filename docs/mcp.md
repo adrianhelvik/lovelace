@@ -1,10 +1,8 @@
 # The MCP server: Lovelace for AI agents
 
-`lovelace-daw mcp` runs an MCP server (Model Context Protocol) over stdin and stdout. With it, an AI agent can make and improve a song without the app's window. The agent can read a song, change it, measure the mix, render it to a file, and leave a project that a person opens in the app and carries on with.
+`lovelace-daw mcp` runs an MCP server (Model Context Protocol) over stdin and stdout. With it, an AI agent can make and improve a song. The agent can read a song, change it, measure the mix, render it to a file, and leave a project that a person opens in the app and carries on with. It can also work on the song a person has open in the app's window, and the person sees each change as it happens.
 
 The server plays songs the way the app plays them, through the same mixer, but it never opens an audio device. Nothing is heard. Everything is measured.
-
-**Out of scope:** the song that is open in the app's window. The server works on files. To hand a song to a person, save it as a `.lvld` project and open that in the app.
 
 ## Add it to Claude Code
 
@@ -45,7 +43,8 @@ Set `LOVELACE_PLUGINS_DIR` in the server's environment to use a plugins folder o
 Every tool that reads a song takes `song`:
 
 - a path to a `.lvld` project, a `.lace` song text or a `.json` song,
-- or the word `demo`, for the demo song.
+- the word `demo`, for the demo song,
+- or the word `open`, for the song showing in the running app, with its unsaved edits. See [The open song](#the-open-song).
 
 A `.lvld` project can hold several songs. `project_song` picks one by its name, or by its number from 1. Without it, the tools use the first song.
 
@@ -57,11 +56,48 @@ A `.json` song is the form the app hands to the audio engine: tempo, tracks, cli
 
 1. **`song_summary`**: get your bearings. Note each track's `path`.
 2. **`analyze_song`**: measure the mix. Read the findings and their advice.
-3. **`edit_song`** (or **`write_song_text`**): change the song, and save it to a new file.
-4. **`analyze_song`** on the saved file: check that the change did what you meant.
+3. **`edit_song`** (or **`write_song_text`**): change the song, and save it to a new file. For the open song, change it in the window.
+4. **`analyze_song`** on the saved file, or on `open`: check that the change did what you meant.
 5. Repeat 3 and 4.
 6. **`render_song`**: write a WAV or FLAC for a person to hear.
 7. Save as `.lvld` when a person should carry on in the app.
+
+## The open song
+
+A person has a song open in the Lovelace window and asks their agent "make the bass sit better with the kick". With `song: "open"`, the agent works on that song.
+
+- **The read tools** (`song_summary`, `get_song`, `get_song_text`, `analyze_song`, `render_song`) read the song as it is in the window now, with its unsaved edits.
+- **`edit_song` with `song: "open"` and no `save_to`** changes the song in the window. With `save_to`, it saves the changed song to that file and leaves the window alone.
+- **`open_song_state`** says what the person is looking at, so the agent can act on "this track".
+- **Each result** carries a second text that says which app, project and song it was, for example ``The song open in Lovelace: `Night` in the project /songs/night.lvld, with unsaved edits. App profile: ….``
+- **`project_song` does not apply.** The tools use the song that shows. To work on another song of the project, ask the person to open it, or give the project file.
+
+### What the person sees
+
+An agent's change is an ordinary edit, made through the same path as a person's edit:
+
+- The song changes in the window at once.
+- It is **one undo step**. The app's Undo (⌘Z) takes it back.
+- A notice shows in the top right, such as **"Agent: 2 changes"**, with an **Undo** button. When the person made an edit after the agent, the button does not undo their edit. It says to use Undo instead.
+- The project is marked as edited, in the title bar, and crash recovery saves it.
+- Playback picks the change up as it picks up a person's edit: the mixer settings at once, and a playing loop re-renders the changed tracks.
+
+### Safety
+
+- **Same user only.** The running app listens on a Unix domain socket, `agent.sock` in its profile folder. Only the owner can read or write the socket file.
+- **Three calls only.** The socket takes `read` (the song), `state` (what the person is looking at) and `apply` (a changed song). It never runs code.
+- **Checked before the window sees it.** `edit_song` checks the changes as it does for a file: all apply or none do, and the song must still read and compile. The error sentences are the same, and end with "Nothing changed in the window." The app checks again that the song reads as a song before it hands it to the page.
+- **A drag is never broken.** While the person holds the mouse button down, or a control holds an undo step open, a change waits. It applies when they let go. If they still hold on after 10 seconds, the change is refused with "The person is dragging in the window. Try again in a moment."
+- **The person's newer edits win.** The page refuses a change made against a song that changed after the agent read it. `edit_song` then reads the song again and applies the same changes to the newest song, up to three times. A `test` operation in the changes makes sure a path still points at the track you mean.
+- **Not while recording, not over song text.** While the person records, or has unsaved song text open, a change is refused with a sentence that says why.
+
+### Which app
+
+The server reaches the app whose profile folder it would use itself: the folder `LOVELACE_PROFILE_DIR` gives, else the default (`~/Library/Application Support/com.lovelace.daw` on macOS, `~/.config/com.lovelace.daw` on Linux). For a copy of the app started with another `LOVELACE_PROFILE_DIR`, pass that folder as `app_profile`. Two apps never share a socket: a second app with the same profile folder leaves the socket to the first.
+
+If no app runs with that profile, the tool says so: "The Lovelace app is not running with the profile …. Ask the person to start it and open the song, or give a song file instead of open."
+
+The open song works on macOS and Linux.
 
 ## The tools
 
@@ -73,6 +109,22 @@ Tempo, time signature, length, and each track with its id, JSON path, sound, vol
 
 ```json
 {"song": "demo"}
+```
+
+### `open_song_state`
+
+What the person sees in the window: the project path and whether it has unsaved edits, the song's name, the selected tracks and the track, bus or master in the Track panel, each with its JSON path, whether the song plays, the playhead and the loop. Positions are in bars from 0 at the song start, as `start_bars` is in the song JSON. `playhead_shown` is the position as the window shows it: bar.beat.tick, counted from 1.
+
+```json
+{}
+```
+
+```json
+{"project_path": "/songs/night.lvld", "unsaved": true, "song_name": "Night",
+ "selected_tracks": [{"id": 2, "name": "Bass", "path": "/tracks/1"}],
+ "track_panel": {"kind": "track", "id": 2, "name": "Bass", "path": "/tracks/1"},
+ "playing": false, "playhead_bars": 8, "playhead_shown": "9.1.00",
+ "loop": {"start_bars": 8, "end_bars": 16, "on": true}}
 ```
 
 ### `get_song`
@@ -93,7 +145,7 @@ The song in the Lovelace song language, as the app plays it.
 
 ### `edit_song`
 
-Applies JSON Patch operations ([RFC 6902](https://www.rfc-editor.org/rfc/rfc6902)) to the song JSON and saves the result to `save_to`. The extension picks the form: `.lvld`, `.json` or `.lace`.
+Applies JSON Patch operations ([RFC 6902](https://www.rfc-editor.org/rfc/rfc6902)) to the song JSON and saves the result to `save_to`. The extension picks the form: `.lvld`, `.json` or `.lace`. With `song: "open"` and no `save_to`, the changes apply in the app's window instead, as one undo step.
 
 ```json
 {
@@ -112,6 +164,7 @@ Applies JSON Patch operations ([RFC 6902](https://www.rfc-editor.org/rfc/rfc6902
 - **A `test` operation** checks a value before the changes after it apply. Use it to make sure a path points at the track you mean.
 - **A bus, send, duck or graph synth that came from `.lace` text** plays from that text until it is marked as changed. `edit_song` marks it when a change touches it, as the app does, and says so in `notes`.
 - **Warnings** list effect settings outside the range of the app's controls, a wrong number of settings, and effect kinds the catalogue does not hold. The song is saved anyway.
+- **For the open song,** `get_song` shows the song as the window holds it, and the paths in the changes point into that. Fields the server does not know are kept.
 - **The input is never overwritten** unless `save_to` is the input and `overwrite` is true. Any file at `save_to` needs `overwrite: true`.
 - **A `.lvld` from a `.lvld`** is the same project with this song replaced. The other songs stay. A `.lvld` from any other song is a new project with one song.
 
@@ -179,4 +232,6 @@ UPDATE_EFFECT_CATALOG=1 pnpm vitest run src/effectCatalog.test.ts
 - Requests run one at a time, in the order they arrive.
 - The song language has a `print` function. On macOS and Linux, the server points stdout at stderr before it compiles anything, so a print lands in the log.
 
-The code is `daw/src-tauri/src/mcp/`. The tests that drive the server through its stdin and stdout are `daw/src-tauri/tests/mcp_stdio.rs`.
+The code is `daw/src-tauri/src/mcp/`. The tests that drive the server through its stdin and stdout are `daw/src-tauri/tests/mcp_stdio.rs`. For the open song, they play the app with a fake page on the socket.
+
+The link to the app is `daw/src-tauri/src/agent_link.rs`. One connection carries one request line and one answer line, both JSON. The app hands each call to the page as an `agent://request` event, and the page answers with the `agent_reply` command. The page's side is `daw/src/agentLink.ts`, tested in `daw/src/agentLink.app.test.tsx`.
