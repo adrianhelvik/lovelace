@@ -338,6 +338,8 @@ struct StripSlot {
 pub struct Load {
     /// `None` keeps the current mixer and its FX state.
     pub mixer: Option<Box<Mixer>>,
+    /// Number of the mixer this load plays, see [`SongCache::mixer_number`].
+    pub mixer_number: u64,
     pub stems: Vec<Arc<Stem>>,
     pub metronome: Option<Arc<Stem>>,
     pub strips: Vec<StripParams>,
@@ -380,6 +382,7 @@ pub struct LivePlayer {
     metro_block: Vec<f32>,
     mixed: Vec<f32>,
     peaks: Vec<[f32; 2]>,
+    mixer_number: u64,
 }
 
 impl Default for LivePlayer {
@@ -402,6 +405,7 @@ impl LivePlayer {
             metro_block: Vec::new(),
             mixed: Vec::new(),
             peaks: Vec::new(),
+            mixer_number: 0,
         }
     }
 
@@ -430,6 +434,12 @@ impl LivePlayer {
         &self.peaks
     }
 
+    /// Peak of each bus over the last block, in the order of the mixer's
+    /// [`Mixer::bus_names`], and the number of that mixer.
+    pub fn bus_peaks(&self) -> (u64, &[[f32; 2]]) {
+        (self.mixer_number, self.mixer.as_ref().map_or(&[], |m| m.bus_peaks()))
+    }
+
     /// The song's length, once every stem has compiled.
     pub fn song_frames(&self) -> Option<u64> {
         let mut longest = 0;
@@ -444,6 +454,7 @@ impl LivePlayer {
     }
 
     pub fn load(&mut self, load: Load, retire: &mut impl FnMut(Retired)) {
+        self.mixer_number = load.mixer_number;
         if let Some(mut mixer) = load.mixer {
             mixer.seek(self.cursor);
             if let Some(old) = self.mixer.replace(mixer) {
@@ -639,6 +650,11 @@ pub struct SongCache {
     metronome: Option<(String, Arc<Stem>)>,
     mix_key: Option<String>,
     strip_ids: Vec<u32>,
+    /// Counts the mixers built, so a bus reading can be matched to its ids.
+    mixer_number: u64,
+    /// The session's bus id of each bus of the current mixer, in the order of
+    /// its [`Mixer::bus_names`]. `None` for a bus the session does not have.
+    bus_ids: Vec<Option<u32>>,
     /// The meters of the mixer the player holds.
     mix_meters: Vec<PlacedMeter>,
     gain: Arc<LiveGain>,
@@ -670,6 +686,12 @@ impl SongCache {
         } else {
             let mixer = compile_mixer(&plan.mix, base, &plan.inputs)?;
             self.mix_meters = mixer.gain_reduction_meters();
+            self.mixer_number += 1;
+            self.bus_ids = mixer
+                .bus_names()
+                .iter()
+                .map(|name| session.buses.iter().find(|b| &b.name == name).map(|b| b.id))
+                .collect();
             Some(Box::new(mixer))
         };
         let format = StemFormat::for_song(plan.stems.len() + usize::from(metronome), plan.song_frames);
@@ -738,6 +760,7 @@ impl SongCache {
         ));
         Ok(Load {
             mixer,
+            mixer_number: self.mixer_number,
             stems,
             metronome,
             strips: plan.strip_params(&plan.view),
@@ -756,6 +779,12 @@ impl SongCache {
     /// Track id of each strip, in strip order.
     pub fn strip_ids(&self) -> &[u32] {
         &self.strip_ids
+    }
+
+    /// The number of the mixer last prepared, and the session's bus id of
+    /// each of its buses, in the order of [`LivePlayer::bus_peaks`].
+    pub fn bus_ids(&self) -> (u64, &[Option<u32>]) {
+        (self.mixer_number, &self.bus_ids)
     }
 
     /// Where the gain-reduction readings of the song last prepared come from.
@@ -1097,6 +1126,65 @@ mod tests {
         assert!(Arc::ptr_eq(&second.stems[0], &third.stems[0]), "the untouched track keeps its stem");
         assert!(!Arc::ptr_eq(&second.stems[1], &third.stems[1]), "the edited track re-renders");
         assert_eq!(spawned.get(), 3);
+    }
+
+    /// Track 1 plays one note in the first half of bar 1 and sends to the
+    /// bus `aux` (id 5). Track 2 holds a note for two bars and feeds no bus.
+    fn send_song() -> Session {
+        let mut sender = track(1, "sine(@pitch) -> adsr(0.005, 0.05, 1.0, 0.02)", crate::mixdown::tests::one_note(0.8));
+        sender.clips[0].length_bars = 2.0;
+        sender.sends = serde_json::from_value(serde_json::json!([{ "bus": "aux" }])).unwrap();
+        let mut other = track(2, "saw(@pitch)", serde_json::json!([{ "pitch": 45, "start_beats": 0.0, "length_beats": 8.0, "velocity": 0.5 }]));
+        other.clips[0].length_bars = 2.0;
+        let mut s = session(vec![sender, other]);
+        s.buses = serde_json::from_value(serde_json::json!([{ "id": 5, "name": "aux", "inputs": [] }])).unwrap();
+        s
+    }
+
+    /// The loudest reading of bus `bus_id` while `frames` frames play.
+    fn loudest_bus(player: &mut LivePlayer, cache: &SongCache, bus_id: u32, frames: usize) -> f32 {
+        let (number, ids) = cache.bus_ids();
+        let index = ids.iter().position(|id| *id == Some(bus_id)).expect("the bus has a reading");
+        let mut loudest = 0.0f32;
+        for _ in 0..frames / 256 {
+            play(player, 256, 256);
+            let (playing, peaks) = player.bus_peaks();
+            assert_eq!(playing, number, "the player plays the mixer the cache prepared");
+            loudest = loudest.max(peaks[index][0]).max(peaks[index][1]);
+        }
+        loudest
+    }
+
+    #[test]
+    fn a_bus_reads_the_track_that_sends_to_it_only_while_that_track_plays() {
+        let s = send_song();
+        let (mut player, cache) = loaded(&s);
+        let bar = (crate::audio::SAMPLE_RATE as f64 * 4.0 * 60.0 / s.bpm) as usize;
+        let playing = loudest_bus(&mut player, &cache, 5, bar / 4);
+        assert!(playing > 0.1, "the note sent to the bus reads on it: {playing}");
+
+        player.seek(bar as u64 + bar as u64 / 2);
+        let silent = loudest_bus(&mut player, &cache, 5, bar / 4);
+        assert_eq!(silent, 0.0, "the bus reads 0 while track 2 plays and track 1 does not");
+    }
+
+    #[test]
+    fn a_bus_fader_move_changes_its_reading() {
+        let s = send_song();
+        let (mut player, mut cache) = loaded(&s);
+        let bar = (crate::audio::SAMPLE_RATE as f64 * 4.0 * 60.0 / s.bpm) as usize;
+        let unity = loudest_bus(&mut player, &cache, 5, bar / 4);
+
+        let mut quieter = s.clone();
+        quieter.master_mix = vec![crate::session::MasterMixEntry { bus: "aux".into(), gain_db: -12.0 }];
+        let load = cache
+            .prepare(&quieter, false, &std::env::temp_dir(), false, &mut |job| job(), Arc::new(|e| panic!("{e}")))
+            .expect("prepare");
+        player.load(load, &mut drop);
+        player.seek(0);
+        let lowered = loudest_bus(&mut player, &cache, 5, bar / 4);
+        let ratio = lowered / unity;
+        assert!((ratio - 0.251).abs() < 0.01, "-12 dB on the bus fader is a quarter of the reading: {lowered} / {unity}");
     }
 
     /// Buses, a send, a duck and master FX: everything after the faders.

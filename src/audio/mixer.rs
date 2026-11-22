@@ -228,6 +228,11 @@ struct Strip {
 pub struct Mixer {
     engine: AudioEngine,
     strips: Vec<Strip>,
+    /// Name of every bus of the mix program, in name order.
+    bus_names: Vec<String>,
+    /// Peak of each bus in `bus_names` over the last block, left and right,
+    /// after its effects and its level in the master mix.
+    bus_peaks: Vec<[f32; 2]>,
     master: MasterParams,
     block: Vec<f32>,
     silence: Vec<f32>,
@@ -277,7 +282,10 @@ impl Mixer {
                 peak: [0.0; 2],
             });
         }
+        let bus_names: Vec<String> = engine.graph.bus_entries().map(|(name, _)| name.to_string()).collect();
         Ok(Self {
+            bus_peaks: vec![[0.0; 2]; bus_names.len()],
+            bus_names,
             block: vec![0.0; block_size * 2],
             silence: vec![0.0; block_size * 2],
             strips,
@@ -347,6 +355,39 @@ impl Mixer {
     /// Peak level after the fader of each strip's last block, left and right.
     pub fn strip_peaks(&self) -> impl Iterator<Item = [f32; 2]> + '_ {
         self.strips.iter().map(|s| s.peak)
+    }
+
+    /// Name of every bus of the mix program, in the order of [`Mixer::bus_peaks`].
+    pub fn bus_names(&self) -> &[String] {
+        &self.bus_names
+    }
+
+    /// Peak level of each bus over the last block, left and right, after its
+    /// effects and its level in the master mix. A bus that no track feeds
+    /// reads 0.
+    pub fn bus_peaks(&self) -> &[[f32; 2]] {
+        &self.bus_peaks
+    }
+
+    /// Measure every bus output of the block the engine just ran.
+    fn measure_buses(&mut self) {
+        let frames = self.block_frames();
+        let graph = &self.engine.graph;
+        let levels = graph.master_levels();
+        for (name, peak) in self.bus_names.iter().zip(self.bus_peaks.iter_mut()) {
+            *peak = [0.0; 2];
+            let Some(bus) = graph.get_bus(name) else { continue };
+            if bus.inputs.is_empty() {
+                continue;
+            }
+            let gain = 10.0f64.powf(levels.get(name.as_str()).copied().unwrap_or(0.0) / 20.0) as f32;
+            let (left, right) = bus.outputs();
+            for (channel, node) in [left, right].into_iter().enumerate() {
+                let Some(out) = graph.get_node_output(node) else { continue };
+                let loudest = out[..out.len().min(frames)].iter().fold(0.0f32, |m, s| m.max(s.abs()));
+                peak[channel] = loudest * gain;
+            }
+        }
     }
 
     /// Mix one block. `stems[i]` is strip `i`'s interleaved stereo audio for
@@ -428,6 +469,7 @@ impl Mixer {
         }
 
         self.engine.process(out);
+        self.measure_buses();
     }
 }
 

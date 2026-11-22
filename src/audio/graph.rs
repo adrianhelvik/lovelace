@@ -552,6 +552,14 @@ pub struct BusNode {
     downstream_busses: Vec<(NodeId, NodeId)>,
 }
 
+impl BusNode {
+    /// The left and right nodes the bus's audio leaves from: its effect
+    /// chain's two outputs, a duck, or its two sums when it has no effects.
+    pub fn outputs(&self) -> (NodeId, NodeId) {
+        (self.effect_chain.unwrap_or(self.summing_node), self.effect_chain_r.unwrap_or(self.summing_node_r))
+    }
+}
+
 /// A simple gain-multiplier node, used for send levels between buses.
 pub struct GainNode {
     pub gain: f32,
