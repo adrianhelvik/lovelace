@@ -417,6 +417,20 @@ export default function App() {
   }
   const [addingSharedSound, setAddingSharedSound] = createSignal(false);
   const [selectedPhraseId, setSelectedPhraseId] = createSignal<number | null>(null);
+  /** Select a phrase on the canvas. While the Track panel shows, it follows
+   *  the selection to the phrase's sound, the same as it follows a selected
+   *  track. The panel, the sound list and the phrase then agree. */
+  function selectCanvasPhrase(phraseId: number | null) {
+    setSelectedPhraseId(phraseId);
+    if (phraseId == null || !dockOpen() || dockTab() !== "track") return;
+    const instrumentId = session()?.patterns?.find((phrase) => phrase.id === phraseId)?.instrument_id;
+    if (instrumentId == null) return;
+    const shown = soundTarget();
+    if (shown?.kind === "shared" && shown.instrumentId === instrumentId) return;
+    stopSoundListening();
+    setSoundTarget({ kind: "shared", instrumentId, phraseId });
+    setPanelSubject({ kind: "sound" });
+  }
   createEffect(() => {
     const id = selectedPhraseId();
     if (id != null && !session()?.patterns?.some((phrase) => phrase.id === id)) setSelectedPhraseId(null);
@@ -8304,7 +8318,7 @@ export default function App() {
                   onChoosePhraseSound={(id) => setSoundAssignmentPhraseIds([id])}
                   onCreatePhrase={createCanvasPhrase}
                   onRenamePhrase={(id, name) => mutateWorkspace((current) => updatePhraseContent(current, id, { name }))}
-                  onSelectPhrase={setSelectedPhraseId} onEditPhrase={openPhrase} onZoomIntoPhrase={openPhrase}
+                  onSelectPhrase={selectCanvasPhrase} onEditPhrase={openPhrase} onZoomIntoPhrase={openPhrase}
                   onAssignInstrument={(phraseId, instrumentId) => mutateWorkspace((current) => assignPhraseInstrument(current, phraseId, instrumentId).session)}
                   onDuplicatePhrase={(id) => duplicateCanvasPhrase(id, false)}
                   onDeletePhrase={(id) => { if (usagePhraseId() === id) setUsagePhraseId(null); workspace.editProject((project) => deletePhrase(project, id)); }}
