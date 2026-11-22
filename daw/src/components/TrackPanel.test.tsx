@@ -238,7 +238,7 @@ describe("the Track panel of a bus and of the master", () => {
     mount(song(), { kind: "bus", busId: 1 });
     const parts = [...document.querySelectorAll("[data-part]")].map((part) => part.getAttribute("data-part"));
     expect(parts).toEqual(["effects", "output"]);
-    expect(screen.getByRole("heading", { name: "verb bus" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Bus verb" })).toBeTruthy();
     expect(rowNames()).toEqual(["Reverb"]);
     await fireEvent.click(within(rowOf("Reverb")).getByRole("button", { name: /^Reverb,/ }));
     expect(screen.queryByRole("button", { name: /^Automate / })).toBeNull();

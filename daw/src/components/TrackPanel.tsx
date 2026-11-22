@@ -120,7 +120,7 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
   const ctx = (): PanelContext => ({ session: props.session, subject: props.subject, sound: props.sound });
   const track = () => (props.subject.kind === "track" ? props.session.tracks.find((t) => t.id === (props.subject as { trackId: number }).trackId) : undefined);
   const bus = () => (props.subject.kind === "bus" ? props.session.buses?.find((b) => b.id === (props.subject as { busId: number }).busId) : undefined);
-  const title = () => track()?.name ?? (bus() ? `${bus()!.name} bus` : props.subject.kind === "master" ? "Master" : props.sound?.name ?? "Sound");
+  const title = () => track()?.name ?? (bus() ? `Bus ${bus()!.name}` : props.subject.kind === "master" ? "Master" : props.sound?.name ?? "Sound");
   const ownColor = () => (props.subject.kind === "bus" ? "var(--color-bus)" : props.color ?? "var(--color-accent)");
 
   // A request for a part opens it and scrolls to it, also when it asks for
@@ -473,7 +473,7 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
             const throughBuses = () => (props.session.buses ?? []).filter((b) => (b.inputs ?? []).includes(t().id));
             const routeMenu = (event: MouseEvent) => openContextMenu(event, [
               menuItem("Master", () => { const id = t().id; props.onEdit((s) => routeTrackToMaster(s, id)); }, { hint: throughBuses().length === 0 ? "Now" : undefined }),
-              ...(props.session.buses ?? []).map((b) => menuItem(`${b.name} bus`, () => { const id = t().id; props.onEdit((s) => routeTrackToBus(s, id, b.id)); },
+              ...(props.session.buses ?? []).map((b) => menuItem(`Bus ${b.name}`, () => { const id = t().id; props.onEdit((s) => routeTrackToBus(s, id, b.id)); },
                 { hint: throughBuses().some((x) => x.id === b.id) ? "Now" : undefined })),
             ]);
             const duckMenu = (event: MouseEvent) => openContextMenu(event, duckTriggerChoices(t(), props.session.tracks).map((trigger) =>
@@ -574,7 +574,11 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
       onKeyDown={onKeyDown}>
       <header class="flex h-10 shrink-0 items-center gap-2 border-b border-(--color-border) px-3">
         <span class="h-2.5 w-2.5 shrink-0 rounded-full" style={{ "background-color": props.subject.kind === "track" ? ownColor() : props.subject.kind === "bus" ? "var(--color-bus)" : props.subject.kind === "sound" ? "var(--color-sound)" : "var(--color-accent)" }} />
-        <h2 class="min-w-0 flex-1 truncate text-sm font-semibold">{title()}</h2>
+        <h2 class="min-w-0 flex-1 truncate text-sm font-semibold" aria-label={title()}>
+          <Show when={bus()} fallback={title()}>
+            <span class="mr-1.5 text-[10px] font-medium uppercase tracking-wider text-(--color-bus)">Bus</span>{bus()!.name}
+          </Show>
+        </h2>
       </header>
       <div class="relative min-h-0 flex-1 overflow-y-auto pr-1 pt-1 [scrollbar-gutter:stable]">
         <div class="pointer-events-none absolute bottom-3 left-[14px] top-3 w-px bg-(--color-border-strong)" aria-hidden="true" />

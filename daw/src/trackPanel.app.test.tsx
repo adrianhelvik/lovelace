@@ -59,7 +59,7 @@ it("opens the Track panel at the effects from a track's fx button, and at the so
 it("opens a bus in the Track panel from the bus chip on its input track", async () => {
   await startWithSong();
   await fireEvent.click(screen.getAllByRole("button", { name: "Open verb effects" })[0]!);
-  expect(trackPanel()!.getAttribute("aria-label")).toBe("Track panel · verb bus");
+  expect(trackPanel()!.getAttribute("aria-label")).toBe("Track panel · Bus verb");
   expect(shownPart()).toBe("effects");
   expect(trackPanel()!.querySelector("[data-part=sound]")).toBeNull();
 }, 30000);
