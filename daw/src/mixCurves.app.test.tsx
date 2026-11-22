@@ -48,3 +48,25 @@ it("closes the Mixer and shows the volume curve in the arrangement from a strip'
   await waitFor(() => expect(screen.queryByRole("button", { name: "Back to canvas" })).not.toBeNull());
   expect(document.querySelector('[data-track-row="1"] svg.cursor-crosshair')).not.toBeNull();
 }, 30000);
+
+it("leaves the master volume as it was after its curve is only looked at", async () => {
+  await startWithSong();
+  await fireEvent.click(screen.getByRole("button", { name: "Mixer" }));
+  const mixer = await screen.findByRole("dialog", { name: "Mixer" });
+  await fireEvent.click(within(mixer).getByRole("button", { name: "Automate master volume" }));
+  await screen.findByText("Master automation");
+  await fireEvent.click(screen.getByTitle("close the master automation panel (curve data stays)"));
+  expect(within(mixer).queryByText("curve")).toBeNull();
+  expect(within(mixer).getByRole("button", { name: "Automate master volume" })).toBeTruthy();
+  expect(within(mixer).getByRole("slider", { name: "Master volume" }).getAttribute("aria-valuetext")).toBe("+0.0 dB");
+}, 30000);
+
+it("leaves the master pan as it was after its curve is only looked at", async () => {
+  await startWithSong();
+  await fireEvent.click(screen.getByRole("button", { name: "Mixer" }));
+  const mixer = await screen.findByRole("dialog", { name: "Mixer" });
+  await fireEvent.click(within(mixer).getByRole("button", { name: "Automate master pan" }));
+  await screen.findByText("Master automation");
+  await fireEvent.click(screen.getByTitle("close the master automation panel (curve data stays)"));
+  expect(within(mixer).getByRole("button", { name: "Automate master pan" })).toBeTruthy();
+}, 30000);

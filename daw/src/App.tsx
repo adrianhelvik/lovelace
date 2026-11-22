@@ -6028,30 +6028,12 @@ export default function App() {
     });
   }
 
-  /** Seed a master-volume curve from the current static value and open
-   *  the master-automation floating panel scoped to it. Mirrors
-   *  `handleAutomateMasterParam` but writes into
-   *  `session.master_automation["volume"]` instead of an FX param.
-   *  Idempotent — re-opening when a curve already exists just re-shows
-   *  the panel. */
+  /** Open the master volume curve in the floating master-automation panel.
+   *  Opening adds no points: the curve starts with the first point drawn,
+   *  so a look leaves the master fader as it was. */
   function handleAutomateMasterVolume() {
     history.beginTransaction();
-    setSession((s) => {
-      if (!s) return s;
-      const cur = s.master_automation?.volume ?? [];
-      const next: AutoPoint[] =
-        cur.length >= 2
-          ? cur
-          : [
-              { beat: 0, value: s.master_volume ?? 1.0 },
-              { beat: Math.max(8, sessionLengthBeats(s)), value: s.master_volume ?? 1.0 },
-            ];
-      return {
-        ...s,
-        master_automation: { ...(s.master_automation ?? {}), volume: next },
-        master_automation_view: "volume",
-      };
-    });
+    setSession((s) => (s ? { ...s, master_automation_view: "volume" } : s));
   }
 
   /** Replace the master volume curve at the current `master_automation_view`. */
@@ -6066,27 +6048,11 @@ export default function App() {
     );
   }
 
-  /** Master pan curve seed (mirror of `handleAutomateMasterVolume` but for
-   *  the pan param). Seeds a flat 2-point curve at the current static
-   *  `master_pan` (defaulting to 0). */
+  /** Open the master pan curve in the floating master-automation panel.
+   *  Opening adds no points, as for the volume. */
   function handleAutomateMasterPan() {
     history.beginTransaction();
-    setSession((s) => {
-      if (!s) return s;
-      const cur = s.master_automation?.pan ?? [];
-      const next: AutoPoint[] =
-        cur.length >= 2
-          ? cur
-          : [
-              { beat: 0, value: s.master_pan ?? 0 },
-              { beat: Math.max(8, sessionLengthBeats(s)), value: s.master_pan ?? 0 },
-            ];
-      return {
-        ...s,
-        master_automation: { ...(s.master_automation ?? {}), pan: next },
-        master_automation_view: "pan",
-      };
-    });
+    setSession((s) => (s ? { ...s, master_automation_view: "pan" } : s));
   }
 
   function handleSetMasterPanCurve(points: AutoPoint[]) {
