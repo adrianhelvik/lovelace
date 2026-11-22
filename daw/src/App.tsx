@@ -27,6 +27,7 @@ import { createGainReduction } from "./gainReduction";
 import { createSongNavigation } from "./createSongNavigation";
 import { presentationForSongOpen, songSwitchBlockedMessage, workspaceEscapeAction, workspaceHandlesKey, type ArrangementPresentation } from "./workspaceNavigation";
 import { barAt, parseBarPosition } from "./barPosition";
+import { AGENT_REQUEST_EVENT, createAgentLink, type AgentReply, type AgentRequest } from "./agentLink";
 import { createProjectWorkspace } from "./createProjectWorkspace";
 import { commitSongSession, createSong, renameSong, moveSong, projectSongSession, deletePhrase, removeLooseCard, deleteSong,
   duplicateSong, deleteInstrument, duplicateInstrument } from "./projectDocument";
@@ -6200,6 +6201,52 @@ export default function App() {
     stopPreview: finalizeAutoGesture,
     stopTransport: playback.stopForSongChange, invalidateRender: transport.invalidateRender,
     clearScopedUi: clearSongScopedUi, restoreLoop: restoreLoopFromSession,
+  });
+  // The agent link: an agent reads and changes the song in this window
+  // through `lovelace-daw mcp`. Its change is an ordinary edit, one undo step.
+  let pointerHeld = false;
+  const agentLink = createAgentLink({
+    session,
+    project: workspace.project,
+    songId: workspace.activeSongId,
+    songName: () => workspace.project()?.songs.find((song) => song.id === workspace.activeSongId())?.name ?? "Song",
+    projectPath,
+    unsaved: hasUnsavedWork,
+    gestureActive: () => pointerHeld || history.stepOpen(),
+    busy: () => (recording() || countingIn() ? "recording" : sourceDraftState() != null || sourceApplyBusy ? "source" : null),
+    applyEdit: (next) => {
+      history.beginTransaction();
+      setSession(next);
+      history.beginTransaction();
+    },
+    undo: () => { void songNavigation.historyStep(history.undo); },
+    selectedTrackIds,
+    panelSubject: () => (dockOpen() && dockTab() === "track" ? panelSubject() : null),
+    playing: () => transport.state() === "playing",
+    playheadBeats: () => transport.positionBeats(songTiming()),
+    loopRegion: transport.loopRegion,
+    loopOn: transport.loopEnabled,
+  });
+  onMount(() => {
+    const press = () => { pointerHeld = true; };
+    const release = () => { pointerHeld = false; };
+    window.addEventListener("pointerdown", press, true);
+    window.addEventListener("pointerup", release, true);
+    window.addEventListener("pointercancel", release, true);
+    window.addEventListener("blur", release);
+    onCleanup(() => {
+      window.removeEventListener("pointerdown", press, true);
+      window.removeEventListener("pointerup", release, true);
+      window.removeEventListener("pointercancel", release, true);
+      window.removeEventListener("blur", release);
+    });
+    removeOnCleanup(listen<AgentRequest>(AGENT_REQUEST_EVENT, (event) => {
+      const request = event.payload;
+      void agentLink.handle(request)
+        .catch((error: unknown): AgentReply => ({ error: `The window could not take the call: ${String(error)}` }))
+        .then((reply) => invoke("agent_reply", { id: request.id, reply }))
+        .catch((error: unknown) => console.error("agent reply failed", error));
+    }));
   });
   async function openSong(songId = workspace.activeSongId()!, options: CanvasOpenSongOptions | "default" | "zoom" | "drag" = "default"): Promise<boolean> {
     if (typeof options !== "string") setCanvasView(options.canvasView);

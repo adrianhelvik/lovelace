@@ -17,7 +17,7 @@ export default function ToastHost() {
     >
       <For each={toastList()}>
         {(t) => (
-          <button
+          <Show when={t.action} fallback={<button
             type="button"
             class={`pointer-events-auto px-3 py-1.5 rounded border shadow-lg text-xs font-mono min-w-[180px] max-w-[420px] text-left cursor-default hover:brightness-110 transition-opacity ${KIND_CLASS[t.kind]}`}
             onClick={() => dismissToast(t.id)}
@@ -28,7 +28,33 @@ export default function ToastHost() {
             <Show when={t.count > 1}>
               <span class="ml-2 opacity-70" aria-label={`shown ${t.count} times`}>×{t.count}</span>
             </Show>
-          </button>
+          </button>}>
+            {(action) => (
+              <div
+                role="group"
+                aria-label={t.message}
+                class={`pointer-events-auto flex items-center gap-2 pl-3 pr-1 py-1 rounded border shadow-lg text-xs font-mono min-w-[180px] max-w-[420px] ${KIND_CLASS[t.kind]}`}
+              >
+                <span class="flex-1">{t.message}</span>
+                <button
+                  type="button"
+                  class="px-2 py-0.5 rounded border border-(--color-border-strong) hover:bg-(--color-hover) cursor-pointer"
+                  onClick={() => { dismissToast(t.id); action().run(); }}
+                >
+                  {action().label}
+                </button>
+                <button
+                  type="button"
+                  class="px-1.5 py-0.5 opacity-70 hover:opacity-100 cursor-pointer"
+                  onClick={() => dismissToast(t.id)}
+                  aria-label={`dismiss notification: ${t.message}`}
+                  title="dismiss"
+                >
+                  ×
+                </button>
+              </div>
+            )}
+          </Show>
         )}
       </For>
     </div>

@@ -13,6 +13,13 @@ export interface Toast {
   bornAt: number;
   /** How many times this message was shown while it stayed visible. */
   count: number;
+  /** A button on the toast, such as Undo. Clicking it also dismisses the toast. */
+  action?: ToastAction;
+}
+
+export interface ToastAction {
+  label: string;
+  run: () => void;
 }
 
 const [toasts, setToasts] = createSignal<Toast[]>([]);
@@ -30,13 +37,16 @@ function expireLater(id: number, ttlMs: number) {
 
 /** Push a toast onto the queue. A message identical to a visible toast
  *  refreshes that toast and raises its count instead of stacking a copy.
- *  Returns the id so the caller can dismiss early if it wants (rare). */
+ *  A toast with an action is never merged, since each action belongs to
+ *  its own event. Returns the id so the caller can dismiss early if it
+ *  wants (rare). */
 export function showToast(
   message: string,
   kind: Toast["kind"] = "info",
   ttlMs: number = TTL_MS[kind],
+  action?: ToastAction,
 ): number {
-  const visible = toasts().find((t) => t.message === message && t.kind === kind);
+  const visible = action ? undefined : toasts().find((t) => t.message === message && t.kind === kind && !t.action);
   if (visible) {
     setToasts((cur) => cur.map((t) => t.id === visible.id
       ? { ...t, count: t.count + 1, bornAt: performance.now() }
@@ -45,7 +55,7 @@ export function showToast(
     return visible.id;
   }
   const id = nextId++;
-  const t: Toast = { id, message, kind, bornAt: performance.now(), count: 1 };
+  const t: Toast = { id, message, kind, bornAt: performance.now(), count: 1, ...(action ? { action } : {}) };
   setToasts((cur) => [...cur, t]);
   expireLater(id, ttlMs);
   return id;

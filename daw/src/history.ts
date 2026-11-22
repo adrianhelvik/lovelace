@@ -35,6 +35,8 @@ export interface DocumentHistory<T> {
   openStep: () => void;
   /** End the step from {@link openStep}. The next change starts a new step. */
   closeStep: () => void;
+  /** True between {@link openStep} and {@link closeStep}. */
+  stepOpen: () => boolean;
   /**
    * True when the current session differs from the last saved/loaded state.
    * Because every edit produces a fresh session object, this is just a
@@ -152,6 +154,7 @@ export function createDocumentHistory<T>(initial: T | null = null): DocumentHist
       stepOpen = false;
       forceNextPush = true;
     },
+    stepOpen: () => stepOpen,
     isDirty: () => present() !== saved(),
     markSaved: (session) => setSaved(() => session),
   };
