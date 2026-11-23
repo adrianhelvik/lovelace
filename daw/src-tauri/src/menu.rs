@@ -110,6 +110,7 @@ pub const ACTIONS: &[&str] = &[
     "export-audio",
     "export-stems",
     "export-midi",
+    "audio-settings",
     "undo",
     "redo",
     "cut",
@@ -139,6 +140,8 @@ pub fn menu_spec(app_name: &str, recents: &[String], text_editing: bool) -> Vec<
             vec![
                 Item::Native(Native::About),
                 Item::Separator,
+                action("audio-settings", "Audio Settings…", None),
+                Item::Separator,
                 Item::Native(Native::Services),
                 Item::Separator,
                 Item::Native(Native::Hide),
@@ -163,6 +166,8 @@ pub fn menu_spec(app_name: &str, recents: &[String], text_editing: bool) -> Vec<
         action("export-midi", "Export MIDI…", None),
     ];
     if !mac {
+        file.push(Item::Separator);
+        file.push(action("audio-settings", "Audio Settings…", None));
         file.push(Item::Separator);
         file.push(Item::Native(Native::Quit));
     }

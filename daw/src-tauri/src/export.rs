@@ -1,5 +1,9 @@
-//! Writes rendered audio to WAV or FLAC, with TPDF dither for integer
+//! Writes rendered audio to WAV, FLAC or MP3, with TPDF dither for integer
 //! formats and an optional loudness normalisation.
+//!
+//! MP3 is for demos. The encoder is `rusty_mp3`, pure Rust under the Apache
+//! 2.0 licence, so the app ships it without the relinking duty LAME's LGPL
+//! brings. MP3's patents expired in 2017.
 //!
 //! The normalisation applies one constant gain to the whole file. The gain
 //! reaches the loudness target unless that would push the true peak over the
@@ -25,6 +29,12 @@ pub enum ExportFormat {
     Flac16,
     #[serde(rename = "flac24")]
     Flac24,
+    #[serde(rename = "mp3-320")]
+    Mp3_320,
+    #[serde(rename = "mp3-256")]
+    Mp3_256,
+    #[serde(rename = "mp3-192")]
+    Mp3_192,
 }
 
 impl ExportFormat {
@@ -33,14 +43,30 @@ impl ExportFormat {
         match self {
             ExportFormat::Wav16 | ExportFormat::Flac16 => Some(16),
             ExportFormat::Wav24 | ExportFormat::Flac24 => Some(24),
-            ExportFormat::Wav32Float => None,
+            ExportFormat::Wav32Float | ExportFormat::Mp3_320 | ExportFormat::Mp3_256 | ExportFormat::Mp3_192 => None,
         }
+    }
+
+    /// The bitrate of an MP3 format, in kbit/s.
+    fn mp3_kbps(self) -> Option<u32> {
+        match self {
+            ExportFormat::Mp3_320 => Some(320),
+            ExportFormat::Mp3_256 => Some(256),
+            ExportFormat::Mp3_192 => Some(192),
+            _ => None,
+        }
+    }
+
+    /// The highest sample rate the format holds.
+    pub fn max_sample_rate(self) -> u32 {
+        if self.mp3_kbps().is_some() { 48_000 } else { 192_000 }
     }
 
     /// The usual file extension, without the dot.
     pub fn extension(self) -> &'static str {
         match self {
             ExportFormat::Flac16 | ExportFormat::Flac24 => "flac",
+            ExportFormat::Mp3_320 | ExportFormat::Mp3_256 | ExportFormat::Mp3_192 => "mp3",
             _ => "wav",
         }
     }
@@ -69,6 +95,22 @@ pub struct ExportOptions {
     pub format: ExportFormat,
     #[serde(default)]
     pub normalize: Option<Normalize>,
+    /// The rate the engine renders the export at. `None` is 44.1 kHz.
+    #[serde(default)]
+    pub sample_rate: Option<u32>,
+}
+
+/// The rates an export can be rendered at.
+pub const EXPORT_RATES: [u32; 3] = [44_100, 48_000, 96_000];
+
+impl ExportOptions {
+    /// The rate to render at: the chosen one when the format holds it, or
+    /// else the highest rate the format holds below it.
+    pub fn render_rate(&self) -> u32 {
+        let chosen = self.sample_rate.filter(|r| EXPORT_RATES.contains(r)).unwrap_or(crate::audio::SAMPLE_RATE);
+        let max = self.format.max_sample_rate();
+        if chosen <= max { chosen } else { EXPORT_RATES.iter().copied().filter(|r| *r <= max).max().unwrap_or(crate::audio::SAMPLE_RATE) }
+    }
 }
 
 /// What an export wrote. Loudness and peak describe the file after the gain.
@@ -234,6 +276,9 @@ pub fn write_samples(
             let bits = format.integer_bits().unwrap_or(16);
             flac_bytes(&quantize(samples, bits), bits, sample_rate, channels)?
         }
+        ExportFormat::Mp3_320 | ExportFormat::Mp3_256 | ExportFormat::Mp3_192 => {
+            mp3_bytes(samples, sample_rate, channels, format.mp3_kbps().unwrap_or(320))?
+        }
     };
     let mut file = std::fs::File::create(path)
         .map_err(|e| format!("Lovelace could not create {}. {e}.", path.display()))?;
@@ -275,6 +320,21 @@ pub fn quantize(samples: &[f32], bits: u32) -> Vec<i32> {
         .iter()
         .map(|&s| (s as f64 * scale + noise.triangular()).round().clamp(-scale, max) as i32)
         .collect()
+}
+
+/// Constant-bitrate MP3 with a gapless Info tag, so a player trims the
+/// encoder's delay and the file is as long as the song.
+fn mp3_bytes(samples: &[f32], sample_rate: u32, channels: u16, kbps: u32) -> Result<Vec<u8>, String> {
+    let mut encoder = rusty_mp3::Mp3Encoder::new(rusty_mp3::Mp3EncoderConfig { bitrate_kbps: kbps, vbr_quality: None });
+    encoder
+        .push_pcm_f32(samples, channels, sample_rate)
+        .map_err(|_| format!("MP3 holds 32, 44.1 or 48 kHz, not {} kHz. Export at 44.1 or 48 kHz.", sample_rate as f64 / 1000.0))?;
+    encoder.finish();
+    let mut out = Vec::new();
+    while let Ok(packet) = encoder.next_packet() {
+        out.extend_from_slice(&packet);
+    }
+    Ok(out)
 }
 
 fn riff_size(data_bytes: usize, header_bytes: usize) -> Result<u32, String> {
@@ -396,7 +456,7 @@ mod tests {
             hint.with_extension(ext);
         }
         let probed = symphonia::default::get_probe()
-            .format(&hint, stream, &FormatOptions::default(), &MetadataOptions::default())
+            .format(&hint, stream, &FormatOptions { enable_gapless: true, ..Default::default() }, &MetadataOptions::default())
             .unwrap_or_else(|e| panic!("probe {}: {e}", path.display()));
         let mut format = probed.format;
         let track = format.default_track().unwrap().clone();
@@ -445,7 +505,7 @@ mod tests {
             (ExportFormat::Flac24, Some(24), 1.5 / 8_388_608.0),
         ] {
             let path = dir.join(format!("{format:?}.{}", format.extension()));
-            let options = ExportOptions { format, normalize: None };
+            let options = ExportOptions { format, normalize: None, sample_rate: None };
             let report = write_audio(&path, &samples, RATE, 2, &options).unwrap();
             let (decoded, rate, channels, decoded_bits) = decode(&path);
             assert_eq!((rate, channels), (RATE, 2), "{format:?}");
@@ -459,6 +519,30 @@ mod tests {
             assert_eq!(report.format, format);
             assert!((report.duration_seconds - 0.5).abs() < 1e-3, "{report:?}");
         }
+    }
+
+    /// A demo as MP3: the file decodes, is as long as the song within one
+    /// MP3 frame, and is within 0.5 LU of the WAV.
+    #[test]
+    fn an_mp3_decodes_to_the_songs_length_and_loudness() {
+        let dir = temp_dir("mp3");
+        let samples = music(4.0);
+        let wav = write_audio(&dir.join("song.wav"), &samples, RATE, 2, &ExportOptions::default()).unwrap();
+        for format in [ExportFormat::Mp3_320, ExportFormat::Mp3_256, ExportFormat::Mp3_192] {
+            let path = dir.join(format!("{format:?}.{}", format.extension()));
+            assert_eq!(format.extension(), "mp3");
+            let report = write_audio(&path, &samples, RATE, 2, &ExportOptions { format, normalize: None, sample_rate: None }).unwrap();
+            let (decoded, rate, channels, _) = decode(&path);
+            assert_eq!((rate, channels), (RATE, 2), "{format:?}");
+            let frames = (decoded.len() / 2) as i64 - (samples.len() / 2) as i64;
+            assert!(frames.abs() <= 1152, "{format:?}: the decoded file is {frames} frames off the song's length");
+            let decoded_loudness = loudness::measure(&decoded, 2, rate).integrated_lufs.unwrap();
+            let wav_loudness = wav.integrated_lufs.unwrap();
+            assert!((decoded_loudness - wav_loudness).abs() < 0.5, "{format:?}: {decoded_loudness} LUFS against the WAV's {wav_loudness}");
+            assert_eq!(report.format, format);
+        }
+        let size = |f: ExportFormat| std::fs::metadata(dir.join(format!("{f:?}.mp3"))).unwrap().len();
+        assert!(size(ExportFormat::Mp3_320) > size(ExportFormat::Mp3_192), "320 kbit/s is the larger file");
     }
 
     #[test]
@@ -479,7 +563,7 @@ mod tests {
         let dir = temp_dir("reproducible");
         let samples = music(0.3);
         for format in [ExportFormat::Wav16, ExportFormat::Wav24, ExportFormat::Flac16, ExportFormat::Flac24] {
-            let options = ExportOptions { format, normalize: None };
+            let options = ExportOptions { format, normalize: None, sample_rate: None };
             let a = dir.join(format!("a.{}", format.extension()));
             let b = dir.join(format!("b.{}", format.extension()));
             write_audio(&a, &samples, RATE, 2, &options).unwrap();
@@ -495,7 +579,7 @@ mod tests {
         let samples = stereo_sine(997.0, -30.0, 8.0, RATE);
         let path = dir.join("target.wav");
         let normalize = Normalize { target_lufs: -14.0, ceiling_dbtp: -1.0 };
-        let options = ExportOptions { format: ExportFormat::Wav24, normalize: Some(normalize) };
+        let options = ExportOptions { format: ExportFormat::Wav24, normalize: Some(normalize), sample_rate: None };
         let report = write_audio(&path, &samples, RATE, 2, &options).unwrap();
         assert!(!report.ceiling_limited);
         let (decoded, ..) = decode(&path);
@@ -513,7 +597,7 @@ mod tests {
         let samples = stereo_sine(997.0, -20.0, 8.0, RATE);
         let path = dir.join("ceiling.wav");
         let normalize = Normalize { target_lufs: 0.0, ceiling_dbtp: -1.0 };
-        let options = ExportOptions { format: ExportFormat::Wav32Float, normalize: Some(normalize) };
+        let options = ExportOptions { format: ExportFormat::Wav32Float, normalize: Some(normalize), sample_rate: None };
         let report = write_audio(&path, &samples, RATE, 2, &options).unwrap();
         assert!(report.ceiling_limited, "{report:?}");
         let (decoded, ..) = decode(&path);

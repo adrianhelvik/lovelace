@@ -11,6 +11,8 @@ import Meter, { METER_FILL_CLIPPING, METER_FILL_HORIZONTAL } from "./Meter";
 import MasterOutputPopover from "./MasterOutputPopover";
 import LoudnessReadout from "./LoudnessReadout";
 import TransportOptionsPopover from "./TransportOptionsPopover";
+import CpuMeter from "./CpuMeter";
+import type { CpuReading } from "../audioSettings";
 import UiIcon from "./UiIcon";
 import { enterNumber } from "../choiceDialog";
 import DecimalInput from "./DecimalInput";
@@ -92,6 +94,10 @@ interface Props {
   swing: number;
   /** Master output peak (linear) for the L/R channels. */
   level: { l: number; r: number };
+  /** The CPU meter's reading. Without it the meter is left out. */
+  cpu?: CpuReading;
+  /** Open the Audio settings. */
+  onOpenAudioSettings?: () => void;
   /** True while the mix check panel is open. */
   mixCheckOpen?: boolean;
   /** Open or close the mix check panel. Without it the button is left out. */
@@ -554,6 +560,7 @@ export default function TransportBar(props: Props): JSX.Element {
           onToggleAutomationWrite={props.onToggleAutomationWrite}
           onChangeSwing={props.onChangeSwing}
           onChangeBpm={props.onChangeBpm}
+          onOpenAudioSettings={props.onOpenAudioSettings}
         />
       </div>
 
@@ -711,6 +718,9 @@ export default function TransportBar(props: Props): JSX.Element {
           >
             Master muted
           </button>
+        </Show>
+        <Show when={props.cpu}>
+          {(cpu) => <div classList={{ hidden: !items().meter }}><CpuMeter reading={cpu()} onOpen={props.onOpenAudioSettings} /></div>}
         </Show>
         <div classList={{ hidden: !items().meter }}><Meter l={props.level.l} r={props.level.r} width={40} /></div>
         <div classList={{ hidden: !items().loudness }}><LoudnessReadout compact playing={isPlaying()} /></div>

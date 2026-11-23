@@ -3,11 +3,33 @@
 
 import { formatDb, formatDbtp, formatLufs } from "./units";
 
-export type ExportFormat = "wav16" | "wav24" | "wav32f" | "flac16" | "flac24";
+export type ExportFormat = "wav16" | "wav24" | "wav32f" | "flac16" | "flac24" | "mp3-320" | "mp3-256" | "mp3-192";
 
 export interface ExportOptions {
   format?: ExportFormat;
   normalize?: { target_lufs: number; ceiling_dbtp?: number } | null;
+  /** The rate the engine renders the export at. */
+  sample_rate?: number;
+}
+
+/** Which stems to write. */
+export interface StemChoice {
+  tracks: boolean;
+  buses: boolean;
+  groups: boolean;
+}
+
+export type ExportRate = 44100 | 48000 | 96000;
+
+export const EXPORT_RATES: { value: ExportRate; label: string }[] = [
+  { value: 44100, label: "44.1 kHz" },
+  { value: 48000, label: "48 kHz" },
+  { value: 96000, label: "96 kHz" },
+];
+
+/** The highest rate a format holds. MP3 stops at 48 kHz. */
+export function maxRate(format: ExportFormat): ExportRate {
+  return format.startsWith("mp3") ? 48000 : 96000;
 }
 
 /** What one export wrote. Loudness and peak describe the file after the gain.
@@ -41,6 +63,9 @@ export const EXPORT_FORMATS: { value: ExportFormat; label: string }[] = [
   { value: "wav32f", label: "WAV 32-bit float" },
   { value: "flac16", label: "FLAC 16-bit" },
   { value: "flac24", label: "FLAC 24-bit" },
+  { value: "mp3-320", label: "MP3 320 kbit/s" },
+  { value: "mp3-256", label: "MP3 256 kbit/s" },
+  { value: "mp3-192", label: "MP3 192 kbit/s" },
 ];
 
 export type LoudnessPreset = "streaming" | "loud" | "broadcast";
@@ -55,9 +80,16 @@ export const LOUDNESS_PRESETS: { value: LoudnessPreset; label: string; lufs: num
 export interface ExportSettings {
   /** The whole song, or only the loop region. */
   scope: "song" | "loop";
-  /** Also write one file per track to a folder. */
+  /** Also write stems to a folder. */
   stems: boolean;
+  /** One stem per track. */
+  stemTracks: boolean;
+  /** One stem per bus. */
+  stemBuses: boolean;
+  /** One stem per group: the sum of its tracks. */
+  stemGroups: boolean;
   format: ExportFormat;
+  sampleRate: ExportRate;
   loudness: LoudnessChoice;
   /** The target when `loudness` is "custom". */
   customLufs: number;
@@ -67,7 +99,11 @@ export interface ExportSettings {
 export const DEFAULT_EXPORT_SETTINGS: ExportSettings = {
   scope: "song",
   stems: false,
+  stemTracks: true,
+  stemBuses: false,
+  stemGroups: false,
   format: "wav24",
+  sampleRate: 44100,
   loudness: "off",
   customLufs: -14,
   ceilingDbtp: -1,
@@ -85,19 +121,26 @@ export function exportOptions(settings: ExportSettings): ExportOptions {
   return {
     format: settings.format,
     normalize: target == null ? null : { target_lufs: target, ceiling_dbtp: settings.ceilingDbtp },
+    sample_rate: Math.min(settings.sampleRate, maxRate(settings.format)),
   };
 }
 
+export function stemChoice(settings: ExportSettings): StemChoice {
+  return { tracks: settings.stemTracks, buses: settings.stemBuses, groups: settings.stemGroups };
+}
+
 /** The file extension of a format, without the dot. */
-export function fileExtension(format: ExportFormat): "wav" | "flac" {
-  return format.startsWith("flac") ? "flac" : "wav";
+export function fileExtension(format: ExportFormat): "wav" | "flac" | "mp3" {
+  if (format.startsWith("flac")) return "flac";
+  if (format.startsWith("mp3")) return "mp3";
+  return "wav";
 }
 
 /** The save dialog's file type for a format. */
 export function fileFilter(format: ExportFormat): { name: string; extensions: string[] } {
-  return fileExtension(format) === "flac"
-    ? { name: "FLAC Audio", extensions: ["flac"] }
-    : { name: "WAV Audio", extensions: ["wav"] };
+  const ext = fileExtension(format);
+  const name = { flac: "FLAC Audio", mp3: "MP3 Audio", wav: "WAV Audio" }[ext];
+  return { name, extensions: [ext] };
 }
 
 /** The beats to export: the loop region for "loop", or `null` for the whole
@@ -121,9 +164,16 @@ export function parseExportSettings(value: unknown): ExportSettings {
   const saved = (value && typeof value === "object" ? value : {}) as Record<string, unknown>;
   const finite = (field: unknown, fallback: number) =>
     typeof field === "number" && Number.isFinite(field) ? field : fallback;
+  const flag = (field: unknown, fallback: boolean) => typeof field === "boolean" ? field : fallback;
   return {
     scope: saved.scope === "loop" ? "loop" : "song",
     stems: saved.stems === true,
+    stemTracks: flag(saved.stemTracks, DEFAULT_EXPORT_SETTINGS.stemTracks),
+    stemBuses: flag(saved.stemBuses, DEFAULT_EXPORT_SETTINGS.stemBuses),
+    stemGroups: flag(saved.stemGroups, DEFAULT_EXPORT_SETTINGS.stemGroups),
+    sampleRate: EXPORT_RATES.some((rate) => rate.value === saved.sampleRate)
+      ? saved.sampleRate as ExportRate
+      : DEFAULT_EXPORT_SETTINGS.sampleRate,
     format: typeof saved.format === "string" && FORMAT_VALUES.has(saved.format)
       ? saved.format as ExportFormat
       : DEFAULT_EXPORT_SETTINGS.format,

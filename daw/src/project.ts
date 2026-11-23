@@ -5,7 +5,7 @@ import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialo
 import type { ProjectDocument, Session } from "./types";
 import type { AudioPeaks } from "./types";
 import { AUDIO_EXTENSIONS } from "./audioFiles";
-import { fileExtension, fileFilter, type ExportFormat, type ExportOptions, type ExportReport, type LoudnessReport } from "./exportSettings";
+import { fileExtension, fileFilter, type ExportFormat, type ExportOptions, type ExportReport, type LoudnessReport, type StemChoice } from "./exportSettings";
 import type { Profile, Report } from "./mixCheck";
 
 let cachedExtension: string | null = null;
@@ -188,13 +188,17 @@ export async function exportMix(
   return await invoke<ExportReport>("bounce_session", { session, path, startBeat, endBeat, options });
 }
 
-/** Write one file per track to `dir`, always the whole song. */
+/** Write the stems `choice` asks for to `dir`. `range` is
+ *  `[startBeat, endBeat]`, or null for the whole song. */
 export async function exportStemsWithOptions(
   session: Session,
   dir: string,
   options: ExportOptions,
+  choice: StemChoice = { tracks: true, buses: false, groups: false },
+  range: [number, number] | null = null,
 ): Promise<ExportReport[]> {
-  return await invoke<ExportReport[]>("export_stems_report", { session, dir, options });
+  const [startBeat, endBeat] = range ?? [0, 0];
+  return await invoke<ExportReport[]>("export_stems_report", { session, dir, options, choice, startBeat, endBeat });
 }
 
 /** Measure the mix as an export would write it, over `range` or the whole

@@ -13,6 +13,7 @@ import {
   parseExportSettings,
   reportRows,
   saveExportSettings,
+  stemChoice,
   stemsSentence,
   type ExportReport,
   type ExportSettings,
@@ -47,14 +48,24 @@ afterEach(() => vi.unstubAllGlobals());
 
 describe("export options", () => {
   it("writes WAV 24-bit at the mix level by default", () => {
-    expect(exportOptions(DEFAULT_EXPORT_SETTINGS)).toEqual({ format: "wav24", normalize: null });
+    expect(exportOptions(DEFAULT_EXPORT_SETTINGS)).toEqual({ format: "wav24", normalize: null, sample_rate: 44100 });
   });
 
   it("sends the preset target with the ceiling", () => {
     expect(exportOptions(settings({ format: "flac16", loudness: "streaming", ceilingDbtp: -2 })))
-      .toEqual({ format: "flac16", normalize: { target_lufs: -14, ceiling_dbtp: -2 } });
+      .toEqual({ format: "flac16", normalize: { target_lufs: -14, ceiling_dbtp: -2 }, sample_rate: 44100 });
     expect(exportOptions(settings({ loudness: "loud" })).normalize?.target_lufs).toBe(-9);
     expect(exportOptions(settings({ loudness: "broadcast" })).normalize?.target_lufs).toBe(-23);
+  });
+
+  it("sends the sample rate, and at most 48 kHz for MP3", () => {
+    expect(exportOptions(settings({ sampleRate: 96000 })).sample_rate).toBe(96000);
+    expect(exportOptions(settings({ format: "mp3-320", sampleRate: 96000 })).sample_rate).toBe(48000);
+  });
+
+  it("asks for the stems chosen", () => {
+    expect(stemChoice(settings({ stemTracks: true, stemBuses: true, stemGroups: false })))
+      .toEqual({ tracks: true, buses: true, groups: false });
   });
 
   it("sends the custom target only when custom is chosen", () => {
@@ -64,13 +75,18 @@ describe("export options", () => {
 });
 
 describe("file extension", () => {
-  it("is flac for the FLAC formats and wav for the rest", () => {
+  it("is flac for the FLAC formats and wav for WAV", () => {
     expect(fileExtension("flac16")).toBe("flac");
     expect(fileExtension("flac24")).toBe("flac");
     expect(fileExtension("wav16")).toBe("wav");
     expect(fileExtension("wav32f")).toBe("wav");
     expect(fileFilter("flac24")).toEqual({ name: "FLAC Audio", extensions: ["flac"] });
     expect(fileFilter("wav24")).toEqual({ name: "WAV Audio", extensions: ["wav"] });
+  });
+
+  it("is mp3 for the MP3 formats", () => {
+    expect(fileExtension("mp3-320")).toBe("mp3");
+    expect(fileFilter("mp3-192")).toEqual({ name: "MP3 Audio", extensions: ["mp3"] });
   });
 });
 
@@ -90,7 +106,8 @@ describe("remembered settings", () => {
   it("round-trips through local storage", () => {
     const storage = fakeStorage();
     vi.stubGlobal("window", { localStorage: storage });
-    const chosen = settings({ scope: "loop", stems: true, format: "flac24", loudness: "custom", customLufs: -16, ceilingDbtp: -0.5 });
+    const chosen = settings({ scope: "loop", stems: true, format: "flac24", loudness: "custom", customLufs: -16, ceilingDbtp: -0.5,
+      sampleRate: 48000, stemTracks: false, stemBuses: true, stemGroups: true });
     saveExportSettings(chosen);
     expect(loadExportSettings()).toEqual(chosen);
   });
@@ -113,7 +130,7 @@ describe("remembered settings", () => {
   });
 
   it("keeps the good fields of a damaged entry and defaults the rest", () => {
-    expect(parseExportSettings({ format: "mp3", loudness: "loud", customLufs: "x", ceilingDbtp: -2, stems: "yes" }))
+    expect(parseExportSettings({ format: "mp3", loudness: "loud", customLufs: "x", ceilingDbtp: -2, stems: "yes", sampleRate: 22050, stemBuses: "x" }))
       .toEqual(settings({ loudness: "loud", ceilingDbtp: -2 }));
   });
 });

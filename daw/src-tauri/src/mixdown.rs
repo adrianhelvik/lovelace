@@ -344,13 +344,18 @@ impl MixView {
 
 /// Song length in frames before any stem's own tail: the end of the last clip
 /// plus half a second for releases.
+#[cfg(test)]
 pub fn song_frames(session: &Session) -> u64 {
-    (crate::estimate_duration_seconds(session) * SAMPLE_RATE as f64).ceil() as u64
+    song_frames_at(session, SAMPLE_RATE)
 }
 
-fn render_config() -> lovelace::RenderConfig {
+fn song_frames_at(session: &Session, rate: u32) -> u64 {
+    (crate::estimate_duration_seconds(session) * rate as f64).ceil() as u64
+}
+
+fn render_config(rate: u32) -> lovelace::RenderConfig {
     lovelace::RenderConfig {
-        sample_rate: SAMPLE_RATE as f64,
+        sample_rate: rate as f64,
         duration_seconds: 0.0,
         channels: CHANNELS as usize,
         rng_seed: None,
@@ -365,7 +370,12 @@ pub struct StemEngine {
 }
 
 pub fn compile_stem(lace: &str, base: &std::path::Path, song_frames: u64) -> Result<StemEngine, String> {
-    let mut engine = lovelace::prepare_audio_engine_with_base(lace, base, &render_config())
+    compile_stem_at(lace, base, song_frames, SAMPLE_RATE)
+}
+
+/// [`compile_stem`] for a render at `rate`.
+fn compile_stem_at(lace: &str, base: &std::path::Path, song_frames: u64, rate: u32) -> Result<StemEngine, String> {
+    let mut engine = lovelace::prepare_audio_engine_with_base(lace, base, &render_config(rate))
         .map_err(|e| e.to_string())?;
     engine.soft_clip = false;
     let own = engine.song_duration_samples.unwrap_or(0);
@@ -375,7 +385,7 @@ pub fn compile_stem(lace: &str, base: &std::path::Path, song_frames: u64) -> Res
 /// Compile the mix program of `plan` into an engine: the buses that only a
 /// duck hears kept out of the master, and the song's tempo changes in force.
 fn compile_mix_engine(plan: &MixPlan, base: &std::path::Path) -> Result<lovelace::AudioEngine, String> {
-    let mut engine = lovelace::prepare_audio_engine_with_base(&plan.mix, base, &render_config())
+    let mut engine = lovelace::prepare_audio_engine_with_base(&plan.mix, base, &render_config(plan.rate))
         .map_err(|e| format!("mix: {e}"))?;
     for bus in &plan.cue_buses {
         engine.graph.set_master_level(bus, f64::NEG_INFINITY);
@@ -401,10 +411,17 @@ pub struct MixPlan {
     pub cue_buses: Vec<String>,
     /// The frame where each tempo of the song starts, and its BPM.
     pub tempo: Vec<(u64, f64)>,
+    /// The sample rate the plan renders at. Its frame counts are at this rate.
+    pub rate: u32,
 }
 
 impl MixPlan {
     pub fn of(session: &Session) -> Result<Self, String> {
+        Self::at_rate(session, SAMPLE_RATE)
+    }
+
+    /// The plan of a render at `rate`, as an export at 48 or 96 kHz uses.
+    pub fn at_rate(session: &Session, rate: u32) -> Result<Self, String> {
         let (with_cues, cues) = crate::pad_duck::with_pad_cues(session);
         let cue_buses = crate::pad_duck::cue_buses(session, &with_cues);
         let live = effects_in_mix(&with_cues);
@@ -416,8 +433,8 @@ impl MixPlan {
                 stem_session(&with_cues, *id, live.contains(id)).to_lace().map(|lace| (*id, lace)).map_err(|e| e.to_string())
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let tempo = crate::tempo_map::TempoMap::of(session).starts(SAMPLE_RATE);
-        Ok(Self { stems, mix, inputs, view: MixView::of(session), song_frames: song_frames(session), cues, cue_buses, tempo })
+        let tempo = crate::tempo_map::TempoMap::of(session).starts(rate);
+        Ok(Self { stems, mix, inputs, view: MixView::of(session), song_frames: song_frames_at(session, rate), cues, cue_buses, tempo, rate })
     }
 
     /// Compile the mix program and hand its input tracks to a [`Mixer`].
@@ -446,7 +463,7 @@ pub fn strip_params(ids: &[u32], cues: &[PadCue], view: &MixView) -> Vec<StripPa
 }
 
 /// The longest tail an offline render adds after the song's end.
-const TAIL_MAX_FRAMES: u64 = 10 * SAMPLE_RATE as u64;
+const TAIL_MAX_SECONDS: u64 = 10;
 
 /// Render the whole mix offline. The render runs past the song's end until
 /// releases and effect tails have faded. `solo_track` renders one track through the
@@ -572,7 +589,19 @@ pub fn render_mix_keeping_tracks(
     keep_tracks: bool,
     record_gain: bool,
 ) -> Result<MixRender, String> {
-    let plan = MixPlan::of(session)?;
+    render_mix_at(session, base, solo_track, keep_tracks, record_gain, SAMPLE_RATE)
+}
+
+/// [`render_mix_keeping_tracks`], rendered by the engine at `rate`.
+pub fn render_mix_at(
+    session: &Session,
+    base: &std::path::Path,
+    solo_track: Option<u32>,
+    keep_tracks: bool,
+    record_gain: bool,
+    rate: u32,
+) -> Result<MixRender, String> {
+    let plan = MixPlan::at_rate(session, rate)?;
     let mut mixer = plan.compile_mixer(base)?;
     let mut params = plan.strip_params(&plan.view);
     if let Some(solo) = solo_track {
@@ -593,14 +622,15 @@ pub fn render_mix_keeping_tracks(
             if solo_track.is_some_and(|solo| solo != *id) {
                 return Ok(None);
             }
-            compile_stem(lace, base, plan.song_frames).map(Some).map_err(|e| format!("track {id}: {e}"))
+            compile_stem_at(lace, base, plan.song_frames, rate).map(Some).map_err(|e| format!("track {id}: {e}"))
         })
         .collect::<Result<_, String>>()?;
     let total = stems.iter().flatten().map(|s| s.frames).max().unwrap_or(plan.song_frames).max(plan.song_frames);
 
     let frames = mixer.block_frames();
     let channels = mixer.channels();
-    let block_seconds = frames as f64 / SAMPLE_RATE as f64;
+    let block_seconds = frames as f64 / rate as f64;
+    let tail_max_frames = TAIL_MAX_SECONDS * rate as u64;
     use lovelace::audio::meter::GainReductionRecorder;
     let mut recorders: Vec<(GainSource, GainReductionRecorder)> = Vec::new();
     if record_gain {
@@ -618,13 +648,13 @@ pub fn render_mix_keeping_tracks(
     let mut tracks: Vec<Vec<f32>> = if keep_tracks { vec![Vec::with_capacity(out.capacity()); stems.len()] } else { Vec::new() };
     // One pass from the first block until the song has ended and every track
     // and the mix are silent. Releases, reverbs and echoes ring out, for at
-    // most `TAIL_MAX_FRAMES` past the song's end. Every block is kept whole,
+    // most `TAIL_MAX_SECONDS` past the song's end. Every block is kept whole,
     // so the tail follows the song without a gap.
     let silent = |stems: &[Option<StemEngine>], mixer: &Mixer| {
         mixer.is_silent() && stems.iter().flatten().all(|s| s.engine.is_silent())
     };
     let mut at = 0u64;
-    while at < total || (at < total + TAIL_MAX_FRAMES && !silent(&stems, &mixer)) {
+    while at < total || (at < total + tail_max_frames && !silent(&stems, &mixer)) {
         for (stem, buf) in stems.iter_mut().zip(stem_blocks.iter_mut()) {
             match stem {
                 Some(s) => s.engine.process(buf),
@@ -691,6 +721,43 @@ pub fn premaster_pass(render: &MixRender, base: &std::path::Path, heard: &[u32])
     }
     out.truncate(render.mix.len());
     Ok(out)
+}
+
+/// Runs the kept track audio of `render` through a pre-master mixer with
+/// every strip as the song has it, and returns what the bus `bus` plays:
+/// after its effects and its level in the master mix. Interleaved stereo,
+/// as long as the mix. `None` when the mix has no such bus.
+pub fn bus_pass(render: &MixRender, base: &std::path::Path, bus: &str) -> Result<Option<Vec<f32>>, String> {
+    let plan = &render.plan;
+    let mut mixer = compile_premaster_mixer(plan, base)?;
+    if !mixer.bus_names().iter().any(|name| name == bus) {
+        return Ok(None);
+    }
+    for (i, p) in plan.strip_params(&plan.view).into_iter().enumerate() {
+        mixer.set_strip(i, p);
+    }
+    mixer.set_master(plan.view.master());
+    let frames = mixer.block_frames();
+    let channels = mixer.channels();
+    let total = render.mix.len() / channels.max(1);
+    let mut out = Vec::with_capacity(render.mix.len());
+    let mut block = vec![0.0; frames * channels];
+    let mut bus_block = vec![0.0; frames * 2];
+    let mut start = 0;
+    while start < total {
+        let inputs: Vec<&[f32]> = render
+            .tracks
+            .iter()
+            .map(|t| &t[(start * 2).min(t.len())..((start + frames) * 2).min(t.len())])
+            .collect();
+        mixer.process(&inputs, &mut block);
+        mixer.bus_block(bus, &mut bus_block);
+        out.extend_from_slice(&bus_block);
+        start += frames;
+        mixer.collect_retired();
+    }
+    out.truncate(render.mix.len());
+    Ok(Some(out))
 }
 
 /// Every effect chain of a session, as the session stores it: the master
@@ -969,7 +1036,7 @@ pub(crate) mod tests {
             std::process::id(),
             std::thread::current().id()
         ));
-        let float = crate::export::ExportOptions { format: crate::export::ExportFormat::Wav32Float, normalize: None };
+        let float = crate::export::ExportOptions { format: crate::export::ExportFormat::Wav32Float, normalize: None, sample_rate: None };
         crate::bounce_session(session.clone(), path.to_string_lossy().into_owned(), 0.0, 0.0, Some(float))
             .expect("bounce");
         let wav = lovelace::audio::sample::SampleData::load_wav(&path).expect("read bounce");

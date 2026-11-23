@@ -25,15 +25,22 @@ lovelace-vocal = { path = "../../crates/vocal", features = ["serde"] }
 
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
 flacenc = { version = "0.5", default-features = false }
+# Pure Rust, Apache-2.0. Writes the MP3 demos.
+rusty_mp3 = "1.2"
 
 [target.'cfg(unix)'.dependencies]
 # `lovelace-daw mcp` points stdout at stderr with dup2, so a stray print
 # cannot break the protocol. Already in the tree through cpal.
 libc = "0.2"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# The latency Core Audio reports for a device, and the device's sample rate.
+# Already in the tree through cpal, with the same features.
+coreaudio-rs = { version = "0.11", default-features = false, features = ["audio_unit", "core_audio"] }
+
 [dev-dependencies]
 tauri = { version = "2", features = ["test"] }
-symphonia = { version = "0.5", default-features = false, features = ["wav", "pcm", "flac"] }
+symphonia = { version = "0.5", default-features = false, features = ["wav", "pcm", "flac", "mp3"] }
 
 [[test]]
 # Native menus can only be built on the main thread, so this test runs
