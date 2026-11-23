@@ -57,6 +57,24 @@ fn effect(fx: &EffectSpec, catalogue: &[Value]) -> Value {
     if !fx.enabled {
         out["on"] = json!(false);
     }
+    if !fx.modulators.is_empty() {
+        out["modulators"] = json!(fx
+            .modulators
+            .iter()
+            .map(|m| {
+                let targets: Vec<String> = m
+                    .targets
+                    .iter()
+                    .map(|t| {
+                        let name = def.and_then(|d| d["params"][t.param]["name"].as_str()).map_or(format!("#{}", t.param), str::to_string);
+                        let unit = crate::modulators::unit_of(&fx.kind, t.param).unwrap_or("");
+                        format!("{name} {}{unit}", round(t.amount, 4))
+                    })
+                    .collect();
+                format!("{} on {}", m.source.to_lace(&|id| format!("t_{id}")), targets.join(", "))
+            })
+            .collect::<Vec<_>>());
+    }
     out
 }
 
@@ -430,6 +448,12 @@ mod tests {
     #[test]
     fn the_summary_names_effect_settings_in_params_order() {
         let fx = EffectSpec { kind: "lpf".into(), params: vec![800.0, 0.2], ..Default::default() };
+        let mut moved = fx.clone();
+        moved.modulators = serde_json::from_value(serde_json::json!([
+            { "source": { "kind": "lfo", "rate": { "beats": 1.0 } }, "targets": [{ "param": 0, "amount": 2.0 }, { "param": 1, "amount": 10.0 }] }
+        ]))
+        .unwrap();
+        assert_eq!(effect(&moved, &catalogue())["modulators"], json!(["lfo(1/4) on cutoff 2oct, resonance 10%"]));
         assert_eq!(effect(&fx, &catalogue())["settings"], "cutoff 800 Hz, resonance 0.2");
     }
 

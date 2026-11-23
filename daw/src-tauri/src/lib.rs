@@ -15,6 +15,7 @@ use lovelace::analysis::loudness;
 pub mod menu;
 mod midi;
 mod mixdown;
+mod modulators;
 mod pad_duck;
 mod midi_input;
 mod monitor;

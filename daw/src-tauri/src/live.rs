@@ -950,6 +950,8 @@ pub struct SongCache {
     bus_ids: Vec<Option<u32>>,
     /// The meters of the mixer the player holds.
     mix_meters: Vec<PlacedMeter>,
+    /// The meters of the values modulators move in the mixer.
+    mix_values: Vec<lovelace::audio::meter::PlacedValue>,
     gain: Arc<LiveGain>,
     /// The song last prepared and whether it had the metronome, for an
     /// effect edit that needs a new mixer.
@@ -1003,6 +1005,7 @@ impl SongCache {
             self.layout = layout;
             self.block_frames = mixer.block_frames();
             self.mix_meters = mixer.gain_reduction_meters();
+            self.mix_values = mixer.value_meters();
             self.mixer_number += 1;
             self.bus_ids = mixer
                 .bus_names()
@@ -1073,11 +1076,14 @@ impl SongCache {
         let same_strips = strip_ids == self.strip_ids;
         self.strip_ids = strip_ids;
         self.strip_cues = plan.cues.clone();
-        self.gain = Arc::new(LiveGain::new(
-            EffectMap::of(session),
-            &self.mix_meters,
-            plan.stems.iter().map(|(id, _)| *id).zip(stems.iter().cloned()).collect(),
-        ));
+        self.gain = Arc::new(
+            LiveGain::new(
+                EffectMap::of(session),
+                &self.mix_meters,
+                plan.stems.iter().map(|(id, _)| *id).zip(stems.iter().cloned()).collect(),
+            )
+            .with_values(session, &self.mix_values),
+        );
         Ok(Load {
             mixer,
             mixer_number: self.mixer_number,
@@ -1248,6 +1254,8 @@ fn gain_key(map: &EffectMap, source: GainSource, place: &ChainPlace, position: u
 pub struct LiveGain {
     map: EffectMap,
     mixer: Vec<(GainKey, GainReductionMeter)>,
+    /// The values modulators move, by the page's key and the value's index.
+    values: Vec<((GainPlace, Option<u32>, usize), usize, lovelace::audio::effect_mod::ValueMeter)>,
     /// `(track id, stem)` per strip.
     stems: Vec<(u32, Arc<Stem>)>,
 }
@@ -1258,8 +1266,58 @@ impl LiveGain {
             .iter()
             .filter_map(|m| Some((gain_key(&map, GainSource::Mix, &m.place, m.position, m.band, m.effect)?, m.meter.clone())))
             .collect();
-        Self { map, mixer, stems }
+        Self { map, mixer, stems, values: Vec::new() }
     }
+
+    /// Add the meters of the values modulators move in the mixer. Each finds
+    /// its effect in `session` and its stored number by the engine's name
+    /// for it.
+    pub fn with_values(mut self, session: &crate::session::Session, values: &[lovelace::audio::meter::PlacedValue]) -> Self {
+        for value in values {
+            let Some(owner) = self.map.owner(GainSource::Mix, &value.place) else { continue };
+            let Some(index) = self.map.effect_index(&owner, value.position) else { continue };
+            let (place, id, effects) = match &owner {
+                ChainOwner::Master => (GainPlace::Master, None, &session.master_effects[..]),
+                ChainOwner::Bus { id: Some(id), .. } => {
+                    let Some(bus) = session.buses.iter().find(|b| b.id == *id) else { continue };
+                    (GainPlace::Bus, Some(*id), &bus.effects[..])
+                }
+                ChainOwner::Bus { id: None, .. } => continue,
+                ChainOwner::Track(id) => {
+                    let Some(track) = session.tracks.iter().find(|t| t.id == *id) else { continue };
+                    (GainPlace::Track, Some(*id), session.track_effects(track))
+                }
+            };
+            let Some(effect) = effects.get(index) else { continue };
+            let Some(param) = crate::modulators::param_index(&effect.kind, &value.param) else { continue };
+            self.values.push(((place, id, index), param, value.meter.clone()));
+        }
+        self
+    }
+
+    /// The value each modulated value plays at now. An effect that plays in
+    /// several chains (one per section) reads from the first.
+    pub fn values(&self) -> Vec<ModulationEntry> {
+        let mut seen = std::collections::BTreeMap::new();
+        for ((place, id, effect), param, meter) in &self.values {
+            seen.entry((*place, *id, *effect, *param)).or_insert_with(|| meter.get());
+        }
+        seen.into_iter().map(|((place, id, effect, param), value)| ModulationEntry { place, id, effect, param, value }).collect()
+    }
+}
+
+/// One value in a `transport://modulation` event: what a modulated value of
+/// an effect plays at now, in the value's own unit.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct ModulationEntry {
+    pub place: GainPlace,
+    /// The track id for a track, the bus id for a bus, `None` for the master.
+    pub id: Option<u32>,
+    /// The index in the owner's `effects`, switched-off effects included.
+    pub effect: usize,
+    /// The index in the effect's `params`.
+    pub param: usize,
+    pub value: f32,
 }
 
 /// Reads a [`LiveGain`] once per event, on the thread that sends the events.
@@ -2085,4 +2143,123 @@ pub(crate) mod tests {
         eprintln!("stem memory            {:.0} MB ({:?})", cache.memory_bytes() as f64 / 1048576.0, StemFormat::for_song(stems.len(), frames));
         eprintln!("callback CPU           {:.2} % of real time", player_cpu.as_secs_f64() / song_secs * 100.0);
     }
+
+    #[test]
+    fn playback_matches_the_bounce_for_every_modulator_on_a_track_a_bus_and_the_master() {
+        use crate::modulators::agreement::{songs, sources};
+        for (_, source) in sources() {
+            for (_, song) in songs(&source) {
+                assert_playback_equals_the_bounce(&song);
+            }
+        }
+    }
+
+    /// A held sine through a low-pass at 400 Hz, which an edit while the
+    /// song plays gives a modulator, then a deeper one, then none.
+    fn sine_through_lpf(modulators: serde_json::Value) -> Session {
+        let mut sine = track(1, "sine(@pitch)", serde_json::json!([{ "pitch": 57, "start_beats": 0.0, "length_beats": 16.0, "velocity": 0.8 }]));
+        sine.clips[0].length_bars = 4.0;
+        sine.effects = effects(serde_json::json!([{ "kind": "lpf", "params": [400.0, 0.0], "modulators": modulators }]));
+        session(vec![sine])
+    }
+
+    fn rms(x: &[f32]) -> f32 {
+        (x.iter().map(|v| v * v).sum::<f32>() / x.len().max(1) as f32).sqrt()
+    }
+
+    #[test]
+    fn a_modulator_added_changed_or_removed_while_the_song_plays_is_heard_at_once_without_a_click() {
+        use crate::live::drag_bench::largest_corner;
+        let lfo = |amount: f64| serde_json::json!([{
+            "source": { "kind": "lfo", "rate": { "beats": 1.0 }, "shape": "triangle" },
+            "targets": [{ "param": 0, "amount": amount }]
+        }]);
+        // A triangle a beat long peaks a quarter of a beat in. At 120 BPM
+        // the third beat's peak is 1.125 s into the song.
+        let edit_at = 64 * 775;
+        for (from, to) in [
+            (sine_through_lpf(serde_json::json!([])), sine_through_lpf(lfo(1.5))),
+            (sine_through_lpf(lfo(1.5)), sine_through_lpf(lfo(-1.0))),
+            (sine_through_lpf(lfo(1.5)), sine_through_lpf(serde_json::json!([]))),
+        ] {
+            let (mut player, mut cache) = loaded(&from);
+            let mut out = play(&mut player, 64, edit_at);
+            let load = cache
+                .prepare(&to, false, &std::env::temp_dir(), true, &mut |job| job(), Arc::new(|e| panic!("{e}")))
+                .expect("prepare");
+            assert!(load.mixer.is_some(), "a change of modulator brings a new mixer");
+            player.load(load, &mut drop);
+            out.extend(play(&mut player, 64, 8_192));
+            // Heard at once: 30 to 60 ms after the edit the sound is the
+            // edited song's.
+            let bounce = crate::mixdown::render_mix(&to, &std::env::temp_dir(), None).expect("bounce");
+            let window = |x: &[f32]| x[2 * (edit_at + 1_323)..2 * (edit_at + 2_646)].to_vec();
+            let (live, want, before) = (window(&out), window(&bounce), window(&crate::mixdown::render_mix(&from, &std::env::temp_dir(), None).unwrap()));
+            let off: Vec<f32> = live.iter().zip(&want).map(|(a, b)| a - b).collect();
+            let change: Vec<f32> = want.iter().zip(&before).map(|(a, b)| a - b).collect();
+            assert!(rms(&change) > 0.1 * rms(&want), "the edit changes the sound");
+            assert!(rms(&off) < 0.05 * rms(&change), "30 ms after the edit playback sounds like the edited song: off by {}, the edit changes {}", rms(&off), rms(&change));
+            // Without a click: no corner sharper than the sine turns at
+            // the louder of its two levels.
+            let steady = largest_corner(&bounce, edit_at + 4_096, edit_at + 8_000).max(largest_corner(&out, edit_at - 4_000, edit_at - 64));
+            let at_edit = largest_corner(&out, edit_at - 64, edit_at + 4_096);
+            assert!(at_edit <= steady * 1.25, "a corner of {at_edit} at the edit, the sine turns at most {steady}");
+        }
+    }
+
+    /// An LFO that runs free keeps its place in its cycle when another
+    /// effect of the song changes while it plays.
+    #[test]
+    fn a_free_lfo_keeps_its_phase_when_another_effect_is_edited() {
+        let mut saw = track(1, "saw(@pitch)", serde_json::json!([{ "pitch": 45, "start_beats": 0.0, "length_beats": 16.0, "velocity": 0.8 }]));
+        saw.clips[0].length_bars = 4.0;
+        saw.effects = effects(serde_json::json!([
+            { "kind": "lpf", "params": [600.0, 0.2], "modulators": [{
+                "source": { "kind": "lfo", "rate": { "hz": 1.7 }, "free": true },
+                "targets": [{ "param": 0, "amount": 2.0 }]
+            }] },
+            { "kind": "drive", "params": [0.3, 1.0] }
+        ]));
+        let song = session(vec![saw]);
+        let mut edited = song.clone();
+        edited.tracks[0].effects[1].params[0] = 0.8;
+        edited.tracks[0].effects[1].enabled = false;
+        let (mut player, mut cache) = loaded(&song);
+        let edit_at = 64 * 700;
+        let mut out = play(&mut player, 64, edit_at);
+        let load = cache
+            .prepare(&edited, false, &std::env::temp_dir(), true, &mut |job| job(), Arc::new(|e| panic!("{e}")))
+            .expect("prepare");
+        assert!(load.mixer.is_some(), "switching the drive off brings a new mixer");
+        player.load(load, &mut drop);
+        out.extend(play(&mut player, 64, 22_050));
+        // The edited song from the start has its LFO where the playing one
+        // has it, a quarter second after the edit and later.
+        let bounce = crate::mixdown::render_mix(&edited, &std::env::temp_dir(), None).expect("bounce");
+        let range = 2 * (edit_at + 11_025)..2 * (edit_at + 22_050);
+        let off: Vec<f32> = out[range.clone()].iter().zip(&bounce[range.clone()]).map(|(a, b)| a - b).collect();
+        assert!(rms(&off) < 0.01 * rms(&bounce[range]), "the LFO lost its place: off by {}", rms(&off));
+    }
+
+    /// While a song plays, the value a modulator moves is read live, at the
+    /// place, the effect and the value the page knows it by.
+    #[test]
+    fn the_value_an_lfo_moves_is_read_live_at_its_place_on_the_page() {
+        let song = sine_through_lpf(serde_json::json!([{
+            "source": { "kind": "lfo", "rate": { "hz": 1.0 }, "shape": "square" },
+            "targets": [{ "param": 0, "amount": 1.0 }]
+        }]));
+        let (mut player, cache) = loaded(&song);
+        // A square wave is high for the first half second: 800 Hz.
+        play(&mut player, 512, 11_025);
+        let first = cache.gain().values();
+        assert_eq!(first.len(), 1, "{first:?}");
+        assert_eq!((first[0].place, first[0].id, first[0].effect, first[0].param), (GainPlace::Track, Some(1), 0, 0));
+        assert!((first[0].value - 800.0).abs() < 1.0, "{first:?}");
+        // Then low for the second half: 200 Hz.
+        play(&mut player, 512, 22_050);
+        let second = cache.gain().values();
+        assert!((second[0].value - 200.0).abs() < 1.0, "{second:?}");
+    }
 }
+

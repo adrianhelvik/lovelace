@@ -1,7 +1,8 @@
 // Every kind of node and effect a mix program can hold: each effect of the
 // language on a bus or the master, effects driven by an LFO, a ramp and a
-// step sequencer, sends, a bus that feeds another bus, and ducks on a track
-// and on a bus. The live player's tests swap mixers built from it.
+// step sequencer, modulators of every source on a track, a bus and the
+// master, sends, a bus that feeds another bus, and ducks on a track and on
+// a bus. The live player's tests swap mixers built from it.
 
 const BPM = 120
 
@@ -34,7 +35,7 @@ track t_1 {
 }
 
 track t_2 {
-  s_2 plays p_2
+  s_2 plays p_2 -> lpf(2000hz ~ lfo(1/2, free: true) * 1oct, 0.2)
 }
 
 track t_3 {
@@ -66,6 +67,14 @@ bus moving {
   -> formant_mod(lfo(0.4), 1)
   -> lpf_mod(2000hz, ramp(2000hz, 500hz, 4), 1, 0.1)
   -> modulate(2hz, "triangle", level: 0.3)
+}
+
+bus modulated {
+  inputs: [t_3]
+  -> lpf(1200hz ~ lfo(1/4, "triangle") * 1oct ~ follow(t_1, attack: 5ms) * 1oct, 0.3)
+  -> drive(0.3 ~ random(1/8, smooth: 20ms) * 30%)
+  -> chorus(0.5 ~ lfo(0.3hz, free: true) * 1oct, 4, 0.3)
+  -> reverb(0.5, 0.3, 0.2 ~ steps(1/8, [1, 0, -1, 0]) * 20%)
 }
 
 bus dynamics {
@@ -133,6 +142,7 @@ master {
   mix [
     filters: -3db,
     moving: -6db,
+    modulated: -9db,
     dynamics: -3db,
     color: -6db,
     space: -6db,
@@ -140,6 +150,7 @@ master {
   ]
   -> eq(low_cut: 28hz, high_shelf: +1db @ 9khz)
   -> compress(ratio: 1.9, threshold: -8db)
+  -> tilt(0 ~ follow(t_1, release: 80ms) * -3db, 1000, 0.5)
   -> limit(ceiling: -0.25db)
 }
 

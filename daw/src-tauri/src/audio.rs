@@ -1604,6 +1604,10 @@ fn position_loop(shared: Arc<Shared>, app: AppHandle) {
                     let frame = (pos / CHANNELS as usize) as u64;
                     let tick_frames = SAMPLE_RATE as u64 * POSITION_INTERVAL_MS / 1000;
                     let _ = app.emit("transport://gain-reduction", gain_reader.read(&gain, frame, tick_frames));
+                    let values = gain.values();
+                    if !values.is_empty() {
+                        let _ = app.emit("transport://modulation", values);
+                    }
                 }
             }
         }
@@ -1660,7 +1664,13 @@ mod tests {
         use crate::mixdown::MixView;
         let base = std::env::temp_dir();
         let fx = |json: serde_json::Value| -> crate::session::EffectSpec { serde_json::from_value(json).unwrap() };
-        let song = plucked_saw(vec![fx(serde_json::json!({ "kind": "drive", "params": [0.6, 1.0] })), fx(serde_json::json!({ "kind": "lpf", "params": [2000.0, 0.2] }))]);
+        let song = plucked_saw(vec![
+            fx(serde_json::json!({ "kind": "drive", "params": [0.6, 1.0] })),
+            fx(serde_json::json!({ "kind": "lpf", "params": [2000.0, 0.2], "modulators": [
+                { "source": { "kind": "lfo", "rate": { "hz": 1.3 }, "free": true }, "targets": [{ "param": 0, "amount": 1.0 }] },
+                { "source": { "kind": "steps", "rate": { "beats": 0.5 }, "values": [1, 0, -1] }, "targets": [{ "param": 1, "amount": 20.0 }] }
+            ] })),
+        ]);
         let mut cache = crate::live::SongCache::default();
         let (song_tx, song_rx) = crossbeam_channel::unbounded::<SongMsg>();
         let (retire_tx, retire_rx) = song_retire_channel();
@@ -1714,6 +1724,25 @@ mod tests {
         grown.tracks.push(other);
         song_tx.send(SongMsg::Load(Box::new(prepare(&mut cache, &grown, true)))).unwrap();
         counted("a track added", &mut playback, &mut buf);
+
+        let mut followed = grown.clone();
+        followed.tracks[0].effects[1].modulators.push(serde_json::from_value(serde_json::json!({
+            "source": { "kind": "follow", "track": 2, "attack_ms": 5.0 }, "targets": [{ "param": 0, "amount": 1.0 }]
+        })).unwrap());
+        for msg in mix_messages(cache.set_mix(&MixView::of(&followed), &base, &mut |job| job(), report.clone()).unwrap()) {
+            song_tx.send(msg).unwrap();
+        }
+        counted("a follower added", &mut playback, &mut buf);
+
+        let mut unmoved = followed.clone();
+        unmoved.tracks[0].effects[1].modulators.clear();
+        for msg in mix_messages(cache.set_mix(&MixView::of(&unmoved), &base, &mut |job| job(), report.clone()).unwrap()) {
+            song_tx.send(msg).unwrap();
+        }
+        counted("the modulators removed", &mut playback, &mut buf);
+        for msg in mix_messages(cache.set_mix(&MixView::of(&grown), &base, &mut |job| job(), report.clone()).unwrap()) {
+            song_tx.send(msg).unwrap();
+        }
 
         let mut changed = grown.clone();
         changed.tracks[1].instrument = "square(@pitch)".into();

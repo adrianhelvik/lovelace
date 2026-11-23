@@ -828,7 +828,15 @@ impl EffectRacks {
             let mut position = first;
             for (a, b) in old.iter().zip(new) {
                 let same_curves = serde_json::to_value(&a.param_automation).ok() == serde_json::to_value(&b.param_automation).ok();
-                if a.kind != b.kind || a.enabled != b.enabled || a.params.len() != b.params.len() || !same_curves {
+                // A modulator added, changed or removed needs a new mix
+                // program. The new mixer takes over the running state and
+                // fades the change in.
+                if a.kind != b.kind
+                    || a.enabled != b.enabled
+                    || a.params.len() != b.params.len()
+                    || !same_curves
+                    || a.modulators != b.modulators
+                {
                     return None;
                 }
                 if !a.enabled || new_bypass {
