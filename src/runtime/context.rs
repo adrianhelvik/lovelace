@@ -255,7 +255,7 @@ impl Context {
     /// Check if a value exists anywhere in the context chain.
     pub fn has(&self, name: &str) -> bool {
         self.values.contains_key(name)
-            || self.parent.as_ref().map_or(false, |p| p.has(name))
+            || self.parent.as_ref().is_some_and(|p| p.has(name))
     }
 
     /// Remove a value from this context.

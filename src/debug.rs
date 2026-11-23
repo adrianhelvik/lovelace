@@ -344,7 +344,7 @@ pub fn expected_harmonic_db(waveform: &str, harmonic_n: usize) -> Option<f64> {
         }
         "square" => {
             // Only odd harmonics with 1/n decay
-            if harmonic_n % 2 == 0 {
+            if harmonic_n.is_multiple_of(2) {
                 Some(f64::NEG_INFINITY)
             } else {
                 Some(to_db(1.0 / harmonic_n as f64))
@@ -352,7 +352,7 @@ pub fn expected_harmonic_db(waveform: &str, harmonic_n: usize) -> Option<f64> {
         }
         "triangle" => {
             // Only odd harmonics with 1/n^2 decay
-            if harmonic_n % 2 == 0 {
+            if harmonic_n.is_multiple_of(2) {
                 Some(f64::NEG_INFINITY)
             } else {
                 Some(to_db(1.0 / (harmonic_n * harmonic_n) as f64))

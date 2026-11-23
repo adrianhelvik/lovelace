@@ -83,7 +83,7 @@ pub fn midi_to_freq(midi: u8) -> f64 {
 /// Convert frequency to closest MIDI note number.
 pub fn freq_to_midi(freq: f64) -> u8 {
     let midi = 69.0 + 12.0 * (freq / 440.0).log2();
-    midi.round().max(0.0).min(127.0) as u8
+    midi.round().clamp(0.0, 127.0) as u8
 }
 
 /// Convert note name and octave to MIDI note number.

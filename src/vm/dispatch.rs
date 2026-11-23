@@ -895,7 +895,7 @@ impl VM {
                 _ => return Err(RuntimeError::new("map() first argument must be an array")),
             };
             let closure = match &args[1] {
-                Value::Closure(c) => c.clone(),
+                Value::Closure(c) => *c,
                 _ => {
                     return Err(RuntimeError::new(
                         "map() second argument must be a function",
@@ -904,7 +904,7 @@ impl VM {
             };
             let mut result = Vec::with_capacity(arr.len());
             for elem in arr {
-                let mapped = vm.call_closure_sync(closure.clone(), &[elem])?;
+                let mapped = vm.call_closure_sync(closure, &[elem])?;
                 result.push(mapped);
             }
             Ok(Value::Array(vm.heap.alloc(result)))
@@ -921,7 +921,7 @@ impl VM {
                 }
             };
             let closure = match &args[1] {
-                Value::Closure(c) => c.clone(),
+                Value::Closure(c) => *c,
                 _ => {
                     return Err(RuntimeError::new(
                         "filter() second argument must be a function",
@@ -930,7 +930,7 @@ impl VM {
             };
             let mut result = Vec::new();
             for elem in arr {
-                let kept = vm.call_closure_sync(closure.clone(), &[elem.clone()])?;
+                let kept = vm.call_closure_sync(closure, std::slice::from_ref(&elem))?;
                 if kept.is_truthy() {
                     result.push(elem);
                 }
@@ -950,7 +950,7 @@ impl VM {
             };
             let mut acc = args[1].clone();
             let closure = match &args[2] {
-                Value::Closure(c) => c.clone(),
+                Value::Closure(c) => *c,
                 _ => {
                     return Err(RuntimeError::new(
                         "reduce() third argument must be a function",
@@ -958,7 +958,7 @@ impl VM {
                 }
             };
             for elem in arr {
-                acc = vm.call_closure_sync(closure.clone(), &[acc, elem])?;
+                acc = vm.call_closure_sync(closure, &[acc, elem])?;
             }
             Ok(acc)
         });
@@ -999,7 +999,7 @@ impl VM {
         // allocates into the heap, so the vm handle goes unused.
         self.define_native("join", 2, |_vm, args| {
             let arr = match &args[0] {
-                Value::Array(arr) => arr.clone(),
+                Value::Array(arr) => *arr,
                 _ => {
                     return Err(RuntimeError::new(
                         "join() requires an array as first argument",
@@ -1135,11 +1135,11 @@ impl VM {
 
         self.define_native("zip", 2, |vm, args| {
             let a = match &args[0] {
-                Value::Array(a) => a.clone(),
+                Value::Array(a) => *a,
                 _ => return Err(RuntimeError::new("zip() requires arrays")),
             };
             let b = match &args[1] {
-                Value::Array(b) => b.clone(),
+                Value::Array(b) => *b,
                 _ => return Err(RuntimeError::new("zip() requires arrays")),
             };
             let pairs: Vec<Value> = a
@@ -1159,7 +1159,7 @@ impl VM {
                 _ => return Err(RuntimeError::new("find() requires an array")),
             };
             let closure = match &args[1] {
-                Value::Closure(c) => c.clone(),
+                Value::Closure(c) => *c,
                 _ => {
                     return Err(RuntimeError::new(
                         "find() second argument must be a function",
@@ -1167,7 +1167,7 @@ impl VM {
                 }
             };
             for item in arr {
-                let matched = vm.call_closure_sync(closure.clone(), &[item.clone()])?;
+                let matched = vm.call_closure_sync(closure, std::slice::from_ref(&item))?;
                 if matched.is_truthy() {
                     return Ok(item);
                 }
@@ -1187,7 +1187,7 @@ impl VM {
 
         self.define_native("flat", 1, |vm, args| {
             let arr = match &args[0] {
-                Value::Array(a) => a.clone(),
+                Value::Array(a) => *a,
                 _ => return Err(RuntimeError::new("flat() requires an array")),
             };
             let mut result = Vec::new();
@@ -1276,7 +1276,7 @@ impl VM {
 
         // index_of(arr, value) — return first index of value or -1.
         self.define_native("index_of", 2, |_, args| {
-            let arr = match &args[0] { Value::Array(a) => a.clone(), _ => return Err(RuntimeError::new("index_of() requires an array")) };
+            let arr = match &args[0] { Value::Array(a) => *a, _ => return Err(RuntimeError::new("index_of() requires an array")) };
             for (i, item) in arr.iter().enumerate() {
                 if item == &args[1] {
                     return Ok(Value::Int(i as i64));
@@ -1876,7 +1876,7 @@ impl VM {
     fn filter_slope(args: &[Value], call: &str) -> Result<Option<u32>, RuntimeError> {
         let Some(value) = args.get(4).filter(|v| !matches!(v, Value::None)) else { return Ok(None) };
         match value.as_float() {
-            Some(slope) if slope == 12.0 => Ok(None),
+            Some(12.0) => Ok(None),
             Some(slope) if slope == 24.0 || slope == 48.0 => Ok(Some(slope as u32)),
             _ => Err(RuntimeError::new(format!(
                 "The slope of {call}() is 12, 24 or 48 dB per octave. It got {}.",
@@ -4677,8 +4677,8 @@ impl VM {
                 .ok_or_else(|| RuntimeError::new("no audio engine"))?;
 
             // Convert seconds to samples
-            let length_samples = (length * audio.config.sample_rate as f64) as usize;
-            let retrigger_samples = (retrigger * audio.config.sample_rate as f64) as usize;
+            let length_samples = (length * audio.config.sample_rate) as usize;
+            let retrigger_samples = (retrigger * audio.config.sample_rate) as usize;
 
             let processor = Box::new(
                 Stutter::new(length_samples, retrigger_samples)
@@ -5598,7 +5598,7 @@ impl VM {
         self.define_native_variadic("mix", 1, 2, |vm, args| {
             // Master declaration path: mix [bus_a: -1db, ...]
             if let Value::Object(obj) = &args[0] {
-                return Ok(Value::Object(obj.clone()));
+                return Ok(Value::Object(*obj));
             }
 
             // Signal path: mix(signal_a, signal_b)
@@ -5773,7 +5773,7 @@ impl VM {
         // Playback function - schedules a song for audio rendering
         self.define_native("play", 1, |vm, args| {
             let song = match &args[0] {
-                Value::Song(s) => s.clone(),
+                Value::Song(s) => *s,
                 _ => return Err(RuntimeError::new("play() requires a Song argument")),
             };
             vm.play_song(&song)
@@ -5831,7 +5831,7 @@ impl VM {
 
         for section_val in &song.sections {
             let section = match section_val {
-                Value::Section(s) => s.clone(),
+                Value::Section(s) => *s,
                 _ => continue,
             };
             // Tempo in force for this section: its own `ctx tempo`, else the
@@ -5874,7 +5874,7 @@ impl VM {
         audio.set_tempo_map(&timeline);
         let oneshot_end = audio.prepare_scheduled_oneshots_mapped(&timeline, song.tempo);
         let last_event = audio.scheduler.last_event_time().max(oneshot_end);
-        let release_tail = (audio.config.sample_rate as f64 * 0.4) as u64;
+        let release_tail = (audio.config.sample_rate * 0.4) as u64;
         audio.song_duration_samples = Some(last_event + release_tail);
         audio.song_last_event_samples = Some(last_event);
         let globals = &self.globals;
@@ -5905,7 +5905,7 @@ impl VM {
             .tracks
             .iter()
             .filter_map(|track_val| match track_val {
-                Value::Track(t) if self.track_plays(&t.settings) => Some(t.clone()),
+                Value::Track(t) if self.track_plays(&t.settings) => Some(*t),
                 _ => None,
             })
             .collect();
@@ -5984,17 +5984,15 @@ impl VM {
     fn play_track(&mut self, track: &TrackValue, sample_offset: u64) -> Result<u64, RuntimeError> {
         // Register track with cloned effect processors
         let mut track_effect_processors: Vec<Box<dyn crate::audio::Processor>> = Vec::new();
-        if let Some(effects) = track.effects.as_ref().filter(|_| !track.settings.bypass) {
-            if let Value::Signal(signal_id) = effects {
-                let tail = crate::audio::NodeId(signal_id.0);
-                let chain = self.arrow_stages(tail.0);
-                let what = format!("The effects of track `{}`", track.name.as_deref().unwrap_or("?"));
-                self.check_effects_take_input(&chain, &what)?;
-                self.check_whole_chain(tail, &chain, None, &what)?;
-                track_effect_processors = self.audio.as_ref().unwrap().graph.clone_stages(&chain, None).ok_or_else(|| {
-                    RuntimeError::new(format!("{what} include an effect that cannot be copied onto the track."))
-                })?;
-            }
+        if let Some(Value::Signal(signal_id)) = track.effects.as_ref().filter(|_| !track.settings.bypass) {
+            let tail = crate::audio::NodeId(signal_id.0);
+            let chain = self.arrow_stages(tail.0);
+            let what = format!("The effects of track `{}`", track.name.as_deref().unwrap_or("?"));
+            self.check_effects_take_input(&chain, &what)?;
+            self.check_whole_chain(tail, &chain, None, &what)?;
+            track_effect_processors = self.audio.as_ref().unwrap().graph.clone_stages(&chain, None).ok_or_else(|| {
+                RuntimeError::new(format!("{what} include an effect that cannot be copied onto the track."))
+            })?;
         }
         let track_id = self.audio.as_mut().unwrap().register_track(track_effect_processors);
         if let Some(name) = track.name.as_deref() {
@@ -6021,7 +6019,7 @@ impl VM {
         self.audio.as_mut().unwrap().set_track_pan(track_id, pan);
 
         let pattern = match &track.pattern {
-            Value::Pattern(p) => p.clone(),
+            Value::Pattern(p) => *p,
             _ => return Ok(0),
         };
 
@@ -6033,7 +6031,7 @@ impl VM {
         }
 
         let (synth_closure, mut synth_adsr, synth_pitch_env) = match &track.instrument {
-            Value::Synth { closure, adsr, pitch_env, .. } => (Some(closure.clone()), *adsr, *pitch_env),
+            Value::Synth { closure, adsr, pitch_env, .. } => (Some(*closure), *adsr, *pitch_env),
             _ => (None, None, None),
         };
 
@@ -7028,7 +7026,7 @@ impl VM {
             }
 
             let op = OpCode::try_from(chunk.code[frame.ip])
-                .map_err(|b| RuntimeError::new(&format!("invalid opcode: {}", b)))?;
+                .map_err(|b| RuntimeError::new(format!("invalid opcode: {}", b)))?;
             frame.ip += 1;
 
             match op {
@@ -7161,7 +7159,7 @@ impl VM {
                         _ => return Err(RuntimeError::new("invalid global name")),
                     };
                     if let Some(native) = self.natives.get(&*name) {
-                        self.stack.push(Value::NativeFunction(native.clone()));
+                        self.stack.push(Value::NativeFunction(*native));
                     } else if let Some(value) = self.globals.get(&name) {
                         self.stack.push(value.clone());
                     } else {
@@ -7527,7 +7525,7 @@ impl VM {
 
                 OpCode::Loop => {
                     let offset = chunk.read_u16(frame.ip);
-                    frame.ip = frame.ip - offset as usize;
+                    frame.ip -= offset as usize;
                 }
 
                 OpCode::Call => {
@@ -7675,7 +7673,7 @@ impl VM {
                         // Track |> Transform
                         (Value::Track(track), Value::Object(transform_obj)) => {
                             if let Some(Value::String(transform_type)) = transform_obj.get("__transform__") {
-                                let result = self.apply_track_transform(track.clone(), &transform_obj, &transform_type)?;
+                                let result = self.apply_track_transform(*track, transform_obj, transform_type)?;
                                 self.stack.push(result);
                             } else {
                                 // Not a transform object, just push left
@@ -7693,7 +7691,7 @@ impl VM {
                         // Pattern |> Transform
                         (Value::Pattern(pattern), Value::Object(transform_obj)) => {
                             if let Some(Value::String(transform_type)) = transform_obj.get("__transform__") {
-                                let result = self.apply_pattern_transform(pattern.clone(), &transform_obj, &transform_type)?;
+                                let result = self.apply_pattern_transform(*pattern, transform_obj, transform_type)?;
                                 self.stack.push(result);
                             } else {
                                 // Not a transform object, just push left
@@ -7704,7 +7702,7 @@ impl VM {
                         (Value::Pattern(_), Value::Closure(closure)) => {
                             // Push pattern, then call closure
                             self.stack.push(left);
-                            self.stack.push(Value::Closure(closure.clone()));
+                            self.stack.push(Value::Closure(*closure));
                             self.call_value(1)?;
                         }
                         // Pattern |> NativeFunction
@@ -7722,16 +7720,16 @@ impl VM {
                             let result = if try_factory {
                                 self.call_native(native, &[])?
                             } else {
-                                self.call_native(native, &[left.clone()])?
+                                self.call_native(native, std::slice::from_ref(&left))?
                             };
 
                             if try_factory {
                                 if let Value::Object(ref transform_obj) = result {
                                     if let Some(Value::String(transform_type)) = transform_obj.get("__transform__") {
                                         let applied = self.apply_pattern_transform(
-                                            pattern.clone(),
+                                            *pattern,
                                             transform_obj,
-                                            &transform_type,
+                                            transform_type,
                                         )?;
                                         self.stack.push(applied);
                                         continue;
@@ -8908,7 +8906,7 @@ impl VM {
         let saved_stack_len = self.stack.len();
 
         // Push the closure and fixed arguments onto the stack.
-        self.stack.push(Value::Closure(closure.clone()));
+        self.stack.push(Value::Closure(closure));
         let provided_fixed = args.len().min(fixed_slots);
         for arg in &args[..provided_fixed] {
             self.stack.push(arg.clone());
@@ -9160,7 +9158,7 @@ impl VM {
             Value::Signal(sid) => {
                 let curve = self
                     .extract_envelope_points(base)
-                    .and_then(|_| self.audio.as_ref())
+                    .and(self.audio.as_ref())
                     .and_then(|audio| audio.graph.get_node(crate::audio::NodeId(sid.0)))
                     .and_then(|node| node.processor.clone_processor())
                     .ok_or_else(|| {
@@ -9250,7 +9248,7 @@ impl VM {
                     // Pack the variadic args (everything beyond fixed_slots) into an array.
                     // Those extra args sit on top of the stack (above any filled-in defaults
                     // for missing fixed args, since we only fill fixed slots i >= arg_count).
-                    let variadic_count = if arg_count > fixed_slots { arg_count - fixed_slots } else { 0 };
+                    let variadic_count = arg_count.saturating_sub(fixed_slots);
                     let rest_list: Vec<Value> = if variadic_count > 0 {
                         self.stack.pop_n(variadic_count)
                     } else {
@@ -9354,7 +9352,7 @@ impl VM {
             "transpose" | "volume" | "humanize" | "swing" | "quantize" | "fade_in" | "fade_out" | "reverse" | "silence" => {
                 if let Value::Pattern(pattern) = &new_track.pattern {
                     new_track.pattern =
-                        self.apply_pattern_transform(pattern.clone(), transform_obj, transform_type)?;
+                        self.apply_pattern_transform(*pattern, transform_obj, transform_type)?;
                 } else {
                     return Err(RuntimeError::new(format!(
                         "{}() track transform requires a track pattern",
@@ -9372,7 +9370,7 @@ impl VM {
                 if has_curve {
                     if let Value::Pattern(pattern) = &new_track.pattern {
                         new_track.pattern =
-                            self.apply_pattern_transform(pattern.clone(), transform_obj, transform_type)?;
+                            self.apply_pattern_transform(*pattern, transform_obj, transform_type)?;
                     }
                 } else {
                     let pan = transform_obj
@@ -9394,29 +9392,15 @@ impl VM {
         Ok(Value::Track(self.heap.alloc(new_track)))
     }
 
-    /// Apply a pattern transform.
-    ///
-    /// Pattern transforms in Lovelace work via the pipe operator: `pattern |> transpose(5)`.
-    /// Transforms like `transpose(5)` return an Object with `__transform__` key indicating
-    /// the transform type, plus parameters. This design choice allows transforms to be
-    /// composed and inspected at runtime.
-    ///
-    /// Supported transforms:
-    /// - `transpose(semitones)`: Shift all pitches by N semitones
-    /// - `volume(level)`: Scale all velocities by a factor
-    /// - `humanize(time, velocity)`: Add random timing/velocity variation
-    /// - `swing(amount)`: Delay off-beat eighth-note starts
-    /// - `quantize(grid, strength)`: Move starts toward a timing grid
-    /// Extract `(time_seconds, value)` breakpoints from a transform-object
-    /// field that the corresponding native may have populated with a
-    /// curve (sprint 374 DRY helper for the curve-audibility sweep).
-    /// Returns an empty Vec when the field is absent or malformed —
-    /// callers should fall back to a static value in that case.
+    /// The `(time_seconds, value)` breakpoints of the curve in the field
+    /// `key` of a transform object, which holds them as a flat array.
+    /// Returns an empty Vec when the field is absent or malformed, so the
+    /// caller falls back to a static value.
     fn extract_curve_points(transform_obj: &HashMap<String, Value>, key: &str) -> Vec<(f64, f64)> {
         match transform_obj.get(key) {
             Some(Value::Array(arr)) if arr.len() % 2 == 0 => {
                 let mut pts = Vec::with_capacity(arr.len() / 2);
-                for chunk in arr.chunks(2) {
+                for chunk in arr.chunks_exact(2) {
                     if let (Some(t), Some(v)) = (chunk[0].as_float(), chunk[1].as_float()) {
                         pts.push((t, v));
                     }
@@ -9536,6 +9520,19 @@ impl VM {
         }
     }
 
+    /// Apply a pattern transform.
+    ///
+    /// Pattern transforms in Lovelace work via the pipe operator: `pattern |> transpose(5)`.
+    /// Transforms like `transpose(5)` return an Object with `__transform__` key indicating
+    /// the transform type, plus parameters. This design choice allows transforms to be
+    /// composed and inspected at runtime.
+    ///
+    /// Supported transforms:
+    /// - `transpose(semitones)`: Shift all pitches by N semitones
+    /// - `volume(level)`: Scale all velocities by a factor
+    /// - `humanize(time, velocity)`: Add random timing/velocity variation
+    /// - `swing(amount)`: Delay off-beat eighth-note starts
+    /// - `quantize(grid, strength)`: Move starts toward a timing grid
     fn apply_pattern_transform(
         &mut self,
         pattern: Gc<PatternValue>,

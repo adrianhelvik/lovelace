@@ -65,12 +65,11 @@ impl<T> Gc<T> {
     }
 }
 
+// A `Gc<T>` is a pointer, so it copies for any `T`. `#[derive]` would ask
+// for `T: Clone` and `T: Copy`.
 impl<T> Clone for Gc<T> {
     fn clone(&self) -> Self {
-        Self {
-            ptr: self.ptr,
-            _not_send_sync: PhantomData,
-        }
+        *self
     }
 }
 

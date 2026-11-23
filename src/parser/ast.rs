@@ -862,7 +862,7 @@ mod tests {
     #[test]
     fn test_expr_variants() {
         let _int = Expr::Integer(42);
-        let _float = Expr::Float(3.14);
+        let _float = Expr::Float(2.5);
         let _string = Expr::String("hello".to_string());
         let _bool = Expr::Bool(true);
         let _ident = Expr::Ident("foo".to_string());

@@ -627,7 +627,7 @@ mod tests {
     #[test]
     fn test_builtin_abs() {
         assert_eq!(builtin_abs(&[Value::Int(-5)]).unwrap(), Value::Int(5));
-        assert_eq!(builtin_abs(&[Value::Float(-3.14)]).unwrap(), Value::Float(3.14));
+        assert_eq!(builtin_abs(&[Value::Float(-2.5)]).unwrap(), Value::Float(2.5));
     }
 
     #[test]
@@ -669,7 +669,7 @@ mod tests {
             Value::String("int".into())
         );
         assert_eq!(
-            builtin_typeof(&[Value::Float(3.14)]).unwrap(),
+            builtin_typeof(&[Value::Float(2.5)]).unwrap(),
             Value::String("float".into())
         );
     }

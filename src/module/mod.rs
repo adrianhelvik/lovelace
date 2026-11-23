@@ -131,7 +131,7 @@ impl ModuleLoader {
         }
 
         // Add .lace extension if not present
-        if path.extension().map_or(true, |ext| ext != "lace") {
+        if path.extension().is_none_or(|ext| ext != "lace") {
             path.set_extension("lace");
         }
 

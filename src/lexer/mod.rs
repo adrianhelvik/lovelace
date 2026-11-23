@@ -562,7 +562,7 @@ impl<'a> Lexer<'a> {
         // Singular "bar" — must come after "bars" so we don't half-match.
         // Guard against identifiers like "barrier".
         if remaining.starts_with("bar")
-            && !remaining[3..].chars().next().map_or(false, |c| c.is_alphanumeric() || c == '_')
+            && !remaining[3..].chars().next().is_some_and(|c| c.is_alphanumeric() || c == '_')
         {
             self.cursor.advance();
             self.cursor.advance();
@@ -584,7 +584,7 @@ impl<'a> Lexer<'a> {
             });
         }
         if remaining.starts_with("beat")
-            && !remaining[4..].chars().next().map_or(false, |c| c.is_alphanumeric() || c == '_')
+            && !remaining[4..].chars().next().is_some_and(|c| c.is_alphanumeric() || c == '_')
         {
             for _ in 0..4 {
                 self.cursor.advance();
@@ -819,9 +819,9 @@ mod tests {
 
     #[test]
     fn test_numbers() {
-        assert_eq!(lex("42 3.14"), vec![
+        assert_eq!(lex("42 2.5"), vec![
             TokenKind::Integer(42),
-            TokenKind::Float(3.14),
+            TokenKind::Float(2.5),
         ]);
     }
 

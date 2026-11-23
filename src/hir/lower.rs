@@ -2862,62 +2862,21 @@ fn walk_for_waveform(expr: &HirExpr, metadata: &mut SynthMetadata) {
             // Also walk callee in case it's a nested call
             walk_for_waveform(&callee.node, metadata);
         }
-        // Walk through arrow chains (signal routing)
-        HirExpr::Arrow { left, right } => {
-            // The leftmost is typically the oscillator source
-            walk_for_waveform(&left.node, metadata);
-            // Only walk right if we haven't found a waveform yet
-            if metadata.waveform.is_none() {
-                walk_for_waveform(&right.node, metadata);
-            }
-        }
-        // Walk through pipe chains
-        HirExpr::Pipe { value, transform } => {
-            walk_for_waveform(&value.node, metadata);
-            if metadata.waveform.is_none() {
-                walk_for_waveform(&transform.node, metadata);
-            }
-        }
-        // Walk through parallel chains
-        HirExpr::Parallel { left, right } => {
+        // The left operand of a chain or an operation is where the source
+        // usually sits, so it comes first.
+        HirExpr::Arrow { left, right }
+        | HirExpr::Parallel { left, right }
+        | HirExpr::Binary { left, right, .. }
+        | HirExpr::Pipe { value: left, transform: right } => {
             walk_for_waveform(&left.node, metadata);
             if metadata.waveform.is_none() {
                 walk_for_waveform(&right.node, metadata);
             }
         }
-        // Walk through binary operations
-        HirExpr::Binary { left, right, .. } => {
-            walk_for_waveform(&left.node, metadata);
-            if metadata.waveform.is_none() {
-                walk_for_waveform(&right.node, metadata);
-            }
-        }
-        // Walk through blocks
-        HirExpr::Block { stmts: _, result } => {
-            if let Some(res) = result {
-                walk_for_waveform(&res.node, metadata);
-            }
+        HirExpr::Block { result: Some(result), .. } => {
+            walk_for_waveform(&result.node, metadata);
         }
         _ => {}
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_note_to_midi() {
-        assert_eq!(note_to_midi(NoteName::C, None, 4), 60);
-        assert_eq!(note_to_midi(NoteName::A, None, 4), 69);
-        assert_eq!(note_to_midi(NoteName::C, Some(Accidental::Sharp), 4), 61);
-        assert_eq!(note_to_midi(NoteName::B, Some(Accidental::Flat), 4), 70);
-    }
-
-    #[test]
-    fn test_lower_ctx() {
-        let ctx = LowerCtx::new();
-        assert!(ctx.resolve.lookup("saw").is_some());
     }
 }
 
@@ -2938,5 +2897,24 @@ fn track_settings(settings: &[ast::Setting]) -> crate::vm::value::TrackSettings 
             Some(ast::Expr::Ident(name)) => Some(name.clone()),
             _ => None,
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_note_to_midi() {
+        assert_eq!(note_to_midi(NoteName::C, None, 4), 60);
+        assert_eq!(note_to_midi(NoteName::A, None, 4), 69);
+        assert_eq!(note_to_midi(NoteName::C, Some(Accidental::Sharp), 4), 61);
+        assert_eq!(note_to_midi(NoteName::B, Some(Accidental::Flat), 4), 70);
+    }
+
+    #[test]
+    fn test_lower_ctx() {
+        let ctx = LowerCtx::new();
+        assert!(ctx.resolve.lookup("saw").is_some());
     }
 }

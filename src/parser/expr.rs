@@ -139,27 +139,27 @@ impl<'a> Parser<'a> {
         let mut left = self.parse_prefix()?;
 
         loop {
-            // Check for postfix operators first
-            if self.check(&TokenKind::LParen)
-                || self.check(&TokenKind::LBracket)
-                || self.check(&TokenKind::Dot)
-                || self.check(&TokenKind::Colon)
+            // Postfix operators: a call `(`, an index `[`, a field `.` or a
+            // duration `:`.
+            if min_prec <= Precedence::Postfix
+                && (self.check(&TokenKind::LParen)
+                    || self.check(&TokenKind::LBracket)
+                    || self.check(&TokenKind::Dot)
+                    || self.check(&TokenKind::Colon))
             {
-                if min_prec <= Precedence::Postfix {
-                    // `(` or `[` on a later line than the current expression starts a
-                    // new statement rather than a postfix call/index on the previous one.
-                    // This prevents `let x = 0.5\n(x)` being read as `0.5(x)` and
-                    // `for { }\n[mn, mx]` being read as `(for result)[mn, mx]`.
-                    // `.` and `:` are still allowed across lines as property access /
-                    // duration suffixes are unambiguously postfix.
-                    if (self.check(&TokenKind::LParen) || self.check(&TokenKind::LBracket))
-                        && self.peek().span.start.line > left.span.end.line
-                    {
-                        break;
-                    }
-                    left = self.parse_postfix(left)?;
-                    continue;
+                // `(` or `[` on a later line than the current expression starts a
+                // new statement rather than a postfix call/index on the previous one.
+                // This prevents `let x = 0.5\n(x)` being read as `0.5(x)` and
+                // `for { }\n[mn, mx]` being read as `(for result)[mn, mx]`.
+                // `.` and `:` are still allowed across lines as property access /
+                // duration suffixes are unambiguously postfix.
+                if (self.check(&TokenKind::LParen) || self.check(&TokenKind::LBracket))
+                    && self.peek().span.start.line > left.span.end.line
+                {
+                    break;
                 }
+                left = self.parse_postfix(left)?;
+                continue;
             }
 
             // Check for `as` type cast: `expr as type_name`
@@ -846,10 +846,10 @@ impl<'a> Parser<'a> {
         // Check for object: `{ ident: expr, ... }` or `{ ...spread, ... }`.
         // `at` is a keyword between a clip and its time, and a field name in
         // `{ at: 1.2, length: 0.45 }`. After `{` it can only start a field.
-        if matches!(&self.peek().kind, TokenKind::Ident(_) | TokenKind::At) {
-            if self.peek_nth(1).map(|t| &t.kind) == Some(&TokenKind::Colon) {
-                return self.parse_object(start_span);
-            }
+        if matches!(&self.peek().kind, TokenKind::Ident(_) | TokenKind::At)
+            && self.peek_nth(1).map(|t| &t.kind) == Some(&TokenKind::Colon)
+        {
+            return self.parse_object(start_span);
         }
         // Spread prefix `...` always starts an object literal
         if self.check(&TokenKind::DotDotDot) {

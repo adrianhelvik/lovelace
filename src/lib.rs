@@ -542,12 +542,12 @@ fn render_chunk_to_samples(
     base_path: Option<PathBuf>,
     include_scheduled_tail: bool,
 ) -> Result<Vec<f32>, RenderError> {
-    let mut output = Vec::new();
-    output.reserve((config.duration_seconds * config.sample_rate) as usize * config.channels);
+    let expected_len = (config.duration_seconds * config.sample_rate) as usize * config.channels;
+    let mut output = Vec::with_capacity(expected_len);
     render_chunk_with_callback(chunk, config, base_path, include_scheduled_tail, &mut |block| {
         output.extend_from_slice(block);
         true
-    },)?;
+    })?;
     Ok(output)
 }
 
@@ -663,10 +663,8 @@ mod tests {
         let bytes = std::fs::read(&path).expect("wav file should be readable");
         std::fs::remove_file(&path).ok();
 
-        let mut decoded = Vec::new();
-        for chunk in bytes[44..].chunks_exact(2) {
-            decoded.push(i16::from_le_bytes([chunk[0], chunk[1]]));
-        }
+        let (pcm, _) = bytes[44..].as_chunks::<2>();
+        let decoded: Vec<i16> = pcm.iter().map(|pair| i16::from_le_bytes(*pair)).collect();
 
         assert_eq!(decoded, vec![-32767, -32767, 0, 32767, 32767]);
     }
