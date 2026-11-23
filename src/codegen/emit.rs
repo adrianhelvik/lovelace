@@ -410,110 +410,18 @@ impl Compiler {
             }
 
             DefKind::Pattern(pat) => {
-                // Special case: pattern body is a (possibly chained) top-level
-                // pipeline transform (`pattern X = a |> t1 |> t2 …`).
-                //
-                // Transform nodes don't fit the events-on-stack model — each one
-                // needs a whole Pattern value to operate on.  We walk the chain
-                // from innermost to outermost:
-                //   1. Compile the innermost non-Transform pattern → push events
-                //   2. Emit MakePattern to wrap those events into a Pattern value
-                //   3. For each Transform layer (inside-out order), compile the
-                //      transform expression and emit Arrow to apply it.
-                //
-                // This correctly handles any depth of chaining, e.g.:
-                //   pattern pt = base |> transpose(12) |> volume(0.5)
-                if pat.elements.len() == 1 {
-                    if matches!(&pat.elements[0].node, HirPatternElement::Transform { .. }) {
-                        // Collect the chain of transforms (innermost first after
-                        // peeling the nested Transform wrapper).
-                        let mut transforms_innermost_first = Vec::new();
-                        let mut current = &pat.elements[0].node;
-                        let mut followed_references = HashSet::new();
-                        loop {
-                            if let HirPatternElement::Transform { pattern: inner, transform } = current {
-                                transforms_innermost_first.push(transform);
-                                current = &inner.node;
-                                continue;
-                            }
-                            // A transformed pattern can itself reference another
-                            // transformed pattern (`p |> swing`, then `ps |>
-                            // quantize`). Inline that single-element pipeline so
-                            // neither layer is dropped at the reference boundary.
-                            let HirPatternElement::Reference(id) = current else {
-                                break;
-                            };
-                            if !followed_references.insert(*id) {
-                                break;
-                            }
-                            let Some(DefKind::Pattern(target)) =
-                                program.defs.get(id).map(|def| &def.kind)
-                            else {
-                                break;
-                            };
-                            if target.elements.len() != 1
-                                || !matches!(target.elements[0].node, HirPatternElement::Transform { .. })
-                            {
-                                break;
-                            }
-                            current = &target.elements[0].node;
-                        }
-                        // `current` is now the innermost non-Transform element.
-                        // `transforms_innermost_first` holds transforms outermost-first
-                        // (last-pushed = innermost transform in the chain).
-                        // We need them innermost-first for correct application order:
-                        transforms_innermost_first.reverse();
-
-                        // Note-local expression is compiled into each event;
-                        // ordinary transforms still operate on the completed
-                        // Pattern value. Partitioning the same source-ordered
-                        // chain preserves both instead of letting the presence
-                        // of bend/vibrato/tremolo disable transpose, swing, etc.
-                        let mut expression = NoteExpression::default();
-                        let mut pattern_transforms = Vec::new();
-                        for transform in transforms_innermost_first {
-                            if let Some(next) =
-                                self.with_note_transform(expression.clone(), &transform.node, program)
-                            {
-                                expression = next;
-                            } else {
-                                pattern_transforms.push(transform);
-                            }
-                        }
-
+                match pat.elements.as_slice() {
+                    [only] if matches!(only.node, HirPatternElement::Transform { .. }) => {
+                        self.compile_transformed_pattern(&only.node, def.id, program, line)?;
+                    }
+                    _ => {
                         self.expanding_patterns.insert(def.id);
-                        let mut current_offset = 0.0;
-                        let inner_count = self.compile_pattern_element_with_expression(
-                            current,
-                            &mut current_offset,
-                            program,
-                            line,
-                            expression.clone(),
-                        )?;
+                        let event_count = self.compile_pattern(pat, program, line)?;
                         self.expanding_patterns.remove(&def.id);
                         self.emit_byte(OpCode::MakePattern as u8, line);
-                        self.emit_u16(inner_count as u16, line);
-
-                        // Apply each transform layer in order (innermost first).
-                        for transform in pattern_transforms {
-                            self.compile_expr(&transform.node, line)?;
-                            self.emit_byte(OpCode::Arrow as u8, line);
-                        }
-
-                        let name_idx = self.add_string_constant(&def.name);
-                        self.emit_byte(OpCode::DefineGlobal as u8, line);
-                        self.emit_u16(name_idx, line);
-                        self.def_slots
-                            .insert(def.id, VarLocation::Global(def.name.clone()));
-                        return Ok(());
+                        self.emit_u16(event_count as u16, line);
                     }
                 }
-
-                self.expanding_patterns.insert(def.id);
-                let event_count = self.compile_pattern(&pat, program, line)?;
-                self.expanding_patterns.remove(&def.id);
-                self.emit_byte(OpCode::MakePattern as u8, line);
-                self.emit_u16(event_count as u16, line);
 
                 let name_idx = self.add_string_constant(&def.name);
                 self.emit_byte(OpCode::DefineGlobal as u8, line);
@@ -523,7 +431,7 @@ impl Compiler {
             }
 
             DefKind::Synth(synth) => {
-                self.compile_synth(&synth, &def.name, line)?;
+                self.compile_synth(synth, &def.name, line)?;
 
                 let name_idx = self.add_string_constant(&def.name);
                 self.emit_byte(OpCode::DefineGlobal as u8, line);
@@ -665,7 +573,7 @@ impl Compiler {
             }
 
             DefKind::Instrument(inst) => {
-                self.compile_instrument(&inst, &def.name, line)?;
+                self.compile_instrument(inst, &def.name, line)?;
 
                 let name_idx = self.add_string_constant(&def.name);
                 self.emit_byte(OpCode::DefineGlobal as u8, line);
@@ -675,7 +583,7 @@ impl Compiler {
             }
 
             DefKind::Effect(effect) => {
-                self.compile_effect(&effect, &def.name, line)?;
+                self.compile_effect(effect, &def.name, line)?;
 
                 let name_idx = self.add_string_constant(&def.name);
                 self.emit_byte(OpCode::DefineGlobal as u8, line);
@@ -803,6 +711,91 @@ impl Compiler {
             }
         }
 
+        Ok(())
+    }
+
+    /// Compile a pattern whose body is a pipeline of transforms
+    /// (`pattern pt = base |> transpose(12) |> volume(0.5)`), and leave the
+    /// pattern on the stack.
+    ///
+    /// A transform needs a whole Pattern value to work on, so the events of
+    /// the innermost pattern are wrapped into a Pattern first. Each transform
+    /// then applies to it with `Arrow`, innermost first. Transforms that shape
+    /// each note (bend, vibrato, tremolo) are compiled into the note events
+    /// instead.
+    fn compile_transformed_pattern(
+        &mut self,
+        element: &HirPatternElement,
+        def_id: DefId,
+        program: &HirProgram,
+        line: u32,
+    ) -> Result<(), CompileError> {
+        // Peel the Transform layers from the outside in.
+        let mut transforms = Vec::new();
+        let mut current = element;
+        let mut followed_references = HashSet::new();
+        loop {
+            if let HirPatternElement::Transform { pattern: inner, transform } = current {
+                transforms.push(transform);
+                current = &inner.node;
+                continue;
+            }
+            // A transformed pattern can reference another transformed pattern
+            // (`p |> swing`, then `ps |> quantize`). Follow the reference so
+            // the transforms of both apply.
+            let HirPatternElement::Reference(id) = current else {
+                break;
+            };
+            if !followed_references.insert(*id) {
+                break;
+            }
+            let Some(DefKind::Pattern(target)) =
+                program.defs.get(id).map(|def| &def.kind)
+            else {
+                break;
+            };
+            if target.elements.len() != 1
+                || !matches!(target.elements[0].node, HirPatternElement::Transform { .. })
+            {
+                break;
+            }
+            current = &target.elements[0].node;
+        }
+        // `current` is the innermost pattern element. The transforms apply
+        // innermost first.
+        transforms.reverse();
+
+        // A transform that shapes each note goes into the note events. The
+        // others apply to the finished Pattern value, in source order.
+        let mut expression = NoteExpression::default();
+        let mut pattern_transforms = Vec::new();
+        for transform in transforms {
+            if let Some(next) =
+                self.with_note_transform(expression.clone(), &transform.node, program)
+            {
+                expression = next;
+            } else {
+                pattern_transforms.push(transform);
+            }
+        }
+
+        self.expanding_patterns.insert(def_id);
+        let mut current_offset = 0.0;
+        let inner_count = self.compile_pattern_element_with_expression(
+            current,
+            &mut current_offset,
+            program,
+            line,
+            expression.clone(),
+        )?;
+        self.expanding_patterns.remove(&def_id);
+        self.emit_byte(OpCode::MakePattern as u8, line);
+        self.emit_u16(inner_count as u16, line);
+
+        for transform in pattern_transforms {
+            self.compile_expr(&transform.node, line)?;
+            self.emit_byte(OpCode::Arrow as u8, line);
+        }
         Ok(())
     }
 
