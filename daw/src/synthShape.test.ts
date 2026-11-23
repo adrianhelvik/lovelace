@@ -732,8 +732,8 @@ describe("the filter envelope's amount", () => {
   });
 
   it("names the amount for what moves the cutoff", () => {
-    expect(filterDepthField(extractFilter("saw(@pitch) -> lpf_env(1200, 4500)")!)?.name).toBe("Envelope amount");
-    expect(filterDepthField(extractFilter("saw(@pitch) -> lpf_vel(1200, 4500)")!)?.name).toBe("Velocity amount");
+    expect(filterDepthField(extractFilter("saw(@pitch) -> lpf_env(1200, 4500)")!)?.name).toBe("env amount");
+    expect(filterDepthField(extractFilter("saw(@pitch) -> lpf_vel(1200, 4500)")!)?.name).toBe("vel amount");
     expect(filterDepthField(extractFilter("saw(@pitch) -> lpf(1200)")!)).toBeNull();
   });
 

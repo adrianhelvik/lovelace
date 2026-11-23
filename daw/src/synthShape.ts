@@ -1108,8 +1108,8 @@ export function withFilterValues(expr: string, filter: Filter, cutoff: number, r
  *  envelope's peak, or at full velocity, is the cutoff plus the amount. A
  *  negative amount closes the filter instead. */
 export function filterDepthField(filter: Filter): ShapeField | null {
-  if (filter.envTracking) return { ...FILTER_FIELDS.depth, name: "Envelope amount" };
-  if (filter.velTracking) return { ...FILTER_FIELDS.depth, name: "Velocity amount" };
+  if (filter.envTracking) return { ...FILTER_FIELDS.depth, name: "env amount" };
+  if (filter.velTracking) return { ...FILTER_FIELDS.depth, name: "vel amount" };
   return null;
 }
 

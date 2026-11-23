@@ -95,7 +95,7 @@ it("draws larger pictures when it has the room", () => {
 it("shows how far the envelope opens the filter, as a typed amount and as a shaded range", async () => {
   const change = vi.fn();
   render(() => <SynthShape expression="saw(@pitch) -> lpf_env(400, 4000, 0.3)" onChange={change} />);
-  const amount = screen.getByRole("spinbutton", { name: "Envelope amount value" }) as HTMLInputElement;
+  const amount = screen.getByRole("spinbutton", { name: "env amount value" }) as HTMLInputElement;
   expect(amount.value).toBe("4000");
   amount.focus();
   await fireEvent.input(amount, { target: { value: "-300" } });
