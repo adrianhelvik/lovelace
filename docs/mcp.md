@@ -165,7 +165,10 @@ The song in the Lovelace song language. It plays the same as the app plays the s
 - **Markers and sections** are named places on the timeline: `marker "Drop" at bar(8)` and `section "Intro" at bar(0) to bar(8)`. `bar(0)` is the start of the song. They play nothing.
 - **The song's title** is the string after the song's identifier: `song daw_session "Copper Sunrise" { … }`.
 - **Text read back writes the same text.** Write a song as text, read it back, and write it again, and the text does not change.
-- **What the text does not carry:** where each clip starts and ends, its loop, name, colour and mute (a track's notes are one pattern), a track's delay, the song's swing and master pan (they are folded into each track), the author and the song notes. A change made through the text loses these. Use `edit_song` to change a song that has them.
+- **A track's clips are a list,** one clip per line: `lead_sound plays [ lead_notes "Hook" at bar(8) for 8bars { loop: true }, … ]`. Each clip has its place (`bar(n)` or `beat(n)`, from 0), its length (`8bars`, `6beats`) and its settings: `loop`, `mute`, `transpose`, `gain`, `fade_in`, `fade_out`, `color`, `note`, `locked`. To move, cut, loop or mute a clip, change its line. To add a clip, add a line.
+- **A clip of `<track>_notes` or `<track>_notes_2` plays notes of its own.** A clip of any other pattern plays a phrase. All clips of one phrase share it, so a change to the pattern changes each of them.
+- **A track with one plain clip over the whole song** is written the short way: `bass_sound plays bass_notes`.
+- **What the text does not carry:** a track's delay, the song's swing and master pan (they are folded into each track), the author and the song notes. In a song with tempo changes or a different mix per section, each track's notes are one pattern per part, so its clips are not kept either. A change made through the text loses these. Use `edit_song` to change a song that has them.
 
 ### `edit_song`
 

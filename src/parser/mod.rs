@@ -8,7 +8,7 @@ pub mod error;
 mod expr;
 mod settings;
 
-pub use settings::{bar_number, level};
+pub use settings::{bar_number, clip_length, clip_place, level, semitones};
 
 use crate::lexer::{Span, Token, TokenKind};
 use ast::*;

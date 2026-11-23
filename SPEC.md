@@ -738,6 +738,14 @@ When the DAW writes a song as text, every identifier comes from a name:
 | its notes | `<track>_notes` | `pattern kick_notes` |
 | a bus the track plays through, when a duck needs one | `<track>_bus` | `bus kick_bus` |
 
+- **A track's clips are a list of clips** (§4.8.4). The first clip with notes
+  of its own plays `<track>_notes`, the next ones `<track>_notes_2`,
+  `<track>_notes_3` and so on. When the DAW reads the text, a clip of a
+  pattern of that shape gets the notes as its own. A clip of any other pattern
+  plays it as a phrase, which all its clips share.
+- **A track with one plain clip over the whole song** is written the short
+  way: `kick_sound plays kick_notes`. The clip starts at `bar(0)`, lasts until
+  the end of the song and has no setting.
 - **A name that is not an identifier still gives one.** "808" gives
   `track_808`, an empty name gives `untitled_track`, a keyword such as
   "track" gives `track_track`. Two tracks called "Pad" give `pad` and `pad_2`.
