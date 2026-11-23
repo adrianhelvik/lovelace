@@ -9009,6 +9009,7 @@ export default function App() {
                 onLaneContextMenu={handleLaneContextMenu}
                 onSeekBeat={handleSeek}
                 onSetLoop={(a, b) => setSongLoop(a, b)}
+                onClearLoop={() => clearSongLoop()}
                 onInsertTime={handleInsertTime}
                 onDuplicateTime={handleDuplicateTime}
                 onDeleteTime={handleDeleteTime}

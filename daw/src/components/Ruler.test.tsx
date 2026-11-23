@@ -12,12 +12,12 @@ afterEach(() => {
 
 // 32px a beat, 4 beats a bar: 128px a bar.
 function renderRuler(snapBars = 0.25) {
-  const calls = { seek: vi.fn(), addMarker: vi.fn() };
+  const calls = { seek: vi.fn(), addMarker: vi.fn(), clearLoop: vi.fn() };
   const view = render(() => (
     <Ruler
       totalBars={8} beatsPerBar={4} pixelsPerBeat={32} snapBars={snapBars}
       loopRegion={null} loopEnabled={false} markers={[]}
-      onSeekBeat={calls.seek} onSetLoop={vi.fn()}
+      onSeekBeat={calls.seek} onSetLoop={vi.fn()} onClearLoop={calls.clearLoop}
       onInsertTime={vi.fn()} onDuplicateTime={vi.fn()} onDeleteTime={vi.fn()} onSelectClipsInRegion={vi.fn()}
       onAddMarker={calls.addMarker} onRenameMarker={vi.fn()} onDeleteMarker={vi.fn()} onMoveMarker={vi.fn()}
       onChangeMarkerColor={vi.fn()} playheadBeats={0} playheadSmooth={false}
@@ -34,6 +34,14 @@ function click(ruler: HTMLElement, x: number, altKey = false) {
   fireEvent.mouseDown(ruler, { button: 0, clientX: x, altKey });
   fireEvent.mouseUp(window, { button: 0, clientX: x, altKey });
 }
+
+describe("Ruler bar selection", () => {
+  it("clears the selected bars on a double-click", () => {
+    const { ruler, calls } = renderRuler();
+    fireEvent.dblClick(ruler, { button: 0, clientX: 200 });
+    expect(calls.clearLoop).toHaveBeenCalledOnce();
+  });
+});
 
 describe("Ruler seek", () => {
   it("seeks to the clip grid, so a clip moved to the playhead lands on the grid", () => {

@@ -25,6 +25,8 @@ interface Props {
   snapBars: number;
   /** Drag on the ruler set a new loop region, its ends on the snap grid. */
   onSetLoop: (startBeat: number, endBeat: number) => void;
+  /** A double-click on the ruler clears the bar selection. */
+  onClearLoop?: () => void;
   /** Ripple edits over the current loop region (offered in the ruler's
    *  right-click menu when a region is set). */
   onInsertTime: () => void;
@@ -321,7 +323,8 @@ export default function Ruler(props: Props): JSX.Element {
       onMouseMove={onRulerHover}
       onMouseLeave={() => setHoverX(null)}
       onContextMenu={onRulerContextMenu}
-      title="click to seek to the grid · Alt-click to seek exactly · drag to set loop region · right-click to add a marker"
+      onDblClick={() => props.onClearLoop?.()}
+      title="click to seek to the grid · Alt-click to seek exactly · drag to select bars · double-click to clear them · right-click to add a marker"
     >
       <For each={bars()}>
         {(bar) => (

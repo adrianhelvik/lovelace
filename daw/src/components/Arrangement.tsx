@@ -77,6 +77,7 @@ interface Props {
   onLaneContextMenu: (trackId: number, barsRaw: number, e: MouseEvent) => void;
   onSeekBeat: (beat: number) => void;
   onSetLoop: (startBeat: number, endBeat: number) => void;
+  onClearLoop?: () => void;
   /** Ripple edits over the current loop region (no-ops if none is set). */
   onInsertTime: () => void;
   onDuplicateTime: () => void;
@@ -617,6 +618,7 @@ export default function Arrangement(props: Props): JSX.Element {
             markers={props.markers}
             onSeekBeat={props.onSeekBeat}
             onSetLoop={props.onSetLoop}
+            onClearLoop={props.onClearLoop}
             onInsertTime={props.onInsertTime}
             onDuplicateTime={props.onDuplicateTime}
             onDeleteTime={props.onDeleteTime}
