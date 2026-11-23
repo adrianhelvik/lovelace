@@ -493,7 +493,7 @@ fn builtin_names() -> &'static HashSet<String> {
         // effect catalogue and the stages the writer adds itself.
         let catalogue: serde_json::Value =
             serde_json::from_str(include_str!("../../src/effectCatalog.json")).expect("effectCatalog.json is valid");
-        let mut names: HashSet<String> = ["fader", "lpf_env", "route_sample"].iter().map(|s| s.to_string()).collect();
+        let mut names: HashSet<String> = ["fader", "lpf_env", "route_sample", "modulate", "blend", "off"].iter().map(|s| s.to_string()).collect();
         names.extend(catalogue.as_array().into_iter().flatten().filter_map(|e| e["kind"].as_str().map(str::to_string)));
         for candidate in CANDIDATE_BUILTINS {
             if resolver.is_builtin(candidate) {
