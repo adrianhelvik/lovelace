@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { createSignal } from "solid-js";
+import { GM_KIT, printKit } from "./kit";
 import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -38,7 +39,7 @@ describe("blank project to first instrument", () => {
     const drum = appendDrumTrack(blank(), 2.5);
     expect(drum.session.tracks[0]).toMatchObject({
       name: "Drums 1",
-      instrument: "drum_kit()",
+      instrument: printKit(GM_KIT),
       drum_view: true,
       icon: "🥁",
     });
