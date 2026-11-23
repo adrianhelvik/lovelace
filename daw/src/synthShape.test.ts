@@ -35,6 +35,11 @@ import {
   withWavetableFile,
   morphLabel,
   morphHarmonics,
+  FILTER_FIELDS,
+  filterDepthField,
+  filterPeakCutoff,
+  filterRangePath,
+  withFilterDepth,
 } from "./synthShape";
 
 describe("extractOscType", () => {
@@ -669,5 +674,71 @@ describe("drum voices", () => {
     expect(withDrumVoiceSetting("kick(0.5) -> reverb(0.3)", 0.7)).toBe("kick(0.7) -> reverb(0.3)");
     expect(withDrumVoiceSetting("snare()", 0.6)).toBe("snare(0.6)");
     expect(withDrumVoiceSetting("hat(80ms)", 0.12)).toBe("hat(120ms)");
+  });
+});
+
+describe("the filter envelope's amount", () => {
+  it("reads how far the envelope or the velocity moves the cutoff, with the engine's default when it is left out", () => {
+    expect(extractFilter("saw(@pitch) -> lpf_env(1200, 4500, 0.3)")?.velDepth).toBe(4500);
+    expect(extractFilter("saw(@pitch) -> lpf_env(1200)")?.velDepth).toBe(3000);
+    expect(extractFilter("saw(@pitch) -> lpf_vel(1200)")?.velDepth).toBe(2000);
+    expect(extractFilter("saw(@pitch) -> lpf_env(4000, -3000, 0.3)")?.velDepth).toBe(-3000);
+    expect(extractFilter("saw(@pitch) -> lpf(1200, 0.3)")?.velDepth).toBeUndefined();
+  });
+
+  it("writes the amount in place and reads the same value back", () => {
+    const expr = "saw(@pitch) -> lpf_env(1200, 4500, 0.3) -> adsr(0.002, 0.2, 0.0, 0.1)";
+    const next = withFilterDepth(expr, 6200);
+    expect(next).toBe("saw(@pitch) -> lpf_env(1200, 6200, 0.3) -> adsr(0.002, 0.2, 0.0, 0.1)");
+    expect(extractFilter(next)?.velDepth).toBe(6200);
+    expect(withFilterDepth(next, -2500)).toBe("saw(@pitch) -> lpf_env(1200, -2500, 0.3) -> adsr(0.002, 0.2, 0.0, 0.1)");
+  });
+
+  it("keeps the unit and the name the amount is written with", () => {
+    expect(withFilterDepth("saw(@pitch) -> lpf_env(300hz, 7khz, 0.4)", 5000)).toBe("saw(@pitch) -> lpf_env(300hz, 5khz, 0.4)");
+    expect(withFilterDepth("saw(@pitch) -> lpf_vel(freq: 300, env_depth: 900, res: 0.4)", 1200))
+      .toBe("saw(@pitch) -> lpf_vel(freq: 300, env_depth: 1200, res: 0.4)");
+  });
+
+  it("adds a left-out amount by name when the call already has named arguments", () => {
+    expect(withFilterDepth("saw(@pitch) -> lpf_env(1200)", 2000)).toBe("saw(@pitch) -> lpf_env(1200, 2000)");
+    expect(withFilterDepth("saw(@pitch) -> lpf_env(1200, res: 0.3)", 2000)).toBe("saw(@pitch) -> lpf_env(1200, res: 0.3, depth: 2000)");
+  });
+
+  it("rounds a typed amount to the field's step and keeps it in the field's range", () => {
+    const field = FILTER_FIELDS.depth;
+    expect(withFilterDepth("saw(@pitch) -> lpf_env(1200, 4500)", 123456)).toBe(`saw(@pitch) -> lpf_env(1200, ${field.max})`);
+    expect(withFilterDepth("saw(@pitch) -> lpf_env(1200, 4500)", 1234.4)).toBe("saw(@pitch) -> lpf_env(1200, 1230)");
+  });
+
+  it("leaves a fixed filter alone", () => {
+    expect(withFilterDepth("saw(@pitch) -> lpf(1200, 0.3)", 2000)).toBe("saw(@pitch) -> lpf(1200, 0.3)");
+  });
+
+  it("names the amount for what moves the cutoff", () => {
+    expect(filterDepthField(extractFilter("saw(@pitch) -> lpf_env(1200, 4500)")!)?.name).toBe("Envelope amount");
+    expect(filterDepthField(extractFilter("saw(@pitch) -> lpf_vel(1200, 4500)")!)?.name).toBe("Velocity amount");
+    expect(filterDepthField(extractFilter("saw(@pitch) -> lpf(1200)")!)).toBeNull();
+  });
+
+  it("finds the cutoff at the envelope's peak, inside the audible range", () => {
+    expect(filterPeakCutoff(extractFilter("saw(@pitch) -> lpf_env(1200, 4500)")!)).toBe(5700);
+    expect(filterPeakCutoff(extractFilter("saw(@pitch) -> lpf_env(1200, -4500)")!)).toBe(20);
+    expect(filterPeakCutoff(extractFilter("saw(@pitch) -> lpf_env(12000, 15000)")!)).toBe(20000);
+    expect(filterPeakCutoff(extractFilter("saw(@pitch) -> lpf(1200)")!)).toBeNull();
+  });
+
+  it("shades the range between the curve at rest and the curve at the peak", () => {
+    const moving = extractFilter("saw(@pitch) -> lpf_env(400, 4000, 0.3)")!;
+    const range = filterRangePath(moving, 288, 96);
+    expect(range).toMatch(/^M [\d.]+ [\d.]+( L [\d.]+ [\d.]+)+ Z$/);
+    const rest = filterResponsePath(moving, 288, 96);
+    const peak = filterResponsePath({ ...moving, cutoff: 4400 }, 288, 96);
+    // The outline runs along the curve at rest, then back along the curve at the peak.
+    expect(range!.startsWith(rest)).toBe(true);
+    const lastPeakPoint = peak.slice(peak.lastIndexOf("L ") + 2);
+    expect(range).toContain(`L ${lastPeakPoint}`);
+    expect(filterRangePath(extractFilter("saw(@pitch) -> lpf_env(400, 0, 0.3)")!, 288, 96)).toBeNull();
+    expect(filterRangePath(extractFilter("saw(@pitch) -> lpf(400, 0.3)")!, 288, 96)).toBeNull();
   });
 });

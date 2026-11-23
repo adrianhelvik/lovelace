@@ -91,3 +91,24 @@ it("draws larger pictures when it has the room", () => {
   const envelope = screen.getByRole("img", { name: /amplitude envelope/ });
   expect(Number(envelope.getAttribute("viewBox")!.split(" ")[2])).toBeGreaterThanOrEqual(260);
 });
+
+it("shows how far the envelope opens the filter, as a typed amount and as a shaded range", async () => {
+  const change = vi.fn();
+  render(() => <SynthShape expression="saw(@pitch) -> lpf_env(400, 4000, 0.3)" onChange={change} />);
+  const amount = screen.getByRole("spinbutton", { name: "Envelope amount value" }) as HTMLInputElement;
+  expect(amount.value).toBe("4000");
+  amount.focus();
+  await fireEvent.input(amount, { target: { value: "-300" } });
+  await fireEvent.keyDown(amount, { key: "Enter" });
+  expect(change).toHaveBeenLastCalledWith("saw(@pitch) -> lpf_env(400, -300, 0.3)");
+  const picture = screen.getByRole("img", { name: /lpf response/ });
+  expect(picture.getAttribute("aria-label")).toContain("opens to 4.4 kHz at the envelope's peak");
+  expect(picture.querySelector("[data-filter-range]")).toBeTruthy();
+  expect(picture.querySelector("[data-filter-peak]")).toBeTruthy();
+});
+
+it("shows no amount and no range for a filter that does not move", () => {
+  render(() => <SynthShape expression="saw(@pitch) -> lpf(400, 0.3)" onChange={() => {}} />);
+  expect(screen.queryByRole("spinbutton", { name: /amount value/ })).toBeNull();
+  expect(screen.getByRole("img", { name: /lpf response/ }).querySelector("[data-filter-range]")).toBeNull();
+});

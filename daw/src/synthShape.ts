@@ -726,6 +726,8 @@ export interface Filter {
 }
 
 const FILTER_KINDS: ReadonlySet<string> = new Set(["lpf", "hpf", "bpf", "ladder", "lpf_vel", "lpf_env"]);
+/** The depth (Hz) the engine uses when `lpf_vel` or `lpf_env` leaves it out. */
+const ENGINE_DEPTH_DEFAULT = { vel: 2000, env: 3000 } as const;
 /** Default modulation depth (Hz) when turning a plain lpf into lpf_vel/lpf_env. */
 export const DEFAULT_VEL_DEPTH = 4000;
 
@@ -760,7 +762,9 @@ export function extractFilter(expr: string): Filter | null {
     const res =
       arg(call, "res", resIndex) ?? arg(call, "q", resIndex) ?? arg(call, "resonance", resIndex);
     const q = res == null ? 0.707 : resonanceToQ(res);
-    const velDepth = hasDepth ? arg(call, "depth", 1) ?? undefined : undefined;
+    const velDepth = hasDepth
+      ? arg(call, ["depth", "env_depth", "vel_depth"].find((k) => call.args.some((a) => a.key === k)) ?? "depth", 1) ?? ENGINE_DEPTH_DEFAULT[mode]
+      : undefined;
     const keytrackIndex = hasDepth ? 3 : call.fn === "ladder" ? 4 : 2;
     const keyTracking =
       arg(call, "keytrack", keytrackIndex) ?? arg(call, "key_tracking", keytrackIndex) ?? 0;
@@ -1078,6 +1082,7 @@ export function withEnvelopeField(expr: string, env: Envelope, key: EnvelopeKey,
 export const FILTER_FIELDS = {
   cutoff: { name: "cutoff", unit: "Hz", min: 20, max: 20000, step: 1, scale: "log", default: 1000 },
   resonance: { name: "resonance", min: 0, max: 1, step: 0.01, scale: "linear", default: 0.3 },
+  depth: { name: "amount", unit: "Hz", min: -12000, max: 12000, step: 10, scale: "linear", default: 3000 },
 } as const satisfies Record<string, ShapeField>;
 
 /** `expr` with the filter's cutoff and resonance set. It writes the real
@@ -1086,6 +1091,55 @@ export function withFilterValues(expr: string, filter: Filter, cutoff: number, r
   const fn = filter.srcFn ?? filter.kind;
   const next = withChainArg(expr, fn, "freq", 0, Math.round(clamp(cutoff, FILTER_FIELDS.cutoff.min, FILTER_FIELDS.cutoff.max)));
   return withChainArg(next, fn, filter.resKey ?? "res", filter.resIndex ?? 1, round(clamp01(resonance)));
+}
+
+/** The field for how far the envelope (`lpf_env`) or the velocity
+ *  (`lpf_vel`) moves the cutoff, or null for a filter that does not move.
+ *  The amount is in Hz, the unit both functions take: the cutoff at the
+ *  envelope's peak, or at full velocity, is the cutoff plus the amount. A
+ *  negative amount closes the filter instead. */
+export function filterDepthField(filter: Filter): ShapeField | null {
+  if (filter.envTracking) return { ...FILTER_FIELDS.depth, name: "Envelope amount" };
+  if (filter.velTracking) return { ...FILTER_FIELDS.depth, name: "Velocity amount" };
+  return null;
+}
+
+/** `expr` with the amount of its moving filter set to `hz`. The amount keeps
+ *  its unit and its name. A left-out amount is added after the cutoff, or by
+ *  name when the call already has named arguments. A fixed filter is left
+ *  alone. */
+export function withFilterDepth(expr: string, hz: number): string {
+  const filter = extractFilter(expr);
+  if (!filter?.srcFn || !filterDepthField(filter)) return expr;
+  const field = FILTER_FIELDS.depth;
+  const value = Math.round(clamp(hz, field.min, field.max) / field.step) * field.step;
+  const loc = locateCall(expr, filter.srcFn);
+  if (!loc) return expr;
+  const named = loc.spans.find((s) => s.key === "depth" || s.key === "env_depth" || s.key === "vel_depth");
+  const positional = loc.spans.filter((s) => s.key == null);
+  const target = named ?? positional[1];
+  if (target) return expr.slice(0, target.valStart) + formatWithUnit(value, target.raw) + expr.slice(target.valEnd);
+  const insert = positional.length === loc.spans.length && positional.length === 1 ? `, ${fmt(value)}` : `, depth: ${fmt(value)}`;
+  return expr.slice(0, loc.close) + insert + expr.slice(loc.close);
+}
+
+/** The cutoff at the envelope's peak (or at full velocity), kept between
+ *  20 Hz and 20 kHz as the engine keeps it. Null for a filter that does not
+ *  move. */
+export function filterPeakCutoff(filter: Filter): number | null {
+  if (!filterDepthField(filter) || filter.velDepth == null) return null;
+  return clamp(filter.cutoff + filter.velDepth, 20, 20000);
+}
+
+/** The outline of the range a moving filter sweeps: along the curve at rest,
+ *  then back along the curve at the envelope's peak. Null when the filter
+ *  does not move. */
+export function filterRangePath(filter: Filter, w: number, h: number): string | null {
+  const peak = filterPeakCutoff(filter);
+  if (peak == null || Math.abs(peak - filter.cutoff) < 1e-9) return null;
+  const rest = filterResponsePath(filter, w, h);
+  const top = filterResponsePath({ ...filter, cutoff: peak }, w, h).slice(2).split(" L ").reverse();
+  return `${rest} L ${top.join(" L ")} Z`;
 }
 
 /** A time as people read it: "10 ms", "1.20 s". */

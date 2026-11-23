@@ -1,0 +1,96 @@
+//! What each control of the app's sound editor does to the sound. Each test
+//! renders a sound through the whole engine with a control at two positions
+//! and measures the difference a musician would hear: how bright the note
+//! starts, how fast and how far the brightness or the level swings, which
+//! partials sound, and how loud the sum gets.
+
+use lovelace::{render_to_samples, RenderConfig, DEFAULT_RNG_SEED};
+
+const SR: f64 = 44_100.0;
+
+/// Renders `sound` playing `note` (a pitch name) for `seconds`, held from
+/// the start of the song, at 120 BPM and velocity 1. Returns the left
+/// channel from the note's first sample on.
+fn render(sound: &str, note: &str, seconds: f64) -> Vec<f32> {
+    // At 120 BPM a whole note (`:1`) lasts 2 seconds.
+    let wholes = (seconds / 2.0).max(0.25);
+    let lace = format!(
+        "ctx tempo = 120\nctx time = 4/4\n\n\
+         synth s {{\n  out = {sound}\n}}\n\n\
+         pattern p = {{\n  {note}:{len}(velocity: 1.0)\n}}\n\n\
+         track t {{\n  s plays p\n}}\n\n\
+         section main {{\n  t:8bars\n}}\n\n\
+         song tune {{\n  ctx tempo = 120\n  ctx time = 4/4\n  structure {{ main }}\n}}\n\n\
+         play(tune)\n",
+        len = format_length(wholes),
+    );
+    let config = RenderConfig { sample_rate: SR, duration_seconds: seconds + 1.0, channels: 2, rng_seed: Some(DEFAULT_RNG_SEED) };
+    let samples = render_to_samples(&lace, &config).unwrap_or_else(|e| panic!("`{sound}` does not render: {e}"));
+    let left: Vec<f32> = samples.chunks(2).map(|frame| frame[0]).collect();
+    let start = left.iter().position(|s| s.abs() > 1e-6).unwrap_or_else(|| panic!("`{sound}` is silent"));
+    left[start..].to_vec()
+}
+
+/// A note length in whole notes, as the pattern syntax writes it: `1/1`,
+/// `2/1`, `1/2`.
+fn format_length(wholes: f64) -> String {
+    if wholes >= 1.0 { format!("{}/1", wholes.round() as u32) } else { format!("1/{}", (1.0 / wholes).round() as u32) }
+}
+
+/// The level of the partial at `freq` in `x`, through a Hann window
+/// (Goertzel), as an amplitude.
+fn partial(x: &[f32], freq: f64) -> f64 {
+    let n = x.len() as f64;
+    let w = 2.0 * std::f64::consts::PI * freq / SR;
+    let (mut re, mut im) = (0.0, 0.0);
+    for (i, &s) in x.iter().enumerate() {
+        let hann = 0.5 - 0.5 * (2.0 * std::f64::consts::PI * i as f64 / (n - 1.0)).cos();
+        let v = s as f64 * hann;
+        re += v * (w * i as f64).cos();
+        im += v * (w * i as f64).sin();
+    }
+    2.0 * (re * re + im * im).sqrt() / (n * 0.5)
+}
+
+fn db(ratio: f64) -> f64 {
+    20.0 * ratio.max(1e-12).log10()
+}
+
+fn window(x: &[f32], from_s: f64, to_s: f64) -> &[f32] {
+    &x[(from_s * SR) as usize..((to_s * SR) as usize).min(x.len())]
+}
+
+/// How much louder the 18th partial of A2 (1980 Hz) is than the fundamental,
+/// in dB, over the first 5 to 45 ms of the note: how bright the note starts.
+fn start_brightness(sound: &str) -> f64 {
+    let x = render(sound, "A2", 1.0);
+    let start = window(&x, 0.005, 0.045);
+    db(partial(start, 1980.0) / partial(start, 110.0))
+}
+
+#[test]
+fn the_filter_envelope_amount_sets_how_far_the_brightness_rises_at_the_start() {
+    // The envelope peaks at once and falls to nothing over 2 s, so the start
+    // hears the cutoff near `300 Hz + amount`.
+    let sound = |amount: i32| format!("saw(@pitch) -> lpf_env(300, {amount}, 0.0) -> adsr(0.001, 2.0, 0.0, 0.1)");
+    let closed = start_brightness(&sound(0));
+    let half = start_brightness(&sound(1500));
+    let open = start_brightness(&sound(4000));
+    eprintln!("1980 Hz partial against the fundamental at the start: amount 0 {closed:.1} dB, 1500 Hz {half:.1} dB, 4000 Hz {open:.1} dB");
+    // A saw's 18th partial sits 25 dB under its fundamental. A 2-pole low-pass
+    // at 300 Hz takes about 33 dB more off it. Opened to 4300 Hz, it passes.
+    assert!(closed < -50.0, "the closed filter lets the 18th partial through at {closed:.1} dB");
+    assert!((open - -25.1).abs() < 4.0, "the opened filter gives the 18th partial {open:.1} dB, want about -25 dB");
+    assert!(half > closed + 10.0 && half < open - 3.0, "a smaller amount opens the filter less: {closed:.1} < {half:.1} < {open:.1}");
+}
+
+#[test]
+fn a_negative_filter_envelope_amount_closes_the_filter_at_the_start() {
+    let sound = |amount: i32| format!("saw(@pitch) -> lpf_env(4300, {amount}, 0.0) -> adsr(0.001, 2.0, 0.0, 0.1)");
+    let open = start_brightness(&sound(0));
+    let closing = start_brightness(&sound(-4000));
+    eprintln!("1980 Hz partial at the start: amount 0 {open:.1} dB, -4000 Hz {closing:.1} dB");
+    // The envelope falls as the window runs, so the cutoff moves from 300 Hz
+    // up to about 700 Hz inside it.
+    assert!(closing < open - 15.0, "a negative amount should darken the start: {open:.1} dB, then {closing:.1} dB");
+}

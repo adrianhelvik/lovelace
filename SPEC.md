@@ -1455,6 +1455,17 @@ ratio, so `fm(sine(@pitch), sine(@pitch * 2), 300)` keeps its 1:2 ratio on every
 key. A modulator at a fixed frequency (`sine(880hz)`) stays fixed. A chain the
 engine cannot build is an error.
 
+#### 6.1.4a A Filter That Moves With the Note
+
+`lpf_env(cutoff, amount, res)` is a low-pass filter whose cutoff follows the
+note's amp envelope. At the envelope's peak the cutoff is `cutoff + amount`
+Hz. When the note is silent it is `cutoff`. `lpf_vel(cutoff, amount, res)`
+moves the cutoff by the note's velocity instead: a note at full velocity
+plays at `cutoff + amount`. The amount can be negative. The filter then
+closes as the envelope rises, or as notes get harder. The cutoff stays
+between 20 Hz and 20 kHz. Without an amount, `lpf_env` uses 3000 Hz and
+`lpf_vel` 2000 Hz. Both take `keytrack:` and `root:` as `lpf` does.
+
 #### 6.1.5 Oscillators
 
 The oscillators are band-limited: a note's partials above half the sample rate

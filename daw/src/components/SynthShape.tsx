@@ -38,6 +38,10 @@ import {
   formatEnvelopeTime,
   withEnvelopeField,
   withFilterValues,
+  filterDepthField,
+  filterPeakCutoff,
+  filterRangePath,
+  withFilterDepth,
   type OscillatorMode,
   type Envelope,
   type EnvelopeKey,
@@ -474,6 +478,9 @@ export default function SynthShape(props: Props): JSX.Element {
         <Show when={filter()}>
           {(f) => {
             const cx = () => freqToX(f().cutoff, W);
+            const peak = () => filterPeakCutoff(f());
+            const range = () => filterRangePath(f(), W, H);
+            const depthField = () => filterDepthField(f());
             return (
               <figure class="bg-(--color-bg) border border-(--color-border) rounded p-1.5" classList={{ "w-full": props.wide, "min-w-56": !!props.onChange && !props.wide }}>
                 <svg
@@ -483,7 +490,7 @@ export default function SynthShape(props: Props): JSX.Element {
                   class="block"
                   classList={{ "cursor-ew-resize touch-none": !!props.onChange, "w-full h-auto": props.wide }}
                   role="img"
-                  aria-label={`${f().kind} response, cutoff ${hz(f().cutoff)}, resonance ${(f().res ?? 0).toFixed(2)}`}
+                  aria-label={`${f().kind} response, cutoff ${hz(f().cutoff)}, resonance ${(f().res ?? 0).toFixed(2)}${peak() == null ? "" : `, opens to ${hz(peak()!)} ${f().envTracking ? "at the envelope's peak" : "at full velocity"}`}`}
                   on:pointerdown={props.onChange ? filterDrag.onPointerDown : undefined}
                   on:pointermove={props.onChange ? filterDrag.onPointerMove : undefined}
                   on:pointerup={props.onChange ? filterDrag.onPointerUp : undefined}
@@ -506,6 +513,14 @@ export default function SynthShape(props: Props): JSX.Element {
                     fill-opacity="0.1"
                     stroke="none"
                   />
+                  <Show when={range()}>
+                    {(outline) => <path d={outline()} data-filter-range fill="var(--color-accent-bright)" fill-opacity="0.18" stroke="none" />}
+                  </Show>
+                  <Show when={peak() != null && range()}>
+                    <path d={filterResponsePath({ ...f(), cutoff: peak()! }, W, H)} data-filter-peak fill="none"
+                      stroke="var(--color-accent-bright)" stroke-width="1" stroke-dasharray="3 2" stroke-opacity="0.8" />
+                    <line x1={freqToX(peak()!, W)} y1="2" x2={freqToX(peak()!, W)} y2={H - 2} stroke="var(--color-accent-bright)" stroke-width="1" stroke-dasharray="1 2" stroke-opacity="0.5" />
+                  </Show>
                   <path d={filterResponsePath(f(), W, H)} fill="none" stroke="var(--color-accent-bright)" stroke-width="1.5" />
                   <Show when={props.onChange}>
                     <circle cx={cx()} cy="5" r={props.wide ? 4 : 3} fill="var(--color-accent-bright)" stroke="var(--color-bg)" stroke-width="1"
@@ -519,7 +534,7 @@ export default function SynthShape(props: Props): JSX.Element {
                   </Show>
                 </svg>
                 <figcaption class="text-[10px] text-(--color-text-muted) tracking-wide text-center mt-0.5 tabular">
-                  <span class="uppercase">{f().kind}</span> · {hz(f().cutoff)} · res {(f().res ?? 0).toFixed(2)}
+                  <span class="uppercase">{f().kind}</span> · {hz(f().cutoff)}<Show when={peak() != null && range()}> → {hz(peak()!)}</Show> · res {(f().res ?? 0).toFixed(2)}
                 </figcaption>
                 <Show when={props.onChange}>
                   <div class="mt-1.5 flex flex-col gap-1">
@@ -553,6 +568,18 @@ export default function SynthShape(props: Props): JSX.Element {
                       </div>
                     );
                   })()}
+                </Show>
+                <Show when={props.onChange && depthField()}>
+                  {(field) => (
+                    <div class="mt-1" title={f().envTracking
+                      ? "How far the envelope moves the cutoff at its peak. Below zero, the envelope closes the filter."
+                      : "How far a note at full velocity moves the cutoff. Below zero, harder notes are darker."}>
+                      <ParameterControl label={field().name} value={Math.round(f().velDepth ?? 0)} min={field().min} max={field().max}
+                        step={field().step} unit={field().unit} scale={field().scale}
+                        onInput={(value) => props.onChange?.(withFilterDepth(props.expression, value))}
+                        onReset={() => props.onChange?.(withFilterDepth(props.expression, field().default))} />
+                    </div>
+                  )}
                 </Show>
                 <Show when={props.onChange}>
                   <label
