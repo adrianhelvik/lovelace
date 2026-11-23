@@ -486,7 +486,7 @@ export default function MotionPanel(props: MotionPanelProps): JSX.Element {
                     <div class="pointer-events-none absolute inset-0 z-10" aria-hidden="true">
                       <div class="absolute inset-y-0 border-x border-(--color-accent)/20 bg-(--color-accent)/5" style={{ left: `${Math.max(0, Math.min(100, props.phraseStart / Math.max(1, props.songBeats) * 100))}%`, width: `${Math.max(0, Math.min(100, (props.phraseEnd - props.phraseStart) / Math.max(1, props.songBeats) * 100))}%` }} />
                     </div>
-                    <AutomationOverlay range={range()} points={points()} staticValue={staticValue()} songBeats={Math.max(1, props.songBeats)} pixelsPerBeat={laneWidth() / Math.max(1, props.songBeats)} height={170} trackColor={props.trackColor} onBeginEdit={props.onBeginEdit} hideClose={true} onChange={setCurve} onClose={() => {}} />
+                    <AutomationOverlay range={range()} points={points()} staticValue={staticValue()} songBeats={Math.max(1, props.songBeats)} pixelsPerBeat={laneWidth() / Math.max(1, props.songBeats)} height={170} trackColor={props.trackColor} onBeginEdit={props.onBeginEdit} hideClose={true} onChange={setCurve} onClose={() => {}} beatsPerBar={props.beatsPerBar} />
                   </div>
                   <div class="flex items-center justify-between border-t border-(--color-border) px-2 py-1 font-mono text-[10px] text-(--color-text-muted)" aria-hidden="true">
                     <span>{beatLabel(0, props.beatsPerBar)}</span>

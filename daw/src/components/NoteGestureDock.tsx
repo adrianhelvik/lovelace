@@ -79,7 +79,7 @@ export default function NoteGestureDock(props: NoteGestureDockProps): JSX.Elemen
     <Show when={props.targetCount > 0}>
     <nav
       aria-label="Note effects"
-      class="absolute right-3 top-[48px] z-30 flex items-center gap-0.5 rounded-lg border border-(--color-border-strong) bg-(--color-panel)/95 p-1 shadow-lg backdrop-blur"
+      class="flex shrink-0 items-center gap-0.5 border-t border-(--color-border) bg-(--color-surface) px-3 py-1"
     >
       <span class="px-1.5 text-[10px] font-medium text-(--color-text-muted) whitespace-nowrap">{props.targetLabel}</span>
       <For each={tools}>

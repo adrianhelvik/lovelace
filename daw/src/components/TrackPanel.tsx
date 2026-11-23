@@ -1,7 +1,9 @@
 import { soundUseLabel } from "../soundUse";
 import { FULLY_WET_NOTICE, busIsFedBySends, droppedEffects, newBusEffect, startsFullyWet } from "../sendBus";
-import { For, Index, Show, createEffect, createMemo, createSignal, on, onCleanup, type JSX } from "solid-js";
+import { For, Index, Show, createEffect, createMemo, createSignal, on, onCleanup, untrack, type JSX } from "solid-js";
 import { Portal } from "solid-js/web";
+import MixValueField from "./MixValueField";
+import { resolveAutomationLane } from "../automationLane";
 import { COPY_PLACES, DRAG_START_DISTANCE, copyOwnerOfHit, dragHitOf, dropLineOf, placeOfHit, type DragHit } from "../effectDrag";
 import { busLevelDb } from "../busRouting";
 import { confirmAction } from "../choiceDialog";
@@ -26,6 +28,7 @@ import {
   trackPanelView,
   type PanelContext,
   type PanelEdit,
+  type PanelFocus,
   type PanelPart,
   type PanelRow,
   type PanelSound,
@@ -37,7 +40,7 @@ import { duckTriggerChoices, ducksOnTrack } from "../trackDucks";
 import { duckTriggerItems } from "../trackDuckMenu";
 import { padsOfSession } from "../duckPads";
 import type { Duck, EffectSpec, Send, Session } from "../types";
-import { formatDb, formatGainDb, formatPan } from "../units";
+import { formatDb, formatGainDb, formatPan, parseDbText, parsePanText, parseVolumeText } from "../units";
 import { meterOf, type GainReduction } from "../gainReduction";
 import BusRouteChip from "./BusRouteChip";
 import EffectPicker from "./EffectPicker";
@@ -74,8 +77,12 @@ type DragOutcome =
 export interface TrackPanelProps {
   session: Session;
   subject: PanelSubject;
-  /** The part to show. Each new `seq` opens the part and scrolls to it. */
-  focus: { part: PanelPart; seq: number };
+  /** The part to show. */
+  focus: PanelFocus;
+  /** For a sound: the tracks of the song that play it. */
+  playedBy?: readonly { id: number; name: string }[];
+  /** Show a track in the panel. */
+  onOpenTrack?: (trackId: number) => void;
   /** The track's colour. */
   color?: string;
 
@@ -86,7 +93,9 @@ export interface TrackPanelProps {
   sounds?: SoundRef[];
   onPickSound?: (sound: SoundRef) => void;
   /** Write the sound. `discrete` makes the change its own undo step. */
-  onSoundChange: (expression: string, discrete: boolean) => void;
+  /** `name` comes with a sound picked from the library, which then takes
+   *  that name. */
+  onSoundChange: (expression: string, discrete: boolean, name?: string) => void;
   onMakePrivateCopy?: () => void;
   /** Choose which shared sound the phrase plays. */
   onChooseSound?: () => void;
@@ -162,6 +171,15 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
   const track = () => (props.subject.kind === "track" ? props.session.tracks.find((t) => t.id === (props.subject as { trackId: number }).trackId) : undefined);
   const bus = () => (props.subject.kind === "bus" ? props.session.buses?.find((b) => b.id === (props.subject as { busId: number }).busId) : undefined);
   const title = () => track()?.name ?? (bus() ? `Bus ${bus()!.name}` : props.subject.kind === "master" ? "Master" : props.sound?.name ?? "Sound");
+  /** What the panel shows, in one word, before its name. The master needs
+   *  none, its name says it. */
+  const kindLabel = () => props.subject.kind === "track" ? (track()?.is_group ? "Group" : "Track")
+    : props.subject.kind === "sound" ? "Sound" : props.subject.kind === "bus" ? "Bus" : null;
+  /** The name of the curve the track's lane shows, if it shows one. */
+  const laneCurve = () => {
+    const t = track();
+    return t?.automation_view ? resolveAutomationLane(t, t.automation_view)?.range.label ?? null : null;
+  };
   const ownColor = () => (props.subject.kind === "bus" ? "var(--color-bus)" : props.color ?? "var(--color-accent)");
 
   // A request for a part opens it and scrolls to it, also when it asks for
@@ -169,8 +187,29 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
   createEffect(on(() => [props.focus.part, props.focus.seq] as const, ([part]) => {
     setCurrent(part);
     setCollapsed((set) => { const next = new Set(set); next.delete(part); return next; });
-    queueMicrotask(() => partElements.get(part)?.scrollIntoView?.({ block: "start", behavior: "smooth" }));
+    const focus = untrack(() => props.focus);
+    // After the effect below that closes every row of a new subject.
+    queueMicrotask(() => {
+      partElements.get(part)?.scrollIntoView?.({ block: "start", behavior: "smooth" });
+      const wanted = focusRow(focus);
+      if (!wanted) return;
+      setReplacing(null); setAdding(false); setOpenKey(wanted);
+      focusInRow(wanted, focus.control);
+    });
   }));
+  /** The key of the effect row a focus request asks for, if any. */
+  function focusRow(focus: PanelFocus): string | null {
+    if (focus.part !== "effects" || !focus.effectRow) return null;
+    const rows = [...view().soundRows, ...view().ownRows];
+    const row = focus.effectRow === "first" ? rows[0] : rows[rows.length - 1];
+    return row?.key ?? null;
+  }
+  function focusInRow(key: string, control?: string) {
+    const row = partElements.get("effects")?.querySelector<HTMLElement>(`[data-effect-key="${key}"]`);
+    const target = (control && row?.querySelector<HTMLElement>(`[aria-label="${control.replace(/["\\]/g, "\\$&")}"]`))
+      || row?.querySelector<HTMLElement>("button[aria-expanded]");
+    target?.focus();
+  }
   // A new subject starts with every row closed.
   createEffect(on(() => JSON.stringify(props.subject), () => {
     setOpenKey(null); setReplacing(null); setAdding(false); setNotice(null); setBrowsing(false); setCoding(false);
@@ -495,16 +534,16 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
         {(sound) => (
           <div class="flex flex-col gap-2">
             <Show when={browsing()}>
-              <div class="max-h-[46dvh] overflow-hidden rounded-lg border border-(--color-border)">
+              <div class="flex h-[min(440px,46dvh)] flex-col overflow-hidden rounded-lg border border-(--color-border)">
                 <InstrumentLibrary embedded="browser" currentExpression={sourceExpression()} trackName={sound().name} trackColor="var(--color-sound)"
                   onClose={() => setBrowsing(false)} onAudition={props.onAuditionPreset} auditionSource={props.presetAuditionSource}
-                  onSelect={(next) => { props.onSoundChange(replaceSoundExpressionSource(sound().expression, next), true); setBrowsing(false); }}
+                  onSelect={(next, name) => { props.onSoundChange(replaceSoundExpressionSource(sound().expression, next), true, name); setBrowsing(false); }}
                   onTweakInstrument={() => {}} />
               </div>
             </Show>
             <Show when={parseKit(sourceExpression())} fallback={
               <InstrumentLibrary embedded="controls" currentExpression={sourceExpression()} trackName={sound().name} trackColor="var(--color-sound)" onClose={() => {}}
-                onSelect={(next) => props.onSoundChange(replaceSoundExpressionSource(sound().expression, next), true)}
+                onSelect={(next, name) => props.onSoundChange(replaceSoundExpressionSource(sound().expression, next), true, name)}
                 onTweakInstrument={(next) => props.onSoundChange(writeSoundExpressionEffects(next, soundEffects()), false)} />
             }>
               {(kit) => (
@@ -676,12 +715,12 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
               padsOf(), (...pick) => props.onAddDuck(t().id, ...pick)));
             return (
               <>
-                <OutputSlider label="Volume" value={t().volume ?? 1} min={0} max={1.5} step={0.01} reset={1} text={formatGainDb(t().volume ?? 1)}
+                <OutputSlider label="Volume" value={t().volume ?? 1} min={0} max={1.5} step={0.01} reset={1} text={formatGainDb(t().volume ?? 1)} parse={parseVolumeText}
                   onBegin={props.onBeginEdit} onInput={(v) => props.onChangeVolume(t().id, v)}
                   control={{ kind: "volume", owner: t().name, automated: (t().automation?.volume?.length ?? 0) >= 2,
                     curveText: curveRangeText("volume", t().automation?.volume),
                     onAutomate: props.onOpenTrackCurve ? () => props.onOpenTrackCurve!(t().id, "volume") : undefined }} />
-                <OutputSlider label="Pan" value={t().pan ?? 0} min={-1} max={1} step={0.01} reset={0} text={formatPan(t().pan ?? 0)}
+                <OutputSlider label="Pan" value={t().pan ?? 0} min={-1} max={1} step={0.01} reset={0} text={formatPan(t().pan ?? 0)} parse={parsePanText}
                   onBegin={props.onBeginEdit} onInput={(v) => props.onChangePan(t().id, v)}
                   control={{ kind: "pan", owner: t().name, automated: (t().automation?.pan?.length ?? 0) >= 2,
                     curveText: curveRangeText("pan", t().automation?.pan),
@@ -721,7 +760,7 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
             const level = () => busLevelDb(b(), props.session.master_mix);
             return (
               <>
-                <OutputSlider label="Level" value={level()} min={-48} max={6} step={0.5} reset={0} text={formatDb(level())}
+                <OutputSlider label="Level" value={level()} min={-48} max={6} step={0.5} reset={0} text={formatDb(level())} parse={parseDbText}
                   onBegin={props.onBeginEdit} onInput={(v) => props.onChangeBusLevel(b().name, v)} />
                 <OutputLine label="Goes to"><span class="text-[11px]">Master</span></OutputLine>
                 <OutputLine label="Ducked by">
@@ -737,7 +776,7 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
           }}
         </Show>
         <Show when={props.subject.kind === "master"}>
-          <OutputSlider label="Volume" value={props.session.master_volume ?? 1} min={0} max={1.5} step={0.01} reset={1} text={formatGainDb(props.session.master_volume ?? 1)}
+          <OutputSlider label="Volume" value={props.session.master_volume ?? 1} min={0} max={1.5} step={0.01} reset={1} text={formatGainDb(props.session.master_volume ?? 1)} parse={parseVolumeText}
             onBegin={props.onBeginEdit} onInput={(v) => props.onChangeMasterVolume(v)}
             control={{ kind: "volume", owner: "Master", automated: (props.session.master_automation?.volume?.length ?? 0) >= 2,
               curveText: curveRangeText("volume", props.session.master_automation?.volume),
@@ -797,11 +836,36 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
       <header class="flex h-10 shrink-0 items-center gap-2 border-b border-(--color-border) px-3">
         <span class="h-2.5 w-2.5 shrink-0 rounded-full" style={{ "background-color": props.subject.kind === "track" ? ownColor() : props.subject.kind === "bus" ? "var(--color-bus)" : props.subject.kind === "sound" ? "var(--color-sound)" : "var(--color-accent)" }} />
         <h2 class="min-w-0 flex-1 truncate text-sm font-semibold" aria-label={title()}>
-          <Show when={bus()} fallback={title()}>
-            <span class="mr-1.5 text-[10px] font-medium uppercase tracking-wider text-(--color-bus)">Bus</span>{bus()!.name}
+          <Show when={kindLabel()}>
+            {(kind) => <span class="mr-1.5 text-[10px] font-medium uppercase tracking-wider"
+              classList={{ "text-(--color-bus)": !!bus(), "text-(--color-sound)": props.subject.kind === "sound", "text-(--color-text-muted)": !bus() && props.subject.kind !== "sound" }}>{kind()}</span>}
           </Show>
+          {bus() ? bus()!.name : title()}
         </h2>
       </header>
+      <Show when={props.subject.kind === "sound" && props.playedBy}>
+        {(tracks) => (
+          <div role="group" aria-label="Tracks that play this sound" class="flex shrink-0 flex-wrap items-center gap-1 border-b border-(--color-border) px-3 py-1.5 text-[11px] text-(--color-text-dim)">
+            <span>{tracks().length > 0 ? "Played by" : "No track in this song plays it yet."}</span>
+            <For each={tracks()}>
+              {(t) => (
+                <button class="chip-button hover:chip-button-hover text-[11px]" aria-label={`Open the track ${t.name}`}
+                  title="Show this track's effects, output, sends and ducks" onClick={() => props.onOpenTrack?.(t.id)}>
+                  {t.name}
+                </button>
+              )}
+            </For>
+          </div>
+        )}
+      </Show>
+      <Show when={laneCurve()}>
+        {(label) => (
+          <p role="status" aria-label="Curve in the lane" class="flex shrink-0 items-center gap-1.5 border-b border-(--color-border) px-3 py-1 text-[11px] text-(--color-text-dim)">
+            <UiIcon name="automation" size={12} class="shrink-0 text-(--color-accent-bright)" />
+            <span class="min-w-0 truncate">The lane shows the {label()} curve</span>
+          </p>
+        )}
+      </Show>
       <div class="relative min-h-0 flex-1 overflow-y-auto pr-1 pt-1 [scrollbar-gutter:stable]">
         <div class="pointer-events-none absolute bottom-3 left-[14px] top-3 w-px bg-(--color-border-strong)" aria-hidden="true" />
         <Show when={view().parts.includes("sound")}><SoundPart /></Show>
@@ -842,6 +906,8 @@ function OutputLine(p: { label: string; children: JSX.Element }): JSX.Element {
  *  its text says so. */
 function OutputSlider(p: {
   label: string; value: number; min: number; max: number; step: number; reset: number; text: string;
+  /** The value of a typed text, or null when it is not one. */
+  parse: (text: string) => number | null;
   onBegin: () => void; onInput: (value: number) => void;
   control?: { kind: "volume" | "pan"; owner: string; automated: boolean; curveText?: string | null; onAutomate?: () => void };
 }): JSX.Element {
@@ -855,7 +921,7 @@ function OutputSlider(p: {
     }));
   };
   return (
-    <div class="flex h-7 items-center gap-2" onContextMenu={openMenu}>
+    <div class="output-row-box"><div class="output-row flex h-7 items-center gap-2" onContextMenu={openMenu}>
       <span class="w-16 shrink-0 text-[10px] text-(--color-text-muted)">{p.label}</span>
       <input type="range" class="h-1 min-w-0 flex-1 accent-(--color-accent)" classList={{ "opacity-40": automated() }}
         aria-label={p.label} aria-valuetext={automated() ? "set by a curve" : p.text}
@@ -864,13 +930,16 @@ function OutputSlider(p: {
         onInput={(e) => p.onInput(Number(e.currentTarget.value))}
         onDblClick={() => { p.onBegin(); p.onInput(p.reset); }}
         title={automated() ? `A curve sets the ${p.control!.kind}${p.control!.curveText ? `, ${p.control!.curveText}` : ""}` : "Drag or use the arrow keys · double-click to reset · right-click for more"} />
-      <span class="w-14 shrink-0 text-right font-mono text-[10px] tabular"
-        classList={{ "text-(--color-accent-bright)": automated(), "text-(--color-text-dim)": !automated() }}>
-        {automated() ? "curve" : p.text}
-      </span>
+      <MixValueField label={`${p.label} value`} value={p.value} format={() => p.text} parse={(text) => {
+          const value = p.parse(text);
+          return value == null ? null : Math.max(p.min, Math.min(p.max, value));
+        }}
+        onCommit={(value) => { p.onBegin(); p.onInput(value); }}
+        disabled={automated()} disabledText="curve"
+        class={`w-16 shrink-0 ${automated() ? "text-(--color-accent-bright)" : "text-(--color-text-dim)"}`} />
       <Show when={p.control?.onAutomate}>
         <CurveButton subject={`${p.control!.owner} ${p.control!.kind}`} automated={automated()} onClick={() => p.control!.onAutomate!()} />
       </Show>
-    </div>
+    </div></div>
   );
 }

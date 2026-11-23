@@ -87,3 +87,23 @@ it("puts a new phrase for a sound on the track that already plays it", async () 
   const clips = [...document.querySelectorAll('[data-track-row="6"] [data-clip-id]')];
   expect(clips).toHaveLength(2);
 }, 30000);
+
+it("says a phrase's length in words, and takes a typed length", async () => {
+  await startWithSong();
+  const clip = (await screen.findAllByRole("group", { name: /clip$/ }))[0]!;
+  await fireEvent.contextMenu(clip, { clientX: 300, clientY: 200 });
+  const position = (contextMenu()?.items ?? []).find((entry) => entry.type === "submenu" && entry.label === "Length and position");
+  const length = position?.type === "submenu" ? position.items.find((entry) => entry.type === "buttons") : undefined;
+  expect(length?.hint).toBe("4 bars");
+  const set = findMenuItem(contextMenu()?.items ?? [], "Set length…");
+  expect(set).toBeDefined();
+  set!.onSelect();
+  const field = await screen.findByRole("spinbutton", { name: "Length in bars" });
+  await fireEvent.input(field, { target: { value: "1" } });
+  await fireEvent.click(screen.getByRole("button", { name: "Set length" }));
+  await waitFor(() => expect(screen.getByRole("group", { name: /clip$/ }).style.width).toBe(`${parseFloat(clip.style.width) / 4}px`));
+  closeContextMenu();
+  await fireEvent.contextMenu(screen.getByRole("group", { name: /clip$/ }), { clientX: 300, clientY: 200 });
+  const again = (contextMenu()?.items ?? []).find((entry) => entry.type === "submenu" && entry.label === "Length and position");
+  expect(again?.type === "submenu" ? again.items.find((entry) => entry.type === "buttons")?.hint : undefined).toBe("1 bar");
+}, 30000);

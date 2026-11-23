@@ -9,7 +9,9 @@ import { loopBoundaries as clipLoopBoundaries, loopPeriodBeats, tileLoopedNotes 
 import UiIcon from "./UiIcon";
 import { formatBars, formatBeats, formatGainDb, formatSemitones } from "../units";
 
-const RESIZE_HANDLE_PX = 6;
+/** The grab zone of a resize edge inside the clip, and past its edge. */
+const RESIZE_HANDLE_PX = 8;
+const RESIZE_HANDLE_OUTSIDE_PX = 4;
 /** Narrower clips hide the hover toolbar. The right-click menu has the same
  *  actions. */
 const TOOLBAR_MIN_WIDTH_PX = 112;
@@ -331,9 +333,10 @@ export default function Clip(props: Props): JSX.Element {
 
   return (
     <div
-      class="absolute top-2 bottom-2 rounded-lg overflow-hidden group/clip border transition-shadow focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--color-accent-bright)"
+      class="absolute top-2 bottom-2 rounded-lg group/clip border transition-shadow focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--color-accent-bright)"
       data-clip
       data-clip-id={props.clip.id}
+      data-selected={props.selected || undefined}
       role="group"
       tabIndex={0}
       aria-label={`${label()} clip${props.clip.muted ? ", muted" : ""}`}
@@ -434,6 +437,7 @@ export default function Clip(props: Props): JSX.Element {
         return `${summary}\n${base}`;
       })()}
     >
+      <div class="absolute inset-0 overflow-hidden rounded-[inherit]">
       <div class="absolute inset-y-2 left-0 w-0.5 rounded-r pointer-events-none" style={{ background: color() }} />
       <Show when={fadeInFrac() > 1e-4}>
         <div
@@ -662,12 +666,14 @@ export default function Clip(props: Props): JSX.Element {
           </Show>
         </Show>
       </div>
+      </div>
       {/* Edge resize handles (hidden on locked tracks). Left edge trims/extends
-          from the start; right edge changes the length. */}
+          from the start; right edge changes the length. Each reaches a little
+          past the edge, so a grab just outside it still resizes. */}
       <Show when={!props.locked}>
         <div
-          class="absolute top-0 bottom-0 left-0 cursor-ew-resize hover:bg-(--color-hover)"
-          style={{ width: `${handlePx()}px` }}
+          class="absolute top-0 bottom-0 z-10 cursor-ew-resize rounded-l-lg hover:bg-(--color-hover)"
+          style={{ left: `${-RESIZE_HANDLE_OUTSIDE_PX}px`, width: `${handlePx() + RESIZE_HANDLE_OUTSIDE_PX}px` }}
           onPointerDown={onLeftResizePointerDown}
           onPointerMove={onPointerMove}
           onPointerUp={onPointerUp}
@@ -675,8 +681,8 @@ export default function Clip(props: Props): JSX.Element {
           title="drag to trim / extend from the left"
         />
         <div
-          class="absolute top-0 bottom-0 right-0 cursor-ew-resize hover:bg-(--color-hover)"
-          style={{ width: `${handlePx()}px` }}
+          class="absolute top-0 bottom-0 z-10 cursor-ew-resize rounded-r-lg hover:bg-(--color-hover)"
+          style={{ right: `${-RESIZE_HANDLE_OUTSIDE_PX}px`, width: `${handlePx() + RESIZE_HANDLE_OUTSIDE_PX}px` }}
           onPointerDown={onResizePointerDown}
           onPointerMove={onPointerMove}
           onPointerUp={onPointerUp}

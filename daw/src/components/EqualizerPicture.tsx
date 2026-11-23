@@ -9,6 +9,7 @@ import { pictureDrag, pointInPicture } from "./pictureDrag";
 import UiIcon from "./UiIcon";
 
 const F = EQUALIZER_FRAME;
+let nextPanelId = 0;
 
 /** The EQ: its curve with a numbered point per band, a row of chips to pick
  *  a band, and the picked band's values. */
@@ -53,6 +54,25 @@ export default function EqualizerPicture(props: {
     if (change) send([change]);
   };
   const switchSelected = () => { const change = bandSwitched(props.effect, selected()); if (change) send([change]); };
+  const panelId = `eq-band-panel-${nextPanelId++}`;
+  let tabList: HTMLDivElement | undefined;
+  /** The band tabs: arrow keys, Home and End pick a band. Enter and Space
+   *  switch the picked band on or off. */
+  const onBandKey = (event: KeyboardEvent) => {
+    const count = bandChips(props.effect).length;
+    const moves: Record<string, number> = { ArrowRight: selected() + 1, ArrowDown: selected() + 1, ArrowLeft: selected() - 1, ArrowUp: selected() - 1, Home: 0, End: count - 1 };
+    if (event.key in moves) {
+      event.preventDefault();
+      event.stopPropagation();
+      const band = (moves[event.key]! + count) % count;
+      setSelected(band);
+      tabList?.querySelector<HTMLElement>(`[data-band-tab="${band}"]`)?.focus();
+    } else if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      event.stopPropagation();
+      switchSelected();
+    }
+  };
   return (
     <div class="flex flex-col gap-1.5" data-equalizer>
       <svg viewBox={`0 0 ${F.width} ${F.height}`} class="block w-full touch-none select-none" style={{ cursor: hovered() != null ? "grab" : undefined }}
@@ -94,22 +114,24 @@ export default function EqualizerPicture(props: {
           </g>}
         </For>
       </svg>
-      <div class="grid grid-cols-7 gap-1" role="group" aria-label="Bands">
-        <For each={bandChips(props.effect)}>
+      <div class="grid grid-cols-7 gap-1" role="tablist" aria-label="Bands" ref={tabList} onKeyDown={onBandKey}>
+        <Index each={bandChips(props.effect)}>
           {(chip) => <button class="flex min-w-0 flex-col items-center rounded border py-0.5 font-mono text-[9px] leading-tight transition-colors"
             classList={{
-              "border-(--color-border-strong) bg-(--color-panel-hi) text-(--color-text)": chip.band === selected(),
-              "border-(--color-border) text-(--color-text-muted) hover:bg-(--color-panel-hi)": chip.band !== selected(),
-              "opacity-50": !chip.on,
+              "border-(--color-border-strong) bg-(--color-panel-hi) text-(--color-text)": chip().band === selected(),
+              "border-(--color-border) text-(--color-text-muted) hover:bg-(--color-panel-hi)": chip().band !== selected(),
+              "opacity-50": !chip().on,
             }}
-            aria-pressed={chip.band === selected()} aria-label={chip.title} title={chip.title}
-            onClick={() => setSelected(chip.band)}>
-            <span class="text-[10px] font-bold" style={{ color: chip.color }}>{chip.number}</span>
-            <span class="truncate">{chip.freq}</span>
+            role="tab" aria-selected={chip().band === selected()} tabIndex={chip().band === selected() ? 0 : -1}
+            aria-controls={panelId} data-band-tab={chip().band}
+            aria-label={chip().title} title={`${chip().title}. Enter or Space switches it.`}
+            onClick={() => setSelected(chip().band)}>
+            <span class="text-[10px] font-bold" style={{ color: chip().color }}>{chip().number}</span>
+            <span class="truncate">{chip().freq}</span>
           </button>}
-        </For>
+        </Index>
       </div>
-      <div class="flex flex-col gap-1.5" data-band-editor={editor().label}>
+      <div class="flex flex-col gap-1.5" data-band-editor={editor().label} role="tabpanel" id={panelId} aria-label={editor().label}>
         <div class="flex items-center gap-1.5 text-[11px]">
           <span class="h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: picture().handles[selected()]!.color }} />
           <span class="font-medium text-(--color-text)">{editor().label}</span>

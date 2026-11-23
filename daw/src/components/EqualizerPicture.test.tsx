@@ -34,15 +34,18 @@ it("shows the picked band's values, and a chip picks another band", async () => 
   show(flat());
   expect(editor().getAttribute("data-band-editor")).toBe("Low cut");
   expect(within(editor()).getByLabelText("Slope")).toBeTruthy();
-  await fireEvent.click(screen.getByRole("button", { name: /^Bell 2:/ }));
+  await fireEvent.click(screen.getByRole("tab", { name: /^Bell 2:/ }));
   expect(editor().getAttribute("data-band-editor")).toBe("Bell 2");
   expect(within(editor()).getByLabelText("Gain value")).toBeTruthy();
-  expect(screen.getByRole("button", { name: /^Bell 2:/ }).getAttribute("aria-pressed")).toBe("true");
+  expect(screen.getByRole("tab", { name: /^Bell 2:/ }).getAttribute("aria-selected")).toBe("true");
+  // The low cut's slope list gives way to the bell's Q slider.
+  expect(within(editor()).queryByRole("combobox")).toBeNull();
+  expect(within(editor()).getByRole("slider", { name: "Q slider" })).toBeTruthy();
 });
 
 it("sets a value from the picked band's control", async () => {
   const { effect } = show(flat());
-  await fireEvent.click(screen.getByRole("button", { name: /^Bell 2:/ }));
+  await fireEvent.click(screen.getByRole("tab", { name: /^Bell 2:/ }));
   const input = within(editor()).getByLabelText("Gain value") as HTMLInputElement;
   await fireEvent.focus(input);
   await fireEvent.input(input, { target: { value: "-4.5" } });
@@ -78,7 +81,7 @@ it("sets a bell's Q with an Alt drag, and picks the band it grabs", async () => 
 
 it("turns the picked band off from its switch, and the point goes hollow", async () => {
   const { svg, effect } = show(flat());
-  await fireEvent.click(screen.getByRole("button", { name: /^Bell 2:/ }));
+  await fireEvent.click(screen.getByRole("tab", { name: /^Bell 2:/ }));
   await fireEvent.click(within(editor()).getByRole("button", { name: "Turn Bell 2 off" }));
   expect(effect().params[bandParams(BELL2).on]).toBe(0);
   expect(svg.querySelector("[data-band-handle='4']")!.getAttribute("data-on")).toBe("false");

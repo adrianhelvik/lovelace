@@ -1,4 +1,4 @@
-import { newTrackName, soundName } from "./trackNames";
+import { followSoundNames, newTrackName, soundName } from "./trackNames";
 import { formatBars, formatDb, formatSemitones } from "./units";
 import { songRegionDropAtPoint, songRegionSize } from "./components/songRegionGeometry";
 import { describeEdit } from "./describeEdit";
@@ -148,6 +148,7 @@ import {
   appendAudioTrack,
   appendDrumTrack,
   appendInstrumentTrack,
+  appendSoundTrack,
   clipAddBlockedReason,
   NEW_PHRASE_BARS,
   nextId,
@@ -203,10 +204,11 @@ import MixCheckPanel from "./components/MixCheckPanel";
 import RightDock, { type DockTab } from "./components/RightDock";
 import { createWindowWidth, rightDockLayout } from "./windowLayout";
 import { linkedNotice, pasteEffects } from "./effectCopy";
-import { chainCommands, chainDestination } from "./chainCommands";
+import { addEffectCommands, chainCommands, chainDestination } from "./chainCommands";
+import { listenForSliderKeyRuns } from "./sliderKeyRuns";
 import { SendBusActions, sendToNewBus, type SendBusActionsValue, type SendBusKind } from "./sendBus";
 import TrackPanel from "./components/TrackPanel";
-import type { PanelPart, PanelSubject } from "./trackPanel";
+import type { PanelFocus, PanelPart, PanelSubject } from "./trackPanel";
 import ContextMenuHost from "./components/ContextMenuHost";
 import ChoiceDialogHost from "./components/ChoiceDialogHost";
 import BrowserSidebar from "./components/BrowserSidebar";
@@ -267,9 +269,20 @@ function findClipAndTrackIndex(
   return null;
 }
 
+/** The tracks of `session` that play the sound `instrumentId` in a phrase. */
+function tracksPlayingSound(session: Session, instrumentId: number | undefined): { id: number; name: string }[] {
+  if (instrumentId == null) return [];
+  const phrases = new Set((session.patterns ?? []).filter((p) => p.instrument_id === instrumentId).map((p) => p.id));
+  return session.tracks
+    .filter((t) => !t.is_group && t.clips.some((c) => c.pattern_id != null && phrases.has(c.pattern_id)))
+    .map((t) => ({ id: t.id, name: t.name }));
+}
+
 export default function App() {
   const workspace = createProjectWorkspace();
   const history = workspace.history;
+  // A run of arrow-key presses on one slider undoes as one step.
+  onMount(() => onCleanup(listenForSliderKeyRuns(window, history)));
   /** The vocal editor counts seconds from the start of its clip, and the
    *  transport counts beats. A clip in the song follows the song's tempo map
    *  from its start beat. A phrase heard by itself plays at the song's
@@ -320,13 +333,15 @@ export default function App() {
   const setSession: typeof history.setSession = (next) => history.setSession((current) => {
     const normalized = current ? normalizePhraseWorkspace(current) : null;
     const updated = typeof next === "function" ? next(normalized) : next;
-    return normalized && updated ? reconcilePhraseEdits(normalized, updated, selectedPhraseId()) : updated;
+    if (!normalized || !updated) return updated;
+    return followSoundNames(normalized, reconcilePhraseEdits(normalized, updated, selectedPhraseId()));
   });
   /** Explicit phrase commands already maintain canonical/cache invariants and
    * must not pass through the legacy diff-inference compatibility boundary. */
   const setCanonicalSession: typeof history.setSession = (next) => history.setSession((current) => {
     const normalized = current ? normalizePhraseWorkspace(current) : null;
-    return typeof next === "function" ? next(normalized) : next;
+    const updated = typeof next === "function" ? next(normalized) : next;
+    return normalized && updated ? followSoundNames(normalized, updated) : updated;
   });
   const [showArrangement, setShowArrangement] = createSignal(false);
   const [arrangementPresentation, setArrangementPresentation] = createSignal<ArrangementPresentation>("focused");
@@ -366,10 +381,10 @@ export default function App() {
   const [panelSubject, setPanelSubject] = createSignal<PanelSubject | null>(null);
   /** The part the Track panel scrolls to. Each request counts up `seq`, so
    *  a second request for the same part scrolls to it again. */
-  const [panelFocus, setPanelFocus] = createSignal<{ part: PanelPart; seq: number }>({ part: "sound", seq: 0 });
-  function showPanel(subject: PanelSubject, part: PanelPart) {
+  const [panelFocus, setPanelFocus] = createSignal<PanelFocus>({ part: "sound", seq: 0 });
+  function showPanel(subject: PanelSubject, part: PanelPart, row?: Pick<PanelFocus, "effectRow" | "control">) {
     setPanelSubject(subject);
-    setPanelFocus((focus) => ({ part, seq: focus.seq + 1 }));
+    setPanelFocus((focus) => ({ part, seq: focus.seq + 1, ...row }));
     setDockTab("track"); setDockOpen(true);
   }
   function closeDock() { setDockOpen(false); clearPanelSound(); }
@@ -398,10 +413,10 @@ export default function App() {
     return { kind: "shared", instrumentId: only.instrumentId, phraseId: phraseIds.length === 1 ? phraseIds[0] : undefined, songId, trackId };
   }
   /** Open the Track panel on a track, scrolled to `part`. */
-  function openTrackPanel(trackId: number, part: PanelPart) {
+  function openTrackPanel(trackId: number, part: PanelPart, row?: Pick<PanelFocus, "effectRow" | "control">) {
     const target = trackSoundTarget(trackId);
     if (target !== soundTarget()) { stopSoundListening(); setSoundTarget(target); }
-    showPanel({ kind: "track", trackId }, part);
+    showPanel({ kind: "track", trackId }, part, row);
   }
   // The Track panel lets go of a track or a bus that is gone, and of a sound
   // that is no longer open.
@@ -411,7 +426,13 @@ export default function App() {
     const gone = subject.kind === "track" ? !current.tracks.some((t) => t.id === subject.trackId)
       : subject.kind === "bus" ? !current.buses?.some((b) => b.id === subject.busId)
       : subject.kind === "sound" ? !soundTarget() : false;
-    if (gone) setPanelSubject(null);
+    if (!gone) return;
+    // An undo can take away the track the panel shows, such as a group. The
+    // panel then shows the selected track, or the track of the selected
+    // phrase, when there is one.
+    const selectedTrack = [...selectedTrackIds()].map((id) => current.tracks.find((t) => t.id === id)).find((t) => t && !t.is_group)
+      ?? current.tracks.find((t) => t.clips.some((c) => selectedClipIds().has(c.id)));
+    setPanelSubject(subject.kind !== "sound" && selectedTrack ? { kind: "track", trackId: selectedTrack.id } : null);
   });
   /** While the Track panel shows, it follows the selected track. */
   function followTrackSelection(trackId: number) {
@@ -423,6 +444,8 @@ export default function App() {
     setPanelSubject({ kind: "track", trackId });
   }
   const [addingSharedSound, setAddingSharedSound] = createSignal(false);
+  /** True while the sound picker for a new track is open. */
+  const [addingTrackSound, setAddingTrackSound] = createSignal(false);
   const [selectedPhraseId, setSelectedPhraseId] = createSignal<number | null>(null);
   /** Select a phrase on the canvas. While the Track panel shows, it follows
    *  the selection to the phrase's sound, the same as it follows a selected
@@ -2506,6 +2529,15 @@ export default function App() {
         e.preventDefault();
         zoomReset();
       } else if (
+        mod && !e.altKey && !e.shiftKey &&
+        (e.key === "ArrowLeft" || e.key === "ArrowRight") &&
+        editorTarget() == null
+      ) {
+        // ⌘←/⌘→ select the previous / next phrase on the same track, in time
+        // order (wraps). With no phrase but one track selected, they select
+        // its first or last phrase.
+        if (stepSelectedClip(e.key === "ArrowLeft" ? -1 : 1)) e.preventDefault();
+      } else if (
         e.altKey &&
         !mod &&
         (e.key === "ArrowLeft" || e.key === "ArrowRight")
@@ -2818,8 +2850,7 @@ export default function App() {
       } else if (!mod && e.key === "Enter" && editorTarget() == null && selectedClipIds().size === 1) {
         // Enter on a single-selected clip → open it in the piano roll.
         // Mirrors the double-click gesture for keyboard navigators (and
-        // pairs with Tab/Shift-Tab clip-cycling so you can step through
-        // a track's clips and open each).
+        // pairs with ⌘←/⌘→, which step through a track's clips).
         e.preventDefault();
         const id = selectedClipIds().values().next().value as number;
         setEditorTarget(clipEditorTarget(id));
@@ -2850,47 +2881,6 @@ export default function App() {
         e.preventDefault();
         const div = e.shiftKey ? 4 : e.altKey ? 1 : 2;
         handleQuantizeSelectedClips(div);
-      } else if (!mod && e.key === "Tab" && editorTarget() == null) {
-        // Tab / Shift-Tab — cycle between clips on the same track in time
-        // order. Useful for stepping through a track's takes / sections
-        // without reaching for the mouse. Behaviour:
-        //   • exactly one clip selected → select the next/prev clip on its
-        //     track (wraps around).
-        //   • no clip selected + one track selected → select that track's
-        //     first (Tab) or last (Shift-Tab) clip.
-        //   • otherwise → don't intercept (let the browser focus normally).
-        const s = session();
-        if (!s) return;
-        const direction = e.shiftKey ? -1 : 1;
-        const clipSel = selectedClipIds();
-        let trackId: number | null = null;
-        let currentClipId: number | null = null;
-        if (clipSel.size === 1) {
-          currentClipId = clipSel.values().next().value as number;
-          const owning = s.tracks.find((t) => t.clips.some((c) => c.id === currentClipId));
-          trackId = owning?.id ?? null;
-        } else if (clipSel.size === 0 && selectedTrackIds().size === 1) {
-          trackId = selectedTrackIds().values().next().value as number;
-        }
-        if (trackId == null) return;
-        const track = s.tracks.find((t) => t.id === trackId);
-        if (!track || track.clips.length === 0) return;
-        e.preventDefault();
-        const sorted = [...track.clips].sort(
-          (a, b) => a.start_bars - b.start_bars || a.id - b.id,
-        );
-        let nextIdx: number;
-        if (currentClipId == null) {
-          nextIdx = direction === 1 ? 0 : sorted.length - 1;
-        } else {
-          const i = sorted.findIndex((c) => c.id === currentClipId);
-          if (i < 0) {
-            nextIdx = direction === 1 ? 0 : sorted.length - 1;
-          } else {
-            nextIdx = (i + direction + sorted.length) % sorted.length;
-          }
-        }
-        selectClips([sorted[nextIdx]!.id]);
       } else if (!mod && e.key === "?") {
         e.preventDefault();
         setShowShortcuts((v) => !v);
@@ -2899,6 +2889,36 @@ export default function App() {
     window.addEventListener("keydown", handler);
     onUnmount(() => window.removeEventListener("keydown", handler));
   });
+
+  /** Select the next (1) or previous (-1) phrase on the selected phrase's
+   *  track, or the first / last phrase of the one selected track. Returns
+   *  whether it selected one. */
+  function stepSelectedClip(direction: 1 | -1): boolean {
+    const s = session();
+    if (!s) return false;
+    const clipSel = selectedClipIds();
+    let trackId: number | null = null;
+    let currentClipId: number | null = null;
+    if (clipSel.size === 1) {
+      currentClipId = clipSel.values().next().value as number;
+      const owning = s.tracks.find((t) => t.clips.some((c) => c.id === currentClipId));
+      trackId = owning?.id ?? null;
+    } else if (clipSel.size === 0 && selectedTrackIds().size === 1) {
+      trackId = selectedTrackIds().values().next().value as number;
+    }
+    if (trackId == null) return false;
+    const track = s.tracks.find((t) => t.id === trackId);
+    if (!track || track.clips.length === 0) return false;
+    const sorted = [...track.clips].sort(
+      (a, b) => a.start_bars - b.start_bars || a.id - b.id,
+    );
+    const i = currentClipId == null ? -1 : sorted.findIndex((c) => c.id === currentClipId);
+    const nextIdx = i < 0
+      ? (direction === 1 ? 0 : sorted.length - 1)
+      : (i + direction + sorted.length) % sorted.length;
+    selectClips([sorted[nextIdx]!.id]);
+    return true;
+  }
 
   const beatsPerBar = createMemo(() => session()?.time_signature[0] ?? 4);
   const bpm = createMemo(() => session()?.bpm ?? 120);
@@ -4576,8 +4596,9 @@ export default function App() {
             { label: "÷2", title: "halve the clip's length (truncates if not looped)", onSelect: () => patchSelectedClips((c) => ({ length_bars: Math.max(0.25, c.length_bars / 2) })) },
             { label: "×2", title: "double the clip's length (silent tail if not looped)", onSelect: () => patchSelectedClips((c) => ({ length_bars: c.length_bars * 2 })) },
           ],
-          { hint: !multi ? `${clip.length_bars.toFixed(2).replace(/\.00$/, "")} bars` : undefined },
+          { hint: !multi ? formatBars(clip.length_bars) : undefined },
         ),
+        menuItem(multi ? `Set length… (${n} clips)` : "Set length…", () => { void typeSelectedClipLength(clip.length_bars, multi ? n : 1); }),
       ]),
       menuSubmenu("Notes", [
         menuButtons(
@@ -4783,8 +4804,18 @@ export default function App() {
     return added;
   }
 
+  /** Ask which sound, then add a track that plays it. The track starts with
+   *  no phrase. */
   function handleAddTrack() {
-    addInstrumentTrack();
+    setAddingTrackSound(true);
+  }
+  function addTrackWithSound(expression: string, name?: string) {
+    const current = session();
+    if (!current) return;
+    const added = appendSoundTrack(current, expression, name);
+    history.beginTransaction();
+    setSession(added.session);
+    handleSelectTrack(added.trackId, false, false);
   }
 
   function handleAddDrumTrack() {
@@ -5607,17 +5638,18 @@ export default function App() {
 
   /** Toggle a track's mini-view (cosmetic — playback is unaffected). When the
    *  track is part of a multi-selection, all of them follow the clicked one. */
+  /** Fold or unfold tracks. It only changes the view, so it is no undo step. */
   function handleToggleTrackCollapse(trackId: number) {
     const next = !session()?.tracks.find((t) => t.id === trackId)?.collapsed;
-    patchTracks(targetTrackIds(trackId), () => ({ collapsed: next }));
+    const ids = new Set(targetTrackIds(trackId));
+    history.setView((s) => ({ ...s, tracks: s.tracks.map((t) => (ids.has(t.id) ? { ...t, collapsed: next } : t)) }));
   }
 
   /** Toggle a track's edit lock — locked tracks pin clips against move /
    *  resize / new-clip from the lane. Context-menu actions still work. */
-  /** Collapse (mini-view) or expand every track in one undo step. */
+  /** Fold or unfold every track. It only changes the view. */
   function handleSetAllCollapsed(collapsed: boolean) {
-    history.beginTransaction();
-    setSession((s) => (s ? { ...s, tracks: s.tracks.map((t) => ({ ...t, collapsed })) } : s));
+    history.setView((s) => ({ ...s, tracks: s.tracks.map((t) => ({ ...t, collapsed })) }));
   }
 
   function handleToggleTrackLock(trackId: number) {
@@ -5974,11 +6006,10 @@ export default function App() {
    *  points: the curve starts with the first point drawn, so a look leaves
    *  the value's slider free. */
   function handleAutomateParam(trackId: number, effectIdx: number, paramIdx: number) {
-    history.beginTransaction();
-    setSession((cur) => cur ? {
+    history.setView((cur) => ({
       ...cur,
       tracks: cur.tracks.map((t) => (t.id === trackId ? { ...t, automation_view: `fx:${effectIdx}:${paramIdx}` } : t)),
-    } : cur);
+    }));
   }
 
   /** Show a master effect value's curve in the floating master-automation
@@ -6067,12 +6098,7 @@ export default function App() {
 
   /** Show / hide an automation overlay on a track's lane (cosmetic). */
   function handleSetAutomationView(trackId: number, param: string | undefined) {
-    history.beginTransaction();
-    setSession((s) =>
-      s
-        ? { ...s, tracks: s.tracks.map((t) => (t.id === trackId ? { ...t, automation_view: param } : t)) }
-        : s,
-    );
+    history.setView((s) => ({ ...s, tracks: s.tracks.map((t) => (t.id === trackId ? { ...t, automation_view: param } : t)) }));
   }
 
   /** Dissolve a group/folder track: its members become top-level tracks (kept
@@ -6105,6 +6131,15 @@ export default function App() {
     if (!target || !phraseOrigin) return "scale(.92)";
     return `translate(${phraseOrigin.left - target.left}px, ${phraseOrigin.top - target.top}px) scale(${phraseOrigin.width / target.width}, ${phraseOrigin.height / target.height})`;
   }
+
+  // The note editor fits its phrase with the zoom the arrangement shares. A
+  // clip opened from the arrangement gives the arrangement its zoom back.
+  let arrangementZoom: number | null = null;
+  createEffect(on(editorTarget, (target, previous) => {
+    if (target?.kind === "clip" && previous == null) arrangementZoom = untrack(pixelsPerBeat);
+    else if (target == null && arrangementZoom != null) { setPixelsPerBeat(arrangementZoom); arrangementZoom = null; }
+    else if (target?.kind !== "clip") arrangementZoom = null;
+  }, { defer: true }));
 
   function openPhrase(phraseId: number, origin?: { left: number; top: number; width: number; height: number }) {
     phraseTransition?.cancel();
@@ -6189,7 +6224,9 @@ export default function App() {
     void songNavigation.historyStep(direction === "undo" ? history.undo : history.redo).then((done) => {
       const after = workspace.project();
       if (!done || !before || !after || before === after) return;
-      showToast(`${direction === "undo" ? "Undid" : "Redid"}: ${describeEdit(before, after)}`, "info", 2500);
+      // Name the edit as the person made it: from the older state to the newer.
+      const edit = direction === "undo" ? describeEdit(after, before) : describeEdit(before, after);
+      showToast(`${direction === "undo" ? "Undid" : "Redid"}: ${edit}`, "info", 2500);
     });
   }
 
@@ -6565,10 +6602,12 @@ export default function App() {
   });
 
 
-  function changePanelSound(expression: string, discrete: boolean) {
+  /** Change the panel's sound. A sound picked from the library brings its
+   *  `name`. */
+  function changePanelSound(expression: string, discrete: boolean, name?: string) {
     const target = soundTarget();
     if (!target || !soundTargetInfo()) return;
-    if (target.kind === "shared") mutateWorkspace((current) => withoutDucksOnMissingPads(updateInstrumentDefinition(current, target.instrumentId, { expression })), discrete);
+    if (target.kind === "shared") mutateWorkspace((current) => withoutDucksOnMissingPads(updateInstrumentDefinition(current, target.instrumentId, name ? { expression, name } : { expression })), discrete);
     else if (target.songId === workspace.activeSongId()) {
       if (discrete) handleChangeInstrument(target.trackId, expression);
       else handleTweakInstrument(target.trackId, expression);
@@ -7998,6 +8037,18 @@ export default function App() {
     } catch { /* Ignore malformed drag payloads. */ }
   }
 
+  /** Ask for a length in bars and give it to every selected clip. */
+  async function typeSelectedClipLength(current: number, count: number) {
+    const songId = workspace.activeSongId();
+    const bars = await enterNumber({
+      title: count > 1 ? `Set the length of ${count} clips` : "Set the clip's length",
+      label: "Length in bars", value: Number(current.toFixed(3)), min: 0.25, step: 0.25, submitLabel: "Set length",
+      validate: (value) => (value > 0 ? null : "Enter a length above 0 bars."),
+    });
+    if (bars == null || bars <= 0 || workspace.activeSongId() !== songId) return;
+    patchSelectedClips(() => ({ length_bars: bars }));
+  }
+
   function workspaceCommands(): Command[] {
     const s = session();
     const edited = editingClipInfo();
@@ -8012,7 +8063,7 @@ export default function App() {
       ...noteCommands(),
       { id: "sound", label: "Choose a sound", group: "Selection", keywords: "instrument preset synth", disabled: !track, run: () => { if (track) { setBrowserTargetTrackId(track.id); openBrowserSidebar(); } } },
       { id: "motion", label: "Shape motion", group: "Selection", keywords: "automate automation vibrato tremolo filter sweep delay drive expression", disabled: !track, run: () => { if (track) openMotion(track.id, edited?.clip.id); } },
-      { id: "effects", label: "Open effects", group: "Selection", keywords: "fx rack reverb compressor track panel", disabled: !track, run: () => { if (track) openTrackPanel(track.id, "effects"); } },
+      { id: "effects", label: "Open effects", group: "Selection", keywords: "fx rack reverb compressor track panel", disabled: !track, run: () => { if (track) openTrackPanel(track.id, "effects", { effectRow: "first" }); } },
       { id: "track-sound", label: "Open sound", group: "Selection", keywords: "instrument synth envelope filter track panel", disabled: !track, run: () => { if (track) openTrackPanel(track.id, "sound"); } },
       { id: "open-demo", label: "Open demo song", group: "Project", run: () => void handleOpenDemo() },
       { id: "edit-notes", label: "Edit notes", group: "Selection", disabled: editorTarget() != null || soleSelectedClipId() == null, run: () => { const id = soleSelectedClipId(); if (id != null) handleOpenClip(id); } },
@@ -8021,7 +8072,8 @@ export default function App() {
       { id: "quantize-clips", label: "Quantize clips to 1/16 notes", group: "Selection", keywords: "timing snap notes", disabled: !clipSelected || editorTarget() != null, run: () => handleQuantizeSelectedClips(4) },
       { id: "duplicate-tracks", label: "Duplicate tracks", group: "Selection", disabled: selected.length === 0 || structuralEdit, run: handleDuplicateSelectedTracks },
       { id: "group", label: "Group tracks", group: "Selection", shortcut: "⌘G", disabled: selected.length === 0 || structuralEdit, run: handleGroupSelectedTracks },
-      { id: "instrument", label: "Add sound", group: "Create", keywords: "synth keys melody", disabled: structuralEdit, run: handleAddTrack },
+      { id: "instrument", label: "Add sound", group: "Create", keywords: "synth keys melody track", disabled: structuralEdit,
+        run: () => { if (showArrangement()) handleAddTrack(); else setAddingSharedSound(true); } },
       { id: "sample", label: "Add sample", group: "Create", keywords: "wav audio file", disabled: structuralEdit, run: () => void handleAddSampleTrack() },
       { id: "drums", label: "Program drums", group: "Create", keywords: "beat kit rhythm", disabled: structuralEdit, run: handleAddDrumTrack },
       { id: "audio", label: "Record audio", group: "Create", keywords: "microphone vocal", disabled: structuralEdit, run: handleAddAudioTrack },
@@ -8042,6 +8094,17 @@ export default function App() {
       { id: "stems", label: "Export stems", group: "Export", run: () => void handleExportStems() },
       { id: "shortcuts", label: "Keyboard shortcuts", group: "Help", shortcut: "?", run: () => setShowShortcuts(true) },
     ];
+    for (const command of addEffectCommands()) {
+      items.push({
+        id: `add-effect-${command.id}`, label: command.label, group: "Effects", keywords: command.keywords,
+        disabled: !track || structuralEdit,
+        run: () => {
+          if (!track) return;
+          handleEffectsChainChange(track.id, [...(track.effects ?? []), command.effect()]);
+          openTrackPanel(track.id, "effects", { effectRow: "last", control: command.focus });
+        },
+      });
+    }
     const chainPlace = chainDestination(dockOpen() && dockTab() === "track" ? panelSubject() : null, track?.id ?? null);
     for (const entry of chainCommands(userEffectChains())) {
       items.push({
@@ -8686,6 +8749,9 @@ export default function App() {
                     tabIndex={-1}
                     aria-label={info().target.kind === "phrase" ? "Phrase detail" : "Clip editor"}
                     class={info().target.kind === "phrase" ? "absolute inset-0 z-30 overflow-hidden bg-(--color-bg) outline-none" : "relative shrink-0 min-h-[220px] max-h-[70dvh]"}
+                    // The mixer needs the whole height for its faders. The
+                    // editor gives way while it is open and keeps its state.
+                    classList={{ hidden: showMixer() }}
                     style={info().target.kind === "phrase" ? { "transform-origin": "top left" } : { height: "clamp(220px, 52dvh, 62%)" }}
                   >
                   <Show when={!info().clip.audio} fallback={
@@ -8706,6 +8772,7 @@ export default function App() {
                     />
                   }>
                   <PianoRoll
+                    inactive={showMixer()}
                     soundName={editingSharedSound()?.name ?? (info().trackIdx >= 0 ? session()?.tracks[info().trackIdx]?.name : undefined)}
                     onOpenSound={() => openEditingSound("sound")}
                     onOpenEffects={() => openEditingSound("effects")}
@@ -8776,6 +8843,11 @@ export default function App() {
                     }}
                     onChangeChord={setChordName}
                     onChange={(next) => handleClipChange(next, info().clip.id)}
+                    onSetZoom={(wanted) => {
+                      const zoom = Math.max(MIN_PIXELS_PER_BEAT, Math.min(MAX_PIXELS_PER_BEAT, wanted));
+                      if (info().target.kind === "phrase") { phraseEntryZoom = zoom; phraseExitProgress = 1; }
+                      setPixelsPerBeat(zoom);
+                    }}
                     onZoomBy={(factor) => {
                       if (info().target.kind === "phrase" && factor < 1 && pixelsPerBeat() <= phraseEntryZoom) {
                         phraseExitProgress *= factor;
@@ -9140,6 +9212,18 @@ export default function App() {
                   onMakePrivate={(id) => mutateWorkspace((current) => createPrivateInstrumentVariation(current, id).session)}
                   onClose={() => setSoundAssignmentPhraseIds([])} />
               </Show>
+              <Show when={addingTrackSound()}>
+                <InstrumentLibrary
+                  currentExpression="sine(@pitch)"
+                  trackName="Add a track"
+                  trackColor="var(--color-accent)"
+                  auditionSource="Reference · C4"
+                  onAudition={isTauri()
+                    ? (expression) => { void playBrowserAudition(prepareStandalonePresetAudition(expression), 1); }
+                    : undefined}
+                  onAdd={(expression, name) => { playback.stopAuditions(); addTrackWithSound(expression, name); setAddingTrackSound(false); }}
+                  onClose={() => { playback.stopAuditions(); setAddingTrackSound(false); }} />
+              </Show>
               <Show when={addingSharedSound()}>
                 <InstrumentLibrary
                   onDropPresetAt={(preset, x, y) => dropInstrumentAt(preset.expression, x, y, preset.name)}
@@ -9188,6 +9272,8 @@ export default function App() {
                 }>
                   {(subject) => (
                     <TrackPanel session={s()} subject={subject()} focus={panelFocus()} gainReduction={gainReduction}
+                      playedBy={subject().kind === "sound" ? tracksPlayingSound(s(), (() => { const t = soundTarget(); return t?.kind === "shared" ? t.instrumentId : undefined; })()) : undefined}
+                      onOpenTrack={(trackId) => openTrackPanel(trackId, "sound")}
                       color={subject().kind === "track" ? resolveTrackColor(s().tracks.findIndex((t) => t.id === (subject() as { trackId: number }).trackId)) : undefined}
                       sound={panelSound()}
                       sounds={(() => { const current = subject(); if (current.kind !== "track") return undefined; const t = s().tracks.find((x) => x.id === current.trackId); return t ? trackSounds(s(), t) : undefined; })()}
@@ -9205,7 +9291,12 @@ export default function App() {
                         const target = soundTarget(); clearPanelSound();
                         if (target?.kind === "shared" && target.phraseId != null) setSoundAssignmentPhraseIds([target.phraseId]);
                       } : undefined}
-                      onSaveSoundPreset={(expression, name) => { void saveSoundPreset(expression, name); }}
+                      onSaveSoundPreset={(expression, name) => {
+                        // A track's own sound is known by the track's name. The
+                        // dialog proposes the sound's name, without the number.
+                        const target = soundTarget();
+                        void saveSoundPreset(expression, target?.kind === "shared" ? name : name.replace(/ \d+$/, "") || soundName(expression));
+                      }}
                       onAuditionPreset={isTauri() ? auditionPresetForSoundTarget : undefined}
                       presetAuditionSource={sharedPresetSource()}
                       audition={soundTarget() ? {

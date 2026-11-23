@@ -222,7 +222,17 @@ export function nextFreePitch(kit: Kit, from = 36): number | null {
 export function addPad(kit: Kit, name: string, sound: string): Kit {
   const pitch = nextFreePitch(kit, kit.pads.length > 0 ? Math.max(...kit.pads.map((p) => p.pitch)) + 1 : 36);
   if (pitch == null) return kit;
-  return { ...kit, pads: [...kit.pads, { pitch, name, sound, levelDb: 0, pan: 0 }].sort((a, b) => a.pitch - b.pitch) };
+  return { ...kit, pads: [...kit.pads, { pitch, name, sound, levelDb: sharedPadLevel(kit), pan: 0 }].sort((a, b) => a.pitch - b.pitch) };
+}
+
+/** The level a kit's pads share: the middle one of their levels, 0 dB for an
+ *  empty kit. A kit can lift all its pads together, as the starter kit does to
+ *  play as loud as a first bassline. A pad added from the library then sits
+ *  with the others instead of below them. */
+export function sharedPadLevel(kit: Kit): number {
+  const levels = kit.pads.map((p) => p.levelDb).filter(Number.isFinite).sort((a, b) => a - b);
+  if (levels.length === 0) return 0;
+  return levels[Math.floor((levels.length - 1) / 2)]!;
 }
 
 /** `kit` with the pad on `pitch` changed by `change`. */

@@ -75,3 +75,22 @@ it("returns to the phrase canvas when the mixer opened over it is closed", async
   expect(songShown()).toBe(false);
   expect(screen.getByRole("button", { name: "Show arrangement" })).toBeTruthy();
 }, 30000);
+
+it("gives the mixer the whole height while the note editor is open, and brings the editor back after", async () => {
+  await startWithSong();
+  await fireEvent.click(await screen.findByRole("button", { name: "Show arrangement" }));
+  const clip = await waitFor(() => {
+    const found = document.querySelector<HTMLElement>("[data-clip-id]:not([data-song-placement])");
+    expect(found).not.toBeNull();
+    return found!;
+  });
+  await fireEvent.dblClick(clip);
+  const editor = () => document.querySelector<HTMLElement>('[aria-label="Clip editor"], [aria-label="Phrase detail"]');
+  await waitFor(() => expect(editor()).not.toBeNull());
+  await fireEvent.click(screen.getByRole("button", { name: "Mixer" }));
+  await screen.findByRole("dialog", { name: "Mixer" });
+  expect(editor()!.hidden || editor()!.classList.contains("hidden")).toBe(true);
+  await fireEvent.click(within(screen.getByRole("dialog", { name: "Mixer" })).getByRole("button", { name: "Close" }));
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Mixer" })).toBeNull());
+  expect(editor()!.classList.contains("hidden")).toBe(false);
+}, 30000);

@@ -68,6 +68,19 @@ export function appendInstrumentTrack(
   };
 }
 
+/** Add a track that plays `instrument`, named after the sound, with no
+ *  phrase yet. */
+export function appendSoundTrack(session: Session, instrument: string, name?: string): AddedAudioTrack {
+  const trackId = nextId(session.tracks.map((track) => track.id));
+  const track: Track = {
+    id: trackId,
+    name: newTrackName(session.tracks, name?.trim() || soundName(instrument)),
+    instrument,
+    clips: [],
+  };
+  return { session: { ...session, tracks: [...session.tracks, track] }, trackId };
+}
+
 /** A focused first beat workspace. `drum_kit()` and the persisted GM rows share
  * pitch identity, so each visible lane now selects its own runtime voice. */
 export function appendDrumTrack(

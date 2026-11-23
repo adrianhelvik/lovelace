@@ -243,6 +243,10 @@ interface Props {
    *  Wired to ⌘/Ctrl-wheel and trackpad pinch inside the grid; the roll keeps
    *  the beat under the cursor fixed while the scale changes. */
   onZoomBy?: (factor: number) => void;
+  /** True while another view covers the roll. It then takes no keys. */
+  inactive?: boolean;
+  /** Set the zoom, in pixels per beat, to fit the phrase to the roll. */
+  onSetZoom?: (pixelsPerBeat: number) => void;
   /** Register (or clear, with `null`) this roll's live-MIDI handler with the App
    *  (sprint 589). The App forwards incoming MIDI here only when this track is
    *  NOT the armed recording target, so playing the controller with the roll
@@ -518,6 +522,22 @@ export default function PianoRoll(props: Props): JSX.Element {
   const isSelected = (i: number) => selection().has(i);
   const selectOnly = (i: number) => setSelection(new Set<number>([i]));
   const clearSelection = () => setSelection(new Set<number>());
+  /** Select the note after (1) or before (-1) the selection, in time order,
+   *  then pitch. With nothing selected it selects the first or last note. */
+  const selectAdjacentNote = (direction: 1 | -1) => {
+    const order = props.clip.notes
+      .map((n, i) => ({ n, i }))
+      .sort((a, b) => a.n.start_beats - b.n.start_beats || a.n.pitch - b.n.pitch)
+      .map((x) => x.i);
+    if (order.length === 0) return;
+    const positions = order.map((i, k) => (selection().has(i) ? k : -1)).filter((k) => k >= 0);
+    const k = positions.length === 0
+      ? (direction === 1 ? 0 : order.length - 1)
+      : direction === 1
+        ? Math.min(order.length - 1, positions[positions.length - 1]! + 1)
+        : Math.max(0, positions[0]! - 1);
+    selectOnly(order[k]!);
+  };
   const toggleInSelection = (i: number) =>
     setSelection((s) => {
       const n = new Set<number>(s);
@@ -1070,10 +1090,25 @@ export default function PianoRoll(props: Props): JSX.Element {
     }
   }
 
+  /** True after the person zoomed this phrase. The roll then keeps their
+   *  zoom when the phrase's length changes. */
+  let zoomedByHand = false;
+  /** Zoom so the whole phrase fills the roll's width. */
+  function fitToPhrase() {
+    if (zoomedByHand || !props.onSetZoom || !gridRef) return;
+    const width = gridRef.clientWidth;
+    if (width <= 0) return;
+    props.onSetZoom((width - 8) / Math.max(1, totalBeats()));
+  }
+  const phraseBeats = createMemo(totalBeats);
+  createEffect(on(clipId, () => { zoomedByHand = false; setTimeout(fitToPhrase, 0); }));
+  createEffect(on(phraseBeats, () => setTimeout(fitToPhrase, 0), { defer: true }));
+
   /** Zoom by `factor`, keeping the beat under `anchorClientX` stationary.
    *  The App applies (and clamps) the new pixels-per-beat synchronously, so
    *  the corrected scrollLeft can be computed right after the callback. */
   function zoomBy(factor: number, anchorClientX: number) {
+    zoomedByHand = true;
     if (!props.onZoomBy || !gridRef || !gridContentRef) return;
     const prev = props.pixelsPerBeat;
     const rect = gridContentRef.getBoundingClientRect();
@@ -1140,6 +1175,7 @@ export default function PianoRoll(props: Props): JSX.Element {
     const rows = hiP - loP + 1 + 4; // pad two rows above and below
     setRowHeight(Math.max(MIN_ROW_HEIGHT, Math.min(MAX_ROW_HEIGHT, viewH / rows)));
     const beatsSpan = Math.max(minLength(), hiB - loB) * 1.1;
+    zoomedByHand = true;
     if (props.onZoomBy) props.onZoomBy((viewW / beatsSpan) / props.pixelsPerBeat);
     // Scroll after the new zoom/row-height have been applied to the layout.
     requestAnimationFrame(() => {
@@ -1546,6 +1582,11 @@ export default function PianoRoll(props: Props): JSX.Element {
   }
 
   function onPanPointerDown(e: PointerEvent) {
+    // A press in the grid gives it the keyboard, so note keys reach it and not
+    // a field, such as the phrase length, that had focus.
+    if (gridRef && document.activeElement !== gridRef && !(e.target as Element).closest?.("input, textarea, select, button")) {
+      gridRef.focus({ preventScroll: true });
+    }
     if (e.button !== 1 || !gridRef) return;
     e.preventDefault();
     panStart = {
@@ -2625,7 +2666,7 @@ export default function PianoRoll(props: Props): JSX.Element {
   }
 
   function onKeyDown(e: KeyboardEvent) {
-    if (e.defaultPrevented) return;
+    if (e.defaultPrevented || props.inactive) return;
     // Don't hijack typing in the clip-name field (or any other input).
     const target = e.target as HTMLElement | null;
     if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) {
@@ -2753,16 +2794,20 @@ export default function PianoRoll(props: Props): JSX.Element {
       e.preventDefault();
       return;
     }
-    if (e.key === "Tab" && !mod) {
-      // Tab / Shift-Tab — step to the next/prev clip on the same track
-      // without leaving the piano roll. Mirrors the arrangement-level Tab
-      // gesture and the new ◀ / ▶ buttons in the header. No-op if the App
-      // didn't supply a stepper.
+    if (mod && !e.altKey && !e.shiftKey && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
+      // ⌘←/⌘→ open the previous / next phrase on the same track without
+      // leaving the piano roll, as they select it in the arrangement.
       if (props.onStepClip) {
         e.preventDefault();
-        props.onStepClip(e.shiftKey ? -1 : 1);
-        return;
+        props.onStepClip(e.key === "ArrowLeft" ? -1 : 1);
       }
+      return;
+    }
+    if (e.altKey && !mod && !e.shiftKey && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
+      // ⌥←/⌥→ select the previous / next note in time.
+      e.preventDefault();
+      selectAdjacentNote(e.key === "ArrowLeft" ? -1 : 1);
+      return;
     }
     if ((e.key === "m" || e.key === "M") && !mod && selection().size > 0) {
       // M — toggle mute on the current note selection (mirrors the
@@ -3533,7 +3578,7 @@ export default function PianoRoll(props: Props): JSX.Element {
             class="icon-button"
             disabled={!props.hasPrevClip}
             onClick={() => props.onStepClip?.(-1)}
-            title="open the previous clip on this track (Shift-Tab from the arrangement also works)"
+            title="Open the previous phrase on this track (⌘←)"
             aria-label="Previous clip"
           >
             <UiIcon name="chevronLeft" size={16} />
@@ -3542,7 +3587,7 @@ export default function PianoRoll(props: Props): JSX.Element {
             class="icon-button"
             disabled={!props.hasNextClip}
             onClick={() => props.onStepClip?.(1)}
-            title="open the next clip on this track (Tab from the arrangement also works)"
+            title="Open the next phrase on this track (⌘→)"
             aria-label="Next clip"
           >
             <UiIcon name="chevronRight" size={16} />
@@ -3563,18 +3608,6 @@ export default function PianoRoll(props: Props): JSX.Element {
       </header>
 
       <Show when={motionBrush()}>{(brush) => <div class="fixed z-[100] pointer-events-none grid h-8 w-8 place-items-center rounded-full border border-(--color-accent-bright) bg-(--color-surface) text-(--color-accent-bright) shadow-lg" style={{ left: `${brush().x + 12}px`, top: `${brush().y - 16}px` }}><UiIcon name={brush().kind === "vibrato" ? "wave" : brush().kind === "tremolo" ? "pulse" : "rise"} size={18} /></div>}</Show>
-      <NoteGestureDock
-        targetCount={gestureTargets().size}
-        targetLabel={gestureTargetLabel()}
-        isApplied={(gesture) => allHaveNoteGesture(props.clip.notes, gestureTargets(), gesture)}
-        onApply={toggleGestureOnTargets}
-        onOpenControls={() => {
-          const scope = defaultNoteEditScope(selection());
-          focusNote([...selection()][0] ?? 0, undefined, scope);
-        }}
-        onGestureHoverAt={hoverGestureAt}
-        onGestureDropAt={dropGestureAt}
-      />
 
       <Show when={!stepRowDrum()} fallback={
         <DrumStepRow
@@ -3639,7 +3672,9 @@ export default function PianoRoll(props: Props): JSX.Element {
             gridRef = element;
             centreOnOpeningPitch();
           }}
-          class="flex-1 overflow-auto relative"
+          class="flex-1 overflow-auto relative outline-none"
+          tabIndex={-1}
+          aria-label="Notes"
           onPointerDown={onPanPointerDown}
           onPointerMove={onGridPointerMove}
           onScroll={syncKeysScroll}
@@ -4034,6 +4069,23 @@ export default function PianoRoll(props: Props): JSX.Element {
         }}
       </Show>
 
+      {/* Note effects sit in their own row below the grid, so they cover no
+          note. A drum has no pitch or tone to bend, so a drum kit has none. */}
+      <Show when={range().kind === "notes"}>
+        <NoteGestureDock
+          targetCount={gestureTargets().size}
+          targetLabel={gestureTargetLabel()}
+          isApplied={(gesture) => allHaveNoteGesture(props.clip.notes, gestureTargets(), gesture)}
+          onApply={toggleGestureOnTargets}
+          onOpenControls={() => {
+            const scope = defaultNoteEditScope(selection());
+            focusNote([...selection()][0] ?? 0, undefined, scope);
+          }}
+          onGestureHoverAt={hoverGestureAt}
+          onGestureDropAt={dropGestureAt}
+        />
+      </Show>
+
       <Show when={showVelocityLane() && soleSelectedIdx() !== null && props.clip.notes[soleSelectedIdx()!]}>
         <footer class="px-5 py-1.5 bg-(--color-surface) border-t border-(--color-border) text-xs font-mono text-(--color-text-dim) shrink-0 flex gap-4 items-center flex-wrap">
           <span>
@@ -4098,7 +4150,7 @@ export default function PianoRoll(props: Props): JSX.Element {
       </Show>
       <Show when={showVelocityLane() && selection().size > 1}>
         <footer class="px-5 py-1.5 bg-(--color-surface) border-t border-(--color-border) text-xs font-mono text-(--color-text-dim) shrink-0">
-          {selection().size} notes selected — ←/→ nudge · ↑/↓ {scaleOn() ? "scale degree" : "semitone"} · ⇧↑/↓ ±octave · ⌥↑/↓ semitone · backspace deletes
+          {selection().size} notes selected — ←/→ nudge · ↑/↓ {scaleOn() ? "scale degree" : "semitone"} · ⇧↑/↓ ±octave · ⌥↑/↓ semitone · ⌥←/→ next note · backspace deletes
         </footer>
       </Show>
     </div>

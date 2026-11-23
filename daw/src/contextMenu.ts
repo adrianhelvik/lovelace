@@ -145,6 +145,8 @@ interface OpenMenu {
   x: number;
   y: number;
   items: MenuItem[];
+  /** The control that opened the menu. Escape gives it the focus back. */
+  opener?: HTMLElement;
 }
 
 const [openMenu, setOpenMenu] = createSignal<OpenMenu | null>(null);
@@ -190,12 +192,16 @@ export function menuPosition(e: MouseEvent): { x: number; y: number } {
 export function openContextMenu(
   e: MouseEvent,
   items: Array<MenuItem | false | null | undefined>,
+  /** The control that opened the menu, when the event is not its own. */
+  openedBy?: HTMLElement,
 ): void {
   e.preventDefault();
   e.stopPropagation();
   const tidied = tidy(items);
   if (tidied.length === 0) return;
-  setOpenMenu({ ...menuPosition(e), items: tidied });
+  const opener = openedBy ?? (e.currentTarget instanceof HTMLElement ? e.currentTarget : undefined) ??
+    (document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : undefined);
+  setOpenMenu({ ...menuPosition(e), items: tidied, opener });
 }
 
 /** Open a context menu at a screen point, such as where an earlier menu
@@ -207,7 +213,7 @@ export function openContextMenuAt(
 ): void {
   const tidied = tidy(items);
   if (tidied.length === 0) return;
-  setOpenMenu({ x, y, items: tidied });
+  setOpenMenu((open) => ({ x, y, items: tidied, opener: open?.opener ?? (document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : undefined) }));
 }
 
 export function closeContextMenu(): void {

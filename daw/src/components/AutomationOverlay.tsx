@@ -1,4 +1,4 @@
-import { formatGainDb } from "../units";
+import { formatGainDb, gainToDb, parseDecimal } from "../units";
 import { For, Show, createSignal, onCleanup, type JSX } from "solid-js";
 import type { AutoPoint, CurveKind } from "../types";
 import { menuItem, menuSeparator, openContextMenu } from "../contextMenu";
@@ -39,6 +39,12 @@ export interface AutoRange {
   hi: number;
   label: string;
   fmt: (v: number) => string;
+  /** A value as the number a person types, without the unit. Default: the
+   *  value itself. */
+  toText?: (v: number) => string;
+  /** The value of a typed number, or null when it is not one. Default: the
+   *  number itself. */
+  fromText?: (text: string) => number | null;
 }
 
 /** Editable value range for the built-in track parameters (volume / pan). */
@@ -50,10 +56,16 @@ export function paramRange(param: string): AutoRange {
         hi: 1,
         label: "Pan",
         fmt: (v) => (Math.abs(v) < 1e-3 ? "C" : (v < 0 ? "L" : "R") + Math.round(Math.abs(v) * 100)),
+        toText: (v) => String(Math.round(v * 100)),
+        fromText: (text) => { const v = parseDecimal(text); return Number.isFinite(v) ? v / 100 : null; },
       };
     case "volume":
     default:
-      return { lo: 0, hi: 1.5, label: "Volume", fmt: formatGainDb };
+      return {
+        lo: 0, hi: 1.5, label: "Volume", fmt: formatGainDb,
+        toText: (v) => { const db = gainToDb(v); return Number.isFinite(db) ? db.toFixed(1) : "-inf"; },
+        fromText: (text) => { const db = parseDecimal(text); return Number.isFinite(db) ? 10 ** (db / 20) : null; },
+      };
   }
 }
 
@@ -77,6 +89,11 @@ interface Props {
   onClose: () => void;
   hideClose?: boolean;
   onBeginEdit?: () => void;
+  /** The grid new and dragged points snap to, in beats. Alt places a point
+   *  freely. No snap without it. */
+  snapBeats?: number;
+  /** Beats per bar, for the bar a point sits on. Default 4. */
+  beatsPerBar?: number;
 }
 
 const PAD = 7; // px inset so points don't clip at the top / bottom edges
@@ -90,7 +107,23 @@ export default function AutomationOverlay(props: Props): JSX.Element {
     const f = (value - lo) / (hi - lo || 1);
     return PAD + (1 - Math.max(0, Math.min(1, f))) * (props.height - 2 * PAD);
   };
-  const beatFromX = (px: number) => Math.max(0, Math.min(props.songBeats, px / props.pixelsPerBeat));
+  const beatFromX = (px: number, free = false) => {
+    const raw = px / props.pixelsPerBeat;
+    const grid = props.snapBeats ?? 0;
+    const beat = !free && grid > 0 ? Math.round(raw / grid) * grid : raw;
+    return Math.max(0, Math.min(props.songBeats, Number(beat.toFixed(9))));
+  };
+  /** Where a point sits: "bar 2" on a bar line, "bar 2.3" on a beat. */
+  const barText = (beat: number) => {
+    const perBar = Math.max(1, props.beatsPerBar ?? 4);
+    const bar = Math.floor(beat / perBar + 1e-9);
+    const inBar = beat - bar * perBar;
+    if (Math.abs(inBar) < 1e-6) return `bar ${bar + 1}`;
+    const beatNumber = Math.floor(inBar + 1e-9) + 1;
+    const rest = inBar - (beatNumber - 1);
+    return Math.abs(rest) < 1e-6 ? `bar ${bar + 1}.${beatNumber}` : `bar ${bar + 1}.${beatNumber}.${Math.round(rest * 24)}`;
+  };
+  const pointText = (point: { beat: number; value: number }) => `${range().fmt(point.value)} · ${barText(point.beat)}`;
   const valueFromY = (py: number) => {
     const { lo, hi } = range();
     const f = 1 - (py - PAD) / (props.height - 2 * PAD || 1);
@@ -143,15 +176,13 @@ export default function AutomationOverlay(props: Props): JSX.Element {
     };
   };
 
+  /** The curve with one more point. Only the points a person makes are
+   *  stored. Before the first point the value is the first point's, and after
+   *  the last it is the last point's. */
   function pointsWithNewPoint(beat: number, value: number): AutoPoint[] {
     const cur = activeCurve();
     const curve = cur === "linear" ? undefined : cur;
-    // The engine needs two points to enable automation. Seed the static
-    // baseline on the first click so every visible edit is audible.
-    const base = props.points.length === 0
-      ? [{ beat: 0, value: props.staticValue }, { beat: props.songBeats, value: props.staticValue }]
-      : props.points;
-    return [...base.filter((point) => point.beat !== beat), { beat, value, curve }]
+    return [...props.points.filter((point) => point.beat !== beat), { beat, value, curve }]
       .sort((a, b) => a.beat - b.beat);
   }
 
@@ -178,7 +209,7 @@ export default function AutomationOverlay(props: Props): JSX.Element {
       beat = point.beat;
       value = point.value;
     } else {
-      beat = beatFromX(x);
+      beat = beatFromX(x, e.altKey);
       value = valueFromY(y);
       const next = pointsWithNewPoint(beat, value);
       props.onChange(next);
@@ -196,7 +227,7 @@ export default function AutomationOverlay(props: Props): JSX.Element {
       event.preventDefault();
       event.stopPropagation();
       const position = localXY(event, svg);
-      setDrag({ key, beat: beatFromX(position.x - offsetX), value: valueFromY(position.y - offsetY) });
+      setDrag({ key, beat: beatFromX(position.x - offsetX, event.altKey), value: valueFromY(position.y - offsetY) });
     };
     const cleanup = () => {
       ownerWindow.removeEventListener("pointermove", move, true);
@@ -264,7 +295,7 @@ export default function AutomationOverlay(props: Props): JSX.Element {
     openContextMenu(e, [
       menuItem("Add point here", () => {
         props.onBeginEdit?.();
-        props.onChange(pointsWithNewPoint(beatFromX(x), valueFromY(y)));
+        props.onChange(pointsWithNewPoint(beatFromX(x, e.altKey), valueFromY(y)));
       }),
       menuSeparator,
       ...CURVE_SHAPES.map((s) =>
@@ -285,7 +316,7 @@ export default function AutomationOverlay(props: Props): JSX.Element {
    *  the runtime clamps outside the breakpoint range. */
   const polyPoints = () => {
     const p = pts();
-    if (p.length < 2) return `0,${yOf(props.staticValue)} ${xOf(props.songBeats)},${yOf(props.staticValue)}`;
+    if (p.length === 0) return `0,${yOf(props.staticValue)} ${xOf(props.songBeats)},${yOf(props.staticValue)}`;
     const easing = activeCurve();
     const segs: string[] = [`0,${yOf(p[0]!.value)}`, `${xOf(p[0]!.beat)},${yOf(p[0]!.value)}`];
     for (let i = 0; i < p.length - 1; i++) {
@@ -314,11 +345,31 @@ export default function AutomationOverlay(props: Props): JSX.Element {
     segs.push(`${xOf(props.songBeats)},${yOf(p[p.length - 1]!.value)}`);
     return segs.join(" ");
   };
-  const liveLabel = () => {
+  const [hovered, setHovered] = createSignal<number | null>(null);
+  /** The point whose value shows: the dragged one, else the one under the
+   *  pointer or with focus. */
+  const shownPoint = () => {
     const d = drag();
-    if (!d) return null;
-    return `${range().fmt(d.value)} @ ${(d.beat / 1).toFixed(2)} beats`;
+    if (d) return { beat: d.beat, value: d.value };
+    const key = hovered();
+    return key == null ? null : props.points[key] ?? null;
   };
+  const [typing, setTyping] = createSignal<{ key: number; text: string } | null>(null);
+  function startTyping(key: number) {
+    const point = props.points[key];
+    if (!point) return;
+    setTyping({ key, text: range().toText ? range().toText!(point.value) : String(Number(point.value.toFixed(4))) });
+  }
+  function commitTyping() {
+    const t = typing();
+    setTyping(null);
+    if (!t) return;
+    const parsed = range().fromText ? range().fromText!(t.text) : parseDecimal(t.text);
+    if (parsed == null || !Number.isFinite(parsed)) return;
+    const value = Math.max(range().lo, Math.min(range().hi, parsed));
+    props.onBeginEdit?.();
+    props.onChange(props.points.map((p, i) => (i === t.key ? { ...p, value } : p)));
+  }
 
   return (
     <div class="absolute inset-0 z-20" style={{ "touch-action": "none" }}>
@@ -338,8 +389,8 @@ export default function AutomationOverlay(props: Props): JSX.Element {
           fill="none"
           stroke={props.trackColor}
           stroke-width="1.5"
-          stroke-dasharray={pts().length < 2 ? "4 3" : undefined}
-          opacity={pts().length < 2 ? 0.5 : 0.95}
+          stroke-dasharray={pts().length === 0 ? "4 3" : undefined}
+          opacity={pts().length === 0 ? 0.5 : 0.95}
         />
         <For each={pts()}>
           {(q) => (
@@ -347,7 +398,7 @@ export default function AutomationOverlay(props: Props): JSX.Element {
               data-pt={q.key}
               tabIndex={0}
               role="button"
-              aria-label={`${range().label}: ${range().fmt(q.value)} at ${q.beat.toFixed(2)} beats. Arrow keys adjust; Delete removes.`}
+              aria-label={`${range().label}: ${pointText(q)}. Arrow keys move it. Enter types a value. Delete removes it.`}
               cx={xOf(q.beat)}
               cy={yOf(q.value)}
               r="4.5"
@@ -355,8 +406,13 @@ export default function AutomationOverlay(props: Props): JSX.Element {
               stroke="var(--color-bg)"
               stroke-width="1.25"
               class="cursor-grab focus:stroke-white focus:stroke-2 focus:outline-none"
-              onKeyDown={(e) => onPointKeyDown(e, q.key)}
+              onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); startTyping(q.key); } else onPointKeyDown(e, q.key); }}
               onContextMenu={(e) => onPointContextMenu(e, q.key)}
+              onPointerEnter={() => setHovered(q.key)}
+              onPointerLeave={() => setHovered((key) => (key === q.key ? null : key))}
+              onFocus={() => setHovered(q.key)}
+              onBlur={() => setHovered((key) => (key === q.key ? null : key))}
+              onDblClick={(e) => { e.stopPropagation(); startTyping(q.key); }}
             />
           )}
         </For>
@@ -397,10 +453,38 @@ export default function AutomationOverlay(props: Props): JSX.Element {
           ✕
         </button></Show>
       </div>
-      <Show when={liveLabel()}>
-        <span class="absolute bottom-0.5 left-1 text-[10px] font-mono px-1 rounded bg-(--color-bg)/80 text-(--color-text-dim) pointer-events-none">
-          {liveLabel()}
-        </span>
+      <Show when={shownPoint()}>
+        {(point) => (
+          <span class="absolute z-10 -translate-x-1/2 whitespace-nowrap rounded bg-(--color-bg)/90 px-1 font-mono text-[10px] text-(--color-text) pointer-events-none"
+            style={{ left: `${xOf(point().beat)}px`, top: `${yOf(point().value) < 30 ? yOf(point().value) + 8 : yOf(point().value) - 20}px` }}>
+            {pointText(point())}
+          </span>
+        )}
+      </Show>
+      <Show when={typing()}>
+        {(t) => {
+          const point = () => props.points[t().key];
+          return (
+            <Show when={point()}>
+              <input
+                ref={(el) => queueMicrotask(() => { el.focus(); el.select(); })}
+                type="text" inputMode="decimal"
+                aria-label={`${range().label} at ${barText(point()!.beat)}`}
+                class="absolute z-30 w-16 -translate-x-1/2 rounded border border-(--color-accent) bg-(--color-bg) px-1 text-right font-mono text-[10px] text-(--color-text) outline-none"
+                style={{ left: `${xOf(point()!.beat)}px`, top: `${Math.max(0, yOf(point()!.value) - 22)}px` }}
+                value={t().text}
+                onInput={(e) => setTyping({ key: t().key, text: e.currentTarget.value })}
+                onPointerDown={(e) => e.stopPropagation()}
+                onKeyDown={(e) => {
+                  e.stopPropagation();
+                  if (e.key === "Enter") { e.preventDefault(); commitTyping(); }
+                  else if (e.key === "Escape") { e.preventDefault(); setTyping(null); }
+                }}
+                onBlur={() => { if (typing()) commitTyping(); }}
+              />
+            </Show>
+          );
+        }}
       </Show>
     </div>
   );

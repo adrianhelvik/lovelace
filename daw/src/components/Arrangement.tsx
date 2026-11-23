@@ -845,7 +845,38 @@ export default function Arrangement(props: Props): JSX.Element {
                       height: `${COLLAPSED_TRACK_HEIGHT}px`,
                       "box-shadow": `inset 0 2px 0 ${track().color ?? trackColor(arrIdx())}33`,
                     }}
-                  />
+                  >
+                    {/* A collapsed group shows where its tracks have phrases:
+                        one thin row per track. */}
+                    <Show when={track().collapsed}>
+                      {(() => {
+                        const members = () => props.session.tracks.filter((t) => t.group_id === track().id && !t.is_group);
+                        const rowHeight = () => Math.max(2, Math.min(6, (COLLAPSED_TRACK_HEIGHT - 8) / Math.max(1, members().length)));
+                        const pxPerBar = () => beatsPerBar() * props.pixelsPerBeat;
+                        return (
+                          <div class="pointer-events-none relative h-full w-full" data-group-overview={track().id} aria-hidden="true">
+                            <For each={members()}>
+                              {(member, row) => (
+                                <For each={member.clips}>
+                                  {(clip) => (
+                                    <div data-overview-clip class="absolute rounded-[1px]"
+                                      style={{
+                                        left: `${clip.start_bars * pxPerBar()}px`,
+                                        width: `${Math.max(2, clip.length_bars * pxPerBar())}px`,
+                                        top: `${4 + row() * (rowHeight() + 1)}px`,
+                                        height: `${rowHeight()}px`,
+                                        "background-color": member.color ?? track().color ?? trackColor(arrIdx()),
+                                        opacity: 0.75,
+                                      }} />
+                                  )}
+                                </For>
+                              )}
+                            </For>
+                          </div>
+                        );
+                      })()}
+                    </Show>
+                  </div>
                 </Show>
               </div>
             );

@@ -71,7 +71,7 @@ export default function TrackSends(props: {
               → {send().bus}
             </button>
             <div class="flex items-center gap-1 text-(--color-text-dim)">
-              <input type="range" class="h-1 min-w-0 flex-1 cursor-ew-resize accent-(--color-bus)"
+              <input type="range" class="h-5 min-w-0 flex-1 cursor-ew-resize accent-(--color-bus)"
                 min={SEND_DB_RANGE.min} max={SEND_DB_RANGE.max} step={SEND_DB_RANGE.step} value={send().gain_db ?? 0}
                 aria-label={`Send level from ${props.track.name} to ${send().bus}`} aria-valuetext={`${formatSendDb(send().gain_db ?? 0)} dB`}
                 title={`Send level to ${send().bus} · drag · double-click for ${NEW_SEND_DB} dB`}
@@ -80,7 +80,7 @@ export default function TrackSends(props: {
                 onDblClick={() => change(index, { gain_db: NEW_SEND_DB })} />
               <button
                 type="button"
-                class="shrink-0 px-0.5 text-(--color-text-muted) hover:text-(--color-danger)"
+                class="grid h-5 w-5 shrink-0 place-items-center rounded text-[12px] text-(--color-text-muted) hover:bg-(--color-danger-tint) hover:text-(--color-danger)"
                 aria-label={`Remove the send from ${props.track.name} to ${send().bus}`}
                 title="Remove send"
                 onClick={() => remove(index)}

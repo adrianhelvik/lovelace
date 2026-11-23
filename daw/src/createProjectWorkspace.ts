@@ -5,7 +5,7 @@ import type { ProjectDocument } from "./types";
 
 /** Own one project history. Session is an editing view, never stored authority. */
 export function createProjectWorkspace() {
-  const documents = createDocumentHistory<ProjectDocument>(null);
+  const documents = createDocumentHistory<ProjectDocument>(null, keepTrackView);
   const [selectedSong, setSelectedSong] = createSignal<number | null>(null);
   const project = createMemo(() => documents.session());
   const activeSongId = createMemo(() => {
@@ -50,6 +50,17 @@ export function createProjectWorkspace() {
         return after ? normalizeProjectDocument(commitSongSession(normalized, id, after)) : null;
       });
     },
+    setView(next) {
+      const id = activeSongId();
+      if (id == null) return;
+      documents.setView((current) => {
+        const normalized = normalizeProjectDocument(current);
+        const before = projectSongSession(normalized, id);
+        if (!before) return current;
+        const after = next(before);
+        return after === before ? current : normalizeProjectDocument(commitSongSession(normalized, id, after));
+      });
+    },
     resetSession(next) {
       if (next) resetProject(migrateSessionToProject(next));
       else { setSelectedSong(null); documents.resetSession(null); }
@@ -71,4 +82,25 @@ export function createProjectWorkspace() {
       return true;
     },
   };
+}
+
+/** `restored` with the folded tracks and the curve lanes of `shown`. These
+ *  only change how a song is shown, so undo and redo leave them as they are. */
+export function keepTrackView(shown: ProjectDocument, restored: ProjectDocument): ProjectDocument {
+  let changed = false;
+  const songs = restored.songs.map((song) => {
+    const now = shown.songs.find((s) => s.id === song.id);
+    if (!now) return song;
+    let songChanged = false;
+    const tracks = song.tracks.map((track) => {
+      const view = now.tracks.find((t) => t.id === track.id);
+      if (!view || (!!view.collapsed === !!track.collapsed && view.automation_view === track.automation_view)) return track;
+      songChanged = true;
+      return { ...track, collapsed: view.collapsed, automation_view: view.automation_view };
+    });
+    if (!songChanged) return song;
+    changed = true;
+    return { ...song, tracks };
+  });
+  return changed ? { ...restored, songs } : restored;
 }

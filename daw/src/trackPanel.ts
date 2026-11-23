@@ -27,6 +27,17 @@ export type PanelSubject =
 
 export type PanelPart = "sound" | "effects" | "output";
 
+/** A request to show a part of the Track panel. Each new `seq` opens the
+ *  part and scrolls to it. With `effectRow`, the effects part also opens
+ *  that row and puts focus on it, or on its control with the accessible
+ *  name `control`. */
+export interface PanelFocus {
+  part: PanelPart;
+  seq: number;
+  effectRow?: "first" | "last";
+  control?: string;
+}
+
 /** The sound the Sound part edits. `usageCount` is the number of phrases
  *  that play a shared sound. It is absent for a sound of one track. */
 export interface PanelSound { name: string; expression: string; usageCount?: number }
@@ -155,14 +166,14 @@ export function trackPanelView(session: Session, subject: PanelSubject, sound: P
     } : undefined,
   }));
 
-  const showCaptions = subject.kind === "track" && soundRows.length > 0;
+  const showCaptions = (subject.kind === "track" || subject.kind === "sound") && soundRows.length > 0;
   const chainId = track?.effect_chain_id;
   const chainCount = chainId == null ? 0 : session.tracks.filter((t) => t.effect_chain_id === chainId).length;
   return {
     parts: panelParts(subject),
     soundRows, ownRows,
     soundCaption: showCaptions ? SOUND_CAPTION : null,
-    ownCaption: showCaptions ? ownCaptionFor(subject) : null,
+    ownCaption: showCaptions && subject.kind === "track" ? ownCaptionFor(subject) : null,
     sharedChain: chainCount > 1 ? { count: chainCount } : null,
     bypassed,
     canBypass: subject.kind === "track" || subject.kind === "master",

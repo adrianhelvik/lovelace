@@ -100,14 +100,16 @@ export default function GroupHeader(props: Props): JSX.Element {
         <UiIcon name="chevronRight" size={11} class={collapsed() ? "" : "rotate-90"} />
       </button>
       <span class="shrink-0" role="img" aria-label="Track group" title="Track group" style={{ color: props.color }}><UiIcon name="folder" size={12} /></span>
-      <span class="flex-1 min-w-0 text-xs font-semibold leading-tight">
-        <InlineEdit value={props.track.name} onCommit={props.onRename} placeholder="group name" fullWidth />
-      </span>
-      <Show when={collapsed() && props.childCount > 0}>
-        <span class="shrink-0 text-[10px] text-(--color-text-muted) font-mono">
-          {props.childCount} {props.childCount === 1 ? "track" : "tracks"}
+      <span class="flex min-w-0 flex-1 flex-col justify-center leading-tight">
+        <span class="min-w-0 text-xs font-semibold">
+          <InlineEdit value={props.track.name} onCommit={props.onRename} placeholder="group name" fullWidth class={collapsed() && props.childCount > 0 ? "!py-0 leading-[14px]" : undefined} />
         </span>
-      </Show>
+        <Show when={collapsed() && props.childCount > 0}>
+          <span class="truncate text-[9px] leading-[10px] text-(--color-text-muted) font-mono">
+            {props.childCount} {props.childCount === 1 ? "track" : "tracks"}
+          </span>
+        </Show>
+      </span>
       <input
         type="range"
         min="0"

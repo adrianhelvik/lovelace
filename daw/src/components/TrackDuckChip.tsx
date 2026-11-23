@@ -1,8 +1,9 @@
 import { Show, createSignal, type JSX } from "solid-js";
-import { duckChipLabel, duckEndLabel, duckTriggerLabel, type PadsOf } from "../trackDucks";
+import { anchorOf, type AnchorRect } from "../popoverPlacement";
+import { duckChipLabel, duckChipTrigger, duckEndLabel, duckTriggerLabel, type PadsOf } from "../trackDucks";
 import type { Duck, Track } from "../types";
 import { formatDb, formatDbNumber } from "../units";
-import DuckPopover, { DUCK_POPOVER_WIDTH } from "./DuckPopover";
+import DuckPopover from "./DuckPopover";
 import UiIcon from "./UiIcon";
 
 /** A chip on a track that another track ducks: "ducked by Kick −8 dB", or
@@ -24,7 +25,7 @@ export default function TrackDuckChip(props: {
    *  words. */
   compact?: boolean;
 }): JSX.Element {
-  const [anchor, setAnchor] = createSignal<{ top: number; left: number } | null>(null);
+  const [anchor, setAnchor] = createSignal<AnchorRect | null>(null);
   let chipRef: HTMLButtonElement | undefined;
   const trigger = () => duckTriggerLabel(props.duck, props.tracks, props.padsOf);
   const target = () => duckEndLabel(props.duck.target, props.tracks);
@@ -34,9 +35,7 @@ export default function TrackDuckChip(props: {
 
   function toggle() {
     if (anchor()) return close();
-    const rect = chipRef!.getBoundingClientRect();
-    const left = Math.max(8, Math.min(rect.left, window.innerWidth - DUCK_POPOVER_WIDTH - 8));
-    setAnchor({ top: rect.bottom + 4, left });
+    setAnchor(anchorOf(chipRef!));
   }
 
   return (
@@ -61,12 +60,12 @@ export default function TrackDuckChip(props: {
           <UiIcon name="duck" size={11} />
           <Show when={!props.compact}>ducked by</Show>
         </span>
-        <span class="min-w-0 truncate leading-[14px] text-(--color-text-dim)" aria-hidden="true">{trigger()}</span>
+        <span class="min-w-0 truncate leading-[14px] text-(--color-text-dim)" aria-hidden="true">{duckChipTrigger(props.duck, props.tracks, props.padsOf)}</span>
         <span class="shrink-0 tabular" aria-hidden="true">{props.compact ? formatDbNumber(props.duck.amount_db) : formatDb(props.duck.amount_db)}</span>
       </button>
       <Show when={anchor()}>
         {(at) => (
-          <DuckPopover duck={props.duck} tracks={props.tracks} padsOf={props.padsOf} at={at()}
+          <DuckPopover duck={props.duck} tracks={props.tracks} padsOf={props.padsOf} anchor={at()}
             onChange={props.onChange} onRemove={props.onRemove} onClose={close}
             keepOpenFor={() => chipRef} />
         )}

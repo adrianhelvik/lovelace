@@ -39,6 +39,11 @@ export interface DocumentHistory<T> {
   /** True between {@link openStep} and {@link closeStep}. */
   stepOpen: () => boolean;
   /**
+   * Change only how the document is shown, such as a folded group. It is no
+   * undo step, and undo and redo keep it.
+   */
+  setView: (next: (prev: T) => T) => void;
+  /**
    * True when the current session differs from the last saved/loaded state.
    * Because every edit produces a fresh session object, this is just a
    * reference comparison — and undoing back to the saved state clears it.
@@ -50,7 +55,11 @@ export interface DocumentHistory<T> {
 
 export type SessionHistory = DocumentHistory<Session>;
 
-export function createDocumentHistory<T>(initial: T | null = null): DocumentHistory<T> {
+export function createDocumentHistory<T>(
+  initial: T | null = null,
+  /** `restored` with the view of `shown`, so undo and redo keep the view. */
+  keepView?: (shown: T, restored: T) => T,
+): DocumentHistory<T> {
   const [past, setPast] = createSignal<T[]>([]);
   const [present, setPresent] = createSignal<T | null>(initial);
   const [future, setFuture] = createSignal<T[]>([]);
@@ -107,12 +116,15 @@ export function createDocumentHistory<T>(initial: T | null = null): DocumentHist
     stepOpen = false;
   }
 
+  const withView = (cur: T | null, restored: T | null | undefined): T | null =>
+    cur != null && restored != null && keepView ? keepView(cur, restored) : restored ?? null;
+
   function undo() {
     const p = past();
     if (p.length === 0) return;
     const cur = present();
     if (cur !== null) setFuture((f) => [cur, ...f]);
-    setPresent(() => p[p.length - 1]);
+    setPresent(() => withView(cur, p[p.length - 1]));
     setPast(p.slice(0, -1));
     lastPushAt = performance.now();
     forceNextPush = true;
@@ -128,7 +140,7 @@ export function createDocumentHistory<T>(initial: T | null = null): DocumentHist
         return np.length > MAX_HISTORY ? np.slice(np.length - MAX_HISTORY) : np;
       });
     }
-    setPresent(() => f[0]);
+    setPresent(() => withView(cur, f[0]));
     setFuture(f.slice(1));
     lastPushAt = performance.now();
     forceNextPush = true;
@@ -157,6 +169,12 @@ export function createDocumentHistory<T>(initial: T | null = null): DocumentHist
       forceNextPush = true;
     },
     stepOpen: () => stepOpen,
+    setView: (next) => {
+      const cur = present();
+      if (cur === null) return;
+      const computed = next(cur);
+      if (computed !== cur) setPresent(() => computed);
+    },
     isDirty: () => present() !== saved(),
     markSaved: (session) => setSaved(() => session),
   };

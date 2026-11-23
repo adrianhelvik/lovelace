@@ -46,3 +46,10 @@ describe("toasts", () => {
     expect(toastList().map((toast) => toast.kind)).toEqual(["error"]);
   });
 });
+
+it("keeps at most two notices on screen, the newest ones", () => {
+  for (const toast of toastList()) dismissToast(toast.id);
+  showToast("one"); showToast("two"); showToast("three");
+  expect(toastList().map((t) => t.message)).toEqual(["two", "three"]);
+  for (const toast of toastList()) dismissToast(toast.id);
+});

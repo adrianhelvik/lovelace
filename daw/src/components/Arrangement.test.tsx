@@ -196,6 +196,23 @@ describe("Arrangement semantic timeline zoom", () => {
     expect(view.session()).toBe(source);
     expect(source.tracks[0].collapsed).toBe(true);
   });
+  it("draws where a collapsed group's tracks have phrases in its lane", () => {
+    const source: Session = { bpm: 120, time_signature: [4, 4], tracks: [
+      { id: 1, name: "Drums", is_group: true, collapsed: true, instrument: "", clips: [] },
+      { id: 2, name: "Kick", group_id: 1, instrument: "kick(0.5)", clips: [
+        { id: 8, start_bars: 0, length_bars: 2, notes: [] },
+        { id: 9, start_bars: 4, length_bars: 1, notes: [] },
+      ] },
+      { id: 3, name: "Hats", group_id: 1, instrument: "hat(0.1)", clips: [{ id: 10, start_bars: 2, length_bars: 2, notes: [] }] },
+      { id: 4, name: "Bass", instrument: "saw(@pitch)", clips: [{ id: 11, start_bars: 0, length_bars: 8, notes: [] }] },
+    ] };
+    const view = renderArrangement(16, source);
+    const overview = view.container.querySelector<HTMLElement>('[data-group-overview="1"]')!;
+    expect(overview).not.toBeNull();
+    const blocks = [...overview.querySelectorAll<HTMLElement>("[data-overview-clip]")];
+    expect(blocks.map((b) => [b.style.left, b.style.width])).toEqual([["0px", "128px"], ["256px", "64px"], ["128px", "128px"]]);
+    expect(view.getByText("2 tracks")).toBeTruthy();
+  });
   it("labels a lane from its referenced shared phrase sounds", () => {
     const shared: Session = {
       bpm: 120,

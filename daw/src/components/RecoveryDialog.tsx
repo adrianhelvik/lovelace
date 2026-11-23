@@ -9,8 +9,9 @@ interface Props {
   onDiscard: () => void;
 }
 
-function fileName(path: string | null): string {
-  if (!path) return "Untitled sketch";
+/** The project's file name, else its title, such as the demo song's. */
+function projectName(path: string | null, title: string | undefined): string {
+  if (!path) return title?.trim() || "Untitled sketch";
   const separator = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
   return separator >= 0 ? path.slice(separator + 1) : path;
 }
@@ -57,7 +58,7 @@ export default function RecoveryDialog(props: Props): JSX.Element {
           <p id="recovery-description" class="mt-2 text-sm leading-6 text-(--color-text-dim)">
             Lovelace found unfinished work for{" "}
             <span class="font-semibold text-(--color-text)">
-              {fileName(props.draft.project_path)}
+              {projectName(props.draft.project_path, props.draft.project.title)}
             </span>
             . Recovering opens it as unsaved work. Your saved file stays as it is
             until you choose Save.

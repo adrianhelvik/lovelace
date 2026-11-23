@@ -74,6 +74,12 @@ describe("startup recovery prompt", () => {
     expect(discard).not.toHaveBeenCalled();
   });
 
+  it("calls an unsaved project by its title, such as the demo song", () => {
+    const view = render(() => <RecoveryPrompt draft={{ ...draft, project: { ...project, title: "Copper Sunrise" } }} busy={false} onRecover={() => {}} onDiscard={() => {}} />);
+    expect(view.getByRole("dialog").textContent).toContain("Copper Sunrise");
+    expect(view.getByRole("dialog").textContent).not.toContain("Untitled sketch");
+  });
+
   it("summarizes work across every song in the recovered project", () => {
     const second = { ...project.songs[0]!, id: 2, name: "Second", canvas_position: { x: 240, y: 0 },
       tracks: [{ ...project.songs[0]!.tracks[0]!, id: 2, clips: [{ ...project.songs[0]!.tracks[0]!.clips[0]!, id: 2 }] }] };

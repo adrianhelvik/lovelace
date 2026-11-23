@@ -483,7 +483,7 @@ describe("the Output part's volume and pan", () => {
     mount(song({ automation: fadeIn }), undefined, { onOpenTrackCurve });
     const output = screen.getByRole("region", { name: "Output" });
     expect((within(output).getByRole("slider", { name: "Volume" }) as HTMLInputElement).disabled).toBe(true);
-    expect(output.textContent).toContain("curve");
+    expect((within(output).getByRole("textbox", { name: "Volume value" }) as HTMLInputElement).value).toBe("curve");
     fireEvent.click(within(output).getByRole("button", { name: "Show Lead volume curve" }));
     expect(onOpenTrackCurve).toHaveBeenCalledWith(1, "volume");
   });
@@ -497,5 +497,48 @@ describe("the Output part's volume and pan", () => {
     chooseMenu("Automate pan");
     expect(onOpenTrackCurve).toHaveBeenCalledWith(1, "pan");
     expect(within(output).getByRole("button", { name: "Automate Lead pan" })).toBeTruthy();
+  });
+});
+
+describe("the curve the track's lane shows", () => {
+  it("is named at the top of the panel, and follows the lane when another curve replaces it", () => {
+    const [session, setSession] = createSignal(song({ effects: [fx("equalizer")], automation_view: "fx:0:0" }));
+    const [focus] = createSignal<{ part: PanelPart; seq: number }>({ part: "effects", seq: 0 });
+    render(() => (
+      <TrackPanel session={session()} subject={{ kind: "track", trackId: 1 }} focus={focus()}
+        sound={{ name: "Lead", expression: SOURCE }} onSoundChange={() => {}} onEdit={() => {}}
+        onOpenBus={() => {}} onBeginEdit={() => {}} onChangeVolume={() => {}} onChangePan={() => {}}
+        onChangeTrackSends={() => {}} onSendToNewBus={() => {}} onAddDuck={() => {}} onChangeDuck={() => {}} onRemoveDuck={() => {}}
+        onChangeBusLevel={() => {}} onChangeMasterVolume={() => {}} onClose={() => {}} />
+    ));
+    expect(screen.getByRole("status", { name: "Curve in the lane" }).textContent).toBe("The lane shows the EQ · low cut frequency curve");
+    setSession((s) => ({ ...s, tracks: s.tracks.map((t) => (t.id === 1 ? { ...t, automation_view: "volume" } : t)) }));
+    expect(screen.getByRole("status", { name: "Curve in the lane" }).textContent).toBe("The lane shows the Volume curve");
+    setSession((s) => ({ ...s, tracks: s.tracks.map((t) => (t.id === 1 ? { ...t, automation_view: undefined } : t)) }));
+    expect(screen.queryByRole("status", { name: "Curve in the lane" })).toBeNull();
+  });
+});
+
+describe("what the panel shows", () => {
+  it("says it shows a track, a sound or a bus", () => {
+    mount(song());
+    expect(screen.getByRole("heading", { level: 2 }).textContent).toBe("TrackLead");
+    cleanup();
+    mount(song(), { kind: "sound" }, { sound: { name: "Saw Lead", expression: SOURCE, usageCount: 2 }, playedBy: [] });
+    expect(screen.getByRole("heading", { level: 2 }).textContent).toBe("SoundSaw Lead");
+  });
+
+  it("names the tracks that play a sound, each a way to that track's panel", async () => {
+    const onOpenTrack = vi.fn();
+    mount(song(), { kind: "sound" }, { sound: { name: "Saw Lead", expression: SOURCE, usageCount: 2 }, playedBy: [{ id: 1, name: "Lead" }, { id: 2, name: "Kick" }], onOpenTrack });
+    const line = screen.getByRole("group", { name: "Tracks that play this sound" });
+    expect(line.textContent).toContain("Played by");
+    await fireEvent.click(within(line).getByRole("button", { name: "Open the track Kick" }));
+    expect(onOpenTrack).toHaveBeenCalledWith(2);
+  });
+
+  it("says the sound's effects are in the sound", () => {
+    mount(song(), { kind: "sound" }, { sound: { name: "Saw Lead", expression: writeSoundExpressionEffects(SOURCE, [fx("lpf")]), usageCount: 2 } });
+    expect(captionOf("sound").textContent).toBe(SOUND_CAPTION);
   });
 });

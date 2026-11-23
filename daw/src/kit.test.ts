@@ -87,3 +87,17 @@ describe("the kits of the sound picker", () => {
     expect(drums.slice(0, 2)).toEqual(["Drum kit", "GM drum kit"]);
   });
 });
+
+describe("a new pad", () => {
+  it("plays at the level the kit's other pads share", () => {
+    const loud = parseKit(`kit {
+  C2: pad("Kick", kick(0.72), level: 4.5db),
+  D2: pad("Snare", snare(0.58), level: 4.5db),
+}`)!;
+    expect(addPad(loud, "Rim", "rim(0.5)").pads.find((p) => p.name === "Rim")!.levelDb).toBe(4.5);
+    const plain = parseKit(`kit {
+  C2: pad("Kick", kick(0.72)),
+}`)!;
+    expect(addPad(plain, "Rim", "rim(0.5)").pads.find((p) => p.name === "Rim")!.levelDb).toBe(0);
+  });
+});

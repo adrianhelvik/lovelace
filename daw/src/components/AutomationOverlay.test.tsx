@@ -13,7 +13,7 @@ const range: AutoRange = {
   fmt: (value) => value.toFixed(2),
 };
 
-function renderOverlay(initial: AutoPoint[]) {
+function renderOverlay(initial: AutoPoint[], extra: { snapBeats?: number } = {}) {
   const [points, setPoints] = createSignal(initial);
   const onBeginEdit = vi.fn();
   render(() => (
@@ -29,6 +29,8 @@ function renderOverlay(initial: AutoPoint[]) {
         onChange={setPoints}
         onClose={() => {}}
         onBeginEdit={onBeginEdit}
+        beatsPerBar={4}
+        snapBeats={extra.snapBeats}
       />
     </div>
   ));
@@ -36,7 +38,10 @@ function renderOverlay(initial: AutoPoint[]) {
 }
 
 function pointAt(beat: number) {
-  return screen.getByRole("button", { name: new RegExp(`at ${beat.toFixed(2)} beats`) });
+  const found = [...document.querySelectorAll<SVGCircleElement>("circle[data-pt]")]
+    .find((circle) => Math.abs(Number(circle.getAttribute("cx")) - beat * 40) < 1e-6);
+  if (!found) throw new Error(`no point at beat ${beat}`);
+  return found;
 }
 
 describe("AutomationOverlay keyboard point editing", () => {
@@ -79,12 +84,14 @@ describe("AutomationOverlay keyboard point editing", () => {
 
     await fireEvent.keyDown(pointAt(1), { key: "Delete" });
     expect(points()).toEqual([{ beat: 5, value: 8, curve: "step" }]);
-    expect(document.querySelector("polyline")?.getAttribute("stroke-dasharray")).toBe("4 3");
-    expect(document.querySelector("polyline")?.getAttribute("points")).toBe("0,64 320,64");
+    // One point holds its value over the whole lane.
+    expect(document.querySelector("polyline")?.getAttribute("stroke-dasharray")).toBeNull();
+    const drawn = document.querySelector("polyline")!.getAttribute("points")!.split(" ").map((xy) => xy.split(",").map((n) => Number(Number(n).toFixed(3))).join(","));
+    expect(drawn).toEqual(["0,29.8", "200,29.8", "320,29.8"]);
     expect(screen.getAllByRole("button", { name: /Amount:/ })).toHaveLength(1);
   });
 
-  it("seeds a two-endpoint static baseline before inserting the first visible automation point", async () => {
+  it("stores only the points the person makes, and draws flat lines before the first and after the last", async () => {
     const { points } = renderOverlay([]);
     const svg = document.querySelector("svg")!;
     Object.assign(svg, {
@@ -92,12 +99,47 @@ describe("AutomationOverlay keyboard point editing", () => {
       getBoundingClientRect: () => ({ left: 0, top: 0, width: 320, height: 128 }),
     });
 
-    await fireEvent.pointerDown(svg, { button: 0, clientX: 160, clientY: 64, pointerId: 1 });
-    expect(points()).toEqual([
-      { beat: 0, value: 5 },
-      { beat: 4, value: 5, curve: undefined },
-      { beat: 8, value: 5 },
-    ]);
+    await fireEvent.pointerDown(svg, { button: 0, clientX: 40, clientY: 64, pointerId: 1 });
+    await fireEvent.pointerUp(window, { button: 0, clientX: 40, clientY: 64, pointerId: 1 });
+    expect(points()).toEqual([{ beat: 1, value: 5, curve: undefined }]);
+    await fireEvent.pointerDown(svg, { button: 0, clientX: 160, clientY: 7, pointerId: 2 });
+    await fireEvent.pointerUp(window, { button: 0, clientX: 160, clientY: 7, pointerId: 2 });
+    expect(points()).toEqual([{ beat: 1, value: 5, curve: undefined }, { beat: 4, value: 10, curve: undefined }]);
+    expect(document.querySelector("polyline")?.getAttribute("points")).toBe("0,64 40,64 160,7 320,7");
+  });
+
+  it("snaps a new point to the grid, and Alt places it freely", async () => {
+    const { points } = renderOverlay([], { snapBeats: 1 });
+    const svg = document.querySelector("svg")!;
+    Object.assign(svg, {
+      setPointerCapture: vi.fn(),
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 320, height: 128 }),
+    });
+    await fireEvent.pointerDown(svg, { button: 0, clientX: 163, clientY: 64, pointerId: 1 });
+    await fireEvent.pointerUp(window, { button: 0, clientX: 163, clientY: 64, pointerId: 1 });
+    expect(points().map((p) => p.beat)).toEqual([4]);
+    await fireEvent.pointerDown(svg, { button: 0, clientX: 203, clientY: 64, pointerId: 2, altKey: true });
+    await fireEvent.pointerUp(window, { button: 0, clientX: 203, clientY: 64, pointerId: 2, altKey: true });
+    expect(points().map((p) => p.beat)).toEqual([4, 5.075]);
+  });
+
+  it("shows a point's value and bar while the pointer is over it", async () => {
+    renderOverlay([{ beat: 4, value: 5 }, { beat: 6, value: 8 }]);
+    await fireEvent.pointerEnter(pointAt(4));
+    expect(screen.getByText("5.00 · bar 2")).toBeTruthy();
+    await fireEvent.pointerLeave(pointAt(4));
+    await fireEvent.pointerEnter(pointAt(6));
+    expect(screen.getByText("8.00 · bar 2.3")).toBeTruthy();
+  });
+
+  it("takes a typed value after a double-click on a point", async () => {
+    const { points } = renderOverlay([{ beat: 4, value: 5 }, { beat: 6, value: 8 }]);
+    await fireEvent.dblClick(pointAt(4));
+    const field = screen.getByRole("textbox", { name: "Amount at bar 2" }) as HTMLInputElement;
+    await fireEvent.input(field, { target: { value: "7" } });
+    await fireEvent.keyDown(field, { key: "Enter" });
+    expect(points()).toEqual([{ beat: 4, value: 7 }, { beat: 6, value: 8 }]);
+    expect(screen.queryByRole("textbox", { name: "Amount at bar 2" })).toBeNull();
   });
 });
 

@@ -27,6 +27,12 @@ function describeSong(before: SongDocument, after: SongDocument): string | undef
   if (differs(before.time_signature, after.time_signature)) return "Time signature";
   const added = after.tracks.filter((track) => !before.tracks.some(({ id }) => id === track.id));
   const removed = before.tracks.filter((track) => !after.tracks.some(({ id }) => id === track.id));
+  const joined = (group: Track) => after.tracks.filter((t) => t.group_id === group.id && before.tracks.find(({ id }) => id === t.id)?.group_id !== group.id).length;
+  if (added.length === 1 && removed.length === 0 && added[0].is_group && joined(added[0]) > 0) {
+    const n = joined(added[0]);
+    return `Group ${n} ${n === 1 ? "track" : "tracks"}`;
+  }
+  if (removed.length === 1 && added.length === 0 && removed[0].is_group) return `Ungroup ${removed[0].name}`;
   if (added.length === 1 && removed.length === 0) return `Add track ${added[0].name}`;
   if (removed.length === 1 && added.length === 0) return `Delete track ${removed[0].name}`;
   if (added.length || removed.length) return "Tracks";

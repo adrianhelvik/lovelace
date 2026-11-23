@@ -27,6 +27,11 @@ type Props = {
   /** Reuse the library's real instrument UI inside another panel. Controls
    * shows sculpt/plugin parameters; browser shows search + preset cards. */
   embedded?: "controls" | "browser";
+  /** The category the picker opens on. Default: all. */
+  startCategory?: string;
+  /** Leave out the presets this returns true for, such as whole kits in a
+   *  picker for one pad. */
+  leaveOut?: (preset: InstrumentPreset) => boolean;
 } & ({
   /** Edit an existing sound. */
   onAdd?: undefined;
@@ -57,7 +62,7 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
     else props.onSelect(preset.expression, preset.name);
   }
   const [search, setSearch] = createSignal("");
-  const [activeCategory, setActiveCategory] = createSignal<string | null>(null);
+  const [activeCategory, setActiveCategory] = createSignal<string | null>(props.startCategory ?? null);
   const [customOpen, setCustomOpen] = createSignal(false);
   const [dragging, setDragging] = createSignal(false);
   let dragFrame: number | undefined;
@@ -160,7 +165,8 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
   // the built-ins. Plugins are listed first so freshly-installed packages are
   // easy to find.
   const yourSounds = createMemo(() => userPresetList().map((preset) => ({ ...preset, category: YOUR_SOUNDS })));
-  const allPresets = createMemo(() => [...yourSounds(), ...pluginInstrumentPresets(), ...INSTRUMENT_PRESETS]);
+  const allPresets = createMemo(() => [...yourSounds(), ...pluginInstrumentPresets(), ...INSTRUMENT_PRESETS]
+    .filter((preset) => !props.leaveOut?.(preset)));
   const allCategories = createMemo(() => {
     const cats = [...PRESET_CATEGORIES];
     if (pluginInstrumentPresets().length > 0) cats.unshift("Plugins");
@@ -232,7 +238,7 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
 
   const picker = (
     <div
-      class={props.embedded ? "min-h-0" : "fixed inset-0 z-[100] flex items-center justify-center bg-(--color-scrim) backdrop-blur-sm p-4"}
+      class={props.embedded ? "flex h-full min-h-0 flex-col" : "fixed inset-0 z-[100] flex items-center justify-center bg-(--color-scrim) backdrop-blur-sm p-4"}
       classList={{ "pointer-events-none opacity-0": dragging() }}
       onClick={props.embedded ? undefined : props.onClose}
       role={props.embedded ? "group" : "dialog"}
@@ -241,7 +247,7 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
       onKeyDown={props.embedded ? undefined : onKeyDown}
     >
       <div
-        class={props.embedded ? "flex min-h-0 flex-col" : "w-full max-w-[720px] max-h-[90vh] flex flex-col bg-(--color-surface) rounded-lg border border-(--color-border-strong) shadow-2xl overflow-hidden"}
+        class={props.embedded ? "flex min-h-0 flex-1 flex-col" : "w-full max-w-[720px] max-h-[90vh] flex flex-col bg-(--color-surface) rounded-lg border border-(--color-border-strong) shadow-2xl overflow-hidden"}
         onClick={(e) => e.stopPropagation()}
       >
         <Show when={!props.embedded}><header class="flex items-center gap-3 px-4 py-2 border-b border-(--color-border) shrink-0">
@@ -282,7 +288,7 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
         <div class="px-4 py-2 flex items-center gap-2">
           <UiIcon name="search" size={15} class="text-(--color-text-muted)" />
           <input
-            ref={searchInput}
+            ref={(element) => { searchInput = element; queueMicrotask(() => { if (element.isConnected) element.focus({ preventScroll: true }); }); }}
             type="search"
             aria-label="Search presets"
             placeholder="Search sounds by name or character"
@@ -290,7 +296,6 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
             value={search()}
             onInput={(e) => setSearch(e.currentTarget.value)}
             onKeyDown={onSearchKeyDown}
-            autofocus
           />
         </div>
         </Show>
@@ -317,7 +322,7 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
           </For>
         </div></Show>
 
-        <div class={props.embedded ? "min-h-0 flex-1 overflow-y-auto" : "flex-1 overflow-y-auto p-3"}>
+        <div class={props.embedded ? "min-h-0 flex-1 overflow-y-auto overscroll-contain" : "flex-1 overflow-y-auto overscroll-contain p-3"}>
           <Show when={creating() && props.embedded !== "browser"}>
             <section class="mb-3 rounded-md border border-(--color-border) bg-(--color-bg)/70 p-3" aria-label="Design your own sound">
               <button class="flex w-full items-center justify-between gap-3 rounded text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-(--color-accent)" aria-expanded={customOpen()} onClick={() => setCustomOpen((open) => !open)}>

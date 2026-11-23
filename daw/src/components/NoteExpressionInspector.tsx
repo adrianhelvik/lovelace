@@ -1,3 +1,4 @@
+import { createPopoverPlacement } from "../popoverPlacement";
 import { formatBeats, formatDecimal } from "../units";
 import { Show, createMemo, onCleanup, onMount, type JSX } from "solid-js";
 import { Portal } from "solid-js/web";
@@ -108,16 +109,9 @@ function RateControl(props: { rate: NoteExpressionRate; onChange: (rate: NoteExp
 export default function NoteExpressionInspector(props: Props): JSX.Element {
   let panelRef: HTMLDivElement | undefined;
   const expressions = createMemo(() => readNoteExpressions(props.note));
-  const position = createMemo(() => {
-    const width = 360;
-    const estimatedHeight = 540;
-    const left = Math.max(12, Math.min(props.anchor.x + 12, window.innerWidth - width - 12));
-    const below = props.anchor.y + 14;
-    const top = below + estimatedHeight < window.innerHeight
-      ? below
-      : Math.max(12, props.anchor.y - Math.min(estimatedHeight, window.innerHeight - 24));
-    return { left, top };
-  });
+  const position = createPopoverPlacement(
+    () => ({ left: props.anchor.x + 12, right: props.anchor.x + 12, top: props.anchor.y, bottom: props.anchor.y + 10 }),
+    () => panelRef, { width: 360, height: 540 });
 
   onMount(() => {
     const outside = (event: PointerEvent) => {
@@ -145,7 +139,7 @@ export default function NoteExpressionInspector(props: Props): JSX.Element {
         role="dialog"
         aria-label={`Edit ${props.pitchName} note expression`}
         class="fixed z-[1000] w-[360px] overflow-hidden rounded-xl border border-(--color-border-strong) bg-(--color-panel) text-(--color-text) shadow-[0_18px_48px_rgba(0,0,0,0.55)]"
-        style={{ left: `${position().left}px`, top: `${position().top}px`, "max-height": "calc(100vh - 24px)" }}
+        style={{ left: `${position().left}px`, top: `${position().top}px`, "max-height": `${position().maxHeight}px` }}
         onPointerDown={(e) => e.stopPropagation()}
         onKeyDown={(e) => {
           if (e.key === "Escape") {

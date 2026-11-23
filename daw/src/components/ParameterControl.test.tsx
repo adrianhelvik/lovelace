@@ -63,3 +63,19 @@ it("moves a log slider by at least one step when a small move rounds back to the
   fireEvent.input(screen.getByRole("slider", { name: "cutoff slider" }), { target: { value: "0.001" } });
   expect(input).toHaveBeenCalledWith(30);
 });
+
+it("turns from a list of choices into a slider and back when the value it shows changes kind", () => {
+  const [choices, setChoices] = createSignal<{ value: number; label: string }[] | undefined>([
+    { value: 12, label: "12 dB/oct" }, { value: 24, label: "24 dB/oct" },
+  ]);
+  const [label, setLabel] = createSignal("Slope");
+  render(() => <ParameterControl label={label()} value={24} min={0.1} max={48} step={0.1} choices={choices()} onInput={() => {}} />);
+  expect(screen.getByRole("combobox", { name: "Slope" })).toBeTruthy();
+  setLabel("Q");
+  setChoices(undefined);
+  expect(screen.queryByRole("combobox")).toBeNull();
+  expect(screen.getByRole("slider", { name: "Q slider" })).toBeTruthy();
+  setLabel("Slope");
+  setChoices([{ value: 24, label: "24 dB/oct" }]);
+  expect(screen.getByRole("combobox", { name: "Slope" })).toBeTruthy();
+});
