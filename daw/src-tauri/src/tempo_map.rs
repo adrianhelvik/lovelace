@@ -5,7 +5,8 @@
 //! so every place that turns a beat into a sample position, or a sample
 //! position back into a beat, must go through this map.
 //!
-//! The map follows the render's rules (`Session::emit_segmented`):
+//! The map follows the rules of the song text's `tempo 98 at bar(8)` lines,
+//! which the engine plays through its own beat map:
 //! - A beat is a bar times the song's starting meter numerator. A change of
 //!   meter does not change how many beats a bar has.
 //! - A change takes effect at its bar rounded to a whole bar.

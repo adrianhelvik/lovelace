@@ -12,9 +12,10 @@
 //! In the readable table, identifiers follow these shapes:
 //!
 //! - a track: its name made legal, such as `lead_vocal`.
-//! - a track's part in one section of a song with tempo changes or
-//!   per-section mixes: `<track>_seg<n>`, always with the name string. The
-//!   reader folds the parts back into one track (see `lace_import`).
+//! - a track's part in one section of a song with a different mix per
+//!   section: `<track>_seg<n>`, always with the name string. The reader folds
+//!   the parts back into one track (see `lace_import`). A tempo change does
+//!   not split a track. It is one `tempo 98 at bar(8)` line.
 //! - the synth a track plays: `<track>_sound`.
 //! - the notes a track plays: `<track>_notes`. When a track has more than one
 //!   clip of its own, the next ones are `<track>_notes_2`, `<track>_notes_3`
@@ -811,8 +812,9 @@ mod round_trip {
         song.tempo_changes = vec![crate::session::TempoChange { bar: 1.0, bpm: 90.0, time_signature: None }];
         song.sections = vec![crate::session::Section { name: "Verse 1".into(), start_bar: 0.0, length_bars: 2.0, track_overrides: Default::default() }];
         let text = song.to_song_text().unwrap();
-        assert!(text.contains("section verse_1 \"Verse 1\""), "{text}");
-        assert!(text.contains("track tone_seg0 \"Tone\""), "{text}");
+        assert!(text.contains("section \"Verse 1\" at bar(0) to bar(2)"), "{text}");
+        assert!(text.contains("\ntempo 90 at bar(1)\n"), "{text}");
+        assert!(text.contains("track tone \"Tone\""), "{text}");
         assert_same_sound(&song, 5.0);
     }
 
@@ -1136,7 +1138,7 @@ mod round_trip {
         song.tempo_changes = vec![crate::session::TempoChange { bar: 1.0, bpm: 90.0, time_signature: None }];
         song.tracks[1].muted = true;
         let text = song.to_song_text().unwrap();
-        assert!(text.contains("track lead_seg0 \"Lead\""), "{text}");
+        assert!(text.contains("track lead \"Lead\""), "{text}");
         let back = read(&text);
         let leads: Vec<_> = back.tracks.iter().filter(|t| t.name == "Lead").collect();
         assert_eq!(leads.len(), 1, "\n{text}");
@@ -1633,6 +1635,7 @@ mod fields {
                 s.tracks.insert(0, group);
                 s.tracks[1].group_id = Some(20);
             }, |s| format!("{:?}", s.tracks.iter().find(|t| t.is_group).map(|t| t.collapsed))),
+            ("tempo changes", |s| s.tempo_changes = vec![crate::session::TempoChange { bar: 8.0, bpm: 98.0, time_signature: None }, crate::session::TempoChange { bar: 12.0, bpm: 98.0, time_signature: Some((3, 4)) }], |s| format!("{:?}", s.tempo_changes)),
             ("markers", |s| s.markers = vec![Marker { id: 1, bar: 8.0, name: "Drop".into(), color: None }], |s| format!("{:?}", s.markers.iter().map(|m| (m.bar, m.name.clone())).collect::<Vec<_>>())),
             ("loop region", |s| s.loop_region = Some(LoopRegion { start_beats: 0.0, end_beats: 16.0, enabled: true }), |s| format!("{:?}", s.loop_region)),
             ("sections", |s| s.sections = vec![Section { name: "Intro".into(), start_bar: 0.0, length_bars: 8.0, track_overrides: Default::default() }, Section { name: "Drop".into(), start_bar: 8.0, length_bars: 8.0, track_overrides: Default::default() }], |s| format!("{:?}", s.sections.iter().map(|x| (x.name.clone(), x.start_bar)).collect::<Vec<_>>())),
@@ -1669,7 +1672,6 @@ mod fields {
         ("track locked", "View state. It does not change the song."),
         ("loop region", "View state. It does not change the song."),
         ("metronome volume", "View state. The song text never plays the metronome."),
-        ("track delay", "The writer moves the notes by the delay. The language has no delay setting."),
         ("global swing", "The writer folds it into the swing of each track."),
         ("master pan", "The writer folds it into the pan of each track."),
         ("author", "The language has no form for it."),
@@ -1705,5 +1707,250 @@ mod fields {
         for (name, _) in LEFT_OUT {
             assert!(fields.contains(name), "{name} is not a field");
         }
+    }
+}
+
+/// Songs with tempo and meter changes: the text writes each change as one
+/// line, each track once, and plays what the app's bounce plays.
+#[cfg(test)]
+mod tempo_lines {
+    use crate::lace_import::import_lace_source;
+    use crate::project::{clip, fx, note};
+    use crate::session::{AutoPoint, Bus, CurveKind, Duck, Send, Session, TempoChange};
+
+    /// The tolerance of the clip tests: the bounce writes each velocity as a
+    /// 32-bit float, and the engine scales a velocity in 64 bits.
+    const TOLERANCE: f32 = 1e-6;
+
+    fn read(text: &str) -> Session {
+        import_lace_source(text, None).unwrap_or_else(|e| panic!("{e}\n{text}"))
+    }
+
+    /// The samples the text plays, for as long as the bounce lasts.
+    fn heard(text: &str, frames: usize) -> Vec<f32> {
+        let config = lovelace::RenderConfig {
+            sample_rate: crate::audio::SAMPLE_RATE as f64,
+            duration_seconds: frames as f64 / crate::audio::SAMPLE_RATE as f64,
+            channels: 2,
+            rng_seed: None,
+        };
+        lovelace::render_to_samples_capped(text, &config).unwrap_or_else(|e| panic!("{e}\n{text}"))
+    }
+
+    /// How far the samples `text` plays are from the app's bounce of `song`.
+    fn off_from_bounce(song: &Session, text: &str) -> f32 {
+        let bounce = crate::mixdown::render_mix(song, &std::env::temp_dir(), None).expect("bounce");
+        assert!(bounce.iter().any(|x| x.abs() > 1e-3), "the song is silent\n{text}");
+        let played = heard(text, bounce.len() / 2);
+        let n = bounce.len().min(played.len());
+        bounce[..n].iter().zip(&played[..n]).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max)
+    }
+
+    fn change(bar: f64, bpm: f64) -> TempoChange {
+        TempoChange { bar, bpm, time_signature: None }
+    }
+
+    /// Each track as the mixer and the arrangement show it.
+    fn tracks_of(song: &Session) -> String {
+        let rows: Vec<String> = song
+            .tracks
+            .iter()
+            .filter(|t| !t.is_group)
+            .map(|t| {
+                let effects: Vec<_> = t.effects.iter().map(|e| (e.kind.clone(), e.params.clone(), e.param_automation.len())).collect();
+                let clips: Vec<_> = t
+                    .clips
+                    .iter()
+                    .map(|c| {
+                        let notes: Vec<_> = c.notes.iter().map(|n| (n.pitch, n.start_beats, n.length_beats)).collect();
+                        (c.start_bars, c.length_bars, c.loop_clip, c.loop_unit_beats, notes)
+                    })
+                    .collect();
+                let mut automation: Vec<_> = t.automation.iter().map(|(k, v)| (k.clone(), v.len())).collect();
+                automation.sort();
+                format!(
+                    "{} {} vol {} pan {} delay {} fx {effects:?} auto {automation:?} clips {clips:?}",
+                    t.name, t.instrument, t.volume, t.pan, t.delay_beats
+                )
+            })
+            .collect();
+        rows.join("\n")
+    }
+
+    /// The text has one line per change and each track once. It reads back
+    /// with the same changes and tracks, plays what the bounce plays, and a
+    /// second write gives the same text.
+    fn assert_keeps(song: &Session) -> String {
+        assert_keeps_within(song, TOLERANCE)
+    }
+
+    fn assert_keeps_within(song: &Session, tolerance: f32) -> String {
+        let text = song.to_song_text().unwrap();
+        assert!(!text.contains("_seg"), "a track is written in parts\n{text}");
+        for track in song.tracks.iter().filter(|t| !t.is_group) {
+            let declared = text.matches(&format!("\"{}\" {{", track.name)).count() + text.matches(&format!("track {} {{", track.name.to_lowercase())).count();
+            assert_eq!(declared, 1, "track {} is not declared once\n{text}", track.name);
+        }
+        let back = read(&text);
+        assert_eq!(format!("{:?}", back.tempo_changes), format!("{:?}", song.tempo_changes), "\n{text}");
+        assert_eq!(tracks_of(&back), tracks_of(song), "the tracks changed on the way back\n{text}");
+        let off = off_from_bounce(song, &text);
+        assert!(off <= tolerance, "the text plays other samples than the bounce, by up to {off}\n{text}");
+        let again = back.to_song_text().unwrap();
+        assert_eq!(again, text, "a second write changed the text\n--- first ---\n{text}\n--- second ---\n{again}");
+        text
+    }
+
+    /// `small_song` over four bars, every clip looped: a bass, a lead with a
+    /// filter, a drive, a fader and a pan, and a chord pad.
+    fn four_bars() -> Session {
+        let mut song = super::round_trip::small_song();
+        for track in song.tracks.iter_mut() {
+            track.clips[0].length_bars = 4.0;
+            track.clips[0].loop_clip = true;
+        }
+        song
+    }
+
+    fn with_change(mut song: Session) -> Session {
+        song.tempo_changes = vec![change(2.0, 90.0)];
+        song
+    }
+
+    #[test]
+    fn a_tempo_change_is_one_line_and_each_track_is_written_once() {
+        let text = assert_keeps(&with_change(four_bars()));
+        assert!(text.contains("ctx time = 4/4\n\ntempo 90 at bar(2)\n\n"), "{text}");
+        assert!(text.contains("track lead \"Lead\" {\n  lead_sound plays [\n    lead_notes at bar(0) for 4bars { loop: true },\n  ]"), "{text}");
+    }
+
+    #[test]
+    fn a_song_without_tempo_changes_has_no_tempo_line() {
+        let text = four_bars().to_song_text().unwrap();
+        assert!(!text.contains("\ntempo "), "{text}");
+    }
+
+    #[test]
+    fn two_tempo_changes_are_two_lines() {
+        let mut song = four_bars();
+        song.tempo_changes = vec![change(1.0, 90.0), change(3.0, 140.0)];
+        let text = assert_keeps(&song);
+        assert!(text.contains("tempo 90 at bar(1)\ntempo 140 at bar(3)\n"), "{text}");
+    }
+
+    #[test]
+    fn a_meter_change_is_a_time_line_and_keeps_the_tempo() {
+        let mut song = four_bars();
+        song.tempo_changes = vec![TempoChange { bar: 2.0, bpm: 120.0, time_signature: Some((3, 4)) }];
+        let text = assert_keeps(&song);
+        assert!(text.contains("\ntime 3/4 at bar(2)\n"), "{text}");
+        assert!(!text.contains("\ntempo 120"), "{text}");
+    }
+
+    #[test]
+    fn a_tempo_and_a_meter_change_on_one_bar_read_back_as_one_change() {
+        let mut song = four_bars();
+        song.tempo_changes = vec![TempoChange { bar: 2.0, bpm: 100.0, time_signature: Some((3, 4)) }];
+        let text = assert_keeps(&song);
+        assert!(text.contains("tempo 100 at bar(2)\ntime 3/4 at bar(2)\n"), "{text}");
+    }
+
+    #[test]
+    fn a_change_inside_a_clip_keeps_the_clip_whole() {
+        let mut song = with_change(four_bars());
+        song.tracks[1].clips = vec![clip(20, 1.0, 2.0, false, vec![note(72, 0.0, 6.0, 0.9), note(76, 6.0, 1.0, 0.7)])];
+        let text = assert_keeps(&song);
+        assert!(text.contains("    lead_notes at bar(1) for 2bars,\n"), "{text}");
+    }
+
+    #[test]
+    fn a_looped_clip_runs_across_a_change() {
+        let mut song = with_change(four_bars());
+        song.tracks[1].clips[0].loop_unit_beats = Some(3.0);
+        let text = assert_keeps(&song);
+        assert!(text.contains("lead_notes at bar(0) for 4bars { loop: true },"), "{text}");
+    }
+
+    #[test]
+    fn a_reverb_tail_rings_across_a_change() {
+        let mut song = with_change(four_bars());
+        song.tracks[1].effects.push(fx("reverb", &[0.5, 0.4, 1.0]));
+        assert_keeps(&song);
+    }
+
+    #[test]
+    fn a_compressor_keeps_its_state_across_a_change() {
+        let mut song = with_change(four_bars());
+        song.tracks[2].effects = vec![fx("compress", &[-24.0, 4.0, 0.005, 0.1])];
+        assert_keeps(&song);
+    }
+
+    #[test]
+    fn a_delay_in_beats_on_a_track_follows_a_change() {
+        let mut song = with_change(four_bars());
+        // The free time is the length of the beat at the song's first tempo.
+        song.tracks[1].effects.push(fx("delay", &[0.5, 0.4, 0.5, 1.0]));
+        let text = assert_keeps(&song);
+        assert!(text.contains("delay(1.0beats, 0.4, 0.5)"), "{text}");
+    }
+
+    #[test]
+    fn a_delay_in_beats_on_a_bus_follows_a_change() {
+        let mut song = with_change(four_bars());
+        song.buses = vec![Bus { id: 1, name: "Echo".into(), effects: vec![fx("delay", &[0.25, 0.4, 0.5, 0.5])], modified: true, ..Default::default() }];
+        song.tracks[1].sends = vec![Send { bus: "Echo".into(), gain_db: Some(-6.0), ..Default::default() }];
+        assert_keeps(&song);
+    }
+
+    fn ramp(from: f64, to: f64, start: f64, end: f64) -> Vec<AutoPoint> {
+        vec![
+            AutoPoint { beat: start, value: from, curve: CurveKind::Linear },
+            AutoPoint { beat: end, value: to, curve: CurveKind::Linear },
+        ]
+    }
+
+    #[test]
+    fn an_effect_curve_across_a_change_follows_it() {
+        let mut song = with_change(four_bars());
+        song.tracks[1].effects[0].param_automation.insert(0, ramp(400.0, 4000.0, 4.0, 14.0));
+        assert_keeps(&song);
+    }
+
+    #[test]
+    fn a_fader_curve_across_a_change_is_written_and_follows_it() {
+        let mut song = with_change(four_bars());
+        // The curve sets the level, so the fader's own level is left at 1.
+        song.tracks[1].volume = 1.0;
+        song.tracks[1].automation.insert("volume".into(), ramp(0.2, 1.0, 2.0, 14.0));
+        // The engine and the bounce's mixer step a fader curve in different
+        // ways. In a song without a tempo change they differ by 4.4e-4 too.
+        let text = assert_keeps_within(&song, 1e-3);
+        assert!(text.contains("lead:4bars |> fader(line {"), "{text}");
+    }
+
+    #[test]
+    fn a_duck_across_a_change_dips_like_the_bounce() {
+        let mut song = with_change(four_bars());
+        song.ducks = vec![Duck { trigger: "t_1".into(), trigger_pad: None, target: "t_3".into(), amount_db: -9.0, attack_ms: Some(2.0), release_ms: Some(80.0), source: None, modified: true }];
+        assert_keeps(&song);
+    }
+
+    #[test]
+    fn a_track_delay_is_a_setting_and_keeps_the_clips() {
+        let mut song = four_bars();
+        song.tracks[0].delay_beats = 0.25;
+        let text = assert_keeps(&song);
+        assert!(text.contains("  delay: 0.25beats\n"), "{text}");
+        assert!(text.contains("    bass_notes at bar(0) for 4bars { loop: true },\n"), "{text}");
+    }
+
+    #[test]
+    fn a_track_delay_below_0_and_a_tempo_change_keep_the_clips() {
+        let mut song = with_change(four_bars());
+        song.tracks[0].delay_beats = -0.5;
+        song.tracks[0].clips[0].start_bars = 1.0;
+        song.tracks[0].clips[0].length_bars = 3.0;
+        let text = assert_keeps(&song);
+        assert!(text.contains("  delay: -0.5beats\n"), "{text}");
     }
 }

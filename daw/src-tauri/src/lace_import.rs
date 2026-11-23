@@ -1299,7 +1299,7 @@ impl<'a> Importer<'a> {
             master_automation,
             instruments: Vec::new(),
             patterns: self.materialised_patterns,
-            tempo_changes,
+            tempo_changes: with_change_lines(tempo_changes, program, bpm, time_sig),
             effect_chains: Vec::new(),
             sections: named_stretches(program).unwrap_or_else(|| without_lone_main(sections)),
             buses,
@@ -1944,7 +1944,12 @@ impl<'a> Importer<'a> {
             group_id: None,
             automation: HashMap::new(),
             automation_view: None,
-            delay_beats: 0.0,
+            delay_beats: decl
+                .settings
+                .iter()
+                .find(|s| s.key.node == "delay")
+                .and_then(|s| self.signed_beats(&s.value.node))
+                .unwrap_or(0.0),
             solo_defeat: on("solo_safe"),
             fx_bypass: on("bypass"),
             notes: text("note"),
@@ -1954,6 +1959,16 @@ impl<'a> Importer<'a> {
             effect_chain_id: None,
             sends: Vec::new(),
             macros: Vec::new(),
+        }
+    }
+
+    /// The beats of `0.25beats`, `1bars` or `-0.25beats`.
+    fn signed_beats(&self, expr: &Expr) -> Option<f64> {
+        match expr {
+            Expr::Unary { op: lovelace::ast::UnaryOp::Neg, operand } => self.signed_beats(&operand.node).map(|b| -b),
+            Expr::Duration { value, unit: lovelace::lexer::DurationUnit::Beats } => Some(*value),
+            Expr::Duration { value, unit: lovelace::lexer::DurationUnit::Bars } => Some(value * self.beats_per_bar),
+            _ => None,
         }
     }
 
@@ -3207,6 +3222,55 @@ fn named_stretches(program: &Program) -> Option<Vec<crate::session::Section>> {
         })
         .collect();
     (!sections.is_empty()).then_some(sections)
+}
+
+/// `changes` followed by the `tempo 98 at bar(8)` and `time 3/4 at bar(16)`
+/// lines, in the order of their bars. A tempo line and a time line at one bar
+/// give one change. A time line alone keeps the tempo in force.
+fn with_change_lines(
+    mut changes: Vec<crate::session::TempoChange>,
+    program: &Program,
+    bpm: f64,
+    time_sig: (u8, u8),
+) -> Vec<crate::session::TempoChange> {
+    // The language counts a bar in quarter notes of its meter. The session
+    // counts `time_signature.0` beats to the bar.
+    let session_bar = |bar: f64| bar * 4.0 / time_sig.1.max(1) as f64;
+    let mut lines: Vec<(f64, Option<f64>, Option<(u8, u8)>)> = program
+        .items
+        .iter()
+        .filter_map(|item| match &item.node {
+            Item::Change(decl) => {
+                let bar = session_bar(lovelace::parser::bar_number(&decl.at.node)?);
+                Some(match (&decl.kind, &decl.value.node) {
+                    (lovelace::ast::ChangeKind::Tempo, Expr::Integer(n)) => (bar, Some(*n as f64), None),
+                    (lovelace::ast::ChangeKind::Tempo, Expr::Float(x)) => (bar, Some(*x), None),
+                    (lovelace::ast::ChangeKind::Time, Expr::Ratio { num, denom }) => {
+                        (bar, None, Some((*num as u8, *denom as u8)))
+                    }
+                    _ => return None,
+                })
+            }
+            _ => None,
+        })
+        .collect();
+    lines.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut in_force = bpm;
+    let mut read: Vec<crate::session::TempoChange> = Vec::new();
+    for (bar, tempo, time) in lines {
+        match read.last_mut() {
+            Some(last) if last.bar == bar => {
+                if let Some(tempo) = tempo {
+                    last.bpm = tempo;
+                }
+                last.time_signature = time.or(last.time_signature);
+            }
+            _ => read.push(crate::session::TempoChange { bar, bpm: tempo.unwrap_or(in_force), time_signature: time }),
+        }
+        in_force = read.last().map_or(in_force, |change| change.bpm);
+    }
+    changes.extend(read);
+    changes
 }
 
 /// The sections a song read as its parts, without the one `main` section a
@@ -5747,36 +5811,16 @@ play(daw_session)
     #[test]
     fn switchback_tempo_change_round_trips() {
         // import → emit → reparse, and the 72→144 flip survives: the emitted
-        // .lace carries the second `ctx tempo = 144`, in its own segment
-        // section, and the change reappears on re-import.
+        // .lace carries it as one `tempo 144 at bar(n)` line, and the change
+        // reappears on re-import.
         let session = import_lace_file("../../examples/sketches/05_switchback.lace").unwrap();
         assert_eq!(session.tempo_changes.len(), 1);
         assert_eq!(session.tempo_changes[0].bpm.round() as i64, 144);
         let flip_bar = session.tempo_changes[0].bar;
 
         let emitted = session.to_lace().unwrap();
-        // The emitter must split into ≥2 segment sections and emit the second
-        // tempo as its own `ctx tempo`.
-        assert!(
-            emitted.contains("ctx tempo = 144"),
-            "emitted dropped the 144 BPM change:\n{emitted}"
-        );
-        // The emitter must split into ≥2 sections. Tier 2.2: when sections are
-        // authored (switchback has named sections), the emitted segment sections
-        // are named after them (`section ballad_verse`, `section dnb_drop`, …)
-        // for identifier preservation, rather than the generic `seg_<k>`. So we
-        // count `section ` decls before the song block, not the old `seg_` prefix
-        // (updating this from "seg_" to "section " records the improved naming —
-        // it is not a weakening; the invariant — ≥2 segments carrying the tempo
-        // split — is unchanged and still asserted).
-        let body_section_count = emitted
-            .lines()
-            .filter(|l| l.trim_start().starts_with("section ") && l.contains('{'))
-            .count();
-        assert!(
-            body_section_count >= 2,
-            "expected ≥2 segment sections, got {body_section_count}:\n{emitted}"
-        );
+        let line = format!("tempo 144 at bar({})", flip_bar);
+        assert!(emitted.contains(&line), "emitted dropped the 144 BPM change, want `{line}`:\n{emitted}");
         // Reparses.
         let parse = lovelace::Parser::parse(&emitted);
         assert!(parse.errors.is_empty(), "reparse errors: {:?}\n{emitted}", parse.errors);
@@ -5853,6 +5897,47 @@ play(daw_session)
         );
     }
 
+    const TEMPO_LINES: &str = r#"const BPM = 120
+ctx tempo = BPM
+ctx time = 4/4
+
+tempo 90 at bar(2)
+time 3/4 at bar(2)
+time 7/8 at bar(3)
+tempo 140 at bar(4)
+
+synth lead_sound = saw(@pitch)
+pattern lead_notes = { C4:4 >> E4:4 }
+track lead {
+  lead_sound plays [
+    lead_notes at bar(1) for 4bars { loop: true },
+  ]
+  delay: -0.25beats
+}
+section main { lead:5bars }
+song tune { ctx tempo = BPM  ctx time = 4/4  structure { main } }
+play(tune)
+"#;
+
+    #[test]
+    fn tempo_and_time_lines_read_as_tempo_changes() {
+        let session = import_lace_source(TEMPO_LINES, None).unwrap();
+        let change = |bar, bpm, time_signature| crate::session::TempoChange { bar, bpm, time_signature };
+        assert_eq!(
+            session.tempo_changes,
+            [change(2.0, 90.0, Some((3, 4))), change(3.0, 90.0, Some((7, 8))), change(4.0, 140.0, None)],
+        );
+    }
+
+    #[test]
+    fn a_track_delay_setting_reads_as_the_track_delay_and_keeps_the_clip() {
+        let session = import_lace_source(TEMPO_LINES, None).unwrap();
+        let lead = session.tracks.iter().find(|t| t.name == "lead").unwrap();
+        assert_eq!(lead.delay_beats, -0.25);
+        let clips: Vec<_> = lead.clips.iter().map(|c| (c.start_bars, c.length_bars, c.loop_clip)).collect();
+        assert_eq!(clips, [(1.0, 4.0, true)]);
+    }
+
     #[test]
     fn synthetic_tempo_and_meter_change_round_trips() {
         // A focused fixture: 4/4 @120 for two bars, then 3/4 @90. Exercises BOTH
@@ -5891,8 +5976,7 @@ play(demo)
 
         // Round-trips: emits both the tempo and the meter, reparses, non-silent.
         let emitted = session.to_lace().unwrap();
-        assert!(emitted.contains("ctx tempo = 90"), "{emitted}");
-        assert!(emitted.contains("ctx time = 3/4"), "{emitted}");
+        assert!(emitted.contains(&format!("tempo 90 at bar({})\ntime 3/4 at bar({})\n", ch.bar, ch.bar)), "{emitted}");
         let parse2 = lovelace::Parser::parse(&emitted);
         assert!(parse2.errors.is_empty(), "reparse: {:?}\n{emitted}", parse2.errors);
         let samples = lovelace::render_to_samples_capped(
@@ -6053,8 +6137,9 @@ play(demo)
         assert!(emitted.contains("|> pan(-0.08)"), "stack pan lost on emit:\n{emitted}");
         assert!(emitted.contains("|> pan(0.2)") || emitted.contains("|> pan(0.20)"),
             "hats pan lost on emit:\n{emitted}");
-        // The DnB section name survives.
-        assert!(emitted.contains("section dnb_drop"), "dnb_drop name lost:\n{emitted}");
+        // The DnB section name survives in the song text.
+        let text = session.to_song_text().unwrap();
+        assert!(text.contains("section \"dnb_drop\" at bar("), "dnb_drop name lost:\n{text}");
         let samples = lovelace::render_to_samples_capped(
             &emitted,
             &lovelace::RenderConfig { sample_rate: 22050.0, duration_seconds: 4.0, channels: 2, rng_seed: None },

@@ -122,11 +122,10 @@ pub struct Session {
     /// each pinned to the 0-based `bar` it takes effect on. Empty for a
     /// constant-tempo song. The importer captures every mid-song `ctx tempo` /
     /// `ctx time` inside the `song { … }` block (which Phase 0's top-level
-    /// passthrough couldn't reach); the emitter splits the timeline into one
-    /// constant-tempo section per segment, each carrying its own `ctx tempo` /
-    /// `ctx time`, which the runtime honours per-section (verified — see the
-    /// design doc). `#[serde(default)]` keeps older project files loading
-    /// unchanged. See `planning/design-docs/tier2.1-tempo-time-changes.md`.
+    /// passthrough couldn't reach); the emitter writes each change as one
+    /// `tempo 98 at bar(8)` or `time 3/4 at bar(16)` line, and the engine
+    /// plays every track across it. `#[serde(default)]` keeps older project
+    /// files loading unchanged.
     #[serde(default)]
     pub tempo_changes: Vec<TempoChange>,
     /// Named, reusable effect chains (Tier 1.3 of the lossless-shared-model
@@ -1150,6 +1149,11 @@ fn bar_number(bar: f64) -> String {
     if bar.fract() == 0.0 { format!("{}", bar as i64) } else { format!("{bar}") }
 }
 
+/// A number as a person writes it: `98`, or `98.5`.
+fn plain_number(x: f64) -> String {
+    if x.fract() == 0.0 { format!("{}", x as i64) } else { format!("{x}") }
+}
+
 fn format_float(v: f64) -> String {
     if (v - v.round()).abs() < 1e-6 {
         format!("{:.1}", v)
@@ -1845,6 +1849,9 @@ impl Session {
         if let Some(group) = self.group_of(track).and_then(|g| ids.group(g.id)) {
             lines.push_str(&format!("\n  group: {group}"));
         }
+        if track.delay_beats.abs() > 1e-9 {
+            lines.push_str(&format!("\n  delay: {}", beats_literal(track.delay_beats)));
+        }
         // A drum track reads back with the drum icon when the text gives none.
         let icon = track.icon.as_deref().filter(|icon| {
             !(*icon == crate::lace_import::DRUM_ICON && crate::lace_import::opens_as_drums(&track.instrument))
@@ -1862,16 +1869,12 @@ impl Session {
     /// <track>_notes`, when it has no clip, or one clip with no setting that
     /// starts at bar 0 and lasts until the end of the song. That clip plays
     /// its own notes, or a phrase whose notes end in the last bar of the song
-    /// (`<track>_sound plays <phrase>`). A track with a delay keeps the short
-    /// form too, because the writer moves its notes by the delay.
+    /// (`<track>_sound plays <phrase>`).
     ///
     /// The reader gives a track of the short form one clip from bar 0 to the
     /// end of the song. With a phrase, the song ends at the bar where the
     /// phrase's notes end, so the phrase must end in the last bar.
     fn writes_clip_list(&self, track: &Track, song_bars: f64) -> bool {
-        if track.delay_beats.abs() > 1e-9 {
-            return false;
-        }
         let beats_per_bar = self.time_signature.0 as f64;
         let short = |clip: &Clip| {
             if clip.start_bars != 0.0 || clip.length_bars != song_bars || !clip_is_plain(&Clip { pattern_id: None, ..clip.clone() }) {
@@ -2045,6 +2048,52 @@ impl Session {
             Some(title) if ids.for_people() && !title.is_empty() => format!(" {}", crate::song_text::quote(title)),
             _ => String::new(),
         }
+    }
+
+    /// The tempo and meter changes, one line each: `tempo 98 at bar(8)` and
+    /// `time 3/4 at bar(16)`. They come before the tracks, because a curve in
+    /// bars is placed when its track is declared.
+    ///
+    /// A change of meter alone is a `time` line, and the tempo goes on. Any
+    /// other change has a `tempo` line, even one that keeps the tempo, so the
+    /// reader gives back each change. A change takes effect at its bar
+    /// rounded to a whole bar, and when two changes fall on one bar, the one
+    /// listed last wins, as in the tempo map.
+    fn emit_tempo_changes(&self, buf: &mut String) {
+        if self.tempo_changes.is_empty() {
+            return;
+        }
+        let mut changes: Vec<TempoChange> = Vec::new();
+        let mut sorted: Vec<TempoChange> = self
+            .tempo_changes
+            .iter()
+            .filter(|change| change.bar.is_finite())
+            .map(|change| TempoChange { bar: change.bar.round().max(0.0), ..*change })
+            .collect();
+        sorted.sort_by(|a, b| a.bar.total_cmp(&b.bar));
+        for change in sorted {
+            match changes.last_mut() {
+                Some(last) if last.bar == change.bar => {
+                    last.bpm = change.bpm;
+                    last.time_signature = change.time_signature.or(last.time_signature);
+                }
+                _ => changes.push(change),
+            }
+        }
+        // The language counts a bar in quarter notes of its meter. The session
+        // counts `time_signature.0` beats to the bar.
+        let bar = |bar: f64| bar_number(bar * self.time_signature.1 as f64 / 4.0);
+        let mut bpm = self.bpm;
+        for change in &changes {
+            if change.bpm != bpm || change.time_signature.is_none() {
+                buf.push_str(&format!("tempo {} at bar({})\n", plain_number(change.bpm), bar(change.bar)));
+            }
+            if let Some((num, denom)) = change.time_signature {
+                buf.push_str(&format!("time {num}/{denom} at bar({})\n", bar(change.bar)));
+            }
+            bpm = change.bpm;
+        }
+        buf.push('\n');
     }
 
     /// The markers of the text for people: `marker "Drop" at bar(8)`.
@@ -3023,8 +3072,9 @@ impl Session {
         // original single-section path below unchanged — so a session with no
         // tempo changes and no per-section overrides round-trips byte-for-byte
         // as before (the legacy + Tier 1.1 reuse paths are untouched).
+        // A tempo change is one line, and the tracks run across it.
         let has_section_overrides = self.sections.iter().any(|s| s.has_overrides());
-        if !self.tempo_changes.is_empty() || has_section_overrides {
+        if has_section_overrides {
             return self.emit_segmented(metronome, phrase_lanes, ids);
         }
 
@@ -3140,6 +3190,7 @@ impl Session {
         // and meter rather than the engine's 120 BPM, 4/4 defaults.
         buf.push_str(&format!("ctx tempo = BPM\nctx time = {}/{}\n\n",
             self.time_signature.0, self.time_signature.1));
+        self.emit_tempo_changes(&mut buf);
         self.emit_groups(&mut buf, ids);
 
         // Phase 0.2/0.1: resolve each non-group track to the synth identifier it
@@ -3277,10 +3328,16 @@ impl Session {
                 self.emit_clip_patterns(&mut buf, t, ids, beats_per_bar, &mut declared_phrases);
                 continue;
             }
+            // The text for people keeps the notes in place and writes the
+            // delay as a setting. The playback text moves the notes.
+            let events = match ids.for_people() {
+                true => track_note_events(&Track { delay_beats: 0.0, ..(*t).clone() }, beats_per_bar),
+                false => track_note_events(t, beats_per_bar),
+            };
             buf.push_str(&format!(
                 "pattern {} = {{\n  {}\n}}\n\n",
                 ids.notes(t.id),
-                notes_pattern_body(track_note_events(t, beats_per_bar), total_song_beats)
+                notes_pattern_body(events, total_song_beats)
             ));
         }
 
@@ -3621,9 +3678,9 @@ impl Session {
         ((self.master_volume - 1.0).abs() > 1e-6).then(|| format!("fader({})", format_float(self.master_volume)))
     }
 
-    /// Tier 2.1 emit path for a song with mid-song tempo / time changes.
+    /// The emit path for a song with a different mix per section.
     ///
-    /// The single-section emitter above can express only one tempo. Here the
+    /// The single-section emitter above has one mix per track. Here the
     /// timeline `[0, max_bars)` is partitioned into contiguous *tempo segments*
     /// at the change bars, and each segment becomes its own `section` carrying a
     /// `ctx tempo` (and `ctx time`) in its body — a form the runtime honours
@@ -5397,11 +5454,10 @@ mod tests {
 
     #[test]
     fn segmented_emit_places_audio_clips_round_trips_and_is_idempotent() {
-        // Sprint 568: a session WITH a tempo map takes the segmented emit path.
-        // That path used to silently DROP audio clips. It must now (a) place the
-        // clip at its song-absolute musical beat, (b) route it through the owning
-        // track's strip, and (c) round-trip: import → emit reconstructs the
-        // clip's position + strip and re-emits idempotently.
+        // An audio clip after a tempo change is (a) placed at its song-absolute
+        // musical beat, (b) routed through the owning track's strip, and (c)
+        // round-trips: import → emit reconstructs the clip's position + strip
+        // and re-emits idempotently.
         let dir = std::env::temp_dir().join(format!("lovelace_seg_clip_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         write_test_wav(&dir.join("tone.wav"), 330.0, 0.2);
@@ -5418,11 +5474,11 @@ mod tests {
             audio: Some("file(\"tone.wav\")".into()),
             ..Default::default()
         }];
-        // A mid-song tempo change (120 → 60 at bar 1) forces the segmented path.
+        // A mid-song tempo change, 120 → 60 at bar 1.
         s.tempo_changes = vec![TempoChange { bar: 1.0, bpm: 60.0, time_signature: None, }];
 
-        let lace = s.to_lace().expect("segmented emit");
-        assert!(lace.contains("ctx tempo = 60"), "expected a segmented tempo section:\n{lace}");
+        let lace = s.to_lace().expect("emit");
+        assert!(lace.contains("\ntempo 60 at bar(1)\n"), "expected the tempo change as one line:\n{lace}");
         assert!(lace.contains("sample clip_0 = file(\"tone.wav\")"), "missing sample decl:\n{lace}");
         // Song-absolute musical beat: bar 2 * 4 beats/bar = beat 8.
         assert!(lace.contains("at beat(8"), "clip not placed at musical beat 8:\n{lace}");

@@ -126,7 +126,7 @@ fn a_track_setting_that_does_not_exist_is_an_error_that_lists_the_settings() {
     let found = errors(&song("colour: \"#fff\"", "", ""));
     assert_eq!(found.len(), 1, "{found:?}");
     assert!(found[0].starts_with("7:3: In track `low`, `colour` is not a setting."), "{found:?}");
-    assert!(found[0].contains("mute, solo, solo_safe, bypass, group, color, icon and note"), "{found:?}");
+    assert!(found[0].contains("mute, solo, solo_safe, bypass, group, delay, color, icon and note"), "{found:?}");
 }
 
 #[test]

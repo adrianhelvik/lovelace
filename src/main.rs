@@ -1521,6 +1521,10 @@ fn item_summary(item: &lovelace::parser::ast::Item) -> String {
         Item::Group(g) => format!("group {}", g.name.node),
         Item::Marker(m) => format!("marker \"{}\"", m.name.node),
         Item::SectionRange(s) => format!("section \"{}\"", s.name.node),
+        Item::Change(c) => match c.kind {
+            lovelace::parser::ast::ChangeKind::Tempo => "tempo change".to_string(),
+            lovelace::parser::ast::ChangeKind::Time => "time change".to_string(),
+        },
         Item::Import(i) => format!("import from \"{}\"", i.path.node),
         Item::Export(_) => "export".to_string(),
         Item::Expr(_) => "expr".to_string(),

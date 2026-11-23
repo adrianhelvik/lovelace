@@ -76,6 +76,8 @@ pub enum Item {
     Marker(MarkerDecl),
     /// `section "Intro" at bar(0) to bar(8)`
     SectionRange(SectionRangeDecl),
+    /// `tempo 98 at bar(8)` or `time 3/4 at bar(16)`
+    Change(ChangeDecl),
     /// `import { ... } from "path"` or `from "path" import { ... }`
     Import(ImportDecl),
     /// `export ...`
@@ -368,6 +370,26 @@ pub struct SectionRangeDecl {
     pub name: Spanned<String>,
     pub start: Spanned<Expr>,
     pub end: Spanned<Expr>,
+}
+
+/// What a [`ChangeDecl`] changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChangeKind {
+    /// `tempo 98 at bar(8)`: the tempo in BPM.
+    Tempo,
+    /// `time 3/4 at bar(16)`: the time signature.
+    Time,
+}
+
+/// `tempo 98 at bar(8)` or `time 3/4 at bar(16)`: from that bar on, the song
+/// plays at another tempo or in another meter. Tracks run across the change.
+#[derive(Debug, Clone)]
+pub struct ChangeDecl {
+    pub kind: ChangeKind,
+    /// The new tempo, `98`, or the new time signature, `3/4`.
+    pub value: Spanned<Expr>,
+    /// `bar(n)`, counted from the start of the song.
+    pub at: Spanned<Expr>,
 }
 
 #[derive(Debug, Clone)]

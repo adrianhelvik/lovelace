@@ -1,6 +1,6 @@
 //! Blocks of `key: value` settings, and the declarations that carry them:
-//! a track's settings, the clips of a track, `group`, `marker` and the
-//! `section "…" at … to …` range.
+//! a track's settings, the clips of a track, `group`, `marker`, the
+//! `section "…" at … to …` range, and the `tempo` and `time` changes.
 
 use super::ast::*;
 use super::error::ParseError;
@@ -24,6 +24,8 @@ enum Kind {
     Semitones,
     /// A length of 0 or more in bars or beats: `2beats`.
     Length,
+    /// A length in bars or beats that may be below 0: `-0.25beats`.
+    Offset,
 }
 
 const TRACK_SETTINGS: &[(&str, Kind)] = &[
@@ -32,6 +34,7 @@ const TRACK_SETTINGS: &[(&str, Kind)] = &[
     ("solo_safe", Kind::Bool),
     ("bypass", Kind::Bool),
     ("group", Kind::Group),
+    ("delay", Kind::Offset),
     ("color", Kind::Text),
     ("icon", Kind::Text),
     ("note", Kind::Text),
@@ -189,6 +192,73 @@ impl<'a> Parser<'a> {
         }
         let span = self.span_from(start_span, end.span);
         Ok(Spanned::new(Item::SectionRange(SectionRangeDecl { name, start, end }), span))
+    }
+
+    /// Whether `tempo` or `time` starts a change: `tempo 98 at …` or
+    /// `time 3/4 at …`. The current token is the word.
+    pub(super) fn at_change_decl(&self) -> bool {
+        let kind = |n: usize| self.peek_nth(n).map(|t| &t.kind);
+        let value = match kind(1) {
+            Some(TokenKind::Integer(_) | TokenKind::Float(_) | TokenKind::Ratio { .. }) => 2,
+            Some(TokenKind::Minus) if matches!(kind(2), Some(TokenKind::Integer(_) | TokenKind::Float(_))) => 3,
+            _ => return false,
+        };
+        matches!(kind(value), Some(TokenKind::At))
+    }
+
+    /// `tempo 98 at bar(8)` or `time 3/4 at bar(16)`. The current token is
+    /// the word `tempo` or `time`.
+    pub(super) fn parse_change_decl(&mut self) -> Result<Spanned<Item>, ParseError> {
+        let word = self.advance();
+        let kind = if self.token_to_string(&word) == "tempo" { ChangeKind::Tempo } else { ChangeKind::Time };
+        let value = self.parse_pattern_duration()?;
+        self.expect(&TokenKind::At)?;
+        let at = self.parse_expr()?;
+        let line = change_line(kind, &value.node, &at.node);
+        match kind {
+            ChangeKind::Tempo => match signed_number(&value.node) {
+                Some(bpm) if bpm > 0.0 => {}
+                Some(_) => self.errors.push(ParseError::custom(
+                    format!("In `{line}`, the tempo must be above 0 BPM, such as `tempo 98`."),
+                    value.span,
+                )),
+                None => self.errors.push(ParseError::custom(
+                    format!("In `{line}`, the tempo is a number of BPM, such as `tempo 98`."),
+                    value.span,
+                )),
+            },
+            ChangeKind::Time => match &value.node {
+                Expr::Ratio { num, denom } if *num > 0 && *denom > 0 => {}
+                _ => self.errors.push(ParseError::custom(
+                    format!("In `{line}`, the time signature is written like `3/4`, with both numbers above 0."),
+                    value.span,
+                )),
+            },
+        }
+        self.check_timeline_place(&format!("`{line}`"), &at);
+        let span = self.span_from(word.span, at.span);
+        Ok(Spanned::new(Item::Change(ChangeDecl { kind, value, at }), span))
+    }
+
+    /// Records an error for each change at a bar where an earlier line makes
+    /// the same kind of change.
+    pub(super) fn check_changes(&mut self, items: &[Spanned<Item>]) {
+        let mut seen: Vec<(ChangeKind, f64)> = Vec::new();
+        for item in items {
+            let Item::Change(change) = &item.node else { continue };
+            let Some(bar) = bar_number(&change.at.node) else { continue };
+            if seen.contains(&(change.kind, bar)) {
+                let what = match change.kind {
+                    ChangeKind::Tempo => "tempo",
+                    ChangeKind::Time => "time signature",
+                };
+                self.errors.push(ParseError::custom(
+                    format!("The song changes its {what} twice at `bar({})`. Keep one of the two lines.", number(bar)),
+                    item.span,
+                ));
+            }
+            seen.push((change.kind, bar));
+        }
     }
 
     /// A place on the timeline is `bar(n)` with `n` at 0 or more.
@@ -372,6 +442,7 @@ fn wrong_value(key: &str, kind: Kind, value: &Expr) -> Option<String> {
         Kind::Loop => matches!(value, Expr::Bool(_)) || clip_length(value).is_some_and(|l| l > 0.0),
         Kind::Semitones => semitones(value).is_some(),
         Kind::Length => clip_length(value).is_some_and(|l| l >= 0.0),
+        Kind::Offset => signed_length(value).is_some(),
     };
     if ok {
         return None;
@@ -385,6 +456,7 @@ fn wrong_value(key: &str, kind: Kind, value: &Expr) -> Option<String> {
         Kind::Loop => format!("`{key}` is `true`, `false` or the length that repeats, such as `2bars`, not {found}."),
         Kind::Semitones => format!("`{key}` is a whole number of semitones, such as `-2`, not {found}."),
         Kind::Length => format!("`{key}` is a length in bars or beats, such as `2beats`, not {found}."),
+        Kind::Offset => format!("`{key}` is a length in bars or beats, such as `0.25beats` or `-0.25beats`, not {found}."),
     })
 }
 
@@ -433,6 +505,15 @@ pub fn clip_length(value: &Expr) -> Option<f64> {
     }
 }
 
+/// A length in bars or beats that may be below 0: `0.25beats` or
+/// `-0.25beats`.
+pub fn signed_length(value: &Expr) -> Option<f64> {
+    match value {
+        Expr::Unary { op: UnaryOp::Neg, operand } => clip_length(&operand.node).map(|n| -n),
+        other => clip_length(other),
+    }
+}
+
 /// A whole number of semitones: `3` or `-2`.
 pub fn semitones(value: &Expr) -> Option<i64> {
     match value {
@@ -456,6 +537,20 @@ fn signed_number(value: &Expr) -> Option<f64> {
         },
         _ => None,
     }
+}
+
+/// A change as a person wrote it, for an error: `tempo 98 at bar(8)`.
+fn change_line(kind: ChangeKind, value: &Expr, at: &Expr) -> String {
+    let word = match kind {
+        ChangeKind::Tempo => "tempo",
+        ChangeKind::Time => "time",
+    };
+    let value = match value {
+        Expr::Ratio { num, denom } => format!("{num}/{denom}"),
+        other => signed_number(other).map(number).unwrap_or_else(|| "…".to_string()),
+    };
+    let at = bar_number(at).map(|n| format!("bar({})", number(n))).unwrap_or_else(|| "…".to_string());
+    format!("{word} {value} at {at}")
 }
 
 fn describe(value: &Expr) -> String {

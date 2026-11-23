@@ -122,6 +122,7 @@ impl<'a> Parser<'a> {
 
         self.check_group_references(&items);
         self.check_clip_patterns(&items);
+        self.check_changes(&items);
 
         if self.errors.is_empty() {
             ParseResult::ok(Program::new(items))
@@ -168,6 +169,9 @@ impl<'a> Parser<'a> {
             }
             TokenKind::Ident(word) if word == "marker" && matches!(self.peek_nth(1).map(|t| &t.kind), Some(TokenKind::String(_))) => {
                 self.parse_marker_decl()
+            }
+            TokenKind::Ident(word) if (word == "tempo" || word == "time") && self.at_change_decl() => {
+                self.parse_change_decl()
             }
             TokenKind::Song => self.parse_song_decl(),
             TokenKind::Piece => self.parse_piece_decl(),
