@@ -4,6 +4,9 @@ import { For, Show, createEffect, createSignal, on, onMount, type JSX } from "so
 import { closeOnEscape } from "../escapeDismiss";
 import {
   EXPORT_FORMATS,
+  EXPORT_RATES,
+  maxRate,
+  stemChoice,
   LOUDNESS_PRESETS,
   ceilingSentence,
   exportOptions,
@@ -95,8 +98,9 @@ export default function ExportDialog(props: Props): JSX.Element {
     const name = exportedRange ? `${props.projectName} (loop region)` : props.projectName;
     const path = await pickExportPath(name, chosen.format);
     if (!path) return;
-    const dir = chosen.stems ? await pickStemsFolder() : null;
-    if (chosen.stems && !dir) return;
+    const wantsStems = chosen.stems && (chosen.stemTracks || chosen.stemBuses || chosen.stemGroups);
+    const dir = wantsStems ? await pickStemsFolder() : null;
+    if (wantsStems && !dir) return;
 
     setBusy("exporting");
     setResult(null);
@@ -107,7 +111,7 @@ export default function ExportDialog(props: Props): JSX.Element {
       props.onExported?.(`exported ${fileName(mix.path)}`);
       if (dir) {
         try {
-          const stems = await exportStemsWithOptions(props.session, dir, options);
+          const stems = await exportStemsWithOptions(props.session, dir, options, stemChoice(chosen), exportedRange);
           setResult({ mix, stems, settings: chosen });
         } catch (error) {
           reportExportFailure("the stems", error);
@@ -157,8 +161,17 @@ export default function ExportDialog(props: Props): JSX.Element {
                 Also export stems
               </button>
             </div>
-            <Show when={settings().stems && scope() === "loop"}>
-              <p class="text-[11px] text-(--color-text-muted)">Stems are always the whole song.</p>
+            <Show when={settings().stems}>
+              <div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="Stems">
+                <span class="text-(--color-text-dim)">Stems of</span>
+                <button class={option} aria-pressed={settings().stemTracks} onClick={() => update({ stemTracks: !settings().stemTracks })}>Tracks</button>
+                <button class={option} aria-pressed={settings().stemBuses} onClick={() => update({ stemBuses: !settings().stemBuses })}>Buses</button>
+                <button class={option} aria-pressed={settings().stemGroups} onClick={() => update({ stemGroups: !settings().stemGroups })}>Groups</button>
+              </div>
+              <p class="text-[11px] text-(--color-text-muted)">
+                {scope() === "loop" ? "Stems cover the loop region, like the mix. " : ""}
+                Track stems add up to the mix before the master effects. A bus stem holds what the bus plays. A group stem is the sum of its tracks.
+              </p>
             </Show>
           </section>
 
@@ -171,6 +184,22 @@ export default function ExportDialog(props: Props): JSX.Element {
                 </button>
               )}</For>
             </div>
+          </section>
+
+          <section class="flex flex-col gap-1.5" aria-labelledby="export-rate">
+            <h3 id="export-rate" class={label}>Sample rate</h3>
+            <div class="flex flex-wrap gap-1.5">
+              <For each={EXPORT_RATES}>{(rate) => (
+                <button class={option} aria-pressed={Math.min(settings().sampleRate, maxRate(settings().format)) === rate.value}
+                  disabled={rate.value > maxRate(settings().format)}
+                  onClick={() => update({ sampleRate: rate.value })}>
+                  {rate.label}
+                </button>
+              )}</For>
+            </div>
+            <Show when={settings().sampleRate > maxRate(settings().format)}>
+              <p class="text-[11px] text-(--color-text-muted)">MP3 holds at most 48 kHz, so this file is 48 kHz.</p>
+            </Show>
           </section>
 
           <section class="flex flex-col gap-1.5" aria-labelledby="export-loudness">

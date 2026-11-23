@@ -104,7 +104,7 @@ describe("ExportDialog", () => {
       path: "/out/Night Drive (loop region).flac",
       startBeat: 16,
       endBeat: 32,
-      options: { format: "flac24", normalize: { target_lufs: -14, ceiling_dbtp: -1 } },
+      options: { format: "flac24", normalize: { target_lufs: -14, ceiling_dbtp: -1 }, sample_rate: 44100 },
     }]]);
     const result = screen.getByRole("status", { name: "Export result" });
     expect(result.textContent).toContain("2:05.5");
@@ -146,8 +146,41 @@ describe("ExportDialog", () => {
     expect(calls("export_stems_report")).toEqual([["export_stems_report", {
       session,
       dir: "/out/stems",
-      options: { format: "wav24", normalize: { target_lufs: -23, ceiling_dbtp: -1 } },
+      options: { format: "wav24", normalize: { target_lufs: -23, ceiling_dbtp: -1 }, sample_rate: 44100 },
+      choice: { tracks: true, buses: false, groups: false },
+      startBeat: 0,
+      endBeat: 0,
     }]]);
+  });
+
+  it("writes stems of buses and groups over the loop region at 48 kHz", async () => {
+    dialog.save.mockResolvedValue("/out/Night Drive (loop region).wav");
+    dialog.open.mockResolvedValue("/out/stems");
+    renderDialog([8, 24]);
+    fireEvent.click(screen.getByRole("button", { name: /Loop region/ }));
+    fireEvent.click(screen.getByRole("button", { name: "48 kHz" }));
+    fireEvent.click(screen.getByRole("button", { name: "Also export stems" }));
+    fireEvent.click(screen.getByRole("button", { name: "Tracks" }));
+    fireEvent.click(screen.getByRole("button", { name: "Buses" }));
+    fireEvent.click(screen.getByRole("button", { name: "Groups" }));
+    fireEvent.click(screen.getByRole("button", { name: "Export…" }));
+
+    expect(await screen.findByText("2 stems were written.")).toBeTruthy();
+    expect(calls("export_stems_report")).toEqual([["export_stems_report", {
+      session,
+      dir: "/out/stems",
+      options: { format: "wav24", normalize: null, sample_rate: 48000 },
+      choice: { tracks: false, buses: true, groups: true },
+      startBeat: 8,
+      endBeat: 24,
+    }]]);
+  });
+
+  it("offers 96 kHz for WAV and FLAC, and not for MP3", () => {
+    renderDialog();
+    expect(screen.getByRole("button", { name: "96 kHz" }).hasAttribute("disabled")).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "MP3 320 kbit/s" }));
+    expect(screen.getByRole("button", { name: "96 kHz" }).hasAttribute("disabled")).toBe(true);
   });
 
   it("writes nothing when the stems folder dialog is cancelled", async () => {
@@ -169,7 +202,7 @@ describe("ExportDialog", () => {
     fireEvent.input(screen.getByRole("spinbutton", { name: "True-peak ceiling in dBTP" }), { target: { value: "-0.5" } });
     fireEvent.click(screen.getByRole("button", { name: "Export…" }));
     await screen.findByRole("status", { name: "Export result" });
-    expect(calls("bounce_session")[0]![1].options).toEqual({ format: "wav24", normalize: { target_lufs: -16.5, ceiling_dbtp: -0.5 } });
+    expect(calls("bounce_session")[0]![1].options).toEqual({ format: "wav24", normalize: { target_lufs: -16.5, ceiling_dbtp: -0.5 }, sample_rate: 44100 });
   });
 
   it("measures the chosen range and shows its loudness and true peak", async () => {
