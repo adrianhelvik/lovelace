@@ -5296,6 +5296,23 @@ impl VM {
             Ok(Value::DrumSynth { model: crate::audio::DrumModel::hat(decay) })
         });
 
+        //   tom(high, low)  a tom whose pitch falls from `high` towards
+        //                   `low`, in Hz. Default tom(220hz, 105hz).
+        //   crash(), ride() the two cymbals.
+        self.define_native_variadic("tom", 0, 2, |_vm, args| {
+            let high = args.first().and_then(|a| a.as_float()).unwrap_or(220.0);
+            let low = args.get(1).and_then(|a| a.as_float()).unwrap_or(high * 0.48);
+            Ok(Value::DrumSynth { model: crate::audio::DrumModel::tom(high, low) })
+        });
+
+        self.define_native("crash", 0, |_vm, _args| {
+            Ok(Value::DrumSynth { model: crate::audio::DrumModel::Cymbal { kind: crate::audio::CymbalKind::Crash } })
+        });
+
+        self.define_native("ride", 0, |_vm, _args| {
+            Ok(Value::DrumSynth { model: crate::audio::DrumModel::Cymbal { kind: crate::audio::CymbalKind::Ride } })
+        });
+
         // One track, one editor, multiple truthful row sounds. Named arguments
         // from older examples are accepted as a forward-compatible style slot;
         // the current implementation intentionally exposes one stable core kit.

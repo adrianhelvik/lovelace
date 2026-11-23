@@ -1,3 +1,4 @@
+import { isKit } from "./kit";
 import { effectiveClipNotes, type EffectSpec, type Note, type Session, type Track } from "./types";
 import { applyTrackEffects } from "./sessionEdit";
 import { resolveSoundAuditionContext, type SoundAuditionContext } from "./soundAuditionContext";
@@ -78,7 +79,7 @@ export function prepareSharedPresetAudition(
     session: {
       ...context.session,
       tracks: context.session.tracks.map((candidate) => candidate.id === context.trackId
-        ? { ...candidate, instrument, drum_view: instrument.trimStart().startsWith("drum_kit(") }
+        ? { ...candidate, instrument, drum_view: instrument.trimStart().startsWith("drum_kit(") || isKit(instrument) }
         : candidate),
     },
     notes,

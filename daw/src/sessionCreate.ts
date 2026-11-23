@@ -1,3 +1,4 @@
+import { GM_KIT, printKit } from "./kit";
 import { newTrackName, soundName } from "./trackNames";
 import type { Session, Track } from "./types";
 
@@ -81,13 +82,14 @@ export function appendSoundTrack(session: Session, instrument: string, name?: st
   return { session: { ...session, tracks: [...session.tracks, track] }, trackId };
 }
 
-/** A focused first beat workspace. `drum_kit()` and the persisted GM rows share
- * pitch identity, so each visible lane now selects its own runtime voice. */
+/** A focused first beat workspace: the GM kit of pads, one pad per row of the
+ * drum view. */
 export function appendDrumTrack(
   session: Session,
   startBars = 0,
 ): AddedInstrumentTrack {
-  return appendInstrumentTrack(session, "drum_kit()", {
+  return appendInstrumentTrack(session, printKit(GM_KIT), {
+    name: newTrackName(session.tracks, "Drums"),
     startBars,
     drumView: true,
     icon: "🥁",

@@ -19,6 +19,16 @@ struct Library {
     instruments: Vec<Preset>,
     new_track_instruments: Vec<String>,
     starter_kit: Vec<StarterPad>,
+    gm_kit: Vec<GmPad>,
+}
+
+/// A pad of the kit the "GM drum kit" entry makes: the built-in kit's drum
+/// on its row, as song text.
+#[derive(Deserialize)]
+struct GmPad {
+    pitch: u8,
+    name: String,
+    sound: String,
 }
 
 /// A pad of the kit the "Drum kit" entry makes, the preset it plays, and
@@ -285,4 +295,92 @@ fn a_first_beat_on_the_starter_kit_sits_with_a_first_bassline() {
 fn lovelace_pitch_name(pitch: u8) -> String {
     const NAMES: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
     format!("{}{}", NAMES[pitch as usize % 12], pitch as i32 / 12 - 1)
+}
+
+/// Renders `instrument` playing one bar of `pattern` at 120 BPM and returns
+/// the samples.
+fn render_samples(instrument: &str, pattern: &str) -> Vec<f32> {
+    let lace = format!(
+        "ctx tempo = 120\nctx time = 4/4\n\n\
+         synth s_1 {{\n  out = {instrument}\n}}\n\n\
+         pattern p_1 = {{\n  {pattern}\n}}\n\n\
+         track t_1 {{\n  s_1 plays p_1\n}}\n\n\
+         section main {{\n  t_1:1bars\n}}\n\n\
+         song beat {{\n  ctx tempo = 120\n  ctx time = 4/4\n  structure {{ main }}\n}}\n\n\
+         play(beat)\n"
+    );
+    let config = lovelace::RenderConfig { sample_rate: 44_100.0, duration_seconds: 3.0, channels: 2, rng_seed: Some(lovelace::DEFAULT_RNG_SEED) };
+    lovelace::render_to_samples(&lace, &config).unwrap_or_else(|e| panic!("{instrument} does not render: {e}"))
+}
+
+/// How often the left lane of `samples` (stereo) crosses zero. A higher
+/// pitch or a brighter noise crosses more often.
+fn crossings(samples: &[f32]) -> f64 {
+    let left: Vec<f32> = samples.iter().step_by(2).copied().collect();
+    left.windows(2).filter(|w| (w[0] >= 0.0) != (w[1] >= 0.0)).count().max(1) as f64
+}
+
+/// The level of `samples` (stereo) in 50 ms steps, in dB.
+fn loudness_over_time(samples: &[f32]) -> Vec<f64> {
+    samples
+        .chunks(2 * 2205)
+        .map(|chunk| {
+            let power = chunk.iter().map(|v| f64::from(*v) * f64::from(*v)).sum::<f64>() / chunk.len() as f64;
+            10.0 * power.max(1e-20).log10()
+        })
+        .collect()
+}
+
+/// The kit of pads the "GM drum kit" entry makes sounds the same as
+/// `drum_kit()`, row by row, so a track turned from one into the other keeps
+/// its sound.
+#[test]
+fn the_gm_kit_of_pads_sounds_like_the_built_in_drum_kit() {
+    let library = library();
+    let pads: Vec<String> = library
+        .gm_kit
+        .iter()
+        .map(|pad| format!("  {}: pad({:?}, {}),", lovelace_pitch_name(pad.pitch), pad.name, pad.sound))
+        .collect();
+    let kit = format!("kit {{\n{}\n}}", pads.join("\n"));
+    let lanes: Vec<DrumLane> =
+        serde_json::from_str(include_str!("../../src/drumLanes.json")).expect("read drumLanes.json");
+    assert_eq!(
+        library.gm_kit.iter().map(|pad| pad.pitch).collect::<Vec<_>>(),
+        lanes.iter().map(|lane| lane.pitch).collect::<Vec<_>>(),
+        "the GM kit has a pad on each row of the drum view"
+    );
+    // The drums that use noise draw it from another seed in a kit of pads,
+    // so the samples differ. What a listener hears is the same: each hit
+    // has the same loudness over time.
+    let mut failures = Vec::new();
+    for pad in &library.gm_kit {
+        let note = lovelace_pitch_name(pad.pitch);
+        let pattern = format!("{note}:4 >> {note}:4 >> {note}:4 >> {note}:4");
+        let built_in_samples = render_samples("drum_kit()", &pattern);
+        let pad_samples = render_samples(&kit, &pattern);
+        let (bright_built_in, bright_pads) = (crossings(&built_in_samples), crossings(&pad_samples));
+        if (bright_pads / bright_built_in - 1.0).abs() > 0.1 {
+            failures.push(format!("{}: the pads cross zero {bright_pads:.0} times and drum_kit() {bright_built_in:.0} times", pad.name));
+        }
+        let built_in = loudness_over_time(&built_in_samples);
+        let pads = loudness_over_time(&pad_samples);
+        let loudest = built_in.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        if loudest < -60.0 {
+            failures.push(format!("{}: drum_kit() is silent on {note}", pad.name));
+            continue;
+        }
+        // One hit is half a second: ten steps. The built-in kit draws new
+        // noise for each hit, so its own hits differ a little. The pads may
+        // differ from it by as much, and no more.
+        let hits = |levels: &[f64]| levels.chunks(10).take(4).map(<[f64]>::to_vec).collect::<Vec<_>>();
+        let apart = |a: &[f64], b: &[f64]| a.iter().zip(b).filter(|(x, _)| **x > loudest - 30.0).map(|(x, y)| (x - y).abs()).fold(0.0, f64::max);
+        let own = hits(&built_in);
+        let spread = own.iter().map(|hit| apart(&own[0], hit)).fold(0.0, f64::max);
+        let worst = hits(&pads).iter().zip(&own).map(|(p, b)| apart(b, p)).fold(0.0, f64::max);
+        if built_in.len() != pads.len() || worst > spread + 1.0 {
+            failures.push(format!("{}: the pads differ from drum_kit() by up to {worst:.2} dB, its own hits by {spread:.2} dB", pad.name));
+        }
+    }
+    assert!(failures.is_empty(), "{} problems:\n{}", failures.len(), failures.join("\n"));
 }

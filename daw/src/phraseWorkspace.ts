@@ -1,3 +1,4 @@
+import { instrumentInput } from "./instrumentInput";
 import { NEW_DRUM_PHRASE_BARS, NEW_PHRASE_BARS } from "./sessionCreate";
 import { newTrackName, soundName } from "./trackNames";
 import type {
@@ -455,4 +456,15 @@ export function placementsForPhrase(session: Session, phraseId: number): Placeme
   return session.tracks.flatMap((track) =>
     track.clips.filter((clip) => clip.pattern_id === phraseId).map((clip) => ({ trackId: track.id, clip })),
   );
+}
+
+/** The workspace with one more sound, as the sidebar's add button makes it.
+ *  It is always a new sound, also when the song has one with the same text.
+ *  A name the song already uses gets a number: "Saw Bass 2". */
+export function addSoundToWorkspace(session: Session, expression: string, name?: string): Session {
+  const input = instrumentInput(expression, name);
+  const taken = new Set((session.instruments ?? []).map((sound) => sound.name.trim().toLowerCase()));
+  let unique = input.name;
+  for (let n = 2; taken.has(unique.trim().toLowerCase()); n++) unique = `${input.name} ${n}`;
+  return createOrReuseInstrument(session, { ...input, name: unique }, { reuseIdenticalExpression: false }).session;
 }

@@ -168,7 +168,7 @@ import UiIcon from "./components/UiIcon";
 import { reconcilePhraseEdits } from "./phraseReconcile";
 import { clipEditorTarget, clipIdForEditor, phraseEditorClip, phraseEditorTarget,
   phraseIdForEditor, type EditorTarget } from "./editorTarget";
-import { normalizePhraseWorkspace, getPhraseInstrument, createOrReuseInstrument,
+import { normalizePhraseWorkspace, getPhraseInstrument, createOrReuseInstrument, addSoundToWorkspace,
   createPhrase, updatePhraseContent, assignPhraseInstrument, createPrivateInstrumentVariation,
   createPhraseVariation, placePhrase, updateInstrumentDefinition, refusesNoteEdit } from "./phraseWorkspace";
 import SessionDetails from "./components/SessionDetails";
@@ -6196,7 +6196,7 @@ export default function App() {
   }
 
   function addSharedInstrument(expression: string, name?: string) {
-    mutateWorkspace((current) => createOrReuseInstrument(current, instrumentInput(expression, name)).session);
+    mutateWorkspace((current) => addSoundToWorkspace(current, expression, name));
   }
 
   function dropCanvasInstrument(expression: string, position: { x: number; y: number }, name?: string) {

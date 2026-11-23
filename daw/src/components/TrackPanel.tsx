@@ -53,7 +53,7 @@ import UiIcon from "./UiIcon";
 import CurveButton from "./CurveButton";
 import { curveRangeText, mixControlMenu } from "../mixControlMenu";
 import { isTextEntry } from "../keyTarget";
-import { parseKit } from "../kit";
+import { drumKitAsPads, isBuiltInDrumKit, parseKit } from "../kit";
 
 /** A row dragged with the pointer. `hit` is what the pointer is over, and
  *  `zone` the outline of a track or bus outside the panel it is over. */
@@ -541,6 +541,15 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
                   onTweakInstrument={() => {}} />
               </div>
             </Show>
+            <Show when={!isBuiltInDrumKit(sourceExpression())} fallback={
+              <div class="flex flex-col gap-2 rounded-lg border border-(--color-border) bg-(--color-bg)/55 p-3">
+                <p class="text-[11px] leading-snug text-(--color-text-dim)">This kit plays a fixed set of drums. Turn it into pads to change a drum, add one or set its level. It sounds the same.</p>
+                <button class="chip-button hover:chip-button-hover self-start text-[11px]"
+                  onClick={() => { const pads = drumKitAsPads(sourceExpression()); if (pads) props.onSoundChange(replaceSoundExpressionSource(sound().expression, pads), true); }}>
+                  Edit the pads
+                </button>
+              </div>
+            }>
             <Show when={parseKit(sourceExpression())} fallback={
               <InstrumentLibrary embedded="controls" currentExpression={sourceExpression()} trackName={sound().name} trackColor="var(--color-sound)" onClose={() => {}}
                 onSelect={(next, name) => props.onSoundChange(replaceSoundExpressionSource(sound().expression, next), true, name)}
@@ -550,6 +559,7 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
                 <KitPads kit={kit()} onAudition={props.onAuditionPreset} auditionSource={props.presetAuditionSource}
                   onChange={(next, discrete) => props.onSoundChange(replaceSoundExpressionSource(sound().expression, next), discrete)} />
               )}
+            </Show>
             </Show>
             <Show when={props.onSaveSoundPreset}>
               <button class="chip-button hover:chip-button-hover flex items-center justify-center gap-1 self-start text-[11px]"
