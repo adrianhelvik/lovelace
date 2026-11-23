@@ -59,6 +59,39 @@ impl ResolvedDrums {
     }
 }
 
+/// The pad `index` of the kits `object` plays: `kit_track[C2]`, `drums_bus[C2]`
+/// or `kit_track[36]`.
+fn pad_trigger(object: &Value, index: &Value) -> Result<Value, RuntimeError> {
+    use super::value::{PadSource, PadTrigger};
+    let source = match object {
+        Value::Track(track) => match track.name.as_deref() {
+            Some(name) => PadSource::Track(name.to_string()),
+            None => return Err(RuntimeError::new("A pad of a track needs a track with a name.")),
+        },
+        Value::Bus(bus) => PadSource::Bus(bus.name.to_string()),
+        _ => return Err(RuntimeError::new(format!("cannot index {} with {}", object.type_name(), index.type_name()))),
+    };
+    let pitch = match index {
+        Value::Pitch { midi, .. } => Some(*midi),
+        Value::Int(n) => u8::try_from(*n).ok().filter(|n| *n <= 127),
+        _ => None,
+    };
+    let Some(pitch) = pitch else {
+        return Err(RuntimeError::new(format!(
+            "A pad is picked by its pitch, like [C2] or [36]. It got {}.",
+            index.type_name()
+        )));
+    };
+    Ok(Value::PadTrigger(Rc::new(PadTrigger { source, pitch })))
+}
+
+/// A kit pad that a duck listens to. See [`VM::pad_taps`].
+struct PadTapRoute {
+    trigger: super::value::PadTrigger,
+    sidechain: std::sync::Arc<crate::audio::kit::PadSidechain>,
+    node: crate::audio::NodeId,
+}
+
 /// The nodes a duck reads for `value`: a signal's node, or the left and right
 /// outputs of a bus.
 fn duck_nodes(
@@ -454,6 +487,10 @@ pub struct VM {
     /// through its buses. The level scales the track's contribution on top of
     /// its own volume and pan.
     bus_track_routes: HashMap<String, Vec<(String, f32)>>,
+    /// The kit pads that ducks listen to. Each kit a matching track plays
+    /// sends that pad into the sidechain, and the tap node writes it for the
+    /// duck.
+    pad_taps: Vec<PadTapRoute>,
     /// Bus name -> (track name, send level 0.0–1.0) for `send(track, bus)`. A
     /// send adds a copy of the track to the bus, and the track keeps its own
     /// path to the master or to the bus it is an input of.
@@ -514,6 +551,7 @@ impl VM {
             natives: HashMap::new(),
             audio: None,
             bus_track_routes: HashMap::new(),
+            pad_taps: Vec::new(),
             bus_track_sends: HashMap::new(),
             random_state: Self::DEFAULT_RANDOM_SEED,
             base_path: None,
@@ -3098,6 +3136,53 @@ impl VM {
         }
     }
 
+    /// The signal a duck reads for `trigger`. A pad of a kit becomes a tap
+    /// node that the kits of the matching tracks feed once they play. Every
+    /// other value stays as it is.
+    fn pad_tap_signal(&mut self, trigger: Value) -> Value {
+        let Value::PadTrigger(pad) = &trigger else { return trigger };
+        let Some(audio) = self.audio.as_mut() else { return trigger };
+        // Room for the largest block the engine runs, with a margin for a
+        // caller that runs larger blocks than its configuration says.
+        let sidechain = crate::audio::kit::PadSidechain::new(audio.config.block_size.max(4096));
+        let node = audio.graph.add_node(Box::new(crate::audio::kit::PadTap::new(sidechain.clone())));
+        self.pad_taps.push(PadTapRoute { trigger: (**pad).clone(), sidechain, node });
+        Value::Signal(SignalId(node.0))
+    }
+
+    /// Send the pads of `kit` that ducks listen to into their taps. Returns
+    /// the tap nodes, which the kit's node must feed. A track's own pad
+    /// trigger needs the pad, a bus's pad trigger skips a kit without it.
+    fn tap_kit_pads(
+        &self,
+        kit: &mut crate::audio::kit::KitNode,
+        track_name: &str,
+    ) -> Result<Vec<crate::audio::NodeId>, RuntimeError> {
+        use super::value::PadSource;
+        let mut taps = Vec::new();
+        for route in &self.pad_taps {
+            let matches = match &route.trigger.source {
+                PadSource::Track(name) => name == track_name,
+                PadSource::Bus(bus) => self
+                    .bus_track_routes
+                    .get(bus)
+                    .is_some_and(|tracks| tracks.iter().any(|(name, _)| name == track_name)),
+            };
+            if !matches {
+                continue;
+            }
+            if kit.tap(route.trigger.pitch, route.sidechain.clone()) {
+                taps.push(route.node);
+            } else if matches!(route.trigger.source, PadSource::Track(_)) {
+                return Err(RuntimeError::new(format!(
+                    "A duck listens to the pad on {} of track `{track_name}`, but its kit has no pad there.",
+                    crate::drums::pitch_name(route.trigger.pitch)
+                )));
+            }
+        }
+        Ok(taps)
+    }
+
     fn add_track_send(&mut self, bus_name: &str, track_name: &str, level: f32) {
         let sends = self.bus_track_sends.entry(bus_name.to_string()).or_default();
         if !sends.iter().any(|(name, _)| name == track_name) {
@@ -4519,7 +4604,7 @@ impl VM {
         // Usage: duck(trigger_signal, target_signal, amount_db)
         // Or: duck(trigger_signal, target_signal, amount_db, attack, release)
         self.define_native("duck", 5, |vm, args| {
-            let trigger = &args[0];
+            let trigger = &vm.pad_tap_signal(args[0].clone());
             let target = &args[1];
             let amount_db = match &args[2] {
                 Value::Decibel(db) => *db,
@@ -5484,7 +5569,7 @@ impl VM {
         let track_name = track.name.as_deref().unwrap_or("?").to_string();
         if let Value::Kit(kit) = &track.instrument {
             let recipe = self.kit_recipe(kit, &track_name, Vec::new())?;
-            self.apply_voice_recipe(recipe, track_id)?;
+            self.apply_voice_recipe(recipe, track_id, &track_name)?;
         }
 
         let (synth_closure, mut synth_adsr, synth_pitch_env) = match &track.instrument {
@@ -5501,7 +5586,7 @@ impl VM {
             _ => None,
         };
         if let Some(closure) = synth_closure {
-            let setup = self.setup_synth_voices(closure, track_id)?;
+            let setup = self.setup_synth_voices(closure, track_id, &track_name)?;
             if let Some(envelope) = setup.amp_envelope {
                 synth_adsr = Some(envelope);
             }
@@ -5651,11 +5736,12 @@ impl VM {
         &mut self,
         closure: Gc<Closure>,
         track_id: u32,
+        track_name: &str,
     ) -> Result<SynthSetup, RuntimeError> {
         let synth_name = closure.function.name.clone();
         let result = self.build_synth_body(closure, &synth_name)?;
         let recipe = self.voice_recipe(result, &synth_name)?;
-        self.apply_voice_recipe(recipe, track_id)
+        self.apply_voice_recipe(recipe, track_id, track_name)
     }
 
     /// Run a synth's body once and return what it builds: a drum, a kit, a
@@ -5860,7 +5946,7 @@ impl VM {
 
     /// Give a track the parts of `recipe`. The effects of the recipe come
     /// before the track's own effects.
-    fn apply_voice_recipe(&mut self, recipe: VoiceRecipe, track_id: u32) -> Result<SynthSetup, RuntimeError> {
+    fn apply_voice_recipe(&mut self, recipe: VoiceRecipe, track_id: u32, track_name: &str) -> Result<SynthSetup, RuntimeError> {
         let audio = self.audio.as_mut().unwrap();
         match recipe {
             VoiceRecipe::Drums { drums, effects } => {
@@ -5887,7 +5973,14 @@ impl VM {
                     audio.prepend_track_effects(track_id, effects);
                 }
                 let block_size = audio.config.block_size;
-                audio.set_track_kit(track_id, crate::audio::kit::KitNode::new(pads, block_size));
+                let mut kit = crate::audio::kit::KitNode::new(pads, block_size);
+                let taps = self.tap_kit_pads(&mut kit, track_name)?;
+                let audio = self.audio.as_mut().unwrap();
+                if let Some(kit_node) = audio.set_track_kit(track_id, kit) {
+                    for tap in taps {
+                        audio.graph.connect(kit_node, tap);
+                    }
+                }
                 Ok(SynthSetup::default())
             }
         }
@@ -7468,6 +7561,7 @@ impl VM {
                         (Value::Object(obj), Value::String(key)) => {
                             obj.get(key.as_ref()).cloned().unwrap_or(Value::None)
                         }
+                        (Value::Track(_) | Value::Bus(_), _) => pad_trigger(&object, &index)?,
                         _ => {
                             return Err(RuntimeError::new(format!(
                                 "cannot index {} with {}",
@@ -7822,6 +7916,7 @@ impl VM {
                     let amount = self.stack.pop();
                     let target = self.stack.pop();
                     let trigger = self.stack.pop();
+                    let trigger = self.pad_tap_signal(trigger);
 
                     // Amount is typically in dB (negative)
                     let amount_db = match amount {

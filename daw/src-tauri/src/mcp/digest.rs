@@ -163,7 +163,22 @@ pub fn summary(session: &Session, title: &str) -> Value {
         .ducks
         .iter()
         .enumerate()
-        .map(|(i, d)| json!({"path": format!("/ducks/{i}"), "trigger": d.trigger, "target": d.target, "amount_db": d.amount_db, "attack_ms": d.attack_ms, "release_ms": d.release_ms}))
+        .map(|(i, d)| {
+            let mut duck = json!({
+                "path": format!("/ducks/{i}"),
+                "trigger": d.trigger,
+                "heard_from": crate::pad_duck::trigger_label(session, d),
+                "target": d.target,
+                "amount_db": d.amount_db,
+                "attack_ms": d.attack_ms,
+                "release_ms": d.release_ms,
+            });
+            if let Some(pitch) = d.trigger_pad {
+                duck["trigger_pad"] = json!(pitch);
+                duck["trigger_pad_note"] = json!(lovelace::drums::pitch_name(pitch));
+            }
+            duck
+        })
         .collect();
     let mut master = json!({
         "volume_db": db(session.master_volume),
@@ -381,6 +396,18 @@ mod tests {
         assert_eq!(track["pads"][0], json!({"pitch": 36, "note": "C2", "name": "Kick", "sound": "kick(0.72)"}));
         assert_eq!(track["pads"][1]["pitch"], 42);
         assert_eq!(track["pads"][1]["pan"], 0.2);
+    }
+
+    #[test]
+    fn the_summary_shows_a_duck_on_one_pad_by_the_track_and_the_pad() {
+        let session = crate::pad_duck::tests::kit_duck_song(Some(36));
+        let duck = &summary(&session, "demo")["ducks"][0];
+        assert_eq!(duck["trigger"], "t_1");
+        assert_eq!(duck["heard_from"], "Drums · Kick");
+        assert_eq!((duck["trigger_pad"].clone(), duck["trigger_pad_note"].clone()), (json!(36), json!("C2")));
+        let plain = &summary(&crate::pad_duck::tests::kit_duck_song(None), "demo")["ducks"][0];
+        assert_eq!(plain["heard_from"], "Drums");
+        assert!(plain.get("trigger_pad").is_none(), "{plain}");
     }
 
     #[test]

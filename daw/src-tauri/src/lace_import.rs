@@ -1218,7 +1218,12 @@ impl<'a> Importer<'a> {
                                 std::collections::HashSet::new();
                             elems
                                 .iter()
-                                .filter_map(|e| ident_name(&e.node))
+                                // The DAW writes a track input as a string,
+                                // `inputs: ["t_1"]`, which routes by name.
+                                .filter_map(|e| match &e.node {
+                                    Expr::String(name) => Some(name.as_str()),
+                                    other => ident_name(other),
+                                })
                                 .filter_map(|name| {
                                     track_id_by_name
                                         .get(name)
@@ -1374,10 +1379,16 @@ impl<'a> Importer<'a> {
         let mut ducks = Vec::new();
         for item in &program.items {
             let Item::Duck(decl) = &item.node else { continue; };
-            // trigger / target are bare idents (bus or track names).
-            let (Some(trigger), Some(target)) =
-                (ident_name(&decl.trigger.node), ident_name(&decl.target.node))
-            else {
+            // trigger / target are bare idents (bus or track names). A
+            // trigger can be one pad of the kits it plays: `kit_track[C2]`.
+            let (trigger, trigger_pad) = match &decl.trigger.node {
+                Expr::Index { object, index } => (ident_name(&object.node), pad_pitch(&index.node)),
+                other => (ident_name(other), None),
+            };
+            if matches!(decl.trigger.node, Expr::Index { .. }) && trigger_pad.is_none() {
+                continue;
+            }
+            let (Some(trigger), Some(target)) = (trigger, ident_name(&decl.target.node)) else {
                 continue;
             };
             let Some(amount_db) = self.eval_numeric(&decl.amount.node) else { continue; };
@@ -1388,6 +1399,7 @@ impl<'a> Importer<'a> {
                 .map(str::to_string);
             ducks.push(Duck {
                 trigger: trigger.to_string(),
+                trigger_pad,
                 target: target.to_string(),
                 amount_db,
                 attack_ms,
@@ -2906,6 +2918,14 @@ fn call_callee_name(expr: &Expr) -> Option<&str> {
 }
 
 /// If `expr` is a bare identifier (optionally inside parens), return its name.
+/// The pitch a pad trigger's brackets hold: `C2` or `36`.
+fn pad_pitch(expr: &Expr) -> Option<u8> {
+    match expr {
+        Expr::Integer(n) => u8::try_from(*n).ok().filter(|p| *p <= 127),
+        other => pitch_to_midi(other),
+    }
+}
+
 fn ident_name(expr: &Expr) -> Option<&str> {
     match expr {
         Expr::Ident(name) => Some(name.as_str()),

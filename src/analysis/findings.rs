@@ -683,7 +683,11 @@ pub fn check(report: &Report, options: &Options) -> Vec<Finding> {
                 &[SENIOR_BASS, SENIOR_DRUMS, WHITE_KICK_BASS],
                 "Whether the pump grooves with the tempo, and whether the style wants it.",
             );
-            b.about(vec![stem(&duck.target), stem(&duck.trigger)]);
+            let trigger = match duck.trigger_track_id {
+                Some(id) => FindingStem { name: duck.trigger.clone(), track_id: Some(id) },
+                None => stem(&duck.trigger),
+            };
+            b.about(vec![stem(&duck.target), trigger]);
         }
 
         // Leaders.

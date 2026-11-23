@@ -23,6 +23,7 @@ import { effectiveClipNotes, sessionLengthBeats } from "./types";
 import { createTransport } from "./transport";
 import { sameTiming, tempoMapOf, type SongTiming } from "./tempoMap";
 import { ducksWithoutTracks, withDuckChanged, withTrackDuck } from "./trackDucks";
+import { padsOfSession, withoutDucksOnMissingPads } from "./duckPads";
 import { renameBus, withBusLevel } from "./busRouting";
 import { recordIntoCurve, type RecSample } from "./automationRecord";
 import { createBusMeters, createTrackMeters } from "./trackMeters";
@@ -5101,16 +5102,18 @@ export default function App() {
     );
   }
 
+  /** A sound change that drops a kit's pad also drops the ducks on that
+   *  pad, the way removing a track drops the ducks on the track. */
   function handleChangeInstrument(trackId: number, instrument: string) {
     history.beginTransaction();
     setSession((s) =>
       s
-        ? {
+        ? withoutDucksOnMissingPads({
             ...s,
             tracks: s.tracks.map((t) =>
               t.id === trackId ? { ...t, instrument } : t,
             ),
-          }
+          })
         : s,
     );
   }
@@ -5120,12 +5123,12 @@ export default function App() {
   function handleTweakInstrument(trackId: number, instrument: string) {
     setSession((s) =>
       s
-        ? {
+        ? withoutDucksOnMissingPads({
             ...s,
             tracks: s.tracks.map((t) =>
               t.id === trackId ? { ...t, instrument } : t,
             ),
-          }
+          })
         : s,
     );
   }
@@ -6602,7 +6605,7 @@ export default function App() {
   function changePanelSound(expression: string, discrete: boolean) {
     const target = soundTarget();
     if (!target || !soundTargetInfo()) return;
-    if (target.kind === "shared") mutateWorkspace((current) => updateInstrumentDefinition(current, target.instrumentId, { expression }), discrete);
+    if (target.kind === "shared") mutateWorkspace((current) => withoutDucksOnMissingPads(updateInstrumentDefinition(current, target.instrumentId, { expression })), discrete);
     else if (target.songId === workspace.activeSongId()) {
       if (discrete) handleChangeInstrument(target.trackId, expression);
       else handleTweakInstrument(target.trackId, expression);
@@ -6892,14 +6895,15 @@ export default function App() {
     setSession((s) => (s ? { ...s, ducks } : s));
   }
 
-  /** Make track `targetId` quieter while track `triggerId` plays. The duck
-   *  names both tracks directly, so it needs no bus. One undo step. */
-  function handleAddTrackDuck(targetId: number, triggerId: number) {
+  /** Make track `targetId` quieter while track `triggerId` plays, or while
+   *  the pad `pad` of its kit plays. The duck names both tracks directly, so
+   *  it needs no bus. One undo step. */
+  function handleAddTrackDuck(targetId: number, triggerId: number, pad?: number) {
     const s = session();
     const target = s?.tracks.find((track) => track.id === targetId);
     const trigger = s?.tracks.find((track) => track.id === triggerId);
     if (!s || !target || !trigger) return;
-    handleChangeDucks(withTrackDuck(s.ducks ?? [], target, trigger));
+    handleChangeDucks(withTrackDuck(s.ducks ?? [], target, trigger, pad));
   }
 
   function handleChangeDuck(index: number, patch: Partial<Pick<Duck, "amount_db" | "attack_ms" | "release_ms">>) {
@@ -9108,6 +9112,7 @@ export default function App() {
                   onMoveTrackTo={handleMoveTrackTo}
                   buses={s().buses}
                   ducks={s().ducks}
+                  padsOf={padsOfSession(s())}
                   masterMix={s().master_mix}
                   onOpenBusEffects={(busId) => showPanel({ kind: "bus", busId }, "effects")}
                   onChangeBusLevel={handleChangeBusLevel}

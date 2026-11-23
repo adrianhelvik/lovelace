@@ -170,6 +170,10 @@ fn together(a: &Measured, b: &Measured, band: usize) -> f64 {
 pub struct DuckReport {
     pub target: String,
     pub trigger: String,
+    /// The id of the track the trigger belongs to, when the trigger is not a
+    /// stem, such as one pad of a kit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trigger_track_id: Option<u64>,
     /// `against_unducked`: the gain is the ducked stem over the same stem
     /// rendered without the duck, which is exact. `own_level`: the gain is
     /// the stem's level against its level just before each hit, which also
@@ -539,6 +543,7 @@ pub fn measure_duck(target_name: &str, trigger_name: &str, target: &Audio, trigg
     }
     let q = |list: &[f64], f: f64| quantile(list, f).map(round2);
     DuckReport {
+        trigger_track_id: None,
         target: target_name.to_string(),
         trigger: trigger_name.to_string(),
         method: if unducked.is_some() { "against_unducked" } else { "own_level" },
@@ -572,8 +577,12 @@ pub fn stem_report(_mix: &Audio, mix_level: &LevelReport, stems: &[Stem], ducks:
         .iter()
         .filter_map(|d| {
             let target = stems.iter().find(|s| s.name == d.target)?;
-            let trigger = stems.iter().find(|s| s.name == d.trigger)?;
-            Some(measure_duck(d.target, d.trigger, &target.audio, &trigger.audio, d.unducked.as_ref()))
+            let trigger = match d.trigger_audio {
+                Some(audio) => audio,
+                None => stems.iter().find(|s| s.name == d.trigger)?.audio,
+            };
+            let report = measure_duck(d.target, d.trigger, &target.audio, &trigger, d.unducked.as_ref());
+            Some(DuckReport { trigger_track_id: d.trigger_track_id, ..report })
         })
         .collect();
 

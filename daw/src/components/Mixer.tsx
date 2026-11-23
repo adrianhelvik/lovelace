@@ -17,7 +17,7 @@ import { showToast } from "../toasts";
 import BusRouteChip from "./BusRouteChip";
 import BusStrip from "./BusStrip";
 import { busLevelDb, busesFedBy } from "../busRouting";
-import { ducksOnTrack } from "../trackDucks";
+import { ducksOnTrack, type PadsOf } from "../trackDucks";
 import { duckWhenPlaysItem } from "../trackDuckMenu";
 import TrackDuckChip from "./TrackDuckChip";
 import TrackSends from "./TrackSends";
@@ -224,8 +224,11 @@ interface Props {
   onChangeBusLevel?: (busName: string, gainDb: number) => void;
   /** Rename a bus. Without it the bus names are read only. */
   onRenameBus?: (busId: number, name: string) => void;
-  /** Make track `targetId` quieter while track `triggerId` plays. */
-  onAddDuck?: (targetId: number, triggerId: number) => void;
+  /** Make track `targetId` quieter while track `triggerId` plays, or while
+   *  the pad `pad` of its kit plays. */
+  onAddDuck?: (targetId: number, triggerId: number, pad?: number) => void;
+  /** The pads of each track's kit, for the duck menu and the duck chips. */
+  padsOf?: PadsOf;
   /** Change the duck at `index` in the song's duck list. */
   onChangeDuck?: (index: number, patch: Partial<Pick<Duck, "amount_db" | "attack_ms" | "release_ms">>) => void;
   /** Remove the duck at `index` in the song's duck list. */
@@ -457,7 +460,7 @@ export default function Mixer(props: Props): JSX.Element {
                             menuItem(track().muted ? "Unmute" : "Mute", () => props.onToggleMute(track().id)),
                             menuItem(track().solo ? "Unsolo" : "Solo", () => props.onToggleSolo(track().id)),
                             props.onAddDuck && duckWhenPlaysItem(track(), props.tracks, props.ducks ?? [],
-                              { x: e.clientX, y: e.clientY }, (triggerId) => props.onAddDuck!(track().id, triggerId)),
+                              { x: e.clientX, y: e.clientY }, (...pick) => props.onAddDuck!(track().id, ...pick), props.padsOf),
                             menuSeparator,
                             menuSwatches("Colour", CLIP_COLORS, track().color, (c) => props.onChangeColor(track().id, c), { clearLabel: "Auto colour" }),
                             menuSeparator,
@@ -614,7 +617,7 @@ export default function Mixer(props: Props): JSX.Element {
                     <Show when={props.onChangeDuck}>
                       <Index each={ducksOnTrack(track(), props.ducks ?? [])}>
                         {(entry) => (
-                          <TrackDuckChip duck={entry().duck} tracks={props.tracks} wrap class="w-full"
+                          <TrackDuckChip duck={entry().duck} tracks={props.tracks} padsOf={props.padsOf} wrap class="w-full"
                             onChange={(patch) => props.onChangeDuck!(entry().index, patch)}
                             onRemove={() => props.onRemoveDuck?.(entry().index)} />
                         )}

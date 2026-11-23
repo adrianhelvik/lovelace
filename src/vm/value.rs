@@ -53,6 +53,24 @@ pub struct KitValue {
     pub pads: Vec<(u8, PadValue)>,
 }
 
+/// One pad of the kits a track or a bus plays, as a duck trigger:
+/// `kit_track[C2]` or `drums_bus[C2]`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PadTrigger {
+    pub source: PadSource,
+    /// The pitch the pad sits on.
+    pub pitch: u8,
+}
+
+/// Where a [`PadTrigger`] finds its kits.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PadSource {
+    /// The kit of the track with this name.
+    Track(String),
+    /// The kits of the tracks that are inputs of the bus with this name.
+    Bus(String),
+}
+
 /// The note a synth is built at. A `NotePitch` reads as this frequency
 /// wherever a plain number is needed.
 pub const NOTE_PITCH_BUILD_HZ: f64 = 440.0;
@@ -109,6 +127,8 @@ pub enum Value {
     Pad(Rc<PadValue>),
     /// A kit whose pads are sounds of their own.
     Kit(Rc<KitValue>),
+    /// One pad of the kits a track or a bus plays, as a duck trigger.
+    PadTrigger(Rc<PadTrigger>),
     Pattern(Gc<PatternValue>),
     Track(Gc<TrackValue>),
     Section(Gc<SectionValue>),
@@ -188,6 +208,7 @@ impl Value {
             Value::DrumKit { .. } => "DrumKit",
             Value::Pad(_) => "Pad",
             Value::Kit(_) => "Kit",
+            Value::PadTrigger(_) => "PadTrigger",
             Value::Pattern(_) => "Pattern",
             Value::Track(_) => "Track",
             Value::Section(_) => "Section",
@@ -389,6 +410,7 @@ impl fmt::Display for Value {
             Value::DrumKit { .. } => write!(f, "<drum kit>"),
             Value::Pad(pad) => write!(f, "<pad {}>", pad.name.as_deref().unwrap_or("")),
             Value::Kit(kit) => write!(f, "<kit of {} pads>", kit.pads.len()),
+            Value::PadTrigger(pad) => write!(f, "<pad {} of {:?}>", crate::drums::pitch_name(pad.pitch), pad.source),
             Value::Pattern(_) => write!(f, "<pattern>"),
             Value::Track(_) => write!(f, "<track>"),
             Value::Section(_) => write!(f, "<section>"),

@@ -15,6 +15,7 @@ use lovelace::stdlib::env::EnvCurve;
 use serde::{Deserialize, Serialize};
 
 use crate::audio::{CHANNELS, SAMPLE_RATE};
+use crate::pad_duck::PadCue;
 use crate::session::{AutoPoint, CurveKind, PreservedKind, Section, Session, TempoChange, Track};
 
 /// The `.lace` program for one track on its own, fader at unity.
@@ -322,10 +323,14 @@ pub fn compile_stem(lace: &str, base: &std::path::Path, song_frames: u64) -> Res
     Ok(StemEngine { engine, frames: own.max(song_frames) })
 }
 
-/// Compile the mix program and hand its input tracks to a [`Mixer`].
-pub fn compile_mixer(lace: &str, base: &std::path::Path, inputs: &[(u32, Vec<String>)]) -> Result<Mixer, String> {
-    let engine = lovelace::prepare_audio_engine_with_base(lace, base, &render_config())
+/// Compile the mix program and hand its input tracks to a [`Mixer`], with the
+/// buses `hidden` kept out of the master. A duck can still listen to them.
+fn compile_mixer_hiding(lace: &str, base: &std::path::Path, inputs: &[(u32, Vec<String>)], hidden: &[String]) -> Result<Mixer, String> {
+    let mut engine = lovelace::prepare_audio_engine_with_base(lace, base, &render_config())
         .map_err(|e| format!("mix: {e}"))?;
+    for bus in hidden {
+        engine.graph.set_master_level(bus, f64::NEG_INFINITY);
+    }
     let names: Vec<Vec<String>> = inputs.iter().map(|(_, n)| n.clone()).collect();
     Mixer::new(engine, &names)
 }
@@ -338,24 +343,48 @@ pub struct MixPlan {
     pub inputs: Vec<(u32, Vec<String>)>,
     pub view: MixView,
     pub song_frames: u64,
+    /// The hidden tracks that play one kit pad for a duck. Each has a stem
+    /// and a strip, after the session's tracks. See [`crate::pad_duck`].
+    pub cues: Vec<PadCue>,
+    /// The buses the cues feed, which the master does not hear.
+    pub cue_buses: Vec<String>,
 }
 
 impl MixPlan {
     pub fn of(session: &Session) -> Result<Self, String> {
-        let (mix_session, inputs) = mix_session(session);
+        let (with_cues, cues) = crate::pad_duck::with_pad_cues(session);
+        let cue_buses = crate::pad_duck::cue_buses(session, &with_cues);
+        let (mix_session, inputs) = mix_session(&with_cues);
         let mix = mix_session.to_lace().map_err(|e| e.to_string())?;
         let stems = inputs
             .iter()
-            .map(|(id, _)| stem_session(session, *id).to_lace().map(|lace| (*id, lace)).map_err(|e| e.to_string()))
+            .map(|(id, _)| stem_session(&with_cues, *id).to_lace().map(|lace| (*id, lace)).map_err(|e| e.to_string()))
             .collect::<Result<Vec<_>, _>>()?;
-        Ok(Self { stems, mix, inputs, view: MixView::of(session), song_frames: song_frames(session) })
+        Ok(Self { stems, mix, inputs, view: MixView::of(session), song_frames: song_frames(session), cues, cue_buses })
+    }
+
+    /// Compile the mix program and hand its input tracks to a [`Mixer`].
+    pub fn compile_mixer(&self, base: &std::path::Path) -> Result<Mixer, String> {
+        compile_mixer_hiding(&self.mix, base, &self.inputs, &self.cue_buses)
     }
 
     /// Strip settings in the order of the mixer's strips.
     pub fn strip_params(&self, view: &MixView) -> Vec<StripParams> {
-        let by_id: HashMap<u32, StripParams> = view.strips().into_iter().collect();
-        self.inputs.iter().map(|(id, _)| by_id.get(id).cloned().unwrap_or_default()).collect()
+        let ids: Vec<u32> = self.inputs.iter().map(|(id, _)| *id).collect();
+        strip_params(&ids, &self.cues, view)
     }
+}
+
+/// Strip settings for the strips of the tracks `ids`, in that order. A cue's
+/// strip follows the mute and solo of the track it listens to.
+pub fn strip_params(ids: &[u32], cues: &[PadCue], view: &MixView) -> Vec<StripParams> {
+    let by_id: HashMap<u32, StripParams> = view.strips().into_iter().collect();
+    ids.iter()
+        .map(|id| match cues.iter().find(|cue| cue.id == *id) {
+            Some(cue) => crate::pad_duck::cue_strip(&by_id.get(&cue.track_id).cloned().unwrap_or_default()),
+            None => by_id.get(id).cloned().unwrap_or_default(),
+        })
+        .collect()
 }
 
 /// The longest tail an offline render adds after the song's end.
@@ -477,7 +506,7 @@ pub fn render_mix_keeping_tracks(
     record_gain: bool,
 ) -> Result<MixRender, String> {
     let plan = MixPlan::of(session)?;
-    let mut mixer = compile_mixer(&plan.mix, base, &plan.inputs)?;
+    let mut mixer = plan.compile_mixer(base)?;
     let mut params = plan.strip_params(&plan.view);
     if let Some(solo) = solo_track {
         for ((id, _), p) in plan.inputs.iter().zip(params.iter_mut()) {
@@ -557,9 +586,13 @@ pub fn render_mix_keeping_tracks(
 
 /// The mix program with its master effects taken out and the soft clip off,
 /// so its output is what reaches the master chain, after the master fader.
-fn compile_premaster_mixer(lace: &str, base: &std::path::Path, inputs: &[(u32, Vec<String>)]) -> Result<Mixer, String> {
+fn compile_premaster_mixer(plan: &MixPlan, base: &std::path::Path) -> Result<Mixer, String> {
+    let (lace, inputs) = (&plan.mix, &plan.inputs);
     let mut engine = lovelace::prepare_audio_engine_with_base(lace, base, &render_config())
         .map_err(|e| format!("mix: {e}"))?;
+    for bus in &plan.cue_buses {
+        engine.graph.set_master_level(bus, f64::NEG_INFINITY);
+    }
     engine.master_effects.clear();
     engine.soft_clip = false;
     let names: Vec<Vec<String>> = inputs.iter().map(|(_, n)| n.clone()).collect();
@@ -571,7 +604,7 @@ fn compile_premaster_mixer(lace: &str, base: &std::path::Path, inputs: &[(u32, V
 /// automation as in the app. Returns interleaved stereo as long as the mix.
 pub fn premaster_pass(render: &MixRender, base: &std::path::Path, heard: &[u32]) -> Result<Vec<f32>, String> {
     let plan = &render.plan;
-    let mut mixer = compile_premaster_mixer(&plan.mix, base, &plan.inputs)?;
+    let mut mixer = compile_premaster_mixer(plan, base)?;
     let params = plan.strip_params(&plan.view);
     for (i, ((id, _), p)) in plan.inputs.iter().zip(params).enumerate() {
         mixer.set_strip(i, StripParams { mute: !heard.contains(id), solo: false, solo_defeat: false, ..p });
@@ -848,7 +881,7 @@ pub(crate) mod tests {
         // the name of the graph synth when the id is 4.
         session.tracks[0].id = 4;
         let plan = super::MixPlan::of(&session).expect("plan");
-        super::compile_mixer(&plan.mix, &std::env::temp_dir(), &plan.inputs).map(|_| ()).expect("the mix program compiles");
+        plan.compile_mixer(&std::env::temp_dir()).map(|_| ()).expect("the mix program compiles");
     }
 
     /// The frame where a fully wet delay's first echo of one short note at

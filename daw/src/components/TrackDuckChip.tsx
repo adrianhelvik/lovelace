@@ -1,16 +1,18 @@
 import { Show, createSignal, type JSX } from "solid-js";
-import { duckChipLabel, duckEndLabel } from "../trackDucks";
+import { duckChipLabel, duckEndLabel, duckTriggerLabel, type PadsOf } from "../trackDucks";
 import type { Duck, Track } from "../types";
 import { formatDb, formatDbNumber } from "../units";
 import DuckPopover, { DUCK_POPOVER_WIDTH } from "./DuckPopover";
 import UiIcon from "./UiIcon";
 
-/** A chip on a track that another track ducks: "ducked by Kick −8 dB". A
- *  click opens a small popover to set the amount, attack and release, and to
- *  remove the duck. */
+/** A chip on a track that another track ducks: "ducked by Kick −8 dB", or
+ *  "ducked by Drums · Kick −6 dB" for one pad of a kit. A click opens a small
+ *  popover to set the amount, attack and release, and to remove the duck. */
 export default function TrackDuckChip(props: {
   duck: Duck;
   tracks: readonly Track[];
+  /** The pads of each track's kit, to name a pad the duck listens to. */
+  padsOf?: PadsOf;
   onChange: (patch: Partial<Pick<Duck, "amount_db" | "attack_ms" | "release_ms">>) => void;
   onRemove: () => void;
   /** Extra classes for the chip, such as a width limit. */
@@ -24,9 +26,9 @@ export default function TrackDuckChip(props: {
 }): JSX.Element {
   const [anchor, setAnchor] = createSignal<{ top: number; left: number } | null>(null);
   let chipRef: HTMLButtonElement | undefined;
-  const trigger = () => duckEndLabel(props.duck.trigger, props.tracks);
+  const trigger = () => duckTriggerLabel(props.duck, props.tracks, props.padsOf);
   const target = () => duckEndLabel(props.duck.target, props.tracks);
-  const label = () => duckChipLabel(props.duck, props.tracks);
+  const label = () => duckChipLabel(props.duck, props.tracks, props.padsOf);
 
   const close = () => setAnchor(null);
 
@@ -64,7 +66,7 @@ export default function TrackDuckChip(props: {
       </button>
       <Show when={anchor()}>
         {(at) => (
-          <DuckPopover duck={props.duck} tracks={props.tracks} at={at()}
+          <DuckPopover duck={props.duck} tracks={props.tracks} padsOf={props.padsOf} at={at()}
             onChange={props.onChange} onRemove={props.onRemove} onClose={close}
             keepOpenFor={() => chipRef} />
         )}

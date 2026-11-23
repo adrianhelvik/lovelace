@@ -4,6 +4,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { choiceDialog, closeChoiceDialog } from "../choiceDialog";
 import { closeContextMenu, contextMenu, findMenuItem } from "../contextMenu";
 import type { Bus, Duck, Track } from "../types";
+import { parseKit } from "../kit";
+import type { PadsOf } from "../trackDucks";
 import TrackHeader from "./TrackHeader";
 
 afterEach(() => { cleanup(); closeContextMenu(); });
@@ -15,7 +17,8 @@ interface Routing {
   ducks?: Duck[];
   onOpenBusEffects?: (busId: number) => void;
   tracks?: Track[];
-  onAddDuck?: (triggerId: number) => void;
+  onAddDuck?: (triggerId: number, pad?: number) => void;
+  padsOf?: PadsOf;
   onChangeDuck?: (index: number, patch: Partial<Duck>) => void;
   onRemoveDuck?: (index: number) => void;
 }
@@ -39,7 +42,7 @@ function renderHeader(track: Track, routing: Routing = {}, handlers: { onRename?
       onDuplicateAsTemplate={noop} trackNumber={1} onChangeNotes={noop} onChangeIcon={noop}
       onMoveToGroup={handlers.onMoveToGroup}
       buses={routing.buses} ducks={routing.ducks} onOpenBusEffects={routing.onOpenBusEffects}
-      tracks={routing.tracks} onAddDuck={routing.onAddDuck} onChangeDuck={routing.onChangeDuck} onRemoveDuck={routing.onRemoveDuck}
+      tracks={routing.tracks} padsOf={routing.padsOf} onAddDuck={routing.onAddDuck} onChangeDuck={routing.onChangeDuck} onRemoveDuck={routing.onRemoveDuck}
     />
   ));
 }
@@ -170,6 +173,57 @@ describe("ducking a track from its header", () => {
     expect(menuRow("Drums plays")).toBeUndefined();
     menuRow("Kick plays")!.onSelect();
     expect(onAddDuck).toHaveBeenCalledWith(1);
+  });
+
+  describe("with a kit on another track", () => {
+    const kitText = 'kit {\n  C2: pad("Kick", kick(0.72)),\n  F#2: pad("Closed hat", hat(0.035)),\n}';
+    const drums: Track = { id: 4, name: "Drums", instrument: kitText, clips: [] };
+    const padsOf: PadsOf = (t) => parseKit(t.instrument)?.pads ?? [];
+
+    it("lists the kit's pads under its track and suggests the kick pad first", () => {
+      const onAddDuck = vi.fn();
+      renderHeader(pad, { tracks: [kick, drums, pad], ducks: [], onAddDuck, padsOf, onChangeDuck: vi.fn() });
+      fireEvent.click(screen.getByRole("button", { name: "track actions for Pad" }));
+      menuRow("Duck when another track plays…")!.onSelect();
+      const rows = contextMenu()!.items.flatMap((item) => (item.type === "item" ? [item.label] : []));
+      expect(rows).toEqual([
+        "Pad gets quieter while…",
+        "Drums ▸ Kick plays",
+        "Kick plays",
+        "Drums plays",
+        "Drums ▸ Kick plays",
+        "Drums ▸ Closed hat plays",
+      ]);
+      const suggested = contextMenu()!.items.find((item) => item.type === "item" && item.hint === "Suggested");
+      expect(suggested && suggested.type === "item" && suggested.label).toBe("Drums ▸ Kick plays");
+      menuRow("Drums ▸ Closed hat plays")!.onSelect();
+      expect(onAddDuck).toHaveBeenCalledWith(4, 42);
+    });
+
+    it("picks the whole kit track as before", () => {
+      const onAddDuck = vi.fn();
+      renderHeader(pad, { tracks: [drums, pad], ducks: [], onAddDuck, padsOf, onChangeDuck: vi.fn() });
+      fireEvent.click(screen.getByRole("button", { name: "track actions for Pad" }));
+      menuRow("Duck when another track plays…")!.onSelect();
+      menuRow("Drums plays")!.onSelect();
+      expect(onAddDuck).toHaveBeenCalledWith(4);
+    });
+
+    it("offers no suggestion and no second duck once the kick pad ducks this track", () => {
+      const ducks: Duck[] = [{ trigger: "t_4", trigger_pad: 36, target: "t_3", amount_db: -6 }];
+      renderHeader(pad, { tracks: [drums, pad], ducks, onAddDuck: vi.fn(), padsOf, onChangeDuck: vi.fn() });
+      fireEvent.click(screen.getByRole("button", { name: "track actions for Pad" }));
+      menuRow("Duck when another track plays…")!.onSelect();
+      expect(contextMenu()!.items.some((item) => item.type === "item" && item.hint === "Suggested")).toBe(false);
+      expect(menuRow("Drums ▸ Kick plays")?.disabled).toBe(true);
+      expect(menuRow("Drums plays")?.disabled).toBeFalsy();
+    });
+
+    it("shows a duck on the kick pad as a chip with the track and the pad", () => {
+      const ducks: Duck[] = [{ trigger: "t_4", trigger_pad: 36, target: "t_3", amount_db: -6 }];
+      renderHeader(pad, { tracks: [drums, pad], ducks, padsOf, onChangeDuck: vi.fn() });
+      expect(screen.getByRole("button", { name: "ducked by Drums · Kick −6 dB. Open the duck settings." })).not.toBeNull();
+    });
   });
 
   it("offers no second duck from a track that already ducks this one", () => {

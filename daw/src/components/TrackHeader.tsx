@@ -39,7 +39,7 @@ import { curveRangeText } from "../mixControlMenu";
 import BusRouteChip from "./BusRouteChip";
 import TrackDuckChip from "./TrackDuckChip";
 import { busesFedBy } from "../busRouting";
-import { ducksOnTrack } from "../trackDucks";
+import { ducksOnTrack, type PadsOf } from "../trackDucks";
 import { duckWhenPlaysItem } from "../trackDuckMenu";
 import { formatDb, formatMs, formatPercent, formatSemitones } from "../units";
 
@@ -209,9 +209,12 @@ interface Props {
   onOpenBusEffects?: (busId: number) => void;
   /** The song's tracks, for the duck menu and the duck chips. */
   tracks?: readonly Track[];
-  /** Make this track quieter while track `triggerId` plays. Without it the
-   *  menu has no duck row and the header shows no duck chip. */
-  onAddDuck?: (triggerId: number) => void;
+  /** The pads of each track's kit, for the duck menu and the duck chips. */
+  padsOf?: PadsOf;
+  /** Make this track quieter while track `triggerId` plays, or while the pad
+   *  `pad` of its kit plays. Without it the menu has no duck row and the
+   *  header shows no duck chip. */
+  onAddDuck?: (triggerId: number, pad?: number) => void;
   /** Change the duck at `index` in the song's duck list. */
   onChangeDuck?: (index: number, patch: Partial<Pick<Duck, "amount_db" | "attack_ms" | "release_ms">>) => void;
   /** Remove the duck at `index` in the song's duck list. */
@@ -637,7 +640,7 @@ export default function TrackHeader(props: Props): JSX.Element {
       ]),
       menuSubmenu("More track options", [
         !multi && props.onAddDuck && duckWhenPlaysItem(props.track, props.tracks ?? [], props.ducks ?? [],
-          { x: e.clientX, y: e.clientY }, props.onAddDuck),
+          { x: e.clientX, y: e.clientY }, props.onAddDuck, props.padsOf),
         !multi && menuItem(
           "Isolate (mute others)",
           () => props.onIsolate(),
@@ -965,7 +968,7 @@ export default function TrackHeader(props: Props): JSX.Element {
           {/* The ducks that lower this track. */}
           <Index each={ducksOnThis()}>
             {(entry) => (
-              <TrackDuckChip duck={entry().duck} tracks={props.tracks ?? []} compact class="max-w-[75%]"
+              <TrackDuckChip duck={entry().duck} tracks={props.tracks ?? []} padsOf={props.padsOf} compact class="max-w-[75%]"
                 onChange={(patch) => props.onChangeDuck?.(entry().index, patch)}
                 onRemove={() => props.onRemoveDuck?.(entry().index)} />
             )}

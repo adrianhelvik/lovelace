@@ -113,6 +113,8 @@ Tempo, time signature, length, and each track with its id, JSON path, sound, vol
 
 A track whose sound is a kit lists its pads. A note's pitch picks the pad, so to write a beat, give each note the `pitch` of the pad it should hit. A note on a pitch without a pad is silent.
 
+Each duck lists `trigger` and `target` as the song JSON holds them, and `heard_from`, the words the app shows for the trigger: a track name, a bus name, or a track and one of its pads, like `Drums · Kick`. A duck that listens to one pad of a kit also lists `trigger_pad`, the pad's pitch, and `trigger_pad_note`, like `C2`. To make a duck listen to the kick pad only, set `trigger_pad` on it with `edit_song`, for example `{"op": "add", "path": "/ducks/0/trigger_pad", "value": 36}`. Remove `trigger_pad` to listen to the whole track again.
+
 ```json
 {"id": 3, "path": "/tracks/2", "name": "Drums", "sound": "kit of 3 pads",
  "pads": [{"pitch": 36, "note": "C2", "name": "Kick", "sound": "kick(0.72)"},

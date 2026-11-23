@@ -434,6 +434,9 @@ export interface Send {
 export interface Duck {
   /** Bus/track NAME whose signal drives the ducking. */
   trigger: string;
+  /** The pitch of the one kit pad of `trigger` the duck listens to, like 36
+   *  for the pad on C2. Absent: the duck listens to all of `trigger`. */
+  trigger_pad?: number;
   /** Bus/track NAME whose level is reduced when `trigger` is loud. */
   target: string;
   /** Gain reduction in dB (e.g. -4db → -4.0). */

@@ -23,6 +23,25 @@ pub struct Pad {
     /// The pad's pan, when it is not centred.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pan: Option<f64>,
+    /// The whole entry after the pitch, as written, like
+    /// `pad("Kick", kick(0.72))`.
+    #[serde(skip)]
+    pub entry: String,
+}
+
+impl Pad {
+    /// The words for the pad: its name, or its pitch when it has none.
+    pub fn label(&self) -> String {
+        self.name.clone().filter(|name| !name.trim().is_empty()).unwrap_or_else(|| self.note.clone())
+    }
+}
+
+/// A kit with only the pad on `pitch` of the kit `expression`, as song text.
+/// Its level and pan stay, the stages after the kit go. `None` when the
+/// expression is not a kit or has no pad on `pitch`.
+pub fn only_pad(expression: &str, pitch: u8) -> Option<String> {
+    let pad = pads(expression)?.into_iter().find(|pad| pad.pitch == pitch)?;
+    Some(format!("kit {{\n  {}: {},\n}}", pad.note, pad.entry))
 }
 
 /// Whether a sound's expression is a kit of sounds.
@@ -68,6 +87,7 @@ pub fn pads(expression: &str) -> Option<Vec<Pad>> {
                 sound: slice(value.span),
                 level_db: None,
                 pan: None,
+                entry: slice(value.span),
             };
             if let Expr::Call { callee, args } = &value.node {
                 if matches!(&callee.node, Expr::Ident(name) if name == "pad") {
@@ -130,6 +150,18 @@ mod tests {
         assert_eq!(pads[0].sound, "kick(0.72)");
         assert_eq!((pads[1].level_db, pads[1].pan), (Some(-3.0), Some(-0.2)));
         assert_eq!((pads[2].pitch, pads[2].name.as_deref(), pads[2].sound.as_str()), (42, None, "hat(0.035)"));
+    }
+
+    #[test]
+    fn only_pad_keeps_one_pad_with_its_level_and_drops_the_stages_after_the_kit() {
+        let kit = r#"kit {
+  C2: pad("Kick", kick(0.72), level: -2db),
+  D2: snare(0.58),
+} -> reverb(0.3)"#;
+        assert_eq!(only_pad(kit, 36).as_deref(), Some("kit {\n  C2: pad(\"Kick\", kick(0.72), level: -2db),\n}"));
+        assert_eq!(only_pad(kit, 38).as_deref(), Some("kit {\n  D2: snare(0.58),\n}"));
+        assert_eq!(only_pad(kit, 40), None);
+        assert_eq!(only_pad("saw(@pitch)", 36), None);
     }
 
     #[test]
