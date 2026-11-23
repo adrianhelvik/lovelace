@@ -1144,6 +1144,23 @@ mod round_trip {
         assert!(song.to_song_text().unwrap().contains("song daw_session \"Copper Sunrise\" {"));
     }
 
+    #[test]
+    fn the_master_effects_read_back_as_the_master_rack() {
+        let mut song = small_song();
+        song.master_effects = vec![fx("lpf", &[5000.0, 0.1]), fx("drive", &[0.2, 1.0]), fx("limit", &[-1.0, 0.1])];
+        song.master_effects[1].enabled = false;
+        song.master_volume = 0.8;
+        assert_keeps(&song, |s| format!("{:?} {}", s.master_effects.iter().map(|e| (e.kind.clone(), e.enabled)).collect::<Vec<_>>(), s.master_volume));
+    }
+
+    #[test]
+    fn the_demo_songs_master_effects_read_back_as_the_master_rack() {
+        let song = default_session();
+        let back = read(&song.to_song_text().unwrap());
+        let kinds = |s: &Session| s.master_effects.iter().map(|e| e.kind.clone()).collect::<Vec<_>>();
+        assert_eq!(kinds(&back), kinds(&song));
+    }
+
     const HAND_WRITTEN: &str = r#"const BPM = 120
 synth bass_synth = saw(@pitch)
 synth pad_synth = sine(@pitch)

@@ -269,6 +269,9 @@ struct Importer<'a> {
     /// The argument of a `fader(…)` ending the master chain. It becomes the
     /// master volume, and the stage is cut from the preserved master block.
     master_fader: Option<Expr>,
+    /// The master rack, when the `master` block is `mix -> effect -> …` and
+    /// the rack can hold every effect.
+    master_effects: Option<Vec<EffectSpec>>,
     /// Track identifier → the name string written after it
     /// (`track lead_vocal "Lead Vocal"`). While importing, a track is known by
     /// its identifier. It gets its name at the end.
@@ -298,6 +301,7 @@ impl<'a> Importer<'a> {
             beats_per_bar: 4.0,
             bpm: 120.0,
             master_fader: None,
+            master_effects: None,
             track_labels: HashMap::new(),
         }
     }
@@ -404,10 +408,17 @@ impl<'a> Importer<'a> {
                     // A master fader is modelled as the master volume; the
                     // emitter writes it back as the chain's last stage.
                     if let Item::Master(decl) = &item.node {
-                        if let Some((cut, arg)) = master_fader_stage(decl) {
+                        let fader = master_fader_stage(decl);
+                        if let Some((cut, arg)) = fader {
                             let (from, to) = (cut.0 - span.start.offset, cut.1 - span.start.offset);
                             source.replace_range(from..to, "");
                             self.master_fader = Some(arg.clone());
+                        }
+                        // A master that mixes everything through a chain of
+                        // effects the rack can hold becomes the master rack.
+                        if let Some(rack) = self.master_rack(decl, fader.map(|(cut, _)| cut.0)) {
+                            self.master_effects = Some(rack);
+                            continue;
                         }
                     }
                     self.preserved.regions.push(PreservedRegion { kind, source, label });
@@ -415,6 +426,32 @@ impl<'a> Importer<'a> {
                 }
             }
         }
+    }
+
+    /// The effects of `master { mix -> effect -> … }` as the master rack.
+    /// `fader_from` is where a master fader stage starts, which is not part
+    /// of the rack. `None` when the master mixes buses by name, or a stage is
+    /// not an effect the rack can hold.
+    fn master_rack(&self, decl: &lovelace::ast::MasterDecl, fader_from: Option<usize>) -> Option<Vec<EffectSpec>> {
+        if ident_name(&decl.mix.node) != Some("mix") {
+            return None;
+        }
+        let mut stages = Vec::new();
+        if let Some(effects) = &decl.effects {
+            flatten_arrow(effects, &mut stages);
+        }
+        let mut rack = Vec::new();
+        for stage in stages.into_iter().filter(|s| fader_from.is_none_or(|at| s.span.start.offset < at)) {
+            let (call, enabled) = match &stage.node {
+                Expr::Call { callee, args } if ident_name(&callee.node) == Some("off") && args.len() == 1 => (&args[0].value.node, false),
+                other => (other, true),
+            };
+            let Expr::Call { callee, args } = call else { return None };
+            let mut spec = self.effect_spec_from_call(ident_name(&callee.node)?, args, true)?;
+            spec.enabled = enabled;
+            rack.push(spec);
+        }
+        Some(rack)
     }
 
     /// Keeps every top-level declaration that verbatim emitted text still refers
@@ -1119,7 +1156,7 @@ impl<'a> Importer<'a> {
             author: None,
             notes: None,
             metronome_volume: 0.5,
-            master_effects: vec![],
+            master_effects: self.master_effects.take().unwrap_or_default(),
             loop_region: None,
             master_automation_view: None,
             master_fx_bypass: false,
@@ -2955,6 +2992,17 @@ fn read_markers(program: &Program) -> Vec<crate::session::Marker> {
         .enumerate()
         .map(|(i, (bar, name, color))| crate::session::Marker { id: i as u32 + 1, bar, name, color })
         .collect()
+}
+
+/// The stages of a `->` chain, in order.
+fn flatten_arrow<'e>(expr: &'e Spanned<Expr>, out: &mut Vec<&'e Spanned<Expr>>) {
+    match &expr.node {
+        Expr::Binary { op: lovelace::ast::BinaryOp::Arrow, left, right } => {
+            flatten_arrow(left, out);
+            flatten_arrow(right, out);
+        }
+        _ => out.push(expr),
+    }
 }
 
 /// The icon a track that plays a drum kit gets when the text gives none.

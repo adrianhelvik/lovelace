@@ -3388,7 +3388,7 @@ impl Session {
             self.emit_model_buses_without_region(&mut buf, beats_per_bar, ids);
             self.emit_model_sends_ducks_without_region(&mut buf, beats_per_bar, ids);
         }
-        self.emit_master_tail(&mut buf, beats_per_bar);
+        self.emit_master_tail(&mut buf, beats_per_bar, ids);
 
         buf.push_str(&format!("play({})\n", song_name));
 
@@ -3402,7 +3402,7 @@ impl Session {
     ///   2. Tier 3.1 model master mix-matrix (`master_mix` populated, UI-authored)
     ///      → synthesize `master { mix [bus: gaindb, …] -> fx }`.
     ///   3. The DAW's implicit master FX rack → `master { mix -> fx -> … }`.
-    fn emit_master_tail(&self, buf: &mut String, beats_per_bar: f64) {
+    fn emit_master_tail(&self, buf: &mut String, beats_per_bar: f64, ids: &Idents) {
         let has_preserved_master = self
             .preserved
             .regions
@@ -3417,16 +3417,18 @@ impl Session {
             }
             return;
         }
-        let active_master_fx: Vec<&EffectSpec> = if self.master_fx_bypass {
-            Vec::new()
-        } else {
-            self.master_effects.iter().filter(|fx| fx.enabled).collect()
-        };
-        let stages: Vec<String> = active_master_fx
+        // The text for people writes an effect that does not play as
+        // `off(…)`. The playback text leaves it out.
+        let effects: Vec<String> = self
+            .master_effects
             .iter()
-            .map(|fx| fx.to_call(beats_per_bar))
-            .chain(self.master_fader_stage(beats_per_bar))
+            .filter_map(|fx| match fx.enabled && !self.master_fx_bypass {
+                true => Some(fx.to_call(beats_per_bar)),
+                false if ids.for_people() => Some(format!("off({})", fx.to_call(beats_per_bar))),
+                false => None,
+            })
             .collect();
+        let stages: Vec<String> = effects.into_iter().chain(self.master_fader_stage(beats_per_bar)).collect();
         if !stages.is_empty() {
             buf.push_str(&format!("master {{ mix -> {} }}\n\n", stages.join(" -> ")));
         }
@@ -3892,7 +3894,7 @@ impl Session {
             self.emit_model_buses_without_region(&mut buf, beats_per_bar, ids);
             self.emit_model_sends_ducks_without_region(&mut buf, beats_per_bar, ids);
         }
-        self.emit_master_tail(&mut buf, beats_per_bar);
+        self.emit_master_tail(&mut buf, beats_per_bar, ids);
 
         buf.push_str(&format!("play({})\n", song_name));
         Ok(buf)
