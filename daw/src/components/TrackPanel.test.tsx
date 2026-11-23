@@ -443,3 +443,28 @@ describe("the Track panel of a bus and of the master", () => {
     expect(within(screen.getByRole("region", { name: "Output" })).getByText("The output")).toBeTruthy();
   });
 });
+
+describe("the Output part's volume and pan", () => {
+  const fadeIn = { volume: [{ beat: 0, value: 0.55 }, { beat: 16, value: 0.82 }] };
+
+  it("says a curve sets the volume, and opens that curve in one click", () => {
+    const onOpenTrackCurve = vi.fn();
+    mount(song({ automation: fadeIn }), undefined, { onOpenTrackCurve });
+    const output = screen.getByRole("region", { name: "Output" });
+    expect((within(output).getByRole("slider", { name: "Volume" }) as HTMLInputElement).disabled).toBe(true);
+    expect(output.textContent).toContain("curve");
+    fireEvent.click(within(output).getByRole("button", { name: "Show Lead volume curve" }));
+    expect(onOpenTrackCurve).toHaveBeenCalledWith(1, "volume");
+  });
+
+  it("offers to automate the pan from its button and its right-click menu", () => {
+    const onOpenTrackCurve = vi.fn();
+    mount(song(), undefined, { onOpenTrackCurve });
+    const output = screen.getByRole("region", { name: "Output" });
+    fireEvent.contextMenu(within(output).getByRole("slider", { name: "Pan" }));
+    expect(menuLabels()).toEqual(["Reset to centre", "Type a value…", "Automate pan"]);
+    chooseMenu("Automate pan");
+    expect(onOpenTrackCurve).toHaveBeenCalledWith(1, "pan");
+    expect(within(output).getByRole("button", { name: "Automate Lead pan" })).toBeTruthy();
+  });
+});

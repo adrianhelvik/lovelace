@@ -4,7 +4,7 @@ import { cleanup, fireEvent, render } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Session } from "../types";
-import { closeContextMenu, contextMenu } from "../contextMenu";
+import { closeContextMenu, contextMenu, findMenuItem } from "../contextMenu";
 import Arrangement from "./Arrangement";
 
 type ArrangementProps = Parameters<typeof Arrangement>[0];
@@ -301,8 +301,8 @@ describe("Arrangement semantic timeline zoom", () => {
 
 describe("Arrangement track removal", () => {
   function chooseMenuItem(label: string) {
-    const item = contextMenu()?.items.find((entry) => entry.type === "item" && entry.label === label);
-    if (item?.type !== "item") throw new Error(`No menu item "${label}"`);
+    const item = findMenuItem(contextMenu()?.items ?? [], label);
+    if (!item) throw new Error(`No menu item "${label}"`);
     closeContextMenu();
     item.onSelect();
   }
@@ -448,5 +448,42 @@ describe("Arrangement clip erasing", () => {
     expect(view.calls.erase).toHaveBeenCalledExactlyOnceWith(new Set([9]));
     expect(view.session().tracks[0].clips).toEqual([]);
     expect(lane.querySelector("[data-clip-id]")).toBeNull();
+  });
+});
+
+describe("Arrangement track groups", () => {
+  const grouped = (): Session => ({ bpm: 120, time_signature: [4, 4], tracks: [
+    { id: 10, name: "Drums", is_group: true, instrument: "", clips: [] },
+    { id: 1, name: "Kick", group_id: 10, instrument: "sine(@pitch)", clips: [] },
+    { id: 4, name: "Pad", instrument: "saw(@pitch)", clips: [] },
+  ] });
+
+  /** A drag that carries the track `trackId`, as the browser hands it to handlers. */
+  function trackDrag(trackId: number) {
+    const data = new Map([["application/x-lovelace-track", String(trackId)]]);
+    return { types: [...data.keys()], getData: (type: string) => data.get(type) ?? "", setData: () => {}, dropEffect: "none", effectAllowed: "all" };
+  }
+
+  it("drops a dragged track into a group on the lower half of a member's row", async () => {
+    const onDropTracks = vi.fn();
+    const view = renderArrangement(64, grouped(), undefined, { onDropTracks });
+    const kickRow = view.container.querySelector<HTMLElement>('[data-track-row="1"]')!;
+    kickRow.getBoundingClientRect = () => DOMRect.fromRect({ x: 0, y: 100, width: 800, height: 80 });
+    const dataTransfer = trackDrag(4);
+    await fireEvent.dragOver(kickRow, { dataTransfer, clientY: 170 });
+    expect(view.container.querySelector('[data-track-drop-line="bottom"]')?.getAttribute("data-track-drop-joins-group")).toBe("true");
+    await fireEvent.drop(kickRow, { dataTransfer, clientY: 170 });
+    expect(onDropTracks).toHaveBeenCalledWith(4, { overId: 1, half: "lower" });
+    expect(view.container.querySelector("[data-track-drop-line]")).toBeNull();
+  });
+
+  it("drops a dragged track below every row, outside any group", async () => {
+    const onDropTracks = vi.fn();
+    const view = renderArrangement(64, grouped(), undefined, { onDropTracks });
+    const below = view.getByRole("button", { name: "Add track" }).parentElement!;
+    const dataTransfer = trackDrag(1);
+    await fireEvent.dragOver(below, { dataTransfer });
+    await fireEvent.drop(below, { dataTransfer });
+    expect(onDropTracks).toHaveBeenCalledWith(1, { end: true });
   });
 });

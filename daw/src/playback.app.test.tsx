@@ -273,6 +273,39 @@ describe("choosing a target", () => {
   }, 30000);
 });
 
+describe("the playback target follows the last thing clicked", () => {
+  it("makes a phrase the target when its card is clicked while nothing plays", async () => {
+    await songWithClipAndIdea();
+    await fireEvent.click(screen.getByLabelText("Target song playback"));
+    expect(playTarget()).toBe("Playback target: Song 1");
+    await fireEvent.click(await ideaCard());
+    await waitFor(() => expect(playTarget()).toBe("Playback target: voice"));
+  }, 30000);
+
+  it("keeps the song as the target while it plays, when a phrase card is clicked", async () => {
+    await songWithClipAndIdea();
+    await playSong();
+    await fireEvent.click(await ideaCard());
+    await drain();
+    expect(playTarget()).toBe("Playback target: Song 1");
+    expect(playButton().getAttribute("aria-label")).toBe("Stop");
+  }, 30000);
+});
+
+describe("undo while the song plays", () => {
+  it("keeps the song playing through an undo and a redo", async () => {
+    await songWithClipAndIdea();
+    await playSong();
+    const stopsBefore = calls("transport_stop").length;
+    await fireEvent.keyDown(window, { key: "z", metaKey: true });
+    await drain();
+    await fireEvent.keyDown(window, { key: "z", metaKey: true, shiftKey: true });
+    await drain();
+    expect(calls("transport_stop").length).toBe(stopsBefore);
+    expect(playButton().getAttribute("aria-label")).toBe("Stop");
+  }, 30000);
+});
+
 describe("Space on a focused idea card", () => {
   it("plays the idea once, and a second Space stops it", async () => {
     await songWithClipAndIdea();
@@ -339,8 +372,20 @@ describe("messages from the audio engine", () => {
     tauri.emit("transport://error", "render: unknown function `wobble`");
     const banner = await screen.findByRole("alert");
     expect(banner.textContent).not.toContain("render:");
-    expect(banner.textContent).toBe("One sound in this song could not be built, so its track is silent. Undo the last sound change, or open the sound to fix it.");
+    expect(banner.querySelector("[data-message]")!.textContent).toBe("One sound in this song could not be built, so its track is silent. Undo the last sound change, or open the sound to fix it.");
     expect(banner.title).toBe("render: unknown function `wobble`");
+  }, 30000);
+
+  it("lays the message over the screen without moving it, and closes it until the next problem", async () => {
+    await startApp();
+    tauri.emit("transport://error", "stream: device lost");
+    const banner = await screen.findByRole("alert");
+    expect(banner.parentElement!.className).toContain("h-0");
+    expect(banner.className).toContain("absolute");
+    await fireEvent.click(screen.getByRole("button", { name: "Close the message" }));
+    expect(screen.queryByRole("alert")).toBeNull();
+    tauri.emit("transport://error", "stream: device lost again");
+    expect(await screen.findByRole("alert")).toBeTruthy();
   }, 30000);
 
   it("shows a sentence when a phrase's preview cannot be prepared", async () => {

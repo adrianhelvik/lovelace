@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { closeContextMenu, contextMenu } from "../contextMenu";
 import TrackMixPad from "./TrackMixPad";
 
-afterEach(cleanup);
+afterEach(() => { closeContextMenu(); cleanup(); });
 
 function pointer(type: "pointerdown" | "pointermove" | "pointerup", x: number, y: number, pointerId = 4, shiftKey = false) {
   const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, shiftKey });
@@ -117,5 +118,26 @@ describe("TrackMixPad right-click and readouts", () => {
     setup(false, false, { automationView: "volume" });
     expect(screen.getByRole("button", { name: /volume automation for Lead/ }).getAttribute("aria-pressed")).toBe("true");
     expect(screen.getByRole("button", { name: /pan automation for Lead/ }).getAttribute("aria-pressed")).toBe("false");
+  });
+});
+
+describe("TrackMixPad curves", () => {
+  it("says a curve sets the volume, with the curve's range", () => {
+    render(() => <TrackMixPad trackName="Pad" volume={0.82} pan={0} volumeAutomated panAutomated={false}
+      volumeCurveText="−5.2 to −1.7 dB" onAutomate={vi.fn()} onChangeVolume={vi.fn()} onChangePan={vi.fn()} />);
+    const readout = screen.getByRole("button", { name: "Draw volume automation for Pad" });
+    expect(readout.textContent).toBe("curve");
+    expect(readout.title).toContain("−5.2 to −1.7 dB");
+  });
+
+  it("offers reset, a typed value and the curve for volume and pan on right-click", () => {
+    const { onAutomate, onChangeVolume } = setup();
+    fireEvent.contextMenu(screen.getByRole("group", { name: "Mix position for Lead" }));
+    const labels = (contextMenu()?.items ?? []).flatMap((item) => (item.type === "item" ? [item.label] : []));
+    expect(labels).toEqual(["Reset volume to 0 dB", "Type a volume…", "Automate volume", "Reset pan to centre", "Type a pan…", "Automate pan"]);
+    expect(onChangeVolume).not.toHaveBeenCalled();
+    const automate = contextMenu()!.items.find((item) => item.type === "item" && item.label === "Automate pan");
+    if (automate?.type === "item") automate.onSelect();
+    expect(onAutomate).toHaveBeenCalledWith("pan");
   });
 });

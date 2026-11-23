@@ -2,6 +2,10 @@ import { Show, createSignal, onCleanup, type JSX } from "solid-js";
 import { closeOnEscape } from "../escapeDismiss";
 import UiIcon from "./UiIcon";
 import { formatGainDb, formatPan } from "../units";
+import { openContextMenu } from "../contextMenu";
+import { mixControlMenu } from "../mixControlMenu";
+import CurveButton from "./CurveButton";
+import PanSlider from "./PanSlider";
 
 interface Props {
   compact?: boolean;
@@ -18,6 +22,10 @@ interface Props {
   /** Open the master's effects in the Track panel. Without it the button is
    *  left out. */
   onOpenEffects?: () => void;
+  /** Show the master volume curve, or start one. */
+  onAutomateVolume?: () => void;
+  /** Show the master pan curve, or start one. */
+  onAutomatePan?: () => void;
 }
 
 
@@ -36,8 +44,8 @@ export default function MasterOutputPopover(props: Props): JSX.Element {
   window.addEventListener("pointerdown", dismissOnOutsideClick, true);
   onCleanup(() => window.removeEventListener("pointerdown", dismissOnOutsideClick, true));
 
-  const volumeLabel = () => props.volumeAutomated ? "auto" : formatGainDb(props.volume);
-  const balanceLabel = () => props.panAutomated ? "auto" : formatPan(props.pan);
+  const volumeLabel = () => props.volumeAutomated ? "curve" : formatGainDb(props.volume);
+  const balanceLabel = () => props.panAutomated ? "curve" : formatPan(props.pan);
 
   return (
     <div class="relative" ref={popoverRef}>
@@ -74,9 +82,12 @@ export default function MasterOutputPopover(props: Props): JSX.Element {
             </button>
           </div>
 
-          <label
+          <div
             class="mt-3 flex items-center gap-2 font-mono text-(--color-text-dim)"
-            classList={{ "opacity-40": props.muted || props.volumeAutomated }}
+            onContextMenu={(event) => openContextMenu(event, mixControlMenu({
+              kind: "volume", owner: "Master", value: props.volume, max: 1.5, automated: props.volumeAutomated,
+              onChange: props.onChangeVolume, onAutomate: props.onAutomateVolume,
+            }))}
           >
             <span class="w-12">Volume</span>
             <input
@@ -86,31 +97,30 @@ export default function MasterOutputPopover(props: Props): JSX.Element {
               max="1.5"
               step="0.01"
               value={props.volume}
+              disabled={props.volumeAutomated}
               onInput={(event) => props.onChangeVolume(Number(event.currentTarget.value))}
               onDblClick={() => props.onChangeVolume(1)}
               class="min-w-0 flex-1 accent-(--color-accent)"
+              classList={{ "opacity-40": props.muted || props.volumeAutomated }}
             />
-            <span class="w-16 text-right tabular">{volumeLabel()}</span>
-          </label>
+            <span class="w-14 text-right tabular" classList={{ "text-(--color-accent-bright)": props.volumeAutomated }}>{volumeLabel()}</span>
+            <Show when={props.onAutomateVolume}>
+              <CurveButton subject="master volume" automated={props.volumeAutomated} onClick={() => { setOpen(false); props.onAutomateVolume!(); }} />
+            </Show>
+          </div>
 
-          <label
-            class="mt-3 flex items-center gap-2 font-mono text-(--color-text-dim)"
-            classList={{ "opacity-40": props.muted || props.panAutomated }}
-          >
+          <div class="mt-3 flex items-center gap-2 font-mono text-(--color-text-dim)">
             <span class="w-12">Pan</span>
-            <input
-              aria-label="master pan"
-              type="range"
-              min="-1"
-              max="1"
-              step="0.01"
-              value={props.pan}
-              onInput={(event) => props.onChangePan(Number(event.currentTarget.value))}
-              onDblClick={() => props.onChangePan(0)}
-              class="min-w-0 flex-1 accent-(--color-accent)"
-            />
-            <span class="w-16 text-right tabular">{balanceLabel()}</span>
-          </label>
+            <div class="min-w-0 flex-1" classList={{ "opacity-40": props.muted }}>
+              <PanSlider value={props.pan} label="master pan" owner="Master" automated={props.panAutomated}
+                onAutomate={props.onAutomatePan ? () => { setOpen(false); props.onAutomatePan!(); } : undefined}
+                onChange={props.onChangePan} />
+            </div>
+            <span class="w-14 text-right tabular" classList={{ "text-(--color-accent-bright)": props.panAutomated }}>{balanceLabel()}</span>
+            <Show when={props.onAutomatePan}>
+              <CurveButton subject="master pan" automated={props.panAutomated} onClick={() => { setOpen(false); props.onAutomatePan!(); }} />
+            </Show>
+          </div>
 
           <Show when={props.onOpenEffects}>
             <div class="mt-3 border-t border-(--color-border) pt-2">

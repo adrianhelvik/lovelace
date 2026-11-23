@@ -3,7 +3,8 @@ import type { MenuItem } from "../contextMenu";
 import type { UserEffectChain } from "../effects";
 import type { Bus, Duck, EffectSpec, Track } from "../types";
 import InlineEdit from "./InlineEdit";
-import { menuButtons, menuItem, menuSeparator, menuSwatches, openContextMenu } from "../contextMenu";
+import { TRACK_MIME, groupsToMoveTo } from "../trackGroups";
+import { menuButtons, menuItem, menuSeparator, menuSubmenu, menuSwatches, openContextMenu } from "../contextMenu";
 import {
   parseSampleWarp,
   parseSampleEdit,
@@ -34,6 +35,7 @@ import { buildFxChipMenu } from "../fxChipMenu";
 import { MeterBarV } from "./Meter";
 import UiIcon from "./UiIcon";
 import TrackMixPad from "./TrackMixPad";
+import { curveRangeText } from "../mixControlMenu";
 import BusRouteChip from "./BusRouteChip";
 import TrackDuckChip from "./TrackDuckChip";
 import { busesFedBy } from "../busRouting";
@@ -127,6 +129,8 @@ interface Props {
   onGroup: () => void;
   /** Pull this track (or the whole selection) out of its group, if any. */
   onRemoveFromGroup: () => void;
+  /** Move this track (or the selection it is part of) into a group. */
+  onMoveToGroup?: (groupId: number) => void;
   /** Visual indent depth (1 when this track is a member of a group). */
   depth: number;
   /** When true, the track won't be heard (muted / folder-muted / not-soloed) —
@@ -354,117 +358,24 @@ export default function TrackHeader(props: Props): JSX.Element {
     const clipCount = props.track.clips.length;
     const addClipBlocked = clipAddBlockedReason(props.track);
     openContextMenu(e, [
-      menuItem("Edit sound…", () => props.onOpenLibrary()),
-      !multi && menuItem(
-        isSampleInstrument() ? "Replace sample…" : "Load sample…",
-        () => props.onLoadSample(),
-        { hint: isSampleInstrument() ? (sampleFilename() ?? "WAV, MP3") : "WAV, MP3" },
+      !multi && menuItem("Rename…", async () => {
+        const next = await enterText({ title: `Rename ${props.track.name}`, label: "Track name", value: props.track.name, submitLabel: "Rename", validate: (value) => value.trim() ? null : "Enter a name" });
+        if (next == null || !next.trim()) return;
+        props.onRename(next.trim());
+      }),
+      multi
+        ? menuItem(`Duplicate ${n} tracks`, () => props.onBulkDuplicate())
+        : menuItem("Duplicate track", () => props.onDuplicate()),
+      menuItem(multi ? `Group ${n} tracks` : "Group track", () => props.onGroup()),
+      props.onMoveToGroup && menuSubmenu(
+        "Move to group",
+        groupsToMoveTo(props.tracks ?? [], props.track).map((group) => menuItem(group.name, () => props.onMoveToGroup!(group.id))),
       ),
-      !multi && menuItem(
-        "Add audio clip…",
-        () => props.onAddAudioClip(),
-        addClipBlocked ? { disabled: true, hint: addClipBlocked } : { hint: "WAV, MP3 → timeline" },
-      ),
-      !multi && menuItem(
-        props.recordArmed ? "Disarm recording" : "Arm for recording",
-        () => props.onToggleRecordArm(),
-        { hint: props.recordArmed ? "● armed" : "mic → clip" },
-      ),
-      // Warp controls — only for a single sample track. `pitch` transposes the
-      // clip without changing its length; `stretch` fits it to tempo without
-      // changing pitch (WSOLA in the runtime). Both rewrite the instrument
-      // expression via the shared warp helper, which round-trips cleanly.
-      !multi && isSampleInstrument() && menuButtons(
-        "Transpose",
-        [
-          { label: "−12", title: "octave down", onSelect: () => props.onChangeInstrument(nudgeSampleTranspose(props.track.instrument, -12)) },
-          { label: "−7", title: "down a fifth", onSelect: () => props.onChangeInstrument(nudgeSampleTranspose(props.track.instrument, -7)) },
-          { label: "−5", title: "down a fourth", onSelect: () => props.onChangeInstrument(nudgeSampleTranspose(props.track.instrument, -5)) },
-          { label: "−2", title: "down a tone", onSelect: () => props.onChangeInstrument(nudgeSampleTranspose(props.track.instrument, -2)) },
-          { label: "−1", title: "down a semitone", onSelect: () => props.onChangeInstrument(nudgeSampleTranspose(props.track.instrument, -1)) },
-          { label: "0", title: "reset to recorded pitch", onSelect: () => props.onChangeInstrument(resetSampleTranspose(props.track.instrument)) },
-          { label: "+1", title: "up a semitone", onSelect: () => props.onChangeInstrument(nudgeSampleTranspose(props.track.instrument, 1)) },
-          { label: "+2", title: "up a tone", onSelect: () => props.onChangeInstrument(nudgeSampleTranspose(props.track.instrument, 2)) },
-          { label: "+5", title: "up a fourth", onSelect: () => props.onChangeInstrument(nudgeSampleTranspose(props.track.instrument, 5)) },
-          { label: "+7", title: "up a fifth", onSelect: () => props.onChangeInstrument(nudgeSampleTranspose(props.track.instrument, 7)) },
-          { label: "+12", title: "octave up", onSelect: () => props.onChangeInstrument(nudgeSampleTranspose(props.track.instrument, 12)) },
-        ],
-        { hint: (() => { const s = sampleWarp()?.semitones ?? 0; return s === 0 ? "recorded pitch" : `${s > 0 ? "+" : ""}${s} st`; })() },
-      ),
-      !multi && isSampleInstrument() && menuButtons(
-        "Stretch",
-        [
-          { label: "0.5×", title: "half length (faster), pitch held", onSelect: () => props.onChangeInstrument(setSampleStretch(props.track.instrument, 0.5)) },
-          { label: "0.75×", title: "shorter, pitch held", onSelect: () => props.onChangeInstrument(setSampleStretch(props.track.instrument, 0.75)) },
-          { label: "1×", title: "original length", onSelect: () => props.onChangeInstrument(setSampleStretch(props.track.instrument, 1)) },
-          { label: "1.5×", title: "longer, pitch held", onSelect: () => props.onChangeInstrument(setSampleStretch(props.track.instrument, 1.5)) },
-          { label: "2×", title: "double length (slower), pitch held", onSelect: () => props.onChangeInstrument(setSampleStretch(props.track.instrument, 2)) },
-        ],
-        { hint: (() => { const f = sampleWarp()?.factor ?? 1; return f === 1 ? "original length" : `${f}×`; })() },
-      ),
-      // Clip-editing toolkit (audio::edit in the runtime): level, edge fades,
-      // normalize, reverse. The "raw take → usable clip" steps a producer runs
-      // on a vocal bounced out of GarageBand. All rewrite the instrument
-      // expression via the shared, round-tripping edit helpers.
-      !multi && isSampleInstrument() && menuButtons(
-        "Gain",
-        [
-          { label: "−6", title: "−6 dB", onSelect: () => props.onChangeInstrument(nudgeSampleGain(props.track.instrument, -6)) },
-          { label: "−3", title: "−3 dB", onSelect: () => props.onChangeInstrument(nudgeSampleGain(props.track.instrument, -3)) },
-          { label: "0", title: "reset to recorded level", onSelect: () => props.onChangeInstrument(resetSampleGain(props.track.instrument)) },
-          { label: "+3", title: "+3 dB", onSelect: () => props.onChangeInstrument(nudgeSampleGain(props.track.instrument, 3)) },
-          { label: "+6", title: "+6 dB", onSelect: () => props.onChangeInstrument(nudgeSampleGain(props.track.instrument, 6)) },
-        ],
-        { hint: (() => { const g = sampleEdit()?.gainDb ?? 0; return g === 0 ? "recorded level" : formatDb(g); })() },
-      ),
-      !multi && isSampleInstrument() && menuButtons(
-        "Fade",
-        [
-          { label: "off", title: "no edge fades", onSelect: () => props.onChangeInstrument(setSampleFade(props.track.instrument, 0, 0)) },
-          { label: "5 ms", title: "5 ms in and out, removes clicks", onSelect: () => props.onChangeInstrument(setSampleFade(props.track.instrument, 0.005, 0.005)) },
-          { label: "20 ms", title: "20 ms in and out", onSelect: () => props.onChangeInstrument(setSampleFade(props.track.instrument, 0.02, 0.02)) },
-          { label: "50 ms", title: "50 ms in and out", onSelect: () => props.onChangeInstrument(setSampleFade(props.track.instrument, 0.05, 0.05)) },
-          { label: "100 ms", title: "100 ms in and out", onSelect: () => props.onChangeInstrument(setSampleFade(props.track.instrument, 0.1, 0.1)) },
-        ],
-        { hint: (() => { const e = sampleEdit(); const f = Math.max(e?.fadeIn ?? 0, e?.fadeOut ?? 0); return f === 0 ? "no fade" : `${Math.round(f * 1000)} ms`; })() },
-      ),
-      !multi && isSampleInstrument() && menuItem(
-        sampleEdit()?.normalize ? "Normalize ✓" : "Normalize",
-        () => props.onChangeInstrument(toggleSampleNormalize(props.track.instrument)),
-        { hint: sampleEdit()?.normalize ? "peak → 0 dBFS" : "off" },
-      ),
-      !multi && isSampleInstrument() && menuItem(
-        sampleEdit()?.reverse ? "Reverse ✓" : "Reverse",
-        () => props.onChangeInstrument(toggleSampleReverse(props.track.instrument)),
-        { hint: sampleEdit()?.reverse ? "backwards" : "off" },
-      ),
-      !multi && menuItem("Save sound as preset…", () => props.onSaveAsPreset()),
-      !multi && clipCount > 0 && menuItem(
-        clipCount === 1 ? "Select 1 clip on this track" : `Select ${clipCount} clips on this track`,
-        () => props.onSelectAllClipsOnTrack(),
-      ),
-      !multi && props.mutedClipCount > 0 && menuItem(
-        props.mutedClipCount === 1
-          ? "Unmute 1 muted clip"
-          : `Unmute ${props.mutedClipCount} muted clips`,
-        () => props.onUnmuteAllClipsOnTrack(),
-      ),
-      !multi && clipCount > 0 && menuItem(
-        clipCount === 1 ? "Clear 1 clip" : `Clear ${clipCount} clips`,
-        () => props.onClearAllClipsOnTrack(),
-        { danger: true },
-      ),
-      menuItem(
-        fxCount() > 0 ? `Effects (${fxCount()})…` : "Effects…",
-        () => props.onOpenEffectRack(),
-      ),
-      ownFxCount() > 0 && menuItem(
-        multi
-          ? (props.track.fx_bypass ? `Play all effects again (${n})` : `Bypass all effects (${n})`)
-          : (props.track.fx_bypass ? "Play all effects again" : "Bypass all effects"),
-        () => props.onToggleFxBypass(),
-      ),
-      !multi && ownFxCount() > 0 && menuItem("Save effects as chain…", () => props.onSaveChainAsPreset()),
+      ...(props.track.group_id != null
+        ? [menuItem(multi ? `Remove ${n} tracks from group` : "Remove from group", () => props.onRemoveFromGroup())]
+        : []),
+      menuItem("Move up", () => props.onMoveUp(), { disabled: props.index === 0 || multi }),
+      menuItem("Move down", () => props.onMoveDown(), { disabled: props.isLast || multi }),
       menuSeparator,
       menuItem(
         multi ? (props.track.muted ? `Unmute ${n} tracks` : `Mute ${n} tracks`)
@@ -476,213 +387,321 @@ export default function TrackHeader(props: Props): JSX.Element {
               : (props.track.solo ? "Unsolo" : "Solo"),
         () => props.onToggleSolo(),
       ),
-      !multi && props.onAddDuck && duckWhenPlaysItem(props.track, props.tracks ?? [], props.ducks ?? [],
-        { x: e.clientX, y: e.clientY }, props.onAddDuck),
-      !multi && menuItem(
-        "Isolate (mute others)",
-        () => props.onIsolate(),
-        { hint: "second click un-mutes all" },
-      ),
-      menuItem(
-        multi ? (collapsed() ? `Expand ${n} tracks` : `Collapse ${n} tracks`)
-              : (collapsed() ? "Expand track" : "Collapse track"),
-        () => props.onToggleCollapse(),
-      ),
-      menuButtons(
-        multi ? `Track transpose (${n})` : "Track transpose",
-        [
-          { label: "−12", title: "octave down", onSelect: () => props.onChangeTranspose(transpose() - 12) },
-          { label: "−1", title: "semitone down", onSelect: () => props.onChangeTranspose(transpose() - 1) },
-          { label: "0", title: "reset", onSelect: () => props.onChangeTranspose(0) },
-          { label: "+1", title: "semitone up", onSelect: () => props.onChangeTranspose(transpose() + 1) },
-          { label: "+12", title: "octave up", onSelect: () => props.onChangeTranspose(transpose() + 12) },
-        ],
-        { hint: `${transpose() > 0 ? "+" : ""}${transpose()} st` },
-      ),
-      menuItem(
-        multi ? (props.track.locked ? `Unlock ${n} tracks` : `Lock ${n} tracks`)
-              : (props.track.locked ? "Unlock track" : "Lock track (no move / resize)"),
-        () => props.onToggleLock(),
-      ),
-      menuItem(
-        multi
-          ? (props.track.drum_view ? `Plain piano roll for ${n} tracks` : `Drum view for ${n} tracks`)
-          : (props.track.drum_view ? "Use plain piano roll" : "Use drum view (GM kit labels)"),
-        () => props.onToggleDrumView(),
-      ),
-      menuItem(
-        multi ? (props.track.solo_defeat ? `Stop solo-defeating ${n} tracks` : `Solo-defeat ${n} tracks`)
-              : (props.track.solo_defeat ? "Stop solo-defeating" : "Solo defeat (always audible)"),
-        () => props.onToggleSoloDefeat(),
-      ),
-      !multi && Math.abs(props.track.pan ?? 0) > 1e-6 && menuItem(
-        "Flip pan (left ↔ right)",
-        () => props.onChangePan(-(props.track.pan ?? 0)),
-        { hint: `${(props.track.pan ?? 0) >= 0 ? "R" : "L"}${Math.round(Math.abs(props.track.pan ?? 0) * 100)} → ${(props.track.pan ?? 0) >= 0 ? "L" : "R"}${Math.round(Math.abs(props.track.pan ?? 0) * 100)}` },
-      ),
       menuSeparator,
       menuSwatches(multi ? `Colour (${n} tracks)` : "Colour", CLIP_COLORS, props.track.color, props.onChangeColor, {
         clearLabel: "Auto colour",
       }),
-      menuItem("🎲 Random colour", () => props.onChangeColor(CLIP_COLORS[Math.floor(Math.random() * CLIP_COLORS.length)]!)),
-      menuItem("Custom colour…", async () => {
-        const next = await enterText({ title: "Custom track colour", label: "Hex colour (empty uses automatic colour)", value: props.track.color ?? "", placeholder: "#2a6fdc", submitLabel: "Set colour", validate: (value) => !value.trim() || /^#[0-9a-fA-F]{3,8}$/.test(value.trim()) ? null : "Use a hex colour such as #2a6fdc" });
-        if (next == null) return;
-        const trimmed = next.trim();
-        if (!trimmed) {
-          props.onChangeColor(undefined);
-          return;
-        }
-        if (!/^#[0-9a-fA-F]{3,8}$/.test(trimmed)) {
-          showToast(`Not a valid hex colour: "${trimmed}". Expected #rrggbb`, "error");
-          return;
-        }
-        props.onChangeColor(trimmed);
-      }),
-      ...(multi
-        ? []
-        : [
-            menuSeparator,
-            menuItem(
-              props.automationView === "volume" ? "Hide volume automation" : "Show volume automation",
-              () => props.onSetAutomationView(props.automationView === "volume" ? undefined : "volume"),
-            ),
-            menuItem(
-              props.automationView === "pan" ? "Hide pan automation" : "Show pan automation",
-              () => props.onSetAutomationView(props.automationView === "pan" ? undefined : "pan"),
-            ),
-            // Re-show / hide any effect-param automation curves already on this
-            // track (creating new ones is done from the effect rack).
-            ...(props.track.effects ?? []).flatMap<MenuItem>((fx, ei) =>
-              Object.keys(fx.param_automation ?? {})
-                .map(Number)
-                .filter((pj) => (fx.param_automation?.[pj]?.length ?? 0) >= 2)
-                .sort((a, b) => a - b)
-                .map((pj) => {
-                  const key = `fx:${ei}:${pj}`;
-                  const def = effectDef(fx.kind);
-                  const name = `${def?.label ?? fx.kind} · ${def?.params[pj]?.name ?? `arg ${pj + 1}`}`;
-                  return menuItem(
-                    props.automationView === key ? `Hide ${name} automation` : `Show ${name} automation`,
-                    () => props.onSetAutomationView(props.automationView === key ? undefined : key),
-                  );
-                }),
-            ),
-          ]),
-      menuSeparator,
-      // Per-track timing offset (groove micro-timing). Prompt for ms; convert
-      // to beats with the current BPM. The label shows the current value.
-      ((): MenuItem => {
-        const beats = props.track.delay_beats ?? 0;
-        const ms = (beats / props.bpm) * 60_000;
-        const label = Math.abs(beats) < 1e-6
-          ? "Set track delay…"
-          : `Set track delay… (${ms >= 0 ? "+" : ""}${ms.toFixed(0)} ms)`;
-        return menuItem(multi ? `${label.replace("…", "")} (${n})…` : label, async () => {
-          const cur = (beats / props.bpm) * 60_000;
-          const next = await enterText({ title: "Set track delay", label: "Milliseconds (negative earlier, positive later, empty resets)", value: cur.toFixed(1), submitLabel: "Set delay", validate: (value) => !value.trim() || Number.isFinite(Number(value)) ? null : "Enter a number of milliseconds" });
+      menuSubmenu("More colours", [
+        menuItem("🎲 Random colour", () => props.onChangeColor(CLIP_COLORS[Math.floor(Math.random() * CLIP_COLORS.length)]!)),
+        menuItem("Custom colour…", async () => {
+          const next = await enterText({ title: "Custom track colour", label: "Hex colour (empty uses automatic colour)", value: props.track.color ?? "", placeholder: "#2a6fdc", submitLabel: "Set colour", validate: (value) => !value.trim() || /^#[0-9a-fA-F]{3,8}$/.test(value.trim()) ? null : "Use a hex colour such as #2a6fdc" });
           if (next == null) return;
           const trimmed = next.trim();
-          if (trimmed === "") {
-            props.onChangeDelay(0);
+          if (!trimmed) {
+            props.onChangeColor(undefined);
             return;
           }
-          const val = Number(trimmed);
-          if (!Number.isFinite(val)) return;
-          // Cap the entry at ±1 second — anything bigger is almost certainly a typo.
-          const clamped = Math.max(-1000, Math.min(1000, val));
-          props.onChangeDelay((clamped / 60_000) * props.bpm);
-        });
-      })(),
-      ...(Math.abs(props.track.delay_beats ?? 0) > 1e-6
-        ? [menuItem(multi ? `Reset delay (${n})` : "Reset delay", () => props.onChangeDelay(0))]
-        : []),
-      // Per-track swing (groove). Tri-state: a 0–100% override, or empty to
-      // inherit the session-global swing. Entered as a percentage for ease.
-      ((): MenuItem => {
-        const cur = props.track.swing;
-        const label = cur == null
-          ? "Set track swing…"
-          : `Set track swing… (${Math.round(cur * 100)}%)`;
-        return menuItem(multi ? `${label.replace("…", "")} (${n})…` : label, async () => {
-          const next = await enterText({ title: "Set track swing", label: `Percent 0–100 (empty inherits global ${Math.round(props.sessionSwing * 100)}%)`, value: cur == null ? "" : Math.round(cur * 100).toString(), submitLabel: "Set swing", validate: (value) => !value.trim() || (Number.isFinite(Number(value)) && Number(value) >= 0 && Number(value) <= 100) ? null : "Enter a percentage from 0 to 100" });
-          if (next == null) return;
-          const trimmed = next.trim();
-          if (trimmed === "") {
-            props.onChangeSwing(undefined);
+          if (!/^#[0-9a-fA-F]{3,8}$/.test(trimmed)) {
+            showToast(`Not a valid hex colour: "${trimmed}". Expected #rrggbb`, "error");
             return;
           }
-          const val = Number(trimmed);
-          if (!Number.isFinite(val)) return;
-          props.onChangeSwing(Math.max(0, Math.min(1, val / 100)));
-        });
-      })(),
-      ...(props.track.swing != null
-        ? [menuItem(
-            multi ? `Clear swing override (${n})` : "Clear swing override (inherit global)",
-            () => props.onChangeSwing(undefined),
-          )]
-        : []),
+          props.onChangeColor(trimmed);
+        }),
+      ]),
       menuSeparator,
-      menuItem(multi ? `Group ${n} tracks` : "Group track", () => props.onGroup()),
-      ...(props.track.group_id != null
-        ? [menuItem(multi ? `Remove ${n} tracks from group` : "Remove from group", () => props.onRemoveFromGroup())]
-        : []),
-      menuSeparator,
-      !multi && menuItem(
-        props.track.notes && props.track.notes.length > 0 ? "Notes… (edit)" : "Notes…",
-        async () => {
-          const next = await enterText({ title: `Notes for ${props.track.name}`, label: "Track notes", value: props.track.notes ?? "", multiline: true, submitLabel: "Save notes" });
-          if (next == null) return;
-          const trimmed = next.trim();
-          props.onChangeNotes(trimmed.length === 0 ? undefined : trimmed);
-        },
-        { hint: props.track.notes && props.track.notes.length > 0 ? `${props.track.notes.slice(0, 24)}${props.track.notes.length > 24 ? "…" : ""}` : undefined },
-      ),
-      // Icon picker: a quick-pick row of common production icons + a custom
-      // prompt fallback. Clicking the current icon clears it (toggle).
-      !multi && menuButtons(
-        "Icon",
-        [
-          ...ICON_QUICK_PICKS.map((emoji) => ({
-            label: emoji,
-            title: props.track.icon === emoji ? "current — click to clear" : `set ${emoji}`,
-            onSelect: () => props.onChangeIcon(props.track.icon === emoji ? undefined : emoji),
-          })),
-          {
-            label: "Other…",
-            title: "Type an emoji or up to two letters",
-            onSelect: async () => {
-              const next = await enterText({ title: `Track icon for ${props.track.name}`, label: "Emoji or 1–2 characters (empty clears)", value: props.track.icon ?? "", submitLabel: "Set icon", validate: (value) => [...value.trim()].length <= 2 ? null : "Use one emoji or up to two characters" });
-              if (next == null) return;
-              props.onChangeIcon(next.trim() || undefined);
-            },
+      menuSubmenu("Sound", [
+        menuItem("Edit sound…", () => props.onOpenLibrary()),
+        !multi && menuItem(
+          isSampleInstrument() ? "Replace sample…" : "Load sample…",
+          () => props.onLoadSample(),
+          { hint: isSampleInstrument() ? (sampleFilename() ?? "WAV, MP3") : "WAV, MP3" },
+        ),
+        !multi && menuItem(
+          "Add audio clip…",
+          () => props.onAddAudioClip(),
+          addClipBlocked ? { disabled: true, hint: addClipBlocked } : { hint: "WAV, MP3 → timeline" },
+        ),
+        !multi && menuItem(
+          props.recordArmed ? "Disarm recording" : "Arm for recording",
+          () => props.onToggleRecordArm(),
+          { hint: props.recordArmed ? "● armed" : "mic → clip" },
+        ),
+        // Warp controls — only for a single sample track. `pitch` transposes the
+        // clip without changing its length; `stretch` fits it to tempo without
+        // changing pitch (WSOLA in the runtime). Both rewrite the instrument
+        // expression via the shared warp helper, which round-trips cleanly.
+        !multi && isSampleInstrument() && menuButtons(
+          "Transpose",
+          [
+            { label: "−12", title: "octave down", onSelect: () => props.onChangeInstrument(nudgeSampleTranspose(props.track.instrument, -12)) },
+            { label: "−7", title: "down a fifth", onSelect: () => props.onChangeInstrument(nudgeSampleTranspose(props.track.instrument, -7)) },
+            { label: "−5", title: "down a fourth", onSelect: () => props.onChangeInstrument(nudgeSampleTranspose(props.track.instrument, -5)) },
+            { label: "−2", title: "down a tone", onSelect: () => props.onChangeInstrument(nudgeSampleTranspose(props.track.instrument, -2)) },
+            { label: "−1", title: "down a semitone", onSelect: () => props.onChangeInstrument(nudgeSampleTranspose(props.track.instrument, -1)) },
+            { label: "0", title: "reset to recorded pitch", onSelect: () => props.onChangeInstrument(resetSampleTranspose(props.track.instrument)) },
+            { label: "+1", title: "up a semitone", onSelect: () => props.onChangeInstrument(nudgeSampleTranspose(props.track.instrument, 1)) },
+            { label: "+2", title: "up a tone", onSelect: () => props.onChangeInstrument(nudgeSampleTranspose(props.track.instrument, 2)) },
+            { label: "+5", title: "up a fourth", onSelect: () => props.onChangeInstrument(nudgeSampleTranspose(props.track.instrument, 5)) },
+            { label: "+7", title: "up a fifth", onSelect: () => props.onChangeInstrument(nudgeSampleTranspose(props.track.instrument, 7)) },
+            { label: "+12", title: "octave up", onSelect: () => props.onChangeInstrument(nudgeSampleTranspose(props.track.instrument, 12)) },
+          ],
+          { hint: (() => { const s = sampleWarp()?.semitones ?? 0; return s === 0 ? "recorded pitch" : `${s > 0 ? "+" : ""}${s} st`; })() },
+        ),
+        !multi && isSampleInstrument() && menuButtons(
+          "Stretch",
+          [
+            { label: "0.5×", title: "half length (faster), pitch held", onSelect: () => props.onChangeInstrument(setSampleStretch(props.track.instrument, 0.5)) },
+            { label: "0.75×", title: "shorter, pitch held", onSelect: () => props.onChangeInstrument(setSampleStretch(props.track.instrument, 0.75)) },
+            { label: "1×", title: "original length", onSelect: () => props.onChangeInstrument(setSampleStretch(props.track.instrument, 1)) },
+            { label: "1.5×", title: "longer, pitch held", onSelect: () => props.onChangeInstrument(setSampleStretch(props.track.instrument, 1.5)) },
+            { label: "2×", title: "double length (slower), pitch held", onSelect: () => props.onChangeInstrument(setSampleStretch(props.track.instrument, 2)) },
+          ],
+          { hint: (() => { const f = sampleWarp()?.factor ?? 1; return f === 1 ? "original length" : `${f}×`; })() },
+        ),
+        // Clip-editing toolkit (audio::edit in the runtime): level, edge fades,
+        // normalize, reverse. The "raw take → usable clip" steps a producer runs
+        // on a vocal bounced out of GarageBand. All rewrite the instrument
+        // expression via the shared, round-tripping edit helpers.
+        !multi && isSampleInstrument() && menuButtons(
+          "Gain",
+          [
+            { label: "−6", title: "−6 dB", onSelect: () => props.onChangeInstrument(nudgeSampleGain(props.track.instrument, -6)) },
+            { label: "−3", title: "−3 dB", onSelect: () => props.onChangeInstrument(nudgeSampleGain(props.track.instrument, -3)) },
+            { label: "0", title: "reset to recorded level", onSelect: () => props.onChangeInstrument(resetSampleGain(props.track.instrument)) },
+            { label: "+3", title: "+3 dB", onSelect: () => props.onChangeInstrument(nudgeSampleGain(props.track.instrument, 3)) },
+            { label: "+6", title: "+6 dB", onSelect: () => props.onChangeInstrument(nudgeSampleGain(props.track.instrument, 6)) },
+          ],
+          { hint: (() => { const g = sampleEdit()?.gainDb ?? 0; return g === 0 ? "recorded level" : formatDb(g); })() },
+        ),
+        !multi && isSampleInstrument() && menuButtons(
+          "Fade",
+          [
+            { label: "off", title: "no edge fades", onSelect: () => props.onChangeInstrument(setSampleFade(props.track.instrument, 0, 0)) },
+            { label: "5 ms", title: "5 ms in and out, removes clicks", onSelect: () => props.onChangeInstrument(setSampleFade(props.track.instrument, 0.005, 0.005)) },
+            { label: "20 ms", title: "20 ms in and out", onSelect: () => props.onChangeInstrument(setSampleFade(props.track.instrument, 0.02, 0.02)) },
+            { label: "50 ms", title: "50 ms in and out", onSelect: () => props.onChangeInstrument(setSampleFade(props.track.instrument, 0.05, 0.05)) },
+            { label: "100 ms", title: "100 ms in and out", onSelect: () => props.onChangeInstrument(setSampleFade(props.track.instrument, 0.1, 0.1)) },
+          ],
+          { hint: (() => { const e = sampleEdit(); const f = Math.max(e?.fadeIn ?? 0, e?.fadeOut ?? 0); return f === 0 ? "no fade" : `${Math.round(f * 1000)} ms`; })() },
+        ),
+        !multi && isSampleInstrument() && menuItem(
+          sampleEdit()?.normalize ? "Normalize ✓" : "Normalize",
+          () => props.onChangeInstrument(toggleSampleNormalize(props.track.instrument)),
+          { hint: sampleEdit()?.normalize ? "peak → 0 dBFS" : "off" },
+        ),
+        !multi && isSampleInstrument() && menuItem(
+          sampleEdit()?.reverse ? "Reverse ✓" : "Reverse",
+          () => props.onChangeInstrument(toggleSampleReverse(props.track.instrument)),
+          { hint: sampleEdit()?.reverse ? "backwards" : "off" },
+        ),
+        !multi && menuItem("Save sound as preset…", () => props.onSaveAsPreset()),
+        !multi && menuItem(
+          "Copy sound as code",
+          async () => {
+            try {
+              await navigator.clipboard.writeText(props.track.instrument);
+            } catch {
+              await enterText({ title: "Instrument expression", label: "Copy this Lovelace expression", value: props.track.instrument, multiline: true, readOnly: true, submitLabel: "Close" });
+            }
           },
-        ],
-        { hint: props.track.icon && props.track.icon.length > 0 ? props.track.icon : undefined },
-      ),
-      menuItem(multi ? `Reset ${n} tracks` : "Reset track", () => props.onResetTrack()),
-      menuSeparator,
-      menuItem("Move up", () => props.onMoveUp(), { disabled: props.index === 0 || multi }),
-      menuItem("Move down", () => props.onMoveDown(), { disabled: props.isLast || multi }),
-      !multi && menuItem("Insert track above", () => props.onInsertAbove()),
-      !multi && menuItem("Insert track below", () => props.onInsertBelow()),
-      !multi && menuItem("Bounce this track…", () => props.onBounceTrack(), { hint: "→ WAV" }),
-      !multi && menuItem(
-        "Copy sound as code",
-        async () => {
-          try {
-            await navigator.clipboard.writeText(props.track.instrument);
-          } catch {
-            await enterText({ title: "Instrument expression", label: "Copy this Lovelace expression", value: props.track.instrument, multiline: true, readOnly: true, submitLabel: "Close" });
-          }
-        },
-        { hint: "→ system clipboard" },
-      ),
-      multi
-        ? menuItem(`Duplicate ${n} tracks`, () => props.onBulkDuplicate())
-        : menuItem("Duplicate track", () => props.onDuplicate()),
-      !multi && menuItem("Duplicate as template (no clips)", () => props.onDuplicateAsTemplate()),
+          { hint: "→ system clipboard" },
+        ),
+      ]),
+      menuSubmenu("Effects", [
+        menuItem(
+          fxCount() > 0 ? `Effects (${fxCount()})…` : "Effects…",
+          () => props.onOpenEffectRack(),
+        ),
+        ownFxCount() > 0 && menuItem(
+          multi
+            ? (props.track.fx_bypass ? `Play all effects again (${n})` : `Bypass all effects (${n})`)
+            : (props.track.fx_bypass ? "Play all effects again" : "Bypass all effects"),
+          () => props.onToggleFxBypass(),
+        ),
+        !multi && ownFxCount() > 0 && menuItem("Save effects as chain…", () => props.onSaveChainAsPreset()),
+      ]),
+      menuSubmenu("Clips", [
+        !multi && clipCount > 0 && menuItem(
+          clipCount === 1 ? "Select 1 clip on this track" : `Select ${clipCount} clips on this track`,
+          () => props.onSelectAllClipsOnTrack(),
+        ),
+        !multi && props.mutedClipCount > 0 && menuItem(
+          props.mutedClipCount === 1
+            ? "Unmute 1 muted clip"
+            : `Unmute ${props.mutedClipCount} muted clips`,
+          () => props.onUnmuteAllClipsOnTrack(),
+        ),
+        !multi && clipCount > 0 && menuItem(
+          clipCount === 1 ? "Clear 1 clip" : `Clear ${clipCount} clips`,
+          () => props.onClearAllClipsOnTrack(),
+          { danger: true },
+        ),
+      ]),
+      !multi && menuSubmenu("Automation", [
+        menuItem(
+          props.automationView === "volume" ? "Hide volume automation" : "Show volume automation",
+          () => props.onSetAutomationView(props.automationView === "volume" ? undefined : "volume"),
+        ),
+        menuItem(
+          props.automationView === "pan" ? "Hide pan automation" : "Show pan automation",
+          () => props.onSetAutomationView(props.automationView === "pan" ? undefined : "pan"),
+        ),
+        // Re-show / hide any effect-param automation curves already on this
+        // track (creating new ones is done from the effect rack).
+        ...(props.track.effects ?? []).flatMap<MenuItem>((fx, ei) =>
+          Object.keys(fx.param_automation ?? {})
+            .map(Number)
+            .filter((pj) => (fx.param_automation?.[pj]?.length ?? 0) >= 2)
+            .sort((a, b) => a - b)
+            .map((pj) => {
+              const key = `fx:${ei}:${pj}`;
+              const def = effectDef(fx.kind);
+              const name = `${def?.label ?? fx.kind} · ${def?.params[pj]?.name ?? `arg ${pj + 1}`}`;
+              return menuItem(
+                props.automationView === key ? `Hide ${name} automation` : `Show ${name} automation`,
+                () => props.onSetAutomationView(props.automationView === key ? undefined : key),
+              );
+            }),
+        ),
+      ]),
+      menuSubmenu("Timing and pitch", [
+        menuButtons(
+          multi ? `Track transpose (${n})` : "Track transpose",
+          [
+            { label: "−12", title: "octave down", onSelect: () => props.onChangeTranspose(transpose() - 12) },
+            { label: "−1", title: "semitone down", onSelect: () => props.onChangeTranspose(transpose() - 1) },
+            { label: "0", title: "reset", onSelect: () => props.onChangeTranspose(0) },
+            { label: "+1", title: "semitone up", onSelect: () => props.onChangeTranspose(transpose() + 1) },
+            { label: "+12", title: "octave up", onSelect: () => props.onChangeTranspose(transpose() + 12) },
+          ],
+          { hint: `${transpose() > 0 ? "+" : ""}${transpose()} st` },
+        ),
+        // Per-track timing offset (groove micro-timing). Prompt for ms; convert
+        // to beats with the current BPM. The label shows the current value.
+        ((): MenuItem => {
+          const beats = props.track.delay_beats ?? 0;
+          const ms = (beats / props.bpm) * 60_000;
+          const label = Math.abs(beats) < 1e-6
+            ? "Set track delay…"
+            : `Set track delay… (${ms >= 0 ? "+" : ""}${ms.toFixed(0)} ms)`;
+          return menuItem(multi ? `${label.replace("…", "")} (${n})…` : label, async () => {
+            const cur = (beats / props.bpm) * 60_000;
+            const next = await enterText({ title: "Set track delay", label: "Milliseconds (negative earlier, positive later, empty resets)", value: cur.toFixed(1), submitLabel: "Set delay", validate: (value) => !value.trim() || Number.isFinite(Number(value)) ? null : "Enter a number of milliseconds" });
+            if (next == null) return;
+            const trimmed = next.trim();
+            if (trimmed === "") {
+              props.onChangeDelay(0);
+              return;
+            }
+            const val = Number(trimmed);
+            if (!Number.isFinite(val)) return;
+            // Cap the entry at ±1 second — anything bigger is almost certainly a typo.
+            const clamped = Math.max(-1000, Math.min(1000, val));
+            props.onChangeDelay((clamped / 60_000) * props.bpm);
+          });
+        })(),
+        ...(Math.abs(props.track.delay_beats ?? 0) > 1e-6
+          ? [menuItem(multi ? `Reset delay (${n})` : "Reset delay", () => props.onChangeDelay(0))]
+          : []),
+        // Per-track swing (groove). Tri-state: a 0–100% override, or empty to
+        // inherit the session-global swing. Entered as a percentage for ease.
+        ((): MenuItem => {
+          const cur = props.track.swing;
+          const label = cur == null
+            ? "Set track swing…"
+            : `Set track swing… (${Math.round(cur * 100)}%)`;
+          return menuItem(multi ? `${label.replace("…", "")} (${n})…` : label, async () => {
+            const next = await enterText({ title: "Set track swing", label: `Percent 0–100 (empty inherits global ${Math.round(props.sessionSwing * 100)}%)`, value: cur == null ? "" : Math.round(cur * 100).toString(), submitLabel: "Set swing", validate: (value) => !value.trim() || (Number.isFinite(Number(value)) && Number(value) >= 0 && Number(value) <= 100) ? null : "Enter a percentage from 0 to 100" });
+            if (next == null) return;
+            const trimmed = next.trim();
+            if (trimmed === "") {
+              props.onChangeSwing(undefined);
+              return;
+            }
+            const val = Number(trimmed);
+            if (!Number.isFinite(val)) return;
+            props.onChangeSwing(Math.max(0, Math.min(1, val / 100)));
+          });
+        })(),
+        ...(props.track.swing != null
+          ? [menuItem(
+              multi ? `Clear swing override (${n})` : "Clear swing override (inherit global)",
+              () => props.onChangeSwing(undefined),
+            )]
+          : []),
+        !multi && Math.abs(props.track.pan ?? 0) > 1e-6 && menuItem(
+          "Flip pan (left ↔ right)",
+          () => props.onChangePan(-(props.track.pan ?? 0)),
+          { hint: `${(props.track.pan ?? 0) >= 0 ? "R" : "L"}${Math.round(Math.abs(props.track.pan ?? 0) * 100)} → ${(props.track.pan ?? 0) >= 0 ? "L" : "R"}${Math.round(Math.abs(props.track.pan ?? 0) * 100)}` },
+        ),
+      ]),
+      menuSubmenu("More track options", [
+        !multi && props.onAddDuck && duckWhenPlaysItem(props.track, props.tracks ?? [], props.ducks ?? [],
+          { x: e.clientX, y: e.clientY }, props.onAddDuck),
+        !multi && menuItem(
+          "Isolate (mute others)",
+          () => props.onIsolate(),
+          { hint: "second click un-mutes all" },
+        ),
+        menuItem(
+          multi ? (collapsed() ? `Expand ${n} tracks` : `Collapse ${n} tracks`)
+                : (collapsed() ? "Expand track" : "Collapse track"),
+          () => props.onToggleCollapse(),
+        ),
+        menuItem(
+          multi ? (props.track.solo_defeat ? `Stop solo-defeating ${n} tracks` : `Solo-defeat ${n} tracks`)
+                : (props.track.solo_defeat ? "Stop solo-defeating" : "Solo defeat (always audible)"),
+          () => props.onToggleSoloDefeat(),
+        ),
+        menuItem(
+          multi ? (props.track.locked ? `Unlock ${n} tracks` : `Lock ${n} tracks`)
+                : (props.track.locked ? "Unlock track" : "Lock track (no move / resize)"),
+          () => props.onToggleLock(),
+        ),
+        menuItem(
+          multi
+            ? (props.track.drum_view ? `Plain piano roll for ${n} tracks` : `Drum view for ${n} tracks`)
+            : (props.track.drum_view ? "Use plain piano roll" : "Use drum view (GM kit labels)"),
+          () => props.onToggleDrumView(),
+        ),
+        !multi && menuItem(
+          props.track.notes && props.track.notes.length > 0 ? "Notes… (edit)" : "Notes…",
+          async () => {
+            const next = await enterText({ title: `Notes for ${props.track.name}`, label: "Track notes", value: props.track.notes ?? "", multiline: true, submitLabel: "Save notes" });
+            if (next == null) return;
+            const trimmed = next.trim();
+            props.onChangeNotes(trimmed.length === 0 ? undefined : trimmed);
+          },
+          { hint: props.track.notes && props.track.notes.length > 0 ? `${props.track.notes.slice(0, 24)}${props.track.notes.length > 24 ? "…" : ""}` : undefined },
+        ),
+        // Icon picker: a quick-pick row of common production icons + a custom
+        // prompt fallback. Clicking the current icon clears it (toggle).
+        !multi && menuButtons(
+          "Icon",
+          [
+            ...ICON_QUICK_PICKS.map((emoji) => ({
+              label: emoji,
+              title: props.track.icon === emoji ? "current — click to clear" : `set ${emoji}`,
+              onSelect: () => props.onChangeIcon(props.track.icon === emoji ? undefined : emoji),
+            })),
+            {
+              label: "Other…",
+              title: "Type an emoji or up to two letters",
+              onSelect: async () => {
+                const next = await enterText({ title: `Track icon for ${props.track.name}`, label: "Emoji or 1–2 characters (empty clears)", value: props.track.icon ?? "", submitLabel: "Set icon", validate: (value) => [...value.trim()].length <= 2 ? null : "Use one emoji or up to two characters" });
+                if (next == null) return;
+                props.onChangeIcon(next.trim() || undefined);
+              },
+            },
+          ],
+          { hint: props.track.icon && props.track.icon.length > 0 ? props.track.icon : undefined },
+        ),
+        menuItem(multi ? `Reset ${n} tracks` : "Reset track", () => props.onResetTrack()),
+        !multi && menuItem("Insert track above", () => props.onInsertAbove()),
+        !multi && menuItem("Insert track below", () => props.onInsertBelow()),
+        !multi && menuItem("Bounce this track…", () => props.onBounceTrack(), { hint: "→ WAV" }),
+        !multi && menuItem("Duplicate as template (no clips)", () => props.onDuplicateAsTemplate()),
+      ]),
       menuSeparator,
       multi
         ? menuItem(`Remove ${n} tracks`, () => props.onBulkRemove(), { danger: true, hint: "⌫" })
@@ -769,7 +788,19 @@ export default function TrackHeader(props: Props): JSX.Element {
         class="flex min-w-0 flex-1 flex-col px-1.5 py-1 transition-opacity"
         classList={{ "opacity-40": props.dimmed }}
       >
-        <div class="flex h-6 min-w-0 items-center gap-0.5">
+        <div
+          class="flex h-6 min-w-0 items-center gap-0.5 cursor-grab active:cursor-grabbing"
+          draggable="true"
+          title="Drag to move the track, or into or out of a group"
+          onDragStart={(e) => {
+            if ((e.target as HTMLElement).closest("input, textarea")) {
+              e.preventDefault();
+              return;
+            }
+            e.dataTransfer?.setData(TRACK_MIME, String(props.track.id));
+            if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
+          }}
+        >
           <button
             class={`${quietButton} h-5 w-5`}
             onClick={(e) => {
@@ -991,6 +1022,8 @@ export default function TrackHeader(props: Props): JSX.Element {
         <Show when={!collapsed() && liveHeight() >= 64}>
           <TrackMixPad trackName={props.track.name} volume={volume()} pan={pan()}
             volumeAutomated={volAutomated()} panAutomated={panAutomated()}
+            volumeCurveText={curveRangeText("volume", props.track.automation?.volume)}
+            panCurveText={curveRangeText("pan", props.track.automation?.pan)}
             onBeginEdit={props.onBeginEdit} onChangeVolume={props.onChangeVolume} onChangePan={props.onChangePan}
             automationView={props.automationView}
             onAutomate={(parameter) => props.onSetAutomationView(props.automationView === parameter ? undefined : parameter)} />

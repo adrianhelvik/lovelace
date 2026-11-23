@@ -160,6 +160,54 @@ describe("Mixer fader keyboard control", () => {
   });
 });
 
+describe("Mixer right-click on a fader or pan slider", () => {
+  it("opens a menu and leaves the volume as it was", () => {
+    const { handler } = setup({ volume: dbToGain(-1.7) });
+    fireEvent.contextMenu(screen.getByRole("slider", { name: "Bass volume" }));
+    expect(handler("onChangeVolume")).not.toHaveBeenCalled();
+    expect(menuRow("Reset to 0 dB")).toBeDefined();
+    expect(menuRow("Type a value…")).toBeDefined();
+  });
+
+  it("opens a menu and leaves the pan as it was, on a track and on the master", () => {
+    const { handler } = setup({ tracks: [{ id: 7, name: "Bass", instrument: "sine", clips: [], pan: 0.4 }] });
+    fireEvent.contextMenu(screen.getByRole("slider", { name: "Bass pan" }));
+    expect(handler("onChangePan")).not.toHaveBeenCalled();
+    expect(menuRow("Reset to centre")).toBeDefined();
+    fireEvent.contextMenu(screen.getByRole("slider", { name: "Master pan" }));
+    expect(handler("onChangeMasterPan")).not.toHaveBeenCalled();
+  });
+
+  it("still resets the volume on double-click", () => {
+    const { handler } = setup({ volume: dbToGain(-1.7) });
+    fireEvent.dblClick(screen.getByRole("slider", { name: "Bass volume" }));
+    expect(handler("onChangeVolume")).toHaveBeenLastCalledWith(7, 1);
+  });
+});
+
+describe("Mixer volume and pan curves", () => {
+  const fading: Track = { id: 7, name: "Pad", instrument: "saw", clips: [], volume: 0.82,
+    automation: { volume: [{ beat: 0, value: 0.55 }, { beat: 16, value: 0.82 }] } };
+
+  it("says a curve sets the volume and opens that curve when the fader is clicked", () => {
+    const { handler } = setup({ tracks: [fading] });
+    const strip = screen.getByRole("slider", { name: "Pad volume" }).closest("[data-mixer-strip]") as HTMLElement;
+    expect(strip.textContent).toContain("curve");
+    fireEvent.pointerDown(screen.getByRole("slider", { name: "Pad volume" }), { button: 0, pointerId: 1 });
+    expect(handler("onOpenTrackCurve")).toHaveBeenCalledWith(7, "volume");
+    expect(handler("onChangeVolume")).not.toHaveBeenCalled();
+  });
+
+  it("opens a curve from the curve button and from the right-click menu", () => {
+    const { handler } = setup();
+    fireEvent.click(screen.getByRole("button", { name: "Automate Bass pan" }));
+    expect(handler("onOpenTrackCurve")).toHaveBeenLastCalledWith(7, "pan");
+    fireEvent.contextMenu(screen.getByRole("slider", { name: "Bass volume" }));
+    menuRow("Automate volume")!.onSelect();
+    expect(handler("onOpenTrackCurve")).toHaveBeenLastCalledWith(7, "volume");
+  });
+});
+
 describe("Mixer strip names", () => {
   it("names the pan sliders after their strip", () => {
     setup();
@@ -270,7 +318,7 @@ describe("Mixer bus strips", () => {
     expect(change).toHaveBeenLastCalledWith("pad_bus", 0);
   });
 
-  it("puts a bus fader back at 0 dB on double-click and on right-click", () => {
+  it("puts a bus fader back at 0 dB on double-click, and from its right-click menu", () => {
     const change = vi.fn();
     routed({ onOpenBusEffects: vi.fn(), onChangeBusLevel: change, masterMix: [{ bus: "pad_bus", gain_db: -7.5 }] });
     const padFader = screen.getByRole("slider", { name: "pad_bus level" });
@@ -278,6 +326,8 @@ describe("Mixer bus strips", () => {
     expect(change).toHaveBeenLastCalledWith("pad_bus", 0);
     change.mockClear();
     fireEvent.contextMenu(padFader);
+    expect(change).not.toHaveBeenCalled();
+    menuRow("Reset to 0 dB")!.onSelect();
     expect(change).toHaveBeenLastCalledWith("pad_bus", 0);
   });
 

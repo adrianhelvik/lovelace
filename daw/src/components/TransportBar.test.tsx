@@ -94,7 +94,7 @@ it("exposes the playback target without starting playback when it changes", asyn
   const choose = vi.fn();
   const callbacks = renderTransport({ playbackTargetKind: "phrase", playbackTargetName: "Bass idea", phraseTargetAvailable: true, onChoosePlaybackTarget: choose });
   expect(screen.getByRole("group", { name: "Playback target: Bass idea" })).toBeTruthy();
-  expect(screen.getByRole("group", { name: "Playback target: Bass idea" }).textContent).toContain("Phrase · Bass idea");
+  expect(screen.getByRole("group", { name: "Playback target: Bass idea" }).textContent).toBe("PlaysSongBass idea");
   expect(screen.getByRole("button", { name: "Target phrase playback" }).getAttribute("aria-pressed")).toBe("true");
   await fireEvent.click(screen.getByRole("button", { name: "Target song playback" }));
   expect(choose).toHaveBeenCalledWith("song");
@@ -166,6 +166,17 @@ describe("transport details", () => {
     renderTransport({ totalBeats: 32, beatsPerBar: 4 });
     const length = screen.getByLabelText("Song length");
     expect(length.textContent).toBe("8 bars");
+  });
+
+  it("says in words which thing the length measures", () => {
+    renderTransport({ totalBeats: 8, beatsPerBar: 4, playbackTargetKind: "phrase", playbackTargetName: "Hook", phraseTargetAvailable: true, onChoosePlaybackTarget: vi.fn() });
+    expect(screen.getByLabelText("Phrase length").parentElement!.textContent).toContain("2 bars· phrase");
+  });
+
+  it("names the phrase the switch would play while the song plays", () => {
+    renderTransport({ playbackTargetKind: "song", playbackTargetName: "Copper Sunrise", phraseTargetName: "Phrase 3", phraseTargetAvailable: true, onChoosePlaybackTarget: vi.fn() });
+    expect(screen.getByRole("button", { name: "Target phrase playback" }).textContent).toBe("Phrase 3");
+    expect(screen.getByRole("button", { name: "Target song playback" }).getAttribute("aria-pressed")).toBe("true");
   });
 
   it("calls the length a phrase length while the phrase is the playback target", () => {

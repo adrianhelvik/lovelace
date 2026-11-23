@@ -1,4 +1,6 @@
 import type { JSX } from "solid-js";
+import { openContextMenu } from "../contextMenu";
+import { mixControlMenu } from "../mixControlMenu";
 import { formatGainDb, gainToDb } from "../units";
 
 /** The top of a mixer fader as linear gain, about +3.5 dB. The track-header
@@ -28,7 +30,10 @@ function stepGain(gain: number, steps: number, stepDb: number, max: number): num
 
 /** A vertical fader: a thin track with a draggable thumb and a unity tick.
  *  Custom-drawn (rather than `<input type=range>`) so it renders identically
- *  in WebView and the dev browser, and so the unity mark is easy. */
+ *  in WebView and the dev browser, and so the unity mark is easy.
+ *  Double-click resets it to unity. Right-click opens a menu to reset it,
+ *  type a value, or open its curve. While a curve sets the volume, a click
+ *  opens the curve instead of moving the thumb. */
 export default function VFader(props: {
   value: number;
   max: number;
@@ -36,6 +41,12 @@ export default function VFader(props: {
   color: string;
   /** Accessible name, such as "Bass volume". */
   label: string;
+  /** Whose volume it is, as the user knows it: "Bass", "Master". */
+  owner?: string;
+  /** True when a curve sets the volume while the song plays. */
+  automated?: boolean;
+  /** Show the volume curve, or start one. */
+  onAutomate?: () => void;
   onChange: (v: number) => void;
 }): JSX.Element {
   let ref: HTMLDivElement | undefined;
@@ -90,8 +101,13 @@ export default function VFader(props: {
         props.onChange(next);
       }}
       onPointerDown={(e) => {
+        if (e.button !== 0) return;
         e.preventDefault();
         (e.currentTarget as HTMLElement).focus();
+        if (props.automated && props.onAutomate) {
+          props.onAutomate();
+          return;
+        }
         dragging = true;
         (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
         setFromY(e.clientY);
@@ -105,14 +121,19 @@ export default function VFader(props: {
       onPointerCancel={() => {
         dragging = false;
       }}
-      onDblClick={() => props.onChange(props.unity)}
-      onContextMenu={(e) => {
-        // Right-click a fader to snap it back to unity — matches the track-
-        // header sliders and the standard DAW gesture (Ableton, Logic).
-        e.preventDefault();
-        props.onChange(props.unity);
-      }}
-      title={`${formatGainDb(props.value)} (double-click or right-click for unity)`}
+      onDblClick={() => { if (!props.automated) props.onChange(props.unity); }}
+      onContextMenu={(e) => openContextMenu(e, mixControlMenu({
+        kind: "volume",
+        owner: props.owner ?? props.label.replace(/ (volume|level)$/, ""),
+        value: props.value,
+        max: props.max,
+        automated: props.automated,
+        onChange: props.onChange,
+        onAutomate: props.onAutomate,
+      }))}
+      title={props.automated
+        ? `A curve sets this volume.${props.onAutomate ? " Click to show it." : ""}`
+        : `${formatGainDb(props.value)}. Double-click for 0 dB. Right-click for more.`}
     >
       <div
         class="absolute left-0 right-0 bottom-0 rounded-full pointer-events-none"

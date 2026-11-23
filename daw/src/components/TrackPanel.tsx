@@ -45,6 +45,8 @@ import KitPads from "./KitPads";
 import TrackDuckChip from "./TrackDuckChip";
 import TrackSends from "./TrackSends";
 import UiIcon from "./UiIcon";
+import CurveButton from "./CurveButton";
+import { curveRangeText, mixControlMenu } from "../mixControlMenu";
 import { isTextEntry } from "../keyTarget";
 import { parseKit } from "../kit";
 
@@ -120,6 +122,10 @@ export interface TrackPanelProps {
   onRemoveDuck: (index: number) => void;
   onChangeBusLevel: (busName: string, gainDb: number) => void;
   onChangeMasterVolume: (volume: number) => void;
+  /** Show a track's volume or pan curve in the arrangement, or start one. */
+  onOpenTrackCurve?: (trackId: number, param: "volume" | "pan") => void;
+  /** Show the master volume curve, or start one. */
+  onAutomateMasterVolume?: () => void;
   onUndo?: () => void;
   onRedo?: () => void;
   onClose: () => void;
@@ -671,9 +677,15 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
             return (
               <>
                 <OutputSlider label="Volume" value={t().volume ?? 1} min={0} max={1.5} step={0.01} reset={1} text={formatGainDb(t().volume ?? 1)}
-                  onBegin={props.onBeginEdit} onInput={(v) => props.onChangeVolume(t().id, v)} />
+                  onBegin={props.onBeginEdit} onInput={(v) => props.onChangeVolume(t().id, v)}
+                  control={{ kind: "volume", owner: t().name, automated: (t().automation?.volume?.length ?? 0) >= 2,
+                    curveText: curveRangeText("volume", t().automation?.volume),
+                    onAutomate: props.onOpenTrackCurve ? () => props.onOpenTrackCurve!(t().id, "volume") : undefined }} />
                 <OutputSlider label="Pan" value={t().pan ?? 0} min={-1} max={1} step={0.01} reset={0} text={formatPan(t().pan ?? 0)}
-                  onBegin={props.onBeginEdit} onInput={(v) => props.onChangePan(t().id, v)} />
+                  onBegin={props.onBeginEdit} onInput={(v) => props.onChangePan(t().id, v)}
+                  control={{ kind: "pan", owner: t().name, automated: (t().automation?.pan?.length ?? 0) >= 2,
+                    curveText: curveRangeText("pan", t().automation?.pan),
+                    onAutomate: props.onOpenTrackCurve ? () => props.onOpenTrackCurve!(t().id, "pan") : undefined }} />
                 <OutputLine label="Goes to">
                   <Show when={throughBuses().length > 0} fallback={<span class="text-[11px]">Master</span>}>
                     <For each={throughBuses()}>{(b) => <BusRouteChip bus={b} ducks={props.session.ducks ?? []} tracks={props.session.tracks} onOpen={() => props.onOpenBus(b.id)} />}</For>
@@ -726,7 +738,10 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
         </Show>
         <Show when={props.subject.kind === "master"}>
           <OutputSlider label="Volume" value={props.session.master_volume ?? 1} min={0} max={1.5} step={0.01} reset={1} text={formatGainDb(props.session.master_volume ?? 1)}
-            onBegin={props.onBeginEdit} onInput={(v) => props.onChangeMasterVolume(v)} />
+            onBegin={props.onBeginEdit} onInput={(v) => props.onChangeMasterVolume(v)}
+            control={{ kind: "volume", owner: "Master", automated: (props.session.master_automation?.volume?.length ?? 0) >= 2,
+              curveText: curveRangeText("volume", props.session.master_automation?.volume),
+              onAutomate: props.onAutomateMasterVolume }} />
           <OutputLine label="Goes to"><span class="text-[11px]">The output</span></OutputLine>
         </Show>
       </div>
@@ -818,17 +833,40 @@ function OutputLine(p: { label: string; children: JSX.Element }): JSX.Element {
 }
 
 /** A fader or a pan slider with its value in words. A double-click sets it
- *  back to `reset`. */
-function OutputSlider(p: { label: string; value: number; min: number; max: number; step: number; reset: number; text: string; onBegin: () => void; onInput: (value: number) => void }): JSX.Element {
+ *  back to `reset`. With `control`, a right-click opens its menu and a curve
+ *  button sits beside it. While a curve sets the value, the slider is off and
+ *  its text says so. */
+function OutputSlider(p: {
+  label: string; value: number; min: number; max: number; step: number; reset: number; text: string;
+  onBegin: () => void; onInput: (value: number) => void;
+  control?: { kind: "volume" | "pan"; owner: string; automated: boolean; curveText?: string | null; onAutomate?: () => void };
+}): JSX.Element {
+  const automated = () => !!p.control?.automated;
+  const openMenu = (event: MouseEvent) => {
+    if (!p.control) return;
+    openContextMenu(event, mixControlMenu({
+      kind: p.control.kind, owner: p.control.owner, value: p.value, max: p.control.kind === "volume" ? p.max : undefined,
+      automated: p.control.automated, onAutomate: p.control.onAutomate,
+      onChange: (value) => { p.onBegin(); p.onInput(value); },
+    }));
+  };
   return (
-    <label class="flex h-7 items-center gap-2">
+    <div class="flex h-7 items-center gap-2" onContextMenu={openMenu}>
       <span class="w-16 shrink-0 text-[10px] text-(--color-text-muted)">{p.label}</span>
-      <input type="range" class="h-1 min-w-0 flex-1 accent-(--color-accent)" aria-label={p.label} aria-valuetext={p.text}
-        min={p.min} max={p.max} step={p.step} value={p.value}
+      <input type="range" class="h-1 min-w-0 flex-1 accent-(--color-accent)" classList={{ "opacity-40": automated() }}
+        aria-label={p.label} aria-valuetext={automated() ? "set by a curve" : p.text}
+        min={p.min} max={p.max} step={p.step} value={p.value} disabled={automated()}
         onPointerDown={() => p.onBegin()} onKeyDown={() => p.onBegin()}
         onInput={(e) => p.onInput(Number(e.currentTarget.value))}
-        onDblClick={() => { p.onBegin(); p.onInput(p.reset); }} title="Drag or use the arrow keys · double-click to reset" />
-      <span class="w-14 shrink-0 text-right font-mono text-[10px] tabular text-(--color-text-dim)">{p.text}</span>
-    </label>
+        onDblClick={() => { p.onBegin(); p.onInput(p.reset); }}
+        title={automated() ? `A curve sets the ${p.control!.kind}${p.control!.curveText ? `, ${p.control!.curveText}` : ""}` : "Drag or use the arrow keys · double-click to reset · right-click for more"} />
+      <span class="w-14 shrink-0 text-right font-mono text-[10px] tabular"
+        classList={{ "text-(--color-accent-bright)": automated(), "text-(--color-text-dim)": !automated() }}>
+        {automated() ? "curve" : p.text}
+      </span>
+      <Show when={p.control?.onAutomate}>
+        <CurveButton subject={`${p.control!.owner} ${p.control!.kind}`} automated={automated()} onClick={() => p.control!.onAutomate!()} />
+      </Show>
+    </div>
   );
 }

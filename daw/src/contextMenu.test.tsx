@@ -3,7 +3,7 @@ import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import ContextMenuHost from "./components/ContextMenuHost";
-import { closeContextMenu, contextMenu, menuItem, openContextMenu } from "./contextMenu";
+import { closeContextMenu, contextMenu, menuItem, menuSeparator, menuSubmenu, openContextMenu, placeMenu, placeSubmenu } from "./contextMenu";
 
 afterEach(() => closeContextMenu());
 
@@ -55,5 +55,26 @@ describe("menu position", () => {
     button.dispatchEvent(new MouseEvent("click", { clientX: 320, clientY: 210, bubbles: true }));
     expect(contextMenu()).toMatchObject({ x: 320, y: 210 });
     button.remove();
+  });
+});
+
+describe("menu placement", () => {
+  const viewport = { width: 1440, height: 900 };
+
+  it("keeps a menu inside the window", () => {
+    expect(placeMenu({ x: 1400, y: 800 }, { width: 200, height: 300 }, viewport)).toEqual({ left: 1236, top: 596 });
+  });
+
+  it("starts a menu taller than the window at the top edge", () => {
+    expect(placeMenu({ x: 200, y: 400 }, { width: 480, height: 1470 }, viewport).top).toBe(4);
+  });
+
+  it("opens a submenu to the right of its menu, or to the left when the right has no room", () => {
+    expect(placeSubmenu({ left: 200, right: 400, top: 100 }, { width: 200, height: 100 }, viewport)).toEqual({ left: 400, top: 100 });
+    expect(placeSubmenu({ left: 1100, right: 1300, top: 100 }, { width: 200, height: 100 }, viewport)).toEqual({ left: 900, top: 100 });
+  });
+
+  it("drops a submenu with no rows", () => {
+    expect(menuSubmenu("Clips", [false, menuSeparator])).toBe(false);
   });
 });
