@@ -1,7 +1,7 @@
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use crossbeam_channel::{
@@ -11,10 +11,13 @@ use crossbeam_channel::{
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 
+use crate::audio_device::{AudioSettings, AudioStatus, OutputDevice, ResolvedOutput};
+use crate::cpu_meter::{CpuMeter, CpuWindow};
 use crate::live::{GainReader, LiveGain, Load, LivePlayer, LoopRegion, Retired, SongCache};
 use crate::mixdown::MixView;
 use crate::loudness::{finite, LoudnessMeter};
 use crate::monitor::{MonitorBus, MonitorReader, SpscRing};
+use crate::resample::OutputStage;
 
 const STATE_STOPPED: u8 = 0;
 const STATE_PAUSED: u8 = 1;
@@ -34,6 +37,7 @@ const LOUDNESS_EVERY_TICKS: u64 = 3;
 /// measurement, and playback never waits for room.
 const LOUDNESS_TAP_CAPACITY: usize = 1 << 16;
 
+/// The rate Lovelace mixes at. The output converts it to the device's rate.
 pub const SAMPLE_RATE: u32 = 44_100;
 pub const CHANNELS: u16 = 2;
 const PREVIEW_BLOCK_FRAMES: usize = 256;
@@ -729,6 +733,14 @@ struct Shared {
     last_silence: AtomicU64,
     /// The song stopped at its end by itself. See `StateEvent::ended`.
     ended: AtomicBool,
+    /// The rate the output device runs at.
+    output_rate: AtomicU32,
+    /// How long the audio callback takes, for the CPU meter.
+    cpu: CpuMeter,
+    /// Set by the stream's error callback when the output stopped working.
+    output_lost: AtomicBool,
+    /// The output that plays and what the Audio dialog shows about it.
+    status: Mutex<AudioStatus>,
 }
 
 impl Default for Shared {
@@ -758,6 +770,10 @@ impl Default for Shared {
             last_serial: AtomicU64::new(0),
             last_silence: AtomicU64::new(0),
             ended: AtomicBool::new(false),
+            output_rate: AtomicU32::new(SAMPLE_RATE),
+            cpu: CpuMeter::default(),
+            output_lost: AtomicBool::new(false),
+            status: Mutex::new(AudioStatus::default()),
         }
     }
 }
@@ -782,6 +798,8 @@ enum Cmd {
     /// `only_if_playing` is set for a re-render of the playing song, which must
     /// not start a song that has stopped meanwhile.
     PlaySong { serial: u64, only_if_playing: bool },
+    /// Open the output these settings choose, keeping the song and the playhead.
+    Output(AudioSettings),
 }
 
 /// Messages for the song player inside the audio callback.
@@ -916,11 +934,20 @@ pub struct AudioEngine {
     /// Stems and mix program of the song last handed to the player.
     cache: Mutex<SongCache>,
     shared: Arc<Shared>,
+    /// Where the Audio settings are kept.
+    settings_dir: Option<std::path::PathBuf>,
 }
 
 impl AudioEngine {
-    pub fn new(app: AppHandle, monitor: Arc<MonitorBus>) -> Result<Self, String> {
+    /// Starts the engine on the output `settings_dir` keeps, or on the system
+    /// output when it keeps none.
+    pub fn new(app: AppHandle, monitor: Arc<MonitorBus>, settings_dir: Option<std::path::PathBuf>) -> Result<Self, String> {
         let shared = Arc::new(Shared::default());
+        let settings = settings_dir.as_deref().map(AudioSettings::load).unwrap_or_default();
+        if let Ok(mut status) = shared.status.lock() {
+            status.settings = settings.clone();
+            status.mix_rate = SAMPLE_RATE;
+        }
         let (tx, rx) = mpsc::channel::<Cmd>();
         // Preview control is intentionally bounded: pointer scrubbing can emit
         // faster than an overloaded device callback drains, and an unbounded
@@ -931,7 +958,7 @@ impl AudioEngine {
         let ctrl_shared = shared.clone();
         let ctrl_app = app.clone();
         std::thread::spawn(move || {
-            if let Err(e) = audio_control_loop(rx, preview_rx, song_rx, ctrl_shared, ctrl_app.clone(), monitor) {
+            if let Err(e) = audio_control_loop(rx, preview_rx, song_rx, ctrl_shared, ctrl_app.clone(), monitor, settings) {
                 let _ = ctrl_app.emit("transport://error", e);
             }
         });
@@ -948,7 +975,22 @@ impl AudioEngine {
             song: song_tx,
             cache: Mutex::new(SongCache::default()),
             shared,
+            settings_dir,
         })
+    }
+
+    /// The output that plays, and the settings it was opened with.
+    pub fn audio_status(&self) -> AudioStatus {
+        self.shared.status.lock().map(|s| s.clone()).unwrap_or_default()
+    }
+
+    /// Keeps `settings` and opens the output they choose. The song and the
+    /// playhead stay as they are.
+    pub fn set_audio_settings(&self, settings: AudioSettings) -> Result<(), String> {
+        if let Some(dir) = &self.settings_dir {
+            settings.save(dir)?;
+        }
+        self.send(Cmd::Output(settings))
     }
 
     /// Hand `session` to the song player. Stems and the mix program that did
@@ -1136,65 +1178,293 @@ fn audio_control_loop(
     shared: Arc<Shared>,
     app: AppHandle,
     monitor: Arc<MonitorBus>,
+    settings: AudioSettings,
 ) -> Result<(), String> {
-    let host = cpal::default_host();
-    let device = host
-        .default_output_device()
-        .ok_or_else(|| "no audio output device".to_string())?;
-
-    let config = cpal::StreamConfig {
-        channels: CHANNELS,
-        sample_rate: cpal::SampleRate(SAMPLE_RATE),
-        buffer_size: cpal::BufferSize::Default,
-    };
-
-    let cb_shared = shared.clone();
     // Graph destruction and plugin unloads are not callback-safe. A bounded
     // handoff lets the callback relinquish obsolete graphs without blocking;
     // backpressure simply defers the swap/dispose command to the next block.
     let (retire_tx, retire_rx) = crossbeam_channel::bounded(PREVIEW_RETIRED_CAPACITY);
     std::thread::spawn(move || while retire_rx.recv().is_ok() {});
-    let mut preview_mixer = PreviewMixer::new(preview_rx, retire_tx);
     // Old mixers and stems are dropped on this thread, never in the callback.
     let (song_retire_tx, song_retire_rx) = song_retire_channel();
     std::thread::spawn(move || while song_retire_rx.recv().is_ok() {});
-    let mut song = SongPlayback::new(song_rx, song_retire_tx);
-    // The monitor reader (resampler state) is owned by this one output callback.
-    // It mixes the live input into `data` on top of whatever playback wrote —
-    // so monitoring is audible even with the transport stopped (sprint 575).
-    let mut monitor_reader = MonitorReader::new(monitor, SAMPLE_RATE);
-    let stream = device
-        .build_output_stream(
-            &config,
-            move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
-                song.drain();
-                if cb_shared.source.load(Ordering::Acquire) == SOURCE_SONG {
-                    song.render(&cb_shared, data);
-                } else {
-                    audio_callback(&cb_shared, data);
-                }
-                preview_mixer.mix_into(data);
-                monitor_reader.mix_into(data, CHANNELS as usize);
-                finalize_output(&cb_shared, data);
-            },
-            |err| eprintln!("cpal stream error: {err}"),
-            None,
-        )
-        .map_err(|e| format!("cpal stream build: {e}"))?;
-
-    stream
-        .play()
-        .map_err(|e| format!("cpal stream play: {e}"))?;
+    let state = CallbackState {
+        song: SongPlayback::new(song_rx, song_retire_tx),
+        preview: PreviewMixer::new(preview_rx, retire_tx),
+        // It mixes the live input into the output on top of whatever
+        // playback wrote, so monitoring is audible with the transport stopped.
+        monitor: MonitorReader::new(monitor.clone(), SAMPLE_RATE),
+        stage: OutputStage::new(SAMPLE_RATE, SAMPLE_RATE),
+    };
+    let mut output = Output::new(Arc::new(Mutex::new(Some(state))), monitor, settings);
+    output.open(&shared, &app);
 
     emit_state(&app, &shared);
 
-    while let Ok(cmd) = rx.recv() {
-        if run_command(&shared, cmd) {
-            emit_state(&app, &shared);
+    loop {
+        match rx.recv_timeout(DEVICE_WATCH_INTERVAL) {
+            Ok(Cmd::Output(settings)) => {
+                output.settings = settings;
+                output.open(&shared, &app);
+            }
+            Ok(cmd) => {
+                if run_command(&shared, cmd) {
+                    emit_state(&app, &shared);
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                if output.needs_reopen(&shared) {
+                    output.open(&shared, &app);
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
     }
-    drop(stream);
     Ok(())
+}
+
+/// How often the control thread looks for an output that came back, a new
+/// system output, or a stream that stopped.
+const DEVICE_WATCH_INTERVAL: Duration = Duration::from_secs(1);
+
+/// What the audio callback owns: the song player, the previews, the monitor
+/// and the conversion to the device's rate. It moves from one stream to the
+/// next when the output changes, so the song and the playhead stay.
+struct CallbackState {
+    song: SongPlayback,
+    preview: PreviewMixer,
+    monitor: MonitorReader,
+    stage: OutputStage,
+}
+
+impl CallbackState {
+    /// Fills `data` (interleaved stereo at the device's rate) with the next
+    /// buffer. It neither allocates, frees, locks nor blocks, at any size.
+    fn render(&mut self, shared: &Shared, data: &mut [f32]) {
+        self.song.drain();
+        let song = &mut self.song;
+        let preview = &mut self.preview;
+        self.stage.process(data, &mut |chunk: &mut [f32]| {
+            if shared.source.load(Ordering::Acquire) == SOURCE_SONG {
+                song.render(shared, chunk);
+            } else {
+                audio_callback(shared, chunk);
+            }
+            preview.mix_into(chunk);
+        });
+        self.monitor.mix_into(data, CHANNELS as usize);
+        finalize_output(shared, data);
+    }
+
+    /// Converts to `device_rate` from here on.
+    fn set_device_rate(&mut self, monitor: &Arc<MonitorBus>, device_rate: u32) {
+        if self.stage.device_rate() != device_rate {
+            self.stage = OutputStage::new(SAMPLE_RATE, device_rate);
+            self.monitor = MonitorReader::new(monitor.clone(), device_rate);
+        }
+    }
+}
+
+/// The open output stream and what it was opened for.
+struct Output {
+    slot: Arc<Mutex<Option<CallbackState>>>,
+    monitor: Arc<MonitorBus>,
+    settings: AudioSettings,
+    stream: Option<cpal::Stream>,
+    opened: Option<ResolvedOutput>,
+    /// The system output's name when the stream opened on it.
+    system_output: Option<String>,
+}
+
+impl Output {
+    fn new(slot: Arc<Mutex<Option<CallbackState>>>, monitor: Arc<MonitorBus>, settings: AudioSettings) -> Self {
+        Self { slot, monitor, settings, stream: None, opened: None, system_output: None }
+    }
+
+    /// True when the stream stopped, the chosen output came back, or the
+    /// system output changed while the stream follows it.
+    fn needs_reopen(&self, shared: &Shared) -> bool {
+        if shared.output_lost.load(Ordering::Acquire) || self.stream.is_none() {
+            return true;
+        }
+        let Some(opened) = &self.opened else { return true };
+        let host = cpal::default_host();
+        if let Some(missing) = &opened.missing {
+            let names: Vec<String> = host.output_devices().map(|it| it.filter_map(|d| d.name().ok()).collect()).unwrap_or_default();
+            return names.contains(missing);
+        }
+        if self.settings.output_device.is_none() {
+            let system = host.default_output_device().and_then(|d| d.name().ok());
+            return system != self.system_output;
+        }
+        false
+    }
+
+    /// Opens the output the settings choose, and moves the callback's state
+    /// to it. Tells the page what plays, and when the chosen output is gone
+    /// or back.
+    fn open(&mut self, shared: &Arc<Shared>, app: &AppHandle) {
+        let was_missing = self.opened.as_ref().and_then(|o| o.missing.clone());
+        // The old stream stops before its state moves, so no callback runs
+        // while the control thread holds it.
+        self.stream = None;
+        shared.output_lost.store(false, Ordering::Release);
+        let host = cpal::default_host();
+        let devices = list_output_devices_of(&host);
+        self.system_output = host.default_output_device().and_then(|d| d.name().ok());
+        let mut status = AudioStatus { settings: self.settings.clone(), mix_rate: SAMPLE_RATE, ..AudioStatus::default() };
+        let resolved = crate::audio_device::resolve_output(&self.settings, &devices);
+        match resolved.as_ref().map(|r| self.start(&host, r, &devices, shared)) {
+            Some(Ok((rate, buffer))) => {
+                let resolved = resolved.clone().unwrap();
+                let reported = crate::audio_device::reported_latency_frames(&resolved.device, false);
+                status.device = Some(resolved.device.clone());
+                status.missing = resolved.missing.clone();
+                status.sample_rate = rate;
+                status.buffer_frames = buffer;
+                // Where the system reports nothing, the buffer is the latency.
+                status.output_latency_ms =
+                    reported.or(buffer).map(|frames| crate::audio_device::frames_to_ms(frames, rate));
+            }
+            Some(Err(e)) => status.error = Some(e),
+            None => status.error = Some("No output is connected. Connect one, and Lovelace plays through it.".into()),
+        }
+        let missing = resolved.as_ref().and_then(|r| r.missing.clone());
+        if let Some(name) = &missing {
+            if was_missing.as_deref() != Some(name.as_str()) {
+                let _ = app.emit("audio://notice", crate::audio_device::missing_notice(name));
+            }
+        } else if let Some(name) = &was_missing {
+            if status.device.as_deref() == Some(name.as_str()) {
+                let _ = app.emit("audio://notice", crate::audio_device::returned_notice(name));
+            }
+        }
+        self.opened = resolved.filter(|_| status.error.is_none());
+        if let Ok(mut held) = shared.status.lock() {
+            *held = status.clone();
+        }
+        let _ = app.emit("audio://status", status);
+    }
+
+    /// Builds and starts the stream for `resolved`. Returns its rate and its
+    /// buffer size, when known.
+    fn start(
+        &mut self,
+        host: &cpal::Host,
+        resolved: &ResolvedOutput,
+        devices: &[OutputDevice],
+        shared: &Arc<Shared>,
+    ) -> Result<(u32, Option<u32>), String> {
+        let device = host
+            .output_devices()
+            .ok()
+            .and_then(|mut it| it.find(|d| d.name().is_ok_and(|n| n == resolved.device)))
+            .ok_or_else(|| format!("The output {} is gone.", resolved.device))?;
+        let current = devices.iter().find(|d| d.name == resolved.device).map(|d| d.current_rate);
+        // On a stand-in output the person did not choose, the rate stays as
+        // the system has it.
+        if resolved.missing.is_none() && self.settings.sample_rate.is_some() && current != Some(resolved.sample_rate) {
+            if let Err(e) = crate::audio_device::set_device_rate(&resolved.device, resolved.sample_rate) {
+                eprintln!("{e}");
+            }
+        }
+        let rate = resolved.sample_rate;
+        if let Ok(mut slot) = self.slot.lock() {
+            if let Some(state) = slot.as_mut() {
+                state.set_device_rate(&self.monitor, rate);
+            }
+        }
+        shared.output_rate.store(rate, Ordering::Release);
+        let sizes = match resolved.buffer_frames {
+            Some(frames) => vec![Some(frames), None],
+            None => vec![None],
+        };
+        let mut last_error = String::new();
+        for buffer in sizes {
+            match build_output(&device, rate, buffer, self.slot.clone(), shared.clone()) {
+                Ok(stream) => {
+                    stream.play().map_err(|e| format!("The output {} does not start: {e}", resolved.device))?;
+                    self.stream = Some(stream);
+                    return Ok((rate, buffer));
+                }
+                Err(e) => last_error = e,
+            }
+        }
+        Err(format!("The output {} does not open: {last_error}", resolved.device))
+    }
+}
+
+/// The outputs the system has, with the rates and buffer sizes each allows.
+pub fn list_output_devices() -> Vec<OutputDevice> {
+    list_output_devices_of(&cpal::default_host())
+}
+
+fn list_output_devices_of(host: &cpal::Host) -> Vec<OutputDevice> {
+    let default = host.default_output_device().and_then(|d| d.name().ok());
+    let Ok(devices) = host.output_devices() else { return Vec::new() };
+    devices
+        .filter_map(|device| {
+            let name = device.name().ok()?;
+            let current = device.default_output_config().ok()?;
+            let ranges: Vec<(u32, u32)> = device
+                .supported_output_configs()
+                .map(|it| it.map(|c| (c.min_sample_rate().0, c.max_sample_rate().0)).collect())
+                .unwrap_or_default();
+            let buffer = match current.buffer_size() {
+                cpal::SupportedBufferSize::Range { min, max } => Some((*min, *max)),
+                cpal::SupportedBufferSize::Unknown => None,
+            };
+            let is_default = default.as_deref() == Some(name.as_str());
+            Some(OutputDevice::from_ranges(name, is_default, current.sample_rate().0, &ranges, buffer))
+        })
+        .collect()
+}
+
+/// The output stream. Its callback runs the [`CallbackState`] in `slot` and
+/// times itself for the CPU meter.
+fn build_output(
+    device: &cpal::Device,
+    rate: u32,
+    buffer: Option<u32>,
+    slot: Arc<Mutex<Option<CallbackState>>>,
+    shared: Arc<Shared>,
+) -> Result<cpal::Stream, String> {
+    let config = cpal::StreamConfig {
+        channels: CHANNELS,
+        sample_rate: cpal::SampleRate(rate),
+        buffer_size: buffer.map_or(cpal::BufferSize::Default, cpal::BufferSize::Fixed),
+    };
+    let err_shared = shared.clone();
+    let mut previous: Option<cpal::StreamInstant> = None;
+    device
+        .build_output_stream(
+            &config,
+            move |data: &mut [f32], info: &cpal::OutputCallbackInfo| {
+                let started = Instant::now();
+                // The control thread holds the state only while no stream runs.
+                match slot.try_lock() {
+                    Ok(mut held) => match held.as_mut() {
+                        Some(state) => state.render(&shared, data),
+                        None => data.fill(0.0),
+                    },
+                    Err(_) => data.fill(0.0),
+                }
+                let now = info.timestamp().callback;
+                let gap = previous.and_then(|p| now.duration_since(&p));
+                previous = Some(now);
+                let frames = data.len() / CHANNELS as usize;
+                let span = Duration::from_secs_f64(frames as f64 / rate as f64);
+                shared.cpu.record(started.elapsed(), span, gap);
+            },
+            move |err| {
+                eprintln!("cpal stream error: {err}");
+                if matches!(err, cpal::StreamError::DeviceNotAvailable) {
+                    err_shared.output_lost.store(true, Ordering::Release);
+                }
+            },
+            None,
+        )
+        .map_err(|e| e.to_string())
 }
 
 /// Records the command number `serial` as run.
@@ -1242,7 +1512,7 @@ impl Cmd {
             | Cmd::Stop { serial }
             | Cmd::Seek { serial, .. }
             | Cmd::PlaySong { serial, .. } => Some(serial),
-            Cmd::SetLoop { .. } => None,
+            Cmd::SetLoop { .. } | Cmd::Output(_) => None,
         }
     }
 }
@@ -1339,6 +1609,8 @@ fn apply_command(shared: &Shared, cmd: Cmd) -> bool {
             shared.loop_enabled.store(enabled, Ordering::Release);
             false
         }
+        // The control loop opens the output itself.
+        Cmd::Output(_) => false,
     }
 }
 
@@ -1537,9 +1809,10 @@ struct LiveLoudness {
 }
 
 impl LiveLoudness {
-    fn new() -> Self {
+    /// A meter for output at `rate`.
+    fn new(rate: u32) -> Self {
         Self {
-            meter: LoudnessMeter::new(CHANNELS as usize, SAMPLE_RATE, false),
+            meter: LoudnessMeter::new(CHANNELS as usize, rate, false),
             pending: Vec::with_capacity(LOUDNESS_TAP_CAPACITY),
         }
     }
@@ -1563,15 +1836,30 @@ impl LiveLoudness {
     }
 }
 
+/// The CPU meter covers the last second: ten readings, one every third
+/// position tick.
+const CPU_WINDOW_SLICES: usize = 10;
+
 fn position_loop(shared: Arc<Shared>, app: AppHandle) {
     let interval = Duration::from_millis(POSITION_INTERVAL_MS);
     let mut last_state = shared.state.load(Ordering::Relaxed);
-    let mut loudness = LiveLoudness::new();
+    let mut rate = shared.output_rate.load(Ordering::Relaxed);
+    let mut loudness = LiveLoudness::new(rate);
     let mut gain_reader = GainReader::default();
+    let mut cpu = CpuWindow::new(CPU_WINDOW_SLICES);
     let mut tick: u64 = 0;
     loop {
         std::thread::sleep(interval);
         tick += 1;
+        let now = shared.output_rate.load(Ordering::Relaxed);
+        if now != rate {
+            rate = now;
+            loudness = LiveLoudness::new(rate);
+        }
+        if tick % LOUDNESS_EVERY_TICKS == 0 {
+            cpu.push(shared.cpu.take());
+            let _ = app.emit("transport://cpu", cpu.event());
+        }
         // Drained while stopped too, so the tap never fills with old audio.
         loudness.drain(&shared.loudness_tap);
         let state = shared.state.load(Ordering::Relaxed);
@@ -1727,6 +2015,120 @@ mod tests {
         shared.state.store(STATE_PLAYING, Ordering::Release);
         counted("a track removed, then Play from the start", &mut playback, &mut buf);
         drop(retire_rx);
+    }
+
+    /// A callback state that plays `song` from the start through an output
+    /// at `device_rate`.
+    fn playing_state(song: &crate::session::Session, device_rate: u32) -> (CallbackState, Shared, crossbeam_channel::Receiver<Retired>) {
+        let base = std::env::temp_dir();
+        let mut cache = crate::live::SongCache::default();
+        let (song_tx, song_rx) = crossbeam_channel::unbounded::<SongMsg>();
+        let (retire_tx, retire_rx) = song_retire_channel();
+        let report: crate::live::Report = Arc::new(|e| panic!("{e}"));
+        let load = cache.prepare(song, false, &base, false, &mut |job| job(), report).expect("prepare");
+        song_tx.send(SongMsg::Load(Box::new(load))).unwrap();
+        let (_preview_tx, preview_rx) = crossbeam_channel::bounded(8);
+        let (preview_retire, _) = crossbeam_channel::bounded(PREVIEW_RETIRED_CAPACITY);
+        let state = CallbackState {
+            song: SongPlayback::new(song_rx, retire_tx),
+            preview: PreviewMixer::new(preview_rx, preview_retire),
+            monitor: MonitorReader::new(Arc::new(MonitorBus::new()), device_rate),
+            stage: OutputStage::new(SAMPLE_RATE, device_rate),
+        };
+        let shared = Shared::default();
+        shared.source.store(SOURCE_SONG, Ordering::Release);
+        shared.strip_levels.lock().unwrap().levels.reserve(16);
+        shared.bus_levels.lock().unwrap().levels.reserve(16);
+        apply_command(&shared, Cmd::PlaySong { serial: 1, only_if_playing: false });
+        (state, shared, retire_rx)
+    }
+
+    /// Everything the output plays of `song` at `device_rate`, in buffers of
+    /// `buffer_frames`, until the song ends.
+    fn song_through_the_output(song: &crate::session::Session, device_rate: u32, buffer_frames: usize) -> Vec<f32> {
+        let (mut state, shared, _retired) = playing_state(song, device_rate);
+        let mut out = Vec::new();
+        let mut buffer = vec![0.0f32; buffer_frames * CHANNELS as usize];
+        for _ in 0..100_000 {
+            state.render(&shared, &mut buffer);
+            if shared.ended.load(Ordering::Acquire) {
+                break;
+            }
+            out.extend_from_slice(&buffer);
+        }
+        assert!(shared.ended.load(Ordering::Acquire), "the song ends");
+        out
+    }
+
+    fn a4_and_e5_song() -> crate::session::Session {
+        let notes = serde_json::json!([
+            { "pitch": 69, "start_beats": 0.0, "length_beats": 2.0, "velocity": 0.7 },
+            { "pitch": 76, "start_beats": 2.0, "length_beats": 2.0, "velocity": 0.7 },
+        ]);
+        crate::mixdown::tests::session(vec![crate::mixdown::tests::track(1, "saw(@pitch) -> lpf(4000)", notes)])
+    }
+
+    /// Many interfaces run at 48 kHz. Lovelace mixes at 44.1 kHz, and the
+    /// output converts. A song through a 48 kHz output is as long and has the
+    /// same spectrum as through a 44.1 kHz one.
+    #[test]
+    fn a_song_sounds_the_same_through_a_44_1_and_a_48_khz_output() {
+        use lovelace::analysis::{spectrum, Audio};
+        let song = a4_and_e5_song();
+        let at_44 = song_through_the_output(&song, 44_100, 512);
+        let at_48 = song_through_the_output(&song, 48_000, 512);
+        let seconds = |samples: &[f32], rate: u32| samples.len() as f64 / 2.0 / rate as f64;
+        let (len_44, len_48) = (seconds(&at_44, 44_100), seconds(&at_48, 48_000));
+        assert!((len_44 - len_48).abs() < 0.02, "44.1 kHz plays {len_44} s, 48 kHz plays {len_48} s");
+
+        let rms_db = |v: &[f32]| 10.0 * (v.iter().map(|s| (*s as f64).powi(2)).sum::<f64>() / v.len() as f64).log10();
+        let (rms_44, rms_48) = (rms_db(&at_44), rms_db(&at_48));
+        assert!((rms_44 - rms_48).abs() < 0.05, "the song reads {rms_44} dB at 44.1 kHz and {rms_48} dB at 48 kHz");
+        let spectrum_44 = spectrum::Spectrum::of(&Audio::new(&at_44, 2, 44_100));
+        let spectrum_48 = spectrum::Spectrum::of(&Audio::new(&at_48, 2, 48_000));
+        let peaks = |s: &spectrum::Spectrum| spectrum::peaks_between(s, 100.0, 1000.0, 2);
+        let (p44, p48) = (peaks(&spectrum_44), peaks(&spectrum_48));
+        assert_eq!(p44.len(), 2, "{p44:?}");
+        for ((f44, _), (f48, _)) in p44.iter().zip(&p48) {
+            assert!((f44 - f48).abs() < 2.0, "a peak at {f44} Hz moved to {f48} Hz");
+        }
+        let levels_44 = spectrum::third_octaves(&spectrum_44);
+        let levels_48 = spectrum::third_octaves(&spectrum_48);
+        // The bands that carry the song: within 20 dB of the loudest. A
+        // band between two harmonics holds only the analysis's leakage. The
+        // analysis frames fall differently at the two rates, so a band may
+        // move by a few tenths of a dB.
+        let loudest = levels_44.iter().filter_map(|b| b.level_dbfs).fold(f64::MIN, f64::max);
+        for (a, b) in levels_44.iter().zip(&levels_48) {
+            let (Some(la), Some(lb)) = (a.level_dbfs, b.level_dbfs) else { continue };
+            if a.center_hz > 100.0 && a.center_hz < 16_000.0 && la > loudest - 20.0 {
+                assert!((la - lb).abs() < 1.0, "the band at {} Hz reads {la} dB at 44.1 kHz and {lb} dB at 48 kHz", a.center_hz);
+            }
+        }
+    }
+
+    /// The output callback works at every buffer size the dialog offers, at
+    /// the mix rate and at a rate it converts to, and never allocates or frees.
+    #[test]
+    fn the_output_callback_neither_allocates_nor_frees_at_any_buffer_size() {
+        let song = crate::live::drag_bench::plucked_saw(Vec::new());
+        for rate in [44_100, 48_000, 96_000] {
+            let (mut state, shared, _retired) = playing_state(&song, rate);
+            let mut buffers: Vec<Vec<f32>> = [64usize, 2048, 333, 128].iter().map(|f| vec![0.0f32; f * 2]).collect();
+            for buffer in buffers.iter_mut() {
+                for _ in 0..20 {
+                    state.render(&shared, buffer);
+                }
+            }
+            let (_, allocations, frees) = alloc_count_callbacks(|| {
+                for buffer in buffers.iter_mut() {
+                    for _ in 0..10 {
+                        state.render(&shared, buffer);
+                    }
+                }
+            });
+            assert_eq!((allocations, frees), (0, 0), "at {rate} Hz the callback allocates and frees this often");
+        }
     }
 
     /// Allocations and frees while `body` runs on this thread.
@@ -2139,6 +2541,7 @@ mod tests {
             song: song_tx,
             cache: Mutex::new(SongCache::default()),
             shared: Arc::new(Shared::default()),
+            settings_dir: None,
         };
         (engine, cmd_rx, song_rx)
     }
@@ -2367,7 +2770,7 @@ mod tests {
     #[test]
     fn the_live_meter_reads_the_loudness_of_the_output_blocks() {
         let shared = Shared::default();
-        let mut live = LiveLoudness::new();
+        let mut live = LiveLoudness::new(SAMPLE_RATE);
         let sine = lovelace::analysis::signals::stereo_sine(997.0, -23.0, 4.0, SAMPLE_RATE);
         // 512-frame callbacks, measured every 16 callbacks as a 30 Hz
         // position thread would.
@@ -2389,7 +2792,7 @@ mod tests {
     #[test]
     fn the_live_meter_reads_silence_as_null() {
         let shared = Shared::default();
-        let mut live = LiveLoudness::new();
+        let mut live = LiveLoudness::new(SAMPLE_RATE);
         let mut data = vec![0.0f32; 1024];
         for _ in 0..200 {
             finalize_output(&shared, &mut data);

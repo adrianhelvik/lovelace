@@ -2076,6 +2076,7 @@ dependencies = [
 name = "lovelace-daw"
 version = "0.0.0"
 dependencies = [
+ "coreaudio-rs",
  "cpal",
  "crossbeam-channel",
  "flacenc",

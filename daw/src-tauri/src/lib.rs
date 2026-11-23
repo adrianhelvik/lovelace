@@ -3,8 +3,10 @@ pub mod agent_link;
 mod alloc_count;
 mod analysis;
 mod audio;
+mod audio_device;
 mod browser_demo;
 mod cli;
+mod cpu_meter;
 mod equalizer;
 mod export;
 mod kit;
@@ -27,6 +29,7 @@ mod qa;
 mod recents;
 mod recording;
 mod recovery;
+mod resample;
 mod session;
 mod song_text;
 mod sound_search;
@@ -796,6 +799,29 @@ async fn list_input_devices() -> Result<Vec<InputDeviceInfo>, String> {
         .map_err(|e| format!("input device discovery join: {e}"))?
 }
 
+/// The outputs the system has, for the Audio dialog.
+#[tauri::command]
+async fn list_output_devices() -> Result<Vec<audio_device::OutputDevice>, String> {
+    // Device discovery can wait on a driver that does not answer. The event
+    // loop stays free meanwhile.
+    tauri::async_runtime::spawn_blocking(audio::list_output_devices)
+        .await
+        .map_err(|e| format!("output device discovery join: {e}"))
+}
+
+/// The output that plays and the settings it was opened with.
+#[tauri::command]
+fn audio_status(engine: State<'_, AudioEngine>) -> audio_device::AudioStatus {
+    engine.audio_status()
+}
+
+/// Keep the Audio settings and open the output they choose. The song and the
+/// playhead stay. The page hears the result as an `audio://status` event.
+#[tauri::command]
+fn set_audio_settings(settings: audio_device::AudioSettings, engine: State<'_, AudioEngine>) -> Result<(), String> {
+    engine.set_audio_settings(settings)
+}
+
 /// Start a lightweight input-monitoring stream so the frontend meter can show
 /// live input level while a track is armed (no recording). Returns the device's
 /// native format. `device` is the chosen input name (or default).
@@ -969,7 +995,8 @@ pub fn run() {
             // streams feed it. Cloned into both so the passthrough crosses the
             // two audio callbacks over a lock-free ring (sprint 575).
             let monitor = Arc::new(MonitorBus::new());
-            let engine = AudioEngine::new(handle, monitor.clone()).map_err(|e| e.to_string())?;
+            let settings_dir = profile_dir(&handle).ok();
+            let engine = AudioEngine::new(handle, monitor.clone(), settings_dir).map_err(|e| e.to_string())?;
             app.manage(engine);
             app.manage(Recorder::default());
             app.manage(InputMeter::default());
@@ -1028,6 +1055,9 @@ pub fn run() {
             recover_recording_checkpoints,
             delete_recording_checkpoints,
             list_input_devices,
+            list_output_devices,
+            audio_status,
+            set_audio_settings,
             start_input_meter,
             stop_input_meter,
             set_input_monitoring,
