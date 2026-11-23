@@ -65,3 +65,23 @@ it("plays one pad's hit", async () => {
   await fireEvent.click(screen.getByRole("button", { name: "Play Snare" }));
   expect(parseKit(onAudition.mock.lastCall![0])).toEqual({ pads: [{ pitch: 60, name: "Snare", sound: "snare(0.58)", levelDb: 0, pan: 0, note: 38 }] });
 });
+
+it.each([["Change the sound of Kick"], ["+ Add pad"]])("opens the pad picker from %s on drum sounds, without whole kits", async (button) => {
+  renderPads();
+  await fireEvent.click(screen.getByRole("button", { name: button }));
+  expect(screen.getByRole("button", { name: "Synth Drums" }).getAttribute("aria-pressed")).toBe("true");
+  const choices = [...document.querySelectorAll("[data-preset-choice]")].map((el) => el.textContent ?? "");
+  expect(choices.length).toBeGreaterThan(0);
+  expect(choices.some((text) => /Analog Kick/.test(text))).toBe(true);
+  expect(choices.some((text) => /^(GM )?drum kit/i.test(text.trim()))).toBe(false);
+  await fireEvent.click(screen.getByRole("button", { name: "All" }));
+  const all = [...document.querySelectorAll("[data-preset-choice]")].map((el) => el.textContent ?? "");
+  expect(all.some((text) => /^(GM )?drum kit/i.test(text.trim()))).toBe(false);
+});
+
+it("keeps the mouse wheel inside the pad picker's list", async () => {
+  renderPads();
+  await fireEvent.click(screen.getByRole("button", { name: "Change the sound of Kick" }));
+  const scroller = document.querySelector("[data-preset-choice]")!.closest<HTMLElement>(".overflow-y-auto")!;
+  expect(scroller.className).toContain("overscroll-contain");
+});

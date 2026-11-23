@@ -524,7 +524,7 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
         {(sound) => (
           <div class="flex flex-col gap-2">
             <Show when={browsing()}>
-              <div class="max-h-[46dvh] overflow-hidden rounded-lg border border-(--color-border)">
+              <div class="flex h-[min(440px,46dvh)] flex-col overflow-hidden rounded-lg border border-(--color-border)">
                 <InstrumentLibrary embedded="browser" currentExpression={sourceExpression()} trackName={sound().name} trackColor="var(--color-sound)"
                   onClose={() => setBrowsing(false)} onAudition={props.onAuditionPreset} auditionSource={props.presetAuditionSource}
                   onSelect={(next) => { props.onSoundChange(replaceSoundExpressionSource(sound().expression, next), true); setBrowsing(false); }}

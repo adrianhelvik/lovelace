@@ -1,6 +1,6 @@
 import { For, Show, createSignal, type JSX } from "solid-js";
 
-import { addPad, nextFreePitch, padAudition, padLabel, pitchName, printKit, removePad, updatePad, type Kit, type Pad } from "../kit";
+import { addPad, isKit, nextFreePitch, padAudition, padLabel, pitchName, printKit, removePad, updatePad, type Kit, type Pad } from "../kit";
 import { INSTRUMENT_PRESETS, loadUserPresets } from "../presets";
 import { formatPan } from "../units";
 import InstrumentLibrary from "./InstrumentLibrary";
@@ -14,6 +14,12 @@ interface Props {
   onAudition?: (expression: string) => void;
   auditionSource?: string;
 }
+
+/** The library category of single drum sounds, where a pad's picker opens. */
+const DRUM_SOUNDS = "Synth Drums";
+
+/** True for a sound that is a whole kit, which cannot be the sound of one pad. */
+const isWholeKit = (expression: string) => isKit(expression) || /^\s*drum_kit\s*\(/.test(expression);
 
 /** The library name of a pad's sound, or the sound's text. */
 function soundName(sound: string): string {
@@ -38,15 +44,30 @@ export default function KitPads(props: Props): JSX.Element {
 
   function pick(sound: string, name: string) {
     const target = picking();
-    list?.focus();
     setPicking(null);
-    if (target === "new") write(addPad(props.kit, name, sound));
-    else if (target != null) write(updatePad(props.kit, target, { sound }));
+    let pitch: number | null = null;
+    if (target === "new") {
+      const next = addPad(props.kit, name, sound);
+      pitch = next.pads.find((p) => !props.kit.pads.some((old) => old.pitch === p.pitch))?.pitch ?? null;
+      write(next);
+    } else if (target != null) {
+      pitch = target;
+      write(updatePad(props.kit, target, { sound }));
+    }
+    // Keep the pad in view, with focus on its sound, so the panel does not jump.
+    queueMicrotask(() => {
+      const row = pitch == null ? null : list?.querySelector<HTMLElement>(`[data-pad-pitch="${pitch}"]`);
+      if (!row) { list?.focus({ preventScroll: true }); return; }
+      row.querySelector<HTMLElement>("[data-pad-sound]")?.focus({ preventScroll: true });
+      row.scrollIntoView?.({ block: "nearest" });
+    });
   }
 
   const Picker = () => (
-    <div class="max-h-[40dvh] overflow-hidden rounded-lg border border-(--color-border)">
+    <div class="flex h-[min(420px,60dvh)] flex-col overflow-hidden rounded-lg border border-(--color-border)"
+      ref={(element) => queueMicrotask(() => element.scrollIntoView?.({ block: "nearest" }))}>
       <InstrumentLibrary embedded="browser" currentExpression="" trackName="Pad" trackColor="var(--color-drums)"
+        startCategory={DRUM_SOUNDS} leaveOut={(preset) => isWholeKit(preset.expression)}
         onClose={() => setPicking(null)} onAudition={props.onAudition} auditionSource={props.auditionSource}
         onSelect={(expression, name) => pick(expression, name)} onTweakInstrument={() => {}} />
     </div>
@@ -58,7 +79,7 @@ export default function KitPads(props: Props): JSX.Element {
       <ul ref={list} tabIndex={-1} class="flex flex-col gap-1 outline-none" aria-label="Pads">
         <For each={props.kit.pads}>
           {(pad) => (
-            <li class="flex flex-col gap-1 rounded border border-(--color-border) bg-(--color-bg)/60 px-2 py-1.5">
+            <li class="flex flex-col gap-1 rounded border border-(--color-border) bg-(--color-bg)/60 px-2 py-1.5" data-pad-pitch={pad.pitch}>
               <div class="flex min-w-0 items-center gap-1.5">
                 <span class="w-8 shrink-0 font-mono text-[10px] text-(--color-text-muted)">{pitchName(pad.pitch)}</span>
                 <button class="icon-button h-6 w-6 shrink-0" aria-label={`Play ${padLabel(pad)}`} title="Play the pad" disabled={!props.onAudition}
@@ -75,7 +96,7 @@ export default function KitPads(props: Props): JSX.Element {
                 </button>
               </div>
               <div class="flex min-w-0 items-center gap-1.5 pl-9.5">
-                <button class="chip-button hover:chip-button-hover min-w-0 max-w-full truncate text-[11px]" aria-label={`Change the sound of ${padLabel(pad)}`}
+                <button class="chip-button hover:chip-button-hover min-w-0 max-w-full truncate text-[11px]" data-pad-sound aria-label={`Change the sound of ${padLabel(pad)}`}
                   aria-pressed={picking() === pad.pitch} title={pad.sound} onClick={() => setPicking((p) => (p === pad.pitch ? null : pad.pitch))}>
                   {soundName(pad.sound)}
                 </button>
