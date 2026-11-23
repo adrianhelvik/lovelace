@@ -9193,7 +9193,18 @@ export default function App() {
                 </div>
               </Show>
               <Show when={editingClipInfo()}>
-                {(info) => (
+                {(shown) => {
+                  // The editor's parts read the clip through `info`. Closing
+                  // the editor can rerun one of them before Solid removes it,
+                  // and the Show's own accessor throws "Stale read" then. The
+                  // last clip shown answers that read instead.
+                  let last = shown();
+                  const info = () => {
+                    const now = editingClipInfo();
+                    if (now) last = now;
+                    return last;
+                  };
+                  return (
                   <div
                     ref={(element) => { phraseEditorEl = element; swallowOpeningClicks(element); }}
                     tabIndex={-1}
@@ -9385,7 +9396,8 @@ export default function App() {
                   />
                   </Show>
                   </div>
-                )}
+                  );
+                }}
               </Show>
               <Show when={showMixer()}>
                 <Mixer
