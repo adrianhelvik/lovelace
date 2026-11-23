@@ -12,17 +12,17 @@
 //! In the readable table, identifiers follow these shapes:
 //!
 //! - a track: its name made legal, such as `lead_vocal`.
-//! - one voice of a chord track: `<track>_v<n>`, always with the name string.
-//!   The reader folds the voices back into one track (see `lace_import`).
 //! - a track's part in one section of a song with tempo changes or
 //!   per-section mixes: `<track>_seg<n>`, always with the name string.
 //! - the synth a track plays: `<track>_sound`.
 //! - the notes a track plays: `<track>_notes`.
-//! - the bus that carries a track's effects when a duck or a phrase needs it:
+//! - the bus a track plays through when a duck or a phrase needs it:
 //!   `<track>_bus`.
 //!
-//! A track's identifier never ends in `_v<n>` or `_seg<n>`, so a voice or a
-//! section part can never take the identifier of another track.
+//! A track's identifier never ends in `_v<n>` or `_seg<n>`, so a section part
+//! can never take the identifier of another track. Neither can `<track>_v<n>`,
+//! which the reader folds back into one track when a text writes a chord track
+//! as one track per voice.
 
 use std::collections::{HashMap, HashSet};
 
@@ -69,46 +69,33 @@ impl Idents {
         format!("t_{id}")
     }
 
-    /// The identifier of one voice of a track that sounds `count` voices.
-    pub(crate) fn track_voice(&self, id: u32, voice: usize, count: usize) -> String {
-        if count <= 1 {
-            return self.track(id);
-        }
-        if self.readable && self.table.tracks.contains_key(&id) {
-            return format!("{}_v{voice}", self.track(id));
-        }
-        format!("t_{id}_{voice}")
-    }
-
-    /// The pattern one voice of a track plays.
-    pub(crate) fn notes_voice(&self, id: u32, voice: usize, count: usize) -> String {
+    /// The pattern of a track's own notes.
+    pub(crate) fn notes(&self, id: u32) -> String {
         if self.readable {
             if let Some(notes) = self.table.notes.get(&id) {
-                return if count <= 1 { notes.clone() } else { format!("{notes}_v{voice}") };
+                return notes.clone();
             }
         }
-        if count <= 1 { format!("p_{id}") } else { format!("p_{id}_{voice}") }
+        format!("p_{id}")
     }
 
-    /// One voice of a track in section part `part` of a song that is written
-    /// as one section per tempo or per-section mix.
-    pub(crate) fn part_track(&self, part: usize, id: u32, voice: usize, count: usize) -> String {
+    /// A track's part in section part `part` of a song that is written as one
+    /// section per tempo or per-section mix.
+    pub(crate) fn part_track(&self, part: usize, id: u32) -> String {
         if self.readable && self.table.tracks.contains_key(&id) {
-            let base = format!("{}_seg{part}", self.track(id));
-            return if count <= 1 { base } else { format!("{base}_v{voice}") };
+            return format!("{}_seg{part}", self.track(id));
         }
-        format!("seg{part}_t_{}", machine_suffix(id, voice, count))
+        format!("seg{part}_t_{id}")
     }
 
     /// The pattern for [`Idents::part_track`].
-    pub(crate) fn part_notes(&self, part: usize, id: u32, voice: usize, count: usize) -> String {
+    pub(crate) fn part_notes(&self, part: usize, id: u32) -> String {
         if self.readable {
             if let Some(notes) = self.table.notes.get(&id) {
-                let base = format!("{notes}_seg{part}");
-                return if count <= 1 { base } else { format!("{base}_v{voice}") };
+                return format!("{notes}_seg{part}");
             }
         }
-        format!("seg{part}_p_{}", machine_suffix(id, voice, count))
+        format!("seg{part}_p_{id}")
     }
 
     /// The synth a track plays when it keeps no synth name of its own.
@@ -148,9 +135,9 @@ impl Idents {
         }
     }
 
-    /// The text after `track` for one voice or one section part of a track.
-    /// It always carries the name, which marks the declaration as a part of
-    /// that one track.
+    /// The text after `track` for one section part of a track. It always
+    /// carries the name, which marks the declaration as a part of that one
+    /// track.
     pub(crate) fn track_part_head(&self, id: u32, ident: &str) -> String {
         match self.track_name(id) {
             Some(name) if self.readable => format!("{ident} {}", quote(name)),
@@ -218,10 +205,6 @@ impl Idents {
     fn track_name(&self, id: u32) -> Option<&str> {
         self.table.names.get(&id).map(String::as_str)
     }
-}
-
-fn machine_suffix(id: u32, voice: usize, count: usize) -> String {
-    if count <= 1 { format!("{id}") } else { format!("{id}_{voice}") }
 }
 
 /// The readable identifier of every track, synth, pattern and track bus.
@@ -338,6 +321,14 @@ pub(crate) fn part_base(ident: &str) -> Option<&str> {
         .map(|(i, _)| i)
         .find(|&i| i > 0 && is_part_suffix(&ident[i + 1..]))
         .map(|i| &ident[..i])
+}
+
+/// The track a voice of the playback text (`t_3_1`) belongs to (`t_3`).
+/// `None` for any other identifier.
+pub(crate) fn machine_voice_base(ident: &str) -> Option<&str> {
+    let digits = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit());
+    let (base, voice) = ident.rsplit_once('_')?;
+    (base.strip_prefix("t_").is_some_and(digits) && digits(voice)).then_some(base)
 }
 
 /// Whether `rest` (what follows `<base>_`) is `v<n>`, `seg<n>` or
@@ -744,9 +735,10 @@ mod round_trip {
     #[test]
     fn the_demo_song_text_names_its_tracks_after_their_names() {
         let text = default_session().to_song_text().unwrap();
-        for line in ["track kick \"Kick\" {", "track bass \"Bass\" {", "track pad_v0 \"Pad\" {", "track pad_v1 \"Pad\" {", "kick_sound plays kick_notes"] {
+        for line in ["track kick \"Kick\" {", "track bass \"Bass\" {", "track pad \"Pad\" {", "kick_sound plays kick_notes"] {
             assert!(text.contains(line), "missing `{line}` in\n{text}");
         }
+        assert!(!text.contains("pad_v0"), "the chord track is one track in\n{text}");
         assert!(!text.contains("t_1"), "a machine identifier is left in\n{text}");
     }
 

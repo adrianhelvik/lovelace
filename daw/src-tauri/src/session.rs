@@ -1509,7 +1509,8 @@ impl std::error::Error for EmitError {}
 /// Where the effects of a track that plays through a lane bus run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LaneEffects {
-    /// On the lane bus, once for all the voices of the track.
+    /// On the lane bus, once for all the voices of the track, when the
+    /// track plays as several tracks.
     OnBus,
     /// On the track itself, before its fader.
     OnTrack,
@@ -1519,6 +1520,8 @@ enum LaneEffects {
 struct ResolvedPhraseLane {
     owner_id: u32,
     voice_ids: Vec<u32>,
+    /// Whether the bus runs the owner's effects, once for all its voices.
+    effects_on_bus: bool,
     effect_suffix: String,
     bus_name: String,
 }
@@ -2081,7 +2084,7 @@ impl Session {
                         push_region_text(buf, &Self::remap_routing_source(send.source.as_deref().unwrap(), endpoints));
                     }
                     Some((track_id, send)) => {
-                        push_region_text(buf, &self.synthesize_sends(track_id, send, beats_per_bar, ids));
+                        push_region_text(buf, &self.synthesize_sends(track_id, send, ids));
                     }
                     None => push_region_text(buf, &Self::remap_routing_source(&region.source, endpoints)),
                 }
@@ -2151,7 +2154,7 @@ impl Session {
     /// are emitted in-place by the region loop via `emit_preserved_region`
     /// (verbatim or synthesized); we must not double-emit those, so we skip any
     /// whose verbatim `source` is carried by a preserved Send/Duck region.
-    fn emit_model_sends_ducks_without_region(&self, buf: &mut String, beats_per_bar: f64, ids: &Idents) {
+    fn emit_model_sends_ducks_without_region(&self, buf: &mut String, ids: &Idents) {
         let send_region_sources: std::collections::HashSet<&str> = self
             .preserved
             .regions
@@ -2175,7 +2178,7 @@ impl Session {
             let text = if !send.modified && send.source.is_some() {
                 send.source.clone().unwrap()
             } else {
-                self.synthesize_sends(track_id, send, beats_per_bar, ids)
+                self.synthesize_sends(track_id, send, ids)
             };
             push_region_text(buf, &text);
         }
@@ -2232,10 +2235,8 @@ impl Session {
     /// authored in the UI (no verbatim source).
     /// Decide whether `t` takes the Tier 1.1 *reuse path* (each distinct shared
     /// pattern emitted once, played N times → a single `track t_<id>`) or the
-    /// legacy whole-track lane path (`None`). Shared by `emit` (the closure that
-    /// picks the path) and `bus_input_idents` (which must name the same
-    /// identifiers the emit path declares). `patterns_by_id` indexes
-    /// `self.patterns` by id.
+    /// whole-track path (`None`), which writes the track's notes as one
+    /// pattern of its own. `patterns_by_id` indexes `self.patterns` by id.
     fn track_reuse_plan(
         &self,
         t: &Track,
@@ -2278,46 +2279,21 @@ impl Session {
         Some(segments)
     }
 
-    /// The emitted track identifier(s) a `bus`/`master` input must reference for
-    /// a given track id. A mono / reuse-path / audio / group track emits a
-    /// single `track t_<id>`, so the input is `[t_<id>]` (byte-identical to the
-    /// pre-584b behaviour). A **polyphonic** legacy track is split into voice
-    /// lanes `t_<id>_0 … t_<id>_{k-1}` with NO bare `t_<id>` — so the bus must
-    /// list every lane, else the emitted `inputs:` references a dangling ident
-    /// and the whole render fails (the sidechain-a-chord-pad case). Mirrors the
-    /// lane split in `emit` (`track_note_events` → `allocate_voice_lanes`).
-    pub(crate) fn bus_input_idents(&self, track_id: u32, beats_per_bar: f64) -> Vec<String> {
-        self.track_idents(track_id, beats_per_bar, &Idents::machine(self))
+    /// The track a `bus`, `send` or `duck` names for `track_id` in the
+    /// playback text: `t_<id>`.
+    pub(crate) fn bus_input_idents(&self, track_id: u32) -> Vec<String> {
+        self.track_idents(track_id, &Idents::machine(self))
     }
 
-    /// [`Self::bus_input_idents`], in the identifiers of `ids`.
-    fn track_idents(&self, track_id: u32, beats_per_bar: f64, ids: &Idents) -> Vec<String> {
-        let single = || vec![ids.track(track_id)];
-        let Some(t) = self.tracks.iter().find(|t| t.id == track_id) else {
-            return single(); // unknown id — defensive, keep today's ident
-        };
-        // Pure-audio tracks (all clips carry audio) emit no synth/lane tracks
-        // and are not bus-routable through `t_<id>`; keep the single ident.
-        let is_pure_audio = !t.clips.is_empty() && t.clips.iter().all(|c| c.audio.is_some());
-        if t.is_group || is_pure_audio {
-            return single();
-        }
-        let patterns_by_id: std::collections::HashMap<u32, &Pattern> =
-            self.patterns.iter().map(|p| (p.id, p)).collect();
-        if self.track_reuse_plan(t, beats_per_bar, &patterns_by_id).is_some() {
-            return single(); // reuse path emits one `t_<id>`
-        }
-        let events = track_note_events(t, beats_per_bar);
-        let lane_count = if events.is_empty() { 1 } else { allocate_voice_lanes(events).len() };
-        (0..lane_count)
-            .map(|li| ids.track_voice(track_id, li, lane_count))
-            .collect()
+    /// The tracks the text declares for `track_id`: one track, which plays
+    /// every note of the DAW track.
+    fn track_idents(&self, track_id: u32, ids: &Idents) -> Vec<String> {
+        vec![ids.track(track_id)]
     }
 
-    /// One `send(…)` per track the text declares for `track_id`: a chord
-    /// track sends from each of its voices.
-    fn synthesize_sends(&self, track_id: u32, send: &Send, beats_per_bar: f64, ids: &Idents) -> String {
-        self.track_idents(track_id, beats_per_bar, ids)
+    /// The `send(…)` of `track_id` to a bus.
+    fn synthesize_sends(&self, track_id: u32, send: &Send, ids: &Idents) -> String {
+        self.track_idents(track_id, ids)
             .iter()
             .map(|ident| synthesize_send(ident, send))
             .collect::<Vec<_>>()
@@ -2328,7 +2304,7 @@ impl Session {
         let inputs = bus
             .inputs
             .iter()
-            .flat_map(|id| self.track_idents(*id, beats_per_bar, ids))
+            .flat_map(|id| self.track_idents(*id, ids))
             .collect::<Vec<_>>()
             .join(", ");
         let mut out = format!("bus {} {{\n  inputs: [{}]", ids.bus_head(&bus.name), inputs);
@@ -2485,13 +2461,17 @@ impl Session {
 
     /// Rewrite only routing operands, preserving imported DSP and bus endpoints.
     /// AST spans avoid changing declaration names, comments, or effect arguments.
-    fn remap_routing_source(source: &str, endpoints: &std::collections::HashMap<String, Vec<String>>) -> String {
+    pub(crate) fn remap_routing_source(source: &str, endpoints: &std::collections::HashMap<String, Vec<String>>) -> String {
         use lovelace::ast::{Expr, Item, Spanned};
         type Endpoints = std::collections::HashMap<String, Vec<String>>;
-        // A voice or a section part of a track in the readable text routes
-        // like the whole track.
+        // A voice or a section part of a track routes like the whole track:
+        // `pad_v1` and `pad_seg2` in the readable text, `t_3_1` in text the
+        // DAW wrote for playback with one track per voice.
         fn lookup<'e>(endpoints: &'e Endpoints, name: &str) -> Option<&'e Vec<String>> {
-            endpoints.get(name).or_else(|| crate::song_text::part_base(name).and_then(|base| endpoints.get(base)))
+            endpoints
+                .get(name)
+                .or_else(|| crate::song_text::part_base(name).and_then(|base| endpoints.get(base)))
+                .or_else(|| crate::song_text::machine_voice_base(name).and_then(|base| endpoints.get(base)))
         }
         fn collect(expr: &Spanned<Expr>, endpoints: &Endpoints, source: &str,
             edits: &mut Vec<(usize, usize, String)>) {
@@ -2572,60 +2552,6 @@ impl Session {
         let mut output = source.to_string();
         edits.sort_by_key(|edit| std::cmp::Reverse(edit.0));
         for (start, end, replacement) in edits { output.replace_range(start..end, &replacement); }
-        output
-    }
-
-    /// `source`, a bus or a send as imported text, with every voice lane of
-    /// `lanes` written as the track it belongs to. A bus lists the track
-    /// once, where its first lane was. A mix program has one input track per
-    /// DAW track, and imported text may still list the lanes of the full
-    /// program.
-    pub(crate) fn collapse_lane_routing(source: &str, lanes: &std::collections::HashMap<String, String>) -> String {
-        use lovelace::ast::{Expr, Item};
-        let ident = |expr: &lovelace::ast::Spanned<Expr>| match &expr.node {
-            Expr::Ident(name) | Expr::String(name) => Some(name.clone()),
-            _ => None,
-        };
-        let parsed = lovelace::Parser::parse(source);
-        let Some(program) = parsed.ast else { return source.to_string() };
-        let mut edits: Vec<(usize, usize, String)> = Vec::new();
-        for item in &program.items {
-            match &item.node {
-                Item::Bus(bus) => {
-                    let Expr::Array(items) = &bus.inputs.node else { continue };
-                    if !items.iter().any(|i| ident(i).is_some_and(|n| lanes.contains_key(&n))) {
-                        continue;
-                    }
-                    let mut names: Vec<String> = Vec::new();
-                    for i in items {
-                        let text = match ident(i) {
-                            Some(n) => lanes.get(&n).cloned().unwrap_or(n),
-                            None => source[i.span.start.offset..i.span.end.offset].to_string(),
-                        };
-                        if !names.contains(&text) {
-                            names.push(text);
-                        }
-                    }
-                    edits.push((bus.inputs.span.start.offset, bus.inputs.span.end.offset, format!("[{}]", names.join(", "))));
-                }
-                Item::Expr(expr) => {
-                    let Expr::Call { callee, args } = &expr.node else { continue };
-                    if !matches!(&callee.node, Expr::Ident(name) if name == "send") {
-                        continue;
-                    }
-                    let Some(first) = args.first() else { continue };
-                    if let Some(track) = ident(&first.value).and_then(|n| lanes.get(&n).cloned()) {
-                        edits.push((first.value.span.start.offset, first.value.span.end.offset, track));
-                    }
-                }
-                _ => {}
-            }
-        }
-        let mut output = source.to_string();
-        edits.sort_by_key(|edit| std::cmp::Reverse(edit.0));
-        for (start, end, replacement) in edits {
-            output.replace_range(start..end, &replacement);
-        }
         output
     }
 
@@ -2740,7 +2666,9 @@ impl Session {
                             send_endpoints.insert(ident.to_string(), vec![value.clone()]);
                         }
                         send_endpoints.insert(format!("t_{}", track.id), vec![value]);
-                        push_region_text(buf, &Self::remap_routing_source(source, &send_endpoints));
+                        // One line per send, as a send from the model below.
+                        buf.push_str(Self::remap_routing_source(source, &send_endpoints).trim_end());
+                        buf.push('\n');
                     }
                     continue;
                 }
@@ -2848,17 +2776,21 @@ impl Session {
                     while self.buses.iter().any(|bus| bus.name == bus_name) {
                         bus_name.push('_');
                     }
-                    let effect_suffix = match lane_effects {
-                        LaneEffects::OnBus => self.lane_effect_suffix(track, ids),
-                        LaneEffects::OnTrack => String::new(),
-                    };
+                    // One track that plays notes runs its own effects, as
+                    // the mix program does. Several tracks, or audio clips
+                    // placed apart from the notes, share the bus's effects.
+                    let several_voices = voice_ids.len() > 1
+                        || groups.iter().any(|(_, voice)| voice.clips.iter().any(|clip| clip.audio.is_some()));
+                    let effects_on_bus = lane_effects == LaneEffects::OnBus && several_voices;
+                    let effect_suffix = if effects_on_bus { self.lane_effect_suffix(track, ids) } else { String::new() };
                     lanes.push(ResolvedPhraseLane {
                         owner_id: track.id,
                         voice_ids: voice_ids.clone(),
+                        effects_on_bus,
                         effect_suffix,
                         bus_name,
                     });
-                    if lane_effects == LaneEffects::OnBus {
+                    if effects_on_bus {
                         for (_, voice) in &mut groups {
                             voice.effects.clear();
                             voice.effect_chain_id = None;
@@ -2913,7 +2845,7 @@ impl Session {
                 if let Some(name) = ids.track_bus(lane.owner_id) {
                     lane.bus_name = name;
                 }
-                if lane_effects == LaneEffects::OnBus {
+                if lane.effects_on_bus {
                     if let Some(owner) = self.tracks.iter().find(|t| t.id == lane.owner_id) {
                         lane.effect_suffix = self.lane_effect_suffix(owner, &ids);
                     }
@@ -3183,34 +3115,16 @@ impl Session {
             ));
         }
 
-        // Each legacy-path (non-folder) track is decomposed into one or more
-        // monophonic "voice lanes" (greedy interval colouring) so overlapping /
-        // simultaneous notes render as real polyphony — one `track` per lane,
-        // summed in the section with `+`. A note-free track still gets one silent
-        // lane. Reuse-path tracks are skipped here (handled above + below).
-        let track_lanes: Vec<(&Track, Vec<Vec<NoteEvent>>)> = track_plans
-            .iter()
-            .filter(|(_t, plan)| plan.is_none())
-            .map(|(t, _)| {
-                let events = track_note_events(t, beats_per_bar);
-                let lanes = if events.is_empty() {
-                    vec![Vec::new()]
-                } else {
-                    allocate_voice_lanes(events)
-                };
-                (*t, lanes)
-            })
-            .collect();
-
-        for (t, lanes) in &track_lanes {
-            let lane_count = lanes.len();
-            for (li, lane) in lanes.iter().enumerate() {
-                buf.push_str(&format!(
-                    "pattern {} = {{\n  {}\n}}\n\n",
-                    ids.notes_voice(t.id, li, lane_count),
-                    lane_pattern_body(lane, total_song_beats)?
-                ));
-            }
+        // Every other track plays one pattern of its own notes. Notes that
+        // overlap play at once, on lines joined with `+` (see
+        // `notes_pattern_body`), so the track's effects run once, on the sum.
+        let own_notes: Vec<&Track> = track_plans.iter().filter(|(_t, plan)| plan.is_none()).map(|(t, _)| *t).collect();
+        for t in &own_notes {
+            buf.push_str(&format!(
+                "pattern {} = {{\n  {}\n}}\n\n",
+                ids.notes(t.id),
+                notes_pattern_body(track_note_events(t, beats_per_bar), total_song_beats)
+            ));
         }
 
         // Reuse-path tracks: ONE `track t_<id>` that plays a `>>`-sequence of
@@ -3236,21 +3150,15 @@ impl Session {
             ));
         }
 
-        for (t, lanes) in &track_lanes {
-            let lane_count = lanes.len();
-            let synth_ident = synth_ident_for(t);
-            for li in 0..lane_count {
-                let ident = ids.track_voice(t.id, li, lane_count);
-                let head = if lane_count > 1 { ids.track_part_head(t.id, &ident) } else { ids.track_head(t.id, &ident) };
-                buf.push_str(&format!(
-                    "track {} {{\n  {} plays {}{}{}\n}}\n\n",
-                    head,
-                    synth_ident,
-                    ids.notes_voice(t.id, li, lane_count),
-                    self.written_effect_suffix(t, beats_per_bar, ids),
-                    self.track_settings_text(t, ids),
-                ));
-            }
+        for t in &own_notes {
+            buf.push_str(&format!(
+                "track {} {{\n  {} plays {}{}{}\n}}\n\n",
+                ids.track_head(t.id, &ids.track(t.id)),
+                synth_ident_for(t),
+                ids.notes(t.id),
+                self.written_effect_suffix(t, beats_per_bar, ids),
+                self.track_settings_text(t, ids),
+            ));
         }
 
         // Master pan automation is additive into each track's pan transform. The static
@@ -3260,21 +3168,15 @@ impl Session {
         // beat, so the runtime sees a single combined envelope.
         let master_pan_curve = self.master_automation.get("pan").filter(|pts| pts.len() >= 2);
 
-        // Lookup of legacy lane counts by track id (reuse-path tracks emit a
-        // single section line referencing their one `t_<id>`).
-        let legacy_lane_counts: std::collections::HashMap<u32, usize> =
-            track_lanes.iter().map(|(t, lanes)| (t.id, lanes.len())).collect();
-
         let mut section_lines: Vec<String> = Vec::new();
         let mut any_track_plays = false;
-        for (t, plan) in &track_plans {
+        for (t, _) in &track_plans {
             if track_active(t) {
                 any_track_plays = true;
             } else if !self.written_when_silent(t, ids) {
                 continue;
             }
-            // The parent folder's fader folds into each lane's fader — scaling
-            // the sum of the lanes is the same as scaling each one.
+            // The parent folder's fader folds into the track's fader.
             let vol_scale = self.group_scale(t, ids);
             let eff_volume = t.volume * vol_scale;
             // The track fader: a curve (≥2 points) overrides the static value,
@@ -3331,42 +3233,29 @@ impl Session {
                 let eff_pan = (t.pan + pan_offset).clamp(-1.0, 1.0);
                 (eff_pan.abs() > 1e-6).then(|| format!(" |> pan({})", format_float(eff_pan)))
             };
-            // The track ident(s) to reference this section: a reuse-path track
-            // contributes its single `t_<id>`; a legacy track contributes one
-            // ident per voice lane. Transforms are appended identically to each.
-            let track_idents: Vec<String> = if plan.is_some() {
-                vec![ids.track(t.id)]
-            } else {
-                let lane_count = legacy_lane_counts.get(&t.id).copied().unwrap_or(1);
-                (0..lane_count)
-                    .map(|li| ids.track_voice(t.id, li, lane_count))
-                    .collect()
-            };
-            for ident in track_idents {
-                let mut line = format!("{}:{}bars", ident, max_bars);
-                if let Some(v) = &volume_transform {
-                    line.push_str(v);
-                }
-                if let Some(p) = &pan_transform {
-                    line.push_str(p);
-                }
-                // Track transpose: a `transpose` automation curve (sprint
-                // 375) takes precedence over the static `transpose`. The
-                // runtime (sprint 371) reads the curve per-event and
-                // applies the rounded semitone offset.
-                if let Some(env) = automation_curve_lace(t.automation.get("transpose"), 1.0, beats_per_bar) {
-                    line.push_str(&format!(" |> transpose({env})"));
-                } else if t.transpose != 0 {
-                    line.push_str(&format!(" |> transpose({})", t.transpose));
-                }
-                // Tier 1.4: the track's own swing overrides the session global;
-                // `None` inherits `Session.swing`.
-                let track_swing = t.swing.unwrap_or(self.swing);
-                if track_swing > 1e-6 {
-                    line.push_str(&format!(" |> swing({})", format_float(track_swing.min(1.0))));
-                }
-                section_lines.push(line);
+            let mut line = format!("{}:{}bars", ids.track(t.id), max_bars);
+            if let Some(v) = &volume_transform {
+                line.push_str(v);
             }
+            if let Some(p) = &pan_transform {
+                line.push_str(p);
+            }
+            // Track transpose: a `transpose` automation curve (sprint
+            // 375) takes precedence over the static `transpose`. The
+            // runtime (sprint 371) reads the curve per-event and
+            // applies the rounded semitone offset.
+            if let Some(env) = automation_curve_lace(t.automation.get("transpose"), 1.0, beats_per_bar) {
+                line.push_str(&format!(" |> transpose({env})"));
+            } else if t.transpose != 0 {
+                line.push_str(&format!(" |> transpose({})", t.transpose));
+            }
+            // Tier 1.4: the track's own swing overrides the session global;
+            // `None` inherits `Session.swing`.
+            let track_swing = t.swing.unwrap_or(self.swing);
+            if track_swing > 1e-6 {
+                line.push_str(&format!(" |> swing({})", format_float(track_swing.min(1.0))));
+            }
+            section_lines.push(line);
         }
 
         if metronome {
@@ -3393,7 +3282,7 @@ impl Session {
                 {
                     Vec::new()
                 } else {
-                    self.track_idents(track.id, beats_per_bar, ids)
+                    self.track_idents(track.id, ids)
                 };
                 (track.id, names)
             })
@@ -3488,7 +3377,7 @@ impl Session {
         // not emit a second, conflicting `master` block here.
         if phrase_lanes.is_empty() {
             self.emit_model_buses_without_region(&mut buf, beats_per_bar, ids);
-            self.emit_model_sends_ducks_without_region(&mut buf, beats_per_bar, ids);
+            self.emit_model_sends_ducks_without_region(&mut buf, ids);
         }
         self.emit_master_tail(&mut buf, beats_per_bar, ids);
 
@@ -3771,11 +3660,7 @@ impl Session {
                     if events.is_empty() {
                         continue;
                     }
-                    let count = allocate_voice_lanes(events).len();
-                    rendered
-                        .entry(track.id)
-                        .or_default()
-                        .extend((0..count).map(|index| ids.part_track(si, track.id, index, count)));
+                    rendered.entry(track.id).or_default().push(ids.part_track(si, track.id));
                 }
             }
             if !phrase_lanes.is_empty() {
@@ -3813,52 +3698,44 @@ impl Session {
                 if events.is_empty() {
                     continue;
                 }
-                let lanes = allocate_voice_lanes(events);
-                let lane_count = lanes.len();
                 let synth_ident = synth_ident_for(t);
-                for (li, lane) in lanes.iter().enumerate() {
-                    let pid = ids.part_notes(si, t.id, li, lane_count);
-                    let tid = ids.part_track(si, t.id, li, lane_count);
-                    buf.push_str(&format!(
-                        "pattern {} = {{\n  {}\n}}\n\n",
-                        pid,
-                        lane_pattern_body(lane, seg_total_beats)?
-                    ));
-                    buf.push_str(&format!(
-                        "track {} {{\n  {} plays {}{}{}\n}}\n\n",
-                        ids.track_part_head(t.id, &tid),
-                        synth_ident,
-                        pid,
-                        self.written_effect_suffix(t, beats_per_bar, ids),
-                        self.track_settings_text(t, ids),
-                    ));
-                    any_track_plays |= track_active(t);
-                    // Volume / pan / transpose folded into the line. Tier 2.2:
-                    // the per-section override (from the covering section) wins
-                    // over the track default per field; absent → the track
-                    // default — so a track panned `-0.08` in the DnB sections and
-                    // un-panned in the ballad sections emits `|> pan(-0.08)` only
-                    // in the DnB-segment lines.
-                    let (sec_pan, sec_volume, sec_transpose) = resolve_track_xform(seg_section, t);
-                    let eff_volume = sec_volume * self.group_scale(t, ids);
-                    let mut line = format!("{}:{}bars", tid, seg_bars as u32);
-                    if (eff_volume - 1.0).abs() > 1e-6 {
-                        line.push_str(&format!(" |> fader({})", format_float(eff_volume)));
-                    }
-                    let eff_pan = (sec_pan + self.master_pan).clamp(-1.0, 1.0);
-                    if eff_pan.abs() > 1e-6 {
-                        line.push_str(&format!(" |> pan({})", format_float(eff_pan)));
-                    }
-                    if sec_transpose != 0 {
-                        line.push_str(&format!(" |> transpose({})", sec_transpose));
-                    }
-                    // Tier 1.4: per-track swing override; `None` inherits global.
-                    let track_swing = t.swing.unwrap_or(self.swing);
-                    if track_swing > 1e-6 {
-                        line.push_str(&format!(" |> swing({})", format_float(track_swing.min(1.0))));
-                    }
-                    seg_section_lines.push(line);
+                let pid = ids.part_notes(si, t.id);
+                let tid = ids.part_track(si, t.id);
+                buf.push_str(&format!("pattern {} = {{\n  {}\n}}\n\n", pid, notes_pattern_body(events, seg_total_beats)));
+                buf.push_str(&format!(
+                    "track {} {{\n  {} plays {}{}{}\n}}\n\n",
+                    ids.track_part_head(t.id, &tid),
+                    synth_ident,
+                    pid,
+                    self.written_effect_suffix(t, beats_per_bar, ids),
+                    self.track_settings_text(t, ids),
+                ));
+                any_track_plays |= track_active(t);
+                // Volume / pan / transpose folded into the line. Tier 2.2:
+                // the per-section override (from the covering section) wins
+                // over the track default per field; absent → the track
+                // default — so a track panned `-0.08` in the DnB sections and
+                // un-panned in the ballad sections emits `|> pan(-0.08)` only
+                // in the DnB-segment lines.
+                let (sec_pan, sec_volume, sec_transpose) = resolve_track_xform(seg_section, t);
+                let eff_volume = sec_volume * self.group_scale(t, ids);
+                let mut line = format!("{}:{}bars", tid, seg_bars as u32);
+                if (eff_volume - 1.0).abs() > 1e-6 {
+                    line.push_str(&format!(" |> fader({})", format_float(eff_volume)));
                 }
+                let eff_pan = (sec_pan + self.master_pan).clamp(-1.0, 1.0);
+                if eff_pan.abs() > 1e-6 {
+                    line.push_str(&format!(" |> pan({})", format_float(eff_pan)));
+                }
+                if sec_transpose != 0 {
+                    line.push_str(&format!(" |> transpose({})", sec_transpose));
+                }
+                // Tier 1.4: per-track swing override; `None` inherits global.
+                let track_swing = t.swing.unwrap_or(self.swing);
+                if track_swing > 1e-6 {
+                    line.push_str(&format!(" |> swing({})", format_float(track_swing.min(1.0))));
+                }
+                seg_section_lines.push(line);
             }
 
             if metronome {
@@ -3994,7 +3871,7 @@ impl Session {
 
         if phrase_lanes.is_empty() {
             self.emit_model_buses_without_region(&mut buf, beats_per_bar, ids);
-            self.emit_model_sends_ducks_without_region(&mut buf, beats_per_bar, ids);
+            self.emit_model_sends_ducks_without_region(&mut buf, ids);
         }
         self.emit_master_tail(&mut buf, beats_per_bar, ids);
 
@@ -4273,59 +4150,101 @@ fn track_note_events(track: &Track, beats_per_bar: f64) -> Vec<NoteEvent> {
     events
 }
 
-/// Greedy interval colouring: assign each event (in start order) to the first
-/// lane whose last event has already ended. Overlapping events land on
-/// separate lanes — that's the polyphony. Returns `[]` for empty input;
-/// callers substitute a single silent lane.
-fn allocate_voice_lanes(events: Vec<NoteEvent>) -> Vec<Vec<NoteEvent>> {
-    const EPS: f64 = 1e-6;
-    let mut lanes: Vec<Vec<NoteEvent>> = Vec::new();
-    for ev in events {
-        let start = ev.start;
-        // Index of the first lane that has already ended by `start`, if any.
-        let target = lanes.iter().position(|lane|
-            lane.last().map(|e| e.start + e.length).unwrap_or(0.0) <= start + EPS);
-        match target {
-            Some(i) => lanes[i].push(ev),
-            None => lanes.push(vec![ev]),
-        }
-    }
-    lanes
+/// Notes that start and end together with the same velocity, attributes and
+/// expression. The text writes them as one chord, `[C4 E4 G4]:1`.
+struct Chord {
+    start: f64,
+    length: f64,
+    pitches: Vec<u8>,
+    velocity: f32,
+    attributes: std::collections::BTreeMap<String, f64>,
+    expression: Option<NoteExpression>,
 }
 
-/// Render one monophonic lane as a Lovelace pattern body: rests filling the
-/// gaps, the notes, and a trailing rest out to `total_song_beats`.
-fn lane_pattern_body(lane: &[NoteEvent], total_song_beats: f64) -> Result<String, EmitError> {
-    if lane.is_empty() {
-        return Ok(format!("r:{}", beats_to_dur_quantized(total_song_beats)));
+/// `events`, in start order, as chords in start order.
+fn chords_of(events: Vec<NoteEvent>) -> Vec<Chord> {
+    let tick = |beats: f64| (beats * 1920.0).round() as i64;
+    let mut chords: Vec<Chord> = Vec::new();
+    for ev in events {
+        let joins = chords.iter_mut().rev().take_while(|c| tick(c.start) == tick(ev.start)).find(|c| {
+            tick(c.length) == tick(ev.length)
+                && (c.velocity - ev.velocity).abs() < 1e-3
+                && c.attributes == ev.attributes
+                && c.expression == ev.expression
+        });
+        match joins {
+            Some(chord) => chord.pitches.push(ev.pitch),
+            None => chords.push(Chord {
+                start: ev.start,
+                length: ev.length,
+                pitches: vec![ev.pitch],
+                velocity: ev.velocity,
+                attributes: ev.attributes,
+                expression: ev.expression,
+            }),
+        }
     }
+    for chord in &mut chords {
+        chord.pitches.sort_unstable();
+    }
+    chords
+}
+
+/// Greedy interval colouring: each chord, in start order, goes on the first
+/// line whose last chord has ended. Chords that overlap land on separate
+/// lines. Returns `[]` for no chords.
+fn chord_lines(chords: Vec<Chord>) -> Vec<Vec<Chord>> {
     const EPS: f64 = 1e-6;
-    let mut parts = Vec::with_capacity(lane.len() * 2 + 1);
+    let mut lines: Vec<Vec<Chord>> = Vec::new();
+    for chord in chords {
+        let target = lines
+            .iter()
+            .position(|line| line.last().map(|c| c.start + c.length).unwrap_or(0.0) <= chord.start + EPS);
+        match target {
+            Some(i) => lines[i].push(chord),
+            None => lines.push(vec![chord]),
+        }
+    }
+    lines
+}
+
+/// The body of the pattern a track plays: its notes, with rests up to
+/// `total_beats`. Notes that overlap without starting and ending together
+/// go on lines of their own, joined with `+`, which play at once:
+///
+/// ```text
+/// [A3 C4 E4]:1 >> r:3
+///   + r:1/4 >> A4:1/2 >> r:1/4
+/// ```
+fn notes_pattern_body(events: Vec<NoteEvent>, total_beats: f64) -> String {
+    let lines = chord_lines(chords_of(events));
+    if lines.is_empty() {
+        return format!("r:{}", beats_to_dur_quantized(total_beats));
+    }
+    lines.iter().map(|line| chord_line_body(line, total_beats)).collect::<Vec<_>>().join("\n  + ")
+}
+
+/// One line of [`notes_pattern_body`]: rests filling the gaps, the chords,
+/// and a rest out to `total_beats`.
+fn chord_line_body(line: &[Chord], total_beats: f64) -> String {
+    const EPS: f64 = 1e-6;
+    let mut parts = Vec::with_capacity(line.len() * 2 + 1);
     let mut cursor = 0.0_f64;
-    for ev in lane {
-        // Lanes are non-overlapping by construction; clamp defensively so a
-        // stray overlap nudges the note later rather than panicking.
-        let start = ev.start.max(cursor);
+    for chord in line {
+        // The chords of a line do not overlap. A stray overlap from float
+        // noise moves the chord later instead of failing.
+        let start = chord.start.max(cursor);
         if start > cursor + EPS {
             parts.push(format!("r:{}", beats_to_dur_quantized(start - cursor)));
         }
-        let dur = beats_to_dur_quantized(ev.length);
-        // Tier 1.2: a single note's velocity + extra attributes share one
-        // `(velocity: …, name: …)` suffix (`note_or_chord_token` does the same
-        // for the shared-pattern path).
-        parts.push(note_or_chord_token(
-            &[ev.pitch],
-            &dur,
-            ev.velocity,
-            &ev.attributes,
-            ev.expression.as_ref(),
-        ));
-        cursor = start + ev.length;
+        let dur = beats_to_dur_quantized(chord.length);
+        parts.push(note_or_chord_token(&chord.pitches, &dur, chord.velocity, &chord.attributes, chord.expression.as_ref()));
+        cursor = start + chord.length;
     }
-    if cursor + EPS < total_song_beats {
-        parts.push(format!("r:{}", beats_to_dur_quantized(total_song_beats - cursor)));
+    if cursor + EPS < total_beats {
+        parts.push(format!("r:{}", beats_to_dur_quantized(total_beats - cursor)));
     }
-    Ok(parts.join(" >> "))
+    parts.join(" >> ")
 }
 
 /// Lovelace's default note velocity — notes at this velocity emit no
@@ -4881,10 +4800,9 @@ mod tests {
         assert!(max_amp > 0.001, "synthesized-bus program rendered silent (max {max_amp})");
     }
 
-    // ---- Sprint 584b: buses / duck work over polyphonic (chord) tracks ----
+    // ---- Buses and ducks over chord tracks ----
 
-    /// Turn `session.tracks[0]` into an N-note chord (all notes overlapping over
-    /// the whole bar) so the legacy emitter splits it into N voice lanes.
+    /// Turn `session.tracks[0]` into an N-note chord held over the whole bar.
     fn make_chord_pad(session: &mut Session, pitches: &[u8]) {
         session.tracks[0].clips[0].notes = pitches
             .iter()
@@ -4901,7 +4819,7 @@ mod tests {
     }
 
     #[test]
-    fn bus_over_polyphonic_track_lists_all_lanes_and_renders() {
+    fn a_bus_over_a_chord_track_takes_the_one_track_and_renders() {
         let mut s = three_note_session();
         make_chord_pad(&mut s, &[60, 64, 67]); // 3 overlapping notes → 3 lanes
         s.buses = vec![Bus {
@@ -4914,15 +4832,10 @@ mod tests {
         }];
 
         let lace = s.to_lace().expect("emit chord-track bus");
-        // The chord splits into lane tracks with NO bare `t_1`...
-        assert!(lace.contains("track t_1_0"), "expected voice-lane tracks:\n{lace}");
-        assert!(lace.contains("track t_1_2"), "expected 3 voice lanes:\n{lace}");
-        assert!(!lace.contains("track t_1 {"), "poly track must not emit a bare t_1:\n{lace}");
-        // ...and the bus must reference EVERY lane (not a dangling `t_1`).
-        assert!(
-            lace.contains("inputs: [t_1_0, t_1_1, t_1_2]"),
-            "bus must list all voice lanes:\n{lace}",
-        );
+        // The chord is one track, and the bus takes that track.
+        assert!(lace.contains("track t_1 {"), "the chord track is one track:\n{lace}");
+        assert!(!lace.contains("t_1_0"), "the chord track is not split into voices:\n{lace}");
+        assert!(lace.contains("inputs: [t_1]"), "the bus takes the chord track:\n{lace}");
         // Every identifier resolves — parse clean AND render non-silent.
         let parse = Parser::parse(&lace);
         assert!(parse.errors.is_empty(), "dangling ident / parse error: {:?}\n{lace}", parse.errors);
@@ -4988,8 +4901,8 @@ mod tests {
         }];
 
         let lace = s.to_lace().expect("emit duck over chord pad");
-        // Pad bus lists all 3 lanes; duck references the bus names.
-        assert!(lace.contains("inputs: [t_1_0, t_1_1, t_1_2]"), "pad bus lanes missing:\n{lace}");
+        // The pad bus takes the one pad track. The duck refers to the buses.
+        assert!(lace.contains("inputs: [t_1]"), "the pad bus takes the pad:\n{lace}");
         assert!(lace.contains("bus kick_bus"), "kick bus missing:\n{lace}");
         assert!(lace.contains("duck"), "duck block missing:\n{lace}");
         // All identifiers resolve; the program renders without error.
@@ -5002,16 +4915,9 @@ mod tests {
     }
 
     #[test]
-    fn polyphonic_bus_survives_import() {
-        // The emitted lane-listing bus must round-trip through import: the bus
-        // is preserved (verbatim) with its full `inputs: [t_1_0, t_1_1, t_1_2]`
-        // list and its FX intact, so nothing is silently dropped.
-        //
-        // Sprint 584c CLOSED the former re-emit gap: the importer now merges the
-        // three voice lanes back into one polyphonic track (see
-        // `poly_bus_round_trips_idempotent`), so a re-emit resolves and is
-        // byte-identical. This test still guards the narrower property that the
-        // verbatim bus source survives with every lane input + FX intact.
+    fn a_bus_over_a_chord_track_survives_import() {
+        // The bus over a chord track reads back as written, with its input and
+        // its effects.
         let mut s = three_note_session();
         make_chord_pad(&mut s, &[60, 64, 67]);
         s.buses = vec![Bus {
@@ -5023,7 +4929,7 @@ mod tests {
             modified: false,
         }];
         let lace = s.to_lace().expect("emit");
-        assert!(lace.contains("inputs: [t_1_0, t_1_1, t_1_2]"), "first-gen bus lanes missing:\n{lace}");
+        assert!(lace.contains("inputs: [t_1]"), "the bus takes the chord track:\n{lace}");
 
         let dir = std::env::temp_dir().join(format!("lovelace_poly_bus_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -5031,25 +4937,20 @@ mod tests {
         std::fs::write(&lace_path, &lace).unwrap();
         let imported = crate::lace_import::import_lace_file(&lace_path).expect("import poly-bus lace");
 
-        // The bus survived, with every lane input and its reverb FX.
+        // The bus survived, with its input and its reverb.
         let bus = imported
             .buses
             .iter()
             .find(|b| b.name == "pad_bus")
             .expect("pad_bus lost on import");
         let src = bus.source.as_deref().unwrap_or("");
-        assert!(
-            src.contains("t_1_0") && src.contains("t_1_1") && src.contains("t_1_2"),
-            "import dropped a voice-lane input: {src:?}",
-        );
+        assert!(src.contains("inputs: [t_1]"), "import dropped the bus input: {src:?}");
         assert!(src.contains("reverb(0.3, 0.5)"), "import dropped bus FX: {src:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Sprint 584c: emit → import → emit is BYTE-IDENTICAL for a chord-pad bus.
-    /// The importer now merges the pad's voice lanes back into one polyphonic
-    /// track, so the re-emit regenerates the same lane idents the bus's verbatim
-    /// `inputs: [t_1_0, t_1_1, t_1_2]` references (no dangle).
+    /// emit → import → emit is byte for byte the same for a bus over a chord
+    /// track.
     #[test]
     fn poly_bus_round_trips_idempotent() {
         let mut s = three_note_session();
@@ -5158,9 +5059,8 @@ mod tests {
         let parse = Parser::parse(&lace2);
         assert!(parse.errors.is_empty(), "re-emit idents dangle: {:?}\n{lace2}", parse.errors);
         assert_eq!(lace2, lace3, "duck round trip not idempotent:\n=== emit2 ===\n{lace2}\n=== emit3 ===\n{lace3}");
-        // The pad's voice lanes are still listed (merged track re-splits) and the
-        // duck's bus refs resolve.
-        assert!(lace3.contains("inputs: [t_1_0, t_1_1, t_1_2]"), "pad lanes lost:\n{lace3}");
+        // The pad bus still takes the pad, and the duck's bus refs resolve.
+        assert!(lace3.contains("inputs: [t_1]"), "the pad bus lost its input:\n{lace3}");
         assert!(lace3.contains("duck"), "duck lost:\n{lace3}");
     }
 
@@ -6782,9 +6682,9 @@ mod tests {
 
     #[test]
     fn overlapping_clips_layer_into_voices() {
-        // Two clips that overlap in time, each with a held note — together they
-        // form a 2-note chord during the overlap, so the emitter splits the
-        // track into two voice lanes (t_1_0 / t_1_1) summed in the section.
+        // Two clips that overlap in time, each with a held note. Together they
+        // sound two notes at once during the overlap. The track stays one
+        // track, and its pattern plays the two notes on two lines.
         let session = Session {
             bpm: 120.0,
             time_signature: (4, 4),
@@ -6903,10 +6803,9 @@ mod tests {
             }],
         };
         let lace = session.to_lace().expect("overlapping clips must layer, not error");
-        assert!(lace.contains("t_1_0:2bars"), "expected first voice lane: {lace}");
-        assert!(lace.contains("t_1_1:2bars"), "expected second voice lane: {lace}");
-        assert!(lace.contains("pattern p_1_0"), "expected first lane pattern: {lace}");
-        assert!(lace.contains("pattern p_1_1"), "expected second lane pattern: {lace}");
+        assert!(lace.contains("t_1:2bars"), "expected the one track: {lace}");
+        assert!(lace.contains("\n  + r:"), "expected the second note on a line of its own: {lace}");
+        assert!(!lace.contains("t_1_0"), "the track is not split into voices: {lace}");
         let parsed = Parser::parse(&lace);
         assert!(parsed.errors.is_empty(), "parse errors: {:#?}\n{lace}", parsed.errors);
         let samples = render_to_samples(
@@ -6926,8 +6825,8 @@ mod tests {
     #[test]
     fn overlapping_notes_in_a_clip_render_polyphonically() {
         // A 3-note chord (all start at beat 0, all 4 beats long) plus a melody
-        // note that overlaps it — the emitter must produce >= 3 voice lanes and
-        // the result must render.
+        // note that overlaps it. The chord is one chord, the melody note is on
+        // a second line, and the result renders.
         let mut session = three_note_session();
         session.tracks[0].clips = vec![Clip {
             canvas_y: None,
@@ -6955,10 +6854,9 @@ mod tests {
             audio: None,
         }];
         let lace = session.to_lace().expect("polyphonic clip must emit");
-        // At least 4 lanes: the 3-note chord forces 3, and the C5 melody note
-        // overlaps all of them so it can't reuse any → a 4th lane.
-        assert!(lace.contains("t_1_3:1bars"), "expected a 4th voice lane: {lace}");
-        assert!(lace.contains("pattern p_1_0"), "lace:\n{lace}");
+        assert!(lace.contains("[C4 E4 G4]:1"), "expected one chord: {lace}");
+        assert!(lace.contains("\n  + r:4 >> C5:4"), "expected the melody on a second line: {lace}");
+        assert!(lace.contains("t_1:1bars"), "expected the one track: {lace}");
         let parsed = Parser::parse(&lace);
         assert!(parsed.errors.is_empty(), "parse errors: {:#?}\n{lace}", parsed.errors);
         let samples = render_to_samples(
@@ -6987,20 +6885,20 @@ mod tests {
     }
 
     #[test]
-    fn allocate_voice_lanes_minimal_colouring() {
-        // [0,2) overlaps [1,3); [3,4) fits back in lane 0.
+    fn notes_that_start_and_end_together_are_one_chord_and_overlapping_notes_another_line() {
         let ev = |start: f64, length: f64, pitch: u8| NoteEvent {
             start,
             length,
             pitch,
             velocity: 0.8,
             attributes: std::collections::BTreeMap::new(),
-        expression: None,
+            expression: None,
         };
-        let lanes = allocate_voice_lanes(vec![ev(0.0, 2.0, 60), ev(1.0, 2.0, 64), ev(3.0, 1.0, 67)]);
-        assert_eq!(lanes.len(), 2);
-        assert_eq!(lanes[0], vec![ev(0.0, 2.0, 60), ev(3.0, 1.0, 67)]);
-        assert_eq!(lanes[1], vec![ev(1.0, 2.0, 64)]);
+        let body = notes_pattern_body(vec![ev(0.0, 2.0, 60), ev(0.0, 2.0, 64), ev(1.0, 2.0, 67), ev(3.0, 1.0, 72)], 4.0);
+        let lines: Vec<&str> = body.split("\n  + ").collect();
+        assert_eq!(lines.len(), 2, "{body}");
+        assert!(lines[0].starts_with("[C4 E4]:") && lines[0].contains("C5:"), "{body}");
+        assert!(lines[1].starts_with("r:") && lines[1].contains("G4:"), "{body}");
     }
 
     /// Master FX rack — when the session has `master_effects`, the emitter

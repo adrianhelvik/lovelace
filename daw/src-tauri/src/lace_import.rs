@@ -3079,10 +3079,10 @@ fn is_own_notes(track: &str, pattern: &str) -> bool {
 
 /// Folds each bus the writer makes for a duck back into its track. The engine
 /// ducks a bus, never a track, so the writer gives a track with a duck its own
-/// bus, `<track>_bus`, that takes the track's effects. A bus is such a bus when
-/// it has that name, its one input is that track, the track has no effects of
-/// its own, a duck uses it, and nothing else does. Its effects become the
-/// track's effects, and the duck refers to the track.
+/// bus, `<track>_bus`. A bus is such a bus when it has that name, its one
+/// input is that track, a duck uses it, nothing else does, and the track and
+/// the bus do not both have effects. Effects on the bus become the track's
+/// effects, and the duck refers to the track.
 fn fold_duck_buses(
     tracks: &mut [Track],
     buses: &mut Vec<crate::session::Bus>,
@@ -3100,7 +3100,7 @@ fn fold_duck_buses(
             || track.name.strip_prefix(base).is_some_and(|rest| rest.starts_with("_v") || rest.starts_with("_seg"));
         let ducked = ducks.iter().any(|d| d.trigger == bus.name || d.target == bus.name);
         let used_elsewhere = master_mix.iter().any(|m| m.bus == bus.name) || sent_to(&bus.name);
-        if named_after_track && ducked && !used_elsewhere && track.effects.is_empty() {
+        if named_after_track && ducked && !used_elsewhere && (track.effects.is_empty() || bus.effects.is_empty()) {
             folded.push((bus.name.clone(), input));
         }
     }
@@ -3108,7 +3108,9 @@ fn fold_duck_buses(
         let Some(at) = buses.iter().position(|b| &b.name == bus_name) else { continue };
         let bus = buses.remove(at);
         if let Some(track) = tracks.iter_mut().find(|t| t.id == *track_id) {
-            track.effects = bus.effects;
+            if !bus.effects.is_empty() {
+                track.effects = bus.effects;
+            }
         }
         preserved.regions.retain(|r| !(r.kind == PreservedKind::Bus && r.label.as_deref() == Some(bus_name.as_str())));
         // Another bus that takes the folded bus as an input takes the track.

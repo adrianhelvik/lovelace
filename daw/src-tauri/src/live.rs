@@ -1917,8 +1917,7 @@ pub(crate) mod tests {
         assert_eq!(first_off, None, "playback departs from the bounce of the edited song at this frame");
     }
 
-    /// An imported song whose pad plays as three voice lanes into a bus
-    /// that a duck lowers.
+    /// An imported song whose chord pad plays into a bus that a duck lowers.
     #[test]
     fn the_imported_copper_sunrise_plays_like_its_bounce() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/fixtures/copper_sunrise.lace");

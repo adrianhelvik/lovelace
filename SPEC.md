@@ -736,18 +736,28 @@ When the DAW writes a song as text, every identifier comes from a name:
 | the track | the name in lower case, with `_` for spaces and other signs | `track kick "Kick"` |
 | its synth | `<track>_sound` | `synth kick_sound` |
 | its notes | `<track>_notes` | `pattern kick_notes` |
-| a bus for its effects, when a duck needs one | `<track>_bus` | `bus kick_bus` |
+| a bus the track plays through, when a duck needs one | `<track>_bus` | `bus kick_bus` |
 
 - **A name that is not an identifier still gives one.** "808" gives
   `track_808`, an empty name gives `untitled_track`, a keyword such as
   "track" gives `track_track`. Two tracks called "Pad" give `pad` and `pad_2`.
-- **A chord track is one `track` per voice.** A track sounds one note at a time,
-  so a track that plays chords is written as `pad_v0`, `pad_v1`, …, each with
-  the track's name as a string. When the DAW reads the text, declarations
-  become one track when all of these hold: the identifiers are `<base>_v0` to
-  `<base>_v<n>` with no number missing, they carry the same name string, they
-  play the same synth, and they play in the same places. `pad_v0` and `pad_v1`
-  written without a string stay two tracks.
+- **A chord track is one `track`.** Its pattern writes notes that start and
+  end together as a chord, `[A3 C4 E4]:1`. Notes that overlap in any other way
+  go on lines of their own, joined with `+`, and the lines play at once:
+
+  ```lovelace
+  pattern pad_notes = {
+    [A3 C4 E4]:1
+    + r:1/4 >> A4:1/2 >> r:1/4
+  }
+  ```
+
+  The track's effects run once, on the sum of its notes.
+- **Text the DAW wrote with one `track` per voice** still reads as one track.
+  Declarations become one track when all of these hold: the identifiers are
+  `<base>_v0` to `<base>_v<n>` with no number missing, they carry the same name
+  string, they play the same synth, and they play in the same places. `pad_v0`
+  and `pad_v1` written without a string stay two tracks.
 - **A song with tempo changes or a different mix per section** is written as
   one section per part. A track's part in section part `n` is
   `<track>_seg<n>`.
