@@ -271,6 +271,10 @@ export default function Mixer(props: Props): JSX.Element {
   const groupFor = (t: Track): Track | undefined =>
     t.group_id == null ? undefined : props.tracks.find((g) => g.is_group && g.id === t.group_id);
 
+  /** How many tracks the group `t` holds. */
+  const memberCount = (t: Track): number => props.tracks.filter((m) => m.group_id === t.id).length;
+  const tracksText = (count: number) => (count === 1 ? "1 track" : `${count} tracks`);
+
   /** Playback peak for a strip. A group has no stem of its own, so it shows the
    *  loudest of its members. */
   const meterLevel = (t: Track): number => {
@@ -528,7 +532,8 @@ export default function Mixer(props: Props): JSX.Element {
                       strip fills the same rows. */}
                   <Show
                     when={!isGroup()}
-                    fallback={<div class="text-[10px] uppercase tracking-wider text-(--color-text-muted) text-center">group</div>}
+                    fallback={<div class="text-[10px] text-(--color-text-muted) text-center font-mono"
+                      title={`The fader, mute and solo of ${track().name} set its ${tracksText(memberCount(track()))}.`}>{tracksText(memberCount(track()))}</div>}
                   >
                     <button
                       class="text-[10px] font-mono text-center rounded px-1 py-0.5 transition-colors"

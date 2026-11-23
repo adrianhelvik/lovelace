@@ -509,3 +509,18 @@ describe("Mixer master strip", () => {
     expect(dragHitOf(screen.getByRole("slider", { name: "Master volume" }), 0)).toEqual({ kind: "master" });
   });
 });
+
+describe("Mixer group strip", () => {
+  const group: Track = { id: 9, name: "Drums", instrument: "", clips: [], volume: 1, is_group: true };
+  const member = (id: number, name: string): Track => ({ id, name, instrument: "sine", clips: [], volume: 1, group_id: 9 });
+
+  it("has a fader, mute and solo, and says how many tracks they set", () => {
+    setup({ tracks: [group, member(1, "Kick"), member(2, "Snare")] });
+    expect(screen.getByRole("slider", { name: "Drums volume" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Mute Drums" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Solo Drums" })).toBeTruthy();
+    const holds = screen.getByText("2 tracks");
+    expect(holds.getAttribute("title")).toBe("The fader, mute and solo of Drums set its 2 tracks.");
+    expect(screen.queryByText("group")).toBeNull();
+  });
+});
