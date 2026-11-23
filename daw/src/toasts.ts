@@ -40,6 +40,9 @@ function expireLater(id: number, ttlMs: number) {
  *  A toast with an action is never merged, since each action belongs to
  *  its own event. Returns the id so the caller can dismiss early if it
  *  wants (rare). */
+/** The most notices on screen at once. A new one pushes out the oldest. */
+const MAX_TOASTS = 2;
+
 export function showToast(
   message: string,
   kind: Toast["kind"] = "info",
@@ -56,7 +59,12 @@ export function showToast(
   }
   const id = nextId++;
   const t: Toast = { id, message, kind, bornAt: performance.now(), count: 1, ...(action ? { action } : {}) };
-  setToasts((cur) => [...cur, t]);
+  const shown = [...toasts(), t];
+  for (const old of shown.slice(0, Math.max(0, shown.length - MAX_TOASTS))) {
+    clearTimeout(timers.get(old.id));
+    timers.delete(old.id);
+  }
+  setToasts(shown.slice(-MAX_TOASTS));
   expireLater(id, ttlMs);
   return id;
 }

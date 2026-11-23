@@ -425,7 +425,13 @@ export default function App() {
     const gone = subject.kind === "track" ? !current.tracks.some((t) => t.id === subject.trackId)
       : subject.kind === "bus" ? !current.buses?.some((b) => b.id === subject.busId)
       : subject.kind === "sound" ? !soundTarget() : false;
-    if (gone) setPanelSubject(null);
+    if (!gone) return;
+    // An undo can take away the track the panel shows, such as a group. The
+    // panel then shows the selected track, or the track of the selected
+    // phrase, when there is one.
+    const selectedTrack = [...selectedTrackIds()].map((id) => current.tracks.find((t) => t.id === id)).find((t) => t && !t.is_group)
+      ?? current.tracks.find((t) => t.clips.some((c) => selectedClipIds().has(c.id)));
+    setPanelSubject(subject.kind !== "sound" && selectedTrack ? { kind: "track", trackId: selectedTrack.id } : null);
   });
   /** While the Track panel shows, it follows the selected track. */
   function followTrackSelection(trackId: number) {
@@ -5616,17 +5622,18 @@ export default function App() {
 
   /** Toggle a track's mini-view (cosmetic — playback is unaffected). When the
    *  track is part of a multi-selection, all of them follow the clicked one. */
+  /** Fold or unfold tracks. It only changes the view, so it is no undo step. */
   function handleToggleTrackCollapse(trackId: number) {
     const next = !session()?.tracks.find((t) => t.id === trackId)?.collapsed;
-    patchTracks(targetTrackIds(trackId), () => ({ collapsed: next }));
+    const ids = new Set(targetTrackIds(trackId));
+    history.setView((s) => ({ ...s, tracks: s.tracks.map((t) => (ids.has(t.id) ? { ...t, collapsed: next } : t)) }));
   }
 
   /** Toggle a track's edit lock — locked tracks pin clips against move /
    *  resize / new-clip from the lane. Context-menu actions still work. */
-  /** Collapse (mini-view) or expand every track in one undo step. */
+  /** Fold or unfold every track. It only changes the view. */
   function handleSetAllCollapsed(collapsed: boolean) {
-    history.beginTransaction();
-    setSession((s) => (s ? { ...s, tracks: s.tracks.map((t) => ({ ...t, collapsed })) } : s));
+    history.setView((s) => ({ ...s, tracks: s.tracks.map((t) => ({ ...t, collapsed })) }));
   }
 
   function handleToggleTrackLock(trackId: number) {
@@ -5983,11 +5990,10 @@ export default function App() {
    *  points: the curve starts with the first point drawn, so a look leaves
    *  the value's slider free. */
   function handleAutomateParam(trackId: number, effectIdx: number, paramIdx: number) {
-    history.beginTransaction();
-    setSession((cur) => cur ? {
+    history.setView((cur) => ({
       ...cur,
       tracks: cur.tracks.map((t) => (t.id === trackId ? { ...t, automation_view: `fx:${effectIdx}:${paramIdx}` } : t)),
-    } : cur);
+    }));
   }
 
   /** Show a master effect value's curve in the floating master-automation
@@ -6076,12 +6082,7 @@ export default function App() {
 
   /** Show / hide an automation overlay on a track's lane (cosmetic). */
   function handleSetAutomationView(trackId: number, param: string | undefined) {
-    history.beginTransaction();
-    setSession((s) =>
-      s
-        ? { ...s, tracks: s.tracks.map((t) => (t.id === trackId ? { ...t, automation_view: param } : t)) }
-        : s,
-    );
+    history.setView((s) => ({ ...s, tracks: s.tracks.map((t) => (t.id === trackId ? { ...t, automation_view: param } : t)) }));
   }
 
   /** Dissolve a group/folder track: its members become top-level tracks (kept
@@ -6198,7 +6199,9 @@ export default function App() {
     void songNavigation.historyStep(direction === "undo" ? history.undo : history.redo).then((done) => {
       const after = workspace.project();
       if (!done || !before || !after || before === after) return;
-      showToast(`${direction === "undo" ? "Undid" : "Redid"}: ${describeEdit(before, after)}`, "info", 2500);
+      // Name the edit as the person made it: from the older state to the newer.
+      const edit = direction === "undo" ? describeEdit(after, before) : describeEdit(before, after);
+      showToast(`${direction === "undo" ? "Undid" : "Redid"}: ${edit}`, "info", 2500);
     });
   }
 
