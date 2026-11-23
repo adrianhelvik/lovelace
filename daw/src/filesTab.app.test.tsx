@@ -95,4 +95,16 @@ describe("audio files from the Files tab", () => {
     });
     expect(placement.getAttribute("aria-label")).toBe("Kick 1, bar 1");
   }, 30000);
+
+  it("does nothing when a dragged file is let go over the browser itself", async () => {
+    await startApp();
+    const kick = await openFiles();
+    const drop = new Event("drop", { bubbles: true, cancelable: true });
+    Object.assign(drop, { dataTransfer: draggedKick(), clientX: 0, clientY: 0 });
+    kick.dispatchEvent(drop);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(drop.defaultPrevented).toBe(false);
+    expect(tauri.calls("read_audio_duration")).toHaveLength(0);
+    expect(document.querySelector("[data-song-placement]")).toBeNull();
+  }, 30000);
 });

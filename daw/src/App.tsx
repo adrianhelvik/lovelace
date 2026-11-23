@@ -2014,14 +2014,16 @@ export default function App() {
   // A file dragged out of the Files tab lands where a file from Finder would.
   // A drum pad takes the drop itself before it reaches the page.
   onMount(() => {
+    // A file let go over the browser it came from stays where it was.
+    const overBrowser = (event: DragEvent) => !!(event.target as HTMLElement | null)?.closest?.('[aria-label="Sound browser"]');
     const over = (event: DragEvent) => {
-      if (!dragHasAudioFile(event.dataTransfer) || choiceDialog()) return;
+      if (!dragHasAudioFile(event.dataTransfer) || choiceDialog() || overBrowser(event)) return;
       event.preventDefault();
       if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
     };
     const drop = (event: DragEvent) => {
       const path = draggedAudioFile(event.dataTransfer);
-      if (path == null || choiceDialog()) return;
+      if (path == null || choiceDialog() || overBrowser(event)) return;
       event.preventDefault();
       void importFilesAt([path], fileDropTargetAt(event.target as HTMLElement | null, event.clientX, event.clientY));
     };
