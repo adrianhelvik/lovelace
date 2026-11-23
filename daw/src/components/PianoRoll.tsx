@@ -230,6 +230,8 @@ interface Props {
   trackId?: number;
   /** Browser assets can be dropped directly onto the open roll's track. */
   onDropInstrument?: (expression: string) => void;
+  /** Put the audio file at `path` on the kit's pad on `pitch`. */
+  onDropFileOnPad?: (pitch: number, path: string) => void;
   onDropEffect?: (kind: string) => void;
   onDropEffectChain?: (json: string) => void;
   onDropPattern?: (json: string) => void;
@@ -3634,6 +3636,7 @@ export default function PianoRoll(props: Props): JSX.Element {
           onGestureStart={openPointerUndoStep}
           onGestureEnd={closePointerUndoStep}
           onPlayRow={onKeyPress}
+          onDropFile={((current) => current.kind === "kit" && current.pads ? props.onDropFileOnPad : undefined)(range())}
           onShowKeys={() => setStepRowChoice(false)}
         />
       }>

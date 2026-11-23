@@ -279,3 +279,55 @@ export function drumKitAsPads(expression: string): string | null {
   if (after !== "" && !after.startsWith("->")) return null;
   return printKit(after === "" ? GM_KIT : { ...GM_KIT, after: ` ${after}` });
 }
+
+/** The pitch a sample plays at its recorded pitch (SPEC 4.11). A pad with this
+ *  note plays its file as it was recorded. */
+const SAMPLE_PITCH = 60;
+
+/** The pad sound that plays the audio file at `path`. A bare file on a pad
+ *  plays the whole file on each hit. */
+function fileSound(path: string): string {
+  return `file(${JSON.stringify(path)})`;
+}
+
+function fileBaseName(path: string): string {
+  const slash = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+  return path.slice(slash + 1).replace(/\.[^.]+$/, "");
+}
+
+/** `kit` with the pad on `pitch` playing the audio file at `path`, once and at
+ *  its own pitch. The pad keeps its name, level and pan. A pad without a name
+ *  takes the file's. */
+export function fileOnPad(kit: Kit, pitch: number, path: string): Kit {
+  const pad = kit.pads.find((p) => p.pitch === pitch);
+  return updatePad(kit, pitch, { sound: fileSound(path), note: SAMPLE_PITCH, name: pad?.name || fileBaseName(path) });
+}
+
+/** The song text of the kit `expression` with the audio file at `path` on the
+ *  pad on `pitch`. Null when the expression is not a kit or has no pad there. */
+export function kitWithFileOnPad(expression: string, pitch: number, path: string): string | null {
+  const kit = parseKit(expression);
+  if (!kit || !kit.pads.some((pad) => pad.pitch === pitch)) return null;
+  return printKit(fileOnPad(kit, pitch, path));
+}
+
+/** `kit` with a new pad, named after the file, that plays the audio file at
+ *  `path` on the next free row. */
+export function addFilePad(kit: Kit, path: string): Kit {
+  const next = addPad(kit, fileBaseName(path), fileSound(path));
+  const added = next.pads.find((pad) => !kit.pads.some((old) => old.pitch === pad.pitch));
+  return added ? updatePad(next, added.pitch, { note: SAMPLE_PITCH }) : next;
+}
+
+/** The name of the audio file a pad's sound plays, like "Deep.wav", or null
+ *  when the sound is not a bare file. */
+export function padFileName(sound: string): string | null {
+  const match = /^\s*file\s*\(\s*("(?:[^"\\]|\\.)*")\s*\)\s*$/.exec(sound);
+  if (!match) return null;
+  try {
+    const path = JSON.parse(match[1]!) as string;
+    return path.slice(Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) + 1);
+  } catch {
+    return null;
+  }
+}

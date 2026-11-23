@@ -4,6 +4,7 @@ import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialo
 
 import type { ProjectDocument, Session } from "./types";
 import type { AudioPeaks } from "./types";
+import { AUDIO_EXTENSIONS } from "./audioFiles";
 import { fileExtension, fileFilter, type ExportFormat, type ExportOptions, type ExportReport, type LoudnessReport } from "./exportSettings";
 import type { Profile, Report } from "./mixCheck";
 
@@ -227,7 +228,7 @@ export async function loadAnalysisProfiles(): Promise<Profile[]> {
 }
 
 /** The file types the load dialogs for samples and audio clips offer. */
-export const AUDIO_FILE_FILTERS = [{ name: "Audio", extensions: ["wav", "mp3"] }];
+export const AUDIO_FILE_FILTERS = [{ name: "Audio", extensions: [...AUDIO_EXTENSIONS] }];
 /** A wavetable is read as single-cycle frames, which an MP3 encoder's padding
  *  would shift, so its dialog offers WAV only. */
 export const WAVETABLE_FILE_FILTERS = [{ name: "WAV Audio", extensions: ["wav"] }];
@@ -238,7 +239,7 @@ async function pickOneFile(filters: { name: string; extensions: string[] }[]): P
   return result;
 }
 
-/** Open the file dialog for picking a WAV or MP3 file to use as a sample or
+/** Open the file dialog for picking an audio file to use as a sample or
  *  an audio clip. Returns the absolute path, or `null` if the dialog was
  *  cancelled. */
 export function pickSampleFile(): Promise<string | null> {
@@ -257,7 +258,7 @@ export function pickWavetableFile(): Promise<string | null> {
   return pickOneFile(WAVETABLE_FILE_FILTERS);
 }
 
-/** Read the audio file (WAV or MP3) at `path` and return its duration in
+/** Read the audio file at `path` and return its duration in
  *  seconds. Returns `null` on any error (bad path, unsupported format) — callers
  *  should treat that as "duration unknown" rather than re-throwing. */
 export async function readAudioDuration(path: string): Promise<number | null> {
@@ -268,7 +269,7 @@ export async function readAudioDuration(path: string): Promise<number | null> {
   }
 }
 
-/** Read the peak envelope of the audio file (WAV or MP3) at `path`, downsampled to `buckets` points.
+/** Read the peak envelope of the audio file at `path`, downsampled to `buckets` points.
  *  Each value is the per-bucket absolute-max amplitude, clamped to [0, 1].
  *  Returns separate L/R lanes for a stereo source (`right` is set) and a single
  *  lane for mono (`right` is `null`). Returns `null` on any error (callers fall

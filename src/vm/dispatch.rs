@@ -6542,12 +6542,14 @@ impl VM {
             if let Value::Synth { closure, .. } = &sound {
                 sound = self.build_synth_body(*closure, &label)?;
             }
+            // A bare audio file has no envelope, so a hit plays the whole file.
+            let one_shot = matches!(&sound, Value::Sample(sample) if sample.strip.envelope.is_none());
             let (sound, pad_effects) = match self.voice_recipe(sound, &label)? {
                 VoiceRecipe::Drums { drums: ResolvedDrums::Voice(model), effects } => {
                     (crate::audio::kit::PadSound::Drum { model }, effects)
                 }
                 VoiceRecipe::Voices { pool: Some(pool), envelope, effects } => {
-                    (crate::audio::kit::PadSound::Voices { pool, envelope }, effects)
+                    (crate::audio::kit::PadSound::Voices { pool, envelope, one_shot }, effects)
                 }
                 VoiceRecipe::Drums { .. } | VoiceRecipe::Kit { .. } => {
                     return Err(RuntimeError::new(format!(

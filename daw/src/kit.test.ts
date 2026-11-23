@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { addPad, isKit, nextFreePitch, padAudition, padLabel, parseKit, pitchName, printKit, removePad, updatePad, type Kit } from "./kit";
+import { addFilePad, addPad, isKit, kitWithFileOnPad, nextFreePitch, padAudition, padFileName, padLabel, parseKit, pitchName, printKit, removePad, updatePad, type Kit } from "./kit";
 import { INSTRUMENT_PRESETS, KIT_PRESETS, STARTER_KIT } from "./presets";
 
 const TEXT = `kit {
@@ -99,5 +99,45 @@ describe("a new pad", () => {
   C2: pad("Kick", kick(0.72)),
 }`)!;
     expect(addPad(plain, "Rim", "rim(0.5)").pads.find((p) => p.name === "Rim")!.levelDb).toBe(0);
+  });
+});
+
+describe("an audio file on a pad", () => {
+  const KIT = `kit {
+  C2: pad("Kick", kick(0.72), level: -3db),
+  D2: snare(0.58),
+} -> reverb(0.2)`;
+
+  it("plays the file once at its own pitch, with the pad's name, level and the stages after the kit kept", () => {
+    const next = parseKit(kitWithFileOnPad(KIT, 36, '/Samples/Kicks/Deep "808".wav')!)!;
+    expect(next.pads[0]).toEqual({ pitch: 36, name: "Kick", sound: 'file("/Samples/Kicks/Deep \\"808\\".wav")', levelDb: -3, pan: 0, note: 60 });
+    expect(next.after).toBe(" -> reverb(0.2)");
+  });
+
+  it("names a pad without a name after the file", () => {
+    const next = parseKit(kitWithFileOnPad(KIT, 38, "/Samples/Snares/Rim 2.aif")!)!;
+    expect(next.pads[1]).toMatchObject({ name: "Rim 2", sound: 'file("/Samples/Snares/Rim 2.aif")', note: 60 });
+  });
+
+  it("writes the pad as ordinary song text", () => {
+    expect(kitWithFileOnPad(KIT, 38, "/s/rim.wav")).toBe(`kit {
+  C2: pad("Kick", kick(0.72), level: -3db),
+  D2: pad("rim", file("/s/rim.wav"), note: C4),
+} -> reverb(0.2)`);
+  });
+
+  it("is refused for a sound that is not a kit or a pitch without a pad", () => {
+    expect(kitWithFileOnPad("saw(@pitch)", 36, "/a.wav")).toBeNull();
+    expect(kitWithFileOnPad(KIT, 40, "/a.wav")).toBeNull();
+  });
+
+  it("adds a pad that plays a file on the next free row", () => {
+    const next = addFilePad(parseKit(KIT)!, "/Samples/Hats/Open.wav");
+    expect(next.pads[2]).toMatchObject({ pitch: 39, name: "Open", sound: 'file("/Samples/Hats/Open.wav")', note: 60, levelDb: -3 });
+  });
+
+  it("shows the file's name as the pad's sound", () => {
+    expect(padFileName('file("/Samples/Kicks/Deep \\"808\\".wav")')).toBe('Deep "808".wav');
+    expect(padFileName("kick(0.72)")).toBeNull();
   });
 });

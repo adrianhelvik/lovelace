@@ -33,8 +33,10 @@ pub type Envelope = (f64, f64, f32, f64);
 /// What a pad plays.
 pub enum PadSound {
     /// A synth chain or a sample, one voice per note, shaped by the sound's
-    /// own envelope.
-    Voices { pool: SynthVoicePool, envelope: Option<Envelope> },
+    /// own envelope. A `one_shot` sound has no envelope of its own, such as a
+    /// bare audio file. Each hit then plays to the end of the sound, whatever
+    /// the length of its note, as a drum hit does.
+    Voices { pool: SynthVoicePool, envelope: Option<Envelope>, one_shot: bool },
     /// A drum voice. Each hit plays to its natural end.
     Drum { model: DrumModel },
 }
@@ -371,7 +373,7 @@ impl Processor for KitNode {
         let Some(pad) = self.pad_of(pitch) else { return };
         let note = self.pads[pad].pad.note;
         match &mut self.pads[pad].pad.sound {
-            PadSound::Voices { pool, envelope } => pool.note_on_expressive(note, velocity, pan, *envelope, expression),
+            PadSound::Voices { pool, envelope, .. } => pool.note_on_expressive(note, velocity, pan, *envelope, expression),
             PadSound::Drum { .. } => self.queue_hit(0, pad, velocity),
         }
     }
@@ -389,7 +391,7 @@ impl Processor for KitNode {
         let Some(pad) = self.pad_of(pitch) else { return };
         let note = self.pads[pad].pad.note;
         match &mut self.pads[pad].pad.sound {
-            PadSound::Voices { pool, envelope } => {
+            PadSound::Voices { pool, envelope, .. } => {
                 pool.note_on_at(offset, note_id, note, velocity, pan, *envelope, expression)
             }
             PadSound::Drum { .. } => self.queue_hit(offset, pad, velocity),
@@ -400,7 +402,7 @@ impl Processor for KitNode {
         let Some(pad) = self.pad_of(pitch) else { return };
         let note = self.pads[pad].pad.note;
         match &mut self.pads[pad].pad.sound {
-            PadSound::Voices { pool, envelope } => pool.start_note(note_id, note, velocity, pan, *envelope, expression),
+            PadSound::Voices { pool, envelope, .. } => pool.start_note(note_id, note, velocity, pan, *envelope, expression),
             PadSound::Drum { .. } => self.queue_hit(0, pad, velocity),
         }
     }
@@ -408,21 +410,21 @@ impl Processor for KitNode {
     fn note_off(&mut self, pitch: u8) {
         let Some(pad) = self.pad_of(pitch) else { return };
         let note = self.pads[pad].pad.note;
-        if let PadSound::Voices { pool, .. } = &mut self.pads[pad].pad.sound {
+        if let PadSound::Voices { pool, one_shot: false, .. } = &mut self.pads[pad].pad.sound {
             pool.note_off(note);
         }
     }
 
     fn note_off_at(&mut self, offset: usize, note_id: VoiceId, pitch: u8) {
         let Some(pad) = self.pad_of(pitch) else { return };
-        if let PadSound::Voices { pool, .. } = &mut self.pads[pad].pad.sound {
+        if let PadSound::Voices { pool, one_shot: false, .. } = &mut self.pads[pad].pad.sound {
             pool.note_off_at(offset, note_id);
         }
     }
 
     fn release_note(&mut self, note_id: VoiceId, pitch: u8) {
         let Some(pad) = self.pad_of(pitch) else { return };
-        if let PadSound::Voices { pool, .. } = &mut self.pads[pad].pad.sound {
+        if let PadSound::Voices { pool, one_shot: false, .. } = &mut self.pads[pad].pad.sound {
             pool.release_note(note_id);
         }
     }

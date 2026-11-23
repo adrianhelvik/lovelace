@@ -1,6 +1,8 @@
 import { For, Show, createSignal, type JSX } from "solid-js";
 
-import { addPad, isKit, nextFreePitch, padAudition, padLabel, pitchName, printKit, removePad, updatePad, type Kit, type Pad } from "../kit";
+import { addFilePad, addPad, fileOnPad, isKit, nextFreePitch, padAudition, padFileName, padLabel, pitchName, printKit, removePad, updatePad, type Kit, type Pad } from "../kit";
+import { draggedAudioFile, dragHasAudioFile } from "../fileBrowser";
+import { pickSampleFile } from "../project";
 import { INSTRUMENT_PRESETS, loadUserPresets } from "../presets";
 import { formatPan } from "../units";
 import InstrumentLibrary from "./InstrumentLibrary";
@@ -13,6 +15,9 @@ interface Props {
   /** Play a sound's text once. */
   onAudition?: (expression: string) => void;
   auditionSource?: string;
+  /** Ask for an audio file for a pad. The system's file dialog when not
+   *  given. */
+  onPickFile?: () => Promise<string | null>;
 }
 
 /** The library category of single drum sounds, where a pad's picker opens. */
@@ -21,8 +26,11 @@ const DRUM_SOUNDS = "Synth Drums";
 /** True for a sound that is a whole kit, which cannot be the sound of one pad. */
 const isWholeKit = (expression: string) => isKit(expression) || /^\s*drum_kit\s*\(/.test(expression);
 
-/** The library name of a pad's sound, or the sound's text. */
+/** The name of a pad's file, the library name of its sound, or the sound's
+ *  text. */
 function soundName(sound: string): string {
+  const file = padFileName(sound);
+  if (file != null) return file;
   const preset = [...loadUserPresets(), ...INSTRUMENT_PRESETS].find((p) => p.expression.trim() === sound.trim());
   return preset?.name ?? sound;
 }
@@ -32,6 +40,8 @@ function soundName(sound: string): string {
 export default function KitPads(props: Props): JSX.Element {
   /** The pitch whose sound the picker changes, or "new" for a new pad. */
   const [picking, setPicking] = createSignal<number | "new" | null>(null);
+  /** The pad a dragged file is over. */
+  const [dropPitch, setDropPitch] = createSignal<number | null>(null);
   const write = (kit: Kit, discrete = true) => props.onChange(printKit(kit), discrete);
   let list: HTMLUListElement | undefined;
   /** Remove a pad. Its button goes with it, so the list keeps the focus, and
@@ -63,9 +73,28 @@ export default function KitPads(props: Props): JSX.Element {
     });
   }
 
+  /** Put the audio file at `path` on the pad on `pitch`, or on a new pad. */
+  function placeFile(target: number | "new", path: string) {
+    setPicking(null);
+    if (target === "new") write(addFilePad(props.kit, path));
+    else write(fileOnPad(props.kit, target, path));
+  }
+
+  async function pickFile() {
+    const target = picking();
+    if (target == null) return;
+    const path = await (props.onPickFile ?? pickSampleFile)();
+    if (path) placeFile(target, path);
+  }
+
   const Picker = () => (
     <div class="flex h-[min(420px,60dvh)] flex-col overflow-hidden rounded-lg border border-(--color-border)"
       ref={(element) => queueMicrotask(() => element.scrollIntoView?.({ block: "nearest" }))}>
+      <button class="shrink-0 border-b border-(--color-border) px-3 py-1.5 text-left text-[11px] text-(--color-text-dim) hover:bg-(--color-hover) hover:text-(--color-text)"
+        title="Play an audio file on the pad. You can also drag a file from the Files tab onto a pad."
+        onClick={() => void pickFile()}>
+        From a file…
+      </button>
       <InstrumentLibrary embedded="browser" currentExpression="" trackName="Pad" trackColor="var(--color-drums)"
         startCategory={DRUM_SOUNDS} leaveOut={(preset) => isWholeKit(preset.expression)}
         onClose={() => setPicking(null)} onAudition={props.onAudition} auditionSource={props.auditionSource}
@@ -79,7 +108,24 @@ export default function KitPads(props: Props): JSX.Element {
       <ul ref={list} tabIndex={-1} class="flex flex-col gap-1 outline-none" aria-label="Pads">
         <For each={props.kit.pads}>
           {(pad) => (
-            <li class="flex flex-col gap-1 rounded border border-(--color-border) bg-(--color-bg)/60 px-2 py-1.5" data-pad-pitch={pad.pitch}>
+            <li class="flex flex-col gap-1 rounded border border-(--color-border) bg-(--color-bg)/60 px-2 py-1.5" data-pad-pitch={pad.pitch}
+              classList={{ "ring-1 ring-(--color-accent)": dropPitch() === pad.pitch }}
+              onDragOver={(event) => {
+                if (!dragHasAudioFile(event.dataTransfer)) return;
+                event.preventDefault();
+                event.stopPropagation();
+                if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
+                setDropPitch(pad.pitch);
+              }}
+              onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDropPitch(null); }}
+              onDrop={(event) => {
+                const path = draggedAudioFile(event.dataTransfer);
+                setDropPitch(null);
+                if (path == null) return;
+                event.preventDefault();
+                event.stopPropagation();
+                placeFile(pad.pitch, path);
+              }}>
               <div class="flex min-w-0 items-center gap-1.5">
                 <span class="w-8 shrink-0 font-mono text-[10px] text-(--color-text-muted)">{pitchName(pad.pitch)}</span>
                 <button class="icon-button h-6 w-6 shrink-0" aria-label={`Play ${padLabel(pad)}`} title="Play the pad" disabled={!props.onAudition}

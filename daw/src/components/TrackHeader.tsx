@@ -42,6 +42,7 @@ import { busesFedBy } from "../busRouting";
 import { ducksOnTrack, type PadsOf } from "../trackDucks";
 import { duckWhenPlaysItem } from "../trackDuckMenu";
 import { formatDb, formatMs, formatPercent, formatSemitones } from "../units";
+import { AUDIO_FORMATS } from "../audioFiles";
 
 interface Props {
   track: Track;
@@ -417,12 +418,12 @@ export default function TrackHeader(props: Props): JSX.Element {
         !multi && menuItem(
           isSampleInstrument() ? "Replace sample…" : "Load sample…",
           () => props.onLoadSample(),
-          { hint: isSampleInstrument() ? (sampleFilename() ?? "WAV, MP3") : "WAV, MP3" },
+          { hint: isSampleInstrument() ? (sampleFilename() ?? AUDIO_FORMATS) : AUDIO_FORMATS },
         ),
         !multi && menuItem(
           "Add audio clip…",
           () => props.onAddAudioClip(),
-          addClipBlocked ? { disabled: true, hint: addClipBlocked } : { hint: "WAV, MP3 → timeline" },
+          addClipBlocked ? { disabled: true, hint: addClipBlocked } : { hint: `${AUDIO_FORMATS} → timeline` },
         ),
         !multi && menuItem(
           props.recordArmed ? "Disarm recording" : "Arm for recording",

@@ -912,7 +912,8 @@ same answer.
 
 Load an audio file with `file("path")`. The result is a *sample* value that can
 be used as a track instrument (each note retriggers it) or warped. The file is
-a WAV file or an MP3 file. An MP3 file is decoded in memory when it is loaded.
+a WAV, MP3, FLAC or AIFF file. The first bytes of the file tell which, not its
+name. An MP3, FLAC or AIFF file is decoded in memory when it is loaded.
 
 ```lovelace
 // A vocal take bounced out of a DAW, played as an instrument.
@@ -1872,6 +1873,11 @@ A sound without `pad(…)`, such as `C2: kick()`, is a pad with no name.
 - **The pitch of a note picks the pad, and is not passed on.** The pad's sound
   plays at the pad's own pitch, so `sine(@pitch)` on `A3` plays 220 Hz. A pad
   with `note: E5` plays its sound at E5 instead, whatever row it sits on.
+- **A pad that plays an audio file plays the whole file on each hit**, however
+  long the note is, as a drum does. Give the file an `adsr` to end it with the
+  note instead. The file plays at its own pitch on a pad with `note: C4`,
+  because a sample plays at its recorded pitch on C4 (4.11):
+  `C2: pad("Kick", file("kicks/deep.wav"), note: C4)`.
 - **A note on a pitch without a pad is silent.**
 - A hat made with `hat(…)` stops the other `hat(…)` pads of the kit when it
   starts, as on a single drum track (7.5.1).

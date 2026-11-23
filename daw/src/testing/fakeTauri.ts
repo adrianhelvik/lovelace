@@ -52,7 +52,10 @@ export function createFakeTauri() {
   const invoke = vi.fn(async (command: string, _args?: unknown): Promise<unknown> => {
     const failure = failing.get(command);
     if (failure) throw new Error(failure);
-    if (answers.has(command)) return answers.get(command);
+    if (answers.has(command)) {
+      const reply = answers.get(command);
+      return typeof reply === "function" ? (reply as (args: unknown) => unknown)(_args) : reply;
+    }
     switch (command) {
       case "read_audio_duration": return 2;
       case "read_audio_peaks": return { left: Array.from({ length: 64 }, (_, i) => Math.abs(Math.sin(i / 4))), right: null };
@@ -106,7 +109,9 @@ export function createFakeTauri() {
       holding.delete(command);
       for (const resume of held.get(command)?.splice(0) ?? []) resume();
     },
-    /** Makes `command` reply `value`, for a command the fake does not know. */
+    /** Makes `command` reply `value`, for a command the fake does not know.
+     *  A function as `value` replies what it returns for the command's
+     *  arguments. */
     respond: (command: string, value: unknown) => { answers.set(command, value); },
     /** The loop the engine was last told. */
     engineLoop: () => loop,

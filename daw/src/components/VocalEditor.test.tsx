@@ -638,10 +638,10 @@ describe("VocalEditor", () => {
   it("says which file could not be read for every other failure", () => {
     expect(takeErrorMessage("C:\\takes\\lead.wav", "The system cannot find the file specified. (os error 2)"))
       .toBe('Could not find the file "C:\\takes\\lead.wav".');
-    expect(takeErrorMessage("/takes/notes.txt", "failed to read the audio file: unsupported format: the file is not a WAV or MP3 file"))
-      .toBe('Could not read the file "/takes/notes.txt" because it is not a WAV or MP3 file.');
+    expect(takeErrorMessage("/takes/notes.txt", "failed to read the audio file: unsupported format: the file is not a WAV, MP3, FLAC or AIFF file"))
+      .toBe('Could not read the file "/takes/notes.txt" because it is not a WAV, MP3, FLAC or AIFF file.');
     expect(takeErrorMessage("/takes/lead.mp3", "failed to read the audio file: invalid format: no MP3 frame found"))
-      .toBe('Could not read the file "/takes/lead.mp3". It looks like a damaged WAV or MP3 file.');
+      .toBe('Could not read the file "/takes/lead.mp3". It looks like a damaged audio file.');
     expect(takeErrorMessage("/takes/lead.wav", new Error("vocal view join: task panicked")))
       .toBe('Could not read the file "/takes/lead.wav". The error was: vocal view join: task panicked');
   });

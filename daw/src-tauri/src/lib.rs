@@ -7,6 +7,7 @@ mod browser_demo;
 mod cli;
 mod equalizer;
 mod export;
+mod file_browser;
 mod kit;
 mod lace_import;
 mod mcp;
@@ -1037,6 +1038,13 @@ pub fn run() {
             stop_midi_input,
             vocal::vocal_view,
             plugins::list_plugins,
+            file_browser::file_folders,
+            file_browser::file_folder_add,
+            file_browser::file_folder_remove,
+            file_browser::file_folder_list,
+            file_browser::file_search,
+            file_browser::file_info,
+            file_browser::missing_audio_files,
             recents::recents_get,
             recents::recents_push,
             recents::recents_clear,

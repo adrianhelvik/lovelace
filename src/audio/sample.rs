@@ -60,20 +60,30 @@ impl SampleData {
         }
     }
 
-    /// Load an audio file from disk: a WAV file, or an MP3 file, which is
-    /// decoded in memory. The first bytes of the file decide which it is, so a
-    /// file with the wrong extension still loads.
+    /// Load an audio file from disk: a WAV file, or an MP3, FLAC or AIFF
+    /// file, which is decoded in memory. The first bytes of the file decide
+    /// which it is, so a file with the wrong extension still loads.
     pub fn load(path: &Path) -> Result<Self, SampleError> {
-        let mut start = [0u8; 4];
-        let read = File::open(path)?.read(&mut start)?;
+        let mut start = [0u8; 12];
+        let mut read = 0;
+        let mut file = File::open(path)?;
+        while read < start.len() {
+            match file.read(&mut start[read..])? {
+                0 => break,
+                n => read += n,
+            }
+        }
         if start[..read].starts_with(b"RIFF") {
             return Self::load_wav(path);
+        }
+        if let Some(kind) = super::lossless::kind(&start[..read]) {
+            return super::lossless::decode(path, kind);
         }
         let named_mp3 = path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("mp3"));
         if named_mp3 || super::mp3::looks_like_mp3(&start[..read]) {
             return super::mp3::decode(path);
         }
-        Err(SampleError::UnsupportedFormat("the file is not a WAV or MP3 file".into()))
+        Err(SampleError::UnsupportedFormat("the file is not a WAV, MP3, FLAC or AIFF file".into()))
     }
 
     /// Load a WAV file from disk.

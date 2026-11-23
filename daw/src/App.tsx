@@ -12,7 +12,7 @@ import SoundAssignmentPanel from "./components/SoundAssignmentPanel";
 import PhraseUsagePanel from "./components/PhraseUsagePanel";
 import type { PlaybackTarget } from "./playbackTarget";
 import { createPlayback, sameSounding, type WaitingTake } from "./playback";
-import { TAKE_CANCELLED, transportErrorSentence } from "./playbackMessages";
+import { TAKE_CANCELLED, isMissingAudioError, transportErrorSentence } from "./playbackMessages";
 import { removeOnCleanup } from "./subscription";
 import { createEffect, createMemo, createSignal, getOwner, on, onCleanup, onMount, runWithOwner, Show, untrack } from "solid-js";
 import { invoke, isTauri } from "@tauri-apps/api/core";
@@ -37,6 +37,11 @@ import { commitSongSession, createSong, renameSong, moveSong, projectSongSession
   duplicateSong, deleteInstrument, duplicateInstrument } from "./projectDocument";
 import { importSongSession } from "./songImport";
 import { importParsedSession, importAudio } from "./fileImport";
+import { demoFileBrowser, draggedAudioFile, dragHasAudioFile, tauriFileBrowser } from "./fileBrowser";
+import { prepareFileAudition } from "./fileAudition";
+import { kitWithFileOnPad } from "./kit";
+import { audioPathsOf, filesFoundBeside, replaceAudioPath } from "./missingFiles";
+import MissingFiles from "./components/MissingFiles";
 import { createSplitResizeController } from "./splitResizeGesture";
 import {
   dropPointInPage, isMidiPath, nativeFileDropTarget, planNativeFileDrop, staggerCanvasDestination, type CanvasPointResolver, type NativeFileDropTarget,
@@ -837,6 +842,57 @@ export default function App() {
       );
     }
   }
+  const fileBrowser = isTauri() ? tauriFileBrowser() : demoFileBrowser();
+
+  /** The audio files of the open project that are gone from disk. */
+  const [missingFiles, setMissingFiles] = createSignal<string[]>([]);
+  async function checkMissingFiles() {
+    const project = workspace.project();
+    if (!project || !isTauri()) return;
+    const paths = audioPathsOf(project);
+    if (paths.length === 0) { setMissingFiles([]); return; }
+    try {
+      const missing = await invoke<string[]>("missing_audio_files", { paths });
+      if (workspace.project() === project) setMissingFiles(missing);
+    } catch (error) {
+      console.error("couldn't look for missing audio files", error);
+    }
+  }
+  /** Ask where the missing file at `from` went, and point every use of it
+   *  there. The other missing files that are beside it there move too. */
+  async function locateMissingFile(from: string) {
+    const to = await pickSampleFile();
+    if (!to) return;
+    const beside = filesFoundBeside(to, missingFiles().filter((path) => path !== from));
+    let found: { from: string; to: string }[] = [];
+    if (beside.length > 0) {
+      try {
+        const stillMissing = new Set(await invoke<string[]>("missing_audio_files", { paths: beside.map((move) => move.to) }));
+        found = beside.filter((move) => !stillMissing.has(move.to));
+      } catch {
+        found = [];
+      }
+    }
+    workspace.editProject((project) => [{ from, to }, ...found].reduce((next, move) => replaceAudioPath(next, move.from, move.to), project));
+    await checkMissingFiles();
+  }
+  /** Add the audio file at `path` at the playhead: as a clip on the browser's
+   *  track when that is an audio track, else on a new track. Without a song
+   *  open, it goes on the canvas. */
+  function placeFileAtPlayhead(path: string) {
+    const songId = workspace.activeSongId();
+    const current = session();
+    if (songId == null || !current) {
+      void importFilesAt([path], { kind: "destination", destination: { kind: "canvas", position: canvasCreationPosition?.() ?? { x: 52, y: 48 }, bpm: current?.bpm ?? 120 } });
+      return;
+    }
+    const offsetBars = Math.max(0, transport.positionBeats(songTiming()) / beatsPerBar());
+    const track = current.tracks.find(({ id }) => id === browserTargetTrackId());
+    const audioTrack = track != null && !track.is_group && !track.locked && track.clips.length > 0 && track.clips.every((clip) => clip.audio != null);
+    void importFilesAt([path], { kind: "destination", destination: audioTrack
+      ? { kind: "lane", songId, trackId: track!.id, offsetBars }
+      : { kind: "song", songId, offsetBars } });
+  }
   function auditionPreset(trackId: number, instrument: string) {
     const current = untrack(session);
     if (!current) return;
@@ -1587,6 +1643,8 @@ export default function App() {
   const [chordName, setChordName] = createSignal("—"); // piano-roll chord stamp
   const [clipSnapBars, setClipSnapBars] = createSignal(DEFAULT_SNAP_BARS); // arrangement snap
   const transport = createTransport();
+  // A song that fails on a missing file shows the list of missing files.
+  createEffect(on(() => transport.error(), (error) => { if (error && isMissingAudioError(error)) void checkMissingFiles(); }));
   createEffect(() => { if (transport.error() == null) setDismissedError(null); });
   const playback = createPlayback({
     project: workspace.project, activeSongId: workspace.activeSongId, session, transport, phrasePlayback,
@@ -1876,23 +1934,22 @@ export default function App() {
   // identity prevents a slow file read from mutating a newly opened project.
   // Outside the Tauri shell (a browser smoke test) the OS drop is skipped. The
   // "Load sample…" picker still works there.
-  onMount(() => {
-    removeOnCleanup(listen<{ paths: string[]; position: { x: number; y: number } }>(
-        "tauri://drag-drop",
-        async (event) => {
-          if (choiceDialog()) return;
-          const drop = dropPointInPage(event.payload.position, {
-            windows: /Windows/i.test(navigator.userAgent), devicePixelRatio: window.devicePixelRatio || 1,
-          });
-          const hit = document.elementFromPoint(drop.x, drop.y) as HTMLElement | null;
-          const dropProject = workspace.project();
-          const target: NativeFileDropTarget = dropProject ? nativeFileDropTarget({
-            hit, clientX: drop.x, clientY: drop.y, project: dropProject, activeSongId: workspace.activeSongId(),
-            resolveCanvasPoint: resolveCanvasPoint ?? undefined,
-            arrangement: arrangementScrollEl ? { element: arrangementScrollEl, scrollLeft: arrangementScrollEl.scrollLeft,
-              pixelsPerBeat: pixelsPerBeat(), beatsPerBar: beatsPerBar(), snapBars: clipSnapBars(), headerWidth: TRACK_HEADER_WIDTH } : undefined,
-          }) : { kind: "nowhere" };
-          const plan = planNativeFileDrop(event.payload.paths, target);
+  /** Where a file dropped at the page point `x`, `y` on `hit` goes. */
+  function fileDropTargetAt(hit: HTMLElement | null, x: number, y: number): NativeFileDropTarget {
+    const dropProject = workspace.project();
+    return dropProject ? nativeFileDropTarget({
+      hit, clientX: x, clientY: y, project: dropProject, activeSongId: workspace.activeSongId(),
+      resolveCanvasPoint: resolveCanvasPoint ?? undefined,
+      arrangement: arrangementScrollEl ? { element: arrangementScrollEl, scrollLeft: arrangementScrollEl.scrollLeft,
+        pixelsPerBeat: pixelsPerBeat(), beatsPerBar: beatsPerBar(), snapBars: clipSnapBars(), headerWidth: TRACK_HEADER_WIDTH } : undefined,
+    }) : { kind: "nowhere" };
+  }
+
+  /** Import MIDI and audio files at `target`: an audio file becomes an audio
+   *  phrase on the canvas, a clip on a track, or a new track with the clip. A
+   *  file from Finder and a file from the Files tab go the same way. */
+  async function importFilesAt(paths: readonly string[], target: NativeFileDropTarget) {
+          const plan = planNativeFileDrop(paths, target);
           if (plan.warning) showToast(plan.warning, "warn");
           const destination = plan.destination;
           for (let fileIndex = 0; fileIndex < plan.files.length; fileIndex++) {
@@ -1938,8 +1995,44 @@ export default function App() {
               return;
             }
           }
+  }
+
+  onMount(() => {
+    removeOnCleanup(listen<{ paths: string[]; position: { x: number; y: number } }>(
+        "tauri://drag-drop",
+        async (event) => {
+          if (choiceDialog()) return;
+          const drop = dropPointInPage(event.payload.position, {
+            windows: /Windows/i.test(navigator.userAgent), devicePixelRatio: window.devicePixelRatio || 1,
+          });
+          const hit = document.elementFromPoint(drop.x, drop.y) as HTMLElement | null;
+          await importFilesAt(event.payload.paths, fileDropTargetAt(hit, drop.x, drop.y));
         },
       ));
+  });
+
+  // A file dragged out of the Files tab lands where a file from Finder would.
+  // A drum pad takes the drop itself before it reaches the page.
+  onMount(() => {
+    // A file let go over the browser it came from stays where it was.
+    const overBrowser = (event: DragEvent) => !!(event.target as HTMLElement | null)?.closest?.('[aria-label="Sound browser"]');
+    const over = (event: DragEvent) => {
+      if (!dragHasAudioFile(event.dataTransfer) || choiceDialog() || overBrowser(event)) return;
+      event.preventDefault();
+      if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
+    };
+    const drop = (event: DragEvent) => {
+      const path = draggedAudioFile(event.dataTransfer);
+      if (path == null || choiceDialog() || overBrowser(event)) return;
+      event.preventDefault();
+      void importFilesAt([path], fileDropTargetAt(event.target as HTMLElement | null, event.clientX, event.clientY));
+    };
+    window.addEventListener("dragover", over);
+    window.addEventListener("drop", drop);
+    onCleanup(() => {
+      window.removeEventListener("dragover", over);
+      window.removeEventListener("drop", drop);
+    });
   });
 
   let startupRecents: string[] = [];
@@ -1962,6 +2055,7 @@ export default function App() {
       workspace.resetProject(result.project);
       setProjectPath(result.path);
       restoreCanvasView(result.path);
+      void checkMissingFiles();
       await restoreLoopFromSession(session()!);
     } catch (error) {
       // Leave the blank project and let the user pick another.
@@ -3236,6 +3330,7 @@ export default function App() {
     workspace.resetProject(result.project);
     setProjectPath(result.path);
     restoreCanvasView(result.path);
+    void checkMissingFiles();
     setEmitted("");
     clearClipSelection();
     clearTrackSelection();
@@ -3266,6 +3361,7 @@ export default function App() {
       workspace.resetProject(result.project);
       setProjectPath(result.path);
       restoreCanvasView(result.path);
+      void checkMissingFiles();
       setEmitted("");
       setSourceDraftState(null);
       setRecordingRecovery(null);
@@ -8408,15 +8504,20 @@ export default function App() {
           layout does not move when it appears. Close hides it until the
           engine reports a different problem. */}
       <div class="relative z-40 h-0 shrink-0">
+        <div class="absolute inset-x-0 top-0 flex flex-col">
         <Show when={transport.error() !== dismissedError() ? transport.error() : null}>
           {(error) => (
-            <div role="alert" title={error()} class="absolute inset-x-0 top-0 flex items-center gap-3 px-5 py-2 bg-(--color-danger-tint) border-b border-(--color-danger-border) text-(--color-danger) text-xs shadow-lg backdrop-blur">
+            <div role="alert" title={error()} class="flex items-center gap-3 px-5 py-2 bg-(--color-danger-tint) border-b border-(--color-danger-border) text-(--color-danger) text-xs shadow-lg backdrop-blur">
               <span data-message class="min-w-0 flex-1">{transportErrorSentence(error())}</span>
               <button class="grid h-6 w-6 shrink-0 place-items-center rounded hover:bg-(--color-danger)/15" aria-label="Close the message" title="Close"
                 onClick={() => setDismissedError(error())}><UiIcon name="close" size={12} /></button>
             </div>
           )}
         </Show>
+        <Show when={missingFiles().length > 0}>
+          <MissingFiles files={missingFiles()} onLocate={(path) => void locateMissingFile(path)} onClose={() => setMissingFiles([])} />
+        </Show>
+        </div>
       </div>
 
       <Show
@@ -8462,6 +8563,9 @@ export default function App() {
                   ]);
                 }}
                 onStopBrowserAudition={() => playback.stopAuditions()}
+                files={fileBrowser}
+                onAuditionFile={(path, seconds, levelDb) => { void playBrowserAudition(prepareFileAudition(path, seconds, levelDb), 1); }}
+                onPlaceFile={placeFileAtPlayhead}
                 userPresets={userPresets()}
                 onRemoveUserPreset={handleRemoveUserPreset}
                 favorites={favorites()}
@@ -8862,6 +8966,12 @@ export default function App() {
                       : undefined}
                     onRegisterCommands={(commands) => setNoteCommands(commands ?? [])}
                     onDropInstrument={(expression) => changeEditingSound(expression, true)}
+                    onDropFileOnPad={(pitch, path) => {
+                      const expression = editingPreview()?.session.tracks.find((track) => track.id === editingPreview()?.trackId)?.instrument;
+                      const next = expression == null ? null : kitWithFileOnPad(expression, pitch, path);
+                      if (next == null) { showToast("This row has no pad to put the file on.", "warn"); return; }
+                      changeEditingSound(next, true);
+                    }}
                     onDropEffect={(kind) => {
                       // An effect goes onto the track, as every other drop does.
                       // A phrase opened without a track has only its sound.
