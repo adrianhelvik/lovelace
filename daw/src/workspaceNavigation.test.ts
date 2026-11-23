@@ -4,6 +4,11 @@ import { presentationForSongOpen, songSwitchBlockedMessage, workspaceEscapeActio
 const base: WorkspaceEscapeState = { fieldFocused: false, motionOpen: false, editorOpen: false, mixerOpen: false, songOpen: false, phraseSelected: false, clipsSelected: false, tracksSelected: false };
 
 describe("Escape closes the innermost thing only", () => {
+  it("hides a curve over the lanes before it clears the clips under it or leaves the song", () => {
+    expect(workspaceEscapeAction({ ...base, songOpen: true, curveShown: true, clipsSelected: true })).toBe("hide-curves");
+    expect(workspaceEscapeAction({ ...base, songOpen: true, curveShown: true, editorOpen: true })).toBe("defer-to-editor");
+  });
+
   it("leaves a text field before it closes the Mixer or the song", () => {
     expect(workspaceEscapeAction({ ...base, fieldFocused: true, mixerOpen: true, songOpen: true })).toBe("leave-field");
   });

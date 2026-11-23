@@ -1,11 +1,13 @@
 export type ArrangementPresentation = "focused" | "split";
-export type WorkspaceEscapeAction = "leave-field" | "close-motion" | "defer-to-editor" | "close-mixer" | "leave-song" | "leave-phrase" | "clear-clips" | "clear-tracks" | "stop";
+export type WorkspaceEscapeAction = "leave-field" | "close-motion" | "defer-to-editor" | "close-mixer" | "hide-curves" | "leave-song" | "leave-phrase" | "clear-clips" | "clear-tracks" | "stop";
 
 export interface WorkspaceEscapeState {
   /** A text field has the focus and did not keep the Escape for itself. */
   fieldFocused: boolean;
   motionOpen: boolean; editorOpen: boolean; mixerOpen: boolean; songOpen: boolean;
   phraseSelected: boolean; clipsSelected: boolean; tracksSelected: boolean;
+  /** A lane in the song shows an automation curve over its clips. */
+  curveShown?: boolean;
 }
 
 /** What one Escape does in the workspace. It closes the innermost thing only:
@@ -18,6 +20,8 @@ export function workspaceEscapeAction(state: WorkspaceEscapeState): WorkspaceEsc
   // The Mixer covers the arrangement. Its strips show the track selection,
   // and clips are out of sight.
   if (state.mixerOpen) return state.tracksSelected ? "clear-tracks" : "close-mixer";
+  // A curve lies over the clips, in front of them and their selection.
+  if (state.songOpen && state.curveShown) return "hide-curves";
   if (state.clipsSelected) return "clear-clips";
   if (state.tracksSelected) return "clear-tracks";
   if (state.songOpen) return "leave-song";

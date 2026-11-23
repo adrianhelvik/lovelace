@@ -2468,10 +2468,16 @@ export default function App() {
           mixerOpen: showMixer(), songOpen: showArrangement(),
           phraseSelected: selectedPhraseId() != null, clipsSelected: selectedClipIds().size > 0,
           tracksSelected: selectedTrackIds().size > 0,
+          curveShown: !!session()?.tracks.some((track) => track.automation_view),
         });
         if (action === "leave-field") {
           e.preventDefault();
           target?.blur();
+          return;
+        }
+        if (action === "hide-curves") {
+          e.preventDefault();
+          history.setView((s) => ({ ...s, tracks: s.tracks.map((t) => (t.automation_view ? { ...t, automation_view: undefined } : t)) }));
           return;
         }
         if (action === "close-motion") {
