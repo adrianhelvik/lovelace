@@ -36,6 +36,17 @@ describe("describeEdit", () => {
     expect(describeEdit(before, after)).toBe("Phrase 1 notes");
   });
 
+  it("never says just Edit", () => {
+    const before = project();
+    const twoPhrases = { ...before, patterns: [...before.patterns, { id: 2, name: "Phrase 2", notes: [], length_beats: 16, instrument_id: 1 }] };
+    const notes = [{ pitch: 40, start_beats: 0, length_beats: 1, velocity: 100 }];
+    const bothEdited = { ...twoPhrases, patterns: twoPhrases.patterns.map((p) => ({ ...p, notes })) };
+    expect(describeEdit(twoPhrases, bothEdited)).toBe("Phrase 1 and Phrase 2 notes");
+    const graph = { ...before, graph_synths: [{ id: 1, name: "Graph" }] } as unknown as typeof before;
+    expect(describeEdit(before, graph)).toBe("Project settings");
+    expect(describeEdit(before, structuredClone(before))).toBeNull();
+  });
+
   it("names a variation by the phrase it came from", () => {
     const before = project();
     const after = { ...before, patterns: [...before.patterns, { ...before.patterns[0], id: 2, name: "Phrase 1 variation" }] };
@@ -53,8 +64,8 @@ describe("describeEdit", () => {
     expect(describeEdit(before, { ...before, songs: [{ ...song, bpm: 128 }] })).toBe("Tempo");
   });
 
-  it("falls back to a plain word when nothing it knows changed", () => {
+  it("has no name for a step that changed nothing", () => {
     const before = project();
-    expect(describeEdit(before, { ...before })).toBe("Edit");
+    expect(describeEdit(before, { ...before })).toBeNull();
   });
 });

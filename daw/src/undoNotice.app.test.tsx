@@ -143,3 +143,17 @@ it("undoes with Cmd+Z while a track header's volume slider has the focus", async
   await fireEvent.keyDown(slider, { key: "z", metaKey: true, shiftKey: true });
   await waitFor(() => expect(Number((screen.getByRole("slider", { name: "Keys volume" }) as HTMLInputElement).value)).toBeCloseTo(1.05));
 }, 30000);
+
+it("says Nothing to undo when nothing is left, and offers Undo after a track is deleted", async () => {
+  await startWithSong();
+  await fireEvent.click(await screen.findByRole("button", { name: "Show arrangement" }));
+  await fireEvent.keyDown(window, { key: "z", metaKey: true });
+  await waitFor(() => expect(toastList().map((t) => t.message).join(" | ")).toContain("Nothing to undo"));
+  await fireEvent.click(screen.getByRole("button", { name: "Select track Keys" }));
+  await fireEvent.keyDown(window, { key: "Delete" });
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Select track Keys" })).toBeNull());
+  const notice = toastList().find((t) => t.message === "Deleted track Keys.");
+  expect(notice?.action?.label).toBe("Undo");
+  notice!.action!.run();
+  await waitFor(() => expect(screen.getByRole("button", { name: "Select track Keys" })).toBeTruthy());
+}, 30000);

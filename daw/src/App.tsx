@@ -5869,6 +5869,7 @@ export default function App() {
       showToast("Stop or cancel recording before removing its armed track", "warn", 5000);
       return;
     }
+    const removedNames = (session()?.tracks ?? []).filter((t) => idSet.has(t.id)).map((t) => t.name);
     history.beginTransaction();
     setSession((s) => {
       if (!s) return s;
@@ -5897,6 +5898,11 @@ export default function App() {
     });
     if (browserTargetTrackId() != null && idSet.has(browserTargetTrackId()!)) {
       setBrowserTargetTrackId(null);
+    }
+    history.beginTransaction();
+    if (removedNames.length > 0) {
+      const notice = removedNames.length === 1 ? `Deleted track ${removedNames[0]}.` : `Deleted ${removedNames.length} tracks.`;
+      showToast(notice, "info", 8000, { label: "Undo", run: () => stepHistory("undo") });
     }
   }
 
@@ -6276,17 +6282,23 @@ export default function App() {
 
   /** Undo or redo one edit. The views stay as they are, and a notice says
    *  what changed, such as "Undid: Saw Bass volume". */
-  function stepHistory(direction: "undo" | "redo") {
+  function stepHistory(direction: "undo" | "redo", skipped = 0) {
     if (recording() || countingIn()) {
       showToast(`Stop or cancel recording before you ${direction}.`, "warn", 4000);
+      return;
+    }
+    if (direction === "undo" ? !history.canUndo() : !history.canRedo()) {
+      showToast(direction === "undo" ? "Nothing to undo" : "Nothing to redo", "info", 2000);
       return;
     }
     const before = workspace.project();
     void songNavigation.historyStep(direction === "undo" ? history.undo : history.redo).then((done) => {
       const after = workspace.project();
-      if (!done || !before || !after || before === after) return;
+      if (!done || !before || !after) return;
       // Name the edit as the person made it: from the older state to the newer.
-      const edit = direction === "undo" ? describeEdit(after, before) : describeEdit(before, after);
+      const edit = before === after ? null : direction === "undo" ? describeEdit(after, before) : describeEdit(before, after);
+      // A step that changed nothing a person can see is passed over.
+      if (edit == null) { if (skipped < 20) stepHistory(direction, skipped + 1); return; }
       showToast(`${direction === "undo" ? "Undid" : "Redid"}: ${edit}`, "info", 2500);
     });
   }
