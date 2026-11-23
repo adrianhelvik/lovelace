@@ -1,5 +1,9 @@
 import { createEffect, createSignal, type JSX } from "solid-js";
 import DecimalInput from "./DecimalInput";
+import { VALUE_GAP, valueColumnsTemplate } from "../valueRowLayout";
+
+/** The columns every value row shares. See `valueRowLayout`. */
+const ROW_STYLE = { "grid-template-columns": valueColumnsTemplate(), "column-gap": `${VALUE_GAP}px` };
 
 /** Slider resolution of a log-scale control: the thumb moves over positions 0..1. */
 const LOG_POSITION_STEP = 0.001;
@@ -40,7 +44,7 @@ export default function ParameterControl(props: { label: string; value: number; 
   createEffect(() => { const value = props.value; if (!editing()) setDraft(String(value)); });
   const choices = props.choices;
   if (choices && choices.length > 0) {
-    return <div class="grid grid-cols-[5rem_minmax(5rem,1fr)_5.5rem] items-center gap-2 font-mono text-[10px] text-(--color-text-muted)">
+    return <div class="grid items-center font-mono text-[10px] text-(--color-text-muted)" style={ROW_STYLE}>
       <span class="truncate" title={props.label}>{props.label}</span>
       <select aria-label={props.label} class="col-span-2 rounded border border-(--color-border) bg-(--color-bg) px-1.5 py-1 text-(--color-text)"
         value={String(props.value)} onChange={(e) => props.onInput(Number(e.currentTarget.value))}>
@@ -48,7 +52,7 @@ export default function ParameterControl(props: { label: string; value: number; 
       </select>
     </div>;
   }
-  return <div class="grid grid-cols-[5rem_minmax(5rem,1fr)_5.5rem] items-center gap-2 font-mono text-[10px] text-(--color-text-muted)">
+  return <div class="grid items-center font-mono text-[10px] text-(--color-text-muted)" style={ROW_STYLE}>
     <span class="truncate" title={props.label}>{props.label}</span>
     <input aria-label={`${props.label} slider`} class="h-1 w-full accent-(--color-accent)" type="range"
       min={isLog() ? 0 : props.min} max={isLog() ? 1 : props.max} step={isLog() ? LOG_POSITION_STEP : props.step}

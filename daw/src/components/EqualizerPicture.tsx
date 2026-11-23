@@ -127,9 +127,7 @@ export default function EqualizerPicture(props: {
         </div>
         <Index each={editor().controls}>
           {(control) => <div class="flex items-center gap-1.5">
-            {/* Narrower columns than other effects' controls, so a value, its
-                slider and its curve button fit a narrow Track panel. */}
-            <div class="min-w-0 flex-1 [&>div]:grid-cols-[3.75rem_minmax(3rem,1fr)_5rem]" classList={{ "opacity-40": control().automated }}
+            <div class="min-w-0 flex-1" classList={{ "opacity-40": control().automated }}
               title={control().automated ? "A curve sets this value" : undefined}>
               <ParameterControl label={control().label} value={props.effect.params[control().param] ?? control().spec.default}
                 min={control().spec.min} max={control().spec.max} step={control().spec.step} unit={control().spec.unit}

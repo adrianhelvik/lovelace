@@ -73,7 +73,7 @@ export function EffectControls(props: {
           );
         }}
       </Index>
-      <div class="mt-1 flex items-center gap-1.5">
+      <div class="mt-1 flex flex-wrap items-center gap-1.5">
         <button class="chip-button hover:chip-button-hover flex items-center gap-1 text-[11px]" aria-label={`Replace ${name()}`} title="Swap in another effect" onClick={() => props.onReplace()}>
           <UiIcon name="swap" size={12} /> Replace
         </button>
