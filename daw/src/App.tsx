@@ -223,6 +223,7 @@ import { dropTracks, moveTracksToGroup, type TrackDrop } from "./trackGroups";
 import { menuButtons, menuItem, menuSeparator, menuSubmenu, menuSwatches, openContextMenu } from "./contextMenu";
 import { showToast } from "./toasts";
 import { focusOpeningDialogs, modalDialogOpen } from "./modalDialogs";
+import { listenForEscapeDuringDrags } from "./escapeCancelsDrag";
 import { phrasePreviewSession } from "./phrasePreview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { connectMenuBar, windowTitle } from "./menuBar";
@@ -1512,6 +1513,7 @@ export default function App() {
     window.addEventListener("keydown", commandShortcut, true);
     onCleanup(() => window.removeEventListener("keydown", commandShortcut, true));
     onCleanup(focusOpeningDialogs());
+    onCleanup(listenForEscapeDuringDrags(window, { mark: () => history.mark(), revert: (at) => history.revert(at) }));
   });
   const [noteCommands, setNoteCommands] = createSignal<Command[]>([]);
   const [showPatternManager, setShowPatternManager] = createSignal(false);

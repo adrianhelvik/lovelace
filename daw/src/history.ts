@@ -51,7 +51,15 @@ export interface DocumentHistory<T> {
   isDirty: () => boolean;
   /** Mark `session` as the current saved state (call after a successful save). */
   markSaved: (session: T | null) => void;
+  /** The document and its undo and redo lists as they are now. */
+  mark: () => HistoryMark;
+  /** Put the document and its lists back to `mark`, as if nothing happened
+   *  since. A drag cancelled with Escape uses it. */
+  revert: (mark: HistoryMark) => void;
 }
+
+/** A moment in a history, from {@link DocumentHistory.mark}. */
+export interface HistoryMark { readonly kind: "history-mark" }
 
 export type SessionHistory = DocumentHistory<Session>;
 
@@ -146,7 +154,24 @@ export function createDocumentHistory<T>(
     forceNextPush = true;
   }
 
+  type Snapshot = HistoryMark & { present: T | null; past: T[]; future: T[] };
+  function mark(): HistoryMark {
+    const snapshot: Snapshot = { kind: "history-mark", present: present(), past: past(), future: future() };
+    return snapshot;
+  }
+  function revert(at: HistoryMark) {
+    const snapshot = at as Snapshot;
+    stepOpen = false;
+    forceNextPush = true;
+    if (present() === snapshot.present && past() === snapshot.past) return;
+    setPast(snapshot.past);
+    setFuture(snapshot.future);
+    setPresent(() => snapshot.present);
+  }
+
   return {
+    mark,
+    revert,
     session: present,
     setSession,
     resetSession,

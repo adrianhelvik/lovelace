@@ -124,10 +124,16 @@ export default function Ruler(props: Props): JSX.Element {
       if (dragged) setPreview(snapRegion(beatAt(ev.clientX)));
     };
 
-    const onUp = (ev: MouseEvent) => {
+    const stop = () => {
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
+      window.removeEventListener("pointercancel", onCancel);
       setPreview(null);
+    };
+    /** Escape ends the drag and keeps the loop as it was. */
+    const onCancel = () => stop();
+    const onUp = (ev: MouseEvent) => {
+      stop();
       if (dragged) {
         const [a, b] = snapRegion(beatAt(ev.clientX));
         if (b > a) props.onSetLoop(a, b);
@@ -138,6 +144,7 @@ export default function Ruler(props: Props): JSX.Element {
 
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);
+    window.addEventListener("pointercancel", onCancel);
   }
 
   function onRulerContextMenu(e: MouseEvent) {

@@ -381,14 +381,15 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
     else if (outcome?.kind === "copy") addCopies(outcome.owner, [drag.row.effect]);
   }
 
-  const cancelDrag = (event: KeyboardEvent) => { if (event.key === "Escape" && rowDrag()) { event.stopPropagation(); setRowDrag(null); } };
+  /** A cancelled drag leaves the effects where they were. */
+  const cancelDrag = () => { if (rowDrag()) { setRowDrag(null); say(null); } };
   window.addEventListener("pointermove", moveDrag);
   window.addEventListener("pointerup", endDrag);
-  window.addEventListener("keydown", cancelDrag, true);
+  window.addEventListener("pointercancel", cancelDrag);
   onCleanup(() => {
     window.removeEventListener("pointermove", moveDrag);
     window.removeEventListener("pointerup", endDrag);
-    window.removeEventListener("keydown", cancelDrag, true);
+    window.removeEventListener("pointercancel", cancelDrag);
   });
 
   /** The line a row shows: where the dragged row lands, or where effects
