@@ -1095,9 +1095,10 @@ impl<'a> Importer<'a> {
         fold_duck_buses(&mut daw_tracks, &mut buses, &mut ducks, &master_mix, &mut self.preserved);
 
         self.keep_referenced_decls(program, &daw_tracks);
+        self.add_groups(program, &mut daw_tracks);
 
         // A track declared with a name string gets that name.
-        for track in daw_tracks.iter_mut() {
+        for track in daw_tracks.iter_mut().filter(|t| !t.is_group) {
             if let Some(label) = self.track_labels.get(&track.name) {
                 track.name = label.clone();
             }
@@ -1134,6 +1135,45 @@ impl<'a> Importer<'a> {
             ducks,
             graph_synths: self.graph_synths,
         })
+    }
+
+    /// Makes a group track for each `group` declaration, and puts each track
+    /// whose declaration says `group: <identifier>` in it. A group goes before
+    /// its first track, or at the end when no track is in it.
+    fn add_groups(&mut self, program: &'a Program, daw_tracks: &mut Vec<Track>) {
+        for item in &program.items {
+            let Item::Group(decl) = &item.node else { continue };
+            let setting = |key: &str| decl.settings.iter().find(|s| s.key.node == key).map(|s| &s.value.node);
+            let on = |key: &str| matches!(setting(key), Some(Expr::Bool(true)));
+            let name = decl.label.as_ref().map_or(&decl.name.node, |label| &label.node);
+            let mut group = crate::project::base_track(self.next_track_id(), name, "");
+            group.is_group = true;
+            group.volume = setting("volume").and_then(lovelace::parser::level).unwrap_or(1.0);
+            group.muted = on("mute");
+            group.solo = on("solo");
+            group.collapsed = on("collapsed");
+            group.color = match setting("color") {
+                Some(Expr::String(color)) => Some(color.clone()),
+                _ => None,
+            };
+            let ident = decl.name.node.as_str();
+            let in_group = |track: &Track| {
+                self.tracks.get(track.name.as_str()).is_some_and(|d| {
+                    d.settings.iter().any(|s| s.key.node == "group" && ident_name(&s.value.node) == Some(ident))
+                })
+            };
+            let mut first = None;
+            for (i, track) in daw_tracks.iter_mut().enumerate() {
+                if !track.is_group && in_group(track) {
+                    track.group_id = Some(group.id);
+                    first.get_or_insert(i);
+                }
+            }
+            match first {
+                Some(at) => daw_tracks.insert(at, group),
+                None => daw_tracks.push(group),
+            }
+        }
     }
 
     /// Tier 3.1: build the first-class `Bus` model + master mix-matrix from the

@@ -1798,15 +1798,53 @@ impl Session {
                 lines.push_str(&format!("\n  {key}: true"));
             }
         }
+        if let Some(group) = self.group_of(track).and_then(|g| ids.group(g.id)) {
+            lines.push_str(&format!("\n  group: {group}"));
+        }
         lines
     }
 
     /// Whether the text writes `track` into the song even when it does not
     /// play. The text for people writes every track and says why one is
-    /// silent with its settings. A track in a group stays out, because the
-    /// text has no form for a group.
-    fn written_when_silent(&self, track: &Track, ids: &Idents) -> bool {
-        ids.for_people() && track.group_id.is_none()
+    /// silent with its settings and its group's settings.
+    fn written_when_silent(&self, _track: &Track, ids: &Idents) -> bool {
+        ids.for_people()
+    }
+
+    /// The group `track` is in, when that group exists.
+    fn group_of(&self, track: &Track) -> Option<&Track> {
+        let id = track.group_id?;
+        self.tracks.iter().find(|t| t.is_group && t.id == id)
+    }
+
+    /// The level a track's fader is scaled by: its group's level in the
+    /// playback text. In the text for people the group says its own level.
+    fn group_scale(&self, track: &Track, ids: &Idents) -> f64 {
+        match self.group_of(track) {
+            Some(group) if !ids.for_people() => group.volume,
+            _ => 1.0,
+        }
+    }
+
+    /// The `group` declarations of the text for people.
+    fn emit_groups(&self, buf: &mut String, ids: &Idents) {
+        for group in self.tracks.iter().filter(|t| t.is_group) {
+            let Some(head) = ids.group_head(group.id, &group.name) else { continue };
+            let mut lines = String::new();
+            if (group.volume - 1.0).abs() > 1e-9 {
+                lines.push_str(&format!("\n  volume: {}", format_float(group.volume)));
+            }
+            for (key, on) in [("mute", group.muted), ("solo", group.solo), ("collapsed", group.collapsed)] {
+                if on {
+                    lines.push_str(&format!("\n  {key}: true"));
+                }
+            }
+            if let Some(color) = group.color.as_deref() {
+                lines.push_str(&format!("\n  color: {}", crate::song_text::quote(color)));
+            }
+            let body = if lines.is_empty() { " ".to_string() } else { format!("{lines}\n") };
+            buf.push_str(&format!("group {head} {{{body}}}\n\n"));
+        }
     }
 
     /// Render a DAW rack after the runtime's voice pool. Effects inside
@@ -2784,7 +2822,6 @@ impl Session {
             }
         };
         // Volume contributed by a track's parent folder (1.0 when none).
-        let group_volume = |t: &Track| -> f64 { group_of(t).map_or(1.0, |g| g.volume) };
 
         let total_song_beats = max_bars as f64 * beats_per_bar;
 
@@ -2853,6 +2890,7 @@ impl Session {
         // and meter rather than the engine's 120 BPM, 4/4 defaults.
         buf.push_str(&format!("ctx tempo = BPM\nctx time = {}/{}\n\n",
             self.time_signature.0, self.time_signature.1));
+        self.emit_groups(&mut buf, ids);
 
         // Phase 0.2/0.1: resolve each non-group track to the synth identifier it
         // should reference. A track that was imported from a named `synth`
@@ -3066,7 +3104,7 @@ impl Session {
             }
             // The parent folder's fader folds into each lane's fader — scaling
             // the sum of the lanes is the same as scaling each one.
-            let vol_scale = group_volume(t);
+            let vol_scale = self.group_scale(t, ids);
             let eff_volume = t.volume * vol_scale;
             // The track fader: a curve (≥2 points) overrides the static value,
             // and the parent folder's fader scales either.
@@ -3466,7 +3504,6 @@ impl Session {
                 !g.is_some_and(|g| g.muted)
             }
         };
-        let group_volume = |t: &Track| -> f64 { group_of(t).map_or(1.0, |g| g.volume) };
 
         // Sprint 568: audio clips survive the tempo map. Build the deduped
         // `sample` decls + strip-carrying placement exprs (same helper the flat
@@ -3496,6 +3533,7 @@ impl Session {
         buf.push_str(&format!("const BPM = {}\n\n", self.bpm.round() as i64));
         buf.push_str(&format!("ctx tempo = BPM\nctx time = {}/{}\n\n",
             self.time_signature.0, self.time_signature.1));
+        self.emit_groups(&mut buf, ids);
 
         // Synths (shared across segments). Mirrors the single-section path:
         // honour `source_synth` when it's a uniquely-claimed / graph-synth name,
@@ -3627,7 +3665,7 @@ impl Session {
                     // un-panned in the ballad sections emits `|> pan(-0.08)` only
                     // in the DnB-segment lines.
                     let (sec_pan, sec_volume, sec_transpose) = resolve_track_xform(seg_section, t);
-                    let eff_volume = sec_volume * group_volume(t);
+                    let eff_volume = sec_volume * self.group_scale(t, ids);
                     let mut line = format!("{}:{}bars", tid, seg_bars as u32);
                     if (eff_volume - 1.0).abs() > 1e-6 {
                         line.push_str(&format!(" |> fader({})", format_float(eff_volume)));

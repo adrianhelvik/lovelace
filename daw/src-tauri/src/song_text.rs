@@ -168,6 +168,11 @@ impl Idents {
 
     /// The identifier and name string of a section of a song that is written
     /// as one section per part.
+    pub(crate) fn group_head(&self, id: u32, name: &str) -> Option<String> {
+        let ident = self.group(id)?;
+        Some(if name != ident { format!("{ident} {}", quote(name)) } else { ident.to_string() })
+    }
+
     pub(crate) fn section_head(&self, ident: &str, name: &str) -> String {
         if self.readable && name != ident {
             format!("{ident} {}", quote(name))
@@ -187,6 +192,15 @@ impl Idents {
         name == format!("t_{id}")
             || name == track_name
             || self.table.tracks.get(&id).is_some_and(|ident| ident == name)
+    }
+
+    /// The identifier of the group (a folder track) `id` in the text for
+    /// people. `None` in the playback text, which has no groups.
+    pub(crate) fn group(&self, id: u32) -> Option<&str> {
+        if !self.readable {
+            return None;
+        }
+        self.table.groups.get(&id).map(String::as_str)
     }
 
     /// The readable identifier of track `id`, in either table.
@@ -212,6 +226,7 @@ pub(crate) struct ReadableIdents {
     buses: HashMap<u32, String>,
     phrases: HashMap<u32, String>,
     phrase_names: HashMap<u32, String>,
+    groups: HashMap<u32, String>,
 }
 
 /// Identifiers in use. Tracks and patterns have separate name spaces in the
@@ -366,7 +381,20 @@ impl ReadableIdents {
             buses: HashMap::new(),
             phrases: HashMap::new(),
             phrase_names: HashMap::new(),
+            groups: HashMap::new(),
         };
+        // Groups have a name space of their own.
+        let mut group_idents: HashSet<String> = HashSet::new();
+        for group in session.tracks.iter().filter(|t| t.is_group) {
+            let wanted = legal(slug(&group.name), "group");
+            let mut ident = wanted.clone();
+            let mut n = 2;
+            while !group_idents.insert(ident.clone()) {
+                ident = format!("{wanted}_{n}");
+                n += 1;
+            }
+            table.groups.insert(group.id, ident);
+        }
         let original_ids: HashSet<u32> = original.tracks.iter().map(|t| t.id).collect();
         let tracks = session.tracks.iter().filter(|t| !t.is_group);
         let (first, extra): (Vec<_>, Vec<_>) = tracks.partition(|t| original_ids.contains(&t.id));
@@ -933,6 +961,75 @@ mod round_trip {
         assert_eq!(effects(&back), effects(&song), "\n{text}");
         assert_same_sound(&song, 2.5);
         assert_eq!(back.to_song_text().unwrap(), text);
+    }
+
+    /// `small_song` with the bass and the lead in a group called "Drums".
+    fn grouped(set: impl Fn(&mut Track)) -> Session {
+        let mut song = small_song();
+        let mut group = crate::project::base_track(20, "Drums", "");
+        group.is_group = true;
+        set(&mut group);
+        song.tracks.insert(0, group);
+        for track in song.tracks.iter_mut().filter(|t| t.name == "Bass" || t.name == "Lead") {
+            track.group_id = Some(20);
+        }
+        song
+    }
+
+    fn groups_of(song: &Session) -> String {
+        let id_of = |id: Option<u32>| id.and_then(|id| song.tracks.iter().find(|t| t.id == id)).map(|g| g.name.clone());
+        let rows: Vec<_> = song
+            .tracks
+            .iter()
+            .map(|t| match t.is_group {
+                true => format!("group {} vol {} mute {} solo {} collapsed {} color {:?}", t.name, t.volume, t.muted, t.solo, t.collapsed, t.color),
+                false => format!("{} in {:?}", t.name, id_of(t.group_id)),
+            })
+            .collect();
+        rows.join("; ")
+    }
+
+    #[test]
+    fn a_group_keeps_its_tracks_and_its_settings() {
+        for song in [
+            grouped(|_| {}),
+            grouped(|g| g.collapsed = true),
+            grouped(|g| g.color = Some("#e0a030".into())),
+            grouped(|g| g.muted = true),
+            grouped(|g| g.solo = true),
+        ] {
+            assert_keeps(&song, groups_of);
+        }
+    }
+
+    #[test]
+    fn a_group_named_with_a_word_of_the_language_gets_another_identifier() {
+        let text = grouped(|_| {}).to_song_text().unwrap();
+        assert!(text.contains("group drums_group \"Drums\" { }"), "{text}");
+        assert!(text.contains("  group: drums_group\n"), "{text}");
+    }
+
+    #[test]
+    fn a_group_keeps_its_level() {
+        let song = grouped(|g| g.volume = 0.5);
+        let text = song.to_song_text().unwrap();
+        let back = read(&text);
+        assert_eq!(groups_of(&back), groups_of(&song), "\n{text}");
+        assert_eq!(back.to_song_text().unwrap(), text);
+        // The playback text writes each track's fader times the group's
+        // level as one number, and the engine keeps a fader as a 32-bit
+        // float. The text for people multiplies the two levels after that,
+        // so a sample can differ in its last bit.
+        let (a, b) = (render(&song.to_lace().unwrap(), 2.5), render(&text, 2.5));
+        let worst = a.iter().zip(&b).map(|(x, y)| (x - y).abs()).fold(0.0f32, f32::max);
+        assert!(worst <= 1e-6, "the texts differ by up to {worst}");
+    }
+
+    #[test]
+    fn a_soloed_track_in_a_muted_group_plays_and_reads_back() {
+        let mut song = grouped(|g| g.muted = true);
+        song.tracks[2].solo = true;
+        assert_keeps(&song, |s| format!("{} {}", groups_of(s), solo_and_mute(s)));
     }
 
     const HAND_WRITTEN: &str = r#"const BPM = 120
