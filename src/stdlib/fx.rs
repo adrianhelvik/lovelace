@@ -461,6 +461,16 @@ impl Reverb {
             + Self::size_position(size) * (Self::PREDELAY_AUTO_MAX_SEC - Self::PREDELAY_AUTO_MIN_SEC)
     }
 
+    /// The phase each line's modulation starts from, as `(cos, sin)`. The
+    /// lines start evenly spread around the circle, so they never move
+    /// together.
+    fn starting_mod_phases() -> [(f64, f64); REVERB_LINES] {
+        std::array::from_fn(|i| {
+            let start = 2.0 * PI * i as f64 / REVERB_LINES as f64;
+            (start.cos(), start.sin())
+        })
+    }
+
     /// Gains of the first two and the last two input allpasses.
     fn diffuser_gains(diffusion: f64) -> [f32; 2] {
         let d = diffusion.clamp(0.0, 1.0);
@@ -538,12 +548,11 @@ impl Reverb {
         }
         self.mod_depth = Self::MOD_DEPTH_44K * scale;
         let lengths = Self::line_lengths(sr);
+        self.mod_phase = Self::starting_mod_phases();
         for i in 0..REVERB_LINES {
             self.line_delay[i] = lengths[i] as f64;
             self.lines[i] = vec![0.0; lengths[i] + self.mod_depth.ceil() as usize + 4];
             self.line_pos[i] = 0;
-            let start = 2.0 * PI * i as f64 / REVERB_LINES as f64;
-            self.mod_phase[i] = (start.cos(), start.sin());
             let w = 2.0 * PI * Self::MOD_RATES[i] / sr;
             self.mod_step[i] = (w.cos(), w.sin());
         }
@@ -787,12 +796,8 @@ impl Processor for Reverb {
         self.dc = [DcBlocker::default(); 2];
         self.quiet_frames = 0;
         self.since_loud = usize::MAX;
-        // The lines' modulation starts from its first phase, as in a new
-        // reverb, so a reset reverb sounds the same as a new one.
-        for i in 0..REVERB_LINES {
-            let start = 2.0 * PI * i as f64 / REVERB_LINES as f64;
-            self.mod_phase[i] = (start.cos(), start.sin());
-        }
+        // A reset reverb sounds the same as a new one.
+        self.mod_phase = Self::starting_mod_phases();
     }
 
     fn debug_name(&self) -> &'static str {
