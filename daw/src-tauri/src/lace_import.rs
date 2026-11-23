@@ -5811,36 +5811,16 @@ play(daw_session)
     #[test]
     fn switchback_tempo_change_round_trips() {
         // import → emit → reparse, and the 72→144 flip survives: the emitted
-        // .lace carries the second `ctx tempo = 144`, in its own segment
-        // section, and the change reappears on re-import.
+        // .lace carries it as one `tempo 144 at bar(n)` line, and the change
+        // reappears on re-import.
         let session = import_lace_file("../../examples/sketches/05_switchback.lace").unwrap();
         assert_eq!(session.tempo_changes.len(), 1);
         assert_eq!(session.tempo_changes[0].bpm.round() as i64, 144);
         let flip_bar = session.tempo_changes[0].bar;
 
         let emitted = session.to_lace().unwrap();
-        // The emitter must split into ≥2 segment sections and emit the second
-        // tempo as its own `ctx tempo`.
-        assert!(
-            emitted.contains("ctx tempo = 144"),
-            "emitted dropped the 144 BPM change:\n{emitted}"
-        );
-        // The emitter must split into ≥2 sections. Tier 2.2: when sections are
-        // authored (switchback has named sections), the emitted segment sections
-        // are named after them (`section ballad_verse`, `section dnb_drop`, …)
-        // for identifier preservation, rather than the generic `seg_<k>`. So we
-        // count `section ` decls before the song block, not the old `seg_` prefix
-        // (updating this from "seg_" to "section " records the improved naming —
-        // it is not a weakening; the invariant — ≥2 segments carrying the tempo
-        // split — is unchanged and still asserted).
-        let body_section_count = emitted
-            .lines()
-            .filter(|l| l.trim_start().starts_with("section ") && l.contains('{'))
-            .count();
-        assert!(
-            body_section_count >= 2,
-            "expected ≥2 segment sections, got {body_section_count}:\n{emitted}"
-        );
+        let line = format!("tempo 144 at bar({})", flip_bar);
+        assert!(emitted.contains(&line), "emitted dropped the 144 BPM change, want `{line}`:\n{emitted}");
         // Reparses.
         let parse = lovelace::Parser::parse(&emitted);
         assert!(parse.errors.is_empty(), "reparse errors: {:?}\n{emitted}", parse.errors);
@@ -5996,8 +5976,7 @@ play(demo)
 
         // Round-trips: emits both the tempo and the meter, reparses, non-silent.
         let emitted = session.to_lace().unwrap();
-        assert!(emitted.contains("ctx tempo = 90"), "{emitted}");
-        assert!(emitted.contains("ctx time = 3/4"), "{emitted}");
+        assert!(emitted.contains(&format!("tempo 90 at bar({})\ntime 3/4 at bar({})\n", ch.bar, ch.bar)), "{emitted}");
         let parse2 = lovelace::Parser::parse(&emitted);
         assert!(parse2.errors.is_empty(), "reparse: {:?}\n{emitted}", parse2.errors);
         let samples = lovelace::render_to_samples_capped(
@@ -6158,8 +6137,9 @@ play(demo)
         assert!(emitted.contains("|> pan(-0.08)"), "stack pan lost on emit:\n{emitted}");
         assert!(emitted.contains("|> pan(0.2)") || emitted.contains("|> pan(0.20)"),
             "hats pan lost on emit:\n{emitted}");
-        // The DnB section name survives.
-        assert!(emitted.contains("section dnb_drop"), "dnb_drop name lost:\n{emitted}");
+        // The DnB section name survives in the song text.
+        let text = session.to_song_text().unwrap();
+        assert!(text.contains("section \"dnb_drop\" at bar("), "dnb_drop name lost:\n{text}");
         let samples = lovelace::render_to_samples_capped(
             &emitted,
             &lovelace::RenderConfig { sample_rate: 22050.0, duration_seconds: 4.0, channels: 2, rng_seed: None },

@@ -156,10 +156,11 @@ The song in the Lovelace song language. It plays the same as the app plays the s
 
 - **Identifiers come from the names.** A track called "Kick" is `track kick "Kick"`, its synth is `kick_sound` and its notes are `kick_notes`. When the identifier cannot give the name back, the name follows it as a string.
 - **A chord track is one `track`.** Notes that start and end together are a chord, `[A3 C4 E4]:1`. Notes that overlap in any other way go on lines of their own in the pattern, joined with `+`. The track's effects run once, on the sum.
-- **A song with tempo changes or a different mix per section** is written as one section per part, and each track as one `track` per part: `track bass_seg0 "Bass"`, `track bass_seg1 "Bass"`. When the text is read back, the parts become one track again.
+- **A tempo change is one line** before the tracks: `tempo 98 at bar(8)`. A change of meter is `time 3/4 at bar(16)`. Each track is written once and runs across the change, with its clips, its effects and its fader curve. To change the tempo of a part of the song, add, change or remove such a line.
+- **A song with a different mix per section** is written as one section per part, and each track as one `track` per part: `track bass_seg0 "Bass"`, `track bass_seg1 "Bass"`. When the text is read back, the parts become one track again.
 - **A track that a duck reaches** plays through a bus named after it, such as `kick_bus`. When one DAW track plays as several tracks, the bus carries its effects.
 - **Text read back keeps the names.** Pass this text to `write_song_text`, and each track keeps its name.
-- **A track block carries its settings,** one `key: value` per line after the play line: `mute: true`, `solo: true`, `solo_safe: true`, `bypass: true`, `group: beats`, `color: "#e0a030"`, `icon: "🎸"`, `note: "…"`. A setting at its default is left out. To mute or solo a track, add or change the line. Do not remove the track from the section.
+- **A track block carries its settings,** one `key: value` per line after the play line: `mute: true`, `solo: true`, `solo_safe: true`, `bypass: true`, `group: beats`, `delay: 0.25beats`, `color: "#e0a030"`, `icon: "🎸"`, `note: "…"`. A setting at its default is left out. To mute or solo a track, add or change the line. Do not remove the track from the section.
 - **An effect that is off** is written `off(lpf(800hz))`, in its place in the chain. It keeps its settings and passes the sound through.
 - **A group** is declared once, `group beats "Drums" { volume: 0.8  mute: true }`, and each of its tracks says `group: beats`. A group has no sound of its own. Its level, mute and solo act on its tracks.
 - **Markers and sections** are named places on the timeline: `marker "Drop" at bar(8)` and `section "Intro" at bar(0) to bar(8)`. `bar(0)` is the start of the song. They play nothing.
@@ -168,7 +169,7 @@ The song in the Lovelace song language. It plays the same as the app plays the s
 - **A track's clips are a list,** one clip per line: `lead_sound plays [ lead_notes "Hook" at bar(8) for 8bars { loop: true }, … ]`. Each clip has its place (`bar(n)` or `beat(n)`, from 0), its length (`8bars`, `6beats`) and its settings: `loop`, `mute`, `transpose`, `gain`, `fade_in`, `fade_out`, `color`, `note`, `locked`. To move, cut, loop or mute a clip, change its line. To add a clip, add a line.
 - **A clip of `<track>_notes` or `<track>_notes_2` plays notes of its own.** A clip of any other pattern plays a phrase. All clips of one phrase share it, so a change to the pattern changes each of them.
 - **A track with one plain clip over the whole song** is written the short way: `bass_sound plays bass_notes`.
-- **What the text does not carry:** a track's delay, the song's swing and master pan (they are folded into each track), the author and the song notes. In a song with tempo changes or a different mix per section, each track's notes are one pattern per part, so its clips are not kept either. A change made through the text loses these. Use `edit_song` to change a song that has them.
+- **What the text does not carry:** the song's swing and master pan (they are folded into each track), the author and the song notes. In a song with a different mix per section, each track's notes are one pattern per part, so its clips are not kept either. A change made through the text loses these. Use `edit_song` to change a song that has them.
 
 ### `edit_song`
 

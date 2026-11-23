@@ -766,12 +766,17 @@ When the DAW writes a song as text, every identifier comes from a name:
   `<base>_v0` to `<base>_v<n>` with no number missing, they carry the same name
   string, they play the same synth, and they play in the same places. `pad_v0`
   and `pad_v1` written without a string stay two tracks.
-- **A song with tempo changes or a different mix per section** is written as
-  one section per part. A track's part in section part `n` is
+- **A tempo change is one line before the tracks**, `tempo 98 at bar(8)`, and
+  each track runs across it (§8.5).
+- **A track's delay is a setting**, `delay: 0.25beats`. Its notes and clips
+  stay in their places.
+- **A song with a different mix per section** is written as one section per
+  part. A track's part in section part `n` is
   `track <track>_seg<n> "<name>"`. When the DAW reads the text, the parts of a
   track become one track again when they carry the same name string and play
   the same synth. A section `seg_<n>` with no name string is a part the DAW
-  made for a tempo change, and is not a section of the song.
+  made for a tempo change, and is not a section of the song. Text written in
+  this shape for a tempo change still reads.
 
 #### 4.8.3 Track Settings
 
