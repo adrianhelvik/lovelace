@@ -372,8 +372,20 @@ describe("messages from the audio engine", () => {
     tauri.emit("transport://error", "render: unknown function `wobble`");
     const banner = await screen.findByRole("alert");
     expect(banner.textContent).not.toContain("render:");
-    expect(banner.textContent).toBe("One sound in this song could not be built, so its track is silent. Undo the last sound change, or open the sound to fix it.");
+    expect(banner.querySelector("[data-message]")!.textContent).toBe("One sound in this song could not be built, so its track is silent. Undo the last sound change, or open the sound to fix it.");
     expect(banner.title).toBe("render: unknown function `wobble`");
+  }, 30000);
+
+  it("lays the message over the screen without moving it, and closes it until the next problem", async () => {
+    await startApp();
+    tauri.emit("transport://error", "stream: device lost");
+    const banner = await screen.findByRole("alert");
+    expect(banner.parentElement!.className).toContain("h-0");
+    expect(banner.className).toContain("absolute");
+    await fireEvent.click(screen.getByRole("button", { name: "Close the message" }));
+    expect(screen.queryByRole("alert")).toBeNull();
+    tauri.emit("transport://error", "stream: device lost again");
+    expect(await screen.findByRole("alert")).toBeTruthy();
   }, 30000);
 
   it("shows a sentence when a phrase's preview cannot be prepared", async () => {

@@ -1504,6 +1504,8 @@ export default function App() {
   const windowWidth = createWindowWidth();
   const dockLayout = () => rightDockLayout(windowWidth());
   const [showMixer, setShowMixer] = createSignal(false);
+  /** The playback problem the user closed. A different one shows again. */
+  const [dismissedError, setDismissedError] = createSignal<string | null>(null);
   // The patch canvas and the mixer fill the same place, so one hides the other.
   const [showPatch, setShowPatch] = createSignal(false);
   createEffect(on(showMixer, (open) => { if (open) setShowPatch(false); }, { defer: true }));
@@ -1550,6 +1552,7 @@ export default function App() {
   const [chordName, setChordName] = createSignal("—"); // piano-roll chord stamp
   const [clipSnapBars, setClipSnapBars] = createSignal(DEFAULT_SNAP_BARS); // arrangement snap
   const transport = createTransport();
+  createEffect(() => { if (transport.error() == null) setDismissedError(null); });
   const playback = createPlayback({
     project: workspace.project, activeSongId: workspace.activeSongId, session, transport, phrasePlayback,
     enterSong: (songId) => songNavigation.openSong(songId),
@@ -8282,13 +8285,20 @@ export default function App() {
         }}
       </Show>
 
-      <Show when={transport.error()}>
-        {(error) => (
-          <div role="alert" title={error()} class="px-5 py-2 bg-(--color-danger-tint) border-b border-(--color-danger-border) text-(--color-danger) text-xs shrink-0">
-            {transportErrorSentence(error())}
-          </div>
-        )}
-      </Show>
+      {/* The playback message lies over the top of the work area, so the
+          layout does not move when it appears. Close hides it until the
+          engine reports a different problem. */}
+      <div class="relative z-40 h-0 shrink-0">
+        <Show when={transport.error() !== dismissedError() ? transport.error() : null}>
+          {(error) => (
+            <div role="alert" title={error()} class="absolute inset-x-0 top-0 flex items-center gap-3 px-5 py-2 bg-(--color-danger-tint) border-b border-(--color-danger-border) text-(--color-danger) text-xs shadow-lg backdrop-blur">
+              <span data-message class="min-w-0 flex-1">{transportErrorSentence(error())}</span>
+              <button class="grid h-6 w-6 shrink-0 place-items-center rounded hover:bg-(--color-danger)/15" aria-label="Close the message" title="Close"
+                onClick={() => setDismissedError(error())}><UiIcon name="close" size={12} /></button>
+            </div>
+          )}
+        </Show>
+      </div>
 
       <Show
         when={session()}
