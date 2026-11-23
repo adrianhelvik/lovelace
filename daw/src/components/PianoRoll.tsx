@@ -518,6 +518,22 @@ export default function PianoRoll(props: Props): JSX.Element {
   const isSelected = (i: number) => selection().has(i);
   const selectOnly = (i: number) => setSelection(new Set<number>([i]));
   const clearSelection = () => setSelection(new Set<number>());
+  /** Select the note after (1) or before (-1) the selection, in time order,
+   *  then pitch. With nothing selected it selects the first or last note. */
+  const selectAdjacentNote = (direction: 1 | -1) => {
+    const order = props.clip.notes
+      .map((n, i) => ({ n, i }))
+      .sort((a, b) => a.n.start_beats - b.n.start_beats || a.n.pitch - b.n.pitch)
+      .map((x) => x.i);
+    if (order.length === 0) return;
+    const positions = order.map((i, k) => (selection().has(i) ? k : -1)).filter((k) => k >= 0);
+    const k = positions.length === 0
+      ? (direction === 1 ? 0 : order.length - 1)
+      : direction === 1
+        ? Math.min(order.length - 1, positions[positions.length - 1]! + 1)
+        : Math.max(0, positions[0]! - 1);
+    selectOnly(order[k]!);
+  };
   const toggleInSelection = (i: number) =>
     setSelection((s) => {
       const n = new Set<number>(s);
@@ -2753,16 +2769,20 @@ export default function PianoRoll(props: Props): JSX.Element {
       e.preventDefault();
       return;
     }
-    if (e.key === "Tab" && !mod) {
-      // Tab / Shift-Tab — step to the next/prev clip on the same track
-      // without leaving the piano roll. Mirrors the arrangement-level Tab
-      // gesture and the new ◀ / ▶ buttons in the header. No-op if the App
-      // didn't supply a stepper.
+    if (mod && !e.altKey && !e.shiftKey && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
+      // ⌘←/⌘→ open the previous / next phrase on the same track without
+      // leaving the piano roll, as they select it in the arrangement.
       if (props.onStepClip) {
         e.preventDefault();
-        props.onStepClip(e.shiftKey ? -1 : 1);
-        return;
+        props.onStepClip(e.key === "ArrowLeft" ? -1 : 1);
       }
+      return;
+    }
+    if (e.altKey && !mod && !e.shiftKey && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
+      // ⌥←/⌥→ select the previous / next note in time.
+      e.preventDefault();
+      selectAdjacentNote(e.key === "ArrowLeft" ? -1 : 1);
+      return;
     }
     if ((e.key === "m" || e.key === "M") && !mod && selection().size > 0) {
       // M — toggle mute on the current note selection (mirrors the
@@ -3533,7 +3553,7 @@ export default function PianoRoll(props: Props): JSX.Element {
             class="icon-button"
             disabled={!props.hasPrevClip}
             onClick={() => props.onStepClip?.(-1)}
-            title="open the previous clip on this track (Shift-Tab from the arrangement also works)"
+            title="Open the previous phrase on this track (⌘←)"
             aria-label="Previous clip"
           >
             <UiIcon name="chevronLeft" size={16} />
@@ -3542,7 +3562,7 @@ export default function PianoRoll(props: Props): JSX.Element {
             class="icon-button"
             disabled={!props.hasNextClip}
             onClick={() => props.onStepClip?.(1)}
-            title="open the next clip on this track (Tab from the arrangement also works)"
+            title="Open the next phrase on this track (⌘→)"
             aria-label="Next clip"
           >
             <UiIcon name="chevronRight" size={16} />
@@ -4098,7 +4118,7 @@ export default function PianoRoll(props: Props): JSX.Element {
       </Show>
       <Show when={showVelocityLane() && selection().size > 1}>
         <footer class="px-5 py-1.5 bg-(--color-surface) border-t border-(--color-border) text-xs font-mono text-(--color-text-dim) shrink-0">
-          {selection().size} notes selected — ←/→ nudge · ↑/↓ {scaleOn() ? "scale degree" : "semitone"} · ⇧↑/↓ ±octave · ⌥↑/↓ semitone · backspace deletes
+          {selection().size} notes selected — ←/→ nudge · ↑/↓ {scaleOn() ? "scale degree" : "semitone"} · ⇧↑/↓ ±octave · ⌥↑/↓ semitone · ⌥←/→ next note · backspace deletes
         </footer>
       </Show>
     </div>

@@ -2503,6 +2503,15 @@ export default function App() {
         e.preventDefault();
         zoomReset();
       } else if (
+        mod && !e.altKey && !e.shiftKey &&
+        (e.key === "ArrowLeft" || e.key === "ArrowRight") &&
+        editorTarget() == null
+      ) {
+        // ⌘←/⌘→ select the previous / next phrase on the same track, in time
+        // order (wraps). With no phrase but one track selected, they select
+        // its first or last phrase.
+        if (stepSelectedClip(e.key === "ArrowLeft" ? -1 : 1)) e.preventDefault();
+      } else if (
         e.altKey &&
         !mod &&
         (e.key === "ArrowLeft" || e.key === "ArrowRight")
@@ -2815,8 +2824,7 @@ export default function App() {
       } else if (!mod && e.key === "Enter" && editorTarget() == null && selectedClipIds().size === 1) {
         // Enter on a single-selected clip → open it in the piano roll.
         // Mirrors the double-click gesture for keyboard navigators (and
-        // pairs with Tab/Shift-Tab clip-cycling so you can step through
-        // a track's clips and open each).
+        // pairs with ⌘←/⌘→, which step through a track's clips).
         e.preventDefault();
         const id = selectedClipIds().values().next().value as number;
         setEditorTarget(clipEditorTarget(id));
@@ -2847,47 +2855,6 @@ export default function App() {
         e.preventDefault();
         const div = e.shiftKey ? 4 : e.altKey ? 1 : 2;
         handleQuantizeSelectedClips(div);
-      } else if (!mod && e.key === "Tab" && editorTarget() == null) {
-        // Tab / Shift-Tab — cycle between clips on the same track in time
-        // order. Useful for stepping through a track's takes / sections
-        // without reaching for the mouse. Behaviour:
-        //   • exactly one clip selected → select the next/prev clip on its
-        //     track (wraps around).
-        //   • no clip selected + one track selected → select that track's
-        //     first (Tab) or last (Shift-Tab) clip.
-        //   • otherwise → don't intercept (let the browser focus normally).
-        const s = session();
-        if (!s) return;
-        const direction = e.shiftKey ? -1 : 1;
-        const clipSel = selectedClipIds();
-        let trackId: number | null = null;
-        let currentClipId: number | null = null;
-        if (clipSel.size === 1) {
-          currentClipId = clipSel.values().next().value as number;
-          const owning = s.tracks.find((t) => t.clips.some((c) => c.id === currentClipId));
-          trackId = owning?.id ?? null;
-        } else if (clipSel.size === 0 && selectedTrackIds().size === 1) {
-          trackId = selectedTrackIds().values().next().value as number;
-        }
-        if (trackId == null) return;
-        const track = s.tracks.find((t) => t.id === trackId);
-        if (!track || track.clips.length === 0) return;
-        e.preventDefault();
-        const sorted = [...track.clips].sort(
-          (a, b) => a.start_bars - b.start_bars || a.id - b.id,
-        );
-        let nextIdx: number;
-        if (currentClipId == null) {
-          nextIdx = direction === 1 ? 0 : sorted.length - 1;
-        } else {
-          const i = sorted.findIndex((c) => c.id === currentClipId);
-          if (i < 0) {
-            nextIdx = direction === 1 ? 0 : sorted.length - 1;
-          } else {
-            nextIdx = (i + direction + sorted.length) % sorted.length;
-          }
-        }
-        selectClips([sorted[nextIdx]!.id]);
       } else if (!mod && e.key === "?") {
         e.preventDefault();
         setShowShortcuts((v) => !v);
@@ -2896,6 +2863,36 @@ export default function App() {
     window.addEventListener("keydown", handler);
     onUnmount(() => window.removeEventListener("keydown", handler));
   });
+
+  /** Select the next (1) or previous (-1) phrase on the selected phrase's
+   *  track, or the first / last phrase of the one selected track. Returns
+   *  whether it selected one. */
+  function stepSelectedClip(direction: 1 | -1): boolean {
+    const s = session();
+    if (!s) return false;
+    const clipSel = selectedClipIds();
+    let trackId: number | null = null;
+    let currentClipId: number | null = null;
+    if (clipSel.size === 1) {
+      currentClipId = clipSel.values().next().value as number;
+      const owning = s.tracks.find((t) => t.clips.some((c) => c.id === currentClipId));
+      trackId = owning?.id ?? null;
+    } else if (clipSel.size === 0 && selectedTrackIds().size === 1) {
+      trackId = selectedTrackIds().values().next().value as number;
+    }
+    if (trackId == null) return false;
+    const track = s.tracks.find((t) => t.id === trackId);
+    if (!track || track.clips.length === 0) return false;
+    const sorted = [...track.clips].sort(
+      (a, b) => a.start_bars - b.start_bars || a.id - b.id,
+    );
+    const i = currentClipId == null ? -1 : sorted.findIndex((c) => c.id === currentClipId);
+    const nextIdx = i < 0
+      ? (direction === 1 ? 0 : sorted.length - 1)
+      : (i + direction + sorted.length) % sorted.length;
+    selectClips([sorted[nextIdx]!.id]);
+    return true;
+  }
 
   const beatsPerBar = createMemo(() => session()?.time_signature[0] ?? 4);
   const bpm = createMemo(() => session()?.bpm ?? 120);

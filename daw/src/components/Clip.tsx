@@ -334,6 +334,7 @@ export default function Clip(props: Props): JSX.Element {
       class="absolute top-2 bottom-2 rounded-lg overflow-hidden group/clip border transition-shadow focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--color-accent-bright)"
       data-clip
       data-clip-id={props.clip.id}
+      data-selected={props.selected || undefined}
       role="group"
       tabIndex={0}
       aria-label={`${label()} clip${props.clip.muted ? ", muted" : ""}`}
