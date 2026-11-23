@@ -282,7 +282,7 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
         <div class="px-4 py-2 flex items-center gap-2">
           <UiIcon name="search" size={15} class="text-(--color-text-muted)" />
           <input
-            ref={searchInput}
+            ref={(element) => { searchInput = element; queueMicrotask(() => { if (element.isConnected) element.focus({ preventScroll: true }); }); }}
             type="search"
             aria-label="Search presets"
             placeholder="Search sounds by name or character"
@@ -290,7 +290,6 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
             value={search()}
             onInput={(e) => setSearch(e.currentTarget.value)}
             onKeyDown={onSearchKeyDown}
-            autofocus
           />
         </div>
         </Show>

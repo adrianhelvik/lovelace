@@ -204,3 +204,10 @@ it("lists a saved sound under Your sounds, and finds it by its name", async () =
   const cards = [...screen.getByRole("dialog").querySelectorAll("li button")].map((card) => card.textContent ?? "");
   expect(cards[0]).toContain("Bright Bell");
 });
+
+it.each([["as a dialog", undefined], ["inside a panel", "browser"]] as const)("puts focus in the search box when it opens %s", async (_, embedded) => {
+  render(() => <InstrumentLibrary embedded={embedded} currentExpression="" trackName="Lead" trackColor="#fff"
+    onSelect={() => {}} onClose={() => {}} onTweakInstrument={() => {}} />);
+  await Promise.resolve();
+  expect(document.activeElement).toBe(screen.getByRole("searchbox", { name: "Search presets" }));
+});
