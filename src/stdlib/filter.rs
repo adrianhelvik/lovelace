@@ -5,7 +5,7 @@
 use std::f64::consts::PI;
 
 use crate::audio::graph::{flush_tiny, flush_tiny_f32};
-use crate::audio::graph::{downcastable, state_source, Processor, ProcessContext};
+use crate::audio::graph::{buffers_fit, copy_buffers, downcastable, state_source, Processor, ProcessContext};
 use crate::stdlib::glide::Glide;
 
 /// While a control glides, a filter works out new coefficients this often.
@@ -813,6 +813,19 @@ impl CombFilter {
 }
 
 impl Processor for CombFilter {
+    downcastable!();
+
+    fn copy_state_from(&mut self, other: &dyn Processor) -> bool {
+        let Some(other) = state_source::<Self>(other) else { return false };
+        if !buffers_fit(&self.buffers, &other.buffers) {
+            return false;
+        }
+        copy_buffers(&mut self.buffers, &other.buffers);
+        self.write_pos = other.write_pos;
+        self.feedback_state = other.feedback_state;
+        true
+    }
+
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
         if self.sample_rate != ctx.sample_rate {
             self.sample_rate = ctx.sample_rate;
@@ -934,6 +947,14 @@ impl Svf {
 }
 
 impl Processor for Svf {
+    downcastable!();
+
+    fn copy_state_from(&mut self, other: &dyn Processor) -> bool {
+        let Some(other) = state_source::<Self>(other) else { return false };
+        self.state = other.state;
+        true
+    }
+
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
         self.sample_rate = ctx.sample_rate;
 
@@ -1378,6 +1399,23 @@ impl FormantFilter {
 }
 
 impl Processor for FormantFilter {
+    downcastable!();
+
+    /// The filter memories, and the vowel the coefficients were made for,
+    /// with the coefficients themselves, so a moving vowel goes on from
+    /// where it was.
+    fn copy_state_from(&mut self, other: &dyn Processor) -> bool {
+        let Some(other) = state_source::<Self>(other) else { return false };
+        self.states = other.states;
+        self.bands = other.bands;
+        self.gains = other.gains;
+        self.last_morph = other.last_morph;
+        if let (Some(to), Some(from)) = (self.mod_source.as_mut(), other.mod_source.as_ref()) {
+            to.copy_state_from(from.as_ref());
+        }
+        true
+    }
+
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
         if self.sample_rate != ctx.sample_rate {
             self.sample_rate = ctx.sample_rate;

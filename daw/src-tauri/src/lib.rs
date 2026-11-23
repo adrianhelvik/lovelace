@@ -1,4 +1,6 @@
 pub mod agent_link;
+#[cfg(test)]
+mod alloc_count;
 mod analysis;
 mod audio;
 mod browser_demo;

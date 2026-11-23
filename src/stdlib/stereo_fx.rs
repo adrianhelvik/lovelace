@@ -235,6 +235,23 @@ impl MidSide {
 }
 
 impl Processor for MidSide {
+    downcastable!();
+
+    /// The effects of the part take over the state of the effects at the
+    /// same places, and the other part's delay line carries on.
+    fn copy_state_from(&mut self, other: &dyn Processor) -> bool {
+        let Some(other) = state_source::<Self>(other) else { return false };
+        if self.part != other.part || self.delay.len() != other.delay.len() {
+            return false;
+        }
+        for (to, from) in self.chain.iter_mut().zip(&other.chain) {
+            to.copy_state_from(from.as_ref());
+        }
+        self.delay.copy_from_slice(&other.delay);
+        self.delay_pos = other.delay_pos;
+        true
+    }
+
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
         let channels = ctx.channels.max(1);
         let frames = output.len() / channels;

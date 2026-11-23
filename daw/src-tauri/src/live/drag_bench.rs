@@ -231,7 +231,7 @@ pub fn play_edits(song: &Session, due: Vec<(f64, Session)>, total: f64, delivery
                 Delivery::WithTheMix => {
                     let view = crate::mixdown::MixView::of(current);
                     let update = cache.set_mix(&view, &base, &mut spawn, report.clone()).expect("set the mix");
-                    player.set_mix(update.strips, update.master);
+                    player.set_mix(&mut MixSettings { strips: update.strips, master: update.master });
                     player.glide_effects(update.mixer_number, &update.glides);
                     if let Some(load) = update.load {
                         later_stems.extend(load.stems.iter().cloned());
@@ -937,6 +937,84 @@ mod bar {
 
     /// A song played, stopped and played again from the start sounds as its
     /// bounce does, sample for sample, both times.
+    /// An imported song keeps its `master { … }` block as written, so a
+    /// master effect added on the page plays neither in the bounce nor in
+    /// playback. A drag of it leaves playback equal to the bounce, and moves
+    /// no effect of the master block.
+    #[test]
+    fn a_drag_of_a_master_effect_of_an_imported_song_plays_as_the_bounce_does() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/fixtures/copper_sunrise.lace");
+        let mut song = crate::lace_import::import_lace_file(&path).expect("the fixture imports");
+        song.master_effects = vec![spec(serde_json::json!({ "kind": "compress", "params": [-30.0, 8.0, 0.005, 0.1] }))];
+        let mut edited = song.clone();
+        edited.master_effects[0].params[0] = -6.0;
+        let total = 3.0;
+        let frames = (total * RATE) as usize;
+        let (before, after) = (bounce(&song, frames), bounce(&edited, frames));
+        let played = play_edits(&song, vec![(1.0, edited)], total, Delivery::WithTheMix, Clock::Frames);
+        let first_off = played.out.iter().zip(&after).position(|(a, b)| a != b).map(|i| i / 2);
+        assert_eq!(first_off, None, "playback departs from the bounce of the edited song at this frame");
+        assert_eq!(before, after, "the master block plays as written, with or without the edit");
+    }
+
+    /// A person pulls the track's fader and the master fader down, then
+    /// switches an effect off 100 ms later. The effect brings a new mixer,
+    /// and both faders stay where the person left them.
+    #[test]
+    fn faders_stay_where_they_were_moved_when_an_effect_is_switched_off_right_after() {
+        let song = plucked_saw(vec![lpf(2000.0), spec(serde_json::json!({ "kind": "drive", "params": [0.6, 1.0] }))]);
+        let mut faded = song.clone();
+        faded.tracks[0].volume = 0.2;
+        faded.master_volume = 0.5;
+        let mut switched = faded.clone();
+        switched.tracks[0].effects[1].enabled = false;
+        let total = 3.0;
+        let frames = (total * RATE) as usize;
+        let after = bounce(&switched, frames);
+        let played = play_edits(&song, vec![(1.0, faded), (1.1, switched)], total, Delivery::WithTheMix, Clock::Frames);
+        let settled = (1.6 * RATE) as usize;
+        let off = (settled..frames).filter(|&i| frame_differs(&played.out, &after, i)).count();
+        let level = |x: &[f32]| rms(&x[settled * 2..]);
+        assert_eq!(off, 0, "half a second after the edits, playback is {:.2} times as loud as the bounce", level(&played.out) / level(&after));
+    }
+
+    /// A person moves a low-pass from 1000 Hz to 3000 Hz and back to
+    /// 1000 Hz, the value of the song last handed over. The way back is
+    /// heard at once, and the song ends on 1000 Hz.
+    #[test]
+    fn a_knob_moved_back_to_its_value_in_the_song_is_heard_at_once() {
+        let song = steady_saw(Place::Track);
+        let control = Control::saw_cutoff(Place::Track);
+        let mut up = song.clone();
+        control.set(&mut up, 3000.0);
+        let total = 3.0;
+        let frames = (total * RATE) as usize;
+        let (before, after) = (bounce(&up, frames), bounce(&song, frames));
+        let played = play_edits(&song, vec![(1.0, up), (1.5, song.clone())], total, Delivery::WithTheMix, Clock::Frames);
+        let (heard, settled) = heard_and_settled(&played.out, &before, &after, played.edits[1] as usize);
+        assert!(heard.is_some_and(|ms| ms <= HEARD_MS), "the way back is heard after {heard:?} ms");
+        assert!(settled.is_some(), "the song ends on the value it was moved back to");
+    }
+
+    /// A switched-off effect added to a track with two echoing delays
+    /// brings a new mixer that sounds as the playing one does. While it
+    /// fades in, both mixers play every echo, so the output stays the song's.
+    #[test]
+    fn a_new_mixer_that_sounds_the_same_changes_nothing_while_it_fades_in() {
+        let song = plucked_saw(vec![
+            spec(serde_json::json!({ "kind": "delay", "params": [0.3, 0.5, 0.5, 0.0] })),
+            spec(serde_json::json!({ "kind": "delay", "params": [1.7, 0.4, 0.4, 0.0] })),
+        ]);
+        let mut edited = song.clone();
+        edited.tracks[0].effects.push(spec(serde_json::json!({ "kind": "reverb", "params": [0.6, 0.4, 0.4], "enabled": false })));
+        let total = 3.0;
+        let frames = (total * RATE) as usize;
+        let before = bounce(&song, frames);
+        let played = play_edits(&song, vec![(2.0, edited)], total, Delivery::WithTheMix, Clock::Frames);
+        let largest = played.out.iter().zip(&before).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+        assert!(largest < 1e-5, "the output departs from the song by {largest}");
+    }
+
     #[test]
     fn a_replay_from_the_start_equals_the_bounce() {
         let song = steady_saw(Place::Track);
@@ -944,7 +1022,7 @@ mod bar {
         let bounce = bounce(&song, frames);
         let (mut player, _) = super::super::tests::loaded_song(&song);
         let mut first = super::super::tests::play_frames(&mut player, 333, frames);
-        player.start_at(0);
+        player.start_at(0, &mut drop);
         let second = super::super::tests::play_frames(&mut player, 333, frames);
         first.truncate(frames * 2);
         assert_eq!(first, bounce, "the first play equals the bounce");
@@ -1119,6 +1197,80 @@ mod bench {
         let spent = begin.elapsed().as_secs_f64();
         let budget = DEVICE_FRAMES as f64 / RATE;
         eprintln!("demo callback: {:.2} % of real time, worst buffer {:.0} % of its time", spent / (frames as f64 / RATE) * 100.0, worst.as_secs_f64() / budget * 100.0);
+    }
+
+    /// Ten delays, four reverbs and a multiband compressor on five tracks
+    /// and the master: a heavy state for a new mixer to take over.
+    pub fn many_delays() -> Session {
+        let mut tracks = Vec::new();
+        for id in 1..=5u32 {
+            let mut t = track(id, "saw(@pitch)", serde_json::json!([{ "pitch": 40 + id * 5, "start_beats": 0.0, "length_beats": 32.0, "velocity": 0.5 }]));
+            t.clips[0].length_bars = 8.0;
+            t.effects = vec![
+                fx(serde_json::json!({ "kind": "delay", "params": [0.5, 0.4, 0.3, 0.0] })),
+                fx(serde_json::json!({ "kind": "delay", "params": [0.75, 0.3, 0.2, 0.0] })),
+            ];
+            if id <= 4 {
+                t.effects.push(fx(serde_json::json!({ "kind": "reverb", "params": [0.9, 0.3, 0.4] })));
+            }
+            tracks.push(t);
+        }
+        let mut s = session(tracks);
+        let multiband = catalogue().into_iter().find(|e| e["kind"] == "multiband").expect("a multiband compressor");
+        let params: Vec<f64> = multiband["params"].as_array().unwrap().iter().map(|p| p["default"].as_f64().unwrap()).collect();
+        s.master_effects = vec![EffectSpec { kind: "multiband".into(), params, ..Default::default() }];
+        s
+    }
+
+    /// The longest audio callback while a new mixer takes over from the
+    /// playing one: the callback that receives it, and the ones that fade
+    /// it in. Device buffers of 128 frames, which last 2.67 ms at 48 kHz.
+    /// `CARGO_PROFILE_DEV_DEBUG=0 cargo test -p lovelace-daw --lib measure_swap_callback -- --ignored --nocapture --test-threads=1`
+    #[test]
+    #[ignore]
+    fn measure_swap_callback() {
+        const FRAMES: usize = 128;
+        let budget_ms = FRAMES as f64 / 48_000.0 * 1000.0;
+        let demo = crate::project::default_session();
+        let mut demo_edit = demo.clone();
+        let pad = demo_edit.tracks.iter_mut().find(|t| t.id == 3).expect("the demo's pad");
+        pad.effects[0].enabled = !pad.effects[0].enabled;
+        let heavy = many_delays();
+        let mut heavy_edit = heavy.clone();
+        heavy_edit.tracks[4].effects[1].enabled = false;
+        for (name, song, edit) in [("demo song", demo, demo_edit), ("ten delays, four reverbs, a multiband", heavy, heavy_edit)] {
+            let (mut player, mut cache) = super::super::tests::loaded_song(&song);
+            let mut retired: Vec<Retired> = Vec::with_capacity(4096);
+            let mut buf = vec![0.0f32; FRAMES * 2];
+            let mut callback = |player: &mut LivePlayer, retired: &mut Vec<Retired>, load: Option<Load>| {
+                let t = Instant::now();
+                if let Some(load) = load {
+                    player.load(load, &mut |r| retired.push(r));
+                }
+                player.render(&mut buf, None, &mut |r| retired.push(r));
+                t.elapsed().as_secs_f64() * 1000.0
+            };
+            let steady = (0..(RATE as usize / FRAMES)).map(|_| callback(&mut player, &mut retired, None)).fold(0.0, f64::max);
+            let mut worst = (0.0f64, 0.0f64);
+            for _ in 0..5 {
+                let load = cache.prepare(&edit, false, &std::env::temp_dir(), true, &mut |job| job(), Arc::new(|e| panic!("{e}"))).expect("prepare");
+                assert!(load.mixer.is_some(), "{name}: the edit brings a new mixer");
+                let receive = callback(&mut player, &mut retired, Some(load));
+                let fade = (0..8).map(|_| callback(&mut player, &mut retired, None)).fold(0.0, f64::max);
+                worst = (worst.0.max(receive), worst.1.max(fade));
+                let back = cache.prepare(&song, false, &std::env::temp_dir(), true, &mut |job| job(), Arc::new(|e| panic!("{e}"))).expect("prepare");
+                callback(&mut player, &mut retired, Some(back));
+                for _ in 0..8 {
+                    callback(&mut player, &mut retired, None);
+                }
+                retired.clear();
+            }
+            let share = |ms: f64| ms / budget_ms * 100.0;
+            eprintln!("== {name}");
+            eprintln!("   steady callback, longest   {:.3} ms, {:.0} % of a 128-frame buffer", steady, share(steady));
+            eprintln!("   callback taking the mixer  {:.3} ms, {:.0} %", worst.0, share(worst.0));
+            eprintln!("   callbacks of the fade      {:.3} ms, {:.0} %", worst.1, share(worst.1));
+        }
     }
 
     /// `CARGO_PROFILE_DEV_DEBUG=0 cargo test -p lovelace-daw --lib measure_a_drag -- --ignored --nocapture --test-threads=1`
