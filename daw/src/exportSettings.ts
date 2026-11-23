@@ -3,7 +3,7 @@
 
 import { formatDb, formatDbtp, formatLufs } from "./units";
 
-export type ExportFormat = "wav16" | "wav24" | "wav32f" | "flac16" | "flac24";
+export type ExportFormat = "wav16" | "wav24" | "wav32f" | "flac16" | "flac24" | "mp3-320" | "mp3-256" | "mp3-192";
 
 export interface ExportOptions {
   format?: ExportFormat;
@@ -41,6 +41,9 @@ export const EXPORT_FORMATS: { value: ExportFormat; label: string }[] = [
   { value: "wav32f", label: "WAV 32-bit float" },
   { value: "flac16", label: "FLAC 16-bit" },
   { value: "flac24", label: "FLAC 24-bit" },
+  { value: "mp3-320", label: "MP3 320 kbit/s" },
+  { value: "mp3-256", label: "MP3 256 kbit/s" },
+  { value: "mp3-192", label: "MP3 192 kbit/s" },
 ];
 
 export type LoudnessPreset = "streaming" | "loud" | "broadcast";
@@ -89,15 +92,17 @@ export function exportOptions(settings: ExportSettings): ExportOptions {
 }
 
 /** The file extension of a format, without the dot. */
-export function fileExtension(format: ExportFormat): "wav" | "flac" {
-  return format.startsWith("flac") ? "flac" : "wav";
+export function fileExtension(format: ExportFormat): "wav" | "flac" | "mp3" {
+  if (format.startsWith("flac")) return "flac";
+  if (format.startsWith("mp3")) return "mp3";
+  return "wav";
 }
 
 /** The save dialog's file type for a format. */
 export function fileFilter(format: ExportFormat): { name: string; extensions: string[] } {
-  return fileExtension(format) === "flac"
-    ? { name: "FLAC Audio", extensions: ["flac"] }
-    : { name: "WAV Audio", extensions: ["wav"] };
+  const ext = fileExtension(format);
+  const name = { flac: "FLAC Audio", mp3: "MP3 Audio", wav: "WAV Audio" }[ext];
+  return { name, extensions: [ext] };
 }
 
 /** The beats to export: the loop region for "loop", or `null` for the whole

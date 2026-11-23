@@ -25,6 +25,8 @@ lovelace-vocal = { path = "../../crates/vocal", features = ["serde"] }
 
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
 flacenc = { version = "0.5", default-features = false }
+# Pure Rust, Apache-2.0. Writes the MP3 demos.
+rusty_mp3 = "1.2"
 
 [target.'cfg(unix)'.dependencies]
 # `lovelace-daw mcp` points stdout at stderr with dup2, so a stray print
@@ -38,7 +40,7 @@ coreaudio-rs = { version = "0.11", default-features = false, features = ["audio_
 
 [dev-dependencies]
 tauri = { version = "2", features = ["test"] }
-symphonia = { version = "0.5", default-features = false, features = ["wav", "pcm", "flac"] }
+symphonia = { version = "0.5", default-features = false, features = ["wav", "pcm", "flac", "mp3"] }
 
 [[test]]
 # Native menus can only be built on the main thread, so this test runs

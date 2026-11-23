@@ -64,13 +64,18 @@ describe("export options", () => {
 });
 
 describe("file extension", () => {
-  it("is flac for the FLAC formats and wav for the rest", () => {
+  it("is flac for the FLAC formats and wav for WAV", () => {
     expect(fileExtension("flac16")).toBe("flac");
     expect(fileExtension("flac24")).toBe("flac");
     expect(fileExtension("wav16")).toBe("wav");
     expect(fileExtension("wav32f")).toBe("wav");
     expect(fileFilter("flac24")).toEqual({ name: "FLAC Audio", extensions: ["flac"] });
     expect(fileFilter("wav24")).toEqual({ name: "WAV Audio", extensions: ["wav"] });
+  });
+
+  it("is mp3 for the MP3 formats", () => {
+    expect(fileExtension("mp3-320")).toBe("mp3");
+    expect(fileFilter("mp3-192")).toEqual({ name: "MP3 Audio", extensions: ["mp3"] });
   });
 });
 
