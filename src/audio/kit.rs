@@ -31,6 +31,12 @@ const DRUM_HITS: usize = 4;
 pub type Envelope = (f64, f64, f32, f64);
 
 /// What a pad plays.
+///
+/// A voice pool is far larger than a drum. A kit holds a handful of pads,
+/// built once off the audio thread and never moved after, so the room a drum
+/// pad leaves unused costs a few hundred bytes per kit. A boxed pool would
+/// cost a pointer to follow for each pad in every block instead.
+#[allow(clippy::large_enum_variant)] // see above: the pads stay put
 pub enum PadSound {
     /// A synth chain or a sample, one voice per note, shaped by the sound's
     /// own envelope. A `one_shot` sound has no envelope of its own, such as a

@@ -262,7 +262,12 @@ impl Ord for ScheduledEvent {
 }
 
 /// Musical events that can be scheduled.
+///
+/// A note-on is far larger than the other events. It stays inline because
+/// the audio thread takes events off the queue and drops them. A boxed
+/// note-on would be freed on the audio thread, which must never free memory.
 #[derive(Debug, Clone)]
+#[allow(clippy::large_enum_variant)] // see above: a Box would be freed on the audio thread
 pub enum MusicalEvent {
     /// Start a note.
     NoteOn {
