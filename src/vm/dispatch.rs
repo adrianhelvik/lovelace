@@ -9373,13 +9373,8 @@ impl VM {
     fn extract_curve_points(transform_obj: &HashMap<String, Value>, key: &str) -> Vec<(f64, f64)> {
         match transform_obj.get(key) {
             Some(Value::Array(arr)) if arr.len() % 2 == 0 => {
-                let mut pts = Vec::with_capacity(arr.len() / 2);
-                for chunk in arr.chunks_exact(2) {
-                    if let (Some(t), Some(v)) = (chunk[0].as_float(), chunk[1].as_float()) {
-                        pts.push((t, v));
-                    }
-                }
-                pts
+                let (pairs, _) = arr.as_chunks::<2>();
+                pairs.iter().filter_map(|[t, v]| Some((t.as_float()?, v.as_float()?))).collect()
             }
             _ => Vec::new(),
         }
