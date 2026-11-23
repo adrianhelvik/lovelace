@@ -841,6 +841,44 @@ export default function PianoRoll(props: Props): JSX.Element {
     if (keyAuditioning) auditionKey(pitch);
   }
 
+  // A note moved with the arrow keys plays where it landed, so a melody can
+  // be placed by ear. Each press plays it again, also when only its time
+  // changed. A key held on the keyboard or a MIDI controller wins.
+  const NUDGE_SOUND_MS = 250;
+  let nudgeSound: { release?: ReturnType<typeof setTimeout>; attack?: ReturnType<typeof setTimeout>; pitches: string } = { pitches: "" };
+  function stopNudgeSound() {
+    clearTimeout(nudgeSound.release);
+    clearTimeout(nudgeSound.attack);
+    nudgeSound = { pitches: "" };
+  }
+  onCleanup(stopNudgeSound);
+  function soundMovedNotes(notes: readonly Note[], indices: ReadonlySet<number>) {
+    if (keyAuditioning || liveHeld.size > 0 || liveSustained.size > 0) return;
+    const active = new Map<number, VoiceParams>();
+    for (const i of indices) {
+      const note = notes[i];
+      if (note && !note.muted) active.set(note.pitch, { velocity: note.velocity, pan: note.attributes?.pan ?? 0 });
+    }
+    if (active.size === 0) return;
+    const pitches = [...active.keys()].sort().join(" ");
+    const again = pitches === nudgeSound.pitches && nudgeSound.release !== undefined;
+    stopNudgeSound();
+    const release = () => {
+      nudgeSound = { pitches: "" };
+      if (!keyAuditioning && liveHeld.size === 0 && liveSustained.size === 0) preview.stopAll();
+    };
+    // The same pitches still sounding would only be held on. Release them,
+    // then start them again one audio block or so later.
+    if (again) {
+      preview.stopAll();
+      nudgeSound.attack = setTimeout(() => soundNotes(active), 15);
+    } else {
+      soundNotes(active);
+    }
+    nudgeSound.pitches = pitches;
+    nudgeSound.release = setTimeout(release, NUDGE_SOUND_MS);
+  }
+
   // --- Live play + step entry (sprint 589, "play it in") -------------------
   // A MIDI controller played with the roll open — or computer-keyboard musical
   // typing — auditions polyphonically through the same `preview` synth (so it
@@ -1783,7 +1821,7 @@ export default function PianoRoll(props: Props): JSX.Element {
     panStart = null;
   }
 
-  function nudgeSelected(dBeats: number, dPitch: number) {
+  function nudgeSelected(dBeats: number, dPitch: number): Note[] | undefined {
     const sel = selection();
     if (sel.size === 0) return;
     const shift = clampShiftToLatest([...sel].map((i) => props.clip.notes[i]!.start_beats), dBeats, latestStart());
@@ -1798,6 +1836,7 @@ export default function PianoRoll(props: Props): JSX.Element {
         : n,
     );
     commitNotes(notes);
+    return notes;
   }
 
   /** Move a set of notes by `steps` scale degrees (up = positive), staying in
@@ -1805,7 +1844,7 @@ export default function PianoRoll(props: Props): JSX.Element {
    *  the scale off this degrades to a plain `steps`-semitone shift — never a
    *  dead key. Pitches clamp to the roll's range. Selection is preserved so
    *  repeated ↑/↑ walks the scale. */
-  function transposeByDegrees(indices: ReadonlySet<number>, steps: number) {
+  function transposeByDegrees(indices: ReadonlySet<number>, steps: number): Note[] | undefined {
     if (indices.size === 0) return;
     const rootPc = props.scaleRootPc;
     const sc = scale();
@@ -1821,6 +1860,7 @@ export default function PianoRoll(props: Props): JSX.Element {
         : n,
     );
     commitNotes(notes);
+    return notes;
   }
 
   function deleteSelected() {
@@ -2871,11 +2911,13 @@ export default function PianoRoll(props: Props): JSX.Element {
     if (selection().size === 0) return;
     const step = 1 / gridDenom();
     if (e.key.startsWith("Arrow")) beginKeyEdit();
+    const moved = selection();
+    let notes: Note[] | undefined;
     if (e.key === "ArrowLeft") {
-      nudgeSelected(-step, 0);
+      notes = nudgeSelected(-step, 0);
       e.preventDefault();
     } else if (e.key === "ArrowRight") {
-      nudgeSelected(step, 0);
+      notes = nudgeSelected(step, 0);
       e.preventDefault();
     } else if (e.key === "ArrowUp" || e.key === "ArrowDown") {
       // Vertical nudge. ⇧ = ±octave (unchanged); ⌥ = chromatic ±1 semitone
@@ -2885,14 +2927,15 @@ export default function PianoRoll(props: Props): JSX.Element {
       // coincide — no dead keys either way.
       const dir = e.key === "ArrowUp" ? 1 : -1;
       if (e.shiftKey) {
-        nudgeSelected(0, 12 * dir);
+        notes = nudgeSelected(0, 12 * dir);
       } else if (e.altKey) {
-        nudgeSelected(0, dir);
+        notes = nudgeSelected(0, dir);
       } else {
-        transposeByDegrees(selection(), dir);
+        notes = transposeByDegrees(selection(), dir);
       }
       e.preventDefault();
     }
+    if (notes) soundMovedNotes(notes, moved);
   }
 
   onMount(() => {

@@ -1032,6 +1032,39 @@ describe("PianoRoll undo steps", () => {
     expect(history.session()!.notes[0]?.start_beats).toBe(1);
   });
 
+  it("plays a note moved with the arrow keys where it lands, also when only its time changes", () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const { container } = renderWithHistory({ id: 1, start_bars: 0, length_bars: 2, notes: [
+        { pitch: 60, start_beats: 1, length_beats: 1, velocity: 0.8 },
+      ] });
+      press(noteAt(container, 0), 150, 200);
+      release(150, 200);
+      const preview = previews[previews.length - 1]!;
+      vi.advanceTimersByTime(1000);
+      preview.setSounding.mockClear();
+
+      key({ key: "ArrowUp", altKey: true });
+      expect(lastSoundedPitches()).toEqual([61]);
+
+      // The same pitch again: released, then started again.
+      now += 50;
+      key({ key: "ArrowRight" });
+      expect((preview as unknown as { stopAll: ReturnType<typeof vi.fn> }).stopAll).toHaveBeenCalled();
+      preview.setSounding.mockClear();
+      vi.advanceTimersByTime(20);
+      expect(lastSoundedPitches()).toEqual([61]);
+
+      // It stops a moment later.
+      const stopAll = (preview as unknown as { stopAll: ReturnType<typeof vi.fn> }).stopAll;
+      stopAll.mockClear();
+      vi.advanceTimersByTime(300);
+      expect(stopAll).toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("undoes a held arrow key's repeats in one step", () => {
     const { container, history } = renderWithHistory({ id: 1, start_bars: 0, length_bars: 2, notes: [
       { pitch: 60, start_beats: 1, length_beats: 1, velocity: 0.8 },
