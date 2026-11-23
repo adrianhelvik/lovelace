@@ -6722,6 +6722,9 @@ impl VM {
                     (crate::audio::kit::PadSound::Drum { model }, effects)
                 }
                 VoiceRecipe::Voices { pool: Some(pool), envelope, effects } => {
+                    // A one-shot plays at the file's own level from its first
+                    // sample: no attack, no decay.
+                    let envelope = if one_shot { Some((0.0, 0.0, 1.0, 0.0)) } else { envelope };
                     (crate::audio::kit::PadSound::Voices { pool, envelope, one_shot }, effects)
                 }
                 VoiceRecipe::Drums { .. } | VoiceRecipe::Kit { .. } => {
@@ -6736,6 +6739,11 @@ impl VM {
                 }
             };
             let gain = if pad.level_db.is_finite() { 10f64.powf(pad.level_db / 20.0) as f32 } else { 0.0 };
+            // A voice plays its sound at 0.3 of the note's velocity, and a pad
+            // in the centre sends √½ of it to each side. A one-shot makes up
+            // for both, so a hit at full velocity plays the file at the
+            // file's own level.
+            let gain = if one_shot { gain / (0.3 * std::f32::consts::FRAC_1_SQRT_2) } else { gain };
             pads.push(crate::audio::kit::KitPad::new(
                 *pitch,
                 pad.note.unwrap_or(*pitch),

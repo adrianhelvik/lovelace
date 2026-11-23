@@ -2079,7 +2079,7 @@ A sound without `pad(…)`, such as `C2: kick()`, is a pad with no name.
   long the note is, as a drum does. Give the file an `adsr` to end it with the
   note instead. The file plays at its own pitch on a pad with `note: C4`,
   because a sample plays at its recorded pitch on C4 (4.11):
-  `C2: pad("Kick", file("kicks/deep.wav"), note: C4)`.
+  `C2: pad("Kick", file("kicks/deep.wav"), note: C4)`. The hit starts at the file's first sample with no fade-in, and a hit at full velocity on a pad at 0 dB plays the file at its own level.
 - **A note on a pitch without a pad is silent.**
 - A hat made with `hat(…)` stops the other `hat(…)` pads of the kit when it
   starts, as on a single drum track (7.5.1).

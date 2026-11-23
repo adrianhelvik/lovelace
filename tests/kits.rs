@@ -255,24 +255,56 @@ fn tone_file(name: &str, seconds: f64) -> std::path::PathBuf {
 }
 
 #[test]
+fn a_pad_plays_an_audio_file_from_its_first_sample_at_one_level() {
+    // A drum sample's attack is in its first few milliseconds, so the pad
+    // adds no fade-in and no decay of its own.
+    let path = tone_file("steady", 0.4);
+    let synths = format!("synth Drums = kit {{\n  C2: pad(\"Tone\", file(\"{}\"), note: C4),\n}}", path.display());
+    let (left, right) = render(&song(&synths, "C2:16 >> r:16 >> r:8 >> r:4 >> r:2"), 2.0);
+    let audio = mono(&left, &right);
+    let (start, early, late) = (rms(window(&audio, 0.0, 0.005)), rms(window(&audio, 0.02, 0.05)), rms(window(&audio, 0.2, 0.3)));
+    assert!(late > 1e-3, "the file plays, rms {late}");
+    let start_db = 20.0 * (start / late).log10();
+    let early_db = 20.0 * (early / late).log10();
+    assert!(start_db.abs() < 0.5, "the first 5 ms are as loud as the rest of the file, got {start_db:.2} dB");
+    assert!(early_db.abs() < 0.5, "the level holds from 20 ms to 300 ms, got {early_db:.2} dB");
+}
+
+#[test]
+fn a_pad_plays_an_audio_file_at_the_files_own_level_at_full_velocity() {
+    // The tone in the file peaks at 0.5. A hit at full velocity on a pad at
+    // 0 dB in the centre plays it at that level on both sides, as an audio
+    // clip of the file does.
+    let path = tone_file("unity", 0.4);
+    let synths = format!("synth Drums = kit {{\n  C2: pad(\"Tone\", file(\"{}\"), note: C4),\n}}", path.display());
+    let (left, right) = render(&song(&synths, "C2:16(velocity: 1.0) >> r:16 >> r:8 >> r:4 >> r:2"), 2.0);
+    for (side, audio) in [("left", &left), ("right", &right)] {
+        let level = peak(window(audio, 0.05, 0.3));
+        assert!((level - 0.5).abs() < 0.01, "the {side} side peaks at the file's 0.5, got {level:.3}");
+    }
+}
+
+#[test]
 fn a_pad_plays_an_audio_file_once_at_its_own_pitch_on_each_hit() {
     // A pad whose note is C4 plays the file at the pitch it was recorded at.
     // The notes are a quarter of a beat long and the file lasts 0.4 s, so the
     // file plays past the end of each note, as a drum hit does.
     let path = tone_file("tone", 0.4);
     let file = format!("file(\"{}\")", path.display());
-    let (left, right) = render(&song(&format!("synth Drums = {file}"), "C4:4 >> r:4"), 2.0);
+    let hits = "C2:16 >> r:16 >> r:8 >> C2:16 >> r:16 >> r:8 >> r:2";
+    let unity = format!("synth Drums = kit {{\n  C2: pad(\"Tone\", {file}, note: C4),\n}}");
+    let (left, right) = render(&song(&unity, hits), 4.0);
     let alone = rms(window(&mono(&left, &right), 0.01, 0.35));
 
     let synths = format!("synth Drums = kit {{\n  C2: pad(\"Tone\", {file}, level: -6db, note: C4),\n}}");
-    let (left, right) = render(&song(&synths, "C2:16 >> r:16 >> r:8 >> C2:16 >> r:16 >> r:8 >> r:2"), 4.0);
+    let (left, right) = render(&song(&synths, hits), 4.0);
     let audio = mono(&left, &right);
     for start in [0.0, 1.0] {
         let hit = window(&audio, start + 0.01, start + 0.35);
         let hz = strongest_hz(hit);
         assert!((hz - 1500.0).abs() < 10.0, "the hit at {start} s plays the file at 1500 Hz, got {hz}");
         let below_db = 20.0 * (rms(hit) / alone).log10();
-        assert!((below_db + 6.0).abs() < 0.5, "the hit at {start} s is 6 dB below the file on a track of its own, got {below_db:.2} dB");
+        assert!((below_db + 6.0).abs() < 0.5, "the hit at {start} s is 6 dB below the same pad at its own level, got {below_db:.2} dB");
         let tail = rms(window(&audio, start + 0.3, start + 0.38));
         assert!(tail > 0.4 * alone, "the file still plays after the note at {start} s has ended, rms {tail}");
         assert!(peak(window(&audio, start + 0.45, start + 0.95)) < 1e-3, "the file has ended after the hit at {start} s");
