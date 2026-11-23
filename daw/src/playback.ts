@@ -526,7 +526,15 @@ export function createPlayback(deps: PlaybackDependencies) {
     setWish(STOPPED, byPress);
     // A Stop press reaches the engine whatever the frontend believes.
     if (byPress && !wasSong) silenceAtOnce(STOPPED);
-    return whenSettled();
+    const settled = whenSettled();
+    if (!byPress || !wasSong) return settled;
+    // The engine's Stop goes back to the song's start. With bars selected,
+    // a Stop press goes back to the first selected bar instead.
+    return settled.then(async () => {
+      const region = untrack(transport.loopRegion);
+      const session = untrack(deps.session);
+      if (region && session && untrack(wish) === STOPPED) await transport.seek(region[0], session);
+    });
   }
 
   /** A press of Stop. While a take waits for its count-in, it cancels the

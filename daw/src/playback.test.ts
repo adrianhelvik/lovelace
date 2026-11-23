@@ -24,7 +24,7 @@ function setup() {
   const [recording, setRecording] = createSignal(false);
   const heldStops: Array<() => void> = [];
   const heldPlays: Array<() => void> = [];
-  const control = { holdStops: false, holdPlays: false };
+  const control = { holdStops: false, holdPlays: false, loopRegion: null as [number, number] | null };
   const phrasePlayback = {
     active, positionBeats: position, dispose: vi.fn(),
     play: vi.fn(async ({ sound }: { sound: PhraseSound }) => { setActive(sound); return true; }),
@@ -34,7 +34,7 @@ function setup() {
   // The engine has the loop the UI shows, so the owner does not send it.
   let loopTold: EngineLoop | null = { enabled: false, startBeat: 0, endBeat: 0, bpm: 120, tempoChanges: [], timeSignature: [4, 4] };
   const transport = {
-    state, ended, reports: () => 1, known: () => true, unanswered: () => false, loopRegion: () => null, loopEnabled: () => false,
+    state, ended, reports: () => 1, known: () => true, unanswered: () => false, loopRegion: () => control.loopRegion, loopEnabled: () => false,
     loopFor: (timing: SongTiming): EngineLoop => ({ enabled: false, startBeat: 0, endBeat: 0, bpm: timing.bpm,
       tempoChanges: timing.tempo_changes ?? [], timeSignature: timing.time_signature }),
     engineLoop: () => loopTold,
@@ -91,6 +91,31 @@ function setup() {
 }
 
 describe("the playback owner", () => {
+  it("puts the playhead at the start of the selected bars when Stop is pressed", async () => {
+    await createRoot(async (dispose) => {
+      const { playback, transport, control, fillSong } = setup();
+      fillSong();
+      await playback.togglePlay();
+      expect(playback.isPlaying()).toBe(true);
+      control.loopRegion = [8, 16];
+      await playback.togglePlay();
+      expect(transport.seek).toHaveBeenLastCalledWith(8, expect.anything());
+      dispose();
+    });
+  });
+
+  it("leaves the playhead where the engine puts it when Stop is pressed with no bars selected", async () => {
+    await createRoot(async (dispose) => {
+      const { playback, transport, fillSong } = setup();
+      fillSong();
+      await playback.togglePlay();
+      transport.seek.mockClear();
+      await playback.togglePlay();
+      expect(transport.seek).not.toHaveBeenCalled();
+      dispose();
+    });
+  });
+
   it("plays an edited idea from its start when the edit made it shorter than the spot it played from", async () => {
     await createRoot(async (dispose) => {
       const { playback, phrasePlayback, setProject, project, setPosition } = setup();
