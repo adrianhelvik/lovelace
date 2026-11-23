@@ -653,3 +653,31 @@ pub(crate) mod agreement {
         assert!(off.is_empty(), "{}", off.join("\n"));
     }
 }
+
+#[cfg(test)]
+mod stems {
+    use super::agreement::{kick_and_saw, moving_lpf};
+    use super::*;
+    use crate::session::Bus;
+
+    /// The stems of a song without master effects add up to its mix, also
+    /// when a track's effect follows another track.
+    #[test]
+    fn the_stems_add_up_to_the_mix_when_an_effect_follows_another_track() {
+        let base = crate::plugins::plugins_dir();
+        let follow = ModSource::Follow { track: Some(1), bus: None, attack_ms: 5.0, release_ms: 80.0 };
+        let mut on_track = kick_and_saw();
+        on_track.tracks[1].effects = vec![moving_lpf(follow.clone())];
+        let mut on_bus = kick_and_saw();
+        on_bus.buses = vec![Bus { id: 1, name: "Synths".into(), inputs: vec![2], effects: vec![moving_lpf(follow)], ..Default::default() }];
+        for (place, song) in [("track", on_track), ("bus", on_bus)] {
+            let rendered = crate::analysis::render(&song, &base, true).expect("render");
+            assert_eq!(rendered.stems.len(), 2);
+            let peak = rendered.mix.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+            let worst = (0..rendered.mix.len())
+                .map(|i| (rendered.stems.iter().map(|s| s.audio.get(i).copied().unwrap_or(0.0)).sum::<f32>() - rendered.mix[i]).abs())
+                .fold(0.0f32, f32::max);
+            assert!(worst < peak * 1e-3, "with the follower on the {place}, the stems depart from the mix by {worst} of {peak}");
+        }
+    }
+}
