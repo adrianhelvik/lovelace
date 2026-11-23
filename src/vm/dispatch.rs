@@ -16,6 +16,7 @@ use crate::audio::{
     AudioConfig, AudioEngine, NoteExpression, NoteExpressionCurve, NoteExpressionPoint, NoteExpressionRange,
     NoteExpressionRate, PeriodicNoteExpression,
 };
+use crate::audio::kit::Envelope;
 
 /// Turns a beat of a section into the seconds where it sounds, for curves
 /// that pattern transforms read: at one tempo, or through the song's beat map.
@@ -47,9 +48,12 @@ enum VoiceRecipe {
     Drums { drums: ResolvedDrums, effects: Vec<Box<dyn crate::audio::Processor>> },
     /// A voice pool, with the envelope each note gets. `None` when the pool
     /// could not be built.
+    ///
+    /// The pool is boxed: its buffers, queues and voicing settings make it
+    /// several times the size of every other variant.
     Voices {
-        pool: Option<crate::audio::SynthVoicePool>,
-        envelope: Option<(f64, f64, f32, f64)>,
+        pool: Option<Box<crate::audio::SynthVoicePool>>,
+        envelope: Option<Envelope>,
         effects: Vec<Box<dyn crate::audio::Processor>>,
     },
     /// A chain that cannot be copied for each note. Its graph output plays
@@ -65,7 +69,7 @@ struct SynthSetup {
     /// A drum or drum kit, played through the VoiceManager.
     drums: Option<ResolvedDrums>,
     /// The envelope of an `adsr` or `ar` stage in the synth's chain.
-    amp_envelope: Option<(f64, f64, f32, f64)>,
+    amp_envelope: Option<Envelope>,
 }
 
 impl ResolvedDrums {
@@ -550,7 +554,7 @@ pub struct VM {
     /// Graph nodes made by `adsr(...)` and `ar(...)`, with their envelope as
     /// (attack_s, decay_s, sustain_level, release_s). Each node passes audio
     /// through unchanged. It marks where the envelope sits in a synth chain.
-    amp_envelope_stages: HashMap<u32, (f64, f64, f32, f64)>,
+    amp_envelope_stages: HashMap<u32, Envelope>,
     /// Graph nodes made by `reverb`, `delay`, `reverb_mod` and `delay_mod`.
     /// In a synth chain without an `adsr` stage, the first of these starts the
     /// part that processes the sum of the notes.
@@ -1696,7 +1700,7 @@ impl VM {
     }
 
     /// Make the graph node of an `adsr` or `ar` stage and remember its envelope.
-    fn amp_envelope_stage(&mut self, envelope: (f64, f64, f32, f64)) -> Result<Value, RuntimeError> {
+    fn amp_envelope_stage(&mut self, envelope: Envelope) -> Result<Value, RuntimeError> {
         let Some(audio) = self.audio.as_mut() else {
             return Ok(Value::None);
         };
@@ -1705,12 +1709,12 @@ impl VM {
         Ok(Value::Signal(SignalId(node_id.0)))
     }
 
-    fn is_envelope_stage(stages: &HashMap<u32, (f64, f64, f32, f64)>, value: &Value) -> bool {
+    fn is_envelope_stage(stages: &HashMap<u32, Envelope>, value: &Value) -> bool {
         matches!(value, Value::Signal(id) if stages.contains_key(&id.0))
     }
 
     /// The envelope of a signal made by `adsr(...)` or `ar(...)`.
-    fn amp_envelope_of(&self, value: &Value) -> Option<(f64, f64, f32, f64)> {
+    fn amp_envelope_of(&self, value: &Value) -> Option<Envelope> {
         match value {
             Value::Signal(id) => self.amp_envelope_stages.get(&id.0).copied(),
             _ => None,
@@ -6531,7 +6535,7 @@ impl VM {
             template.extend(per_note);
             let effects = if split < inserts.len() { self.clone_sample_inserts(&inserts[split..]).ok_or_else(cannot_copy)? } else { Vec::new() };
             let pool = crate::audio::SynthVoicePool::new(&template, crate::audio::synth_voice::POLY_VOICES, block_size, sample_rate);
-            return Ok(VoiceRecipe::Voices { pool, envelope: amp_envelope, effects });
+            return Ok(VoiceRecipe::Voices { pool: pool.map(Box::new), envelope: amp_envelope, effects });
         }
 
         let Value::Signal(output_id) = result else {
@@ -6643,7 +6647,7 @@ impl VM {
                         ))
                     })?
                 };
-                Ok(VoiceRecipe::Voices { pool: Some(pool), envelope: amp_envelope, effects })
+                Ok(VoiceRecipe::Voices { pool: Some(Box::new(pool)), envelope: amp_envelope, effects })
             }
             // A chain with a processor that cannot be copied per voice plays
             // its graph output directly on the track, all stages included.
@@ -6667,7 +6671,7 @@ impl VM {
                     audio.prepend_track_effects(track_id, effects);
                 }
                 if let Some(pool) = pool {
-                    audio.set_track_synth_voices(track_id, pool);
+                    audio.set_track_synth_voices(track_id, *pool);
                 }
                 Ok(SynthSetup { drums: None, amp_envelope: envelope })
             }
@@ -6724,7 +6728,7 @@ impl VM {
                     // A one-shot plays at the file's own level from its first
                     // sample: no attack, no decay.
                     let envelope = if one_shot { Some((0.0, 0.0, 1.0, 0.0)) } else { envelope };
-                    (crate::audio::kit::PadSound::Voices { pool, envelope, one_shot }, effects)
+                    (crate::audio::kit::PadSound::Voices { pool: *pool, envelope, one_shot }, effects)
                 }
                 VoiceRecipe::Drums { .. } | VoiceRecipe::Kit { .. } => {
                     return Err(RuntimeError::new(format!(
@@ -6809,7 +6813,7 @@ impl VM {
         pattern: &PatternValue,
         sample_offset: u64,
         waveform: crate::audio::Waveform,
-        synth_adsr: Option<(f64, f64, f32, f64)>,
+        synth_adsr: Option<Envelope>,
         track_id: u32,
         pitch_env: Option<(f64, f64, f64)>,
         resolved_drums: Option<&ResolvedDrums>,
