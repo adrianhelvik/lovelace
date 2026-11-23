@@ -1739,6 +1739,22 @@ pub(crate) mod tests {
         assert_playback_equals_the_bounce(&s);
     }
 
+    /// A chord track plays three voices at once. Its exported stem runs the
+    /// track's compressor and drive once, on the sum of the voices, as the
+    /// bounce and playback do.
+    #[test]
+    fn the_stem_of_a_chord_track_runs_its_effects_on_the_sum_as_the_bounce_does() {
+        let mut s = crate::live::drag_bench::chord_song();
+        s.tracks[0].clips[0].length_bars = 2.0;
+        s.tracks[0].effects = nonlinear_effects()[..2].to_vec();
+        let rendered = crate::analysis::render(&s, &crate::plugins::plugins_dir(), true).expect("render");
+        let stem = &rendered.stems[0].audio;
+        let peak = rendered.mix.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        let largest = stem.iter().zip(&rendered.mix).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+        assert!(peak > 0.05, "the chord is audible");
+        assert!(largest < peak * 1e-4, "the stem departs from the bounce by {largest}, which peaks at {peak}");
+    }
+
     #[test]
     fn playback_matches_the_bounce_with_effects_in_a_song_with_a_tempo_change() {
         let mut s = crate::live::drag_bench::tempo_song();
