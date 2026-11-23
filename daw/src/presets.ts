@@ -11,6 +11,8 @@ export interface InstrumentPreset {
   category: string;
   name: string;
   description: string;
+  /** Words for the sound's character, such as "warm" or "squelchy". */
+  tags?: string[];
   expression: string;
 }
 
