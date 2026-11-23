@@ -69,10 +69,10 @@ describe("the effect list of a track", () => {
     expect(compress!.summary).toMatch(/^−\d+(\.\d)? dB · \d+(\.\d)?:1$/);
   });
 
-  it("has no switch and no curves for an effect inside the sound", () => {
+  it("has no switch for an effect inside the sound, and draws its curves on the track", () => {
     const s = session({ instrument: withSoundFx("reverb") });
     const view = trackPanelView(s, TRACK, soundOf(s));
-    expect(view.soundRows[0]).toMatchObject({ canSwitch: false, canAutomate: false, on: true });
+    expect(view.soundRows[0]).toMatchObject({ canSwitch: false, canAutomate: true, on: true });
     expect(view.ownRows[0]).toMatchObject({ canSwitch: true, canAutomate: true });
   });
 

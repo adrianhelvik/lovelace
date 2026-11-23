@@ -147,7 +147,7 @@ export function trackPanelView(session: Session, subject: PanelSubject, sound: P
   const soundRows = inSound.map((effect, index): PanelRow => ({
     key: `sound:${index}`, group: "sound", index, effect,
     label: effectLabel(effect.kind), summary: effectSummary(effect),
-    on: true, canSwitch: false, canAutomate: false,
+    on: true, canSwitch: false, canAutomate: subject.kind === "track" && linked,
     crossMove: subject.kind === "track" ? {
       label: "Move onto this track",
       to: { group: "own", index: 0 },

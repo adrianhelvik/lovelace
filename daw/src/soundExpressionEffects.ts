@@ -88,7 +88,7 @@ export function writeSoundExpressionEffects(expression: string, effects: EffectS
   const { sourceExpression } = readSoundExpressionEffects(expression);
   const valid = effects.filter((effect) => effect != null && soundCanHold(effect));
   if (valid.length === 0) return sourceExpression;
-  const suffix = valid.map(effectCall).join(" -> ");
+  const suffix = valid.map((effect) => effectCall(effect, { curves: true })).join(" -> ");
   const source = sourceExpression.trim();
   const separator = /\/\/[^\n]*$/.test(source) ? "\n" : " ";
   return `${source}${separator}${SOUND_EFFECTS_MARKER} -> ${suffix}`;

@@ -8,6 +8,8 @@ import { PRESET_NAME_MIME } from "../presets";
 
 interface Props {
   track: Track;
+  /** The text of the track's one sound, for a curve on an effect inside it. */
+  soundExpression?: string;
   trackColor: string;
   height: number;
   /** When true, the lane is faded — the track won't be heard (muted, or its
@@ -161,7 +163,7 @@ export default function TrackLane(props: Props): JSX.Element {
       </For>
       <Show when={props.track.automation_view}>
         {(viewKey) => {
-          const lane = () => resolveAutomationLane(props.track, viewKey());
+          const lane = () => resolveAutomationLane(props.track, viewKey(), props.soundExpression);
           return (
             <Show when={lane()}>
               {(l) => (

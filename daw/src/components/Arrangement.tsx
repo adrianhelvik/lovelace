@@ -4,6 +4,7 @@ import { For, Show, createEffect, createMemo, createSignal, onMount, onCleanup, 
 import { padsOfSession } from "../duckPads";
 import type { AutoPoint, Duck, EffectSpec, Marker, Section, Session, TempoChange, Track, AudioPeaks } from "../types";
 import { sessionLengthBeats } from "../types";
+import { trackSounds } from "../patchGraph";
 import { SNAP_OPTIONS } from "../snap";
 import type { LaneMove } from "../clipDrag";
 import Ruler from "./Ruler";
@@ -251,7 +252,15 @@ interface Props {
   registerScrollEl?: (el: HTMLDivElement | null) => void;
 }
 
+/** The text of the one sound `track` plays, or undefined when it plays
+ *  several or an audio file. */
+function onlySoundOfIn(session: Session, track: Track): string | undefined {
+  const sounds = trackSounds(session, track);
+  return sounds.length === 1 ? sounds[0]!.expression : undefined;
+}
+
 export default function Arrangement(props: Props): JSX.Element {
+  const onlySoundOf = (track: Track) => onlySoundOfIn(props.session, track);
   const beatsPerBar = () => props.session.time_signature[0];
   /** The pads of each track's kit, for the duck menu and the duck chips. */
   const duckPads = createMemo(() => padsOfSession(props.session));
@@ -764,6 +773,7 @@ export default function Arrangement(props: Props): JSX.Element {
                       />
                       <TrackLane
                         track={track()}
+                        soundExpression={onlySoundOf(track())}
                         trackColor={trackColor(arrIdx())}
                         height={rowHeight(track())}
                         dimmed={trackDimmed(track())}

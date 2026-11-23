@@ -2,7 +2,8 @@
 
 import { paramRange, type AutoRange } from "./components/AutomationOverlay";
 import { effectDef } from "./effects";
-import type { AutoPoint, Track } from "./types";
+import { readSoundExpressionEffects } from "./soundExpressionEffects";
+import type { AutoPoint, EffectSpec, Track } from "./types";
 
 /** Resolve the automation curve a track's `automation_view` key points at:
  *  `"volume"` / `"pan"` (track transforms) or `"fx:<i>:<j>"` (effect `i`'s
@@ -11,12 +12,18 @@ import type { AutoPoint, Track } from "./types";
 export function resolveAutomationLane(
   track: Track,
   key: string,
+  /** The text of the track's one sound, for a `"sfx:<i>:<j>"` key: value `j`
+   *  of effect `i` inside the sound. */
+  soundExpression?: string,
 ): { points: AutoPoint[]; staticValue: number; range: AutoRange } | null {
-  if (key.startsWith("fx:")) {
+  if (key.startsWith("fx:") || key.startsWith("sfx:")) {
     const [, iStr, jStr] = key.split(":");
     const i = Number(iStr);
     const j = Number(jStr);
-    const fx = track.effects?.[i];
+    const effects: EffectSpec[] | undefined = key.startsWith("sfx:")
+      ? (soundExpression == null ? undefined : readSoundExpressionEffects(soundExpression).effects)
+      : track.effects;
+    const fx = effects?.[i];
     if (!fx) return null;
     const def = effectDef(fx.kind);
     const pdef = def?.params[j];

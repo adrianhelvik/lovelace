@@ -9,6 +9,7 @@ import {
   clampMapping,
   macroBoundToCc,
   macroValue,
+  mappingParamRange,
   pruneMacrosForEffectRemoval,
   RESERVED_CC,
   resolveMacro,
@@ -330,5 +331,15 @@ describe("MacroCcBatch", () => {
     b.drain();
     expect(b.empty).toBe(true);
     expect(b.drain()).toEqual([]);
+  });
+});
+
+describe("resolveMacro — targets inside the sound", () => {
+  it("turns an effect inside the sound and keeps the sound itself", () => {
+    const t = { id: 1, name: "Lead", clips: [], instrument: "saw(@pitch) /* lovelace:sound-effects */ -> lpf(2000, 0.4)" } as unknown as Track;
+    const macro: Macro = { name: "Open", value: 0, mappings: [{ kind: "sound", effect: 0, param: 0, min: 200, max: 8000 }] };
+    expect(resolveMacro(t, macro, 1).instrument).toBe("saw(@pitch) /* lovelace:sound-effects */ -> lpf(8000, 0.4)");
+    expect(resolveMacro(t, macro, 0).instrument).toBe("saw(@pitch) /* lovelace:sound-effects */ -> lpf(200, 0.4)");
+    expect(mappingParamRange(macro.mappings[0]!, t)).toEqual({ min: 20, max: 18000 });
   });
 });

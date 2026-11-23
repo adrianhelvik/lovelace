@@ -112,6 +112,9 @@ export interface TrackPanelProps {
   /** Draw a curve for one value of one of the track's or the master's own
    *  effects. */
   onAutomate?: (effect: number, param: number) => void;
+  /** Show the curve of value `param` of effect `effect` inside the track's
+   *  sound on the track's lane. */
+  onAutomateSound?: (effect: number, param: number) => void;
   /** Link this track's effects with another track's. Both then play one
    *  set of effects. */
   onShareChain?: (otherTrackId: number) => void;
@@ -612,7 +615,9 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
                 ? <p class="rounded border border-(--color-warning)/40 px-2 py-1 text-[11px] leading-snug text-(--color-warning)">This sound plays in {props.sound!.usageCount} phrases. A change here changes all of them.</p>
                 : undefined}
               onParam={(param, value) => apply(planParam(ctx(), placeOf(row()), param, value), gesture)}
-              onAutomate={row().canAutomate && props.onAutomate ? (param) => props.onAutomate!(row().index, param) : undefined}
+              onAutomate={!row().canAutomate ? undefined
+                : row().group === "sound" ? (props.onAutomateSound ? (param) => props.onAutomateSound!(row().index, param) : undefined)
+                : props.onAutomate ? (param) => props.onAutomate!(row().index, param) : undefined}
               onReplace={() => setReplacing(row().key)}
               onReset={() => apply(planReset(ctx(), placeOf(row())))}
               onRemove={() => removeRow(row())}

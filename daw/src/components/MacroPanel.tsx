@@ -2,6 +2,7 @@ import { For, Show, createSignal, type JSX } from "solid-js";
 import { closeOnEscape } from "../escapeDismiss";
 import type { Macro, MacroMapping, SynthMacroParam, Track } from "../types";
 import { effectDef } from "../effects";
+import { readSoundExpressionEffects } from "../soundExpressionEffects";
 import {
   availableSynthTargets,
   clampMapping,
@@ -72,6 +73,15 @@ export default function MacroPanel(props: Props): JSX.Element {
         out.push({
           label: `${def?.label ?? fx.kind} · ${p.name}`,
           mapping: { kind: "effect", effect: ei, param: pi, min: p.min, max: p.max },
+        });
+      });
+    });
+    readSoundExpressionEffects(props.track.instrument).effects.forEach((fx, ei) => {
+      const def = effectDef(fx.kind);
+      (def?.params ?? []).forEach((p, pi) => {
+        out.push({
+          label: `Sound · ${def?.label ?? fx.kind} · ${p.name}`,
+          mapping: { kind: "sound", effect: ei, param: pi, min: p.min, max: p.max },
         });
       });
     });
@@ -236,7 +246,7 @@ export default function MacroPanel(props: Props): JSX.Element {
                           const unit = () =>
                             mapping.kind === "synth"
                               ? synthParamDef(mapping.synthParam!)?.unit
-                              : effectDef((props.track.effects ?? [])[mapping.effect ?? -1]?.kind)?.params[mapping.param ?? -1]?.unit;
+                              : effectDef((mapping.kind === "sound" ? readSoundExpressionEffects(props.track.instrument).effects : props.track.effects ?? [])[mapping.effect ?? -1]?.kind)?.params[mapping.param ?? -1]?.unit;
                           const step = () => {
                             const r = range();
                             if (!r) return 0.01;

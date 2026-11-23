@@ -214,7 +214,7 @@ import ChoiceDialogHost from "./components/ChoiceDialogHost";
 import BrowserSidebar from "./components/BrowserSidebar";
 import { trackSounds } from "./patchGraph";
 import { makeTrackSoundPrivate } from "./patchEdits";
-import { appendSoundExpressionEffect, appendSoundExpressionEffects } from "./soundExpressionEffects";
+import { appendSoundExpressionEffect, appendSoundExpressionEffects, readSoundExpressionEffects, writeSoundExpressionEffects } from "./soundExpressionEffects";
 import ToastHost from "./components/ToastHost";
 import SourceWorkspace from "./components/SourceWorkspace";
 import { CLIP_COLORS } from "./components/PianoRoll";
@@ -5985,8 +5985,10 @@ export default function App() {
    *  `i`'s param `j` (`effect.param_automation`). An empty list clears it,
    *  dropping the enclosing map when no curves remain. */
   function handleChangeAutomation(trackId: number, param: string, points: AutoPoint[]) {
-    history.beginTransaction();
     const sorted = points.slice().sort((a, b) => a.beat - b.beat);
+    const soundMatch = /^sfx:(\d+):(\d+)$/.exec(param);
+    if (soundMatch) { changeSoundCurve(trackId, Number(soundMatch[1]), Number(soundMatch[2]), sorted); return; }
+    history.beginTransaction();
     const fxMatch = /^fx:(\d+):(\d+)$/.exec(param);
     setSession((s) => {
       if (!s) return s;
@@ -6015,6 +6017,38 @@ export default function App() {
       });
       return { ...s, tracks };
     });
+  }
+
+  /** Write the curve of value `paramIdx` of effect `effectIdx` inside the
+   *  one sound track `trackId` plays. The curve lives in the sound's text, so
+   *  it plays wherever the sound plays. One undo step. */
+  function changeSoundCurve(trackId: number, effectIdx: number, paramIdx: number, points: AutoPoint[]) {
+    const current = session();
+    const track = current?.tracks.find((t) => t.id === trackId);
+    const sounds = current && track ? trackSounds(current, track) : [];
+    const sound = sounds.length === 1 ? sounds[0] : undefined;
+    if (!sound?.expression) return;
+    const effects = readSoundExpressionEffects(sound.expression).effects.map((fx, i) => {
+      if (i !== effectIdx) return fx;
+      const pa: Record<number, AutoPoint[]> = { ...(fx.param_automation ?? {}) };
+      if (points.length === 0) delete pa[paramIdx];
+      else pa[paramIdx] = points;
+      return { ...fx, param_automation: Object.keys(pa).length ? pa : undefined };
+    });
+    const expression = writeSoundExpressionEffects(sound.expression, effects);
+    if (sound.instrumentId != null) {
+      const id = sound.instrumentId;
+      mutateWorkspace((s) => updateInstrumentDefinition(s, id, { expression }));
+    } else handleChangeInstrument(trackId, expression);
+  }
+
+  /** Show the curve of a value of an effect inside track `trackId`'s sound
+   *  on the track's lane. */
+  function handleAutomateSoundParam(trackId: number, effectIdx: number, paramIdx: number) {
+    history.setView((cur) => ({
+      ...cur,
+      tracks: cur.tracks.map((t) => (t.id === trackId ? { ...t, automation_view: `sfx:${effectIdx}:${paramIdx}` } : t)),
+    }));
   }
 
   /** Show an effect value's curve on its track's lane. Opening adds no
@@ -9345,6 +9379,10 @@ export default function App() {
                         const current = subject();
                         if (current.kind === "track") handleAutomateParam(current.trackId, effect, param);
                         else if (current.kind === "master") handleAutomateMasterParam(effect, param);
+                      }}
+                      onAutomateSound={(effect, param) => {
+                        const current = subject();
+                        if (current.kind === "track") handleAutomateSoundParam(current.trackId, effect, param);
                       }}
                       onShareChain={subject().kind === "track" ? (otherId) => handleLinkTracksToChain((subject() as { trackId: number }).trackId, [otherId]) : undefined}
                       savedChains={userEffectChains()}

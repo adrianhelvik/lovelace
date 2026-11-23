@@ -139,12 +139,15 @@ export type SynthMacroParam =
 
 /** One target of a {@link Macro}: a single parameter the knob sweeps across
  *  [`min`, `max`]. `kind: "effect"` points at `Track.effects[effect].params[param]`;
- *  `kind: "synth"` points at a `synthParam` written into `Track.instrument`. */
+ *  `kind: "synth"` points at a `synthParam` written into `Track.instrument`.
+ *  `kind: "sound"` points at value `param` of effect `effect` inside the
+ *  sound, written into `Track.instrument`. */
 export interface MacroMapping {
-  kind: "effect" | "synth";
-  /** For `kind: "effect"` — index into `Track.effects`. */
+  kind: "effect" | "synth" | "sound";
+  /** For `kind: "effect"` — index into `Track.effects`. For `kind: "sound"`,
+   *  the index among the effects inside the sound. */
   effect?: number;
-  /** For `kind: "effect"` — positional param index within that effect. */
+  /** For `kind: "effect"` and `"sound"` — positional param index within that effect. */
   param?: number;
   /** For `kind: "synth"` — which sculpt param to drive. */
   synthParam?: SynthMacroParam;

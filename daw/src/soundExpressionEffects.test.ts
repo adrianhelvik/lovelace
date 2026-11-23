@@ -78,3 +78,21 @@ describe("sound expression effects", () => {
     expect(replaceSoundExpressionSource("sine(@pitch)", preset)).toBe(preset);
   });
 });
+
+describe("a curve on an effect inside a sound", () => {
+  const curve = [{ beat: 0, value: 8000 }, { beat: 4, value: 200 }];
+
+  it("writes the curve into the sound's text, in beats, and reads it back", () => {
+    const text = writeSoundExpressionEffects("saw(@pitch)", [{ kind: "lpf", params: [8000, 0.4], param_automation: { 0: curve } }]);
+    expect(text).toBe("saw(@pitch) /* lovelace:sound-effects */ -> lpf(line { 0: 8000, 4beats: 200 }, 0.4)");
+    const [effect] = readSoundExpressionEffects(text).effects;
+    expect(effect).toEqual({ kind: "lpf", params: [8000, 0.4], param_automation: { 0: curve } });
+  });
+
+  it("keeps the curve's shape", () => {
+    const shaped = curve.map((point) => ({ ...point, curve: "exponential" as const }));
+    const text = writeSoundExpressionEffects("saw(@pitch)", [{ kind: "lpf", params: [8000, 0.4], param_automation: { 0: shaped } }]);
+    expect(text).toContain('lpf(curve("exponential") { 0: 8000, 4beats: 200 }, 0.4)');
+    expect(readSoundExpressionEffects(text).effects[0]!.param_automation![0]!.map((p) => p.curve)).toEqual(["exponential", "exponential"]);
+  });
+});

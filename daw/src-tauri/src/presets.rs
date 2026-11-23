@@ -384,3 +384,31 @@ fn the_gm_kit_of_pads_sounds_like_the_built_in_drum_kit() {
     }
     assert!(failures.is_empty(), "{} problems:\n{}", failures.len(), failures.join("\n"));
 }
+
+/// A curve on an effect inside a sound, as the frontend writes it in the
+/// sound's text, is heard: the cutoff falls across the bar, from note to
+/// note, so later notes sound darker. Without the curve they stay as bright.
+#[test]
+fn a_curve_on_an_effect_inside_a_sound_is_heard() {
+    let lace = |body: &str| format!(
+        "ctx tempo = 120\nctx time = 4/4\n\nsynth s_1 {{\n  out = {body}\n}}\n\npattern p_1 = {{\n  C3:4 >> C3:4 >> C3:4 >> C3:4\n}}\n\ntrack t_1 {{\n  s_1 plays p_1\n}}\n\nsection main {{\n  t_1:1bars\n}}\n\nsong s {{\n  ctx tempo = 120\n  ctx time = 4/4\n  structure {{ main }}\n}}\n\nplay(s)\n");
+    let config = lovelace::RenderConfig { sample_rate: 44_100.0, duration_seconds: 2.0, channels: 2, rng_seed: Some(lovelace::DEFAULT_RNG_SEED) };
+    // How bright a stretch of sound is: the level of its sample-to-sample
+    // change against its own level. A lower cutoff gives a lower number.
+    let brightness = |body: &str| -> Vec<f64> {
+        let samples = lovelace::render_to_samples(&lace(body), &config).unwrap_or_else(|e| panic!("{body} does not render: {e}"));
+        let left: Vec<f32> = samples.iter().step_by(2).copied().collect();
+        // A quarter note is half a second. Measure the middle of each note.
+        (0..4).map(|note| {
+            let part = &left[note * 22_050 + 5_000..note * 22_050 + 16_000];
+            let level = (part.iter().map(|v| f64::from(*v).powi(2)).sum::<f64>() / part.len() as f64).sqrt();
+            let change = (part.windows(2).map(|w| f64::from(w[1] - w[0]).powi(2)).sum::<f64>() / part.len() as f64).sqrt();
+            change / level.max(1e-9)
+        }).collect()
+    };
+    let curved = brightness("saw(@pitch) /* lovelace:sound-effects */ -> lpf(line { 0: 8000, 4beats: 200 }, 0.4)");
+    let steady = brightness("saw(@pitch) /* lovelace:sound-effects */ -> lpf(8000, 0.4)");
+    println!("curved {curved:?} steady {steady:?}");
+    assert!(curved[3] < curved[0] * 0.6, "the last note should sound darker than the first: {curved:?}");
+    assert!((steady[3] / steady[0] - 1.0).abs() < 0.1, "without a curve the notes stay as bright: {steady:?}");
+}
