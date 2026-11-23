@@ -192,10 +192,12 @@ describe("edits of a track's sound", () => {
     expect(next.tracks[0]!.instrument).toBe("sine(@pitch)");
   });
 
-  it("reuses a shared sound with the same expression, and leaves a locked track as it is", () => {
+  it("gives the track a sound of its own even when another reads the same, and leaves a locked track as it is", () => {
     const s = shared();
     s.instruments!.push({ id: 7, name: "Sub", expression: "sine(@pitch)", kind: "melodic" });
-    expect(replaceTrackSound(s, 1, { expression: "sine(@pitch)", name: "Sub Sine" }).patterns![0]!.instrument_id).toBe(7);
+    const next = replaceTrackSound(s, 1, { expression: "sine(@pitch)", name: "Sub Sine" });
+    expect(next.patterns![0]!.instrument_id).not.toBe(7);
+    expect(next.instruments!.find((sound) => sound.id === next.patterns![0]!.instrument_id)?.name).toBe("Sub Sine");
     s.tracks[0]!.locked = true;
     expect(replaceTrackSound(s, 1, { expression: "sine(@pitch)" })).toBe(s);
   });

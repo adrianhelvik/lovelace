@@ -348,12 +348,16 @@ export interface Pattern {
   audio?: string;
 }
 
-/** A session-global sound definition shared by phrases. */
+/** A sound. The phrases of one track play it, or one phrase on the canvas
+ *  (see `ownership.ts`). */
 export interface InstrumentDefinition {
   id: number;
   name: string;
   expression: string;
   kind: "melodic" | "drums";
+  /** A sound kept on the canvas shelf to start new sounds from. It plays
+   *  nothing itself: a phrase that uses it gets a copy. */
+  library?: boolean;
 }
 
 /** One mid-song tempo (and optionally time-signature) change (Tier 2.1). From

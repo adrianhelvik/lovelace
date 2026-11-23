@@ -1,3 +1,4 @@
+import { giveEachPlaceItsOwnMaterial } from "./ownership";
 import type {
   Pattern,
   ProjectDocument,
@@ -80,7 +81,11 @@ export function migrateSessionToProject(legacySession: Session): ProjectDocument
   });
 }
 
-export function normalizeProjectDocument(project: ProjectDocument): ProjectDocument {
+/** The project made whole: every song has a name and a place, every clip a
+ *  phrase, and each song owns what it plays. `previous` is the project before
+ *  the edit that made this one, so that what was already somewhere stays
+ *  there and only a new use gets a copy. */
+export function normalizeProjectDocument(project: ProjectDocument, previous?: ProjectDocument): ProjectDocument {
   const maxSongId = project.songs.reduce((max, song) => Math.max(max, song.id), 0);
   const nextSongId = Math.max(project.next_song_id, maxSongId + 1);
   let changed = nextSongId !== project.next_song_id;
@@ -141,7 +146,7 @@ export function normalizeProjectDocument(project: ProjectDocument): ProjectDocum
     return { ...placement, clip: { ...clip, notes: pattern.notes, audio: pattern.audio, loop_unit_beats: pattern.length_beats, name } };
   });
   if (refreshed) normalized = { ...normalized, loose_placements: loose };
-  return normalized;
+  return giveEachPlaceItsOwnMaterial(normalized, previous);
 }
 
 function sessionFromSong(project: ProjectDocument, song: SongDocument): Session {

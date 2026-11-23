@@ -262,12 +262,12 @@ describe("a new phrase", () => {
 });
 
 describe("global and private sounds", () => {
-  it("deduplicates only identical expressions by default", () => {
-    let session = normalizePhraseWorkspace(legacy());
-    const same = createOrReuseInstrument(session, { name: "Other name", expression: "sine(@pitch)", kind: "melodic" });
-    expect(same.reused).toBe(true);
-    const different = createOrReuseInstrument(session, { name: "Sine altered", expression: "sine(@pitch) |> gain(0.5)", kind: "melodic" });
-    expect(different.reused).toBe(false);
+  it("makes a new sound unless asked to reuse one that reads the same, and never reuses a library sound", () => {
+    const session = normalizePhraseWorkspace(legacy());
+    expect(createOrReuseInstrument(session, { name: "Other name", expression: "sine(@pitch)", kind: "melodic" }).reused).toBe(false);
+    expect(createOrReuseInstrument(session, { name: "Other name", expression: "sine(@pitch)", kind: "melodic" }, { reuseIdenticalExpression: true }).reused).toBe(true);
+    const library = { ...session, instruments: (session.instruments ?? []).map((sound) => ({ ...sound, library: true })) };
+    expect(createOrReuseInstrument(library, { name: "Other name", expression: "sine(@pitch)", kind: "melodic" }, { reuseIdenticalExpression: true }).reused).toBe(false);
   });
 
   it("makes a private instrument variation for only one phrase", () => {

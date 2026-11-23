@@ -5,7 +5,7 @@ import { menuItem, menuSeparator, openContextMenu } from "../contextMenu";
 import { choose, confirmAction } from "../choiceDialog";
 import { showToast } from "../toasts";
 import { PRESET_NAME_MIME } from "../presets";
-import { instrumentUses, phraseUses } from "../projectDocument";
+import { phraseUses } from "../projectDocument";
 import { canvasRelationships, isCanvasOverview } from "./canvasRelationships";
 import SongRegion from "./SongRegion";
 import { SONG_REGION_CONTENT_PADDING, SONG_REGION_HEADER_HEIGHT, SONG_REGION_PX_PER_BAR, SONG_REGION_RULER_HEIGHT, songRegionClipY, songCardSnapBars, songRegionDropAtPoint, songRegionSize } from "./songRegionGeometry";
@@ -260,6 +260,9 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
   let suppressInstrumentClick: number | null = null;
   let suppressInstrumentClickTimer: number | undefined;
   const instruments = () => props.session.instruments ?? [];
+  /** The sounds on the shelf: library sounds, kept to start new sounds from.
+   *  The sounds songs play live in their tracks, not here. */
+  const library = () => instruments().filter((instrument) => instrument.library);
   const phrases = () => (props.session.patterns ?? []) as CanvasPhrase[];
   const loose = () => props.project?.loose_placements ?? [];
   const [occurrenceDrag, setOccurrenceDrag] = createSignal<{ x: number; y: number; label: string; mode: "move" | "copy"; target?: PlacementTarget } | null>(null);
@@ -956,15 +959,14 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
     const name = current?.value.trim();
     if (commit && current && name && name !== instrumentById(current.id)?.name) props.onRenameInstrument?.(current.id, name);
   }
+  /** A library sound plays nothing, so it can always go. */
   function instrumentMenu(event: MouseEvent, instrument: CanvasInstrument) {
-    const uses = props.project ? instrumentUses(props.project, instrument.id) : phrases().filter((phrase) => phrase.instrument_id === instrument.id).length;
     openContextMenu(event, [
       menuItem("Edit sound", () => props.onEditInstrument(instrument.id)),
       props.onRenameInstrument && menuItem("Rename", () => setRenamingInstrument({ id: instrument.id, value: instrument.name })),
       props.onDuplicateInstrument && menuItem("Duplicate", () => props.onDuplicateInstrument?.(instrument.id)),
       menuSeparator,
-      props.onDeleteInstrument && menuItem("Delete", () => props.onDeleteInstrument?.(instrument.id), uses > 0
-        ? { disabled: true, hint: `Used by ${plural(uses, "phrase")}` } : { danger: true }),
+      props.onDeleteInstrument && menuItem("Delete", () => props.onDeleteInstrument?.(instrument.id), { danger: true }),
     ]);
   }
 
@@ -984,7 +986,7 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
           <button class="icon-button ml-auto !h-7 !w-7" aria-label="Add sound" title="Add sound" onClick={props.onAddInstrument}><UiIcon name="plus" size={15} /></button>
         </div>
         <div class="flex-1 space-y-1 overflow-y-auto p-2">
-          <For each={instruments()} fallback={<button class="w-full rounded-md border border-dashed border-(--color-border-strong) py-7 text-(--color-text-muted) hover:text-(--color-text-dim)" onClick={props.onAddInstrument} aria-label="Add your first instrument"><UiIcon name="plus" class="mx-auto" /></button>}>
+          <For each={library()} fallback={<button class="w-full rounded-md border border-dashed border-(--color-border-strong) px-2 py-5 text-[11px] leading-snug text-(--color-text-muted) hover:text-(--color-text-dim)" onClick={props.onAddInstrument} aria-label="Add your first instrument"><UiIcon name="plus" class="mx-auto mb-1" />Keep sounds here to start new ones from. Each use gets its own copy.</button>}>
             {(instrument) => (
               <div class={`instrument-row group relative flex items-center gap-2 rounded-md border px-2 py-2 transition-colors ${relationships().instrumentIds.has(instrument.id) ? "border-(--color-sound)/60 bg-(--color-sound)/8" : "border-transparent hover:border-(--color-border) hover:bg-(--color-hover)"}`} data-instrument-id={instrument.id} data-related={relationships().instrumentIds.has(instrument.id) || undefined} onPointerDown={(event) => { if (renamingInstrument()?.id !== instrument.id) startInstrumentPointerDrag(event, instrument); }} onContextMenu={(event) => instrumentMenu(event, instrument)}>
                 <span class={`grid h-7 w-7 shrink-0 place-items-center rounded ${instrument.kind === "drums" ? "bg-(--color-drums)/12 text-(--color-drums)" : "bg-(--color-sound)/12 text-(--color-sound)"}`}><UiIcon name={instrument.kind === "drums" ? "drums" : "sound"} size={14} /></span>
@@ -1015,7 +1017,7 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
         const position = clientToCanvas(event.clientX, event.clientY);
         setCreationPalette(null);
         openContextMenu(event, [
-          instruments().length > 0 && menuItem("New phrase…", () => setCreationPalette({ clientX: event.clientX, clientY: event.clientY, position })),
+          library().length > 0 && menuItem("New phrase…", () => setCreationPalette({ clientX: event.clientX, clientY: event.clientY, position })),
           props.onCreateSong && menuItem("New song", () => props.onCreateSong?.(position)),
         ]);
       }} onDblClick={(event) => {
@@ -1119,7 +1121,7 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
         <Show when={creationPalette()}>{(palette) => {
           const rect = () => viewport.getBoundingClientRect();
           return <div data-creation-palette class="absolute z-[80] grid max-h-[200px] w-[min(320px,calc(100%-16px))] grid-cols-2 gap-1 overflow-y-auto rounded-lg border border-(--color-border-strong) bg-(--color-surface) p-1.5 shadow-xl shadow-black/35" style={{ left: `${Math.max(8, Math.min(rect().width - 320, palette().clientX - rect().left))}px`, top: `${Math.max(8, Math.min(rect().height - 80, palette().clientY - rect().top))}px` }} role="toolbar" aria-label="Create at pointer">
-            <For each={instruments()}>{(instrument) => <button class="flex h-9 min-w-0 items-center gap-2 rounded px-2 text-left text-[10px] text-(--color-text-dim) hover:bg-(--color-hover) hover:text-(--color-text) focus-visible:outline-2 focus-visible:outline-(--color-accent-bright)" aria-label={`Create phrase with ${instrument.name} here`} title={instrument.name} onClick={() => { const position = palette().position; setCreationPalette(null); props.onCreatePhrase(instrument.id, position); }}><span class={instrument.kind === "drums" ? "text-(--color-drums)" : "text-(--color-sound)"}><UiIcon name={instrument.kind === "drums" ? "pulse" : "wave"} size={14} /></span><span class="truncate">{instrument.name}</span></button>}</For>
+            <For each={library()}>{(instrument) => <button class="flex h-9 min-w-0 items-center gap-2 rounded px-2 text-left text-[10px] text-(--color-text-dim) hover:bg-(--color-hover) hover:text-(--color-text) focus-visible:outline-2 focus-visible:outline-(--color-accent-bright)" aria-label={`Create phrase with ${instrument.name} here`} title={instrument.name} onClick={() => { const position = palette().position; setCreationPalette(null); props.onCreatePhrase(instrument.id, position); }}><span class={instrument.kind === "drums" ? "text-(--color-drums)" : "text-(--color-sound)"}><UiIcon name={instrument.kind === "drums" ? "pulse" : "wave"} size={14} /></span><span class="truncate">{instrument.name}</span></button>}</For>
             <Show when={props.onCreateSong}><button class="flex h-9 min-w-0 items-center gap-2 rounded px-2 text-left text-[10px] text-(--color-song) hover:bg-(--color-hover) focus-visible:outline-2 focus-visible:outline-(--color-accent-bright)" aria-label="Create song here" title="New song" onClick={() => { const position = palette().position; setCreationPalette(null); props.onCreateSong?.(position); }}><UiIcon name="plus" size={14} /><span>New song</span></button></Show>
           </div>;
         }}</Show>

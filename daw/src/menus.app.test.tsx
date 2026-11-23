@@ -69,10 +69,10 @@ it("leaves a text field on Escape and keeps the Mixer open, then closes only the
   expect(screen.queryByRole("button", { name: "Back to canvas" })).not.toBeNull();
 }, 30000);
 
-it("puts a new phrase for a sound on the track that already plays it", async () => {
+it("gives a phrase made from a library sound its own track and its own copy of the sound", async () => {
   const project = migrateSessionToProject({
     bpm: 120, time_signature: [4, 4],
-    instruments: [{ id: 1, name: "Arp", expression: "saw(@pitch)" }],
+    instruments: [{ id: 1, name: "Arp", expression: "saw(@pitch)" }, { id: 2, name: "Arp", expression: "saw(@pitch)", library: true }],
     patterns: [{ id: 10, name: "Phrase 1", instrument_id: 1, length_beats: 16, notes: [] }],
     tracks: [{ id: 6, name: "Arp", instrument: "saw(@pitch)", effects: [{ kind: "delay", params: [0.25, 0.4, 0.3] }],
       clips: [{ id: 60, pattern_id: 10, start_bars: 0, length_bars: 4, notes: [] }] }],
@@ -83,9 +83,10 @@ it("puts a new phrase for a sound on the track that already plays it", async () 
   await waitFor(() => expect(tauri.calls("open_project")).toHaveLength(1));
   await fireEvent.click(await screen.findByRole("button", { name: "Create phrase with Arp" }));
   await fireEvent.click(await screen.findByRole("button", { name: "Show arrangement" }));
-  await waitFor(() => expect(document.querySelectorAll("[data-track-row]")).toHaveLength(1));
-  const clips = [...document.querySelectorAll('[data-track-row="6"] [data-clip-id]')];
-  expect(clips).toHaveLength(2);
+  await waitFor(() => expect(document.querySelectorAll("[data-track-row]")).toHaveLength(2));
+  expect([...document.querySelectorAll('[data-track-row="6"] [data-clip-id]')]).toHaveLength(1);
+  // The library sound stays on the shelf, unplayed.
+  expect(screen.getByRole("button", { name: "Create phrase with Arp" })).toBeTruthy();
 }, 30000);
 
 it("says a phrase's length in words, and takes a typed length", async () => {

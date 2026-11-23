@@ -370,7 +370,7 @@ mod tests {
     /// A project with one song, one phrase on one instrument.
     fn one_song() -> ProjectDocument {
         let mut session = crate::project::blank_session();
-        session.instruments = vec![InstrumentDefinition { id: 1, name: "Keys".into(), expression: "sine(@pitch)".into(), kind: InstrumentKind::Melodic }];
+        session.instruments = vec![InstrumentDefinition { id: 1, name: "Keys".into(), expression: "sine(@pitch)".into(), kind: InstrumentKind::Melodic, library: false }];
         session.patterns = vec![Pattern { id: 1, instrument_id: Some(1), length_beats: 4.0, ..Default::default() }];
         session.tracks = vec![track(1, "Keys", 1.0)];
         ProjectDocument::from(session)
@@ -390,7 +390,7 @@ mod tests {
         let mut document = one_song();
         let before = document.project_song_session(1).unwrap();
         let mut other = crate::project::blank_session();
-        other.instruments = vec![InstrumentDefinition { id: 1, name: "Bass".into(), expression: "saw(@pitch)".into(), kind: InstrumentKind::Melodic }];
+        other.instruments = vec![InstrumentDefinition { id: 1, name: "Bass".into(), expression: "saw(@pitch)".into(), kind: InstrumentKind::Melodic, library: false }];
         other.patterns = vec![Pattern { id: 1, instrument_id: Some(1), length_beats: 8.0, ..Default::default() }];
         other.tracks = vec![track(1, "Bass", 2.0)];
         other.bpm = 90.0;
@@ -505,7 +505,7 @@ mod tests {
         document.patterns = vec![Pattern { id: 80, notes: clip.notes.clone(), length_beats: 4.0,
             instrument_id: Some(90), ..Default::default() }];
         document.instruments = vec![InstrumentDefinition { id: 90, name: "Shared".into(),
-            expression: "sine(@pitch)".into(), kind: InstrumentKind::Melodic }];
+            expression: "sine(@pitch)".into(), kind: InstrumentKind::Melodic, library: false }];
         clip.pattern_id = Some(80);
         let mut second = document.songs[0].clone();
         second.id = 2;

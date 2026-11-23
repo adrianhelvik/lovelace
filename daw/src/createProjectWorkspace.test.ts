@@ -139,7 +139,7 @@ describe("createProjectWorkspace", () => {
     expect(workspace.history.isDirty()).toBe(false);
   });
 
-  it("stores inactive shared-placement cache normalization before marking saved", () => {
+  it("keeps a phrase that was placed in two songs apart, so an edit in one leaves the other, and saves clean", () => {
     const workspace = createProjectWorkspace();
     const project = twoSongs();
     const phrase = project.patterns[0];
@@ -162,8 +162,34 @@ describe("createProjectWorkspace", () => {
     } : session);
 
     const captured = workspace.project()!;
-    expect(captured.songs[1].tracks[0].clips[0].notes).toBe(notes);
+    expect(captured.songs[0].tracks[0].clips[0].notes).toBe(notes);
+    expect(captured.songs[1].tracks[0].clips[0].notes).toEqual(phrase.notes);
+    expect(captured.songs[1].tracks[0].clips[0].pattern_id).not.toBe(captured.songs[0].tracks[0].clips[0].pattern_id);
     workspace.markSaved(captured);
     expect(workspace.history.isDirty()).toBe(false);
+  });
+
+  it("gives a duplicated track its own sound, so changing the copy's sound leaves the original's", () => {
+    const workspace = createProjectWorkspace();
+    workspace.resetProject(twoSongs(), 1);
+    const original = workspace.session()!.tracks[0]!;
+    // What "Duplicate track" does: the copy's clips keep their phrases.
+    workspace.history.setSession((session) => session && {
+      ...session,
+      tracks: [...session.tracks, { ...original, id: 99, name: `${original.name} copy`, clips: original.clips.map((clip) => ({ ...clip, id: clip.id + 100 })) }],
+    });
+    const soundOf = (trackId: number) => {
+      const session = workspace.session()!;
+      const phraseId = session.tracks.find((track) => track.id === trackId)!.clips[0]!.pattern_id;
+      return session.patterns!.find((phrase) => phrase.id === phraseId)!.instrument_id!;
+    };
+    expect(soundOf(99)).not.toBe(soundOf(original.id));
+    const before = workspace.session()!.instruments!.find((sound) => sound.id === soundOf(original.id))!.expression;
+    workspace.history.setSession((session) => session && {
+      ...session,
+      instruments: session.instruments!.map((sound) => sound.id === soundOf(99) ? { ...sound, expression: "pluck(@pitch)" } : sound),
+    });
+    expect(workspace.session()!.instruments!.find((sound) => sound.id === soundOf(original.id))!.expression).toBe(before);
+    expect(workspace.session()!.instruments!.find((sound) => sound.id === soundOf(99))!.expression).toBe("pluck(@pitch)");
   });
 });

@@ -31,7 +31,8 @@ function dragEvent(type: string, transfer: Transfer, x: number, y: number) {
   return event;
 }
 function fixture() {
-  const instruments = [{ id: 2, name: "Soft Pulse", expression: "sine(0.4)", kind: "melodic" as const }];
+  // The fixture's sound sits on the shelf as a library sound.
+  const instruments = [{ id: 2, name: "Soft Pulse", expression: "sine(0.4)", kind: "melodic" as const, library: true }];
   const patterns = [{ id: 7, name: "Night Figure", notes: [{ pitch: 60, start_beats: 0, length_beats: 1, velocity: .8 }], length_beats: 4, instrument_id: 2, canvas_position: { x: 20, y: 30 } }];
   const song = { id: 1, name: "First Light", canvas_position: { x: 300, y: 40 }, bpm: 120, time_signature: [4, 4] as [number, number], tracks: [{ id: 11, name: "Lead", instrument: "sine()", clips: [{ id: 31, start_bars: 1, length_bars: 2, notes: [], pattern_id: 7 }] }] };
   const session: Session = { bpm: 120, time_signature: [4, 4], instruments, patterns, tracks: song.tracks };
@@ -581,18 +582,19 @@ describe("PhraseCanvas menus and deleting", () => {
     expect(calls.deleteSong).not.toHaveBeenCalled();
   });
 
-  it("deletes an instrument only when no phrase uses it, and says why otherwise", () => {
+  it("lists only library sounds on the shelf, each one deletable", () => {
     const { session, project } = fixture();
-    session.instruments = [...session.instruments!, { id: 3, name: "Spare", expression: "square(@pitch)", kind: "melodic" }];
+    session.instruments = [...session.instruments!,
+      { id: 3, name: "Spare", expression: "square(@pitch)", kind: "melodic", library: true },
+      { id: 4, name: "A track's sound", expression: "saw(@pitch)", kind: "melodic" }];
     const { getByLabelText, calls } = setup({ session, project });
     const rows = getByLabelText("Project instruments").querySelectorAll<HTMLElement>("[data-instrument-id]");
+    expect([...rows].map((row) => row.getAttribute("data-instrument-id"))).toEqual(["2", "3"]);
     fireEvent.contextMenu(rows[0]!);
     expect(menuLabels()).toEqual(["Edit sound", "Rename", "Duplicate", "Delete"]);
-    expect(menuEntry("Delete")).toMatchObject({ disabled: true, hint: "Used by 1 phrase" });
     menuEntry("Duplicate").onSelect();
     expect(calls.duplicateInstrument).toHaveBeenCalledWith(2);
     fireEvent.contextMenu(rows[1]!);
-    expect(menuEntry("Delete").disabled).toBeFalsy();
     menuEntry("Delete").onSelect();
     expect(calls.deleteInstrument).toHaveBeenCalledWith(3);
   });

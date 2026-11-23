@@ -409,13 +409,17 @@ pub struct TempoChange {
     pub time_signature: Option<(u8, u8)>,
 }
 
-/// A reusable sound. Placements share its definition, never a playhead.
+/// A sound. The phrases of one track play it, or one phrase on the canvas.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct InstrumentDefinition {
     pub id: u32,
     pub name: String,
     pub expression: String,
     pub kind: InstrumentKind,
+    /// A sound kept on the canvas to start new sounds from. It plays nothing
+    /// itself: a phrase that uses it gets a copy.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub library: bool,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
@@ -6354,12 +6358,14 @@ mod tests {
                 name: "Sine".into(),
                 expression: "sine(@pitch)".into(),
                 kind: InstrumentKind::Melodic,
+                library: false,
             },
             InstrumentDefinition {
                 id: 11,
                 name: "Saw".into(),
                 expression: "saw(@pitch)".into(),
                 kind: InstrumentKind::Melodic,
+                library: false,
             },
         ];
         session

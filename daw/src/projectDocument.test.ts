@@ -163,7 +163,8 @@ describe("ProjectDocument", () => {
     expect(secondPhrase).toBeDefined();
     expect(firstPhrase).not.toBe(secondPhrase);
     expect(normalized.patterns.map(({ id }) => id)).toEqual([firstPhrase, secondPhrase]);
-    expect(normalized.instruments).toHaveLength(1);
+    // Each song's track plays a sound of its own, though they read the same.
+    expect(normalized.instruments).toHaveLength(2);
     expect(normalized.songs[1].tracks[0].sends).toEqual([{ bus: "bus_2" }]);
     expect(normalized.songs[1].buses).toEqual([{ id: 4, name: "bus_2", inputs: [7] }]);
     expect(normalizeProjectDocument(normalized)).toBe(normalized);
@@ -201,11 +202,13 @@ describe("deleting and duplicating canvas items", () => {
         { id: 1, name: "Hook", notes: [note], length_beats: 4, instrument_id: 10, canvas_position: { x: 0, y: 0 } },
         { id: 2, name: "Bass", notes: [note], length_beats: 4, instrument_id: 10, canvas_position: { x: 0, y: 0 } },
         { id: 3, name: "Only in B", notes: [note], length_beats: 4, instrument_id: 11, canvas_position: { x: 0, y: 0 } },
+        { id: 4, name: "Hook", notes: [note], length_beats: 4, instrument_id: 13, canvas_position: { x: 0, y: 0 } },
       ],
       instruments: [
         { id: 10, name: "Keys", expression: "sine(@pitch)", kind: "melodic" },
         { id: 11, name: "Pad", expression: "saw(@pitch)", kind: "melodic" },
-        { id: 12, name: "Unused", expression: "square(@pitch)", kind: "melodic" },
+        { id: 12, name: "Unused", expression: "square(@pitch)", kind: "melodic", library: true },
+        { id: 13, name: "Keys", expression: "sine(@pitch)", kind: "melodic" },
       ],
       imports: [], graph_synths: [], next_song_id: 3,
       songs: [{
@@ -218,42 +221,41 @@ describe("deleting and duplicating canvas items", () => {
       }, {
         id: 2, name: "Song B", canvas_position: { x: 900, y: 300 }, bpm: 120, time_signature: [4, 4],
         tracks: [{ id: 1, name: "Pad", instrument: "saw(@pitch)", clips: [
-          { id: 1, pattern_id: 1, loop_unit_beats: 4, start_bars: 0, length_bars: 1, notes: [note], name: "Hook" },
           { id: 2, pattern_id: 3, loop_unit_beats: 4, start_bars: 1, length_bars: 1, notes: [note], name: "Only in B" },
           { id: 3, pattern_id: 3, loop_unit_beats: 4, start_bars: 2, length_bars: 1, notes: [note], name: "Only in B" },
         ] }],
       }],
       loose_placements: [
-        { id: 1, canvas_position: { x: 0, y: 0 }, beats_per_bar: 4, clip: { id: 1, pattern_id: 1, loop_unit_beats: 4, start_bars: 0, length_bars: 1, notes: [note], name: "Hook" } },
-        { id: 2, canvas_position: { x: 240, y: 0 }, beats_per_bar: 4, clip: { id: 2, pattern_id: 1, loop_unit_beats: 4, start_bars: 0, length_bars: 1, notes: [note], name: "Hook" } },
+        { id: 1, canvas_position: { x: 0, y: 0 }, beats_per_bar: 4, clip: { id: 1, pattern_id: 4, loop_unit_beats: 4, start_bars: 0, length_bars: 1, notes: [note], name: "Hook" } },
+        { id: 2, canvas_position: { x: 240, y: 0 }, beats_per_bar: 4, clip: { id: 2, pattern_id: 4, loop_unit_beats: 4, start_bars: 0, length_bars: 1, notes: [note], name: "Hook" } },
       ],
     });
   }
 
-  it("counts where a phrase is used, per song and on other cards", () => {
-    expect(phraseUses(canvasProject(), 1)).toEqual({ cards: 2, clips: 3, songs: [{ id: 1, name: "Song A", clips: 2 }, { id: 2, name: "Song B", clips: 1 }] });
-    expect(phraseUses(canvasProject(), 3)).toEqual({ cards: 0, clips: 2, songs: [{ id: 2, name: "Song B", clips: 2 }] });
+  it("counts where a phrase is used, in its song or on its cards", () => {
+    expect(phraseUses(canvasProject(), 1)).toEqual({ cards: 0, clips: 2, songs: [{ id: 1, name: "Song A", clips: 2 }] });
+    expect(phraseUses(canvasProject(), 4)).toEqual({ cards: 2, clips: 0, songs: [] });
   });
 
-  it("deletes a phrase with every card and clip that plays it", () => {
-    const project = deletePhrase(canvasProject(), 1);
-    expect(project.patterns.map(({ id }) => id)).toEqual([2, 3]);
-    expect(project.loose_placements).toEqual([]);
-    expect(project.songs[0].tracks[0].clips.map(({ id }) => id)).toEqual([3]);
-    expect(project.songs[1].tracks[0].clips.map(({ id }) => id)).toEqual([2, 3]);
-    expect(validateProjectDocument(project)).toEqual([]);
+  it("deletes a phrase with every clip and card that plays it", () => {
+    const withoutHook = deletePhrase(canvasProject(), 1);
+    expect(withoutHook.patterns.map(({ id }) => id)).toEqual([2, 3, 4]);
+    expect(withoutHook.songs[0].tracks[0].clips.map(({ id }) => id)).toEqual([3]);
+    expect(withoutHook.songs[1].tracks[0].clips.map(({ id }) => id)).toEqual([2, 3]);
+    expect(validateProjectDocument(withoutHook)).toEqual([]);
+    expect(deletePhrase(canvasProject(), 4).loose_placements).toEqual([]);
   });
 
-  it("removes one card and keeps its phrase for the other uses", () => {
+  it("removes one card and keeps its phrase for the other card", () => {
     const project = removeLooseCard(canvasProject(), 2);
     expect(project.loose_placements?.map(({ id }) => id)).toEqual([1]);
-    expect(project.patterns.map(({ id }) => id)).toEqual([1, 2, 3]);
+    expect(project.patterns.map(({ id }) => id)).toEqual([1, 2, 3, 4]);
   });
 
-  it("deletes a song, with phrases nothing else uses, and keeps shared phrases", () => {
+  it("deletes a song with its phrases, and keeps the phrases of other songs and the canvas", () => {
     const project = deleteSong(canvasProject(), 2);
     expect(project.songs.map(({ id }) => id)).toEqual([1]);
-    expect(project.patterns.map(({ id }) => id)).toEqual([1, 2]);
+    expect(project.patterns.map(({ id }) => id)).toEqual([1, 2, 4]);
     expect(validateProjectDocument(project)).toEqual([]);
   });
 
@@ -270,9 +272,13 @@ describe("deleting and duplicating canvas items", () => {
     expect(copy.name).toBe("Song B copy");
     expect(copy.canvas_position.y).toBeGreaterThan(before.songs[1].canvas_position.y);
     const copied = copy.tracks[0].clips.map(({ pattern_id }) => pattern_id);
-    expect(copied[1]).toBe(copied[2]);
-    expect(copied.some((id) => id === 1 || id === 3)).toBe(false);
-    expect(project.patterns.find(({ id }) => id === copied[1])?.name).toBe("Only in B copy");
+    expect(copied[0]).toBe(copied[1]);
+    expect(copied.some((id) => id === 3)).toBe(false);
+    expect(project.patterns.find(({ id }) => id === copied[0])?.name).toBe("Only in B copy");
+    // After the edit, the copy plays a sound of its own.
+    const owned = normalizeProjectDocument(project, before);
+    const soundOf = (id: number | undefined) => owned.patterns.find((phrase) => phrase.id === id)?.instrument_id;
+    expect(soundOf(copied[0])).not.toBe(soundOf(3));
     expect(project.songs[1]).toEqual(before.songs[1]);
     expect(validateProjectDocument(project)).toEqual([]);
   });
@@ -282,12 +288,12 @@ describe("deleting and duplicating canvas items", () => {
     expect(instrumentUses(project, 10)).toBe(2);
     expect(instrumentUses(project, 12)).toBe(0);
     expect(deleteInstrument(project, 10)).toBe(project);
-    expect(deleteInstrument(project, 12).instruments.map(({ id }) => id)).toEqual([10, 11]);
+    expect(deleteInstrument(project, 12).instruments.map(({ id }) => id)).toEqual([10, 11, 13]);
   });
 
   it("duplicates an instrument as a new sound with the same expression", () => {
     const { project, instrumentId } = duplicateInstrument(canvasProject(), 11);
-    expect(instrumentId).toBe(13);
-    expect(project.instruments[project.instruments.length - 1]).toEqual({ id: 13, name: "Pad copy", expression: "saw(@pitch)", kind: "melodic" });
+    expect(instrumentId).toBe(14);
+    expect(project.instruments[project.instruments.length - 1]).toEqual({ id: 14, name: "Pad copy", expression: "saw(@pitch)", kind: "melodic" });
   });
 });

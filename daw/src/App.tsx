@@ -9708,7 +9708,7 @@ export default function App() {
                   onClose={() => setAddingTrackSound(false)} />
               </Show>
               <Show when={addingSharedSound()}>
-                <SoundPicker title="Add a sound" chooseLabel="Add sound" {...pickerPlayback}
+                <SoundPicker title="Add a sound to the shelf" chooseLabel="Add to shelf" {...pickerPlayback}
                   favourites={favorites()} onToggleFavourite={(name) => setFavorites((cur) => toggleFavorite(cur, name))}
                   onDropAt={(sound, x, y) => dropInstrumentAt(sound.expression, x, y, sound.name)}
                   onChoose={(sound) => { setAddingSharedSound(false); addSharedInstrument(sound.expression, sound.name); }}

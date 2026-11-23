@@ -202,15 +202,18 @@ export function movePhrase(
   return changed ? { ...session, patterns } : session;
 }
 
+/** A new sound, or with `reuseIdenticalExpression` an existing one with the
+ *  same text. Two places never share a sound for long either way: see
+ *  `ownership.ts`. A library sound is never reused. */
 export function createOrReuseInstrument(
   session: Session,
   input: Omit<InstrumentDefinition, "id">,
   options: { reuseIdenticalExpression?: boolean } = {},
 ): { session: Session; instrumentId: number; reused: boolean } {
   const instruments = session.instruments ?? [];
-  const found = options.reuseIdenticalExpression === false
-    ? undefined
-    : instruments.find((instrument) => instrument.expression === input.expression);
+  const found = options.reuseIdenticalExpression === true
+    ? instruments.find((instrument) => !instrument.library && instrument.expression === input.expression)
+    : undefined;
   if (found) return { session, instrumentId: found.id, reused: true };
   const instrument = { ...input, id: nextId(instruments.map(({ id }) => id)) };
   return {
@@ -461,12 +464,14 @@ export function placementsForPhrase(session: Session, phraseId: number): Placeme
 /** The workspace with one more sound, as the sidebar's add button makes it.
  *  It is always a new sound, also when the song has one with the same text.
  *  A name the song already uses gets a number: "Saw Bass 2". */
+/** The session with a new library sound on the canvas shelf: a sound to
+ *  start new sounds from, named so no other library sound has its name. */
 export function addSoundToWorkspace(session: Session, expression: string, name?: string): Session {
   const input = instrumentInput(expression, name);
-  const taken = new Set((session.instruments ?? []).map((sound) => sound.name.trim().toLowerCase()));
+  const taken = new Set((session.instruments ?? []).filter((sound) => sound.library).map((sound) => sound.name.trim().toLowerCase()));
   let unique = input.name;
   for (let n = 2; taken.has(unique.trim().toLowerCase()); n++) unique = `${input.name} ${n}`;
-  return createOrReuseInstrument(session, { ...input, name: unique }, { reuseIdenticalExpression: false }).session;
+  return createOrReuseInstrument(session, { ...input, name: unique, library: true }, { reuseIdenticalExpression: false }).session;
 }
 
 /** The session with clip `clipId` playing a new variation of its phrase:

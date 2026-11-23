@@ -19,9 +19,11 @@ export function createProjectWorkspace() {
   });
   function editProject(edit: (current: ProjectDocument) => ProjectDocument, discrete = true) {
     if (discrete) documents.beginTransaction();
-    documents.setSession((current) => current
-      ? normalizeProjectDocument(edit(normalizeProjectDocument(current)))
-      : current);
+    documents.setSession((current) => {
+      if (!current) return current;
+      const before = normalizeProjectDocument(current);
+      return normalizeProjectDocument(edit(before), before);
+    });
   }
   function resetProject(next: ProjectDocument, songId?: number) {
     const normalized = normalizeProjectDocument(next);
@@ -47,7 +49,7 @@ export function createProjectWorkspace() {
         const before = projectSongSession(normalized, id)!;
         const after = typeof next === "function" ? next(before) : next;
         if (after === before) return current;
-        return after ? normalizeProjectDocument(commitSongSession(normalized, id, after)) : null;
+        return after ? normalizeProjectDocument(commitSongSession(normalized, id, after), normalized) : null;
       });
     },
     setView(next) {
@@ -58,7 +60,7 @@ export function createProjectWorkspace() {
         const before = projectSongSession(normalized, id);
         if (!before) return current;
         const after = next(before);
-        return after === before ? current : normalizeProjectDocument(commitSongSession(normalized, id, after));
+        return after === before ? current : normalizeProjectDocument(commitSongSession(normalized, id, after), normalized);
       });
     },
     resetSession(next) {

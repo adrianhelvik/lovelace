@@ -21,7 +21,9 @@ async function startOnCanvas() {
   const notes = [{ pitch: 60, start_beats: 0, length_beats: 1, velocity: 100 }];
   const project = migrateSessionToProject({
     bpm: 120, time_signature: [4, 4],
-    instruments: [{ id: 1, name: "Bass", expression: "saw(@pitch)", kind: "melodic" }, { id: 2, name: "Hat", expression: "noise() -> hpf(8000, 0.4)", kind: "melodic" }],
+    // A library copy of the bass sound sits on the shelf, where the panel is opened from.
+    instruments: [{ id: 1, name: "Bass", expression: "saw(@pitch)", kind: "melodic" }, { id: 2, name: "Hat", expression: "noise() -> hpf(8000, 0.4)", kind: "melodic" },
+      { id: 3, name: "Bass", expression: "saw(@pitch)", kind: "melodic", library: true }],
     patterns: [{ id: 1, name: "Bass line", notes, length_beats: 4, instrument_id: 1 }, { id: 2, name: "Hats", notes, length_beats: 4, instrument_id: 2 }],
     tracks: [{ id: 1, name: "Bass 1", instrument: "saw(@pitch)", clips: [{ id: 1, start_bars: 0, length_bars: 1, notes, pattern_id: 1 }] },
       { id: 2, name: "Hat 1", instrument: "noise()", clips: [{ id: 2, start_bars: 0, length_bars: 1, notes, pattern_id: 2 }] }],
