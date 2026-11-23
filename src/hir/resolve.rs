@@ -219,7 +219,7 @@ impl ResolveCtx {
             "transpose", "humanize", "swing", "quantize", "volume", "pan",
             "fade_in", "fade_out", "reverse",
             // Mixing
-            "mix", "send", "create_bus",
+            "mix", "send", "create_bus", "off",
             // Silence
             "silence",
             // Pitch

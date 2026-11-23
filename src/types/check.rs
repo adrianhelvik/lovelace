@@ -117,6 +117,7 @@ impl CheckCtx {
                 Ok(())
             }
             Item::Type(_) => Ok(()),
+            Item::Group(_) | Item::Marker(_) | Item::SectionRange(_) => Ok(()),
             Item::Duck(decl) => {
                 self.check_expr(&decl.trigger.node)?;
                 self.check_expr(&decl.target.node)?;

@@ -351,6 +351,15 @@ pub enum OpCode {
     CastToInt = 172,
     CastToString = 173,
     CastToBool = 174,
+
+    // Track settings and groups
+    /// Pop a track, push it with its settings. Operands: 1-byte flags
+    /// (`TrackSettings::flags`), then the 2-byte string constant of its
+    /// group, or `u16::MAX` for none.
+    SetTrackSettings = 175,
+    /// Pop a group's level and record the group. Operands: the 2-byte string
+    /// constant of its name, then 1-byte flags (1 = mute, 2 = solo).
+    DefineGroup = 176,
 }
 
 impl TryFrom<u8> for OpCode {
@@ -440,6 +449,8 @@ impl TryFrom<u8> for OpCode {
             172 => Ok(OpCode::CastToInt),
             173 => Ok(OpCode::CastToString),
             174 => Ok(OpCode::CastToBool),
+            175 => Ok(OpCode::SetTrackSettings),
+            176 => Ok(OpCode::DefineGroup),
             _ => Err(byte),
         }
     }
@@ -495,6 +506,10 @@ pub struct VM {
     /// send adds a copy of the track to the bus, and the track keeps its own
     /// path to the master or to the bus it is an input of.
     bus_track_sends: HashMap<String, Vec<(String, f32)>>,
+    /// The `group` declarations, by identifier.
+    groups: HashMap<String, super::value::GroupSettings>,
+    /// Whether a track or a group of the song being played is soloed.
+    song_has_solo: bool,
     /// VM-level RNG state used by random helpers.
     random_state: u64,
     /// Base path for resolving relative file references (e.g. in `file()`).
@@ -553,6 +568,8 @@ impl VM {
             bus_track_routes: HashMap::new(),
             pad_taps: Vec::new(),
             bus_track_sends: HashMap::new(),
+            groups: HashMap::new(),
+            song_has_solo: false,
             random_state: Self::DEFAULT_RANDOM_SEED,
             base_path: None,
             return_depth: None,
@@ -4990,6 +5007,20 @@ impl VM {
             Ok(Value::Object(gc))
         });
 
+        // off(effect): the effect is switched off. It keeps its settings in
+        // the text and passes the sound through unchanged.
+        self.define_native("off", 1, |vm, args| {
+            if !matches!(args[0], Value::Signal(_)) {
+                return Err(RuntimeError::new(format!(
+                    "off() takes an effect such as `off(lpf(800hz))`, got {}",
+                    args[0].type_name()
+                )));
+            }
+            let audio = vm.audio.as_mut().ok_or_else(|| RuntimeError::new("no audio engine"))?;
+            let node_id = audio.graph.add_node(Box::new(crate::audio::graph::PassThrough));
+            Ok(Value::Signal(SignalId(node_id.0)))
+        });
+
         // fader(level) — a gain stage. `level` is linear (1.0 is unity), a
         // decibel literal (`fader(-3db)`), or a curve (`fader(line { … })`).
         // On a track (`t |> fader(0.7)`) it is the level after the track's
@@ -5395,6 +5426,13 @@ impl VM {
         // old approach but it converts beats→samples using the *current* tempo,
         // which is wrong when two adjacent sections run at different tempos.
         let mut current_sample: u64 = 0;
+        self.song_has_solo = self.groups.values().any(|group| group.solo)
+            || song.sections.iter().any(|section| match section {
+                Value::Section(section) => {
+                    section.tracks.iter().any(|track| matches!(track, Value::Track(t) if t.settings.solo))
+                }
+                _ => false,
+            });
 
         // Section tempo map for one-shot scheduling (DAW sprint 568): as we walk
         // the sections we record each one's start beat, start sample, and the
@@ -5474,7 +5512,7 @@ impl VM {
             .tracks
             .iter()
             .filter_map(|track_val| match track_val {
-                Value::Track(t) => Some(t.clone()),
+                Value::Track(t) if self.track_plays(&t.settings) => Some(t.clone()),
                 _ => None,
             })
             .collect();
@@ -5528,10 +5566,26 @@ impl VM {
         Ok(())
     }
 
+    /// Whether a track with `settings` plays: it is not muted, and its group
+    /// is not muted. While anything is soloed, only a soloed track, a track
+    /// of a soloed group and a solo safe track play. A solo overrides the
+    /// mute of the track's group.
+    fn track_plays(&self, settings: &super::value::TrackSettings) -> bool {
+        if settings.mute {
+            return false;
+        }
+        let group = settings.group.as_ref().and_then(|name| self.groups.get(name));
+        let group_muted = group.is_some_and(|group| group.mute);
+        if settings.solo_safe || !self.song_has_solo {
+            return !group_muted;
+        }
+        settings.solo || group.is_some_and(|group| group.solo)
+    }
+
     fn play_track(&mut self, track: &TrackValue, sample_offset: u64) -> Result<u64, RuntimeError> {
         // Register track with cloned effect processors
         let mut track_effect_processors: Vec<Box<dyn crate::audio::Processor>> = Vec::new();
-        if let Some(effects) = &track.effects {
+        if let Some(effects) = track.effects.as_ref().filter(|_| !track.settings.bypass) {
             if let Value::Signal(signal_id) = effects {
                 let tail = crate::audio::NodeId(signal_id.0);
                 let chain = self.arrow_stages(tail.0);
@@ -5548,14 +5602,21 @@ impl VM {
             self.audio.as_mut().unwrap().name_track(track_id, name);
         }
         let gain = self.master_gain_for_track(track.name.as_deref());
+        // A group's level scales the track's fader.
+        let group_volume = track.settings.group.as_ref().and_then(|name| self.groups.get(name)).map(|group| group.volume);
         match &track.fader {
             Some(fader) if fader.has_curve() => {
+                let gain = group_volume.map_or(gain, |level| gain * level as f32);
                 self.audio.as_mut().unwrap().set_track_fader(track_id, gain, fader.clone());
             }
             Some(fader) => {
-                self.audio.as_mut().unwrap().set_track_volume(track_id, gain * fader.level_at(0.0));
+                let level = group_volume.map_or(fader.level_at(0.0), |level| (fader.level_at(0.0) as f64 * level) as f32);
+                self.audio.as_mut().unwrap().set_track_volume(track_id, gain * level);
             }
-            None => self.audio.as_mut().unwrap().set_track_volume(track_id, gain),
+            None => {
+                let level = group_volume.map_or(1.0, |level| level as f32);
+                self.audio.as_mut().unwrap().set_track_volume(track_id, gain * level);
+            }
         }
         let pan = track.pan.unwrap_or(0.0) as f32;
         self.audio.as_mut().unwrap().set_track_pan(track_id, pan);
@@ -7313,6 +7374,7 @@ impl VM {
                         fader: None,
                         waveform,
                         duration: None,
+                        settings: Default::default(),
                     };
                     let gc = self.heap.alloc(track);
                     self.stack.push(Value::Track(gc));
@@ -7338,9 +7400,40 @@ impl VM {
                         fader: None,
                         waveform,
                         duration: None,
+                        settings: Default::default(),
                     };
                     let gc = self.heap.alloc(track);
                     self.stack.push(Value::Track(gc));
+                }
+
+                OpCode::SetTrackSettings => {
+                    let flags = chunk.code[frame.ip];
+                    let group_idx = chunk.read_u16(frame.ip + 1);
+                    frame.ip += 3;
+                    let group = match chunk.constants.get(group_idx as usize) {
+                        Some(Value::String(s)) if group_idx != u16::MAX => Some(s.to_string()),
+                        _ => None,
+                    };
+                    let value = self.stack.pop();
+                    let Value::Track(track) = &value else {
+                        return Err(RuntimeError::new("track settings need a track"));
+                    };
+                    let mut track = (**track).clone();
+                    track.settings = super::value::TrackSettings::from_flags(flags, group);
+                    let gc = self.heap.alloc(track);
+                    self.stack.push(Value::Track(gc));
+                }
+
+                OpCode::DefineGroup => {
+                    let name_idx = chunk.read_u16(frame.ip);
+                    let flags = chunk.code[frame.ip + 2];
+                    frame.ip += 3;
+                    let name = match &chunk.constants[name_idx as usize] {
+                        Value::String(s) => s.to_string(),
+                        _ => return Err(RuntimeError::new("invalid group name")),
+                    };
+                    let volume = self.stack.pop().as_float().unwrap_or(1.0);
+                    self.groups.insert(name, super::value::GroupSettings { volume, mute: flags & 1 != 0, solo: flags & 2 != 0 });
                 }
 
                 OpCode::MakeSection => {
