@@ -447,6 +447,21 @@ describe("PianoRoll pointer gestures", () => {
     expect(screen.queryByRole("button", { name: "Use sine waveform" })).toBeNull();
   });
 
+  it("shows no note effects on a drum kit", () => {
+    renderRoll({ id: 1, start_bars: 0, length_bars: 1, notes: [{ pitch: 36, start_beats: 0, length_beats: 0.25, velocity: 0.8 }] },
+      { instrument: 'kit {\n  C2: pad("Kick", kick(0.72)),\n}', soundName: "Drums" });
+    expect(screen.queryByRole("navigation", { name: "Note effects" })).toBeNull();
+  });
+
+  it("keeps the note effects below the grid, where they cover no note", () => {
+    const { container } = renderRoll({ id: 1, start_bars: 0, length_bars: 1, notes: [{ pitch: 60, start_beats: 0, length_beats: 1, velocity: 0.8 }] });
+    const effects = screen.getByRole("navigation", { name: "Note effects" });
+    expect(effects.className).not.toMatch(/\babsolute\b/);
+    const grid = container.querySelector('[aria-label="Piano roll"] .overflow-auto')!;
+    expect(grid.compareDocumentPosition(effects) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(grid.contains(effects)).toBe(false);
+  });
+
   it("opens track motion from the header, apart from the note effects", async () => {
     const onOpenMotion = vi.fn();
     renderRoll({ id: 1, start_bars: 0, length_bars: 1, notes: [

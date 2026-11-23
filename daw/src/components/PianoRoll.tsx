@@ -3583,18 +3583,6 @@ export default function PianoRoll(props: Props): JSX.Element {
       </header>
 
       <Show when={motionBrush()}>{(brush) => <div class="fixed z-[100] pointer-events-none grid h-8 w-8 place-items-center rounded-full border border-(--color-accent-bright) bg-(--color-surface) text-(--color-accent-bright) shadow-lg" style={{ left: `${brush().x + 12}px`, top: `${brush().y - 16}px` }}><UiIcon name={brush().kind === "vibrato" ? "wave" : brush().kind === "tremolo" ? "pulse" : "rise"} size={18} /></div>}</Show>
-      <NoteGestureDock
-        targetCount={gestureTargets().size}
-        targetLabel={gestureTargetLabel()}
-        isApplied={(gesture) => allHaveNoteGesture(props.clip.notes, gestureTargets(), gesture)}
-        onApply={toggleGestureOnTargets}
-        onOpenControls={() => {
-          const scope = defaultNoteEditScope(selection());
-          focusNote([...selection()][0] ?? 0, undefined, scope);
-        }}
-        onGestureHoverAt={hoverGestureAt}
-        onGestureDropAt={dropGestureAt}
-      />
 
       <Show when={!stepRowDrum()} fallback={
         <DrumStepRow
@@ -4052,6 +4040,23 @@ export default function PianoRoll(props: Props): JSX.Element {
             </Show>
           );
         }}
+      </Show>
+
+      {/* Note effects sit in their own row below the grid, so they cover no
+          note. A drum has no pitch or tone to bend, so a drum kit has none. */}
+      <Show when={range().kind === "notes"}>
+        <NoteGestureDock
+          targetCount={gestureTargets().size}
+          targetLabel={gestureTargetLabel()}
+          isApplied={(gesture) => allHaveNoteGesture(props.clip.notes, gestureTargets(), gesture)}
+          onApply={toggleGestureOnTargets}
+          onOpenControls={() => {
+            const scope = defaultNoteEditScope(selection());
+            focusNote([...selection()][0] ?? 0, undefined, scope);
+          }}
+          onGestureHoverAt={hoverGestureAt}
+          onGestureDropAt={dropGestureAt}
+        />
       </Show>
 
       <Show when={showVelocityLane() && soleSelectedIdx() !== null && props.clip.notes[soleSelectedIdx()!]}>
