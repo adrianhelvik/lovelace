@@ -243,6 +243,8 @@ interface Props {
    *  Wired to ⌘/Ctrl-wheel and trackpad pinch inside the grid; the roll keeps
    *  the beat under the cursor fixed while the scale changes. */
   onZoomBy?: (factor: number) => void;
+  /** True while another view covers the roll. It then takes no keys. */
+  inactive?: boolean;
   /** Set the zoom, in pixels per beat, to fit the phrase to the roll. */
   onSetZoom?: (pixelsPerBeat: number) => void;
   /** Register (or clear, with `null`) this roll's live-MIDI handler with the App
@@ -2664,7 +2666,7 @@ export default function PianoRoll(props: Props): JSX.Element {
   }
 
   function onKeyDown(e: KeyboardEvent) {
-    if (e.defaultPrevented) return;
+    if (e.defaultPrevented || props.inactive) return;
     // Don't hijack typing in the clip-name field (or any other input).
     const target = e.target as HTMLElement | null;
     if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) {

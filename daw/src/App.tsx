@@ -8746,6 +8746,9 @@ export default function App() {
                     tabIndex={-1}
                     aria-label={info().target.kind === "phrase" ? "Phrase detail" : "Clip editor"}
                     class={info().target.kind === "phrase" ? "absolute inset-0 z-30 overflow-hidden bg-(--color-bg) outline-none" : "relative shrink-0 min-h-[220px] max-h-[70dvh]"}
+                    // The mixer needs the whole height for its faders. The
+                    // editor gives way while it is open and keeps its state.
+                    classList={{ hidden: showMixer() }}
                     style={info().target.kind === "phrase" ? { "transform-origin": "top left" } : { height: "clamp(220px, 52dvh, 62%)" }}
                   >
                   <Show when={!info().clip.audio} fallback={
@@ -8766,6 +8769,7 @@ export default function App() {
                     />
                   }>
                   <PianoRoll
+                    inactive={showMixer()}
                     soundName={editingSharedSound()?.name ?? (info().trackIdx >= 0 ? session()?.tracks[info().trackIdx]?.name : undefined)}
                     onOpenSound={() => openEditingSound("sound")}
                     onOpenEffects={() => openEditingSound("effects")}
