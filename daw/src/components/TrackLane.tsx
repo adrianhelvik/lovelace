@@ -47,6 +47,7 @@ interface Props {
   onClipContextMenu: (clipId: number, e: MouseEvent) => void;
   /** Right-click on empty lane space — `barsRaw` is the unsnapped click bar. */
   onLaneContextMenu: (trackId: number, barsRaw: number, e: MouseEvent) => void;
+  /** Double-click on empty lane space. */
   onCreateClipAt: (trackId: number, startBars: number) => void;
   onClipMoveStart: (anchorClipId: number, copy?: boolean) => void;
   onClipMoveMove: (anchorClipId: number, dxBars: number, freeMove: boolean, clientY: number) => void;
@@ -126,6 +127,18 @@ export default function TrackLane(props: Props): JSX.Element {
     props.onLaneContextMenu(props.track.id, bars, e);
   }
 
+  /** A double-click on empty space makes a clip in the grid cell under the
+   *  pointer. A single click makes nothing, so a click never leaves a stray
+   *  clip behind. */
+  function onLaneDoubleClick(e: MouseEvent) {
+    if (e.button !== 0 || props.track.locked || props.track.automation_view) return;
+    if ((e.target as HTMLElement).closest("[data-clip]")) return;
+    const rect = (e.currentTarget as HTMLDivElement).getBoundingClientRect();
+    const bars = Math.max(0, (e.clientX - rect.left) / (props.beatsPerBar * props.pixelsPerBeat));
+    const snap = props.clipSnapBars;
+    props.onCreateClipAt(props.track.id, snap > 0 ? Math.floor(bars / snap + 1e-9) * snap : bars);
+  }
+
   /** One pitch scale for every clip of the track. */
   const pitchRange = createMemo(() => {
     const pitches = props.track.clips.flatMap((clip) => clip.notes.map((note) => note.pitch));
@@ -140,6 +153,7 @@ export default function TrackLane(props: Props): JSX.Element {
       classList={{ "opacity-40": props.dimmed, "ring-1 ring-inset ring-(--color-accent)": dropActive() }}
       style={{ width: `${width()}px`, height: `${props.height}px`, isolation: "isolate", overflow: "hidden" }}
       onContextMenu={onLaneContextMenu}
+      onDblClick={onLaneDoubleClick}
       onDragOver={(event) => { if (acceptsAsset(event)) { event.preventDefault(); event.stopPropagation(); setDropActive(true); } }}
       onDragLeave={(event) => { if (!(event.currentTarget as HTMLElement).contains(event.relatedTarget as Node | null)) setDropActive(false); }}
       onDrop={dropAsset}

@@ -7312,6 +7312,14 @@ export default function App() {
     history.beginTransaction();
     setSession(added.session);
     selectClips([added.clipId]);
+    return added.clipId;
+  }
+
+  /** A clip made by a double-click opens in the editor, as a double-click
+   *  on a clip does, so the next click can write a note. */
+  function handleCreateClipFromLane(trackId: number, startBars: number) {
+    const clipId = handleCreateClipAt(trackId, startBars);
+    if (clipId != null) handleOpenClip(clipId);
   }
 
   /** Import a WAV as a TRUE audio clip on `trackId` at the playhead: a clip
@@ -9134,7 +9142,7 @@ export default function App() {
                 }}
                 onDropEffect={dropEffectOnTrack}
                 onDropEffectChain={dropChainOnTrack}
-                onCreateClipAt={handleCreateClipAt}
+                onCreateClipAt={handleCreateClipFromLane}
                 clipSnapBars={clipSnapBars()}
                 onChangeSnap={setClipSnapBars}
                 clipDragDeltaBars={clipDragDelta()}

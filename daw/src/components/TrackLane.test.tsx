@@ -206,6 +206,37 @@ describe("TrackLane asset drops and empty-space affordance", () => {
   });
 });
 
+describe("TrackLane double-click", () => {
+  const laneRect = { left: 100, top: 0, right: 1124, bottom: 88, width: 1024, height: 88, x: 100, y: 0, toJSON: () => ({}) };
+  const doubleClick = (target: Element, clientX: number) =>
+    target.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, button: 0, clientX }));
+
+  it("creates a clip in the grid cell under the pointer", () => {
+    const { container, calls } = renderLane();
+    const lane = container.querySelector<HTMLElement>("[data-track-lane]")!;
+    vi.spyOn(lane, "getBoundingClientRect").mockReturnValue(laneRect);
+    // 194 px at 128 px per bar is bar 1.52, inside the cell that starts at 1.5.
+    doubleClick(lane, 294);
+    expect(calls.create).toHaveBeenCalledWith(7, 1.5);
+  });
+
+  it("leaves a double-click on a clip to the clip", () => {
+    const { container, calls } = renderLane({ clips: [{ id: 9, start_bars: 0, length_bars: 2, notes: [] }] });
+    doubleClick(container.querySelector("[data-clip-id='9']")!, 140);
+    expect(calls.create).not.toHaveBeenCalled();
+  });
+
+  it("creates nothing on a locked track or over a curve", () => {
+    const locked = renderLane({ locked: true });
+    doubleClick(locked.container.querySelector("[data-track-lane]")!, 140);
+    expect(locked.calls.create).not.toHaveBeenCalled();
+    cleanup();
+    const curve = renderLane({ automation_view: "volume" });
+    doubleClick(curve.container.querySelector("[data-track-lane]")!, 140);
+    expect(curve.calls.create).not.toHaveBeenCalled();
+  });
+});
+
 describe("TrackLane curve", () => {
   it("draws its curve in a layer of its own, so the track header stays on top of it", () => {
     renderLane({ automation_view: "volume", automation: { volume: [{ beat: 0, value: 1 }, { beat: 8, value: 0.5 }] } } as Partial<Track>);
