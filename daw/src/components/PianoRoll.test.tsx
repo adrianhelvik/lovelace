@@ -515,6 +515,36 @@ describe("PianoRoll pointer gestures", () => {
     expect(clip().notes[0]).toMatchObject({ start_beats: 1, length_beats: 1 });
   });
 
+  it("moves a just-placed note to another row when the drag starts up or down, and keeps its length", () => {
+    const { container, clip } = renderRoll({ id: 1, start_bars: 0, length_bars: 2, notes: [] });
+    const grid = container.querySelector<HTMLElement>("[data-grid]")!;
+    grid.dispatchEvent(pointerEvent("pointerdown", { clientX: 110, clientY: 180 }));
+    const placed = clip().notes[0]!;
+    // A note is drawn 4 px shorter than its row.
+    const row = Number(noteAt(container, 0).style.height.replace("px", "")) + 4;
+
+    // Down three rows, drifting a little to the right on the way.
+    window.dispatchEvent(pointerEvent("pointermove", { clientX: 112, clientY: 180 + row }));
+    window.dispatchEvent(pointerEvent("pointermove", { clientX: 160, clientY: 180 + 3 * row }));
+    window.dispatchEvent(pointerEvent("pointerup", { clientX: 160, clientY: 180 + 3 * row }));
+
+    expect(clip().notes).toHaveLength(1);
+    expect(clip().notes[0]).toMatchObject({ pitch: placed.pitch - 3, start_beats: placed.start_beats, length_beats: placed.length_beats });
+    expect(lastSoundedPitches()).toEqual([placed.pitch - 3]);
+  });
+
+  it("keeps lengthening a note whose drag started sideways, even when it then goes up or down", () => {
+    const { container, clip } = renderRoll({ id: 1, start_bars: 0, length_bars: 2, notes: [] });
+    const grid = container.querySelector<HTMLElement>("[data-grid]")!;
+    grid.dispatchEvent(pointerEvent("pointerdown", { clientX: 110, clientY: 180 }));
+    const pitch = clip().notes[0]!.pitch;
+    window.dispatchEvent(pointerEvent("pointermove", { clientX: 160, clientY: 180 }));
+    window.dispatchEvent(pointerEvent("pointermove", { clientX: 190, clientY: 260 }));
+    window.dispatchEvent(pointerEvent("pointerup", { clientX: 190, clientY: 260 }));
+
+    expect(clip().notes[0]).toMatchObject({ pitch, start_beats: 1, length_beats: 1 });
+  });
+
   it("keeps the drawn note one grid step long when the drag goes left of the pressed cell", () => {
     const { container, clip } = renderRoll({ id: 1, start_bars: 0, length_bars: 2, notes: [] });
     const grid = container.querySelector<HTMLElement>("[data-grid]")!;

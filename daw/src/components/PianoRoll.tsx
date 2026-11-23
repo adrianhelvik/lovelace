@@ -291,6 +291,16 @@ type Drag =
       clickLength: number;
       stretched: boolean;
       length: number;
+      /** Where the press was, to tell which way the drag goes. */
+      pointerStartX: number;
+      pointerStartY: number;
+      /** The row pressed, and the drawn notes' pitches there. */
+      startPitch: number;
+      pitches: number[];
+      /** The drag's first clear move decides, for the rest of the drag:
+       *  sideways lengthens the notes, up or down moves them to other rows. */
+      mode: "length" | "pitch" | null;
+      pitchShift: number;
     }
   | { kind: "resize"; origins: { index: number; length: number }[]; originLength: number; pointerStartX: number }
   | { kind: "velocity"; noteIndex: number; stripTop: number; alsoSelected: number[] }
@@ -312,6 +322,11 @@ type Drag =
   // Starts only from empty grid (right-click *on* a note opens the note menu,
   // which stops propagation before this handler sees it).
   | { kind: "erase" };
+
+/** Movement, in pixels, after which a drag from a just-placed note picks
+ *  between lengthening it and moving it to another row. Larger than a hand's
+ *  wobble on a click. */
+const DRAW_MODE_PICK_PX = 8;
 
 export default function PianoRoll(props: Props): JSX.Element {
   const totalBeats = () => props.clip.length_bars * props.beatsPerBar;
@@ -1459,7 +1474,10 @@ export default function PianoRoll(props: Props): JSX.Element {
     // Audition what was just placed (the whole chord in chord mode). The voices
     // hold while the note is stretched and release on pointer-up.
     soundNotes(new Map(added.map((n) => [n.pitch, { velocity: n.velocity, pan: n.attributes?.pan ?? 0 }])));
-    setDrag({ kind: "draw", indices: newIndices, startCell, clickLength: length, stretched: false, length });
+    setDrag({
+      kind: "draw", indices: newIndices, startCell, clickLength: length, stretched: false, length,
+      pointerStartX: e.clientX, pointerStartY: e.clientY, startPitch: pitch, pitches, mode: null, pitchShift: 0,
+    });
     startWindowPointerTracking(e);
   }
 
@@ -1722,6 +1740,27 @@ export default function PianoRoll(props: Props): JSX.Element {
         soundNotes(new Map([[moved.pitch, { velocity: moved.velocity, pan: moved.attributes?.pan ?? 0 }]]));
       }
     } else if (d.kind === "draw") {
+      if (d.mode == null) {
+        const dx = Math.abs(e.clientX - d.pointerStartX), dy = Math.abs(e.clientY - d.pointerStartY);
+        if (Math.max(dx, dy) < DRAW_MODE_PICK_PX) return;
+        d.mode = dx >= dy ? "length" : "pitch";
+      }
+      if (d.mode === "pitch") {
+        const wanted = eventToCell(e).pitch - d.startPitch;
+        // The whole chord moves together and stays inside the roll.
+        const low = Math.min(...d.pitches), high = Math.max(...d.pitches);
+        const shift = Math.max(MIN_PITCH - low, Math.min(MAX_PITCH - high, wanted));
+        if (shift === d.pitchShift) return;
+        d.pitchShift = shift;
+        const drawn = new Map(d.indices.map((index, k) => [index, d.pitches[k]! + shift]));
+        const notes = props.clip.notes.map((n, i) => (drawn.has(i) ? { ...n, pitch: drawn.get(i)! } : n));
+        commitNotes(notes);
+        soundNotes(new Map(d.indices.map((index) => {
+          const n = notes[index]!;
+          return [n.pitch, { velocity: n.velocity, pan: n.attributes?.pan ?? 0 }] as const;
+        })));
+        return;
+      }
       const pointerCell = cellUnderPointer(eventToCell(e).beat, gridDenom());
       if (pointerCell !== d.startCell) d.stretched = true;
       const length = d.stretched
