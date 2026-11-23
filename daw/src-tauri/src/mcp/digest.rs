@@ -338,6 +338,9 @@ pub fn effect_list(kind: Option<&str>) -> Result<Value, String> {
             if let Some(n) = d["minParams"].as_u64() {
                 out["fewest_settings"] = json!(n);
             }
+            if d["kind"] == crate::equalizer::KIND {
+                out["layout"] = json!(crate::equalizer::layout());
+            }
             out
         })
         .collect::<Vec<_>>()))
@@ -362,6 +365,20 @@ pub fn profiles() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_eq_entry_says_how_its_28_numbers_are_laid_out() {
+        let list = effect_list(Some("equalizer")).unwrap();
+        let layout: Vec<&str> = list[0]["layout"].as_array().expect("a layout").iter().map(|l| l.as_str().unwrap()).collect();
+        let text = layout.join("\n");
+        assert!(layout.len() <= 8, "{text}");
+        assert!(text.contains("bell 2: params 12 to 15"), "{text}");
+        assert!(text.contains("low cut: params 0 to 3"), "{text}");
+        assert!(text.contains("frequency in Hz, gain in dB, Q, on"), "{text}");
+        assert!(text.contains("frequency in Hz, resonance from 0 to 1, slope in dB per octave (12, 24 or 48), on"), "{text}");
+        assert!(text.contains("1 is on and 0 is off"), "{text}");
+        assert!(effect_list(Some("lpf")).unwrap()[0].get("layout").is_none());
+    }
 
     #[test]
     fn the_catalogue_reads_and_names_the_settings_of_every_effect() {

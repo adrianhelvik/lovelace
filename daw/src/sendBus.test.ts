@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { NEW_SEND_DB, freeBusName, newBusEffect, sendToNewBus, formatSendDb } from "./sendBus";
+import { EFFECT_CHAIN_MIME, EFFECT_MIME } from "./effects";
+import { NEW_SEND_DB, droppedEffects, freeBusName, newBusEffect, newEffectFor, sendToNewBus, formatSendDb } from "./sendBus";
 import type { Session } from "./types";
 
 function song(): Session {
@@ -16,6 +17,24 @@ describe("send buses", () => {
     expect(newBusEffect("delay", true).params[2]).toBe(1);
     expect(newBusEffect("reverb", false).params[2]).toBe(0.3);
     expect(newBusEffect("lpf", true)).toEqual(newBusEffect("lpf", false));
+  });
+
+  it("uses one rule for a new effect on any place: fully wet only on a bus that sends feed", () => {
+    const fed: Session = { ...song(), tracks: [{ ...song().tracks[0]!, sends: [{ bus: "Reverb", gain_db: -12 }] }] };
+    expect(newEffectFor(fed, { kind: "bus", busId: 1 }, "reverb").params[2]).toBe(1);
+    expect(newEffectFor(song(), { kind: "bus", busId: 1 }, "reverb").params[2]).toBe(0.3);
+    expect(newEffectFor(fed, { kind: "track", trackId: 1 }, "reverb").params[2]).toBe(0.3);
+    expect(newEffectFor(fed, { kind: "master" }, "reverb").params[2]).toBe(0.3);
+  });
+
+  it("starts an effect dropped from the Sounds browser on a send bus fully wet, and keeps a saved chain's values", () => {
+    const fed: Session = { ...song(), tracks: [{ ...song().tracks[0]!, sends: [{ bus: "Reverb", gain_db: -12 }] }] };
+    const bus = { kind: "bus", busId: 1 } as const;
+    const one = { getData: (type: string) => (type === EFFECT_MIME ? "delay" : "") } as unknown as DataTransfer;
+    expect(droppedEffects(fed, bus, one)![0]!.params[2]).toBe(1);
+    const saved = [{ kind: "reverb", params: [0.5, 0.5, 0.4], enabled: true }];
+    const chain = { getData: (type: string) => (type === EFFECT_CHAIN_MIME ? JSON.stringify(saved) : "") } as unknown as DataTransfer;
+    expect(droppedEffects(fed, bus, chain)![0]!.params).toEqual([0.5, 0.5, 0.4]);
   });
 
   it("makes a reverb send: a bus called Reverb, numbered when taken, with a wet reverb, and a send at −12 dB", () => {

@@ -10,6 +10,9 @@ interface ScrubValueProps {
   format: (value: number) => string;
   onBegin: () => void;
   onChange: (value: number) => void;
+  /** Called once a change from `onBegin` is complete: at the end of a drag,
+   *  after a typed value and after an arrow key. */
+  onEnd?: () => void;
   onCancel?: () => void;
 }
 
@@ -24,7 +27,7 @@ export default function ScrubValue(props: ScrubValueProps): JSX.Element {
     if (!editing()) return;
     const value = Number(input?.value);
     setEditing(false);
-    if (Number.isFinite(value) && value !== props.value) { props.onBegin(); props.onChange(clamp(value)); }
+    if (Number.isFinite(value) && value !== props.value) { props.onBegin(); props.onChange(clamp(value)); props.onEnd?.(); }
   };
   function start(event: PointerEvent) {
     if (event.button !== 0) return;
@@ -53,10 +56,10 @@ export default function ScrubValue(props: ScrubValueProps): JSX.Element {
     };
     const end = (next: PointerEvent) => {
       if (next.pointerId !== event.pointerId) return;
-      if (moved) { suppressClick = true; setTimeout(() => { suppressClick = false; }, 0); }
+      if (moved) { suppressClick = true; setTimeout(() => { suppressClick = false; }, 0); props.onEnd?.(); }
       cleanup();
     };
-    const cancel = () => { if (moved) { if (props.onCancel) props.onCancel(); else props.onChange(initial); } cleanup(); };
+    const cancel = () => { if (moved) { if (props.onCancel) props.onCancel(); else props.onChange(initial); props.onEnd?.(); } cleanup(); };
     const key = (next: KeyboardEvent) => { if (next.key === "Escape") { next.preventDefault(); next.stopImmediatePropagation(); cancel(); } };
     stop = cleanup;
     owner.addEventListener("pointermove", move);
@@ -75,6 +78,7 @@ export default function ScrubValue(props: ScrubValueProps): JSX.Element {
         if (!["ArrowUp", "ArrowDown"].includes(event.key)) return;
         event.preventDefault(); event.stopPropagation(); props.onBegin();
         props.onChange(clamp(props.value + (event.key === "ArrowUp" ? 1 : -1) * props.step * (event.shiftKey ? 10 : 1)));
+        props.onEnd?.();
       }}>{props.format(props.value)}</button>
   }>
     <DecimalInput ref={input} aria-label={props.label} min={props.min} max={props.max} step={props.step} value={props.value}

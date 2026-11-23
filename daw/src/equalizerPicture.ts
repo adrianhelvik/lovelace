@@ -1,13 +1,20 @@
 import { effectDef, fitEffectParam, paramAutomated, type EffectParam } from "./effects";
 import { equalizerBandResponse, frequencyResponse } from "./effectResponse";
 import { BANDS, EQUALIZER_KIND, bandHeard, bandParams, bandText, bandValues, isCut } from "./equalizer";
-import { FREQUENCY_FRAME, frequencyGrid, type FrequencyPicture, type ParamChange } from "./frequencyPicture";
+import { frequencyGrid, type FrequencyPicture, type ParamChange } from "./frequencyPicture";
 import { HIGHEST_HZ, LOWEST_HZ, dbToY, freqToX, hzLabel, pathOf, plotHeight, shiftFreq, type PictureFrame } from "./pictureFrame";
 import type { EffectSpec } from "./types";
 
-/** The dB axis of the EQ's picture, bottom to top. */
-export const EQ_MIN_DB = -24;
-export const EQ_MAX_DB = 24;
+/** The frame of the EQ's picture: as wide as the other frequency pictures
+ *  and about twice as tall, so seven points have room. */
+export const EQUALIZER_FRAME: PictureFrame = { width: 280, height: 200, left: 24, right: 276, top: 6, bottom: 186 };
+
+/** The dB the EQ's picture shows above and below 0 while every band sits
+ *  inside it. */
+const USUAL_DB = 18;
+/** The steps the range grows by, and the most it grows to. */
+const RANGE_STEP_DB = 6;
+const WIDEST_DB = 36;
 
 /** One band's point in the picture. */
 export interface BandHandle {
@@ -22,7 +29,7 @@ export interface BandHandle {
   locked: boolean;
 }
 
-export interface EqualizerPicture extends Pick<FrequencyPicture, "freqGrid" | "levelGrid"> {
+export interface EqualizerPicture extends Pick<FrequencyPicture, "min" | "max" | "freqGrid" | "levelGrid"> {
   /** The response of all bands together, and the y of 0 dB. */
   curve: string;
   zeroY: number;
@@ -34,11 +41,13 @@ export interface EqualizerPicture extends Pick<FrequencyPicture, "freqGrid" | "l
 
 const POINTS = 140;
 
-function pathOfResponse(frame: PictureFrame, response: (freq: number) => number): string {
+interface DbRange { min: number; max: number }
+
+function pathOfResponse(frame: PictureFrame, range: DbRange, response: (freq: number) => number): string {
   const points: [number, number][] = [];
   for (let i = 0; i <= POINTS; i++) {
     const freq = LOWEST_HZ * (HIGHEST_HZ / LOWEST_HZ) ** (i / POINTS);
-    points.push([freqToX(frame, freq), dbToY(frame, response(freq), EQ_MIN_DB, EQ_MAX_DB)]);
+    points.push([freqToX(frame, freq), dbToY(frame, response(freq), range.min, range.max)]);
   }
   return pathOf(points);
 }
@@ -54,29 +63,43 @@ function withBandOn(effect: EffectSpec, band: number): readonly number[] {
   return params;
 }
 
+/** The dB of band `band`'s point. A bell's or a shelf's point sits at its
+ *  gain. A cut's point sits on its own curve at its frequency, so resonance
+ *  lifts it. */
+function pointDb(effect: EffectSpec, band: number): number {
+  const values = bandValues(effect, band);
+  return isCut(values.kind) ? equalizerBandResponse(withBandOn(effect, band), band)(values.freq) : values.level;
+}
+
+/** The dB axis of the EQ's picture: ±18 dB, grown in 6 dB steps until every
+ *  band's point fits, and never past ±36 dB. */
+export function equalizerRange(effect: EffectSpec): DbRange {
+  const furthest = Math.max(0, ...BANDS.map((_, b) => Math.abs(pointDb(effect, b))));
+  const reach = Math.min(WIDEST_DB, Math.max(USUAL_DB, Math.ceil(furthest / RANGE_STEP_DB) * RANGE_STEP_DB));
+  return { min: -reach, max: reach };
+}
+
 /** The picture of an EQ: the summed curve, each band's own curve and one
- *  numbered point per band. A bell's or a shelf's point sits at its gain. A
- *  cut's point sits on its own curve at its frequency, so resonance lifts
- *  it. */
-export function equalizerPicture(effect: EffectSpec, frame: PictureFrame = FREQUENCY_FRAME): EqualizerPicture {
+ *  numbered point per band. */
+export function equalizerPicture(effect: EffectSpec, frame: PictureFrame = EQUALIZER_FRAME): EqualizerPicture {
   const whole = frequencyResponse(EQUALIZER_KIND, effect.params)!;
+  const range = equalizerRange(effect);
   const handles = BANDS.map((_, b): BandHandle => {
     const band = bandValues(effect, b);
     const p = bandParams(b);
-    const y = isCut(band.kind)
-      ? dbToY(frame, equalizerBandResponse(withBandOn(effect, b), b)(band.freq), EQ_MIN_DB, EQ_MAX_DB)
-      : dbToY(frame, band.level, EQ_MIN_DB, EQ_MAX_DB);
     return {
-      band: b, x: freqToX(frame, band.freq), y, number: b + 1, color: band.color, on: band.on,
+      band: b, x: freqToX(frame, band.freq), y: dbToY(frame, pointDb(effect, b), range.min, range.max),
+      number: b + 1, color: band.color, on: band.on,
       locked: paramAutomated(effect, p.freq) && paramAutomated(effect, p.level),
     };
   });
   return {
-    curve: pathOfResponse(frame, whole),
-    zeroY: dbToY(frame, 0, EQ_MIN_DB, EQ_MAX_DB),
-    bandCurves: BANDS.map((_, b) => pathOfResponse(frame, equalizerBandResponse(effect.params, b))),
+    ...range,
+    curve: pathOfResponse(frame, range, whole),
+    zeroY: dbToY(frame, 0, range.min, range.max),
+    bandCurves: BANDS.map((_, b) => pathOfResponse(frame, range, equalizerBandResponse(effect.params, b))),
     handles,
-    ...frequencyGrid(frame, EQ_MIN_DB, EQ_MAX_DB),
+    ...frequencyGrid(frame, range.min, range.max, RANGE_STEP_DB),
   };
 }
 
@@ -97,11 +120,11 @@ export function bandAt(picture: EqualizerPicture, x: number, y: number, reach = 
  * drag's start and the pointer's move (`dx`, `dy`) in view box units.
  * Across moves the frequency along the log axis. Up and down moves a bell's
  * or a shelf's gain with the dB axis, or a cut's resonance by its whole range
- * over the picture's height. With `width` set, as Alt does, up and down set
+ * over the picture's height. The dB axis is the one at the drag's start. With `width` set, as Alt does, up and down set
  * the Q instead (a cut: its resonance), and up makes a bell narrower. A value
  * a curve sets does not move.
  */
-export function equalizerDrag(start: EffectSpec, band: number, dx: number, dy: number, width = false, frame: PictureFrame = FREQUENCY_FRAME): ParamChange[] {
+export function equalizerDrag(start: EffectSpec, band: number, dx: number, dy: number, width = false, frame: PictureFrame = EQUALIZER_FRAME): ParamChange[] {
   const values = bandValues(start, band);
   const p = bandParams(band);
   const changes: ParamChange[] = [];
@@ -116,7 +139,8 @@ export function equalizerDrag(start: EffectSpec, band: number, dx: number, dy: n
     // A Q is heard by ratio, so a move doubles or halves it.
     set(p.shape, values.shape * 2 ** (-dy / 30));
   } else {
-    set(p.level, values.level - dy * ((EQ_MAX_DB - EQ_MIN_DB) / plotHeight(frame)));
+    const range = equalizerRange(start);
+    set(p.level, values.level - dy * ((range.max - range.min) / plotHeight(frame)));
   }
   return changes;
 }

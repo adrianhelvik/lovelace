@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, within } from "@solidjs/testing-lib
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { closeContextMenu, contextMenu } from "../contextMenu";
 import type { Bus, Duck, Track } from "../types";
+import { dragHitOf } from "../effectDrag";
 import Mixer from "./Mixer";
 
 afterEach(() => { cleanup(); closeContextMenu(); });
@@ -499,5 +500,27 @@ describe("Mixer pan", () => {
     expect(handler("onChangePan")).toHaveBeenLastCalledWith(7, 0.32);
     fireEvent.dblClick(pan);
     expect(handler("onChangePan")).toHaveBeenLastCalledWith(7, 0);
+  });
+});
+
+describe("Mixer master strip", () => {
+  it("takes an effect row dragged from the Track panel", () => {
+    setup();
+    expect(dragHitOf(screen.getByRole("slider", { name: "Master volume" }), 0)).toEqual({ kind: "master" });
+  });
+});
+
+describe("Mixer group strip", () => {
+  const group: Track = { id: 9, name: "Drums", instrument: "", clips: [], volume: 1, is_group: true };
+  const member = (id: number, name: string): Track => ({ id, name, instrument: "sine", clips: [], volume: 1, group_id: 9 });
+
+  it("has a fader, mute and solo, and says how many tracks they set", () => {
+    setup({ tracks: [group, member(1, "Kick"), member(2, "Snare")] });
+    expect(screen.getByRole("slider", { name: "Drums volume" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Mute Drums" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Solo Drums" })).toBeTruthy();
+    const holds = screen.getByText("2 tracks");
+    expect(holds.getAttribute("title")).toBe("The fader, mute and solo of Drums set its 2 tracks.");
+    expect(screen.queryByText("group")).toBeNull();
   });
 });

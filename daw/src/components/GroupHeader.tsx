@@ -117,7 +117,8 @@ export default function GroupHeader(props: Props): JSX.Element {
         onInput={(e) => props.onChangeVolume(Number(e.currentTarget.value))}
         onClick={(e) => e.stopPropagation()}
         class="w-12 h-1 accent-(--color-accent) shrink-0"
-        title={`Group volume ${formatGainDb(volume())}`} aria-valuetext={formatGainDb(volume())}
+        aria-label={`${props.track.name} volume`}
+        title={`Group volume ${formatGainDb(volume())}. It sets every track in the group.`} aria-valuetext={formatGainDb(volume())}
       />
       <div class="flex gap-0.5 shrink-0 pr-1.5">
         <button

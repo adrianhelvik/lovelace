@@ -102,39 +102,18 @@ impl From<Session> for ProjectDocument {
                 x: positions.iter().map(|position| position.x).fold(f64::INFINITY, f64::min),
                 y: positions.iter().map(|position| position.y + 126.0).fold(f64::NEG_INFINITY, f64::max) + 28.0,
             } };
+        let mut session = session;
         Self {
             schema_version: 2, next_song_id: 2,
             loose_placements: None,
-            patterns: session.patterns,
-            instruments: session.instruments,
-            imports: session.imports,
-            graph_synths: session.graph_synths,
-            title: session.title,
-            author: session.author,
-            notes: session.notes,
-            songs: vec![SongDocument { id: 1, name, canvas_position,
-                bpm: session.bpm,
-                time_signature: session.time_signature,
-                tracks: session.tracks,
-                master_volume: session.master_volume,
-                master_pan: session.master_pan,
-                swing: session.swing,
-                markers: session.markers,
-                metronome_volume: session.metronome_volume,
-                master_effects: session.master_effects,
-                loop_region: session.loop_region,
-                master_automation_view: session.master_automation_view,
-                master_fx_bypass: session.master_fx_bypass,
-                master_automation: session.master_automation,
-                master_muted: session.master_muted,
-                preserved: session.preserved,
-                tempo_changes: session.tempo_changes,
-                effect_chains: session.effect_chains,
-                sections: session.sections,
-                buses: session.buses,
-                master_mix: session.master_mix,
-                ducks: session.ducks,
-            }],
+            patterns: std::mem::take(&mut session.patterns),
+            instruments: std::mem::take(&mut session.instruments),
+            imports: std::mem::take(&mut session.imports),
+            graph_synths: std::mem::take(&mut session.graph_synths),
+            title: session.title.take(),
+            author: session.author.take(),
+            notes: session.notes.take(),
+            songs: vec![SongDocument { id: 1, name, canvas_position, ..song_of(session) }],
         }
     }
 }
@@ -257,9 +236,205 @@ impl ProjectDocument {
     }
 }
 
+/// Two values that serialise the same.
+fn same<T: Serialize>(a: &T, b: &T) -> bool {
+    serde_json::to_value(a).ok() == serde_json::to_value(b).ok()
+}
+
+impl ProjectDocument {
+    /// Adds `session` as a new song called `name` and returns its id. The
+    /// song's phrases, instruments, imports and graph synths join the
+    /// project's. One the project already has, with the same id and the same
+    /// content, is shared. Any other gets a free id, so a song from other
+    /// song text never changes the songs already here. A graph synth is
+    /// found by its name, so a synth with a taken name must be the same
+    /// synth. The title, author and notes stay the project's.
+    pub fn add_song(&mut self, name: &str, session: Session) -> Result<u32, String> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err("The new song needs a name.".into());
+        }
+        if self.songs.iter().any(|song| song.name == name) {
+            return Err(format!("The project already has a song called `{name}`. Give the new song another name."));
+        }
+        let mut graph_synths = self.graph_synths.clone();
+        for synth in &session.graph_synths {
+            match graph_synths.iter().find(|known| known.name == synth.name) {
+                Some(known) if same(known, synth) => {}
+                Some(_) => return Err(format!("The project has another synth called `{}`. Rename the synth in the new song.", synth.name)),
+                None => graph_synths.push(synth.clone()),
+            }
+        }
+
+        let mut instruments = self.instruments.clone();
+        let mut instrument_ids = std::collections::HashMap::new();
+        let mut free_instrument = instruments.iter().map(|i| i.id + 1).max().unwrap_or(1);
+        for instrument in &session.instruments {
+            if instruments.iter().any(|known| known.id == instrument.id && same(known, instrument)) {
+                instrument_ids.insert(instrument.id, instrument.id);
+                continue;
+            }
+            let id = if instruments.iter().any(|known| known.id == instrument.id) { free_instrument } else { instrument.id };
+            free_instrument = free_instrument.max(id + 1);
+            instrument_ids.insert(instrument.id, id);
+            instruments.push(InstrumentDefinition { id, ..instrument.clone() });
+        }
+
+        let mut patterns = self.patterns.clone();
+        let mut pattern_ids = std::collections::HashMap::new();
+        let mut free_pattern = patterns.iter().map(|p| p.id + 1).max().unwrap_or(1);
+        for pattern in &session.patterns {
+            let mut pattern = pattern.clone();
+            pattern.instrument_id = pattern.instrument_id.map(|id| instrument_ids.get(&id).copied().unwrap_or(id));
+            if patterns.iter().any(|known| known.id == pattern.id && same(known, &pattern)) {
+                pattern_ids.insert(pattern.id, pattern.id);
+                continue;
+            }
+            let id = if patterns.iter().any(|known| known.id == pattern.id) { free_pattern } else { pattern.id };
+            free_pattern = free_pattern.max(id + 1);
+            pattern_ids.insert(pattern.id, id);
+            patterns.push(Pattern { id, ..pattern });
+        }
+
+        let mut imports = self.imports.clone();
+        for import in &session.imports {
+            match imports.iter_mut().find(|known| known.path == import.path) {
+                Some(known) => {
+                    for device in &import.names {
+                        if !known.names.contains(device) {
+                            known.names.push(device.clone());
+                        }
+                    }
+                }
+                None => imports.push(import.clone()),
+            }
+        }
+
+        let mut tracks = session.tracks.clone();
+        for clip in tracks.iter_mut().flat_map(|track| &mut track.clips) {
+            clip.pattern_id = clip.pattern_id.map(|id| pattern_ids.get(&id).copied().unwrap_or(id));
+        }
+        let id = self.next_song_id.max(self.songs.iter().map(|song| song.id + 1).max().unwrap_or(1));
+        // The new song's card sits right of the right-most song card.
+        let canvas_position = self.songs.iter().map(|song| &song.canvas_position)
+            .max_by(|a, b| a.x.total_cmp(&b.x))
+            .map_or(CanvasPosition { x: 0.0, y: 0.0 }, |right| CanvasPosition { x: right.x + 240.0, y: right.y });
+        let mut added = self.clone();
+        added.songs.push(SongDocument { id, name: name.to_string(), canvas_position, ..song_of(Session { tracks, ..session }) });
+        added.next_song_id = id + 1;
+        added.graph_synths = graph_synths;
+        added.instruments = instruments;
+        added.patterns = patterns;
+        added.imports = imports;
+        added.validate()?;
+        *self = added;
+        Ok(id)
+    }
+}
+
+/// The parts of `session` that belong to one song, with id 0, no name and
+/// its card at the origin.
+fn song_of(session: Session) -> SongDocument {
+    SongDocument {
+        id: 0,
+        name: String::new(),
+        canvas_position: CanvasPosition { x: 0.0, y: 0.0 },
+        bpm: session.bpm,
+        time_signature: session.time_signature,
+        tracks: session.tracks,
+        master_volume: session.master_volume,
+        master_pan: session.master_pan,
+        swing: session.swing,
+        markers: session.markers,
+        metronome_volume: session.metronome_volume,
+        master_effects: session.master_effects,
+        loop_region: session.loop_region,
+        master_automation_view: session.master_automation_view,
+        master_fx_bypass: session.master_fx_bypass,
+        master_automation: session.master_automation,
+        master_muted: session.master_muted,
+        preserved: session.preserved,
+        tempo_changes: session.tempo_changes,
+        effect_chains: session.effect_chains,
+        sections: session.sections,
+        buses: session.buses,
+        master_mix: session.master_mix,
+        ducks: session.ducks,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A project with one song, one phrase on one instrument.
+    fn one_song() -> ProjectDocument {
+        let mut session = crate::project::blank_session();
+        session.instruments = vec![InstrumentDefinition { id: 1, name: "Keys".into(), expression: "sine(@pitch)".into(), kind: InstrumentKind::Melodic }];
+        session.patterns = vec![Pattern { id: 1, instrument_id: Some(1), length_beats: 4.0, ..Default::default() }];
+        session.tracks = vec![track(1, "Keys", 1.0)];
+        ProjectDocument::from(session)
+    }
+
+    /// A track with one clip of phrase 1, `bars` long.
+    fn track(id: u32, name: &str, bars: f64) -> Track {
+        let mut track = crate::project::default_session().tracks[0].clone();
+        track.id = id;
+        track.name = name.into();
+        track.clips = vec![Clip { id: 1, pattern_id: Some(1), length_bars: bars, ..Default::default() }];
+        track
+    }
+
+    #[test]
+    fn a_song_from_other_text_gets_its_own_phrases_and_instruments_and_leaves_the_first_song_alone() {
+        let mut document = one_song();
+        let before = document.project_song_session(1).unwrap();
+        let mut other = crate::project::blank_session();
+        other.instruments = vec![InstrumentDefinition { id: 1, name: "Bass".into(), expression: "saw(@pitch)".into(), kind: InstrumentKind::Melodic }];
+        other.patterns = vec![Pattern { id: 1, instrument_id: Some(1), length_beats: 8.0, ..Default::default() }];
+        other.tracks = vec![track(1, "Bass", 2.0)];
+        other.bpm = 90.0;
+        let id = document.add_song("Second", other).unwrap();
+        assert_eq!(id, 2);
+        assert_eq!(document.next_song_id, 3);
+        assert_eq!(serde_json::to_value(document.project_song_session(1).unwrap().tracks).unwrap(), serde_json::to_value(&before.tracks).unwrap());
+        let second = document.project_song_session(2).unwrap();
+        assert_eq!(second.bpm, 90.0);
+        let phrase = second.patterns.iter().find(|p| Some(p.id) == second.tracks[0].clips[0].pattern_id).unwrap();
+        assert_eq!(phrase.length_beats, 8.0);
+        let instrument = second.instruments.iter().find(|i| Some(i.id) == phrase.instrument_id).unwrap();
+        assert_eq!(instrument.name, "Bass");
+        assert!(document.songs[1].canvas_position.x > document.songs[0].canvas_position.x);
+    }
+
+    #[test]
+    fn a_copy_of_a_song_shares_its_phrases() {
+        let mut document = one_song();
+        let copy = document.project_song_session(1).unwrap();
+        document.add_song("Copy", copy).unwrap();
+        assert_eq!(document.patterns.len(), 1);
+        assert_eq!(document.instruments.len(), 1);
+        assert_eq!(document.songs[1].tracks[0].clips[0].pattern_id, Some(1));
+    }
+
+    #[test]
+    fn a_song_needs_a_name_no_other_song_has() {
+        let mut document = one_song();
+        let taken = document.songs[0].name.clone();
+        assert!(document.add_song(&taken, crate::project::blank_session()).unwrap_err().contains("already has a song"));
+        assert!(document.add_song("  ", crate::project::blank_session()).is_err());
+        assert_eq!(document.songs.len(), 1);
+    }
+
+    #[test]
+    fn a_synth_with_a_taken_name_must_be_the_same_synth() {
+        let mut document = one_song();
+        document.graph_synths = vec![GraphSynth { name: "pad".into(), ..Default::default() }];
+        let mut other = crate::project::blank_session();
+        other.graph_synths = vec![GraphSynth { name: "pad".into(), nodes: vec![GraphNode::default()], ..Default::default() }];
+        assert!(document.add_song("Second", other).unwrap_err().contains("synth called `pad`"));
+        assert_eq!(document.songs.len(), 1);
+    }
 
     #[test]
     fn legacy_song_is_below_explicit_and_future_phrase_cards() {

@@ -239,6 +239,24 @@ describe("PatchCanvas plugging", () => {
     expect(t.isOneStep()).toBe(true);
   });
 
+  it("starts a reverb picked for a bus that sends feed fully wet, as the Track panel does", async () => {
+    const s = demo();
+    s.tracks[3]!.sends = [{ bus: "kick_bus", gain_db: -12 }];
+    const t = mount(s);
+    await fireEvent.click(screen.getByRole("button", { name: "Add an effect between kick_bus and the master mix" }));
+    await fireEvent.click(within(screen.getByRole("dialog", { name: "Add an effect" })).getByText("Reverb"));
+    const reverb = t.history.session()!.buses![0]!.effects![0]!;
+    expect(reverb.kind).toBe("reverb");
+    expect(reverb.params[2]).toBe(1);
+  });
+
+  it("starts a reverb picked for a bus without sends at its usual mix", async () => {
+    const t = mount(demo());
+    await fireEvent.click(screen.getByRole("button", { name: "Add an effect between kick_bus and the master mix" }));
+    await fireEvent.click(within(screen.getByRole("dialog", { name: "Add an effect" })).getByText("Reverb"));
+    expect(t.history.session()!.buses![0]!.effects![0]!.params[2]).toBe(0.3);
+  });
+
   it("inserts an effect dropped from the Sounds browser onto a row", async () => {
     const t = mount(demo());
     const viewport = t.container.querySelector("[data-patch-background]")!.parentElement!;

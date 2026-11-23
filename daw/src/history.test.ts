@@ -75,6 +75,20 @@ describe("undo steps held open for one pointer gesture", () => {
     expect(history.canUndo()).toBe(false);
   });
 
+  it("keeps a change that asks for a new step inside the open step", () => {
+    clock();
+    const history = createDocumentHistory({ value: 0 });
+    history.openStep();
+    history.beginTransaction();
+    history.setSession({ value: 1 });
+    history.beginTransaction();
+    history.setSession({ value: 2 });
+    history.closeStep();
+
+    history.undo();
+    expect(history.session()).toEqual({ value: 0 });
+  });
+
   it("starts a new step for each opened step, even when they follow quickly", () => {
     clock();
     const history = createDocumentHistory({ value: 0 });

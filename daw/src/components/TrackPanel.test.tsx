@@ -190,6 +190,17 @@ describe("the Track panel of a track", () => {
     header.remove();
   });
 
+  it("copies a row dropped on the master strip to the master", async () => {
+    const strip = document.createElement("div");
+    strip.setAttribute("data-master-strip", "");
+    document.body.append(strip);
+    const { session } = mount(song());
+    await drag("Compressor", strip);
+    expect(kinds(session().master_effects)).toEqual(["limit", "compress"]);
+    expect(kinds(session().tracks[0]!.effects)).toEqual(["lpf", "compress"]);
+    strip.remove();
+  });
+
   it("opens a row on a click that does not move", async () => {
     mount(song());
     await fireEvent.pointerDown(lineOf("Compressor"), { button: 0, clientX: 0, clientY: 50, pointerId: 1 });

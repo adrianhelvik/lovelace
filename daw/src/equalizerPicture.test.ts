@@ -2,13 +2,13 @@ import { describe, expect, it } from "vitest";
 import { frequencyResponse, equalizerBandResponse } from "./effectResponse";
 import { BANDS, EQUALIZER_KIND, bandParams } from "./equalizer";
 import {
-  EQ_MAX_DB, EQ_MIN_DB, bandAt, bandChips, bandEditor, bandSwitched, equalizerDrag, equalizerPicture, equalizerTitle, firstBand, shapeAfterWheel,
+  EQUALIZER_FRAME, bandAt, bandChips, bandEditor, bandSwitched, equalizerDrag, equalizerPicture, equalizerTitle, firstBand, shapeAfterWheel,
 } from "./equalizerPicture";
 import { FREQUENCY_FRAME } from "./frequencyPicture";
 import { dbToY, freqToX, plotHeight, plotWidth } from "./pictureFrame";
 import type { EffectSpec } from "./types";
 
-const F = FREQUENCY_FRAME;
+const F = EQUALIZER_FRAME;
 
 function eq(changes: [band: number, value: "freq" | "level" | "shape" | "on", to: number][] = []): EffectSpec {
   const params = BANDS.flatMap((band) => [band.freq, band.level, band.shape, band.on ? 1 : 0]);
@@ -31,7 +31,27 @@ describe("the EQ's picture", () => {
     expect(picture.handles.map((h) => h.number)).toEqual([1, 2, 3, 4, 5, 6, 7]);
     const bell = picture.handles[BELL2]!;
     expect(bell.x).toBeCloseTo(freqToX(F, 500));
-    expect(bell.y).toBeCloseTo(dbToY(F, 6, EQ_MIN_DB, EQ_MAX_DB));
+    expect(bell.y).toBeCloseTo(dbToY(F, 6, -18, 18));
+  });
+
+  it("is about twice as tall as the other frequency pictures", () => {
+    expect(plotHeight(F) / plotHeight(FREQUENCY_FRAME)).toBeGreaterThan(1.8);
+    expect(F.width).toBe(FREQUENCY_FRAME.width);
+  });
+
+  it("shows ±18 dB while every band sits inside it, with a line every 6 dB", () => {
+    const picture = equalizerPicture(eq([[BELL2, "level", 18], [2, "level", -18]]));
+    expect([picture.min, picture.max]).toEqual([-18, 18]);
+    expect(picture.levelGrid.map((line) => line.label)).toEqual(["−12", "−6", "0", "+6", "+12", "+18"]);
+  });
+
+  it("grows the dB range in 6 dB steps when a band goes past ±18, so its point stays in view", () => {
+    const loud = equalizerPicture(eq([[BELL2, "level", 21]]));
+    expect([loud.min, loud.max]).toEqual([-24, 24]);
+    expect(loud.handles[BELL2]!.y).toBeCloseTo(dbToY(F, 21, -24, 24));
+    expect(loud.handles[BELL2]!.y).toBeGreaterThan(F.top);
+    const deep = equalizerPicture(eq([[2, "level", -19.5]]));
+    expect([deep.min, deep.max]).toEqual([-24, 24]);
   });
 
   it("puts a cut's point on its own curve, so resonance lifts it", () => {
@@ -68,8 +88,9 @@ describe("a drag of a band's point", () => {
   it("moves the frequency across and the gain up and down", () => {
     const start = eq();
     expect(equalizerDrag(start, BELL2, octave, 0)).toEqual([[bandParams(BELL2).freq, 2000]]);
+    // A quarter of the height is a quarter of the ±18 dB range.
     const up = equalizerDrag(start, BELL2, 0, -plotHeight(F) / 4);
-    expect(up).toEqual([[bandParams(BELL2).freq, 1000], [bandParams(BELL2).level, 12]]);
+    expect(up).toEqual([[bandParams(BELL2).freq, 1000], [bandParams(BELL2).level, 9]]);
   });
 
   it("moves a cut's resonance up and down", () => {

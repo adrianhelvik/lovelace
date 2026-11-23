@@ -1,13 +1,13 @@
 import { soundUseLabel } from "../soundUse";
-import { FULLY_WET_NOTICE, busIsFedBySends, newBusEffect, startsFullyWet } from "../sendBus";
+import { FULLY_WET_NOTICE, busIsFedBySends, droppedEffects, newBusEffect, startsFullyWet } from "../sendBus";
 import { For, Index, Show, createEffect, createMemo, createSignal, on, onCleanup, type JSX } from "solid-js";
 import { Portal } from "solid-js/web";
-import { DRAG_START_DISTANCE, dragHitOf, dropLineOf, placeOfHit, type DragHit } from "../effectDrag";
+import { COPY_PLACES, DRAG_START_DISTANCE, copyOwnerOfHit, dragHitOf, dropLineOf, placeOfHit, type DragHit } from "../effectDrag";
 import { busLevelDb } from "../busRouting";
 import { confirmAction } from "../choiceDialog";
 import { menuItem, menuSeparator, menuPosition, openContextMenu, openContextMenuAt, type MenuItem } from "../contextMenu";
 import { copiedEffects, copyEffects, destinationLabel, effectDestinations, linkEffectsQuestion, pasteEffects, pastedNotice } from "../effectCopy";
-import { EFFECT_CHAIN_MIME, EFFECT_MIME, createDefaultEffect, effectsFromDrag, type UserEffectChain } from "../effects";
+import { EFFECT_CHAIN_MIME, EFFECT_MIME, type UserEffectChain } from "../effects";
 import type { EffectOwner, SoundRef } from "../patchGraph";
 import { routeTrackToBus, routeTrackToMaster } from "../patchEdits";
 import { readSoundExpressionEffects, replaceSoundExpressionSource, writeSoundExpressionEffects } from "../soundExpressionEffects";
@@ -286,7 +286,7 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
   // A row moves with pointer events, which behave the same in every web view.
   // A press becomes a drag after a short move. Each move asks what is under
   // the pointer: a place in the list moves the row there, and a track header,
-  // a mixer strip or a bus strip gets a copy of the effect.
+  // a mixer strip, a bus strip or the master strip gets a copy of the effect.
 
   const shape = () => ({ sound: view().soundRows.length, own: view().ownRows.length, addGroup: view().addGroup });
   const dragging = () => rowDrag()?.started === true;
@@ -296,14 +296,9 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
     if (!drag?.started || !drag.hit) return null;
     const place = placeOfHit(drag.hit, shape());
     if (place) return { kind: "move", place, edit: planMove(ctx(), placeOf(drag.row), place) };
-    const owner: EffectOwner | null = drag.hit.kind === "track"
-      ? { kind: "track", trackId: drag.hit.trackId }
-      : drag.hit.kind === "bus"
-        ? (() => { const name = (drag.hit as { busName: string }).busName; const id = props.session.buses?.find((b) => b.name === name)?.id; return id == null ? null : { kind: "bus", busId: id } as const; })()
-        : null;
+    const owner = copyOwnerOfHit(drag.hit, props.session);
     const own = ownOwner(props.subject);
     if (!owner || (own && JSON.stringify(own) === JSON.stringify(owner))) return null;
-    if (owner.kind === "track" && !props.session.tracks.some((t) => t.id === owner.trackId)) return null;
     return { kind: "copy", owner, where: destinationLabel(props.session, owner) };
   });
 
@@ -329,8 +324,8 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
     if (!drag.started) setOpenKey(null);
     const under = document.elementFromPoint?.(event.clientX, event.clientY) ?? null;
     const hit = dragHitOf(under, event.clientY);
-    const zone = hit && (hit.kind === "track" || hit.kind === "bus")
-      ? under?.closest("[data-track-id], [data-mixer-strip], [data-bus-strip]")?.getBoundingClientRect() ?? null
+    const zone = hit && (hit.kind === "track" || hit.kind === "bus" || hit.kind === "master")
+      ? under?.closest(COPY_PLACES)?.getBoundingClientRect() ?? null
       : null;
     setRowDrag({ ...drag, started: true, x: event.clientX, y: event.clientY, hit, zone });
   }
@@ -388,7 +383,7 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
     return { group: target.group, index: 0 };
   }
   function planDrop(event: DragEvent, place: RowPlace): PanelEdit {
-    const effects = effectsFromDrag(event.dataTransfer);
+    const effects = droppedEffects(props.session, place.group === "own" ? ownOwner(props.subject) : null, event.dataTransfer);
     return effects ? planInsert(ctx(), place, effects) : { kind: "none" };
   }
   const isEffectDrag = (event: DragEvent) => {
@@ -649,10 +644,10 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
             setAdding(false);
             const group = view().addGroup, index = rowsOf(group).length;
             const fedBySends = !!bus() && busIsFedBySends(props.session, bus()!);
-            const effect = bus() ? newBusEffect(kind, fedBySends) : createDefaultEffect(kind);
+            const effect = newBusEffect(kind, fedBySends);
             if (apply(planInsert(ctx(), { group, index }, [effect]))) {
               setOpenKey(`${group}:${index}`);
-              if (bus() && startsFullyWet(kind, fedBySends)) say(FULLY_WET_NOTICE, "done");
+              if (startsFullyWet(kind, fedBySends)) say(FULLY_WET_NOTICE, "done");
             }
           }} chains={props.savedChains} onPickChain={(chain) => {
             setAdding(false);

@@ -202,7 +202,8 @@ import PatchCanvas from "./components/PatchCanvas";
 import MixCheckPanel from "./components/MixCheckPanel";
 import RightDock, { type DockTab } from "./components/RightDock";
 import { createWindowWidth, rightDockLayout } from "./windowLayout";
-import { linkedNotice } from "./effectCopy";
+import { linkedNotice, pasteEffects } from "./effectCopy";
+import { chainCommands, chainDestination } from "./chainCommands";
 import { SendBusActions, sendToNewBus, type SendBusActionsValue, type SendBusKind } from "./sendBus";
 import TrackPanel from "./components/TrackPanel";
 import type { PanelPart, PanelSubject } from "./trackPanel";
@@ -5966,63 +5967,22 @@ export default function App() {
     });
   }
 
-  /** Start automating an effect's parameter: seed a flat 2-point curve at its
-   *  current value (so the overlay opens with something to drag), point the
-   *  track's automation view at it. */
+  /** Show an effect value's curve on its track's lane. Opening adds no
+   *  points: the curve starts with the first point drawn, so a look leaves
+   *  the value's slider free. */
   function handleAutomateParam(trackId: number, effectIdx: number, paramIdx: number) {
     history.beginTransaction();
-    const s = session();
-    const track = s?.tracks.find((t) => t.id === trackId);
-    const fx = track?.effects?.[effectIdx];
-    if (!s || !fx) return;
-    const seed = fx.params[paramIdx] ?? 0;
-    const end = Math.max(beatsPerBar(), sessionLengthBeats(s));
-    const already = (fx.param_automation?.[paramIdx]?.length ?? 0) >= 2;
-    setSession((cur) => {
-      if (!cur) return cur;
-      const target = cur.tracks.find((t) => t.id === trackId);
-      if (!target) return cur;
-      const effects = (target.effects ?? []).map((e, i) => {
-        if (i !== effectIdx || already) return e;
-        const pa: Record<number, AutoPoint[]> = { ...(e.param_automation ?? {}) };
-        pa[paramIdx] = [{ beat: 0, value: seed }, { beat: end, value: seed }];
-        return { ...e, param_automation: pa };
-      });
-      const next = applyTrackEffects(cur, trackId, effects);
-      return {
-        ...next,
-        tracks: next.tracks.map((t) =>
-          t.id === trackId ? { ...t, automation_view: `fx:${effectIdx}:${paramIdx}` } : t,
-        ),
-      };
-    });
+    setSession((cur) => cur ? {
+      ...cur,
+      tracks: cur.tracks.map((t) => (t.id === trackId ? { ...t, automation_view: `fx:${effectIdx}:${paramIdx}` } : t)),
+    } : cur);
   }
 
-  /** Start automating a master FX parameter — same shape as the per-track
-   *  `handleAutomateParam` but writes into `session.master_effects[i]` and
-   *  sets `session.master_automation_view` for the floating panel to pick up.
-   *  Lovelace β.0 already runs `EffectSpec.param_automation` for master FX
-   *  emit-side (sprint 315 reused the EffectSpec to_call), so this curve is
-   *  audible the moment two points exist. */
+  /** Show a master effect value's curve in the floating master-automation
+   *  panel. Opening adds no points, as for a track effect. */
   function handleAutomateMasterParam(effectIdx: number, paramIdx: number) {
     history.beginTransaction();
-    const s = session();
-    if (!s) return;
-    const fx = s.master_effects?.[effectIdx];
-    if (!fx) return;
-    const seed = fx.params[paramIdx] ?? 0;
-    const end = Math.max(beatsPerBar(), sessionLengthBeats(s));
-    const already = (fx.param_automation?.[paramIdx]?.length ?? 0) >= 2;
-    setSession((cur) => {
-      if (!cur) return cur;
-      const next = (cur.master_effects ?? []).map((e, i) => {
-        if (i !== effectIdx || already) return e;
-        const pa: Record<number, AutoPoint[]> = { ...(e.param_automation ?? {}) };
-        pa[paramIdx] = [{ beat: 0, value: seed }, { beat: end, value: seed }];
-        return { ...e, param_automation: pa };
-      });
-      return { ...cur, master_effects: next, master_automation_view: `fx:${effectIdx}:${paramIdx}` };
-    });
+    setSession((cur) => (cur ? { ...cur, master_automation_view: `fx:${effectIdx}:${paramIdx}` } : cur));
   }
 
   /** Replace the master FX curve at the current `master_automation_view`. */
@@ -8079,6 +8039,19 @@ export default function App() {
       { id: "stems", label: "Export stems", group: "Export", run: () => void handleExportStems() },
       { id: "shortcuts", label: "Keyboard shortcuts", group: "Help", shortcut: "?", run: () => setShowShortcuts(true) },
     ];
+    const chainPlace = chainDestination(dockOpen() && dockTab() === "track" ? panelSubject() : null, track?.id ?? null);
+    for (const entry of chainCommands(userEffectChains())) {
+      items.push({
+        id: entry.id, label: entry.label, group: "Effects", keywords: "saved effect chain fx",
+        disabled: !chainPlace || structuralEdit,
+        run: () => {
+          if (!chainPlace) return;
+          history.beginTransaction();
+          setSession((cur) => (cur ? pasteEffects(cur, chainPlace, entry.chain.chain) : cur));
+          if (chainPlace.kind !== "sound") showPanel(chainPlace, "effects");
+        },
+      });
+    }
     return items;
   }
 
