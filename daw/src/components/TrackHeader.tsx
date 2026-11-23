@@ -756,6 +756,7 @@ export default function TrackHeader(props: Props): JSX.Element {
       // a .wav was dropped on. Sprint 337 uses this to replace a sample
       // track's source file rather than always appending a new track.
       data-track-id={props.track.id}
+      data-track-header
       classList={{
         "bg-(--color-panel-hi)": props.selected,
         "bg-(--color-surface)": !props.selected && dragOverKind() == null,
@@ -780,7 +781,8 @@ export default function TrackHeader(props: Props): JSX.Element {
             : undefined}
     >
       <button
-        class="w-1 shrink-0 cursor-pointer transition-[width,filter] hover:w-1.5 hover:brightness-125 focus-visible:outline focus-visible:outline-1 focus-visible:outline-(--color-text)"
+        class="w-1 shrink-0 cursor-pointer transition-[width,filter] hover:w-1.5 hover:brightness-125"
+        data-track-select
         classList={{ "ring-1 ring-(--color-text)": props.selected }}
         style={{ "background-color": props.trackColor }}
         title={`Select ${props.track.name}`}

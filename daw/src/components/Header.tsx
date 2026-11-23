@@ -47,8 +47,9 @@ interface Props {
 }
 
 function openMenu(event: MouseEvent, items: MenuItem[]) {
-  const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
-  openContextMenu(new MouseEvent("contextmenu", { clientX: rect.left, clientY: rect.bottom + 5 }), items);
+  const button = event.currentTarget as HTMLElement;
+  const rect = button.getBoundingClientRect();
+  openContextMenu(new MouseEvent("contextmenu", { clientX: rect.left, clientY: rect.bottom + 5 }), items, button);
 }
 
 export default function Header(props: Props): JSX.Element {

@@ -58,7 +58,9 @@ export default function ContextMenuHost(): JSX.Element {
           focusSubmenuRow(path.length - 1);
           return;
         }
+        const opener = contextMenu()?.opener;
         closeContextMenu();
+        if (opener?.isConnected) opener.focus({ preventScroll: true });
         return;
       }
       if (e.key === "ArrowLeft" && depth > 0) {

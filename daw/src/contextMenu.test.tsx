@@ -1,11 +1,11 @@
 // @vitest-environment jsdom
-import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import ContextMenuHost from "./components/ContextMenuHost";
 import { closeContextMenu, contextMenu, menuItem, menuSeparator, menuSubmenu, openContextMenu, placeMenu, placeSubmenu } from "./contextMenu";
 
-afterEach(() => closeContextMenu());
+afterEach(() => { closeContextMenu(); cleanup(); });
 
 describe("context menu reachability", () => {
   it("keeps long menus scrollable and keyboard navigable", async () => {
@@ -30,6 +30,20 @@ describe("context menu reachability", () => {
     await fireEvent.click(actions[actions.length - 1]!);
     expect(lastAction).toHaveBeenCalledOnce();
     expect(screen.queryByRole("menu")).toBeNull();
+  });
+});
+
+describe("focus after a menu", () => {
+  it("goes back to the button that opened the menu when Escape closes it", async () => {
+    render(() => <><button onClick={(event) => openContextMenu(event, [menuItem("One", () => {}), menuItem("Two", () => {})])}>Open</button><ContextMenuHost /></>);
+    const opener = screen.getByRole("button", { name: "Open" });
+    opener.focus();
+    await fireEvent.click(opener);
+    const first = await screen.findByRole("menuitem", { name: "One" });
+    await waitFor(() => expect(document.activeElement).toBe(first));
+    await fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(document.activeElement).toBe(opener);
   });
 });
 

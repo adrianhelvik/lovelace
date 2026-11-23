@@ -252,3 +252,23 @@
 
   @media (prefers-reduced-motion: reduce) { .icon-button, .toggle { transition: none; } }
 }
+
+/* One focus ring for every control a person reaches by keyboard. It sits
+   outside the layers, so it wins over any utility that hides an outline.
+   An element focused only by code (tabindex -1) shows none. */
+:focus-visible:not([tabindex="-1"]) {
+  outline: 2px solid var(--color-accent-bright);
+  outline-offset: 2px;
+}
+:is(input, textarea, select):focus-visible {
+  outline-offset: 0;
+}
+/* The track's select button is a thin colour strip. Its focus ring goes
+   round the whole track header, so it can be seen. */
+[data-track-select]:focus-visible {
+  outline: none;
+}
+[data-track-header]:has(> [data-track-select]:focus-visible) {
+  outline: 2px solid var(--color-accent-bright);
+  outline-offset: -2px;
+}
