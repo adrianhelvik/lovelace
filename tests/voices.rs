@@ -286,9 +286,9 @@ fn unison_plays_copies_of_the_note_at_the_detuned_pitches() {
             "{source}: unison 3 at 50 cents against one voice: {:.1} dB down, {:.1} dB at the note, {:.1} dB up, {:.1} dB between",
             rel(A4_DOWN), rel(A4), rel(A4_UP), rel(433.7)
         );
-        // Each of three copies has a third of the level: -9.5 dB.
+        // Each of three copies has 1 / √3 of the level: -4.8 dB.
         for f in [A4_DOWN, A4, A4_UP] {
-            assert!((rel(f) - -9.5).abs() < 1.5, "{source}: the copy at {f:.1} Hz is at {:.1} dB, want -9.5 dB", rel(f));
+            assert!((rel(f) - -4.8).abs() < 1.5, "{source}: the copy at {f:.1} Hz is at {:.1} dB, want -4.8 dB", rel(f));
         }
         assert!(rel(433.7) < -30.0, "{source}: nothing sounds between the copies: {:.1} dB", rel(433.7));
         assert!(db(partial(one, A4_DOWN) / alone) < -40.0, "{source}: one voice has no detuned copy");
@@ -316,7 +316,7 @@ fn spread_places_the_copies_across_the_stereo_field() {
 }
 
 #[test]
-fn unison_keeps_the_peak_level_of_one_voice() {
+fn unison_is_as_loud_as_one_voice() {
     let level = |n: u32| {
         let (l, r) = render_stereo(
             &format!("saw(@pitch) -> voices(unison: {n}, detune: 25, spread: 0.7) -> adsr(0.005, 0.1, 1.0, 0.1)"),
@@ -324,14 +324,16 @@ fn unison_keeps_the_peak_level_of_one_voice() {
             4.0,
         )
         .unwrap();
-        (peak(&l).max(peak(&r)), rms(window(&l, 0.1, 3.9)))
+        let (left, right) = (rms(window(&l, 0.1, 3.9)), rms(window(&r, 0.1, 3.9)));
+        (peak(&l).max(peak(&r)), (left * left + right * right).sqrt())
     };
     let (one_peak, one_rms) = level(1);
     for n in 2..=8 {
         let (p, r) = level(n);
         eprintln!("unison {n}: peak {:.2} dB, level {:.2} dB against one voice", db(p / one_peak), db(r / one_rms));
-        assert!(p <= one_peak * 1.01, "unison {n} peaks {:.2} dB above one voice", db(p / one_peak));
-        assert!(r >= one_rms * 0.3, "unison {n} is {:.1} dB quieter than one voice", db(r / one_rms));
+        assert!(db(r / one_rms).abs() < 1.5, "unison {n} is {:.1} dB away from the level of one voice", db(r / one_rms));
+        // The copies can line up at most all at once, which is √n above one voice.
+        assert!(p <= one_peak * (n as f64).sqrt() * 1.01, "unison {n} peaks {:.2} dB above one voice", db(p / one_peak));
     }
 }
 

@@ -94,10 +94,10 @@ impl Voicing {
         self.spread * self.position(i)
     }
 
-    /// The gain of each copy. The copies together never peak above one copy
-    /// alone.
+    /// The gain of each copy. Detuned copies add in power, so `1 / √n` keeps
+    /// the stack as loud as one copy alone.
     pub fn copy_gain(&self) -> f32 {
-        1.0 / self.unison.max(1) as f32
+        1.0 / (self.unison.max(1) as f32).sqrt()
     }
 }
 

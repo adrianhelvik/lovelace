@@ -1620,8 +1620,8 @@ synth pad = saw(@pitch) -> voices(unison: 5, detune: 15, spread: 0.8) -> lpf(200
 - `spread` places the copies across the stereo field, from 0 (all in the
   middle) to 1 (the lowest copy at the left, the highest at the right).
 
-Each copy plays at `1 / unison` of the level, so the copies together never
-peak above one copy alone. The copies start a fraction of a cycle apart, so
+Each copy plays at `1 / √unison` of the level, so the stack is as loud as
+one copy alone. The copies start a fraction of a cycle apart, so
 they do not start in phase. Unison works with any source a note plays,
 also with `fm`, a wavetable and a `blend`. `supersaw` is a ready-made stack
 of detuned saws in one oscillator, and its own voices are not copies of the
