@@ -1070,6 +1070,29 @@ mod round_trip {
         assert_keeps(&small_song(), sections_of);
     }
 
+    #[test]
+    fn a_muted_track_keeps_its_fader_and_pan_in_a_song_with_a_tempo_change() {
+        let mut song = small_song();
+        for track in song.tracks.iter_mut() {
+            track.clips[0].length_bars = 2.0;
+            track.clips[0].loop_clip = true;
+        }
+        song.tempo_changes = vec![crate::session::TempoChange { bar: 1.0, bpm: 90.0, time_signature: None }];
+        song.tracks[1].muted = true;
+        let text = song.to_song_text().unwrap();
+        assert!(text.contains("track lead_seg0 \"Lead\""), "{text}");
+        // Each section part reads back as a track of its own. Each part of
+        // the lead keeps the mute, the fader and the pan.
+        let back = read(&text);
+        let parts: Vec<_> = back.tracks.iter().filter(|t| t.name == "Lead").collect();
+        assert_eq!(parts.len(), 2, "\n{text}");
+        for part in parts {
+            assert!(part.muted, "\n{text}");
+            assert_eq!(mix_of(part), mix_of(lead(&song)), "\n{text}");
+        }
+        assert_same_sound(&song, 4.0);
+    }
+
     const HAND_WRITTEN: &str = r#"const BPM = 120
 synth bass_synth = saw(@pitch)
 synth pad_synth = sine(@pitch)
