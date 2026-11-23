@@ -38,6 +38,9 @@ it("shows the picked band's values, and a chip picks another band", async () => 
   expect(editor().getAttribute("data-band-editor")).toBe("Bell 2");
   expect(within(editor()).getByLabelText("Gain value")).toBeTruthy();
   expect(screen.getByRole("tab", { name: /^Bell 2:/ }).getAttribute("aria-selected")).toBe("true");
+  // The low cut's slope list gives way to the bell's Q slider.
+  expect(within(editor()).queryByRole("combobox")).toBeNull();
+  expect(within(editor()).getByRole("slider", { name: "Q slider" })).toBeTruthy();
 });
 
 it("sets a value from the picked band's control", async () => {
