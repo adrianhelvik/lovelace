@@ -886,8 +886,9 @@ impl EffectRacks {
 }
 
 /// The mix program of `session` with every value the running processors
-/// can take set to 0. Two sessions with the same shape differ only in such
-/// values, so one mix can play both.
+/// can take set to 0, and the song's tempo changes, which the mixer reads
+/// from outside the program. Two sessions with the same shape differ only
+/// in such values, so one mix can play both.
 pub fn mix_shape(session: &Session) -> Result<String, String> {
     let live = effects_in_mix(session);
     let mut shaped = session.clone();
@@ -913,7 +914,8 @@ pub fn mix_shape(session: &Session) -> Result<String, String> {
         }
     }
     let (mix, _) = mix_session(&shaped, &live);
-    mix.to_mix_lace().map_err(|e| e.to_string())
+    let tempo = crate::tempo_map::TempoMap::of(session).starts(SAMPLE_RATE);
+    Ok(format!("{}\n// tempo {tempo:?}", mix.to_mix_lace().map_err(|e| e.to_string())?))
 }
 
 #[cfg(test)]

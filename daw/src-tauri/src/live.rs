@@ -1626,6 +1626,31 @@ pub(crate) mod tests {
         assert_playback_equals_the_bounce(&s);
     }
 
+    /// A held saw through a delay of half a beat, with the tempo falling to
+    /// 90 BPM at bar 1. The song is played, then its tempo change moves to
+    /// 60 BPM, and Play starts it again from the start.
+    #[test]
+    fn after_a_tempo_edit_playback_equals_the_bounce_of_the_edited_song() {
+        let mut s = crate::live::drag_bench::tempo_song();
+        s.tracks[0].clips[0].length_bars = 3.0;
+        s.tracks[0].clips[0].notes[0].length_beats = 12.0;
+        s.tracks[0].effects.push(effects(serde_json::json!([{ "kind": "delay", "params": [0.25, 0.3, 0.5, 0.5] }])).remove(0));
+        let mut edited = s.clone();
+        edited.tempo_changes[0].bpm = 60.0;
+        let (mut player, mut cache) = loaded(&s);
+        play(&mut player, 512, 44_100);
+        let load = cache
+            .prepare(&edited, false, &std::env::temp_dir(), false, &mut |job| job(), Arc::new(|e| panic!("{e}")))
+            .expect("prepare");
+        player.load(load, &mut drop);
+        player.start_at(0);
+        let song_frames = crate::mixdown::song_frames(&edited) as usize;
+        let live = play(&mut player, 333, song_frames);
+        let bounce = crate::mixdown::render_mix(&edited, &std::env::temp_dir(), None).expect("bounce");
+        let first_off = live.iter().zip(&bounce).position(|(a, b)| a != b).map(|i| i / 2);
+        assert_eq!(first_off, None, "playback departs from the bounce of the edited song at this frame");
+    }
+
     /// An imported song whose pad plays as three voice lanes into a bus
     /// that a duck lowers.
     #[test]
