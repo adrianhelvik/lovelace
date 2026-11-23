@@ -315,6 +315,30 @@ pub struct SectionTiming {
     pub tempo: f64,
 }
 
+/// A track or bus that an effect follows, such as the kick a ducking
+/// compressor listens to.
+struct Followed {
+    /// The effect's position in its chain.
+    effect: usize,
+    /// Which of the effect's followed sounds this is.
+    index: usize,
+    /// The name of the track or bus.
+    name: String,
+}
+
+impl Followed {
+    /// Every sound the effects of `chain` follow, in chain order.
+    fn in_chain(chain: &[Box<dyn graph::Processor>]) -> Vec<Followed> {
+        let mut followed = Vec::new();
+        for (effect, processor) in chain.iter().enumerate() {
+            for (index, name) in processor.heard().into_iter().enumerate() {
+                followed.push(Followed { effect, index, name });
+            }
+        }
+        followed
+    }
+}
+
 /// The two injection nodes that carry routed clips into a bus, and the left
 /// and right buffers the clips of one block are summed into.
 struct BusInject {
@@ -631,7 +655,7 @@ impl AudioEngine {
     /// such as a muted track, gives the follower silence. Any other name
     /// that no track or bus here has is an error.
     pub fn wire_followers(&mut self, silent: &dyn Fn(&str) -> bool) -> Result<(), String> {
-        let mut chains: Vec<(graph::NodeId, Vec<(usize, usize, String)>)> = Vec::new();
+        let mut chains: Vec<(graph::NodeId, Vec<Followed>)> = Vec::new();
         for id in self.graph.node_ids().collect::<Vec<_>>() {
             let Some(fx) = self.graph.get_node(id).and_then(|n| n.processor.as_any()).and_then(|p| p.downcast_ref::<stereo::StereoFxNode>()) else {
                 continue;
@@ -639,12 +663,7 @@ impl AudioEngine {
             if fx.side_inputs() > 0 {
                 continue;
             }
-            let mut followed = Vec::new();
-            for (effect, processor) in fx.chain().processors().iter().enumerate() {
-                for (index, name) in processor.heard().into_iter().enumerate() {
-                    followed.push((effect, index, name));
-                }
-            }
+            let followed = Followed::in_chain(fx.chain().processors());
             if !followed.is_empty() {
                 chains.push((id, followed));
             }
@@ -653,7 +672,7 @@ impl AudioEngine {
             let audio = self.graph.node_inputs(fx).map_or(0, |inputs| inputs.len());
             let mut side: Vec<graph::NodeId> = Vec::new();
             let mut heard = Vec::new();
-            for (effect, index, name) in followed {
+            for Followed { effect, index, name } in followed {
                 let nodes = match self.sound_of(&name) {
                     Err(_) if silent(&name) => continue,
                     found => found?,
@@ -690,13 +709,7 @@ impl AudioEngine {
             }
         }
         self.master_heard.clear();
-        let mut master = Vec::new();
-        for (effect, processor) in self.master_effects.iter().enumerate() {
-            for (index, name) in processor.heard().into_iter().enumerate() {
-                master.push((effect, index, name));
-            }
-        }
-        for (effect, index, name) in master {
+        for Followed { effect, index, name } in Followed::in_chain(&self.master_effects) {
             let nodes = match self.sound_of(&name) {
                 Err(_) if silent(&name) => continue,
                 found => found?,
