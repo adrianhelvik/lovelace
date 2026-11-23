@@ -696,7 +696,7 @@ mod tests {
 }
 
 #[cfg(test)]
-mod round_trip {
+pub(crate) mod round_trip {
     use crate::lace_import::import_lace_source;
     use crate::project::{base_track, clip, default_session, fx, note};
     use crate::session::{Bus, Duck, Send, Session, Track};
@@ -915,6 +915,62 @@ mod round_trip {
         assert_same_sound(&song, 2.0);
         let (written, read_back) = (render(&song.to_lace().unwrap(), 2.0), render(&back.to_lace().unwrap(), 2.0));
         assert_eq!(written, read_back, "the song read back plays the file on the pad");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A WAV of a kick on each of 8 beats at 128 BPM, at 8 kHz, in a folder
+    /// of its own.
+    pub(crate) fn loop_file(tag: &str) -> (std::path::PathBuf, String) {
+        let dir = std::env::temp_dir().join(format!("lovelace_song_text_{tag}_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("break 128.wav");
+        let rate = 8000.0;
+        let beat = 60.0 / 128.0;
+        let samples: Vec<f32> = (0..(8.0 * beat * rate) as usize)
+            .map(|i| {
+                let t = i as f64 / rate;
+                let since = t - (t / beat).floor() * beat;
+                (0.8 * (std::f64::consts::TAU * 60.0 * since).sin() * (-since / 0.08).exp()) as f32
+            })
+            .collect();
+        lovelace::write_wav(&path, &samples, 8000, 1).unwrap();
+        let file = format!("file({})", serde_json::to_string(&path.display().to_string()).unwrap());
+        (dir, file)
+    }
+
+    /// A song at 120 BPM with the loop as an audio clip that follows the
+    /// tempo, with warp markers, and a tempo change in the middle of it.
+    pub(crate) fn following_loop_song(file: &str) -> Session {
+        let mut song = crate::project::blank_session();
+        let mut track = base_track(1, "Break", "sine(440)");
+        let mut c = clip(10, 1.0, 2.0, false, vec![]);
+        c.audio = Some(format!("follow({file}, tempo: 128, markers: [{{ at: 0, beat: 0 }}, {{ at: 1.9, beat: 4 }}])"));
+        track.clips = vec![c];
+        song.tracks = vec![track];
+        song.tempo_changes = vec![crate::session::TempoChange { bar: 2.0, bpm: 100.0, time_signature: None }];
+        song
+    }
+
+    #[test]
+    fn a_clip_that_follows_the_tempo_reads_back_and_sounds_the_same() {
+        let (dir, file) = loop_file("follow");
+        let song = following_loop_song(&file);
+        let text = song.to_song_text().unwrap();
+        assert!(text.contains(&format!("follow({file}, tempo: 128, markers: [{{ at: 0, beat: 0 }}, {{ at: 1.9, beat: 4 }}])")), "{text}");
+        let back = read(&text);
+        let clip = back.tracks.iter().flat_map(|t| &t.clips).find(|c| c.audio.is_some()).expect("the audio clip reads back");
+        assert_eq!(clip.audio, song.tracks[0].clips[0].audio);
+        assert_eq!(clip.start_bars, 1.0);
+        // 8 beats at 128 BPM after the last marker's beat 4 at 1.9 s: the
+        // take of 3.75 s ends on beat 4 + 1.85 s · 128 / 60.
+        let beats = 4.0 + (3.75 - 1.9) * 128.0 / 60.0;
+        assert!((clip.length_bars - beats / 4.0).abs() < 1e-3, "length {} bars", clip.length_bars);
+        assert_eq!(back.to_song_text().unwrap(), text, "a second write gives the same text");
+        let (machine, readable) = (render(&song.to_lace().unwrap(), 7.0), render(&text, 7.0));
+        assert!(machine.iter().any(|x| x.abs() > 1e-3), "the song is silent");
+        assert_eq!(machine, readable, "the song text plays what the app plays");
+        let (written, read_back) = (render(&song.to_lace().unwrap(), 7.0), render(&back.to_lace().unwrap(), 7.0));
+        assert_eq!(written, read_back, "the song read back plays the same");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

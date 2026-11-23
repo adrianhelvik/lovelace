@@ -456,6 +456,29 @@ pub fn load_audio_cached(path: &Path) -> Result<Arc<SampleData>, SampleError> {
     )
 }
 
+static ANALYSED_FILES: std::sync::OnceLock<ComputeCache<FileVersion, Arc<crate::audio::beats::BeatAnalysis>>> =
+    std::sync::OnceLock::new();
+
+/// The hits and the tempo of an audio file, found once per version of the
+/// file, like [`load_audio_cached`]. A file that was rewritten is analysed
+/// again.
+pub fn analyze_beats_cached(path: &Path) -> Result<Arc<crate::audio::beats::BeatAnalysis>, SampleError> {
+    let canonical_path = std::fs::canonicalize(path)?;
+    let metadata = std::fs::metadata(&canonical_path)?;
+    let version = FileVersion {
+        canonical_path,
+        modified: metadata.modified().ok(),
+        changed: change_time(&metadata),
+        size: metadata.len(),
+    };
+    let cache = ANALYSED_FILES.get_or_init(|| ComputeCache::new(16 * 1024 * 1024));
+    cache.get_or_try_compute(
+        &version,
+        |analysis| analysis.hits.len() * std::mem::size_of::<crate::audio::beats::Hit>() + 64,
+        || load_audio_cached(path).map(|sample| Arc::new(crate::audio::beats::analyze(&sample))),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

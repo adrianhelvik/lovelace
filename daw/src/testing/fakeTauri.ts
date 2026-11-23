@@ -58,6 +58,7 @@ export function createFakeTauri() {
     }
     switch (command) {
       case "read_audio_duration": return 2;
+      case "analyze_beats": return { duration_seconds: 2, hits: [], tempo: null };
       case "read_audio_peaks": return { left: Array.from({ length: 64 }, (_, i) => Math.abs(Math.sin(i / 4))), right: null };
       case "vocal_view": return { duration: 2, hop: 0.5, sung: [null, 60, 60, null], target: [null, 60, 60, null],
         notes: [{ start: 0.5, end: 1.5, sung: 60, tuned: 60, target: 60, edited: false }], key: null };

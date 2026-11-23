@@ -5,6 +5,8 @@ import { addLoosePhrase } from "./canvasPlacements";
 import { normalizePhraseWorkspace } from "./phraseWorkspace";
 import { mergeSessionDependencies } from "./songImport";
 import { recordedAudioExpr } from "./recordingClip";
+import { followLengthBeats } from "./clipTempo";
+import { formatFollowArgs, type FollowEdit } from "./warp";
 
 export type FileImportDestination =
   | { kind: "canvas"; position: CanvasPosition; bpm: number }
@@ -165,18 +167,21 @@ export function importParsedSession(project: ProjectDocument, imported: Session,
   return valid(result);
 }
 
-/** Create a true audio phrase from the length of an audio file. Canvas scope also creates an occurrence. */
-export function importAudio(project: ProjectDocument, path: string, durationSeconds: number, destination: FileImportDestination): ProjectDocument {
+/** Create a true audio phrase from the length of an audio file. Canvas scope also creates an occurrence.
+ *  With `follow`, the audio follows the song's tempo and lasts the beats it
+ *  holds at its own tempo. */
+export function importAudio(project: ProjectDocument, path: string, durationSeconds: number, destination: FileImportDestination, follow?: FollowEdit | null): ProjectDocument {
   assertDestination(destination);
   if (!Number.isFinite(durationSeconds) || !(durationSeconds > 0)) throw new Error("The audio file has no length.");
   const base = destination.kind === "canvas" ? withLegacyLoosePlacements(project) : project;
   const song = destination.kind === "canvas" ? undefined : base.songs.find(({ id }) => id === destination.songId);
   if (destination.kind !== "canvas" && !song) throw new Error(`Song ${destination.songId} no longer exists.`);
   const bpm = destination.kind === "canvas" ? destination.bpm : song!.bpm;
-  const lengthBeats = Math.max(0.25, durationSeconds * bpm / 60);
+  const lengthBeats = Math.max(0.25, follow ? followLengthBeats(follow, durationSeconds) : durationSeconds * bpm / 60);
   const id = nextId(base.patterns.map(({ id }) => id));
   const name = path.slice(Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) + 1).replace(/\.[^.]+$/, "") || `Audio ${id}`;
-  const phrase: Pattern = { id, name, notes: [], audio: recordedAudioExpr(path), length_beats: lengthBeats,
+  const audio = follow ? `follow(${recordedAudioExpr(path)}, ${formatFollowArgs(follow)})` : recordedAudioExpr(path);
+  const phrase: Pattern = { id, name, notes: [], audio, length_beats: lengthBeats,
     canvas_position: destination.kind === "canvas" ? destination.position : freeCanvasPosition(base) };
   let result = { ...base, patterns: [...base.patterns, phrase] };
   if (destination.kind === "canvas") return valid(addLoosePhrase(result, id, destination.position));

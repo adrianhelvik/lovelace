@@ -144,7 +144,11 @@ import {
   nudgeSampleTranspose,
   setSampleStretch,
   samplePath,
+  formatFollowArgs,
+  setSampleFollow,
+  type FollowEdit,
 } from "./warp";
+import { analyzeBeats, clipLengthBars, followForDrop, followLengthBeats, scaleFollowTempo } from "./clipTempo";
 import { audioClipMaxBars, audioClipMinStartBars, trimAudioLeft, trimAudioRight } from "./audioTrim";
 import { clipLaneMoves, clipMoveCommits, clipMoveMagnets, laneAtY, nudgeLaneMoves, readLaneBoxes, resizeNoteClipsRight, type LaneMove } from "./clipDrag";
 import { cropClipNotesToSpan, fitClipLengthToNotes, trimClipLeadingSilence } from "./clipNoteEdits";
@@ -1452,13 +1456,13 @@ export default function App() {
     const s = session();
     const clip = s?.tracks.flatMap((t) => t.clips).find((c) => c.id === clipId);
     if (!s || !clip?.audio) return undefined;
-    return audioClipMaxBars(clip.audio, clipDurationFor(clipId), secondsPerBar(s));
+    return audioClipMaxBars(clip.audio, clipDurationFor(clipId), secondsPerBar(s), s.bpm);
   }
   function clipMinStartBarsFor(clipId: number): number | undefined {
     const s = session();
     const clip = s?.tracks.flatMap((t) => t.clips).find((c) => c.id === clipId);
     if (!s || !clip?.audio) return undefined;
-    return audioClipMinStartBars(clip.audio, clip.start_bars, secondsPerBar(s));
+    return audioClipMinStartBars(clip.audio, clip.start_bars, secondsPerBar(s), s.bpm);
   }
   /** `clipSampleWindow` by clip id — resolves the clip from the live session. */
   function clipWindowFor(clipId: number): { start: number; end: number } | undefined {
@@ -1978,13 +1982,15 @@ export default function App() {
                 }
                 showToast(`Imported ${importedPhraseIds.length} MIDI phrase${importedPhraseIds.length === 1 ? "" : "s"}.`, "info");
               } else {
-                const seconds = await readAudioDuration(path);
+                const [seconds, beats] = await Promise.all([readAudioDuration(path), analyzeBeats(path)]);
                 if (workspace.project() !== captured) { showToast("The project changed while audio was opening. Drop it again.", "warn"); return; }
                 if (seconds == null) throw new Error("Could not read the length of the audio file.");
+                const meter = fileDestination.kind === "canvas" ? 4 : (projectSongSession(captured, fileDestination.songId)?.time_signature[0] ?? 4);
+                const follow = beats ? followForDrop(beats, meter) : null;
                 let importedPhraseId: number | undefined;
                 workspace.editProject((project) => {
                   const known = new Set(project.patterns.map(({ id }) => id));
-                  const result = importAudio(project, path, seconds, fileDestination);
+                  const result = importAudio(project, path, seconds, fileDestination, follow);
                   importedPhraseId = result.patterns.find(({ id }) => !known.has(id))?.id;
                   return result;
                 });
@@ -4352,6 +4358,71 @@ export default function App() {
     if (!transport.loopEnabled()) void toggleSongLoop();
   }
 
+  /** Give an audio clip new audio and size it to what that audio plays. */
+  function setClipAudioSized(clipId: number, audio: string) {
+    const s = session();
+    if (!s) return;
+    const take = clipDurationFor(clipId);
+    const bars = take != null ? clipLengthBars(audio, take, s.bpm, s.time_signature[0]) : null;
+    history.beginTransaction();
+    setSession((cur) =>
+      cur
+        ? {
+            ...cur,
+            tracks: cur.tracks.map((t) => ({
+              ...t,
+              clips: t.clips.map((c) => (c.id === clipId ? { ...c, audio, ...(bars != null && bars > 0 ? { length_bars: Math.max(MIN_CLIP_BARS, bars) } : {}) } : c)),
+            })),
+          }
+        : cur,
+    );
+  }
+
+  /** The audio clip `clipId` and its parsed edit. */
+  function audioClipById(clipId: number) {
+    const clip = session()?.tracks.flatMap((t) => t.clips).find((c) => c.id === clipId);
+    const edit = clip?.audio ? parseSampleEdit(clip.audio) : null;
+    return clip?.audio && edit ? { clip, audio: clip.audio, edit } : null;
+  }
+
+  /** Turn "Follow tempo" on or off. On, the clip takes the tempo the
+   *  detector found in its file, or asks for one. */
+  async function handleFollowTempo(clipId: number, on: boolean) {
+    const found = audioClipById(clipId);
+    if (!found) return;
+    if (!on) {
+      setClipAudioSized(clipId, setSampleFollow(found.audio, null));
+      return;
+    }
+    const songId = workspace.activeSongId();
+    const path = samplePath(found.audio);
+    const beats = path ? await analyzeBeats(path) : null;
+    let tempo = beats?.tempo?.bpm != null ? Math.round(beats.tempo.bpm * 100) / 100 : null;
+    if (tempo == null) {
+      tempo = await enterNumber({ title: "Clip tempo", label: "The tempo the audio was played at, in BPM", value: Math.round(bpm()), min: 20, step: 0.01, submitLabel: "Follow tempo" });
+    }
+    if (tempo == null || workspace.activeSongId() !== songId) return;
+    const now = audioClipById(clipId);
+    if (!now) return;
+    setClipAudioSized(clipId, setSampleFollow(now.audio, { tempo, markers: [] }));
+  }
+
+  /** Change the clip tempo of a clip that follows the tempo. */
+  function changeClipFollow(clipId: number, change: (follow: FollowEdit) => FollowEdit) {
+    const found = audioClipById(clipId);
+    if (!found?.edit.follow) return;
+    setClipAudioSized(clipId, setSampleFollow(found.audio, change(found.edit.follow)));
+  }
+
+  async function handleTypeClipTempo(clipId: number) {
+    const follow = audioClipById(clipId)?.edit.follow;
+    if (!follow) return;
+    const songId = workspace.activeSongId();
+    const tempo = await enterNumber({ title: "Clip tempo", label: "The tempo the audio was played at, in BPM", value: follow.tempo, min: 20, step: 0.01, submitLabel: "Set tempo" });
+    if (tempo == null || workspace.activeSongId() !== songId) return;
+    changeClipFollow(clipId, (f) => scaleFollowTempo(f, tempo / f.tempo));
+  }
+
   /** Extend `clipId`'s length to butt up against the next clip on the same
    *  track (sorted by `start_bars`). With no next clip, extend to the longest
    *  track's right edge. No-op if the clip is already at that boundary. */
@@ -4448,6 +4519,8 @@ export default function App() {
   /** Right-click on a clip in the arrangement. Selects the clip first (unless
    *  it's already part of the selection — then the whole group is the target),
    *  then opens a context menu of clip operations. */
+  const formatClipTempo = (tempo: number) => String(Math.round(tempo * 100) / 100);
+
   function handleClipContextMenu(clipId: number, e: MouseEvent) {
     if (!selectedClipIds().has(clipId)) selectClips([clipId]);
     const s = session();
@@ -4601,7 +4674,7 @@ export default function App() {
           ],
           { hint: (audioEdit?.semitones ?? 0) !== 0 ? formatSemitones(audioEdit?.semitones ?? 0) : "recorded pitch" },
         ),
-        isAudioClip && menuButtons(
+        isAudioClip && !audioEdit?.follow && menuButtons(
           "Time-stretch",
           [
             { label: "0.5×", title: "half length, pitch held", onSelect: () => editAudio((x) => setSampleStretch(x, 0.5)) },
@@ -4644,6 +4717,23 @@ export default function App() {
           () => editAudio(toggleSampleReverse),
           { hint: audioEdit?.reverse ? "backwards" : "off" },
         ),
+      ]),
+      isAudioClip && menuSubmenu("Tempo", [
+        menuItem(
+          audioEdit?.follow ? "Follow tempo ✓" : "Follow tempo",
+          () => void handleFollowTempo(clipId, !audioEdit?.follow),
+          { hint: audioEdit?.follow ? `${formatClipTempo(audioEdit.follow.tempo)} BPM` : "plays as recorded" },
+        ),
+        !!audioEdit?.follow && menuItem("Clip tempo…", () => void handleTypeClipTempo(clipId), { hint: `${formatClipTempo(audioEdit.follow.tempo)} BPM` }),
+        !!audioEdit?.follow && menuButtons("Clip tempo", [
+          { label: "÷2", title: "half the clip tempo: the loop was heard at double time", onSelect: () => changeClipFollow(clipId, (f) => scaleFollowTempo(f, 0.5)) },
+          { label: "×2", title: "double the clip tempo: the loop was heard at half time", onSelect: () => changeClipFollow(clipId, (f) => scaleFollowTempo(f, 2)) },
+        ]),
+        !!audioEdit?.follow && menuButtons("Stretch", [
+          { label: "Auto", title: "keep the hits when the audio has clear hits", onSelect: () => changeClipFollow(clipId, ({ mode: _mode, ...f }) => f) },
+          { label: "Hits", title: "keep each hit's attack, stretch between hits", onSelect: () => changeClipFollow(clipId, (f) => ({ ...f, mode: "hits" })) },
+          { label: "Smooth", title: "stretch everywhere alike, for pads and voices", onSelect: () => changeClipFollow(clipId, (f) => ({ ...f, mode: "smooth" })) },
+        ], { hint: audioEdit?.follow?.mode ?? "auto" }),
       ]),
       menuSubmenu("Fades", [
         (multi || !isAudioClip) && menuButtons(
@@ -7172,11 +7262,12 @@ export default function App() {
     if (!cur) return;
     const bpb = cur.time_signature[0];
     const escaped = path.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
-    const audio = `file("${escaped}")`;
-    const secs = (await readAudioDuration(path)) ?? 0;
+    const [secs, beats] = await Promise.all([readAudioDuration(path).then((d) => d ?? 0), analyzeBeats(path)]);
     if (!scopeIsCurrent() || blocked()) return;
+    const follow = beats && secs > 0 ? followForDrop(beats, bpb) : null;
+    const audio = follow ? `follow(file("${escaped}"), ${formatFollowArgs(follow)})` : `file("${escaped}")`;
     const secPerBeat = 60 / bpm();
-    const lengthBars = secs > 0 ? Math.max(0.25, secs / (secPerBeat * bpb)) : 1;
+    const lengthBars = follow ? Math.max(0.25, followLengthBeats(follow, secs) / bpb) : secs > 0 ? Math.max(0.25, secs / (secPerBeat * bpb)) : 1;
     const startBars = Math.max(0, transport.positionBeats(songTiming()) / bpb);
     const slash = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
     const base = (slash >= 0 ? path.slice(slash + 1) : path).replace(/\.[^.]+$/, "");
@@ -7458,6 +7549,7 @@ export default function App() {
       secondsPerBar: secondsPerBar(s),
       minBars: MIN_CLIP_BARS,
       sourceSecs: clipDurationFor(clip.id),
+      songBpm: s.bpm,
     });
     if (!r) return;
     if (Math.abs(r.lengthBars - clip.length_bars) < 1e-9 && r.audio === clip.audio) return;
@@ -7498,6 +7590,7 @@ export default function App() {
       secondsPerBar: secondsPerBar(s),
       minBars: MIN_CLIP_BARS,
       sourceSecs: clipDurationFor(clip.id),
+      songBpm: s.bpm,
     });
     if (!r) return;
     if (Math.abs(r.startBars - clip.start_bars) < 1e-9 && r.audio === clip.audio) return;

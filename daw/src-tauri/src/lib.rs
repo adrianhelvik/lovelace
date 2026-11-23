@@ -114,6 +114,19 @@ fn read_audio_duration(path: String) -> Result<f64, String> {
     Ok(sample.length_samples as f64 / sample.sample_rate as f64)
 }
 
+/// The hits and the tempo of an audio file. The detector runs on a worker
+/// thread, and its result is kept until the file changes.
+#[tauri::command]
+async fn analyze_beats(path: String) -> Result<lovelace::audio::beats::BeatAnalysis, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        lovelace::audio::sample::analyze_beats_cached(std::path::Path::new(&path))
+            .map(|analysis| (*analysis).clone())
+            .map_err(|e| format!("failed to read the audio file: {e}"))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// A downsampled peak envelope for a WAV, split by channel. `left` is always
 /// present (for mono it is the single channel; for stereo it is L). `right` is
 /// `Some` only for a stereo (2+ channel) source and carries the R envelope, so
@@ -1114,6 +1127,7 @@ pub fn run() {
             open_project,
             project_extension,
             read_audio_duration,
+            analyze_beats,
             read_audio_peaks,
             transport_reserve,
             transport_play,
