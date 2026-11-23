@@ -1,6 +1,7 @@
 import { Show, onCleanup, type JSX } from "solid-js";
 import { Portal } from "solid-js/web";
 import { closeOnEscape } from "../escapeDismiss";
+import { createPopoverPlacement, type AnchorRect } from "../popoverPlacement";
 import { duckEndLabel, duckTriggerLabel, type PadsOf } from "../trackDucks";
 import type { Duck, Track } from "../types";
 import { parseDecimal } from "../units";
@@ -17,8 +18,9 @@ export default function DuckPopover(props: {
   tracks: readonly Track[];
   /** The pads of each track's kit, to name a pad the duck listens to. */
   padsOf?: PadsOf;
-  /** The panel's top left corner, in window coordinates. */
-  at: { top: number; left: number };
+  /** The box of the control that opened the panel. The panel opens below
+   *  it, or above it, and always whole inside the window. */
+  anchor: AnchorRect;
   onChange: (patch: Partial<Pick<Duck, "amount_db" | "attack_ms" | "release_ms">>) => void;
   onRemove: () => void;
   onClose: () => void;
@@ -27,6 +29,7 @@ export default function DuckPopover(props: {
   keepOpenFor?: () => Element | undefined;
 }): JSX.Element {
   let popoverRef: HTMLDivElement | undefined;
+  const place = createPopoverPlacement(() => props.anchor, () => popoverRef, { width: DUCK_POPOVER_WIDTH, height: 220 });
   const trigger = () => duckTriggerLabel(props.duck, props.tracks, props.padsOf);
   const target = () => duckEndLabel(props.duck.target, props.tracks);
 
@@ -73,8 +76,8 @@ export default function DuckPopover(props: {
         ref={popoverRef}
         role="dialog"
         aria-label={`Duck from ${trigger()}`}
-        class="fixed z-50 flex flex-col gap-2 rounded-lg border border-(--color-border-strong) bg-(--color-surface) p-3 text-xs shadow-2xl"
-        style={{ top: `${props.at.top}px`, left: `${props.at.left}px`, width: `${DUCK_POPOVER_WIDTH}px` }}
+        class="fixed z-50 flex flex-col gap-2 overflow-y-auto rounded-lg border border-(--color-border-strong) bg-(--color-surface) p-3 text-xs shadow-2xl"
+        style={{ top: `${place().top}px`, left: `${place().left}px`, "max-height": `${place().maxHeight}px`, width: `${DUCK_POPOVER_WIDTH}px` }}
         onClick={(event) => event.stopPropagation()}
       >
         <p class="text-[11px] leading-snug text-(--color-text)">

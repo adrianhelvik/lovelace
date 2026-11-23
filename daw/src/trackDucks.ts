@@ -70,6 +70,13 @@ export function duckTriggerLabel(duck: Duck, tracks: readonly Track[], padsOf: P
   return `${end} · ${padWords(trackOfDuckEnd(duck.trigger, tracks), duck.trigger_pad, padsOf)}`;
 }
 
+/** The trigger in the chip's short text: the pad for one pad of a kit, such
+ *  as "Kick", else the track. The chip's full name keeps both. */
+export function duckChipTrigger(duck: Duck, tracks: readonly Track[], padsOf: PadsOf = noPads): string {
+  if (duck.trigger_pad == null) return duckEndLabel(duck.trigger, tracks);
+  return padWords(trackOfDuckEnd(duck.trigger, tracks), duck.trigger_pad, padsOf);
+}
+
 /** "ducked by Kick −8 dB", or "ducked by Drums · Kick −6 dB" for a pad. */
 export function duckChipLabel(duck: Duck, tracks: readonly Track[], padsOf: PadsOf = noPads): string {
   return `ducked by ${duckTriggerLabel(duck, tracks, padsOf)} ${formatDb(duck.amount_db)}`;

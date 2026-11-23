@@ -65,6 +65,7 @@ import type { Duck, Session, Track } from "../types";
 import { formatDb, formatGainDb, formatPan, parseDecimal } from "../units";
 import DecimalInput from "./DecimalInput";
 import DuckPopover from "./DuckPopover";
+import { anchorOf, createPopoverPlacement, type AnchorRect } from "../popoverPlacement";
 import EffectPicker from "./EffectPicker";
 import InlineEdit from "./InlineEdit";
 import InstrumentLibrary from "./InstrumentLibrary";
@@ -127,7 +128,7 @@ type Popover =
   | { kind: "send"; trackId: number; sendIndex: number; at: Anchor }
   | { kind: "duck"; duckIndex: number; at: Anchor };
 
-interface Anchor { top: number; left: number }
+type Anchor = AnchorRect;
 
 /** The song's signal path as boxes and cables. It reads the session and edits
  *  it through `onEdit`, and keeps no song state of its own. */
@@ -519,14 +520,10 @@ export default function PatchCanvas(props: PatchCanvasProps): JSX.Element {
   const soundDropTarget = () => { const d = drag(); return d?.kind === "sound" && d.target?.kind === "track" ? d.target.trackId : null; };
 
   // ── Popovers ──────────────────────────────────────────────────────────
-  const anchorBelow = (element: Element, width = 320): Anchor => {
-    const rect = element.getBoundingClientRect();
-    return { top: Math.min(rect.bottom + 6, window.innerHeight - 120), left: Math.max(8, Math.min(rect.left, window.innerWidth - width - 8)) };
-  };
   function openEffect(event: MouseEvent, box: Extract<PatchBox, { kind: "effect" }>) {
     if (suppressClick) { suppressClick = false; return; }
     setSelected(box.id);
-    setPopover({ kind: "effect", owner: box.owner, index: box.index, at: anchorBelow(event.currentTarget as Element, 340) });
+    setPopover({ kind: "effect", owner: box.owner, index: box.index, at: anchorOf(event.currentTarget as Element) });
   }
 
   // ── Keys ──────────────────────────────────────────────────────────────
@@ -892,7 +889,7 @@ export default function PatchCanvas(props: PatchCanvasProps): JSX.Element {
                         aria-label={`Send from ${t()?.name ?? ""} to ${busName()}, ${formatDb((cable() as typeof c).levelDb)}. Change or remove it.`}
                         title={`${t()?.name ?? ""} keeps its own path and sends a copy to ${busName()}.`}
                         onPointerDown={(event) => event.stopPropagation()}
-                        onClick={(event) => setPopover({ kind: "send", trackId: c.trackId, sendIndex: c.sendIndex, at: anchorBelow(event.currentTarget, 220) })}>
+                        onClick={(event) => setPopover({ kind: "send", trackId: c.trackId, sendIndex: c.sendIndex, at: anchorOf(event.currentTarget) })}>
                         send {formatDb((cable() as typeof c).levelDb)}
                       </button>
                     );
@@ -905,7 +902,7 @@ export default function PatchCanvas(props: PatchCanvasProps): JSX.Element {
                         aria-label={`Duck: ${boxName(c.from)} lowers ${boxName(c.to)} by ${formatDb((cable() as typeof c).amountDb)}. Change or remove it.`}
                         title={`While ${boxName(c.from)} plays, ${boxName(c.to)} gets ${formatDb((cable() as typeof c).amountDb)} quieter.`}
                         onPointerDown={(event) => event.stopPropagation()}
-                        onClick={(event) => { if (duck()) setPopover({ kind: "duck", duckIndex: c.duckIndex, at: anchorBelow(event.currentTarget, 224) }); }}>
+                        onClick={(event) => { if (duck()) setPopover({ kind: "duck", duckIndex: c.duckIndex, at: anchorOf(event.currentTarget) }); }}>
                         <UiIcon name="duck" size={10} /> {formatDb((cable() as typeof c).amountDb)}
                       </button>
                     );
@@ -922,7 +919,7 @@ export default function PatchCanvas(props: PatchCanvasProps): JSX.Element {
                       onPointerEnter={() => setHoverCable(id)}
                       onPointerLeave={() => setHoverCable((h) => (h === id ? null : h))}
                       onPointerDown={(event) => event.stopPropagation()}
-                      onClick={(event) => setPopover({ kind: "picker", slot: insert, at: anchorBelow(event.currentTarget, 320) })}
+                      onClick={(event) => setPopover({ kind: "picker", slot: insert, at: anchorOf(event.currentTarget) })}
                     >
                       <UiIcon name="plus" size={11} />
                     </button>
@@ -944,7 +941,7 @@ export default function PatchCanvas(props: PatchCanvasProps): JSX.Element {
                   aria-label={`Add an effect to the end of ${ownerName(slot().owner)}`}
                   title="Add an effect to the sound. It travels with the sound."
                   onPointerDown={(event) => event.stopPropagation()}
-                  onClick={(event) => setPopover({ kind: "picker", slot: slot(), at: anchorBelow(event.currentTarget, 320) })}
+                  onClick={(event) => setPopover({ kind: "picker", slot: slot(), at: anchorOf(event.currentTarget) })}
                 >
                   <UiIcon name="plus" size={9} />
                 </button>
@@ -1104,7 +1101,7 @@ export default function PatchCanvas(props: PatchCanvasProps): JSX.Element {
             <Match when={pop().kind === "duck" && (pop() as Extract<Popover, { kind: "duck" }>)}>
               {(p) => (
                 <Show when={props.session.ducks?.[p().duckIndex]}>
-                  {(duck) => <DuckPopover duck={duck()} tracks={props.session.tracks} at={p().at}
+                  {(duck) => <DuckPopover duck={duck()} tracks={props.session.tracks} anchor={p().at}
                     onChange={(patch) => { const index = p().duckIndex; props.onEdit((s) => ({ ...s, ducks: withDuckChanged(s.ducks ?? [], index, patch) })); }}
                     onRemove={() => { const index = p().duckIndex; props.onEdit((s) => ({ ...s, ducks: (s.ducks ?? []).filter((_: Duck, at: number) => at !== index) })); }}
                     onClose={() => setPopover(null)} />}
@@ -1206,6 +1203,7 @@ function FaderBox(p: {
 /** A small floating panel that closes on Escape or a press outside it. */
 function FloatingPanel(p: { at: Anchor; width: number; label: string; onClose: () => void; children: JSX.Element }): JSX.Element {
   let panel: HTMLDivElement | undefined;
+  const place = createPopoverPlacement(() => p.at, () => panel, { width: p.width, height: 320 });
   closeOnEscape(() => p.onClose());
   const outside = (event: PointerEvent) => {
     if (event.target instanceof Node && panel?.contains(event.target)) return;
@@ -1217,8 +1215,8 @@ function FloatingPanel(p: { at: Anchor; width: number; label: string; onClose: (
   return (
     <Portal>
       <div ref={panel} role="dialog" aria-label={p.label}
-        class="fixed z-50 overflow-hidden rounded-lg border border-(--color-border-strong) bg-(--color-surface) shadow-2xl"
-        style={{ top: `${p.at.top}px`, left: `${p.at.left}px`, width: `${p.width}px` }}
+        class="fixed z-50 overflow-y-auto rounded-lg border border-(--color-border-strong) bg-(--color-surface) shadow-2xl"
+        style={{ top: `${place().top}px`, left: `${place().left}px`, "max-height": `${place().maxHeight}px`, width: `${p.width}px` }}
         onKeyDown={(event) => { if (event.key !== "Escape") event.stopPropagation(); }}>
         {p.children}
       </div>

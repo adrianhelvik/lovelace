@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  NEW_DUCK, alreadyDucks, duckChipLabel, duckEndLabel, duckTriggerChoiceLabel, duckTriggerChoices, duckTriggerLabel, ducksOnTrack,
+  NEW_DUCK, alreadyDucks, duckChipLabel, duckChipTrigger, duckEndLabel, duckTriggerChoiceLabel, duckTriggerChoices, duckTriggerLabel, ducksOnTrack,
   ducksWithoutPads, ducksWithoutTracks, suggestedDuckTrigger, trackOfDuckEnd, withDuckChanged, withTrackDuck, type PadsOf,
 } from "./trackDucks";
 import { parseKit } from "./kit";
@@ -130,6 +130,13 @@ describe("a duck on one pad of a kit", () => {
   it("reads as the track and the pad on the chip", () => {
     const [duck] = withTrackDuck([], pad, drums, 36);
     expect(duckChipLabel({ ...duck!, amount_db: -6 }, song, padsOf)).toBe("ducked by Drums · Kick −6 dB");
+  });
+
+  it("shows the pad on the chip's short text, because the pad matters more than the kit", () => {
+    const [duck] = withTrackDuck([], pad, drums, 36);
+    expect(duckChipTrigger(duck!, song, padsOf)).toBe("Kick");
+    const [whole] = withTrackDuck([], pad, drums);
+    expect(duckChipTrigger(whole!, song, padsOf)).toBe("Drums");
   });
 
   it("follows a renamed pad and a renamed track, because it keeps the pitch and the track id", () => {

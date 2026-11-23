@@ -4,7 +4,7 @@ import type { Duck, Track } from "./types";
 
 /** The rows that pick what makes `target` quieter: each other track, and
  *  under a track with a kit each of its pads, "Drums ▸ Kick plays". The
- *  kick pad of a kit comes first, marked "Suggested". `onPick` receives the
+ *  kick pad of a kit comes first, marked "Suggested", and only there. `onPick` receives the
  *  track and, for a pad, its pitch. */
 export function duckTriggerItems(
   target: Track,
@@ -23,7 +23,9 @@ export function duckTriggerItems(
   const offered = suggested && !alreadyDucks(suggested.track, target, ducks, suggested.pad);
   return [
     ...(offered ? [row(suggested, "Suggested"), menuSeparator] : []),
-    ...duckTriggerChoices(target, tracks, padsOf).map((choice) => row(choice)),
+    ...duckTriggerChoices(target, tracks, padsOf)
+      .filter((choice) => !offered || choice.track.id !== suggested.track.id || choice.pad !== suggested.pad)
+      .map((choice) => row(choice)),
   ];
 }
 
