@@ -412,3 +412,53 @@ fn a_curve_on_an_effect_inside_a_sound_is_heard() {
     assert!(curved[3] < curved[0] * 0.6, "the last note should sound darker than the first: {curved:?}");
     assert!((steady[3] / steady[0] - 1.0).abs() < 0.1, "without a curve the notes stay as bright: {steady:?}");
 }
+
+/// The basses and leads that play one note at a time, and their glide in
+/// seconds.
+const ONE_NOTE_AT_A_TIME: &[(&str, f64)] = &[("Saw Bass", 0.04), ("Acid Bass", 0.06), ("Reese Bass", 0.08), ("Bright Saw", 0.08), ("Hard Saw", 0.05)];
+
+/// The pitch of the left lane of `samples` (stereo) over 20 ms from `at_s`,
+/// between `low` and `high` Hz: the lag at which the wave repeats best. Also
+/// how well it repeats there, 1 for a wave that repeats exactly.
+fn pitch_between(samples: &[f32], at_s: f64, low: f64, high: f64) -> (f64, f64) {
+    const SR: f64 = 44_100.0;
+    let left: Vec<f64> = samples.iter().step_by(2).map(|v| f64::from(*v)).collect();
+    let start = (at_s * SR) as usize;
+    let n = (0.02 * SR) as usize;
+    let score = |lag: usize| {
+        let (a, b) = (&left[start..start + n], &left[start + lag..start + lag + n]);
+        let dot: f64 = a.iter().zip(b).map(|(x, y)| x * y).sum();
+        let norm = (a.iter().map(|x| x * x).sum::<f64>() * b.iter().map(|y| y * y).sum::<f64>()).sqrt();
+        dot / norm.max(1e-12)
+    };
+    let lags = (SR / high).floor() as usize..=(SR / low).ceil() as usize;
+    let best = lags.clone().max_by(|&a, &b| score(a).total_cmp(&score(b))).unwrap();
+    // A parabola through the best lag and its neighbours finds the fraction
+    // of a sample between them.
+    let (before, at, after) = (score(best - 1), score(best), score(best + 1));
+    let shift = 0.5 * (before - after) / (before - 2.0 * at + after);
+    (SR / (best as f64 + if shift.is_finite() { shift.clamp(-0.5, 0.5) } else { 0.0 }), at)
+}
+
+/// The basses and leads a musician plays as lines take one voice: a note
+/// that starts while another is held cuts it, and the pitch slides there.
+#[test]
+fn the_basses_and_leads_play_one_note_at_a_time_and_glide_between_overlapping_notes() {
+    let library = library();
+    for (name, glide) in ONE_NOTE_AT_A_TIME {
+        let preset = library.instruments.iter().find(|p| p.name == *name).unwrap_or_else(|| panic!("no preset {name}"));
+        // A2 and E3 for a bass, A3 and E4 for a lead: the first from 0 to 1 s,
+        // the second from 0.5 to 1.5 s.
+        let (first, second, low, high) = if preset.category == "Bass" { ("A2", "E3", 110.0, 164.81) } else { ("A3", "E4", 220.0, 329.63) };
+        let samples = render_samples(&preset.expression, &format!("{first}:1/2 >> r:1/2\n  + r:1/4 >> {second}:1/2 >> r:1/4"));
+        let pitch = |at: f64| pitch_between(&samples, at, low * 0.8, high * 1.25).0;
+        let middle = pitch(0.5 + glide / 2.0 - 0.01);
+        let landed = pitch(0.5 + glide + 0.05);
+        let (held, repeats) = pitch_between(&samples, 0.9, low * 0.8, high * 1.25);
+        eprintln!("{name}: {:.1} Hz before, {middle:.1} Hz halfway through the glide, {landed:.1} Hz after it, {held:.1} Hz while both notes are held, repeating to {repeats:.3}", pitch(0.4));
+        assert!((pitch(0.4) / low - 1.0).abs() < 0.015, "{name} plays {first} at first");
+        assert!(middle > low * 1.08 && middle < high / 1.08, "{name} is between the notes halfway through the glide: {middle:.1} Hz");
+        assert!((landed / high - 1.0).abs() < 0.015, "{name} has slid to {second} after the glide: {landed:.1} Hz");
+        assert!((held / high - 1.0).abs() < 0.015 && repeats > 0.98, "{name} plays only {second} while both are held: {held:.1} Hz, repeating to {repeats:.3}");
+    }
+}

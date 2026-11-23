@@ -10,7 +10,7 @@
       "category": "Bass",
       "name": "Saw Bass",
       "description": "Filtered saw, classic synth bass",
-      "expression": "saw(@pitch) -> lpf(700, 0.45) -> adsr(0.003, 0.3, 0.6, 0.12)"
+      "expression": "saw(@pitch) -> lpf(700, 0.45) -> voices(\"mono\", glide: 40ms, legato_glide: true) -> adsr(0.003, 0.3, 0.6, 0.12)"
     },
     {
       "category": "Bass",
@@ -22,13 +22,13 @@
       "category": "Bass",
       "name": "Reese Bass",
       "description": "Two detuned saws beating slowly — the growling DnB bass",
-      "expression": "supersaw(@pitch, 2, 14, 0.3) -> lpf(650, 0.4) -> drive(0.2) -> amp(0.62) -> adsr(0.01, 0.3, 0.85, 0.2)"
+      "expression": "supersaw(@pitch, 2, 14, 0.3) -> lpf(650, 0.4) -> drive(0.2) -> amp(0.62) -> voices(\"legato\", glide: 80ms, legato_glide: true) -> adsr(0.01, 0.3, 0.85, 0.2)"
     },
     {
       "category": "Bass",
       "name": "Acid Bass",
       "description": "Resonant filter swept by the envelope — 303 squelch",
-      "expression": "saw(@pitch) -> lpf_env(250, 2600, 0.8) -> drive(0.4) -> amp(1.9) -> adsr(0.003, 0.25, 0.25, 0.1)"
+      "expression": "saw(@pitch) -> lpf_env(250, 2600, 0.8) -> drive(0.4) -> amp(1.9) -> voices(\"legato\", glide: 60ms, legato_glide: true) -> adsr(0.003, 0.25, 0.25, 0.1)"
     },
     {
       "category": "Bass",
@@ -46,7 +46,7 @@
       "category": "Lead",
       "name": "Bright Saw",
       "description": "Open filter, sustained — modern lead",
-      "expression": "saw(@pitch) -> lpf(2500, 0.3) -> amp(0.79) -> adsr(0.005, 0.2, 0.7, 0.25)"
+      "expression": "saw(@pitch) -> lpf(2500, 0.3) -> amp(0.79) -> voices(\"legato\", glide: 80ms, legato_glide: true) -> adsr(0.005, 0.2, 0.7, 0.25)"
     },
     {
       "category": "Lead",
@@ -64,7 +64,7 @@
       "category": "Lead",
       "name": "Hard Saw",
       "description": "Driven saw — aggressive cutting lead",
-      "expression": "saw(@pitch) -> drive(0.5) -> lpf(2800, 0.5) -> amp(0.62) -> adsr(0.002, 0.15, 0.7, 0.15)"
+      "expression": "saw(@pitch) -> drive(0.5) -> lpf(2800, 0.5) -> amp(0.62) -> voices(\"mono\", glide: 50ms, legato_glide: true) -> adsr(0.002, 0.15, 0.7, 0.15)"
     },
     {
       "category": "Lead",
