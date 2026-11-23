@@ -57,7 +57,7 @@ export default function DrumStepRow(props: Props): JSX.Element {
   let scroller: HTMLDivElement | undefined;
   onMount(() => {
     if (!scroller || typeof ResizeObserver === "undefined") return;
-    const measure = () => setAvailable(scroller!.clientWidth);
+    const measure = () => setAvailable(scroller.clientWidth);
     const observer = new ResizeObserver(measure);
     observer.observe(scroller);
     measure();

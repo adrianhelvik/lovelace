@@ -93,7 +93,7 @@ interface Props {
 
 export default function TrackLane(props: Props): JSX.Element {
   const [dropActive, setDropActive] = createSignal(false);
-  const assetTypes = ["application/x-lovelace-instrument", "application/x-lovelace-effect", "application/x-lovelace-effect-chain"];
+  const assetTypes = ["application/x-lovelace-instrument", "application/x-lovelace-effect", "application/x-lovelace-effect-chain"] as const;
   const acceptsAsset = (event: DragEvent) => assetTypes.some((type) => event.dataTransfer?.types.includes(type));
   function dropAsset(event: DragEvent) {
     setDropActive(false);

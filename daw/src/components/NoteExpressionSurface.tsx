@@ -218,9 +218,11 @@ export default function NoteExpressionSurface(props: NoteExpressionSurfaceProps)
     props.onBeginEdit();
     const pointerId = event.pointerId;
     const base = selectedPoints();
+    const grabbedPoint = base[index];
+    if (!grabbedPoint) return;
     const grabbed = coordinates(event.clientX, event.clientY);
-    const grabPosition = grabbed.position - base[index]!.position;
-    const grabValue = grabbed.value - base[index]!.value;
+    const grabPosition = grabbed.position - grabbedPoint.position;
+    const grabValue = grabbed.value - grabbedPoint.value;
     try { svgRef.setPointerCapture?.(pointerId); } catch { /* window tracking remains active */ }
     const write = (clientX: number, clientY: number) => {
       const raw = coordinates(clientX, clientY);
@@ -301,8 +303,9 @@ export default function NoteExpressionSurface(props: NoteExpressionSurfaceProps)
     const direction = event.key === "ArrowLeft" || event.key === "ArrowDown" ? -1 : 1;
     const positionStep = event.shiftKey ? 0.1 : 0.025;
     const valueStep = kind() === "tremolo" ? 0.01 : event.altKey ? 0.1 : 1;
+    const previous = points[index - 1], following = points[index + 1];
     const next = points.map((candidate, pointIndex) => pointIndex !== index ? candidate : horizontal
-      ? { ...candidate, position: index === 0 ? 0 : index === points.length - 1 ? 1 : Math.max(points[index - 1]!.position + 0.005, Math.min(points[index + 1]!.position - 0.005, candidate.position + direction * positionStep)) }
+      ? { ...candidate, position: !previous ? 0 : !following ? 1 : Math.max(previous.position + 0.005, Math.min(following.position - 0.005, candidate.position + direction * positionStep)) }
       : { ...candidate, value: Math.max(bounds.min, Math.min(bounds.max, candidate.value + direction * valueStep)) });
     props.onBeginEdit();
     applyRange(next);
@@ -322,14 +325,14 @@ export default function NoteExpressionSurface(props: NoteExpressionSurfaceProps)
     const peak = activeExpression()
       ? Math.max(0, ...selectedPoints().map((point) => Math.abs(point.value)))
       : bounds.shaped;
-    const positions = values.length === 2 ? [0, 1] : [0, 0.5, 1];
     const points = values.map((value, index) => ({
-      position: positions[index]!,
+      position: values.length < 2 ? 0 : index / (values.length - 1),
       value: value === 0 ? bounds.neutral : kind() === "bend" && value < 0 ? -peak : peak,
     }));
     props.onBeginEdit();
-    if (kind() === "velocity") applyVelocity(points[points.length - 1]!.value);
-    else applyRange(points);
+    const last = points[points.length - 1];
+    if (kind() !== "velocity") applyRange(points);
+    else if (last) applyVelocity(last.value);
   }
 
   function clear() {

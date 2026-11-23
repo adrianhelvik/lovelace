@@ -46,6 +46,7 @@ import { createPianoRowLayout } from "../pianoRowLayout";
 import PianoKeys, { isBlackKey } from "./PianoKeys";
 import ParameterControl from "./ParameterControl";
 import ScrubValue from "./ScrubValue";
+import { single } from "../lists";
 import UiIcon from "./UiIcon";
 
 type Invoke = <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
@@ -318,7 +319,7 @@ export default function VocalEditor(props: VocalEditorProps): JSX.Element {
   const notes = () => view()?.notes ?? [];
   const noteEditOf = (note: VocalViewNote) => {
     const index = findNoteEdit(edit(), note);
-    return index >= 0 ? edit().notes[index]! : null;
+    return edit().notes[index] ?? null;
   };
   /** What the engine adds to the `NoteEdit` pitch of `note` under `current`. */
   const soundingShift = (current: VocalEdit, note: VocalViewNote): SoundingShift => ({
@@ -705,7 +706,9 @@ export default function VocalEditor(props: VocalEditorProps): JSX.Element {
     const grabbed = index === null
       ? addBendPoint(before, Math.max(0, Math.min(duration(), pointerTime(event))))
       : { curve: before, index };
-    const [startTime, startValue] = grabbed.curve[grabbed.index]!;
+    const grabbedPoint = grabbed.curve[grabbed.index];
+    if (!grabbedPoint) return;
+    const [startTime, startValue] = grabbedPoint;
     setBendDrag({ pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, index: grabbed.index, curve: grabbed.curve,
       startTime, startValue, movesInTime: index !== null, moved: false });
     let began = false;
@@ -749,7 +752,7 @@ export default function VocalEditor(props: VocalEditorProps): JSX.Element {
     const right = b ? parseKey(b) : null;
     return left?.root === right?.root && left?.scale === right?.scale;
   };
-  const curveConstant = (curve: Curve) => (curve.length === 1 ? curve[0]![1] : 0);
+  const curveConstant = (curve: Curve) => single(curve)?.[1] ?? 0;
   const setField = <F extends keyof VocalEdit>(field: F, value: VocalEdit[F]) => emit({ ...edit(), [field]: value });
   /** When the take is not tuned yet, tune it fully, so a voice change starting
    *  point does the whole job in one click. An edit with no key gets the
@@ -796,9 +799,10 @@ export default function VocalEditor(props: VocalEditorProps): JSX.Element {
   const lanePolyline = () => {
     const curve = laneCurve();
     const end = contentWidth();
-    if (curve.length < 2) return `0,${laneY(curveConstant(curve))} ${end},${laneY(curveConstant(curve))}`;
+    const first = curve[0], last = curve[curve.length - 1];
+    if (curve.length < 2 || !first || !last) return `0,${laneY(curveConstant(curve))} ${end},${laneY(curveConstant(curve))}`;
     const points = curve.map(([time, value]) => `${time * pps()},${laneY(value)}`);
-    return [`0,${laneY(curve[0]![1])}`, ...points, `${end},${laneY(curve[curve.length - 1]![1])}`].join(" ");
+    return [`0,${laneY(first[1])}`, ...points, `${end},${laneY(last[1])}`].join(" ");
   };
 
   let stopLaneDrag: (() => void) | undefined;
@@ -1089,15 +1093,16 @@ export default function VocalEditor(props: VocalEditorProps): JSX.Element {
                       }}
                     </For>
                     <Show when={bendDrag()?.moved ? bendDrag() : null}>
-                      {(drag) => {
-                        const point = () => drag().curve[drag().index]!;
-                        return (
-                          <div data-bend-readout class="pointer-events-none absolute z-40 whitespace-nowrap rounded bg-(--color-surface) px-1.5 py-0.5 font-mono text-[10px] text-(--color-text) shadow"
-                            style={{ left: `${point()[0] * pps() + 8}px`, top: `${pitchY(linePitchAt(point()[0]) ?? maxPitch()) - ROW_HEIGHT - 10}px` }}>
-                            {formatBend(point()[1])} at {formatSeconds(point()[0], 3)}
-                          </div>
-                        );
-                      }}
+                      {(drag) => (
+                        <Show when={drag().curve[drag().index]}>
+                          {(point) => (
+                            <div data-bend-readout class="pointer-events-none absolute z-40 whitespace-nowrap rounded bg-(--color-surface) px-1.5 py-0.5 font-mono text-[10px] text-(--color-text) shadow"
+                              style={{ left: `${point()[0] * pps() + 8}px`, top: `${pitchY(linePitchAt(point()[0]) ?? maxPitch()) - ROW_HEIGHT - 10}px` }}>
+                              {formatBend(point()[1])} at {formatSeconds(point()[0], 3)}
+                            </div>
+                          )}
+                        </Show>
+                      )}
                     </Show>
 
                     <Show when={playheadTime() !== null && playheadTime()! >= 0 && playheadTime()! <= duration()}>

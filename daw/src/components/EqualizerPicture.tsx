@@ -62,10 +62,11 @@ export default function EqualizerPicture(props: {
   const onBandKey = (event: KeyboardEvent) => {
     const count = bandChips(props.effect).length;
     const moves: Record<string, number> = { ArrowRight: selected() + 1, ArrowDown: selected() + 1, ArrowLeft: selected() - 1, ArrowUp: selected() - 1, Home: 0, End: count - 1 };
-    if (event.key in moves) {
+    const move = moves[event.key];
+    if (move !== undefined) {
       event.preventDefault();
       event.stopPropagation();
-      const band = (moves[event.key]! + count) % count;
+      const band = (move + count) % count;
       setSelected(band);
       tabList?.querySelector<HTMLElement>(`[data-band-tab="${band}"]`)?.focus();
     } else if (event.key === "Enter" || event.key === " ") {
@@ -97,7 +98,7 @@ export default function EqualizerPicture(props: {
           </>}
         </For>
         <Show when={hovered()}>
-          {(band) => <path data-band-curve={band() + 1} d={picture().bandCurves[band()]} fill="none" stroke={picture().handles[band()]!.color}
+          {(band) => <path data-band-curve={band() + 1} d={picture().bandCurves[band()]} fill="none" stroke={picture().handles[band()]?.color}
             stroke-width="1.2" stroke-opacity="0.55" stroke-dasharray="3 2" />}
         </Show>
         <path d={`${picture().curve} L${F.right} ${picture().zeroY} L${F.left} ${picture().zeroY} Z`} fill="var(--color-accent)" fill-opacity="0.16" />
@@ -134,7 +135,7 @@ export default function EqualizerPicture(props: {
       </div>
       <div class="flex flex-col gap-1.5" data-band-editor={editor().label} role="tabpanel" id={panelId} aria-label={editor().label}>
         <div class="flex items-center gap-1.5 text-[11px]">
-          <span class="h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: picture().handles[selected()]!.color }} />
+          <span class="h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: picture().handles[selected()]?.color }} />
           <span class="font-medium text-(--color-text)">{editor().label}</span>
           <button class="toggle ml-auto h-5 w-9 shrink-0 rounded text-[10px] font-semibold leading-none" aria-pressed={editor().on}
             classList={{ "opacity-40": editor().onAutomated }} disabled={editor().onAutomated}

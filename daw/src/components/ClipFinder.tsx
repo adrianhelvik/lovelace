@@ -52,7 +52,7 @@ export default function ClipFinder(props: Props): JSX.Element {
           comment: c.comment ?? "",
           // (bpb only used for sort tie-break below)
           ...{ _sort: c.start_bars * bpb },
-        } as Row);
+        });
       }
     }
     return out.sort((a, b) => (a as any)._sort - (b as any)._sort);
@@ -71,9 +71,9 @@ export default function ClipFinder(props: Props): JSX.Element {
 
   function commit() {
     const list = filtered();
-    if (list.length === 0) return;
-    const c = Math.max(0, Math.min(list.length - 1, cursor()));
-    props.onPick(list[c]!.clipId);
+    const row = list[Math.max(0, Math.min(list.length - 1, cursor()))];
+    if (!row) return;
+    props.onPick(row.clipId);
   }
 
   function onKey(e: KeyboardEvent) {

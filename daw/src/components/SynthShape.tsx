@@ -763,7 +763,7 @@ function LfoFigure(props: { lfo: Lfo; wide: boolean; hasFilter: boolean; onChang
             <For each={LFO_SHAPES}>
               {(shape) => (
                 <button class="toggle flex min-w-0 flex-1 flex-col items-center rounded-sm px-0.5 py-0.5" aria-pressed={props.lfo.shape === shape}
-                  aria-label={`${shape[0]!.toUpperCase()}${shape.slice(1)} LFO`} title={`${shape} wave`} onClick={() => set({ shape })}>
+                  aria-label={`${shape.charAt(0).toUpperCase()}${shape.slice(1)} LFO`} title={`${shape} wave`} onClick={() => set({ shape })}>
                   <svg width="16" height="10" viewBox="0 0 16 10" class="block"><path d={lfoWavePath(shape, 1, 16, 10, 1)} fill="none" stroke="currentColor" stroke-width="1" /></svg>
                   <span class="text-[10px] capitalize">{shape}</span>
                 </button>

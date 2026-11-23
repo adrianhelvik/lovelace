@@ -17,6 +17,7 @@ import Playhead from "./Playhead";
 import { menuItem, openContextMenu } from "../contextMenu";
 import { TRACK_MIME, groupOfDrop, type TrackDrop } from "../trackGroups";
 import { AUDIO_FORMATS } from "../audioFiles";
+import { single } from "../lists";
 
 const TRACK_COLORS = [
   "var(--color-track-1)",
@@ -25,7 +26,7 @@ const TRACK_COLORS = [
   "var(--color-track-4)",
   "var(--color-track-5)",
   "var(--color-track-6)",
-];
+] as const;
 
 const TRACK_HEIGHT = 88;
 const COLLAPSED_TRACK_HEIGHT = 28; // mini-view: just name + M/S
@@ -259,7 +260,7 @@ interface Props {
  *  several or an audio file. */
 function onlySoundOfIn(session: Session, track: Track): string | undefined {
   const sounds = trackSounds(session, track);
-  return sounds.length === 1 ? sounds[0]!.expression : undefined;
+  return single(sounds)?.expression;
 }
 
 export default function Arrangement(props: Props): JSX.Element {
@@ -318,7 +319,8 @@ export default function Arrangement(props: Props): JSX.Element {
   function trackColor(trackIndex: number) {
     return (
       props.session.tracks[trackIndex]?.color ??
-      TRACK_COLORS[trackIndex % TRACK_COLORS.length]
+      TRACK_COLORS[trackIndex % TRACK_COLORS.length] ??
+      TRACK_COLORS[0]
     );
   }
 

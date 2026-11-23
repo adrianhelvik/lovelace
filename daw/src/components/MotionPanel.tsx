@@ -128,12 +128,14 @@ function shapeSegment(shape: Shape, start: number, end: number, low: number, hig
 
 function envelopeValueAt(points: AutoPoint[], beat: number, easing: AutoPoint["curve"]): number {
   const sorted = [...points].sort((a, b) => a.beat - b.beat);
-  if (sorted.length === 0) return 0;
-  if (beat <= sorted[0]!.beat) return sorted[0]!.value;
-  if (beat >= sorted[sorted.length - 1]!.beat) return sorted[sorted.length - 1]!.value;
+  const first = sorted[0], last = sorted[sorted.length - 1];
+  if (!first || !last) return 0;
+  if (beat <= first.beat) return first.value;
+  if (beat >= last.beat) return last.value;
   const rightIndex = sorted.findIndex((point) => point.beat >= beat);
-  const left = sorted[rightIndex - 1]!;
-  const right = sorted[rightIndex]!;
+  const left = sorted[rightIndex - 1];
+  const right = sorted[rightIndex];
+  if (!left || !right) return last.value;
   if (easing === "step") return left.value;
   const linear = (beat - left.beat) / Math.max(1e-9, right.beat - left.beat);
   const rising = right.value >= left.value;
@@ -154,8 +156,10 @@ function spliceShape(existing: AutoPoint[], shape: Shape, start: number, end: nu
   const before = existing.filter((point) => point.beat < start);
   const after = existing.filter((point) => point.beat > end);
   let segment = shapeSegment(shape, start, end, low, high);
+  const [first] = segment;
+  if (!first) return existing;
   const hasOutsideAutomation = before.length > 0 || after.length > 0;
-  if (before.length === 0 && start > 0) before.push({ beat: 0, value: segment[0]!.value });
+  if (before.length === 0 && start > 0) before.push({ beat: 0, value: first.value });
   const existingEasing = existing.find((point) => point.curve && point.curve !== "linear")?.curve;
   if (shape === "pulse" && hasOutsideAutomation && existingEasing === "step") {
     segment[segment.length - 1] = { beat: end, value: envelopeValueAt(existing, end, existingEasing) };
@@ -163,18 +167,18 @@ function spliceShape(existing: AutoPoint[], shape: Shape, start: number, end: nu
     // The engine has one easing mode per envelope. Keep that mode so playback
     // outside the edited phrase, preserve its values at both boundaries, and
     // draw fast pulse edges as close pairs inside the phrase (at most 60).
-    const first = segment[0]!;
     const edge = Math.min(0.02, Math.max(0.001, (end - start) / 400));
     const paired: AutoPoint[] = [
       { beat: start, value: envelopeValueAt(existing, start, existingEasing) },
       { beat: Math.min(end, start + edge), value: first.value },
     ];
-    for (let index = 1; index < segment.length - 1; index++) {
-      const point = segment[index]!;
-      paired.push({ beat: point.beat - edge, value: segment[index - 1]!.value }, point);
+    let previous = first;
+    for (const point of segment.slice(1, -1)) {
+      paired.push({ beat: point.beat - edge, value: previous.value }, point);
+      previous = point;
     }
     paired.push(
-      { beat: Math.max(start, end - edge), value: segment[Math.max(0, segment.length - 2)]!.value },
+      { beat: Math.max(start, end - edge), value: previous.value },
       { beat: end, value: envelopeValueAt(existing, end, existingEasing) },
     );
     segment = paired;
@@ -235,7 +239,12 @@ export default function MotionPanel(props: MotionPanelProps): JSX.Element {
     return instances().find((instance) => instance.index === selected) ?? instances()[0];
   });
   const definition = createMemo(() => effectDef(deviceKind())!);
-  const parameter = createMemo(() => definition().params[paramIndex()] ?? definition().params[0]!);
+  const parameter = createMemo(() => {
+    const params = definition().params;
+    const param = params[paramIndex()] ?? params[0];
+    if (!param) throw new Error(`The ${deviceKind()} effect has no parameters`);
+    return param;
+  });
   const activeParamIndex = () => Math.min(paramIndex(), Math.max(0, definition().params.length - 1));
   const points = () => active()?.fx.param_automation?.[activeParamIndex()] ?? [];
   const isAutomated = (index = activeParamIndex()) => (active()?.fx.param_automation?.[index]?.length ?? 0) >= 2;
@@ -355,7 +364,8 @@ export default function MotionPanel(props: MotionPanelProps): JSX.Element {
     const entry = active();
     if (!entry) return;
     const index = activeParamIndex();
-    const param = definition().params[index]!;
+    const param = definition().params[index];
+    if (!param) return;
     const high = representative(index);
     replaceEffect(entry.index, {
       ...entry.fx,
@@ -456,7 +466,7 @@ export default function MotionPanel(props: MotionPanelProps): JSX.Element {
                 <div class="mb-2 flex min-h-7 items-center gap-2">
                   <Show when={instances().length > 1} fallback={<span class="text-xs font-semibold">{definition().label}</span>}>
                     <select class="rounded-md border border-(--color-border) bg-(--color-bg) px-2 py-1 text-[11px] outline-none focus:border-(--color-accent)" aria-label={`${definition().label} instance`} value={entry().index} onChange={(event) => setSelectedEffect(Number(event.currentTarget.value))}>
-                      <For each={instances()}>{(_, index) => <option value={instances()[index()]!.index}>{DEVICE_META[deviceKind()].label} {index() + 1}</option>}</For>
+                      <For each={instances()}>{(instance, index) => <option value={instance.index}>{DEVICE_META[deviceKind()].label} {index() + 1}</option>}</For>
                     </select>
                   </Show>
                   <span class="font-mono text-[10px] text-(--color-text-muted)">{beatLabel(props.phraseStart, props.beatsPerBar)}–{beatLabel(props.phraseEnd, props.beatsPerBar)}</span>

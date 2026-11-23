@@ -192,7 +192,8 @@ export default function TransportBar(props: Props): JSX.Element {
   const [posDraft, setPosDraft] = createSignal("");
   function startPosEdit() {
     // Pre-fill the current bar (1-based) so a small tweak is one keystroke.
-    setPosDraft(formatBBT(props.positionBeats, props.beatsPerBar).split(".")[0]!);
+    const [bar = ""] = formatBBT(props.positionBeats, props.beatsPerBar).split(".");
+    setPosDraft(bar);
     setPosEditing(true);
   }
   function commitPos() {

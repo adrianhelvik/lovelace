@@ -60,7 +60,8 @@ import { loadPlugins } from "./plugins";
 import type { UserPattern } from "./patterns";
 import type { InstrumentPreset } from "./presets";
 import { deleteTime, duplicateTime, insertSilence, timeRangeLabels } from "./timeEdit";
-import { PITCH_CLASS_NAMES, SCALES, scaleIsActive, snapPitchToScale } from "./scales";
+import { PITCH_CLASS_NAMES, scaleByName, scaleIsActive, snapPitchToScale } from "./scales";
+import { single } from "./lists";
 import { applyTrackEffects, notesDiffer, propagatePatternNotes, replaceTrackEffectChain, updateClipInSession } from "./sessionEdit";
 import { contextForClipSelection } from "./selectionContext";
 import { assignPlacementSound } from "./placementSound";
@@ -270,7 +271,14 @@ const TRACK_COLORS = [
   "var(--color-track-4)",
   "var(--color-track-5)",
   "var(--color-track-6)",
-];
+] as const;
+
+/** The sound a new instrument track takes, given how many tracks the song has. */
+function defaultInstrument(trackCount: number): string {
+  const sound = DEFAULT_INSTRUMENTS[trackCount % DEFAULT_INSTRUMENTS.length];
+  if (sound === undefined) throw new Error("presets.json lists no newTrackInstruments");
+  return sound;
+}
 
 // `updateClipInSession`, `notesDiffer`, `propagatePatternNotes` and
 // `applyTrackEffects` live in ./sessionEdit — they are pure, run once per
@@ -280,10 +288,10 @@ const TRACK_COLORS = [
 function findClipAndTrackIndex(
   session: Session,
   clipId: number,
-): { trackIdx: number; clip: Clip } | null {
-  for (let ti = 0; ti < session.tracks.length; ti++) {
-    const c = session.tracks[ti].clips.find((c) => c.id === clipId);
-    if (c) return { trackIdx: ti, clip: c };
+): { trackIdx: number; track: Track; clip: Clip } | null {
+  for (const [ti, track] of session.tracks.entries()) {
+    const c = track.clips.find((c) => c.id === clipId);
+    if (c) return { trackIdx: ti, track, clip: c };
   }
   return null;
 }
@@ -425,7 +433,7 @@ export default function App() {
     const shown = soundTarget();
     if (shown && shown.trackId === trackId && shown.songId === songId) return shown;
     const sounds = trackSounds(current, track);
-    const only = sounds.length === 1 ? sounds[0]! : undefined;
+    const only = single(sounds);
     if (!only || only.expression == null) return null;
     if (only.instrumentId == null) return { kind: "lane", songId, trackId };
     const phraseIds = [...new Set(track.clips.flatMap((clip) => (clip.pattern_id == null ? [] : [clip.pattern_id])))];
@@ -602,7 +610,7 @@ export default function App() {
    *  ops that need an unambiguous target (split, the piano roll, …). */
   const soleSelectedClipId = (): number | null => {
     const s = selectedClipIds();
-    return s.size === 1 ? [...s][0]! : null;
+    return single([...s]) ?? null;
   };
   const allClipIds = (): number[] => {
     const s = session();
@@ -912,7 +920,7 @@ export default function App() {
     const track = current.tracks.find(({ id }) => id === browserTargetTrackId());
     const audioTrack = track != null && !track.is_group && !track.locked && track.clips.length > 0 && track.clips.every((clip) => clip.audio != null);
     void importFilesAt([path], { kind: "destination", destination: audioTrack
-      ? { kind: "lane", songId, trackId: track!.id, offsetBars }
+      ? { kind: "lane", songId, trackId: track.id, offsetBars }
       : { kind: "song", songId, offsetBars } });
   }
   function auditionPreset(trackId: number, instrument: string) {
@@ -1495,9 +1503,9 @@ export default function App() {
   }
   /** Read a track's `file("path")` from its instrument expression. */
   function samplePathFromInstrument(expr: string): string | null {
-    const m = expr.match(/^\s*file\s*\(\s*"((?:[^"\\]|\\.)+)"/);
-    if (!m) return null;
-    return m[1]!.replace(/\\(.)/g, "$1");
+    const path = expr.match(/^\s*file\s*\(\s*"((?:[^"\\]|\\.)+)"/)?.[1];
+    if (path === undefined) return null;
+    return path.replace(/\\(.)/g, "$1");
   }
   /** When the session changes, re-derive which tracks are sample-based
    *  and fetch their peaks. New tracks (just loaded a sample) hit the
@@ -1777,15 +1785,16 @@ export default function App() {
   let tapTimes: number[] = [];
   function tapTempo() {
     const now = performance.now();
-    if (tapTimes.length > 0 && now - tapTimes[tapTimes.length - 1]! > TAP_RESET_MS) {
+    const lastTap = tapTimes[tapTimes.length - 1];
+    if (lastTap !== undefined && now - lastTap > TAP_RESET_MS) {
       tapTimes = [];
     }
     tapTimes.push(now);
     if (tapTimes.length > TAP_MAX_HISTORY) tapTimes.shift();
-    if (tapTimes.length < 2) return;
-    let sum = 0;
-    for (let i = 1; i < tapTimes.length; i++) sum += tapTimes[i]! - tapTimes[i - 1]!;
-    const avgMs = sum / (tapTimes.length - 1);
+    const [firstTap] = tapTimes;
+    const latestTap = tapTimes[tapTimes.length - 1];
+    if (tapTimes.length < 2 || firstTap === undefined || latestTap === undefined) return;
+    const avgMs = (latestTap - firstTap) / (tapTimes.length - 1);
     const bpm = Math.round(60000 / avgMs);
     if (bpm >= 20 && bpm <= 300) void handleChangeBpm(bpm);
   }
@@ -1994,8 +2003,7 @@ export default function App() {
           const plan = planNativeFileDrop(paths, target);
           if (plan.warning) showToast(plan.warning, "warn");
           const destination = plan.destination;
-          for (let fileIndex = 0; fileIndex < plan.files.length; fileIndex++) {
-            const path = plan.files[fileIndex]!;
+          for (const [fileIndex, path] of plan.files.entries()) {
             const captured = workspace.project();
             if (!captured || !destination) return;
             const fileDestination = staggerCanvasDestination(destination, fileIndex);
@@ -2733,14 +2741,14 @@ export default function App() {
           handleRenameClip(soleSelectedClipId()!);
         } else if (editorTarget() == null && selectedTrackIds().size === 1) {
           e.preventDefault();
-          const id = [...selectedTrackIds()][0]!;
+          const [id] = selectedTrackIds();
           const t = session()?.tracks.find((t) => t.id === id);
           if (t) {
             const songId = workspace.activeSongId();
             const next = await enterText({ title: "Rename track", label: "Track name", value: t.name, submitLabel: "Rename",
               validate: (value) => value.trim() ? null : "Enter a track name." });
             if (workspace.activeSongId() !== songId) return;
-            if (next != null && next.trim() !== "") handleRenameTrack(id, next.trim());
+            if (next != null && next.trim() !== "") handleRenameTrack(t.id, next.trim());
           }
         }
       } else if (!mod && e.shiftKey && (e.key === "i" || e.key === "I")) {
@@ -2916,7 +2924,7 @@ export default function App() {
           const ids = selectedClipIds();
           const sel = s.tracks.flatMap((t) => t.clips).filter((c) => ids.has(c.id));
           if (sel.length === 0) return;
-          const earliest = sel.reduce((m, c) => (c.start_bars < m.start_bars ? c : m), sel[0]!);
+          const earliest = sel.reduce((m, c) => (c.start_bars < m.start_bars ? c : m));
           void playActiveSong(earliest.start_bars * beatsPerBar());
         }
       } else if (!mod && (e.key === "[" || e.key === "]")) {
@@ -3020,9 +3028,10 @@ export default function App() {
         const track = s.tracks.find((t) => t.id === tid);
         if (!track || track.clips.length === 0) return;
         e.preventDefault();
-        const earliest = [...track.clips].sort(
+        const [earliest] = [...track.clips].sort(
           (a, b) => a.start_bars - b.start_bars || a.id - b.id,
-        )[0]!;
+        );
+        if (!earliest) return;
         selectClips([earliest.id]);
         setEditorTarget(clipEditorTarget(earliest.id));
       } else if (!mod && (e.key === "q" || e.key === "Q" || (e.altKey && e.code === "KeyQ")) && editorTarget() == null && selectedClipIds().size > 0) {
@@ -3071,7 +3080,9 @@ export default function App() {
     const nextIdx = i < 0
       ? (direction === 1 ? 0 : sorted.length - 1)
       : (i + direction + sorted.length) % sorted.length;
-    selectClips([sorted[nextIdx]!.id]);
+    const next = sorted[nextIdx];
+    if (!next) return false;
+    selectClips([next.id]);
     return true;
   }
 
@@ -3199,7 +3210,7 @@ export default function App() {
    *  `props.session.tracks` for the same reason.) */
   function resolveTrackColor(trackIdx: number): string {
     const t = session()?.tracks[trackIdx];
-    return t?.color ?? TRACK_COLORS[Math.max(0, trackIdx) % TRACK_COLORS.length];
+    return t?.color ?? TRACK_COLORS[Math.max(0, trackIdx) % TRACK_COLORS.length] ?? TRACK_COLORS[0];
   }
 
   function canReplaceProject(): boolean {
@@ -3494,7 +3505,7 @@ export default function App() {
     if (!s) return;
     const info = findClipAndTrackIndex(s, clipId);
     if (!info) return;
-    const trackSrc = s.tracks[info.trackIdx]!;
+    const trackSrc = info.track;
     const isolated: Session = {
       ...s,
       tracks: [
@@ -3711,7 +3722,7 @@ export default function App() {
     if (!s) return;
     const sel = s.tracks.flatMap((t) => t.clips).filter((c) => ids.has(c.id));
     if (sel.length === 0) return;
-    const c = sel.reduce((m, cc) => (cc.start_bars < m.start_bars ? cc : m), sel[0]!);
+    const c = sel.reduce((m, cc) => (cc.start_bars < m.start_bars ? cc : m));
     if (c.notes.length === 0) {
       showToast("This clip has no notes to save.", "warn");
       return;
@@ -3873,12 +3884,13 @@ export default function App() {
       // clip-via-empty-lane flow expects ≥1 per non-folder track).
       if (!trackedSource.is_group) {
         const idx = updatedTracks.findIndex((t) => t.id === trackedSource.id);
-        if (idx >= 0 && updatedTracks[idx]!.clips.length === 0) {
+        const anchorTrack = updatedTracks[idx];
+        if (anchorTrack && anchorTrack.clips.length === 0) {
           const clipId = nextId(
             updatedTracks.flatMap((t) => t.clips.map((c) => c.id)).concat(collected.map((c) => c.id)),
           );
           updatedTracks[idx] = {
-            ...updatedTracks[idx]!,
+            ...anchorTrack,
             clips: [{ id: clipId, start_bars: 0, length_bars: NEW_PHRASE_BARS, notes: [] }],
           };
         }
@@ -4071,7 +4083,7 @@ export default function App() {
   function handleSnapSelectedClipsToScale() {
     const ids = selectedClipIds();
     if (ids.size === 0) return;
-    const scale = SCALES.find((s) => s.name === scaleName()) ?? SCALES[0]!;
+    const scale = scaleByName(scaleName());
     if (!scaleIsActive(scale)) return;
     const root = scaleRootPc();
     history.beginTransaction();
@@ -4180,7 +4192,9 @@ export default function App() {
           const sorted = [...targets].sort(
             (a, b) => a.start_bars - b.start_bars || a.id - b.id,
           );
-          const anchor = sorted[0]!.start_bars;
+          const [firstClip] = sorted;
+          if (!firstClip) return t;
+          const anchor = firstClip.start_bars;
           const newStart = new Map<number, number>();
           sorted.forEach((c, k) => newStart.set(c.id, anchor + k * stepBars));
           return {
@@ -4264,8 +4278,9 @@ export default function App() {
           const sorted = [...targets].sort(
             (a, b) => a.start_bars - b.start_bars || a.id - b.id,
           );
-          const first = sorted[0]!;
-          const last = sorted[sorted.length - 1]!;
+          const first = sorted[0];
+          const last = sorted[sorted.length - 1];
+          if (!first || !last) return t;
           const span = last.start_bars + last.length_bars - first.start_bars;
           const totalLen = sorted.reduce((m, c) => m + c.length_bars, 0);
           const gapTotal = span - totalLen;
@@ -4337,7 +4352,9 @@ export default function App() {
             (a, b) => a.start_bars - b.start_bars || a.id - b.id,
           );
           const newStart = new Map<number, number>();
-          let cursor = sorted[0]!.start_bars;
+          const [firstClip] = sorted;
+          if (!firstClip) return t;
+          let cursor = firstClip.start_bars;
           for (const c of sorted) {
             newStart.set(c.id, cursor);
             cursor = cursor + c.length_bars;
@@ -4471,15 +4488,16 @@ export default function App() {
     const s = session();
     if (!s) return;
     const trackIdx = s.tracks.findIndex((t) => t.clips.some((c) => c.id === clipId));
-    if (trackIdx < 0) return;
-    const track = s.tracks[trackIdx]!;
+    const track = s.tracks[trackIdx];
+    if (!track) return;
     const me = track.clips.find((c) => c.id === clipId);
     if (!me) return;
     const sorted = [...track.clips]
       .filter((c) => c.start_bars > me.start_bars + 1e-9)
       .sort((a, b) => a.start_bars - b.start_bars);
-    const targetEndBar = sorted.length > 0
-      ? sorted[0]!.start_bars
+    const [nextClip] = sorted;
+    const targetEndBar = nextClip
+      ? nextClip.start_bars
       : Math.max(
           me.start_bars + me.length_bars,
           ...s.tracks.flatMap((t) => t.clips).map((c) => c.start_bars + c.length_bars),
@@ -4510,8 +4528,8 @@ export default function App() {
     const s = session();
     if (!s) return;
     const trackIdx = s.tracks.findIndex((t) => t.clips.some((c) => c.id === clipId));
-    if (trackIdx < 0) return;
-    const track = s.tracks[trackIdx]!;
+    const track = s.tracks[trackIdx];
+    if (!track) return;
     const left = track.clips.find((c) => c.id === clipId);
     if (!left) return;
     const sorted = [...track.clips].sort((a, b) => a.start_bars - b.start_bars);
@@ -4614,7 +4632,7 @@ export default function App() {
       .some((c) => sel.has(c.id) && ((c.fade_in_beats ?? 0) > 0 || (c.fade_out_beats ?? 0) > 0));
     // "Crossfade with next" shows only on a single clip that has a clip after
     // it on the same track (overlapping or not).
-    const track = s.tracks[info.trackIdx]!;
+    const track = info.track;
     const hasNextClip = !multi && track.clips.some(
       (c) => c.id !== clipId && c.start_bars + 1e-6 >= clip.start_bars,
     ) && (() => {
@@ -4678,7 +4696,7 @@ export default function App() {
         clearLabel: "Track colour",
       }),
       menuSubmenu("More colours", [
-        menuItem("🎲 Random colour", () => handleColorSelectedClips(CLIP_COLORS[Math.floor(Math.random() * CLIP_COLORS.length)]!)),
+        menuItem("🎲 Random colour", () => handleColorSelectedClips(CLIP_COLORS[Math.floor(Math.random() * CLIP_COLORS.length)] ?? CLIP_COLORS[0])),
         menuItem("Custom colour…", async () => {
           const songId = workspace.activeSongId();
           const next = await enterText({ title: "Custom clip colour", label: "Hex colour", value: clip.color ?? "", placeholder: "#2a6fdc", submitLabel: "Set colour",
@@ -4893,7 +4911,7 @@ export default function App() {
         menuItem(multi ? `Humanize (${n} clips)` : "Humanize notes", () => handleHumanizeSelectedClips(), {
           hint: "jitter timing & velocity",
         }),
-        ...(scaleIsActive(SCALES.find((s) => s.name === scaleName()) ?? SCALES[0]!)
+        ...(scaleIsActive(scaleByName(scaleName()))
           ? [
               menuItem(
                 multi ? `Snap to scale (${n} clips)` : "Snap notes to scale",
@@ -5068,9 +5086,7 @@ export default function App() {
   function addInstrumentTrack() {
     const current = session();
     if (!current) return null;
-    const instrument =
-      DEFAULT_INSTRUMENTS[current.tracks.length % DEFAULT_INSTRUMENTS.length] ??
-      DEFAULT_INSTRUMENTS[0]!;
+    const instrument = defaultInstrument(current.tracks.length);
     const added = appendInstrumentTrack(current, instrument, {
       startBars: creationStartBar(current),
     });
@@ -5163,7 +5179,7 @@ export default function App() {
   function handleStartInstrument(expression?: string) {
     const current = session();
     if (!current) return;
-    const started = startInstrumentSketch(current, expression ?? DEFAULT_INSTRUMENTS[0]!);
+    const started = startInstrumentSketch(current, expression ?? defaultInstrument(0));
     history.beginTransaction();
     setSession(started.session);
     handleSelectTrack(started.trackId, false, false);
@@ -5261,15 +5277,15 @@ export default function App() {
     setSession((s) => {
       if (!s) return s;
       const idx = s.tracks.findIndex((t) => t.id === targetId);
-      if (idx < 0) return s;
-      const target = s.tracks[idx]!;
+      const target = s.tracks[idx];
+      if (!target) return s;
       // Folders can hold other tracks but not be a sibling slot themselves;
       // for above/below on a folder header we fall through to the same insert
       // index (caller mostly uses this on non-folder rows).
       const insertAt = position === "above" ? idx : idx + 1;
       const trackId = nextId(s.tracks.map((t) => t.id));
       const clipId = nextId(s.tracks.flatMap((t) => t.clips.map((c) => c.id)));
-      const instrument = DEFAULT_INSTRUMENTS[s.tracks.length % DEFAULT_INSTRUMENTS.length];
+      const instrument = defaultInstrument(s.tracks.length);
       const track: Track = {
         id: trackId,
         name: newTrackName(s.tracks, soundName(instrument)),
@@ -5293,7 +5309,7 @@ export default function App() {
       if (groupIdx < 0) return s;
       const trackId = nextId(s.tracks.map((t) => t.id));
       const clipId = nextId(s.tracks.flatMap((t) => t.clips.map((c) => c.id)));
-      const instrument = DEFAULT_INSTRUMENTS[s.tracks.length % DEFAULT_INSTRUMENTS.length];
+      const instrument = defaultInstrument(s.tracks.length);
       const track: Track = {
         id: trackId,
         name: newTrackName(s.tracks, soundName(instrument)),
@@ -5304,7 +5320,7 @@ export default function App() {
       // Insert after the last contiguous member of this group (or right after
       // the group header if it has none yet).
       let insertAt = groupIdx + 1;
-      while (insertAt < s.tracks.length && s.tracks[insertAt]!.group_id === groupId) insertAt++;
+      while (s.tracks[insertAt]?.group_id === groupId) insertAt++;
       const tracks = [...s.tracks];
       tracks.splice(insertAt, 0, track);
       return { ...s, tracks };
@@ -5317,9 +5333,11 @@ export default function App() {
       if (!s) return s;
       const i = s.tracks.findIndex((t) => t.id === trackId);
       const j = i + delta;
-      if (i < 0 || j < 0 || j >= s.tracks.length) return s;
+      const moving = s.tracks[i], neighbour = s.tracks[j];
+      if (!moving || !neighbour) return s;
       const tracks = [...s.tracks];
-      [tracks[i], tracks[j]] = [tracks[j], tracks[i]];
+      tracks[i] = neighbour;
+      tracks[j] = moving;
       return { ...s, tracks };
     });
   }
@@ -5358,8 +5376,9 @@ export default function App() {
     if (!s) return;
     // Source rows in array order; the block goes after the last one.
     const srcRows = s.tracks.map((t, i) => ({ t, i })).filter((r) => idSet.has(r.t.id));
-    if (srcRows.length === 0) return;
-    const insertAfter = srcRows[srcRows.length - 1]!.i;
+    const lastRow = srcRows[srcRows.length - 1];
+    if (!lastRow) return;
+    const insertAfter = lastRow.i;
     let nextTrackId = nextId(s.tracks.map((t) => t.id));
     let nextClipId = nextId(s.tracks.flatMap((t) => t.clips.map((c) => c.id)));
     const copies: Track[] = srcRows.map(({ t: src }) => ({
@@ -6190,7 +6209,8 @@ export default function App() {
     const memberRows = s.tracks
       .map((t, i) => ({ t, i }))
       .filter((r) => wanted.has(r.t.id) && !r.t.is_group);
-    if (memberRows.length === 0) return;
+    const [firstRow] = memberRows;
+    if (!firstRow) return;
     const groupId = nextId(s.tracks.map((t) => t.id));
     const groupCount = s.tracks.filter((t) => t.is_group).length;
     const groupTrack: Track = {
@@ -6202,7 +6222,7 @@ export default function App() {
       color: CLIP_COLORS[groupCount % CLIP_COLORS.length],
     };
     const memberIds = new Set<number>(memberRows.map((r) => r.t.id));
-    const firstIdx = memberRows[0]!.i;
+    const firstIdx = firstRow.i;
     history.beginTransaction();
     setSession((cur) => {
       if (!cur) return cur;
@@ -7552,21 +7572,22 @@ export default function App() {
     history.beginTransaction();
     setSession((cur) => {
       if (!cur) return cur;
-      const moved: Array<{ trackId: number; clip: Clip }> = [];
+      const moved: Array<{ trackId: number; fromTrackId: number; clip: Clip }> = [];
       const tracks = cur.tracks.map((t) => ({
         ...t,
         clips: t.clips.filter((c) => {
           if (!ids.has(c.id)) return true;
           moved.push({
             trackId: laneMoves.get(t.id)?.trackId ?? t.id,
+            fromTrackId: t.id,
             clip: { ...c, start_bars: Math.max(0, c.start_bars + appliedDBars) },
           });
           return false;
         }),
       }));
       for (const m of moved) {
-        const ti = tracks.findIndex((t) => t.id === m.trackId);
-        tracks[ti] = { ...tracks[ti]!, clips: [...tracks[ti]!.clips, m.clip] };
+        const dest = tracks.find((t) => t.id === m.trackId) ?? tracks.find((t) => t.id === m.fromTrackId);
+        dest?.clips.push(m.clip);
       }
       return { ...cur, tracks };
     });
@@ -7581,7 +7602,7 @@ export default function App() {
     // trim window's END rather than tiling/clipping notes. Handled on its own
     // (no multi-select fan-out — audio sources differ per clip).
     if (info.clip.audio) {
-      trimAudioClipRight(info.clip, s.tracks[info.trackIdx]!.id, newLengthBars);
+      trimAudioClipRight(info.clip, info.track.id, newLengthBars);
       return;
     }
     // A multi-selection that includes the dragged clip resizes together,
@@ -7821,8 +7842,8 @@ export default function App() {
     if (sel.size < 2) return;
     let trackIdx = -1;
     const picked: Clip[] = [];
-    for (let ti = 0; ti < s.tracks.length; ti++) {
-      for (const c of s.tracks[ti].clips) {
+    for (const [ti, track] of s.tracks.entries()) {
+      for (const c of track.clips) {
         if (!sel.has(c.id)) continue;
         if (trackIdx === -1) trackIdx = ti;
         else if (trackIdx !== ti) return; // spans multiple tracks
@@ -7841,7 +7862,8 @@ export default function App() {
         notes.push({ ...n, start_beats: n.start_beats + shiftBeats });
       }
     }
-    const earliest = [...picked].sort((a, b) => a.start_bars - b.start_bars)[0]!;
+    const [earliest] = [...picked].sort((a, b) => a.start_bars - b.start_bars);
+    if (!earliest) return;
     const merged: Clip = {
       id: Math.min(...picked.map((c) => c.id)),
       start_bars: newStart,
@@ -8143,9 +8165,10 @@ export default function App() {
     const newIds: number[] = [];
     for (const it of buf) {
       const ti = Math.min(it.trackIndex, s.tracks.length - 1);
+      const dest = s.tracks[ti];
       // Skip destinations the user can't drop clips on (group headers
       // emit no audio, locked tracks pin their lane content).
-      if (s.tracks[ti]!.is_group || s.tracks[ti]!.locked) continue;
+      if (!dest || dest.is_group || dest.locked) continue;
       const copy: Clip = {
         ...it.clip,
         id: nextClipId++,
@@ -8177,10 +8200,10 @@ export default function App() {
     const s = session();
     if (!buf || buf.length === 0 || !s || s.tracks.length === 0) return;
     const baseTrackIdx = s.tracks.findIndex((t) => t.id === targetTrackId);
-    if (baseTrackIdx < 0) return;
+    const baseTrack = s.tracks[baseTrackIdx];
     // Refuse the paste outright when the user clicked a track that can't
     // receive clips — silently shifting to a sibling would be surprising.
-    if (s.tracks[baseTrackIdx]!.is_group || s.tracks[baseTrackIdx]!.locked) return;
+    if (!baseTrack || baseTrack.is_group || baseTrack.locked) return;
     const minBar = Math.min(...buf.map((it) => it.clip.start_bars));
     const minTi = Math.min(...buf.map((it) => it.trackIndex));
     let nextClipId = nextId(s.tracks.flatMap((t) => t.clips.map((c) => c.id)));
@@ -8191,7 +8214,8 @@ export default function App() {
       // Skip per-clip offsets that fall on a group / locked track —
       // dropping the rest still gets the user most of the paste they
       // expected (vs. failing the whole batch on one ineligible row).
-      if (s.tracks[ti]!.is_group || s.tracks[ti]!.locked) continue;
+      const dest = s.tracks[ti];
+      if (!dest || dest.is_group || dest.locked) continue;
       const copy: Clip = {
         ...it.clip,
         id: nextClipId++,
@@ -9356,9 +9380,8 @@ export default function App() {
                       );
                       const i = sorted.findIndex((c) => c.id === cur.id);
                       if (i < 0) return;
-                      const j = i + dir;
-                      if (j < 0 || j >= sorted.length) return;
-                      const target = sorted[j]!;
+                      const target = sorted[i + dir];
+                      if (!target) return;
                       setEditorTarget(clipEditorTarget(target.id));
                       selectClips([target.id]);
                     }}

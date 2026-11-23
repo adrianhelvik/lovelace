@@ -3,6 +3,7 @@ import { For, Show, createEffect, createSignal, on, onCleanup, onMount, type JSX
 import { AUDIO_FILE_MIME, formatFileLength, type AudioFile, type AudioFileInfo, type FileBrowserApi, type FileFolder, type FolderListing } from "../fileBrowser";
 import { AUDIO_FORMATS } from "../audioFiles";
 import { menuItem, openContextMenu } from "../contextMenu";
+import { single } from "../lists";
 import UiIcon from "./UiIcon";
 
 /** An audio file in the tab, with the added folder it is in. */
@@ -64,7 +65,8 @@ export default function BrowserFiles(props: Props): JSX.Element {
     props.api.folders().then((loaded) => {
       setFolders(loaded);
       // A single folder opens by itself, so its files show at once.
-      if (loaded.length === 1 && loaded[0]!.found) toggle(loaded[0]!.id, "");
+      const only = single(loaded);
+      if (only?.found) toggle(only.id, "");
     }, () => {
       setFolders([]);
       setFailure("The Files tab cannot read its folders.");

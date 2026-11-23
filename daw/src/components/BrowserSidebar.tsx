@@ -144,6 +144,15 @@ type AuditionedChoice =
  * effects or patterns without leaving the arrangement. */
 export default function BrowserSidebar(props: Props): JSX.Element {
   const [tab, setTab] = createSignal<Tab>("instruments");
+  const tabButtons = () => {
+    const buttons: { key: Tab; icon: string; label: string }[] = [
+      { key: "instruments", icon: "sound", label: "Sounds" },
+      { key: "effects", icon: "effects", label: "Effects" },
+      { key: "patterns", icon: "pattern", label: "Saved phrases" },
+    ];
+    if (props.files) buttons.push({ key: "files", icon: "folder", label: "Files" });
+    return buttons;
+  };
   const [openCats, setOpenCats] = createSignal<ReadonlySet<string>>(
     // Open Favourites + User by default (when populated) and the first three
     // built-in categories.
@@ -629,18 +638,14 @@ export default function BrowserSidebar(props: Props): JSX.Element {
             const next = event.key === "ArrowRight" ? (index + 1) % tabs.length
               : event.key === "ArrowLeft" ? (index + tabs.length - 1) % tabs.length
               : event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1 : null;
-            if (next == null) return;
+            const nextTab = next == null ? undefined : tabs[next];
+            if (nextTab === undefined) return;
             event.preventDefault();
             stopAudition();
-            setTab(tabs[next]);
-            sidebar?.querySelector<HTMLButtonElement>(`#browser-tab-${tabs[next]}`)?.focus();
+            setTab(nextTab);
+            sidebar?.querySelector<HTMLButtonElement>(`#browser-tab-${nextTab}`)?.focus();
           }}>
-          <For each={[
-            { key: "instruments" as Tab, icon: "sound", label: "Sounds" },
-            { key: "effects" as Tab, icon: "effects", label: "Effects" },
-            { key: "patterns" as Tab, icon: "pattern", label: "Saved phrases" },
-            ...(props.files ? [{ key: "files" as Tab, icon: "folder", label: "Files" }] : []),
-          ]}>
+          <For each={tabButtons()}>
             {(item) => <button
               id={`browser-tab-${item.key}`}
               role="tab" aria-label={item.label} title={item.label}

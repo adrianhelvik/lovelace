@@ -52,6 +52,7 @@ import InstrumentLibrary from "./InstrumentLibrary";
 import KitPads from "./KitPads";
 import TrackDuckChip from "./TrackDuckChip";
 import TrackSends from "./TrackSends";
+import { single } from "../lists";
 import UiIcon from "./UiIcon";
 import CurveButton from "./CurveButton";
 import { curveRangeText, mixControlMenu } from "../mixControlMenu";
@@ -289,7 +290,8 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
 
   function copyRows(rows: PanelRow[]) {
     copyEffects(rows.map((row) => row.effect));
-    say(rows.length === 1 ? `Copied ${rows[0]!.label}.` : `Copied ${rows.length} effects.`, "done");
+    const only = single(rows);
+    say(only ? `Copied ${only.label}.` : `Copied ${rows.length} effects.`, "done");
   }
 
   /** Add copies of `effects` after the effects `owner` already has. */

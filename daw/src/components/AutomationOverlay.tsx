@@ -164,11 +164,9 @@ export default function AutomationOverlay(props: Props): JSX.Element {
    *  by its live position, re-sorted. `curve` is preserved through the drag. */
   const livePoints = (): Array<AutoPoint & { key: number }> => {
     const d = drag();
-    const out = props.points.map((p, i) => ({ ...p, key: i }));
-    if (d) {
-      const idx = out.findIndex((p) => p.key === d.key);
-      if (idx >= 0) out[idx] = { beat: d.beat, value: d.value, curve: out[idx]!.curve, key: d.key };
-    }
+    const out = props.points.map((p, i) =>
+      d?.key === i ? { beat: d.beat, value: d.value, curve: p.curve, key: i } : { ...p, key: i },
+    );
     return out.sort((a, b) => a.beat - b.beat);
   };
   const commitLive = () => {
@@ -229,7 +227,7 @@ export default function AutomationOverlay(props: Props): JSX.Element {
       const point = props.points[key];
       if (!point) return;
       setSelectedKey(key);
-      ((e.target as Element).closest("[data-pt]") as SVGElement | null)?.focus();
+      (e.target as Element).closest<SVGElement>("[data-pt]")?.focus();
       const now = performance.now();
       const double = e.detail >= 2 || (lastPress?.key === key && now - lastPress.at < DOUBLE_PRESS_MS);
       lastPress = double ? null : { key, at: now };
@@ -364,12 +362,13 @@ export default function AutomationOverlay(props: Props): JSX.Element {
    *  the runtime clamps outside the breakpoint range. */
   const polyPoints = () => {
     const p = pts();
-    if (p.length === 0) return `0,${yOf(props.staticValue)} ${xOf(props.songBeats)},${yOf(props.staticValue)}`;
+    const first = p[0], last = p[p.length - 1];
+    if (!first || !last) return `0,${yOf(props.staticValue)} ${xOf(props.songBeats)},${yOf(props.staticValue)}`;
     const easing = activeCurve();
-    const segs: string[] = [`0,${yOf(p[0]!.value)}`, `${xOf(p[0]!.beat)},${yOf(p[0]!.value)}`];
-    for (let i = 0; i < p.length - 1; i++) {
-      const a = p[i]!;
-      const b = p[i + 1]!;
+    const segs: string[] = [`0,${yOf(first.value)}`, `${xOf(first.beat)},${yOf(first.value)}`];
+    for (const [i, b] of p.entries()) {
+      const a = p[i - 1];
+      if (!a) continue;
       if (easing === "step") {
         // Hold a's value across the segment, then jump at b's beat.
         segs.push(`${xOf(b.beat)},${yOf(a.value)}`);
@@ -390,7 +389,7 @@ export default function AutomationOverlay(props: Props): JSX.Element {
         segs.push(`${xOf(beat)},${yOf(value)}`);
       }
     }
-    segs.push(`${xOf(props.songBeats)},${yOf(p[p.length - 1]!.value)}`);
+    segs.push(`${xOf(props.songBeats)},${yOf(last.value)}`);
     return segs.join(" ");
   };
   const [hovered, setHovered] = createSignal<number | null>(null);

@@ -89,7 +89,10 @@ export default function WarpEditor(props: WarpEditorProps) {
     if (!f) return [];
     const shown = found.filter((h) => h.strength >= SHOWN_HIT);
     const beats = hitBeats(f, shown.map((h) => h.seconds), offset());
-    return shown.map((h, i) => ({ seconds: h.seconds - offset(), beat: beats[i]! })).filter((h) => h.seconds >= 0 && h.beat >= 0 && h.beat <= lengthBeats());
+    return shown.flatMap((h, i) => {
+      const beat = beats[i];
+      return beat === undefined ? [] : [{ seconds: h.seconds - offset(), beat }];
+    }).filter((h) => h.seconds >= 0 && h.beat >= 0 && h.beat <= lengthBeats());
   });
 
   const gridLines = createMemo(() => Array.from({ length: Math.floor(lengthBeats()) + 1 }, (_, beat) => beat));

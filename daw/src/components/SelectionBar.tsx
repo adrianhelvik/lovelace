@@ -51,8 +51,9 @@ export default function SelectionBar(props: Props): JSX.Element {
   );
   const clipParent = () => {
     const clips = selectedClips();
-    if (clips.length === 0) return null;
-    const track = clips[0]!.track;
+    const [first] = clips;
+    if (!first) return null;
+    const track = first.track;
     return clips.every((item) => item.track.id === track.id) ? track : null;
   };
   const clipTrackCount = () => new Set(selectedClips().map((item) => item.track.id)).size;

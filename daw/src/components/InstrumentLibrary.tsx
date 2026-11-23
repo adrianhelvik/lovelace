@@ -5,6 +5,7 @@ import { closeOnEscape } from "../escapeDismiss";
 import { INSTRUMENT_PRESETS, PRESET_CATEGORIES, PRESET_NAME_MIME, YOUR_SOUNDS, presetTileIcon, synthesisType, userPresetList, type InstrumentPreset } from "../presets";
 import { waveformPath } from "../synthShape";
 import SynthShape from "./SynthShape";
+import { single } from "../lists";
 import UiIcon from "./UiIcon";
 import {
   instrumentDevice,
@@ -226,9 +227,11 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
         event.preventDefault();
         reach(first);
       }
-    } else if (event.key === "Enter" && filtered().length === 1) {
+    } else if (event.key === "Enter") {
+      const only = single(filtered());
+      if (!only) return;
       event.preventDefault();
-      selectPreset(filtered()[0]!);
+      selectPreset(only);
     }
   }
 

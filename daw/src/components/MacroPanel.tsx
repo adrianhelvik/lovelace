@@ -1,6 +1,6 @@
 import { For, Show, createSignal, type JSX } from "solid-js";
 import { closeOnEscape } from "../escapeDismiss";
-import type { Macro, MacroMapping, SynthMacroParam, Track } from "../types";
+import type { Macro, MacroMapping, Track } from "../types";
 import { effectDef } from "../effects";
 import { readSoundExpressionEffects } from "../soundExpressionEffects";
 import {
@@ -91,7 +91,7 @@ export default function MacroPanel(props: Props): JSX.Element {
     availableSynthTargets(props.track.instrument).forEach((p) => {
       out.push({
         label: `Synth · ${p.label}`,
-        mapping: { kind: "synth", synthParam: p.param as SynthMacroParam, min: p.min, max: p.max },
+        mapping: { kind: "synth", synthParam: p.param, min: p.min, max: p.max },
       });
     });
     return out;
@@ -257,10 +257,11 @@ export default function MacroPanel(props: Props): JSX.Element {
                       >
                         {(mapping, mj) => {
                           const range = () => mappingParamRange(mapping, props.track);
-                          const unit = () =>
-                            mapping.kind === "synth"
-                              ? synthParamDef(mapping.synthParam!)?.unit
-                              : effectDef((mapping.kind === "sound" ? readSoundExpressionEffects(props.track.instrument).effects : props.track.effects ?? [])[mapping.effect ?? -1]?.kind)?.params[mapping.param ?? -1]?.unit;
+                          const unit = () => {
+                            if (mapping.kind === "synth") return mapping.synthParam ? synthParamDef(mapping.synthParam)?.unit : undefined;
+                            const fx = (mapping.kind === "sound" ? readSoundExpressionEffects(props.track.instrument).effects : props.track.effects ?? [])[mapping.effect ?? -1];
+                            return fx ? effectDef(fx.kind)?.params[mapping.param ?? -1]?.unit : undefined;
+                          };
                           const step = () => {
                             const r = range();
                             if (!r) return 0.01;

@@ -55,8 +55,8 @@ export default function ChoiceDialogHost(): JSX.Element {
       }
       if (event.key !== "Tab" || !panel) return;
       const controls = [...panel.querySelectorAll<HTMLElement>("input:not(:disabled), textarea:not(:disabled), button:not(:disabled), [tabindex]:not([tabindex='-1'])")];
-      if (!controls.length) return;
-      const first = controls[0]!, last = controls[controls.length - 1]!;
+      const first = controls[0], last = controls[controls.length - 1];
+      if (!first || !last) return;
       if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
       else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
     };

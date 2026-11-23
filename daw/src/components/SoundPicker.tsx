@@ -123,9 +123,9 @@ export default function SoundPicker(props: SoundPickerProps): JSX.Element {
   /** The arrow keys move the selection from the search field or the list. */
   function step(by: number) {
     const list = results();
-    if (list.length === 0) return;
     const at = list.findIndex((sound) => sound === selected());
-    select(list[Math.max(0, Math.min(list.length - 1, at + by))]!, true);
+    const next = list[Math.max(0, Math.min(list.length - 1, at + by))];
+    if (next) select(next, true);
   }
   function onKeyDown(event: KeyboardEvent) {
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {

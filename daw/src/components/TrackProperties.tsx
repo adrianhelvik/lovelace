@@ -2,6 +2,7 @@ import { createMemo, type JSX } from "solid-js";
 
 import type { Track } from "../types";
 import { formatGainDb, formatPan } from "../units";
+import { single } from "../lists";
 import DecimalInput from "./DecimalInput";
 
 interface Props {
@@ -68,9 +69,7 @@ export default function TrackProperties(props: Props): JSX.Element {
     >
       <div class="min-w-[118px] max-w-[180px] shrink-0">
         <div class="truncate text-[11px] font-semibold text-(--color-text)">
-          {props.tracks.length === 1
-            ? props.tracks[0]!.name
-            : `${props.tracks.length} tracks`}
+          {single(props.tracks)?.name ?? `${props.tracks.length} tracks`}
         </div>
         <div class="text-[10px] text-(--color-text-muted)">
           {props.tracks.length > 1 ? "Absolute values" : "Track properties"}

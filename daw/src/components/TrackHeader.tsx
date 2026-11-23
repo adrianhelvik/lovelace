@@ -398,7 +398,7 @@ export default function TrackHeader(props: Props): JSX.Element {
         clearLabel: "Auto colour",
       }),
       menuSubmenu("More colours", [
-        menuItem("🎲 Random colour", () => props.onChangeColor(CLIP_COLORS[Math.floor(Math.random() * CLIP_COLORS.length)]!)),
+        menuItem("🎲 Random colour", () => props.onChangeColor(CLIP_COLORS[Math.floor(Math.random() * CLIP_COLORS.length)] ?? CLIP_COLORS[0])),
         menuItem("Custom colour…", async () => {
           const next = await enterText({ title: "Custom track colour", label: "Hex colour (empty uses automatic colour)", value: props.track.color ?? "", placeholder: "#2a6fdc", submitLabel: "Set colour", validate: (value) => !value.trim() || /^#[0-9a-fA-F]{3,8}$/.test(value.trim()) ? null : "Use a hex colour such as #2a6fdc" });
           if (next == null) return;

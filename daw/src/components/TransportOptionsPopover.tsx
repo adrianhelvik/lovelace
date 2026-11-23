@@ -109,15 +109,15 @@ export default function TransportOptionsPopover(props: Props): JSX.Element {
 
   function tapTempo() {
     const now = performance.now();
-    if (tapTimes.length > 0 && now - tapTimes[tapTimes.length - 1]! > 2000) tapTimes = [];
+    const lastTap = tapTimes[tapTimes.length - 1];
+    if (lastTap !== undefined && now - lastTap > 2000) tapTimes = [];
     tapTimes.push(now);
     if (tapTimes.length > 5) tapTimes.shift();
-    if (tapTimes.length < 2) return;
+    const [firstTap] = tapTimes;
+    const latestTap = tapTimes[tapTimes.length - 1];
+    if (tapTimes.length < 2 || firstTap === undefined || latestTap === undefined) return;
 
-    let totalInterval = 0;
-    for (let index = 1; index < tapTimes.length; index += 1) {
-      totalInterval += tapTimes[index]! - tapTimes[index - 1]!;
-    }
+    const totalInterval = latestTap - firstTap;
     const next = Math.round(60000 / (totalInterval / (tapTimes.length - 1)));
     if (next >= 20 && next <= 300) props.onChangeBpm(next);
   }

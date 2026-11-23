@@ -74,7 +74,10 @@ export default function CommandPalette(props: { commands: Command[]; onClose: ()
             if (e.key === "Escape") { e.preventDefault(); props.onClose(); }
             if (e.key === "ArrowDown") { e.preventDefault(); move(1); }
             if (e.key === "ArrowUp") { e.preventDefault(); move(-1); }
-            if (e.key === "Enter" && matches()[active()]) { e.preventDefault(); execute(matches()[active()]!); }
+            if (e.key === "Enter") {
+              const match = matches()[active()];
+              if (match) { e.preventDefault(); execute(match); }
+            }
           }}>
           <div class="flex items-center gap-3 border-b border-(--color-border) px-4 py-3">
             <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="text-(--color-accent)" aria-hidden="true"><circle cx="6.5" cy="6.5" r="4.5"/><path d="m10 10 4 4"/></svg>

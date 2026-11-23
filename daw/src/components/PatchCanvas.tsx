@@ -73,6 +73,7 @@ import EffectPicker from "./EffectPicker";
 import InlineEdit from "./InlineEdit";
 import SoundPicker from "./SoundPicker";
 import { MeterBarV } from "./Meter";
+import { single } from "../lists";
 import UiIcon from "./UiIcon";
 
 export interface PatchCanvasProps {
@@ -291,7 +292,8 @@ export default function PatchCanvas(props: PatchCanvasProps): JSX.Element {
       const band = layout().rows.get(row.id)!;
       if (p.y < band.y || p.y >= band.y + ROW_PITCH) continue;
       const boxes = row.boxIds.map((id) => ({ box: graph().boxes.get(id)!, rect: layout().boxes.get(id)! }));
-      const first = boxes[0]!.rect, last = boxes[boxes.length - 1]!.rect;
+      const first = boxes[0]?.rect, last = boxes[boxes.length - 1]?.rect;
+      if (!first || !last) continue;
       if (p.x < first.x - BOX_GAP || p.x > last.x + last.width + BOX_GAP * 2) continue;
       let owner: EffectOwner;
       if (row.kind === "track") {
@@ -320,12 +322,16 @@ export default function PatchCanvas(props: PatchCanvasProps): JSX.Element {
     const after = slot.index < count ? effectBoxId(slot.owner, slot.index) : undefined;
     if (after) return { x: layout().boxes.get(after)!.x - BOX_GAP / 2, y: band.y };
     if (slot.owner.kind === "sound") {
-      const last = layout().boxes.get(row.soundBoxIds[row.soundBoxIds.length - 1]!)!;
+      const lastId = row.soundBoxIds[row.soundBoxIds.length - 1];
+      if (lastId === undefined) return null;
+      const last = layout().boxes.get(lastId)!;
       return { x: last.x + last.width + OUTLINE_PAD / 2, y: band.y };
     }
     const tail = slot.owner.kind === "track" ? faderBoxId(slot.owner.trackId) : slot.owner.kind === "master" ? OUTPUT_BOX_ID : undefined;
     if (tail) return { x: layout().boxes.get(tail)!.x - BOX_GAP / 2, y: band.y };
-    const last = layout().boxes.get(row.boxIds[row.boxIds.length - 1]!)!;
+    const lastId = row.boxIds[row.boxIds.length - 1];
+    if (lastId === undefined) return null;
+    const last = layout().boxes.get(lastId)!;
     return { x: last.x + last.width + BOX_GAP / 2, y: band.y };
   }
   const rowOf = (owner: EffectOwner) => owner.kind === "track" || owner.kind === "sound" ? `track:${owner.trackId}`
@@ -453,7 +459,9 @@ export default function PatchCanvas(props: PatchCanvasProps): JSX.Element {
       menuSeparator,
       menuItem("New bus", () => props.onEdit((s) => {
         const next = addBus(s);
-        return routeTrackToBus(next, trackId, next.buses![next.buses!.length - 1]!.id);
+        const buses = next.buses ?? [];
+        const added = buses[buses.length - 1];
+        return added ? routeTrackToBus(next, trackId, added.id) : next;
       })),
     ]);
   }
@@ -770,9 +778,9 @@ export default function PatchCanvas(props: PatchCanvasProps): JSX.Element {
                             >
                               <span class="flex items-center gap-1 text-[10px] uppercase tracking-wider text-(--color-text-muted)"><UiIcon name="sound" size={11} /> Sound</span>
                               <span class="w-full truncate text-xs font-semibold text-(--color-text)">
-                                {sound().sounds.length === 1 ? sound().sounds[0]!.name : `${sound().sounds.length} sounds`}
+                                {single(sound().sounds)?.name ?? `${sound().sounds.length} sounds`}
                               </span>
-                              <Show when={sound().sounds.length === 1 && soundStages(sound().sounds[0]!.expression)}>
+                              <Show when={soundStages(single(sound().sounds)?.expression)}>
                                 {(stages) => (
                                   <span class="patch-detail w-full truncate text-[10px] text-(--color-text-dim)" title={stages()}>{stages()}</span>
                                 )}

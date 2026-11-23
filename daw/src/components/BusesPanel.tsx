@@ -108,10 +108,11 @@ export default function BusesPanel(props: Props): JSX.Element {
   // --- Ducks (Tier 3.3) --------------------------------------------------
   function addDuck() {
     const names = duckEnds().map((end) => end.value);
-    if (names.length < 1) return;
+    const [trigger, second] = names;
+    if (trigger === undefined) return;
     props.onChangeDucks([
       ...ducks(),
-      { trigger: names[0]!, target: names[Math.min(1, names.length - 1)]!, amount_db: -6, modified: true },
+      { trigger, target: second ?? trigger, amount_db: -6, modified: true },
     ]);
   }
   function updateDuck(idx: number, patch: Partial<Duck>) {
@@ -185,7 +186,7 @@ export default function BusesPanel(props: Props): JSX.Element {
 
                           step="0.5"
                           class="w-16 bg-(--color-panel) border border-(--color-border) rounded px-1 text-right tabular"
-                          value={mixGain(b.name)!}
+                          value={mixGain(b.name)}
                           onChange={(e) => {
                             const v = Number(e.currentTarget.value);
                             if (Number.isFinite(v)) setMixGain(b.name, v);

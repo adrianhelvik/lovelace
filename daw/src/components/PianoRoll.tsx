@@ -290,7 +290,8 @@ type Drag =
   // they keep the length a plain click gives.
   | {
       kind: "draw";
-      indices: number[];
+      /** The drawn notes, and their pitches on the row pressed. */
+      drawn: { index: number; pitch: number }[];
       startCell: number;
       clickLength: number;
       stretched: boolean;
@@ -298,9 +299,8 @@ type Drag =
       /** Where the press was, to tell which way the drag goes. */
       pointerStartX: number;
       pointerStartY: number;
-      /** The row pressed, and the drawn notes' pitches there. */
+      /** The row pressed. */
       startPitch: number;
-      pitches: number[];
       /** The drag's first clear move decides, for the rest of the drag:
        *  sideways lengthens the notes, up or down moves them to other rows. */
       mode: "length" | "pitch" | null;
@@ -533,7 +533,7 @@ export default function PianoRoll(props: Props): JSX.Element {
     "#5fc77a", "#4ec3b8", "#5aa9e8", "#7d8de8", // E  F  F♯ G
     "#a575e8", "#cc6dca", "#d75aa3", "#d77a7a", // G♯ A  A♯ B
   ] as const;
-  const pitchClassColor = (pitch: number) => PC_COLORS[((pitch % 12) + 12) % 12]!;
+  const pitchClassColor = (pitch: number) => PC_COLORS[((pitch % 12) + 12) % 12] ?? PC_COLORS[0];
   /** Either the clip colour (default) or the pitch-class colour for `pitch`. */
   const noteColor = (pitch: number) => (pcColors() ? pitchClassColor(pitch) : clipColor());
 
@@ -554,14 +554,15 @@ export default function PianoRoll(props: Props): JSX.Element {
       .map((n, i) => ({ n, i }))
       .sort((a, b) => a.n.start_beats - b.n.start_beats || a.n.pitch - b.n.pitch)
       .map((x) => x.i);
-    if (order.length === 0) return;
     const positions = order.map((i, k) => (selection().has(i) ? k : -1)).filter((k) => k >= 0);
-    const k = positions.length === 0
+    const firstPosition = positions[0], lastPosition = positions[positions.length - 1];
+    const k = firstPosition === undefined || lastPosition === undefined
       ? (direction === 1 ? 0 : order.length - 1)
       : direction === 1
-        ? Math.min(order.length - 1, positions[positions.length - 1]! + 1)
-        : Math.max(0, positions[0]! - 1);
-    selectOnly(order[k]!);
+        ? Math.min(order.length - 1, lastPosition + 1)
+        : Math.max(0, firstPosition - 1);
+    const next = order[k];
+    if (next !== undefined) selectOnly(next);
   };
   const toggleInSelection = (i: number) =>
     setSelection((s) => {
@@ -571,6 +572,13 @@ export default function PianoRoll(props: Props): JSX.Element {
     });
   const selectAll = () =>
     setSelection(new Set<number>(props.clip.notes.map((_, i) => i)));
+  /** The notes at `indices`, in the order given, each with its index. An index
+   *  past the end of the notes is left out. */
+  const notesAt = (indices: Iterable<number>): { index: number; note: Note }[] =>
+    [...indices].flatMap((index) => {
+      const note = props.clip.notes[index];
+      return note ? [{ index, note }] : [];
+    });
   // The notes array the roll last produced or accepted. A different array that
   // the roll did not commit came from outside.
   let knownNotes: readonly Note[] = props.clip.notes;
@@ -603,7 +611,7 @@ export default function PianoRoll(props: Props): JSX.Element {
    *  row, or a row per pad of a kit. A phrase with a note off those rows shows
    *  the keys, so no note is hidden. The built-in kit keeps its drum view. */
   const stepRows = createMemo(() => stepRowsOf(range()), null, {
-    equals: (a, b) => a === b || (!!a && !!b && a.length === b.length && a.every((row, i) => row.pitch === b[i]!.pitch && row.name === b[i]!.name)),
+    equals: (a, b) => a === b || (!!a && !!b && a.length === b.length && a.every((row, i) => row.pitch === b[i]?.pitch && row.name === b[i]?.name)),
   });
   const stepRowDrum = createMemo(() => {
     const sound = range();
@@ -626,7 +634,16 @@ export default function PianoRoll(props: Props): JSX.Element {
     setNoteGestureLane(null);
   }, { defer: true }));
 
-  const soleSelectedIdx = () => (selection().size === 1 ? [...selection()][0]! : null);
+  const soleSelectedIdx = () => {
+    const sel = selection();
+    if (sel.size !== 1) return null;
+    const [idx] = sel;
+    return idx ?? null;
+  };
+  const soleSelectedNote = () => {
+    const idx = soleSelectedIdx();
+    return idx === null ? undefined : props.clip.notes[idx];
+  };
   const noteEditTarget = createMemo(() => resolveNoteEditTarget(noteEditScope(), selection(), props.clip.notes.length));
 
 
@@ -1410,6 +1427,12 @@ export default function PianoRoll(props: Props): JSX.Element {
     patchNote(idx, { attributes: Object.keys(attrs).length ? attrs : undefined });
   }
 
+  /** Set / clear one attribute of the one selected note. */
+  function setSoleNoteAttr(key: string, value: number | undefined) {
+    const idx = soleSelectedIdx();
+    if (idx !== null) setNoteAttr(idx, key, value);
+  }
+
   function onGridPointerDown(e: PointerEvent) {
     // A press on the grid dismisses any open header dropdown (the menus
     // themselves stopPropagation, so this only fires for outside clicks).
@@ -1481,8 +1504,8 @@ export default function PianoRoll(props: Props): JSX.Element {
     // hold while the note is stretched and release on pointer-up.
     soundNotes(new Map(added.map((n) => [n.pitch, { velocity: n.velocity, pan: n.attributes?.pan ?? 0 }])));
     setDrag({
-      kind: "draw", indices: newIndices, startCell, clickLength: length, stretched: false, length,
-      pointerStartX: e.clientX, pointerStartY: e.clientY, startPitch: pitch, pitches, mode: null, pitchShift: 0,
+      kind: "draw", drawn: added.map((n, k) => ({ index: base + k, pitch: n.pitch })), startCell, clickLength: length, stretched: false, length,
+      pointerStartX: e.clientX, pointerStartY: e.clientY, startPitch: pitch, mode: null, pitchShift: 0,
     });
     startWindowPointerTracking(e);
   }
@@ -1545,9 +1568,9 @@ export default function PianoRoll(props: Props): JSX.Element {
     // selected note gets the same velocity (handy for "flatten to X").
     const grp = isSelected(idx) && selection().size > 1 ? [...selection()] : [idx];
     if (!isSelected(idx)) selectOnly(idx);
-    const stripEl = (e.currentTarget as HTMLElement).closest(
+    const stripEl = (e.currentTarget as HTMLElement).closest<HTMLElement>(
       "[data-velocity-strip]",
-    ) as HTMLElement | null;
+    );
     const stripRect = stripEl?.getBoundingClientRect();
     setDrag({
       kind: "velocity",
@@ -1577,6 +1600,8 @@ export default function PianoRoll(props: Props): JSX.Element {
     // start no drag at all — selection + menu are handled by onNoteContextMenu.
     e.stopPropagation();
     if (e.button !== 0) return;
+    const pressed = props.clip.notes[idx];
+    if (!pressed) return;
     e.preventDefault();
     openPointerUndoStep();
     if (e.shiftKey && mode === "move") {
@@ -1601,14 +1626,14 @@ export default function PianoRoll(props: Props): JSX.Element {
     // already part of the selection keeps the selection so the whole group can
     // be dragged together.
     if (!isSelected(idx)) {
-      const previousTop = pitchToY(props.clip.notes[idx]!.pitch);
+      const previousTop = pitchToY(pressed.pitch);
       if (detailNoteIndex() !== null) {
         cancelAnimationFrame(zoomFrame);
         setDetailNoteIndex(null); setDetailZoom(0); zoomTarget = 0;
       }
       selectOnly(idx);
       if (gridRef) {
-        gridRef.scrollTop += pitchToY(props.clip.notes[idx]!.pitch) - previousTop;
+        gridRef.scrollTop += pitchToY(pressed.pitch) - previousTop;
         syncKeysScroll();
       }
     }
@@ -1618,19 +1643,19 @@ export default function PianoRoll(props: Props): JSX.Element {
       if (e.altKey) {
         // ⌥-drag — duplicate the selection in place and drag the *copies*,
         // leaving the originals untouched (the standard DAW copy gesture).
-        const srcIdx = [...selection()].sort((a, b) => a - b);
-        const copies = srcIdx.map((i) => ({ ...props.clip.notes[i]! }));
+        const src = notesAt([...selection()].sort((a, b) => a - b));
+        const copies = src.map(({ note }) => ({ ...note }));
         const base = props.clip.notes.length;
         commitNotes([...props.clip.notes, ...copies]);
         const newIndices = copies.map((_, k) => base + k);
         setSelection(new Set<number>(newIndices));
-        anchorIndex = base + srcIdx.indexOf(idx);
+        anchorIndex = base + src.findIndex(({ index }) => index === idx);
       }
       const sel = selection();
-      const origins = [...sel].map((i) => ({
-        index: i,
-        startBeats: props.clip.notes[i]!.start_beats,
-        pitch: props.clip.notes[i]!.pitch,
+      const origins = notesAt(sel).map(({ index, note }) => ({
+        index,
+        startBeats: note.start_beats,
+        pitch: note.pitch,
       }));
       setDrag({
         kind: "move",
@@ -1645,14 +1670,13 @@ export default function PianoRoll(props: Props): JSX.Element {
         lastPreviewPitch: props.clip.notes[anchorIndex]?.pitch ?? -1,
       });
     } else {
-      const note = props.clip.notes[idx]!;
       setDrag({
         kind: "resize",
-        origins: [...selection()].map((index) => ({
+        origins: notesAt(selection()).map(({ index, note }) => ({
           index,
-          length: props.clip.notes[index]!.length_beats,
+          length: note.length_beats,
         })),
-        originLength: note.length_beats,
+        originLength: pressed.length_beats,
         pointerStartX: e.clientX,
       });
     }
@@ -1715,7 +1739,8 @@ export default function PianoRoll(props: Props): JSX.Element {
       const free = e.altKey && !d.altAtStart;
       if (!e.altKey && d.altAtStart) d.altAtStart = false;
       // Snap the *delta* (anchored on the first note) so the group keeps shape.
-      const anchor = d.origins[0]!;
+      const [anchor] = d.origins;
+      if (!anchor) return;
       const toGrid = free ? fineSnap : snap;
       const dx = lockTime
         ? 0
@@ -1754,16 +1779,20 @@ export default function PianoRoll(props: Props): JSX.Element {
       if (d.mode === "pitch") {
         const wanted = eventToCell(e).pitch - d.startPitch;
         // The whole chord moves together and stays inside the roll.
-        const low = Math.min(...d.pitches), high = Math.max(...d.pitches);
+        const pressedPitches = d.drawn.map((n) => n.pitch);
+        const low = Math.min(...pressedPitches), high = Math.max(...pressedPitches);
         const shift = Math.max(MIN_PITCH - low, Math.min(MAX_PITCH - high, wanted));
         if (shift === d.pitchShift) return;
         d.pitchShift = shift;
-        const drawn = new Map(d.indices.map((index, k) => [index, d.pitches[k]! + shift]));
-        const notes = props.clip.notes.map((n, i) => (drawn.has(i) ? { ...n, pitch: drawn.get(i)! } : n));
+        const drawn = new Map(d.drawn.map(({ index, pitch }) => [index, pitch + shift]));
+        const notes = props.clip.notes.map((n, i) => {
+          const pitch = drawn.get(i);
+          return pitch === undefined ? n : { ...n, pitch };
+        });
         commitNotes(notes);
-        soundNotes(new Map(d.indices.map((index) => {
-          const n = notes[index]!;
-          return [n.pitch, { velocity: n.velocity, pan: n.attributes?.pan ?? 0 }] as const;
+        soundNotes(new Map(d.drawn.flatMap(({ index }) => {
+          const n = notes[index];
+          return n ? [[n.pitch, { velocity: n.velocity, pan: n.attributes?.pan ?? 0 }] as const] : [];
         })));
         return;
       }
@@ -1774,7 +1803,7 @@ export default function PianoRoll(props: Props): JSX.Element {
         : d.clickLength;
       if (length === d.length) return;
       d.length = length;
-      const drawn = new Set(d.indices);
+      const drawn = new Set(d.drawn.map((n) => n.index));
       commitNotes(props.clip.notes.map((n, i) => (drawn.has(i) ? { ...n, length_beats: length } : n)));
     } else if (d.kind === "resize") {
       const dx = (e.clientX - d.pointerStartX) * beatsPerPx;
@@ -1871,7 +1900,7 @@ export default function PianoRoll(props: Props): JSX.Element {
   function nudgeSelected(dBeats: number, dPitch: number): Note[] | undefined {
     const sel = selection();
     if (sel.size === 0) return;
-    const shift = clampShiftToLatest([...sel].map((i) => props.clip.notes[i]!.start_beats), dBeats, latestStart());
+    const shift = clampShiftToLatest(notesAt(sel).map(({ note }) => note.start_beats), dBeats, latestStart());
     if (shift === 0 && dPitch === 0) return;
     const notes = props.clip.notes.map((n, i) =>
       sel.has(i)
@@ -2143,8 +2172,9 @@ export default function PianoRoll(props: Props): JSX.Element {
     const span = totalBeats();
     if (rateBeats <= 0 || span <= 0) return;
     const epsilon = rateBeats / 2;
-    const existing = noteIndicesOnPitch(pitch)
-      .map((i) => props.clip.notes[i]!.start_beats)
+    const existing = props.clip.notes
+      .filter((n) => n.pitch === pitch)
+      .map((n) => n.start_beats)
       .sort((a, b) => a - b);
     const occupied = (beat: number) =>
       existing.some((s) => Math.abs(s - beat) < epsilon);
@@ -2170,7 +2200,7 @@ export default function PianoRoll(props: Props): JSX.Element {
   function onPitchContextMenu(pitch: number, e: MouseEvent) {
     const onPitch = noteIndicesOnPitch(pitch);
     const count = onPitch.length;
-    const anyUnmuted = onPitch.some((i) => !props.clip.notes[i]!.muted);
+    const anyUnmuted = props.clip.notes.some((n) => n.pitch === pitch && !n.muted);
     const label =
       props.drumView && DRUM_LANES[pitch]
         ? `${DRUM_LANES[pitch]} (${midiToName(pitch)})`
@@ -2211,7 +2241,7 @@ export default function PianoRoll(props: Props): JSX.Element {
   function copySelected() {
     const sel = selection();
     if (sel.size === 0) return;
-    copyNotes([...sel].sort((a, b) => a - b).map((i) => props.clip.notes[i]!));
+    copyNotes(notesAt([...sel].sort((a, b) => a - b)).map(({ note }) => note));
   }
 
   /** Append the buffered notes anchored at the playhead (snapped to the grid;
@@ -2244,9 +2274,8 @@ export default function PianoRoll(props: Props): JSX.Element {
    *  copies. {@link duplicateDistance} gives the pattern length. Copies that
    *  would start past the clip end are left out. */
   function duplicateSelectedNotes() {
-    const sel = selection();
-    if (sel.size === 0) return;
-    const src = [...sel].sort((a, b) => a - b).map((i) => props.clip.notes[i]!);
+    const src = notesAt([...selection()].sort((a, b) => a - b)).map(({ note }) => note);
+    if (src.length === 0) return;
     const minStart = Math.min(...src.map((n) => n.start_beats));
     const maxEnd = Math.max(...src.map((n) => n.start_beats + n.length_beats));
     const distance = duplicateDistance(minStart, maxEnd, props.beatsPerBar);
@@ -2427,12 +2456,13 @@ export default function PianoRoll(props: Props): JSX.Element {
    *  chosen rate over its own span. */
   function applyArp() {
     const sel = selection();
-    const targetIdx = sel.size === 0 ? props.clip.notes.map((_, i) => i) : [...sel];
-    if (targetIdx.length === 0) return;
-    const targetSet = new Set<number>(targetIdx);
-    const targetNotes = targetIdx.map((i) => props.clip.notes[i]!);
+    const targets = notesAt(sel.size === 0 ? props.clip.notes.map((_, i) => i) : sel);
+    const rate = ARP_RATES[arpRateIdx()];
+    if (targets.length === 0 || !rate) return;
+    const targetSet = new Set<number>(targets.map(({ index }) => index));
+    const targetNotes = targets.map(({ note }) => note);
     const arpNotes = arpeggiate(targetNotes, {
-      rate: ARP_RATES[arpRateIdx()]!.beats,
+      rate: rate.beats,
       direction: arpDir(),
       octaves: arpOctaves(),
       gate: arpGate(),
@@ -2476,8 +2506,7 @@ export default function PianoRoll(props: Props): JSX.Element {
     if (targetIdx.size === 0) return;
     const added: Note[] = [];
     let outside = 0;
-    for (const i of targetIdx) {
-      const n = props.clip.notes[i]!;
+    for (const { note: n } of notesAt(targetIdx)) {
       const p = n.pitch + 12 * direction;
       if (!inPitchRange(p)) {
         outside++;
@@ -2504,8 +2533,8 @@ export default function PianoRoll(props: Props): JSX.Element {
   function invertPitches() {
     const sel = selection();
     const target = sel.size === 0 ? new Set<number>(props.clip.notes.map((_, i) => i)) : sel;
-    if (target.size === 0) return;
-    const pitches = [...target].map((i) => props.clip.notes[i]!.pitch);
+    const pitches = notesAt(target).map(({ note }) => note.pitch);
+    if (pitches.length === 0) return;
     const sum = Math.min(...pitches) + Math.max(...pitches);
     const apply = (n: Note): Note => ({ ...n, pitch: Math.max(0, Math.min(127, sum - n.pitch)) });
     const notes = props.clip.notes.map((n, i) => (target.has(i) ? apply(n) : n));
@@ -2525,9 +2554,9 @@ export default function PianoRoll(props: Props): JSX.Element {
     const target = transformTargetIndices();
     if (target.size === 0) return;
     // Time-sorted order of the targets, so "fade" tools ramp along the timeline.
-    const ordered = [...target].sort(
-      (a, b) => props.clip.notes[a]!.start_beats - props.clip.notes[b]!.start_beats || a - b,
-    );
+    const ordered = notesAt(target)
+      .sort((a, b) => a.note.start_beats - b.note.start_beats || a.index - b.index)
+      .map(({ index }) => index);
     const orderOf = new Map<number, number>();
     ordered.forEach((i, k) => orderOf.set(i, k));
     const count = ordered.length;
@@ -2543,8 +2572,8 @@ export default function PianoRoll(props: Props): JSX.Element {
    *  (`factor` > 1). 0.5 = halve the spread, 1.6 = exaggerate it. */
   function scaleVelocitySpread(factor: number) {
     const target = transformTargetIndices();
-    if (target.size === 0) return;
-    const vels = [...target].map((i) => props.clip.notes[i]!.velocity);
+    const vels = notesAt(target).map(({ note }) => note.velocity);
+    if (vels.length === 0) return;
     const mean = vels.reduce((s, v) => s + v, 0) / vels.length;
     mapTargetVelocities((v) => mean + (v - mean) * factor);
   }
@@ -2591,19 +2620,18 @@ export default function PianoRoll(props: Props): JSX.Element {
     const target = transformTargetIndices();
     const STEP = 1 / 32; // beats between successive chord notes
     // Group target indices by start time.
-    const byStart = new Map<number, number[]>();
+    const byStart = new Map<number, { index: number; pitch: number }[]>();
     props.clip.notes.forEach((n, i) => {
       if (!target.has(i)) return;
-      const key = n.start_beats;
-      (byStart.get(key) ?? byStart.set(key, []).get(key)!).push(i);
+      const chord = byStart.get(n.start_beats);
+      if (chord) chord.push({ index: i, pitch: n.pitch });
+      else byStart.set(n.start_beats, [{ index: i, pitch: n.pitch }]);
     });
     const offsetFor = new Map<number, number>();
-    for (const [, idxs] of byStart) {
-      if (idxs.length < 2) continue;
-      const ordered = [...idxs].sort(
-        (a, b) => props.clip.notes[a]!.pitch - props.clip.notes[b]!.pitch,
-      );
-      ordered.forEach((idx, k) => offsetFor.set(idx, k * STEP));
+    for (const [, chord] of byStart) {
+      if (chord.length < 2) continue;
+      const ordered = [...chord].sort((a, b) => a.pitch - b.pitch);
+      ordered.forEach(({ index }, k) => offsetFor.set(index, k * STEP));
     }
     const notes = props.clip.notes.map((n, i) => {
       const off = offsetFor.get(i);
@@ -2622,29 +2650,27 @@ export default function PianoRoll(props: Props): JSX.Element {
     const GAP = 1 / 64;
     // Sort target indices by pitch then start so we can walk runs without
     // mutating original-array indices.
-    const ordered = [...target].sort((a, b) => {
-      const na = props.clip.notes[a]!;
-      const nb = props.clip.notes[b]!;
-      return na.pitch - nb.pitch || na.start_beats - nb.start_beats;
-    });
+    const ordered = notesAt(target).sort((a, b) =>
+      a.note.pitch - b.note.pitch || a.note.start_beats - b.note.start_beats,
+    );
     const dropped = new Set<number>();
     // Track-side mutated copies of head notes so the next iteration sees the
     // extended length when chaining A-B-C runs.
     const mutated = new Map<number, Note>();
-    let headIdx: number | null = null;
-    for (const i of ordered) {
-      const cur = mutated.get(i) ?? props.clip.notes[i]!;
-      if (headIdx == null) {
-        headIdx = i;
+    let head: { index: number; note: Note } | null = null;
+    for (const { index: i, note } of ordered) {
+      const cur = mutated.get(i) ?? note;
+      if (head === null) {
+        head = { index: i, note: cur };
         continue;
       }
-      const head = mutated.get(headIdx) ?? props.clip.notes[headIdx]!;
-      if (cur.pitch === head.pitch && cur.start_beats <= head.start_beats + head.length_beats + GAP) {
-        const newEnd = Math.max(head.start_beats + head.length_beats, cur.start_beats + cur.length_beats);
-        mutated.set(headIdx, { ...head, length_beats: newEnd - head.start_beats });
+      if (cur.pitch === head.note.pitch && cur.start_beats <= head.note.start_beats + head.note.length_beats + GAP) {
+        const newEnd = Math.max(head.note.start_beats + head.note.length_beats, cur.start_beats + cur.length_beats);
+        head.note = { ...head.note, length_beats: newEnd - head.note.start_beats };
+        mutated.set(head.index, head.note);
         dropped.add(i);
       } else {
-        headIdx = i;
+        head = { index: i, note: cur };
       }
     }
     if (dropped.size === 0 && mutated.size === 0) return;
@@ -2754,8 +2780,7 @@ export default function PianoRoll(props: Props): JSX.Element {
     if (target.size === 0) return;
     let lo = Infinity;
     let hi = -Infinity;
-    for (const i of target) {
-      const n = props.clip.notes[i]!;
+    for (const { note: n } of notesAt(target)) {
       lo = Math.min(lo, n.start_beats);
       hi = Math.max(hi, n.start_beats + n.length_beats);
     }
@@ -2797,8 +2822,9 @@ export default function PianoRoll(props: Props): JSX.Element {
       }
       return;
     }
-    if (e.key === "Enter" && soleSelectedIdx() !== null && !e.metaKey && !e.ctrlKey) {
-      openNoteInspectorAt(soleSelectedIdx()!, {
+    const sole = soleSelectedIdx();
+    if (e.key === "Enter" && sole !== null && !e.metaKey && !e.ctrlKey) {
+      openNoteInspectorAt(sole, {
         x: Math.max(12, window.innerWidth / 2 - 190),
         y: Math.max(12, window.innerHeight / 2 - 250),
       });
@@ -4215,19 +4241,19 @@ export default function PianoRoll(props: Props): JSX.Element {
         />
       </Show>
 
-      <Show when={showVelocityLane() && soleSelectedIdx() !== null && props.clip.notes[soleSelectedIdx()!]}>
+      <Show when={showVelocityLane() && soleSelectedNote()}>{(note) => (
         <footer class="px-5 py-1.5 bg-(--color-surface) border-t border-(--color-border) text-xs font-mono text-(--color-text-dim) shrink-0 flex gap-4 items-center flex-wrap">
           <span>
-            pitch <span class="text-(--color-text)">{midiToName(props.clip.notes[soleSelectedIdx()!].pitch)}</span>
+            pitch <span class="text-(--color-text)">{midiToName(note().pitch)}</span>
           </span>
           <span>
-            start <span class="text-(--color-text)">beat {formatDecimal(props.clip.notes[soleSelectedIdx()!].start_beats)}</span>
+            start <span class="text-(--color-text)">beat {formatDecimal(note().start_beats)}</span>
           </span>
           <span>
-            length <span class="text-(--color-text)">{formatBeats(props.clip.notes[soleSelectedIdx()!].length_beats)}</span>
+            length <span class="text-(--color-text)">{formatBeats(note().length_beats)}</span>
           </span>
           <span>
-            vel <span class="text-(--color-text)">{props.clip.notes[soleSelectedIdx()!].velocity.toFixed(2)}</span>
+            vel <span class="text-(--color-text)">{note().velocity.toFixed(2)}</span>
           </span>
           {/* Per-note pan (Tier 1.2) — the one extra attribute the runtime
               honours. Stored in note.attributes.pan; 0 / centre clears the key
@@ -4239,12 +4265,12 @@ export default function PianoRoll(props: Props): JSX.Element {
               min="-1"
               max="1"
               step="0.05"
-              value={props.clip.notes[soleSelectedIdx()!].attributes?.pan ?? 0}
+              value={note().attributes?.pan ?? 0}
               onChange={(e) => {
                 const v = Number(e.currentTarget.value);
                 if (!Number.isFinite(v)) return;
                 const clamped = Math.max(-1, Math.min(1, v));
-                setNoteAttr(soleSelectedIdx()!, "pan", Math.abs(clamped) < 1e-9 ? undefined : clamped);
+                setSoleNoteAttr("pan", Math.abs(clamped) < 1e-9 ? undefined : clamped);
               }}
               class="w-14 bg-(--color-panel) border border-(--color-border) rounded px-1 text-(--color-text) text-right tabular"
             />
@@ -4252,7 +4278,7 @@ export default function PianoRoll(props: Props): JSX.Element {
           {/* Advanced attributes — every numeric attribute except pan (which has
               its own control above). Open map: anything the author wrote (or a
               future runtime honours) round-trips. */}
-          <For each={Object.entries(props.clip.notes[soleSelectedIdx()!].attributes ?? {}).filter(([k]) => k !== "pan").sort((a, b) => a[0].localeCompare(b[0]))}>
+          <For each={Object.entries(note().attributes ?? {}).filter(([k]) => k !== "pan").sort((a, b) => a[0].localeCompare(b[0]))}>
             {([k, v]) => (
               <span
                 class="flex items-center gap-0.5 px-1 rounded bg-(--color-panel) border border-(--color-border)"
@@ -4262,7 +4288,7 @@ export default function PianoRoll(props: Props): JSX.Element {
                 <button
                   class="text-(--color-text-muted) hover:text-(--color-danger) leading-none"
                   title={`remove attribute "${k}"`}
-                  onClick={() => setNoteAttr(soleSelectedIdx()!, k, undefined)}
+                  onClick={() => setSoleNoteAttr(k, undefined)}
                 >
                   ×
                 </button>
@@ -4272,11 +4298,11 @@ export default function PianoRoll(props: Props): JSX.Element {
           <span class="text-(--color-text-muted)" title="add & edit custom attributes in the bottom expression lane's selector">
             edit values in the lane below ↓
           </span>
-          <Show when={props.clip.notes[soleSelectedIdx()!].muted}>
+          <Show when={note().muted}>
             <span class="text-(--color-text-muted)">· muted</span>
           </Show>
         </footer>
-      </Show>
+      )}</Show>
       <Show when={showVelocityLane() && selection().size > 1}>
         <footer class="px-5 py-1.5 bg-(--color-surface) border-t border-(--color-border) text-xs font-mono text-(--color-text-dim) shrink-0">
           {selection().size} notes selected — ←/→ nudge · ↑/↓ {scaleOn() ? "scale degree" : "semitone"} · ⇧↑/↓ ±octave · ⌥↑/↓ semitone · ⌥←/→ next note · backspace deletes
