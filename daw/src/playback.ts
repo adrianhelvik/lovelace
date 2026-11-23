@@ -424,13 +424,11 @@ export function createPlayback(deps: PlaybackDependencies) {
           return;
         }
       }
-      const loop = untrack(transport.loopRegion);
       if (swapWanted) {
         swapWanted = false;
-        if (loop) {
-          send("swap", () => transport.liveSwap(session, loop[1]), () => { mixSent = session; });
-          return;
-        }
+        const loop = untrack(transport.loopRegion);
+        send("swap", () => transport.liveSwap(session, loop ? loop[1] : 0), () => { mixSent = session; });
+        return;
       }
     }
     if (metronomeToggles % 2 === 1) {
@@ -747,7 +745,7 @@ export function createPlayback(deps: PlaybackDependencies) {
     pump();
   }
 
-  /** Brings an edit into the playing song while it loops, without stopping it. */
+  /** Brings an edit into the playing song without stopping it. */
   function swapSong() {
     swapWanted = true;
     pump();

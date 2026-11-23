@@ -92,8 +92,8 @@ pub enum Delivery {
     /// Every change is sent with the mixer settings, as the app sends a
     /// moved control while playing (`AudioEngine::set_mix`).
     WithTheMix,
-    /// The app's rule for an effect edit: one swap 200 ms after the last
-    /// change, and only while a loop plays.
+    /// One swap of the song 200 ms after the last change, as the app sends
+    /// the last edit of a burst.
     AfterTheDrag,
 }
 
