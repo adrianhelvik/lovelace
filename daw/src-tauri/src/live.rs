@@ -503,9 +503,25 @@ impl LivePlayer {
             retire(old.mixer);
         }
         for strips in self.fade_strips.drain(..) {
+            Self::cancel_unplayed(&strips.0, &self.strips);
             retire(Box::new(strips));
         }
         self.faded = 0;
+    }
+
+    /// Stop the render of every stem in `gone` that no strip of `playing`
+    /// plays or fades to.
+    fn cancel_unplayed(gone: &[StripSlot], playing: &[StripSlot]) {
+        let plays = |stem: &Arc<Stem>| {
+            playing.iter().any(|p| Arc::ptr_eq(&p.stem, stem) || p.next.as_ref().is_some_and(|(next, _)| Arc::ptr_eq(next, stem)))
+        };
+        for slot in gone {
+            for stem in std::iter::once(&slot.stem).chain(slot.next.as_ref().map(|(next, _)| next)) {
+                if !plays(stem) {
+                    stem.cancel();
+                }
+            }
+        }
     }
 
     /// Let `old`, the mixer a new one replaces, fade out. The mixers that
@@ -572,6 +588,9 @@ impl LivePlayer {
         }
         self.mixer_number = load.mixer_number;
         let mut new_layout = false;
+        // The strips of the layout a new layout replaces, when no fading
+        // mixer plays them.
+        let mut gone = None;
         if let Some(mut mixer) = load.mixer.take() {
             if let Some(old) = self.mixer.as_ref() {
                 mixer.adopt_state(old, &load.hand_over);
@@ -601,7 +620,10 @@ impl LivePlayer {
                         old.strips = Some(index);
                     }
                 } else {
-                    retire(Box::new((strips, blocks)));
+                    // With no room left for another layout, the older mixers
+                    // stop at once rather than play strips that are not theirs.
+                    self.end_fade(retire);
+                    gone = Some((strips, blocks));
                 }
             }
         }
@@ -663,6 +685,10 @@ impl LivePlayer {
                 }
             }
             retire(Box::new(old));
+        }
+        if let Some((strips, blocks)) = gone {
+            Self::cancel_unplayed(&strips, &self.strips);
+            retire(Box::new((strips, blocks)));
         }
         if let Some(old) = std::mem::replace(&mut self.metronome, load.metronome.take()) {
             retire(Box::new(old));
@@ -1787,6 +1813,35 @@ pub(crate) mod tests {
         let bounce = crate::mixdown::render_mix(&newer, &std::env::temp_dir(), None).expect("bounce");
         let first_off = live.iter().zip(&bounce).position(|(a, b)| a != b).map(|i| i / 2);
         assert_eq!(first_off, None, "playback departs from the bounce of the newest edit at this frame");
+    }
+
+    /// While the song plays, track 1's sound changes, and its new stem starts
+    /// to render. Before it is done, a second edit changes track 1 again and
+    /// adds a track. The first new stem then plays nowhere, and its render
+    /// stops.
+    #[test]
+    fn a_stem_no_strip_plays_after_a_new_layout_stops_rendering() {
+        let song = session(vec![track(1, "sine(@pitch)", held_note())]);
+        let mut changed = song.clone();
+        changed.tracks[0].instrument = "square(@pitch)".into();
+        let mut grown = changed.clone();
+        grown.tracks[0].instrument = "saw(@pitch)".into();
+        grown.tracks.push(track(2, "triangle(@pitch)", held_note()));
+        let (mut player, mut cache) = loaded(&song);
+        play(&mut player, 512, 4_410);
+        // The renders never run, so every new stem stays unfinished.
+        let mut held = Vec::new();
+        let mut prepare = |s: &Session| {
+            cache.prepare(s, false, &std::env::temp_dir(), true, &mut |job| held.push(job), Arc::new(|e| panic!("{e}"))).expect("prepare")
+        };
+        let first = prepare(&changed);
+        let superseded = first.stems[0].clone();
+        player.load(first, &mut drop);
+        let second = prepare(&grown);
+        assert!(!second.same_strips, "a track is added");
+        player.load(second, &mut drop);
+        play(&mut player, 512, 4_410);
+        assert!(superseded.is_cancelled(), "the stem of the first edit stops rendering");
     }
 
     /// A held saw through a delay of half a beat, with the tempo falling to
