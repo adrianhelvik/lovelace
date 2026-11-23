@@ -904,30 +904,15 @@ impl AudioEngine {
         master_effects: &mut [Box<dyn graph::Processor>],
         master_effect_buffer: &mut Vec<f32>,
         buffer: &mut [f32],
-        sample_rate: f64,
-        time_samples: u64,
-        tempo: f64,
-        time_sig: (u8, u8),
-        tempo_map: &[(u64, f64)],
+        clock: stereo::BlockClock,
         buffers: &mut BufferPool,
-        mod_sources: Option<&HashMap<String, Vec<f32>>>,
     ) {
         if master_effects.is_empty() {
             return;
         }
         let block_size = buffer.len();
         master_effect_buffer.resize(block_size, 0.0);
-        let ctx = graph::ProcessContext {
-            sample_rate,
-            block_size,
-            channels: 1,
-            buffers,
-            time_samples,
-            tempo,
-            time_sig,
-            tempo_map,
-            mod_sources,
-        };
+        let ctx = clock.context(buffers, block_size, 1);
         let mut src_is_buffer = true;
         for proc in master_effects.iter_mut() {
             if src_is_buffer {
@@ -981,13 +966,16 @@ impl AudioEngine {
         // Process modulation sources first (LFOs, step sequencers)
         // so their buffers are available for modulated processors
         self.mod_registry.process(
-            sample_rate,
+            stereo::BlockClock {
+                sample_rate,
+                time_samples: self.time_samples,
+                tempo: self.tempo,
+                time_sig: self.time_sig,
+                tempo_map: &self.tempo_map,
+                mod_sources: None,
+            },
             block_size,
             &mut self.buffers,
-            self.time_samples,
-            self.tempo,
-            self.time_sig,
-            &self.tempo_map,
         );
         // Snapshot modulation sources once for this block to avoid repeated
         // map lookups in per-track processing paths.
@@ -1470,13 +1458,15 @@ impl AudioEngine {
                     &mut self.master_effects,
                     &mut self.master_effect_buffer,
                     &mut mono,
-                    sample_rate,
-                    self.time_samples,
-                    self.tempo,
-                    self.time_sig,
-                    &self.tempo_map,
+                    stereo::BlockClock {
+                        sample_rate,
+                        time_samples: self.time_samples,
+                        tempo: self.tempo,
+                        time_sig: self.time_sig,
+                        tempo_map: &self.tempo_map,
+                        mod_sources: None,
+                    },
                     &mut self.buffers,
-                    None,
                 );
                 self.track_mix_buffer = mono;
                 self.graph_output_buffer.fill(0.0);

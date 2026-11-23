@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::f64::consts::PI;
 
 use super::graph::{state_source, Processor, ProcessContext, ProcessingRate};
+use super::stereo::BlockClock;
 use super::BufferPool;
 
 /// Frames between updates of a modulated parameter. A parameter that moves
@@ -1305,23 +1306,17 @@ impl ModulationRegistry {
         }
     }
 
-    /// Process all modulation sources and update their buffers.
-    pub fn process(
-        &mut self,
-        sample_rate: f64,
-        block_size: usize,
-        buffers: &mut crate::audio::BufferPool,
-        time_samples: u64,
-        tempo: f64,
-        time_sig: (u8, u8),
-        tempo_map: &[(u64, f64)],
-    ) {
+    /// Process all modulation sources for one block of `block_size` frames
+    /// at `clock` and update their buffers.
+    pub fn process(&mut self, clock: BlockClock, block_size: usize, buffers: &mut BufferPool) {
         if let Some(parts) = self.sources.get_mut(BLOCK_START_SOURCE) {
             const PART: u64 = (1 << 21) - 1;
             for (i, part) in parts.iter_mut().take(3).enumerate() {
-                *part = ((time_samples >> (21 * i)) & PART) as f32;
+                *part = ((clock.time_samples >> (21 * i)) & PART) as f32;
             }
         }
+        // Modulation sources do not read from other sources.
+        let ctx = BlockClock { mod_sources: None, ..clock }.context(buffers, block_size, 1);
         for (name, processor) in &mut self.processors {
             // `sources` is always in sync with `processors` (invariant upheld
             // by `register()`).  Use `get_mut` on the hot path — allocation-
@@ -1334,21 +1329,7 @@ impl ModulationRegistry {
                 self.sources.entry(name.clone()).or_default()
             };
             buffer.resize(block_size, 0.0);
-
-            // Modulation sources do not recursively read from other sources.
-            let temp_ctx = ProcessContext {
-                sample_rate,
-                block_size,
-                channels: 1,
-                buffers,
-                time_samples,
-                tempo,
-                time_sig,
-                tempo_map,
-                mod_sources: None,
-            };
-
-            processor.process(&temp_ctx, &[], buffer);
+            processor.process(&ctx, &[], buffer);
         }
     }
 
@@ -1463,7 +1444,8 @@ mod tests {
         let mut buffers = BufferPool::new(256, 4);
 
         registry.register("lfo", Box::new(Lfo::new(2.0, LfoShape::Sine)));
-        registry.process(44100.0, 256, &mut buffers, 0, 120.0, (4, 4), &[]);
+        let clock = BlockClock { sample_rate: 44100.0, time_samples: 0, tempo: 120.0, time_sig: (4, 4), tempo_map: &[], mod_sources: None };
+        registry.process(clock, 256, &mut buffers);
 
         let buffer = registry.get_buffer("lfo").unwrap();
         assert_eq!(buffer.len(), 256);

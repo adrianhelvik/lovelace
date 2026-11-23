@@ -44,6 +44,25 @@ impl<'a> BlockClock<'a> {
             mod_sources: ctx.mod_sources,
         }
     }
+
+    /// The context for processing blocks of `block_size` frames of
+    /// `channels` channels at this clock, drawing from `pool`.
+    pub fn context<'p>(&self, pool: &'p mut BufferPool, block_size: usize, channels: usize) -> ProcessContext<'p>
+    where
+        'a: 'p,
+    {
+        ProcessContext {
+            sample_rate: self.sample_rate,
+            block_size,
+            channels,
+            buffers: pool,
+            time_samples: self.time_samples,
+            tempo: self.tempo,
+            time_sig: self.time_sig,
+            tempo_map: self.tempo_map,
+            mod_sources: self.mod_sources,
+        }
+    }
 }
 
 /// Run `processors` in series over interleaved stereo `buf` (left, right,
@@ -62,17 +81,7 @@ pub fn run_chain_interleaved(
         scratch.resize(buf.len(), 0.0);
     }
     let scratch = &mut scratch[..buf.len()];
-    let ctx = ProcessContext {
-        sample_rate: clock.sample_rate,
-        block_size: buf.len() / 2,
-        channels: 2,
-        buffers: pool,
-        time_samples: clock.time_samples,
-        tempo: clock.tempo,
-        time_sig: clock.time_sig,
-        tempo_map: clock.tempo_map,
-        mod_sources: clock.mod_sources,
-    };
+    let ctx = clock.context(pool, buf.len() / 2, 2);
     let mut in_buf = true;
     for processor in processors.iter_mut() {
         if in_buf {
