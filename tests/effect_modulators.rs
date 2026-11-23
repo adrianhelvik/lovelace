@@ -364,3 +364,17 @@ fn a_follower_of_a_track_that_does_not_exist_says_so() {
     let error = render_error(&kick_and_bass("lpf(200hz ~ follow(snare) * 3oct, 0)", EIGHT_KICKS));
     assert!(error.contains("snare"), "{error}");
 }
+
+#[test]
+fn a_follower_of_a_muted_track_hears_silence() {
+    let song = kick_and_bass("lpf(200hz ~ follow(kick) * 3oct, 0)", EIGHT_KICKS).replace(
+        "track kick { K plays kicks }",
+        "track kick {\n  K plays kicks\n  mute: true\n}",
+    );
+    assert!(song.contains("mute: true"), "{song}");
+    let muted = render_stereo(&song, 2.0);
+    let fixed = render_stereo(&kick_and_bass("lpf(200hz, 0)", "r:2bars"), 2.0);
+    let worst = muted.iter().zip(&fixed).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+    assert!(worst < 1e-3, "the filter stays at its base, worst difference {worst}");
+}
+

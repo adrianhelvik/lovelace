@@ -597,7 +597,11 @@ impl AudioEngine {
     /// after the node's audio. An effect of the master chain hears them
     /// before the chain runs. Runs once the song's tracks and buses are in
     /// the graph. It allocates.
-    pub fn wire_followers(&mut self) -> Result<(), String> {
+    ///
+    /// A name that `silent` says is a track or a bus that plays nothing,
+    /// such as a muted track, gives the follower silence. Any other name
+    /// that no track or bus here has is an error.
+    pub fn wire_followers(&mut self, silent: &dyn Fn(&str) -> bool) -> Result<(), String> {
         let mut chains: Vec<(graph::NodeId, Vec<(usize, usize, String)>)> = Vec::new();
         for id in self.graph.node_ids().collect::<Vec<_>>() {
             let Some(fx) = self.graph.get_node(id).and_then(|n| n.processor.as_any()).and_then(|p| p.downcast_ref::<stereo::StereoFxNode>()) else {
@@ -621,7 +625,10 @@ impl AudioEngine {
             let mut side: Vec<graph::NodeId> = Vec::new();
             let mut heard = Vec::new();
             for (effect, index, name) in followed {
-                let nodes = self.sound_of(&name)?;
+                let nodes = match self.sound_of(&name) {
+                    Err(_) if silent(&name) => continue,
+                    found => found?,
+                };
                 let mut positions = Vec::with_capacity(nodes.len());
                 for node in nodes {
                     if self.graph.feeds(fx, node) {
@@ -661,7 +668,10 @@ impl AudioEngine {
             }
         }
         for (effect, index, name) in master {
-            let nodes = self.sound_of(&name)?;
+            let nodes = match self.sound_of(&name) {
+                Err(_) if silent(&name) => continue,
+                found => found?,
+            };
             for &node in &nodes {
                 self.graph.pin(node);
             }

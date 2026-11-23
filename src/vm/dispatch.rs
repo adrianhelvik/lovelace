@@ -5719,7 +5719,9 @@ impl VM {
         let release_tail = (audio.config.sample_rate as f64 * 0.4) as u64;
         audio.song_duration_samples = Some(last_event + release_tail);
         audio.song_last_event_samples = Some(last_event);
-        audio.wire_followers().map_err(RuntimeError::new)?;
+        let globals = &self.globals;
+        let declared = |name: &str| matches!(globals.get(name), Some(Value::Track(_) | Value::Bus(_)));
+        audio.wire_followers(&declared).map_err(RuntimeError::new)?;
         Ok(Value::None)
     }
 
