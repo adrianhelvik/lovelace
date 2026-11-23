@@ -49,6 +49,15 @@ describe("a track the person has not renamed", () => {
     expect(followSoundNames(before, after).tracks[0]!.name).toBe("Karplus Pluck 1");
   });
 
+  it("keeps its name when its sound is edited", () => {
+    const sub = INSTRUMENT_PRESETS.find((p) => p.name === "Sub Sine")!;
+    const before = session(sub.expression, "Sub Sine 1");
+    const square = sub.expression.replace(/^sine\(/, "square(");
+    expect(square).not.toBe(sub.expression);
+    const after = { ...before, tracks: [{ ...before.tracks[0]!, instrument: square }] };
+    expect(followSoundNames(before, after)).toBe(after);
+  });
+
   it("keeps a name the person gave it", () => {
     const before = session("triangle(@pitch)", "Hook");
     const after = { ...before, tracks: [{ ...before.tracks[0]!, instrument: pluck.expression }] };
