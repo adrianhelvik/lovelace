@@ -644,10 +644,13 @@ export function withDefaultEnvelope(expr: string): string {
   const { sourceExpression, effects } = readSoundExpressionEffects(expr);
   const calls = parseChain(sourceExpression);
   if (!calls.length || calls.some((call) => call.fn === "adsr" || call.fn === "ar")) return expr;
-  const filter = calls.find((call) => FILTER_KINDS.has(call.fn));
-  const preceding = locateCall(sourceExpression, filter?.fn ?? calls[0].fn);
-  if (!preceding) return expr;
-  const at = preceding.close + 1;
+  // The envelope ends the part every note plays, so it follows the source,
+  // the second oscillator, the first filter and the LFO.
+  const stages = sourceStages(sourceExpression);
+  const filterAt = stages.findIndex((st) => FILTER_KINDS.has(parseLeadingCall(st.text)?.call.fn ?? ""));
+  const perNote = stages.filter((st, i) => i === 0 || i === filterAt || /^(blend|modulate)\s*\(/.test(st.text));
+  const at = perNote[perNote.length - 1]?.end;
+  if (at == null) return expr;
   const source = `${sourceExpression.slice(0, at)} -> adsr(0.005, 0.1, 0.7, 0.2)${sourceExpression.slice(at)}`;
   return effects.length ? writeSoundExpressionEffects(source, effects) : source;
 }
@@ -792,9 +795,12 @@ export function withDefaultFilter(expr: string): string {
   const { sourceExpression, effects } = readSoundExpressionEffects(expr);
   const calls = parseChain(sourceExpression);
   if (!calls.length || calls.some((call) => FILTER_KINDS.has(call.fn))) return expr;
-  const oscillator = locateCall(sourceExpression, calls[0].fn);
-  if (!oscillator) return expr;
-  const source = `${sourceExpression.slice(0, oscillator.close + 1)} -> lpf(4000, 0.2)${sourceExpression.slice(oscillator.close + 1)}`;
+  // The filter follows the source and its second oscillator, so both pass
+  // through it.
+  const stages = sourceStages(sourceExpression);
+  const before = /^blend\s*\(/.test(stages[1]?.text ?? "") ? stages[1] : stages[0];
+  if (!before) return expr;
+  const source = `${sourceExpression.slice(0, before.end)} -> lpf(4000, 0.2)${sourceExpression.slice(before.end)}`;
   return effects.length ? writeSoundExpressionEffects(source, effects) : source;
 }
 
@@ -1382,5 +1388,147 @@ export function customStages(expr: string): string[] {
   if (envAt >= 0 && extractEnvelope(expr)) shown.add(envAt);
   const lfoAt = firstWhere((fn) => fn === "modulate");
   if (lfoAt >= 0 && extractLfo(expr)) shown.add(lfoAt);
+  const blendAt = firstWhere((fn) => fn === "blend");
+  if (blendAt >= 0 && extractBlend(expr)) shown.add(blendAt);
   return stages.filter((_, i) => !shown.has(i)).map((s) => s.text);
+}
+
+// ── the second oscillator ───────────────────────────────────────────────────
+
+/** A second oscillator, a sub and noise, as `blend(wave, semitones:, cents:,
+ *  mix:, sub:, noise:)` writes them right after the sound's oscillator.
+ *  `mix` runs from the first oscillator alone (0) to the second alone (1).
+ *  `sub` is a sine one octave below the note, `noise` white noise. The
+ *  engine divides the sum by `1 + sub + noise`. */
+export interface Blend {
+  wave: BasicWave;
+  semitones: number;
+  cents: number;
+  mix: number;
+  sub: number;
+  noise: number;
+}
+
+export const BLEND_FIELDS = {
+  semitones: { name: "Pitch", unit: "st", min: -48, max: 48, step: 1, scale: "linear", default: 0 },
+  cents: { name: "Fine", unit: "ct", min: -100, max: 100, step: 1, scale: "linear", default: 0 },
+  mix: { name: "Mix", unit: "%", min: 0, max: 100, step: 1, scale: "linear", default: 50 },
+  sub: { name: "Sub", unit: "%", min: 0, max: 100, step: 1, scale: "linear", default: 0 },
+  noise: { name: "Noise", unit: "%", min: 0, max: 100, step: 1, scale: "linear", default: 0 },
+} as const satisfies Record<string, ShapeField>;
+
+const BLEND_SLOTS = { semitones: 1, cents: 2, mix: 3, sub: 4, noise: 5 } as const;
+
+/** The sound's second oscillator, or null when it has none the editor can
+ *  show: a wave other than the four, or a value that is not a plain number. */
+export function extractBlend(expr: string): Blend | null {
+  const found = stageCall(expr, "blend");
+  if (!found) return null;
+  const { call } = found;
+  const raw = (key: string, index: number) =>
+    call.args.find((a) => a.key === key)?.raw ?? call.args.filter((a) => a.key == null)[index]?.raw;
+  const wave = raw("wave", 0)?.match(/^"(sine|triangle|saw|square)"$/)?.[1];
+  if (!wave) return null;
+  const value = (key: keyof typeof BLEND_SLOTS, fallback: number) => {
+    const text = raw(key, BLEND_SLOTS[key]);
+    return text == null ? fallback : parseScalar(text);
+  };
+  const blend = {
+    wave: wave as BasicWave,
+    semitones: value("semitones", 0),
+    cents: value("cents", 0),
+    mix: value("mix", 0.5),
+    sub: value("sub", 0),
+    noise: value("noise", 0),
+  };
+  return Object.values(blend).some((v) => v == null) ? null : (blend as Blend);
+}
+
+/** The `blend(...)` text of `blend`. A pitch, sub or noise at zero is left
+ *  out. The mix is always written. */
+function blendText(blend: Blend): string {
+  const f = BLEND_FIELDS;
+  const semitones = Math.round(clamp(blend.semitones, f.semitones.min, f.semitones.max));
+  const cents = Math.round(clamp(blend.cents, f.cents.min, f.cents.max));
+  const level = (v: number) => Math.round(clamp01(v) * 100) / 100;
+  const parts = [`"${blend.wave}"`];
+  if (semitones !== 0) parts.push(`semitones: ${semitones}`);
+  if (cents !== 0) parts.push(`cents: ${cents}`);
+  parts.push(`mix: ${fmt(level(blend.mix))}`);
+  if (level(blend.sub) !== 0) parts.push(`sub: ${fmt(level(blend.sub))}`);
+  if (level(blend.noise) !== 0) parts.push(`noise: ${fmt(level(blend.noise))}`);
+  return `blend(${parts.join(", ")})`;
+}
+
+/** `expr` with its second oscillator set to `blend`. Only the `blend` stage
+ *  changes. A sound without one gets it right after its oscillator. */
+export function withBlend(expr: string, blend: Blend): string {
+  const found = stageCall(expr, "blend");
+  const { sourceExpression } = readSoundExpressionEffects(expr);
+  if (!found) {
+    const head = sourceStages(sourceExpression)[0];
+    if (!head) return expr;
+    const source = `${sourceExpression.slice(0, head.end)} -> ${blendText(blend)}${sourceExpression.slice(head.end)}`;
+    return expr.replace(sourceExpression, source);
+  }
+  // A blend the editor cannot show is the code's to change.
+  const current = extractBlend(expr);
+  if (!current || JSON.stringify(current) === JSON.stringify(blend)) return expr;
+  const source = sourceExpression.slice(0, found.stage.start) + blendText(blend) + sourceExpression.slice(found.stage.end);
+  return expr.replace(sourceExpression, source);
+}
+
+/** `expr` with a second saw seven cents up, mixed half and half, unless it
+ *  already has a second oscillator. */
+export function withDefaultBlend(expr: string): string {
+  if (stageCall(expr, "blend")) return expr;
+  return withBlend(expr, { wave: "saw", semitones: 0, cents: 7, mix: 0.5, sub: 0, noise: 0 });
+}
+
+/** `expr` without its second oscillator. */
+export function withoutBlend(expr: string): string {
+  const found = stageCall(expr, "blend");
+  return found && extractBlend(expr) ? withoutStage(expr, found.stage) : expr;
+}
+
+/** One sample of a basic wave at `p` cycles, as the pictures draw it. */
+function basicWaveAt(wave: BasicWave, p: number): number {
+  const t = ((p % 1) + 1) % 1;
+  switch (wave) {
+    case "sine": return Math.sin(t * 2 * Math.PI);
+    case "triangle": return t < 0.25 ? 4 * t : t < 0.75 ? 2 - 4 * t : 4 * t - 4;
+    case "saw": return 2 * t - 1;
+    case "square": return t < 0.5 ? 1 : -1;
+  }
+}
+
+/** `n` samples of two cycles of the sound's summed wave: the first
+ *  oscillator's `first` wave, the second oscillator, the sub and the noise,
+ *  mixed as the engine mixes them. The noise is the same on every draw. */
+export function blendWaveSamples(first: BasicWave, blend: Blend, n: number): number[] {
+  const ratio = 2 ** ((blend.semitones + blend.cents / 100) / 12);
+  const scale = 1 / (1 + blend.sub + blend.noise);
+  let seed = 12345;
+  const noise = () => {
+    seed = (seed * 1103515245 + 12345) % 2147483648;
+    return (seed / 2147483648) * 2 - 1;
+  };
+  const out: number[] = [];
+  for (let i = 0; i < n; i++) {
+    const p = (2 * i) / n;
+    const v = (1 - blend.mix) * basicWaveAt(first, p) + blend.mix * basicWaveAt(blend.wave, p * ratio)
+      + blend.sub * Math.sin(Math.PI * p) + blend.noise * noise();
+    out.push(v * scale);
+  }
+  return out;
+}
+
+/** The summed wave of {@link blendWaveSamples} as an SVG path in a `w`×`h`
+ *  box, on the same scale as one oscillator at full level. */
+export function blendWavePath(first: BasicWave, blend: Blend, w: number, h: number, pad = 2): string {
+  const n = 192;
+  const samples = blendWaveSamples(first, blend, n);
+  const mid = h / 2;
+  const amp = h / 2 - pad;
+  return `M ${samples.map((v, i) => `${round(pad + (i / (n - 1)) * (w - 2 * pad))} ${round(mid - v * amp)}`).join(" L ")}`;
 }

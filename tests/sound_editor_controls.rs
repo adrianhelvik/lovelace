@@ -238,3 +238,92 @@ fn an_lfo_on_the_pitch_after_the_envelope_does_not_build() {
     render_pattern("saw(@pitch) -> adsr(0.01, 0.1, 0.8, 0.1) -> modulate(5hz, \"sine\", level: 0.5)", "A4:4", 0.5)
         .expect("a level LFO works on the sum of the notes");
 }
+
+fn peak(x: &[f32]) -> f64 {
+    x.iter().fold(0.0f64, |p, &s| p.max(s.abs() as f64))
+}
+
+/// The steady part of a held A3, from 100 ms to 600 ms.
+fn held_a3(sound: &str) -> Vec<f32> {
+    window(&render(sound, "A3", 1.0), 0.1, 0.6).to_vec()
+}
+
+#[test]
+fn a_second_oscillator_seven_semitones_up_adds_a_partial_at_that_pitch() {
+    let fifth = 220.0 * (7.0f64 / 12.0).exp2();
+    let blended = held_a3("sine(@pitch) -> blend(\"sine\", semitones: 7, mix: 0.5) -> adsr(0.005, 0.1, 1.0, 0.1)");
+    let alone = held_a3("sine(@pitch) -> blend(\"sine\", semitones: 7, mix: 0) -> adsr(0.005, 0.1, 1.0, 0.1)");
+    let (root, partial_at) = (partial(&blended, 220.0), partial(&blended, fifth));
+    eprintln!(
+        "second oscillator +7 st at mix 0.5: {fifth:.1} Hz at {:.1} dB against the root; at mix 0: {:.1} dB",
+        db(partial_at / root),
+        db(partial(&alone, fifth) / partial(&alone, 220.0)),
+    );
+    assert!(db(partial_at / root).abs() < 0.5, "at mix 0.5 the two oscillators sound equally: {:.2} dB", db(partial_at / root));
+    assert!(db(partial(&alone, fifth) / partial(&alone, 220.0)) < -60.0, "at mix 0 the second oscillator is silent");
+    // Cents move the second oscillator by a fraction of a semitone.
+    let detuned = held_a3("sine(@pitch) -> blend(\"sine\", semitones: 7, cents: 20, mix: 0.5) -> adsr(0.005, 0.1, 1.0, 0.1)");
+    let sharp = 220.0 * (7.2f64 / 12.0).exp2();
+    eprintln!("with 20 cents: {:.1} dB at {sharp:.1} Hz, {:.1} dB at {fifth:.1} Hz", db(partial(&detuned, sharp) / root), db(partial(&detuned, fifth) / root));
+    assert!(partial(&detuned, sharp) > 2.0 * partial(&detuned, fifth), "20 cents up moves the partial to {sharp:.1} Hz");
+}
+
+#[test]
+fn the_sub_adds_a_partial_one_octave_below_the_note() {
+    let with_sub = held_a3("saw(@pitch) -> blend(\"saw\", mix: 0, sub: 0.5) -> adsr(0.005, 0.1, 1.0, 0.1)");
+    let without = held_a3("saw(@pitch) -> blend(\"saw\", mix: 0, sub: 0) -> adsr(0.005, 0.1, 1.0, 0.1)");
+    let sub = db(partial(&with_sub, 110.0) / partial(&with_sub, 220.0));
+    eprintln!("sub at 0.5: 110 Hz at {sub:.1} dB against the root, {:.1} dB without", db(partial(&without, 110.0) / partial(&without, 220.0)));
+    // A saw of peak 1 has a fundamental of 2/pi. The sub's sine at 0.5 sits
+    // 20 log10(0.5 pi / 2) = 2.1 dB under it.
+    assert!((sub - -2.1).abs() < 0.5, "the sub at 0.5 sits {sub:.1} dB under the root, want about -2.1 dB");
+    assert!(partial(&without, 110.0) < partial(&without, 220.0) * 1e-3, "no sub, no partial an octave down");
+}
+
+#[test]
+fn noise_fills_the_space_between_the_partials() {
+    let gap = 770.0; // between the 3rd and the 4th partial of A3
+    let hiss = held_a3("saw(@pitch) -> blend(\"saw\", mix: 0, noise: 0.3) -> adsr(0.005, 0.1, 1.0, 0.1)");
+    let clean = held_a3("saw(@pitch) -> blend(\"saw\", mix: 0, noise: 0) -> adsr(0.005, 0.1, 1.0, 0.1)");
+    let (h, c) = (db(partial(&hiss, gap) / partial(&hiss, 220.0)), db(partial(&clean, gap) / partial(&clean, 220.0)));
+    eprintln!("noise 0.3: {gap} Hz at {h:.1} dB against the root, {c:.1} dB without");
+    assert!(h > c + 30.0, "noise should raise the level between partials: {c:.1} dB, then {h:.1} dB");
+}
+
+#[test]
+fn a_second_oscillator_a_sub_and_noise_never_peak_above_the_oscillator_alone() {
+    let level = |sound: &str| peak(&render(sound, "A2", 1.0));
+    for head in ["saw(@pitch)", "square(@pitch)", "sine(@pitch)"] {
+        let alone = level(&format!("{head} -> adsr(0.005, 0.1, 1.0, 0.1)"));
+        for wave in ["saw", "square", "triangle", "sine"] {
+            for (semitones, mix, sub, noise) in [(0, 0.5, 0.0, 0.0), (0, 1.0, 1.0, 1.0), (7, 0.5, 0.5, 0.2), (12, 0.3, 1.0, 0.0), (-12, 0.7, 0.0, 1.0)] {
+                let sound = format!("{head} -> blend(\"{wave}\", semitones: {semitones}, mix: {mix}, sub: {sub}, noise: {noise}) -> adsr(0.005, 0.1, 1.0, 0.1)");
+                let blended = level(&sound);
+                // A wave the head does not have, such as a square under a
+                // sine, may reach the full level of its own wave.
+                let ceiling = alone.max(level(&format!("{wave}(@pitch) -> adsr(0.005, 0.1, 1.0, 0.1)")));
+                assert!(blended <= ceiling * 1.02, "{sound} peaks at {blended:.3}, above {ceiling:.3}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_blended_note_starts_without_a_click() {
+    // The largest step from one sample to the next in the note's first 10 ms.
+    let largest_step = |sound: &str| {
+        let x = render(sound, "A2", 1.0);
+        x[..441].windows(2).fold(0.0f64, |m, w| m.max((w[1] - w[0]).abs() as f64))
+    };
+    let alone = largest_step("saw(@pitch) -> adsr(0.002, 0.1, 1.0, 0.1)");
+    let blended = largest_step("saw(@pitch) -> blend(\"square\", semitones: 7, mix: 0.5, sub: 0.4, noise: 0.1) -> adsr(0.002, 0.1, 1.0, 0.1)");
+    eprintln!("largest step in the first 10 ms: {alone:.4} alone, {blended:.4} blended");
+    assert!(blended <= alone * 1.1, "the blended start steps by {blended:.4}, the oscillator alone by {alone:.4}");
+}
+
+#[test]
+fn a_blend_after_the_envelope_does_not_build() {
+    let error = render_pattern("saw(@pitch) -> adsr(0.01, 0.1, 0.8, 0.1) -> blend(\"saw\", semitones: 7)", "A4:4", 0.5)
+        .expect_err("a blend on the sum of the notes has no note to follow");
+    assert!(error.contains("Move `blend` before the adsr stage"), "{error}");
+}

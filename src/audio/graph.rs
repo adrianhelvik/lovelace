@@ -215,6 +215,12 @@ pub trait Processor: Send {
         self.reset();
     }
 
+    /// A note starts on the synth voice this processor plays in. The voice
+    /// calls it on every stage of its chain, after it told them the note.
+    /// A stage with oscillators of its own, such as `blend`, starts them
+    /// here. Default: nothing.
+    fn note_started(&mut self) {}
+
     /// Attach an embedded modulation source (e.g., an LFO for cutoff modulation).
     /// Used during voice pool template extraction to preserve modulation connections
     /// that would otherwise be lost when leaving the signal graph.

@@ -266,6 +266,9 @@ impl SynthVoice {
         if let Some(first) = self.chain.first_mut() {
             first.restart();
         }
+        for proc in self.chain.iter_mut().skip(1) {
+            proc.note_started();
+        }
         previous
     }
 

@@ -170,3 +170,34 @@ it("shows the parts it cannot edit as text, and leaves them alone", () => {
   expect(custom.textContent).toContain("drive(0.8)");
   expect(change).not.toHaveBeenCalled();
 });
+
+const BLEND_SOUND = "saw(@pitch) -> blend(\"square\", semitones: 7, mix: 0.3) -> lpf(900, 0.3) -> adsr(0.01, 0.2, 0.7, 0.3)";
+
+it("offers a second oscillator for an oscillator, and none for a drum", async () => {
+  const change = vi.fn();
+  render(() => <SynthShape expression="saw(@pitch) -> adsr(0.01, 0.2, 0.7, 0.3)" onChange={change} />);
+  await fireEvent.click(screen.getByRole("button", { name: "Add second oscillator" }));
+  expect(change).toHaveBeenLastCalledWith("saw(@pitch) -> blend(\"saw\", cents: 7, mix: 0.5) -> adsr(0.01, 0.2, 0.7, 0.3)");
+  cleanup();
+  render(() => <SynthShape expression="kick(0.5)" onChange={change} />);
+  expect(screen.queryByRole("button", { name: "Add second oscillator" })).toBeNull();
+});
+
+it("shows the second oscillator's wave, pitch and levels, each typed into text, over a picture of the sum", async () => {
+  const change = vi.fn();
+  render(() => <SynthShape expression={BLEND_SOUND} onChange={change} />);
+  expect(screen.getByRole("figure", { name: "Second oscillator" })).toBeTruthy();
+  expect(screen.getByRole("img", { name: /summed wave: saw and square 7 semitones up/ })).toBeTruthy();
+  expect((screen.getByRole("spinbutton", { name: "Pitch value" }) as HTMLInputElement).value).toBe("7");
+  expect((screen.getByRole("spinbutton", { name: "Mix value" }) as HTMLInputElement).value).toBe("30");
+  await typeInto("Fine value", "-12");
+  expect(change).toHaveBeenLastCalledWith(BLEND_SOUND.replace("semitones: 7,", "semitones: 7, cents: -12,"));
+  await typeInto("Sub value", "40");
+  expect(change).toHaveBeenLastCalledWith(BLEND_SOUND.replace("mix: 0.3", "mix: 0.3, sub: 0.4"));
+  await typeInto("Noise value", "5");
+  expect(change).toHaveBeenLastCalledWith(BLEND_SOUND.replace("mix: 0.3", "mix: 0.3, noise: 0.05"));
+  await fireEvent.click(screen.getByRole("button", { name: "Second oscillator: sine" }));
+  expect(change).toHaveBeenLastCalledWith(BLEND_SOUND.replace("\"square\"", "\"sine\""));
+  await fireEvent.click(screen.getByRole("button", { name: "Remove the second oscillator" }));
+  expect(change).toHaveBeenLastCalledWith("saw(@pitch) -> lpf(900, 0.3) -> adsr(0.01, 0.2, 0.7, 0.3)");
+});

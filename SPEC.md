@@ -1497,6 +1497,30 @@ every note plays, before the `adsr`. A `modulate` with a `pitch` or a
 `cutoff` after the `adsr` fails to build. With only a `level`, it works
 anywhere, also on a track, a bus or the master, and runs with the song.
 
+#### 6.1.4c A Second Oscillator, a Sub and Noise
+
+`blend(wave, semitones:, cents:, mix:, sub:, noise:)` follows a sound's
+oscillator and adds to it:
+
+```lovelace
+synth thick = saw(@pitch) -> blend("saw", cents: 7, mix: 0.5) -> lpf(1800, 0.3) -> adsr(0.01, 0.2, 0.8, 0.3)
+synth organ = square(@pitch) -> blend("sine", semitones: 12, mix: 0.4, sub: 0.3) -> adsr(0.01, 0.1, 1.0, 0.2)
+```
+
+- `wave` is the second oscillator: `"sine"`, `"triangle"`, `"saw"` or
+  `"square"`.
+- `semitones` and `cents` set its pitch from the note. Both are 0 unless
+  written. It follows the note's bend, vibrato and LFO as the first does.
+- `mix` runs from the first oscillator alone (0) to the second alone (1).
+  The default is 0.5.
+- `sub` adds a sine one octave below the note, from 0 to 1.
+- `noise` adds white noise, from 0 to 1.
+
+The sum is divided by `1 + sub + noise`, so the blend never peaks above the
+level one oscillator has. The second oscillator and the sub start with every
+note, in step with the first. A `blend` tunes to the note, so it belongs
+before the `adsr`. After it, the synth fails to build.
+
 #### 6.1.5 Oscillators
 
 The oscillators are band-limited: a note's partials above half the sample rate

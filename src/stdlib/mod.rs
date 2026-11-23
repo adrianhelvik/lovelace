@@ -4,6 +4,7 @@
 //! in Rust for optimal performance in the audio thread.
 
 pub mod biquad;
+pub mod blend;
 pub mod blep;
 pub mod dynamics;
 pub mod native_params;

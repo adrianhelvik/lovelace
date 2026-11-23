@@ -49,6 +49,12 @@ import {
   LFO_SYNC_LENGTHS,
   customStages,
   type Lfo,
+  extractBlend,
+  withBlend,
+  withDefaultBlend,
+  withoutBlend,
+  blendWaveSamples,
+  type Blend,
 } from "./synthShape";
 import { INSTRUMENT_PRESETS } from "./presets";
 
@@ -881,6 +887,81 @@ describe("every preset in the sound picker", () => {
       if (filter?.velDepth != null && /lpf_(env|vel)\([^)]*,/.test(expr)) expect(withFilterDepth(expr, filter.velDepth), preset.name).toBe(expr);
       const env = extractEnvelope(expr);
       if (env) expect(withEnvelope(expr, env), preset.name).toBe(expr);
+      const blend = extractBlend(expr);
+      if (blend) expect(withBlend(expr, blend), preset.name).toBe(expr);
+      // Reading leaves nothing out: every stage is shown by a section or as custom text.
+      expect(customStages(expr).every((part) => expr.includes(part)), preset.name).toBe(true);
     }
+  });
+});
+
+describe("the second oscillator", () => {
+  const plain = "saw(@pitch) -> lpf(900, 0.3) -> adsr(0.01, 0.2, 0.7, 0.3)";
+
+  it("adds a detuned second saw right after the oscillator", () => {
+    expect(withDefaultBlend(plain)).toBe("saw(@pitch) -> blend(\"saw\", cents: 7, mix: 0.5) -> lpf(900, 0.3) -> adsr(0.01, 0.2, 0.7, 0.3)");
+    const once = withDefaultBlend(plain);
+    expect(withDefaultBlend(once)).toBe(once);
+  });
+
+  it("reads the wave, the pitch, the mix, the sub and the noise", () => {
+    expect(extractBlend("saw(@pitch) -> blend(\"square\", semitones: 7, cents: -5, mix: 0.3, sub: 0.2, noise: 0.05) -> adsr(0.01, 0.2, 0.7, 0.3)"))
+      .toEqual({ wave: "square", semitones: 7, cents: -5, mix: 0.3, sub: 0.2, noise: 0.05 });
+    expect(extractBlend("saw(@pitch) -> blend(\"sine\", 12, 0, 0.25)")).toEqual({ wave: "sine", semitones: 12, cents: 0, mix: 0.25, sub: 0, noise: 0 });
+    expect(extractBlend("saw(@pitch) -> blend(\"triangle\")")).toEqual({ wave: "triangle", semitones: 0, cents: 0, mix: 0.5, sub: 0, noise: 0 });
+  });
+
+  it("leaves a blend it cannot show to the code", () => {
+    expect(extractBlend("saw(@pitch) -> blend(wave, semitones: 7)")).toBeNull();
+    expect(extractBlend("saw(@pitch) -> blend(\"saw\", semitones: interval)")).toBeNull();
+    expect(withBlend("saw(@pitch) -> blend(\"saw\", semitones: interval)", { wave: "saw", semitones: 0, cents: 0, mix: 0.5, sub: 0, noise: 0 }))
+      .toBe("saw(@pitch) -> blend(\"saw\", semitones: interval)");
+    expect(customStages("saw(@pitch) -> blend(\"saw\", semitones: interval)")).toEqual(["blend(\"saw\", semitones: interval)"]);
+  });
+
+  it("writes every control as ordinary text and reads the same positions back", () => {
+    const base = withDefaultBlend(plain);
+    const cases: Blend[] = [
+      { wave: "square", semitones: 7, cents: 0, mix: 0.3, sub: 0, noise: 0 },
+      { wave: "sine", semitones: -12, cents: 15, mix: 0.6, sub: 0.4, noise: 0.1 },
+      { wave: "triangle", semitones: 0, cents: 0, mix: 0, sub: 1, noise: 0 },
+    ];
+    for (const blend of cases) {
+      const text = withBlend(base, blend);
+      expect(extractBlend(text), text).toEqual(blend);
+    }
+    expect(withBlend(base, cases[0]!)).toBe("saw(@pitch) -> blend(\"square\", semitones: 7, mix: 0.3) -> lpf(900, 0.3) -> adsr(0.01, 0.2, 0.7, 0.3)");
+    expect(withBlend(base, cases[1]!)).toBe("saw(@pitch) -> blend(\"sine\", semitones: -12, cents: 15, mix: 0.6, sub: 0.4, noise: 0.1) -> lpf(900, 0.3) -> adsr(0.01, 0.2, 0.7, 0.3)");
+  });
+
+  it("keeps typed values inside what the engine takes", () => {
+    const text = withBlend(withDefaultBlend(plain), { wave: "saw", semitones: 60.4, cents: -300, mix: 2, sub: -1, noise: 0.123 });
+    expect(extractBlend(text)).toEqual({ wave: "saw", semitones: 48, cents: -100, mix: 1, sub: 0, noise: 0.12 });
+  });
+
+  it("removes the second oscillator and nothing else", () => {
+    expect(withoutBlend(withDefaultBlend(plain))).toBe(plain);
+  });
+
+  it("draws the summed wave inside the level of one oscillator", () => {
+    const loud: Blend = { wave: "square", semitones: 0, cents: 0, mix: 0.5, sub: 1, noise: 1 };
+    const samples = blendWaveSamples("saw", loud, 256);
+    expect(Math.max(...samples.map(Math.abs))).toBeLessThanOrEqual(1);
+    // Half a saw and half a square, a sub and noise, divided by 3.
+    const plainMix = blendWaveSamples("saw", { ...loud, sub: 0, noise: 0 }, 256);
+    expect(plainMix[32]).toBeCloseTo(0.5 * (2 * (32 / 128) - 1) + 0.5 * 1, 6);
+  });
+});
+
+describe("adding a filter or an envelope to a sound with a second oscillator or an LFO", () => {
+  it("adds the filter after the second oscillator, so both oscillators pass through it", () => {
+    expect(withDefaultFilter("saw(@pitch) -> blend(\"saw\", cents: 7, mix: 0.5) -> adsr(0.01, 0.2, 0.7, 0.3)"))
+      .toBe("saw(@pitch) -> blend(\"saw\", cents: 7, mix: 0.5) -> lpf(4000, 0.2) -> adsr(0.01, 0.2, 0.7, 0.3)");
+  });
+  it("adds the envelope after the second oscillator and the LFO, which every note plays", () => {
+    expect(withDefaultEnvelope("saw(@pitch) -> blend(\"saw\", cents: 7, mix: 0.5)"))
+      .toBe("saw(@pitch) -> blend(\"saw\", cents: 7, mix: 0.5) -> adsr(0.005, 0.1, 0.7, 0.2)");
+    expect(withDefaultEnvelope("saw(@pitch) -> lpf(900, 0.3) -> modulate(5hz, \"sine\", cutoff: 1)"))
+      .toBe("saw(@pitch) -> lpf(900, 0.3) -> modulate(5hz, \"sine\", cutoff: 1) -> adsr(0.005, 0.1, 0.7, 0.2)");
   });
 });

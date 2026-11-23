@@ -3729,6 +3729,52 @@ impl VM {
             Ok(Value::Signal(SignalId(node_id.0)))
         });
 
+        // A second oscillator, a sub and noise for a sound:
+        // blend(wave, semitones:, cents:, mix:, sub:, noise:). See
+        // `crate::stdlib::blend`. It tunes to the note, so it belongs in a
+        // synth's per-note part.
+        self.define_native_variadic("blend", 1, 6, |vm, args| {
+            use crate::stdlib::blend::{Blend, BlendSettings, BlendWave};
+            let wave = match &args[0] {
+                Value::String(name) => BlendWave::from_name(name).ok_or_else(|| {
+                    RuntimeError::new(format!(
+                        "blend() has no wave \"{name}\". Use \"sine\", \"triangle\", \"saw\" or \"square\"."
+                    ))
+                })?,
+                other => {
+                    return Err(RuntimeError::new(format!(
+                        "blend() takes its wave as a string such as \"saw\", not a {}.",
+                        other.type_name()
+                    )))
+                }
+            };
+            let number = |index: usize, name: &str, low: f64, high: f64| -> Result<f64, RuntimeError> {
+                match &args[index] {
+                    Value::None => Ok(0.0),
+                    value => value
+                        .as_float()
+                        .map(|v| v.clamp(low, high))
+                        .ok_or_else(|| RuntimeError::new(format!("blend() takes {name} as a number, not a {}.", value.type_name()))),
+                }
+            };
+            let settings = BlendSettings {
+                wave,
+                semitones: number(1, "semitones", -48.0, 48.0)?,
+                cents: number(2, "cents", -100.0, 100.0)?,
+                mix: match &args[3] {
+                    Value::None => 0.5,
+                    _ => number(3, "mix", 0.0, 1.0)?,
+                },
+                sub: number(4, "sub", 0.0, 1.0)?,
+                noise: number(5, "noise", 0.0, 1.0)?,
+            };
+            let audio = vm.audio.as_mut()
+                .ok_or_else(|| RuntimeError::new("no audio engine"))?;
+            let node_id = audio.graph.add_node(Box::new(Blend::new(settings)));
+            vm.per_note_nodes.insert(node_id.0, "the note's pitch");
+            Ok(Value::Signal(SignalId(node_id.0)))
+        });
+
         // A sound's LFO: modulate(rate, shape, pitch:, cutoff:, level:, retrigger:).
         // `rate` is in Hz (`5hz`, `5`) or a note length the LFO takes for one
         // cycle (`1/8`, `1beats`, `2bars`). `pitch` swings the pitch by that
