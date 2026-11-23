@@ -1,15 +1,14 @@
 import { For, Index, Show, createMemo, createSignal, type JSX } from "solid-js";
 import { effectParamScale } from "../effects";
 import {
-  bandAt, bandChips, bandEditor, bandSwitched, equalizerDrag, equalizerPicture, equalizerTitle, firstBand, shapeAfterWheel,
+  EQUALIZER_FRAME, bandAt, bandChips, bandEditor, bandSwitched, equalizerDrag, equalizerPicture, equalizerTitle, firstBand, shapeAfterWheel,
 } from "../equalizerPicture";
-import { FREQUENCY_FRAME } from "../frequencyPicture";
 import type { EffectSpec } from "../types";
 import ParameterControl from "./ParameterControl";
 import { pictureDrag, pointInPicture } from "./pictureDrag";
 import UiIcon from "./UiIcon";
 
-const F = FREQUENCY_FRAME;
+const F = EQUALIZER_FRAME;
 
 /** The EQ: its curve with a numbered point per band, a row of chips to pick
  *  a band, and the picked band's values. */

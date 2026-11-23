@@ -4,7 +4,7 @@ import { createSignal } from "solid-js";
 import { afterEach, expect, it } from "vitest";
 import { withEffectParam } from "../effects";
 import { BANDS, EQUALIZER_KIND, bandParams } from "../equalizer";
-import { FREQUENCY_FRAME as F } from "../frequencyPicture";
+import { EQUALIZER_FRAME as F } from "../equalizerPicture";
 import type { EffectSpec } from "../types";
 import EqualizerPicture from "./EqualizerPicture";
 

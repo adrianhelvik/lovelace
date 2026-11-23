@@ -11,8 +11,7 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn(async () => null), sav
 
 import App from "./App";
 import { BANDS, EQUALIZER_KIND, bandParams } from "./equalizer";
-import { EQ_MAX_DB, EQ_MIN_DB } from "./equalizerPicture";
-import { FREQUENCY_FRAME as F } from "./frequencyPicture";
+import { EQUALIZER_FRAME as F } from "./equalizerPicture";
 import { dbToY, freqToX, plotHeight } from "./pictureFrame";
 import { migrateSessionToProject } from "./projectDocument";
 
@@ -58,21 +57,21 @@ it("stores a bell's new frequency and gain from a drag of its point, and plays t
   // The picture fills its view box one to one, so client units are view box units.
   picture.getBoundingClientRect = () => ({ left: 0, top: 0, width: F.width, height: F.height }) as DOMRect;
   const x = freqToX(F, 1000);
-  const y = dbToY(F, 0, EQ_MIN_DB, EQ_MAX_DB);
+  const y = dbToY(F, 0, -18, 18);
   const quarter = plotHeight(F) / 4;
   await fireEvent.pointerDown(picture, { clientX: x, clientY: y, button: 0, pointerId: 1 });
-  // A quarter of the picture's height down is 12 dB down.
+  // A quarter of the picture's height down is 9 dB down.
   await fireEvent.pointerMove(picture, { clientX: x, clientY: y + quarter, pointerId: 1 });
   await fireEvent.pointerUp(picture, { clientX: x, clientY: y + quarter, pointerId: 1 });
 
   const editor = trackPanel().querySelector<HTMLElement>("[data-band-editor]")!;
   expect(editor.getAttribute("data-band-editor")).toBe("Bell 2");
-  expect((within(editor).getByLabelText("Gain value") as HTMLInputElement).value).toBe("-12");
-  expect(within(trackPanel()).getByRole("button", { name: /^EQ, Bell 2 −12 dB/ })).toBeTruthy();
+  expect((within(editor).getByLabelText("Gain value") as HTMLInputElement).value).toBe("-9");
+  expect(within(trackPanel()).getByRole("button", { name: /^EQ, Bell 2 −9 dB/ })).toBeTruthy();
 
   await fireEvent.click(screen.getByRole("button", { name: /^(Play|Stop)$/ }));
   await waitFor(() => expect(tauri.calls("transport_play").length).toBeGreaterThan(0));
-  expect(playedEq().params[bandParams(BELL2).level]).toBe(-12);
+  expect(playedEq().params[bandParams(BELL2).level]).toBe(-9);
 }, 30000);
 
 it("switches a band on with a double-click on its point", async () => {

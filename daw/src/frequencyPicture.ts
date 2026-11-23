@@ -75,9 +75,9 @@ const FREQ_GRID: { freq: number; label: string | null }[] = [
 ];
 
 /** The gridlines of a frequency picture: frequencies across, and levels
- *  every 12 dB (24 dB for a range over 50 dB) from `min` to `max`. */
-export function frequencyGrid(frame: PictureFrame, min: number, max: number): Pick<FrequencyPicture, "freqGrid" | "levelGrid"> {
-  const step = max - min > 50 ? 24 : 12;
+ *  every `step` dB from `min` to `max`. Without `step`, a line every 12 dB,
+ *  or 24 dB for a range over 50 dB. */
+export function frequencyGrid(frame: PictureFrame, min: number, max: number, step = max - min > 50 ? 24 : 12): Pick<FrequencyPicture, "freqGrid" | "levelGrid"> {
   const levelGrid: { y: number; label: string }[] = [];
   for (let db = Math.ceil(min / step) * step; db <= max; db += step) {
     if (db > min) levelGrid.push({ y: dbToY(frame, db, min, max), label: db > 0 ? `+${db}` : db < 0 ? `−${-db}` : "0" });
