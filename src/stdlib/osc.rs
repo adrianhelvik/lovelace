@@ -1728,13 +1728,14 @@ impl TriangleCore {
         let unwrapped = start + inc;
         if speed > 0.0 {
             let (lo, hi) = if inc > 0.0 { (start, unwrapped) } else { (unwrapped, start) };
-            // Corners at phases 0.5 + k, peaks, and k, troughs, inside the step.
+            // Corners at phases 0.5 + k, peaks, and k, troughs, inside the
+            // step. The step covers `lo < phase <= hi` in either direction,
+            // so a corner that the phase lands on exactly is counted once.
             for corner in [0.5, 1.0, 1.5, 0.0, -0.5] {
-                let crossed = if inc > 0.0 { lo < corner && hi >= corner } else { lo < corner && hi >= corner };
-                if !crossed {
+                if !(lo < corner && corner <= hi) {
                     continue;
                 }
-                let ago = if inc > 0.0 { (unwrapped - corner) / speed } else { (corner - unwrapped) / speed };
+                let ago = (unwrapped - corner).abs() / speed;
                 let is_peak = (corner - 0.5f64).rem_euclid(1.0) == 0.0;
                 let change = if is_peak { -turn } else { turn };
                 self.limiter.corner(change, ago.min(0.999_999));
@@ -2132,6 +2133,102 @@ impl Processor for SuperSaw {
                 .with_fm_depth(self.fm_depth)
                 .with_fm_source(fm_source)
         ))
+    }
+}
+
+/// An oscillator whose frequency follows the played note.
+///
+/// The oscillator was built from `@pitch` arithmetic, so its frequency is
+/// `note_hz * ratio + offset_hz`. Both ways a voice tells its processors the
+/// note reach the oscillator through this mapping: `freq` (sent to the first
+/// processor of a voice) and `note` (sent to every processor of a voice, and
+/// passed on by an FM carrier to its modulator). A retune only happens when
+/// the target frequency changes.
+pub struct NotePitchTracker {
+    inner: Box<dyn Processor>,
+    ratio: f64,
+    offset_hz: f64,
+    applied_hz: f32,
+}
+
+impl NotePitchTracker {
+    pub fn new(inner: Box<dyn Processor>, ratio: f64, offset_hz: f64) -> Self {
+        Self { inner, ratio, offset_hz, applied_hz: f32::NAN }
+    }
+
+    fn retune(&mut self, note_hz: f64) {
+        let target = (note_hz * self.ratio + self.offset_hz) as f32;
+        let unchanged = (target - self.applied_hz).abs() <= 1e-4 * target.abs().max(1.0);
+        if !unchanged {
+            self.applied_hz = target;
+            self.inner.set_param("freq", target);
+        }
+    }
+}
+
+impl Processor for NotePitchTracker {
+    fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
+        self.inner.process(ctx, inputs, output);
+    }
+
+    fn as_any(&self) -> Option<&dyn std::any::Any> {
+        self.inner.as_any()
+    }
+
+    fn prepare(&mut self, sample_rate: f64, max_frames: usize) {
+        self.inner.prepare(sample_rate, max_frames);
+    }
+
+    fn takes_input(&self) -> bool {
+        self.inner.takes_input()
+    }
+
+    fn set_param(&mut self, name: &str, value: f32) {
+        match name {
+            "freq" | "frequency" => self.retune(value as f64),
+            "note" => {
+                self.inner.set_param("note", value);
+                self.retune(440.0 * 2.0_f64.powf((value as f64 - 69.0) / 12.0));
+            }
+            _ => self.inner.set_param(name, value),
+        }
+    }
+
+    fn reset(&mut self) {
+        self.inner.reset();
+    }
+
+    fn rate(&self) -> crate::audio::graph::ProcessingRate {
+        self.inner.rate()
+    }
+
+    fn debug_name(&self) -> &'static str {
+        self.inner.debug_name()
+    }
+
+    fn clone_processor(&self) -> Option<Box<dyn Processor>> {
+        Some(Box::new(Self {
+            inner: self.inner.clone_processor()?,
+            ratio: self.ratio,
+            offset_hz: self.offset_hz,
+            applied_hz: self.applied_hz,
+        }))
+    }
+
+    fn is_stereo_source(&self) -> bool {
+        self.inner.is_stereo_source()
+    }
+
+    fn follows_envelope(&self) -> bool {
+        self.inner.follows_envelope()
+    }
+
+    fn supports_fm(&self) -> bool {
+        self.inner.supports_fm()
+    }
+
+    fn set_mod_source(&mut self, source: Box<dyn Processor>) {
+        self.inner.set_mod_source(source);
     }
 }
 
@@ -2685,101 +2782,5 @@ mod tests {
             .map(|(a, b)| (a - b).abs())
             .fold(0.0f32, f32::max);
         assert!(max_diff < 1e-6, "cloned pluck should match output: diff={}", max_diff);
-    }
-}
-
-/// An oscillator whose frequency follows the played note.
-///
-/// The oscillator was built from `@pitch` arithmetic, so its frequency is
-/// `note_hz * ratio + offset_hz`. Both ways a voice tells its processors the
-/// note reach the oscillator through this mapping: `freq` (sent to the first
-/// processor of a voice) and `note` (sent to every processor of a voice, and
-/// passed on by an FM carrier to its modulator). A retune only happens when
-/// the target frequency changes.
-pub struct NotePitchTracker {
-    inner: Box<dyn Processor>,
-    ratio: f64,
-    offset_hz: f64,
-    applied_hz: f32,
-}
-
-impl NotePitchTracker {
-    pub fn new(inner: Box<dyn Processor>, ratio: f64, offset_hz: f64) -> Self {
-        Self { inner, ratio, offset_hz, applied_hz: f32::NAN }
-    }
-
-    fn retune(&mut self, note_hz: f64) {
-        let target = (note_hz * self.ratio + self.offset_hz) as f32;
-        let unchanged = (target - self.applied_hz).abs() <= 1e-4 * target.abs().max(1.0);
-        if !unchanged {
-            self.applied_hz = target;
-            self.inner.set_param("freq", target);
-        }
-    }
-}
-
-impl Processor for NotePitchTracker {
-    fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
-        self.inner.process(ctx, inputs, output);
-    }
-
-    fn as_any(&self) -> Option<&dyn std::any::Any> {
-        self.inner.as_any()
-    }
-
-    fn prepare(&mut self, sample_rate: f64, max_frames: usize) {
-        self.inner.prepare(sample_rate, max_frames);
-    }
-
-    fn takes_input(&self) -> bool {
-        self.inner.takes_input()
-    }
-
-    fn set_param(&mut self, name: &str, value: f32) {
-        match name {
-            "freq" | "frequency" => self.retune(value as f64),
-            "note" => {
-                self.inner.set_param("note", value);
-                self.retune(440.0 * 2.0_f64.powf((value as f64 - 69.0) / 12.0));
-            }
-            _ => self.inner.set_param(name, value),
-        }
-    }
-
-    fn reset(&mut self) {
-        self.inner.reset();
-    }
-
-    fn rate(&self) -> crate::audio::graph::ProcessingRate {
-        self.inner.rate()
-    }
-
-    fn debug_name(&self) -> &'static str {
-        self.inner.debug_name()
-    }
-
-    fn clone_processor(&self) -> Option<Box<dyn Processor>> {
-        Some(Box::new(Self {
-            inner: self.inner.clone_processor()?,
-            ratio: self.ratio,
-            offset_hz: self.offset_hz,
-            applied_hz: self.applied_hz,
-        }))
-    }
-
-    fn is_stereo_source(&self) -> bool {
-        self.inner.is_stereo_source()
-    }
-
-    fn follows_envelope(&self) -> bool {
-        self.inner.follows_envelope()
-    }
-
-    fn supports_fm(&self) -> bool {
-        self.inner.supports_fm()
-    }
-
-    fn set_mod_source(&mut self, source: Box<dyn Processor>) {
-        self.inner.set_mod_source(source);
     }
 }
