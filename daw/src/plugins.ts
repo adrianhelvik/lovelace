@@ -188,9 +188,9 @@ function parseCall(expr: string): ParsedCall | null {
   if (end < 0) return null;
   const args = splitTopLevel(expr.slice(open + 1, end)).map((a) => {
     const km = a.match(/^([A-Za-z_][A-Za-z0-9_]*)\s*:\s*([\s\S]+)$/);
-    return km ? { key: km[1], raw: km[2].trim() } : { raw: a };
+    return km ? { key: km[1]!, raw: km[2]!.trim() } : { raw: a };
   });
-  return { name: m[1], argStart: open + 1, argEnd: end, args };
+  return { name: m[1]!, argStart: open + 1, argEnd: end, args };
 }
 
 /** If `expr` begins with a call to a knobbable plugin instrument, return that
@@ -208,6 +208,10 @@ export function instrumentDevice(expr: string): PluginDevice | undefined {
 /** Current value of each of `device`'s params as written in `expr` — named args
  *  win, then positional by index, then the param's default. */
 export function instrumentParamValues(expr: string, device: PluginDevice): number[] {
+  return instrumentParams(expr, device).map(([, value]) => value);
+}
+
+function instrumentParams(expr: string, device: PluginDevice): Array<[PluginParam, number]> {
   const call = parseCall(expr);
   const positional = call ? call.args.filter((a) => a.key == null) : [];
   return device.params.map((p, i) => {
@@ -217,7 +221,7 @@ export function instrumentParamValues(expr: string, device: PluginDevice): numbe
       raw = named ? named.raw : positional[i]?.raw;
     }
     const v = raw != null ? Number(raw) : NaN;
-    return Number.isFinite(v) ? v : (p.default ?? p.min ?? 0);
+    return [p, Number.isFinite(v) ? v : (p.default ?? p.min ?? 0)];
   });
 }
 
@@ -230,9 +234,9 @@ export function withInstrumentParam(
   paramIndex: number,
   value: number,
 ): string {
-  const values = instrumentParamValues(expr, device);
-  values[paramIndex] = value;
-  const inner = device.params.map((p, i) => `${p.name}: ${fmt(values[i]!)}`).join(", ");
+  const inner = instrumentParams(expr, device)
+    .map(([p, current], i) => `${p.name}: ${fmt(i === paramIndex ? value : current)}`)
+    .join(", ");
   const call = parseCall(expr);
   if (!call) return `${device.name}(${inner})`;
   return expr.slice(0, call.argStart) + inner + expr.slice(call.argEnd);

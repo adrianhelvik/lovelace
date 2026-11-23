@@ -11,6 +11,7 @@
 // arg like `cutoff`, an oscillator it doesn't model) just yields `null` and the
 // caller draws nothing, never a wrong picture.
 
+import { single } from "./lists";
 import { readSoundExpressionEffects, writeSoundExpressionEffects } from "./soundExpressionEffects";
 
 // ── expression parsing ────────────────────────────────────────────────────
@@ -58,9 +59,9 @@ function parseLeadingCall(expr: string): { call: Call; end: number } | null {
   if (end < 0) return null;
   const args = splitTopLevel(expr.slice(open + 1, end)).map((a) => {
     const km = a.match(/^([A-Za-z_][A-Za-z0-9_]*)\s*:\s*([\s\S]+)$/);
-    return km ? { key: km[1], raw: km[2].trim() } : { raw: a };
+    return km ? { key: km[1]!, raw: km[2]!.trim() } : { raw: a };
   });
-  return { call: { fn: m[1], args }, end };
+  return { call: { fn: m[1]!, args }, end };
 }
 
 /** Every call in a `a -> b -> c` chain, in order. A leading non-call stage
@@ -186,7 +187,7 @@ const WAVE_MORPH_POSITION: Record<BasicWave, number> = {
 };
 
 function nearestMorphWave(position: number): BasicWave {
-  const frame = MORPH_FRAMES[Math.round(clamp01(position) * (MORPH_FRAMES.length - 1))];
+  const frame = nearestMorphFrame(position);
   return frame === "tri" ? "triangle" : frame;
 }
 
@@ -212,16 +213,18 @@ function editableSource(expr: string) {
 export function extractFmShape(expr: string): FmShape | null {
   const source = editableSource(expr);
   if (!source || source.call.fn !== "fm") return null;
-  const args = source.call.args;
-  if (args.length !== 3 || args.some((a) => a.key)) return null;
-  const carrier = parseLeadingCall(args[0]!.raw);
-  const modulator = parseLeadingCall(args[1]!.raw);
-  if (!carrier || !modulator || carrier.end !== args[0]!.raw.length - 1 || modulator.end !== args[1]!.raw.length - 1) return null;
-  if (!(BASIC_WAVES as readonly string[]).includes(carrier.call.fn) || carrier.call.args.length !== 1 || modulator.call.fn !== "sine" || modulator.call.args.length !== 1) return null;
-  const frequency = carrier.call.args[0]!.raw;
-  if (carrier.call.args[0]!.key || modulator.call.args[0]!.key) return null;
-  const mod = modulator.call.args[0]!.raw.match(/^@pitch(?:\s*\*\s*(\d+(?:\.\d+)?))?$/);
-  const depth = parseScalar(args[2]!.raw);
+  const [carrierArg, modulatorArg, depthArg, ...extraArgs] = source.call.args;
+  if (!carrierArg || !modulatorArg || !depthArg || extraArgs.length > 0 || source.call.args.some((a) => a.key)) return null;
+  const carrier = parseLeadingCall(carrierArg.raw);
+  const modulator = parseLeadingCall(modulatorArg.raw);
+  if (!carrier || !modulator || carrier.end !== carrierArg.raw.length - 1 || modulator.end !== modulatorArg.raw.length - 1) return null;
+  const frequencyArg = single(carrier.call.args);
+  const modulatorPitchArg = single(modulator.call.args);
+  if (!(BASIC_WAVES as readonly string[]).includes(carrier.call.fn) || !frequencyArg || modulator.call.fn !== "sine" || !modulatorPitchArg) return null;
+  const frequency = frequencyArg.raw;
+  if (frequencyArg.key || modulatorPitchArg.key) return null;
+  const mod = modulatorPitchArg.raw.match(/^@pitch(?:\s*\*\s*(\d+(?:\.\d+)?))?$/);
+  const depth = parseScalar(depthArg.raw);
   if (!mod || depth == null || depth < 0) return null;
   const ratio = Number(mod[1] ?? 1);
   if (ratio <= 0) return null;
@@ -380,6 +383,11 @@ export interface Morph {
  *  engine builds additively (`WavetableMorph::default_bank`). */
 export const MORPH_FRAMES = ["sine", "tri", "saw", "square"] as const;
 
+/** The frame nearest to a morph position. Clamping keeps the index in range. */
+function nearestMorphFrame(position: number): (typeof MORPH_FRAMES)[number] {
+  return MORPH_FRAMES[Math.round(clamp01(position) * (MORPH_FRAMES.length - 1))]!;
+}
+
 /** Extract the first wavetable-morph oscillator in the chain, or null when a
  *  different oscillator leads (no morph control to show). */
 export function extractMorph(expr: string): Morph | null {
@@ -441,7 +449,7 @@ export function withMorphDepth(expr: string, depth: number): string {
 
 /** Nearest frame name for a morph position (for the UI caption). */
 export function morphLabel(morph: number): string {
-  return MORPH_FRAMES[Math.round(clamp01(morph) * (MORPH_FRAMES.length - 1))];
+  return nearestMorphFrame(morph);
 }
 
 /** A Lovelace string literal for a filesystem `path`, double-quoted with
@@ -497,9 +505,11 @@ export function morphHarmonics(morph: number, count = 32): Float32Array {
   const i0 = Math.floor(pos);
   const i1 = Math.min(i0 + 1, FRAME_AMPS.length - 1);
   const b = pos - i0;
+  const lower = FRAME_AMPS[i0]!;
+  const upper = FRAME_AMPS[i1]!;
   const out = new Float32Array(count + 1);
   for (let n = 1; n <= count; n++) {
-    out[n] = FRAME_AMPS[i0](n) * (1 - b) + FRAME_AMPS[i1](n) * b;
+    out[n] = lower(n) * (1 - b) + upper(n) * b;
   }
   return out;
 }
@@ -514,7 +524,7 @@ export function morphWaveformPath(morph: number, w: number, h: number, pad = 2):
   for (let i = 0; i < N; i++) {
     const theta = (i / N) * 2 * Math.PI;
     let s = 0;
-    for (let n = 1; n < coeffs.length; n++) s += coeffs[n] * Math.sin(n * theta);
+    for (const [n, coeff] of coeffs.entries()) if (n > 0) s += coeff * Math.sin(n * theta);
     samples.push(s);
     peak = Math.max(peak, Math.abs(s));
   }
@@ -963,7 +973,7 @@ function locateCall(
   let m: RegExpExecArray | null;
   while ((m = re.exec(expr))) {
     // Stage boundary check: the char before `fn` must be start or part of `->`.
-    const nameStart = m.index + m[1].length;
+    const nameStart = m.index + m[1]!.length;
     const before = expr.slice(0, nameStart).trimEnd();
     if (before !== "" && !before.endsWith("->")) continue;
     const open = m.index + m[0].length - 1;
@@ -989,8 +999,8 @@ function argSpans(expr: string, innerStart: number, innerEnd: number): ArgSpan[]
   let segStart = innerStart;
   const push = (s: number, e: number) => {
     // trim leading/trailing whitespace of the segment
-    while (s < e && /\s/.test(expr[s])) s++;
-    while (e > s && /\s/.test(expr[e - 1])) e--;
+    while (s < e && /\s/.test(expr.charAt(s))) s++;
+    while (e > s && /\s/.test(expr.charAt(e - 1))) e--;
     if (e <= s) return;
     const seg = expr.slice(s, e);
     const km = seg.match(/^([A-Za-z_][A-Za-z0-9_]*)\s*:\s*/);
@@ -1175,12 +1185,12 @@ function sourceStages(source: string): { text: string; start: number; end: numbe
   const push = (end: number) => {
     let s = start;
     let e = end;
-    while (s < e && /\s/.test(source[s]!)) s++;
-    while (e > s && /\s/.test(source[e - 1]!)) e--;
+    while (s < e && /\s/.test(source.charAt(s))) s++;
+    while (e > s && /\s/.test(source.charAt(e - 1))) e--;
     if (e > s) out.push({ text: source.slice(s, e), start: s, end: e });
   };
   for (let i = 0; i < source.length; i++) {
-    const c = source[i]!;
+    const c = source.charAt(i);
     if (quote) {
       if (c === "\\") i++;
       else if (c === quote) quote = "";
@@ -1378,9 +1388,10 @@ export function customStages(expr: string): string[] {
   const firstWhere = (test: (fn: string) => boolean) =>
     stages.findIndex((s) => { const p = parseLeadingCall(s.text); return !!p && p.end === s.text.length - 1 && test(p.call.fn); });
   // The source: an oscillator the editor shows, or a drum.
-  if (stages.length && (oscillatorMode(expr) || extractMorph(expr) || drumVoice(expr))) {
-    const head = parseLeadingCall(stages[0]!.text);
-    if (head && head.end === stages[0]!.text.length - 1) shown.add(0);
+  const [firstStage] = stages;
+  if (firstStage && (oscillatorMode(expr) || extractMorph(expr) || drumVoice(expr))) {
+    const head = parseLeadingCall(firstStage.text);
+    if (head && head.end === firstStage.text.length - 1) shown.add(0);
   }
   const filterAt = firstWhere((fn) => FILTER_KINDS.has(fn));
   if (filterAt >= 0 && extractFilter(expr)) shown.add(filterAt);

@@ -56,11 +56,16 @@ export function withExpressionPoints(
       unique.set(Math.max(0, Math.min(1, point.position)), point.value);
     }
   }
-  const normalized = [...unique].sort(([a], [b]) => a - b).map(([position, value]) => ({ position, value }));
-  if (normalized.length < 2) return { ...range, points: undefined };
-  if (normalized[0].position > 0) normalized.unshift({ position: 0, value: normalized[0].value });
-  if (normalized[normalized.length - 1].position < 1) normalized.push({ position: 1, value: normalized[normalized.length - 1].value });
-  return { ...range, from: normalized[0].value, to: normalized[normalized.length - 1].value, points: normalized };
+  const sorted = [...unique].sort(([a], [b]) => a - b).map(([position, value]) => ({ position, value }));
+  const first = sorted[0];
+  const last = sorted[sorted.length - 1];
+  if (sorted.length < 2 || !first || !last) return { ...range, points: undefined };
+  const normalized = [
+    ...(first.position > 0 ? [{ position: 0, value: first.value }] : []),
+    ...sorted,
+    ...(last.position < 1 ? [{ position: 1, value: last.value }] : []),
+  ];
+  return { ...range, from: first.value, to: last.value, points: normalized };
 }
 
 export function withExpressionEndpoints(range: NoteExpressionRange, from: number, to: number): NoteExpressionRange {
@@ -73,17 +78,20 @@ export function withExpressionEndpoints(range: NoteExpressionRange, from: number
 
 export function expressionValueAt(range: NoteExpressionRange, t: number): number {
   const x = Math.max(0, Math.min(1, t));
-  const points = range.points;
-  if (!points || points.length < 2) return range.from + (range.to - range.from) * curveAt(range.curve, x);
-  if (x <= points[0].position) return points[0].value;
-  for (let index = 1; index < points.length; index++) {
-    const a = points[index - 1], b = points[index];
+  const points = range.points ?? [];
+  const first = points[0];
+  const last = points[points.length - 1];
+  if (points.length < 2 || !first || !last) return range.from + (range.to - range.from) * curveAt(range.curve, x);
+  if (x <= first.position) return first.value;
+  let a = first;
+  for (const b of points.slice(1)) {
     if (x <= b.position) {
       const progress = b.position > a.position ? (x - a.position) / (b.position - a.position) : 1;
       return a.value + (b.value - a.value) * curveAt(range.curve, progress);
     }
+    a = b;
   }
-  return points[points.length - 1].value;
+  return last.value;
 }
 
 export const DEFAULT_BEND: NoteExpressionRange = { from: 0, to: 7, curve: "ease_in" };

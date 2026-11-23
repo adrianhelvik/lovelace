@@ -21,12 +21,11 @@ import { pruneMacrosForEffectRemoval } from "./macros";
  *  regardless, so callers can compare with `===` to decide whether to spread. */
 export function mapPreserving<T>(items: T[], f: (item: T) => T): T[] {
   let changed = false;
-  const out: T[] = new Array(items.length);
-  for (let i = 0; i < items.length; i++) {
-    const next = f(items[i]);
-    if (next !== items[i]) changed = true;
-    out[i] = next;
-  }
+  const out = items.map((item) => {
+    const next = f(item);
+    if (next !== item) changed = true;
+    return next;
+  });
   return changed ? out : items;
 }
 
@@ -111,9 +110,8 @@ export function applyTrackEffects(
 export function notesDiffer(a: readonly Note[], b: readonly Note[]): boolean {
   if (a === b) return false;
   if (a.length !== b.length) return true;
-  for (let i = 0; i < a.length; i++) {
-    const x = a[i];
-    const y = b[i];
+  for (const [i, x] of a.entries()) {
+    const y = b[i]!;
     if (x === y) continue;
     if (
       x.pitch !== y.pitch ||
@@ -170,7 +168,7 @@ export function replaceTrackEffectChain(session: Session, trackId: number, effec
       let macros = t.macros;
       if (macros?.length && removed.length) {
         // Highest index first, so each removal's shift stays valid.
-        for (const index of [...removed].sort((a, b) => b - a)) macros = pruneMacrosForEffectRemoval(macros!, index);
+        for (const index of [...removed].sort((a, b) => b - a)) macros = pruneMacrosForEffectRemoval(macros, index);
       }
       return {
         ...t,

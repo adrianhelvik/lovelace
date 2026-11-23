@@ -139,12 +139,10 @@ export function pairMidiNotes(
         pedalDown = false;
         // Pedal lifts: release every note the pedal was holding, at this beat.
         for (const [pitch, stack] of open) {
-          for (let i = stack.length - 1; i >= 0; i--) {
-            if (stack[i].held) {
-              close(stack[i].start, rel, stack[i].velocity, pitch);
-              stack.splice(i, 1);
-            }
+          for (const held of stack.filter((n) => n.held).reverse()) {
+            close(held.start, rel, held.velocity, pitch);
           }
+          open.set(pitch, stack.filter((n) => !n.held));
         }
       }
       continue;
@@ -161,22 +159,15 @@ export function pairMidiNotes(
       stack.push({ start: rel, velocity: ev.velocity, held: false });
       open.set(ev.note, stack);
     } else {
-      const stack = open.get(ev.note);
-      if (!stack || stack.length === 0) continue; // dangling note-off → ignore
-      // Release the newest key-still-held note of this pitch.
-      let idx = -1;
-      for (let i = stack.length - 1; i >= 0; i--) {
-        if (!stack[i].held) {
-          idx = i;
-          break;
-        }
-      }
-      if (idx === -1) continue; // all remaining are pedal-held → nothing to do
-      const started = stack[idx];
+      const stack = open.get(ev.note) ?? [];
+      // Release the newest key-still-held note of this pitch. None means a
+      // dangling note-off, or every open note is pedal-held: nothing to do.
+      const started = stack.filter((n) => !n.held).pop();
+      if (!started) continue;
       if (pedalDown) {
         started.held = true; // defer the close to the pedal lift
       } else {
-        stack.splice(idx, 1);
+        stack.splice(stack.indexOf(started), 1);
         close(started.start, rel, started.velocity, ev.note);
       }
     }

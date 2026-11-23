@@ -1,3 +1,4 @@
+import { single } from "./lists";
 import type { ProjectDocument, SongDocument, Track } from "./types";
 
 /** Edits keep unchanged parts by reference, so a reference check is cheap.
@@ -16,7 +17,8 @@ const TRACK_FIELDS: ReadonlyArray<[keyof Track, string]> = [
 function describeTrack(before: Track, after: Track): string | undefined {
   if (before.name !== after.name) return `Rename ${before.name} to ${after.name}`;
   const changed = TRACK_FIELDS.filter(([field]) => differs(before[field], after[field]));
-  if (changed.length === 1) return `${after.name} ${changed[0][1]}`;
+  const onlyChange = single(changed);
+  if (onlyChange) return `${after.name} ${onlyChange[1]}`;
   if (changed.length > 1) return `${after.name} settings`;
   return differs(before, after) ? `${after.name} settings` : undefined;
 }
@@ -28,18 +30,22 @@ function describeSong(before: SongDocument, after: SongDocument): string | undef
   const added = after.tracks.filter((track) => !before.tracks.some(({ id }) => id === track.id));
   const removed = before.tracks.filter((track) => !after.tracks.some(({ id }) => id === track.id));
   const joined = (group: Track) => after.tracks.filter((t) => t.group_id === group.id && before.tracks.find(({ id }) => id === t.id)?.group_id !== group.id).length;
-  if (added.length === 1 && removed.length === 0 && added[0].is_group && joined(added[0]) > 0) {
-    const n = joined(added[0]);
-    return `Group ${n} ${n === 1 ? "track" : "tracks"}`;
+  const addedTrack = single(added);
+  const removedTrack = single(removed);
+  if (addedTrack && removed.length === 0) {
+    const n = addedTrack.is_group ? joined(addedTrack) : 0;
+    return n > 0 ? `Group ${n} ${n === 1 ? "track" : "tracks"}` : `Add track ${addedTrack.name}`;
   }
-  if (removed.length === 1 && added.length === 0 && removed[0].is_group) return `Ungroup ${removed[0].name}`;
-  if (added.length === 1 && removed.length === 0) return `Add track ${added[0].name}`;
-  if (removed.length === 1 && added.length === 0) return `Delete track ${removed[0].name}`;
+  if (removedTrack && added.length === 0) {
+    return removedTrack.is_group ? `Ungroup ${removedTrack.name}` : `Delete track ${removedTrack.name}`;
+  }
   if (added.length || removed.length) return "Tracks";
   const busesAdded = (after.buses ?? []).filter((bus) => !(before.buses ?? []).some(({ id }) => id === bus.id));
   const busesRemoved = (before.buses ?? []).filter((bus) => !(after.buses ?? []).some(({ id }) => id === bus.id));
-  if (busesAdded.length === 1 && !busesRemoved.length) return `Add bus ${busesAdded[0].name}`;
-  if (busesRemoved.length === 1 && !busesAdded.length) return `Remove bus ${busesRemoved[0].name}`;
+  const addedBus = single(busesAdded);
+  const removedBus = single(busesRemoved);
+  if (addedBus && !busesRemoved.length) return `Add bus ${addedBus.name}`;
+  if (removedBus && !busesAdded.length) return `Remove bus ${removedBus.name}`;
   const renamedBus = (after.buses ?? []).find((bus) => (before.buses ?? []).some((old) => old.id === bus.id && old.name !== bus.name));
   if (renamedBus) return `Rename bus ${before.buses!.find(({ id }) => id === renamedBus.id)!.name} to ${renamedBus.name}`;
   const tracks = after.tracks.flatMap((track) => {
@@ -47,7 +53,8 @@ function describeSong(before: SongDocument, after: SongDocument): string | undef
     const label = old && describeTrack(old, track);
     return label ? [label] : [];
   });
-  if (tracks.length === 1) return tracks[0];
+  const onlyTrack = single(tracks);
+  if (onlyTrack) return onlyTrack;
   if (tracks.length > 1) return "Several tracks";
   if (before.master_volume !== after.master_volume) return "Master volume";
   if (before.master_pan !== after.master_pan) return "Master pan";
@@ -68,8 +75,10 @@ function describeSong(before: SongDocument, after: SongDocument): string | undef
 export function describeEdit(before: ProjectDocument, after: ProjectDocument): string | null {
   const songsAdded = after.songs.filter((song) => !before.songs.some(({ id }) => id === song.id));
   const songsRemoved = before.songs.filter((song) => !after.songs.some(({ id }) => id === song.id));
-  if (songsAdded.length === 1 && !songsRemoved.length) return `Add song ${songsAdded[0].name}`;
-  if (songsRemoved.length === 1 && !songsAdded.length) return `Delete song ${songsRemoved[0].name}`;
+  const addedSong = single(songsAdded);
+  const removedSong = single(songsRemoved);
+  if (addedSong && !songsRemoved.length) return `Add song ${addedSong.name}`;
+  if (removedSong && !songsAdded.length) return `Delete song ${removedSong.name}`;
 
   const songs = after.songs.flatMap((song) => {
     const old = before.songs.find(({ id }) => id === song.id);
@@ -80,12 +89,14 @@ export function describeEdit(before: ProjectDocument, after: ProjectDocument): s
   const phrasesAdded = after.patterns.filter((phrase) => !before.patterns.some(({ id }) => id === phrase.id));
   const phrasesRemoved = before.patterns.filter((phrase) => !after.patterns.some(({ id }) => id === phrase.id));
   const phraseName = (phrase: { id: number; name?: string }) => phrase.name ?? `Phrase ${phrase.id}`;
-  if (phrasesAdded.length === 1 && !phrasesRemoved.length) {
-    const added = phraseName(phrasesAdded[0]);
+  const addedPhrase = single(phrasesAdded);
+  const removedPhrase = single(phrasesRemoved);
+  if (addedPhrase && !phrasesRemoved.length) {
+    const added = phraseName(addedPhrase);
     const source = before.patterns.find((phrase) => `${phraseName(phrase)} variation` === added);
     return source ? `Make variation of ${phraseName(source)}` : `New phrase ${added}`;
   }
-  if (phrasesRemoved.length === 1 && !phrasesAdded.length) return `Delete phrase ${phraseName(phrasesRemoved[0])}`;
+  if (removedPhrase && !phrasesAdded.length) return `Delete phrase ${phraseName(removedPhrase)}`;
   const phrases = after.patterns.flatMap((phrase) => {
     const old = before.patterns.find(({ id }) => id === phrase.id);
     if (!old || !differs(old, phrase)) return [];
@@ -107,11 +118,16 @@ export function describeEdit(before: ProjectDocument, after: ProjectDocument): s
 
   // A phrase edit also rewrites the notes of every clip that plays it. The
   // phrase is what the user touched, so it names the edit.
-  if (phrases.length === 1) return phrases[0];
-  if (instrumentsAdded.length === 1 && !instrumentsRemoved.length) return `Add sound ${instrumentsAdded[0].name}`;
-  if (instrumentsRemoved.length === 1 && !instrumentsAdded.length) return `Delete sound ${instrumentsRemoved[0].name}`;
-  if (instruments.length === 1) return instruments[0];
-  if (songs.length === 1) return songs[0];
+  const addedSound = single(instrumentsAdded);
+  const removedSound = single(instrumentsRemoved);
+  const onlyPhrase = single(phrases);
+  const onlySound = single(instruments);
+  const onlySong = single(songs);
+  if (onlyPhrase) return onlyPhrase;
+  if (addedSound && !instrumentsRemoved.length) return `Add sound ${addedSound.name}`;
+  if (removedSound && !instrumentsAdded.length) return `Delete sound ${removedSound.name}`;
+  if (onlySound) return onlySound;
+  if (onlySong) return onlySong;
   if (differs(before.loose_placements, after.loose_placements)) return "Phrase cards";
   if (before.title !== after.title) return "Project title";
   // Several things changed in one step. Name them, or count them.

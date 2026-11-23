@@ -6,6 +6,7 @@
 // pure, so `components/MixCheckPanel.tsx` only lays them out.
 
 import { failureReason } from "./failureReason";
+import { single } from "./lists";
 import { formatDecimal, formatDbtp, formatHz, formatLufs, formatMs } from "./units";
 
 // --- Report types ------------------------------------------------------------
@@ -350,8 +351,8 @@ export function measuredRow(key: string, value: number): MeasuredRow {
     format = (v) => `${fixed(v, signed)} dB per octave`;
     words = tokens.filter((_, i) => i < perOctave || i > perOctave + 2);
   } else {
-    for (let i = tokens.length - 1; i >= 0; i--) {
-      const unit = UNIT_TOKENS[tokens[i]];
+    for (const [i, token] of [...tokens.entries()].reverse()) {
+      const unit = UNIT_TOKENS[token];
       if (unit) {
         format = (v) => unit(v, signed);
         words = tokens.filter((_, j) => j !== i);
@@ -382,10 +383,10 @@ export function trackForStem(stem: Pick<StemSummary, "name" | "track_id">, track
     if (byId) return byId.id;
   }
   const playable = tracks.filter((t) => !t.is_group);
-  const exact = playable.filter((t) => t.name === stem.name);
-  if (exact.length === 1) return exact[0].id;
-  const loose = playable.filter((t) => t.name.trim().toLowerCase() === stem.name.trim().toLowerCase());
-  return loose.length === 1 ? loose[0].id : null;
+  const exact = single(playable.filter((t) => t.name === stem.name));
+  if (exact) return exact.id;
+  const loose = single(playable.filter((t) => t.name.trim().toLowerCase() === stem.name.trim().toLowerCase()));
+  return loose ? loose.id : null;
 }
 
 export interface FindingTrack {

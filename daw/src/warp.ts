@@ -151,7 +151,7 @@ const bareCode = (text: string) => blankComments(text).trim();
  *  white space, or -1. */
 function nextCode(text: string, from: number): number {
   const kinds = charKinds(text);
-  for (let i = from; i < text.length; i++) if (kinds[i] === CODE && !/\s/.test(text[i]!)) return i;
+  for (let i = from; i < text.length; i++) if (kinds[i] === CODE && !/\s/.test(text.charAt(i))) return i;
   return -1;
 }
 
@@ -159,7 +159,7 @@ function nextCode(text: string, from: number): number {
  *  white space, or -1. */
 function previousCode(text: string, before: number): number {
   const kinds = charKinds(text);
-  for (let i = before - 1; i >= 0; i--) if (kinds[i] === CODE && !/\s/.test(text[i]!)) return i;
+  for (let i = before - 1; i >= 0; i--) if (kinds[i] === CODE && !/\s/.test(text.charAt(i))) return i;
   return -1;
 }
 
@@ -431,7 +431,7 @@ export function parseSampleEdit(expr: string): SampleEdit | null {
         guard = 99;
         continue;
     }
-    head = args[0];
+    head = args[0] ?? "";
   }
 
   e.path = file.path;
@@ -630,10 +630,9 @@ interface VocalSource {
  *  change it. */
 function findVocalSource(expr: string): { source: VocalSource } | { reason: string } {
   const end = headEnd(expr);
-  const files = callsOf(expr, "file", end);
-  if (files.length === 0) return { reason: "This clip has no file, so there is no take to edit." };
-  if (files.length > 1) return { reason: "This clip uses more than one file, so the editor cannot tell which take to change." };
-  const file = files[0]!;
+  const [file, ...otherFiles] = callsOf(expr, "file", end);
+  if (!file) return { reason: "This clip has no file, so there is no take to edit." };
+  if (otherFiles.length > 0) return { reason: "This clip uses more than one file, so the editor cannot tell which take to change." };
   if (writtenPath(expr, file) === null) {
     return { reason: "The file in this clip has no written path, so the editor cannot open the take." };
   }
@@ -737,10 +736,10 @@ export function clipTimeMap(expr: string, takeSeconds: number, songBpm?: number)
       continue;
     }
     if (name === "trim") {
-      const window = numbers(args, 2);
-      if (!window || window[0]! < 0 || !(window[1]! > window[0]!)) return null;
-      offset += slope * window[0]!;
-      length = Math.min(window[1]!, length) - window[0]!;
+      const [from, to] = numbers(args, 2) ?? [];
+      if (from === undefined || to === undefined || from < 0 || !(to > from)) return null;
+      offset += slope * from;
+      length = Math.min(to, length) - from;
       if (!(length > 0)) return null;
     } else if (name === "reverse") {
       if (args.length !== 1) return null;
@@ -790,12 +789,14 @@ export function clipTimeMap(expr: string, takeSeconds: number, songBpm?: number)
 export function followBeatAt(f: FollowEdit, seconds: number): number {
   const rate = f.tempo / 60;
   const m = [...f.markers].sort((a, b) => a.at - b.at);
-  if (m.length === 0) return seconds * rate;
-  if (seconds <= m[0]!.at) return m[0]!.beat + (seconds - m[0]!.at) * rate;
-  const last = m[m.length - 1]!;
-  if (seconds >= last.at) return last.beat + (seconds - last.at) * rate;
-  const i = m.findIndex((x) => x.at > seconds);
-  const a = m[i - 1]!, b = m[i]!;
+  const first = m[0];
+  const last = m[m.length - 1];
+  if (!first || !last) return seconds * rate;
+  if (seconds <= first.at) return first.beat + (seconds - first.at) * rate;
+  const after = m.findIndex((x) => x.at > seconds);
+  const a = m[after - 1];
+  const b = m[after];
+  if (seconds >= last.at || !a || !b) return last.beat + (seconds - last.at) * rate;
   return a.beat + ((seconds - a.at) / (b.at - a.at)) * (b.beat - a.beat);
 }
 
@@ -803,12 +804,14 @@ export function followBeatAt(f: FollowEdit, seconds: number): number {
 export function followSecondsAt(f: FollowEdit, beat: number): number {
   const rate = f.tempo / 60;
   const m = [...f.markers].sort((a, b) => a.at - b.at);
-  if (m.length === 0) return beat / rate;
-  if (beat <= m[0]!.beat) return m[0]!.at + (beat - m[0]!.beat) / rate;
-  const last = m[m.length - 1]!;
-  if (beat >= last.beat) return last.at + (beat - last.beat) / rate;
-  const i = m.findIndex((x) => x.beat > beat);
-  const a = m[i - 1]!, b = m[i]!;
+  const first = m[0];
+  const last = m[m.length - 1];
+  if (!first || !last) return beat / rate;
+  if (beat <= first.beat) return first.at + (beat - first.beat) / rate;
+  const after = m.findIndex((x) => x.beat > beat);
+  const a = m[after - 1];
+  const b = m[after];
+  if (beat >= last.beat || !a || !b) return last.at + (beat - last.beat) / rate;
   return a.at + ((beat - a.beat) / (b.beat - a.beat)) * (b.at - a.at);
 }
 

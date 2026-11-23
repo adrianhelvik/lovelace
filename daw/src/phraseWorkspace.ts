@@ -363,12 +363,13 @@ export interface CanvasCardBounds extends CanvasPosition { width: number; height
 
 /** Place a phrase beside the nearest free card edge, with a small reading gap.
  * Additional obstacles belong to the caller (e.g. project-level song cards). */
-function variationPosition(session: Session, sourceId: number, additional: readonly CanvasCardBounds[]): CanvasPosition {
-  const cards = (session.patterns ?? []).map((phrase, index) => ({
+function variationPosition(session: Session, source: Pattern, additional: readonly CanvasCardBounds[]): CanvasPosition {
+  const patterns = session.patterns ?? [];
+  const card = (phrase: Pattern, index: number) => ({
     ...(phrase.canvas_position ?? { x: index % 4 * 240, y: Math.floor(index / 4) * 160 }), width: 204, height: 126,
-  }));
-  const sourceIndex = session.patterns!.findIndex((phrase) => phrase.id === sourceId);
-  const origin = cards[sourceIndex];
+  });
+  const cards = patterns.map(card);
+  const origin = card(source, patterns.indexOf(source));
   const occupied = [...cards, ...additional];
   const gap = 12;
   const candidates = occupied.flatMap((card) => [
@@ -394,7 +395,7 @@ export function createPhraseVariation(
   const source = session.patterns?.find(({ id }) => id === phraseId);
   if (!source) return { session };
   const id = nextId(session.patterns!.map((phrase) => phrase.id));
-  const position = changes.canvasPosition ?? variationPosition(session, phraseId, changes.occupiedCards ?? []);
+  const position = changes.canvasPosition ?? variationPosition(session, source, changes.occupiedCards ?? []);
   const phrase = { ...structuredClone(source), id, name: changes.name ?? `${source.name ?? `Phrase ${source.id}`} variation`, canvas_position: { ...position } };
   return { session: { ...session, patterns: [...session.patterns!, phrase] }, phraseId: id };
 }

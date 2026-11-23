@@ -169,9 +169,8 @@ export function projectSongSession(project: ProjectDocument, songId: number): Se
 }
 
 export function commitSongSession(project: ProjectDocument, songId: number, session: Session): ProjectDocument {
-  const index = project.songs.findIndex(({ id }) => id === songId);
-  if (index < 0) return project;
-  const prior = project.songs[index];
+  const prior = project.songs.find(({ id }) => id === songId);
+  if (!prior) return project;
   const canonical = refreshPlacementCaches(session);
   const song = songFromSession(canonical, songId, prior.name, prior.canvas_position);
   const oldNames = new Map((project.patterns ?? []).map((pattern) => [pattern.id, pattern.name]));

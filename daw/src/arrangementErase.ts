@@ -136,7 +136,11 @@ function segmentHitsRect(a: { x: number; y: number }, b: { x: number; y: number 
   if (rect.width <= 0 || rect.height <= 0) return false;
   let lo = 0;
   let hi = 1;
-  for (const [start, delta, min, max] of [[a.x, b.x - a.x, rect.left, rect.right], [a.y, b.y - a.y, rect.top, rect.bottom]]) {
+  const axes: Array<[start: number, delta: number, min: number, max: number]> = [
+    [a.x, b.x - a.x, rect.left, rect.right],
+    [a.y, b.y - a.y, rect.top, rect.bottom],
+  ];
+  for (const [start, delta, min, max] of axes) {
     if (delta === 0) {
       if (start < min || start > max) return false;
       continue;

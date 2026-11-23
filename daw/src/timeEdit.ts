@@ -211,7 +211,7 @@ export function duplicateTime(
   let freshId = nextId(allClipIds(opened));
   const newClipIds: number[] = [];
   const tracks = opened.tracks.map((t, ti) => {
-    const adds = dupPerTrack[ti].map((c) => {
+    const adds = (dupPerTrack[ti] ?? []).map((c) => {
       const withId = { ...c, id: freshId++ };
       newClipIds.push(withId.id);
       return withId;
