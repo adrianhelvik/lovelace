@@ -3,17 +3,28 @@ import { loopAfterMeterChange, loopFromTypedBars, loopLabel } from "./loopBars";
 import { loopBarsBetween } from "./rulerGesture";
 
 describe("a loop in bars", () => {
-  it("loops bars 5 to 8 for a drag from inside bar 5 to the end of bar 8, a little past the line", () => {
+  it("loops bars 5 to 8 for a drag from near the start of bar 5 to the end of bar 8, a little past the line", () => {
     expect(loopBarsBetween(4.2, 8.05)).toEqual([4, 8]);
     expect(loopBarsBetween(4.2, 7.95)).toEqual([4, 8]);
   });
 
-  it("keeps the bar a leftward drag started in", () => {
-    expect(loopBarsBetween(7.6, 4.2)).toEqual([4, 8]);
+  it("starts at the grid line nearest the press, not the one before it", () => {
+    expect(loopBarsBetween(4.6, 8.05)).toEqual([5, 8]);
+    expect(loopBarsBetween(4.6, 7.9, 0.25)).toEqual([4.5, 8]);
+    expect(loopBarsBetween(4.65, 7.9, 0.25)).toEqual([4.75, 8]);
   });
 
-  it("loops one bar for a short drag inside a bar", () => {
+  it("selects the same bars when dragged right to left", () => {
+    expect(loopBarsBetween(7.9, 4.2)).toEqual([4, 8]);
+  });
+
+  it("selects one grid step for a short drag", () => {
     expect(loopBarsBetween(4.2, 4.4)).toEqual([4, 5]);
+    expect(loopBarsBetween(4.2, 4.3, 0.25)).toEqual([4.25, 4.5]);
+  });
+
+  it("leaves the ends where they are with snapping off", () => {
+    expect(loopBarsBetween(4.3, 6.7, 0)).toEqual([4.3, 6.7]);
   });
 
   it("says the loop as bars, with beats only off the bar grid", () => {

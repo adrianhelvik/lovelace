@@ -23,7 +23,7 @@ interface Props {
   /** Clip grid in bars (0 = off). A click seeks to it, Alt-click seeks to the
    *  exact point. */
   snapBars: number;
-  /** Drag on the ruler set a new loop region (snapped to whole bars). */
+  /** Drag on the ruler set a new loop region, its ends on the snap grid. */
   onSetLoop: (startBeat: number, endBeat: number) => void;
   /** Ripple edits over the current loop region (offered in the ruler's
    *  right-click menu when a region is set). */
@@ -113,7 +113,7 @@ export default function Ruler(props: Props): JSX.Element {
       Math.max(0, (clientX - rect.left) / props.pixelsPerBeat);
 
     const snapRegion = (b: number): [number, number] => {
-      const [aBar, bBar] = loopBarsBetween(downBeat / bpb, b / bpb);
+      const [aBar, bBar] = loopBarsBetween(downBeat / bpb, b / bpb, props.snapBars);
       return [aBar * bpb, bBar * bpb];
     };
 
