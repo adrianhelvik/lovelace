@@ -16,6 +16,16 @@ export function resolveAutomationLane(
    *  of effect `i` inside the sound. */
   soundExpression?: string,
 ): { points: AutoPoint[]; staticValue: number; range: AutoRange } | null {
+  const macro = /^macro:(\d+)$/.exec(key);
+  if (macro) {
+    const knob = track.macros?.[Number(macro[1])];
+    if (!knob) return null;
+    return {
+      points: track.automation?.[key] ?? [],
+      staticValue: knob.value,
+      range: { lo: 0, hi: 1, label: `Macro · ${knob.name}`, fmt: (v: number) => `${Math.round(v * 100)}%` },
+    };
+  }
   if (key.startsWith("fx:") || key.startsWith("sfx:")) {
     const [, iStr, jStr] = key.split(":");
     const i = Number(iStr);

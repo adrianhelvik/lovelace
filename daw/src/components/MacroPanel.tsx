@@ -10,6 +10,7 @@ import {
   emptyMacro,
   MAX_MACROS,
   mappingParamRange,
+  macroCurveKey,
   synthParamDef,
 } from "../macros";
 import DecimalInput from "./DecimalInput";
@@ -23,6 +24,8 @@ interface Props {
   /** Turn a macro knob — resolves every mapping into the track's effect params
    *  + instrument, coalescing in undo history like a slider drag. */
   onTurnMacro: (macroIndex: number, position: number) => void;
+  /** Draw a curve for the macro at `macroIndex` on the track's lane. */
+  onAutomateMacro?: (macroIndex: number) => void;
   /** Whether this panel's track is the armed track — only its bound macros
    *  respond to incoming MIDI CC (sprint 573 target-track convention). */
   armed: boolean;
@@ -223,6 +226,17 @@ export default function MacroPanel(props: Props): JSX.Element {
                           {props.learningIndex === mi() ? "Listening…" : "Learn"}
                         </button>
                       </Show>
+                      <Show when={props.onAutomateMacro}>
+                        <button
+                          class="chip-button shrink-0 px-1.5 text-[10px]"
+                          classList={{ "text-(--color-accent-bright)": (props.track.automation?.[macroCurveKey(mi())]?.length ?? 0) > 0 }}
+                          aria-label={`Automate ${macro.name}`}
+                          title="Draw a curve for this macro on the track's lane"
+                          onClick={() => props.onAutomateMacro!(mi())}
+                        >
+                          Automate
+                        </button>
+                      </Show>
                       <button
                         class="chip-button text-[10px] px-1.5 hover:bg-(--color-danger-tint) hover:text-(--color-danger) shrink-0"
                         onClick={() => removeMacro(mi())}
@@ -342,8 +356,8 @@ export default function MacroPanel(props: Props): JSX.Element {
         </div>
 
         <footer class="px-5 py-2 border-t border-(--color-border) shrink-0 text-[10px] text-(--color-text-dim)">
-          Macros resolve to concrete param values at emit time — the language is
-          unchanged. Mappings persist with the project.
+          Turning a macro sets the values of its targets. A curve on the macro moves
+          them over the song. The project keeps the macros.
         </footer>
       </div>
     </div>

@@ -186,7 +186,9 @@ import {
   MacroCcBatch,
   macroBoundToCc,
   RESERVED_CC,
+  macroCurveKey,
   unbindMacroCc,
+  withMacroCurve,
 } from "./macros";
 import ShortcutsOverlay from "./components/ShortcutsOverlay";
 import AutomationOverlay from "./components/AutomationOverlay";
@@ -5988,6 +5990,12 @@ export default function App() {
     const sorted = points.slice().sort((a, b) => a.beat - b.beat);
     const soundMatch = /^sfx:(\d+):(\d+)$/.exec(param);
     if (soundMatch) { changeSoundCurve(trackId, Number(soundMatch[1]), Number(soundMatch[2]), sorted); return; }
+    const macroMatch = /^macro:(\d+)$/.exec(param);
+    if (macroMatch) {
+      history.beginTransaction();
+      setSession((s) => s ? { ...s, tracks: s.tracks.map((t) => (t.id === trackId ? withMacroCurve(t, Number(macroMatch[1]), sorted) : t)) } : s);
+      return;
+    }
     history.beginTransaction();
     const fxMatch = /^fx:(\d+):(\d+)$/.exec(param);
     setSession((s) => {
@@ -9315,6 +9323,12 @@ export default function App() {
                     trackColor={resolveTrackColor(info().idx)}
                     onChangeMacros={(macros) => handleChangeMacros(info().track.id, macros)}
                     onTurnMacro={(mi, pos) => handleTurnMacro(info().track.id, mi, pos)}
+                    onAutomateMacro={(mi) => {
+                      const trackId = info().track.id;
+                      setMacroPanelTrackId(null);
+                      setShowArrangement(true);
+                      history.setView((cur) => ({ ...cur, tracks: cur.tracks.map((t) => (t.id === trackId ? { ...t, automation_view: macroCurveKey(mi) } : t)) }));
+                    }}
                     armed={armedTrackId() === info().track.id}
                     learningIndex={macroLearnIndex()}
                     onLearnCc={(mi) => setMacroLearnIndex((cur) => (cur === mi ? null : mi))}
