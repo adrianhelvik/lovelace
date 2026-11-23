@@ -25,7 +25,8 @@ export interface DocumentHistory<T> {
   redo: () => void;
   canUndo: () => boolean;
   canRedo: () => boolean;
-  /** Force the next setSession to push a fresh history entry, regardless of timing. */
+  /** Force the next setSession to push a fresh history entry, regardless of
+   *  timing. Inside an open step it does nothing, so the step stays one. */
   beginTransaction: () => void;
   /**
    * Start one undo step that stays open until {@link closeStep}. Every change
@@ -143,7 +144,8 @@ export function createDocumentHistory<T>(initial: T | null = null): DocumentHist
     canUndo: () => past().length > 0,
     canRedo: () => future().length > 0,
     beginTransaction: () => {
-      forceNextPush = true;
+      // An open step holds every change until it closes.
+      if (!stepOpen) forceNextPush = true;
     },
     openStep: () => {
       forceNextPush = true;

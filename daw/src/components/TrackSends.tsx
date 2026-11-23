@@ -25,6 +25,20 @@ export default function TrackSends(props: {
     props.onChangeSends(sends().map((send, at) => (at === index ? { ...send, ...patch, modified: true } : send)));
   const remove = (index: number) => props.onChangeSends(sends().filter((_, at) => at !== index));
 
+  /** One undo step from a press on a slider until the pointer lifts
+   *  anywhere. */
+  function holdGesture() {
+    if (!actions) return;
+    actions.beginGesture();
+    const end = () => {
+      window.removeEventListener("pointerup", end, true);
+      window.removeEventListener("pointercancel", end, true);
+      actions.endGesture();
+    };
+    window.addEventListener("pointerup", end, true);
+    window.addEventListener("pointercancel", end, true);
+  }
+
   function openAddMenu(event: MouseEvent) {
     const used = new Set(sends().map((send) => send.bus));
     openContextMenu(event, [
@@ -61,7 +75,7 @@ export default function TrackSends(props: {
                 min={SEND_DB_RANGE.min} max={SEND_DB_RANGE.max} step={SEND_DB_RANGE.step} value={send().gain_db ?? 0}
                 aria-label={`Send level from ${props.track.name} to ${send().bus}`} aria-valuetext={`${formatSendDb(send().gain_db ?? 0)} dB`}
                 title={`Send level to ${send().bus} · drag · double-click for ${NEW_SEND_DB} dB`}
-                onPointerDown={() => actions?.beginGesture()} onPointerUp={() => actions?.endGesture()} onLostPointerCapture={() => actions?.endGesture()}
+                onPointerDown={holdGesture}
                 onInput={(event) => change(index, { gain_db: Number(event.currentTarget.value) })}
                 onDblClick={() => change(index, { gain_db: NEW_SEND_DB })} />
               <button
@@ -77,7 +91,8 @@ export default function TrackSends(props: {
             <div class="-mt-0.5 flex items-center justify-end text-(--color-text-dim)">
               <ScrubValue value={send().gain_db ?? 0} min={SEND_DB_RANGE.min} max={SEND_DB_RANGE.max} step={SEND_DB_RANGE.step}
                 label={`Send level from ${props.track.name} to ${send().bus}, in dB`} format={formatSendDb}
-                onBegin={() => {}} onChange={(value) => change(index, { gain_db: value })} />
+                onBegin={() => actions?.beginGesture()} onEnd={() => actions?.endGesture()}
+                onChange={(value) => change(index, { gain_db: value })} />
               <span>dB</span>
             </div>
           </div>
