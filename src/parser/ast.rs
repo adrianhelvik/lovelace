@@ -402,6 +402,9 @@ pub struct SectionBody {
 #[derive(Debug, Clone)]
 pub struct SongDecl {
     pub name: Spanned<String>,
+    /// The song's title, written as a string after the identifier:
+    /// `song daw_session "Copper Sunrise" { … }`.
+    pub label: Option<Spanned<String>>,
     pub body: SongBody,
 }
 

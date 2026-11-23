@@ -1127,6 +1127,23 @@ mod round_trip {
         assert_keeps(&song, routing);
     }
 
+    #[test]
+    fn a_track_keeps_its_colour_icon_and_note() {
+        let mut song = small_song();
+        song.tracks[1].color = Some("#e0a030".into());
+        song.tracks[1].icon = Some("🎸".into());
+        song.tracks[1].notes = Some("Play it softer.\nThen \"louder\".".into());
+        assert_keeps(&song, |s| format!("{:?}", (&lead(s).color, &lead(s).icon, &lead(s).notes)));
+    }
+
+    #[test]
+    fn a_song_keeps_its_title() {
+        let mut song = small_song();
+        song.title = Some("Copper Sunrise".into());
+        assert_keeps(&song, |s| format!("{:?}", s.title));
+        assert!(song.to_song_text().unwrap().contains("song daw_session \"Copper Sunrise\" {"));
+    }
+
     const HAND_WRITTEN: &str = r#"const BPM = 120
 synth bass_synth = saw(@pitch)
 synth pad_synth = sine(@pitch)

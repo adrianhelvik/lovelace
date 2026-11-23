@@ -720,10 +720,12 @@ track lead_vocal "Lead Vocal" { warm_pad plays verse }
 section verse_1 "Verse 1" { lead_vocal:4bars }
 ```
 
+A `song` can carry its title in the same way: `song tune "Copper Sunrise" { … }`.
+
 - Without the string, the identifier is the name.
 - The string changes nothing that plays.
-- When the DAW reads the text, a track and a phrase get the name in the
-  string, and so does a section. A bus keeps its identifier as its name.
+- When the DAW reads the text, a track, a phrase, a section and a bus get the
+  name in the string. A song gets it as its title.
 
 #### 4.8.2 Tracks the DAW Writes
 

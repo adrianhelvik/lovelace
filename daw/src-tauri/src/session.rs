@@ -1806,6 +1806,15 @@ impl Session {
         if let Some(group) = self.group_of(track).and_then(|g| ids.group(g.id)) {
             lines.push_str(&format!("\n  group: {group}"));
         }
+        // A drum track reads back with the drum icon when the text gives none.
+        let icon = track.icon.as_deref().filter(|icon| {
+            !(*icon == crate::lace_import::DRUM_ICON && crate::lace_import::opens_as_drums(&track.instrument))
+        });
+        for (key, text) in [("color", track.color.as_deref()), ("icon", icon), ("note", track.notes.as_deref())] {
+            if let Some(text) = text {
+                lines.push_str(&format!("\n  {key}: {}", crate::song_text::quote(text)));
+            }
+        }
         lines
     }
 
@@ -1847,6 +1856,15 @@ impl Session {
             ));
         }
         buf.push('\n');
+    }
+
+    /// The song's title as the name string after its identifier, in the text
+    /// for people.
+    fn title_text(&self, ids: &Idents) -> String {
+        match self.title.as_deref() {
+            Some(title) if ids.for_people() && !title.is_empty() => format!(" {}", crate::song_text::quote(title)),
+            _ => String::new(),
+        }
     }
 
     /// The markers of the text for people: `marker "Drop" at bar(8)`.
@@ -3318,7 +3336,7 @@ impl Session {
         self.emit_named_stretches(&mut buf, ids);
         self.emit_markers(&mut buf, ids);
         let song_name = self.preserved.song_name.as_deref().unwrap_or("daw_session");
-        buf.push_str(&format!("song {} {{\n", song_name));
+        buf.push_str(&format!("song {}{} {{\n", song_name, self.title_text(ids)));
         buf.push_str("  ctx tempo = BPM\n");
         buf.push_str(&format!(
             "  ctx time = {}/{}\n\n",
@@ -3832,7 +3850,7 @@ impl Session {
         // Song block: bar-0 tempo/time, then the segment sections in order.
         self.emit_markers(&mut buf, ids);
         let song_name = self.preserved.song_name.as_deref().unwrap_or("daw_session");
-        buf.push_str(&format!("song {} {{\n", song_name));
+        buf.push_str(&format!("song {}{} {{\n", song_name, self.title_text(ids)));
         buf.push_str("  ctx tempo = BPM\n");
         buf.push_str(&format!(
             "  ctx time = {}/{}\n\n",

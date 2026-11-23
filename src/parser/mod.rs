@@ -1384,13 +1384,14 @@ impl<'a> Parser<'a> {
 
         let name_token = self.expect_ident()?;
         let name = Spanned::new(self.token_to_string(&name_token), name_token.span);
+        let label = self.parse_decl_label();
 
         self.expect(&TokenKind::LBrace)?;
         let body = self.parse_song_body()?;
         let end_token = self.expect(&TokenKind::RBrace)?;
 
         Ok(Spanned::new(
-            Item::Song(SongDecl { name, body }),
+            Item::Song(SongDecl { name, label, body }),
             self.span_from(start_span, end_token.span),
         ))
     }

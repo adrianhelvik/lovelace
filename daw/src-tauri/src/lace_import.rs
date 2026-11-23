@@ -1115,7 +1115,7 @@ impl<'a> Importer<'a> {
             master_pan: 0.0,
             swing: 0.0,
             markers: read_markers(program),
-            title: None,
+            title: song.label.as_ref().map(|label| label.node.clone()),
             author: None,
             notes: None,
             metronome_volume: 0.5,
@@ -1616,7 +1616,7 @@ impl<'a> Importer<'a> {
 
     fn build_track(&mut self, decl: &TrackDecl) -> Track {
         let instrument = self.instrument_for_track(decl);
-        let drum_view = instrument.trim_start().starts_with("drum_kit(") || crate::kit::is_kit(&instrument);
+        let drum_view = opens_as_drums(&instrument);
         // Phase 0.2: when the track's instrument is a bare reference to a named
         // `synth`, carry that identifier through so the emitter can name the
         // per-track synth after it instead of regenerating `s_<id>`. Inline
@@ -1637,6 +1637,12 @@ impl<'a> Importer<'a> {
         let on = |key: &str| {
             decl.settings.iter().any(|s| s.key.node == key && matches!(s.value.node, Expr::Bool(true)))
         };
+        let text = |key: &str| {
+            decl.settings.iter().find(|s| s.key.node == key).and_then(|s| match &s.value.node {
+                Expr::String(text) => Some(text.clone()),
+                _ => None,
+            })
+        };
         Track {
             id: self.next_track_id(),
             name: decl.name.node.clone(),
@@ -1649,7 +1655,7 @@ impl<'a> Importer<'a> {
             pan: 0.0,
             transpose: 0,
             effects,
-            color: None,
+            color: text("color"),
             collapsed: false,
             height: None,
             locked: false,
@@ -1660,8 +1666,8 @@ impl<'a> Importer<'a> {
             delay_beats: 0.0,
             solo_defeat: on("solo_safe"),
             fx_bypass: on("bypass"),
-            notes: None,
-            icon: drum_view.then(|| "🥁".to_string()),
+            notes: text("note"),
+            icon: text("icon").or_else(|| drum_view.then(|| DRUM_ICON.to_string())),
             drum_view,
             swing: None,
             effect_chain_id: None,
@@ -2949,6 +2955,14 @@ fn read_markers(program: &Program) -> Vec<crate::session::Marker> {
         .enumerate()
         .map(|(i, (bar, name, color))| crate::session::Marker { id: i as u32 + 1, bar, name, color })
         .collect()
+}
+
+/// The icon a track that plays a drum kit gets when the text gives none.
+pub(crate) const DRUM_ICON: &str = "🥁";
+
+/// Whether a track that plays `instrument` opens in the drum view.
+pub(crate) fn opens_as_drums(instrument: &str) -> bool {
+    instrument.trim_start().starts_with("drum_kit(") || crate::kit::is_kit(instrument)
 }
 
 /// Whether `track` is the silent track the writer adds when nothing else in
