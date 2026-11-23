@@ -937,6 +937,26 @@ mod bar {
 
     /// A song played, stopped and played again from the start sounds as its
     /// bounce does, sample for sample, both times.
+    /// An imported song keeps its `master { … }` block as written, so a
+    /// master effect added on the page plays neither in the bounce nor in
+    /// playback. A drag of it leaves playback equal to the bounce, and moves
+    /// no effect of the master block.
+    #[test]
+    fn a_drag_of_a_master_effect_of_an_imported_song_plays_as_the_bounce_does() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/fixtures/copper_sunrise.lace");
+        let mut song = crate::lace_import::import_lace_file(&path).expect("the fixture imports");
+        song.master_effects = vec![spec(serde_json::json!({ "kind": "compress", "params": [-30.0, 8.0, 0.005, 0.1] }))];
+        let mut edited = song.clone();
+        edited.master_effects[0].params[0] = -6.0;
+        let total = 3.0;
+        let frames = (total * RATE) as usize;
+        let (before, after) = (bounce(&song, frames), bounce(&edited, frames));
+        let played = play_edits(&song, vec![(1.0, edited)], total, Delivery::WithTheMix, Clock::Frames);
+        let first_off = played.out.iter().zip(&after).position(|(a, b)| a != b).map(|i| i / 2);
+        assert_eq!(first_off, None, "playback departs from the bounce of the edited song at this frame");
+        assert_eq!(before, after, "the master block plays as written, with or without the edit");
+    }
+
     #[test]
     fn a_replay_from_the_start_equals_the_bounce() {
         let song = steady_saw(Place::Track);
