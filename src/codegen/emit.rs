@@ -17,13 +17,25 @@ use crate::vm::value::DurationRepr;
 use crate::vm::{Chunk, Value};
 
 /// Describes how a captured upvalue is resolved.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct UpvalueDesc {
     /// If true, captures a local from the immediately enclosing function.
     /// If false, captures an upvalue from the enclosing function.
     is_local: bool,
     /// The index of the local or upvalue in the enclosing function.
     index: u8,
+}
+
+/// The index of `desc` in a function's `upvalues`, added when the function
+/// does not capture it yet. A variable captured twice uses one upvalue.
+fn upvalue_index(upvalues: &mut Vec<UpvalueDesc>, desc: UpvalueDesc) -> u8 {
+    match upvalues.iter().position(|uv| *uv == desc) {
+        Some(i) => i as u8,
+        None => {
+            upvalues.push(desc);
+            (upvalues.len() - 1) as u8
+        }
+    }
 }
 
 /// Compiler state.
@@ -977,70 +989,22 @@ impl Compiler {
 
         // Search from the innermost enclosing scope outward.
         // `parent_locals[n-1]` = immediate parent, `parent_locals[0]` = outermost.
-        'outer: for depth in (0..n).rev() {
-            for (slot, local) in self.parent_locals[depth].iter().enumerate() {
-                if local.def_id != Some(def_id) {
-                    continue;
-                }
+        for depth in (0..n).rev() {
+            let Some(slot) = self.parent_locals[depth].iter().position(|local| local.def_id == Some(def_id)) else {
+                continue;
+            };
 
-                // Found at `depth`.  We need to chain the capture through every
-                // intermediate frame between `depth` and `n-1` (the immediate parent),
-                // building or reusing UpvalueDesc entries in `parent_upvalues[level]`
-                // for each level.  Then the final descriptor goes into `self.upvalues`.
-                //
-                // Invariant during the loop:
-                //   (cur_is_local, cur_index) describes how the variable is captured at
-                //   the *previous* level (starting from `depth`).
-                let mut cur_is_local = true;
-                let mut cur_index = slot as u8;
-
-                for level in (depth + 1)..n {
-                    // Check if parent_upvalues[level] already has a matching descriptor
-                    // (avoids adding duplicate upvalues to an intermediate frame).
-                    let uvs = &self.parent_upvalues[level];
-                    let existing = uvs
-                        .iter()
-                        .enumerate()
-                        .find(|(_, uv)| uv.is_local == cur_is_local && uv.index == cur_index)
-                        .map(|(i, _)| i as u8);
-
-                    let uv_at_level = existing.unwrap_or_else(|| {
-                        let i = self.parent_upvalues[level].len() as u8;
-                        self.parent_upvalues[level].push(UpvalueDesc {
-                            is_local: cur_is_local,
-                            index: cur_index,
-                        });
-                        i
-                    });
-
-                    // The next frame sees this as a non-local upvalue.
-                    cur_is_local = false;
-                    cur_index = uv_at_level;
-                }
-
-                // Add the final descriptor to self.upvalues (deduplicate).
-                let existing = self
-                    .upvalues
-                    .iter()
-                    .enumerate()
-                    .find(|(_, uv)| uv.is_local == cur_is_local && uv.index == cur_index)
-                    .map(|(i, _)| i as u8);
-
-                let uv_idx = existing.unwrap_or_else(|| {
-                    let i = self.upvalues.len() as u8;
-                    self.upvalues.push(UpvalueDesc {
-                        is_local: cur_is_local,
-                        index: cur_index,
-                    });
-                    i
-                });
-
-                return Some(uv_idx);
+            // Found at `depth`. Chain the capture through every frame between
+            // `depth` and the immediate parent, with one upvalue in each, then
+            // add the last link to `self.upvalues`. `desc` says how the
+            // variable is captured from the level before.
+            let mut desc = UpvalueDesc { is_local: true, index: slot as u8 };
+            for upvalues in &mut self.parent_upvalues[depth + 1..n] {
+                let index = upvalue_index(upvalues, desc);
+                // The next frame sees this as a non-local upvalue.
+                desc = UpvalueDesc { is_local: false, index };
             }
-            // Only check the outermost scope if deeper searches failed; the `break`
-            // above already jumped out of the inner loop on a match.
-            let _ = depth; // suppress unreachable warning hint
-            continue 'outer;
+            return Some(upvalue_index(&mut self.upvalues, desc));
         }
 
         None
