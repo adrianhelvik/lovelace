@@ -13,3 +13,9 @@ it("keeps notices away from the top bar's buttons, at the bottom of the window",
   expect(host.className).toMatch(/\bbottom-/);
   expect(host.className).not.toMatch(/\btop-/);
 });
+
+it("shows the notices at the top while a full-height view keeps its controls at the bottom", () => {
+  const view = render(() => <ToastHost placement="top" />);
+  expect(view.container.querySelector("[role=status]")!.className).toContain("top-");
+  expect(view.container.querySelector("[role=status]")!.className).not.toContain("bottom-14");
+});

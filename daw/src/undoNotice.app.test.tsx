@@ -128,3 +128,32 @@ it("shows the selected phrase's track when an undo takes away the group the pane
   await waitFor(() => expect(screen.queryByRole("button", { name: /^Hide tracks in / })).toBeNull());
   await waitFor(() => expect(screen.queryByRole("region", { name: "Track panel · Bass" })).not.toBeNull());
 }, 30000);
+
+it("undoes with Cmd+Z while a track header's volume slider has the focus", async () => {
+  await startWithSong();
+  await fireEvent.click(await screen.findByRole("button", { name: "Show arrangement" }));
+  const slider = (await screen.findByRole("slider", { name: "Keys volume" })) as HTMLInputElement;
+  slider.focus();
+  for (let i = 1; i <= 5; i++) {
+    await fireEvent.keyDown(slider, { key: "ArrowUp" });
+    await fireEvent.input(slider, { target: { value: String(1 + i * 0.01) } });
+  }
+  await fireEvent.keyDown(slider, { key: "z", metaKey: true });
+  await waitFor(() => expect((screen.getByRole("slider", { name: "Keys volume" }) as HTMLInputElement).value).toBe("1"));
+  await fireEvent.keyDown(slider, { key: "z", metaKey: true, shiftKey: true });
+  await waitFor(() => expect(Number((screen.getByRole("slider", { name: "Keys volume" }) as HTMLInputElement).value)).toBeCloseTo(1.05));
+}, 30000);
+
+it("says Nothing to undo when nothing is left, and offers Undo after a track is deleted", async () => {
+  await startWithSong();
+  await fireEvent.click(await screen.findByRole("button", { name: "Show arrangement" }));
+  await fireEvent.keyDown(window, { key: "z", metaKey: true });
+  await waitFor(() => expect(toastList().map((t) => t.message).join(" | ")).toContain("Nothing to undo"));
+  await fireEvent.click(screen.getByRole("button", { name: "Select track Keys" }));
+  await fireEvent.keyDown(window, { key: "Delete" });
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Select track Keys" })).toBeNull());
+  const notice = toastList().find((t) => t.message === "Deleted track Keys.");
+  expect(notice?.action?.label).toBe("Undo");
+  notice!.action!.run();
+  await waitFor(() => expect(screen.getByRole("button", { name: "Select track Keys" })).toBeTruthy());
+}, 30000);

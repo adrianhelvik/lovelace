@@ -1,7 +1,7 @@
 import { createSignal } from "solid-js";
 import { EQUALIZER_KIND, EQUALIZER_PARAMS, equalizerCall, parseEqualizerCall } from "./equalizer";
 import { NOTE_LENGTHS } from "./timeEffects";
-import type { EffectSpec } from "./types";
+import type { AutoPoint, CurveKind, EffectSpec } from "./types";
 
 export interface EffectParam {
   name: string;
@@ -473,10 +473,12 @@ export function fitsParamCount(def: EffectDef, count: number): boolean {
 /** The `.lace` call of an effect, as the DAW's backend writes it
  *  (`EffectSpec::to_call` in `session.rs`): plain numbers in order, a named
  *  argument for a setting with an `arg`, `fader(…db)` for a gain, and the
- *  array form of a four-band `multiband`. Curves are not written here. */
-export function effectCall(effect: EffectSpec): string {
+ *  array form of a four-band `multiband`. With `curves`, a plain number
+ *  that has a curve is written as that curve. */
+export function effectCall(effect: EffectSpec, options: { curves?: boolean } = {}): string {
   const def = effectDef(effect.kind);
   const p = effect.params;
+  const curved = (i: number) => (options.curves ? curveText(effect.param_automation?.[i]) : null);
   if (effect.kind === "gain" && p.length === 1) return `fader(${p[0]}db)`;
   // A delay with a note length writes it as the time, so the engine reads it
   // at the song's tempo.
@@ -490,11 +492,55 @@ export function effectCall(effect: EffectSpec): string {
   }
   const args = p.map((value, i) => {
     const param = def?.params[i];
-    if (!param?.arg) return String(value);
+    if (!param?.arg) return curved(i) ?? String(value);
     const text = param.texts?.[Math.round(value)];
     return text != null ? `${param.arg}: "${text}"` : `${param.arg}: ${value}`;
   });
   return `${effect.kind}(${args.join(", ")})`;
+}
+
+/** A curve as the song text writes it, with times in beats:
+ *  `line { 0: 8000, 4beats: 200 }`, or `curve("exponential") { … }` for a
+ *  shaped one. Null without points. The whole curve has the shape of its
+ *  first shaped point, as the engine plays one shape per curve. */
+function curveText(points: readonly AutoPoint[] | undefined): string | null {
+  if (!points || points.length === 0) return null;
+  const sorted = [...points].sort((a, b) => a.beat - b.beat);
+  const body = sorted.map((point) => `${point.beat <= 1e-9 ? "0" : `${Number(point.beat.toFixed(6))}beats`}: ${Number(point.value.toFixed(6))}`).join(", ");
+  const shape = sorted.slice(0, -1).find((point) => point.curve && point.curve !== "linear")?.curve;
+  return shape ? `curve(${JSON.stringify(shape)}) { ${body} }` : `line { ${body} }`;
+}
+
+/** The points of a curve that {@link curveText} writes, or null when `text`
+ *  is not one. */
+function readCurve(text: string): AutoPoint[] | null {
+  const match = /^(?:line|curve\(\s*"(linear|exponential|logarithmic|step)"\s*\))\s*\{([\s\S]*)\}$/.exec(text.trim());
+  if (!match) return null;
+  const shape = (match[1] ?? "linear") as CurveKind;
+  const points: AutoPoint[] = [];
+  for (const entry of match[2]!.split(",").map((part) => part.trim()).filter(Boolean)) {
+    const point = /^(0|[+-]?(?:\d+(?:\.\d*)?|\.\d+)beats?)\s*:\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)$/.exec(entry);
+    if (!point) return null;
+    const beat = point[1] === "0" ? 0 : Number.parseFloat(point[1]!);
+    points.push(shape === "linear" ? { beat, value: Number(point[2]) } : { beat, value: Number(point[2]), curve: shape });
+  }
+  return points.length >= 1 ? points : null;
+}
+
+/** `text` split at the commas outside brackets and braces. */
+function splitArgs(text: string): string[] {
+  const parts: string[] = [];
+  let depth = 0, start = 0, quote = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]!;
+    if (c === '"') quote = !quote;
+    if (quote) continue;
+    if (c === "(" || c === "[" || c === "{") depth++;
+    else if (c === ")" || c === "]" || c === "}") depth--;
+    else if (c === "," && depth === 0) { parts.push(text.slice(start, i).trim()); start = i + 1; }
+  }
+  parts.push(text.slice(start).trim());
+  return parts;
 }
 
 /** An effect read back from a call that {@link effectCall} writes, or null
@@ -512,7 +558,7 @@ export function parseEffectCall(stage: string): EffectSpec | null {
   if (match[1] === EQUALIZER_KIND) return parseEqualizerCall(raw);
   const def = effectDef(match[1]!);
   if (!def || match[1] === "multiband") return null;
-  const args = raw === "" ? [] : raw.split(",").map((arg) => arg.trim());
+  const args = raw === "" ? [] : splitArgs(raw);
   const beats = match[1] === "delay" ? args[0]?.match(/^([+-]?(?:\d+(?:\.\d*)?|\.\d+))beats?$|^beat\(\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+))\s*\)$/) : null;
   if (beats) {
     // A delay in beats follows the tempo. Its free time keeps the default,
@@ -522,8 +568,16 @@ export function parseEffectCall(stage: string): EffectSpec | null {
     return { kind: "delay", params: [def.params[0]!.default, Number(rest[0] ?? 0.4), Number(rest[1] ?? 0.5), Number(beats[1] ?? beats[2])] };
   }
   const params: number[] = [];
+  const curves: Record<number, AutoPoint[]> = {};
   for (const arg of args) {
-    const named = arg.match(/^([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(.+)$/);
+    const curve = readCurve(arg);
+    if (curve) {
+      if (params.length >= def.params.length || def.params[params.length]?.arg) return null;
+      curves[params.length] = curve;
+      params.push(curve[0]!.value);
+      continue;
+    }
+    const named = arg.match(/^([A-Za-z_][A-Za-z0-9_]*)\s*:\s*([\s\S]+)$/);
     if (!named) {
       if (!numeric.test(arg) || params.length >= def.params.length || def.params[params.length]?.arg) return null;
       params.push(Number(arg));
@@ -541,7 +595,8 @@ export function parseEffectCall(stage: string): EffectSpec | null {
     }
     params[at] = value;
   }
-  return fitsParamCount(def, params.length) ? { kind: match[1]!, params } : null;
+  if (!fitsParamCount(def, params.length)) return null;
+  return Object.keys(curves).length > 0 ? { kind: match[1]!, params, param_automation: curves } : { kind: match[1]!, params };
 }
 
 /** `effect` with setting `param` at `value`. A setting past the stored ones

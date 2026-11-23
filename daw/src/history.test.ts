@@ -115,3 +115,24 @@ describe("undo steps held open for one pointer gesture", () => {
     expect(history.session()).toEqual({ value: 1 });
   });
 });
+
+describe("putting back a gesture", () => {
+  it("returns to the mark with no undo step left behind, and keeps the redo list", () => {
+    const h = createDocumentHistory<{ v: number }>({ v: 0 });
+    h.setSession({ v: 1 });
+    h.beginTransaction();
+    h.setSession({ v: 2 });
+    h.undo();
+    const mark = h.mark();
+    h.openStep();
+    h.setSession({ v: 5 });
+    h.setSession({ v: 6 });
+    h.revert(mark);
+    expect(h.session()).toEqual({ v: 1 });
+    expect(h.stepOpen()).toBe(false);
+    expect(h.canRedo()).toBe(true);
+    h.undo();
+    expect(h.session()).toEqual({ v: 0 });
+    expect(h.canUndo()).toBe(false);
+  });
+});

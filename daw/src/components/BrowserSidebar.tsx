@@ -36,7 +36,7 @@ interface Props {
   onApplyPreset: (trackId: number, expression: string) => void;
   /** Preview a sound without an existing track. Paired with
    * `onCreatePhraseFromPreset` to expose the New phrase destination. */
-  onAuditionStandalonePreset?: (expression: string) => void;
+  onAuditionStandalonePreset?: (expression: string, name?: string) => void;
   /** Create a new phrase only after the standalone preview is accepted. */
   onCreatePhraseFromPreset?: (expression: string, name: string) => void;
   /** Audition effects through an isolated candidate chain. */
@@ -296,7 +296,7 @@ export default function BrowserSidebar(props: Props): JSX.Element {
         name: preset.name,
         expression: preset.expression,
       });
-      props.onAuditionStandalonePreset!(preset.expression);
+      props.onAuditionStandalonePreset!(preset.expression, preset.name);
       return;
     }
     if (!canPreviewNotes(id)) return;

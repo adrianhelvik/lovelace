@@ -8,10 +8,13 @@ const KIND_CLASS: Record<Toast["kind"], string> = {
   error: "bg-(--color-surface) text-(--color-danger) border-(--color-danger-border)",
 };
 
-export default function ToastHost() {
+/** Where the notices stand: above the bottom edge, or under the transport
+ *  bar while a full-height view, such as the mixer, keeps its controls at the
+ *  bottom. */
+export default function ToastHost(props: { placement?: "top" | "bottom" }) {
   return (
     <div
-      class="fixed bottom-14 left-1/2 z-[120] flex -translate-x-1/2 flex-col items-center gap-1.5 pointer-events-none"
+      class={`fixed ${props.placement === "top" ? "top-20" : "bottom-14"} left-1/2 z-[120] flex -translate-x-1/2 flex-col items-center gap-1.5 pointer-events-none`}
       aria-live="polite"
       role="status"
     >

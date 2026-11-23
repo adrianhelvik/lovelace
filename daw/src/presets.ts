@@ -1,5 +1,5 @@
 import { createSignal } from "solid-js";
-import { printKit, type Kit } from "./kit";
+import { GM_KIT, printKit, type Kit } from "./kit";
 import presetLibrary from "./presets.json";
 import { firstOscFn, type BasicWave } from "./synthShape";
 
@@ -158,8 +158,8 @@ export const KIT_PRESETS: InstrumentPreset[] = [
   {
     category: "Synth Drums",
     name: "GM drum kit",
-    description: "The built-in kit: eleven drums on the General MIDI rows.",
-    expression: "drum_kit()",
+    description: "Eleven drums on the General MIDI rows, with toms and cymbals.",
+    expression: printKit(GM_KIT),
   },
 ];
 

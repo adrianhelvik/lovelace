@@ -36,6 +36,20 @@ function renderTransport(overrides: Partial<ComponentProps<typeof TransportBar>>
 }
 
 describe("TransportBar", () => {
+  it("opens the time signatures as a menu that stays open until a pick", async () => {
+    const callbacks = renderTransport();
+    render(() => <ContextMenuHost />);
+    await fireEvent.click(screen.getByTitle("time signature"));
+    const menu = await screen.findByRole("menu");
+    await fireEvent.mouseLeave(menu);
+    await fireEvent.pointerLeave(menu);
+    expect(screen.getByRole("menu")).toBe(menu);
+    expect(screen.getByRole("menuitem", { name: /4\/4/ }).textContent).toContain("✓");
+    await fireEvent.click(screen.getByRole("menuitem", { name: /^3\/4/ }));
+    expect(callbacks.onChangeTimeSignature).toHaveBeenCalledWith([3, 4]);
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+
   it("opens the precise BPM dialog after its context menu closes", async () => {
     renderTransport();
     render(() => <><ContextMenuHost /><ChoiceDialogHost /></>);

@@ -165,3 +165,35 @@ it("adds a saved chain from the command palette to the track the Track panel sho
   await fireEvent.click(within(palette).getByRole("option", { name: /Add chain: Vocal/ }));
   expect(within(trackPanel()!).getByRole("button", { name: /^Reverb,/ })).toBeTruthy();
 }, 30000);
+
+it("undoes with Cmd+Z and redoes with Shift+Cmd+Z while the volume slider has the focus", async () => {
+  await startWithSong();
+  await fireEvent.click(screen.getByRole("button", { name: /^Open effects for Keys/ }));
+  const slider = within(trackPanel()!).getAllByRole("slider", { name: "Volume" })[0] as HTMLInputElement;
+  slider.focus();
+  for (let i = 1; i <= 5; i++) {
+    await fireEvent.keyDown(slider, { key: "ArrowUp" });
+    await fireEvent.input(slider, { target: { value: String(1 + i * 0.01) } });
+  }
+  expect(Number(slider.value)).toBeCloseTo(1.05);
+  await fireEvent.keyDown(slider, { key: "z", metaKey: true });
+  await waitFor(() => expect(Number((within(trackPanel()!).getAllByRole("slider", { name: "Volume" })[0] as HTMLInputElement).value)).toBeCloseTo(1));
+  await fireEvent.keyDown(document.activeElement ?? slider, { key: "z", metaKey: true, shiftKey: true });
+  await waitFor(() => expect(Number((within(trackPanel()!).getAllByRole("slider", { name: "Volume" })[0] as HTMLInputElement).value)).toBeCloseTo(1.05));
+}, 30000);
+
+it("puts the focus on a new effect's first control after Enter in the effect picker, and keeps it in a value field after Enter", async () => {
+  await startWithSong();
+  await fireEvent.click(screen.getByRole("button", { name: /^Open effects for Keys/ }));
+  const panel = trackPanel()!;
+  await fireEvent.click(within(panel).getByRole("button", { name: "+ Add effect" }));
+  const search = within(panel).getByRole("textbox", { name: "Filter effects" });
+  await fireEvent.input(search, { target: { value: "High-pass" } });
+  await fireEvent.keyDown(search, { key: "Enter" });
+  await waitFor(() => expect(document.activeElement?.closest("[data-effect-controls]")?.getAttribute("data-effect-controls")).toBe("hpf"));
+  const field = panel.querySelector<HTMLInputElement>('[data-effect-controls="hpf"] input[aria-label="cutoff value"]')!;
+  field.focus();
+  await fireEvent.input(field, { target: { value: "40" } });
+  await fireEvent.keyDown(field, { key: "Enter" });
+  expect(document.activeElement?.getAttribute("aria-label")).toBe("cutoff value");
+}, 30000);

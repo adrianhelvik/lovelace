@@ -225,6 +225,8 @@ interface Props {
   onChangeBusLevel?: (busName: string, gainDb: number) => void;
   /** Rename a bus. Without it the bus names are read only. */
   onRenameBus?: (busId: number, name: string) => void;
+  /** Remove a bus. Its strip's right-click menu offers it. */
+  onRemoveBus?: (busId: number) => void;
   /** Make track `targetId` quieter while track `triggerId` plays, or while
    *  the pad `pad` of its kit plays. */
   onAddDuck?: (targetId: number, triggerId: number, pad?: number) => void;
@@ -262,6 +264,10 @@ function StripButton(props: {
     </button>
   );
 }
+
+/** The narrowest a track strip gets. Its fx, macro and send chips, its pan
+ *  row and its mute and solo buttons fit in it without being cut. */
+const STRIP_WIDTH = 108;
 
 export default function Mixer(props: Props): JSX.Element {
   // Drag-and-drop reorder state. `dragSourceId` is the track id of the strip
@@ -368,7 +374,7 @@ export default function Mixer(props: Props): JSX.Element {
               knobs and the faders stay in line. */}
           <div
             class="grid gap-x-px"
-            style={{ "grid-auto-flow": "column", "grid-auto-columns": "88px", "grid-template-rows": "repeat(5, auto) minmax(0, 1fr) repeat(3, auto)" }}
+            style={{ "grid-auto-flow": "column", "grid-auto-columns": `${STRIP_WIDTH}px`, "grid-template-rows": "repeat(5, auto) minmax(0, 1fr) repeat(3, auto)" }}
           >
           <Index each={props.tracks}>
             {(track, i) => {
@@ -763,6 +769,7 @@ export default function Mixer(props: Props): JSX.Element {
                     onOpenEffects={() => props.onOpenBusEffects!(bus().id)}
                     onChangeLevel={props.onChangeBusLevel ? (gainDb) => props.onChangeBusLevel!(bus().name, gainDb) : undefined}
                     onRename={props.onRenameBus ? (name) => props.onRenameBus!(bus().id, name) : undefined}
+                    onRemove={props.onRemoveBus ? () => props.onRemoveBus!(bus().id) : undefined}
                   />
                 )}
               </Index>

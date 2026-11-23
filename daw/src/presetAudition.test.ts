@@ -175,3 +175,7 @@ describe("preset audition isolation", () => {
     expect(audio.tracks[0]?.effects).toBeUndefined();
   });
 });
+
+it("names a picker audition after the sound, so an error says which sound did not play", () => {
+  expect(prepareStandalonePresetAudition("sine(@pitch)", "Sub Sine").session.tracks[0]!.name).toBe("Sub Sine");
+});

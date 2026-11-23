@@ -46,7 +46,7 @@ const overlays: Array<[string, (onClose: () => void) => JSX.Element]> = [
   )],
   ["SectionsPanel", (onClose) => <SectionsPanel session={session} onChange={() => {}} onClose={onClose} />],
   ["BusesPanel", (onClose) => (
-    <BusesPanel session={session} onChangeBuses={() => {}} onRenameBus={() => {}} onChangeMasterMix={() => {}} onEditBusFx={() => {}}
+    <BusesPanel session={session} onChangeBuses={() => {}} onRenameBus={() => {}} onRemoveBus={() => {}} onChangeMasterMix={() => {}} onEditBusFx={() => {}}
       onChangeTrackSends={() => {}} onChangeDucks={() => {}} onClose={onClose} />
   )],
   ["MacroPanel", (onClose) => (

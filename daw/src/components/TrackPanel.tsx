@@ -53,7 +53,7 @@ import UiIcon from "./UiIcon";
 import CurveButton from "./CurveButton";
 import { curveRangeText, mixControlMenu } from "../mixControlMenu";
 import { isTextEntry } from "../keyTarget";
-import { parseKit } from "../kit";
+import { drumKitAsPads, isBuiltInDrumKit, parseKit } from "../kit";
 
 /** A row dragged with the pointer. `hit` is what the pointer is over, and
  *  `zone` the outline of a track or bus outside the panel it is over. */
@@ -100,7 +100,7 @@ export interface TrackPanelProps {
   /** Choose which shared sound the phrase plays. */
   onChooseSound?: () => void;
   onSaveSoundPreset?: (expression: string, name: string) => void;
-  onAuditionPreset?: (expression: string) => void;
+  onAuditionPreset?: (expression: string, name?: string) => void;
   presetAuditionSource?: string;
   audition?: { playing: boolean; busy: boolean; disabled: boolean; label: string; onToggle: () => void };
 
@@ -112,6 +112,9 @@ export interface TrackPanelProps {
   /** Draw a curve for one value of one of the track's or the master's own
    *  effects. */
   onAutomate?: (effect: number, param: number) => void;
+  /** Show the curve of value `param` of effect `effect` inside the track's
+   *  sound on the track's lane. */
+  onAutomateSound?: (effect: number, param: number) => void;
   /** Link this track's effects with another track's. Both then play one
    *  set of effects. */
   onShareChain?: (otherTrackId: number) => void;
@@ -163,6 +166,8 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
   const [coding, setCoding] = createSignal(false);
   const [codeDraft, setCodeDraft] = createSignal("");
   const partElements = new Map<PanelPart, HTMLElement>();
+  /** The sound's Change… button. The focus goes back to it after a pick. */
+  let changeSoundButton: HTMLButtonElement | undefined;
 
   const view = createMemo(() => trackPanelView(props.session, props.subject, props.sound));
   /** The pads of each track's kit, for the ducks a track takes part in. */
@@ -216,6 +221,13 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
   }, { defer: true }));
 
   let noticeTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Put the focus on the first control of the open effect, once it shows.
+   *  Without it the focus would drop to the page when the picker closes. */
+  const focusOpenEffect = () => requestAnimationFrame(() => {
+    const effects = partElements.get("effects");
+    const control = effects?.querySelector<HTMLElement>("[data-effect-controls] input, [data-effect-controls] select, [data-effect-controls] button");
+    (control ?? effects?.querySelector<HTMLElement>("button"))?.focus();
+  });
   const say = (message: string | null, tone: "warning" | "done" = "warning") => {
     setNotice(message ? { text: message, tone } : null);
     clearTimeout(noticeTimer);
@@ -381,14 +393,15 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
     else if (outcome?.kind === "copy") addCopies(outcome.owner, [drag.row.effect]);
   }
 
-  const cancelDrag = (event: KeyboardEvent) => { if (event.key === "Escape" && rowDrag()) { event.stopPropagation(); setRowDrag(null); } };
+  /** A cancelled drag leaves the effects where they were. */
+  const cancelDrag = () => { if (rowDrag()) { setRowDrag(null); say(null); } };
   window.addEventListener("pointermove", moveDrag);
   window.addEventListener("pointerup", endDrag);
-  window.addEventListener("keydown", cancelDrag, true);
+  window.addEventListener("pointercancel", cancelDrag);
   onCleanup(() => {
     window.removeEventListener("pointermove", moveDrag);
     window.removeEventListener("pointerup", endDrag);
-    window.removeEventListener("keydown", cancelDrag, true);
+    window.removeEventListener("pointercancel", cancelDrag);
   });
 
   /** The line a row shows: where the dragged row lands, or where effects
@@ -502,7 +515,7 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
             </button>
           )}
         </Show>
-        <button class="toggle rounded border border-(--color-border) px-2 py-0.5 text-[11px]" aria-pressed={browsing()} onClick={() => setBrowsing((value) => !value)}>Change…</button>
+        <button ref={changeSoundButton} class="toggle rounded border border-(--color-border) px-2 py-0.5 text-[11px]" aria-pressed={browsing()} onClick={() => setBrowsing((value) => !value)}>Change…</button>
         <button class="icon-button h-6 w-6" aria-label="More for the sound" aria-haspopup="menu" onClick={soundMenu}><UiIcon name="more" size={13} /></button>
       </Show>}
       subtitle={<Show when={props.sound}>
@@ -536,11 +549,20 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
             <Show when={browsing()}>
               <div class="flex h-[min(440px,46dvh)] flex-col overflow-hidden rounded-lg border border-(--color-border)">
                 <InstrumentLibrary embedded="browser" currentExpression={sourceExpression()} trackName={sound().name} trackColor="var(--color-sound)"
-                  onClose={() => setBrowsing(false)} onAudition={props.onAuditionPreset} auditionSource={props.presetAuditionSource}
-                  onSelect={(next, name) => { props.onSoundChange(replaceSoundExpressionSource(sound().expression, next), true, name); setBrowsing(false); }}
+                  onClose={() => { setBrowsing(false); changeSoundButton?.focus(); }} onAudition={props.onAuditionPreset} auditionSource={props.presetAuditionSource}
+                  onSelect={(next, name) => { props.onSoundChange(replaceSoundExpressionSource(sound().expression, next), true, name); setBrowsing(false); changeSoundButton?.focus(); }}
                   onTweakInstrument={() => {}} />
               </div>
             </Show>
+            <Show when={!isBuiltInDrumKit(sourceExpression())} fallback={
+              <div class="flex flex-col gap-2 rounded-lg border border-(--color-border) bg-(--color-bg)/55 p-3">
+                <p class="text-[11px] leading-snug text-(--color-text-dim)">This kit plays a fixed set of drums. Turn it into pads to change a drum, add one or set its level. It sounds the same.</p>
+                <button class="chip-button hover:chip-button-hover self-start text-[11px]"
+                  onClick={() => { const pads = drumKitAsPads(sourceExpression()); if (pads) props.onSoundChange(replaceSoundExpressionSource(sound().expression, pads), true); }}>
+                  Edit the pads
+                </button>
+              </div>
+            }>
             <Show when={parseKit(sourceExpression())} fallback={
               <InstrumentLibrary embedded="controls" currentExpression={sourceExpression()} trackName={sound().name} trackColor="var(--color-sound)" onClose={() => {}}
                 onSelect={(next, name) => props.onSoundChange(replaceSoundExpressionSource(sound().expression, next), true, name)}
@@ -550,6 +572,7 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
                 <KitPads kit={kit()} onAudition={props.onAuditionPreset} auditionSource={props.presetAuditionSource}
                   onChange={(next, discrete) => props.onSoundChange(replaceSoundExpressionSource(sound().expression, next), discrete)} />
               )}
+            </Show>
             </Show>
             <Show when={props.onSaveSoundPreset}>
               <button class="chip-button hover:chip-button-hover flex items-center justify-center gap-1 self-start text-[11px]"
@@ -601,7 +624,9 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
                 ? <p class="rounded border border-(--color-warning)/40 px-2 py-1 text-[11px] leading-snug text-(--color-warning)">This sound plays in {props.sound!.usageCount} phrases. A change here changes all of them.</p>
                 : undefined}
               onParam={(param, value) => apply(planParam(ctx(), placeOf(row()), param, value), gesture)}
-              onAutomate={row().canAutomate && props.onAutomate ? (param) => props.onAutomate!(row().index, param) : undefined}
+              onAutomate={!row().canAutomate ? undefined
+                : row().group === "sound" ? (props.onAutomateSound ? (param) => props.onAutomateSound!(row().index, param) : undefined)
+                : props.onAutomate ? (param) => props.onAutomate!(row().index, param) : undefined}
               onReplace={() => setReplacing(row().key)}
               onReset={() => apply(planReset(ctx(), placeOf(row())))}
               onRemove={() => removeRow(row())}
@@ -686,6 +711,7 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
             const effect = newBusEffect(kind, fedBySends);
             if (apply(planInsert(ctx(), { group, index }, [effect]))) {
               setOpenKey(`${group}:${index}`);
+              focusOpenEffect();
               if (startsFullyWet(kind, fedBySends)) say(FULLY_WET_NOTICE, "done");
             }
           }} chains={props.savedChains} onPickChain={(chain) => {

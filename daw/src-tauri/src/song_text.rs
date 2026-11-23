@@ -564,7 +564,7 @@ const CANDIDATE_BUILTINS: &[&str] = &[
     "upper", "lower", "starts_with", "ends_with", "contains", "keys", "values", "object_merge",
     "to_string", "parse_int", "parse_float", "type_of", "range", "transpose", "humanize", "swing",
     "quantize", "volume", "pan", "fade_in", "fade_out", "mix", "send", "create_bus", "silence",
-    "pitch_shift", "drums", "kick", "snare", "clap", "hat", "drum_kit", "kit", "pad", "beat", "bar", "ms",
+    "pitch_shift", "drums", "kick", "snare", "clap", "hat", "tom", "crash", "ride", "drum_kit", "kit", "pad", "beat", "bar", "ms",
     "s", "hz", "db", "play", "print", "dbg",
 ];
 

@@ -68,14 +68,14 @@ export default function GraphSynthPanel(props: Props): JSX.Element {
 
   return (
     <div
-      class="absolute inset-0 z-50 flex items-center justify-center bg-(--color-scrim) backdrop-blur-sm p-4"
+      class="absolute inset-0 z-50 flex items-start justify-center bg-(--color-scrim) backdrop-blur-sm px-4 pb-4 pt-[min(8vh,72px)]"
       onClick={props.onClose}
       role="dialog"
       aria-modal="true"
       aria-label="Graph synths"
     >
       <div
-        class="w-full max-w-[820px] max-h-[90vh] flex flex-col bg-(--color-surface) rounded-lg border border-(--color-border-strong) shadow-2xl overflow-hidden"
+        class="w-full max-w-[820px] max-h-[calc(100vh-min(8vh,72px)-1rem)] flex flex-col bg-(--color-surface) rounded-lg border border-(--color-border-strong) shadow-2xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         <header class="flex items-center gap-3 px-5 py-3 border-b border-(--color-border)">

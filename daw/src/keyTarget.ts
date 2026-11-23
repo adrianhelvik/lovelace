@@ -9,10 +9,11 @@ export function isTextEntry(element: Element | EventTarget | null): boolean {
 }
 
 /** True when `key`, pressed on `target`, belongs to that field rather than to
- *  the app's shortcuts. A text field keeps every key. Another input, such as
- *  a slider, keeps every key except Space, so Space still plays and stops
- *  after a slider was dragged. */
-export function keyBelongsToField(key: string, target: EventTarget | null): boolean {
+ *  the app's shortcuts. A text field keeps every key, because it has its own
+ *  typing to undo. Another input, such as a slider, keeps its own keys. Space
+ *  and the keys with Cmd or Ctrl go to the app, so Space plays and Cmd+Z
+ *  undoes after a slider was moved. */
+export function keyBelongsToField(key: string, target: EventTarget | null, modifiers: { command?: boolean } = {}): boolean {
   if (isTextEntry(target)) return true;
-  return target instanceof HTMLInputElement && key !== " ";
+  return target instanceof HTMLInputElement && key !== " " && !modifiers.command;
 }

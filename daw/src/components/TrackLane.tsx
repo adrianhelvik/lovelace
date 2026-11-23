@@ -1,4 +1,4 @@
-import { For, Show, createSignal, type JSX } from "solid-js";
+import { For, Show, createMemo, createSignal, type JSX } from "solid-js";
 import type { AutoPoint, Track, AudioPeaks } from "../types";
 import { snapToGrid } from "../snap";
 import Clip from "./Clip";
@@ -8,6 +8,8 @@ import { PRESET_NAME_MIME } from "../presets";
 
 interface Props {
   track: Track;
+  /** The text of the track's one sound, for a curve on an effect inside it. */
+  soundExpression?: string;
   trackColor: string;
   height: number;
   /** When true, the lane is faded — the track won't be heard (muted, or its
@@ -124,13 +126,19 @@ export default function TrackLane(props: Props): JSX.Element {
     props.onLaneContextMenu(props.track.id, bars, e);
   }
 
+  /** One pitch scale for every clip of the track. */
+  const pitchRange = createMemo(() => {
+    const pitches = props.track.clips.flatMap((clip) => clip.notes.map((note) => note.pitch));
+    return pitches.length === 0 ? undefined : { min: Math.min(...pitches), max: Math.max(...pitches) };
+  });
+
   return (
     <div
       class="relative border-b border-(--color-border)/50 bg-(--color-bg) shrink-0 transition-opacity"
       data-track-lane={props.track.id}
       data-automation-active={props.track.automation_view ? "true" : undefined}
       classList={{ "opacity-40": props.dimmed, "ring-1 ring-inset ring-(--color-accent)": dropActive() }}
-      style={{ width: `${width()}px`, height: `${props.height}px` }}
+      style={{ width: `${width()}px`, height: `${props.height}px`, isolation: "isolate", overflow: "hidden" }}
       onContextMenu={onLaneContextMenu}
       onDragOver={(event) => { if (acceptsAsset(event)) { event.preventDefault(); event.stopPropagation(); setDropActive(true); } }}
       onDragLeave={(event) => { if (!(event.currentTarget as HTMLElement).contains(event.relatedTarget as Node | null)) setDropActive(false); }}
@@ -161,7 +169,7 @@ export default function TrackLane(props: Props): JSX.Element {
       </For>
       <Show when={props.track.automation_view}>
         {(viewKey) => {
-          const lane = () => resolveAutomationLane(props.track, viewKey());
+          const lane = () => resolveAutomationLane(props.track, viewKey(), props.soundExpression);
           return (
             <Show when={lane()}>
               {(l) => (
@@ -194,6 +202,7 @@ export default function TrackLane(props: Props): JSX.Element {
             <div data-clip>
               <Clip
                 clip={clip}
+                pitchRange={pitchRange()}
                 beatsPerBar={props.beatsPerBar}
                 pixelsPerBeat={props.pixelsPerBeat}
                 trackHeight={props.height}

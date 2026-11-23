@@ -16,6 +16,15 @@ function renderHost() {
 }
 
 describe("ChoiceDialogHost", () => {
+  it("shows no error before anything is typed, and shows it after a try to submit", async () => {
+    renderHost();
+    void enterText({ title: "Go to bar", label: "Bar", submitLabel: "Go", validate: (value) => (/^\d+$/.test(value) ? null : "Enter a bar like 5.") });
+    const go = await screen.findByRole("button", { name: "Go" });
+    expect(screen.queryByRole("alert")).toBeNull();
+    await fireEvent.click(go);
+    expect(screen.getByRole("alert").textContent).toBe("Enter a bar like 5.");
+  });
+
   const request = () => choose({
     title: "Apply phrase",
     options: [
@@ -104,7 +113,7 @@ describe("ChoiceDialogHost", () => {
     const input = await screen.findByRole("spinbutton", { name: "Bar" });
     fireEvent.input(input, { target: { value: "0" } });
     expect(screen.getByRole("alert").textContent).toContain("1 or more");
-    expect(screen.getByRole("button", { name: "Save" }).hasAttribute("disabled")).toBe(true);
+    expect(screen.getByRole("button", { name: "OK" }).hasAttribute("disabled")).toBe(true);
     fireEvent.input(input, { target: { value: "4.5" } });
     fireEvent.submit(input.closest("form")!);
     await expect(result).resolves.toBe(4.5);
@@ -114,7 +123,7 @@ describe("ChoiceDialogHost", () => {
     renderHost();
     const result = enterText({ title: "Rename", label: "Name" });
     const input = await screen.findByRole("textbox", { name: "Name" });
-    const save = screen.getByRole("button", { name: "Save" });
+    const save = screen.getByRole("button", { name: "OK" });
     save.focus();
     fireEvent.keyDown(window, { key: "Tab" });
     expect(document.activeElement).toBe(input);

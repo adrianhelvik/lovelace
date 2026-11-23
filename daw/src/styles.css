@@ -298,3 +298,15 @@
   .effect-line-text { flex-direction: column; align-items: flex-start; gap: 0; }
   .effect-line-summary { text-align: left; white-space: normal; overflow-wrap: anywhere; }
 }
+
+/* The patch canvas zooms its boxes to fit the window. Its text stays at
+   least 11 pixels high on screen at any zoom. */
+[data-patch-world] :is(.text-\[9px\], .text-\[10px\], .text-\[11px\]) {
+  font-size: max(11px, calc(11px / var(--patch-zoom, 1)));
+}
+[data-patch-world] .text-xs {
+  font-size: max(12px, calc(11px / var(--patch-zoom, 1)));
+}
+[data-patch-world][data-compact] .patch-detail {
+  display: none;
+}

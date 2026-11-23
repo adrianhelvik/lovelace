@@ -40,7 +40,7 @@ export default function RecoveryDialog(props: Props): JSX.Element {
 
   return (
     <div
-      class="absolute inset-0 z-60 flex items-center justify-center bg-(--color-scrim) backdrop-blur-sm p-4"
+      class="absolute inset-0 z-60 flex items-start justify-center bg-(--color-scrim) backdrop-blur-sm px-4 pb-4 pt-[min(8vh,72px)]"
       role="dialog"
       aria-modal="true"
       aria-labelledby="recovery-title"

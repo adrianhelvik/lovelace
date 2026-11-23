@@ -53,6 +53,20 @@ export function trackSoundName(session: Session, track: Track): string | null {
   return track.instrument ? soundName(track.instrument) : null;
 }
 
+/** True when the sound `track` plays has a name a person picked: a shared
+ *  sound, a preset or a sample file. A track's own edited sound has only its
+ *  oscillator's name, which is no pick. */
+function soundHasPickedName(session: Session, track: Track): boolean {
+  const shared = track.clips.some((clip) => {
+    const phrase = clip.pattern_id == null ? undefined : session.patterns?.find((p) => p.id === clip.pattern_id);
+    return phrase?.instrument_id != null;
+  });
+  if (shared) return true;
+  const expression = track.instrument?.trim() ?? "";
+  if (expression.startsWith("drum_kit(") || /^file\(/.test(expression)) return true;
+  return [...loadUserPresets(), ...pluginInstrumentPresets(), ...INSTRUMENT_PRESETS].some((item) => item.expression === track.instrument);
+}
+
 const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /** True when `name` is a name `newTrackName` gives a track of `sound`, in any
@@ -74,6 +88,9 @@ export function followSoundNames(before: Session, after: Session): Session {
     const was = trackSoundName(before, old);
     const now = trackSoundName(after, track);
     if (!was || !now || was === now || !isSoundTrackName(track.name, was)) return track;
+    // Editing a sound never renames it. Only a sound picked by its name, such
+    // as a preset or a sample, gives the track a new name.
+    if (!soundHasPickedName(after, track)) return track;
     changed = true;
     return { ...track, name: newTrackName(after.tracks.filter((t) => t.id !== track.id), now) };
   });

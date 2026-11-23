@@ -1,4 +1,5 @@
 import { For, Show, createEffect, createSignal, type JSX } from "solid-js";
+import { leaveValueField } from "../leaveField";
 import DecimalInput from "./DecimalInput";
 import { VALUE_GAP, valueColumnsTemplate } from "../valueRowLayout";
 
@@ -42,6 +43,13 @@ export default function ParameterControl(props: { label: string; value: number; 
     setEditing(false);
   };
   createEffect(() => { const value = props.value; if (!editing()) setDraft(String(value)); });
+  /** After Enter the focus stays in the field, with the value selected, so
+   *  the next number can be typed over it. */
+  const keepTyping = (field: HTMLInputElement) => queueMicrotask(() => {
+    setEditing(true);
+    setDraft(String(props.value));
+    field.select();
+  });
   // The same control can show a value with choices and then one without,
   // such as the EQ's slope and then its Q, so the kind follows the props.
   const choiceList = () => <div class="grid items-center font-mono text-[10px] text-(--color-text-muted)" style={ROW_STYLE}>
@@ -59,6 +67,6 @@ export default function ParameterControl(props: { label: string; value: number; 
       aria-valuetext={isLog() ? `${props.value}${props.unit ? ` ${props.unit}` : ""}` : undefined}
       onInput={(e) => { const raw = Number(e.currentTarget.value); if (isLog()) fromLogSlider(raw); else live(raw); }}
       onDblClick={() => props.onReset?.()} title="Drag or use arrow keys · double-click to reset" />
-    <label class="flex items-center gap-1 rounded border border-(--color-border) bg-(--color-bg) px-1.5 focus-within:border-(--color-accent)"><DecimalInput aria-label={`${props.label} value`} class="min-w-0 flex-1 bg-transparent py-1 text-right text-(--color-text) outline-none" min={props.min} max={props.max} step={props.step} value={draft()} onFocus={(event) => { setEditing(true); setDraft(String(props.value)); event.currentTarget.select(); }} onInput={(e) => setDraft(e.currentTarget.value)} onBlur={() => { if (editing()) commitDraft(); }} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); commitDraft(); event.currentTarget.blur(); } else if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); setDraft(String(props.value)); setEditing(false); event.currentTarget.blur(); } }} />{props.unit && <span>{props.unit}</span>}</label>
+    <label class="flex items-center gap-1 rounded border border-(--color-border) bg-(--color-bg) px-1.5 focus-within:border-(--color-accent)"><DecimalInput aria-label={`${props.label} value`} class="min-w-0 flex-1 bg-transparent py-1 text-right text-(--color-text) outline-none" min={props.min} max={props.max} step={props.step} value={draft()} onFocus={(event) => { setEditing(true); setDraft(String(props.value)); event.currentTarget.select(); }} onInput={(e) => setDraft(e.currentTarget.value)} onBlur={() => { if (editing()) commitDraft(); }} onKeyDown={(event) => { const field = event.currentTarget; if (event.key === "Enter") { event.preventDefault(); commitDraft(); keepTyping(field); } else if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); setDraft(String(props.value)); setEditing(false); leaveValueField(field); } }} />{props.unit && <span>{props.unit}</span>}</label>
   </div></div>}>{choiceList()}</Show>;
 }

@@ -40,7 +40,7 @@ describe("standalone Browser sound audition", () => {
     expect(screen.getByRole("option", { name: "New phrase" })).toBeTruthy();
 
     await fireEvent.click(screen.getByRole("button", { name: preset.name }));
-    expect(view.standalone).toHaveBeenCalledWith(preset.expression);
+    expect(view.standalone).toHaveBeenCalledWith(preset.expression, preset.name);
     expect(view.trackAudition).not.toHaveBeenCalled();
     expect(view.apply).not.toHaveBeenCalled();
     expect(screen.getByText("New phrase")).toBeTruthy();

@@ -24,7 +24,7 @@ import { createTransport } from "./transport";
 import { sameTiming, tempoMapOf, type SongTiming } from "./tempoMap";
 import { ducksWithoutTracks, withDuckChanged, withTrackDuck } from "./trackDucks";
 import { padsOfSession, withoutDucksOnMissingPads } from "./duckPads";
-import { renameBus, withBusLevel } from "./busRouting";
+import { removeBus, renameBus, withBusLevel } from "./busRouting";
 import { recordIntoCurve, type RecSample } from "./automationRecord";
 import { createBusMeters, createTrackMeters } from "./trackMeters";
 import { createGainReduction } from "./gainReduction";
@@ -168,9 +168,9 @@ import UiIcon from "./components/UiIcon";
 import { reconcilePhraseEdits } from "./phraseReconcile";
 import { clipEditorTarget, clipIdForEditor, phraseEditorClip, phraseEditorTarget,
   phraseIdForEditor, type EditorTarget } from "./editorTarget";
-import { normalizePhraseWorkspace, getPhraseInstrument, createOrReuseInstrument,
+import { normalizePhraseWorkspace, getPhraseInstrument, createOrReuseInstrument, addSoundToWorkspace,
   createPhrase, updatePhraseContent, assignPhraseInstrument, createPrivateInstrumentVariation,
-  createPhraseVariation, placePhrase, updateInstrumentDefinition, refusesNoteEdit } from "./phraseWorkspace";
+  createPhraseVariation, makeClipVariation, placePhrase, updateInstrumentDefinition, refusesNoteEdit } from "./phraseWorkspace";
 import SessionDetails from "./components/SessionDetails";
 import PianoRoll from "./components/PianoRoll";
 import VocalEditor from "./components/VocalEditor";
@@ -186,7 +186,9 @@ import {
   MacroCcBatch,
   macroBoundToCc,
   RESERVED_CC,
+  macroCurveKey,
   unbindMacroCc,
+  withMacroCurve,
 } from "./macros";
 import ShortcutsOverlay from "./components/ShortcutsOverlay";
 import AutomationOverlay from "./components/AutomationOverlay";
@@ -214,7 +216,7 @@ import ChoiceDialogHost from "./components/ChoiceDialogHost";
 import BrowserSidebar from "./components/BrowserSidebar";
 import { trackSounds } from "./patchGraph";
 import { makeTrackSoundPrivate } from "./patchEdits";
-import { appendSoundExpressionEffect, appendSoundExpressionEffects } from "./soundExpressionEffects";
+import { appendSoundExpressionEffect, appendSoundExpressionEffects, readSoundExpressionEffects, writeSoundExpressionEffects } from "./soundExpressionEffects";
 import ToastHost from "./components/ToastHost";
 import SourceWorkspace from "./components/SourceWorkspace";
 import { CLIP_COLORS } from "./components/PianoRoll";
@@ -222,6 +224,9 @@ import { placeForNewPhrase } from "./soundTrack";
 import { dropTracks, moveTracksToGroup, type TrackDrop } from "./trackGroups";
 import { menuButtons, menuItem, menuSeparator, menuSubmenu, menuSwatches, openContextMenu } from "./contextMenu";
 import { showToast } from "./toasts";
+import { focusOpeningDialogs, modalDialogOpen } from "./modalDialogs";
+import { listenForEscapeDuringDrags } from "./escapeCancelsDrag";
+import { loopAfterMeterChange } from "./loopBars";
 import { phrasePreviewSession } from "./phrasePreview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { connectMenuBar, windowTitle } from "./menuBar";
@@ -1502,6 +1507,7 @@ export default function App() {
   onMount(() => {
     const commandShortcut = (event: KeyboardEvent) => {
       if (choiceDialog()) return;
+      if (modalDialogOpen() && !showCommands()) return;
       if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "k") return;
       event.preventDefault();
       event.stopImmediatePropagation();
@@ -1509,6 +1515,8 @@ export default function App() {
     };
     window.addEventListener("keydown", commandShortcut, true);
     onCleanup(() => window.removeEventListener("keydown", commandShortcut, true));
+    onCleanup(focusOpeningDialogs());
+    onCleanup(listenForEscapeDuringDrags(window, { mark: () => history.mark(), revert: (at) => history.revert(at) }));
   });
   const [noteCommands, setNoteCommands] = createSignal<Command[]>([]);
   const [showPatternManager, setShowPatternManager] = createSignal(false);
@@ -2299,8 +2307,10 @@ export default function App() {
 
     const handler = async (e: KeyboardEvent) => {
       if (choiceDialog() || showExport()) return;
+      // A modal dialog keeps its keys to itself.
+      if (modalDialogOpen()) return;
       const target = e.target as HTMLElement | null;
-      if (!workspaceHandlesKey(e.key, keyBelongsToField(e.key, target))) return;
+      if (!workspaceHandlesKey(e.key, keyBelongsToField(e.key, target, { command: e.metaKey || e.ctrlKey }))) return;
       const mod = e.metaKey || e.ctrlKey;
 
       if (e.code === "Space" && !mod) {
@@ -2583,7 +2593,7 @@ export default function App() {
           const t = session()?.tracks.find((t) => t.id === id);
           if (t) {
             const songId = workspace.activeSongId();
-            const next = await enterText({ title: "Rename track", label: "Track name", value: t.name,
+            const next = await enterText({ title: "Rename track", label: "Track name", value: t.name, submitLabel: "Rename",
               validate: (value) => value.trim() ? null : "Enter a track name." });
             if (workspace.activeSongId() !== songId) return;
             if (next != null && next.trim() !== "") handleRenameTrack(id, next.trim());
@@ -2840,7 +2850,7 @@ export default function App() {
         if (!s) return;
         const songId = workspace.activeSongId();
         const bpb = s.time_signature[0];
-        const raw = await enterText({ title: "Go to bar", label: "Bar or bar.beat", placeholder: "5 or 5.2",
+        const raw = await enterText({ title: "Go to bar", label: "Bar or bar.beat", placeholder: "5 or 5.2", submitLabel: "Go",
           validate: (value) => parseBarPosition(value, bpb) == null ? "Enter a bar like 5, or a bar and beat like 5.2." : null });
         if (workspace.activeSongId() !== songId) return;
         if (raw == null) return;
@@ -4428,7 +4438,7 @@ export default function App() {
         menuItem("🎲 Random colour", () => handleColorSelectedClips(CLIP_COLORS[Math.floor(Math.random() * CLIP_COLORS.length)]!)),
         menuItem("Custom colour…", async () => {
           const songId = workspace.activeSongId();
-          const next = await enterText({ title: "Custom clip colour", label: "Hex colour", value: clip.color ?? "", placeholder: "#2a6fdc",
+          const next = await enterText({ title: "Custom clip colour", label: "Hex colour", value: clip.color ?? "", placeholder: "#2a6fdc", submitLabel: "Set colour",
             validate: (value) => !value.trim() || /^#[0-9a-fA-F]{3,8}$/.test(value.trim()) ? null : "Use a hex colour such as #2a6fdc." });
           if (next == null) return;
           if (workspace.activeSongId() !== songId) return;
@@ -4572,7 +4582,7 @@ export default function App() {
         }),
         multi && menuItem(`Stagger ${n} clips…`, async () => {
           const songId = workspace.activeSongId(), ids = new Set(selectedClipIds());
-          const step = await enterNumber({ title: `Stagger ${n} clips`, label: "Interval in bars", value: 2, min: 0.01, step: 0.01 });
+          const step = await enterNumber({ title: `Stagger ${n} clips`, label: "Interval in bars", value: 2, min: 0.01, step: 0.01, submitLabel: "Stagger" });
           const liveIds = selectedClipIds();
           if (workspace.activeSongId() !== songId || !step || liveIds.size !== ids.size || ![...ids].every((id) => liveIds.has(id))) return;
           handleStaggerSelectedClips(step);
@@ -4777,9 +4787,16 @@ export default function App() {
     setSession((s) => (s ? { ...s, bpm: next } : s));
   }
 
+  /** Change the time signature. The loop keeps its bars. */
   function handleChangeTimeSignature(ts: [number, number]) {
+    const before = session();
+    if (!before) return;
+    const loop = before.loop_region;
+    const kept = loop ? loopAfterMeterChange([loop.start_beats, loop.end_beats], before.time_signature[0], ts[0]) : null;
     history.beginTransaction();
-    setSession((s) => (s ? { ...s, time_signature: ts } : s));
+    setSession((s) => (s ? { ...s, time_signature: ts, ...(loop && kept ? { loop_region: { ...loop, start_beats: kept[0], end_beats: kept[1] } } : {}) } : s));
+    const after = session();
+    if (kept && after) restoreLoopFromSession(after);
   }
 
   function creationStartBar(current: Session): number {
@@ -5852,6 +5869,7 @@ export default function App() {
       showToast("Stop or cancel recording before removing its armed track", "warn", 5000);
       return;
     }
+    const removedNames = (session()?.tracks ?? []).filter((t) => idSet.has(t.id)).map((t) => t.name);
     history.beginTransaction();
     setSession((s) => {
       if (!s) return s;
@@ -5880,6 +5898,11 @@ export default function App() {
     });
     if (browserTargetTrackId() != null && idSet.has(browserTargetTrackId()!)) {
       setBrowserTargetTrackId(null);
+    }
+    history.beginTransaction();
+    if (removedNames.length > 0) {
+      const notice = removedNames.length === 1 ? `Deleted track ${removedNames[0]}.` : `Deleted ${removedNames.length} tracks.`;
+      showToast(notice, "info", 8000, { label: "Undo", run: () => stepHistory("undo") });
     }
   }
 
@@ -5970,8 +5993,16 @@ export default function App() {
    *  `i`'s param `j` (`effect.param_automation`). An empty list clears it,
    *  dropping the enclosing map when no curves remain. */
   function handleChangeAutomation(trackId: number, param: string, points: AutoPoint[]) {
-    history.beginTransaction();
     const sorted = points.slice().sort((a, b) => a.beat - b.beat);
+    const soundMatch = /^sfx:(\d+):(\d+)$/.exec(param);
+    if (soundMatch) { changeSoundCurve(trackId, Number(soundMatch[1]), Number(soundMatch[2]), sorted); return; }
+    const macroMatch = /^macro:(\d+)$/.exec(param);
+    if (macroMatch) {
+      history.beginTransaction();
+      setSession((s) => s ? { ...s, tracks: s.tracks.map((t) => (t.id === trackId ? withMacroCurve(t, Number(macroMatch[1]), sorted) : t)) } : s);
+      return;
+    }
+    history.beginTransaction();
     const fxMatch = /^fx:(\d+):(\d+)$/.exec(param);
     setSession((s) => {
       if (!s) return s;
@@ -6000,6 +6031,38 @@ export default function App() {
       });
       return { ...s, tracks };
     });
+  }
+
+  /** Write the curve of value `paramIdx` of effect `effectIdx` inside the
+   *  one sound track `trackId` plays. The curve lives in the sound's text, so
+   *  it plays wherever the sound plays. One undo step. */
+  function changeSoundCurve(trackId: number, effectIdx: number, paramIdx: number, points: AutoPoint[]) {
+    const current = session();
+    const track = current?.tracks.find((t) => t.id === trackId);
+    const sounds = current && track ? trackSounds(current, track) : [];
+    const sound = sounds.length === 1 ? sounds[0] : undefined;
+    if (!sound?.expression) return;
+    const effects = readSoundExpressionEffects(sound.expression).effects.map((fx, i) => {
+      if (i !== effectIdx) return fx;
+      const pa: Record<number, AutoPoint[]> = { ...(fx.param_automation ?? {}) };
+      if (points.length === 0) delete pa[paramIdx];
+      else pa[paramIdx] = points;
+      return { ...fx, param_automation: Object.keys(pa).length ? pa : undefined };
+    });
+    const expression = writeSoundExpressionEffects(sound.expression, effects);
+    if (sound.instrumentId != null) {
+      const id = sound.instrumentId;
+      mutateWorkspace((s) => updateInstrumentDefinition(s, id, { expression }));
+    } else handleChangeInstrument(trackId, expression);
+  }
+
+  /** Show the curve of a value of an effect inside track `trackId`'s sound
+   *  on the track's lane. */
+  function handleAutomateSoundParam(trackId: number, effectIdx: number, paramIdx: number) {
+    history.setView((cur) => ({
+      ...cur,
+      tracks: cur.tracks.map((t) => (t.id === trackId ? { ...t, automation_view: `sfx:${effectIdx}:${paramIdx}` } : t)),
+    }));
   }
 
   /** Show an effect value's curve on its track's lane. Opening adds no
@@ -6185,18 +6248,22 @@ export default function App() {
       : undefined;
   }
 
-  function auditionPresetForSoundTarget(expression: string) {
+  /** Hear `expression` in place of the sound the Track panel edits. A
+   *  failure names the sound heard, not the track it borrows to play. */
+  function auditionPresetForSoundTarget(expression: string, name?: string) {
     const target = soundTarget(), current = session();
     if (target?.kind !== "shared" || !current) {
-      void playBrowserAudition(prepareStandalonePresetAudition(expression), 1);
+      void playBrowserAudition(prepareStandalonePresetAudition(expression, name), 1);
       return;
     }
     const audition = prepareSharedPresetAudition(current, target.instrumentId, expression, target.phraseId ?? selectedPhraseId());
-    if (audition) void playBrowserAudition(audition, audition.trackId);
+    if (!audition) return;
+    const named = name ? { ...audition, session: { ...audition.session, tracks: audition.session.tracks.map((t) => (t.id === audition.trackId ? { ...t, name } : t)) } } : audition;
+    void playBrowserAudition(named, audition.trackId);
   }
 
   function addSharedInstrument(expression: string, name?: string) {
-    mutateWorkspace((current) => createOrReuseInstrument(current, instrumentInput(expression, name)).session);
+    mutateWorkspace((current) => addSoundToWorkspace(current, expression, name));
   }
 
   function dropCanvasInstrument(expression: string, position: { x: number; y: number }, name?: string) {
@@ -6215,17 +6282,23 @@ export default function App() {
 
   /** Undo or redo one edit. The views stay as they are, and a notice says
    *  what changed, such as "Undid: Saw Bass volume". */
-  function stepHistory(direction: "undo" | "redo") {
+  function stepHistory(direction: "undo" | "redo", skipped = 0) {
     if (recording() || countingIn()) {
       showToast(`Stop or cancel recording before you ${direction}.`, "warn", 4000);
+      return;
+    }
+    if (direction === "undo" ? !history.canUndo() : !history.canRedo()) {
+      showToast(direction === "undo" ? "Nothing to undo" : "Nothing to redo", "info", 2000);
       return;
     }
     const before = workspace.project();
     void songNavigation.historyStep(direction === "undo" ? history.undo : history.redo).then((done) => {
       const after = workspace.project();
-      if (!done || !before || !after || before === after) return;
+      if (!done || !before || !after) return;
       // Name the edit as the person made it: from the older state to the newer.
-      const edit = direction === "undo" ? describeEdit(after, before) : describeEdit(before, after);
+      const edit = before === after ? null : direction === "undo" ? describeEdit(after, before) : describeEdit(before, after);
+      // A step that changed nothing a person can see is passed over.
+      if (edit == null) { if (skipped < 20) stepHistory(direction, skipped + 1); return; }
       showToast(`${direction === "undo" ? "Undid" : "Redid"}: ${edit}`, "info", 2500);
     });
   }
@@ -6788,17 +6861,7 @@ export default function App() {
    *  notes. Fans out to the whole clip selection. */
   function handleMakeClipUnique(clipId: number) {
     const ids = new Set([clipId]);
-    mutateWorkspace((current) => {
-      let next = current;
-      for (const id of ids) {
-        const clip = next.tracks.flatMap((track) => track.clips).find((item) => item.id === id);
-        if (clip?.pattern_id == null) continue;
-        const result = createPhraseVariation(next, clip.pattern_id);
-        next = { ...result.session, tracks: result.session.tracks.map((track) => ({ ...track,
-          clips: track.clips.map((item) => item.id === id ? { ...item, pattern_id: result.phraseId } : item) })) };
-      }
-      return next;
-    });
+    mutateWorkspace((current) => [...ids].reduce(makeClipVariation, current));
   }
 
   /** Every occurrence of one shared phrase, including free canvas regions. */
@@ -6882,6 +6945,18 @@ export default function App() {
   function handleRenameBus(busId: number, name: string) {
     history.beginTransaction();
     setSession((cur) => (cur ? renameBus(cur, busId, name) : cur));
+  }
+
+  /** Remove a bus as one undo step. A notice says which tracks went back to
+   *  the master and which sends went, and offers Undo. */
+  function handleRemoveBus(busId: number) {
+    const cur = session();
+    const result = cur && removeBus(cur, busId);
+    if (!result) return;
+    history.beginTransaction();
+    setSession(result.session);
+    history.beginTransaction();
+    showToast(result.notice, "info", 8000, { label: "Undo", run: () => stepHistory("undo") });
   }
 
   // --- Tier 3.2 / 3.3: sends + ducks -------------------------------------
@@ -7839,7 +7914,7 @@ export default function App() {
     const s = session();
     if (!s) return;
     const songId = workspace.activeSongId();
-    const n = await enterNumber({ title: `Insert empty bars at bar ${bar + 1}`, label: "Number of bars", value: 4, min: 1, step: 1,
+    const n = await enterNumber({ title: `Insert empty bars at bar ${bar + 1}`, label: "Number of bars", value: 4, min: 1, step: 1, submitLabel: "Insert",
       validate: (value) => Number.isInteger(value) ? null : "Enter a whole number of bars." });
     if (n == null || workspace.activeSongId() !== songId || session() !== s) return;
     history.beginTransaction();
@@ -8367,8 +8442,8 @@ export default function App() {
                   handleSelectTrack(trackId, false, false);
                 }}
                 onAuditionPreset={auditionPreset}
-                onAuditionStandalonePreset={(expression) => {
-                  void playBrowserAudition(prepareStandalonePresetAudition(expression), 1);
+                onAuditionStandalonePreset={(expression, name) => {
+                  void playBrowserAudition(prepareStandalonePresetAudition(expression, name), 1);
                 }}
                 onCreatePhraseFromPreset={(expression, name) => {
                   dropCanvasInstrument(expression, canvasCreationPosition?.() ?? { x: 52, y: 48 }, name);
@@ -9165,6 +9240,7 @@ export default function App() {
                   onOpenBusEffects={(busId) => showPanel({ kind: "bus", busId }, "effects")}
                   onChangeBusLevel={handleChangeBusLevel}
                   onRenameBus={handleRenameBus}
+                  onRemoveBus={handleRemoveBus}
                   onAddDuck={handleAddTrackDuck}
                   onChangeDuck={handleChangeDuck}
                   onRemoveDuck={handleRemoveDuck}
@@ -9193,6 +9269,8 @@ export default function App() {
                   onChangeMasterVolume={handleChangeMasterVolume}
                   onToggleMasterMute={() => setSession((cur) => (cur ? { ...cur, master_muted: !cur.master_muted } : cur))}
                   onOpenSound={(trackId) => openTrackPanel(trackId, "sound")}
+                  onRemoveBus={handleRemoveBus}
+                  onOpenBusEffects={(busId) => { setShowPatch(false); showPanel({ kind: "bus", busId }, "effects"); }}
                   onAuditionSound={isTauri() ? auditionPreset : undefined}
                   onClose={() => setShowPatch(false)}
                 />
@@ -9219,7 +9297,7 @@ export default function App() {
                   trackColor="var(--color-accent)"
                   auditionSource="Reference · C4"
                   onAudition={isTauri()
-                    ? (expression) => { void playBrowserAudition(prepareStandalonePresetAudition(expression), 1); }
+                    ? (expression, name) => { void playBrowserAudition(prepareStandalonePresetAudition(expression, name), 1); }
                     : undefined}
                   onAdd={(expression, name) => { playback.stopAuditions(); addTrackWithSound(expression, name); setAddingTrackSound(false); }}
                   onClose={() => { playback.stopAuditions(); setAddingTrackSound(false); }} />
@@ -9232,7 +9310,7 @@ export default function App() {
                   trackColor="var(--color-accent)"
                   auditionSource="Reference · C4"
                   onAudition={isTauri()
-                    ? (expression) => { void playBrowserAudition(prepareStandalonePresetAudition(expression), 1); }
+                    ? (expression, name) => { void playBrowserAudition(prepareStandalonePresetAudition(expression, name), 1); }
                     : undefined}
                   onAdd={(expression, name) => { playback.stopAuditions(); addSharedInstrument(expression, name); }}
                   onClose={() => { playback.stopAuditions(); setAddingSharedSound(false); }} />
@@ -9251,6 +9329,12 @@ export default function App() {
                     trackColor={resolveTrackColor(info().idx)}
                     onChangeMacros={(macros) => handleChangeMacros(info().track.id, macros)}
                     onTurnMacro={(mi, pos) => handleTurnMacro(info().track.id, mi, pos)}
+                    onAutomateMacro={(mi) => {
+                      const trackId = info().track.id;
+                      setMacroPanelTrackId(null);
+                      setShowArrangement(true);
+                      history.setView((cur) => ({ ...cur, tracks: cur.tracks.map((t) => (t.id === trackId ? { ...t, automation_view: macroCurveKey(mi) } : t)) }));
+                    }}
                     armed={armedTrackId() === info().track.id}
                     learningIndex={macroLearnIndex()}
                     onLearnCc={(mi) => setMacroLearnIndex((cur) => (cur === mi ? null : mi))}
@@ -9315,6 +9399,10 @@ export default function App() {
                         const current = subject();
                         if (current.kind === "track") handleAutomateParam(current.trackId, effect, param);
                         else if (current.kind === "master") handleAutomateMasterParam(effect, param);
+                      }}
+                      onAutomateSound={(effect, param) => {
+                        const current = subject();
+                        if (current.kind === "track") handleAutomateSoundParam(current.trackId, effect, param);
                       }}
                       onShareChain={subject().kind === "track" ? (otherId) => handleLinkTracksToChain((subject() as { trackId: number }).trackId, [otherId]) : undefined}
                       savedChains={userEffectChains()}
@@ -9454,6 +9542,7 @@ export default function App() {
           session={session()!}
           onChangeBuses={handleChangeBuses}
           onRenameBus={handleRenameBus}
+          onRemoveBus={handleRemoveBus}
           onChangeMasterMix={handleChangeMasterMix}
           onEditBusFx={(busId) => showPanel({ kind: "bus", busId }, "effects")}
           onChangeTrackSends={handleChangeTrackSends}
@@ -9591,7 +9680,7 @@ export default function App() {
       </Show>
       <ContextMenuHost />
       <ChoiceDialogHost />
-      <ToastHost />
+      <ToastHost placement={showMixer() || showPatch() ? "top" : "bottom"} />
     </main>
     </SendBusActions.Provider>
   );

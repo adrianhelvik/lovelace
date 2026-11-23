@@ -400,5 +400,18 @@
       "name": "Open hat",
       "preset": "Open Hat", "levelDb": 4.5
     }
+  ],
+  "gmKit": [
+    { "pitch": 36, "name": "Kick", "sound": "kick(0.72)" },
+    { "pitch": 38, "name": "Snare", "sound": "snare(0.58)" },
+    { "pitch": 39, "name": "Clap", "sound": "clap()" },
+    { "pitch": 42, "name": "Closed hat", "sound": "hat(0.035)" },
+    { "pitch": 44, "name": "Pedal hat", "sound": "hat(0.055)" },
+    { "pitch": 45, "name": "Low tom", "sound": "tom(170hz, 80hz)" },
+    { "pitch": 46, "name": "Open hat", "sound": "hat(0.3)" },
+    { "pitch": 47, "name": "Mid tom", "sound": "tom(220hz, 105hz)" },
+    { "pitch": 49, "name": "Crash", "sound": "crash()" },
+    { "pitch": 50, "name": "High tom", "sound": "tom(300hz, 145hz)" },
+    { "pitch": 51, "name": "Ride", "sound": "ride()" }
   ]
 }

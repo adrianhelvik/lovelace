@@ -1,7 +1,7 @@
 import { For, Show, createMemo, createSignal, onCleanup, type JSX } from "solid-js";
 import { closeOnEscape } from "../escapeDismiss";
 import { parseBarPosition } from "../barPosition";
-import { menuItem, menuSeparator, openContextMenu } from "../contextMenu";
+import { menuItem, menuSeparator, openContextMenu, openContextMenuAt } from "../contextMenu";
 import { formatBBT } from "../transport";
 import type { Marker, PlayState } from "../types";
 import type { InputDevice } from "../project";
@@ -179,7 +179,6 @@ export default function TransportBar(props: Props): JSX.Element {
   const items = () => transportItems(windowWidth());
   const [bpmEditing, setBpmEditing] = createSignal(false);
   const [bpmDraft, setBpmDraft] = createSignal("");
-  const [tsOpen, setTsOpen] = createSignal(false);
   const [markersOpen, setMarkersOpen] = createSignal(false);
 
   // --- click-to-edit position (jump to bar / bar.beat) -------------------
@@ -684,38 +683,20 @@ export default function TransportBar(props: Props): JSX.Element {
               <span class="text-[10px] text-(--color-text-muted)">BPM</span>
             </button>
           </Show>
-          <div class="relative">
-            <button
-              class="rounded px-1.5 py-1 font-mono text-[11px] text-(--color-text-dim) tabular hover:bg-(--color-panel)/70 hover:text-(--color-text)"
-              onClick={() => setTsOpen((o) => !o)}
-              title="time signature"
-            >
-              {props.timeSignature[0]}/{props.timeSignature[1]}
-            </button>
-            <Show when={tsOpen()}>
-              <div
-                class="absolute top-full left-0 mt-1 z-50 bg-(--color-surface) border border-(--color-border-strong) rounded shadow-lg py-1 min-w-[5rem]"
-                onMouseLeave={() => setTsOpen(false)}
-              >
-                {TIME_SIGS.map(([n, d]) => (
-                  <button
-                    class="w-full px-3 py-1 text-left text-xs font-mono hover:bg-(--color-panel-hi)"
-                    classList={{
-                      "text-(--color-accent) font-semibold":
-                        n === props.timeSignature[0] &&
-                        d === props.timeSignature[1],
-                    }}
-                    onClick={() => {
-                      props.onChangeTimeSignature([n, d]);
-                      setTsOpen(false);
-                    }}
-                  >
-                    {n}/{d}
-                  </button>
-                ))}
-              </div>
-            </Show>
-          </div>
+          <button
+            class="rounded px-1.5 py-1 font-mono text-[11px] text-(--color-text-dim) tabular hover:bg-(--color-panel)/70 hover:text-(--color-text)"
+            onClick={(event) => {
+              const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
+              openContextMenuAt(rect.left, rect.bottom + 4, TIME_SIGS.map(([n, d]) => {
+                const current = n === props.timeSignature[0] && d === props.timeSignature[1];
+                return menuItem(`${n}/${d}`, () => props.onChangeTimeSignature([n, d]), current ? { hint: "✓" } : undefined);
+              }));
+            }}
+            aria-haspopup="menu"
+            title="time signature"
+          >
+            {props.timeSignature[0]}/{props.timeSignature[1]}
+          </button>
         </div>
       </div>
 

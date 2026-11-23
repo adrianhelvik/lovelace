@@ -211,3 +211,24 @@ it.each([["as a dialog", undefined], ["inside a panel", "browser"]] as const)("p
   await Promise.resolve();
   expect(document.activeElement).toBe(screen.getByRole("searchbox", { name: "Search presets" }));
 });
+
+it("hears each result the arrow keys reach, and adds the one Enter picks", async () => {
+  const onAdd = vi.fn();
+  const onAudition = vi.fn();
+  render(() => <InstrumentLibrary currentExpression="sine(@pitch)" trackName="Add a sound" trackColor="#fff" onAdd={onAdd} onAudition={onAudition} onClose={vi.fn()} />);
+  const search = screen.getByRole("searchbox") as HTMLInputElement;
+  await Promise.resolve();
+  await fireEvent.keyDown(search, { key: "ArrowDown" });
+  const first = document.activeElement as HTMLElement;
+  expect(first.matches("[data-preset-choice]")).toBe(true);
+  expect(onAudition).toHaveBeenCalledTimes(1);
+  await fireEvent.keyDown(first, { key: "ArrowDown" });
+  const second = document.activeElement as HTMLElement;
+  expect(second).not.toBe(first);
+  expect(onAudition).toHaveBeenCalledTimes(2);
+  expect(onAdd).not.toHaveBeenCalled();
+  await fireEvent.keyDown(second, { key: "Enter" });
+  expect(onAdd).toHaveBeenCalledTimes(1);
+  expect(onAdd.mock.calls[0]![1]).toBe(second.getAttribute("aria-label"));
+  expect(onAudition).toHaveBeenCalledTimes(2);
+});

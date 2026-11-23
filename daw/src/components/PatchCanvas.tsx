@@ -1,4 +1,4 @@
-import { For, Match, Show, Switch, createMemo, createSignal, onCleanup, onMount, type JSX } from "solid-js";
+import { For, Match, Show, Switch, createEffect, createMemo, createSignal, on, onCleanup, onMount, type JSX } from "solid-js";
 import { Portal } from "solid-js/web";
 import { fitCanvasView } from "../canvasView";
 import { menuItem, menuSeparator, openContextMenuAt } from "../contextMenu";
@@ -100,6 +100,10 @@ export interface PatchCanvasProps {
   onOpenSound: (trackId: number) => void;
   /** Play a sound the sound picker offers, on the track it would replace. */
   onAuditionSound?: (trackId: number, expression: string) => void;
+  /** Remove a bus as one undo step, with a notice. */
+  onRemoveBus?: (busId: number) => void;
+  /** Open a bus's effects in the Track panel. */
+  onOpenBusEffects?: (busId: number) => void;
   onClose: () => void;
 }
 
@@ -132,6 +136,10 @@ type Anchor = AnchorRect;
 
 /** The song's signal path as boxes and cables. It reads the session and edits
  *  it through `onEdit`, and keeps no song state of its own. */
+/** Below this zoom the boxes show their names only, so the text stays
+ *  readable. Zooming in shows each effect's values again. */
+const COMPACT_BELOW = 0.95;
+
 export default function PatchCanvas(props: PatchCanvasProps): JSX.Element {
   let viewport!: HTMLDivElement;
   let root!: HTMLDivElement;
@@ -192,6 +200,11 @@ export default function PatchCanvas(props: PatchCanvasProps): JSX.Element {
     const wx = (ax - from.x) / from.zoom, wy = (ay - from.y) / from.zoom;
     setView({ zoom: next, x: ax - wx * next, y: ay - wy * next });
   };
+  // A new row or box, such as a new bus, can fall outside the view. The view
+  // fits again when the graph changes shape. A change of a value keeps the
+  // person's own pan and zoom.
+  const shape = createMemo(() => graph().rows.map((row) => `${row.id}:${row.boxIds.length}`).join("|"));
+  createEffect(on(shape, () => { if (viewport && viewport.clientWidth > 0) fit(); }, { defer: true }));
   onMount(() => {
     let fitted = false;
     const tryFit = () => {
@@ -519,6 +532,17 @@ export default function PatchCanvas(props: PatchCanvasProps): JSX.Element {
   /** The track whose sound box a browser drag is over. */
   const soundDropTarget = () => { const d = drag(); return d?.kind === "sound" && d.target?.kind === "track" ? d.target.trackId : null; };
 
+  /** The bus box's menu: rename, open its effects, or remove it. */
+  function busMenu(x: number, y: number, busId: number, rename: () => void) {
+    setSelected(busBoxId(busId));
+    openContextMenuAt(x, y, [
+      menuItem("Rename…", rename),
+      menuItem("Open effects", () => props.onOpenBusEffects?.(busId), props.onOpenBusEffects ? undefined : { disabled: true }),
+      menuSeparator,
+      menuItem("Remove bus", () => props.onRemoveBus?.(busId), { danger: true, disabled: !props.onRemoveBus, hint: "Delete" }),
+    ]);
+  }
+
   // ── Popovers ──────────────────────────────────────────────────────────
   function openEffect(event: MouseEvent, box: Extract<PatchBox, { kind: "effect" }>) {
     if (suppressClick) { suppressClick = false; return; }
@@ -534,6 +558,13 @@ export default function PatchCanvas(props: PatchCanvasProps): JSX.Element {
     if (event.key !== "Delete" && event.key !== "Backspace") return;
     const id = selected();
     const box = id ? graph().boxes.get(id) : undefined;
+    if (box?.kind === "bus" && props.onRemoveBus) {
+      event.preventDefault();
+      event.stopPropagation();
+      setSelected(null);
+      props.onRemoveBus(box.busId);
+      return;
+    }
     if (box?.kind !== "effect") return;
     event.preventDefault();
     event.stopPropagation();
@@ -580,7 +611,7 @@ export default function PatchCanvas(props: PatchCanvasProps): JSX.Element {
         <span class="ml-auto" />
         <button class="chip-button hover:chip-button-hover shrink-0 whitespace-nowrap text-[11px]" onClick={() => props.onEdit(addBus)} title="Add an empty bus">+ Bus</button>
         <button class="icon-button !h-7 !w-7" aria-label="Zoom out" title="Zoom out" onClick={() => zoomAt(viewport.getBoundingClientRect().left + viewport.clientWidth / 2, viewport.getBoundingClientRect().top + viewport.clientHeight / 2, view().zoom / 1.25)}><UiIcon name="zoomOut" size={15} /></button>
-        <span class="w-10 text-center font-mono text-[10px] tabular text-(--color-text-muted)" aria-label="Zoom">{Math.round(view().zoom * 100)}%</span>
+        <span class="w-10 text-center font-mono text-[11px] tabular text-(--color-text-muted)" aria-label="Zoom">{Math.round(view().zoom * 100)}%</span>
         <button class="icon-button !h-7 !w-7" aria-label="Zoom in" title="Zoom in" onClick={() => zoomAt(viewport.getBoundingClientRect().left + viewport.clientWidth / 2, viewport.getBoundingClientRect().top + viewport.clientHeight / 2, view().zoom * 1.25)}><UiIcon name="zoomIn" size={15} /></button>
         <button class="icon-button !h-7 !w-7" aria-label="Fit to the window" title="Fit to the window" onClick={fit}><UiIcon name="fit" size={15} /></button>
         <button class="chip-button hover:chip-button-hover" onClick={props.onClose} title="Close (Esc)">Close</button>
@@ -600,7 +631,7 @@ export default function PatchCanvas(props: PatchCanvasProps): JSX.Element {
         onDragLeave={(event) => { if (!event.relatedTarget || !viewport.contains(event.relatedTarget as Node)) setDrag((d) => (d?.kind === "browser" || d?.kind === "sound" ? null : d)); }}
         onDrop={browserDrop}
       >
-        <div class="absolute left-0 top-0 origin-top-left" style={{ transform: transform() }} data-patch-background>
+        <div class="absolute left-0 top-0 origin-top-left" style={{ transform: transform(), "--patch-zoom": String(view().zoom) }} data-patch-background data-patch-world data-compact={view().zoom < COMPACT_BELOW ? "" : undefined}>
           {/* The outlines that hold a sound with its own effects, and the master. */}
           <For each={[...layout().soundOutlines.entries()]}>
             {([rowId, r]) => {
@@ -642,8 +673,8 @@ export default function PatchCanvas(props: PatchCanvasProps): JSX.Element {
           {/* Row labels for folder members. */}
           <For each={graph().rows.filter((r) => r.groupName)}>
             {(row) => (
-              <span class="absolute text-[10px] text-(--color-text-muted) pointer-events-none" title={`In the folder ${row.groupName}. The folder's mute, solo and volume apply too.`}
-                style={{ left: `${layout().soundOutlines.get(row.id)!.x + 4}px`, top: `${layout().rows.get(row.id)!.y - 3}px` }}>
+              <span class="absolute -translate-y-full whitespace-nowrap text-[10px] leading-none text-(--color-text-muted) pointer-events-none" title={`In the folder ${row.groupName}. The folder's mute, solo and volume apply too.`}
+                style={{ left: `${layout().soundOutlines.get(row.id)!.x + 4}px`, top: `${layout().soundOutlines.get(row.id)!.y - 2}px` }}>
                 <UiIcon name="folder" size={9} class="inline align-[-1px]" /> {row.groupName}
               </span>
             )}
@@ -738,7 +769,7 @@ export default function PatchCanvas(props: PatchCanvasProps): JSX.Element {
                               </span>
                               <Show when={sound().sounds.length === 1 && soundStages(sound().sounds[0]!.expression)}>
                                 {(stages) => (
-                                  <span class="w-full truncate text-[10px] text-(--color-text-dim)" title={stages()}>{stages()}</span>
+                                  <span class="patch-detail w-full truncate text-[10px] text-(--color-text-dim)" title={stages()}>{stages()}</span>
                                 )}
                               </Show>
                               <Show when={sound().sounds.length > 1}>
@@ -781,7 +812,7 @@ export default function PatchCanvas(props: PatchCanvasProps): JSX.Element {
                                   onClick={(event) => openEffect(event, fx())}
                                 >
                                   <span class="w-full truncate text-[11px] font-medium text-(--color-text)" classList={{ "line-through": bypassed() }}>{effectShortLabel(fx().effect.kind)}</span>
-                                  <For each={effectSummaryParts(fx().effect)}>{(part) => <span class="w-full truncate font-mono text-[10px] leading-tight text-(--color-text-dim)">{part}</span>}</For>
+                                  <For each={effectSummaryParts(fx().effect)}>{(part) => <span class="patch-detail w-full truncate font-mono text-[10px] leading-tight text-(--color-text-dim)">{part}</span>}</For>
                                 </button>
                                 <Show when={!ofSound()}>
                                 <button
@@ -812,14 +843,20 @@ export default function PatchCanvas(props: PatchCanvasProps): JSX.Element {
                           />}
                         </Match>
                         <Match when={box().kind === "bus" && (box() as Extract<PatchBox, { kind: "bus" }>)}>
-                          {(bus) => (
-                            <div role="group" aria-label={`Bus ${bus().name}`}
-                              class="flex h-full w-full gap-2 rounded-lg border bg-(--color-bus-tint) py-1.5 pl-2.5 pr-3 transition-shadow"
-                              classList={{ "ring-2 ring-(--color-bus)": state() === "valid" && (drag() as { target?: unknown })?.target === id }}
+                          {(bus) => {
+                            const [renameRequest, setRenameRequest] = createSignal(0);
+                            return (
+                            <div role="group" aria-label={`Bus ${bus().name}`} tabIndex={0}
+                              class="flex h-full w-full gap-2 rounded-lg border bg-(--color-bus-tint) py-1.5 pl-2.5 pr-3 transition-shadow outline-none"
+                              classList={{ "ring-2 ring-(--color-bus)": (state() === "valid" && (drag() as { target?: unknown })?.target === id) || selected() === id }}
+                              title="Click to select. Delete removes the bus. Right-click for more."
+                              onClick={(event) => { if (!(event.target as HTMLElement).closest("input")) { setSelected(id); (event.currentTarget as HTMLElement).focus(); } }}
+                              onFocus={() => setSelected(id)}
+                              onContextMenu={(event) => { event.preventDefault(); busMenu(event.clientX, event.clientY, bus().busId, () => setRenameRequest((n) => n + 1)); }}
                               style={{ "border-color": "var(--color-bus)", "box-shadow": state() === "valid" ? "0 0 0 1px var(--color-bus), 0 0 12px color-mix(in srgb, var(--color-bus) 50%, transparent)" : undefined }}>
                               <div class="flex min-w-0 flex-1 flex-col justify-center gap-1">
-                              <div class="flex items-center gap-1 text-[10px] uppercase tracking-wider text-(--color-bus)">bus</div>
-                              <InlineEdit value={bus().name} class="text-xs font-semibold" fullWidth
+                              <div class="patch-detail flex items-center gap-1 text-[10px] uppercase tracking-wider text-(--color-bus)">bus</div>
+                              <InlineEdit value={bus().name} class="text-xs font-semibold" fullWidth editRequest={renameRequest()}
                                 onCommit={(name) => { const busId = bus().busId; props.onEdit((s) => renameBus(s, busId, name)); }} />
                               <label class="flex items-center gap-1 font-mono text-[10px] text-(--color-text-dim)" title="The bus level in the master mix">
                                 <DecimalInput step="0.5"
@@ -838,7 +875,8 @@ export default function PatchCanvas(props: PatchCanvasProps): JSX.Element {
                               </div>
                               <MeterBarV level={props.busLevel?.(bus().busId) ?? 0} label={`${bus().name} playback level`} />
                             </div>
-                          )}
+                            );
+                          }}
                         </Match>
                         <Match when={box().kind === "mix"}>
                           <div class="flex h-full w-full items-center justify-center rounded-full border text-[10px] uppercase tracking-wider text-(--color-accent-bright)"

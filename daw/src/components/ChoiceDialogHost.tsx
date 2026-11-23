@@ -23,8 +23,13 @@ export default function ChoiceDialogHost(): JSX.Element {
     }
     return (value as TextEntryRequest).validate?.(draft()) ?? null;
   });
+  /** True once the person typed or tried to submit. An error waits until
+   *  then, so an empty field does not open red. */
+  const [touched, setTouched] = createSignal(false);
+  const shownError = () => (touched() ? error() : null);
   const submitEntry = () => {
     const value = entry();
+    setTouched(true);
     if (!value || error()) return;
     closeChoiceDialog(value.kind === "number" ? Number(draft()) : draft());
   };
@@ -35,6 +40,7 @@ export default function ChoiceDialogHost(): JSX.Element {
     if (!active) return;
     const current = active.request;
     setDraft(current.kind === "number" ? String(current.value ?? "") : current.kind === "text" ? current.value ?? "" : "");
+    setTouched(false);
     const previous = document.activeElement as HTMLElement | null;
     const id = window.setTimeout(() => {
       // A confirmation guards a destructive action, so Cancel takes focus and
@@ -67,24 +73,24 @@ export default function ChoiceDialogHost(): JSX.Element {
     <Show when={value.kind === "text" && value.multiline} fallback={<input id="choice-dialog-entry" class={inputClass}
       type={value.kind === "number" ? "number" : "text"} value={draft()} placeholder={value.placeholder}
       min={value.kind === "number" ? value.min : undefined} max={value.kind === "number" ? value.max : undefined}
-      step={value.kind === "number" ? value.step ?? "any" : undefined} aria-invalid={!!error()} aria-describedby={error() ? "choice-dialog-error" : undefined}
+      step={value.kind === "number" ? value.step ?? "any" : undefined} aria-invalid={!!shownError()} aria-describedby={shownError() ? "choice-dialog-error" : undefined}
       readOnly={value.kind === "text" && value.readOnly}
-      onInput={(event) => setDraft(event.currentTarget.value)}
+      onInput={(event) => { setDraft(event.currentTarget.value); setTouched(true); }}
       onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); submitEntry(); } }} />}>
       <textarea id="choice-dialog-entry" class={`${inputClass} min-h-24 resize-y`} value={draft()} placeholder={value.placeholder}
-        aria-invalid={!!error()} aria-describedby={error() ? "choice-dialog-error" : undefined}
-        readOnly={value.kind === "text" && value.readOnly} onInput={(event) => setDraft(event.currentTarget.value)}
+        aria-invalid={!!shownError()} aria-describedby={shownError() ? "choice-dialog-error" : undefined}
+        readOnly={value.kind === "text" && value.readOnly} onInput={(event) => { setDraft(event.currentTarget.value); setTouched(true); }}
         onKeyDown={(event) => { if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) { event.preventDefault(); submitEntry(); } }} />
     </Show>
-    <Show when={error()}><p id="choice-dialog-error" role="alert" class="mt-1.5 text-[11px] text-(--color-danger)">{error()}</p></Show>
+    <Show when={shownError()}><p id="choice-dialog-error" role="alert" class="mt-1.5 text-[11px] text-(--color-danger)">{shownError()}</p></Show>
     <div class="mt-4 flex justify-end gap-2 border-t border-(--color-border) pt-3">
       <button type="button" class="rounded-md px-3 py-1.5 text-xs text-(--color-text-muted) hover:bg-(--color-hover)" onClick={() => closeChoiceDialog()}>{value.cancelLabel ?? "Cancel"}</button>
-      <button type="submit" data-primary disabled={!!error()} class="rounded-md bg-(--color-accent)/20 px-3 py-1.5 text-xs font-medium text-(--color-accent-bright) disabled:opacity-40">{value.submitLabel ?? "Save"}</button>
+      <button type="submit" data-primary disabled={!!shownError()} class="rounded-md bg-(--color-accent)/20 px-3 py-1.5 text-xs font-medium text-(--color-accent-bright) disabled:opacity-40">{value.submitLabel ?? "OK"}</button>
     </div>
   </form>;
 
   return <Show when={choiceDialog()}>{(open) => <Portal>
-    <div class="fixed inset-0 z-[120] grid place-items-center bg-(--color-scrim) p-4 backdrop-blur-[2px]"
+    <div class="fixed inset-0 z-[120] flex items-start justify-center bg-(--color-scrim) px-4 pb-4 pt-[min(16vh,130px)] backdrop-blur-[2px]"
       onPointerDown={(event) => { if (event.target === event.currentTarget) closeChoiceDialog(); }} onKeyDown={(event) => event.stopPropagation()}>
       <div ref={panel} role="dialog" aria-modal="true" aria-labelledby="choice-dialog-title" class="w-full max-w-md rounded-xl border border-(--color-border-strong) bg-(--color-surface) p-4 shadow-2xl shadow-black/50">
         <h2 id="choice-dialog-title" class="text-sm font-semibold text-(--color-text)">{open().request.title}</h2>

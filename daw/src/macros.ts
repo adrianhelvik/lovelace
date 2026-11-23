@@ -13,7 +13,8 @@
 // numbers. The language is unchanged. The mappings + knob positions persist in
 // the session JSON (see `Track.macros`) so the abstraction survives save/load.
 
-import type { EffectSpec, Macro, MacroMapping, SynthMacroParam, Track } from "./types";
+import type { AutoPoint, EffectSpec, Macro, MacroMapping, SynthMacroParam, Track } from "./types";
+import { readSoundExpressionEffects, writeSoundExpressionEffects } from "./soundExpressionEffects";
 import { effectDef } from "./effects";
 import {
   extractEnvelope,
@@ -151,8 +152,8 @@ export function mappingParamRange(
   mapping: MacroMapping,
   track: Track,
 ): { min: number; max: number } | null {
-  if (mapping.kind === "effect") {
-    const fx = (track.effects ?? [])[mapping.effect ?? -1];
+  if (mapping.kind === "effect" || mapping.kind === "sound") {
+    const fx = (mapping.kind === "sound" ? readSoundExpressionEffects(track.instrument).effects : track.effects ?? [])[mapping.effect ?? -1];
     if (!fx) return null;
     const def = effectDef(fx.kind);
     const pdef = def?.params[mapping.param ?? -1];
@@ -203,6 +204,14 @@ export function resolveMacro(
       if (!fx || pi < 0 || pi >= fx.params.length) continue;
       const pdef = effectDef(fx.kind)?.params[pi];
       fx.params[pi] = pdef ? clamp(raw, pdef.min, pdef.max) : raw;
+    } else if (mapping.kind === "sound") {
+      const inSound = readSoundExpressionEffects(instrument).effects;
+      const target = inSound[mapping.effect ?? -1];
+      const pi = mapping.param ?? -1;
+      if (!target || pi < 0 || pi >= target.params.length) continue;
+      const pdef = effectDef(target.kind)?.params[pi];
+      const params = target.params.map((v, i) => (i === pi ? (pdef ? clamp(raw, pdef.min, pdef.max) : raw) : v));
+      instrument = writeSoundExpressionEffects(instrument, inSound.map((e, i) => (i === mapping.effect ? { ...e, params } : e)));
     } else if (mapping.kind === "synth" && mapping.synthParam) {
       const def = synthParamDef(mapping.synthParam);
       if (!def) continue;
@@ -333,14 +342,56 @@ export function unbindMacroCc(macros: Macro[], macroIndex: number): Macro[] {
 
 /** Human label for a mapping's target (for the mapping list). */
 export function describeMapping(mapping: MacroMapping, track: Track): string {
-  if (mapping.kind === "effect") {
-    const fx = (track.effects ?? [])[mapping.effect ?? -1];
+  if (mapping.kind === "effect" || mapping.kind === "sound") {
+    const fx = (mapping.kind === "sound" ? readSoundExpressionEffects(track.instrument).effects : track.effects ?? [])[mapping.effect ?? -1];
     if (!fx) return "(removed effect)";
     const def = effectDef(fx.kind);
     const pname = def?.params[mapping.param ?? -1]?.name ?? `arg ${(mapping.param ?? 0) + 1}`;
-    return `${def?.label ?? fx.kind} · ${pname}`;
+    return `${mapping.kind === "sound" ? "Sound · " : ""}${def?.label ?? fx.kind} · ${pname}`;
   }
   return synthParamDef(mapping.synthParam!)?.label ?? String(mapping.synthParam);
 }
 
 export const MAX_MACROS = 4;
+
+/** The automation key of macro `index`'s curve on its track. */
+export const macroCurveKey = (index: number) => `macro:${index}`;
+
+/** `track` with macro `macroIndex` following `points`, positions from 0 to 1.
+ *  The macro's curve is kept on the track, and each effect target and each
+ *  target inside the sound gets the matching curve of its own values. A synth
+ *  target has no curve, so it keeps the knob's value. No points takes the
+ *  curves off again. */
+export function withMacroCurve(track: Track, macroIndex: number, points: AutoPoint[]): Track {
+  const macro = track.macros?.[macroIndex];
+  if (!macro) return track;
+  const key = macroCurveKey(macroIndex);
+  const automation: Record<string, AutoPoint[]> = { ...(track.automation ?? {}) };
+  if (points.length === 0) delete automation[key];
+  else automation[key] = points;
+  const curveFor = (mapping: MacroMapping) => points.map((point) => ({ ...point, value: macroValue(point.value, mapping.min, mapping.max) }));
+  const withCurve = (effect: EffectSpec, param: number, mapping: MacroMapping): EffectSpec => {
+    const curves: Record<number, AutoPoint[]> = { ...(effect.param_automation ?? {}) };
+    if (points.length === 0) delete curves[param];
+    else curves[param] = curveFor(mapping);
+    return { ...effect, param_automation: Object.keys(curves).length > 0 ? curves : undefined };
+  };
+  let effects = track.effects;
+  let inSound = readSoundExpressionEffects(track.instrument).effects;
+  let soundChanged = false;
+  for (const mapping of macro.mappings) {
+    const param = mapping.param ?? -1;
+    if (mapping.kind === "effect" && effects?.[mapping.effect ?? -1]) {
+      effects = effects.map((effect, i) => (i === mapping.effect ? withCurve(effect, param, mapping) : effect));
+    } else if (mapping.kind === "sound" && inSound[mapping.effect ?? -1]) {
+      inSound = inSound.map((effect, i) => (i === mapping.effect ? withCurve(effect, param, mapping) : effect));
+      soundChanged = true;
+    }
+  }
+  return {
+    ...track,
+    automation: Object.keys(automation).length > 0 ? automation : undefined,
+    effects,
+    instrument: soundChanged ? writeSoundExpressionEffects(track.instrument, inSound) : track.instrument,
+  };
+}

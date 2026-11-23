@@ -1,3 +1,4 @@
+import presetLibrary from "./presets.json";
 // A kit: a sound that holds pads. Each pad sits on a pitch and plays a sound
 // of its own. The song text writes it as
 //
@@ -254,4 +255,27 @@ export function padLabel(pad: Pad): string {
  *  kit. A sound preview plays middle C, so this plays the pad's hit. */
 export function padAudition(pad: Pad): string {
   return printKit({ pads: [{ ...pad, pitch: 60, note: pad.note ?? pad.pitch }] });
+}
+
+/** The pads of the language's built-in `drum_kit()`: each drum on its General
+ *  MIDI row, as song text. A test in daw/src-tauri/src/presets.rs renders
+ *  both and checks they sound the same. */
+export const GM_KIT: Kit = {
+  pads: presetLibrary.gmKit.map(({ pitch, name, sound }) => ({ pitch, name, sound, levelDb: 0, pan: 0 })),
+};
+
+/** Whether `expression` plays the built-in `drum_kit()`, whose pads cannot be
+ *  edited. */
+export function isBuiltInDrumKit(expression: string): boolean {
+  return /^\s*drum_kit\s*\(/.test(expression);
+}
+
+/** The kit of pads that sounds like the built-in `drum_kit()` in
+ *  `expression`, with the stages after it kept. Null for any other sound. */
+export function drumKitAsPads(expression: string): string | null {
+  const match = /^\s*drum_kit\s*\(\s*\)([\s\S]*)$/.exec(expression);
+  if (!match) return null;
+  const after = match[1]!.trim();
+  if (after !== "" && !after.startsWith("->")) return null;
+  return printKit(after === "" ? GM_KIT : { ...GM_KIT, after: ` ${after}` });
 }

@@ -9,10 +9,12 @@ import {
   clampMapping,
   macroBoundToCc,
   macroValue,
+  mappingParamRange,
   pruneMacrosForEffectRemoval,
   RESERVED_CC,
   resolveMacro,
   unbindMacroCc,
+  withMacroCurve,
 } from "./macros";
 
 function track(over: Partial<Track> = {}): Track {
@@ -330,5 +332,44 @@ describe("MacroCcBatch", () => {
     b.drain();
     expect(b.empty).toBe(true);
     expect(b.drain()).toEqual([]);
+  });
+});
+
+describe("resolveMacro — targets inside the sound", () => {
+  it("turns an effect inside the sound and keeps the sound itself", () => {
+    const t = { id: 1, name: "Lead", clips: [], instrument: "saw(@pitch) /* lovelace:sound-effects */ -> lpf(2000, 0.4)" } as unknown as Track;
+    const macro: Macro = { name: "Open", value: 0, mappings: [{ kind: "sound", effect: 0, param: 0, min: 200, max: 8000 }] };
+    expect(resolveMacro(t, macro, 1).instrument).toBe("saw(@pitch) /* lovelace:sound-effects */ -> lpf(8000, 0.4)");
+    expect(resolveMacro(t, macro, 0).instrument).toBe("saw(@pitch) /* lovelace:sound-effects */ -> lpf(200, 0.4)");
+    expect(mappingParamRange(macro.mappings[0]!, t)).toEqual({ min: 20, max: 18000 });
+  });
+});
+
+describe("a macro's curve", () => {
+  it("draws the matching curve on each effect target and each target inside the sound", () => {
+    const t = track({
+      instrument: "saw(@pitch) /* lovelace:sound-effects */ -> lpf(2000, 0.4)",
+      effects: [fx("reverb", [0.4, 0.5, 0.3])],
+      macros: [{ name: "Open", value: 0, mappings: [
+        { kind: "effect", effect: 0, param: 1, min: 0, max: 1 },
+        { kind: "sound", effect: 0, param: 0, min: 200, max: 8000 },
+      ] }],
+    });
+    const curve = [{ beat: 0, value: 0 }, { beat: 8, value: 1 }];
+    const next = withMacroCurve(t, 0, curve);
+    expect(next.automation?.["macro:0"]).toEqual(curve);
+    expect(next.effects![0]!.param_automation![1]).toEqual([{ beat: 0, value: 0 }, { beat: 8, value: 1 }]);
+    expect(next.instrument).toBe("saw(@pitch) /* lovelace:sound-effects */ -> lpf(line { 0: 200, 8beats: 8000 }, 0.4)");
+  });
+
+  it("takes the curves off its targets when the curve is cleared", () => {
+    const t = track({
+      effects: [fx("reverb", [0.4, 0.5, 0.3])],
+      macros: [{ name: "Open", value: 0, mappings: [{ kind: "effect", effect: 0, param: 1, min: 0, max: 1 }] }],
+    });
+    const drawn = withMacroCurve(t, 0, [{ beat: 0, value: 0 }, { beat: 8, value: 1 }]);
+    const cleared = withMacroCurve(drawn, 0, []);
+    expect(cleared.automation?.["macro:0"]).toBeUndefined();
+    expect(cleared.effects![0]!.param_automation).toBeUndefined();
   });
 });

@@ -1,4 +1,6 @@
 import { formatBeats, formatDecimal, formatGainDb, formatSemitones } from "../units";
+import { phraseLengthUnit, rollViewBeats } from "../rollView";
+import { modalDialogOpen } from "../modalDialogs";
 import drumLanes from "../drumLanes.json";
 import {
   For,
@@ -1093,12 +1095,15 @@ export default function PianoRoll(props: Props): JSX.Element {
   /** True after the person zoomed this phrase. The roll then keeps their
    *  zoom when the phrase's length changes. */
   let zoomedByHand = false;
-  /** Zoom so the whole phrase fills the roll's width. */
+  /** Zoom so the phrase and a little room after it fill the roll's width.
+   *  A clip that repeats a short phrase does not open as a long ruler. */
   function fitToPhrase() {
     if (zoomedByHand || !props.onSetZoom || !gridRef) return;
     const width = gridRef.clientWidth;
     if (width <= 0) return;
-    props.onSetZoom((width - 8) / Math.max(1, totalBeats()));
+    const phraseBars = phraseLengthBars();
+    const shown = phraseBars == null ? totalBeats() : rollViewBeats(phraseBars * props.beatsPerBar, totalBeats(), props.beatsPerBar);
+    props.onSetZoom((width - 8) / Math.max(1, shown));
   }
   const phraseBeats = createMemo(totalBeats);
   createEffect(on(clipId, () => { zoomedByHand = false; setTimeout(fitToPhrase, 0); }));
@@ -2666,6 +2671,7 @@ export default function PianoRoll(props: Props): JSX.Element {
   }
 
   function onKeyDown(e: KeyboardEvent) {
+    if (modalDialogOpen()) return;
     if (e.defaultPrevented || props.inactive) return;
     // Don't hijack typing in the clip-name field (or any other input).
     const target = e.target as HTMLElement | null;
@@ -2981,14 +2987,14 @@ export default function PianoRoll(props: Props): JSX.Element {
             <label class="flex items-center gap-1 text-[10px] text-(--color-text-muted)" title="Phrase length in bars. A clip longer than its phrase repeats it.">
               <DecimalInput aria-label="Phrase length in bars" min="0.25" step="0.25"
                 class="w-11 rounded bg-(--color-bg) px-1 py-1 font-mono text-(--color-text-dim)"
-                value={phraseLengthBars()!}
+                value={Number(phraseLengthBars()!.toFixed(3))}
                 onFocus={() => props.onBeginNoteEdit?.()}
                 onInput={(event) => {
                   const bars = Number(event.currentTarget.value);
                   if (!Number.isFinite(bars) || bars < .25) return;
                   if (props.phraseMode) emitClipChange({ ...props.clip, length_bars: bars });
                   else props.onChangePhraseLength?.(bars);
-                }} /><span>bars</span>
+                }} /><span>{phraseLengthUnit(phraseLengthBars()!, props.beatsPerBar)}</span>
             </label>
           </Show>
           <span class="sr-only">{props.clip.notes.length} notes · {pitchRange()}</span>
@@ -3614,6 +3620,7 @@ export default function PianoRoll(props: Props): JSX.Element {
           rows={stepRowDrum()!}
           notes={props.clip.notes}
           totalBeats={totalBeats()}
+          viewBeats={phraseLengthBars() == null ? undefined : rollViewBeats(phraseLengthBars()! * props.beatsPerBar, totalBeats(), props.beatsPerBar)}
           beatsPerBar={props.beatsPerBar}
           gridDenom={gridDenom()}
           pixelsPerBeat={props.pixelsPerBeat}

@@ -2,6 +2,7 @@ import { For, Show, createSignal, type JSX } from "solid-js";
 import { closeOnEscape } from "../escapeDismiss";
 import type { Macro, MacroMapping, SynthMacroParam, Track } from "../types";
 import { effectDef } from "../effects";
+import { readSoundExpressionEffects } from "../soundExpressionEffects";
 import {
   availableSynthTargets,
   clampMapping,
@@ -9,6 +10,7 @@ import {
   emptyMacro,
   MAX_MACROS,
   mappingParamRange,
+  macroCurveKey,
   synthParamDef,
 } from "../macros";
 import DecimalInput from "./DecimalInput";
@@ -22,6 +24,8 @@ interface Props {
   /** Turn a macro knob — resolves every mapping into the track's effect params
    *  + instrument, coalescing in undo history like a slider drag. */
   onTurnMacro: (macroIndex: number, position: number) => void;
+  /** Draw a curve for the macro at `macroIndex` on the track's lane. */
+  onAutomateMacro?: (macroIndex: number) => void;
   /** Whether this panel's track is the armed track — only its bound macros
    *  respond to incoming MIDI CC (sprint 573 target-track convention). */
   armed: boolean;
@@ -75,6 +79,15 @@ export default function MacroPanel(props: Props): JSX.Element {
         });
       });
     });
+    readSoundExpressionEffects(props.track.instrument).effects.forEach((fx, ei) => {
+      const def = effectDef(fx.kind);
+      (def?.params ?? []).forEach((p, pi) => {
+        out.push({
+          label: `Sound · ${def?.label ?? fx.kind} · ${p.name}`,
+          mapping: { kind: "sound", effect: ei, param: pi, min: p.min, max: p.max },
+        });
+      });
+    });
     availableSynthTargets(props.track.instrument).forEach((p) => {
       out.push({
         label: `Synth · ${p.label}`,
@@ -105,14 +118,14 @@ export default function MacroPanel(props: Props): JSX.Element {
 
   return (
     <div
-      class="absolute inset-0 z-40 flex items-center justify-center bg-(--color-scrim) backdrop-blur-sm p-4"
+      class="absolute inset-0 z-40 flex items-start justify-center bg-(--color-scrim) backdrop-blur-sm px-4 pb-4 pt-[min(8vh,72px)]"
       onClick={props.onClose}
       role="dialog"
       aria-modal="true"
       aria-labelledby="macro-panel-title"
     >
       <div
-        class="relative w-full max-w-[560px] max-h-[90vh] flex flex-col bg-(--color-surface) rounded-lg border border-(--color-border-strong) shadow-2xl overflow-hidden"
+        class="relative w-full max-w-[560px] max-h-[calc(100vh-min(8vh,72px)-1rem)] flex flex-col bg-(--color-surface) rounded-lg border border-(--color-border-strong) shadow-2xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         <header class="flex items-center gap-3 px-5 py-3 border-b border-(--color-border) shrink-0">
@@ -213,6 +226,17 @@ export default function MacroPanel(props: Props): JSX.Element {
                           {props.learningIndex === mi() ? "Listening…" : "Learn"}
                         </button>
                       </Show>
+                      <Show when={props.onAutomateMacro}>
+                        <button
+                          class="chip-button shrink-0 px-1.5 text-[10px]"
+                          classList={{ "text-(--color-accent-bright)": (props.track.automation?.[macroCurveKey(mi())]?.length ?? 0) > 0 }}
+                          aria-label={`Automate ${macro.name}`}
+                          title="Draw a curve for this macro on the track's lane"
+                          onClick={() => props.onAutomateMacro!(mi())}
+                        >
+                          Automate
+                        </button>
+                      </Show>
                       <button
                         class="chip-button text-[10px] px-1.5 hover:bg-(--color-danger-tint) hover:text-(--color-danger) shrink-0"
                         onClick={() => removeMacro(mi())}
@@ -236,7 +260,7 @@ export default function MacroPanel(props: Props): JSX.Element {
                           const unit = () =>
                             mapping.kind === "synth"
                               ? synthParamDef(mapping.synthParam!)?.unit
-                              : effectDef((props.track.effects ?? [])[mapping.effect ?? -1]?.kind)?.params[mapping.param ?? -1]?.unit;
+                              : effectDef((mapping.kind === "sound" ? readSoundExpressionEffects(props.track.instrument).effects : props.track.effects ?? [])[mapping.effect ?? -1]?.kind)?.params[mapping.param ?? -1]?.unit;
                           const step = () => {
                             const r = range();
                             if (!r) return 0.01;
@@ -332,8 +356,8 @@ export default function MacroPanel(props: Props): JSX.Element {
         </div>
 
         <footer class="px-5 py-2 border-t border-(--color-border) shrink-0 text-[10px] text-(--color-text-dim)">
-          Macros resolve to concrete param values at emit time — the language is
-          unchanged. Mappings persist with the project.
+          Turning a macro sets the values of its targets. A curve on the macro moves
+          them over the song. The project keeps the macros.
         </footer>
       </div>
     </div>

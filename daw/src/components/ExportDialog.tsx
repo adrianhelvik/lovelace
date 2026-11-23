@@ -126,14 +126,14 @@ export default function ExportDialog(props: Props): JSX.Element {
 
   return (
     <div
-      class="absolute inset-0 z-50 flex items-center justify-center bg-(--color-scrim) backdrop-blur-sm p-4"
+      class="absolute inset-0 z-50 flex items-start justify-center bg-(--color-scrim) backdrop-blur-sm px-4 pb-4 pt-[min(8vh,72px)]"
       onClick={props.onClose}
       role="dialog"
       aria-modal="true"
       aria-labelledby="export-dialog-title"
     >
       <div
-        class="flex max-h-[90vh] w-full max-w-[520px] flex-col overflow-hidden rounded-lg border border-(--color-border-strong) bg-(--color-surface) shadow-2xl"
+        class="flex max-h-[calc(100vh-min(8vh,72px)-1rem)] w-full max-w-[520px] flex-col overflow-hidden rounded-lg border border-(--color-border-strong) bg-(--color-surface) shadow-2xl"
         onClick={(event) => event.stopPropagation()}
       >
         <header class="flex shrink-0 items-center border-b border-(--color-border) px-5 py-3">

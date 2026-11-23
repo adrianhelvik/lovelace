@@ -36,6 +36,12 @@ function describeSong(before: SongDocument, after: SongDocument): string | undef
   if (added.length === 1 && removed.length === 0) return `Add track ${added[0].name}`;
   if (removed.length === 1 && added.length === 0) return `Delete track ${removed[0].name}`;
   if (added.length || removed.length) return "Tracks";
+  const busesAdded = (after.buses ?? []).filter((bus) => !(before.buses ?? []).some(({ id }) => id === bus.id));
+  const busesRemoved = (before.buses ?? []).filter((bus) => !(after.buses ?? []).some(({ id }) => id === bus.id));
+  if (busesAdded.length === 1 && !busesRemoved.length) return `Add bus ${busesAdded[0].name}`;
+  if (busesRemoved.length === 1 && !busesAdded.length) return `Remove bus ${busesRemoved[0].name}`;
+  const renamedBus = (after.buses ?? []).find((bus) => (before.buses ?? []).some((old) => old.id === bus.id && old.name !== bus.name));
+  if (renamedBus) return `Rename bus ${before.buses!.find(({ id }) => id === renamedBus.id)!.name} to ${renamedBus.name}`;
   const tracks = after.tracks.flatMap((track) => {
     const old = before.tracks.find(({ id }) => id === track.id);
     const label = old && describeTrack(old, track);
@@ -59,7 +65,7 @@ function describeSong(before: SongDocument, after: SongDocument): string | undef
  * "Saw Bass volume" or "Phrase 2 notes". Undo and redo show it, so the
  * user can see what came back or went away.
  */
-export function describeEdit(before: ProjectDocument, after: ProjectDocument): string {
+export function describeEdit(before: ProjectDocument, after: ProjectDocument): string | null {
   const songsAdded = after.songs.filter((song) => !before.songs.some(({ id }) => id === song.id));
   const songsRemoved = before.songs.filter((song) => !after.songs.some(({ id }) => id === song.id));
   if (songsAdded.length === 1 && !songsRemoved.length) return `Add song ${songsAdded[0].name}`;
@@ -74,7 +80,11 @@ export function describeEdit(before: ProjectDocument, after: ProjectDocument): s
   const phrasesAdded = after.patterns.filter((phrase) => !before.patterns.some(({ id }) => id === phrase.id));
   const phrasesRemoved = before.patterns.filter((phrase) => !after.patterns.some(({ id }) => id === phrase.id));
   const phraseName = (phrase: { id: number; name?: string }) => phrase.name ?? `Phrase ${phrase.id}`;
-  if (phrasesAdded.length === 1 && !phrasesRemoved.length) return `New phrase ${phraseName(phrasesAdded[0])}`;
+  if (phrasesAdded.length === 1 && !phrasesRemoved.length) {
+    const added = phraseName(phrasesAdded[0]);
+    const source = before.patterns.find((phrase) => `${phraseName(phrase)} variation` === added);
+    return source ? `Make variation of ${phraseName(source)}` : `New phrase ${added}`;
+  }
   if (phrasesRemoved.length === 1 && !phrasesAdded.length) return `Delete phrase ${phraseName(phrasesRemoved[0])}`;
   const phrases = after.patterns.flatMap((phrase) => {
     const old = before.patterns.find(({ id }) => id === phrase.id);
@@ -104,5 +114,19 @@ export function describeEdit(before: ProjectDocument, after: ProjectDocument): s
   if (songs.length === 1) return songs[0];
   if (differs(before.loose_placements, after.loose_placements)) return "Phrase cards";
   if (before.title !== after.title) return "Project title";
-  return "Edit";
+  // Several things changed in one step. Name them, or count them.
+  const several = [...phrases, ...instruments, ...songs];
+  if (phrases.length > 1 && phrases.every((label) => label.endsWith(" notes"))) {
+    return `${joinNames(phrases.map((label) => label.slice(0, -" notes".length)))} notes`;
+  }
+  if (several.length > 0) return several.length <= 2 ? several.join(" and ") : `${several[0]} and ${several.length - 1} more`;
+  if (phrasesAdded.length || phrasesRemoved.length) return "Phrases";
+  if (instrumentsAdded.length || instrumentsRemoved.length) return "Sounds";
+  if (songsAdded.length || songsRemoved.length) return "Songs";
+  return differs(before, after) ? "Project settings" : null;
+}
+
+/** "A", "A and B", "A, B and C". */
+function joinNames(names: readonly string[]): string {
+  return names.length <= 1 ? names[0] ?? "" : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
 }
