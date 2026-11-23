@@ -122,6 +122,12 @@ pub fn save(session: &Session, origin: Option<&(crate::project_document::Project
     Ok(format)
 }
 
+/// Saves a whole project to `path`.
+pub fn save_project(project: &crate::project_document::ProjectDocument, path: &str) -> Result<Format, String> {
+    ProjectFile::new(project.clone()).save(path).map_err(|e| format!("Could not save {path}: {e}. Nothing was saved."))?;
+    Ok(Format::Project)
+}
+
 /// One bus, send, duck or graph synth that [`mark_changed_routing`] marked.
 pub struct Mark {
     /// The JSON Pointer of the marked object in the song JSON.

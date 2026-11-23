@@ -11,6 +11,7 @@ const SONG: &str = "The song: a path to a .lvld project, a .lace song text or a 
 const APP_PROFILE: &str = "With song: open, the profile folder of the app to reach, for a copy started with LOVELACE_PROFILE_DIR. Without it, the default profile.";
 const PROJECT_SONG: &str = "For a .lvld project with several songs: the song's name, or its number from 1. Without it, the first song.";
 const SAVE_TO: &str = "Where to save. The extension picks the form: .lvld is a project a person can open in the app, .json is a song for the other tools, .lace is song text.";
+const PROJECT: &str = "A path to a .lvld project. Relative paths start from the server's working folder, so absolute paths are safer.";
 const OVERWRITE: &str = "Replace the file at save_to if it exists. Default false, so nothing is overwritten by accident.";
 
 fn song_args() -> Value {
@@ -34,7 +35,7 @@ fn with(mut base: Value, extra: Value) -> Value {
 }
 
 const NAMES: &[&str] = &[
-    "song_summary", "get_song", "get_song_text", "edit_song", "write_song_text", "analyze_song", "render_song", "list_effects", "list_profiles", "open_song_state",
+    "song_summary", "get_song", "get_song_text", "edit_song", "write_song_text", "list_songs", "add_song", "analyze_song", "render_song", "list_effects", "list_profiles", "open_song_state",
 ];
 
 pub fn exists(name: &str) -> bool {
@@ -86,12 +87,33 @@ pub fn definitions() -> Vec<Value> {
         json!({
             "name": "write_song_text",
             "title": "Write a song in .lace text",
-            "description": "Makes a song from text in the Lovelace song language and saves it to save_to. Use it to write new music or to rewrite a song from get_song_text. The text must parse, import and compile, or nothing is saved and the errors give line and column. A .lace save keeps the text as written. A .lvld save makes a new project with this one song.",
+            "description": "Makes a song from text in the Lovelace song language and saves it to save_to. Use it to write new music or to rewrite a song from get_song_text. The text must parse, import and compile, or nothing is saved and the errors give line and column. A .lace save keeps the text as written. A .lvld save makes a new project with this one song. To add the song to a project that exists, use add_song.",
             "inputSchema": schema(json!({
                 "text": {"type": "string", "description": "The song in the Lovelace song language."},
                 "save_to": {"type": "string", "description": SAVE_TO},
                 "overwrite": {"type": "boolean", "description": OVERWRITE},
             }), &["text", "save_to"]),
+            "annotations": {"readOnlyHint": false, "destructiveHint": false},
+        }),
+        json!({
+            "name": "list_songs",
+            "title": "List a project's songs",
+            "description": "Returns the songs of a .lvld project in order: each song's number from 1, its name, tempo, time signature, number of tracks and length. project_song in the other tools takes the number or the name.",
+            "inputSchema": schema(json!({"project": {"type": "string", "description": PROJECT}}), &["project"]),
+            "annotations": {"readOnlyHint": true},
+        }),
+        json!({
+            "name": "add_song",
+            "title": "Add a song to a project",
+            "description": "Adds a new song to a .lvld project and saves the project to save_to. The song comes from text in the Lovelace song language, or is a copy of a song of the project. The other songs stay as they are. A copy shares its phrases with the song it copies. A song from text gets phrases and instruments of its own. The text must parse, import and compile, or nothing is saved and the errors give line and column. The input file is never overwritten unless save_to is that file and overwrite is true.",
+            "inputSchema": schema(json!({
+                "project": {"type": "string", "description": PROJECT},
+                "name": {"type": "string", "description": "The new song's name. No other song of the project may have it."},
+                "text": {"type": "string", "description": "The new song in the Lovelace song language. Give this or copy_of."},
+                "copy_of": {"type": ["string", "integer"], "description": "The song to copy: its name, or its number from 1. Give this or text."},
+                "save_to": {"type": "string", "description": "The .lvld file to save the project to."},
+                "overwrite": {"type": "boolean", "description": OVERWRITE},
+            }), &["project", "name", "save_to"]),
             "annotations": {"readOnlyHint": false, "destructiveHint": false},
         }),
         json!({
@@ -225,6 +247,8 @@ pub fn call(name: &str, arguments: &Value) -> Result<Output, String> {
         }
         "edit_song" => edit_song(&args),
         "write_song_text" => write_song_text(&args).map(Output::from),
+        "list_songs" => list_songs(&args).map(Output::from),
+        "add_song" => add_song(&args).map(Output::from),
         "analyze_song" => analyze_song(&args),
         "render_song" => render_song(&args),
         "list_effects" => Ok(compact(&digest::effect_list(args.maybe_text("kind")?)?).into()),
@@ -419,11 +443,9 @@ fn strip_position(message: &str) -> String {
     }
 }
 
-fn write_song_text(args: &Args) -> Result<String, String> {
-    let text = args.text("text")?;
-    let save_to = args.text("save_to")?;
-    song::Format::of(save_to)?;
-    song::writable(save_to, args.flag("overwrite", false)?)?;
+/// The song `text` makes, checked the way write_song_text checks it.
+/// Relative `file("…")` paths start from the folder of `save_to`.
+fn song_from_text(text: &str, save_to: &str) -> Result<Session, String> {
     let parsed = lovelace::Parser::parse(text);
     if !parsed.errors.is_empty() {
         let lines: Vec<String> = parsed.errors.iter().take(10).map(|e| format!("line {}, column {}: {}", e.span.start.line, e.span.start.column, e.message)).collect();
@@ -434,10 +456,83 @@ fn write_song_text(args: &Args) -> Result<String, String> {
     lovelace::prepare_audio_engine_with_base(text, folder.clone(), &config).map_err(|e| format!("The text does not compile: {e}. Nothing was saved."))?;
     let session = crate::lace_import::import_lace_source(text, Some(&folder)).map_err(|e| format!("The text compiles, but the DAW cannot read it as a song: {e}. Nothing was saved."))?;
     song::check(&session).map_err(|e| format!("The song does not compile the way the app plays it: {e}. Nothing was saved."))?;
+    Ok(session)
+}
+
+fn write_song_text(args: &Args) -> Result<String, String> {
+    let text = args.text("text")?;
+    let save_to = args.text("save_to")?;
+    song::Format::of(save_to)?;
+    song::writable(save_to, args.flag("overwrite", false)?)?;
+    let session = song_from_text(text, save_to)?;
     let format = song::save(&session, None, save_to, Some(text))?;
     let (bars, seconds) = digest::length(&session);
     let tracks: Vec<String> = session.tracks.iter().map(|t| format!("{} {}", t.id, t.name)).collect();
     Ok(compact(&json!({"saved": save_to, "as": format.describe(), "tracks": tracks, "length_bars": bars, "length_s": seconds})))
+}
+
+/// The project at the `project` argument.
+fn load_project(args: &Args) -> Result<(String, crate::project_document::ProjectDocument), String> {
+    let path = args.text("project")?;
+    if !path.ends_with(".lvld") {
+        return Err(format!("`{path}` is not a project. Give a path that ends in .lvld."));
+    }
+    if !std::path::Path::new(path).exists() {
+        return Err(format!("There is no file {path}. An absolute path is safer."));
+    }
+    let project = crate::project::ProjectFile::load(path).map_err(|e| format!("Could not open {path}: {e}"))?.project;
+    Ok((path.to_string(), project))
+}
+
+/// Each song of `project`, in order, as list_songs shows it.
+fn song_list(project: &crate::project_document::ProjectDocument) -> Result<Vec<Value>, String> {
+    project.songs.iter().enumerate().map(|(i, s)| {
+        let session = project.project_song_session(s.id)?;
+        let (bars, seconds) = digest::length(&session);
+        Ok(json!({
+            "number": i + 1,
+            "name": s.name,
+            "tempo_bpm": s.bpm,
+            "time_signature": format!("{}/{}", s.time_signature.0, s.time_signature.1),
+            "tracks": s.tracks.len(),
+            "length_bars": bars,
+            "length_s": seconds,
+        }))
+    }).collect()
+}
+
+fn list_songs(args: &Args) -> Result<String, String> {
+    let (_, project) = load_project(args)?;
+    Ok(compact(&json!({"songs": song_list(&project)?})))
+}
+
+fn add_song(args: &Args) -> Result<String, String> {
+    let save_to = args.text("save_to")?;
+    if song::Format::of(save_to)? != song::Format::Project {
+        return Err(format!("`{save_to}` needs to end in .lvld. A song added to a project is saved as a project."));
+    }
+    let name = args.text("name")?;
+    let text = args.maybe_text("text")?.filter(|t| !t.is_empty());
+    let copy_of = match args.0.get("copy_of") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => Some(s.clone()),
+        Some(Value::Number(n)) => Some(n.to_string()),
+        Some(_) => return Err("`copy_of` must be a song name or a number.".into()),
+    };
+    if text.is_some() == copy_of.is_some() {
+        return Err("Give either `text`, the new song in the Lovelace song language, or `copy_of`, the song to copy. Nothing was saved.".into());
+    }
+    song::writable(save_to, args.flag("overwrite", false)?)?;
+    let (path, mut project) = load_project(args)?;
+    let session = match (text, copy_of) {
+        (Some(text), _) => song_from_text(text, save_to)?,
+        (_, Some(wanted)) => crate::cli::load_song(&path, Some(&wanted))?.session,
+        _ => unreachable!("one of the two is given"),
+    };
+    project.add_song(name, session).map_err(|e| format!("{e} Nothing was saved."))?;
+    let format = song::save_project(&project, save_to)?;
+    let songs = song_list(&project)?;
+    Ok(compact(&json!({"saved": save_to, "as": format.describe(), "added": songs.last(), "songs": songs.len()})))
 }
 
 fn analyze_song(args: &Args) -> Result<Output, String> {

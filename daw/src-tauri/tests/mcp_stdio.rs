@@ -115,7 +115,7 @@ fn the_tool_list_describes_every_tool_with_an_object_schema() {
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     assert_eq!(
         names,
-        ["song_summary", "get_song", "get_song_text", "edit_song", "write_song_text", "analyze_song", "render_song", "list_effects", "list_profiles", "open_song_state"]
+        ["song_summary", "get_song", "get_song_text", "edit_song", "write_song_text", "list_songs", "add_song", "analyze_song", "render_song", "list_effects", "list_profiles", "open_song_state"]
     );
     for tool in tools {
         assert!(tool["description"].as_str().unwrap().len() > 40, "{tool}");
@@ -235,6 +235,68 @@ fn song_text_from_get_song_text_writes_a_song_the_tools_read_back() {
         assert_eq!(summary["tempo_bpm"], 124.0, "{file}");
     }
     assert_eq!(std::fs::read_to_string(path(&dir, "demo.lace")).unwrap(), text);
+}
+
+const SKETCH: &str = "synth s = sine(440hz)\npattern p { A4:1 C5:1 }\ntrack t { s plays p }\nsection m { t }\nsong x { section m { t } }\nplay(x)\n";
+
+#[test]
+fn a_song_from_text_is_added_to_a_project_and_the_other_songs_stay() {
+    let dir = folder("add-text");
+    let mut server = Server::start();
+    let project = path(&dir, "album.lvld");
+    server.ok("edit_song", json!({"song": "demo", "save_to": project, "changes": [{"op": "replace", "path": "/bpm", "value": 124}]}));
+    let out = path(&dir, "album-2.lvld");
+    let added = server.ok_json("add_song", json!({"project": project, "name": "Sketch", "text": SKETCH, "save_to": out}));
+    assert_eq!(added["added"]["number"], 2, "{added}");
+
+    let songs = server.ok_json("list_songs", json!({"project": out}));
+    let names: Vec<&str> = songs["songs"].as_array().unwrap().iter().map(|s| s["name"].as_str().unwrap()).collect();
+    assert_eq!(names.len(), 2, "{songs}");
+    assert_eq!(names[1], "Sketch");
+    assert_eq!(songs["songs"][0]["tracks"], 7, "{songs}");
+    assert_eq!(songs["songs"][1]["tracks"], 1, "{songs}");
+
+    // The first song plays as it did, and the new one plays its own phrase.
+    let first = server.ok_json("song_summary", json!({"song": out, "project_song": 1}));
+    assert_eq!(first["tempo_bpm"], 124.0);
+    assert_eq!(first["tracks"].as_array().unwrap().len(), 7);
+    let text = server.ok("get_song_text", json!({"song": out, "project_song": "Sketch"}));
+    assert!(text.contains("A4") && text.contains("C5"), "{text}");
+    server.ok("analyze_song", json!({"song": out, "project_song": "Sketch", "tracks": false}));
+    // The input project is left as it was.
+    assert_eq!(server.ok_json("list_songs", json!({"project": project}))["songs"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn a_copy_of_a_song_is_added_under_a_new_name() {
+    let dir = folder("add-copy");
+    let mut server = Server::start();
+    let project = path(&dir, "album.lvld");
+    server.ok("write_song_text", json!({"text": SKETCH, "save_to": project}));
+    server.ok("add_song", json!({"project": project, "name": "Sketch 2", "copy_of": 1, "save_to": project, "overwrite": true}));
+    let songs = server.ok_json("list_songs", json!({"project": project}));
+    assert_eq!(songs["songs"][1]["name"], "Sketch 2", "{songs}");
+    let original = server.ok("get_song_text", json!({"song": project, "project_song": 1}));
+    let copy = server.ok("get_song_text", json!({"song": project, "project_song": "Sketch 2"}));
+    assert_eq!(original, copy);
+}
+
+#[test]
+fn adding_a_song_says_what_is_wrong_and_saves_nothing() {
+    let dir = folder("add-refused");
+    let mut server = Server::start();
+    let project = path(&dir, "album.lvld");
+    server.ok("write_song_text", json!({"text": SKETCH, "save_to": project}));
+    let out = path(&dir, "out.lvld");
+    let taken = server.error("add_song", json!({"project": project, "name": "x", "copy_of": 1, "save_to": out}));
+    assert!(taken.contains("already has a song called `x`"), "{taken}");
+    let both = server.error("add_song", json!({"project": project, "name": "B", "copy_of": 1, "text": SKETCH, "save_to": out}));
+    assert!(both.contains("Give either `text`") && both.contains("or `copy_of`"), "{both}");
+    let bad = server.error("add_song", json!({"project": project, "name": "B", "text": "track t { s plays p \n", "save_to": out}));
+    assert!(bad.contains("line"), "{bad}");
+    let kept = server.error("add_song", json!({"project": project, "name": "B", "copy_of": 1, "save_to": project}));
+    assert!(kept.contains("overwrite: true"), "{kept}");
+    assert!(!std::path::Path::new(&out).exists());
 }
 
 #[test]

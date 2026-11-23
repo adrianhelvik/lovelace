@@ -46,7 +46,7 @@ Every tool that reads a song takes `song`:
 - the word `demo`, for the demo song,
 - or the word `open`, for the song showing in the running app, with its unsaved edits. See [The open song](#the-open-song).
 
-A `.lvld` project can hold several songs. `project_song` picks one by its name, or by its number from 1. Without it, the tools use the first song.
+A `.lvld` project can hold several songs. `project_song` picks one by its name, or by its number from 1. Without it, the tools use the first song. `list_songs` lists them, and `add_song` adds one.
 
 Relative paths start from the server's working folder, which is the folder the client started it in. Absolute paths are safer.
 
@@ -56,7 +56,7 @@ A `.json` song is the form the app hands to the audio engine: tempo, tracks, cli
 
 1. **`song_summary`**: get your bearings. Note each track's `path`.
 2. **`analyze_song`**: measure the mix. Read the findings and their advice.
-3. **`edit_song`** (or **`write_song_text`**): change the song, and save it to a new file. For the open song, change it in the window.
+3. **`edit_song`** (or **`write_song_text`**): change the song, and save it to a new file. For the open song, change it in the window. To try a variation next to the song, **`add_song`** with `copy_of` adds a copy to the project.
 4. **`analyze_song`** on the saved file, or on `open`: check that the change did what you meant.
 5. Repeat 3 and 4.
 6. **`render_song`**: write a WAV or FLAC for a person to hear.
@@ -189,6 +189,40 @@ Makes a song from `.lace` text and saves it. The text must parse, import and com
 ```
 
 Relative `file("…")` paths in the text start from the folder of `save_to`.
+
+To add the song to a project that exists, use `add_song` instead.
+
+### `list_songs`
+
+The songs of a `.lvld` project, in order: each song's number from 1, name, tempo, time signature, number of tracks and length. `project_song` in the other tools takes the number or the name.
+
+```json
+{"project": "/songs/album.lvld"}
+```
+
+```json
+{"songs": [{"number": 1, "name": "Night", "tempo_bpm": 124.0, "time_signature": "4/4", "tracks": 7, "length_bars": 16.0, "length_s": 31.0},
+           {"number": 2, "name": "Sketch", "tempo_bpm": 120.0, "time_signature": "4/4", "tracks": 1, "length_bars": 1.0, "length_s": 2.0}]}
+```
+
+### `add_song`
+
+Adds a new song to a `.lvld` project and saves the project to `save_to`, which must end in `.lvld`. Give `text`, the song in the Lovelace song language, or `copy_of`, the name or number of a song of the project. The other songs stay as they are.
+
+```json
+{"project": "/songs/album.lvld", "name": "Sketch", "text": "synth s = sine(440hz)\npattern p { A4:1 C5:1 }\ntrack t { s plays p }\nsection m { t }\nsong x { section m { t } }\nplay(x)\n", "save_to": "/songs/album.lvld", "overwrite": true}
+```
+
+```json
+{"project": "/songs/album.lvld", "name": "Night, quieter bass", "copy_of": "Night", "save_to": "/songs/album-2.lvld"}
+```
+
+- **The name must be new.** No other song of the project may have it.
+- **A copy shares its phrases** with the song it copies, as songs of one project do in the app. A change to a phrase's notes shows in both songs.
+- **A song from text gets its own phrases and instruments.** Ids the project already uses get new numbers, so the songs already there do not change.
+- **A synth with a name the project already uses** must be the same synth, or nothing is saved. Rename the synth in the text.
+- **The text is checked as `write_song_text` checks it.** It must parse, import and compile, or nothing is saved and the errors give line and column.
+- **The input is never overwritten** unless `save_to` is the input and `overwrite` is true.
 
 ### `analyze_song`
 
