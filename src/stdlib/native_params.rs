@@ -223,6 +223,9 @@ pub fn params_for(native: &str) -> Option<Signature> {
             &["notes"],
         ],
 
+        // A clip that follows the song's tempo.
+        "follow" => &[&["sample"], &["tempo"], &["markers"], &["mode"]],
+
         // Pattern transforms.
         "volume" => &[&["level"]],
         "pan" => &[&["position"]],

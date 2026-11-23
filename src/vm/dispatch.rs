@@ -572,6 +572,13 @@ pub struct VM {
     callback_node_ranges: Vec<std::ops::Range<u32>>,
 }
 
+/// The error for an edit that changes the time of a sample after `follow`.
+fn follow_outside(edit: &str) -> RuntimeError {
+    RuntimeError::new(format!(
+        "{edit}() cannot change a sample that follows the tempo. Write follow() around it instead, such as follow({edit}(file(\"loop.wav\"), ...), tempo: 128)."
+    ))
+}
+
 impl VM {
     const DEFAULT_RANDOM_SEED: u64 = 12_345;
 
@@ -1023,11 +1030,15 @@ impl VM {
                         )
                     })?;
                     let clip = edit::trim(&sample.data, start, end);
+                    if sample.follow.is_some() {
+                        return Err(follow_outside("trim"));
+                    }
                     let value = SampleValue {
                         data: Arc::new(clip),
                         name: sample.name.clone(),
                         strip: sample.strip.clone(),
                         route_bus: sample.route_bus.clone(),
+                        follow: sample.follow.clone(),
                     };
                     Ok(Value::Sample(vm.heap.alloc(value)))
                 }
@@ -4920,6 +4931,7 @@ impl VM {
                 name,
                 strip: ClipStripSpec::default(),
                 route_bus: None,
+                follow: None,
             };
 
             Ok(Value::Sample(vm.heap.alloc(sample_value)))
@@ -4939,11 +4951,15 @@ impl VM {
             })?;
 
             let warped = warp::time_stretch(&sample.data, factor);
+            if sample.follow.is_some() {
+                return Err(follow_outside("stretch"));
+            }
             let value = SampleValue {
                 data: Arc::new(warped),
                 name: sample.name.clone(),
                 strip: sample.strip.clone(),
                 route_bus: sample.route_bus.clone(),
+                follow: sample.follow.clone(),
             };
             Ok(Value::Sample(vm.heap.alloc(value)))
         });
@@ -4967,6 +4983,7 @@ impl VM {
                 name: sample.name.clone(),
                 strip: sample.strip.clone(),
                 route_bus: sample.route_bus.clone(),
+                follow: sample.follow.clone(),
             };
             Ok(Value::Sample(vm.heap.alloc(value)))
         });
@@ -4986,11 +5003,78 @@ impl VM {
             }
 
             let edited = crate::audio::vocal::apply(&sample.data, &edit);
+            if sample.follow.is_some() {
+                return Err(follow_outside("vocal"));
+            }
             let value = SampleValue {
                 data: edited,
                 name: sample.name.clone(),
                 strip: sample.strip.clone(),
                 route_bus: sample.route_bus.clone(),
+                follow: sample.follow.clone(),
+            };
+            Ok(Value::Sample(vm.heap.alloc(value)))
+        });
+
+        // A clip that follows the song's tempo.
+        // follow(sample, tempo: 128, markers: [{ at: 0.48, beat: 1 }], mode: "hits")
+        self.define_native_variadic("follow", 1, 4, |vm, args| {
+            use crate::audio::follow::{FollowTempo, StretchMode, WarpMarker};
+            const EXAMPLE: &str = "follow(file(\"loop.wav\"), tempo: 128)";
+            let sample = args[0].as_sample().ok_or_else(|| {
+                RuntimeError::new(format!("follow() needs a sample first, such as {EXAMPLE}."))
+            })?;
+            if sample.follow.is_some() {
+                return Err(RuntimeError::new(format!("follow() needs a sample that does not follow the tempo yet, such as {EXAMPLE}.")));
+            }
+            let number = |value: &Value| match value {
+                Value::Int(n) => Some(*n as f64),
+                Value::Float(f) => Some(*f),
+                _ => None,
+            };
+            let bpm = args.get(1).and_then(number).ok_or_else(|| {
+                RuntimeError::new(format!("follow() needs the tempo the audio was played at, such as {EXAMPLE}."))
+            })?;
+            let markers = match args.get(2) {
+                None | Some(Value::None) => Vec::new(),
+                Some(Value::Array(entries)) => entries
+                    .iter()
+                    .enumerate()
+                    .map(|(index, entry)| {
+                        let fields = match entry {
+                            Value::Object(fields) => Some(fields),
+                            _ => None,
+                        };
+                        let field = |name: &str| fields.and_then(|f| f.get(name)).and_then(number);
+                        match (field("at"), field("beat")) {
+                            (Some(seconds), Some(beat)) => Ok(WarpMarker { seconds, beat }),
+                            _ => Err(RuntimeError::new(format!(
+                                "follow() needs at and beat in warp marker {}, such as markers: [{{ at: 0.48, beat: 1 }}].",
+                                index + 1
+                            ))),
+                        }
+                    })
+                    .collect::<Result<Vec<_>, _>>()?,
+                Some(_) => {
+                    return Err(RuntimeError::new(
+                        "follow() needs a list of warp markers, such as markers: [{ at: 0.48, beat: 1 }].",
+                    ))
+                }
+            };
+            let mode = match args.get(3) {
+                None | Some(Value::None) => None,
+                Some(Value::String(text)) => Some(StretchMode::parse(text).ok_or_else(|| {
+                    RuntimeError::new(format!("follow() knows the modes \"hits\" and \"smooth\", not \"{text}\"."))
+                })?),
+                Some(_) => return Err(RuntimeError::new("follow() needs the mode as text, such as mode: \"hits\".")),
+            };
+            let follow = FollowTempo::new(bpm, markers, mode).map_err(|e| RuntimeError::new(format!("follow(): {e}")))?;
+            let value = SampleValue {
+                data: sample.data.clone(),
+                name: sample.name.clone(),
+                strip: sample.strip.clone(),
+                route_bus: sample.route_bus.clone(),
+                follow: Some(std::sync::Arc::new(follow)),
             };
             Ok(Value::Sample(vm.heap.alloc(value)))
         });
@@ -5025,6 +5109,7 @@ impl VM {
                 name: sample.name.clone(),
                 strip: sample.strip.clone(),
                 route_bus: sample.route_bus.clone(),
+                follow: sample.follow.clone(),
             };
             Ok(Value::Sample(vm.heap.alloc(value)))
         });
@@ -5044,6 +5129,7 @@ impl VM {
                 name: sample.name.clone(),
                 strip: sample.strip.clone(),
                 route_bus: sample.route_bus.clone(),
+                follow: sample.follow.clone(),
             };
             Ok(Value::Sample(vm.heap.alloc(value)))
         });
@@ -5066,6 +5152,7 @@ impl VM {
                 name: sample.name.clone(),
                 strip: sample.strip.clone(),
                 route_bus: sample.route_bus.clone(),
+                follow: sample.follow.clone(),
             };
             Ok(Value::Sample(vm.heap.alloc(value)))
         });
@@ -5108,6 +5195,7 @@ impl VM {
                 name: sample.name.clone(),
                 strip: sample.strip.clone(),
                 route_bus: Some(bus),
+                follow: sample.follow.clone(),
             };
             Ok(Value::Sample(vm.heap.alloc(value)))
         });
@@ -5347,11 +5435,15 @@ impl VM {
             use std::sync::Arc;
             if let Some(sample) = args.first().and_then(|v| v.as_sample()) {
                 let out = edit::reverse(&sample.data);
+                if sample.follow.is_some() {
+                    return Err(follow_outside("reverse"));
+                }
                 let value = SampleValue {
                     data: Arc::new(out),
                     name: sample.name.clone(),
                     strip: sample.strip.clone(),
                     route_bus: sample.route_bus.clone(),
+                    follow: sample.follow.clone(),
                 };
                 return Ok(Value::Sample(vm.heap.alloc(value)));
             }
@@ -8347,7 +8439,12 @@ impl VM {
                         }
                         _ => Vec::new(),
                     };
+                    let follow = match &value {
+                        Value::Sample(sample) => sample.follow.clone(),
+                        _ => None,
+                    };
                     if let Some(audio) = &mut self.audio {
+                        let before = audio.scheduled_oneshots.len();
                         match (sample, route_bus, strip) {
                             (Some(sample), Some(bus_name), Some(spec)) => {
                                 audio.schedule_oneshot_with_strip_to_bus(
@@ -8375,6 +8472,11 @@ impl VM {
                                 audio.schedule_oneshot(sample, beat);
                             }
                             (None, _, _) => {}
+                        }
+                        if let Some(follow) = follow {
+                            if audio.scheduled_oneshots.len() > before {
+                                audio.follow_last_scheduled(follow);
+                            }
                         }
                     }
                     // Return the scheduled value
@@ -11424,6 +11526,7 @@ mod tests {
                 envelope: None,
             },
             route_bus: None,
+            follow: None,
         }));
         let bus = Value::Bus(vm.heap.alloc(BusValue {
             name: "phrase_lane_2".to_string(),

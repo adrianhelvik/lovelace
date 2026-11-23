@@ -195,7 +195,7 @@ impl ResolveCtx {
             // Synthesis
             "fm", "duck",
             // Sample
-            "file", "stretch", "pitch", "vocal",
+            "file", "stretch", "pitch", "vocal", "follow",
             // Math
             "sin", "cos", "tan", "sqrt", "abs", "floor", "ceil", "round",
             "min", "max", "pow", "clamp", "lerp",

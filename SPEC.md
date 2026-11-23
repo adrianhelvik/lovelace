@@ -1101,6 +1101,54 @@ to mono like the per-note sampler path; section-relative placement and stereo
 clip imaging are future work.) This is the canonical form the DAW emits and
 re-imports, so hand-authored `.lace` and DAW edits round-trip losslessly.
 
+#### Follow tempo — `follow`
+
+`follow` says at which tempo a recording was played. When the clip is placed
+with `at`, each beat of the recording lands on a beat of the song, at the
+song's tempo, through tempo changes too. The pitch stays.
+
+```lovelace
+// A drum loop recorded at 128 BPM, in a song at 120 BPM.
+sample beat = follow(file("loops/break_128.wav"), tempo: 128)
+song s { section main { beat at bar(4) } }
+```
+
+| Name | Value | Default | Meaning |
+|---|---|---|---|
+| (first) | sample | | The recording. |
+| `tempo` | BPM | | The tempo the recording was played at. |
+| `markers` | array of `{ at, beat }` | `[]` | Warp markers. |
+| `mode` | `"hits"` or `"smooth"` | from the audio | How the audio is stretched. |
+
+- **Warp markers.** A marker pins a place in the recording, `at` in seconds
+  from its start, to a beat of the clip, counted from 0 at the clip's start.
+  The audio between two markers is stretched to fit. Before the first marker
+  and after the last, the audio runs at `tempo`. Both the seconds and the
+  beats must rise from one marker to the next.
+- **The start.** The clip starts on beat 0. Audio before beat 0 does not
+  play. A loop that starts with 80 ms of silence is written with a marker
+  `{ at: 0.08, beat: 0 }`.
+- **Modes.** `"hits"` keeps the attack of each hit as recorded and stretches
+  the audio between hits. It suits drums and plucked sounds. `"smooth"`
+  stretches everywhere alike and suits a pad or a voice. Without `mode`, a
+  recording with at least four clear hits is stretched with `"hits"`.
+- **Order of edits.** `follow` goes around `trim`, `reverse` and `vocal`. The
+  times of the markers count from the start of the audio given to `follow`.
+  `pitch`, `fade`, `normalize` and `gain` can go around `follow`. `trim`,
+  `reverse`, `stretch` and `vocal` around `follow` are errors, with a message
+  that shows the fix.
+- The clip is stretched when the song is prepared, never while it plays. The
+  bounce, playback in the DAW and the song text on its own play the same
+  audio.
+
+```lovelace
+// The third kick of the loop is late. Pull it onto beat 2.
+sample beat = follow(file("loops/break_128.wav"), tempo: 128, markers: [
+  { at: 0.0, beat: 0 },
+  { at: 0.96, beat: 2 },
+])
+```
+
 ### 4.13 Ducking
 
 Configure sidechain ducking between buses:
