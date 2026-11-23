@@ -17,6 +17,24 @@ use crate::audio::{
     NoteExpressionRate, PeriodicNoteExpression,
 };
 
+/// Turns a beat of a section into the seconds where it sounds, for curves
+/// that pattern transforms read: at one tempo, or through the song's beat map.
+#[derive(Clone)]
+enum BeatClock {
+    /// Seconds per beat.
+    Linear(f64),
+    Map(crate::audio::beat_map::BeatMap),
+}
+
+impl BeatClock {
+    fn seconds_at(&self, beat: f64) -> f64 {
+        match self {
+            Self::Linear(seconds_per_beat) => beat * seconds_per_beat,
+            Self::Map(map) => map.seconds_at(beat),
+        }
+    }
+}
+
 #[derive(Clone)]
 enum ResolvedDrums {
     Voice(DrumVoice),
@@ -510,6 +528,9 @@ pub struct VM {
     groups: HashMap<String, super::value::GroupSettings>,
     /// Whether a track or a group of the song being played is soloed.
     song_has_solo: bool,
+    /// The `tempo 98 at bar(8)` lines, as `(beat, BPM)` in the order they
+    /// were declared.
+    tempo_changes: Vec<(f64, f64)>,
     /// VM-level RNG state used by random helpers.
     random_state: u64,
     /// Base path for resolving relative file references (e.g. in `file()`).
@@ -570,6 +591,7 @@ impl VM {
             bus_track_sends: HashMap::new(),
             groups: HashMap::new(),
             song_has_solo: false,
+            tempo_changes: Vec::new(),
             random_state: Self::DEFAULT_RANDOM_SEED,
             base_path: None,
             return_depth: None,
@@ -1286,6 +1308,14 @@ impl VM {
         // The clips of a track, `plays [ hook at bar(8) for 8bars, … ]`. The
         // compiler passes them as one array of objects.
         self.define_native("place_clips", 1, |vm, args| vm.place_clips(&args[0]));
+        // `tempo 98 at bar(8)` and `time 3/4 at bar(16)`.
+        self.define_native("tempo_change", 2, |vm, args| vm.tempo_change(&args[0], &args[1]));
+        self.define_native("time_change", 2, |_, args| match (&args[0], &args[1]) {
+            (Value::Ratio { num, denom }, Value::Duration(_)) if *num > 0 && *denom > 0 => Ok(Value::None),
+            _ => Err(RuntimeError::new("A time change is written `time 3/4 at bar(16)`.")),
+        });
+        // A track's `delay: 0.25beats`.
+        self.define_native("delay_notes", 3, |vm, args| vm.delay_notes(&args[0], &args[1], &args[2]));
         self.define_native("ms", 1, |_, args| {
             let n = args[0].as_float().unwrap_or(0.0);
             Ok(Value::Duration(DurationRepr::Milliseconds(n)))
@@ -5595,6 +5625,23 @@ impl VM {
         let mut timeline: Vec<crate::audio::SectionTiming> = Vec::new();
         let mut cur_beat: f64 = 0.0;
 
+        // A song with `tempo … at bar(n)` lines keeps one clock across its
+        // sections: every note, track length and tempo-synced effect reads
+        // the tempo of its beat from the beat map.
+        let beat_map = self.song_beat_map(song.tempo);
+        if let Some(map) = beat_map.clone() {
+            let own_tempo = song.sections.iter().any(|section| match section {
+                Value::Section(s) => s.tempo.as_ref().and_then(Value::as_float).is_some_and(|t| (t - song.tempo).abs() > 1e-9),
+                _ => false,
+            });
+            if own_tempo {
+                return Err(RuntimeError::new(
+                    "The song changes tempo with `tempo … at bar(n)` lines, so a section cannot set a tempo of its own. Write the section's tempo as a `tempo` line.",
+                ));
+            }
+            self.audio.as_mut().unwrap().set_beat_map(map);
+        }
+
         for section_val in &song.sections {
             let section = match section_val {
                 Value::Section(s) => s.clone(),
@@ -5626,6 +5673,12 @@ impl VM {
         // note-off. A full render (`render_to_samples`) keeps going past it
         // while the output still sounds, so a long release or a reverb tail
         // rings out. The duration itself is the length hosts schedule with.
+        if let Some(map) = &beat_map {
+            timeline = map
+                .starts()
+                .map(|(start_beat, start_sample, tempo)| crate::audio::SectionTiming { start_beat, start_sample, tempo })
+                .collect();
+        }
         let audio = self.audio.as_mut().unwrap();
         // Turn `x at beat(n)` one-shots into linear voices, mapping each beat
         // through the section tempo map so a clip after a tempo change lands at
@@ -5685,19 +5738,25 @@ impl VM {
         // … }` takes priority; otherwise we use the actual note span.
         let section_dur_samples = {
             let audio = self.audio.as_ref().unwrap();
-            section
-                .duration
-                .as_ref()
-                .and_then(|d| {
-                    d.duration_to_seconds(audio.tempo, audio.time_sig, audio.config.sample_rate)
+            let explicit = section.duration.as_ref().and_then(|d| match audio.beat_map() {
+                Some(_) => Self::musical_beats(d, audio.time_sig)
+                    .map(|beats| audio.sample_after(section_start_sample, beats) - section_start_sample),
+                None => None,
+            });
+            explicit
+                .or_else(|| {
+                    section
+                        .duration
+                        .as_ref()
+                        .and_then(|d| d.duration_to_seconds(audio.tempo, audio.time_sig, audio.config.sample_rate))
+                        .map(|s| (s * audio.config.sample_rate).round() as u64)
                 })
-                .map(|s| (s * audio.config.sample_rate).round() as u64)
                 .unwrap_or_else(|| {
                     if max_sample_extent > section_start_sample {
                         max_sample_extent - section_start_sample
                     } else {
-                        // Fallback: 4 bars at the current tempo.
-                        audio.beats_to_samples(audio.time_sig.0 as f64 * 4.0)
+                        // Fallback: 4 bars.
+                        audio.sample_after(section_start_sample, audio.time_sig.0 as f64 * 4.0) - section_start_sample
                     }
                 })
         };
@@ -5861,16 +5920,105 @@ impl VM {
 
         if let Some(ref dur_val) = track.duration {
             let audio = self.audio.as_ref().unwrap();
-            if let Some(dur_secs) = dur_val.duration_to_seconds(audio.tempo, audio.time_sig, audio.config.sample_rate) {
-                let dur_samples = (dur_secs * audio.config.sample_rate).round() as u64;
-                let end_sample = sample_offset + dur_samples;
-                if end_sample > max_sample_extent {
-                    max_sample_extent = end_sample;
-                }
+            let mapped = audio
+                .beat_map()
+                .and(Self::musical_beats(dur_val, audio.time_sig))
+                .map(|beats| audio.sample_after(sample_offset, beats));
+            let end_sample = mapped.or_else(|| {
+                dur_val
+                    .duration_to_seconds(audio.tempo, audio.time_sig, audio.config.sample_rate)
+                    .map(|dur_secs| sample_offset + (dur_secs * audio.config.sample_rate).round() as u64)
+            });
+            if let Some(end_sample) = end_sample.filter(|end| *end > max_sample_extent) {
+                max_sample_extent = end_sample;
             }
         }
 
         Ok(max_sample_extent)
+    }
+
+    /// Records `tempo <bpm> at <place>`. The place counts bars in the meter
+    /// in force where the line is declared.
+    fn tempo_change(&mut self, bpm: &Value, place: &Value) -> Result<Value, RuntimeError> {
+        let bpm = bpm.as_float().filter(|bpm| *bpm > 0.0);
+        let (_, time_sig, _) = self.envelope_timing_context();
+        let beat = Self::musical_beats(place, time_sig).filter(|beat| *beat >= 0.0);
+        let (Some(bpm), Some(beat)) = (bpm, beat) else {
+            return Err(RuntimeError::new("A tempo change is written `tempo 98 at bar(8)`, with a tempo above 0."));
+        };
+        self.tempo_changes.push((beat, bpm));
+        Ok(Value::None)
+    }
+
+    /// The beats of a length in bars or beats, in the meter `time_sig`.
+    /// `None` for any other value, such as a length in seconds.
+    fn musical_beats(value: &Value, time_sig: (u8, u8)) -> Option<f64> {
+        match value {
+            Value::Duration(DurationRepr::Beats(n)) => Some(*n),
+            Value::Duration(DurationRepr::Bars(n)) => {
+                Some(n * time_sig.0 as f64 * 4.0 / time_sig.1.max(1) as f64)
+            }
+            _ => None,
+        }
+    }
+
+    /// The beat map of the song's `tempo … at bar(n)` lines, for a song that
+    /// starts at `bpm`. `None` when the song has none.
+    fn song_beat_map(&self, bpm: f64) -> Option<crate::audio::beat_map::BeatMap> {
+        if self.tempo_changes.is_empty() {
+            return None;
+        }
+        let sample_rate = self.audio.as_ref().map_or(44100.0, |audio| audio.config.sample_rate);
+        Some(crate::audio::beat_map::BeatMap::new(sample_rate, bpm, &self.tempo_changes))
+    }
+
+    /// The seconds into the song where a curve point at `time` sounds. A point
+    /// in bars or beats goes through the song's tempo changes. A point in
+    /// seconds stays where it is.
+    fn curve_point_seconds(&self, time: &Value, tempo: f64, time_sig: (u8, u8), sample_rate: f64) -> f64 {
+        if let (Some(map), Some(beats)) = (self.song_beat_map(tempo), Self::musical_beats(time, time_sig)) {
+            return map.seconds_at(beats);
+        }
+        time.as_float().or_else(|| time.duration_to_seconds(tempo, time_sig, sample_rate)).unwrap_or(0.0)
+    }
+
+    /// `pattern` with every note `delay` later, or earlier for a delay below
+    /// 0. A note the delay would move before the start of the song starts at
+    /// the start, and keeps the end it had.
+    fn delay_notes(&mut self, pattern: &Value, delay: &Value, sign: &Value) -> Result<Value, RuntimeError> {
+        let Value::Pattern(pattern) = pattern else {
+            return Ok(pattern.clone());
+        };
+        let (_, time_sig, _) = self.envelope_timing_context();
+        let Some(delay) = Self::musical_beats(delay, time_sig) else {
+            return Err(RuntimeError::new("A track's delay is a length in bars or beats, such as `delay: 0.25beats`."));
+        };
+        let delay = delay * sign.as_float().unwrap_or(1.0).signum();
+        let (tempo, sample_rate) = self.audio.as_ref().map_or((120.0, 44100.0), |a| (a.tempo, a.config.sample_rate));
+        let elements = pattern
+            .elements
+            .iter()
+            .filter_map(|event| {
+                let mut event = event.clone();
+                let (offset, duration) = match &mut event {
+                    PatternEvent::Note { offset, duration, .. }
+                    | PatternEvent::Chord { offset, duration, .. }
+                    | PatternEvent::Rest { offset, duration } => (offset, duration),
+                };
+                let raw = *offset + delay;
+                if raw < 0.0 {
+                    let beats = Self::duration_value_to_beats(duration, tempo, time_sig, sample_rate).unwrap_or(0.0);
+                    let kept = beats + raw;
+                    if kept <= 1e-9 {
+                        return None;
+                    }
+                    *duration = Value::Duration(DurationRepr::Beats(kept));
+                }
+                *offset = raw.max(0.0);
+                Some(event)
+            })
+            .collect();
+        Ok(Value::Pattern(self.heap.alloc(PatternValue { elements })))
     }
 
     /// The one pattern a track's clips play. Each clip is an object with
@@ -6487,9 +6635,9 @@ impl VM {
 
                     // Convert only within-section beat offsets using the section's
                     // own tempo; add the tempo-agnostic section sample offset.
-                    let dur_samples = audio.beats_to_samples(dur_beats);
-                    let start_samples = sample_offset + audio.beats_to_samples(*offset);
-                    let end_samples = start_samples + dur_samples;
+                    let start_samples = audio.sample_after(sample_offset, *offset);
+                    let end_samples = audio.sample_after(start_samples, dur_beats);
+                    let dur_samples = end_samples - start_samples;
                     if end_samples > max_sample_extent {
                         max_sample_extent = end_samples;
                     }
@@ -6525,9 +6673,9 @@ impl VM {
                     let dur_beats = Self::duration_value_to_beats(duration, audio.tempo, audio.time_sig, audio.config.sample_rate)
                         .unwrap_or(1.0);
 
-                    let dur_samples = audio.beats_to_samples(dur_beats);
-                    let start_samples = sample_offset + audio.beats_to_samples(*offset);
-                    let end_samples = start_samples + dur_samples;
+                    let start_samples = audio.sample_after(sample_offset, *offset);
+                    let end_samples = audio.sample_after(start_samples, dur_beats);
+                    let dur_samples = end_samples - start_samples;
                     if end_samples > max_sample_extent {
                         max_sample_extent = end_samples;
                     }
@@ -6572,9 +6720,7 @@ impl VM {
                     // trailing) rests are correctly sequenced in the song.
                     let dur_beats = Self::duration_value_to_beats(duration, audio.tempo, audio.time_sig, audio.config.sample_rate)
                         .unwrap_or(1.0);
-                    let end_samples = sample_offset
-                        + audio.beats_to_samples(*offset)
-                        + audio.beats_to_samples(dur_beats);
+                    let end_samples = audio.sample_after(audio.sample_after(sample_offset, *offset), dur_beats);
                     if end_samples > max_sample_extent {
                         max_sample_extent = end_samples;
                     }
@@ -8436,10 +8582,7 @@ impl VM {
                         let v_val = self.stack.pop();
                         let t_val = self.stack.pop();
                         let value = v_val.as_float().unwrap_or(0.0);
-                        let time = t_val
-                            .as_float()
-                            .or_else(|| t_val.duration_to_seconds(tempo, time_sig, sample_rate))
-                            .unwrap_or(0.0);
+                        let time = self.curve_point_seconds(&t_val, tempo, time_sig, sample_rate);
                         pairs.push((time, value));
                     }
                     pairs.reverse();
@@ -8467,12 +8610,7 @@ impl VM {
                     for _ in 0..point_count {
                         let value = self.stack.pop().as_float().unwrap_or(0.0);
                         let time_value = self.stack.pop();
-                        let time = time_value
-                            .as_float()
-                            .or_else(|| {
-                                time_value.duration_to_seconds(tempo, time_sig, sample_rate)
-                            })
-                            .unwrap_or(0.0);
+                        let time = self.curve_point_seconds(&time_value, tempo, time_sig, sample_rate);
                         pairs.push((time, value));
                     }
                     pairs.reverse();
@@ -8988,11 +9126,13 @@ impl VM {
     /// Beat→seconds conversion factor at the engine's current tempo (or
     /// 0.5 when no engine — 120 BPM equivalent). Used to convert pattern
     /// `offset` beats to the time domain LineEnvelope points live in.
-    fn beats_to_seconds_factor(&self) -> f64 {
-        if let Some(audio) = &self.audio {
-            60.0 / audio.tempo.max(1.0)
-        } else {
-            0.5
+    fn beat_clock(&self) -> BeatClock {
+        match &self.audio {
+            Some(audio) => match audio.beat_map() {
+                Some(map) => BeatClock::Map(map.clone()),
+                None => BeatClock::Linear(60.0 / audio.tempo.max(1.0)),
+            },
+            None => BeatClock::Linear(0.5),
         }
     }
 
@@ -9022,7 +9162,7 @@ impl VM {
                     .unwrap_or(0) as i16;
                 let curve_points = Self::extract_curve_points(transform_obj, "semitones_points");
                 let use_curve = !curve_points.is_empty();
-                let beats_to_seconds = self.beats_to_seconds_factor();
+                let beats_to_seconds = self.beat_clock();
                 let eval_curve = |time_s: f64| Self::eval_curve_points(&curve_points, time_s, 0.0);
 
                 pattern
@@ -9038,7 +9178,7 @@ impl VM {
                             expression,
                         } => {
                             let semis = if use_curve {
-                                eval_curve(*offset * beats_to_seconds).round() as i16
+                                eval_curve(beats_to_seconds.seconds_at(*offset)).round() as i16
                             } else {
                                 static_semitones
                             };
@@ -9060,7 +9200,7 @@ impl VM {
                         }
                         PatternEvent::Chord { pitches, duration, velocity, offset, pan, expression } => {
                             let semis = if use_curve {
-                                eval_curve(*offset * beats_to_seconds).round() as i16
+                                eval_curve(beats_to_seconds.seconds_at(*offset)).round() as i16
                             } else {
                                 static_semitones
                             };
@@ -9098,7 +9238,7 @@ impl VM {
                 // handled at the track-transform level (sets
                 // `new_track.pan` directly).
                 let pan_points = Self::extract_curve_points(transform_obj, "position_points");
-                let beats_to_seconds = self.beats_to_seconds_factor();
+                let beats_to_seconds = self.beat_clock();
                 let eval_curve = |time_s: f64| Self::eval_curve_points(&pan_points, time_s, 0.0);
                 pattern
                     .elements
@@ -9112,7 +9252,7 @@ impl VM {
                             pan: _,
                             expression,
                         } => {
-                            let p = eval_curve(*offset * beats_to_seconds).clamp(-1.0, 1.0);
+                            let p = eval_curve(beats_to_seconds.seconds_at(*offset)).clamp(-1.0, 1.0);
                             PatternEvent::Note {
                                 pitch: pitch.clone(),
                                 duration: duration.clone(),
@@ -9123,7 +9263,7 @@ impl VM {
                             }
                         }
                         PatternEvent::Chord { pitches, duration, velocity, offset, pan: _, expression } => {
-                            let p = eval_curve(*offset * beats_to_seconds).clamp(-1.0, 1.0);
+                            let p = eval_curve(beats_to_seconds.seconds_at(*offset)).clamp(-1.0, 1.0);
                             PatternEvent::Chord {
                                 pitches: pitches.clone(),
                                 duration: duration.clone(),
@@ -9154,7 +9294,7 @@ impl VM {
 
                 let curve_points = Self::extract_curve_points(transform_obj, "level_points");
                 let use_curve = !curve_points.is_empty();
-                let beats_to_seconds = self.beats_to_seconds_factor();
+                let beats_to_seconds = self.beat_clock();
                 let eval_curve = |time_s: f64| Self::eval_curve_points(&curve_points, time_s, 1.0);
 
                 pattern
@@ -9170,7 +9310,7 @@ impl VM {
                             expression,
                         } => {
                             let level = if use_curve {
-                                eval_curve(*offset * beats_to_seconds)
+                                eval_curve(beats_to_seconds.seconds_at(*offset))
                             } else {
                                 static_level
                             };
@@ -9185,7 +9325,7 @@ impl VM {
                         }
                         PatternEvent::Chord { pitches, duration, velocity, offset, pan, expression } => {
                             let level = if use_curve {
-                                eval_curve(*offset * beats_to_seconds)
+                                eval_curve(beats_to_seconds.seconds_at(*offset))
                             } else {
                                 static_level
                             };
@@ -9264,12 +9404,12 @@ impl VM {
                     .clamp(0.0, 1.0);
                 let curve_points = Self::extract_curve_points(transform_obj, "amount_points");
                 let use_curve = !curve_points.is_empty();
-                let beats_to_seconds = self.beats_to_seconds_factor();
+                let beats_to_seconds = self.beat_clock();
                 let eval_curve = |time_s: f64| Self::eval_curve_points(&curve_points, time_s, 0.0);
 
                 let apply_swing = |offset: f64| -> f64 {
                     let amount = if use_curve {
-                        eval_curve(offset * beats_to_seconds).clamp(0.0, 1.0)
+                        eval_curve(beats_to_seconds.seconds_at(offset)).clamp(0.0, 1.0)
                     } else {
                         static_amount
                     };
@@ -9339,12 +9479,12 @@ impl VM {
                 // Sprint 373: per-event strength when a curve is present.
                 let curve_points = Self::extract_curve_points(transform_obj, "strength_points");
                 let use_curve = !curve_points.is_empty();
-                let beats_to_seconds = self.beats_to_seconds_factor();
+                let beats_to_seconds = self.beat_clock();
                 let eval_curve = |time_s: f64| Self::eval_curve_points(&curve_points, time_s, 1.0);
 
                 let quantize_offset = |offset: f64| -> f64 {
                     let strength = if use_curve {
-                        eval_curve(offset * beats_to_seconds).clamp(0.0, 1.0)
+                        eval_curve(beats_to_seconds.seconds_at(offset)).clamp(0.0, 1.0)
                     } else {
                         static_strength
                     };

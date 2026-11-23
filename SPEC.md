@@ -795,11 +795,15 @@ track kick "Kick" {
 | `solo_safe` | `true` or `false` | The track plays while other tracks are soloed. |
 | `bypass` | `true` or `false` | The track's effects pass the sound through unchanged. They keep their settings. |
 | `group` | a group's identifier | The group's level, mute and solo act on the track. See §4.15. |
+| `delay` | a length in bars or beats, such as `0.25beats` or `-0.25beats` | Every note of the track plays that much later, or earlier below 0. |
 | `color` | text | The track's colour in the DAW. |
 | `icon` | text | The track's icon in the DAW. |
 | `note` | text | A note for the people who work on the song. |
 
 - **A solo wins over a group's mute.** A soloed track in a muted group plays.
+- **A delay moves the notes, not the clips.** When a delay below 0 would
+  move a note before the start of the song, the note starts at the start and
+  keeps its end.
 - **Mute wins over solo.** A track with `mute: true` never plays.
 - `color`, `icon` and `note` change nothing that plays.
 - A setting that does not exist, a value of the wrong kind, a setting written
@@ -2020,7 +2024,39 @@ section "Verse" at bar(8) to bar(24)
 - A named stretch is written with a string after `section`. A `section` with an
   identifier is a section of the song that plays tracks (§8.1).
 
-### 8.5 Free Time (Pieces)
+### 8.5 Tempo and Meter Changes
+
+A song can change its tempo and its meter at a bar. Each change is one line,
+beside the markers:
+
+```lovelace
+ctx tempo = 124
+ctx time = 4/4
+
+tempo 98 at bar(8)
+time 3/4 at bar(16)
+```
+
+From `bar(8)` on, the song plays at 98 BPM. From `bar(16)` on, it is in 3/4.
+
+- **Tracks run across a change.** A track plays its clips, its effects and its
+  curves once over the whole song. A reverb tail rings on across the change.
+- **Everything timed in bars or beats follows the tempo.** A note, a clip, a
+  curve point such as `2bars: 0.5`, an echo of `delay(1beats, …)` and an LFO
+  synced to the tempo land where the changes put them. A time in seconds stays
+  where it is.
+- **A bar keeps the length of the song's first meter.** `time 3/4 at bar(16)`
+  sets the meter the song shows from that bar on. A place such as `bar(20)`
+  still counts bars of the meter in `ctx time`, as the DAW does.
+- **Write the changes before the tracks.** A curve in bars is placed when its
+  track is declared, so it only follows the changes declared above it.
+- A tempo of 0 or below is an error.
+- A change before `bar(0)` is an error.
+- Two tempo changes at one bar are an error, and so are two meter changes at
+  one bar. A tempo change and a meter change can share a bar.
+- When a song has `tempo` lines, a section cannot set a tempo of its own.
+
+### 8.6 Free Time (Pieces)
 
 ```
 piece name {

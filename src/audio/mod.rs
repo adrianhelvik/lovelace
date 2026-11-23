@@ -3,6 +3,7 @@
 //! Provides signal graph processing, scheduling, and voice management.
 use std::collections::HashMap;
 
+pub mod beat_map;
 pub mod buffer;
 pub mod cache;
 pub mod drum;
@@ -142,6 +143,10 @@ pub struct AudioEngine {
     /// Where each tempo of the song starts, as `(start sample, BPM)` in time
     /// order. Empty for a program without sections, whose tempo is constant.
     tempo_map: Vec<(u64, f64)>,
+    /// Where each beat of a song with `tempo … at bar(n)` lines sounds. Notes
+    /// are placed through it. `None` for a song without such lines, whose
+    /// sections each keep one tempo.
+    beat_map: Option<beat_map::BeatMap>,
     /// Current time signature.
     pub time_sig: (u8, u8),
     /// Active effect node IDs (applied to voice output in order) — legacy global path.
@@ -362,6 +367,7 @@ impl AudioEngine {
             time_samples: 0,
             tempo: 120.0,
             tempo_map: Vec::new(),
+            beat_map: None,
             time_sig: (4, 4),
             config,
             active_effects: Vec::new(),
@@ -2222,6 +2228,26 @@ impl AudioEngine {
     /// tempo changes.
     pub fn set_tempo_points(&mut self, points: Vec<(u64, f64)>) {
         self.tempo_map = points;
+    }
+
+    /// Place notes through `map`, and read the tempo at the playhead from it.
+    pub fn set_beat_map(&mut self, map: beat_map::BeatMap) {
+        self.tempo_map = map.starts().map(|(_, frame, bpm)| (frame, bpm)).collect();
+        self.beat_map = Some(map);
+    }
+
+    /// The song's beat map, when it has `tempo … at bar(n)` lines.
+    pub fn beat_map(&self) -> Option<&beat_map::BeatMap> {
+        self.beat_map.as_ref()
+    }
+
+    /// The sample `beats` after `sample`. Through the beat map when the song
+    /// has one, else at the current tempo.
+    pub fn sample_after(&self, sample: u64, beats: f64) -> u64 {
+        match &self.beat_map {
+            Some(map) => map.frame_after(sample, beats),
+            None => sample + self.beats_to_samples(beats),
+        }
     }
 
     /// The tempo in force at `sample`, or `None` when the song has no tempo map.

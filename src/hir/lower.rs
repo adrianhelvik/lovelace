@@ -326,6 +326,27 @@ impl LowerCtx {
                     }
                     (None, _) => self.lower_expr(&decl.body.pattern)?,
                 };
+                // `delay: 0.25beats` moves every note of the track by that
+                // length, through the native `delay_notes`.
+                let pattern = match decl.settings.iter().find(|s| s.key.node == "delay") {
+                    Some(delay) => {
+                        let span = pattern.span;
+                        let callee = HirNode::new(HirExpr::ModRef("delay_notes".to_string()), span, Type::Any);
+                        // A length cannot be negated at run time, so an
+                        // earlier delay passes its length and the sign apart.
+                        let (length, sign) = match &delay.value.node {
+                            ast::Expr::Unary { op: ast::UnaryOp::Neg, operand } => (operand.as_ref(), -1.0),
+                            _ => (&delay.value, 1.0),
+                        };
+                        let args = vec![
+                            HirArg { name: None, value: pattern },
+                            HirArg { name: None, value: self.lower_expr(length)? },
+                            HirArg { name: None, value: HirNode::new(HirExpr::Float(sign), delay.value.span, Type::Float) },
+                        ];
+                        HirNode::new(HirExpr::Call { callee: Box::new(callee), args }, span, Type::Pattern)
+                    }
+                    None => pattern,
+                };
                 let track = HirTrack {
                     instrument: self.lower_expr(&decl.body.instrument)?,
                     pattern,
@@ -606,6 +627,21 @@ impl LowerCtx {
 
             // A marker and a named stretch of the timeline play nothing.
             ast::Item::Marker(_) | ast::Item::SectionRange(_) => Ok(HirItem::Def(DefId::fresh())),
+
+            // A change calls the native `tempo_change` or `time_change`, which
+            // the song's playback follows.
+            ast::Item::Change(decl) => {
+                let native = match decl.kind {
+                    ast::ChangeKind::Tempo => "tempo_change",
+                    ast::ChangeKind::Time => "time_change",
+                };
+                let args = vec![
+                    HirArg { name: None, value: self.lower_expr(&decl.value)? },
+                    HirArg { name: None, value: self.lower_expr(&decl.at)? },
+                ];
+                let callee = HirNode::new(HirExpr::ModRef(native.to_string()), span, Type::Any);
+                Ok(HirItem::Expr(HirNode::new(HirExpr::Call { callee: Box::new(callee), args }, span, Type::Unit)))
+            }
 
             ast::Item::Error => Ok(HirItem::Def(DefId::fresh())),
         }
