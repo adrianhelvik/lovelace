@@ -275,19 +275,19 @@ pub fn blank_session() -> Session {
 }
 
 /// Thin ctor so the demo composition below reads like a score.
-fn note(pitch: u8, start_beats: f64, length_beats: f64, velocity: f32) -> Note {
+pub(crate) fn note(pitch: u8, start_beats: f64, length_beats: f64, velocity: f32) -> Note {
     Note { pitch, start_beats, length_beats, velocity, ..Default::default() }
 }
 
 /// One looped/placed clip carrying `notes`, positioned at `start_bars` for
 /// `length_bars`. `looped` tiles the content to fill the span.
-fn clip(id: u32, start_bars: f64, length_bars: f64, looped: bool, notes: Vec<Note>) -> Clip {
+pub(crate) fn clip(id: u32, start_bars: f64, length_bars: f64, looped: bool, notes: Vec<Note>) -> Clip {
     Clip { id, start_bars, length_bars, loop_clip: looped, notes, ..Default::default() }
 }
 
 /// Base track with sensible defaults — the composition only overrides what it
 /// cares about (instrument, effects, volume, pan, colour, automation, clips).
-fn base_track(id: u32, name: &str, instrument: &str) -> Track {
+pub(crate) fn base_track(id: u32, name: &str, instrument: &str) -> Track {
     Track {
         id,
         name: name.into(),
@@ -321,7 +321,7 @@ fn base_track(id: u32, name: &str, instrument: &str) -> Track {
     }
 }
 
-fn fx(kind: &str, params: &[f64]) -> EffectSpec {
+pub(crate) fn fx(kind: &str, params: &[f64]) -> EffectSpec {
     EffectSpec { kind: kind.into(), params: params.to_vec(), ..Default::default() }
 }
 

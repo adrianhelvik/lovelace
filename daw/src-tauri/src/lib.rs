@@ -26,6 +26,7 @@ mod recents;
 mod recording;
 mod recovery;
 mod session;
+mod song_text;
 mod sound_search;
 mod tempo_map;
 mod vocal;
@@ -45,17 +46,18 @@ use tempo_map::TempoMap;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 /// Resolve and stamp the session's plugin imports in place, so the subsequent
-/// `to_lace()` emits the `from "…" import { … }` lines for whatever plugin
+/// `to_lace()` or `to_song_text()` emits the `from "…" import { … }` lines for whatever plugin
 /// instruments/effects the session actually references. Called before every
 /// emit/render path so plugins resolve without the frontend tracking imports.
 fn apply_plugin_imports(session: &mut Session) {
     session.imports = plugins::resolve_imports(session, &plugins::plugins_dir());
 }
 
+/// The song as text for the code view: tracks are named after their names.
 #[tauri::command]
 fn emit_lace(mut session: Session) -> Result<String, String> {
     apply_plugin_imports(&mut session);
-    session.to_lace().map_err(|e| e.to_string())
+    session.to_song_text().map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -1246,7 +1248,7 @@ mod tests {
     fn source_round_trip_keeps_every_night_relay_section_audible() {
         let original = include_str!("../../../examples/sketches/night_relay.lace");
         let first = evaluate_lace_source_impl(original, None).expect("import composition");
-        let edited = first.to_lace().expect("emit editable source");
+        let edited = first.to_song_text().expect("emit editable source");
         let second = evaluate_lace_source_impl(&edited, None).expect("apply source");
         let emitted = second.to_lace().expect("emit reapplied song");
         let config = lovelace::RenderConfig {

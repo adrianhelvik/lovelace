@@ -64,7 +64,7 @@ pub fn definitions() -> Vec<Value> {
         json!({
             "name": "get_song_text",
             "title": "Get the song as .lace text",
-            "description": "Returns the song in the Lovelace song language, as the app plays it. Use it to read the music as code, or as a start for write_song_text.",
+            "description": "Returns the song in the Lovelace song language. It plays the same as the app plays the song. Identifiers come from the names: a track called \"Lead Vocal\" is `track lead_vocal \"Lead Vocal\"`, and its synth is `lead_vocal_sound`. A chord track is one track per voice, `pad_v0`, `pad_v1`, with the track's name as a string. Use it to read the music as code, or as a start for write_song_text, which keeps the names.",
             "inputSchema": schema(song_args(), &["song"]),
             "annotations": {"readOnlyHint": true},
         }),
@@ -242,7 +242,7 @@ pub fn call(name: &str, arguments: &Value) -> Result<Output, String> {
         "get_song" => get_song(&args),
         "get_song_text" => {
             let (loaded, open) = load(&args)?;
-            let text = song::playable(&loaded.session).to_lace().map_err(|e| format!("The song could not be written as .lace text: {e}"))?;
+            let text = song::playable(&loaded.session).to_song_text().map_err(|e| format!("The song could not be written as .lace text: {e}"))?;
             Ok(about(text, &open))
         }
         "edit_song" => edit_song(&args),

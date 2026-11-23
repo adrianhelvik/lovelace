@@ -267,6 +267,10 @@ struct Importer<'a> {
     /// The argument of a `fader(…)` ending the master chain. It becomes the
     /// master volume, and the stage is cut from the preserved master block.
     master_fader: Option<Expr>,
+    /// Track identifier → the name string written after it
+    /// (`track lead_vocal "Lead Vocal"`). While importing, a track is known by
+    /// its identifier. It gets its name at the end.
+    track_labels: HashMap<String, String>,
 }
 
 impl<'a> Importer<'a> {
@@ -292,6 +296,7 @@ impl<'a> Importer<'a> {
             beats_per_bar: 4.0,
             bpm: 120.0,
             master_fader: None,
+            track_labels: HashMap::new(),
         }
     }
 
@@ -519,6 +524,9 @@ impl<'a> Importer<'a> {
                 }
                 Item::Track(decl) => {
                     self.tracks.insert(decl.name.node.clone(), decl);
+                    if let Some(label) = &decl.label {
+                        self.track_labels.insert(decl.name.node.clone(), label.node.clone());
+                    }
                 }
                 Item::Section(decl) => {
                     self.sections.insert(decl.name.node.clone(), decl);
@@ -814,89 +822,8 @@ impl<'a> Importer<'a> {
                     Some(x) => x,
                     None => continue,
                 };
-                let Some(track_decl) = self.tracks.get(track_name) else { continue; };
-                // The track's `plays` expression: a single pattern, or — in our
-                // reuse-emitter's round-trip form — a `>>`-sequence of pattern
-                // references (with `gap_*` rest-patterns positioning instances).
-                // Flatten it into ordered segments; each note-bearing segment
-                // becomes its own clip, each rest-only segment advances the
-                // cursor. A track that isn't a clean ident/sequence (e.g. a
-                // parallel `+` body) leaves `segments` empty and we skip it.
-                let mut segments: Vec<(&str, Vec<PatternTransform>)> = Vec::new();
-                if !flatten_pattern_sequence(&track_decl.body.pattern.node, &mut segments) {
-                    segments.clear();
-                }
-                if segments.is_empty() {
-                    continue;
-                }
-                // Cursor (beats) within this section, advanced by each segment's
-                // length so sequenced instances land at the right offset.
-                let mut seg_cursor = 0.0_f64;
-                for (pattern_name, pattern_xforms) in segments {
-                    // Ordinary and compact drum declarations both become one
-                    // canonical note model. Drum patterns retain their full grid
-                    // width, including trailing rests; ordinary patterns keep
-                    // their historical note-span/shared-pattern contract.
-                    let (raw_notes, seg_len, shared_len) =
-                        if let Some(pattern_decl) = self.patterns.get(pattern_name) {
-                            let notes = self
-                                .expand_pattern_elements(&pattern_decl.body, &mut Vec::new());
-                            let note_len = notes
-                                .iter()
-                                .map(|note| note.start_beats + note.length_beats)
-                                .fold(0.0_f64, f64::max);
-                            let total = if note_len > 0.0 {
-                                note_len
-                            } else {
-                                self.pattern_total_beats(&pattern_decl.body)
-                            };
-                            (notes, total, note_len)
-                        } else if let Some(drum_decl) = self.drum_patterns.get(pattern_name) {
-                            let (notes, total) = self.expand_drum_pattern(drum_decl);
-                            (notes, total, total)
-                        } else {
-                            continue;
-                        };
-                    // Per-reference transforms (swing / humanize / …) baked into
-                    // the clip's note cache where we can. They do NOT mutate the
-                    // shared pattern.
-                    let mut notes = raw_notes.clone();
-                    for xform in &pattern_xforms {
-                        apply_pattern_transform(&mut notes, xform, beats_per_bar);
-                    }
-                    if let Some(s) = extract_swing(&pattern_xforms) {
-                        // Record this track's own swing (last one wins per track;
-                        // a track's segments normally carry the same swing).
-                        track_swing.insert(track_name.to_string(), s);
-                    }
-                    // A rest-only segment is pure spacing — advance and continue,
-                    // no clip.
-                    if raw_notes.is_empty() {
-                        seg_cursor += seg_len;
-                        continue;
-                    }
-                    let seg_end = seg_cursor
-                        + notes
-                            .iter()
-                            .map(|n| n.start_beats + n.length_beats)
-                            .fold(0.0_f64, f64::max);
-                    section_length_beats = section_length_beats.max(seg_end);
-                    // Materialise (or reuse) the shared pattern from RAW content.
-                    let pid = self.pattern_id_for(pattern_name, &raw_notes, shared_len);
-                    // Instance of the shared pattern only when the per-reference
-                    // transform didn't change the notes — else it's detached
-                    // (the import-time "make unique" gesture).
-                    let pattern_id = note_events_equal(&raw_notes, &notes).then_some(pid);
-                    pending.push(PendingClip {
-                        track_name: track_name.to_string(),
-                        notes,
-                        section_transforms: section_xforms.clone(),
-                        pattern_id,
-                        start_offset_beats: seg_cursor,
-                        length_beats: shared_len,
-                    });
-                    seg_cursor += seg_len;
-                }
+                let played = self.expand_track(track_name, &section_xforms, beats_per_bar, &mut track_swing, &mut pending);
+                section_length_beats = section_length_beats.max(played);
             }
 
             // Snap section length up to a whole bar so the next section
@@ -1005,13 +932,64 @@ impl<'a> Importer<'a> {
                 .filter(|(_, t)| !t.is_empty())
                 .collect();
             sections.push(crate::session::Section {
-                name: section_name.to_string(),
+                name: section.label.as_ref().map_or_else(|| section_name.to_string(), |label| label.node.clone()),
                 start_bar: current_bars,
                 length_bars: section_length_bars,
                 track_overrides,
             });
 
             current_bars += section_length_bars;
+        }
+
+        // A track the text declares but no section plays is a muted track. It
+        // keeps its notes, from the start of the song, and its place after the
+        // track declared before it.
+        let mut previous: Option<&'a str> = None;
+        for item in &program.items {
+            let Item::Track(decl) = &item.node else { continue };
+            let name = decl.name.node.as_str();
+            if track_index.contains_key(name) || daw_tracks.iter().any(|t| t.name == name) {
+                previous = Some(name);
+                continue;
+            }
+            let mut pending = Vec::new();
+            let played = self.expand_track(name, &[], beats_per_bar, &mut track_swing, &mut pending);
+            if pending.is_empty() {
+                continue;
+            }
+            let multi_segment = pending.iter().any(|p| p.start_offset_beats > 1e-6);
+            let span_bars = (played / beats_per_bar).max(1.0).ceil();
+            let mut track = self.build_track(decl);
+            track.muted = true;
+            for entry in pending {
+                let (start_bars, length_bars) = if multi_segment {
+                    (entry.start_offset_beats / beats_per_bar, (entry.length_beats / beats_per_bar).max(1.0).ceil())
+                } else {
+                    (0.0, span_bars)
+                };
+                let clip = Clip {
+                    id: self.next_clip_id(),
+                    start_bars,
+                    length_bars,
+                    pattern_id: entry.pattern_id,
+                    notes: entry.notes.into_iter().map(|n| Note {
+                        pitch: n.pitch,
+                        start_beats: n.start_beats,
+                        length_beats: n.length_beats,
+                        velocity: n.velocity,
+                        muted: false,
+                        attributes: n.attributes,
+                        expression: n.expression,
+                    }).collect(),
+                    ..Default::default()
+                };
+                track.clips.push(clip);
+            }
+            let at = previous
+                .and_then(|p| daw_tracks.iter().position(|t| t.name == p))
+                .map_or(0, |i| i + 1);
+            daw_tracks.insert(at, track);
+            previous = Some(name);
         }
 
         // Audio clips: one track per distinct sample source (first-seen order),
@@ -1089,7 +1067,7 @@ impl<'a> Importer<'a> {
         // merged track's (renumbered) id, so `build_buses` can resolve lane
         // inputs. Must run before `build_buses`/`apply_sends` (they read the
         // final track names + ids).
-        let lane_alias = merge_voice_lanes(&mut daw_tracks, &mut sections);
+        let lane_alias = merge_voice_lanes(&mut daw_tracks, &mut sections, &mut self.track_labels);
 
         // Tier 3.1: populate the first-class Bus model + master mix-matrix from
         // the parsed `bus`/`master` decls, IN PARALLEL with the verbatim
@@ -1100,13 +1078,20 @@ impl<'a> Importer<'a> {
 
         // Tier 3.2: attach each top-level `send(track, bus)` to its SOURCE
         // track's `sends`, IN PARALLEL with the verbatim Send preserved regions.
-        self.apply_sends(program, &mut daw_tracks);
+        self.apply_sends(program, &mut daw_tracks, &lane_alias);
 
         // Tier 3.3: build the first-class duck model from the parsed `duck { … }`
         // decls, IN PARALLEL with the verbatim Duck preserved regions.
         let ducks = self.build_ducks(program);
 
         self.keep_referenced_decls(program, &daw_tracks);
+
+        // A track declared with a name string gets that name.
+        for track in daw_tracks.iter_mut() {
+            if let Some(label) = self.track_labels.get(&track.name) {
+                track.name = label.clone();
+            }
+        }
 
         let (master_volume, master_muted, master_automation) = self.master_fader_model();
         Ok(Session {
@@ -1293,7 +1278,7 @@ impl<'a> Importer<'a> {
     /// A `send(track, bus)` whose `track` ident doesn't resolve to a built track
     /// is dropped from the model (the verbatim `source` still round-trips it) —
     /// the same documented seam Tier 3.1 has for unresolved bus inputs.
-    fn apply_sends(&self, program: &'a Program, daw_tracks: &mut [Track]) {
+    fn apply_sends(&mut self, program: &'a Program, daw_tracks: &mut [Track], lane_alias: &HashMap<String, u32>) {
         // Track-name → index, so we can push the send onto the source track.
         // Owned keys (not `&str` into `daw_tracks`) so the map doesn't borrow
         // the slice we mutate below.
@@ -1302,6 +1287,18 @@ impl<'a> Importer<'a> {
             .enumerate()
             .map(|(i, t)| (t.name.clone(), i))
             .collect();
+        // A send from one voice of a chord track is a send from the track.
+        let idx_by_id: HashMap<u32, usize> = daw_tracks.iter().enumerate().map(|(i, t)| (t.id, i)).collect();
+        let idx_of = |name: &str| -> Option<(usize, bool)> {
+            if let Some(&idx) = idx_by_name.get(name) {
+                return Some((idx, false));
+            }
+            lane_alias.get(name).and_then(|id| idx_by_id.get(id)).map(|&idx| (idx, true))
+        };
+        // The voices of one track write one send each. They become one send,
+        // written again from the model for every voice.
+        let mut voice_sends: Vec<(usize, Send)> = Vec::new();
+        let mut voice_sources: Vec<String> = Vec::new();
 
         for item in &program.items {
             let Item::Expr(e) = &item.node else { continue };
@@ -1311,10 +1308,14 @@ impl<'a> Importer<'a> {
             // `send(track, bus)` — two positional ident args, plus an optional
             // third level arg.
             let Expr::Call { args, .. } = &e.node else { continue; };
-            let track_name = args.first().and_then(|a| ident_name(&a.value.node));
+            // The DAW writes the track as a string, `send("t_1", bus)`.
+            let track_name = args.first().and_then(|a| match &a.value.node {
+                Expr::String(name) => Some(name.as_str()),
+                other => ident_name(other),
+            });
             let bus_name = args.get(1).and_then(|a| ident_name(&a.value.node));
             let (Some(track_name), Some(bus_name)) = (track_name, bus_name) else { continue; };
-            let Some(&idx) = idx_by_name.get(track_name) else { continue; };
+            let Some((idx, from_a_voice)) = idx_of(track_name) else { continue; };
             let source = self
                 .source_slice(item.span.start.offset, item.span.end.offset)
                 .map(str::to_string);
@@ -1327,12 +1328,34 @@ impl<'a> Importer<'a> {
                 let value = self.eval_numeric(&a.value.node)?;
                 Some(if is_decibel_expr(&a.value.node) { value } else { linear_to_db(value) })
             });
+            if from_a_voice {
+                voice_sources.extend(source);
+                let send = Send { bus: bus_name.to_string(), gain_db, source: None, modified: true };
+                if !voice_sends.iter().any(|(i, s)| *i == idx && s.bus == send.bus && s.gain_db == send.gain_db) {
+                    voice_sends.push((idx, send));
+                }
+                continue;
+            }
             daw_tracks[idx].sends.push(Send {
                 bus: bus_name.to_string(),
                 gain_db,
                 source,
                 modified: false,
             });
+        }
+        for (idx, send) in voice_sends {
+            daw_tracks[idx].sends.push(send);
+        }
+        // The model writes those sends, so their text is not kept as well.
+        let mut index = 0;
+        while index < self.preserved.regions.len() {
+            let region = &self.preserved.regions[index];
+            if region.kind == PreservedKind::Send && voice_sources.contains(&region.source) {
+                self.preserved.regions.remove(index);
+                self.region_offsets.remove(index);
+            } else {
+                index += 1;
+            }
         }
     }
 
@@ -1392,8 +1415,14 @@ impl<'a> Importer<'a> {
         }
         let id = self.next_pattern_id;
         self.next_pattern_id += 1;
+        let label = self
+            .patterns
+            .get(name)
+            .and_then(|decl| decl.label.as_ref())
+            .or_else(|| self.drum_patterns.get(name).and_then(|decl| decl.label.as_ref()))
+            .map(|label| label.node.clone());
         self.materialised_patterns.push(crate::session::Pattern {
-            name: None,
+            name: label,
             instrument_id: None,
             canvas_position: None,
             audio: None,
@@ -1415,6 +1444,104 @@ impl<'a> Importer<'a> {
         });
         self.pattern_ids.insert(name.to_string(), id);
         id
+    }
+
+    /// Expands the notes a track plays into the clips of one section
+    /// (`pending`), in the order the track plays them. Returns the length the
+    /// track plays, in beats.
+    fn expand_track(
+        &mut self,
+        track_name: &str,
+        section_xforms: &[PatternTransform],
+        beats_per_bar: f64,
+        track_swing: &mut HashMap<String, f64>,
+        pending: &mut Vec<PendingClip>,
+    ) -> f64 {
+        let mut length_beats: f64 = 0.0;
+        let Some(track_decl) = self.tracks.get(track_name).copied() else { return 0.0; };
+        // The track's `plays` expression: a single pattern, or — in our
+        // reuse-emitter's round-trip form — a `>>`-sequence of pattern
+        // references (with `gap_*` rest-patterns positioning instances).
+        // Flatten it into ordered segments; each note-bearing segment
+        // becomes its own clip, each rest-only segment advances the
+        // cursor. A track that isn't a clean ident/sequence (e.g. a
+        // parallel `+` body) leaves `segments` empty and we skip it.
+        let mut segments: Vec<(&str, Vec<PatternTransform>)> = Vec::new();
+        if !flatten_pattern_sequence(&track_decl.body.pattern.node, &mut segments) {
+            segments.clear();
+        }
+        if segments.is_empty() {
+            return 0.0;
+        }
+        // Cursor (beats) within this section, advanced by each segment's
+        // length so sequenced instances land at the right offset.
+        let mut seg_cursor = 0.0_f64;
+        for (pattern_name, pattern_xforms) in segments {
+            // Ordinary and compact drum declarations both become one
+            // canonical note model. Drum patterns retain their full grid
+            // width, including trailing rests; ordinary patterns keep
+            // their historical note-span/shared-pattern contract.
+            let (raw_notes, seg_len, shared_len) =
+                if let Some(pattern_decl) = self.patterns.get(pattern_name) {
+                    let notes = self
+                        .expand_pattern_elements(&pattern_decl.body, &mut Vec::new());
+                    let note_len = notes
+                        .iter()
+                        .map(|note| note.start_beats + note.length_beats)
+                        .fold(0.0_f64, f64::max);
+                    let total = if note_len > 0.0 {
+                        note_len
+                    } else {
+                        self.pattern_total_beats(&pattern_decl.body)
+                    };
+                    (notes, total, note_len)
+                } else if let Some(drum_decl) = self.drum_patterns.get(pattern_name) {
+                    let (notes, total) = self.expand_drum_pattern(drum_decl);
+                    (notes, total, total)
+                } else {
+                    continue;
+                };
+            // Per-reference transforms (swing / humanize / …) baked into
+            // the clip's note cache where we can. They do NOT mutate the
+            // shared pattern.
+            let mut notes = raw_notes.clone();
+            for xform in &pattern_xforms {
+                apply_pattern_transform(&mut notes, xform, beats_per_bar);
+            }
+            if let Some(s) = extract_swing(&pattern_xforms) {
+                // Record this track's own swing (last one wins per track;
+                // a track's segments normally carry the same swing).
+                track_swing.insert(track_name.to_string(), s);
+            }
+            // A rest-only segment is pure spacing — advance and continue,
+            // no clip.
+            if raw_notes.is_empty() {
+                seg_cursor += seg_len;
+                continue;
+            }
+            let seg_end = seg_cursor
+                + notes
+                    .iter()
+                    .map(|n| n.start_beats + n.length_beats)
+                    .fold(0.0_f64, f64::max);
+            length_beats = length_beats.max(seg_end);
+            // Materialise (or reuse) the shared pattern from RAW content.
+            let pid = self.pattern_id_for(pattern_name, &raw_notes, shared_len);
+            // Instance of the shared pattern only when the per-reference
+            // transform didn't change the notes — else it's detached
+            // (the import-time "make unique" gesture).
+            let pattern_id = note_events_equal(&raw_notes, &notes).then_some(pid);
+            pending.push(PendingClip {
+                track_name: track_name.to_string(),
+                notes,
+                section_transforms: section_xforms.to_vec(),
+                pattern_id,
+                start_offset_beats: seg_cursor,
+                length_beats: shared_len,
+            });
+            seg_cursor += seg_len;
+        }
+        length_beats
     }
 
     fn build_track(&mut self, decl: &TrackDecl) -> Track {
@@ -2648,6 +2775,28 @@ fn parse_voice_lane_name(name: &str) -> Option<(u32, usize)> {
     Some((base, lane))
 }
 
+/// The track a declaration is one voice of, and the voice's number.
+///
+/// The readable song text writes each voice of a chord track as
+/// `track pad_v0 "Pad"`, `track pad_v1 "Pad"`, …: the track's identifier, `_v`
+/// and the voice number, with the track's name as a string. Only a
+/// declaration with a name string counts, so `pad_v0` and `pad_v1` written
+/// without one stay two tracks. The machine text writes voices as
+/// `t_<id>_<n>` (see [`parse_voice_lane_name`]).
+///
+/// The key holds the base identifier and the name, so voices fold only with
+/// voices of the same base and the same name.
+fn voice_of(ident: &str, label: Option<&str>) -> Option<(String, usize)> {
+    if let Some(label) = label {
+        let (base, voice) = ident.rsplit_once("_v")?;
+        if base.is_empty() || voice.is_empty() || !voice.chars().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        return Some((format!("{base}\u{0}{label}"), voice.parse().ok()?));
+    }
+    parse_voice_lane_name(ident).map(|(base, voice)| (format!("t_{base}"), voice))
+}
+
 /// Sprint 584c: merge sibling voice lanes back into one polyphonic DAW track.
 ///
 /// The emitter decomposes a polyphonic (chord / overlapping) track into
@@ -2672,6 +2821,7 @@ fn parse_voice_lane_name(name: &str) -> Option<(u32, usize)> {
 fn merge_voice_lanes(
     daw_tracks: &mut Vec<Track>,
     sections: &mut [crate::session::Section],
+    labels: &mut HashMap<String, String>,
 ) -> HashMap<String, u32> {
     use std::collections::{BTreeMap, HashSet};
 
@@ -2684,10 +2834,10 @@ fn merge_voice_lanes(
         )
     };
 
-    // Group candidate lane tracks by base id, preserving lane order.
-    let mut groups: BTreeMap<u32, Vec<(usize, usize)>> = BTreeMap::new();
+    // Group candidate lane tracks by base, preserving lane order.
+    let mut groups: BTreeMap<String, Vec<(usize, usize)>> = BTreeMap::new();
     for (idx, t) in daw_tracks.iter().enumerate() {
-        if let Some((base, lane)) = parse_voice_lane_name(&t.name) {
+        if let Some((base, lane)) = voice_of(&t.name, labels.get(&t.name).map(String::as_str)) {
             groups.entry(base).or_default().push((lane, idx));
         }
     }
@@ -2697,7 +2847,7 @@ fn merge_voice_lanes(
     // immutable borrow, applied after.
     struct GroupPlan {
         merged_idx: usize,
-        base: u32,
+        base: String,
         extra: HashMap<(i64, i64), Vec<Note>>,
     }
     let mut plans: Vec<GroupPlan> = Vec::new();
@@ -2754,7 +2904,8 @@ fn merge_voice_lanes(
     // Apply merges: fold extras into the surviving lane-0 clips, drop their
     // pattern ids (a merged poly clip is no longer a shared-pattern instance —
     // this forces the emitter's legacy lane-split path, which re-derives the
-    // lanes), and rename the track to the bare `t_<base>`.
+    // lanes), and rename the track to the bare base identifier, which keeps
+    // the voices' name string.
     for plan in &plans {
         let t = &mut daw_tracks[plan.merged_idx];
         for c in t.clips.iter_mut() {
@@ -2763,7 +2914,14 @@ fn merge_voice_lanes(
             }
             c.pattern_id = None;
         }
-        t.name = format!("t_{}", plan.base);
+        let (base, label) = match plan.base.split_once('\u{0}') {
+            Some((base, label)) => (base.to_string(), Some(label.to_string())),
+            None => (plan.base.clone(), None),
+        };
+        if let Some(label) = label {
+            labels.insert(base.clone(), label);
+        }
+        t.name = base;
     }
 
     // Drop the folded-away lanes.
@@ -4685,10 +4843,18 @@ play(daw_session)
         let mut report = String::new();
         for path in CORPUS {
             let session = import_lace_file(path).unwrap_or_else(|e| panic!("import {path}: {e}"));
-            let emitted = session.to_lace().unwrap_or_else(|e| panic!("emit {path}: {e}"));
+            let emitted = session.to_song_text().unwrap_or_else(|e| panic!("emit {path}: {e}"));
             let regions = &session.preserved.regions;
             report.push_str(&format!("{path}: {} preserved region(s)\n", regions.len()));
+            // A song with tempo changes or per-section mixes is written as one
+            // track per section, so a bus or send that lists a track lists its
+            // parts instead.
+            let written_in_parts = !session.tempo_changes.is_empty()
+                || session.sections.iter().any(|s| s.has_overrides());
             for region in regions {
+                if written_in_parts && matches!(region.kind, PreservedKind::Bus | PreservedKind::Send) {
+                    continue;
+                }
                 assert!(
                     emitted.contains(&region.source),
                     "{path}: preserved {:?} region NOT byte-identical in emit.\n\
