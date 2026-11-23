@@ -148,6 +148,7 @@ import {
   appendAudioTrack,
   appendDrumTrack,
   appendInstrumentTrack,
+  appendSoundTrack,
   clipAddBlockedReason,
   NEW_PHRASE_BARS,
   nextId,
@@ -443,6 +444,8 @@ export default function App() {
     setPanelSubject({ kind: "track", trackId });
   }
   const [addingSharedSound, setAddingSharedSound] = createSignal(false);
+  /** True while the sound picker for a new track is open. */
+  const [addingTrackSound, setAddingTrackSound] = createSignal(false);
   const [selectedPhraseId, setSelectedPhraseId] = createSignal<number | null>(null);
   /** Select a phrase on the canvas. While the Track panel shows, it follows
    *  the selection to the phrase's sound, the same as it follows a selected
@@ -4798,8 +4801,18 @@ export default function App() {
     return added;
   }
 
+  /** Ask which sound, then add a track that plays it. The track starts with
+   *  no phrase. */
   function handleAddTrack() {
-    addInstrumentTrack();
+    setAddingTrackSound(true);
+  }
+  function addTrackWithSound(expression: string, name?: string) {
+    const current = session();
+    if (!current) return;
+    const added = appendSoundTrack(current, expression, name);
+    history.beginTransaction();
+    setSession(added.session);
+    handleSelectTrack(added.trackId, false, false);
   }
 
   function handleAddDrumTrack() {
@@ -8047,7 +8060,8 @@ export default function App() {
       { id: "quantize-clips", label: "Quantize clips to 1/16 notes", group: "Selection", keywords: "timing snap notes", disabled: !clipSelected || editorTarget() != null, run: () => handleQuantizeSelectedClips(4) },
       { id: "duplicate-tracks", label: "Duplicate tracks", group: "Selection", disabled: selected.length === 0 || structuralEdit, run: handleDuplicateSelectedTracks },
       { id: "group", label: "Group tracks", group: "Selection", shortcut: "⌘G", disabled: selected.length === 0 || structuralEdit, run: handleGroupSelectedTracks },
-      { id: "instrument", label: "Add sound", group: "Create", keywords: "synth keys melody", disabled: structuralEdit, run: handleAddTrack },
+      { id: "instrument", label: "Add sound", group: "Create", keywords: "synth keys melody track", disabled: structuralEdit,
+        run: () => { if (showArrangement()) handleAddTrack(); else setAddingSharedSound(true); } },
       { id: "sample", label: "Add sample", group: "Create", keywords: "wav audio file", disabled: structuralEdit, run: () => void handleAddSampleTrack() },
       { id: "drums", label: "Program drums", group: "Create", keywords: "beat kit rhythm", disabled: structuralEdit, run: handleAddDrumTrack },
       { id: "audio", label: "Record audio", group: "Create", keywords: "microphone vocal", disabled: structuralEdit, run: handleAddAudioTrack },
@@ -9176,6 +9190,18 @@ export default function App() {
                   onEditShared={(id, phraseId) => openPanelOnSound({ kind: "shared", instrumentId: id, phraseId })}
                   onMakePrivate={(id) => mutateWorkspace((current) => createPrivateInstrumentVariation(current, id).session)}
                   onClose={() => setSoundAssignmentPhraseIds([])} />
+              </Show>
+              <Show when={addingTrackSound()}>
+                <InstrumentLibrary
+                  currentExpression="sine(@pitch)"
+                  trackName="Add a track"
+                  trackColor="var(--color-accent)"
+                  auditionSource="Reference · C4"
+                  onAudition={isTauri()
+                    ? (expression) => { void playBrowserAudition(prepareStandalonePresetAudition(expression), 1); }
+                    : undefined}
+                  onAdd={(expression, name) => { playback.stopAuditions(); addTrackWithSound(expression, name); setAddingTrackSound(false); }}
+                  onClose={() => { playback.stopAuditions(); setAddingTrackSound(false); }} />
               </Show>
               <Show when={addingSharedSound()}>
                 <InstrumentLibrary
