@@ -217,6 +217,7 @@ impl MidSide {
             time_samples: ctx.time_samples,
             tempo: ctx.tempo,
             time_sig: ctx.time_sig,
+            tempo_map: ctx.tempo_map,
             mod_sources: ctx.mod_sources,
         };
         let mut in_work = true;

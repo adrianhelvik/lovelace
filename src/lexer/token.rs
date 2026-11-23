@@ -124,6 +124,10 @@ pub enum TokenKind {
         unit: DurationUnit,
     },
     Decibel(f64),
+    /// Octaves: `2oct`, the amount of a modulator on a frequency.
+    Octaves(f64),
+    /// Percent: `40%`, the amount of a modulator as a share of a value's range.
+    PercentOf(f64),
     Ratio {
         num: i64,
         denom: i64,
@@ -257,6 +261,8 @@ impl std::fmt::Display for TokenKind {
             TokenKind::Frequency { .. }=> "<frequency>",
             TokenKind::Duration { .. } => "<duration>",
             TokenKind::Decibel(_)      => "<decibel>",
+            TokenKind::Octaves(_)      => "<octaves>",
+            TokenKind::PercentOf(_)    => "<percent>",
             TokenKind::Ratio { .. }    => "<ratio>",
             TokenKind::AdditiveRatio { .. } => "<additive-ratio>",
             TokenKind::Time { .. }     => "<time>",

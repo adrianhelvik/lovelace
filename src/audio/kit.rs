@@ -521,6 +521,7 @@ mod tests {
                 time_samples: (block * BLOCK) as u64,
                 tempo: 120.0,
                 time_sig: (4, 4),
+                tempo_map: &[],
                 mod_sources: None,
             };
             kit.process(&ctx, &[], &mut out);
@@ -602,7 +603,7 @@ mod tests {
         let mut buffers = BufferPool::new(BLOCK, 4);
         let ctx = ProcessContext {
             sample_rate: RATE, block_size: BLOCK, channels: 1, buffers: &mut buffers,
-            time_samples: 0, tempo: 120.0, time_sig: (4, 4), mod_sources: None,
+            time_samples: 0, tempo: 120.0, time_sig: (4, 4), tempo_map: &[], mod_sources: None,
         };
         let mut out = vec![0.0; 2 * BLOCK];
         tap.process(&ctx, &[], &mut out);

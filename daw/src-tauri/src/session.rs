@@ -911,6 +911,11 @@ pub struct EffectSpec {
     /// empty map for older project files.)
     #[serde(default)]
     pub param_automation: std::collections::HashMap<usize, Vec<AutoPoint>>,
+    /// Moving sources on the effect's values, such as an LFO on a cutoff.
+    /// Each moves its values around their base: the stored number, or the
+    /// curve when the value has one. See [`crate::modulators`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub modulators: Vec<crate::modulators::Modulator>,
 }
 
 impl Default for EffectSpec {
@@ -920,6 +925,7 @@ impl Default for EffectSpec {
             params: Vec::new(),
             enabled: true,
             param_automation: std::collections::HashMap::new(),
+            modulators: Vec::new(),
         }
     }
 }
@@ -1015,33 +1021,44 @@ impl EffectSpec {
         Some(points)
     }
 
+    /// The effect as its call in the playback text, where a track is
+    /// `t_<id>`.
     pub(crate) fn to_call(&self, beats_per_bar: f64) -> String {
+        self.to_call_with(beats_per_bar, &|id| format!("t_{id}"))
+    }
+
+    /// The effect as its call. A follower names a track as `track_name`
+    /// gives it.
+    pub(crate) fn to_call_with(&self, beats_per_bar: f64, track_name: &dyn Fn(u32) -> String) -> String {
+        let modulated = |i: usize, base: String| crate::modulators::with_modulators(base, &self.kind, i, &self.modulators, track_name);
         let curve = |i: usize| automation_curve_lace(self.held_curve(i, |v| v).as_ref(), 1.0, beats_per_bar);
-        let arg = |i: usize| curve(i).unwrap_or_else(|| format_float(self.params[i]));
+        let arg = |i: usize| modulated(i, curve(i).unwrap_or_else(|| format_float(self.params[i])));
         match self.kind.as_str() {
             // A gain in dB. `fader` reads a decibel literal as a level. A
             // curve becomes a curve of linear levels, one per point, so the
             // level between two points moves linearly in amplitude.
             "gain" if self.params.len() == 1 => {
                 let linear = self.held_curve(0, |db| (10f64.powf(db / 20.0) * 1e6).round() / 1e6);
-                return match automation_curve_lace(linear.as_ref(), 1.0, beats_per_bar) {
-                    Some(curve) => format!("fader({curve})"),
-                    None => format!("fader({}db)", format_float(self.params[0])),
+                let level = match automation_curve_lace(linear.as_ref(), 1.0, beats_per_bar) {
+                    Some(curve) => curve,
+                    None => format!("{}db", format_float(self.params[0])),
                 };
+                return format!("fader({})", modulated(0, level));
             }
             // A delay writes its time, its feedback and its mix. The time is
             // the note length in beats when it has one, and seconds otherwise.
             "delay" if self.params.len() > DELAY_NOTE_LENGTH => {
                 let beats = self.params[DELAY_NOTE_LENGTH];
-                let time = if beats > 0.0 { delay_beats_lace(beats) } else { arg(0) };
+                let time = if beats > 0.0 { modulated(0, delay_beats_lace(beats)) } else { arg(0) };
                 let rest: Vec<String> = (1..DELAY_NOTE_LENGTH).map(arg).collect();
                 return format!("delay({time}, {})", rest.join(", "));
             }
             crate::equalizer::KIND => {
-                return crate::equalizer::to_call(&self.params, curve);
+                let moved = |i: usize| crate::modulators::moves(&self.modulators, i);
+                return crate::equalizer::to_call(&self.params, curve, moved, modulated);
             }
             "multiband" if self.params.len() == MULTIBAND_PARAMS => {
-                let p = |i: usize| format_float(self.params[i]);
+                let p = |i: usize| modulated(i, format_float(self.params[i]));
                 let mut out = format!("multiband([{}, {}, {}], threshold: [{}, {}, {}, {}]", p(0), p(1), p(2), p(3), p(4), p(5), p(6));
                 for (k, name) in MULTIBAND_SCALARS.iter().enumerate() {
                     out.push_str(&format!(", {name}: {}", p(7 + k)));
@@ -2152,7 +2169,8 @@ impl Session {
         if !ids.for_people() || !track.fx_bypass {
             return self.written_effect_suffix(track, beats_per_bar, ids);
         }
-        self.track_effects(track).iter().map(|effect| format!(" -> off({})", effect.to_call(beats_per_bar))).collect()
+        let name = |id: u32| ids.track(id);
+        self.track_effects(track).iter().map(|effect| format!(" -> off({})", effect.to_call_with(beats_per_bar, &name))).collect()
     }
 
     /// The rack as the text for people writes it: every effect, one that is
@@ -2163,11 +2181,12 @@ impl Session {
         if !ids.for_people() {
             return self.track_effect_suffix(track, beats_per_bar);
         }
+        let name = |id: u32| ids.track(id);
         self.track_effects(track)
             .iter()
             .map(|effect| match effect.enabled {
-                true => format!(" -> {}", effect.to_call(beats_per_bar)),
-                false => format!(" -> off({})", effect.to_call(beats_per_bar)),
+                true => format!(" -> {}", effect.to_call_with(beats_per_bar, &name)),
+                false => format!(" -> off({})", effect.to_call_with(beats_per_bar, &name)),
             })
             .collect()
     }
@@ -2505,7 +2524,7 @@ impl Session {
             .join(", ");
         let mut out = format!("bus {} {{\n  inputs: [{}]", ids.bus_head(&bus.name), inputs);
         for fx in bus.effects.iter().filter(|fx| fx.enabled) {
-            out.push_str(&format!("\n  -> {}", fx.to_call(beats_per_bar)));
+            out.push_str(&format!("\n  -> {}", fx.to_call_with(beats_per_bar, &|id| ids.track(id))));
         }
         out.push_str("\n}");
         out
@@ -3658,8 +3677,8 @@ impl Session {
         self.master_effects
             .iter()
             .filter_map(|fx| match fx.enabled && !self.master_fx_bypass {
-                true => Some(fx.to_call(beats_per_bar)),
-                false if ids.for_people() => Some(format!("off({})", fx.to_call(beats_per_bar))),
+                true => Some(fx.to_call_with(beats_per_bar, &|id| ids.track(id))),
+                false if ids.for_people() => Some(format!("off({})", fx.to_call_with(beats_per_bar, &|id| ids.track(id)))),
                 false => None,
             })
             .collect()

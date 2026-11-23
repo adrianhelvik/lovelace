@@ -12,9 +12,9 @@
 
 import { createDefaultEffect, effectDef, effectLabel, replacedEffect, withEffectParam } from "./effects";
 import { editableTrackSound, effectSummary, ownerEffects, type EffectOwner, type EffectSlot } from "./patchGraph";
-import { insertEffects, moveEffect, moveRefusal, removeEffect, replaceEffect, setEffectEnabled, setEffectParam, soundRefusal, withOwnerEffects } from "./patchEdits";
+import { insertEffects, moveEffect, moveRefusal, removeEffect, replaceEffect, setEffectEnabled, setEffectModulators, setEffectParam, soundRefusal, withOwnerEffects } from "./patchEdits";
 import { readSoundExpressionEffects, writeSoundExpressionEffects } from "./soundExpressionEffects";
-import type { EffectSpec, Session } from "./types";
+import type { EffectSpec, Modulator, Session } from "./types";
 
 /** Whose sound and effects the panel shows. `sound` is a shared sound that
  *  no track in this song was opened with, such as one picked in the Sounds
@@ -246,6 +246,13 @@ export function planParam(ctx: PanelContext, place: RowPlace, param: number, val
     return soundEdit(ctx, (effects) => effects.map((fx, i) => (i === place.index ? withEffectParam(fx, param, value) : fx)));
   }
   return ownEdit(ctx, (session, owner) => setEffectParam(session, owner, place.index, param, value));
+}
+
+/** The edit that sets the modulators of the row at `place`. An effect
+ *  inside the sound takes no modulator: the sound writes plain numbers. */
+export function planModulators(ctx: PanelContext, place: RowPlace, modulators: Modulator[]): PanelEdit {
+  if (place.group === "sound") return { kind: "none" };
+  return ownEdit(ctx, (session, owner) => setEffectModulators(session, owner, place.index, modulators));
 }
 
 /** The edit that switches the row at `place` on or off. An effect inside the

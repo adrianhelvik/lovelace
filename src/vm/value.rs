@@ -71,6 +71,25 @@ pub enum PadSource {
     Bus(String),
 }
 
+/// An effect value with moving sources: `800hz ~ lfo(1/4) * 2oct`. See
+/// [`crate::audio::effect_mod`].
+#[derive(Debug, Clone)]
+pub struct ModulatedValue {
+    /// The value before the first `~`: a number, a frequency, a level in dB,
+    /// a duration, or a curve (`line { … }`).
+    pub base: Value,
+    pub modulators: Vec<Modulator>,
+}
+
+/// One `~ source * amount` of a [`ModulatedValue`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct Modulator {
+    pub source: crate::audio::effect_mod::Source,
+    pub amount: f64,
+    /// The amount's unit as written: `"oct"`, `"db"`, `"%"`, or `""`.
+    pub unit: Rc<str>,
+}
+
 /// The note a synth is built at. A `NotePitch` reads as this frequency
 /// wherever a plain number is needed.
 pub const NOTE_PITCH_BUILD_HZ: f64 = 440.0;
@@ -158,6 +177,12 @@ pub enum Value {
     /// note A4 through `as_float`.
     NotePitch { ratio: f64, offset_hz: f64 },
 
+    /// An effect value with moving sources. See [`ModulatedValue`].
+    Modulated(Rc<ModulatedValue>),
+    /// A source for a modulator: `lfo(…)`, `random(…)`, `steps(…)` or
+    /// `follow(…)` after a `~`.
+    ModSource(Rc<crate::audio::effect_mod::Source>),
+
     // Modulation
     /// A parameter that can be modulated by an LFO or envelope.
     ModulatedParam {
@@ -216,6 +241,8 @@ impl Value {
             Value::Sample(_) => "Sample",
             Value::Bus(_) => "Bus",
             Value::ModulatedParam { .. } => "ModulatedParam",
+            Value::Modulated(_) => "modulated value",
+            Value::ModSource(_) => "modulator source",
             Value::NoteParam { .. } => "NoteParam",
             Value::NotePitch { .. } => "@pitch",
         }
@@ -276,6 +303,7 @@ impl Value {
             Value::Decibel(d) => Some(*d),
             Value::Ratio { num, denom } => Some(*num as f64 / *denom as f64),
             Value::ModulatedParam { base, .. } => Some(*base),
+            Value::Modulated(m) => m.base.as_float(),
             Value::NotePitch { ratio, offset_hz } => Some(NOTE_PITCH_BUILD_HZ * ratio + offset_hz),
             _ => None,
         }
@@ -420,6 +448,14 @@ impl fmt::Display for Value {
             Value::ModulatedParam { base, source, depth } => {
                 write!(f, "{} + ~{} * {}", base, source, depth)
             }
+            Value::Modulated(m) => {
+                write!(f, "{}", m.base)?;
+                for modulator in &m.modulators {
+                    write!(f, " ~ {:?} * {}{}", modulator.source, modulator.amount, modulator.unit)?;
+                }
+                Ok(())
+            }
+            Value::ModSource(source) => write!(f, "{source:?}"),
             Value::NoteParam { base, vel } => {
                 write!(f, "{} + {} * @velocity", base, vel)
             }

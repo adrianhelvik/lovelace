@@ -29,6 +29,7 @@ pub struct BlockClock<'a> {
     pub time_samples: u64,
     pub tempo: f64,
     pub time_sig: (u8, u8),
+    pub tempo_map: &'a [(u64, f64)],
     pub mod_sources: Option<&'a HashMap<String, Vec<f32>>>,
 }
 
@@ -39,6 +40,7 @@ impl<'a> BlockClock<'a> {
             time_samples: ctx.time_samples,
             tempo: ctx.tempo,
             time_sig: ctx.time_sig,
+            tempo_map: ctx.tempo_map,
             mod_sources: ctx.mod_sources,
         }
     }
@@ -68,6 +70,7 @@ pub fn run_chain_interleaved(
         time_samples: clock.time_samples,
         tempo: clock.tempo,
         time_sig: clock.time_sig,
+        tempo_map: clock.tempo_map,
         mod_sources: clock.mod_sources,
     };
     let mut in_buf = true;
@@ -195,6 +198,22 @@ pub struct StereoFxNode {
     /// A mixer strip's fader and pan after the chain, when the mixer runs
     /// the chain of a track live.
     strip: Option<StripStage>,
+    /// The sounds the chain's effects hear beside the node's audio, such as
+    /// the track an envelope follower follows. Their inputs come after the
+    /// audio inputs.
+    heard: Vec<HeardInput>,
+    /// How many of the node's inputs, at the end, are sounds in `heard`.
+    side_inputs: usize,
+}
+
+/// One sound an effect of a [`StereoFxNode`] hears: input `inputs` of the
+/// node go to [`Processor::hear`] of effect `effect` as its sound `index`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HeardInput {
+    pub effect: usize,
+    pub index: usize,
+    /// Positions among the node's inputs, counted from its first side input.
+    pub inputs: Vec<usize>,
 }
 
 /// A fader and a pan on two lanes, as a mixer strip places a stereo stem:
@@ -245,12 +264,28 @@ impl Default for StripStage {
 impl StereoFxNode {
     /// A node fed by one node: a one-lane signal or a two-lane signal.
     pub fn lanes(processors: Vec<Box<dyn Processor>>, block_size: usize) -> Self {
-        Self { chain: StereoChain::new(processors, block_size), input: StereoInput::Lanes, strip: None }
+        Self { chain: StereoChain::new(processors, block_size), input: StereoInput::Lanes, strip: None, heard: Vec::new(), side_inputs: 0 }
     }
 
     /// A node fed by two one-lane nodes, left first.
     pub fn pair(processors: Vec<Box<dyn Processor>>, block_size: usize) -> Self {
-        Self { chain: StereoChain::new(processors, block_size), input: StereoInput::Pair, strip: None }
+        Self { chain: StereoChain::new(processors, block_size), input: StereoInput::Pair, strip: None, heard: Vec::new(), side_inputs: 0 }
+    }
+
+    /// Let effect `effect` hear side inputs `inputs` as its sound `index`.
+    /// `side_inputs` is how many side inputs the node has in all.
+    pub fn hear(&mut self, heard: HeardInput, side_inputs: usize) {
+        self.heard.push(heard);
+        self.side_inputs = side_inputs;
+    }
+
+    /// The sounds the chain's effects hear. See [`HeardInput`].
+    pub fn heard(&self) -> &[HeardInput] {
+        &self.heard
+    }
+
+    pub fn side_inputs(&self) -> usize {
+        self.side_inputs
     }
 
     /// Add a fader and pan after the chain. See [`StripStage`].
@@ -290,6 +325,15 @@ impl Processor for StereoFxNode {
 
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
         let frames = output.len() / 2;
+        let (audio, side) = inputs.split_at(inputs.len().saturating_sub(self.side_inputs));
+        for heard in &self.heard {
+            let mut lanes: [&[f32]; 8] = [&[]; 8];
+            let count = split_lanes(heard.inputs.iter().filter_map(|&i| side.get(i).copied()), frames, &mut lanes);
+            if let Some(effect) = self.chain.processors.get_mut(heard.effect) {
+                effect.hear(heard.index, &lanes[..count]);
+            }
+        }
+        let inputs = audio;
         let (out_l, out_r) = output.split_at_mut(frames);
         let (in_l, in_r): (&[f32], &[f32]) = match self.input {
             StereoInput::Pair => (
@@ -356,7 +400,13 @@ impl Processor for StereoFxNode {
     fn clone_processor(&self) -> Option<Box<dyn Processor>> {
         let block_size = self.chain.frames.len() / 2;
         let chain = self.chain.try_clone(block_size)?;
-        Some(Box::new(Self { chain, input: self.input, strip: self.strip.as_ref().map(|_| StripStage::new()) }))
+        Some(Box::new(Self {
+            chain,
+            input: self.input,
+            strip: self.strip.as_ref().map(|_| StripStage::new()),
+            heard: self.heard.clone(),
+            side_inputs: self.side_inputs,
+        }))
     }
 
     /// Effects keep ringing after their input stops, so the node always
@@ -364,6 +414,26 @@ impl Processor for StereoFxNode {
     fn active_count(&self) -> usize {
         1
     }
+}
+
+/// Split `outputs`, the output buffers of nodes, into lanes of `frames`
+/// frames: a one-lane output is one lane, and a two-lane output is its left
+/// and its right. Fills `lanes` from the start and returns how many it
+/// filled.
+pub fn split_lanes<'a>(outputs: impl Iterator<Item = &'a [f32]>, frames: usize, lanes: &mut [&'a [f32]]) -> usize {
+    let mut count = 0;
+    for output in outputs {
+        let parts = if frames > 0 && output.len() >= 2 * frames { 2 } else { 1 };
+        for part in 0..parts {
+            if count == lanes.len() {
+                return count;
+            }
+            let start = (part * frames).min(output.len());
+            lanes[count] = &output[start..(start + frames).min(output.len())];
+            count += 1;
+        }
+    }
+    count
 }
 
 /// Constant-power pan gains for a mono signal: `(cos θ, sin θ)` with
@@ -499,7 +569,7 @@ mod tests {
     use crate::stdlib::{Delay, Lpf};
 
     fn clock() -> BlockClock<'static> {
-        BlockClock { sample_rate: 44100.0, time_samples: 0, tempo: 120.0, time_sig: (4, 4), mod_sources: None }
+        BlockClock { sample_rate: 44100.0, time_samples: 0, tempo: 120.0, time_sig: (4, 4), tempo_map: &[], mod_sources: None }
     }
 
     #[test]
@@ -530,6 +600,7 @@ mod tests {
             time_samples: 0,
             tempo: 120.0,
             time_sig: (4, 4),
+            tempo_map: &[],
             mod_sources: None,
         };
         graph.process(&mut ctx);
@@ -552,6 +623,7 @@ mod tests {
             time_samples: 0,
             tempo: 120.0,
             time_sig: (4, 4),
+            tempo_map: &[],
             mod_sources: None,
         };
         let mut send = TrackSend::new(false, 0.5, 0.0, 1.0);

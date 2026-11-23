@@ -1,5 +1,5 @@
 import { For, Show, createMemo, type JSX } from "solid-js";
-import { FREQUENCY_FRAME, frequencyDrag, frequencyPicture, frequencyTitle, grabAt, widthAfterWheel, type FrequencyGrab } from "../frequencyPicture";
+import { FREQUENCY_FRAME, frequencyDrag, frequencyPicture, frequencyRange, frequencyTitle, grabAt, widthAfterWheel, type FrequencyGrab } from "../frequencyPicture";
 import { paramAutomated } from "../effects";
 import type { EffectSpec } from "../types";
 import type { EffectMeter } from "./EffectPicture";
@@ -11,6 +11,8 @@ const F = FREQUENCY_FRAME;
  *  a multiband compressor: its crossovers, and a meter hanging in each band. */
 export default function FrequencyPicture(props: { effect: EffectSpec; onParam: (param: number, value: number) => void; meter?: EffectMeter }): JSX.Element {
   const picture = createMemo(() => frequencyPicture(props.effect));
+  /** Where the modulators swing the response, drawn faint behind it. */
+  const swing = createMemo(() => frequencyRange(props.effect));
   const send = (changes: readonly (readonly [number, number])[]) => {
     for (const [param, value] of changes) if (props.effect.params[param] !== value) props.onParam(param, value);
   };
@@ -66,6 +68,13 @@ export default function FrequencyPicture(props: { effect: EffectSpec; onParam: (
           </Show>
         </>}
       </For>
+      <Show when={swing()}>
+        {(range) => <g data-mod-swing aria-hidden="true">
+          <path d={range().area} fill="var(--color-accent-bright)" fill-opacity="0.12" stroke="none" />
+          <path d={range().low} fill="none" stroke="var(--color-accent-bright)" stroke-width="1" stroke-dasharray="3 2" stroke-opacity="0.55" />
+          <path d={range().high} fill="none" stroke="var(--color-accent-bright)" stroke-width="1" stroke-dasharray="3 2" stroke-opacity="0.55" />
+        </g>}
+      </Show>
       <Show when={picture().curve}>
         {(curve) => <>
           <path d={`${curve()} L${F.right} ${picture().fillToY} L${F.left} ${picture().fillToY} Z`} fill="var(--color-accent)" fill-opacity="0.18" />

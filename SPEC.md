@@ -69,6 +69,9 @@ true false
 
 **Infix operators** (whitespace around operator):
 ```
+// Modulation (see 4.6.2a)
+~    Modulator on an effect value   800hz ~ lfo(1/4) * 2oct
+
 // Composition
 ->   Signal flow                    osc -> filter -> amp
 |>   Transform/pipe                 pattern |> transpose(5)
@@ -151,6 +154,18 @@ duration       = ratio                       // 1/4, 1/8 (musical)
 frequency      = number 'hz'                 // 440hz
                | number 'khz'                // 2.5khz
 ```
+
+#### Amount Literals
+
+The amount of a modulator (see 4.6.2a) carries its unit:
+
+```
+octaves        = number 'oct'                // 2oct, 0.5oct
+percent        = number '%'                  // 40%, 12.5%
+```
+
+`40%` with nothing right after the `%` is a percent. With an operand right
+after it, as in `10%3`, the `%` is the remainder operator.
 
 #### Pitch Literals
 
@@ -498,6 +513,84 @@ track lead { lead_sound plays melody -> off(lpf(800hz)) -> drive(0.3) }
 
 To switch off all of a track's effects, use the track setting `bypass: true`
 (see §4.8.3).
+
+#### 4.6.2a Modulators on an Effect Value
+
+A modulator moves a value of an effect while the song plays. The value
+before the `~` is the base. The source after it moves the value around the
+base, by the amount after the `*`:
+
+```lovelace
+track bass "Bass" {
+  bass_sound plays bass_notes -> lpf(800hz ~ lfo(1/4, "triangle") * 2oct, 0.3) -> drive(0.3 ~ follow(kick) * 40%)
+}
+```
+
+Here the cutoff swings two octaves each way around 800 Hz, once per beat,
+and the drive rises by up to 40 % of its range when the kick plays.
+
+**Every value of every effect of a track, a bus or the master can take
+modulators**, except a choice such as a filter's slope, a compressor's
+detector, a band's `on` and a phaser's number of stages. A modulator works
+on a value inside a record and in a list as well:
+`equalizer(bell1: { freq: 350hz ~ lfo(2hz) * 1oct, gain: -3db })` and
+`multiband([120, 1000 ~ lfo(1/2) * 0.5oct, 6000])`. Writing one where it
+cannot go is an error that says so.
+
+**The amount is in the value's own terms**, and is written with its unit:
+
+| Value | Unit of the amount | Example |
+|---|---|---|
+| A frequency (a value in Hz whose range starts above 0) | octaves, `oct` | `lpf(800hz ~ lfo(2hz) * 1.5oct)` |
+| A level in dB | dB, `db` | `fader(-6db ~ lfo(1/8) * 3db)` |
+| Anything else | percent of the value's range, `%` | `reverb(0.5, 0.3, 0.2 ~ steps(1/8, [1, 0]) * 20%)` |
+
+The range of a value is the range of its control in the app's effect
+catalogue (the `list_effects` tool lists them). An amount with another unit
+is an error that says which unit to write. A negative amount turns the
+source upside down.
+
+**The moved value stays inside the range.** It is worked out every 16
+frames (0.36 ms at 44.1 kHz) and smoothed over 1 ms, so a square wave or a
+step moves it without a click.
+
+**Several modulators add up**: `lpf(800hz ~ lfo(1/4) * 1oct ~ follow(kick) * 2oct)`.
+The text writes the source again for each value it moves. Two values of one
+effect with the same source move together, as one modulator does in the
+app: `lpf(800hz ~ lfo(1/4) * 2oct, 0.3 ~ lfo(1/4) * 20%)`.
+
+**A curve and a modulator together**: the curve moves the base, and the
+modulator moves the value around it:
+`lpf(line { 0: 300, 8bars: 2000 } ~ lfo(1/8) * 1oct)`.
+
+The sources:
+
+- `lfo(rate, shape, phase:, free:)` repeats a wave from -1 to 1. `rate` is in
+  Hz, such as `2hz`, or a note length for one cycle, such as `1/4` or `3/8`.
+  A note length follows the song's tempo, also across a tempo change.
+  `shape` is `"sine"` (the default), `"triangle"`, `"square"`, `"saw up"` or
+  `"saw down"`. Each starts at its middle and rises, except the square, which
+  starts high, and the falling saw. `phase` moves the start, in degrees. The
+  wave follows the song's position, so it is at the same point of its cycle
+  at the same bar on every play. With `free: true` it runs from when playback
+  starts instead.
+- `random(rate, smooth:, seed:)` picks a new value from -1 to 1 at every
+  cycle of `rate` and holds it until the next. With `smooth`, such as
+  `smooth: 30ms`, it glides to the next value over that time. `seed`, a
+  whole number, picks the values. The same seed gives the same values on
+  every render. The default seed is 1.
+- `steps(rate, [values])` plays one to sixteen values from -1 to 1, one per
+  cycle of `rate`, in turn: `steps(1/16, [1, 0, -1, 0])`.
+- `follow(name, attack:, release:)` follows the level of the track or the
+  bus called `name`, from 0 (silence, or below -48 dB) to 1 (full scale), on
+  a decibel scale. It rises in `attack` (10 ms unless written) and falls in
+  `release` (150 ms unless written). It is a sidechain for any value: a
+  filter that opens when the kick plays, a reverb that ducks under the vocal.
+  An effect cannot follow a track or bus that plays through that effect.
+  Since the level is 0 at the base, a follower moves a value one way only.
+
+`lfo`, `random`, `steps` and `follow` have this meaning after a `~`. Elsewhere
+`lfo(…)` is a signal and `random(…)` a number, as before.
 
 #### 4.6.3 Built-in Effects
 
@@ -1661,7 +1754,8 @@ note is applied every 16 samples, not once per block:
   `morph_env`),
 - a note's bend and vibrato, which move the oscillator's pitch,
 - the control signal of `hpf_mod`, `bpf_mod`, `drive_mod`, `reverb_mod` and
-  `delay_mod`, and of a parameter bound to a named modulator (`~lfo`).
+  `delay_mod`, of a parameter bound to a named modulator (`~lfo`), and every
+  modulator on an effect value (`800hz ~ lfo(1/4) * 2oct`, see 4.6.2a).
 
 `lpf_mod` and `fm` follow their modulator at every sample.
 

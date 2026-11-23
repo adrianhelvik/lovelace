@@ -147,6 +147,46 @@ fn plain_chain_out(body: &SynthBody) -> Option<&Spanned<Expr>> {
     }
 }
 
+/// Turn the name each follower of an imported effect follows into the track
+/// or the bus with that name. While a song imports, a follower keeps the
+/// name as a bus name, because a track may be declared after the effect.
+fn resolve_followers(
+    tracks: &mut [Track],
+    buses: &mut [crate::session::Bus],
+    master: &mut [EffectSpec],
+    lane_alias: &HashMap<String, u32>,
+) {
+    let ids: HashMap<String, u32> = tracks
+        .iter()
+        .filter(|t| !t.is_group)
+        .map(|t| (t.name.clone(), t.id))
+        .chain(lane_alias.iter().map(|(name, id)| (name.clone(), *id)))
+        .collect();
+    let bus_names: Vec<(String, String)> =
+        buses.iter().map(|b| (crate::song_text::bus_ident(&b.name), b.name.clone())).collect();
+    let resolve = |effects: &mut [EffectSpec]| {
+        for effect in effects {
+            for modulator in &mut effect.modulators {
+                let crate::modulators::ModSource::Follow { track, bus, .. } = &mut modulator.source else { continue };
+                let Some(name) = bus.clone() else { continue };
+                if let Some((_, bus_name)) = bus_names.iter().find(|(ident, bus_name)| *ident == name || *bus_name == name) {
+                    *bus = Some(bus_name.clone());
+                } else if let Some(id) = ids.get(&name).copied().or_else(|| name.strip_prefix("t_").and_then(|n| n.parse().ok())) {
+                    *track = Some(id);
+                    *bus = None;
+                }
+            }
+        }
+    };
+    for track in tracks.iter_mut() {
+        resolve(&mut track.effects);
+    }
+    for bus in buses.iter_mut() {
+        resolve(&mut bus.effects);
+    }
+    resolve(master);
+}
+
 /// Read a fixture into the editable model without command-level validation.
 /// The unit the effect rack stores the number at `index` of an effect of
 /// `kind` in, such as `"s"`, `"ms"` or `"Hz"`. `None` for a plain number and
@@ -338,6 +378,9 @@ struct Importer<'a> {
     /// (`track lead_vocal "Lead Vocal"`). While importing, a track is known by
     /// its identifier. It gets its name at the end.
     track_labels: HashMap<String, String>,
+    /// The modulators read from the effect call being imported, see
+    /// [`Importer::peel`].
+    pending_modulators: std::cell::RefCell<Vec<crate::modulators::Modulator>>,
 }
 
 impl<'a> Importer<'a> {
@@ -365,6 +408,7 @@ impl<'a> Importer<'a> {
             master_fader: None,
             master_effects: None,
             track_labels: HashMap::new(),
+            pending_modulators: Default::default(),
         }
     }
 
@@ -1268,6 +1312,10 @@ impl<'a> Importer<'a> {
         self.add_groups(program, &mut daw_tracks);
         let mut master_mix = master_mix;
         name_buses(program, &mut buses, &mut daw_tracks, &mut ducks, &mut master_mix, &mut self.preserved);
+
+        let mut master_effects = self.master_effects.take().unwrap_or_default();
+        resolve_followers(&mut daw_tracks, &mut buses, &mut master_effects, &lane_alias);
+        self.master_effects = Some(master_effects);
 
         // A track declared with a name string gets that name.
         for track in daw_tracks.iter_mut().filter(|t| !t.is_group) {
@@ -2243,10 +2291,32 @@ impl<'a> Importer<'a> {
     /// later positional slot: only safe on paths that were already lossy that
     /// way (a `track`/`bus` decl chain, an audio clip's `|>` strip).
     fn effect_spec_from_call(&self, kind: &str, args: &[lovelace::ast::CallArg], strict: bool) -> Option<EffectSpec> {
-        let spec = |kind: &str, params: Vec<f64>, param_automation| EffectSpec { kind: kind.to_string(), params, enabled: true, param_automation };
+        self.pending_modulators.borrow_mut().clear();
+        let mut spec = self.effect_spec_without_modulators(kind, args, strict)?;
+        spec.modulators = std::mem::take(&mut *self.pending_modulators.borrow_mut());
+        Some(spec)
+    }
+
+    /// `expr` without the modulators after it (`800hz ~ lfo(1/4) * 2oct`),
+    /// which go to the effect being imported as moving stored number `at`.
+    /// A follower keeps the name it follows as a bus name until the import
+    /// knows every track, see [`resolve_followers`]. `None` for a modulator
+    /// the model cannot hold.
+    fn peel<'e>(&self, expr: &'e Expr, at: usize) -> Option<&'e Expr> {
+        let (base, modulators) = crate::modulators::split(expr);
+        for (source, amount) in modulators {
+            let source = crate::modulators::source_of(source, &|name| Some((None, Some(name.to_string()))))?;
+            let amount = crate::modulators::amount_of(amount)?;
+            crate::modulators::add(&mut self.pending_modulators.borrow_mut(), at, source, amount);
+        }
+        Some(base)
+    }
+
+    fn effect_spec_without_modulators(&self, kind: &str, args: &[lovelace::ast::CallArg], strict: bool) -> Option<EffectSpec> {
+        let spec = |kind: &str, params: Vec<f64>, param_automation| EffectSpec { kind: kind.to_string(), params, enabled: true, param_automation, modulators: Vec::new() };
         if kind == "fader" {
             if let [arg] = args {
-                if let (None, Some(db)) = (&arg.name, decibels(&arg.value.node)) {
+                if let (None, Some(db)) = (&arg.name, self.peel(&arg.value.node, 0).and_then(decibels)) {
                     return Some(spec("gain", vec![db], HashMap::new()));
                 }
             }
@@ -2255,6 +2325,8 @@ impl<'a> Importer<'a> {
             if let Some(spec) = self.delay_in_beats(args) {
                 return Some(spec);
             }
+            // The call is read again below, with its modulators.
+            self.pending_modulators.borrow_mut().clear();
         }
         if kind == crate::equalizer::KIND {
             return self.equalizer_spec(args, strict);
@@ -2263,7 +2335,7 @@ impl<'a> Importer<'a> {
             match self.multiband_params(args) {
                 Some(params) => return Some(spec(kind, params, HashMap::new())),
                 None if strict => return None,
-                None => {}
+                None => self.pending_modulators.borrow_mut().clear(),
             }
         }
         let layout = crate::session::effect_layout(kind);
@@ -2291,7 +2363,7 @@ impl<'a> Importer<'a> {
         };
         for arg in args.iter().filter(|a| a.name.is_none()) {
             let at = params.len();
-            match self.classify_effect_arg(&arg.value.node, rack_unit(kind, at)) {
+            match self.peel(&arg.value.node, at).and_then(|base| self.classify_effect_arg(base, rack_unit(kind, at))) {
                 Some(value) => {
                     set(&mut params, at, value);
                 }
@@ -2305,7 +2377,7 @@ impl<'a> Importer<'a> {
             let value = slot.and_then(|(l, i)| match (l.choice(i), &arg.value.node) {
                 (Some(texts), Expr::String(text)) => texts.iter().position(|t| t == text).map(|c| (i, EffectArg::Static(c as f64))),
                 (Some(_), _) => None,
-                (None, expr) => self.classify_effect_arg(expr, rack_unit(kind, i)).map(|v| (i, v)),
+                (None, expr) => self.peel(expr, i).and_then(|base| self.classify_effect_arg(base, rack_unit(kind, i))).map(|v| (i, v)),
             });
             match value {
                 Some((at, value)) => set(&mut params, at, value),
@@ -2327,7 +2399,7 @@ impl<'a> Importer<'a> {
         if time.name.is_some() || rest.len() > 2 || rest.iter().any(|a| a.name.is_some()) {
             return None;
         }
-        let beats = beats_of(&time.value.node)?;
+        let beats = beats_of(self.peel(&time.value.node, 0)?)?;
         if !(beats > 0.0) {
             return None;
         }
@@ -2337,7 +2409,7 @@ impl<'a> Importer<'a> {
         let mut params = vec![seconds, 0.4, 0.5, beats];
         let mut automation = HashMap::new();
         for (i, arg) in rest.iter().enumerate() {
-            match self.classify_effect_arg(&arg.value.node, rack_unit("delay", 1 + i))? {
+            match self.classify_effect_arg(self.peel(&arg.value.node, 1 + i)?, rack_unit("delay", 1 + i))? {
                 EffectArg::Static(v) => params[1 + i] = v,
                 EffectArg::Curve(points) => {
                     params[1 + i] = points.first().map(|p| p.value).unwrap_or(0.0);
@@ -2347,7 +2419,7 @@ impl<'a> Importer<'a> {
                 }
             }
         }
-        Some(EffectSpec { kind: "delay".into(), params, enabled: true, param_automation: automation })
+        Some(EffectSpec { kind: "delay".into(), params, enabled: true, param_automation: automation, modulators: Vec::new() })
     }
 
     /// An `equalizer(…)` call as its 28 stored numbers and curves. Each named
@@ -2374,7 +2446,7 @@ impl<'a> Importer<'a> {
                 };
                 let read = match &value.node {
                     Expr::Bool(b) => Some(EffectArg::Static(if *b { 1.0 } else { 0.0 })),
-                    other => self.classify_effect_arg(other, None),
+                    other => self.peel(other, at).and_then(|base| self.classify_effect_arg(base, None)),
                 };
                 match read {
                     Some(EffectArg::Static(v)) => params[at] = v,
@@ -2389,7 +2461,7 @@ impl<'a> Importer<'a> {
                 }
             }
         }
-        Some(EffectSpec { kind: crate::equalizer::KIND.into(), params, enabled: true, param_automation: automation })
+        Some(EffectSpec { kind: crate::equalizer::KIND.into(), params, enabled: true, param_automation: automation, modulators: Vec::new() })
     }
 
     /// The twelve stored numbers of a four-band `multiband` call: three
@@ -2397,9 +2469,12 @@ impl<'a> Importer<'a> {
     /// knee. `None` for any other form, such as two crossovers or a ratio per
     /// band, which the rack's four-band controls cannot hold.
     fn multiband_params(&self, args: &[lovelace::ast::CallArg]) -> Option<Vec<f64>> {
-        let numbers = |expr: &Expr, len: usize| -> Option<Vec<f64>> {
+        // `first` is the stored number of the array's first element.
+        let numbers = |expr: &Expr, len: usize, first: usize| -> Option<Vec<f64>> {
             match expr {
-                Expr::Array(items) if items.len() == len => items.iter().map(|i| self.eval_numeric(&i.node)).collect(),
+                Expr::Array(items) if items.len() == len => {
+                    items.iter().enumerate().map(|(k, i)| self.eval_numeric(self.peel(&i.node, first + k)?)).collect()
+                }
                 other if len == 4 => self.eval_numeric(other).map(|v| vec![v; 4]),
                 _ => None,
             }
@@ -2408,7 +2483,7 @@ impl<'a> Importer<'a> {
         let mut params = vec![120.0, 1000.0, 6000.0, -20.0, -20.0, -22.0, -26.0, 1.5, 0.02, 0.2, 0.0, 6.0];
         let mut positional = args.iter().filter(|a| a.name.is_none());
         if let Some(first) = positional.next() {
-            params[..3].copy_from_slice(&numbers(&first.value.node, 3)?);
+            params[..3].copy_from_slice(&numbers(&first.value.node, 3, 0)?);
         }
         if positional.next().is_some() {
             return None;
@@ -2416,11 +2491,11 @@ impl<'a> Importer<'a> {
         for arg in args.iter().filter(|a| a.name.is_some()) {
             let name = arg.name.as_ref()?.node.as_str();
             match name {
-                "crossovers" => params[..3].copy_from_slice(&numbers(&arg.value.node, 3)?),
-                "threshold" => params[3..7].copy_from_slice(&numbers(&arg.value.node, 4)?),
+                "crossovers" => params[..3].copy_from_slice(&numbers(&arg.value.node, 3, 0)?),
+                "threshold" => params[3..7].copy_from_slice(&numbers(&arg.value.node, 4, 3)?),
                 other => {
                     let k = crate::session::MULTIBAND_SCALARS.iter().position(|n| *n == other)?;
-                    params[7 + k] = self.eval_numeric(&arg.value.node)?;
+                    params[7 + k] = self.eval_numeric(self.peel(&arg.value.node, 7 + k)?)?;
                 }
             }
         }

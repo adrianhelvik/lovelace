@@ -247,6 +247,8 @@ impl CheckCtx {
             | Expr::Frequency { .. }
             | Expr::Duration { .. }
             | Expr::Decibel(_)
+            | Expr::Octaves(_)
+            | Expr::Percent(_)
             | Expr::Ratio { .. }
             | Expr::AdditiveRatio { .. }
             | Expr::Time { .. }

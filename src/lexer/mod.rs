@@ -613,6 +613,21 @@ impl<'a> Lexer<'a> {
             return Some(TokenKind::Decibel(value));
         }
 
+        // Octaves, as an amount: `2oct`. Not the start of a longer word.
+        if remaining.starts_with("oct") && !remaining[3..].chars().next().is_some_and(|c| c.is_alphanumeric() || c == '_') {
+            for _ in 0..3 {
+                self.cursor.advance();
+            }
+            return Some(TokenKind::Octaves(num_str.parse().ok()?));
+        }
+
+        // A percent, as an amount: `40%`. With an operand right after it,
+        // as in `10%3`, the `%` is the remainder operator.
+        if remaining.starts_with('%') && !remaining[1..].chars().next().is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '(' || c == '.') {
+            self.cursor.advance();
+            return Some(TokenKind::PercentOf(num_str.parse().ok()?));
+        }
+
         None
     }
 

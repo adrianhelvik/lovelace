@@ -484,7 +484,7 @@ describe("a Play that the transport answers late", () => {
 
 describe("backend listeners", () => {
   const events = ["tauri://drag-drop", "midi://event", "transport://state", "transport://position", "transport://error", "transport://level",
-    "menu://action", "menu://open-recent", "transport://track-levels", "transport://bus-levels", "transport://loudness", "transport://gain-reduction", "agent://request",
+    "menu://action", "menu://open-recent", "transport://track-levels", "transport://bus-levels", "transport://loudness", "transport://gain-reduction", "transport://modulation", "agent://request",
     "audio://status", "audio://notice", "transport://cpu"];
   const counts = () => Object.fromEntries(events.map((name) => [name, tauri.listening(name)]));
   const each = (count: number) => Object.fromEntries(events.map((name) => [name, count]));

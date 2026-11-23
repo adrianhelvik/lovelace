@@ -2841,6 +2841,17 @@ impl Processor for Eq {
             "low_shelf_gain" => self.low_shelf_gain = (value as f64).clamp(-24.0, 24.0),
             "high_shelf_freq" => self.high_shelf_freq = (value as f64).clamp(2000.0, 20000.0),
             "high_shelf_gain" => self.high_shelf_gain = (value as f64).clamp(-24.0, 24.0),
+            // The first peak band, the one band of `eq_peak`.
+            "peak_freq" | "peak_gain" | "peak_q" => {
+                if let Some(band) = self.bands.first_mut() {
+                    let value = value as f64;
+                    match name {
+                        "peak_freq" => band.freq = value.clamp(20.0, 20000.0),
+                        "peak_gain" => band.gain = value.clamp(-24.0, 24.0),
+                        _ => band.q = value.clamp(0.1, 18.0),
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -4306,6 +4317,7 @@ mod tests {
             time_samples: 0,
             tempo: 120.0,
             time_sig: (4, 4),
+            tempo_map: &[],
             mod_sources: None,
         }
     }

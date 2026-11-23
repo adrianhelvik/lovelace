@@ -283,7 +283,7 @@
 .value-row-box { container-type: inline-size; }
 @container (max-width: 15rem) {
   .value-row { grid-template-columns: minmax(0, 1fr) minmax(60px, 88px) !important; row-gap: 4px; }
-  .value-row > input[type="range"] { grid-column: 1 / -1; grid-row: 2; }
+  .value-row > .value-slider { grid-column: 1 / -1; grid-row: 2; }
 }
 .output-row-box { container-type: inline-size; }
 @container (max-width: 19rem) {

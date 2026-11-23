@@ -520,6 +520,9 @@ pub struct VM {
     /// sends that pad into the sidechain, and the tap node writes it for the
     /// duck.
     pad_taps: Vec<PadTapRoute>,
+    /// The tracks and buses an envelope follower on an effect follows. A
+    /// drum track among them gets a graph node, so the follower hears it.
+    followed: HashSet<String>,
     /// Bus name -> (track name, send level 0.0–1.0) for `send(track, bus)`. A
     /// send adds a copy of the track to the bus, and the track keeps its own
     /// path to the master or to the bus it is an input of.
@@ -588,6 +591,7 @@ impl VM {
             audio: None,
             bus_track_routes: HashMap::new(),
             pad_taps: Vec::new(),
+            followed: HashSet::new(),
             bus_track_sends: HashMap::new(),
             groups: HashMap::new(),
             song_has_solo: false,
@@ -3762,6 +3766,14 @@ impl VM {
             Ok(Value::Signal(SignalId(node_id.0)))
         });
 
+        // Modulators on an effect value: `lpf(800hz ~ lfo(1/4) * 2oct)`.
+        // See `super::modulators`.
+        self.define_native("mod_value", 4, super::modulators::value);
+        self.define_native_variadic("mod_lfo", 1, 4, super::modulators::lfo);
+        self.define_native_variadic("mod_random", 1, 3, super::modulators::random);
+        self.define_native_variadic("mod_steps", 2, 2, super::modulators::steps);
+        self.define_native_variadic("mod_follow", 1, 3, super::modulators::follow);
+
         // A second oscillator, a sub and noise for a sound:
         // blend(wave, semitones:, cents:, mix:, sub:, noise:). See
         // `crate::stdlib::blend`. It tunes to the note, so it belongs in a
@@ -5772,6 +5784,9 @@ impl VM {
         let release_tail = (audio.config.sample_rate as f64 * 0.4) as u64;
         audio.song_duration_samples = Some(last_event + release_tail);
         audio.song_last_event_samples = Some(last_event);
+        let globals = &self.globals;
+        let declared = |name: &str| matches!(globals.get(name), Some(Value::Track(_) | Value::Bus(_)));
+        audio.wire_followers(&declared).map_err(RuntimeError::new)?;
         Ok(Value::None)
     }
 
@@ -5958,8 +5973,9 @@ impl VM {
                     .values()
                     .any(|routes| routes.iter().any(|(n, _)| n == track_name))
             };
-            let is_bus_routed =
-                feeds_track(&self.bus_track_routes) || feeds_track(&self.bus_track_sends);
+            let is_bus_routed = feeds_track(&self.bus_track_routes)
+                || feeds_track(&self.bus_track_sends)
+                || self.followed.contains(track_name);
             if is_bus_routed {
                 let audio = self.audio.as_mut().unwrap();
                 let block_size = audio.config.block_size;
@@ -8847,6 +8863,12 @@ impl VM {
     /// `per_note_nodes`. The nodes that a closure it calls builds are not:
     /// they depend on what that closure passes to the natives it calls.
     fn call_native(&mut self, native: &NativeFunction, args: &[Value]) -> Result<Value, RuntimeError> {
+        let effect = crate::audio::effect_mod::takes_modulators(&native.name);
+        if native.name != "mod_value"
+            && args.iter().any(|arg| matches!(arg, Value::Modulated(_)) || (effect && holds_modulator(arg)))
+        {
+            return self.call_modulated_effect(native, args);
+        }
         let first_new = crate::audio::graph::next_node_id();
         let ranges_before = self.callback_node_ranges.len();
         self.native_depth += 1;
@@ -8873,6 +8895,189 @@ impl VM {
             self.per_note_nodes.insert(id, input);
         }
         Ok(result)
+    }
+
+    /// Call effect `native` with modulators on some of its values: build the
+    /// effect with each value's base, and wrap it in a
+    /// [`crate::audio::effect_mod::ModulatedEffect`] that moves the values.
+    fn call_modulated_effect(&mut self, native: &NativeFunction, args: &[Value]) -> Result<Value, RuntimeError> {
+        use crate::audio::effect_mod::{self as em, ModulatedEffect, Place, Source, Target};
+        let name = native.name.as_str();
+        if !em::takes_modulators(name) {
+            return Err(RuntimeError::new(format!(
+                "{name}() cannot take a modulator. A modulator moves a value of an effect, such as the cutoff in `lpf(800hz ~ lfo(1/4) * 2oct)`."
+            )));
+        }
+        // Where each modulated value sits, as (argument, record field or
+        // array element), and the value.
+        enum At {
+            Arg(usize),
+            Field(usize, String),
+            Element(usize, usize),
+        }
+        let mut found: Vec<(At, Rc<super::value::ModulatedValue>)> = Vec::new();
+        let mut plain = args.to_vec();
+        for (i, arg) in args.iter().enumerate() {
+            match arg {
+                Value::Modulated(m) => {
+                    plain[i] = self.modulated_base_arg(m);
+                    found.push((At::Arg(i), m.clone()));
+                }
+                Value::Object(record) if holds_modulator(arg) => {
+                    let mut fields = HashMap::new();
+                    for (key, value) in record.iter() {
+                        let value = match value {
+                            Value::Modulated(m) => {
+                                found.push((At::Field(i, key.clone()), m.clone()));
+                                self.modulated_base_arg(m)
+                            }
+                            other => other.clone(),
+                        };
+                        fields.insert(key.clone(), value);
+                    }
+                    plain[i] = Value::Object(self.heap.alloc(fields));
+                }
+                Value::Array(items) if holds_modulator(arg) => {
+                    let mut values = Vec::with_capacity(items.len());
+                    for (j, value) in items.iter().enumerate() {
+                        values.push(match value {
+                            Value::Modulated(m) => {
+                                found.push((At::Element(i, j), m.clone()));
+                                self.modulated_base_arg(m)
+                            }
+                            other => other.clone(),
+                        });
+                    }
+                    plain[i] = Value::Array(self.heap.alloc(values));
+                }
+                _ => {}
+            }
+        }
+        if plain.iter().any(holds_modulator) {
+            return Err(RuntimeError::new(format!(
+                "{name}() takes a modulator only on one of its own values, such as `lpf(800hz ~ lfo(1/4) * 2oct)`."
+            )));
+        }
+        let built = self.call_native(native, &plain)?;
+        let Value::Signal(node) = built else {
+            return Err(RuntimeError::new(format!("{name}() with a modulator must build an effect.")));
+        };
+        let mut sources: Vec<Source> = Vec::new();
+        let mut targets = Vec::new();
+        for (at, modulated) in found {
+            let (place, what) = match &at {
+                At::Arg(i) => (Place::Arg(*i), self.value_name(name, *i, None)),
+                At::Field(i, field) => (Place::Field(*i, field), self.value_name(name, *i, Some(field))),
+                At::Element(i, j) => (Place::Element(*i, *j), format!("{} {}", self.value_name(name, *i, None), j + 1)),
+            };
+            let info = em::effect_value(name, place).ok_or_else(|| {
+                RuntimeError::new(format!("The {what} of {name}() cannot take a modulator. It cannot move while the effect plays."))
+            })?;
+            let unit = info.range.scale.unit();
+            let mut amounts = Vec::with_capacity(modulated.modulators.len());
+            for modulator in &modulated.modulators {
+                if &*modulator.unit != unit {
+                    let example = match info.range.scale {
+                        em::Scale::Octaves => "2oct",
+                        em::Scale::Decibels => "6db",
+                        em::Scale::Range => "40%",
+                    };
+                    let moves = match info.range.scale {
+                        em::Scale::Octaves => "in octaves",
+                        em::Scale::Decibels => "in dB",
+                        em::Scale::Range => "by a percent of its range",
+                    };
+                    return Err(RuntimeError::new(format!(
+                        "The {what} of {name}() moves {moves}. Write the amount as {example}."
+                    )));
+                }
+                if let Source::Follow { target, .. } = &modulator.source {
+                    self.followed.insert(target.clone());
+                }
+                let index = match sources.iter().position(|s| *s == modulator.source) {
+                    Some(index) => index,
+                    None => {
+                        sources.push(modulator.source.clone());
+                        sources.len() - 1
+                    }
+                };
+                amounts.push((index, modulator.amount));
+            }
+            let base = self.modulated_base(name, &modulated.base)?;
+            targets.push(Target { param: info.param.to_string(), range: info.range, base, amounts, to_param: info.to_param });
+        }
+        let audio = self.audio.as_mut().ok_or_else(|| RuntimeError::new("no audio engine"))?;
+        let slot = audio
+            .graph
+            .get_node_mut(crate::audio::NodeId(node.0))
+            .ok_or_else(|| RuntimeError::new(format!("{name}() with a modulator lost its effect.")))?;
+        let inner = std::mem::replace(&mut slot.processor, Box::new(crate::audio::graph::PassThrough));
+        slot.processor = Box::new(ModulatedEffect::new(inner, sources, targets));
+        Ok(built)
+    }
+
+    /// The base of a modulated value, as the effect's native reads the
+    /// argument: a curve becomes its first value.
+    fn modulated_base_arg(&self, modulated: &super::value::ModulatedValue) -> Value {
+        match &modulated.base {
+            curve @ Value::Signal(_) => match self.extract_envelope_points(curve) {
+                Some(points) => Value::Float(points.first().map_or(0.0, |p| p.1)),
+                None => curve.clone(),
+            },
+            other => other.clone(),
+        }
+    }
+
+    /// The base of a modulated value of effect `native`, in the value's own
+    /// terms: a frequency in Hz, a level in dB, a time in seconds. A `fader`
+    /// reads a plain number and a curve as a gain, and a level in dB as it is.
+    fn modulated_base(&self, native: &str, base: &Value) -> Result<crate::audio::effect_mod::Base, RuntimeError> {
+        use crate::audio::effect_mod::Base;
+        fn gain_to_db(gain: f64) -> f64 {
+            20.0 * gain.max(1e-6).log10()
+        }
+        fn same(v: f64) -> f64 {
+            v
+        }
+        let fader = native == "fader";
+        Ok(match base {
+            Value::Decibel(db) => Base::Fixed(*db),
+            Value::Duration(d) => {
+                let (tempo, time_sig, rate) = self.envelope_timing_context();
+                Base::Fixed(d.to_seconds(tempo, time_sig, rate))
+            }
+            Value::Signal(sid) => {
+                let curve = self
+                    .extract_envelope_points(base)
+                    .and_then(|_| self.audio.as_ref())
+                    .and_then(|audio| audio.graph.get_node(crate::audio::NodeId(sid.0)))
+                    .and_then(|node| node.processor.clone_processor())
+                    .ok_or_else(|| {
+                        RuntimeError::new(format!(
+                            "A modulator on {native}() moves a number or a curve such as line {{ 0: 800, 4bars: 2000 }}."
+                        ))
+                    })?;
+                Base::Curve(curve, if fader { gain_to_db } else { same })
+            }
+            other => {
+                let v = other.as_float().unwrap_or(0.0);
+                Base::Fixed(if fader { gain_to_db(v) } else { v })
+            }
+        })
+    }
+
+    /// A value of effect `native` as an error message names it: the
+    /// argument's name from the native's signature, or its position.
+    fn value_name(&self, native: &str, index: usize, field: Option<&str>) -> String {
+        let slot = crate::stdlib::native_params::params_for(native)
+            .and_then(|params| params.get(index))
+            .and_then(|names| names.first())
+            .map(|name| name.to_string())
+            .unwrap_or_else(|| format!("argument {}", index + 1));
+        match field {
+            Some(field) => format!("{field} of {slot}"),
+            None => slot,
+        }
     }
 
     /// Refuse a stage built from a per-note input in `summed`, the part of
@@ -10066,6 +10271,21 @@ impl VM {
 impl Default for VM {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+
+/// Whether `value` is an effect value with modulators, or an array or a
+/// record that holds one directly, as a band of `equalizer` or a threshold
+/// of `multiband` does. Deeper values are not looked at, so a call stays
+/// quick however its arguments nest.
+fn holds_modulator(value: &Value) -> bool {
+    let modulated = |v: &Value| matches!(v, Value::Modulated(_));
+    match value {
+        Value::Modulated(_) => true,
+        Value::Array(items) => items.iter().any(modulated),
+        Value::Object(record) => record.values().any(modulated),
+        _ => false,
     }
 }
 

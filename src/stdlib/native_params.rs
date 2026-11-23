@@ -114,6 +114,12 @@ pub fn params_for(native: &str) -> Option<Signature> {
             &["auto_makeup", "auto"],
         ],
         "limit" => &[&["ceiling", "threshold"], &["release"]],
+        // The sources of a modulator on an effect value, see
+        // `crate::vm::modulators`.
+        "mod_lfo" => &[&["rate"], &["shape", "wave"], &["phase"], &["free"]],
+        "mod_random" => &[&["rate"], &["smooth"], &["seed"]],
+        "mod_steps" => &[&["rate"], &["values"]],
+        "mod_follow" => &[&["track", "bus"], &["attack"], &["release"]],
         "multiband" => &[
             &["crossovers", "crossover", "split"],
             &["threshold", "thresh"],

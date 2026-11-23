@@ -37,6 +37,7 @@ fn render(osc: &mut dyn Processor, seconds: f64) -> Vec<f32> {
             time_samples: time,
             tempo: 120.0,
             time_sig: (4, 4),
+            tempo_map: &[],
             mod_sources: None,
         };
         osc.process(&ctx, &[], &mut block);

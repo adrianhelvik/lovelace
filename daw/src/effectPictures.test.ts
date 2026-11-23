@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import { FREQUENCY_FRAME, frequencyDrag, frequencyPicture, frequencyTitle, grabAt, widthAfterWheel } from "./frequencyPicture";
+import { FREQUENCY_FRAME, frequencyDrag, frequencyPicture, frequencyRange, frequencyTitle, grabAt, widthAfterWheel } from "./frequencyPicture";
+import { addModulator } from "./modulators";
 import { LEVEL_FRAME as LEVEL, levelDrag, levelPicture, levelTitle } from "./levelPicture";
 import { freqToX, plotHeight, plotWidth } from "./pictureFrame";
 import { DELAY_SPAN_SECONDS, TIME_FRAME, delayDrag, delayFollowChanges, delayHidesParam, delayPicture, reverbPicture } from "./timePicture";
@@ -12,6 +13,19 @@ const curve = (param: number, from: number, to: number): EffectSpec["param_autom
 const octave = plotWidth(FREQUENCY_FRAME) / Math.log2(1000);
 
 describe("frequency pictures", () => {
+  it("draw a filter's response at both ends of a modulator's swing, and the area between", () => {
+    const range = frequencyRange(addModulator({ kind: "lpf", params: [1000, 0] }, 0))!;
+    expect(range.low).toBe(frequencyPicture({ kind: "lpf", params: [500, 0] }).curve);
+    expect(range.high).toBe(frequencyPicture({ kind: "lpf", params: [2000, 0] }).curve);
+    expect(range.area.startsWith(range.low)).toBe(true);
+    expect(range.area.endsWith("Z")).toBe(true);
+  });
+
+  it("draw no swing for a filter that no modulator moves", () => {
+    expect(frequencyRange({ kind: "lpf", params: [1000, 0] })).toBeNull();
+    expect(frequencyRange(addModulator({ kind: "multiband", params: [120, 1000, 6000, -20, -20, -22, -26, 1.5, 0.02, 0.2, 0, 6] }, 0))).toBeNull();
+  });
+
   it("put a filter's handle at its cutoff, on the curve", () => {
     const picture = frequencyPicture({ kind: "lpf", params: [1000, 0] });
     const [handle] = picture.handles;

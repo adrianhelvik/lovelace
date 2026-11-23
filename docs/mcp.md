@@ -162,6 +162,7 @@ The song in the Lovelace song language. It plays the same as the app plays the s
 - **Text read back keeps the names.** Pass this text to `write_song_text`, and each track keeps its name.
 - **A track block carries its settings,** one `key: value` per line after the play line: `mute: true`, `solo: true`, `solo_safe: true`, `bypass: true`, `group: beats`, `delay: 0.25beats`, `color: "#e0a030"`, `icon: "🎸"`, `note: "…"`. A setting at its default is left out. To mute or solo a track, add or change the line. Do not remove the track from the section.
 - **An effect that is off** is written `off(lpf(800hz))`, in its place in the chain. It keeps its settings and passes the sound through.
+- **A modulator moves an effect value** while the song plays. It follows the value after a `~`: `lpf(800.0 ~ lfo(1/4) * 2oct, 0.3)`. The sources are `lfo(rate, shape, phase:, free:)`, `random(rate, smooth:, seed:)`, `steps(rate, [values])` and `follow(track, attack:, release:)`, where `follow` takes the identifier of a track or a bus, such as `follow(kick)`. The amount carries the value's unit: `oct` for a frequency, `db` for a level, and `%` of the range of the value's control for the rest. A source that moves several values of one effect is written again at each value. SPEC.md §4.6.2a has the details.
 - **A group** is declared once, `group beats "Drums" { volume: 0.8  mute: true }`, and each of its tracks says `group: beats`. A group has no sound of its own. Its level, mute and solo act on its tracks.
 - **Markers and sections** are named places on the timeline: `marker "Drop" at bar(8)` and `section "Intro" at bar(0) to bar(8)`. `bar(0)` is the start of the song. They play nothing.
 - **The song's title** is the string after the song's identifier: `song daw_session "Copper Sunrise" { … }`.
@@ -189,6 +190,16 @@ Applies JSON Patch operations ([RFC 6902](https://www.rfc-editor.org/rfc/rfc6902
 
 - **All changes apply, or none do.** The changed song must read as a song and compile the way the app plays it. If it does not, nothing is saved, and the error gives the number of the change that broke it.
 - **Track volume is a linear gain.** To change it by `d` dB, multiply it by `10^(d/20)`. A `gain` effect is in dB.
+- **An effect's modulators** are its `modulators` list. Each has a `source` and the values it moves, `targets`, each with the index in `params` and an amount in the value's unit (octaves, dB or percent of the range, as `song_summary` shows):
+
+  ```json
+  {"op": "add", "path": "/tracks/1/effects/0/modulators", "value": [
+    {"source": {"kind": "lfo", "rate": {"beats": 1}, "shape": "triangle"}, "targets": [{"param": 0, "amount": 2}]},
+    {"source": {"kind": "follow", "track": 3, "attack_ms": 5, "release_ms": 120}, "targets": [{"param": 0, "amount": 1}]}
+  ]}
+  ```
+
+  A rate is `{"hz": 2}` or `{"beats": 1}` (one cycle per quarter note). An `lfo` takes `shape` (`"sine"`, `"triangle"`, `"square"`, `"saw up"`, `"saw down"`), `phase` in degrees and `free`. A `random` takes `smooth_ms` and `seed`. A `steps` takes `values`, one to sixteen numbers from -1 to 1. A `follow` takes `track` (a track id) or `bus` (a bus name), `attack_ms` and `release_ms`. `song_summary` lists each effect's modulators, such as `lfo(1/4) on cutoff 2oct`.
 - **A `test` operation** checks a value before the changes after it apply. Use it to make sure a path points at the track you mean.
 - **A bus, send, duck or graph synth that came from `.lace` text** plays from that text until it is marked as changed. `edit_song` marks it when a change touches it, as the app does, and says so in `notes`.
 - **Warnings** list effect settings outside the range of the app's controls, a wrong number of settings, and effect kinds the catalogue does not hold. The song is saved anyway.

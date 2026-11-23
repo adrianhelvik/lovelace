@@ -51,6 +51,7 @@ fn run_stereo(processor: &mut dyn Processor, left: &[f32], right: &[f32]) -> (Ve
             time_samples: start as u64,
             tempo: 120.0,
             time_sig: (4, 4),
+            tempo_map: &[],
             mod_sources: None,
         };
         processor.process(&ctx, &[&input[..2 * frames]], &mut output[..2 * frames]);

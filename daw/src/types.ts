@@ -123,7 +123,32 @@ export interface EffectSpec {
    *  A curve with ≥2 points overrides the static `params[i]` at emit time
    *  (emitted as `kind(…, line { … }, …)`). */
   param_automation?: Record<number, AutoPoint[]>;
+  /** Moving sources on the effect's values, such as an LFO on a cutoff.
+   *  Absent or empty means none. See `modulators.ts`. */
+  modulators?: Modulator[];
 }
+
+/** How fast a modulator runs: in Hz, or one cycle per `beats` beats. */
+export type ModRate = { hz: number } | { beats: number };
+
+/** The waves an LFO plays. */
+export type LfoShape = "sine" | "triangle" | "square" | "saw up" | "saw down";
+
+/** A moving source. An LFO, Random and Steps move from -1 to 1. A follower
+ *  moves from 0 to 1 with the level of a track (`track`, its id) or a bus
+ *  (`bus`, its name). */
+export type ModSource =
+  | { kind: "lfo"; rate: ModRate; shape: LfoShape; phase: number; free: boolean }
+  | { kind: "random"; rate: ModRate; smooth_ms: number; seed: number }
+  | { kind: "steps"; rate: ModRate; values: number[] }
+  | { kind: "follow"; track?: number; bus?: string; attack_ms: number; release_ms: number };
+
+/** One value a modulator moves: the effect's value `param`, by `amount` in
+ *  the value's terms (octaves, dB or percent of its range). */
+export interface ModTarget { param: number; amount: number }
+
+/** A moving source on one or more values of one effect. */
+export interface Modulator { source: ModSource; targets: ModTarget[] }
 
 /** A synth "sculpt" parameter a {@link MacroMapping} can drive. Each resolves,
  *  at knob-turn time, into an edit of the track's instrument expression string

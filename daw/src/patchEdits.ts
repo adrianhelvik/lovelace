@@ -12,7 +12,7 @@ import { applyTrackEffects, replaceTrackEffectChain } from "./sessionEdit";
 import { writeSoundExpressionEffects } from "./soundExpressionEffects";
 import { withTrackDuck } from "./trackDucks";
 import { newTrackName } from "./trackNames";
-import type { EffectSpec, Session } from "./types";
+import type { EffectSpec, Modulator, Session } from "./types";
 
 export { renameBus, routeTrackToBus, routeTrackToMaster };
 
@@ -49,6 +49,8 @@ export function soundRefusal(effect: EffectSpec): string | null {
   if (!def) return "A sound can only hold effects from the catalog.";
   const curve = Object.entries(effect.param_automation ?? {}).find(([, points]) => points.length >= 2);
   if (curve) return `A curve moves its ${def.params[Number(curve[0])]?.name ?? "value"}. A sound cannot hold a curve.`;
+  const moved = effect.modulators?.find((m) => m.targets.length > 0)?.targets[0];
+  if (moved) return `A modulator moves its ${def.params[moved.param]?.name ?? "value"}. A sound cannot hold a modulator.`;
   if (effect.enabled === false) return "It is switched off. Every effect in a sound plays.";
   if (effect.kind === "multiband") return "A sound cannot hold a multiband compressor. Put it on the track or the master.";
   if (!fitsParamCount(def, effect.params.length)) return `It sets ${effect.params.length} of its ${def.params.length} settings. A sound writes all of them.`;
@@ -114,6 +116,21 @@ export function setEffectParam(session: Session, owner: EffectOwner, index: numb
   const next = chain.map((fx, i) => (i === index ? withEffectParam(fx, param, value) : fx));
   // A setting is not a change of chain shape. A track keeps its macros and
   // its automation view, as with the rack's sliders.
+  if (owner.kind === "track") return applyTrackEffects(session, owner.trackId, next);
+  return withOwnerEffects(session, owner, next);
+}
+
+/** The session with the modulators of one effect set to `modulators`. An
+ *  empty list takes them all away. */
+export function setEffectModulators(session: Session, owner: EffectOwner, index: number, modulators: Modulator[]): Session {
+  const chain = ownerEffects(session, owner);
+  if (!chain[index] || owner.kind === "sound") return session;
+  const next = chain.map((fx, i) => {
+    if (i !== index) return fx;
+    const { modulators: _old, ...rest } = fx;
+    return modulators.length > 0 ? { ...rest, modulators } : rest;
+  });
+  // As for a value: a track keeps its macros and its automation view.
   if (owner.kind === "track") return applyTrackEffects(session, owner.trackId, next);
   return withOwnerEffects(session, owner, next);
 }

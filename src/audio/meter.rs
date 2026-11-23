@@ -155,7 +155,18 @@ pub enum ChainPlace {
     Bus(String),
 }
 
-/// A meter and where its processor sits.
+/// A modulated value's meter and where its effect sits.
+#[derive(Debug, Clone)]
+pub struct PlacedValue {
+    pub place: ChainPlace,
+    /// The effect's position in its chain, as for [`PlacedMeter`].
+    pub position: usize,
+    /// The effect's name for the value, see `Processor::set_param`.
+    pub param: String,
+    pub meter: super::effect_mod::ValueMeter,
+}
+
+/// A gain-reduction meter with where its effect sits.
 #[derive(Debug, Clone)]
 pub struct PlacedMeter {
     pub place: ChainPlace,

@@ -248,6 +248,27 @@ impl Processor for MultibandCompressor {
             "threshold" | "thresh" => self.bands.iter_mut().for_each(|b| b.threshold = value),
             "ratio" => self.bands.iter_mut().for_each(|b| b.ratio = value.max(1.0)),
             "makeup" | "gain" => self.bands.iter_mut().for_each(|b| b.makeup = value),
+            "attack" => self.bands.iter_mut().for_each(|b| b.attack = value.max(1e-4)),
+            "release" => self.bands.iter_mut().for_each(|b| b.release = value.max(1e-3)),
+            // One band's threshold, from the lowest band: `threshold_0` to `threshold_3`.
+            "threshold_0" | "threshold_1" | "threshold_2" | "threshold_3" => {
+                let band = (name.as_bytes()[10] - b'0') as usize;
+                if let Some(b) = self.bands.get_mut(band) {
+                    b.threshold = value;
+                }
+            }
+            // One crossover, from the lowest: `crossover_0` to `crossover_2`.
+            // The crossovers stay in order, each at least a third of an
+            // octave above the one below.
+            "crossover_0" | "crossover_1" | "crossover_2" => {
+                let at = (name.as_bytes()[10] - b'0') as usize;
+                if at + 1 < self.count {
+                    let low = if at == 0 { 20.0 } else { self.crossovers[at - 1] * 1.26 };
+                    let high = if at + 2 < self.count { self.crossovers[at + 1] / 1.26 } else { 20000.0 };
+                    self.crossovers[at] = value.clamp(low, high.max(low));
+                    self.coeffs[at] = CrossoverCoeffs::new(self.crossovers[at], self.sample_rate);
+                }
+            }
             _ => {}
         }
     }

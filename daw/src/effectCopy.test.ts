@@ -64,3 +64,11 @@ describe("linking effects", () => {
     expect(linkedNotice(["Lead", "Kick"])).toBe("Lead and Kick now share one set of effects. A change on one changes all of them.");
   });
 });
+
+describe("copying an effect with a modulator", () => {
+  it("keeps the modulator in the copy", () => {
+    const lfo = { source: { kind: "lfo" as const, rate: { beats: 1 }, shape: "sine" as const, phase: 0, free: false }, targets: [{ param: 0, amount: 1 }] };
+    copyEffects([fx("lpf", { modulators: [lfo] })]);
+    expect(copiedEffects()![0]!.modulators).toEqual([lfo]);
+  });
+});

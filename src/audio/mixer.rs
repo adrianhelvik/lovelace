@@ -320,7 +320,7 @@ impl Mixer {
                         (Some(node), Some(out)) if out == node && t.effects.is_empty() => Ok((node, None)),
                         (Some(node), Some(out))
                             if t.effects.is_empty()
-                                && graph.node_inputs(out) == Some(&[node][..])
+                                && graph.node_inputs(out).is_some_and(|inputs| inputs.first() == Some(&node))
                                 && graph.get_node(out).and_then(|n| n.processor.as_any()).is_some_and(|p| p.is::<StereoFxNode>()) =>
                         {
                             Ok((node, Some(out)))
@@ -497,6 +497,11 @@ impl Mixer {
     /// chains. See [`AudioEngine::gain_reduction_meters`].
     pub fn gain_reduction_meters(&self) -> Vec<super::meter::PlacedMeter> {
         self.engine.gain_reduction_meters()
+    }
+
+    /// See [`AudioEngine::value_meters`].
+    pub fn value_meters(&self) -> Vec<super::meter::PlacedValue> {
+        self.engine.value_meters()
     }
 
     /// Peak level after the fader of each strip's last block, left and right.

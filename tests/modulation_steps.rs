@@ -25,6 +25,7 @@ fn ctx<'a>(pool: &'a mut BufferPool, block: usize, time: u64) -> ProcessContext<
         time_samples: time,
         tempo: 120.0,
         time_sig: (4, 4),
+        tempo_map: &[],
         mod_sources: None,
     }
 }

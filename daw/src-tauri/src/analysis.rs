@@ -86,6 +86,41 @@ pub fn duck_triggers(session: &Session, cues: &[crate::pad_duck::PadCue]) -> Has
             }
         }
     }
+    // A follower on an effect hears the track or bus it follows, so every
+    // track whose sound passes through that effect has it as a trigger.
+    let followed = |effects: &[crate::session::EffectSpec]| -> Vec<u32> {
+        effects
+            .iter()
+            .filter(|e| e.enabled)
+            .flat_map(|e| &e.modulators)
+            .flat_map(|m| match &m.source {
+                crate::modulators::ModSource::Follow { track: Some(id), .. } => vec![*id],
+                crate::modulators::ModSource::Follow { bus: Some(bus), .. } => resolve(bus),
+                _ => Vec::new(),
+            })
+            .collect()
+    };
+    let mut add = |target: u32, triggers: &[u32]| {
+        let entry = out.entry(target).or_default();
+        for &t in triggers {
+            if t != target && !entry.contains(&t) {
+                entry.push(t);
+            }
+        }
+    };
+    let master = if session.master_fx_bypass { Vec::new() } else { followed(&session.master_effects) };
+    for track in &audible {
+        if !track.fx_bypass {
+            add(track.id, &followed(session.track_effects(track)));
+        }
+        add(track.id, &master);
+    }
+    for bus in &session.buses {
+        let triggers = followed(&bus.effects);
+        for target in resolve(&bus.name) {
+            add(target, &triggers);
+        }
+    }
     out.retain(|_, triggers| !triggers.is_empty());
     out
 }

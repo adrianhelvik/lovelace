@@ -39,7 +39,15 @@ fn value_text(slot: &BandSlot, index: usize, v: f64) -> String {
 /// then with its frequency and the values that differ: a written band is on
 /// unless it says `on: false`, and a band left out keeps its default. So the
 /// call holds every number with nothing to spare.
-pub fn to_call(params: &[f64], curve: impl Fn(usize) -> Option<String>) -> String {
+/// `curve` gives the curve of a value that has one. A value that `moved`
+/// says a modulator moves is written even at its default, and `modulated`
+/// adds the modulators to a value's text.
+pub fn to_call(
+    params: &[f64],
+    curve: impl Fn(usize) -> Option<String>,
+    moved: impl Fn(usize) -> bool,
+    modulated: impl Fn(usize, String) -> String,
+) -> String {
     let mut bands = Vec::new();
     for (b, slot) in BANDS.iter().enumerate() {
         let base = b * VALUES_PER_BAND;
@@ -48,7 +56,9 @@ pub fn to_call(params: &[f64], curve: impl Fn(usize) -> Option<String>) -> Strin
         let curves: Vec<Option<String>> = (0..VALUES_PER_BAND).map(|i| curve(base + i)).collect();
         let on = value(3) >= 0.5;
         // A cut that is on differs from its default, which is off.
-        let differs = (0..3).any(|i| value(i) != defaults[i]) || on != slot.default.on || curves.iter().any(Option::is_some);
+        let differs = (0..3).any(|i| value(i) != defaults[i] || moved(base + i))
+            || on != slot.default.on
+            || curves.iter().any(Option::is_some);
         if !differs {
             continue;
         }
@@ -60,9 +70,9 @@ pub fn to_call(params: &[f64], curve: impl Fn(usize) -> Option<String>) -> Strin
                 // and a cut's slope, so a reader sees how steep it is.
                 None if i == 0 || (*name == "slope") => Some(value_text(slot, i, value(i))),
                 None if i == 3 => (!on).then(|| "false".to_string()),
-                None => (value(i) != defaults[i]).then(|| value_text(slot, i, value(i))),
+                None => (value(i) != defaults[i] || moved(base + i)).then(|| value_text(slot, i, value(i))),
             };
-            if let Some(text) = text {
+            if let Some(text) = text.map(|text| modulated(base + i, text)) {
                 fields.push(format!("{name}: {text}"));
             }
         }
@@ -195,7 +205,7 @@ mod tests {
 
     #[test]
     fn a_flat_equalizer_writes_no_bands() {
-        assert_eq!(to_call(&default_params(), |_| None), "equalizer()");
+        assert_eq!(to_call(&default_params(), |_| None, |_| false, |_, t| t), "equalizer()");
         assert_eq!(describe(&default_params(), |_| false), "flat");
     }
 
@@ -203,7 +213,7 @@ mod tests {
     fn a_band_writes_its_frequency_and_what_differs() {
         let params = with(&[("low_cut", "on", 1.0), ("bell1", "freq", 350.0), ("bell1", "gain", -3.0), ("bell1", "q", 0.8)]);
         assert_eq!(
-            to_call(&params, |_| None),
+            to_call(&params, |_| None, |_| false, |_, t| t),
             "equalizer(low_cut: { freq: 40hz, slope: 24 }, bell1: { freq: 350hz, gain: -3db, q: 0.8 })"
         );
         assert_eq!(describe(&params, |_| false), "low cut at 40 Hz 24 dB/oct, bell 1 at 350 Hz -3 dB Q 0.8");
@@ -213,7 +223,7 @@ mod tests {
     fn a_band_that_is_off_says_so() {
         let params = with(&[("bell2", "on", 0.0), ("high_cut", "freq", 12000.0)]);
         assert_eq!(
-            to_call(&params, |_| None),
+            to_call(&params, |_| None, |_| false, |_, t| t),
             "equalizer(bell2: { freq: 1000hz, on: false }, high_cut: { freq: 12000hz, slope: 24, on: false })"
         );
         assert_eq!(describe(&params, |_| false), "flat");
@@ -222,7 +232,7 @@ mod tests {
     #[test]
     fn a_curve_takes_the_place_of_its_value() {
         let gain = param_of("bell3", "gain").unwrap();
-        let call = to_call(&default_params(), |i| (i == gain).then(|| "line { 0: 0.0, 2bars: -6.0 }".to_string()));
+        let call = to_call(&default_params(), |i| (i == gain).then(|| "line { 0: 0.0, 2bars: -6.0 }".to_string()), |_| false, |_, t| t);
         assert_eq!(call, "equalizer(bell3: { freq: 4000hz, gain: line { 0: 0.0, 2bars: -6.0 } })");
         assert_eq!(describe(&default_params(), |i| i == gain), "bell 3 at 4 kHz 0 dB Q 1 (gain on a curve)");
     }

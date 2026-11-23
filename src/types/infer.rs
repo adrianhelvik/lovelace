@@ -402,6 +402,7 @@ impl InferCtx {
             Expr::Frequency { .. } => Ok(Type::Frequency),
             Expr::Duration { .. } => Ok(Type::Duration),
             Expr::Decibel(_) => Ok(Type::Decibel),
+            Expr::Octaves(_) | Expr::Percent(_) => Ok(Type::Float),
             Expr::Ratio { .. } | Expr::AdditiveRatio { .. } => Ok(Type::Ratio),
             Expr::Time { .. } => Ok(Type::Time),
             Expr::Key { .. } => Ok(Type::Key),
@@ -809,6 +810,9 @@ impl InferCtx {
                     max: 0.0,
                 })
             }
+
+            // A value with modulators: `800hz ~ lfo(1/4) * 2oct`.
+            BinaryOp::Modulate => Ok(Type::Any),
 
             BinaryOp::At => {
                 // Frequency qualification: value @ frequency
