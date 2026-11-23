@@ -380,8 +380,11 @@ describe("messages from the audio engine", () => {
     await startApp();
     tauri.emit("transport://error", "stream: device lost");
     const banner = await screen.findByRole("alert");
-    expect(banner.parentElement!.className).toContain("h-0");
-    expect(banner.className).toContain("absolute");
+    // The message sits in a layer over the work area. The layer's place in
+    // the layout has no height, so the screen does not move.
+    const layer = banner.parentElement!;
+    expect(layer.className).toContain("absolute");
+    expect(layer.parentElement!.className).toContain("h-0");
     await fireEvent.click(screen.getByRole("button", { name: "Close the message" }));
     expect(screen.queryByRole("alert")).toBeNull();
     tauri.emit("transport://error", "stream: device lost again");
