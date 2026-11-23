@@ -238,8 +238,10 @@ async fn transport_swap(
 /// Apply fader, pan, mute, solo and master settings to the playing song.
 /// Takes only the mixer fields of the session, so a fader drag stays cheap.
 #[tauri::command]
-fn transport_set_mix(mix: mixdown::MixView, engine: State<'_, AudioEngine>) -> Result<(), String> {
-    engine.set_mix(&mix)
+async fn transport_set_mix(mix: mixdown::MixView, app: AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || app.state::<AudioEngine>().set_mix(&mix, report_render_error(&app)))
+        .await
+        .map_err(|e| format!("mix: {e}"))?
 }
 
 /// Resume paused playback without re-rendering. The frontend calls this only

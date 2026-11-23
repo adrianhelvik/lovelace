@@ -169,6 +169,12 @@ impl Interpolator {
     pub fn clear(&mut self) {
         *self = Self::default();
     }
+
+    /// Take over the history of `other`.
+    pub fn copy_from(&mut self, other: &Self) {
+        self.history = other.history;
+        self.pos = other.pos;
+    }
 }
 
 /// Filter a four-times signal of one channel back to the base rate.
@@ -212,6 +218,12 @@ impl Decimator {
     pub fn clear(&mut self) {
         self.history.fill(0.0);
         self.pos = 0;
+    }
+
+    /// Take over the history of `other`, without allocating.
+    pub fn copy_from(&mut self, other: &Self) {
+        self.history.copy_from_slice(&other.history[..]);
+        self.pos = other.pos;
     }
 }
 

@@ -883,7 +883,7 @@ impl CurveKind {
 /// have no `curve` field) load with today's exact behaviour. The runtime
 /// resolves easing per-envelope, so the emitter derives one envelope easing
 /// from the point set — see [`automation_curve_lace`].
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct AutoPoint {
     pub beat: f64,
     pub value: f64,
@@ -896,7 +896,7 @@ pub struct AutoPoint {
 /// arguments. The DAW's effect catalog (frontend) is the source of valid
 /// shapes; the emitter renders `kind(params…)`, swapping in a `line { … }`
 /// envelope for any param that carries an automation curve.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EffectSpec {
     pub kind: String,
     #[serde(default)]
@@ -992,20 +992,39 @@ pub(crate) fn delay_beats_lace(beats: f64) -> String {
 pub(crate) const MULTIBAND_PARAMS: usize = 12;
 pub(crate) const MULTIBAND_SCALARS: [&str; 5] = ["ratio", "attack", "release", "makeup", "knee"];
 
+/// How long before an effect curve's first point the value on the control
+/// gives way to the curve: a few samples at any usual tempo.
+const CURVE_TAKEOVER_BEATS: f64 = 1e-4;
+
 impl EffectSpec {
+    /// The curve on stored number `index`, sorted. Before its first point
+    /// the effect plays the value on its control, `params[index]`, so a curve
+    /// that starts later in the song leaves the bars before it as they were.
+    /// `None` without a curve of two points or more.
+    fn held_curve(&self, index: usize, value: impl Fn(f64) -> f64) -> Option<Vec<AutoPoint>> {
+        let mut points = self.param_automation.get(&index).filter(|p| p.len() >= 2)?.clone();
+        points.sort_by(|a, b| a.beat.total_cmp(&b.beat));
+        for p in &mut points {
+            p.value = value(p.value);
+        }
+        let first = points[0].beat;
+        let control = self.params.get(index).copied().map(&value);
+        if let Some(control) = control.filter(|_| first > CURVE_TAKEOVER_BEATS) {
+            let hold = |beat: f64| AutoPoint { beat, value: control, curve: CurveKind::Linear };
+            points.splice(0..0, [hold(0.0), hold(first - CURVE_TAKEOVER_BEATS)]);
+        }
+        Some(points)
+    }
+
     fn to_call(&self, beats_per_bar: f64) -> String {
-        let arg = |i: usize| {
-            automation_curve_lace(self.param_automation.get(&i), 1.0, beats_per_bar)
-                .unwrap_or_else(|| format_float(self.params[i]))
-        };
+        let curve = |i: usize| automation_curve_lace(self.held_curve(i, |v| v).as_ref(), 1.0, beats_per_bar);
+        let arg = |i: usize| curve(i).unwrap_or_else(|| format_float(self.params[i]));
         match self.kind.as_str() {
             // A gain in dB. `fader` reads a decibel literal as a level. A
             // curve becomes a curve of linear levels, one per point, so the
             // level between two points moves linearly in amplitude.
             "gain" if self.params.len() == 1 => {
-                let linear: Option<Vec<AutoPoint>> = self.param_automation.get(&0).map(|points| {
-                    points.iter().map(|p| AutoPoint { value: (10f64.powf(p.value / 20.0) * 1e6).round() / 1e6, ..p.clone() }).collect()
-                });
+                let linear = self.held_curve(0, |db| (10f64.powf(db / 20.0) * 1e6).round() / 1e6);
                 return match automation_curve_lace(linear.as_ref(), 1.0, beats_per_bar) {
                     Some(curve) => format!("fader({curve})"),
                     None => format!("fader({}db)", format_float(self.params[0])),
@@ -1020,9 +1039,7 @@ impl EffectSpec {
                 return format!("delay({time}, {})", rest.join(", "));
             }
             crate::equalizer::KIND => {
-                return crate::equalizer::to_call(&self.params, |i| {
-                    automation_curve_lace(self.param_automation.get(&i), 1.0, beats_per_bar)
-                });
+                return crate::equalizer::to_call(&self.params, curve);
             }
             "multiband" if self.params.len() == MULTIBAND_PARAMS => {
                 let p = |i: usize| format_float(self.params[i]);
@@ -1484,6 +1501,15 @@ impl std::fmt::Display for EmitError {
 
 impl std::error::Error for EmitError {}
 
+/// Where the effects of a track that plays through a lane bus run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LaneEffects {
+    /// On the lane bus, once for all the voices of the track.
+    OnBus,
+    /// On the track itself, before its fader.
+    OnTrack,
+}
+
 #[derive(Debug, Clone)]
 struct ResolvedPhraseLane {
     owner_id: u32,
@@ -1518,6 +1544,16 @@ impl Session {
     /// and reading it back keeps the names.
     pub fn to_song_text(&self) -> Result<String, EmitError> {
         self.emit(false, true)
+    }
+
+    /// The text of a mix program, see `crate::mixdown::mix_session`. It is
+    /// [`Session::to_lace`] with one difference. A track that a duck uses
+    /// plays through a bus of its own in both, so the duck can hear it or
+    /// lower it. Here the track's effects stay on the track, before its
+    /// fader, and the bus carries none. A mix program has one input track
+    /// per DAW track, so no effect runs twice.
+    pub(crate) fn to_mix_lace(&self) -> Result<String, EmitError> {
+        self.emit_with(false, false, LaneEffects::OnTrack)
     }
 
     /// Resolve reusable content once at the native boundary. Placement geometry
@@ -2378,6 +2414,60 @@ impl Session {
         output
     }
 
+    /// `source`, a bus or a send as imported text, with every voice lane of
+    /// `lanes` written as the track it belongs to. A bus lists the track
+    /// once, where its first lane was. A mix program has one input track per
+    /// DAW track, and imported text may still list the lanes of the full
+    /// program.
+    pub(crate) fn collapse_lane_routing(source: &str, lanes: &std::collections::HashMap<String, String>) -> String {
+        use lovelace::ast::{Expr, Item};
+        let ident = |expr: &lovelace::ast::Spanned<Expr>| match &expr.node {
+            Expr::Ident(name) | Expr::String(name) => Some(name.clone()),
+            _ => None,
+        };
+        let parsed = lovelace::Parser::parse(source);
+        let Some(program) = parsed.ast else { return source.to_string() };
+        let mut edits: Vec<(usize, usize, String)> = Vec::new();
+        for item in &program.items {
+            match &item.node {
+                Item::Bus(bus) => {
+                    let Expr::Array(items) = &bus.inputs.node else { continue };
+                    if !items.iter().any(|i| ident(i).is_some_and(|n| lanes.contains_key(&n))) {
+                        continue;
+                    }
+                    let mut names: Vec<String> = Vec::new();
+                    for i in items {
+                        let text = match ident(i) {
+                            Some(n) => lanes.get(&n).cloned().unwrap_or(n),
+                            None => source[i.span.start.offset..i.span.end.offset].to_string(),
+                        };
+                        if !names.contains(&text) {
+                            names.push(text);
+                        }
+                    }
+                    edits.push((bus.inputs.span.start.offset, bus.inputs.span.end.offset, format!("[{}]", names.join(", "))));
+                }
+                Item::Expr(expr) => {
+                    let Expr::Call { callee, args } = &expr.node else { continue };
+                    if !matches!(&callee.node, Expr::Ident(name) if name == "send") {
+                        continue;
+                    }
+                    let Some(first) = args.first() else { continue };
+                    if let Some(track) = ident(&first.value).and_then(|n| lanes.get(&n).cloned()) {
+                        edits.push((first.value.span.start.offset, first.value.span.end.offset, track));
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut output = source.to_string();
+        edits.sort_by_key(|edit| std::cmp::Reverse(edit.0));
+        for (start, end, replacement) in edits {
+            output.replace_range(start..end, &replacement);
+        }
+        output
+    }
+
     /// Named lane sums are shared by the dry output, sends, buses and ducks.
     /// Inputs are track-name strings: segmented track declarations may appear
     /// later, but routing is installed before section playback schedules them.
@@ -2532,7 +2622,7 @@ impl Session {
     /// Materialize phrase content only for rendering. The persisted model keeps
     /// reusable definitions and placement identity intact. Each distinct sound
     /// on a lane gets its own render track with the lane's mixer and insert FX.
-    fn resolved_phrase_session_with_plan(&self, ids: &Idents) -> (Self, Vec<ResolvedPhraseLane>) {
+    fn resolved_phrase_session_with_plan(&self, ids: &Idents, lane_effects: LaneEffects) -> (Self, Vec<ResolvedPhraseLane>) {
         let mut resolved = self.clone();
         let mut lanes = Vec::new();
         let mut next_id = self.tracks.iter().map(|t| t.id).max().unwrap_or(0);
@@ -2597,17 +2687,22 @@ impl Session {
                     while self.buses.iter().any(|bus| bus.name == bus_name) {
                         bus_name.push('_');
                     }
+                    let effect_suffix = match lane_effects {
+                        LaneEffects::OnBus => self.track_effect_suffix(track, self.time_signature.0 as f64),
+                        LaneEffects::OnTrack => String::new(),
+                    };
                     lanes.push(ResolvedPhraseLane {
                         owner_id: track.id,
                         voice_ids: voice_ids.clone(),
-                        effect_suffix: self
-                            .track_effect_suffix(track, self.time_signature.0 as f64),
+                        effect_suffix,
                         bus_name,
                     });
-                    for (_, voice) in &mut groups {
-                        voice.effects.clear();
-                        voice.effect_chain_id = None;
-                        voice.fx_bypass = true;
+                    if lane_effects == LaneEffects::OnBus {
+                        for (_, voice) in &mut groups {
+                            voice.effects.clear();
+                            voice.effect_chain_id = None;
+                            voice.fx_bypass = true;
+                        }
                     }
                 }
                 resolved
@@ -2620,12 +2715,16 @@ impl Session {
 
     #[cfg(test)]
     fn resolved_phrase_session(&self) -> Self {
-        self.resolved_phrase_session_with_plan(&Idents::machine(self)).0
+        self.resolved_phrase_session_with_plan(&Idents::machine(self), LaneEffects::OnBus).0
     }
 
     /// Writes the song. `readable` picks the identifiers: see
     /// [`Self::to_lace`] and [`Self::to_song_text`].
     fn emit(&self, metronome: bool, readable: bool) -> Result<String, EmitError> {
+        self.emit_with(metronome, readable, LaneEffects::OnBus)
+    }
+
+    fn emit_with(&self, metronome: bool, readable: bool, lane_effects: LaneEffects) -> Result<String, EmitError> {
         let own = Idents::machine(self);
         // A duck end that is a track needs that track's lane bus, because the
         // engine ducks a bus or a signal, never a track.
@@ -2643,7 +2742,7 @@ impl Session {
                 .flat_map(|t| &t.clips)
                 .any(|c| c.pattern_id.is_some())
         {
-            let (resolved, mut lanes) = self.resolved_phrase_session_with_plan(&own);
+            let (resolved, mut lanes) = self.resolved_phrase_session_with_plan(&own, lane_effects);
             let ids = if readable {
                 Idents::readable(&resolved, self)
             } else {

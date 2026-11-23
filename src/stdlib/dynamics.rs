@@ -1,7 +1,8 @@
 //! Mastering dynamics: a multiband compressor and an oversampled soft
 //! clipper.
 
-use crate::audio::graph::{process_stereo_frames, ProcessContext, Processor, MAX_CHANNELS};
+use crate::stdlib::glide::Glide;
+use crate::audio::graph::{downcastable, process_stereo_frames, state_source, ProcessContext, Processor, MAX_CHANNELS};
 use crate::audio::meter::{BlockReduction, GainReductionMeter};
 use crate::stdlib::biquad::{Crossover, CrossoverCoeffs, Section};
 use crate::stdlib::fx::{knee_reduction_db, PeakDetector};
@@ -171,6 +172,23 @@ impl MultibandCompressor {
 }
 
 impl Processor for MultibandCompressor {
+    downcastable!();
+
+    fn copy_state_from(&mut self, other: &dyn Processor) -> bool {
+        let Some(other) = state_source::<Self>(other) else { return false };
+        if !self.state.iter().zip(&other.state).all(|(a, b)| a.detector.fits(&b.detector)) {
+            return false;
+        }
+        self.splits = other.splits;
+        self.all_passes = other.all_passes;
+        for (a, b) in self.state.iter_mut().zip(&other.state) {
+            a.detector.copy_from(&b.detector);
+            a.reduction = b.reduction;
+        }
+        self.blocks = other.blocks;
+        true
+    }
+
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
         if self.sample_rate != ctx.sample_rate {
             self.set_sample_rate(ctx.sample_rate);
@@ -288,6 +306,9 @@ pub struct SoftClipper {
     quiet: [usize; MAX_CHANNELS],
     meter: GainReductionMeter,
     block: BlockReduction,
+    /// The ceiling in dB and the softness, while a hand moves them.
+    glide: [Glide; 2],
+    sample_rate: f64,
 }
 
 impl SoftClipper {
@@ -308,6 +329,8 @@ impl SoftClipper {
             quiet: [usize::MAX; MAX_CHANNELS],
             meter: GainReductionMeter::new(),
             block: BlockReduction::default(),
+            glide: [Glide::new(0.0); 2],
+            sample_rate: 44100.0,
         }
     }
 
@@ -361,10 +384,39 @@ impl SoftClipper {
 }
 
 impl Processor for SoftClipper {
+    downcastable!();
+
+    fn copy_state_from(&mut self, other: &dyn Processor) -> bool {
+        let Some(other) = state_source::<Self>(other) else { return false };
+        for (a, b) in self.up.iter_mut().zip(&other.up) {
+            a.copy_from(b);
+        }
+        for (a, b) in self.down.iter_mut().zip(&other.down) {
+            a.copy_from(b);
+        }
+        self.delay = other.delay;
+        self.delay_pos = other.delay_pos;
+        self.quiet = other.quiet;
+        self.block = other.block;
+        true
+    }
+
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
-        let ceiling = db_to_gain(self.ceiling_db);
-        let knee = ceiling * (1.0 - self.softness);
+        self.sample_rate = ctx.sample_rate;
+        let moving = self.glide.iter().any(|g| g.is_moving());
+        let mut ceiling = db_to_gain(self.ceiling_db);
+        let mut knee = ceiling * (1.0 - self.softness);
         process_stereo_frames(ctx, inputs, output, |left, right| {
+            if moving {
+                if self.glide[0].is_moving() {
+                    self.ceiling_db = self.glide[0].advance(1);
+                }
+                if self.glide[1].is_moving() {
+                    self.softness = self.glide[1].advance(1);
+                }
+                ceiling = db_to_gain(self.ceiling_db);
+                knee = ceiling * (1.0 - self.softness);
+            }
             self.delay[0][self.delay_pos] = left;
             self.delay[1][self.delay_pos] = right;
             let (out_l, dry_l) = self.clip(0, left, knee, ceiling);
@@ -378,9 +430,23 @@ impl Processor for SoftClipper {
 
     fn set_param(&mut self, name: &str, value: f32) {
         match name {
-            "ceiling" | "threshold" => self.ceiling_db = (value as f64).min(0.0),
-            "softness" | "knee" => self.softness = (value as f64).clamp(0.0, 1.0),
+            "ceiling" | "threshold" => {
+                self.glide[0].set(0.0);
+                self.ceiling_db = (value as f64).min(0.0);
+            }
+            "softness" | "knee" => {
+                self.glide[1].set(0.0);
+                self.softness = (value as f64).clamp(0.0, 1.0);
+            }
             _ => {}
+        }
+    }
+
+    fn glide_param(&mut self, name: &str, value: f32) {
+        match name {
+            "ceiling" | "threshold" => self.glide[0].begin(self.ceiling_db, (value as f64).min(0.0), self.sample_rate),
+            "softness" | "knee" => self.glide[1].begin(self.softness, (value as f64).clamp(0.0, 1.0), self.sample_rate),
+            _ => self.set_param(name, value),
         }
     }
 

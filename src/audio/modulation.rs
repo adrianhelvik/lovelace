@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 use std::f64::consts::PI;
 
-use super::graph::{Processor, ProcessContext, ProcessingRate};
+use super::graph::{state_source, Processor, ProcessContext, ProcessingRate};
 use super::BufferPool;
 
 /// Frames between updates of a modulated parameter. A parameter that moves
@@ -99,6 +99,15 @@ impl Processor for TimelineParamProcessor {
         self.inner.process(ctx, inputs, output);
     }
 
+    super::graph::downcastable!();
+
+    /// The inner processor takes over the state of `other`'s inner one, or of
+    /// `other` itself when it has no curves around it.
+    fn copy_state_from(&mut self, other: &dyn Processor) -> bool {
+        let other = state_source::<Self>(other).map_or(other, |o| o.inner.as_ref());
+        self.inner.copy_state_from(other)
+    }
+
     fn prepare(&mut self, sample_rate: f64, max_frames: usize) { self.inner.prepare(sample_rate, max_frames); }
     fn holds_sound(&self) -> bool { self.inner.holds_sound() }
     fn takes_input(&self) -> bool { self.inner.takes_input() }
@@ -174,6 +183,15 @@ impl ModulatedProcessor {
 }
 
 impl Processor for ModulatedProcessor {
+    super::graph::downcastable!();
+
+    /// The inner processor takes over the state of `other`'s inner one, or of
+    /// `other` itself when it is not modulated.
+    fn copy_state_from(&mut self, other: &dyn Processor) -> bool {
+        let other = state_source::<Self>(other).map_or(other, |o| o.inner.as_ref());
+        self.inner.copy_state_from(other)
+    }
+
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
         let Some(mod_sources) = ctx.mod_sources else {
             self.inner.process(ctx, inputs, output);

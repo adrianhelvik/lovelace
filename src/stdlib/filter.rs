@@ -5,7 +5,7 @@
 use std::f64::consts::PI;
 
 use crate::audio::graph::{flush_tiny, flush_tiny_f32};
-use crate::audio::graph::{Processor, ProcessContext};
+use crate::audio::graph::{downcastable, state_source, Processor, ProcessContext};
 use crate::stdlib::glide::Glide;
 
 /// While a control glides, a filter works out new coefficients this often.
@@ -261,6 +261,14 @@ impl Lpf {
 }
 
 impl Processor for Lpf {
+    downcastable!();
+
+    fn copy_state_from(&mut self, other: &dyn Processor) -> bool {
+        let Some(other) = state_source::<Self>(other) else { return false };
+        self.state = other.state;
+        true
+    }
+
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
         if self.sample_rate != ctx.sample_rate {
             self.sample_rate = ctx.sample_rate;
@@ -512,6 +520,14 @@ impl Hpf {
 }
 
 impl Processor for Hpf {
+    downcastable!();
+
+    fn copy_state_from(&mut self, other: &dyn Processor) -> bool {
+        let Some(other) = state_source::<Self>(other) else { return false };
+        self.state = other.state;
+        true
+    }
+
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
         if self.sample_rate != ctx.sample_rate {
             self.sample_rate = ctx.sample_rate;
@@ -665,6 +681,14 @@ impl Bpf {
 }
 
 impl Processor for Bpf {
+    downcastable!();
+
+    fn copy_state_from(&mut self, other: &dyn Processor) -> bool {
+        let Some(other) = state_source::<Self>(other) else { return false };
+        self.state = other.state;
+        true
+    }
+
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
         if self.sample_rate != ctx.sample_rate {
             self.sample_rate = ctx.sample_rate;
@@ -1091,6 +1115,15 @@ impl LadderFilter {
 }
 
 impl Processor for LadderFilter {
+    downcastable!();
+
+    fn copy_state_from(&mut self, other: &dyn Processor) -> bool {
+        let Some(other) = state_source::<Self>(other) else { return false };
+        self.stage = other.stage;
+        self.delay = other.delay;
+        true
+    }
+
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
         if self.sample_rate != ctx.sample_rate {
             self.sample_rate = ctx.sample_rate;
@@ -1554,6 +1587,14 @@ impl SteepFilter {
 }
 
 impl Processor for SteepFilter {
+    downcastable!();
+
+    fn copy_state_from(&mut self, other: &dyn Processor) -> bool {
+        let Some(other) = state_source::<Self>(other) else { return false };
+        self.state = other.state;
+        true
+    }
+
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
         if self.sample_rate != ctx.sample_rate {
             self.sample_rate = ctx.sample_rate;

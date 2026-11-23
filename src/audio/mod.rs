@@ -629,6 +629,23 @@ impl AudioEngine {
         fx.chain_mut().processors_mut().get_mut(position)
     }
 
+    /// The processor at `position` in the chain at `place`, as
+    /// [`AudioEngine::effect_mut`] finds it.
+    pub fn effect(&self, place: &meter::ChainPlace, position: usize) -> Option<&dyn graph::Processor> {
+        let node = match place {
+            meter::ChainPlace::Master => return self.master_effects.get(position).map(|p| p.as_ref()),
+            meter::ChainPlace::Bus(name) => self.graph.bus_effect_nodes().find(|(bus, _)| bus == name)?.1,
+            meter::ChainPlace::Track(name) => {
+                let track = self.tracks.iter().find(|t| t.name.as_deref() == Some(name.as_str()))?;
+                if !track.effects.is_empty() {
+                    return track.effects.get(position).map(|p| p.as_ref());
+                }
+                *track.effect_nodes.first()?
+            }
+        };
+        self.stereo_chain_of(node)?.processors().get(position).map(|p| p.as_ref())
+    }
+
     fn stereo_chain_of(&self, id: graph::NodeId) -> Option<&stereo::StereoChain> {
         let node = self.graph.get_node(id)?;
         node.processor.as_any()?.downcast_ref::<stereo::StereoFxNode>().map(|fx| fx.chain())
@@ -2196,6 +2213,13 @@ impl AudioEngine {
     /// every effect, LFO and voice reads the tempo at the playhead from it.
     pub fn set_tempo_map(&mut self, timeline: &[SectionTiming]) {
         self.tempo_map = timeline.iter().map(|s| (s.start_sample, s.tempo)).collect();
+    }
+
+    /// Play at `bpm` from each `(frame, bpm)` of `points`, sorted by frame.
+    /// A host that runs a program at one tempo uses this to follow a song's
+    /// tempo changes.
+    pub fn set_tempo_points(&mut self, points: Vec<(u64, f64)>) {
+        self.tempo_map = points;
     }
 
     /// The tempo in force at `sample`, or `None` when the song has no tempo map.

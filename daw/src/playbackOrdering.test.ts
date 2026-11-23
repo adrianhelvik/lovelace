@@ -135,7 +135,7 @@ function createHarness() {
         setProject((current) => ({ ...current, songs: current.songs.map((song) => ({ ...song, tempo_changes: tempoChanges })) }) as ProjectDocument);
         void playback.retimeSong(session()!);
       },
-      /** A note edit, and the swap that App asks for once it settles while a loop spins. */
+      /** A note edit, and the swap that App asks for while the song plays. */
       editNotes() {
         app.editContent();
         playback.swapSong();
@@ -291,6 +291,21 @@ describe("a song with tempo changes", () => {
     await drainAll();
     expect(fake.songSounds()).toBe(true);
     expect(h.transport.positionBeats(h.session()!)).toBeCloseTo(12, 6);
+    h.dispose();
+  });
+});
+
+describe("an edit while the song plays", () => {
+  it("reaches the playing song without a loop", async () => {
+    const h = await harness();
+    void h.playback.play(h.song);
+    await drainAll();
+    expect(fake.songSounds()).toBe(true);
+    const swaps = fake.engine.commands.filter((command) => command === "transport_swap").length;
+    h.app.editNotes();
+    await drainAll();
+    expect(fake.engine.commands.filter((command) => command === "transport_swap").length).toBe(swaps + 1);
+    expect(fake.songSounds()).toBe(true);
     h.dispose();
   });
 });

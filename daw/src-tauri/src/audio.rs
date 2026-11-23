@@ -963,6 +963,15 @@ impl AudioEngine {
             },
             on_error,
         )?;
+        self.publish_ids(&cache);
+        self.song
+            .send(SongMsg::Load(Box::new(load)))
+            .map_err(|e| format!("song send: {e}"))
+    }
+
+    /// Tell the level meters and the gain readings which strips, buses and
+    /// meters the song `cache` last prepared has.
+    fn publish_ids(&self, cache: &crate::live::SongCache) {
         let strip_ids = cache.strip_ids().to_vec();
         let (mixer_number, bus_ids) = cache.bus_ids();
         // Room for every strip and bus, so the callback never grows a list.
@@ -983,9 +992,6 @@ impl AudioEngine {
         if let Ok(mut gain) = self.shared.gain.lock() {
             *gain = Some(cache.gain());
         }
-        self.song
-            .send(SongMsg::Load(Box::new(load)))
-            .map_err(|e| format!("song send: {e}"))
     }
 
     /// Reserves the number of a start that is sent later, after a render.
@@ -1028,21 +1034,34 @@ impl AudioEngine {
     }
 
     /// Apply new fader, pan, mute, solo and master settings to the song that
-    /// is loaded, and new values of the effects the mixer runs. Heard within
-    /// one block plus the ramp or the effect's glide.
-    pub fn set_mix(&self, view: &MixView) -> Result<(), String> {
+    /// is loaded, and the effect chains of `view`. A fader or a value the
+    /// effect can glide to is heard within one block plus the ramp or the
+    /// glide. Any other effect edit brings a new mixer, which fades in over
+    /// the playing one and keeps its tails.
+    pub fn set_mix(&self, view: &MixView, on_error: crate::live::Report) -> Result<(), String> {
         let mut cache = self.cache.lock().map_err(|e| format!("song cache: {e}"))?;
-        let (strips, master) = cache.mix_params(view);
-        let effects = cache.effect_changes(view);
-        let (mixer_number, _) = cache.bus_ids();
+        let update = cache.set_mix(
+            view,
+            &crate::plugins::plugins_dir(),
+            &mut |job| {
+                std::thread::spawn(job);
+            },
+            on_error,
+        )?;
+        if update.load.is_some() {
+            self.publish_ids(&cache);
+        }
         drop(cache);
         self.song
-            .send(SongMsg::SetMix(strips, master))
+            .send(SongMsg::SetMix(update.strips, update.master))
             .map_err(|e| format!("mix send: {e}"))?;
-        if !effects.is_empty() {
+        if !update.glides.is_empty() {
             self.song
-                .send(SongMsg::Effects(mixer_number, effects))
+                .send(SongMsg::Effects(update.mixer_number, update.glides))
                 .map_err(|e| format!("effects send: {e}"))?;
+        }
+        if let Some(load) = update.load {
+            self.song.send(SongMsg::Load(Box::new(load))).map_err(|e| format!("song send: {e}"))?;
         }
         Ok(())
     }

@@ -1593,13 +1593,19 @@ export default function App() {
 
   // --- Live edits while playing ----------------------------------------------
   // The playback owner sends the mixer settings (fader, pan, mute, solo,
-  // master) on every edit, and they are heard at once. A tempo, time-signature
-  // or swing change re-renders and keeps the bar and beat. While a loop spins,
-  // other edits re-render the changed tracks in the background, crossfading
-  // in when ready. Both wait until the edits settle, so a BPM wheel spin
-  // re-renders once. Edits while stopped are picked up by the next Play.
+  // master, effect chains) on every edit, and they are heard at once. A
+  // tempo, time-signature or swing change re-renders and keeps the bar and
+  // beat, once the edits settle, so a BPM wheel spin re-renders once. Any
+  // other edit reaches the playing song at once: an added effect, bus, send,
+  // duck or track, and changed notes, which re-render in the background and
+  // fade in when ready. Further edits in a burst follow once it settles.
+  // Edits while stopped are picked up by the next Play.
   const LIVE_SWAP_DEBOUNCE_MS = 200;
-  const liveSwapDebouncer = createDebouncer(LIVE_SWAP_DEBOUNCE_MS, () => playback.swapSong());
+  let editedSinceSwap = false;
+  const liveSwapDebouncer = createDebouncer(LIVE_SWAP_DEBOUNCE_MS, () => {
+    if (editedSinceSwap) playback.swapSong();
+    editedSinceSwap = false;
+  });
   const retimeDebouncer = createDebouncer(LIVE_SWAP_DEBOUNCE_MS, () => playback.retimeSong());
   const songRender = createMemo(session, null, { equals: sameSongRender });
   createEffect(() => {
@@ -1610,13 +1616,10 @@ export default function App() {
       retimeDebouncer.trigger();
       return;
     }
-    const live = untrack(
-      () =>
-        transport.state() === "playing" &&
-        transport.loopEnabled() &&
-        transport.loopRegion() !== null,
-    );
-    if (live) liveSwapDebouncer.trigger();
+    if (untrack(transport.state) !== "playing") return;
+    if (liveSwapDebouncer.pending()) editedSinceSwap = true;
+    else playback.swapSong();
+    liveSwapDebouncer.trigger();
   });
   onCleanup(() => {
     liveSwapDebouncer.cancel();
