@@ -123,3 +123,26 @@ it("shows the master limiter's live gain reduction while the song plays", async 
   });
   expect(meter().textContent).toContain("−3.3");
 }, 30000);
+
+it("leaves a track effect's value free after its curve is only opened", async () => {
+  await startWithSong();
+  await fireEvent.click(screen.getByRole("button", { name: /^Open effects for Keys/ }));
+  await fireEvent.click(within(trackPanel()!).getByRole("button", { name: /^Low-pass filter,/ }));
+  await fireEvent.click(within(trackPanel()!).getByRole("button", { name: "Automate cutoff" }));
+  expect(document.querySelector('[data-track-row="1"] svg.cursor-crosshair')).not.toBeNull();
+  expect(within(trackPanel()!).getByRole("button", { name: "Automate cutoff" })).toBeTruthy();
+  expect(within(trackPanel()!).queryByTitle("A curve sets this value")).toBeNull();
+}, 30000);
+
+it("leaves a master effect's value free after its curve is only opened", async () => {
+  await startWithSong();
+  await fireEvent.click(screen.getByRole("button", { name: "Mixer" }));
+  await fireEvent.click(screen.getByTitle(/^Master effects \(1\)/));
+  await fireEvent.click(within(trackPanel()!).getByRole("button", { name: /^Limiter,/ }));
+  const button = within(trackPanel()!).getAllByRole("button", { name: /^Automate / })[0]!;
+  const label = button.getAttribute("aria-label")!;
+  await fireEvent.click(button);
+  await screen.findByText("Master automation");
+  expect(within(trackPanel()!).getByRole("button", { name: label })).toBeTruthy();
+  expect(within(trackPanel()!).queryByTitle("A curve sets this value")).toBeNull();
+}, 30000);
