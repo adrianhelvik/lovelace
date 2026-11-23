@@ -656,7 +656,7 @@ mod round_trip {
 
     /// A kit whose kick pad ducks a tone, a send to a bus with a reverb, a
     /// chord track and two tracks called "Pad".
-    fn routed_song() -> Session {
+    pub(super) fn routed_song() -> Session {
         let mut song = crate::pad_duck::tests::kit_duck_song(Some(36));
         let mut pad = melodic(3, "Pad", chord(0.0));
         pad.effects = vec![fx("lpf", &[1800.0, 0.2])];
@@ -669,7 +669,7 @@ mod round_trip {
     }
 
     /// Names a person may type that are not identifiers.
-    fn awkward_song() -> Session {
+    pub(super) fn awkward_song() -> Session {
         let names = ["808", "Lead Vocal", "track", "Pad", "Pad", "", "🎸 Gitar", "æøå", "Kick Sound", "Kick", "pad_v0", "BPM"];
         let mut song = crate::project::blank_session();
         for (i, name) in names.iter().enumerate() {
@@ -754,7 +754,6 @@ mod round_trip {
     }
 
     #[test]
-    #[ignore = "the reader gives a song its own form: shared patterns, a bus per duck end and declarations in another order. The text settles after one read, see text_read_back_twice_writes_the_same_text"]
     fn text_read_back_writes_the_same_text() {
         for song in [default_session(), routed_song(), awkward_song()] {
             let first = song.to_song_text().unwrap();
@@ -775,11 +774,14 @@ mod round_trip {
 
     #[test]
     fn a_song_read_back_sounds_like_the_song() {
-        for (song, seconds) in [(default_session(), 33.0), (routed_song(), 2.5), (awkward_song(), 2.5)] {
+        for (name, song, seconds) in [("demo", default_session(), 33.0), ("routed", routed_song(), 2.5), ("awkward", awkward_song(), 2.5)] {
             let before = render(&song.to_lace().unwrap(), seconds);
             let after = render(&read(&song.to_song_text().unwrap()).to_lace().unwrap(), seconds);
             let worst = before.iter().zip(&after).map(|(x, y)| (x - y).abs()).fold(0.0f32, f32::max);
-            assert!(worst == 0.0, "the song read back differs by up to {worst}");
+            // The text does not carry track ids, so the song read back gives
+            // its buses other names. The engine sums buses in an order that
+            // follows their names, which can move the last bit of a sample.
+            assert!(worst <= 2e-7, "the {name} song read back differs by up to {worst}");
         }
     }
 
@@ -815,6 +817,41 @@ mod round_trip {
         let back = read(&song.to_song_text().unwrap());
         let solo: Vec<_> = back.tracks.iter().map(|t| (t.name.clone(), t.solo, t.muted)).collect();
         assert!(solo.iter().all(|(name, solo, muted)| *solo == (name == "Lead") && !muted), "{solo:?}");
+    }
+
+    /// A short song: a bass, a lead with two effects and a fader and a pan,
+    /// and a chord pad.
+    pub(super) fn small_song() -> Session {
+        let mut song = crate::project::blank_session();
+        let bass = melodic(1, "Bass", vec![note(36, 0.0, 1.0, 0.8), note(43, 2.0, 1.0, 0.8)]);
+        let mut lead = melodic(2, "Lead", vec![note(72, 0.0, 0.5, 0.9), note(76, 1.0, 0.5, 0.7)]);
+        lead.effects = vec![fx("lpf", &[1800.0, 0.2]), fx("drive", &[0.3, 1.0])];
+        lead.volume = 0.8;
+        lead.pan = -0.2;
+        let pad = melodic(3, "Pad", chord(0.0));
+        song.tracks = vec![bass, lead, pad];
+        song
+    }
+
+    /// What a field the text keeps must do: it reads back the same, the text
+    /// plays the same samples as the session, and writing the song read back
+    /// gives the same text.
+    pub(super) fn assert_keeps(song: &Session, field: impl Fn(&Session) -> String) {
+        let text = song.to_song_text().unwrap();
+        let back = read(&text);
+        assert_eq!(field(&back), field(song), "the field changed on the way back\n{text}");
+        assert_same_sound(song, 2.5);
+        let again = back.to_song_text().unwrap();
+        assert_eq!(again, text, "a second write changed the text\n--- first ---\n{text}\n--- second ---\n{again}");
+    }
+
+    fn lead(song: &Session) -> &Track {
+        song.tracks.iter().find(|t| t.name == "Lead").expect("the song has a track called Lead")
+    }
+
+    fn mix_of(track: &Track) -> String {
+        let effects: Vec<_> = track.effects.iter().map(|e| (e.kind.clone(), e.enabled)).collect();
+        format!("{} {} vol {} pan {} {effects:?} bypass {}", track.name, track.instrument, track.volume, track.pan, track.fx_bypass)
     }
 
     const HAND_WRITTEN: &str = r#"const BPM = 120
@@ -944,3 +981,4 @@ mod fields {
         }
     }
 }
+

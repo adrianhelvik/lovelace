@@ -1082,7 +1082,9 @@ impl<'a> Importer<'a> {
 
         // Tier 3.3: build the first-class duck model from the parsed `duck { … }`
         // decls, IN PARALLEL with the verbatim Duck preserved regions.
-        let ducks = self.build_ducks(program);
+        let mut ducks = self.build_ducks(program);
+        let mut buses = buses;
+        fold_duck_buses(&mut daw_tracks, &mut buses, &mut ducks, &master_mix, &mut self.preserved);
 
         self.keep_referenced_decls(program, &daw_tracks);
 
@@ -1525,12 +1527,18 @@ impl<'a> Importer<'a> {
                     .map(|n| n.start_beats + n.length_beats)
                     .fold(0.0_f64, f64::max);
             length_beats = length_beats.max(seg_end);
+            // A track's own notes are its clip, not a shared pattern.
+            let own_notes = is_own_notes(track_name, pattern_name);
             // Materialise (or reuse) the shared pattern from RAW content.
-            let pid = self.pattern_id_for(pattern_name, &raw_notes, shared_len);
             // Instance of the shared pattern only when the per-reference
             // transform didn't change the notes — else it's detached
             // (the import-time "make unique" gesture).
-            let pattern_id = note_events_equal(&raw_notes, &notes).then_some(pid);
+            let pattern_id = if own_notes {
+                None
+            } else {
+                let pid = self.pattern_id_for(pattern_name, &raw_notes, shared_len);
+                note_events_equal(&raw_notes, &notes).then_some(pid)
+            };
             pending.push(PendingClip {
                 track_name: track_name.to_string(),
                 notes,
@@ -2818,6 +2826,83 @@ fn voice_of(ident: &str, label: Option<&str>) -> Option<(String, usize)> {
 /// produced one aligned clip per lane). Any mismatch leaves the tracks
 /// untouched — so hand-authored tracks that merely happen to collide on the
 /// lane-name shape are not silently fused.
+/// Whether `pattern` is the pattern the song text writes for the notes of
+/// `track` alone: `<track>_notes`, or the same with a voice or section-part
+/// suffix (`pad_notes_v1`, `pad_seg2` plays `pad_notes_seg2`). See
+/// [`crate::song_text`].
+fn is_own_notes(track: &str, pattern: &str) -> bool {
+    let base = crate::song_text::part_base(track).unwrap_or(track);
+    let base = base.strip_suffix("_seg").unwrap_or(base);
+    let Some(rest) = pattern.strip_prefix(base).and_then(|r| r.strip_prefix("_notes")) else { return false };
+    rest.is_empty() || rest.strip_prefix('_').is_some_and(|suffix| crate::song_text::part_base(&format!("x_{suffix}")).is_some())
+}
+
+/// Folds each bus the writer makes for a duck back into its track. The engine
+/// ducks a bus, never a track, so the writer gives a track with a duck its own
+/// bus, `<track>_bus`, that takes the track's effects. A bus is such a bus when
+/// it has that name, its one input is that track, the track has no effects of
+/// its own, a duck uses it, and nothing else does. Its effects become the
+/// track's effects, and the duck refers to the track.
+fn fold_duck_buses(
+    tracks: &mut [Track],
+    buses: &mut Vec<crate::session::Bus>,
+    ducks: &mut [Duck],
+    master_mix: &[MasterMixEntry],
+    preserved: &mut PreservedLace,
+) {
+    let sent_to = |name: &str| tracks.iter().any(|t| t.sends.iter().any(|s| s.bus == name));
+    let mut folded: Vec<(String, u32)> = Vec::new();
+    for bus in buses.iter() {
+        let Some(base) = bus.name.strip_suffix("_bus") else { continue };
+        let [input] = bus.inputs[..] else { continue };
+        let Some(track) = tracks.iter().find(|t| t.id == input) else { continue };
+        let named_after_track = track.name == base
+            || track.name.strip_prefix(base).is_some_and(|rest| rest.starts_with("_v") || rest.starts_with("_seg"));
+        let ducked = ducks.iter().any(|d| d.trigger == bus.name || d.target == bus.name);
+        let used_elsewhere = master_mix.iter().any(|m| m.bus == bus.name) || sent_to(&bus.name);
+        if named_after_track && ducked && !used_elsewhere && track.effects.is_empty() {
+            folded.push((bus.name.clone(), input));
+        }
+    }
+    for (bus_name, track_id) in &folded {
+        let Some(at) = buses.iter().position(|b| &b.name == bus_name) else { continue };
+        let bus = buses.remove(at);
+        if let Some(track) = tracks.iter_mut().find(|t| t.id == *track_id) {
+            track.effects = bus.effects;
+        }
+        preserved.regions.retain(|r| !(r.kind == PreservedKind::Bus && r.label.as_deref() == Some(bus_name.as_str())));
+        // Another bus that takes the folded bus as an input takes the track.
+        for other in buses.iter_mut() {
+            let Some(source) = other.source.as_deref() else { continue };
+            if !lovelace::Lexer::new(source).tokenize().iter().any(|t| matches!(&t.kind, lovelace::TokenKind::Ident(n) if n == bus_name)) {
+                continue;
+            }
+            if !other.inputs.contains(track_id) {
+                other.inputs.push(*track_id);
+            }
+            let name = other.name.clone();
+            preserved.regions.retain(|r| !(r.kind == PreservedKind::Bus && r.label.as_deref() == Some(name.as_str())));
+            other.source = None;
+            other.modified = true;
+        }
+        for duck in ducks.iter_mut() {
+            let mut changed = false;
+            for end in [&mut duck.trigger, &mut duck.target] {
+                if end == bus_name {
+                    *end = format!("t_{track_id}");
+                    changed = true;
+                }
+            }
+            if changed {
+                if let Some(source) = duck.source.take() {
+                    preserved.regions.retain(|r| !(r.kind == PreservedKind::Duck && r.source == source));
+                }
+                duck.modified = true;
+            }
+        }
+    }
+}
+
 fn merge_voice_lanes(
     daw_tracks: &mut Vec<Track>,
     sections: &mut [crate::session::Section],
