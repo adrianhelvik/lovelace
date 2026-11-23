@@ -24,6 +24,9 @@ interface Props {
   beatsPerBar: number;
   gridDenom: number;
   pixelsPerBeat: number;
+  /** How many beats the row fits into its width when it opens: the phrase
+   *  and a little room. All of `totalBeats` stays reachable by scrolling. */
+  viewBeats?: number;
   color: string;
   playheadBeats: number;
   isPlaying: boolean;
@@ -54,7 +57,7 @@ export default function DrumStepRow(props: Props): JSX.Element {
     measure();
     onCleanup(() => observer.disconnect());
   });
-  const pixelsPerBeat = () => stepRowPixelsPerBeat(available() - 8, props.totalBeats, props.gridDenom, props.pixelsPerBeat);
+  const pixelsPerBeat = () => stepRowPixelsPerBeat(available() - 8, props.viewBeats ?? props.totalBeats, props.gridDenom, props.pixelsPerBeat);
   const rowHeight = () => (props.rows.length > 1 ? KIT_ROW_HEIGHT : SINGLE_ROW_HEIGHT);
   const stepWidth = () => pixelsPerBeat() / Math.max(1, props.gridDenom);
   const width = () => props.totalBeats * pixelsPerBeat();
