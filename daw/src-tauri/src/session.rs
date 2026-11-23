@@ -803,6 +803,11 @@ pub struct Duck {
     /// id) — that's its `.lace` identity, and a duck may reference either a bus
     /// or a track in the same name space.
     pub trigger: String,
+    /// The pitch of the one kit pad of `trigger` that drives the ducking, such
+    /// as 36 for the pad on C2. `None` listens to all of `trigger`. The `.lace`
+    /// text writes it as `trigger[C2]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger_pad: Option<u8>,
     /// The bus/track NAME whose level is reduced when `trigger` is loud.
     pub target: String,
     /// Gain reduction in dB (e.g. `-4db` → `-4.0`).
@@ -1090,8 +1095,9 @@ fn synthesize_send(track_id: u32, send: &Send) -> String {
 /// lines are omitted when `None`. Used when a duck has been edited or was
 /// authored in the UI (no verbatim source).
 fn synthesize_duck(duck: &Duck) -> String {
+    let pad = duck.trigger_pad.map(|pitch| format!("[{}]", lovelace::drums::pitch_name(pitch))).unwrap_or_default();
     let mut out = format!(
-        "duck {{\n  trigger: {}\n  target: {}\n  amount: {}db",
+        "duck {{\n  trigger: {}{pad}\n  target: {}\n  amount: {}db",
         duck.trigger,
         duck.target,
         format_float(duck.amount_db),
@@ -4582,7 +4588,7 @@ mod tests {
             Bus { id: 2, name: "kick_bus".into(), inputs: vec![2], effects: vec![], source: None, modified: false, },
         ];
         s.ducks = vec![Duck {
-            trigger: "kick_bus".into(),
+            trigger: "kick_bus".into(), trigger_pad: None,
             target: "pad_bus".into(),
             amount_db: -6.0,
             attack_ms: Some(5.0),
@@ -4730,7 +4736,7 @@ mod tests {
             Bus { id: 2, name: "kick_bus".into(), inputs: vec![2], effects: vec![], source: None, modified: false, },
         ];
         s.ducks = vec![Duck {
-            trigger: "kick_bus".into(),
+            trigger: "kick_bus".into(), trigger_pad: None,
             target: "pad_bus".into(),
             amount_db: -6.0,
             attack_ms: Some(5.0),
@@ -5189,7 +5195,7 @@ mod tests {
             MasterMixEntry { bus: "music_bus".into(), gain_db: 0.0, },
         ];
         s.ducks = vec![Duck {
-            trigger: "drum_bus".into(),
+            trigger: "drum_bus".into(), trigger_pad: None,
             target: "music_bus".into(),
             amount_db: -4.0,
             attack_ms: Some(6.0),
@@ -5236,7 +5242,7 @@ mod tests {
         ];
         let stale = "duck {\n  trigger: drum_bus\n  target: low_bus\n  amount: -1db\n}";
         s.ducks = vec![Duck {
-            trigger: "drum_bus".into(),
+            trigger: "drum_bus".into(), trigger_pad: None,
             target: "low_bus".into(),
             amount_db: -7.0, // edited away from the stale -1db
             attack_ms: Some(5.0),
@@ -5825,7 +5831,7 @@ mod tests {
             .map(|&pitch| Note { pitch, start_beats: 0.0, length_beats: 4.0, velocity: 0.6, ..Default::default() })
             .collect();
         session.tracks.push(pad);
-        session.ducks = vec![Duck { trigger: "t_1".into(), target: "t_2".into(), amount_db: 0.0,
+        session.ducks = vec![Duck { trigger: "t_1".into(), trigger_pad: None, target: "t_2".into(), amount_db: 0.0,
             attack_ms: Some(1.0), release_ms: Some(100.0), modified: true, ..Default::default() }];
         let config = RenderConfig { sample_rate: 8000.0, duration_seconds: 2.0, channels: 2, rng_seed: Some(42) };
         let baseline = lovelace::render_to_samples_capped(&session.to_lace().unwrap(), &config).unwrap();
@@ -5856,7 +5862,7 @@ mod tests {
         session.buses = vec![Bus { id: 1, name: "target_output".into(), inputs: vec![100], ..Default::default() }];
         session.master_mix = vec![MasterMixEntry { bus: "target_output".into(), gain_db: 0.0 }];
         let config = RenderConfig { sample_rate: 8000.0, duration_seconds: 0.5, channels: 2, rng_seed: Some(42) };
-        session.ducks = vec![Duck { trigger: "t_1".into(), target: "t_100".into(), amount_db: -18.0,
+        session.ducks = vec![Duck { trigger: "t_1".into(), trigger_pad: None, target: "t_100".into(), amount_db: -18.0,
             attack_ms: Some(1.0), release_ms: Some(100.0), ..Default::default() }];
         session.ducks[0].amount_db = 0.0;
         let baseline = lovelace::render_to_samples_capped(&session.to_lace().unwrap(), &config).unwrap();

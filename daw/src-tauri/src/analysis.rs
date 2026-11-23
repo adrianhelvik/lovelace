@@ -21,6 +21,10 @@
 //! feed). The same track rendered without its triggers is the unducked
 //! version, which the duck measurement compares against.
 //!
+//! A duck that listens to one pad of a kit is triggered by the pad's cue (see
+//! [`crate::pad_duck`]). The cue is not a stem of the report. Its own render
+//! is the trigger the duck measurement reads, named like "Drums · Kick".
+//!
 //! A track that feeds a bus with a compressor is heard through that
 //! compressor as if it played alone on the bus.
 
@@ -46,8 +50,9 @@ pub struct Request {
     pub low_end_crossover_hz: Option<f64>,
 }
 
-/// For every track a duck turns down, the tracks that trigger it.
-pub fn duck_triggers(session: &Session) -> HashMap<u32, Vec<u32>> {
+/// For every track a duck turns down, the tracks that trigger it. A duck on
+/// one pad of a kit is triggered by that pad's cue in `cues`.
+pub fn duck_triggers(session: &Session, cues: &[crate::pad_duck::PadCue]) -> HashMap<u32, Vec<u32>> {
     let audible: Vec<&crate::session::Track> = session.tracks.iter().filter(|t| !t.is_group).collect();
     let resolve = |name: &str| -> Vec<u32> {
         if let Some(bus) = session.buses.iter().find(|b| b.name == name) {
@@ -68,7 +73,10 @@ pub fn duck_triggers(session: &Session) -> HashMap<u32, Vec<u32>> {
     };
     let mut out: HashMap<u32, Vec<u32>> = HashMap::new();
     for duck in &session.ducks {
-        let triggers = resolve(&duck.trigger);
+        let mut triggers = resolve(&duck.trigger);
+        if let Some(pitch) = duck.trigger_pad {
+            triggers = cues.iter().filter(|c| c.pitch == pitch && triggers.contains(&c.track_id)).map(|c| c.id).collect();
+        }
         for target in resolve(&duck.target) {
             let entry = out.entry(target).or_default();
             for &t in &triggers {
@@ -96,6 +104,9 @@ pub struct RenderedStem {
 pub struct Rendered {
     pub mix: Vec<f32>,
     pub stems: Vec<RenderedStem>,
+    /// The pad cues that trigger ducks: the id of the track whose pad the cue
+    /// plays, and the cue's own render. They are not stems of the report.
+    pub cues: Vec<(u32, RenderedStem)>,
     /// Every compressor, limiter, multiband and clipper in the master chain,
     /// the buses and the tracks, as the report reads them.
     pub gain_reduction: Vec<lovelace::analysis::GainReductionSeries>,
@@ -149,16 +160,18 @@ pub fn render(session: &Session, base: &std::path::Path, stems: bool) -> Result<
     let render = mixdown::render_mix_keeping_tracks(session, base, None, stems, true)?;
     let gain_reduction = gain_series(session, &render);
     if !stems {
-        return Ok(Rendered { mix: render.mix, stems: Vec::new(), gain_reduction });
+        return Ok(Rendered { mix: render.mix, stems: Vec::new(), cues: Vec::new(), gain_reduction });
     }
-    let ids: Vec<u32> = render.plan.inputs.iter().map(|(id, _)| *id).collect();
-    let triggers = duck_triggers(session);
+    let cues = render.plan.cues.clone();
+    let all: Vec<u32> = render.plan.inputs.iter().map(|(id, _)| *id).collect();
+    let ids: Vec<u32> = all.iter().copied().filter(|id| cues.iter().all(|c| c.id != *id)).collect();
+    let triggers = duck_triggers(session, &cues);
     // Every set of audible strips that a stem needs, rendered once each.
     let mut sets: BTreeSet<Vec<u32>> = BTreeSet::new();
     for &id in &ids {
         sets.insert(vec![id]);
         if let Some(t) = triggers.get(&id) {
-            let mut with: Vec<u32> = t.iter().copied().filter(|x| ids.contains(x)).collect();
+            let mut with: Vec<u32> = t.iter().copied().filter(|x| all.contains(x)).collect();
             if with.is_empty() {
                 continue;
             }
@@ -182,7 +195,7 @@ pub fn render(session: &Session, base: &std::path::Path, stems: bool) -> Result<
     let mut out = Vec::new();
     for &id in &ids {
         let alone = by_set[&vec![id]].clone();
-        let trig: Vec<u32> = triggers.get(&id).map(|t| t.iter().copied().filter(|x| ids.contains(x)).collect()).unwrap_or_default();
+        let trig: Vec<u32> = triggers.get(&id).map(|t| t.iter().copied().filter(|x| all.contains(x)).collect()).unwrap_or_default();
         let stem = if trig.is_empty() {
             RenderedStem { track_id: id, name: names[&id].clone(), audio: alone, unducked: None, triggers: trig }
         } else {
@@ -196,7 +209,23 @@ pub fn render(session: &Session, base: &std::path::Path, stems: bool) -> Result<
         };
         out.push(stem);
     }
-    Ok(Rendered { mix: render.mix, stems: out, gain_reduction })
+    // A cue is heard only by its duck, so its render is the stem it sends
+    // into the mixer.
+    let cues = cues
+        .iter()
+        .filter_map(|cue| {
+            let index = all.iter().position(|id| *id == cue.id)?;
+            let stem = RenderedStem {
+                track_id: cue.id,
+                name: crate::pad_duck::cue_label(session, cue),
+                audio: render.tracks.get(index)?.clone(),
+                unducked: None,
+                triggers: Vec::new(),
+            };
+            Some((cue.track_id, stem))
+        })
+        .collect();
+    Ok(Rendered { mix: render.mix, stems: out, cues, gain_reduction })
 }
 
 /// The start of every bar from the session's tempo map, up to `duration_s`.
@@ -260,11 +289,16 @@ pub fn analyze(session: &Session, base: &std::path::Path, request: &Request) -> 
         .collect();
     for stem in &rendered.stems {
         for trigger in &stem.triggers {
+            let unducked = stem.unducked.as_deref().map(|u| Audio::new(u, 2, SAMPLE_RATE));
             if let Some(t) = rendered.stems.iter().find(|s| s.track_id == *trigger) {
+                input.ducks.push(DuckInput { target: &stem.name, trigger: &t.name, unducked, trigger_audio: None, trigger_track_id: None });
+            } else if let Some((track_id, cue)) = rendered.cues.iter().find(|(_, c)| c.track_id == *trigger) {
                 input.ducks.push(DuckInput {
                     target: &stem.name,
-                    trigger: &t.name,
-                    unducked: stem.unducked.as_deref().map(|u| Audio::new(u, 2, SAMPLE_RATE)),
+                    trigger: &cue.name,
+                    unducked,
+                    trigger_audio: Some(Audio::new(&cue.audio, 2, SAMPLE_RATE)),
+                    trigger_track_id: Some(*track_id as u64),
                 });
             }
         }
@@ -376,6 +410,27 @@ mod tests {
         assert_eq!(stems.ducking.len(), 1);
         assert_eq!(report.over_time.grid, "bars");
         assert!(report.over_time.windows.len() >= 2, "{} bars", report.over_time.windows.len());
+    }
+
+    #[test]
+    fn a_duck_on_one_pad_of_a_kit_is_measured_and_named_by_the_track_and_the_pad() {
+        let mut s = crate::pad_duck::tests::kit_duck_song(Some(36));
+        crate::apply_plugin_imports(&mut s);
+        let report = analyze(&s, &crate::plugins::plugins_dir(), &Request { stems: true, ..Request::default() }).unwrap();
+        let stems = report.stems.as_ref().unwrap();
+        let names: Vec<&str> = stems.stems.iter().map(|x| x.name.as_str()).collect();
+        assert_eq!(names, ["Drums", "Tone"], "the cue is not a stem of the report");
+        assert_eq!(stems.ducking.len(), 1);
+        let duck = &stems.ducking[0];
+        assert_eq!((duck.target.as_str(), duck.trigger.as_str(), duck.trigger_track_id), ("Tone", "Drums · Kick", Some(1)));
+        // Four kicks and four hats. The hit at the very start of the song may
+        // not count as an onset.
+        assert!((3..=4).contains(&duck.onsets), "the kicks are the hits, not the hats: {duck:?}");
+        let depth = duck.depth_db_median.expect("the duck is measured");
+        assert!(depth > 6.0, "the tone dips by {depth:.1} dB on each kick");
+        let finding = report.findings.iter().find(|f| f.id == "duck-depth").expect("a finding on the duck");
+        assert!(finding.finding.contains("Tone dips") && finding.finding.contains("Drums · Kick"), "{}", finding.finding);
+        assert_eq!(finding.stems.iter().map(|x| x.track_id).collect::<Vec<_>>(), [Some(2), Some(1)], "the finding points at both tracks");
     }
 
     #[test]

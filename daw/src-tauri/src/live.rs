@@ -651,6 +651,8 @@ pub struct SongCache {
     metronome: Option<(String, Arc<Stem>)>,
     mix_key: Option<String>,
     strip_ids: Vec<u32>,
+    /// The strips of [`SongCache::strip_ids`] that play one kit pad for a duck.
+    strip_cues: Vec<crate::pad_duck::PadCue>,
     /// Counts the mixers built, so a bus reading can be matched to its ids.
     mixer_number: u64,
     /// The session's bus id of each bus of the current mixer, in the order of
@@ -680,12 +682,12 @@ impl SongCache {
         spawn: Spawn,
         report: Report,
     ) -> Result<Load, String> {
-        use crate::mixdown::{compile_mixer, compile_stem, MixPlan};
+        use crate::mixdown::{compile_stem, MixPlan};
         let plan = MixPlan::of(session)?;
         let mixer = if self.mix_key.as_deref() == Some(plan.mix.as_str()) {
             None
         } else {
-            let mixer = compile_mixer(&plan.mix, base, &plan.inputs)?;
+            let mixer = plan.compile_mixer(base)?;
             self.mix_meters = mixer.gain_reduction_meters();
             self.mixer_number += 1;
             self.bus_ids = mixer
@@ -754,6 +756,7 @@ impl SongCache {
             self.mix_key = Some(plan.mix.clone());
         }
         self.strip_ids = plan.inputs.iter().map(|(id, _)| *id).collect();
+        self.strip_cues = plan.cues.clone();
         self.gain = Arc::new(LiveGain::new(
             EffectMap::of(session),
             &self.mix_meters,
@@ -772,9 +775,7 @@ impl SongCache {
 
     /// Strip and master settings for the loaded song, in strip order.
     pub fn mix_params(&self, view: &crate::mixdown::MixView) -> (Vec<StripParams>, MasterParams) {
-        let by_id: std::collections::HashMap<u32, StripParams> = view.strips().into_iter().collect();
-        let strips = self.strip_ids.iter().map(|id| by_id.get(id).cloned().unwrap_or_default()).collect();
-        (strips, view.master())
+        (crate::mixdown::strip_params(&self.strip_ids, &self.strip_cues, view), view.master())
     }
 
     /// Track id of each strip, in strip order.
@@ -1236,6 +1237,29 @@ mod tests {
         assert_eq!(live.len(), song_frames * 2);
         let max_err = live.iter().zip(&bounce).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
         assert_eq!(max_err, 0.0, "playback must equal the bounce sample for sample");
+    }
+
+    #[test]
+    fn playback_matches_the_bounce_with_a_duck_on_one_pad_of_a_kit() {
+        let s = crate::pad_duck::tests::kit_duck_song(Some(36));
+        let bounce = crate::mixdown::render_mix(&s, &std::env::temp_dir(), None).expect("bounce");
+        let (mut player, _) = loaded(&s);
+        let song_frames = crate::mixdown::song_frames(&s) as usize;
+        let live = play(&mut player, 333, song_frames);
+        let max_err = live.iter().zip(&bounce).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+        assert_eq!(max_err, 0.0, "playback must equal the bounce sample for sample");
+        // A muted kit track mutes its pad's cue in playback too.
+        let mut muted = s.clone();
+        muted.tracks[0].muted = true;
+        let (mut player, cache) = loaded(&muted);
+        let view = crate::mixdown::MixView::of(&muted);
+        let (strips, _) = cache.mix_params(&view);
+        assert_eq!(strips.len(), 3, "the kit, the tone and the cue have a strip each");
+        assert!(strips[0].mute && strips[2].mute, "the cue follows the kit track's mute");
+        let bounce = crate::mixdown::render_mix(&muted, &std::env::temp_dir(), None).expect("bounce");
+        let live = play(&mut player, 333, song_frames);
+        let max_err = live.iter().zip(&bounce).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+        assert_eq!(max_err, 0.0, "muted, playback must equal the bounce sample for sample");
     }
 
     #[test]

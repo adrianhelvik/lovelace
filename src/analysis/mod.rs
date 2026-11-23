@@ -265,6 +265,11 @@ pub struct DuckInput<'a> {
     /// Without it, the depth is read from the target's own level, which also
     /// moves with the music.
     pub unducked: Option<Audio<'a>>,
+    /// The trigger's audio when it is not one of the stems, such as one pad
+    /// of a kit. `None` reads the stem called `trigger`.
+    pub trigger_audio: Option<Audio<'a>>,
+    /// The id of the track the trigger belongs to, when it is not a stem.
+    pub trigger_track_id: Option<u64>,
 }
 
 /// Everything the analysis reads.

@@ -556,7 +556,7 @@ pub fn default_session() -> Session {
     // itself at each hit and the sub fills the gap after it. These are the
     // ducks the track menu creates, between two tracks with no bus.
     let duck = |target: u32, amount_db: f64, attack_ms: f64, release_ms: f64| Duck {
-        trigger: "t_1".into(),
+        trigger: "t_1".into(), trigger_pad: None,
         target: format!("t_{target}"),
         amount_db,
         attack_ms: Some(attack_ms),

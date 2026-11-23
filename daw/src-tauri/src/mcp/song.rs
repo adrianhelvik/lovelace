@@ -37,7 +37,7 @@ pub fn check(session: &Session) -> Result<(), String> {
     let s = playable(session);
     let base = crate::plugins::plugins_dir();
     let plan = crate::mixdown::MixPlan::of(&s)?;
-    crate::mixdown::compile_mixer(&plan.mix, &base, &plan.inputs)?;
+    plan.compile_mixer(&base)?;
     for (id, lace) in &plan.stems {
         let name = s.tracks.iter().find(|t| t.id == *id).map_or(String::new(), |t| format!(" `{}`", t.name));
         crate::mixdown::compile_stem(lace, &base, plan.song_frames).map_err(|e| format!("track {id}{name}: {e}"))?;
