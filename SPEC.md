@@ -738,6 +738,14 @@ When the DAW writes a song as text, every identifier comes from a name:
 | its notes | `<track>_notes` | `pattern kick_notes` |
 | a bus the track plays through, when a duck needs one | `<track>_bus` | `bus kick_bus` |
 
+- **A track's clips are a list of clips** (§4.8.4). The first clip with notes
+  of its own plays `<track>_notes`, the next ones `<track>_notes_2`,
+  `<track>_notes_3` and so on. When the DAW reads the text, a clip of a
+  pattern of that shape gets the notes as its own. A clip of any other pattern
+  plays it as a phrase, which all its clips share.
+- **A track with one plain clip over the whole song** is written the short
+  way: `kick_sound plays kick_notes`. The clip starts at `bar(0)`, lasts until
+  the end of the song and has no setting.
 - **A name that is not an identifier still gives one.** "808" gives
   `track_808`, an empty name gives `untitled_track`, a keyword such as
   "track" gives `track_track`. Two tracks called "Pad" give `pad` and `pad_2`.
@@ -797,6 +805,53 @@ track kick "Kick" {
 - A setting that does not exist, a value of the wrong kind, a setting written
   twice and a group that the song does not declare are errors. The error gives
   the line and what the setting can be.
+
+#### 4.8.4 Clips
+
+A track can play a list of clips. Each clip places a pattern on the timeline,
+and the list goes in `[ ]` after `plays`:
+
+```lovelace
+pattern lead_hook "Hook" = { C5:4 >> A#4:8 >> G#4:8 >> C5:2 }
+pattern lead_notes = { F4:4 >> G#4:4 >> C5:2 }
+
+track lead "Lead" {
+  lead_sound plays [
+    lead_hook at bar(0) for 8bars { loop: true },
+    lead_hook "Answer" at bar(8) for 4bars { transpose: 2  color: "#e0a030" },
+    lead_notes at beat(50) for 6beats { mute: true },
+  ]
+}
+```
+
+A clip is written `<pattern> "<name>" at <place> for <length> { <settings> }`.
+The name and the settings can be left out.
+
+- **The place is `bar(n)` or `beat(n)`**, counted from 0 at the start of the
+  section that plays the track. A clip that starts off the bar is written in
+  beats.
+- **The length is in bars or beats**: `8bars`, `6beats`. A note that starts at
+  or after the end of the clip is left out. A note that crosses the end ends
+  there.
+- **Clips of one pattern share it.** A change to the pattern changes every clip
+  that plays it.
+- **Clips that overlap play together.**
+
+| Setting | Value | What it does |
+|---|---|---|
+| `loop` | `true`, `false` or a length | `true` repeats the pattern, its trailing rests included, until the clip ends. A length such as `2bars` repeats it every 2 bars. |
+| `mute` | `true` or `false` | The clip plays nothing. |
+| `transpose` | a whole number | Moves each note by that many semitones. |
+| `gain` | a level from 0 to 1 | Scales the velocity of each note. |
+| `fade_in` | a length | The velocity rises from 0 at the start of the clip, by the place where each note starts. |
+| `fade_out` | a length | The velocity falls to 0 at the end of the clip in the same way. |
+| `color` | text | The clip's colour in the DAW. |
+| `note` | text | A note for the people who work on the song. |
+| `locked` | `true` or `false` | The DAW does not let the clip be moved or resized. |
+
+- `color`, `note`, `locked` and the name change nothing that plays.
+- A clip of a pattern the song does not declare, a clip that lasts no time and
+  a clip that starts before `bar(0)` are errors. The error gives the line.
 
 ### 4.9 Sections
 

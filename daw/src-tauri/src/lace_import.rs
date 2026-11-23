@@ -54,6 +54,22 @@ use crate::session::{
 /// importer's `const` table and stays on [`Importer::duration_to_beats`].
 /// A time written in beats, as `0.75beats` or `beat(0.75)`, in beats.
 /// `None` for any other time.
+/// The notes of a clip, from the notes the importer collected.
+fn model_notes(notes: Vec<NoteEvent>) -> Vec<Note> {
+    notes
+        .into_iter()
+        .map(|n| Note {
+            pitch: n.pitch,
+            start_beats: n.start_beats,
+            length_beats: n.length_beats,
+            velocity: n.velocity,
+            muted: false,
+            attributes: n.attributes,
+            expression: n.expression,
+        })
+        .collect()
+}
+
 fn beats_of(expr: &Expr) -> Option<f64> {
     use lovelace::lexer::DurationUnit;
     match expr {
@@ -217,6 +233,51 @@ struct PendingClip {
     length_beats: f64,
     /// The track plays only rests here. It still becomes a track, with no clip.
     rests_only: bool,
+    /// The settings of a clip from a list of clips. Its place and length are
+    /// `start_offset_beats` and `length_beats`, exactly.
+    placed: Option<PlacedClip>,
+}
+
+/// What a clip in a list of clips sets, besides its place, its length and its
+/// pattern.
+#[derive(Default)]
+struct PlacedClip {
+    name: Option<String>,
+    loop_clip: bool,
+    loop_unit_beats: Option<f64>,
+    muted: bool,
+    transpose: i32,
+    gain: f64,
+    fade_in_beats: f64,
+    fade_out_beats: f64,
+    color: Option<String>,
+    comment: Option<String>,
+    locked: bool,
+}
+
+impl PlacedClip {
+    /// The clip, with `notes`, from `start_bars` for `length_bars`.
+    fn into_clip(self, id: u32, start_bars: f64, length_bars: f64, pattern_id: Option<u32>, notes: Vec<Note>) -> Clip {
+        Clip {
+            id,
+            start_bars,
+            length_bars,
+            notes,
+            pattern_id,
+            loop_unit_beats: self.loop_unit_beats,
+            name: self.name,
+            muted: self.muted,
+            transpose: self.transpose,
+            loop_clip: self.loop_clip,
+            gain: self.gain,
+            fade_in_beats: self.fade_in_beats,
+            fade_out_beats: self.fade_out_beats,
+            color: self.color,
+            comment: self.comment,
+            locked: self.locked,
+            ..Default::default()
+        }
+    }
 }
 
 struct Importer<'a> {
@@ -992,6 +1053,14 @@ impl<'a> Importer<'a> {
                 if entry.rests_only {
                     continue;
                 }
+                if let Some(placed) = entry.placed {
+                    let id = self.next_clip_id();
+                    let start = current_bars + entry.start_offset_beats / beats_per_bar;
+                    let notes = model_notes(entry.notes);
+                    let clip = placed.into_clip(id, start, entry.length_beats / beats_per_bar, entry.pattern_id, notes);
+                    daw_tracks[idx].clips.push(clip);
+                    continue;
+                }
                 let (clip_start_bars, clip_length_bars) = if multi_segment {
                     let start = current_bars + entry.start_offset_beats / beats_per_bar;
                     let len = (entry.length_beats / beats_per_bar).max(1.0).ceil();
@@ -1062,6 +1131,13 @@ impl<'a> Importer<'a> {
             let mut track = self.build_track(decl);
             track.muted = true;
             for entry in pending.into_iter().filter(|p| !p.rests_only) {
+                if let Some(placed) = entry.placed {
+                    let id = self.next_clip_id();
+                    let start = entry.start_offset_beats / beats_per_bar;
+                    let notes = model_notes(entry.notes);
+                    track.clips.push(placed.into_clip(id, start, entry.length_beats / beats_per_bar, entry.pattern_id, notes));
+                    continue;
+                }
                 let (start_bars, length_bars) = if multi_segment {
                     (entry.start_offset_beats / beats_per_bar, (entry.length_beats / beats_per_bar).max(1.0).ceil())
                 } else {
@@ -1605,6 +1681,9 @@ impl<'a> Importer<'a> {
     ) -> f64 {
         let mut length_beats: f64 = 0.0;
         let Some(track_decl) = self.tracks.get(track_name).copied() else { return 0.0; };
+        if let Some(clips) = &track_decl.body.clips {
+            return self.expand_clip_list(track_name, clips, section_xforms, beats_per_bar, pending);
+        }
         // The track's `plays` expression: a single pattern, or — in our
         // reuse-emitter's round-trip form — a `>>`-sequence of pattern
         // references (with `gap_*` rest-patterns positioning instances).
@@ -1665,14 +1744,13 @@ impl<'a> Importer<'a> {
                 seg_cursor += seg_len;
                 continue;
             }
-            let seg_end = seg_cursor
-                + notes
-                    .iter()
-                    .map(|n| n.start_beats + n.length_beats)
-                    .fold(0.0_f64, f64::max);
-            length_beats = length_beats.max(seg_end);
-            // A track's own notes are its clip, not a shared pattern.
+            // A track's own notes are its clip, not a shared pattern. The
+            // writer gives them rests to the end of the song, so the song
+            // lasts until the end of those rests.
             let own_notes = is_own_notes(track_name, pattern_name);
+            let notes_end = notes.iter().map(|n| n.start_beats + n.length_beats).fold(0.0_f64, f64::max);
+            let seg_end = seg_cursor + if own_notes { notes_end.max(self.played_beats(pattern_name)) } else { notes_end };
+            length_beats = length_beats.max(seg_end);
             // Materialise (or reuse) the shared pattern from RAW content.
             // Instance of the shared pattern only when the per-reference
             // transform didn't change the notes — else it's detached
@@ -1691,6 +1769,7 @@ impl<'a> Importer<'a> {
                 start_offset_beats: seg_cursor,
                 length_beats: shared_len,
                 rests_only: false,
+                placed: None,
             });
             seg_cursor += seg_len;
         }
@@ -1703,9 +1782,117 @@ impl<'a> Importer<'a> {
                 start_offset_beats: 0.0,
                 length_beats: seg_cursor,
                 rests_only: true,
+                placed: None,
             });
         }
         length_beats
+    }
+
+    /// How long the pattern `name` plays, its rests included, in beats.
+    fn played_beats(&self, name: &str) -> f64 {
+        match self.patterns.get(name) {
+            Some(decl) => self.pattern_total_beats(&decl.body),
+            None => 0.0,
+        }
+    }
+
+    /// Expands a list of clips, `plays [ hook at bar(8) for 4bars, … ]`, into
+    /// the clips of one section. A clip of `<track>_notes` or
+    /// `<track>_notes_<n>` gets the pattern's notes as its own. A clip of any
+    /// other pattern plays that pattern as a phrase, which all its clips
+    /// share. Returns where the last clip ends, in beats.
+    fn expand_clip_list(
+        &mut self,
+        track_name: &str,
+        clips: &'a [lovelace::ast::ClipPlacement],
+        section_xforms: &[PatternTransform],
+        beats_per_bar: f64,
+        pending: &mut Vec<PendingClip>,
+    ) -> f64 {
+        let base = crate::song_text::part_base(track_name).unwrap_or(track_name);
+        let mut end: f64 = 0.0;
+        for clip in clips {
+            let name = clip.pattern.node.as_str();
+            let (notes, total) = if let Some(decl) = self.patterns.get(name) {
+                (self.expand_pattern_elements(&decl.body, &mut Vec::new()), self.pattern_total_beats(&decl.body))
+            } else if let Some(decl) = self.drum_patterns.get(name) {
+                self.expand_drum_pattern(decl)
+            } else {
+                continue;
+            };
+            let place = |expr: &Expr| -> Option<f64> {
+                match lovelace::parser::clip_place(expr)? {
+                    ("bar", n) => Some(n * beats_per_bar),
+                    (_, n) => Some(n),
+                }
+            };
+            let length = |expr: &Expr| -> Option<f64> {
+                let n = lovelace::parser::clip_length(expr)?;
+                Some(match expr {
+                    Expr::Duration { unit: lovelace::lexer::DurationUnit::Bars, .. } => n * beats_per_bar,
+                    _ => n,
+                })
+            };
+            let start = place(&clip.at.node).unwrap_or(0.0).max(0.0);
+            let span = length(&clip.length.node).unwrap_or(0.0);
+            end = end.max(start + span);
+            let setting = |key: &str| clip.settings.iter().find(|s| s.key.node == key).map(|s| &s.value.node);
+            let on = |key: &str| matches!(setting(key), Some(Expr::Bool(true)));
+            let text = |key: &str| match setting(key) {
+                Some(Expr::String(text)) => Some(text.clone()),
+                _ => None,
+            };
+            let loop_length = setting("loop").and_then(length);
+            let loop_clip = on("loop") || loop_length.is_some();
+            let own = crate::song_text::is_clip_notes(base, name);
+            let pattern_id = (!own).then(|| self.pattern_id_for(name, &notes, total));
+            let model_notes: Vec<Note> = notes
+                .iter()
+                .map(|n| Note {
+                    pitch: n.pitch,
+                    start_beats: n.start_beats,
+                    length_beats: n.length_beats,
+                    velocity: n.velocity,
+                    muted: false,
+                    attributes: n.attributes.clone(),
+                    expression: n.expression.clone(),
+                })
+                .collect();
+            // A looped clip of its own notes repeats its pattern. When that is
+            // the part the bounce finds from the notes, the clip keeps none.
+            let loop_unit_beats = match (own, loop_clip) {
+                (true, true) => {
+                    let unit = loop_length.unwrap_or(total);
+                    let derived = crate::session::derived_loop_unit(&model_notes, beats_per_bar);
+                    ((unit - derived).abs() > 1e-9).then_some(unit)
+                }
+                _ => None,
+            };
+            let placed = PlacedClip {
+                name: clip.label.as_ref().map(|l| l.node.clone()),
+                loop_clip,
+                loop_unit_beats,
+                muted: on("mute"),
+                transpose: setting("transpose").and_then(lovelace::parser::semitones).unwrap_or(0) as i32,
+                gain: setting("gain").and_then(lovelace::parser::level).unwrap_or(1.0),
+                fade_in_beats: setting("fade_in").and_then(length).unwrap_or(0.0),
+                fade_out_beats: setting("fade_out").and_then(length).unwrap_or(0.0),
+                color: text("color"),
+                comment: text("note"),
+                locked: on("locked"),
+            };
+            pending.push(PendingClip {
+                track_name: track_name.to_string(),
+                notes,
+                section_transforms: section_xforms.to_vec(),
+                pattern_id,
+                start_offset_beats: start,
+                length_beats: span,
+                rests_only: false,
+                placed: Some(placed),
+            });
+        }
+        end
     }
 
     fn build_track(&mut self, decl: &TrackDecl) -> Track {

@@ -16,7 +16,11 @@
 //!   per-section mixes: `<track>_seg<n>`, always with the name string. The
 //!   reader folds the parts back into one track (see `lace_import`).
 //! - the synth a track plays: `<track>_sound`.
-//! - the notes a track plays: `<track>_notes`.
+//! - the notes a track plays: `<track>_notes`. When a track has more than one
+//!   clip of its own, the next ones are `<track>_notes_2`, `<track>_notes_3`
+//!   and so on. A pattern of that shape, placed by that track, is a clip's own
+//!   notes. Any other pattern is a phrase that clips share (see
+//!   [`is_clip_notes`]).
 //! - the bus a track plays through when a duck or a phrase needs it:
 //!   `<track>_bus`.
 //!
@@ -78,6 +82,18 @@ impl Idents {
             }
         }
         format!("p_{id}")
+    }
+
+    /// The pattern of the clip `index` (from 0, in the order the clips start)
+    /// among the clips of track `id` that have notes of their own.
+    pub(crate) fn clip_notes(&self, id: u32, index: usize) -> String {
+        if index > 0 {
+            if let Some(name) = self.table.extra_notes.get(&id).and_then(|names| names.get(index - 1)) {
+                return name.clone();
+            }
+            return format!("{}_{}", self.notes(id), index + 1);
+        }
+        self.notes(id)
     }
 
     /// A track's part in section part `part` of a song that is written as one
@@ -218,6 +234,8 @@ pub(crate) struct ReadableIdents {
     phrases: HashMap<u32, String>,
     phrase_names: HashMap<u32, String>,
     groups: HashMap<u32, String>,
+    /// The patterns of a track's own clips after the first: `<track>_notes_2` …
+    extra_notes: HashMap<u32, Vec<String>>,
 }
 
 /// Identifiers in use. Tracks and patterns have separate name spaces in the
@@ -324,6 +342,15 @@ pub(crate) fn part_base(ident: &str) -> Option<&str> {
         .map(|i| &ident[..i])
 }
 
+/// Whether `pattern`, placed as a clip by the track `track`, is that clip's
+/// own notes: `<track>_notes`, `<track>_notes_2`, `<track>_notes_2_2` … Any
+/// other pattern is a phrase that clips share.
+pub(crate) fn is_clip_notes(track: &str, pattern: &str) -> bool {
+    let Some(rest) = pattern.strip_prefix(track).and_then(|r| r.strip_prefix("_notes")) else { return false };
+    let digits = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit());
+    rest.is_empty() || rest.strip_prefix('_').is_some_and(|rest| rest.split('_').all(digits))
+}
+
 /// The track a voice of the playback text (`t_3_1`) belongs to (`t_3`).
 /// `None` for any other identifier.
 pub(crate) fn machine_voice_base(ident: &str) -> Option<&str> {
@@ -381,6 +408,7 @@ impl ReadableIdents {
             phrases: HashMap::new(),
             phrase_names: HashMap::new(),
             groups: HashMap::new(),
+            extra_notes: HashMap::new(),
         };
         // Groups have a name space of their own.
         let mut group_idents: HashSet<String> = HashSet::new();
@@ -408,10 +436,19 @@ impl ReadableIdents {
         }
         // Shared patterns keep a name a person gave them, then the name from
         // the text they came from, before the notes of single tracks.
+        // A phrase never takes the shape of a clip's own notes, which the
+        // reader would read as notes of that clip alone.
+        let track_idents: Vec<String> = table.tracks.values().cloned().collect();
+        let not_clip_notes = |ident: String| match track_idents.iter().any(|track| is_clip_notes(track, &ident)) {
+            true => format!("phrase_{ident}"),
+            false => ident,
+        };
         for pattern in &session.patterns {
             let ident = match (pattern.name.as_deref(), pattern.source_name.as_deref()) {
-                (Some(name), _) if !name.trim().is_empty() => taken.claim(Space::Pattern, &pattern_ident(name)),
-                (_, Some(kept)) => taken.claim_kept(Space::Pattern, kept),
+                (Some(name), _) if !name.trim().is_empty() => {
+                    taken.claim(Space::Pattern, &not_clip_notes(pattern_ident(name)))
+                }
+                (_, Some(kept)) => taken.claim_kept(Space::Pattern, &not_clip_notes(kept.to_string())),
                 _ => taken.claim(Space::Pattern, &format!("phrase_{}", pattern.id)),
             };
             table.phrases.insert(pattern.id, ident);
@@ -423,6 +460,12 @@ impl ReadableIdents {
             let base = table.tracks[&track.id].clone();
             table.notes.insert(track.id, taken.claim(Space::Pattern, &format!("{base}_notes")));
             table.buses.insert(track.id, taken.claim(Space::Track, &format!("{base}_bus")));
+        }
+        for track in first.iter().chain(extra.iter()) {
+            let own = track.clips.iter().filter(|c| c.audio.is_none() && c.pattern_id.is_none()).count();
+            let notes = table.notes[&track.id].clone();
+            let names = (2..=own).map(|k| taken.claim(Space::Pattern, &format!("{notes}_{k}"))).collect();
+            table.extra_notes.insert(track.id, names);
         }
         table
     }
@@ -736,7 +779,7 @@ mod round_trip {
     #[test]
     fn the_demo_song_text_names_its_tracks_after_their_names() {
         let text = default_session().to_song_text().unwrap();
-        for line in ["track kick \"Kick\" {", "track bass \"Bass\" {", "track pad \"Pad\" {", "kick_sound plays kick_notes"] {
+        for line in ["track kick \"Kick\" {", "track bass \"Bass\" {", "track pad \"Pad\" {", "kick_notes at bar(2) for 14bars { loop: true },"] {
             assert!(text.contains(line), "missing `{line}` in\n{text}");
         }
         assert!(!text.contains("pad_v0"), "the chord track is one track in\n{text}");
@@ -840,7 +883,9 @@ mod round_trip {
         assert_eq!(read_bass.instrument, bass.instrument);
         assert_eq!(read_bass.effects.len(), bass.effects.len());
         let notes = |t: &Track| t.clips.iter().map(|c| c.notes.len()).sum::<usize>();
-        assert_eq!(notes(read_bass), notes(&bass) * 3, "the clip loops three times over its twelve bars");
+        assert_eq!(notes(read_bass), notes(&bass), "the clip keeps its one bar of notes");
+        let place = |t: &Track| t.clips.iter().map(|c| (c.start_bars, c.length_bars, c.loop_clip)).collect::<Vec<_>>();
+        assert_eq!(place(read_bass), place(&bass), "the clip loops over its twelve bars");
         assert_eq!(track_names(&back), track_names(&song));
         assert_eq!(back.tracks.iter().map(|t| t.name.as_str()).collect::<Vec<_>>()[..3], ["Kick", "Bass", "Sub"], "the muted track keeps its place");
     }
@@ -864,7 +909,7 @@ mod round_trip {
 
     /// A short song: a bass, a lead with two effects and a fader and a pan,
     /// and a chord pad.
-    pub(super) fn small_song() -> Session {
+    pub(crate) fn small_song() -> Session {
         let mut song = crate::project::blank_session();
         let bass = melodic(1, "Bass", vec![note(36, 0.0, 1.0, 0.8), note(43, 2.0, 1.0, 0.8)]);
         let mut lead = melodic(2, "Lead", vec![note(72, 0.0, 0.5, 0.9), note(76, 1.0, 0.5, 0.7)]);
@@ -1312,6 +1357,236 @@ play(tune)
     }
 }
 
+/// The clips of a track: each comes back from the text with its place,
+/// length, notes and settings, and the text plays what the bounce plays.
+#[cfg(test)]
+mod clips {
+    use super::round_trip::small_song;
+    use crate::lace_import::import_lace_source;
+    use crate::project::{clip, note};
+    use crate::session::{Clip, Pattern, Session, Track};
+
+    fn read(text: &str) -> Session {
+        import_lace_source(text, None).unwrap_or_else(|e| panic!("{e}\n{text}"))
+    }
+
+    fn render(text: &str, seconds: f64) -> Vec<f32> {
+        let config = lovelace::RenderConfig { sample_rate: 8000.0, duration_seconds: seconds, channels: 2, rng_seed: Some(7) };
+        lovelace::render_to_samples_capped(text, &config).unwrap_or_else(|e| panic!("{e}\n{text}"))
+    }
+
+    fn worst(a: &[f32], b: &[f32]) -> f32 {
+        assert_eq!(a.len(), b.len());
+        a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0f32, f32::max)
+    }
+
+    fn lead(song: &Session) -> &Track {
+        song.tracks.iter().find(|t| t.name == "Lead").expect("a track called Lead")
+    }
+
+    /// Every clip of the lead, without its id.
+    fn clips_of(song: &Session) -> String {
+        let pattern_name = |c: &Clip| c.pattern_id.and_then(|id| song.patterns.iter().find(|p| p.id == id)).map(|p| p.name.clone());
+        let rows: Vec<String> = lead(song)
+            .clips
+            .iter()
+            .map(|c| {
+                let notes: Vec<_> = c.notes.iter().map(|n| (n.pitch, n.start_beats, n.length_beats, n.velocity)).collect();
+                format!(
+                    "at {} for {} loop {} unit {:?} mute {} name {:?} colour {:?} note {:?} locked {} transpose {} gain {} fades {} {} phrase {:?} notes {notes:?}",
+                    c.start_bars, c.length_bars, c.loop_clip, c.loop_unit_beats, c.muted, c.name, c.color, c.comment, c.locked,
+                    c.transpose, c.gain, c.fade_in_beats, c.fade_out_beats, pattern_name(c),
+                )
+            })
+            .collect();
+        rows.join("\n")
+    }
+
+    /// The lead's clips read back the same. The text plays the samples the
+    /// bounce's text plays, within `tolerance`. A second write gives the same
+    /// text.
+    fn assert_clips_keep(song: &Session, seconds: f64, tolerance: f32) -> String {
+        let text = song.to_song_text().unwrap();
+        let back = read(&text);
+        assert_eq!(clips_of(&back), clips_of(song), "the clips changed on the way back\n{text}");
+        let (bounce, heard) = (render(&song.to_lace().unwrap(), seconds), render(&text, seconds));
+        assert!(bounce.iter().any(|x| x.abs() > 1e-3), "the song is silent\n{text}");
+        let off = worst(&bounce, &heard);
+        assert!(off <= tolerance, "the text plays other samples than the bounce, by up to {off}\n{text}");
+        let again = back.to_song_text().unwrap();
+        assert_eq!(again, text, "a second write changed the text\n--- first ---\n{text}\n--- second ---\n{again}");
+        text
+    }
+
+    fn hook() -> Pattern {
+        Pattern {
+            id: 7,
+            name: Some("Hook".into()),
+            notes: vec![note(72, 0.0, 1.0, 0.9), note(76, 1.0, 1.0, 0.7), note(79, 2.0, 0.5, 0.8)],
+            length_beats: 4.0,
+            ..Default::default()
+        }
+    }
+
+    fn phrase_clip(id: u32, start_bars: f64, length_bars: f64) -> Clip {
+        Clip { pattern_id: Some(7), ..clip(id, start_bars, length_bars, false, hook().notes) }
+    }
+
+    /// `small_song` with the lead's clips set to `clips`, and the phrase.
+    fn with_lead_clips(clips: Vec<Clip>) -> Session {
+        let mut song = small_song();
+        song.patterns = vec![hook()];
+        song.tracks[1].clips = clips;
+        song
+    }
+
+    #[test]
+    fn three_clips_of_one_phrase_stay_three_clips_of_one_pattern() {
+        let song = with_lead_clips(vec![phrase_clip(1, 0.0, 1.0), phrase_clip(2, 2.0, 1.0), phrase_clip(3, 3.0, 1.0)]);
+        let text = assert_clips_keep(&song, 8.5, 0.0);
+        assert_eq!(text.matches("pattern hook \"Hook\" = {").count(), 1, "{text}");
+        for line in ["    hook at bar(0) for 1bars,\n", "    hook at bar(2) for 1bars,\n", "    hook at bar(3) for 1bars,\n"] {
+            assert!(text.contains(line), "missing `{line}` in\n{text}");
+        }
+    }
+
+    #[test]
+    fn a_change_to_a_phrase_in_the_text_changes_each_of_its_clips() {
+        let song = with_lead_clips(vec![phrase_clip(1, 0.0, 1.0), phrase_clip(2, 2.0, 1.0), phrase_clip(3, 3.0, 1.0)]);
+        let text = song.to_song_text().unwrap().replace("C5:4(velocity: 0.9)", "D5:4(velocity: 0.9)");
+        let back = read(&text);
+        let firsts: Vec<u8> = lead(&back).clips.iter().map(|c| c.notes[0].pitch).collect();
+        assert_eq!(firsts, [74, 74, 74], "\n{text}");
+        let phrase = lead(&back).clips[0].pattern_id;
+        assert!(phrase.is_some() && lead(&back).clips.iter().all(|c| c.pattern_id == phrase));
+        assert_eq!(back.patterns.iter().find(|p| Some(p.id) == phrase).map(|p| p.notes[0].pitch), Some(74));
+    }
+
+    #[test]
+    fn a_looped_clip_and_a_muted_clip_keep_their_settings_and_sound() {
+        let mut looped = clip(1, 0.0, 3.0, true, vec![note(72, 0.0, 1.0, 0.9), note(76, 2.0, 1.0, 0.7)]);
+        looped.name = Some("Riff".into());
+        looped.color = Some("#ffffff".into());
+        let mut muted = clip(2, 3.0, 1.0, false, vec![note(60, 0.0, 4.0, 0.8)]);
+        muted.muted = true;
+        let text = assert_clips_keep(&with_lead_clips(vec![looped, muted]), 8.5, 0.0);
+        assert!(text.contains("    lead_notes \"Riff\" at bar(0) for 3bars { loop: true  color: \"#ffffff\" },\n"), "{text}");
+        assert!(text.contains("    lead_notes_2 at bar(3) for 1bars { mute: true },\n"), "{text}");
+    }
+
+    #[test]
+    fn a_loop_shorter_than_its_clip_repeats_and_a_note_over_the_end_is_cut() {
+        let mut looped = clip(1, 0.0, 2.25, true, vec![note(72, 0.0, 1.0, 0.9), note(76, 1.0, 2.0, 0.7)]);
+        looped.loop_unit_beats = Some(2.0);
+        let text = assert_clips_keep(&with_lead_clips(vec![looped]), 5.0, 0.0);
+        assert!(text.contains("for 9beats { loop: 2beats }"), "{text}");
+    }
+
+    #[test]
+    fn a_clip_off_the_bar_keeps_its_exact_place() {
+        let text = assert_clips_keep(&with_lead_clips(vec![clip(1, 1.375, 0.75, false, vec![note(72, 0.0, 1.0, 0.9), note(76, 1.5, 1.5, 0.7)])]), 5.0, 0.0);
+        assert!(text.contains("    lead_notes at beat(5.5) for 3beats,\n"), "{text}");
+    }
+
+    #[test]
+    fn clips_that_overlap_on_one_track_play_together() {
+        let song = with_lead_clips(vec![
+            clip(1, 0.0, 2.0, false, vec![note(72, 0.0, 6.0, 0.9)]),
+            phrase_clip(2, 1.0, 1.0),
+        ]);
+        assert_clips_keep(&song, 5.0, 1e-6);
+    }
+
+    #[test]
+    fn a_clip_keeps_its_transpose_gain_and_fades_and_their_sound() {
+        let mut shaped = phrase_clip(1, 1.0, 1.0);
+        shaped.transpose = -3;
+        shaped.gain = 0.6;
+        shaped.fade_in_beats = 1.0;
+        shaped.fade_out_beats = 2.0;
+        // The bounce's text writes each velocity as a 32-bit float. The clip
+        // list scales the velocity in the engine, in 64 bits.
+        let text = assert_clips_keep(&with_lead_clips(vec![shaped]), 5.0, 1e-6);
+        assert!(text.contains("{ transpose: -3  gain: 0.6  fade_in: 1beats  fade_out: 2beats }"), "{text}");
+    }
+
+    #[test]
+    fn a_track_with_one_clip_over_the_whole_song_is_written_the_short_way() {
+        let text = small_song().to_song_text().unwrap();
+        for line in ["  bass_sound plays bass_notes\n", "  lead_sound plays lead_notes ->", "  pad_sound plays pad_notes\n"] {
+            assert!(text.contains(line), "missing `{line}` in\n{text}");
+        }
+        assert!(!text.contains(" at bar("), "{text}");
+    }
+
+    #[test]
+    fn the_demo_lead_is_one_clip_from_bar_8() {
+        let text = crate::project::default_session().to_song_text().unwrap();
+        assert!(text.contains("  lead_sound plays [\n    lead_notes at bar(8) for 8bars,\n  ] -> chorus("), "{text}");
+    }
+
+    #[test]
+    fn a_clip_shorter_than_its_phrase_stops_at_its_end_in_the_bounce() {
+        let cut = with_lead_clips(vec![phrase_clip(1, 0.0, 0.25)]);
+        let own = with_lead_clips(vec![clip(1, 0.0, 0.25, false, vec![note(72, 0.0, 1.0, 0.9)])]);
+        let (a, b) = (render(&cut.to_lace().unwrap(), 3.0), render(&own.to_lace().unwrap(), 3.0));
+        assert_eq!(worst(&a, &b), 0.0, "the phrase plays past the end of its clip\n{}", cut.to_lace().unwrap());
+    }
+
+    const SEQUENCED: &str = r#"const BPM = 120
+synth lead_synth = saw(@pitch)
+pattern hook = { C5:4 >> E5:4 }
+pattern gap = { r:1 }
+track lead { lead_synth plays hook >> gap >> hook }
+section main { lead:3bars }
+song tune { ctx tempo = BPM  structure { main } }
+play(tune)
+"#;
+
+    #[test]
+    fn a_hand_written_sequence_of_phrases_reads_as_clips_and_writes_as_a_list() {
+        let song = read(SEQUENCED);
+        let places: Vec<_> = lead_by_ident(&song).clips.iter().map(|c| (c.start_bars, c.pattern_id.is_some())).collect();
+        assert_eq!(places, [(0.0, true), (1.5, true)]);
+        let text = song.to_song_text().unwrap();
+        assert!(text.contains("  lead_synth plays [\n    hook at bar(0) for 1bars,\n    hook at beat(6) for 1bars,\n  ]"), "{text}");
+        assert_eq!(read(&text).to_song_text().unwrap(), text);
+    }
+
+    fn lead_by_ident(song: &Session) -> &Track {
+        song.tracks.iter().find(|t| t.name == "lead").expect("a track called lead")
+    }
+
+    #[test]
+    fn a_clip_of_a_pattern_that_does_not_exist_is_an_error_with_its_line() {
+        let text = with_lead_clips(vec![phrase_clip(1, 0.0, 1.0), phrase_clip(2, 2.0, 1.0)])
+            .to_song_text()
+            .unwrap()
+            .replacen("    hook at bar(2)", "    hok at bar(2)", 1);
+        let line = text.lines().position(|l| l.starts_with("    hok at")).unwrap() + 1;
+        assert_eq!(
+            import_lace_source(&text, None).unwrap_err(),
+            format!("line {line}:5: In track `lead`, a clip plays `hok`, but the song has no pattern `hok`. Declare it with `pattern hok = {{ … }}`.")
+        );
+    }
+
+    #[test]
+    fn a_clip_of_no_length_or_before_the_song_is_an_error_with_its_line() {
+        let text = with_lead_clips(vec![phrase_clip(1, 2.0, 1.0)]).to_song_text().unwrap();
+        let line = text.lines().position(|l| l.starts_with("    hook at")).unwrap() + 1;
+        let zero = text.replace("hook at bar(2) for 1bars", "hook at bar(2) for 0bars");
+        assert_eq!(
+            import_lace_source(&zero, None).unwrap_err(),
+            format!("line {line}:24: The clip `hook` of track `lead` lasts no time. Give it a length above 0, such as `for 4bars`.")
+        );
+        let early = text.replace("hook at bar(2)", "hook at bar(-2)");
+        assert_eq!(
+            import_lace_source(&early, None).unwrap_err(),
+            format!("line {line}:13: The clip `hook` of track `lead` starts at `bar(-2)`, before the start of the song. The song starts at `bar(0)`.")
+        );
+    }
+}
+
 /// What a musician sets that the song text carries: each field set on the
 /// demo song reads back the same, and the text read back writes the same
 /// text again.
@@ -1365,6 +1640,14 @@ mod fields {
             ("clip colour", |s| s.tracks[4].clips[0].color = Some("#fff".into()), |s| format!("{:?}", track(s, "Lead").map(|t| t.clips.iter().map(|c| c.color.clone()).collect::<Vec<_>>()))),
             ("clip place", |_| {}, |s| format!("{:?}", track(s, "Lead").map(|t| t.clips.iter().map(|c| (c.start_bars, c.length_bars, c.loop_clip)).collect::<Vec<_>>()))),
             ("clip mute", |s| s.tracks[4].clips[0].muted = true, |s| format!("{:?}", track(s, "Lead").map(|t| t.clips.iter().map(|c| c.muted).collect::<Vec<_>>()))),
+            ("clip loop", |s| { s.tracks[4].clips[0].loop_clip = true; s.tracks[4].clips[0].loop_unit_beats = Some(6.0); }, |s| format!("{:?}", track(s, "Lead").map(|t| t.clips.iter().map(|c| (c.loop_clip, c.loop_unit_beats)).collect::<Vec<_>>()))),
+            ("clip transpose", |s| s.tracks[4].clips[0].transpose = -2, |s| format!("{:?}", track(s, "Lead").map(|t| t.clips.iter().map(|c| c.transpose).collect::<Vec<_>>()))),
+            ("clip gain", |s| s.tracks[4].clips[0].gain = 0.5, |s| format!("{:?}", track(s, "Lead").map(|t| t.clips.iter().map(|c| c.gain).collect::<Vec<_>>()))),
+            ("clip fades", |s| { s.tracks[4].clips[0].fade_in_beats = 2.0; s.tracks[4].clips[0].fade_out_beats = 0.5; }, |s| format!("{:?}", track(s, "Lead").map(|t| t.clips.iter().map(|c| (c.fade_in_beats, c.fade_out_beats)).collect::<Vec<_>>()))),
+            ("clip note", |s| s.tracks[4].clips[0].comment = Some("Try it \"softer\"".into()), |s| format!("{:?}", track(s, "Lead").map(|t| t.clips.iter().map(|c| c.comment.clone()).collect::<Vec<_>>()))),
+            ("clip locked", |s| s.tracks[4].clips[0].locked = true, |s| format!("{:?}", track(s, "Lead").map(|t| t.clips.iter().map(|c| c.locked).collect::<Vec<_>>()))),
+            ("clip notes", |_| {}, |s| format!("{:?}", track(s, "Lead").map(|t| t.clips.iter().map(|c| c.notes.iter().map(|n| (n.pitch, n.start_beats, n.length_beats)).collect::<Vec<_>>()).collect::<Vec<_>>()))),
+            ("clip canvas place", |s| s.tracks[4].clips[0].canvas_y = Some(40.0), |s| format!("{:?}", track(s, "Lead").map(|t| t.clips.iter().map(|c| c.canvas_y).collect::<Vec<_>>()))),
             ("title", |_| {}, |s| format!("{:?}", s.title)),
             ("author", |s| s.author = Some("Ada".into()), |s| format!("{:?}", s.author)),
             ("song notes", |s| s.notes = Some("Mix at -14 LUFS".into()), |s| format!("{:?}", s.notes)),
@@ -1391,10 +1674,7 @@ mod fields {
         ("master pan", "The writer folds it into the pan of each track."),
         ("author", "The language has no form for it."),
         ("song notes", "The language has no form for it."),
-        ("clip name", "The language has no form for a clip. See the clip design in the report."),
-        ("clip colour", "The language has no form for a clip."),
-        ("clip place", "The language has no form for a clip. The notes of a track are one pattern."),
-        ("clip mute", "The language has no form for a clip. A muted clip is written as rests."),
+        ("clip canvas place", "View state. It does not change the song."),
     ];
 
     #[test]

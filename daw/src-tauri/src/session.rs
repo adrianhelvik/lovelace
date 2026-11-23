@@ -1857,6 +1857,147 @@ impl Session {
         lines
     }
 
+    /// Whether the text for people writes the clips of `track` as a list of
+    /// clips. A track keeps the short form, `<track>_sound plays
+    /// <track>_notes`, when it has no clip, or one clip with no setting that
+    /// starts at bar 0 and lasts until the end of the song. That clip plays
+    /// its own notes, or a phrase whose notes end in the last bar of the song
+    /// (`<track>_sound plays <phrase>`). A track with a delay keeps the short
+    /// form too, because the writer moves its notes by the delay.
+    ///
+    /// The reader gives a track of the short form one clip from bar 0 to the
+    /// end of the song. With a phrase, the song ends at the bar where the
+    /// phrase's notes end, so the phrase must end in the last bar.
+    fn writes_clip_list(&self, track: &Track, song_bars: f64) -> bool {
+        if track.delay_beats.abs() > 1e-9 {
+            return false;
+        }
+        let beats_per_bar = self.time_signature.0 as f64;
+        let short = |clip: &Clip| {
+            if clip.start_bars != 0.0 || clip.length_bars != song_bars || !clip_is_plain(&Clip { pattern_id: None, ..clip.clone() }) {
+                return false;
+            }
+            match (clip.pattern_id, self.clip_phrase(clip)) {
+                (None, _) => true,
+                (Some(_), Some(phrase)) => {
+                    let end = notes_end(&phrase.notes);
+                    end > CLIP_EPS
+                        && (end / beats_per_bar - 1e-9).ceil() == song_bars
+                        && phrase.length_beats <= song_bars * beats_per_bar + 1e-9
+                }
+                (Some(_), None) => false,
+            }
+        };
+        match note_clips(track).as_slice() {
+            [] => false,
+            [clip] => !short(clip),
+            _ => true,
+        }
+    }
+
+    /// The patterns the clips of `track` play: each phrase once, the first
+    /// time a clip of any track plays it, and the own notes of each other
+    /// clip.
+    fn emit_clip_patterns(&self, buf: &mut String, track: &Track, ids: &Idents, beats_per_bar: f64, declared: &mut Vec<u32>) {
+        let mut own = 0;
+        for clip in note_clips(track) {
+            match self.clip_phrase(clip) {
+                Some(phrase) => {
+                    if declared.contains(&phrase.id) {
+                        continue;
+                    }
+                    declared.push(phrase.id);
+                    let ident = ids.phrase(phrase.id, phrase.source_name.as_deref());
+                    buf.push_str(&format!(
+                        "pattern {} = {{\n  {}\n}}\n\n",
+                        ids.phrase_head(phrase.id, &ident),
+                        notes_pattern_body(pattern_note_events(&phrase.notes), phrase.length_beats),
+                    ));
+                }
+                None => {
+                    let (length, _) = own_clip_length(clip, beats_per_bar);
+                    buf.push_str(&format!(
+                        "pattern {} = {{\n  {}\n}}\n\n",
+                        ids.clip_notes(track.id, own),
+                        notes_pattern_body(pattern_note_events(&clip.notes), length),
+                    ));
+                    own += 1;
+                }
+            }
+        }
+    }
+
+    /// The phrase a clip plays, when it plays one the session has.
+    fn clip_phrase(&self, clip: &Clip) -> Option<&Pattern> {
+        clip.pattern_id.and_then(|id| self.patterns.iter().find(|p| p.id == id))
+    }
+
+    /// `[ hook "Hook" at bar(8) for 8bars { loop: true }, … ]`, one clip per
+    /// line, in the order the clips start.
+    fn clip_list_text(&self, track: &Track, ids: &Idents, beats_per_bar: f64) -> String {
+        // Bars are only written in a meter of quarter notes. In any other
+        // meter the language's bar differs from the session's, which counts
+        // `time_signature.0` beats to the bar.
+        let bars = self.time_signature.1 == 4;
+        let mut own = 0;
+        let mut lines = Vec::new();
+        for clip in note_clips(track) {
+            let (pattern, loop_setting) = match self.clip_phrase(clip) {
+                Some(phrase) => {
+                    let ident = ids.phrase(phrase.id, phrase.source_name.as_deref());
+                    let unit = if phrase.length_beats > CLIP_EPS { phrase.length_beats } else { derived_loop_unit(&phrase.notes, beats_per_bar) };
+                    let written = phrase.length_beats.max(notes_end(&phrase.notes));
+                    (ident, loop_text(unit, written))
+                }
+                None => {
+                    let ident = ids.clip_notes(track.id, own);
+                    own += 1;
+                    let (written, unit) = own_clip_length(clip, beats_per_bar);
+                    (ident, loop_text(unit, written.max(notes_end(&clip.notes))))
+                }
+            };
+            let mut line = pattern;
+            if let Some(name) = clip.name.as_deref().filter(|n| !n.is_empty()) {
+                line.push_str(&format!(" {}", crate::song_text::quote(name)));
+            }
+            line.push_str(&format!(" at {}", clip_place_text(clip.start_bars, beats_per_bar, bars)));
+            line.push_str(&format!(" for {}", clip_length_text(clip.length_bars, beats_per_bar, bars)));
+            let mut settings: Vec<String> = Vec::new();
+            if clip.loop_clip {
+                settings.push(format!("loop: {loop_setting}"));
+            }
+            if clip.muted {
+                settings.push("mute: true".into());
+            }
+            if clip.transpose != 0 {
+                settings.push(format!("transpose: {}", clip.transpose));
+            }
+            if (clip.gain - 1.0).abs() > 1e-9 {
+                settings.push(format!("gain: {}", format_float(clip.gain)));
+            }
+            if clip.fade_in_beats.abs() > 1e-9 {
+                settings.push(format!("fade_in: {}", beats_literal(clip.fade_in_beats)));
+            }
+            if clip.fade_out_beats.abs() > 1e-9 {
+                settings.push(format!("fade_out: {}", beats_literal(clip.fade_out_beats)));
+            }
+            if let Some(color) = clip.color.as_deref() {
+                settings.push(format!("color: {}", crate::song_text::quote(color)));
+            }
+            if let Some(note) = clip.comment.as_deref() {
+                settings.push(format!("note: {}", crate::song_text::quote(note)));
+            }
+            if clip.locked {
+                settings.push("locked: true".into());
+            }
+            if !settings.is_empty() {
+                line.push_str(&format!(" {{ {} }}", settings.join("  ")));
+            }
+            lines.push(format!("    {line},\n"));
+        }
+        format!("[\n{}  ]", lines.concat())
+    }
+
     /// Whether the text writes `track` into the song even when it does not
     /// play. The text for people writes every track and says why one is
     /// silent with its settings and its group's settings.
@@ -2265,6 +2406,11 @@ impl Session {
                 return None; // overlay the flat reuse form can't carry → legacy
             }
             let pat = patterns_by_id.get(&pid)?;
+            // A clip shorter than its phrase is cut at its end, which the
+            // `>>` form cannot say.
+            if c.length_bars * beats_per_bar + 1e-6 < pat.length_beats {
+                return None;
+            }
             // The shared pattern must be flat-representable.
             if flat_pattern_body(&pat.notes, pat.length_beats).is_none() {
                 return None;
@@ -3058,12 +3204,17 @@ impl Session {
             self.track_reuse_plan(t, beats_per_bar, &patterns_by_id)
         };
 
+        // The text for people writes a track's clips as a list of clips,
+        // unless the track is simple enough for one pattern of its notes.
+        let song_bars = max_bars as f64;
+        let writes_clips = |t: &Track| ids.for_people() && self.writes_clip_list(t, song_bars);
+
         // Which tracks take the reuse path, and their segment plans.
         let track_plans: Vec<(&Track, Option<Vec<(f64, u32)>>)> = self
             .tracks
             .iter()
             .filter(|t| !t.is_group && !is_pure_audio(t))
-            .map(|t| (t, reuse_plan(t)))
+            .map(|t| (t, if writes_clips(t) { None } else { reuse_plan(t) }))
             .collect();
 
         // Emit each shared pattern referenced by at least one reuse-path track
@@ -3120,7 +3271,12 @@ impl Session {
         // overlap play at once, on lines joined with `+` (see
         // `notes_pattern_body`), so the track's effects run once, on the sum.
         let own_notes: Vec<&Track> = track_plans.iter().filter(|(_t, plan)| plan.is_none()).map(|(t, _)| *t).collect();
+        let mut declared_phrases: Vec<u32> = Vec::new();
         for t in &own_notes {
+            if writes_clips(t) {
+                self.emit_clip_patterns(&mut buf, t, ids, beats_per_bar, &mut declared_phrases);
+                continue;
+            }
             buf.push_str(&format!(
                 "pattern {} = {{\n  {}\n}}\n\n",
                 ids.notes(t.id),
@@ -3152,11 +3308,15 @@ impl Session {
         }
 
         for t in &own_notes {
+            let plays = match writes_clips(t) {
+                true => self.clip_list_text(t, ids, beats_per_bar),
+                false => ids.notes(t.id),
+            };
             buf.push_str(&format!(
                 "track {} {{\n  {} plays {}{}{}\n}}\n\n",
                 ids.track_head(t.id, &ids.track(t.id)),
                 synth_ident_for(t),
-                ids.notes(t.id),
+                plays,
                 self.written_effect_suffix(t, beats_per_bar, ids),
                 self.track_settings_text(t, ids),
             ));
@@ -4178,6 +4338,111 @@ fn track_note_events(track: &Track, beats_per_bar: f64) -> Vec<NoteEvent> {
             .then(a.length.partial_cmp(&b.length).unwrap_or(std::cmp::Ordering::Equal),)
     });
     events
+}
+
+const CLIP_EPS: f64 = 1e-9;
+
+/// The clips of a track that play notes, in the order they start.
+fn note_clips(track: &Track) -> Vec<&Clip> {
+    let mut clips: Vec<&Clip> = track.clips.iter().filter(|c| c.audio.is_none()).collect();
+    clips.sort_by(|a, b| a.start_bars.partial_cmp(&b.start_bars).unwrap_or(std::cmp::Ordering::Equal));
+    clips
+}
+
+/// Whether a clip plays its own notes, with no setting.
+fn clip_is_plain(clip: &Clip) -> bool {
+    clip.pattern_id.is_none()
+        && !clip.loop_clip
+        && !clip.muted
+        && clip.name.as_deref().is_none_or(str::is_empty)
+        && clip.color.is_none()
+        && clip.comment.is_none()
+        && !clip.locked
+        && clip.transpose == 0
+        && (clip.gain - 1.0).abs() <= 1e-9
+        && clip.fade_in_beats.abs() <= 1e-9
+        && clip.fade_out_beats.abs() <= 1e-9
+}
+
+/// Where the last note that sounds ends, in beats from the start.
+fn notes_end(notes: &[Note]) -> f64 {
+    notes.iter().filter(|n| !n.muted).map(|n| n.start_beats.max(0.0) + n.length_beats.max(0.0)).fold(0.0, f64::max)
+}
+
+/// The part a looped clip repeats when it gives none: the smallest whole
+/// number of bars that holds its notes. The bounce does the same, see
+/// [`clip_note_events`].
+pub(crate) fn derived_loop_unit(notes: &[Note], beats_per_bar: f64) -> f64 {
+    ((notes_end(notes) / beats_per_bar).ceil() * beats_per_bar).max(beats_per_bar)
+}
+
+/// For a clip of its own notes: the length its pattern is written to, and
+/// the part a loop repeats. A looped clip's pattern lasts as long as the part
+/// it repeats. Any other clip's pattern lasts as long as the clip.
+fn own_clip_length(clip: &Clip, beats_per_bar: f64) -> (f64, f64) {
+    let unit = clip.loop_unit_beats.filter(|u| *u > CLIP_EPS).unwrap_or_else(|| derived_loop_unit(&clip.notes, beats_per_bar));
+    match clip.loop_clip {
+        true => (unit, unit),
+        false => (clip.length_bars * beats_per_bar, unit),
+    }
+}
+
+/// The value of `loop:` for a clip whose pattern is written `written` beats
+/// long and repeats every `unit` beats.
+fn loop_text(unit: f64, written: f64) -> String {
+    match (unit - written).abs() <= 1e-6 {
+        true => "true".into(),
+        false => beats_literal(unit),
+    }
+}
+
+/// The notes of a pattern or a clip, as the pattern body writes them.
+fn pattern_note_events(notes: &[Note]) -> Vec<NoteEvent> {
+    let mut events: Vec<NoteEvent> = notes
+        .iter()
+        .filter(|n| !n.muted && n.length_beats > CLIP_EPS)
+        .map(|n| NoteEvent {
+            start: n.start_beats.max(0.0),
+            length: n.length_beats,
+            pitch: n.pitch,
+            velocity: n.velocity,
+            attributes: n.attributes.clone(),
+            expression: n.expression.clone(),
+        })
+        .collect();
+    events.sort_by(|a, b| {
+        a.start
+            .partial_cmp(&b.start)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(a.length.partial_cmp(&b.length).unwrap_or(std::cmp::Ordering::Equal))
+    });
+    events
+}
+
+/// A number as the shortest text that reads back as the same number.
+fn exact_number(x: f64) -> String {
+    if x.fract() == 0.0 && x.abs() < 1e15 { format!("{}", x as i64) } else { format!("{x}") }
+}
+
+/// `2beats`, `0.5beats`.
+fn beats_literal(beats: f64) -> String {
+    format!("{}beats", exact_number(beats))
+}
+
+/// Where a clip starts: `bar(n)` on a bar, else `beat(n)`.
+fn clip_place_text(start_bars: f64, beats_per_bar: f64, bars: bool) -> String {
+    match bars && start_bars.fract() == 0.0 {
+        true => format!("bar({})", exact_number(start_bars)),
+        false => format!("beat({})", exact_number(start_bars * beats_per_bar)),
+    }
+}
+
+/// How long a clip lasts: `8bars` for whole bars, else in beats.
+fn clip_length_text(length_bars: f64, beats_per_bar: f64, bars: bool) -> String {
+    match bars && length_bars.fract() == 0.0 {
+        true => format!("{}bars", exact_number(length_bars)),
+        false => beats_literal(length_bars * beats_per_bar),
+    }
 }
 
 /// Notes that start and end together with the same velocity, attributes and

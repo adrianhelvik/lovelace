@@ -313,17 +313,18 @@ impl LowerCtx {
 
             ast::Item::Track(decl) => {
                 let id = self.lookup_decl_id(&decl.name.node, span).unwrap();
-                let pattern = match &decl.body.pattern.node {
+                let pattern = match (&decl.body.clips, &decl.body.pattern.node) {
+                    (Some(clips), _) => self.lower_clips(clips, decl.body.pattern.span)?,
                     // In `track x { Synth plays x }`, prefer the Pattern/Drums definition
                     // named `x` over the Track definition named `x`.
-                    ast::Expr::Ident(name) => {
+                    (None, ast::Expr::Ident(name)) => {
                         if let Some(pattern_id) = self.find_pattern_def_id(name) {
                             HirNode::new(HirExpr::Var(pattern_id), decl.body.pattern.span, Type::Pattern)
                         } else {
                             self.lower_expr(&decl.body.pattern)?
                         }
                     }
-                    _ => self.lower_expr(&decl.body.pattern)?,
+                    (None, _) => self.lower_expr(&decl.body.pattern)?,
                 };
                 let track = HirTrack {
                     instrument: self.lower_expr(&decl.body.instrument)?,
@@ -608,6 +609,38 @@ impl LowerCtx {
 
             ast::Item::Error => Ok(HirItem::Def(DefId::fresh())),
         }
+    }
+
+    /// The clips of a track as a call of the native `place_clips`, with one
+    /// object per clip. A clip's pattern is the pattern of that name, even
+    /// when a track has the same name. Settings that change nothing that
+    /// plays (`color`, `note`, `locked`) are left out.
+    fn lower_clips(&mut self, clips: &[ast::ClipPlacement], span: Span) -> Result<HirNode<HirExpr>, ResolveError> {
+        let mut objects = Vec::with_capacity(clips.len());
+        for clip in clips {
+            let pattern = match self.find_pattern_def_id(&clip.pattern.node) {
+                Some(id) => HirNode::new(HirExpr::Var(id), clip.pattern.span, Type::Pattern),
+                None => self.lower_expr(&Spanned::new(ast::Expr::Ident(clip.pattern.node.clone()), clip.pattern.span))?,
+            };
+            let mut fields = vec![
+                ("pattern".to_string(), pattern),
+                ("at".to_string(), self.lower_expr(&clip.at)?),
+                ("length".to_string(), self.lower_expr(&clip.length)?),
+            ];
+            for setting in &clip.settings {
+                if matches!(setting.key.node.as_str(), "loop" | "mute" | "transpose" | "gain" | "fade_in" | "fade_out") {
+                    fields.push((setting.key.node.clone(), self.lower_expr(&setting.value)?));
+                }
+            }
+            objects.push(HirNode::new(HirExpr::Object(fields), clip.span, Type::Any));
+        }
+        let list = HirNode::new(HirExpr::Array(objects), span, Type::Any);
+        let callee = HirNode::new(HirExpr::ModRef("place_clips".to_string()), span, Type::Any);
+        Ok(HirNode::new(
+            HirExpr::Call { callee: Box::new(callee), args: vec![HirArg { name: None, value: list }] },
+            span,
+            Type::Pattern,
+        ))
     }
 
     fn find_pattern_def_id(&self, name: &str) -> Option<DefId> {
