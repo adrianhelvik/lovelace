@@ -2913,8 +2913,10 @@ impl Session {
                 if let Some(name) = ids.track_bus(lane.owner_id) {
                     lane.bus_name = name;
                 }
-                if let Some(owner) = self.tracks.iter().find(|t| t.id == lane.owner_id) {
-                    lane.effect_suffix = self.lane_effect_suffix(owner, &ids);
+                if lane_effects == LaneEffects::OnBus {
+                    if let Some(owner) = self.tracks.iter().find(|t| t.id == lane.owner_id) {
+                        lane.effect_suffix = self.lane_effect_suffix(owner, &ids);
+                    }
                 }
             }
             return resolved.emit_resolved(metronome, &lanes, &ids);
