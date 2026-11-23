@@ -2593,7 +2593,7 @@ export default function App() {
           const t = session()?.tracks.find((t) => t.id === id);
           if (t) {
             const songId = workspace.activeSongId();
-            const next = await enterText({ title: "Rename track", label: "Track name", value: t.name,
+            const next = await enterText({ title: "Rename track", label: "Track name", value: t.name, submitLabel: "Rename",
               validate: (value) => value.trim() ? null : "Enter a track name." });
             if (workspace.activeSongId() !== songId) return;
             if (next != null && next.trim() !== "") handleRenameTrack(id, next.trim());
@@ -2850,7 +2850,7 @@ export default function App() {
         if (!s) return;
         const songId = workspace.activeSongId();
         const bpb = s.time_signature[0];
-        const raw = await enterText({ title: "Go to bar", label: "Bar or bar.beat", placeholder: "5 or 5.2",
+        const raw = await enterText({ title: "Go to bar", label: "Bar or bar.beat", placeholder: "5 or 5.2", submitLabel: "Go",
           validate: (value) => parseBarPosition(value, bpb) == null ? "Enter a bar like 5, or a bar and beat like 5.2." : null });
         if (workspace.activeSongId() !== songId) return;
         if (raw == null) return;
@@ -4438,7 +4438,7 @@ export default function App() {
         menuItem("🎲 Random colour", () => handleColorSelectedClips(CLIP_COLORS[Math.floor(Math.random() * CLIP_COLORS.length)]!)),
         menuItem("Custom colour…", async () => {
           const songId = workspace.activeSongId();
-          const next = await enterText({ title: "Custom clip colour", label: "Hex colour", value: clip.color ?? "", placeholder: "#2a6fdc",
+          const next = await enterText({ title: "Custom clip colour", label: "Hex colour", value: clip.color ?? "", placeholder: "#2a6fdc", submitLabel: "Set colour",
             validate: (value) => !value.trim() || /^#[0-9a-fA-F]{3,8}$/.test(value.trim()) ? null : "Use a hex colour such as #2a6fdc." });
           if (next == null) return;
           if (workspace.activeSongId() !== songId) return;
@@ -4582,7 +4582,7 @@ export default function App() {
         }),
         multi && menuItem(`Stagger ${n} clips…`, async () => {
           const songId = workspace.activeSongId(), ids = new Set(selectedClipIds());
-          const step = await enterNumber({ title: `Stagger ${n} clips`, label: "Interval in bars", value: 2, min: 0.01, step: 0.01 });
+          const step = await enterNumber({ title: `Stagger ${n} clips`, label: "Interval in bars", value: 2, min: 0.01, step: 0.01, submitLabel: "Stagger" });
           const liveIds = selectedClipIds();
           if (workspace.activeSongId() !== songId || !step || liveIds.size !== ids.size || ![...ids].every((id) => liveIds.has(id))) return;
           handleStaggerSelectedClips(step);
@@ -7914,7 +7914,7 @@ export default function App() {
     const s = session();
     if (!s) return;
     const songId = workspace.activeSongId();
-    const n = await enterNumber({ title: `Insert empty bars at bar ${bar + 1}`, label: "Number of bars", value: 4, min: 1, step: 1,
+    const n = await enterNumber({ title: `Insert empty bars at bar ${bar + 1}`, label: "Number of bars", value: 4, min: 1, step: 1, submitLabel: "Insert",
       validate: (value) => Number.isInteger(value) ? null : "Enter a whole number of bars." });
     if (n == null || workspace.activeSongId() !== songId || session() !== s) return;
     history.beginTransaction();
