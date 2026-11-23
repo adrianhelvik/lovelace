@@ -1617,7 +1617,7 @@ impl<'a> Importer<'a> {
             automation_view: None,
             delay_beats: 0.0,
             solo_defeat: on("solo_safe"),
-            fx_bypass: false,
+            fx_bypass: on("bypass"),
             notes: None,
             icon: drum_view.then(|| "🥁".to_string()),
             drum_view,
@@ -1858,6 +1858,14 @@ impl<'a> Importer<'a> {
             Expr::Binary { op: lovelace::ast::BinaryOp::Arrow, left, right } => {
                 self.collect_effect_calls_into(&left.node, out);
                 self.collect_effect_calls_into(&right.node, out);
+            }
+            // `off(effect)`: the effect is switched off and keeps its settings.
+            Expr::Call { callee, args } if ident_name(&callee.node) == Some("off") && args.len() == 1 => {
+                let at = out.len();
+                self.collect_effect_calls_into(&args[0].value.node, out);
+                for effect in &mut out[at..] {
+                    effect.enabled = false;
+                }
             }
             Expr::Call { callee, args } => {
                 if let Some(name) = ident_name(&callee.node) {

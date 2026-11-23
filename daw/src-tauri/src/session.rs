@@ -1792,7 +1792,8 @@ impl Session {
             return String::new();
         }
         let mut lines = String::new();
-        for (key, on) in [("mute", track.muted), ("solo", track.solo), ("solo_safe", track.solo_defeat)] {
+        let bypass = track.fx_bypass && !self.track_effects(track).is_empty();
+        for (key, on) in [("mute", track.muted), ("solo", track.solo), ("solo_safe", track.solo_defeat), ("bypass", bypass)] {
             if on {
                 lines.push_str(&format!("\n  {key}: true"));
             }
@@ -1816,6 +1817,34 @@ impl Session {
             .iter()
             .filter(|effect| effect.enabled)
             .map(|effect| format!(" -> {}", effect.to_call(beats_per_bar)))
+            .collect()
+    }
+
+    /// The rack of a track whose effects move onto its lane bus. A bus has no
+    /// `bypass`, so in the text for people a bypassed rack writes each
+    /// effect as `off(…)`.
+    fn lane_effect_suffix(&self, track: &Track, ids: &Idents) -> String {
+        let beats_per_bar = self.time_signature.0 as f64;
+        if !ids.for_people() || !track.fx_bypass {
+            return self.written_effect_suffix(track, beats_per_bar, ids);
+        }
+        self.track_effects(track).iter().map(|effect| format!(" -> off({})", effect.to_call(beats_per_bar))).collect()
+    }
+
+    /// The rack as the text for people writes it: every effect, one that is
+    /// switched off as `off(…)`. A bypassed rack is written in full, and the
+    /// track says `bypass: true`. The playback text leaves out what does not
+    /// play.
+    fn written_effect_suffix(&self, track: &Track, beats_per_bar: f64, ids: &Idents) -> String {
+        if !ids.for_people() {
+            return self.track_effect_suffix(track, beats_per_bar);
+        }
+        self.track_effects(track)
+            .iter()
+            .map(|effect| match effect.enabled {
+                true => format!(" -> {}", effect.to_call(beats_per_bar)),
+                false => format!(" -> off({})", effect.to_call(beats_per_bar)),
+            })
             .collect()
     }
 
@@ -2625,8 +2654,7 @@ impl Session {
                     lanes.push(ResolvedPhraseLane {
                         owner_id: track.id,
                         voice_ids: voice_ids.clone(),
-                        effect_suffix: self
-                            .track_effect_suffix(track, self.time_signature.0 as f64),
+                        effect_suffix: self.lane_effect_suffix(track, ids),
                         bus_name,
                     });
                     for (_, voice) in &mut groups {
@@ -2677,6 +2705,9 @@ impl Session {
             for lane in &mut lanes {
                 if let Some(name) = ids.track_bus(lane.owner_id) {
                     lane.bus_name = name;
+                }
+                if let Some(owner) = self.tracks.iter().find(|t| t.id == lane.owner_id) {
+                    lane.effect_suffix = self.lane_effect_suffix(owner, &ids);
                 }
             }
             return resolved.emit_resolved(metronome, &lanes, &ids);
@@ -2991,7 +3022,7 @@ impl Session {
                 ids.track_head(t.id, &ids.track(t.id)),
                 synth_ident,
                 refs.join(" >> "),
-                self.track_effect_suffix(t, beats_per_bar),
+                self.written_effect_suffix(t, beats_per_bar, ids),
                 self.track_settings_text(t, ids),
             ));
         }
@@ -3007,7 +3038,7 @@ impl Session {
                     head,
                     synth_ident,
                     ids.notes_voice(t.id, li, lane_count),
-                    self.track_effect_suffix(t, beats_per_bar),
+                    self.written_effect_suffix(t, beats_per_bar, ids),
                     self.track_settings_text(t, ids),
                 ));
             }
@@ -3585,7 +3616,7 @@ impl Session {
                         ids.track_part_head(t.id, &tid),
                         synth_ident,
                         pid,
-                        self.track_effect_suffix(t, beats_per_bar),
+                        self.written_effect_suffix(t, beats_per_bar, ids),
                         self.track_settings_text(t, ids),
                     ));
                     any_track_plays |= track_active(t);

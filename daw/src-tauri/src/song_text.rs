@@ -906,6 +906,35 @@ mod round_trip {
         assert_eq!(render(&text, 2.0), render(&song.to_lace().unwrap(), 2.0));
     }
 
+    #[test]
+    fn an_effect_that_is_off_keeps_its_place_and_settings() {
+        let mut song = small_song();
+        song.tracks[1].effects[0].enabled = false;
+        assert_keeps(&song, |s| mix_of(lead(s)));
+        assert!(song.to_song_text().unwrap().contains("-> off(lpf(1800.0, 0.2)) -> drive("));
+    }
+
+    #[test]
+    fn a_track_with_its_effects_bypassed_keeps_them() {
+        let mut song = small_song();
+        song.tracks[1].fx_bypass = true;
+        song.tracks[1].effects[1].enabled = false;
+        assert_keeps(&song, |s| mix_of(lead(s)));
+    }
+
+    #[test]
+    fn a_ducked_track_keeps_an_effect_that_is_off() {
+        let mut song = routed_song();
+        song.tracks[0].effects = vec![fx("lpf", &[900.0, 0.1]), fx("drive", &[0.2, 1.0])];
+        song.tracks[0].effects[0].enabled = false;
+        let effects = |s: &Session| format!("{:?}", s.tracks[0].effects.iter().map(|e| (e.kind.clone(), e.enabled)).collect::<Vec<_>>());
+        let text = song.to_song_text().unwrap();
+        let back = read(&text);
+        assert_eq!(effects(&back), effects(&song), "\n{text}");
+        assert_same_sound(&song, 2.5);
+        assert_eq!(back.to_song_text().unwrap(), text);
+    }
+
     const HAND_WRITTEN: &str = r#"const BPM = 120
 synth bass_synth = saw(@pitch)
 synth pad_synth = sine(@pitch)
