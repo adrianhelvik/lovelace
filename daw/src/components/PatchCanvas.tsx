@@ -2,7 +2,8 @@ import { For, Match, Show, Switch, createMemo, createSignal, onCleanup, onMount,
 import { Portal } from "solid-js/web";
 import { fitCanvasView } from "../canvasView";
 import { menuItem, menuSeparator, openContextMenuAt } from "../contextMenu";
-import { EFFECT_CHAIN_MIME, EFFECT_MIME, createDefaultEffect, effectLabel, effectsFromDrag } from "../effects";
+import { EFFECT_CHAIN_MIME, EFFECT_MIME, effectLabel } from "../effects";
+import { droppedEffects, newEffectFor } from "../sendBus";
 import { closeOnEscape } from "../escapeDismiss";
 import {
   BOX_GAP,
@@ -492,8 +493,9 @@ export default function PatchCanvas(props: PatchCanvasProps): JSX.Element {
     if (!carriesEffects(event)) return;
     event.preventDefault();
     const target = d?.kind === "browser" ? d.target : slotAt(toWorld(event.clientX, event.clientY));
-    const effects = effectsFromDrag(event.dataTransfer);
-    if (!target || !effects) return;
+    if (!target) return;
+    const effects = droppedEffects(props.session, target.owner, event.dataTransfer);
+    if (!effects) return;
     if (insertRefusal(props.session, target, effects)) return;
     props.onEdit((s) => insertEffects(s, target, effects));
   }
@@ -1043,7 +1045,7 @@ export default function PatchCanvas(props: PatchCanvasProps): JSX.Element {
                   <EffectPicker class="h-[360px]" title={p().replace ? "Replace with…" : "Add an effect"} onPick={(kind) => {
                     const { slot, replace } = p();
                     setPopover(null);
-                    props.onEdit((s) => (replace ? replaceEffect(s, slot.owner, slot.index, kind) : insertEffects(s, slot, [createDefaultEffect(kind)])));
+                    props.onEdit((s) => (replace ? replaceEffect(s, slot.owner, slot.index, kind) : insertEffects(s, slot, [newEffectFor(s, slot.owner, kind)])));
                   }} />
                 </FloatingPanel>
               )}

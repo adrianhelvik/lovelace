@@ -1,5 +1,5 @@
 import { soundUseLabel } from "../soundUse";
-import { FULLY_WET_NOTICE, busIsFedBySends, newBusEffect, startsFullyWet } from "../sendBus";
+import { FULLY_WET_NOTICE, busIsFedBySends, droppedEffects, newBusEffect, startsFullyWet } from "../sendBus";
 import { For, Index, Show, createEffect, createMemo, createSignal, on, onCleanup, type JSX } from "solid-js";
 import { Portal } from "solid-js/web";
 import { COPY_PLACES, DRAG_START_DISTANCE, copyOwnerOfHit, dragHitOf, dropLineOf, placeOfHit, type DragHit } from "../effectDrag";
@@ -7,7 +7,7 @@ import { busLevelDb } from "../busRouting";
 import { confirmAction } from "../choiceDialog";
 import { menuItem, menuSeparator, menuPosition, openContextMenu, openContextMenuAt, type MenuItem } from "../contextMenu";
 import { copiedEffects, copyEffects, destinationLabel, effectDestinations, linkEffectsQuestion, pasteEffects, pastedNotice } from "../effectCopy";
-import { EFFECT_CHAIN_MIME, EFFECT_MIME, createDefaultEffect, effectsFromDrag, type UserEffectChain } from "../effects";
+import { EFFECT_CHAIN_MIME, EFFECT_MIME, type UserEffectChain } from "../effects";
 import type { EffectOwner, SoundRef } from "../patchGraph";
 import { routeTrackToBus, routeTrackToMaster } from "../patchEdits";
 import { readSoundExpressionEffects, replaceSoundExpressionSource, writeSoundExpressionEffects } from "../soundExpressionEffects";
@@ -377,7 +377,7 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
     return { group: target.group, index: 0 };
   }
   function planDrop(event: DragEvent, place: RowPlace): PanelEdit {
-    const effects = effectsFromDrag(event.dataTransfer);
+    const effects = droppedEffects(props.session, place.group === "own" ? ownOwner(props.subject) : null, event.dataTransfer);
     return effects ? planInsert(ctx(), place, effects) : { kind: "none" };
   }
   const isEffectDrag = (event: DragEvent) => {
@@ -638,10 +638,10 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
             setAdding(false);
             const group = view().addGroup, index = rowsOf(group).length;
             const fedBySends = !!bus() && busIsFedBySends(props.session, bus()!);
-            const effect = bus() ? newBusEffect(kind, fedBySends) : createDefaultEffect(kind);
+            const effect = newBusEffect(kind, fedBySends);
             if (apply(planInsert(ctx(), { group, index }, [effect]))) {
               setOpenKey(`${group}:${index}`);
-              if (bus() && startsFullyWet(kind, fedBySends)) say(FULLY_WET_NOTICE, "done");
+              if (startsFullyWet(kind, fedBySends)) say(FULLY_WET_NOTICE, "done");
             }
           }} chains={props.savedChains} onPickChain={(chain) => {
             setAdding(false);

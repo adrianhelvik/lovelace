@@ -6,8 +6,9 @@
 // at the level people usually start a reverb send from.
 
 import { createContext } from "solid-js";
-import { createDefaultEffect, effectDef, withEffectParam } from "./effects";
+import { EFFECT_MIME, createDefaultEffect, effectDef, effectsFromDrag, withEffectParam } from "./effects";
 import { newBus } from "./busRouting";
+import type { EffectOwner } from "./patchGraph";
 import type { Bus, EffectSpec, Session } from "./types";
 
 /** The level of a new send, in dB. */
@@ -36,6 +37,28 @@ export function newBusEffect(kind: string, fedBySends: boolean): EffectSpec {
   const effect = createDefaultEffect(kind);
   const mix = mixParam(kind);
   return fedBySends && WET_KINDS.has(kind) && mix >= 0 ? withEffectParam(effect, mix, 1) : effect;
+}
+
+/** True when `owner` is a bus that some track sends to. */
+export function ownerIsFedBySends(session: Session, owner: EffectOwner): boolean {
+  if (owner.kind !== "bus") return false;
+  const bus = session.buses?.find((b) => b.id === owner.busId);
+  return !!bus && busIsFedBySends(session, bus);
+}
+
+/** A new effect of `kind` for `owner`, wherever it is added from. On a bus
+ *  fed by sends, a reverb or a delay starts fully wet. */
+export function newEffectFor(session: Session, owner: EffectOwner, kind: string): EffectSpec {
+  return newBusEffect(kind, ownerIsFedBySends(session, owner));
+}
+
+/** The effects a drop from the Sounds browser adds to `owner`. One effect
+ *  from the list starts as `newEffectFor` makes it. A saved chain keeps its
+ *  values. Null when the drop carries no effect. */
+export function droppedEffects(session: Session, owner: EffectOwner | null, data: DataTransfer | null | undefined): EffectSpec[] | null {
+  const effects = effectsFromDrag(data);
+  const kind = data?.getData(EFFECT_MIME);
+  return effects && kind && owner ? [newEffectFor(session, owner, kind)] : effects;
 }
 
 /** The words the panel shows after a new effect starts fully wet. */
