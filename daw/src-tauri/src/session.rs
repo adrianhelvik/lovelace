@@ -1128,6 +1128,11 @@ fn synthesize_graph_synth(g: &GraphSynth) -> String {
     out
 }
 
+/// A bar position as `bar(n)` writes it: `8`, or `8.5`.
+fn bar_number(bar: f64) -> String {
+    if bar.fract() == 0.0 { format!("{}", bar as i64) } else { format!("{bar}") }
+}
+
 fn format_float(v: f64) -> String {
     if (v - v.round()).abs() < 1e-6 {
         format!("{:.1}", v)
@@ -1824,6 +1829,22 @@ impl Session {
             Some(group) if !ids.for_people() => group.volume,
             _ => 1.0,
         }
+    }
+
+    /// The markers of the text for people: `marker "Drop" at bar(8)`.
+    fn emit_markers(&self, buf: &mut String, ids: &Idents) {
+        if !ids.for_people() || self.markers.is_empty() {
+            return;
+        }
+        for marker in &self.markers {
+            let color = marker
+                .color
+                .as_deref()
+                .map(|c| format!(" {{ color: {} }}", crate::song_text::quote(c)))
+                .unwrap_or_default();
+            buf.push_str(&format!("marker {} at bar({}){color}\n", crate::song_text::quote(&marker.name), bar_number(marker.bar)));
+        }
+        buf.push('\n');
     }
 
     /// The `group` declarations of the text for people.
@@ -3264,6 +3285,7 @@ impl Session {
         // Phase 0.2: keep the song's original identifier on a round trip
         // instead of regenerating `daw_session`. Falls back to `daw_session`
         // for UI-authored sessions that never had a `.lace` song name.
+        self.emit_markers(&mut buf, ids);
         let song_name = self.preserved.song_name.as_deref().unwrap_or("daw_session");
         buf.push_str(&format!("song {} {{\n", song_name));
         buf.push_str("  ctx tempo = BPM\n");
@@ -3777,6 +3799,7 @@ impl Session {
         let _ = any_section_has_content;
 
         // Song block: bar-0 tempo/time, then the segment sections in order.
+        self.emit_markers(&mut buf, ids);
         let song_name = self.preserved.song_name.as_deref().unwrap_or("daw_session");
         buf.push_str(&format!("song {} {{\n", song_name));
         buf.push_str("  ctx tempo = BPM\n");

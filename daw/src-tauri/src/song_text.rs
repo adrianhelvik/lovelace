@@ -1032,6 +1032,21 @@ mod round_trip {
         assert_keeps(&song, |s| format!("{} {}", groups_of(s), solo_and_mute(s)));
     }
 
+    fn markers_of(song: &Session) -> String {
+        format!("{:?}", song.markers.iter().map(|m| (m.bar, m.name.clone(), m.color.clone())).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn markers_keep_their_place_name_and_colour() {
+        let mut song = small_song();
+        song.markers = vec![
+            crate::session::Marker { id: 4, bar: 0.0, name: "Start".into(), color: None },
+            crate::session::Marker { id: 9, bar: 1.5, name: "Drop \"big\"".into(), color: Some("#e0a030".into()) },
+        ];
+        assert_keeps(&song, markers_of);
+        assert!(song.to_song_text().unwrap().contains("marker \"Start\" at bar(0)\n"));
+    }
+
     const HAND_WRITTEN: &str = r#"const BPM = 120
 synth bass_synth = saw(@pitch)
 synth pad_synth = sine(@pitch)

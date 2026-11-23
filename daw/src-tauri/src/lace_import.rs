@@ -1112,7 +1112,7 @@ impl<'a> Importer<'a> {
             master_volume,
             master_pan: 0.0,
             swing: 0.0,
-            markers: Vec::new(),
+            markers: read_markers(program),
             title: None,
             author: None,
             notes: None,
@@ -2897,6 +2897,26 @@ fn voice_of(ident: &str, label: Option<&str>) -> Option<(String, usize)> {
 /// produced one aligned clip per lane). Any mismatch leaves the tracks
 /// untouched — so hand-authored tracks that merely happen to collide on the
 /// lane-name shape are not silently fused.
+/// The `marker "…" at bar(n)` declarations, in the order the text gives them.
+fn read_markers(program: &Program) -> Vec<crate::session::Marker> {
+    let markers = program.items.iter().filter_map(|item| match &item.node {
+        Item::Marker(decl) => Some(decl),
+        _ => None,
+    });
+    markers
+        .filter_map(|decl| {
+            let bar = lovelace::parser::bar_number(&decl.at.node)?;
+            let color = decl.settings.iter().find(|s| s.key.node == "color").and_then(|s| match &s.value.node {
+                Expr::String(color) => Some(color.clone()),
+                _ => None,
+            });
+            Some((bar, decl.name.node.clone(), color))
+        })
+        .enumerate()
+        .map(|(i, (bar, name, color))| crate::session::Marker { id: i as u32 + 1, bar, name, color })
+        .collect()
+}
+
 /// Whether `track` is the silent track the writer adds when nothing else in
 /// the song plays: `t_silent`, or `seg<n>_t_silent` in a section part.
 fn is_silent_placeholder(track: &str) -> bool {
