@@ -165,3 +165,19 @@ it("adds a saved chain from the command palette to the track the Track panel sho
   await fireEvent.click(within(palette).getByRole("option", { name: /Add chain: Vocal/ }));
   expect(within(trackPanel()!).getByRole("button", { name: /^Reverb,/ })).toBeTruthy();
 }, 30000);
+
+it("undoes with Cmd+Z and redoes with Shift+Cmd+Z while the volume slider has the focus", async () => {
+  await startWithSong();
+  await fireEvent.click(screen.getByRole("button", { name: /^Open effects for Keys/ }));
+  const slider = within(trackPanel()!).getAllByRole("slider", { name: "Volume" })[0] as HTMLInputElement;
+  slider.focus();
+  for (let i = 1; i <= 5; i++) {
+    await fireEvent.keyDown(slider, { key: "ArrowUp" });
+    await fireEvent.input(slider, { target: { value: String(1 + i * 0.01) } });
+  }
+  expect(Number(slider.value)).toBeCloseTo(1.05);
+  await fireEvent.keyDown(slider, { key: "z", metaKey: true });
+  await waitFor(() => expect(Number((within(trackPanel()!).getAllByRole("slider", { name: "Volume" })[0] as HTMLInputElement).value)).toBeCloseTo(1));
+  await fireEvent.keyDown(document.activeElement ?? slider, { key: "z", metaKey: true, shiftKey: true });
+  await waitFor(() => expect(Number((within(trackPanel()!).getAllByRole("slider", { name: "Volume" })[0] as HTMLInputElement).value)).toBeCloseTo(1.05));
+}, 30000);

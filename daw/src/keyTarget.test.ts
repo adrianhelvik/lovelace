@@ -24,6 +24,12 @@ describe("keyBelongsToField", () => {
     expect(keyBelongsToField("ArrowLeft", make('<input type="range">'))).toBe(true);
   });
 
+  it("gives the app Cmd+Z and Shift+Cmd+Z on a focused slider, and keeps them in a text field", () => {
+    expect(keyBelongsToField("z", make('<input type="range">'), { command: true })).toBe(false);
+    expect(keyBelongsToField("Z", make('<input type="checkbox">'), { command: true })).toBe(false);
+    expect(keyBelongsToField("z", make("<input>"), { command: true })).toBe(true);
+  });
+
   it("gives the app every key on the page and on buttons", () => {
     expect(keyBelongsToField(" ", document.body)).toBe(false);
     expect(keyBelongsToField("ArrowLeft", make("<button>x</button>"))).toBe(false);

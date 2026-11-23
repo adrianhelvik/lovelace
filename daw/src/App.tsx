@@ -2305,7 +2305,7 @@ export default function App() {
       // A modal dialog keeps its keys to itself.
       if (modalDialogOpen()) return;
       const target = e.target as HTMLElement | null;
-      if (!workspaceHandlesKey(e.key, keyBelongsToField(e.key, target))) return;
+      if (!workspaceHandlesKey(e.key, keyBelongsToField(e.key, target, { command: e.metaKey || e.ctrlKey }))) return;
       const mod = e.metaKey || e.ctrlKey;
 
       if (e.code === "Space" && !mod) {

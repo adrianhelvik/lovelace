@@ -26,6 +26,13 @@ const clamp = (value: number, min: number, max: number) => Math.max(min, Math.mi
 /** Movement (px) after which a drag picks the axis it started along. */
 const AXIS_LOCK_PX = 3;
 
+/** A slider keeps its own keys from the track's shortcuts. Space and the
+ *  keys with Cmd or Ctrl, such as undo, still reach the app. */
+function keepSliderKeys(event: KeyboardEvent) {
+  if (event.metaKey || event.ctrlKey || event.key === " ") return;
+  event.stopPropagation();
+}
+
 export default function TrackMixPad(props: Props): JSX.Element {
   let padRef: HTMLDivElement | undefined;
   let stopDrag: (() => void) | undefined;
@@ -138,10 +145,10 @@ export default function TrackMixPad(props: Props): JSX.Element {
           style={{ left: `${dotLeft()}%`, top: `${dotTop()}%` }} />
         <input class="sr-only" type="range" min="0" max="1.5" step="0.01" value={props.volume}
           disabled={props.volumeAutomated} aria-label={`${props.trackName} volume`} aria-valuetext={formatGainDb(props.volume)}
-          onInput={(event) => { props.onBeginEdit?.(); props.onChangeVolume(Number(event.currentTarget.value)); }} onKeyDown={(event) => event.stopPropagation()} />
+          onInput={(event) => { props.onBeginEdit?.(); props.onChangeVolume(Number(event.currentTarget.value)); }} onKeyDown={keepSliderKeys} />
         <input class="sr-only" type="range" min="-1" max="1" step="0.01" value={props.pan}
           disabled={props.panAutomated} aria-label={`${props.trackName} pan`} aria-valuetext={panText()}
-          onInput={(event) => { props.onBeginEdit?.(); props.onChangePan(Number(event.currentTarget.value)); }} onKeyDown={(event) => event.stopPropagation()} />
+          onInput={(event) => { props.onBeginEdit?.(); props.onChangePan(Number(event.currentTarget.value)); }} onKeyDown={keepSliderKeys} />
       </div>
       <span class="flex w-16 shrink-0 flex-col items-stretch font-mono text-[10px] leading-3 tabular text-(--color-text-muted)">
         <Readout parameter="volume" automated={props.volumeAutomated} text={formatGainDb(props.volume)} curveText={props.volumeCurveText} />
