@@ -13,6 +13,7 @@ import {
   on,
   type JSX,
 } from "solid-js";
+import { createPlayheadFollow } from "../playheadFollow";
 
 import type { Clip, Note, Session } from "../types";
 import { copyNotes, pasteNotes } from "../clipboard";
@@ -1134,19 +1135,18 @@ export default function PianoRoll(props: Props): JSX.Element {
     return dv;
   });
 
-  // Auto-follow the playhead while playing: page-flip the horizontal scroll
-  // when it nears the right edge (only while it's within this clip's span).
+  // While playing, the view follows the playhead inside this clip's span,
+  // until the person scrolls away.
+  const follow = createPlayheadFollow();
+  createEffect(on(() => props.isPlaying, (playing) => { if (playing) follow.restart(); }));
   createEffect(() => {
     const beats = props.playheadBeats;
     if (!props.isPlaying || !gridRef) return;
     if (beats < -1e-6 || beats > totalBeats() + 1e-6) return;
-    const x = beats * props.pixelsPerBeat;
-    const left = gridRef.scrollLeft;
-    const right = left + gridRef.clientWidth;
-    const margin = 48;
-    if (x > right - margin || x < left + margin) {
-      gridRef.scrollLeft = Math.max(0, x - margin);
-    }
+    const to = follow.step({ scrollLeft: gridRef.scrollLeft, width: gridRef.clientWidth, covered: 0 }, beats * props.pixelsPerBeat);
+    if (to == null) return;
+    gridRef.scrollLeft = to;
+    follow.landed(gridRef.scrollLeft);
   });
 
   function syncKeysScroll() {
@@ -3785,7 +3785,7 @@ export default function PianoRoll(props: Props): JSX.Element {
           aria-label="Notes"
           onPointerDown={onPanPointerDown}
           onPointerMove={onGridPointerMove}
-          onScroll={syncKeysScroll}
+          onScroll={() => { syncKeysScroll(); if (gridRef) follow.scrolled(gridRef.scrollLeft); }}
           onWheel={onGridWheel}
         >
           {/* Ruler — click to move the playhead */}

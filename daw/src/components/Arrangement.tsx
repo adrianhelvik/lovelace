@@ -1,6 +1,7 @@
 import { trackEffectCount } from "../effectCount";
 import { installArrangementErase } from "../arrangementErase";
-import { For, Show, createEffect, createMemo, createSignal, onMount, onCleanup, type JSX } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, on, onMount, onCleanup, type JSX } from "solid-js";
+import { createPlayheadFollow } from "../playheadFollow";
 import { padsOfSession } from "../duckPads";
 import type { AutoPoint, Duck, EffectSpec, Marker, Section, Session, TempoChange, Track, AudioPeaks } from "../types";
 import { sessionLengthBeats } from "../types";
@@ -402,20 +403,19 @@ export default function Arrangement(props: Props): JSX.Element {
     return !!track.muted || !!g?.muted;
   }
 
-  // Auto-follow the playhead while playing: page-flip the horizontal scroll
-  // when it nears the right edge (or has scrolled out behind the sticky
-  // header after a seek). The sticky track-header column covers the leftmost
+  // While playing, the view follows the playhead until the person scrolls
+  // away. The sticky track-header column covers the leftmost
   // TRACK_HEADER_WIDTH px of the scrolled content.
   let scrollEl: HTMLDivElement | undefined;
+  const follow = createPlayheadFollow();
+  createEffect(on(() => props.isPlaying, (playing) => { if (playing) follow.restart(); }));
   createEffect(() => {
     const x = TRACK_HEADER_WIDTH + props.positionBeats * props.pixelsPerBeat;
     if (!props.isPlaying || !scrollEl || !props.followPlayhead) return;
-    const left = scrollEl.scrollLeft;
-    const right = left + scrollEl.clientWidth;
-    const margin = 48;
-    if (x > right - margin || x < left + TRACK_HEADER_WIDTH) {
-      scrollEl.scrollLeft = Math.max(0, x - TRACK_HEADER_WIDTH - margin);
-    }
+    const to = follow.step({ scrollLeft: scrollEl.scrollLeft, width: scrollEl.clientWidth, covered: TRACK_HEADER_WIDTH }, x);
+    if (to == null) return;
+    scrollEl.scrollLeft = to;
+    follow.landed(scrollEl.scrollLeft);
   });
 
   createEffect(() => {
@@ -545,6 +545,7 @@ export default function Arrangement(props: Props): JSX.Element {
         }}
         class="flex-1 overflow-auto relative"
         onWheel={onWheel}
+        onScroll={(event) => follow.scrolled(event.currentTarget.scrollLeft)}
         onPointerDown={onPanPointerDown}
         onPointerMove={onPanPointerMove}
         onPointerUp={onPanPointerUp}
