@@ -687,6 +687,7 @@ export default function Arrangement(props: Props): JSX.Element {
                       <TrackHeader
                         onBeginEdit={props.onBeginMixEdit}
                         track={track()}
+                        soundExpression={onlySoundOf(track())}
                         effectCount={trackEffectCount(props.session, track())}
                         soundLabel={(() => {
                           const ids = [...new Set(track().clips.flatMap((clip) => {

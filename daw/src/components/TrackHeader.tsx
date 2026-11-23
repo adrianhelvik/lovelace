@@ -30,11 +30,11 @@ const ICON_QUICK_PICKS = [
   "🎹", "🎸", "🪕", "🎻", "🎺", "🎷", "🥁", "🎵", "🎤", "🔊", "🎶", "🎛",
 ] as const;
 import { CLIP_COLORS } from "./PianoRoll";
-import { effectDef } from "../effects";
 import { buildFxChipMenu } from "../fxChipMenu";
 import { MeterBarV } from "./Meter";
 import UiIcon from "./UiIcon";
-import TrackMixPad from "./TrackMixPad";
+import TrackMixControls from "./TrackMixControls";
+import { curveMenu, curveTargets } from "../curveTargets";
 import { curveRangeText } from "../mixControlMenu";
 import BusRouteChip from "./BusRouteChip";
 import TrackDuckChip from "./TrackDuckChip";
@@ -141,6 +141,8 @@ interface Props {
    *  `playing`, when a thin meter shows at the header's right edge. */
   meterLevel?: () => number;
   playing?: boolean;
+  /** The text of the track's one sound, for the curves of its own effects. */
+  soundExpression?: string;
   /** Which automation curve (if any) is currently overlaid on this track's lane. */
   automationView?: string;
   /** Show / hide an automation overlay on this track's lane (`undefined` hides). */
@@ -541,33 +543,7 @@ export default function TrackHeader(props: Props): JSX.Element {
           { danger: true },
         ),
       ]),
-      !multi && menuSubmenu("Automation", [
-        menuItem(
-          props.automationView === "volume" ? "Hide volume automation" : "Show volume automation",
-          () => props.onSetAutomationView(props.automationView === "volume" ? undefined : "volume"),
-        ),
-        menuItem(
-          props.automationView === "pan" ? "Hide pan automation" : "Show pan automation",
-          () => props.onSetAutomationView(props.automationView === "pan" ? undefined : "pan"),
-        ),
-        // Re-show / hide any effect-param automation curves already on this
-        // track (creating new ones is done from the effect rack).
-        ...(props.track.effects ?? []).flatMap<MenuItem>((fx, ei) =>
-          Object.keys(fx.param_automation ?? {})
-            .map(Number)
-            .filter((pj) => (fx.param_automation?.[pj]?.length ?? 0) >= 2)
-            .sort((a, b) => a - b)
-            .map((pj) => {
-              const key = `fx:${ei}:${pj}`;
-              const def = effectDef(fx.kind);
-              const name = `${def?.label ?? fx.kind} · ${def?.params[pj]?.name ?? `arg ${pj + 1}`}`;
-              return menuItem(
-                props.automationView === key ? `Hide ${name} automation` : `Show ${name} automation`,
-                () => props.onSetAutomationView(props.automationView === key ? undefined : key),
-              );
-            }),
-        ),
-      ]),
+      !multi && menuSubmenu("Automation", curveMenu(curveTargets(props.track, props.soundExpression), props.automationView, props.onSetAutomationView)),
       menuSubmenu("Timing and pitch", [
         menuButtons(
           multi ? `Track transpose (${n})` : "Track transpose",
@@ -1026,13 +1002,15 @@ export default function TrackHeader(props: Props): JSX.Element {
         </div>
         </Show>
         <Show when={!collapsed() && liveHeight() >= 64}>
-          <TrackMixPad trackName={props.track.name} volume={volume()} pan={pan()}
+          <TrackMixControls trackName={props.track.name} volume={volume()} pan={pan()}
             volumeAutomated={volAutomated()} panAutomated={panAutomated()}
             volumeCurveText={curveRangeText("volume", props.track.automation?.volume)}
             panCurveText={curveRangeText("pan", props.track.automation?.pan)}
             onBeginEdit={props.onBeginEdit} onChangeVolume={props.onChangeVolume} onChangePan={props.onChangePan}
             automationView={props.automationView}
-            onAutomate={(parameter) => props.onSetAutomationView(props.automationView === parameter ? undefined : parameter)} />
+            onAutomate={(parameter) => props.onSetAutomationView(props.automationView === parameter ? undefined : parameter)}
+            hasCurves={curveTargets(props.track, props.soundExpression).some((target) => target.hasCurve)}
+            onOpenCurves={(event) => openContextMenu(event, curveMenu(curveTargets(props.track, props.soundExpression), props.automationView, props.onSetAutomationView))} />
         </Show>
       </div>
       {/* Bottom-edge resize handle (hidden when collapsed — the caret is the

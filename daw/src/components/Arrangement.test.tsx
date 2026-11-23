@@ -296,22 +296,20 @@ describe("Arrangement semantic timeline zoom", () => {
     expect(calls.openClip).not.toHaveBeenCalled();
   });
 
-  it("keeps the mix pad mounted through immutable track updates during one drag", () => {
+  it("keeps the pan knob mounted through immutable track updates during one drag", () => {
     const { container, calls, session } = renderArrangement();
-    const pad = container.querySelector<HTMLElement>("[aria-label='Mix position for Lead'] > div")!;
-    Object.defineProperty(pad, "getBoundingClientRect", {
-      value: () => ({ left: 0, top: 0, right: 100, bottom: 20, width: 100, height: 20 }),
-    });
+    const knob = () => container.querySelector<HTMLElement>("[aria-label='Volume and pan for Lead'] [data-control='pan']")!;
+    const pressed = knob();
 
-    pad.dispatchEvent(pointerEvent("pointerdown", 100, 100));
+    pressed.dispatchEvent(pointerEvent("pointerdown", 100, 100));
     window.dispatchEvent(pointerEvent("pointermove", 120, 100));
-    expect(calls.pan).toHaveBeenLastCalledWith(1, 0.5);
-    expect(session().tracks[0]?.pan).toBe(0.5);
-    expect(container.querySelector("[aria-label='Mix position for Lead'] > div")).toBe(pad);
+    expect(calls.pan).toHaveBeenLastCalledWith(1, 0.2);
+    expect(session().tracks[0]?.pan).toBe(0.2);
+    expect(knob()).toBe(pressed);
 
     window.dispatchEvent(pointerEvent("pointermove", 140, 90));
-    expect(calls.pan).toHaveBeenLastCalledWith(1, 1);
-    expect(container.querySelector("[aria-label='Mix position for Lead'] > div")).toBe(pad);
+    expect(calls.pan).toHaveBeenLastCalledWith(1, 0.5);
+    expect(knob()).toBe(pressed);
     window.dispatchEvent(pointerEvent("pointerup", 140, 90));
   });
 });
