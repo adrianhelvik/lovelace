@@ -1831,6 +1831,24 @@ impl Session {
         }
     }
 
+    /// The sections of a song written as one section, in the text for
+    /// people: `section "Intro" at bar(0) to bar(8)`. A song written as one
+    /// section per part carries its sections' names on those parts instead.
+    fn emit_named_stretches(&self, buf: &mut String, ids: &Idents) {
+        if !ids.for_people() || self.sections.is_empty() {
+            return;
+        }
+        for section in &self.sections {
+            buf.push_str(&format!(
+                "section {} at bar({}) to bar({})\n",
+                crate::song_text::quote(&section.name),
+                bar_number(section.start_bar),
+                bar_number(section.start_bar + section.length_bars),
+            ));
+        }
+        buf.push('\n');
+    }
+
     /// The markers of the text for people: `marker "Drop" at bar(8)`.
     fn emit_markers(&self, buf: &mut String, ids: &Idents) {
         if !ids.for_people() || self.markers.is_empty() {
@@ -3285,6 +3303,7 @@ impl Session {
         // Phase 0.2: keep the song's original identifier on a round trip
         // instead of regenerating `daw_session`. Falls back to `daw_session`
         // for UI-authored sessions that never had a `.lace` song name.
+        self.emit_named_stretches(&mut buf, ids);
         self.emit_markers(&mut buf, ids);
         let song_name = self.preserved.song_name.as_deref().unwrap_or("daw_session");
         buf.push_str(&format!("song {} {{\n", song_name));

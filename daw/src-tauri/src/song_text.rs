@@ -1047,6 +1047,29 @@ mod round_trip {
         assert!(song.to_song_text().unwrap().contains("marker \"Start\" at bar(0)\n"));
     }
 
+    fn sections_of(song: &Session) -> String {
+        format!("{:?}", song.sections.iter().map(|s| (s.name.clone(), s.start_bar, s.length_bars)).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn sections_without_a_mix_of_their_own_keep_their_names_and_places() {
+        let mut song = small_song();
+        let section = |name: &str, start_bar: f64, length_bars: f64| crate::session::Section {
+            name: name.into(),
+            start_bar,
+            length_bars,
+            track_overrides: Default::default(),
+        };
+        song.sections = vec![section("Intro", 0.0, 1.0), section("Drop", 1.0, 2.0)];
+        assert_keeps(&song, sections_of);
+        assert!(song.to_song_text().unwrap().contains("section \"Drop\" at bar(1) to bar(3)\n"));
+    }
+
+    #[test]
+    fn a_song_without_sections_reads_back_without_sections() {
+        assert_keeps(&small_song(), sections_of);
+    }
+
     const HAND_WRITTEN: &str = r#"const BPM = 120
 synth bass_synth = saw(@pitch)
 synth pad_synth = sine(@pitch)

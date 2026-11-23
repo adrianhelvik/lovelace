@@ -1129,7 +1129,7 @@ impl<'a> Importer<'a> {
             patterns: self.materialised_patterns,
             tempo_changes,
             effect_chains: Vec::new(),
-            sections,
+            sections: named_stretches(program).unwrap_or_else(|| without_lone_main(sections)),
             buses,
             master_mix,
             ducks,
@@ -2897,6 +2897,38 @@ fn voice_of(ident: &str, label: Option<&str>) -> Option<(String, usize)> {
 /// produced one aligned clip per lane). Any mismatch leaves the tracks
 /// untouched — so hand-authored tracks that merely happen to collide on the
 /// lane-name shape are not silently fused.
+/// The `section "…" at bar(a) to bar(b)` declarations, or `None` when the
+/// text has none.
+fn named_stretches(program: &Program) -> Option<Vec<crate::session::Section>> {
+    let sections: Vec<_> = program
+        .items
+        .iter()
+        .filter_map(|item| match &item.node {
+            Item::SectionRange(decl) => {
+                let start = lovelace::parser::bar_number(&decl.start.node)?;
+                let end = lovelace::parser::bar_number(&decl.end.node)?;
+                Some(crate::session::Section {
+                    name: decl.name.node.clone(),
+                    start_bar: start,
+                    length_bars: end - start,
+                    track_overrides: HashMap::new(),
+                })
+            }
+            _ => None,
+        })
+        .collect();
+    (!sections.is_empty()).then_some(sections)
+}
+
+/// The sections a song read as its parts, without the one `main` section a
+/// song with no sections of its own is written with.
+fn without_lone_main(sections: Vec<crate::session::Section>) -> Vec<crate::session::Section> {
+    match sections.as_slice() {
+        [only] if only.name == "main" && only.track_overrides.is_empty() => Vec::new(),
+        _ => sections,
+    }
+}
+
 /// The `marker "…" at bar(n)` declarations, in the order the text gives them.
 fn read_markers(program: &Program) -> Vec<crate::session::Marker> {
     let markers = program.items.iter().filter_map(|item| match &item.node {
