@@ -121,7 +121,7 @@ export default function EffectRow(props: {
     return event.clientY < rect.top + rect.height / 2 ? "before" : "after";
   };
   return (
-    <li class="relative list-none" data-effect-row={props.label} data-effect-key={props.rowKey}
+    <li class="effect-row-box relative list-none" data-effect-row={props.label} data-effect-key={props.rowKey}
       onDragOver={(event) => props.onDragOver(event, markOf(event))}
       onDrop={(event) => props.onDrop(event, markOf(event))}>
       <Show when={props.dropMark}>
@@ -132,7 +132,7 @@ export default function EffectRow(props: {
       <div class="rounded-md border bg-(--color-bg)/60 transition-colors"
         classList={{ "border-(--color-border-strong)": props.open, "border-(--color-border)": !props.open, "opacity-40": props.lifted }}
         style={{ "border-left-color": props.color }}>
-        <div class="group flex h-9 cursor-pointer select-none items-center gap-1.5 pl-1.5 pr-1"
+        <div class="effect-line group flex h-9 cursor-pointer select-none items-center gap-1.5 pl-1.5 pr-1"
           onPointerDown={(event) => props.onGrab(event)}
           onClick={() => props.onToggleOpen()}>
           <Show when={props.onSwitch} fallback={
@@ -144,11 +144,11 @@ export default function EffectRow(props: {
               {props.on ? "ON" : "OFF"}
             </button>
           </Show>
-          <button class="flex min-w-0 flex-1 items-baseline gap-2 text-left outline-none focus-visible:underline" aria-expanded={props.open}
+          <button class="effect-line-text flex min-w-0 flex-1 items-baseline gap-2 text-left outline-none focus-visible:underline" aria-expanded={props.open}
             aria-label={`${props.label}${props.summary ? `, ${props.summary}` : ""}`}
             onClick={(event) => { event.stopPropagation(); props.onToggleOpen(); }}>
             <span class="truncate text-xs font-medium" classList={{ "line-through text-(--color-text-muted)": !props.on }}>{props.label}</span>
-            <span class="min-w-0 flex-1 truncate text-right font-mono text-[10px] tabular text-(--color-text-muted)">{props.summary}</span>
+            <span class="effect-line-summary min-w-0 flex-1 truncate text-right font-mono text-[10px] tabular text-(--color-text-muted)">{props.summary}</span>
           </button>
           <button class="icon-button h-6 w-6 shrink-0" data-no-drag aria-label={`More for ${props.label}`} aria-haspopup="menu"
             onClick={(event) => { event.stopPropagation(); props.onMenu(event); }}>

@@ -921,7 +921,7 @@ function OutputSlider(p: {
     }));
   };
   return (
-    <div class="flex h-7 items-center gap-2" onContextMenu={openMenu}>
+    <div class="output-row-box"><div class="output-row flex h-7 items-center gap-2" onContextMenu={openMenu}>
       <span class="w-16 shrink-0 text-[10px] text-(--color-text-muted)">{p.label}</span>
       <input type="range" class="h-1 min-w-0 flex-1 accent-(--color-accent)" classList={{ "opacity-40": automated() }}
         aria-label={p.label} aria-valuetext={automated() ? "set by a curve" : p.text}
@@ -940,6 +940,6 @@ function OutputSlider(p: {
       <Show when={p.control?.onAutomate}>
         <CurveButton subject={`${p.control!.owner} ${p.control!.kind}`} automated={automated()} onClick={() => p.control!.onAutomate!()} />
       </Show>
-    </div>
+    </div></div>
   );
 }

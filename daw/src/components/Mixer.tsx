@@ -770,7 +770,9 @@ export default function Mixer(props: Props): JSX.Element {
           </Show>
 
           {/* master strip */}
-          <div data-master-strip class="w-[96px] shrink-0 flex flex-col items-stretch gap-2 px-2 py-2 bg-(--color-panel) rounded ml-2 border border-(--color-border)">
+          {/* It sticks to the right edge, so it stays in view however many
+              strips the mixer scrolls past. */}
+          <div data-master-strip class="sticky right-0 z-10 w-[96px] shrink-0 flex flex-col items-stretch gap-2 px-2 py-2 bg-(--color-panel) rounded ml-2 border border-(--color-border) shadow-[-8px_0_12px_-6px_rgba(0,0,0,0.6)]">
             <div class="flex items-center justify-between gap-1">
               <span class="text-[10px] font-semibold uppercase tracking-wider text-(--color-text)">
                 Master

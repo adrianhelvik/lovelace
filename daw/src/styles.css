@@ -125,6 +125,10 @@
   ::-webkit-scrollbar-track {
     background: transparent;
   }
+  /* The square where a vertical and a horizontal scrollbar meet. */
+  ::-webkit-scrollbar-corner {
+    background: transparent;
+  }
   ::-webkit-scrollbar-thumb {
     background: rgba(255, 255, 255, 0.08);
     border-radius: 4px;
@@ -271,4 +275,26 @@
 [data-track-header]:has(> [data-track-select]:focus-visible) {
   outline: 2px solid var(--color-accent-bright);
   outline-offset: -2px;
+}
+
+/* A value row too narrow for a useful slider puts the slider on a line of
+   its own, under the name and the number. The row's inline style sets the
+   wide layout, so the narrow one overrides it. */
+.value-row-box { container-type: inline-size; }
+@container (max-width: 15rem) {
+  .value-row { grid-template-columns: minmax(0, 1fr) minmax(60px, 88px) !important; row-gap: 4px; }
+  .value-row > input[type="range"] { grid-column: 1 / -1; grid-row: 2; }
+}
+.output-row-box { container-type: inline-size; }
+@container (max-width: 19rem) {
+  .output-row { flex-wrap: wrap; height: auto; row-gap: 4px; padding-block: 2px; }
+  .output-row > input[type="range"] { order: 10; flex-basis: 100%; }
+  .output-row > input[type="text"] { margin-left: auto; }
+}
+/* A narrow effect row shows its values under its name instead of cutting them. */
+.effect-row-box { container-type: inline-size; }
+@container (max-width: 18rem) {
+  .effect-line { height: auto; min-height: 2.25rem; padding-block: 4px; }
+  .effect-line-text { flex-direction: column; align-items: flex-start; gap: 0; }
+  .effect-line-summary { text-align: left; white-space: normal; overflow-wrap: anywhere; }
 }

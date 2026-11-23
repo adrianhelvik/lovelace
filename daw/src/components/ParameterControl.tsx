@@ -51,7 +51,7 @@ export default function ParameterControl(props: { label: string; value: number; 
       <For each={props.choices}>{(c) => <option value={String(c.value)} selected={c.value === props.value}>{c.label}</option>}</For>
     </select>
   </div>;
-  return <Show when={(props.choices?.length ?? 0) > 0} fallback={<div class="grid items-center font-mono text-[10px] text-(--color-text-muted)" style={ROW_STYLE}>
+  return <Show when={(props.choices?.length ?? 0) > 0} fallback={<div class="value-row-box"><div class="value-row grid items-center font-mono text-[10px] text-(--color-text-muted)" style={ROW_STYLE}>
     <span class="truncate" title={props.label}>{props.label}</span>
     <input aria-label={`${props.label} slider`} class="h-1 w-full accent-(--color-accent)" type="range"
       min={isLog() ? 0 : props.min} max={isLog() ? 1 : props.max} step={isLog() ? LOG_POSITION_STEP : props.step}
@@ -60,5 +60,5 @@ export default function ParameterControl(props: { label: string; value: number; 
       onInput={(e) => { const raw = Number(e.currentTarget.value); if (isLog()) fromLogSlider(raw); else live(raw); }}
       onDblClick={() => props.onReset?.()} title="Drag or use arrow keys · double-click to reset" />
     <label class="flex items-center gap-1 rounded border border-(--color-border) bg-(--color-bg) px-1.5 focus-within:border-(--color-accent)"><DecimalInput aria-label={`${props.label} value`} class="min-w-0 flex-1 bg-transparent py-1 text-right text-(--color-text) outline-none" min={props.min} max={props.max} step={props.step} value={draft()} onFocus={(event) => { setEditing(true); setDraft(String(props.value)); event.currentTarget.select(); }} onInput={(e) => setDraft(e.currentTarget.value)} onBlur={() => { if (editing()) commitDraft(); }} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); commitDraft(); event.currentTarget.blur(); } else if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); setDraft(String(props.value)); setEditing(false); event.currentTarget.blur(); } }} />{props.unit && <span>{props.unit}</span>}</label>
-  </div>}>{choiceList()}</Show>;
+  </div></div>}>{choiceList()}</Show>;
 }
