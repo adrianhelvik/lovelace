@@ -80,7 +80,11 @@ export function describeEdit(before: ProjectDocument, after: ProjectDocument): s
   const phrasesAdded = after.patterns.filter((phrase) => !before.patterns.some(({ id }) => id === phrase.id));
   const phrasesRemoved = before.patterns.filter((phrase) => !after.patterns.some(({ id }) => id === phrase.id));
   const phraseName = (phrase: { id: number; name?: string }) => phrase.name ?? `Phrase ${phrase.id}`;
-  if (phrasesAdded.length === 1 && !phrasesRemoved.length) return `New phrase ${phraseName(phrasesAdded[0])}`;
+  if (phrasesAdded.length === 1 && !phrasesRemoved.length) {
+    const added = phraseName(phrasesAdded[0]);
+    const source = before.patterns.find((phrase) => `${phraseName(phrase)} variation` === added);
+    return source ? `Make variation of ${phraseName(source)}` : `New phrase ${added}`;
+  }
   if (phrasesRemoved.length === 1 && !phrasesAdded.length) return `Delete phrase ${phraseName(phrasesRemoved[0])}`;
   const phrases = after.patterns.flatMap((phrase) => {
     const old = before.patterns.find(({ id }) => id === phrase.id);

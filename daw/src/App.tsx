@@ -170,7 +170,7 @@ import { clipEditorTarget, clipIdForEditor, phraseEditorClip, phraseEditorTarget
   phraseIdForEditor, type EditorTarget } from "./editorTarget";
 import { normalizePhraseWorkspace, getPhraseInstrument, createOrReuseInstrument, addSoundToWorkspace,
   createPhrase, updatePhraseContent, assignPhraseInstrument, createPrivateInstrumentVariation,
-  createPhraseVariation, placePhrase, updateInstrumentDefinition, refusesNoteEdit } from "./phraseWorkspace";
+  createPhraseVariation, makeClipVariation, placePhrase, updateInstrumentDefinition, refusesNoteEdit } from "./phraseWorkspace";
 import SessionDetails from "./components/SessionDetails";
 import PianoRoll from "./components/PianoRoll";
 import VocalEditor from "./components/VocalEditor";
@@ -6849,17 +6849,7 @@ export default function App() {
    *  notes. Fans out to the whole clip selection. */
   function handleMakeClipUnique(clipId: number) {
     const ids = new Set([clipId]);
-    mutateWorkspace((current) => {
-      let next = current;
-      for (const id of ids) {
-        const clip = next.tracks.flatMap((track) => track.clips).find((item) => item.id === id);
-        if (clip?.pattern_id == null) continue;
-        const result = createPhraseVariation(next, clip.pattern_id);
-        next = { ...result.session, tracks: result.session.tracks.map((track) => ({ ...track,
-          clips: track.clips.map((item) => item.id === id ? { ...item, pattern_id: result.phraseId } : item) })) };
-      }
-      return next;
-    });
+    mutateWorkspace((current) => [...ids].reduce(makeClipVariation, current));
   }
 
   /** Every occurrence of one shared phrase, including free canvas regions. */

@@ -1,4 +1,4 @@
-import { For, Show, createSignal, type JSX } from "solid-js";
+import { For, Show, createMemo, createSignal, type JSX } from "solid-js";
 import type { AutoPoint, Track, AudioPeaks } from "../types";
 import { snapToGrid } from "../snap";
 import Clip from "./Clip";
@@ -126,6 +126,12 @@ export default function TrackLane(props: Props): JSX.Element {
     props.onLaneContextMenu(props.track.id, bars, e);
   }
 
+  /** One pitch scale for every clip of the track. */
+  const pitchRange = createMemo(() => {
+    const pitches = props.track.clips.flatMap((clip) => clip.notes.map((note) => note.pitch));
+    return pitches.length === 0 ? undefined : { min: Math.min(...pitches), max: Math.max(...pitches) };
+  });
+
   return (
     <div
       class="relative border-b border-(--color-border)/50 bg-(--color-bg) shrink-0 transition-opacity"
@@ -196,6 +202,7 @@ export default function TrackLane(props: Props): JSX.Element {
             <div data-clip>
               <Clip
                 clip={clip}
+                pitchRange={pitchRange()}
                 beatsPerBar={props.beatsPerBar}
                 pixelsPerBeat={props.pixelsPerBeat}
                 trackHeight={props.height}

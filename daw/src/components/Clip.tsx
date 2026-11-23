@@ -18,6 +18,10 @@ const TOOLBAR_MIN_WIDTH_PX = 112;
 
 interface Props {
   clip: ClipModel;
+  /** The lowest and highest pitch to draw, shared by the clips of a track so
+   *  a transposed copy sits higher or lower than its source. Without it the
+   *  clip draws its own notes' range. */
+  pitchRange?: { min: number; max: number };
   beatsPerBar: number;
   pixelsPerBeat: number;
   trackHeight: number;
@@ -174,10 +178,11 @@ export default function Clip(props: Props): JSX.Element {
   let pointerStartX = 0;
 
   const noteRange = createMemo(() => {
-    if (props.clip.notes.length === 0) return { min: 60, max: 72 };
     const pitches = props.clip.notes.map((n) => n.pitch);
-    const min = Math.min(...pitches);
-    const max = Math.max(...pitches);
+    const shared = props.pitchRange;
+    if (pitches.length === 0 && !shared) return { min: 60, max: 72 };
+    const min = shared ? shared.min : Math.min(...pitches);
+    const max = shared ? shared.max : Math.max(...pitches);
     const padding = Math.max(2, Math.ceil((max - min) * 0.1));
     return { min: min - padding, max: max + padding };
   });

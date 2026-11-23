@@ -215,3 +215,18 @@ describe("TrackLane curve", () => {
     expect(lane.style.overflow).toBe("hidden");
   });
 });
+
+describe("TrackLane clip pictures", () => {
+  it("draws the clips of one track on one pitch scale, so a transposed copy sits higher", () => {
+    const notes = [{ pitch: 60, start_beats: 0, length_beats: 1, velocity: 100 }, { pitch: 64, start_beats: 1, length_beats: 1, velocity: 100 }];
+    const up = notes.map((note) => ({ ...note, pitch: note.pitch + 12 }));
+    renderLane({ clips: [
+      { id: 1, start_bars: 0, length_bars: 1, notes },
+      { id: 2, start_bars: 1, length_bars: 1, notes: up },
+    ] } as Partial<Track>);
+    const yOf = (clipId: number) => [...document.querySelectorAll(`[data-clip-id="${clipId}"] svg rect`)].map((r) => Number(r.getAttribute("y")) / Number((r.closest("svg")!.getAttribute("viewBox") ?? "0 0 0 1").split(" ")[3]));
+    const low = yOf(1), high = yOf(2);
+    expect(low.length).toBeGreaterThan(0);
+    expect(high[0]!).toBeLessThan(low[0]!);
+  });
+});

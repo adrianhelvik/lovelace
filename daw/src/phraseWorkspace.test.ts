@@ -7,6 +7,7 @@ import {
   createPhraseVariation,
   createPrivateInstrumentVariation,
   duplicatePlacement,
+  makeClipVariation,
   normalizePhraseWorkspace,
   placePhrase,
   placementsForPhrase,
@@ -399,4 +400,18 @@ describe("phrases that hold audio", () => {
     expect(refusesNoteEdit({ notes: [], audio }, { audio }, { audio })).toBe(false);
     expect(refusesNoteEdit({ notes: [note(60)], audio: undefined }, { audio: undefined }, { audio: undefined })).toBe(false);
   });
+});
+
+it("gives a clip made into a variation the variation's name, and keeps a name the person gave it", () => {
+  const session = normalizePhraseWorkspace(legacy());
+  const phrase = session.patterns![0]!;
+  const clip = session.tracks[0]!.clips[0]!;
+  session.tracks[0]!.clips = [{ ...clip, name: phrase.name }, { ...clip, id: 99, name: "Chorus entrance" }];
+  const inherited = makeClipVariation(session, clip.id);
+  const made = inherited.patterns!.find((p) => p.id === inherited.tracks[0]!.clips[0]!.pattern_id)!;
+  expect(made.id).not.toBe(phrase.id);
+  expect(made.name).toBe(`${phrase.name} variation`);
+  expect(inherited.tracks[0]!.clips[0]).toMatchObject({ pattern_id: made.id, name: made.name });
+  const custom = makeClipVariation(session, 99);
+  expect(custom.tracks[0]!.clips[1]!.name).toBe("Chorus entrance");
 });

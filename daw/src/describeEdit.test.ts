@@ -36,6 +36,12 @@ describe("describeEdit", () => {
     expect(describeEdit(before, after)).toBe("Phrase 1 notes");
   });
 
+  it("names a variation by the phrase it came from", () => {
+    const before = project();
+    const after = { ...before, patterns: [...before.patterns, { ...before.patterns[0], id: 2, name: "Phrase 1 variation" }] };
+    expect(describeEdit(before, after)).toBe("Make variation of Phrase 1");
+  });
+
   it("names added tracks, phrases, songs and tempo", () => {
     const before = project();
     const song = before.songs[0];
