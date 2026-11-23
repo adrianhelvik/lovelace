@@ -737,7 +737,7 @@ pub fn premaster_pass(render: &MixRender, base: &std::path::Path, heard: &[u32])
 /// chain, each bus's chain and each track's chain. The frontend sends this
 /// with the mixer settings, so a moved control reaches the playing mix
 /// without a new render.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct EffectRacks {
     #[serde(default)]
     pub master: Vec<crate::session::EffectSpec>,
@@ -749,14 +749,14 @@ pub struct EffectRacks {
     pub tracks: Vec<TrackRack>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BusRack {
     pub name: String,
     #[serde(default)]
     pub effects: Vec<crate::session::EffectSpec>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TrackRack {
     pub id: u32,
     #[serde(default)]

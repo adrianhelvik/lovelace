@@ -1014,18 +1014,21 @@ impl SongCache {
     }
 
     /// The song last prepared with the effect chains of `view`. `None`
-    /// when there is no such song, `view` carries no effects or the same
-    /// effects, or an effect edit is in text this session keeps as it was
-    /// imported.
+    /// when there is no such song, `view` carries no effects or the effects
+    /// the mixer plays, or an effect edit is in text this session keeps as
+    /// it was imported.
     fn with_effects_of(&self, view: &crate::mixdown::MixView) -> Option<crate::session::Session> {
         let racks = view.effects.as_ref()?;
         let (song, _) = self.song.as_ref()?;
-        let same_bus = |rack: &crate::mixdown::BusRack| song.buses.iter().find(|b| b.name == rack.name).is_none_or(|b| b.effects == rack.effects);
-        let same_track = |rack: &crate::mixdown::TrackRack| {
-            song.tracks.iter().find(|t| t.id == rack.id).is_none_or(|t| song.track_effects(t) == rack.effects.as_slice() && t.fx_bypass == rack.bypass)
+        let same_bus = |rack: &crate::mixdown::BusRack| self.racks.buses.iter().find(|b| b.name == rack.name).is_none_or(|b| b == rack);
+        // A group track has no rack in the mixer. Its effects are in the stems
+        // of its tracks, so it compares with the song.
+        let same_track = |rack: &crate::mixdown::TrackRack| match self.racks.tracks.iter().find(|t| t.id == rack.id) {
+            Some(playing) => playing == rack,
+            None => song.tracks.iter().find(|t| t.id == rack.id).is_none_or(|t| song.track_effects(t) == rack.effects.as_slice() && t.fx_bypass == rack.bypass),
         };
-        let same = song.master_effects == racks.master
-            && song.master_fx_bypass == racks.master_bypass
+        let same = self.racks.master == racks.master
+            && self.racks.master_bypass == racks.master_bypass
             && racks.buses.iter().all(same_bus)
             && racks.tracks.iter().all(same_track);
         if same {

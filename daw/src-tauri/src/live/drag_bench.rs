@@ -978,6 +978,24 @@ mod bar {
         assert_eq!(off, 0, "half a second after the edits, playback is {:.2} times as loud as the bounce", level(&played.out) / level(&after));
     }
 
+    /// A person moves a low-pass from 1000 Hz to 3000 Hz and back to
+    /// 1000 Hz, the value of the song last handed over. The way back is
+    /// heard at once, and the song ends on 1000 Hz.
+    #[test]
+    fn a_knob_moved_back_to_its_value_in_the_song_is_heard_at_once() {
+        let song = steady_saw(Place::Track);
+        let control = Control::saw_cutoff(Place::Track);
+        let mut up = song.clone();
+        control.set(&mut up, 3000.0);
+        let total = 3.0;
+        let frames = (total * RATE) as usize;
+        let (before, after) = (bounce(&up, frames), bounce(&song, frames));
+        let played = play_edits(&song, vec![(1.0, up), (1.5, song.clone())], total, Delivery::WithTheMix, Clock::Frames);
+        let (heard, settled) = heard_and_settled(&played.out, &before, &after, played.edits[1] as usize);
+        assert!(heard.is_some_and(|ms| ms <= HEARD_MS), "the way back is heard after {heard:?} ms");
+        assert!(settled.is_some(), "the song ends on the value it was moved back to");
+    }
+
     #[test]
     fn a_replay_from_the_start_equals_the_bounce() {
         let song = steady_saw(Place::Track);
