@@ -33,11 +33,14 @@ async function startInArrangement() {
 const trackNames = () => screen.queryAllByRole("button", { name: /^Select track / }).map((b) => b.getAttribute("aria-label")!.replace("Select track ", ""));
 
 async function pickFirstSound() {
-  const picker = await screen.findByRole("dialog", { name: /sound/i });
+  const picker = await screen.findByRole("dialog", { name: /New track|Add a sound/ });
   expect(trackNames()).toEqual(["Keys"]);
-  const choice = picker.querySelector<HTMLButtonElement>("[data-preset-choice]")!;
-  const text = choice.textContent ?? "";
+  const choice = picker.querySelector<HTMLElement>("[data-preset-choice]")!;
+  const text = choice.getAttribute("aria-label") ?? "";
+  // A click only plays the sound.
   await fireEvent.click(choice);
+  expect(trackNames()).toEqual(["Keys"]);
+  await fireEvent.dblClick(choice);
   return text;
 }
 

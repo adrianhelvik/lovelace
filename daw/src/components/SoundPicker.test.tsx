@@ -1,0 +1,138 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, within } from "@solidjs/testing-library";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import SoundPicker, { type SoundPickerProps } from "./SoundPicker";
+
+Element.prototype.scrollIntoView = vi.fn();
+// The picker keeps its recently used sounds in the browser's storage.
+const stored = new Map<string, string>();
+Object.defineProperty(window, "localStorage", { configurable: true, value: {
+  getItem: (key: string) => stored.get(key) ?? null,
+  setItem: (key: string, value: string) => void stored.set(key, value),
+  removeItem: (key: string) => void stored.delete(key),
+  clear: () => stored.clear(),
+} });
+beforeEach(() => stored.clear());
+afterEach(cleanup);
+
+function setup(extra: Partial<SoundPickerProps> = {}) {
+  const calls = { choose: vi.fn(), close: vi.fn(), audition: vi.fn(), keys: vi.fn(), stop: vi.fn() };
+  render(() => (
+    <SoundPicker title="New track" chooseLabel="Add track" onChoose={calls.choose} onClose={calls.close}
+      onAudition={calls.audition} onStopAudition={calls.stop} onPlayKeys={calls.keys} {...extra} />
+  ));
+  const option = (name: string) => within(screen.getByRole("listbox", { name: "Sounds" })).getByRole("option", { name });
+  const selectedName = () => screen.getByRole("listbox", { name: "Sounds" }).querySelector("[aria-selected=true]")?.getAttribute("aria-label");
+  return { calls, option, selectedName };
+}
+
+it("plays a sound on a click and adds it only on a double-click", async () => {
+  const { calls, option, selectedName } = setup();
+  await fireEvent.click(option("Reese Bass"));
+  expect(selectedName()).toBe("Reese Bass");
+  expect(calls.audition).toHaveBeenLastCalledWith(expect.objectContaining({ name: "Reese Bass", category: "Bass" }));
+  expect(calls.choose).not.toHaveBeenCalled();
+
+  await fireEvent.dblClick(option("Reese Bass"));
+  expect(calls.choose).toHaveBeenCalledWith(expect.objectContaining({ name: "Reese Bass" }));
+});
+
+it("walks the sounds with the arrow keys from the search field, playing each, and adds with Enter", async () => {
+  const { calls, selectedName } = setup();
+  const search = screen.getByRole("searchbox", { name: "Search sounds" });
+  const first = selectedName();
+  await fireEvent.keyDown(search, { key: "ArrowDown" });
+  const second = selectedName();
+  expect(second).not.toBe(first);
+  expect(calls.audition).toHaveBeenLastCalledWith(expect.objectContaining({ name: second }));
+  await fireEvent.keyDown(search, { key: "Enter" });
+  expect(calls.choose).toHaveBeenCalledWith(expect.objectContaining({ name: second }));
+});
+
+it("narrows to one kind of sound on one instrument", async () => {
+  setup();
+  const rail = screen.getByRole("navigation", { name: "Filter sounds" });
+  await fireEvent.click(within(rail).getByRole("button", { name: /^Bass/ }));
+  await fireEvent.click(within(rail).getByRole("button", { name: /^FM/ }));
+  const names = within(screen.getByRole("listbox", { name: "Sounds" })).getAllByRole("option").map((o) => o.getAttribute("aria-label"));
+  expect(names).toEqual(["FM Bass", "FM Growl"]);
+});
+
+it("finds the sounds that share a character word from the selected sound", async () => {
+  const { option } = setup();
+  await fireEvent.click(option("Reese Bass"));
+  await fireEvent.click(within(screen.getByRole("complementary", { name: "Selected sound" })).getByRole("button", { name: "dark" }));
+  expect((screen.getByRole("searchbox", { name: "Search sounds" }) as HTMLInputElement).value).toBe("dark");
+  expect(option("Reese Bass")).toBeTruthy();
+});
+
+it("says what a sound plays, and holds the keyboard's keys in that sound's register", async () => {
+  const { calls, option } = setup();
+  await fireEvent.click(option("Sub Sine"));
+  const panel = screen.getByRole("complementary", { name: "Selected sound" });
+  expect(within(panel).getByRole("button", { name: "Hear Sub Sine" }).textContent).toContain("a bassline");
+  // A bass's keyboard starts at C1.
+  await fireEvent.pointerDown(within(panel).getByRole("button", { name: "Key 1" }));
+  expect(calls.keys).toHaveBeenLastCalledWith(expect.objectContaining({ name: "Sub Sine" }), new Map([[24, 0.8]]));
+  await fireEvent.pointerUp(window);
+  expect(calls.keys).toHaveBeenLastCalledWith(expect.objectContaining({ name: "Sub Sine" }), new Map());
+});
+
+it("plays the selected sound from the letter keys while the list has the focus", async () => {
+  const { calls, option } = setup();
+  await fireEvent.click(option("Glass Pad"));
+  const list = screen.getByRole("listbox", { name: "Sounds" });
+  await fireEvent.keyDown(list, { key: "a" });
+  // A pad's keyboard starts at C3.
+  expect(calls.keys).toHaveBeenLastCalledWith(expect.objectContaining({ name: "Glass Pad" }), new Map([[48, 0.8]]));
+  await fireEvent.keyUp(list, { key: "a" });
+  expect(calls.keys).toHaveBeenLastCalledWith(expect.objectContaining({ name: "Glass Pad" }), new Map());
+});
+
+it("lists a picked sound under Recently used the next time", async () => {
+  const first = setup();
+  await fireEvent.dblClick(first.option("Acid Bass"));
+  cleanup();
+  setup();
+  await fireEvent.click(within(screen.getByRole("navigation", { name: "Filter sounds" })).getByRole("button", { name: /^Recently used/ }));
+  const names = within(screen.getByRole("listbox", { name: "Sounds" })).getAllByRole("option").map((o) => o.getAttribute("aria-label"));
+  expect(names).toEqual(["Acid Bass"]);
+});
+
+it("lists the sound being replaced first, and shapes it in place", async () => {
+  const shape = vi.fn();
+  const { selectedName } = setup({ current: { expression: "saw(@pitch) -> lpf(800, 0.5) -> adsr(0.01, 0.2, 0.6, 0.3)", name: "Lead 1" }, onShapeCurrent: shape });
+  expect(selectedName()).toBe("Lead 1");
+  await fireEvent.click(screen.getByRole("button", { name: "Shape it" }));
+  const sine = screen.getAllByRole("button").find((b) => /sine/i.test(b.getAttribute("aria-label") ?? b.textContent ?? ""));
+  expect(sine).toBeTruthy();
+  await fireEvent.click(sine!);
+  expect(shape).toHaveBeenCalledWith(expect.stringContaining("sine(@pitch)"));
+});
+
+it("hands a dragged sound to the place it is dropped and closes when it is taken", () => {
+  const drop = vi.fn(() => {
+    expect(screen.getByRole("dialog").classList.contains("pointer-events-none")).toBe(true);
+    return true;
+  });
+  const { calls, option } = setup({ onDropAt: drop });
+  const row = option("Saw Bass");
+  const pointer = (type: string, x: number, y: number) => {
+    const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y });
+    Object.defineProperties(event, { pointerId: { value: 1 }, isPrimary: { value: true } });
+    return event;
+  };
+  row.dispatchEvent(pointer("pointerdown", 10, 10));
+  window.dispatchEvent(pointer("pointermove", 40, 50));
+  window.dispatchEvent(pointer("pointerup", 40, 50));
+  expect(drop).toHaveBeenCalledWith(expect.objectContaining({ name: "Saw Bass" }), 40, 50);
+  expect(calls.close).toHaveBeenCalledOnce();
+  expect(calls.choose).not.toHaveBeenCalled();
+});
+
+it("offers the audio tracks next to the sounds when adding a track", async () => {
+  const audio = vi.fn();
+  setup({ onAddAudioTrack: audio });
+  await fireEvent.click(within(screen.getByRole("navigation", { name: "Filter sounds" })).getByRole("button", { name: /Audio track/ }));
+  expect(audio).toHaveBeenCalledOnce();
+});

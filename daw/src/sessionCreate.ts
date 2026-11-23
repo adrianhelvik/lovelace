@@ -82,14 +82,15 @@ export function appendSoundTrack(session: Session, instrument: string, name?: st
   return { session: { ...session, tracks: [...session.tracks, track] }, trackId };
 }
 
-/** A focused first beat workspace: the GM kit of pads, one pad per row of the
- * drum view. */
+/** A focused first beat workspace: a kit of pads, one pad per row of the
+ * drum view. The GM kit unless another kit is given. */
 export function appendDrumTrack(
   session: Session,
   startBars = 0,
+  kit: { expression: string; name?: string } = { expression: printKit(GM_KIT) },
 ): AddedInstrumentTrack {
-  return appendInstrumentTrack(session, printKit(GM_KIT), {
-    name: newTrackName(session.tracks, "Drums"),
+  return appendInstrumentTrack(session, kit.expression, {
+    name: newTrackName(session.tracks, kit.name ?? "Drums"),
     startBars,
     drumView: true,
     icon: "🥁",

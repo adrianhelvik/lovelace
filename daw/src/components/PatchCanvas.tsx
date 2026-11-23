@@ -71,7 +71,7 @@ import DuckPopover from "./DuckPopover";
 import { anchorOf, createPopoverPlacement, type AnchorRect } from "../popoverPlacement";
 import EffectPicker from "./EffectPicker";
 import InlineEdit from "./InlineEdit";
-import InstrumentLibrary from "./InstrumentLibrary";
+import SoundPicker from "./SoundPicker";
 import { MeterBarV } from "./Meter";
 import UiIcon from "./UiIcon";
 
@@ -1094,13 +1094,11 @@ export default function PatchCanvas(props: PatchCanvasProps): JSX.Element {
               {(p) => (
                 <Show when={trackById(p().trackId)}>
                   {(t) => (
-                    <InstrumentLibrary
-                      currentExpression={editableTrackSound(props.session, t().id)?.expression ?? t().instrument}
-                      trackName={t().name}
-                      trackColor={props.trackColor(trackIndex(t().id))}
-                      onAudition={props.onAuditionSound ? (expression) => props.onAuditionSound!(t().id, expression) : undefined}
-                      onSelect={(expression, name) => { const id = t().id; setPopover(null); props.onEdit((s) => replaceTrackSound(s, id, { expression, name })); }}
-                      onTweakInstrument={(expression) => { const id = t().id; props.onEdit((s) => withTrackSoundExpression(s, id, expression), { live: true }); }}
+                    <SoundPicker title={`The sound of ${t().name}`} chooseLabel="Use sound"
+                      current={{ expression: editableTrackSound(props.session, t().id)?.expression ?? t().instrument, name: editableTrackSound(props.session, t().id)?.name ?? t().name }}
+                      onAudition={props.onAuditionSound ? (sound) => props.onAuditionSound!(t().id, sound.expression) : undefined}
+                      onChoose={(sound) => { const id = t().id; setPopover(null); props.onEdit((s) => replaceTrackSound(s, id, { expression: sound.expression, name: sound.name })); }}
+                      onShapeCurrent={(expression) => { const id = t().id; props.onEdit((s) => withTrackSoundExpression(s, id, expression), { live: true }); }}
                       onClose={() => setPopover(null)} />
                   )}
                 </Show>

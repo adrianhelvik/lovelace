@@ -422,8 +422,8 @@ describe("PatchCanvas plugging sounds", () => {
     await fireEvent.click(screen.getByRole("button", { name: "Lead sound options" }));
     contextMenu()!.items.flatMap((item) => (item.type === "item" ? [item] : [])).find((item) => item.label === "Change…")!.onSelect();
     const preset = INSTRUMENT_PRESETS.find((p) => p.name === "Sub Sine")!;
-    const card = [...screen.getByRole("dialog", { name: "Sounds" }).querySelectorAll("li button")].find((b) => b.textContent?.includes("Sub Sine"))!;
-    await fireEvent.click(card);
+    const picker = screen.getByRole("dialog", { name: "The sound of Lead" });
+    await fireEvent.dblClick(within(picker).getByRole("option", { name: "Sub Sine" }));
     const s = t.history.session()!;
     expect(s.tracks[2]!.instrument).toBe(preset.expression);
     expect(s.instruments!.find((i) => i.expression === preset.expression)?.name).toBe("Sub Sine");

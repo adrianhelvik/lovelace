@@ -40,7 +40,7 @@ import { importSongSession } from "./songImport";
 import { importParsedSession, importAudio } from "./fileImport";
 import { demoFileBrowser, draggedAudioFile, dragHasAudioFile, tauriFileBrowser } from "./fileBrowser";
 import { prepareFileAudition } from "./fileAudition";
-import { kitWithFileOnPad } from "./kit";
+import { isKit, kitWithFileOnPad } from "./kit";
 import { audioPathsOf, filesFoundBeside, replaceAudioPath } from "./missingFiles";
 import MissingFiles from "./components/MissingFiles";
 import { createSplitResizeController } from "./splitResizeGesture";
@@ -186,7 +186,7 @@ import SessionDetails from "./components/SessionDetails";
 import PianoRoll from "./components/PianoRoll";
 import VocalEditor from "./components/VocalEditor";
 import WarpEditor from "./components/WarpEditor";
-import InstrumentLibrary from "./components/InstrumentLibrary";
+import SoundPicker, { type SoundPickerProps } from "./components/SoundPicker";
 import MotionPanel from "./components/MotionPanel";
 import CommandPalette, { type Command } from "./components/CommandPalette";
 import { transformTrackNotes } from "./noteMotion";
@@ -827,6 +827,19 @@ export default function App() {
     browserPhrase?.stop();
     browserPreview?.stopAll();
   }
+  /** How the sound picker plays sounds: the phrase that suits each kind of
+   *  sound, and the picker's keyboard, through the browser's own voice. */
+  const pickerPlayback: Pick<SoundPickerProps, "onAudition" | "onStopAudition" | "onPlayKeys"> = isTauri() ? {
+    onAudition: (sound) => { void playBrowserAudition(prepareStandalonePresetAudition(sound.expression, sound.name, sound.category), 1); },
+    onStopAudition: () => playback.stopAuditions(),
+    onPlayKeys: (sound, pitches) => {
+      if (!browserPreview) return;
+      browserPhrase?.stop();
+      const session = prepareStandalonePresetAudition(sound.expression, sound.name, sound.category).session;
+      void browserPreview.setTrack(session, 1, "notes").then((ready) => { if (ready) browserPreview.setSounding(pitches); });
+    },
+  } : {};
+
   async function playBrowserAudition(
     audition: EffectAudition,
     trackId: number,
@@ -5068,6 +5081,8 @@ export default function App() {
     setAddingTrackSound(true);
   }
   function addTrackWithSound(expression: string, name?: string) {
+    // A kit gets the drum view and a first bar to click a beat into.
+    if (isKit(expression)) { handleAddDrumTrack({ expression, name }); return; }
     const current = session();
     if (!current) return;
     const added = appendSoundTrack(current, expression, name);
@@ -5076,11 +5091,11 @@ export default function App() {
     handleSelectTrack(added.trackId, false, false);
   }
 
-  function handleAddDrumTrack() {
+  function handleAddDrumTrack(kit?: { expression: string; name?: string }) {
     const current = session();
     if (!current) return;
     const wasBlank = current.tracks.length === 0;
-    const added = appendDrumTrack(current, creationStartBar(current));
+    const added = appendDrumTrack(current, creationStartBar(current), kit);
     history.beginTransaction();
     setSession(added.session);
     handleSelectTrack(added.trackId, false, false);
@@ -9667,29 +9682,18 @@ export default function App() {
                   onClose={() => setSoundAssignmentPhraseIds([])} />
               </Show>
               <Show when={addingTrackSound()}>
-                <InstrumentLibrary
-                  currentExpression="sine(@pitch)"
-                  trackName="Add a track"
-                  trackColor="var(--color-accent)"
-                  auditionSource="Reference · C4"
-                  onAudition={isTauri()
-                    ? (expression, name) => { void playBrowserAudition(prepareStandalonePresetAudition(expression, name), 1); }
-                    : undefined}
-                  onAdd={(expression, name) => { playback.stopAuditions(); addTrackWithSound(expression, name); setAddingTrackSound(false); }}
-                  onClose={() => { playback.stopAuditions(); setAddingTrackSound(false); }} />
+                <SoundPicker title="New track" chooseLabel="Add track" {...pickerPlayback}
+                  favourites={favorites()} onToggleFavourite={(name) => setFavorites((cur) => toggleFavorite(cur, name))}
+                  onAddAudioTrack={handleAddAudioTrack} onImportAudio={() => void handleAddSampleTrack()}
+                  onChoose={(sound) => { setAddingTrackSound(false); addTrackWithSound(sound.expression, sound.name); }}
+                  onClose={() => setAddingTrackSound(false)} />
               </Show>
               <Show when={addingSharedSound()}>
-                <InstrumentLibrary
-                  onDropPresetAt={(preset, x, y) => dropInstrumentAt(preset.expression, x, y, preset.name)}
-                  currentExpression="sine(@pitch)"
-                  trackName="Add a sound"
-                  trackColor="var(--color-accent)"
-                  auditionSource="Reference · C4"
-                  onAudition={isTauri()
-                    ? (expression, name) => { void playBrowserAudition(prepareStandalonePresetAudition(expression, name), 1); }
-                    : undefined}
-                  onAdd={(expression, name) => { playback.stopAuditions(); addSharedInstrument(expression, name); }}
-                  onClose={() => { playback.stopAuditions(); setAddingSharedSound(false); }} />
+                <SoundPicker title="Add a sound" chooseLabel="Add sound" {...pickerPlayback}
+                  favourites={favorites()} onToggleFavourite={(name) => setFavorites((cur) => toggleFavorite(cur, name))}
+                  onDropAt={(sound, x, y) => dropInstrumentAt(sound.expression, x, y, sound.name)}
+                  onChoose={(sound) => { setAddingSharedSound(false); addSharedInstrument(sound.expression, sound.name); }}
+                  onClose={() => setAddingSharedSound(false)} />
               </Show>
               {/* Macro-knob panel (sprint 571) — one knob sweeps a set of
                   effect / synth params. */}

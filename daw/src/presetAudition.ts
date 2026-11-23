@@ -1,3 +1,4 @@
+import { soundPhrase } from "./soundPhrases";
 import { isKit } from "./kit";
 import { effectiveClipNotes, type EffectSpec, type Note, type Session, type Track } from "./types";
 import { applyTrackEffects } from "./sessionEdit";
@@ -23,15 +24,18 @@ export interface AudioEffectAudition {
 
 export type EffectAudition = PresetAudition | AudioEffectAudition;
 
-/** A scratch voice, independent of song routing, mute/solo and shared sounds. */
-export function prepareStandalonePresetAudition(instrument: string, name = "this sound"): PresetAudition {
+/** A scratch voice, independent of song routing, mute/solo and shared sounds.
+ *  It plays the phrase that suits the kind of sound: a bassline for a bass,
+ *  a held chord for a pad. */
+export function prepareStandalonePresetAudition(instrument: string, name = "this sound", category?: string): PresetAudition {
+  const phrase = soundPhrase(instrument, category);
   return {
     kind: "notes",
     session: { bpm: 120, time_signature: [4, 4], master_volume: 1,
       tracks: [{ id: 1, name, instrument, clips: [] }] },
-    notes: [{ pitch: 60, start_beats: 0, length_beats: 1.5, velocity: 0.75 }],
-    maxBeats: 4,
-    fallbackPitch: 60,
+    notes: phrase.notes,
+    maxBeats: phrase.lengthBeats,
+    fallbackPitch: phrase.notes[0]?.pitch ?? 60,
   };
 }
 

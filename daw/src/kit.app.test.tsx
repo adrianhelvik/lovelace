@@ -35,7 +35,7 @@ const undo = () => fireEvent.keyDown(document.activeElement ?? document.body, { 
 it("makes a kit from the picker, writes a beat on its rows and edits its pads, each step undoable", async () => {
   await startEmpty();
   await fireEvent.click(await screen.findByRole("button", { name: "Choose a sound" }));
-  await fireEvent.click(await screen.findByRole("button", { name: /^Drum kit\b/ }));
+  await fireEvent.dblClick(await screen.findByRole("option", { name: "Drum kit" }));
   await fireEvent.click(await screen.findByRole("button", { name: "Start a phrase with Drum kit" }));
   await waitFor(() => expect(rowNames()).toEqual(["Kick steps", "Snare steps", "Clap steps", "Closed hat steps", "Open hat steps"]));
   // The editor takes clicks once it has opened.
