@@ -57,6 +57,12 @@ import {
   withoutBlend,
   blendWavePath,
   BLEND_FIELDS,
+  extractVoicing,
+  withVoicing,
+  unisonCopies,
+  VOICE_FIELDS,
+  VOICE_MODES,
+  type Voicing,
   type Blend,
   type BasicWave,
   type Lfo,
@@ -107,6 +113,7 @@ export default function SynthShape(props: Props): JSX.Element {
   const hasLfoStage = createMemo(() => sourceCalls().some(({ fn }) => fn === "modulate"));
   const blend = createMemo(() => extractBlend(props.expression));
   const hasBlendStage = createMemo(() => sourceCalls().some(({ fn }) => fn === "blend"));
+  const voicing = createMemo(() => extractVoicing(props.expression));
 
   const hz = (f: number) => (f >= 1000 ? `${(f / 1000).toFixed(1)} kHz` : `${Math.round(f)} Hz`);
   const secs = formatEnvelopeTime;
@@ -655,6 +662,10 @@ export default function SynthShape(props: Props): JSX.Element {
           {(l) => <LfoFigure lfo={l()} wide={!!props.wide} hasFilter={hasFilterStage()}
             onChange={props.onChange ? (next) => props.onChange?.(next ? withLfo(props.expression, next) : withoutLfo(props.expression)) : undefined} />}
         </Show>
+        <Show when={sourceCalls().length > 0 && !drum() && voicing()}>
+          {(v) => <VoicesFigure voicing={v()} wide={!!props.wide}
+            onChange={props.onChange ? (next) => props.onChange?.(withVoicing(props.expression, next)) : undefined} />}
+        </Show>
         <Show when={custom().length > 0}>
           <figure class="min-w-0 rounded border border-(--color-border) bg-(--color-bg) p-2" classList={{ "w-full": props.wide, "min-w-56": !props.wide }} aria-label="Custom">
             <figcaption class="mb-1 text-[10px] uppercase tracking-wider text-(--color-text-muted)">Custom</figcaption>
@@ -841,6 +852,87 @@ function BlendFigure(props: { blend: Blend; first: BasicWave; wide: boolean; onC
           <div title="0% plays the first oscillator alone, 100% the second alone">{percent("mix")}</div>
           <div title="A sine one octave below the note">{percent("sub")}</div>
           <div title="White noise, for breath and grit">{percent("noise")}</div>
+        </div>
+      </Show>
+    </figure>
+  );
+}
+
+const MODE_LABEL: Record<Voicing["mode"], { label: string; title: string }> = {
+  poly: { label: "Poly", title: "Every note plays on a voice of its own" },
+  mono: { label: "Mono", title: "One note at a time. A new note cuts the old one and starts the envelope again" },
+  legato: { label: "Legato", title: "One note at a time. A note that starts while the old one is held takes over its envelope, with no new attack" },
+};
+
+/** How the sound plays its notes: Poly, Mono or Legato, the glide between
+ *  notes, and unison copies of each note with a picture of where they sit
+ *  in pitch and across the stereo field. */
+function VoicesFigure(props: { voicing: Voicing; wide: boolean; onChange?: (voicing: Voicing) => void }): JSX.Element {
+  const W = props.wide ? 288 : 132;
+  const H = props.wide ? 48 : 34;
+  const set = (change: Partial<Voicing>) => props.onChange?.({ ...props.voicing, ...change });
+  const f = VOICE_FIELDS;
+  const toggle = "toggle flex-1 rounded-sm py-0.5 text-[10px]";
+  const copies = () => unisonCopies(props.voicing);
+  // The picture's pitch axis reaches a little past the outermost copies.
+  const reach = () => Math.max(1, props.voicing.detune) * 1.25;
+  const x = (pan: number) => W / 2 + pan * (W / 2 - 10);
+  const y = (cents: number) => H / 2 - (cents / reach()) * (H / 2 - 4);
+  const describe = () =>
+    `${props.voicing.unison} copies, ${props.voicing.detune} cents to the outermost each way, spread ${Math.round(props.voicing.spread * 100)}%`;
+  return (
+    <figure class="min-w-0 rounded border border-(--color-border) bg-(--color-bg) p-1.5" classList={{ "w-full": props.wide, "min-w-56": !props.wide }} aria-label="Voices">
+      <figcaption class="mb-1 text-[10px] uppercase tracking-wider text-(--color-text-muted)">Voices</figcaption>
+      <Show when={props.voicing.unison > 1}>
+        <svg width={props.wide ? undefined : W} height={props.wide ? undefined : H} viewBox={`0 0 ${W} ${H}`} class="mb-1 block" classList={{ "w-full h-auto": props.wide }}
+          role="img" aria-label={`Unison: ${describe()}`}>
+          <line x1="8" y1={H / 2} x2={W - 8} y2={H / 2} stroke="var(--color-border)" stroke-width="0.5" stroke-dasharray="2 3" />
+          <line x1={W / 2} y1="2" x2={W / 2} y2={H - 2} stroke="var(--color-border)" stroke-width="0.5" />
+          <text x="1" y={H / 2 + 3} font-size="8" fill="var(--color-text-muted)">L</text>
+          <text x={W - 6} y={H / 2 + 3} font-size="8" fill="var(--color-text-muted)">R</text>
+          <For each={copies()}>
+            {(copy) => <line x1={x(copy.pan) - 5} y1={y(copy.cents)} x2={x(copy.pan) + 5} y2={y(copy.cents)} stroke="var(--color-accent-bright)" stroke-width="2.5" stroke-linecap="round" />}
+          </For>
+        </svg>
+      </Show>
+      <Show when={props.onChange} fallback={<p class="text-[11px] text-(--color-text-dim)">{MODE_LABEL[props.voicing.mode].label}</p>}>
+        <div class="flex flex-col gap-1">
+          <div class="flex gap-0.5" role="group" aria-label="Voice mode">
+            <For each={VOICE_MODES}>
+              {(mode) => (
+                <button class={toggle} aria-pressed={props.voicing.mode === mode} title={MODE_LABEL[mode].title} onClick={() => set({ mode })}>
+                  {MODE_LABEL[mode].label}
+                </button>
+              )}
+            </For>
+          </div>
+          <div title="How long the pitch takes to slide from the last note to a new one. 0 is no glide">
+            <ParameterControl label={f.glide.name} value={Math.round(props.voicing.glide * 1000)} min={f.glide.min} max={f.glide.max} step={f.glide.step} unit={f.glide.unit}
+              onInput={(ms) => set({ glide: ms / 1000 })} onReset={() => set({ glide: 0, legatoGlide: false })} />
+          </div>
+          <label class="flex items-center gap-1.5 text-[10px]" classList={{ "text-(--color-text-muted)": props.voicing.glide > 0, "text-(--color-text-dim)": props.voicing.glide === 0 }}
+            title="On: the pitch slides only to a note that starts while another is held. Off: it slides to every note">
+            <input type="checkbox" checked={props.voicing.legatoGlide} disabled={props.voicing.glide === 0} class="accent-(--color-accent-bright)"
+              onChange={(e) => set({ legatoGlide: e.currentTarget.checked })} />
+            Only on overlapping notes
+          </label>
+          <div title="How many copies of each note play, detuned and spread across the stereo field">
+            <ParameterControl label={f.unison.name} value={props.voicing.unison} min={f.unison.min} max={f.unison.max} step={f.unison.step}
+              onInput={(unison) => set(props.voicing.unison === 1 && unison > 1 && props.voicing.detune === 0
+                ? { unison, detune: f.detune.default, spread: f.spread.default / 100 }
+                : { unison })}
+              onReset={() => set({ unison: 1 })} />
+          </div>
+          <Show when={props.voicing.unison > 1}>
+            <div title="How far the outermost copies are from the note, in cents each way">
+              <ParameterControl label={f.detune.name} value={props.voicing.detune} min={f.detune.min} max={f.detune.max} step={f.detune.step} unit={f.detune.unit}
+                onInput={(detune) => set({ detune })} onReset={() => set({ detune: f.detune.default })} />
+            </div>
+            <div title="How far the copies sit toward the sides. 0% puts them all in the middle">
+              <ParameterControl label={f.spread.name} value={Math.round(props.voicing.spread * 100)} min={f.spread.min} max={f.spread.max} step={f.spread.step} unit={f.spread.unit}
+                onInput={(percent) => set({ spread: percent / 100 })} onReset={() => set({ spread: f.spread.default / 100 })} />
+            </div>
+          </Show>
         </div>
       </Show>
     </figure>

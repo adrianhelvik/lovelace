@@ -645,10 +645,10 @@ export function withDefaultEnvelope(expr: string): string {
   const calls = parseChain(sourceExpression);
   if (!calls.length || calls.some((call) => call.fn === "adsr" || call.fn === "ar")) return expr;
   // The envelope ends the part every note plays, so it follows the source,
-  // the second oscillator, the first filter and the LFO.
+  // the second oscillator, the first filter, the LFO and the voices.
   const stages = sourceStages(sourceExpression);
   const filterAt = stages.findIndex((st) => FILTER_KINDS.has(parseLeadingCall(st.text)?.call.fn ?? ""));
-  const perNote = stages.filter((st, i) => i === 0 || i === filterAt || /^(blend|modulate)\s*\(/.test(st.text));
+  const perNote = stages.filter((st, i) => i === 0 || i === filterAt || /^(blend|modulate|voices)\s*\(/.test(st.text));
   const at = perNote[perNote.length - 1]?.end;
   if (at == null) return expr;
   const source = `${sourceExpression.slice(0, at)} -> adsr(0.005, 0.1, 0.7, 0.2)${sourceExpression.slice(at)}`;
@@ -1390,6 +1390,8 @@ export function customStages(expr: string): string[] {
   if (lfoAt >= 0 && extractLfo(expr)) shown.add(lfoAt);
   const blendAt = firstWhere((fn) => fn === "blend");
   if (blendAt >= 0 && extractBlend(expr)) shown.add(blendAt);
+  const voicesAt = firstWhere((fn) => fn === "voices");
+  if (voicesAt >= 0 && extractVoicing(expr)) shown.add(voicesAt);
   return stages.filter((_, i) => !shown.has(i)).map((s) => s.text);
 }
 
@@ -1531,4 +1533,123 @@ export function blendWavePath(first: BasicWave, blend: Blend, w: number, h: numb
   const mid = h / 2;
   const amp = h / 2 - pad;
   return `M ${samples.map((v, i) => `${round(pad + (i / (n - 1)) * (w - 2 * pad))} ${round(mid - v * amp)}`).join(" L ")}`;
+}
+
+// ── the voices ─────────────────────────────────────────────────────────────
+
+export type VoiceMode = "poly" | "mono" | "legato";
+export const VOICE_MODES: readonly VoiceMode[] = ["poly", "mono", "legato"];
+
+/** How a sound plays its notes, as `voices(mode, glide:, legato_glide:,
+ *  unison:, detune:, spread:)` writes it. `glide` is in seconds. `detune` is
+ *  the cents from the note to the outermost copies, `spread` how far they
+ *  sit toward the sides (0..1). */
+export interface Voicing {
+  mode: VoiceMode;
+  glide: number;
+  /** True when the pitch glides only between overlapping notes. */
+  legatoGlide: boolean;
+  unison: number;
+  detune: number;
+  spread: number;
+}
+
+/** A sound with no `voices` stage. */
+export const POLY: Readonly<Voicing> = { mode: "poly", glide: 0, legatoGlide: false, unison: 1, detune: 0, spread: 0 };
+
+export const VOICE_FIELDS = {
+  glide: { name: "Glide", unit: "ms", min: 0, max: 5000, step: 1, scale: "linear", default: 80 },
+  unison: { name: "Unison", min: 1, max: 8, step: 1, scale: "linear", default: 1 },
+  detune: { name: "Detune", unit: "ct", min: 0, max: 100, step: 1, scale: "linear", default: 15 },
+  spread: { name: "Spread", unit: "%", min: 0, max: 100, step: 1, scale: "linear", default: 50 },
+} as const satisfies Record<string, ShapeField>;
+
+const VOICE_SLOTS = { mode: 0, glide: 1, legato_glide: 2, unison: 3, detune: 4, spread: 5 } as const;
+
+/** The sound's voices: {@link POLY} when it has no `voices` stage, and null
+ *  when its stage holds something the editor cannot show. */
+export function extractVoicing(expr: string): Voicing | null {
+  const found = stageCall(expr, "voices");
+  if (!found) return { ...POLY };
+  const { call } = found;
+  const raw = (key: keyof typeof VOICE_SLOTS) =>
+    call.args.find((a) => a.key === key)?.raw ?? call.args.filter((a) => a.key == null)[VOICE_SLOTS[key]]?.raw;
+  const modeRaw = raw("mode");
+  const mode = modeRaw == null ? "poly" : modeRaw.match(/^"(poly|mono|legato)"$/)?.[1];
+  if (!mode) return null;
+  const overlapRaw = raw("legato_glide");
+  if (overlapRaw != null && overlapRaw !== "true" && overlapRaw !== "false") return null;
+  const number = (key: "glide" | "unison" | "detune" | "spread", fallback: number) => {
+    const text = raw(key);
+    return text == null ? fallback : parseScalar(text);
+  };
+  const voicing = {
+    mode: mode as VoiceMode,
+    glide: number("glide", 0),
+    legatoGlide: overlapRaw === "true",
+    unison: number("unison", 1),
+    detune: number("detune", 0),
+    spread: number("spread", 0),
+  };
+  if (voicing.unison != null && !Number.isInteger(voicing.unison)) return null;
+  return Object.values(voicing).some((v) => v == null) ? null : (voicing as Voicing);
+}
+
+/** `voicing` inside what the engine takes, with the parts that mean nothing
+ *  on their own set back: the overlap without a glide, the detune and the
+ *  spread without unison. */
+function clampVoicing(voicing: Voicing): Voicing {
+  const f = VOICE_FIELDS;
+  const glide = Math.round(clamp(voicing.glide * 1000, f.glide.min, f.glide.max)) / 1000;
+  const unison = Math.round(clamp(voicing.unison, f.unison.min, f.unison.max));
+  return {
+    mode: voicing.mode,
+    glide,
+    legatoGlide: glide > 0 && voicing.legatoGlide,
+    unison,
+    detune: unison > 1 ? Math.round(clamp(voicing.detune, f.detune.min, f.detune.max) * 10) / 10 : 0,
+    spread: unison > 1 ? Math.round(clamp01(voicing.spread) * 100) / 100 : 0,
+  };
+}
+
+/** The `voices(...)` text of `voicing`. The mode is always written. A
+ *  setting at its default is left out. */
+function voicingText(voicing: Voicing): string {
+  const v = clampVoicing(voicing);
+  const parts = [`"${v.mode}"`];
+  if (v.glide > 0) parts.push(`glide: ${fmt(Math.round(v.glide * 1000))}ms`);
+  if (v.legatoGlide) parts.push("legato_glide: true");
+  if (v.unison > 1) parts.push(`unison: ${v.unison}`);
+  if (v.detune !== 0) parts.push(`detune: ${fmt(v.detune)}`);
+  if (v.spread !== 0) parts.push(`spread: ${fmt(v.spread)}`);
+  return `voices(${parts.join(", ")})`;
+}
+
+/** `expr` playing its notes as `voicing` says. Only the `voices` stage
+ *  changes. A sound without one gets it before its envelope. A sound set
+ *  back to poly, with no glide and no unison, loses the stage. */
+export function withVoicing(expr: string, voicing: Voicing): string {
+  const current = extractVoicing(expr);
+  // Voices the editor cannot show are the code's to change.
+  if (!current) return expr;
+  const next = clampVoicing(voicing);
+  if (JSON.stringify(clampVoicing(current)) === JSON.stringify(next)) return expr;
+  const found = stageCall(expr, "voices");
+  const plain = JSON.stringify(next) === JSON.stringify(POLY);
+  if (!found) return plain ? expr : withStageBeforeEnvelope(expr, voicingText(next));
+  if (plain) return withoutStage(expr, found.stage);
+  const { sourceExpression } = readSoundExpressionEffects(expr);
+  const source = sourceExpression.slice(0, found.stage.start) + voicingText(next) + sourceExpression.slice(found.stage.end);
+  return expr.replace(sourceExpression, source);
+}
+
+/** Where each copy of a unison stack sits, as the engine places them
+ *  (`src/audio/voicing.rs`): evenly spaced, from the lowest pitch on the
+ *  left to the highest on the right. */
+export function unisonCopies(voicing: Voicing): { cents: number; pan: number }[] {
+  const n = Math.max(1, Math.round(voicing.unison));
+  return Array.from({ length: n }, (_, i) => {
+    const position = n === 1 ? 0 : (2 * i) / (n - 1) - 1;
+    return { cents: voicing.detune * position + 0, pan: voicing.spread * position + 0 };
+  });
 }
