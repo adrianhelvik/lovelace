@@ -1096,6 +1096,8 @@ impl<'a> Importer<'a> {
 
         self.keep_referenced_decls(program, &daw_tracks);
         self.add_groups(program, &mut daw_tracks);
+        let mut master_mix = master_mix;
+        name_buses(program, &mut buses, &mut daw_tracks, &mut ducks, &mut master_mix, &mut self.preserved);
 
         // A track declared with a name string gets that name.
         for track in daw_tracks.iter_mut().filter(|t| !t.is_group) {
@@ -2956,6 +2958,49 @@ fn is_silent_placeholder(track: &str) -> bool {
         || track.strip_prefix("seg").and_then(|rest| rest.split_once("_t_silent")).is_some_and(|(n, tail)| {
             tail.is_empty() && !n.is_empty() && n.chars().all(|c| c.is_ascii_digit())
         })
+}
+
+/// Gives each bus declared with a name string that name, and makes the
+/// sends, ducks and master mix that use its identifier use the name.
+fn name_buses(
+    program: &Program,
+    buses: &mut [Bus],
+    tracks: &mut [Track],
+    ducks: &mut [Duck],
+    master_mix: &mut [MasterMixEntry],
+    preserved: &mut PreservedLace,
+) {
+    let names: HashMap<&str, &str> = program
+        .items
+        .iter()
+        .filter_map(|item| match &item.node {
+            Item::Bus(decl) => decl.label.as_ref().map(|label| (decl.name.node.as_str(), label.node.as_str())),
+            _ => None,
+        })
+        .collect();
+    let rename = |name: &mut String| {
+        if let Some(label) = names.get(name.as_str()) {
+            *name = label.to_string();
+        }
+    };
+    for bus in buses.iter_mut() {
+        rename(&mut bus.name);
+    }
+    for region in preserved.regions.iter_mut().filter(|r| r.kind == PreservedKind::Bus) {
+        if let Some(label) = region.label.as_mut() {
+            rename(label);
+        }
+    }
+    for send in tracks.iter_mut().flat_map(|t| t.sends.iter_mut()) {
+        rename(&mut send.bus);
+    }
+    for duck in ducks.iter_mut() {
+        rename(&mut duck.trigger);
+        rename(&mut duck.target);
+    }
+    for entry in master_mix.iter_mut() {
+        rename(&mut entry.bus);
+    }
 }
 
 /// Whether `pattern` is the pattern the song text writes for the notes of

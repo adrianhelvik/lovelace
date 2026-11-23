@@ -1086,7 +1086,7 @@ fn synthesize_send(track: &str, send: &Send) -> String {
         .gain_db
         .map(|g| format!(", {}db", format_float(g)))
         .unwrap_or_default();
-    format!("send({track}, {}{gain})", send.bus)
+    format!("send({track}, {}{gain})", crate::song_text::bus_ident(&send.bus))
 }
 
 /// Tier 3.3: render a model [`Duck`] as a `duck { trigger: … target: … amount:
@@ -1098,8 +1098,8 @@ fn synthesize_duck(duck: &Duck) -> String {
     let pad = duck.trigger_pad.map(|pitch| format!("[{}]", lovelace::drums::pitch_name(pitch))).unwrap_or_default();
     let mut out = format!(
         "duck {{\n  trigger: {}{pad}\n  target: {}\n  amount: {}db",
-        duck.trigger,
-        duck.target,
+        crate::song_text::bus_ident(&duck.trigger),
+        crate::song_text::bus_ident(&duck.target),
         format_float(duck.amount_db),
     );
     if let Some(a) = duck.attack_ms {
@@ -2277,7 +2277,7 @@ impl Session {
             .flat_map(|id| self.track_idents(*id, beats_per_bar, ids))
             .collect::<Vec<_>>()
             .join(", ");
-        let mut out = format!("bus {} {{\n  inputs: [{}]", bus.name, inputs);
+        let mut out = format!("bus {} {{\n  inputs: [{}]", ids.bus_head(&bus.name), inputs);
         for fx in bus.effects.iter().filter(|fx| fx.enabled) {
             out.push_str(&format!("\n  -> {}", fx.to_call(beats_per_bar)));
         }
@@ -2300,7 +2300,7 @@ impl Session {
         }
         let mut out = String::from("master {\n  mix [\n");
         for entry in &self.master_mix {
-            out.push_str(&format!("    {}: {}db,\n", entry.bus, format_float(entry.gain_db)));
+            out.push_str(&format!("    {}: {}db,\n", crate::song_text::bus_ident(&entry.bus), format_float(entry.gain_db)));
         }
         out.push_str("  ]");
         for fx in &active_fx {
@@ -2462,6 +2462,18 @@ impl Session {
                             None => out.push(source[item.span.start.offset..item.span.end.offset].to_string()),
                         }
                     }
+                    // A list that already names its endpoints, in either
+                    // spelling, keeps its spelling.
+                    let written: Vec<&str> = items
+                        .iter()
+                        .map(|item| match &item.node {
+                            Expr::Ident(n) | Expr::String(n) => n.as_str(),
+                            _ => "",
+                        })
+                        .collect();
+                    if written == out.iter().map(|value| value.trim_matches('"')).collect::<Vec<_>>() {
+                        changed = false;
+                    }
                     if changed {
                         edits.push((expr.span.start.offset, expr.span.end.offset, format!("[{}]", out.join(", "))));
                     }
@@ -2596,7 +2608,7 @@ impl Session {
                 .flat_map(|id| endpoint(*id))
                 .collect::<Vec<_>>()
                 .join(", ");
-            buf.push_str(&format!("bus {} {{\n  inputs: [{}]", bus.name, inputs));
+            buf.push_str(&format!("bus {} {{\n  inputs: [{}]", ids.bus_head(&bus.name), inputs));
             for effect in bus.effects.iter().filter(|effect| effect.enabled) {
                 buf.push_str(&format!("\n  -> {}", effect.to_call(beats_per_bar)));
             }
@@ -2630,7 +2642,7 @@ impl Session {
                     .map(|gain| format!(", {}db", format_float(gain)))
                     .unwrap_or_default();
                 for source in endpoint(track.id) {
-                    buf.push_str(&format!("send({}, {}{})\n", source, send.bus, gain));
+                    buf.push_str(&format!("send({}, {}{})\n", source, crate::song_text::bus_ident(&send.bus), gain));
                 }
             }
         }

@@ -173,6 +173,13 @@ impl Idents {
         Some(if name != ident { format!("{ident} {}", quote(name)) } else { ident.to_string() })
     }
 
+    /// The text after `bus`: the identifier, and in the text for people the
+    /// name as a string when the identifier cannot give it back.
+    pub(crate) fn bus_head(&self, name: &str) -> String {
+        let ident = bus_ident(name);
+        if self.readable && ident != name { format!("{ident} {}", quote(name)) } else { ident }
+    }
+
     pub(crate) fn section_head(&self, ident: &str, name: &str) -> String {
         if self.readable && name != ident {
             format!("{ident} {}", quote(name))
@@ -370,7 +377,7 @@ impl ReadableIdents {
             }
         }
         for bus in &session.buses {
-            taken.take(Space::Track, &bus.name);
+            taken.take(Space::Track, &bus_ident(&bus.name));
         }
 
         let mut table = Self {
@@ -575,6 +582,17 @@ fn lexes_as_one_ident(ident: &str) -> bool {
     let tokens = lovelace::Lexer::new(ident).tokenize();
     let kinds: Vec<_> = tokens.iter().map(|t| &t.kind).filter(|k| !matches!(k, lovelace::TokenKind::Eof)).collect();
     matches!(kinds.as_slice(), [lovelace::TokenKind::Ident(name)] if name == ident)
+}
+
+/// The identifier of the bus called `name`: the name itself when it is an
+/// identifier, else the name made into one (`"Drum Bus"` gives `drum_bus`).
+/// Both texts use it, so a send, a duck and the master mix reach the bus.
+pub(crate) fn bus_ident(name: &str) -> String {
+    if lexes_as_one_ident(name) && !KEYWORDS.contains(&name) {
+        name.to_string()
+    } else {
+        legal(slug(name), "bus")
+    }
 }
 
 /// A name as a string literal of the song text.
@@ -1091,6 +1109,22 @@ mod round_trip {
             assert_eq!(mix_of(part), mix_of(lead(&song)), "\n{text}");
         }
         assert_same_sound(&song, 4.0);
+    }
+
+    #[test]
+    fn a_bus_whose_name_is_not_an_identifier_keeps_its_name() {
+        let mut song = small_song();
+        song.buses = vec![Bus { id: 1, name: "Space Echo".into(), inputs: vec![3], effects: vec![fx("reverb", &[0.5, 0.4, 1.0])], modified: true, ..Default::default() }];
+        song.tracks[1].sends = vec![Send { bus: "Space Echo".into(), gain_db: Some(-6.0), ..Default::default() }];
+        let routing = |s: &Session| {
+            let buses: Vec<_> = s.buses.iter().map(|b| (b.name.clone(), b.inputs.len())).collect();
+            let sends: Vec<_> = s.tracks.iter().flat_map(|t| t.sends.iter().map(|x| (x.bus.clone(), x.gain_db))).collect();
+            format!("{buses:?} {sends:?}")
+        };
+        let text = song.to_song_text().unwrap();
+        assert!(text.contains("bus space_echo \"Space Echo\" {"), "{text}");
+        assert!(song.to_lace().unwrap().contains("bus space_echo {"));
+        assert_keeps(&song, routing);
     }
 
     const HAND_WRITTEN: &str = r#"const BPM = 120
