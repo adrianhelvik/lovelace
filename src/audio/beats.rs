@@ -360,16 +360,16 @@ pub fn estimate_tempo(hits: &[Hit], duration: f64) -> Option<Tempo> {
         .map(|i| scan[i])
         .find(|&(_, s)| s >= 0.9 * top)?;
     // Fit the period to the hits that sit on beats.
-    let (period, first_beat, on_beat) = fit_beats(&clear, &anchors, 60.0 / bpm)?;
+    let BeatFit { period, first_beat, hit_beats } = fit_beats(&clear, &anchors, 60.0 / bpm)?;
     let bpm = 60.0 / period;
     if !(MIN_BPM * 0.97..=MAX_BPM * 1.03).contains(&bpm) {
         return None;
     }
     // The beat must be heard across the recording: hits on at least four
     // beats, which cover at least two beats.
-    let first_k = on_beat.iter().map(|&(k, _)| k).min()?;
-    let last_k = on_beat.iter().map(|&(k, _)| k).max()?;
-    if on_beat.len() < 4 || last_k - first_k < 2 {
+    let first_k = hit_beats.iter().copied().min()?;
+    let last_k = hit_beats.iter().copied().max()?;
+    if hit_beats.len() < 4 || last_k - first_k < 2 {
         return None;
     }
     let confidence = share.clamp(0.0, 1.0);
@@ -397,11 +397,19 @@ fn on_beat_share(clear: &[(f64, f64)], anchors: &[(f64, f64)], period: f64, tota
         .fold(0.0, f64::max)
 }
 
-/// The beat period and the time of the first beat that has a hit, fitted by
-/// least squares to the hits within an eighth of a beat of the grid with
-/// period `period`. Also returns each such hit's beat number, counted from
-/// that first beat, and its weight.
-fn fit_beats(clear: &[(f64, f64)], anchors: &[(f64, f64)], period: f64) -> Option<(f64, f64, Vec<(i64, f64)>)> {
+/// A grid of beats fitted to the hits of a recording.
+struct BeatFit {
+    /// Seconds from one beat to the next.
+    period: f64,
+    /// The time of the first beat that has a hit, in seconds.
+    first_beat: f64,
+    /// The beat number of each hit on the grid, counted from `first_beat`.
+    hit_beats: Vec<i64>,
+}
+
+/// The grid of beats fitted by least squares to the hits within an eighth of
+/// a beat of the grid with period `period`.
+fn fit_beats(clear: &[(f64, f64)], anchors: &[(f64, f64)], period: f64) -> Option<BeatFit> {
     // A loop starts on its downbeat. So the grid goes through the first
     // strong hit, unless another place holds far more of the hits.
     let total: f64 = clear.iter().map(|&(_, w)| w).sum();
@@ -411,16 +419,16 @@ fn fit_beats(clear: &[(f64, f64)], anchors: &[(f64, f64)], period: f64) -> Optio
     let first = clear.iter().find(|&&(_, w)| w >= 0.5 * strongest).map_or(best.0, |&(t, _)| t);
     let mut origin = if share(first) >= 0.6 * best.1 { first } else { best.0 };
     let mut period = period;
-    let mut on_beat = Vec::new();
+    let mut hit_beats = Vec::new();
     // Two rounds: the second uses the fitted grid to pick the hits again.
     for _ in 0..2 {
-        on_beat.clear();
+        hit_beats.clear();
         let mut points: Vec<(f64, f64, f64)> = Vec::new();
         for &(t, w) in clear {
             let k = ((t - origin) / period).round();
             if (t - origin - k * period).abs() <= period / 8.0 {
                 points.push((k, t, w));
-                on_beat.push((k as i64, w));
+                hit_beats.push(k as i64);
             }
         }
         if points.len() < 2 {
@@ -440,10 +448,10 @@ fn fit_beats(clear: &[(f64, f64)], anchors: &[(f64, f64)], period: f64) -> Optio
     }
     // The first beat that has a hit is the first downbeat. A loop starts on
     // its downbeat, after any silence before it.
-    let first_k = on_beat.iter().map(|&(k, _)| k).min()?;
+    let first_k = hit_beats.iter().copied().min()?;
     let first = origin + first_k as f64 * period;
-    let on_beat = on_beat.into_iter().map(|(k, w)| (k - first_k, w)).collect();
-    Some((period, first.max(0.0), on_beat))
+    let hit_beats = hit_beats.into_iter().map(|k| k - first_k).collect();
+    Some(BeatFit { period, first_beat: first.max(0.0), hit_beats })
 }
 
 /// Synthetic drum loops for tests, with the exact place of every hit.

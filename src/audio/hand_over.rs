@@ -61,13 +61,22 @@ pub struct Layout {
 pub struct HandOver {
     /// `(old node, new node)`.
     nodes: Vec<(NodeId, NodeId)>,
-    /// `(old node, new node, (old position, new position) of each effect)`
-    /// for nodes that run a stereo chain.
-    chains: Vec<(NodeId, NodeId, Vec<(usize, usize)>)>,
+    /// Nodes that run a stereo chain.
+    chains: Vec<ChainHandOver>,
     /// `(old position, new position)` in the master chain.
     master: Vec<(usize, usize)>,
     /// Modulation sources, which the two engines name alike.
     sources: Vec<String>,
+}
+
+/// A node of the old engine and the node of the new engine that takes over
+/// its stereo chain.
+#[derive(Clone, Debug, PartialEq)]
+struct ChainHandOver {
+    old: NodeId,
+    new: NodeId,
+    /// `(old position, new position)` of each effect in the chain.
+    effects: Vec<(usize, usize)>,
 }
 
 fn hash_of(value: impl Hash) -> u64 {
@@ -209,7 +218,9 @@ impl HandOver {
         };
         for (o, n) in paired {
             match (&o.chain, &n.chain) {
-                (Some(oc), Some(nc)) => hand_over.chains.push((o.id, n.id, chain_pairs(oc, nc))),
+                (Some(oc), Some(nc)) => {
+                    hand_over.chains.push(ChainHandOver { old: o.id, new: n.id, effects: chain_pairs(oc, nc) })
+                }
                 _ => hand_over.nodes.push((o.id, n.id)),
             }
         }
@@ -263,12 +274,12 @@ impl AudioEngine {
             adopted.count(to.processor.take_state_from(from.processor.as_mut(), frames));
             from.processor.hand_values_to(to.processor.as_mut());
         }
-        for (from, to, pairs) in &hand_over.chains {
-            let from = old.graph.get_node_mut(*from).and_then(|n| n.processor.as_any_mut()).and_then(|p| p.downcast_mut::<StereoFxNode>());
-            let to = self.graph.get_node_mut(*to).and_then(|n| n.processor.as_any_mut()).and_then(|p| p.downcast_mut::<StereoFxNode>());
+        for chain in &hand_over.chains {
+            let from = old.graph.get_node_mut(chain.old).and_then(|n| n.processor.as_any_mut()).and_then(|p| p.downcast_mut::<StereoFxNode>());
+            let to = self.graph.get_node_mut(chain.new).and_then(|n| n.processor.as_any_mut()).and_then(|p| p.downcast_mut::<StereoFxNode>());
             let (Some(from), Some(to)) = (from, to) else { continue };
             to.copy_strip_from(from);
-            for &(f, t) in pairs {
+            for &(f, t) in &chain.effects {
                 let (Some(f), Some(t)) = (from.chain_mut().processors_mut().get_mut(f), to.chain_mut().processors_mut().get_mut(t)) else { continue };
                 adopted.count(t.take_state_from(f.as_mut(), frames));
                 f.hand_values_to(t.as_mut());
