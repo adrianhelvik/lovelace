@@ -1,5 +1,5 @@
 import { formatGainDb, gainToDb, parseDecimal } from "../units";
-import { For, Show, createSignal, onCleanup, type JSX } from "solid-js";
+import { For, Show, createMemo, createSignal, onCleanup, type JSX } from "solid-js";
 import type { AutoPoint, CurveKind } from "../types";
 import { menuItem, menuSeparator, openContextMenu } from "../contextMenu";
 
@@ -199,6 +199,18 @@ export default function AutomationOverlay(props: Props): JSX.Element {
   let stopTracking: (() => void) | undefined;
   onCleanup(() => stopTracking?.());
 
+  /** The point a click or the keyboard picked, by its index in `points`. */
+  const [selectedKey, setSelectedKey] = createSignal<number | null>(null);
+  const selected = () => { const key = selectedKey(); return key != null && props.points[key] ? key : null; };
+  /** The point that takes the lane's one Tab stop: the selected one, else the
+   *  first in time. */
+  const tabStop = () => selected() ?? livePoints()[0]?.key ?? null;
+  let svgEl: SVGSVGElement | undefined;
+  const focusPoint = (key: number) => queueMicrotask(() => svgEl?.querySelector<SVGCircleElement>(`[data-pt="${key}"]`)?.focus());
+  /** The last press on a point, to tell a double press from two clicks. */
+  let lastPress: { key: number; at: number } | null = null;
+  const DOUBLE_PRESS_MS = 400;
+
   function onPointerDown(e: PointerEvent) {
     if (e.button !== 0 || drag()) return;
     e.preventDefault();
@@ -211,11 +223,17 @@ export default function AutomationOverlay(props: Props): JSX.Element {
     let key: number;
     let beat: number;
     let value: number;
-    props.onBeginEdit?.();
+    if (ptKey == null) props.onBeginEdit?.();
     if (ptKey != null) {
       key = Number(ptKey);
       const point = props.points[key];
       if (!point) return;
+      setSelectedKey(key);
+      ((e.target as Element).closest("[data-pt]") as SVGElement | null)?.focus();
+      const now = performance.now();
+      const double = e.detail >= 2 || (lastPress?.key === key && now - lastPress.at < DOUBLE_PRESS_MS);
+      lastPress = double ? null : { key, at: now };
+      if (double) { startTyping(key); return; }
       beat = point.beat;
       value = point.value;
     } else {
@@ -224,6 +242,7 @@ export default function AutomationOverlay(props: Props): JSX.Element {
       const next = pointsWithNewPoint(beat, value);
       props.onChange(next);
       key = next.findIndex((point) => point.beat === beat && point.value === value);
+      setSelectedKey(key);
     }
     // Keep the initial grab offset: grabbing the edge of a handle must not
     // jump its center to the mouse. Track on the actual owning window, since
@@ -237,8 +256,14 @@ export default function AutomationOverlay(props: Props): JSX.Element {
       event.preventDefault();
       event.stopPropagation();
       const position = localXY(event, svg);
-      setDrag({ key, beat: beatFromX(position.x - offsetX, event.altKey), value: valueFromY(position.y - offsetY) });
+      const next = { key, beat: beatFromX(position.x - offsetX, event.altKey), value: valueFromY(position.y - offsetY) };
+      const d = drag();
+      if (d && d.beat === next.beat && d.value === next.value) return;
+      if (!moved && ptKey != null) props.onBeginEdit?.();
+      moved = true;
+      setDrag(next);
     };
+    let moved = false;
     const cleanup = () => {
       ownerWindow.removeEventListener("pointermove", move, true);
       ownerWindow.removeEventListener("pointerup", finish, true);
@@ -256,7 +281,9 @@ export default function AutomationOverlay(props: Props): JSX.Element {
       if (event.pointerId !== pointerId) return;
       move(event);
       cleanup();
-      commitLive();
+      // A click that did not move the point leaves the curve as it was.
+      if (moved || ptKey == null) commitLive();
+      else setDrag(null);
     };
     stopTracking = cancel;
     ownerWindow.addEventListener("pointermove", move, true);
@@ -283,10 +310,20 @@ export default function AutomationOverlay(props: Props): JSX.Element {
     if (!point || !["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Delete", "Backspace"].includes(e.key)) return;
     e.preventDefault();
     e.stopPropagation();
-    props.onBeginEdit?.();
     const svg = (e.currentTarget as SVGCircleElement).ownerSVGElement;
+    if (e.key.startsWith("Arrow") && !(e.shiftKey || e.key === "ArrowUp" || e.key === "ArrowDown")) {
+      // Handled below as a move between points, which is no edit.
+    } else props.onBeginEdit?.();
     if (e.key === "Delete" || e.key === "Backspace") {
       props.onChange(props.points.filter((_, i) => i !== key));
+      return;
+    }
+    if ((e.key === "ArrowLeft" || e.key === "ArrowRight") && !e.shiftKey) {
+      // The side arrows go to the point before or after this one.
+      const order = livePoints();
+      const at = order.findIndex((p) => p.key === key);
+      const next = order[at + (e.key === "ArrowLeft" ? -1 : 1)];
+      if (next) { setSelectedKey(next.key); focusPoint(next.key); }
       return;
     }
     const fine = e.altKey ? 0.1 : 1;
@@ -320,6 +357,7 @@ export default function AutomationOverlay(props: Props): JSX.Element {
   }
 
   const pts = () => livePoints();
+  const pointKeys = createMemo(() => props.points.map((_, i) => i));
   /** Render the curve as a polyline, sampling the active easing so exp/log read
    *  as real curves and step reads as a staircase. Matches `shapeFrac` (and
    *  hence the runtime). The pre-first / post-last holds are flat, exactly as
@@ -384,6 +422,7 @@ export default function AutomationOverlay(props: Props): JSX.Element {
   return (
     <div class="absolute inset-0 z-20" style={{ "touch-action": "none" }}>
       <svg
+        ref={svgEl}
         class="absolute left-0 top-0 cursor-crosshair"
         width={xOf(props.songBeats)}
         height={props.height}
@@ -402,29 +441,35 @@ export default function AutomationOverlay(props: Props): JSX.Element {
           stroke-dasharray={pts().length === 0 ? "4 3" : undefined}
           opacity={pts().length === 0 ? 0.5 : 0.95}
         />
-        <For each={pts()}>
-          {(q) => (
+        {/* One circle per point index, so a circle stays the same element
+            while it moves, and keeps the focus and a double-click. */}
+        <For each={pointKeys()}>
+          {(key) => {
+            const q = () => pts().find((p) => p.key === key) ?? { beat: 0, value: 0, key };
+            return (
             <circle
-              data-pt={q.key}
-              tabIndex={0}
+              data-pt={key}
+              tabindex={key === tabStop() ? 0 : -1}
               role="button"
-              aria-label={`${range().label}: ${pointText(q)}. Arrow keys move it. Enter types a value. Delete removes it.`}
-              cx={xOf(q.beat)}
-              cy={yOf(q.value)}
-              r="4.5"
+              aria-pressed={selected() === key}
+              aria-label={`${range().label}: ${pointText(q())}. Left and right go to the next point. Up and down change its value. Shift with left or right moves it. Enter types a value. Delete removes it.`}
+              cx={xOf(q().beat)}
+              cy={yOf(q().value)}
+              r={selected() === key ? 5.5 : 4.5}
               fill={props.trackColor}
-              stroke="var(--color-bg)"
-              stroke-width="1.25"
+              stroke={selected() === key ? "var(--color-text)" : "var(--color-bg)"}
+              stroke-width={selected() === key ? 2 : 1.25}
               class="cursor-grab focus:stroke-white focus:stroke-2 focus:outline-none"
-              onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); startTyping(q.key); } else onPointKeyDown(e, q.key); }}
-              onContextMenu={(e) => onPointContextMenu(e, q.key)}
-              onPointerEnter={() => setHovered(q.key)}
-              onPointerLeave={() => setHovered((key) => (key === q.key ? null : key))}
-              onFocus={() => setHovered(q.key)}
-              onBlur={() => setHovered((key) => (key === q.key ? null : key))}
-              onDblClick={(e) => { e.stopPropagation(); startTyping(q.key); }}
+              onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); startTyping(key); } else onPointKeyDown(e, key); }}
+              onContextMenu={(e) => onPointContextMenu(e, key)}
+              onPointerEnter={() => setHovered(key)}
+              onPointerLeave={() => setHovered((key) => (key === key ? null : key))}
+              onFocus={() => { setHovered(key); setSelectedKey(key); }}
+              onBlur={() => setHovered((key) => (key === key ? null : key))}
+              onDblClick={(e) => { e.stopPropagation(); startTyping(key); }}
             />
-          )}
+            );
+          }}
         </For>
       </svg>
       {/* top-left label / shape picker / close affordance */}
@@ -463,6 +508,11 @@ export default function AutomationOverlay(props: Props): JSX.Element {
           ✕
         </button></Show>
       </div>
+      <Show when={selected() != null && !typing() && !drag()}>
+        <span class="pointer-events-none absolute bottom-0.5 left-1 rounded bg-(--color-bg)/85 px-1 text-[11px] text-(--color-text-dim)">
+          Double-click a point to type its value
+        </span>
+      </Show>
       <Show when={shownPoint()}>
         {(point) => (
           <span class={`absolute z-10 whitespace-nowrap rounded bg-(--color-bg)/90 px-1 font-mono text-[10px] text-(--color-text) pointer-events-none ${labelShift(point().beat)}`}

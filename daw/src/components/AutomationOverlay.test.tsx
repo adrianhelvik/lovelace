@@ -47,27 +47,67 @@ function pointAt(beat: number) {
 describe("AutomationOverlay keyboard point editing", () => {
   afterEach(cleanup);
 
-  it("moves points with normal and Alt-fine steps, clamps both axes, and preserves curve metadata", async () => {
+  it("moves a point in time with Shift and the side arrows, and its value with up and down, Alt for fine steps", async () => {
     const { points, onBeginEdit } = renderOverlay([
       { beat: 0, value: 0, curve: "exponential" },
       { beat: 8, value: 10, curve: "exponential" },
     ]);
 
-    await fireEvent.keyDown(pointAt(0), { key: "ArrowLeft" });
+    await fireEvent.keyDown(pointAt(0), { key: "ArrowLeft", shiftKey: true });
     await fireEvent.keyDown(pointAt(0), { key: "ArrowDown" });
     expect(points()[0]).toEqual({ beat: 0, value: 0, curve: "exponential" });
 
-    await fireEvent.keyDown(pointAt(0), { key: "ArrowRight" });
+    await fireEvent.keyDown(pointAt(0), { key: "ArrowRight", shiftKey: true });
     expect(points()[0]).toEqual({ beat: 0.25, value: 0, curve: "exponential" });
-    await fireEvent.keyDown(pointAt(0.25), { key: "ArrowRight", altKey: true });
+    await fireEvent.keyDown(pointAt(0.25), { key: "ArrowRight", shiftKey: true, altKey: true });
     await fireEvent.keyDown(pointAt(0.275), { key: "ArrowUp" });
     await fireEvent.keyDown(pointAt(0.275), { key: "ArrowDown", altKey: true });
     expect(points()[0]).toEqual({ beat: 0.275, value: 0.09, curve: "exponential" });
 
-    await fireEvent.keyDown(pointAt(8), { key: "ArrowRight" });
+    await fireEvent.keyDown(pointAt(8), { key: "ArrowRight", shiftKey: true });
     await fireEvent.keyDown(pointAt(8), { key: "ArrowUp" });
     expect(points()[1]).toEqual({ beat: 8, value: 10, curve: "exponential" });
     expect(onBeginEdit).toHaveBeenCalledTimes(8);
+  });
+
+  it("gives the lane one Tab stop, and the side arrows go from point to point", async () => {
+    renderOverlay([{ beat: 0, value: 2 }, { beat: 4, value: 5 }, { beat: 8, value: 8 }]);
+    const stops = [...document.querySelectorAll("circle[data-pt]")].filter((c) => c.getAttribute("tabindex") === "0");
+    expect(stops).toHaveLength(1);
+    (stops[0] as SVGElement).focus();
+    await fireEvent.keyDown(document.activeElement!, { key: "ArrowRight" });
+    expect(document.activeElement).toBe(pointAt(4));
+    await fireEvent.keyDown(document.activeElement!, { key: "ArrowRight" });
+    expect(document.activeElement).toBe(pointAt(8));
+    await fireEvent.keyDown(document.activeElement!, { key: "ArrowLeft" });
+    expect(document.activeElement).toBe(pointAt(4));
+    expect([...document.querySelectorAll("circle[data-pt]")].filter((c) => c.getAttribute("tabindex") === "0")).toEqual([pointAt(4)]);
+  });
+
+  it("selects and focuses a point on a click, and says how to type its value", async () => {
+    const { points } = renderOverlay([{ beat: 4, value: 5 }, { beat: 6, value: 8 }]);
+    const svg = document.querySelector("svg")!;
+    Object.assign(svg, { setPointerCapture: vi.fn(), getBoundingClientRect: () => ({ left: 0, top: 0, width: 320, height: 128 }) });
+    const before = points();
+    const at = { button: 0, clientX: 160, clientY: Number(pointAt(4).getAttribute("cy")), pointerId: 1 };
+    await fireEvent.pointerDown(pointAt(4), at);
+    await fireEvent.pointerUp(window, at);
+    await Promise.resolve();
+    expect(points()).toBe(before);
+    expect(document.activeElement).toBe(pointAt(4));
+    expect(screen.getByText("Double-click a point to type its value")).toBeTruthy();
+  });
+
+  it("takes a typed value after two quick presses on a point, as a real double-click makes", async () => {
+    renderOverlay([{ beat: 4, value: 5 }, { beat: 6, value: 8 }]);
+    const svg = document.querySelector("svg")!;
+    Object.assign(svg, { setPointerCapture: vi.fn(), getBoundingClientRect: () => ({ left: 0, top: 0, width: 320, height: 128 }) });
+    const at = { button: 0, clientX: 160, clientY: Number(pointAt(4).getAttribute("cy")) };
+    await fireEvent.pointerDown(pointAt(4), { ...at, pointerId: 1, detail: 1 });
+    await fireEvent.pointerUp(window, { ...at, pointerId: 1 });
+    await fireEvent.pointerDown(pointAt(4), { ...at, pointerId: 1, detail: 2 });
+    await fireEvent.pointerUp(window, { ...at, pointerId: 1 });
+    expect(screen.getByRole("textbox", { name: "Amount at bar 2" })).toBeTruthy();
   });
 
   it("deletes the focused point and keeps the whole curve's chosen shape on remaining points", async () => {
