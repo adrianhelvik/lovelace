@@ -1,4 +1,5 @@
-import { Show, createSignal, onCleanup, type JSX } from "solid-js";
+import { Show, createEffect, createSignal, on, onCleanup, type JSX } from "solid-js";
+import { loopFromTypedBars, loopLabel } from "../loopBars";
 import { closeOnEscape } from "../escapeDismiss";
 import type { PlayState } from "../types";
 import UiIcon from "./UiIcon";
@@ -47,6 +48,28 @@ export default function TransportOptionsPopover(props: Props): JSX.Element {
 
   window.addEventListener("pointerdown", dismissOnOutsideClick, true);
   onCleanup(() => window.removeEventListener("pointerdown", dismissOnOutsideClick, true));
+
+  /** The loop's first and last bar as the fields show them, counted from 1. */
+  const loopBars = () => {
+    const region = props.loopRegion;
+    if (!region) return { first: "", last: "" };
+    const first = Math.floor(region[0] / props.beatsPerBar + 1e-9) + 1;
+    return { first: String(first), last: String(Math.max(first, Math.ceil(region[1] / props.beatsPerBar - 1e-9))) };
+  };
+  const [startText, setStartText] = createSignal(loopBars().first);
+  const [endText, setEndText] = createSignal(loopBars().last);
+  const [loopError, setLoopError] = createSignal<string | null>(null);
+  createEffect(on(() => [props.loopRegion?.[0], props.loopRegion?.[1], props.beatsPerBar], () => {
+    setStartText(loopBars().first);
+    setEndText(loopBars().last);
+  }, { defer: true }));
+  function applyTypedLoop() {
+    if (startText() === loopBars().first && endText() === loopBars().last) return;
+    const typed = loopFromTypedBars(startText(), endText(), props.beatsPerBar);
+    if ("error" in typed) { setLoopError(typed.error); return; }
+    setLoopError(null);
+    props.onSetLoop(typed.loop[0], typed.loop[1]);
+  }
 
   function setCurrentBarLoop() {
     const start = Math.floor(props.positionBeats / props.beatsPerBar) * props.beatsPerBar;
@@ -133,12 +156,33 @@ export default function TransportOptionsPopover(props: Props): JSX.Element {
               </h2>
               <Show when={props.loopRegion}>
                 {(region) => (
-                  <span class="font-mono tabular text-[10px] text-(--color-text-muted)">
-                    {(region()[1] - region()[0]).toFixed(2).replace(/\.00$/, "")} beats
+                  <span class="font-mono tabular text-[11px] text-(--color-text-dim)">
+                    {loopLabel(region(), props.beatsPerBar)}
                   </span>
                 )}
               </Show>
             </div>
+            <div class="mt-1.5 flex items-center gap-2 text-[11px] text-(--color-text-dim)">
+              <label class="flex items-center gap-1.5">
+                From bar
+                <input type="text" inputmode="numeric" aria-label="Loop start bar" placeholder="5"
+                  class="w-12 rounded border bg-(--color-bg) px-1.5 py-0.5 text-right font-mono tabular text-(--color-text) outline-none focus:border-(--color-accent)"
+                  classList={{ "border-(--color-danger)": loopError() != null, "border-(--color-border)": loopError() == null }}
+                  value={startText()} onInput={(e) => { setStartText(e.currentTarget.value); setLoopError(null); }}
+                  onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); applyTypedLoop(); } }} onChange={applyTypedLoop} />
+              </label>
+              <label class="flex items-center gap-1.5">
+                to bar
+                <input type="text" inputmode="numeric" aria-label="Loop end bar" placeholder="8"
+                  class="w-12 rounded border bg-(--color-bg) px-1.5 py-0.5 text-right font-mono tabular text-(--color-text) outline-none focus:border-(--color-accent)"
+                  classList={{ "border-(--color-danger)": loopError() != null, "border-(--color-border)": loopError() == null }}
+                  value={endText()} onInput={(e) => { setEndText(e.currentTarget.value); setLoopError(null); }}
+                  onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); applyTypedLoop(); } }} onChange={applyTypedLoop} />
+              </label>
+            </div>
+            <Show when={loopError()}>
+              {(message) => <p class="mt-1 text-[11px] text-(--color-danger)" role="alert">{message()}</p>}
+            </Show>
             <div class="mt-1.5 grid grid-cols-4 gap-1.5">
               <button class={actionButton} onClick={setCurrentBarLoop}>This bar</button>
               <button class={actionButton} onClick={setSongLoop} disabled={props.totalBeats <= 0}>Whole song</button>

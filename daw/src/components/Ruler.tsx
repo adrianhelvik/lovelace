@@ -1,11 +1,11 @@
 import { For, Show, createSignal, type JSX } from "solid-js";
 import { RULER_DRAG_PX, loopBarsBetween } from "../rulerGesture";
+import { loopLabel } from "../loopBars";
 import type { Marker, Section, TempoChange } from "../types";
 import { menuButtons, menuItem, menuSeparator, menuSwatches, openContextMenu } from "../contextMenu";
 import { timeRangeLabels } from "../timeEdit";
 import { CLIP_COLORS } from "./PianoRoll";
 import { enterNumber, enterText } from "../choiceDialog";
-import { formatBarsAndBeats } from "../units";
 import { snapToGrid } from "../snap";
 import { barAt } from "../barPosition";
 import Playhead from "./Playhead";
@@ -352,7 +352,7 @@ export default function Ruler(props: Props): JSX.Element {
       <Show when={region()}>
         {(r) => {
           const lenBeats = () => r()[1] - r()[0];
-          const lenLabel = () => lenBeats() <= 0 ? "" : formatBarsAndBeats(lenBeats(), props.beatsPerBar);
+          const lenLabel = () => lenBeats() <= 0 ? "" : loopLabel(r(), props.beatsPerBar);
           // Label only regions wide enough for the whole label, about 6px a
           // character at 9px mono.
           const wide = () => (lenBeats() * props.pixelsPerBeat) >= lenLabel().length * 6 + 8;

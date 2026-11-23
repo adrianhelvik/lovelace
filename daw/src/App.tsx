@@ -224,6 +224,7 @@ import { menuButtons, menuItem, menuSeparator, menuSubmenu, menuSwatches, openCo
 import { showToast } from "./toasts";
 import { focusOpeningDialogs, modalDialogOpen } from "./modalDialogs";
 import { listenForEscapeDuringDrags } from "./escapeCancelsDrag";
+import { loopAfterMeterChange } from "./loopBars";
 import { phrasePreviewSession } from "./phrasePreview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { connectMenuBar, windowTitle } from "./menuBar";
@@ -4784,9 +4785,16 @@ export default function App() {
     setSession((s) => (s ? { ...s, bpm: next } : s));
   }
 
+  /** Change the time signature. The loop keeps its bars. */
   function handleChangeTimeSignature(ts: [number, number]) {
+    const before = session();
+    if (!before) return;
+    const loop = before.loop_region;
+    const kept = loop ? loopAfterMeterChange([loop.start_beats, loop.end_beats], before.time_signature[0], ts[0]) : null;
     history.beginTransaction();
-    setSession((s) => (s ? { ...s, time_signature: ts } : s));
+    setSession((s) => (s ? { ...s, time_signature: ts, ...(loop && kept ? { loop_region: { ...loop, start_beats: kept[0], end_beats: kept[1] } } : {}) } : s));
+    const after = session();
+    if (kept && after) restoreLoopFromSession(after);
   }
 
   function creationStartBar(current: Session): number {
