@@ -46,7 +46,7 @@ pub fn definitions() -> Vec<Value> {
         json!({
             "name": "song_summary",
             "title": "Song summary",
-            "description": "Start here. Returns a short overview of a song: tempo, time signature, length, and each track with its id, its JSON path for edit_song, its sound, volume in dB and as a linear gain, pan, mute, effects with their settings, sends, then the buses, ducks and master. A track whose sound is a kit lists its pads: a note's pitch picks the pad, so write a beat by the pads' pitches. Leaves out the notes. Effect settings are listed in the order of the effect's params list.",
+            "description": "Start here. Returns a short overview of a song: tempo, time signature, length, and each track with its id, its JSON path for edit_song, its sound, volume in dB and as a linear gain, pan, mute, effects with their settings, sends, then the buses, ducks and master. A track whose sound is a kit lists its pads: a note's pitch picks the pad, so write a beat by the pads' pitches. A duck that listens to one pad of a kit lists that pad. Leaves out the notes. Effect settings are listed in the order of the effect's params list.",
             "inputSchema": schema(song_args(), &["song"]),
             "annotations": {"readOnlyHint": true},
         }),
