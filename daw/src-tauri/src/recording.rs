@@ -397,7 +397,7 @@ impl Recorder {
             while !thread_stop.load(Ordering::Relaxed) {
                 std::thread::sleep(Duration::from_millis(20));
             }
-            drop(stream);
+            crate::audio_device::close_stream(stream);
         });
 
         // Propagate a synchronous build failure.
@@ -922,7 +922,7 @@ impl InputMeter {
             while !thread_stop.load(Ordering::Relaxed) {
                 std::thread::sleep(Duration::from_millis(20));
             }
-            drop(stream);
+            crate::audio_device::close_stream(stream);
         });
 
         match ready_rx.recv() {

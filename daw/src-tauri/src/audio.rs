@@ -1265,12 +1265,20 @@ impl CallbackState {
     }
 }
 
+/// A stream and the flag that cuts it off from the song once it is replaced.
+/// A replaced stream must never render: two streams on one [`CallbackState`]
+/// take turns, so each device hears every other buffer.
+struct OpenStream {
+    stream: cpal::Stream,
+    retired: Arc<AtomicBool>,
+}
+
 /// The open output stream and what it was opened for.
 struct Output {
     slot: Arc<Mutex<Option<CallbackState>>>,
     monitor: Arc<MonitorBus>,
     settings: AudioSettings,
-    stream: Option<cpal::Stream>,
+    stream: Option<OpenStream>,
     opened: Option<ResolvedOutput>,
     /// The system output's name when the stream opened on it.
     system_output: Option<String>,
@@ -1307,7 +1315,10 @@ impl Output {
         let was_missing = self.opened.as_ref().and_then(|o| o.missing.clone());
         // The old stream stops before its state moves, so no callback runs
         // while the control thread holds it.
-        self.stream = None;
+        if let Some(old) = self.stream.take() {
+            old.retired.store(true, Ordering::Release);
+            crate::audio_device::close_stream(old.stream);
+        }
         shared.output_lost.store(false, Ordering::Release);
         let host = cpal::default_host();
         let devices = list_output_devices_of(&host);
@@ -1383,7 +1394,7 @@ impl Output {
         for buffer in sizes {
             match build_output(&device, rate, buffer, self.slot.clone(), shared.clone()) {
                 Ok(stream) => {
-                    stream.play().map_err(|e| format!("The output {} does not start: {e}", resolved.device))?;
+                    stream.stream.play().map_err(|e| format!("The output {} does not start: {e}", resolved.device))?;
                     self.stream = Some(stream);
                     return Ok((rate, buffer));
                 }
@@ -1428,7 +1439,10 @@ fn build_output(
     buffer: Option<u32>,
     slot: Arc<Mutex<Option<CallbackState>>>,
     shared: Arc<Shared>,
-) -> Result<cpal::Stream, String> {
+) -> Result<OpenStream, String> {
+    let retired = Arc::new(AtomicBool::new(false));
+    let data_retired = retired.clone();
+    let err_retired = retired.clone();
     let config = cpal::StreamConfig {
         channels: CHANNELS,
         sample_rate: cpal::SampleRate(rate),
@@ -1440,6 +1454,10 @@ fn build_output(
         .build_output_stream(
             &config,
             move |data: &mut [f32], info: &cpal::OutputCallbackInfo| {
+                if data_retired.load(Ordering::Acquire) {
+                    data.fill(0.0);
+                    return;
+                }
                 let started = Instant::now();
                 // The control thread holds the state only while no stream runs.
                 match slot.try_lock() {
@@ -1457,6 +1475,9 @@ fn build_output(
                 shared.cpu.record(started.elapsed(), span, gap);
             },
             move |err| {
+                if err_retired.load(Ordering::Acquire) {
+                    return;
+                }
                 eprintln!("cpal stream error: {err}");
                 if matches!(err, cpal::StreamError::DeviceNotAvailable) {
                     err_shared.output_lost.store(true, Ordering::Release);
@@ -1464,6 +1485,7 @@ fn build_output(
             },
             None,
         )
+        .map(|stream| OpenStream { stream, retired })
         .map_err(|e| e.to_string())
 }
 

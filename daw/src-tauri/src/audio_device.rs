@@ -214,6 +214,16 @@ pub fn set_device_rate(_name: &str, _rate: u32) -> Result<(), String> {
     Ok(())
 }
 
+/// Stops a stream and lets it go. cpal 0.15 on macOS keeps a stream opened on
+/// a listed device alive after a drop: its disconnect listener holds the
+/// stream, so its callback keeps running. A paused stream no longer calls
+/// back.
+pub fn close_stream(stream: cpal::Stream) {
+    use cpal::traits::StreamTrait;
+    let _ = stream.pause();
+    drop(stream);
+}
+
 /// Milliseconds from frames at `rate`.
 pub fn frames_to_ms(frames: u32, rate: u32) -> f64 {
     if rate == 0 {
@@ -277,6 +287,40 @@ mod tests {
         let settings = AudioSettings { sample_rate: Some(44_100), buffer_frames: Some(64), ..Default::default() };
         let resolved = resolve_output(&settings, &devices).unwrap();
         assert_eq!((resolved.sample_rate, resolved.buffer_frames), (48_000, Some(256)));
+    }
+
+    #[test]
+    fn a_closed_output_stream_stops_calling_back() {
+        use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+        use std::sync::atomic::{AtomicU64, Ordering};
+        use std::sync::Arc;
+        use std::time::Duration;
+        let host = cpal::default_host();
+        // Find the output in the list, as the engine does. Without an output,
+        // there is nothing to check.
+        let Some(name) = host.default_output_device().and_then(|d| d.name().ok()) else { return };
+        let Some(device) = host.output_devices().ok().and_then(|mut it| it.find(|d| d.name().is_ok_and(|n| n == name))) else { return };
+        let Ok(config) = device.default_output_config() else { return };
+        let calls = Arc::new(AtomicU64::new(0));
+        let counted = calls.clone();
+        let stream = device
+            .build_output_stream(
+                &config.config(),
+                move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
+                    data.fill(0.0);
+                    counted.fetch_add(1, Ordering::Relaxed);
+                },
+                |_| {},
+                None,
+            )
+            .unwrap();
+        stream.play().unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        close_stream(stream);
+        std::thread::sleep(Duration::from_millis(50));
+        let closed_at = calls.load(Ordering::Relaxed);
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(calls.load(Ordering::Relaxed), closed_at, "the closed stream still renders into the output");
     }
 
     #[test]
