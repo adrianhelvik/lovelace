@@ -167,6 +167,29 @@ impl NoteExpression {
     }
 }
 
+/// How a scheduled note sounds and which track plays it: everything a
+/// [`MusicalEvent::NoteOn`] carries besides its pitch, velocity and voice.
+#[derive(Debug, Clone, Default)]
+pub struct NoteSound {
+    /// Waveform used by legacy [`super::VoiceManager`] voices.
+    pub waveform: Waveform,
+    /// Optional ADSR override (attack, decay, sustain, release in seconds).
+    pub adsr: Option<(f64, f64, f32, f64)>,
+    /// Track this note belongs to (for per-track routing).
+    pub track_id: Option<u32>,
+    /// Optional pitch envelope (start_hz, end_hz, decay_seconds) of the
+    /// oscillator.
+    pub pitch_env: Option<(f64, f64, f64)>,
+    /// The drum this note plays. A drum note ignores `waveform`, `adsr` and
+    /// `pitch_env`.
+    pub drum: Option<DrumModel>,
+    /// Pan from -1 (left) to 1 (right) for this note alone. `None` uses the
+    /// track's pan.
+    pub pan: Option<f32>,
+    /// Per-voice pitch/amplitude gesture authored on this note.
+    pub expression: NoteExpression,
+}
+
 /// Copyable routing and synthesis settings for triggering a note outside the
 /// scheduled timeline.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -475,68 +498,6 @@ impl Scheduler {
         if events.capacity() >= self.drained.capacity() {
             self.drained = events;
         }
-    }
-
-    /// Schedule a note with musical timing.
-    pub fn schedule_note(
-        &mut self,
-        pitch: u8,
-        velocity: f64,
-        start_beat: f64,
-        duration_beats: f64,
-        voice: VoiceId,
-    ) {
-        self.schedule_note_with_waveform(
-            pitch,
-            velocity,
-            start_beat,
-            duration_beats,
-            voice,
-            Waveform::default(),
-            None,
-            None,
-        )
-    }
-
-    /// Schedule a note with musical timing and waveform.
-    pub fn schedule_note_with_waveform(
-        &mut self,
-        pitch: u8,
-        velocity: f64,
-        start_beat: f64,
-        duration_beats: f64,
-        voice: VoiceId,
-        waveform: Waveform,
-        adsr: Option<(f64, f64, f32, f64)>,
-        track_id: Option<u32>,
-    ) {
-        let start_samples = self.beats_to_samples(start_beat);
-        let duration_samples = self.beats_to_samples(duration_beats);
-
-        self.schedule(ScheduledEvent {
-            time_samples: start_samples,
-            event: MusicalEvent::NoteOn {
-                pitch,
-                velocity,
-                voice,
-                waveform,
-                adsr,
-                track_id,
-                pitch_env: None,
-                drum: None,
-                pan: None,
-                expression: NoteExpression {
-                    duration_samples,
-                    tempo_bpm: self.tempo,
-                    ..NoteExpression::default()
-                },
-            },
-        });
-
-        self.schedule(ScheduledEvent {
-            time_samples: start_samples + duration_samples,
-            event: MusicalEvent::NoteOff { voice, pitch, track_id },
-        });
     }
 
     /// Get events in a sample range.

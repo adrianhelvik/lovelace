@@ -39,7 +39,7 @@ pub use graph::{NodeId, ProcessContext, Processor,SignalGraph, SignalNode, VelGa
 pub use modulation::{Lfo, LfoShape, ModParam, ModulatedProcessor, ModulationRegistry};
 pub use sample::{SampleData, SampleError, SharedSampleData};
 pub use scheduler::{MusicalEvent, NoteExpression, NoteExpressionCurve, NoteExpressionPoint, NoteExpressionRange,
-    NoteExpressionRate, NoteTemplate, PeriodicNoteExpression, ScheduledEvent, Scheduler};
+    NoteExpressionRate, NoteSound, NoteTemplate, PeriodicNoteExpression, ScheduledEvent, Scheduler};
 pub use synth_voice::{SynthVoicePool, VoicePoolNode};
 pub use voice::{ Voice, VoiceId,VoiceManager, Waveform};
 
@@ -1841,34 +1841,54 @@ impl AudioEngine {
         start_time: u64,
         duration_samples: u64,
     ) -> VoiceId {
-        self.schedule_note_with_waveform(
-            pitch,
-            velocity,
-            start_time,
-            duration_samples,
-            Waveform::default(),
-            None,
-            None,
-        )
+        self.schedule_note_with(pitch, velocity, start_time, duration_samples, NoteSound::default())
     }
 
-    /// Schedule a note with specific waveform and optional track assignment.
+    /// Schedule a note at `start_time` for `duration_samples` that sounds as
+    /// `sound` says. The duration and the tempo are copied into the
+    /// expression, so its normalized ranges follow the note's length.
     #[must_use = "the VoiceId is needed to trigger an early note_off; discarding it prevents manual release"]
-    pub fn schedule_note_with_waveform(
+    pub fn schedule_note_with(
         &mut self,
         pitch: u8,
         velocity: f64,
         start_time: u64,
         duration_samples: u64,
-        waveform: Waveform,
-        adsr: Option<(f64, f64, f32, f64)>,
-        track_id: Option<u32>,
+        sound: NoteSound,
     ) -> VoiceId {
-        self.schedule_note_full(pitch, velocity, start_time, duration_samples, waveform, adsr, track_id, None, None,)
+        let NoteSound { waveform, adsr, track_id, pitch_env, drum, pan, mut expression } = sound;
+        let voice = VoiceId::new();
+        expression.duration_samples = duration_samples;
+        expression.tempo_bpm = self.tempo;
+        self.schedule_reserved(ScheduledEvent {
+            time_samples: start_time,
+            event: MusicalEvent::NoteOn {
+                pitch,
+                velocity,
+                voice,
+                waveform,
+                adsr,
+                track_id,
+                pitch_env,
+                drum,
+                pan,
+                expression,
+            },
+        });
+        self.schedule_reserved(ScheduledEvent {
+            time_samples: start_time + duration_samples,
+            event: MusicalEvent::NoteOff { voice, pitch, track_id },
+        });
+        self.reserve_pool_events();
+        voice
     }
 
     /// Schedule a note with all parameters including pitch envelope.
+    ///
+    /// Takes the settings one by one. [`AudioEngine::schedule_note_with`]
+    /// takes them as one [`NoteSound`].
     #[must_use = "the VoiceId is needed to trigger an early note_off; discarding it prevents manual release"]
+    #[allow(clippy::too_many_arguments)] // positional form of `schedule_note_with`
     pub fn schedule_note_full(
         &mut self,
         pitch: u8,
@@ -1881,23 +1901,15 @@ impl AudioEngine {
         pitch_env: Option<(f64, f64, f64)>,
         pan: Option<f32>,
     ) -> VoiceId {
-        self.schedule_note_expressive(
-            pitch,
-            velocity,
-            start_time,
-            duration_samples,
-            waveform,
-            adsr,
-            track_id,
-            pitch_env,
-            pan,
-            NoteExpression::default(),
-        )
+        let sound = NoteSound { waveform, adsr, track_id, pitch_env, pan, ..NoteSound::default() };
+        self.schedule_note_with(pitch, velocity, start_time, duration_samples, sound)
     }
 
-    /// Schedule a note with a per-voice expression gesture. The duration is
-    /// copied into the expression so normalized ranges follow note resizing.
-    #[allow(clippy::too_many_arguments)]
+    /// Schedule a note with a per-voice expression gesture.
+    ///
+    /// Takes the settings one by one. [`AudioEngine::schedule_note_with`]
+    /// takes them as one [`NoteSound`].
+    #[allow(clippy::too_many_arguments)] // positional form of `schedule_note_with`
     pub fn schedule_note_expressive(
         &mut self,
         pitch: u8,
@@ -1909,35 +1921,10 @@ impl AudioEngine {
         track_id: Option<u32>,
         pitch_env: Option<(f64, f64, f64)>,
         pan: Option<f32>,
-        mut expression: NoteExpression,
+        expression: NoteExpression,
     ) -> VoiceId {
-        let voice_id = VoiceId::new();
-        expression.duration_samples = duration_samples;
-        expression.tempo_bpm = self.tempo;
-
-        self.schedule_reserved(ScheduledEvent {
-            time_samples: start_time,
-            event: MusicalEvent::NoteOn {
-                pitch,
-                velocity,
-                voice: voice_id,
-                waveform,
-                adsr,
-                track_id,
-                pitch_env,
-                drum: None,
-                pan,
-                expression,
-            },
-        });
-
-        self.schedule_reserved(ScheduledEvent {
-            time_samples: start_time + duration_samples,
-            event: MusicalEvent::NoteOff { voice: voice_id, pitch, track_id, },
-        });
-        self.reserve_pool_events();
-
-        voice_id
+        let sound = NoteSound { waveform, adsr, track_id, pitch_env, drum: None, pan, expression };
+        self.schedule_note_with(pitch, velocity, start_time, duration_samples, sound)
     }
 
     /// Schedule `event` and give the voice pools room for it.
@@ -2001,7 +1988,7 @@ impl AudioEngine {
     /// Schedule one hit of a drum. The hit plays to its natural end, so the
     /// note's duration only places its note-off and scales the expression's
     /// ranges.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)] // positional form of `schedule_note_with`
     pub fn schedule_drum_note(
         &mut self,
         pitch: u8,
@@ -2011,32 +1998,10 @@ impl AudioEngine {
         drum: DrumModel,
         track_id: Option<u32>,
         pan: Option<f32>,
-        mut expression: NoteExpression,
+        expression: NoteExpression,
     ) -> VoiceId {
-        let voice_id = VoiceId::new();
-        expression.duration_samples = duration_samples;
-        expression.tempo_bpm = self.tempo;
-        self.schedule_reserved(ScheduledEvent {
-            time_samples: start_time,
-            event: MusicalEvent::NoteOn {
-                pitch,
-                velocity,
-                voice: voice_id,
-                waveform: drum.waveform(),
-                adsr: None,
-                track_id,
-                pitch_env: None,
-                drum: Some(drum),
-                pan,
-                expression,
-            },
-        });
-        self.schedule_reserved(ScheduledEvent {
-            time_samples: start_time + duration_samples,
-            event: MusicalEvent::NoteOff { voice: voice_id, pitch, track_id },
-        });
-        self.reserve_pool_events();
-        voice_id
+        let sound = NoteSound { waveform: drum.waveform(), track_id, drum: Some(drum), pan, expression, ..NoteSound::default() };
+        self.schedule_note_with(pitch, velocity, start_time, duration_samples, sound)
     }
 
     /// Register a track with its owned effect processors.
@@ -2697,10 +2662,8 @@ mod tests {
             engine.graph.set_output(bus_out);
 
             // VoiceId discarded intentionally — NoteOff is auto-scheduled via duration.
-            let _ = engine.schedule_note_with_waveform(
-                69, 0.8, 0, 8192,
-                Waveform::default(), None, Some(track_id),
-            );
+            let sound = NoteSound { track_id: Some(track_id), ..NoteSound::default() };
+            let _ = engine.schedule_note_with(69, 0.8, 0, 8192, sound);
 
             // Drive several blocks and measure the bus output directly.
             let mut peak = 0.0f32;
@@ -3199,15 +3162,9 @@ mod tests {
 
         // Schedule a note that starts immediately and lasts the whole block.
         // VoiceId discarded intentionally — NoteOff is auto-scheduled via duration.
-        let _ = engine.schedule_note_with_waveform(
-            69,
-            0.8,
-            0,
-            44100, // ~1 second so it stays gated across the block
-            Waveform::default(),
-            None,
-            Some(track_id),
-        );
+        let sound = NoteSound { track_id: Some(track_id), ..NoteSound::default() };
+        // ~1 second, so it stays gated across the block.
+        let _ = engine.schedule_note_with(69, 0.8, 0, 44100, sound);
 
         let mut out = vec![0.0f32; 256];
         engine.process(&mut out);
