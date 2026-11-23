@@ -1,6 +1,7 @@
 import { trackEffectCount } from "../effectCount";
 import { installArrangementErase } from "../arrangementErase";
 import { For, Show, createEffect, createMemo, createSignal, onMount, onCleanup, type JSX } from "solid-js";
+import { padsOfSession } from "../duckPads";
 import type { AutoPoint, Duck, EffectSpec, Marker, Section, Session, TempoChange, Track, AudioPeaks } from "../types";
 import { sessionLengthBeats } from "../types";
 import { SNAP_OPTIONS } from "../snap";
@@ -111,7 +112,9 @@ interface Props {
   /** Open a bus's effect rack from the bus chip on a track header. */
   onOpenBusEffects?: (busId: number) => void;
   /** Make track `targetId` quieter while track `triggerId` plays. */
-  onAddDuck?: (targetId: number, triggerId: number) => void;
+  /** `pad` is the pitch of the pad of the trigger track's kit, for a duck
+   *  that listens to that pad only. */
+  onAddDuck?: (targetId: number, triggerId: number, pad?: number) => void;
   /** Change the duck at `index` in the song's duck list. */
   onChangeDuck?: (index: number, patch: Partial<Pick<Duck, "amount_db" | "attack_ms" | "release_ms">>) => void;
   /** Remove the duck at `index` in the song's duck list. */
@@ -250,6 +253,8 @@ interface Props {
 
 export default function Arrangement(props: Props): JSX.Element {
   const beatsPerBar = () => props.session.time_signature[0];
+  /** The pads of each track's kit, for the duck menu and the duck chips. */
+  const duckPads = createMemo(() => padsOfSession(props.session));
 
   // A track muted while muted tracks are hidden stays on screen, so it can be
   // unmuted, until the user presses anywhere outside its row.
@@ -708,7 +713,8 @@ export default function Arrangement(props: Props): JSX.Element {
                         ducks={props.session.ducks}
                         onOpenBusEffects={props.onOpenBusEffects}
                         tracks={props.session.tracks}
-                        onAddDuck={props.onAddDuck ? (triggerId) => props.onAddDuck!(track().id, triggerId) : undefined}
+                        padsOf={duckPads()}
+                        onAddDuck={props.onAddDuck ? (...pick) => props.onAddDuck!(track().id, ...pick) : undefined}
                         onChangeDuck={props.onChangeDuck}
                         onRemoveDuck={props.onRemoveDuck}
                         onChangeVolume={(v) => props.onChangeVolume(track().id, v)}

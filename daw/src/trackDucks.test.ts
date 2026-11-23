@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
-  NEW_DUCK, alreadyDucks, duckChipLabel, duckEndLabel, duckTriggerChoices, ducksOnTrack, ducksWithoutTracks,
-  trackOfDuckEnd, withDuckChanged, withTrackDuck,
+  NEW_DUCK, alreadyDucks, duckChipLabel, duckEndLabel, duckTriggerChoiceLabel, duckTriggerChoices, duckTriggerLabel, ducksOnTrack,
+  ducksWithoutPads, ducksWithoutTracks, suggestedDuckTrigger, trackOfDuckEnd, withDuckChanged, withTrackDuck, type PadsOf,
 } from "./trackDucks";
+import { parseKit } from "./kit";
 import type { Bus, Duck, Track } from "./types";
 
 const track = (id: number, name: string, extra: Partial<Track> = {}): Track => ({ id, name, instrument: "sine(@pitch)", clips: [], ...extra });
@@ -60,7 +61,7 @@ describe("the ducks on a track", () => {
 
 describe("the tracks that can trigger a duck", () => {
   it("are every other track that is not a folder", () => {
-    expect(duckTriggerChoices(pad, tracks).map((t) => t.name)).toEqual(["Kick", "Bass"]);
+    expect(duckTriggerChoices(pad, tracks).map((c) => c.track.name)).toEqual(["Kick", "Bass"]);
   });
 });
 
@@ -95,5 +96,68 @@ describe("removing tracks", () => {
       { trigger: "t_2", target: "Pad", amount_db: -8 },
     ];
     expect(ducksWithoutTracks(ducks, [...tracks, twin], new Set([1, 3]), buses)).toEqual(ducks);
+  });
+});
+
+describe("a duck on one pad of a kit", () => {
+  const kitText = 'kit {\n  C2: pad("Kick", kick(0.72)),\n  F#2: pad("Closed hat", hat(0.035)),\n}';
+  const drums = track(4, "Drums", { instrument: kitText });
+  const song = [drums, bass, pad];
+  const padsOf: PadsOf = (t) => parseKit(t.instrument)?.pads ?? [];
+
+  it("lists each pad of a kit under its track", () => {
+    expect(duckTriggerChoices(pad, song, padsOf).map((c) => duckTriggerChoiceLabel(c, padsOf)))
+      .toEqual(["Drums", "Drums ▸ Kick", "Drums ▸ Closed hat", "Bass"]);
+  });
+
+  it("suggests the pad on the kick's row", () => {
+    expect(suggestedDuckTrigger(pad, song, padsOf)).toEqual({ track: drums, pad: 36 });
+    expect(suggestedDuckTrigger(pad, [bass, pad], padsOf)).toBeUndefined();
+  });
+
+  it("suggests no pad of the track being ducked", () => {
+    expect(suggestedDuckTrigger(drums, song, padsOf)).toBeUndefined();
+  });
+
+  it("keeps the pad's pitch, and is not the same duck as the whole track", () => {
+    const ducks = withTrackDuck([], pad, drums, 36);
+    expect(ducks).toEqual([{ trigger: "t_4", target: "t_3", ...NEW_DUCK, modified: true, trigger_pad: 36 }]);
+    expect(alreadyDucks(drums, pad, ducks, 36)).toBe(true);
+    expect(alreadyDucks(drums, pad, ducks)).toBe(false);
+    expect(withTrackDuck(ducks, pad, drums)).toHaveLength(2);
+  });
+
+  it("reads as the track and the pad on the chip", () => {
+    const [duck] = withTrackDuck([], pad, drums, 36);
+    expect(duckChipLabel({ ...duck!, amount_db: -6 }, song, padsOf)).toBe("ducked by Drums · Kick −6 dB");
+  });
+
+  it("follows a renamed pad and a renamed track, because it keeps the pitch and the track id", () => {
+    const [duck] = withTrackDuck([], pad, drums, 36);
+    const renamed = track(4, "Beat", { instrument: kitText.replace('"Kick"', '"Big kick"') });
+    expect(duckTriggerLabel(duck!, [renamed, pad], padsOf)).toBe("Beat · Big kick");
+  });
+
+  it("reads a pad without a name by its pitch", () => {
+    const unnamed = track(4, "Drums", { instrument: "kit {\n  C2: kick(0.72),\n}" });
+    const [duck] = withTrackDuck([], pad, unnamed, 36);
+    expect(duckTriggerLabel(duck!, [unnamed, pad], padsOf)).toBe("Drums · C2");
+  });
+
+  it("is dropped when the kit loses the pad, like a duck on a removed track", () => {
+    const ducks = [...withTrackDuck([], pad, drums, 36), ...withTrackDuck([], pad, drums, 42), ...withTrackDuck([], bass, drums)];
+    const noKick = track(4, "Drums", { instrument: 'kit {\n  F#2: pad("Closed hat", hat(0.035)),\n}' });
+    expect(ducksWithoutPads(ducks, [noKick, bass, pad], padsOf, () => false)).toEqual([ducks[1], ducks[2]]);
+  });
+
+  it("is dropped when the kit is replaced by another sound", () => {
+    const ducks = withTrackDuck([], pad, drums, 36);
+    expect(ducksWithoutPads(ducks, [track(4, "Drums", { instrument: "saw(@pitch)" }), pad], padsOf, () => false)).toEqual([]);
+  });
+
+  it("stays while the kit's text cannot be read, so a half-typed kit loses nothing", () => {
+    const ducks = withTrackDuck([], pad, drums, 36);
+    const typing = track(4, "Drums", { instrument: "kit {\n  C2: pad(\"Kick\"" });
+    expect(ducksWithoutPads(ducks, [typing, pad], padsOf, () => true)).toEqual(ducks);
   });
 });

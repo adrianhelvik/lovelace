@@ -33,7 +33,9 @@ import {
   type RowGroup,
   type RowPlace,
 } from "../trackPanel";
-import { alreadyDucks, duckTriggerChoices, ducksOnTrack } from "../trackDucks";
+import { duckTriggerChoices, ducksOnTrack } from "../trackDucks";
+import { duckTriggerItems } from "../trackDuckMenu";
+import { padsOfSession } from "../duckPads";
 import type { Duck, EffectSpec, Send, Session } from "../types";
 import { formatDb, formatGainDb, formatPan } from "../units";
 import { meterOf, type GainReduction } from "../gainReduction";
@@ -117,7 +119,9 @@ export interface TrackPanelProps {
   onChangePan: (trackId: number, pan: number) => void;
   onChangeTrackSends: (trackId: number, sends: Send[]) => void;
   onSendToNewBus: (trackId: number) => void;
-  onAddDuck: (targetId: number, triggerId: number) => void;
+  /** `pad` is the pitch of the pad of the trigger track's kit, for a duck
+   *  that listens to that pad only. */
+  onAddDuck: (targetId: number, triggerId: number, pad?: number) => void;
   onChangeDuck: (index: number, patch: Partial<Pick<Duck, "amount_db" | "attack_ms" | "release_ms">>) => void;
   onRemoveDuck: (index: number) => void;
   onChangeBusLevel: (busName: string, gainDb: number) => void;
@@ -152,6 +156,8 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
   const partElements = new Map<PanelPart, HTMLElement>();
 
   const view = createMemo(() => trackPanelView(props.session, props.subject, props.sound));
+  /** The pads of each track's kit, for the ducks a track takes part in. */
+  const padsOf = createMemo(() => padsOfSession(props.session));
   const ctx = (): PanelContext => ({ session: props.session, subject: props.subject, sound: props.sound });
   const track = () => (props.subject.kind === "track" ? props.session.tracks.find((t) => t.id === (props.subject as { trackId: number }).trackId) : undefined);
   const bus = () => (props.subject.kind === "bus" ? props.session.buses?.find((b) => b.id === (props.subject as { busId: number }).busId) : undefined);
@@ -671,9 +677,8 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
               ...(props.session.buses ?? []).map((b) => menuItem(`Bus ${b.name}`, () => { const id = t().id; props.onEdit((s) => routeTrackToBus(s, id, b.id)); },
                 { hint: throughBuses().some((x) => x.id === b.id) ? "Now" : undefined })),
             ]);
-            const duckMenu = (event: MouseEvent) => openContextMenu(event, duckTriggerChoices(t(), props.session.tracks).map((trigger) =>
-              menuItem(trigger.name, () => props.onAddDuck(t().id, trigger.id),
-                alreadyDucks(trigger, t(), props.session.ducks ?? []) ? { disabled: true, hint: "Already" } : undefined)));
+            const duckMenu = (event: MouseEvent) => openContextMenu(event, duckTriggerItems(t(), props.session.tracks, props.session.ducks ?? [],
+              padsOf(), (...pick) => props.onAddDuck(t().id, ...pick)));
             return (
               <>
                 <OutputSlider label="Volume" value={t().volume ?? 1} min={0} max={1.5} step={0.01} reset={1} text={formatGainDb(t().volume ?? 1)}
@@ -703,7 +708,7 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
                 <OutputLine label="Ducked by">
                   <div class="flex min-w-0 flex-1 flex-wrap gap-1">
                     <For each={ducks()} fallback={<span class="text-[11px] text-(--color-text-muted)">Nothing</span>}>
-                      {(entry) => <TrackDuckChip duck={entry.duck} tracks={props.session.tracks}
+                      {(entry) => <TrackDuckChip duck={entry.duck} tracks={props.session.tracks} padsOf={padsOf()}
                         onChange={(patch) => props.onChangeDuck(entry.index, patch)} onRemove={() => props.onRemoveDuck(entry.index)} />}
                     </For>
                   </div>
@@ -727,7 +732,7 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
                 <OutputLine label="Ducked by">
                   <div class="flex min-w-0 flex-1 flex-wrap gap-1">
                     <For each={ducks()} fallback={<span class="text-[11px] text-(--color-text-muted)">Nothing</span>}>
-                      {(entry) => <TrackDuckChip duck={entry.duck} tracks={props.session.tracks}
+                      {(entry) => <TrackDuckChip duck={entry.duck} tracks={props.session.tracks} padsOf={padsOf()}
                         onChange={(patch) => props.onChangeDuck(entry.index, patch)} onRemove={() => props.onRemoveDuck(entry.index)} />}
                     </For>
                   </div>

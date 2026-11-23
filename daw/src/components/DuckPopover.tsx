@@ -1,7 +1,7 @@
 import { Show, onCleanup, type JSX } from "solid-js";
 import { Portal } from "solid-js/web";
 import { closeOnEscape } from "../escapeDismiss";
-import { duckEndLabel } from "../trackDucks";
+import { duckEndLabel, duckTriggerLabel, type PadsOf } from "../trackDucks";
 import type { Duck, Track } from "../types";
 import { parseDecimal } from "../units";
 import DecimalInput from "./DecimalInput";
@@ -15,6 +15,8 @@ export const DUCK_POPOVER_WIDTH = 224;
 export default function DuckPopover(props: {
   duck: Duck;
   tracks: readonly Track[];
+  /** The pads of each track's kit, to name a pad the duck listens to. */
+  padsOf?: PadsOf;
   /** The panel's top left corner, in window coordinates. */
   at: { top: number; left: number };
   onChange: (patch: Partial<Pick<Duck, "amount_db" | "attack_ms" | "release_ms">>) => void;
@@ -25,7 +27,7 @@ export default function DuckPopover(props: {
   keepOpenFor?: () => Element | undefined;
 }): JSX.Element {
   let popoverRef: HTMLDivElement | undefined;
-  const trigger = () => duckEndLabel(props.duck.trigger, props.tracks);
+  const trigger = () => duckTriggerLabel(props.duck, props.tracks, props.padsOf);
   const target = () => duckEndLabel(props.duck.target, props.tracks);
 
   closeOnEscape(() => props.onClose());
