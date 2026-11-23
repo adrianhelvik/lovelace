@@ -1140,6 +1140,18 @@ song s { section main { beat at bar(4) } }
 - The clip is stretched when the song is prepared, never while it plays. The
   bounce, playback in the DAW and the song text on its own play the same
   audio.
+- **Slices.** The DAW's "Slice at hits" writes each piece as a clip of the
+  same file through `trim`, with a fade of 1 ms in and 4 ms out:
+  `fade(trim(file("loop.wav"), 0.469, 0.938), 0.001, 0.004)`. A piece of a
+  clip that follows the tempo keeps its markers and the clip's mode:
+  `fade(follow(trim(file("loop.wav"), 0.469, 0.938), tempo: 128, mode: "hits"), 0.001, 0.004)`.
+- **Slices on drum pads.** "Slices to a drum kit" writes a kit with one pad
+  per slice from C2 up:
+  `C2: pad("Slice 1", fade(trim(file("loop.wav"), 0, 0.469), 0.001, 0.004) -> adsr(0, 0, 1, 0.005), level: 13.47db, note: C4)`.
+  The `adsr` keeps each hit's attack, and 13.47 dB brings a pad played at
+  velocity 1 to the level of the clip. A slice of a clip that follows the
+  tempo is written with `stretch` to the song's tempo, since a pad plays its
+  sound at its own speed.
 
 ```lovelace
 // The third kick of the loop is late. Pull it onto beat 2.

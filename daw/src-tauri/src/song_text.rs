@@ -1068,6 +1068,11 @@ pub(crate) mod round_trip {
         eprintln!("follow: hits {:.2} ms apart at most, level within {worst_level:.2} dB", worst_hit * 1000.0);
         assert!(worst_hit <= 0.001, "a hit moved by {:.2} ms", worst_hit * 1000.0);
         assert!(worst_level <= 1.0, "the level differs by {worst_level:.2} dB");
+        let text = sliced.to_song_text().unwrap();
+        let back = read(&text);
+        let audio = |s: &Session| s.tracks.iter().flat_map(|t| &t.clips).filter_map(|c| c.audio.clone()).collect::<Vec<_>>();
+        assert_eq!(audio(&back), audio(&sliced), "the pieces read back\n{text}");
+        assert_eq!(back.to_song_text().unwrap(), text, "a second write gives the same text");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
