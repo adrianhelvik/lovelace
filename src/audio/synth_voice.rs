@@ -429,6 +429,7 @@ impl SynthVoice {
                 time_samples: ctx.time_samples + (from + start) as u64,
                 tempo: ctx.tempo,
                 time_sig: ctx.time_sig,
+                tempo_map: ctx.tempo_map,
                 mod_sources: ctx.mod_sources,
             };
             Self::run_chain(&mut self.chain, &mut self.buffers, &sub, (from + start) * channels, n * channels);
@@ -1160,6 +1161,7 @@ mod tests {
                 time_samples: 0,
                 tempo: 120.0,
                 time_sig: (4, 4),
+                tempo_map: &[],
                 mod_sources: None,
             }
         }
@@ -1475,6 +1477,7 @@ mod tests {
                 time_samples: 0,
                 tempo: 120.0,
                 time_sig: (4, 4),
+                tempo_map: &[],
                 mod_sources: None,
             };
             let out = graph.process(&mut ctx).expect("graph has output");

@@ -503,6 +503,7 @@ impl Voice {
                 time_samples: 0,
                 tempo: 120.0,
                 time_sig: (4, 4),
+                tempo_map: &[],
                 mod_sources: None,
             };
             osc.process(&ctx, &[], &mut self.osc_buffer[from..to]);

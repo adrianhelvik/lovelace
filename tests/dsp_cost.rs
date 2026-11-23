@@ -25,6 +25,7 @@ fn ctx<'a>(pool: &'a mut BufferPool, time: u64) -> ProcessContext<'a> {
         time_samples: time,
         tempo: 120.0,
         time_sig: (4, 4),
+        tempo_map: &[],
         mod_sources: None,
     }
 }
@@ -213,6 +214,7 @@ fn effect_cost(p: &mut dyn Processor) -> f64 {
                     time_samples: (b * BLOCK) as u64,
                     tempo: 120.0,
                     time_sig: (4, 4),
+                    tempo_map: &[],
                     mod_sources: None,
                 };
                 p.process(&c, &[&input], &mut out);

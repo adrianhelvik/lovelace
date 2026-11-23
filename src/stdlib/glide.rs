@@ -119,6 +119,7 @@ mod tests {
                 time_samples: (block * BLOCK) as u64,
                 tempo: 120.0,
                 time_sig: (4, 4),
+                tempo_map: &[],
                 mod_sources: None,
             };
             processor.process(&ctx, &[&input], &mut output);
@@ -178,6 +179,7 @@ mod tests {
                 time_samples: 0,
                 tempo: 120.0,
                 time_sig: (4, 4),
+                tempo_map: &[],
                 mod_sources: None,
             };
             p.process(&ctx, &[&input], output);

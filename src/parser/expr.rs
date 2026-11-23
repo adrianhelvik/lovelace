@@ -21,12 +21,13 @@ pub(crate) enum Precedence {
     Equality = 6,   // == !=
     Comparison = 7, // < <= > >=
     Range = 8,      // ..
-    Term = 9,       // + -
-    Factor = 10,    // * / %
-    Pipe = 11,      // |>
-    Power = 12,     // ^
-    Unary = 13,     // - ! @ ~
-    Postfix = 14,   // call, member, index
+    Modulation = 9, // ~ (with spaces)
+    Term = 10,      // + -
+    Factor = 11,    // * / %
+    Pipe = 12,      // |>
+    Power = 13,     // ^
+    Unary = 14,     // - ! @ ~
+    Postfix = 15,   // call, member, index
 }
 
 impl Precedence {
@@ -40,7 +41,8 @@ impl Precedence {
             Precedence::And => Precedence::Equality,
             Precedence::Equality => Precedence::Comparison,
             Precedence::Comparison => Precedence::Range,
-            Precedence::Range => Precedence::Term,
+            Precedence::Range => Precedence::Modulation,
+            Precedence::Modulation => Precedence::Term,
             Precedence::Term => Precedence::Factor,
             Precedence::Factor => Precedence::Pipe,
             Precedence::Pipe => Precedence::Power,
@@ -64,6 +66,7 @@ fn infix_precedence(kind: &TokenKind) -> Option<Precedence> {
             Some(Precedence::Comparison)
         }
         TokenKind::DotDot | TokenKind::DotDotEq => Some(Precedence::Range),
+        TokenKind::Tilde => Some(Precedence::Modulation),
         TokenKind::Plus | TokenKind::Minus => Some(Precedence::Term),
         TokenKind::Star | TokenKind::Slash | TokenKind::Percent => Some(Precedence::Factor),
         TokenKind::PipeGt => Some(Precedence::Pipe),
@@ -102,6 +105,7 @@ fn token_to_binary_op(kind: &TokenKind) -> Option<BinaryOp> {
         TokenKind::DotDot => Some(BinaryOp::Range),
         TokenKind::DotDotEq => Some(BinaryOp::RangeInclusive),
         TokenKind::AtSign => Some(BinaryOp::At),
+        TokenKind::Tilde => Some(BinaryOp::Modulate),
         _ => None,
     }
 }
@@ -271,6 +275,16 @@ impl<'a> Parser<'a> {
                 let v = *v;
                 self.advance();
                 Ok(Spanned::new(Expr::Decibel(v), start_span))
+            }
+            TokenKind::Octaves(v) => {
+                let v = *v;
+                self.advance();
+                Ok(Spanned::new(Expr::Octaves(v), start_span))
+            }
+            TokenKind::PercentOf(v) => {
+                let v = *v;
+                self.advance();
+                Ok(Spanned::new(Expr::Percent(v), start_span))
             }
             TokenKind::Ratio { num, denom } => {
                 let expr = Expr::Ratio {

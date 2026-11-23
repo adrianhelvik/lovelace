@@ -9,6 +9,7 @@ pub mod cache;
 pub mod drum;
 pub mod ducker;
 pub mod edit;
+pub mod effect_mod;
 pub mod graph;
 pub mod hand_over;
 pub mod kit;
@@ -211,6 +212,10 @@ pub struct AudioEngine {
     /// so each effect keeps its own state per channel and linked dynamics see
     /// both sides. With mono output it runs with `channels = 1`.
     pub master_effects: Vec<Box<dyn graph::Processor>>,
+    /// The sounds the master chain's effects hear, such as a track an
+    /// envelope follower follows: `(effect, sound, nodes)`. See
+    /// [`AudioEngine::wire_followers`].
+    master_heard: Vec<(usize, usize, Vec<graph::NodeId>)>,
     /// Reusable mono buffer the one-channel effect chains process into and
     /// out of.
     master_effect_buffer: Vec<f32>,
@@ -392,6 +397,7 @@ impl AudioEngine {
             mod_registry: ModulationRegistry::new(),
             master_output: None,
             master_effects: Vec::new(),
+            master_heard: Vec::new(),
             master_effect_buffer: vec![0.0; block_size],
             song_duration_samples: None,
             song_last_event_samples: None,
@@ -557,6 +563,124 @@ impl AudioEngine {
     pub fn set_master_effects(&mut self, mut processors: Vec<Box<dyn graph::Processor>>) {
         self.prepare_all(&mut processors);
         self.master_effects = processors;
+        self.master_heard.clear();
+    }
+
+    /// The nodes whose sound is the track or bus called `name`: every
+    /// output of the tracks with that name, or the left and right outputs of
+    /// the bus.
+    fn sound_of(&self, name: &str) -> Result<Vec<graph::NodeId>, String> {
+        if let Some(bus) = self.graph.get_bus(name) {
+            let mut nodes = vec![
+                bus.effect_chain.unwrap_or(bus.summing_node),
+                bus.effect_chain_r.unwrap_or(bus.summing_node_r),
+            ];
+            nodes.dedup();
+            return Ok(nodes);
+        }
+        let mut nodes: Vec<graph::NodeId> = self
+            .tracks
+            .iter()
+            .filter(|t| t.name.as_deref() == Some(name))
+            .filter_map(|t| t.track_output_node.or(t.voice_node))
+            .collect();
+        nodes.dedup();
+        if nodes.is_empty() {
+            return Err(format!("follow({name}) needs a track or a bus called `{name}` that plays in the song."));
+        }
+        Ok(nodes)
+    }
+
+    /// Connect every track and bus an effect follows to the effect, so it
+    /// hears them (see [`graph::Processor::heard`]). An effect of a track or
+    /// a bus hears them through the node that runs its chain, as side inputs
+    /// after the node's audio. An effect of the master chain hears them
+    /// before the chain runs. Runs once the song's tracks and buses are in
+    /// the graph. It allocates.
+    pub fn wire_followers(&mut self) -> Result<(), String> {
+        let mut chains: Vec<(graph::NodeId, Vec<(usize, usize, String)>)> = Vec::new();
+        for id in self.graph.node_ids().collect::<Vec<_>>() {
+            let Some(fx) = self.graph.get_node(id).and_then(|n| n.processor.as_any()).and_then(|p| p.downcast_ref::<stereo::StereoFxNode>()) else {
+                continue;
+            };
+            if fx.side_inputs() > 0 {
+                continue;
+            }
+            let mut followed = Vec::new();
+            for (effect, processor) in fx.chain().processors().iter().enumerate() {
+                for (index, name) in processor.heard().into_iter().enumerate() {
+                    followed.push((effect, index, name));
+                }
+            }
+            if !followed.is_empty() {
+                chains.push((id, followed));
+            }
+        }
+        for (fx, followed) in chains {
+            let audio = self.graph.node_inputs(fx).map_or(0, |inputs| inputs.len());
+            let mut side: Vec<graph::NodeId> = Vec::new();
+            let mut heard = Vec::new();
+            for (effect, index, name) in followed {
+                let nodes = self.sound_of(&name)?;
+                let mut positions = Vec::with_capacity(nodes.len());
+                for node in nodes {
+                    if self.graph.feeds(fx, node) {
+                        return Err(format!("follow({name}) cannot follow `{name}` from an effect that `{name}` plays through."));
+                    }
+                    let at = match side.iter().position(|&n| n == node) {
+                        Some(at) => at,
+                        None => {
+                            self.graph.connect(node, fx);
+                            if self.graph.node_inputs(fx).map_or(0, |inputs| inputs.len()) != audio + side.len() + 1 {
+                                return Err(format!("follow({name}) cannot follow the sound that the effect itself processes."));
+                            }
+                            self.graph.pin(node);
+                            side.push(node);
+                            side.len() - 1
+                        }
+                    };
+                    positions.push(at);
+                }
+                heard.push(stereo::HeardInput { effect, index, inputs: positions });
+            }
+            let fx_node = self
+                .graph
+                .get_node_mut(fx)
+                .and_then(|n| n.processor.as_any_mut())
+                .and_then(|p| p.downcast_mut::<stereo::StereoFxNode>())
+                .ok_or("an effect chain left the graph while its followers were wired")?;
+            for h in heard {
+                fx_node.hear(h, side.len());
+            }
+        }
+        self.master_heard.clear();
+        let mut master = Vec::new();
+        for (effect, processor) in self.master_effects.iter().enumerate() {
+            for (index, name) in processor.heard().into_iter().enumerate() {
+                master.push((effect, index, name));
+            }
+        }
+        for (effect, index, name) in master {
+            let nodes = self.sound_of(&name)?;
+            for &node in &nodes {
+                self.graph.pin(node);
+            }
+            self.master_heard.push((effect, index, nodes));
+        }
+        Ok(())
+    }
+
+    /// Hand the master chain's effects the sounds they hear, from the
+    /// outputs the graph wrote this block. It does not allocate.
+    fn feed_master_followers(&mut self, frames: usize) {
+        for (effect, index, nodes) in &self.master_heard {
+            let mut lanes: [&[f32]; 8] = [&[]; 8];
+            let outputs = nodes.iter().filter_map(|&id| self.graph.get_node(id)).map(|node| node.output());
+            let count = stereo::split_lanes(outputs, frames, &mut lanes);
+            if let Some(processor) = self.master_effects.get_mut(*effect) {
+                processor.hear(*index, &lanes[..count]);
+            }
+        }
     }
 
     /// How many frames the master effect chain delays the mix (a lookahead
@@ -593,6 +717,35 @@ impl AudioEngine {
         for (name, id) in self.graph.bus_effect_nodes() {
             if let Some(chain) = self.stereo_chain_of(id) {
                 Self::place_meters(meter::ChainPlace::Bus(name.to_string()), chain.processors(), &mut found);
+            }
+        }
+        found
+    }
+
+    /// Every value a modulator moves on an effect of a track, a bus or the
+    /// master, with where the effect sits and the meter of its value.
+    pub fn value_meters(&self) -> Vec<meter::PlacedValue> {
+        let mut found = Vec::new();
+        let mut place_values = |place: meter::ChainPlace, chain: &[Box<dyn graph::Processor>]| {
+            for (position, processor) in chain.iter().enumerate() {
+                for (param, meter) in processor.value_meters() {
+                    found.push(meter::PlacedValue { place: place.clone(), position, param, meter });
+                }
+            }
+        };
+        place_values(meter::ChainPlace::Master, &self.master_effects);
+        for track in &self.tracks {
+            let Some(name) = track.name.clone() else { continue };
+            let place = meter::ChainPlace::Track(name);
+            if !track.effects.is_empty() {
+                place_values(place, &track.effects);
+            } else if let Some(chain) = track.effect_nodes.first().and_then(|&id| self.stereo_chain_of(id)) {
+                place_values(place, chain.processors());
+            }
+        }
+        for (name, id) in self.graph.bus_effect_nodes() {
+            if let Some(chain) = self.stereo_chain_of(id) {
+                place_values(meter::ChainPlace::Bus(name.to_string()), chain.processors());
             }
         }
         found
@@ -716,6 +869,7 @@ impl AudioEngine {
         time_samples: u64,
         tempo: f64,
         time_sig: (u8, u8),
+        tempo_map: &[(u64, f64)],
         buffers: &mut BufferPool,
         mod_sources: Option<&HashMap<String, Vec<f32>>>,
     ) {
@@ -732,6 +886,7 @@ impl AudioEngine {
             time_samples,
             tempo,
             time_sig,
+            tempo_map,
             mod_sources,
         };
         let mut src_is_buffer = true;
@@ -793,6 +948,7 @@ impl AudioEngine {
             self.time_samples,
             self.tempo,
             self.time_sig,
+            &self.tempo_map,
         );
         // Snapshot modulation sources once for this block to avoid repeated
         // map lookups in per-track processing paths.
@@ -883,6 +1039,7 @@ impl AudioEngine {
                             time_samples: self.time_samples,
                             tempo: self.tempo,
                             time_sig: self.time_sig,
+                            tempo_map: &self.tempo_map,
                             mod_sources: None,
                         },
                         &mut self.buffers,
@@ -923,6 +1080,7 @@ impl AudioEngine {
                 time_samples: self.time_samples,
                 tempo: self.tempo,
                 time_sig: self.time_sig,
+                tempo_map: &self.tempo_map,
                 mod_sources: mod_sources_opt,
             };
             if let Some(graph_out) = self.graph.process(&mut ctx) {
@@ -961,6 +1119,7 @@ impl AudioEngine {
             time_samples: self.time_samples,
             tempo: self.tempo,
             time_sig: self.time_sig,
+            tempo_map: &self.tempo_map,
             mod_sources: mod_sources_opt,
         };
 
@@ -1170,6 +1329,7 @@ impl AudioEngine {
                             time_samples: self.time_samples,
                             tempo: self.tempo,
                             time_sig: self.time_sig,
+                            tempo_map: &self.tempo_map,
                             mod_sources: None,
                         },
                         &mut self.buffers,
@@ -1224,6 +1384,7 @@ impl AudioEngine {
         // panning and untracked-voice summing. Runs on interleaved stereo, so
         // linked dynamics see both sides.
         if !self.master_effects.is_empty() {
+            self.feed_master_followers(block_size);
             // Pre-sum the untracked voices into the same mix the listener
             // will hear, so master FX sees the full pre-output signal.
             if stereo_output {
@@ -1249,6 +1410,7 @@ impl AudioEngine {
                         time_samples: self.time_samples,
                         tempo: self.tempo,
                         time_sig: self.time_sig,
+                        tempo_map: &self.tempo_map,
                         mod_sources: None,
                     },
                     &mut self.buffers,
@@ -1273,6 +1435,7 @@ impl AudioEngine {
                     self.time_samples,
                     self.tempo,
                     self.time_sig,
+                    &self.tempo_map,
                     &mut self.buffers,
                     None,
                 );
@@ -2193,6 +2356,7 @@ impl AudioEngine {
             time_samples: self.time_samples,
             tempo: self.tempo,
             time_sig: self.time_sig,
+            tempo_map: &self.tempo_map,
             mod_sources: if has_mod { Some(mod_sources) } else { None },
         };
 
@@ -2497,6 +2661,7 @@ mod tests {
                     time_samples: engine.time_samples,
                     tempo: engine.tempo,
                     time_sig: engine.time_sig,
+                    tempo_map: &engine.tempo_map,
                     mod_sources: if has_mod { Some(mod_sources) } else { None },
                 };
                 if let Some(out) = engine.graph.process(&mut ctx) {

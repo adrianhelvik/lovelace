@@ -261,6 +261,7 @@ impl AudioEngine {
             let Some(from) = old.graph.get_node_mut(from) else { continue };
             let Some(to) = self.graph.get_node_mut(to) else { continue };
             adopted.count(to.processor.take_state_from(from.processor.as_mut(), frames));
+            from.processor.hand_values_to(to.processor.as_mut());
         }
         for (from, to, pairs) in &hand_over.chains {
             let from = old.graph.get_node_mut(*from).and_then(|n| n.processor.as_any_mut()).and_then(|p| p.downcast_mut::<StereoFxNode>());
@@ -270,11 +271,13 @@ impl AudioEngine {
             for &(f, t) in pairs {
                 let (Some(f), Some(t)) = (from.chain_mut().processors_mut().get_mut(f), to.chain_mut().processors_mut().get_mut(t)) else { continue };
                 adopted.count(t.take_state_from(f.as_mut(), frames));
+                f.hand_values_to(t.as_mut());
             }
         }
         for &(f, t) in &hand_over.master {
             let (Some(f), Some(t)) = (old.master_effects.get_mut(f), self.master_effects.get_mut(t)) else { continue };
             adopted.count(t.take_state_from(f.as_mut(), frames));
+            f.hand_values_to(t.as_mut());
         }
         for name in &hand_over.sources {
             adopted.count(self.mod_registry.copy_source_state(&old.mod_registry, name));

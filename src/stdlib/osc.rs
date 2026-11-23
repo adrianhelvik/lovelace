@@ -2150,6 +2150,7 @@ mod tests {
             time_samples: 0,
             tempo: 120.0,
             time_sig: (4, 4),
+            tempo_map: &[],
             mod_sources: None,
         };
         (ctx, BufferPool::new(block_size, 4))

@@ -55,6 +55,7 @@ fn a_filter_with_two_inputs_filters_the_last_even_without_modulation_depth() {
         time_samples: 0,
         tempo: 120.0,
         time_sig: (4, 4),
+        tempo_map: &[],
         mod_sources: None,
     };
     let control = vec![0.0f32; 64];

@@ -1256,6 +1256,66 @@ impl LowerCtx {
         }
     }
 
+    /// `base ~ source * amount` as a call of the native `mod_value(base,
+    /// source, amount, unit)`. The unit is the amount's: `"oct"`, `"db"`,
+    /// `"%"`, or `""` for a plain number. A source written as `lfo(…)`,
+    /// `random(…)`, `steps(…)` or `follow(…)` calls the native
+    /// `mod_lfo`, `mod_random`, `mod_steps` or `mod_follow`, so `lfo` and
+    /// `random` keep their meaning elsewhere. `follow` takes the name of the
+    /// track or bus it follows, which a mix may declare after the effect.
+    fn lower_modulated(
+        &mut self,
+        left: &Spanned<ast::Expr>,
+        right: &Spanned<ast::Expr>,
+        span: crate::lexer::Span,
+    ) -> Result<HirNode<HirExpr>, ResolveError> {
+        let ast::Expr::Binary { op: ast::BinaryOp::Mul, left: source, right: amount } = &right.node else {
+            return Err(ResolveError::new(
+                "A modulator needs an amount after its source, such as `800hz ~ lfo(1/4) * 2oct`.",
+            ));
+        };
+        let base = self.lower_expr(left)?;
+        let source = match &source.node {
+            ast::Expr::Call { callee, args } => match &callee.node {
+                ast::Expr::Ident(name) if matches!(name.as_str(), "lfo" | "random" | "steps" | "follow") => {
+                    let mut lowered = Vec::with_capacity(args.len());
+                    for (i, arg) in args.iter().enumerate() {
+                        let value = match &arg.value.node {
+                            ast::Expr::Ident(target) if name == "follow" && i == 0 && arg.name.is_none() => {
+                                HirNode::new(HirExpr::String(target.clone()), arg.value.span, Type::Any)
+                            }
+                            _ => self.lower_expr(&arg.value)?,
+                        };
+                        lowered.push(HirArg { name: arg.name.as_ref().map(|n| n.node.clone()), value });
+                    }
+                    let callee = HirNode::new(HirExpr::ModRef(format!("mod_{name}")), callee.span, Type::Any);
+                    HirNode::new(HirExpr::Call { callee: Box::new(callee), args: lowered }, source.span, Type::Any)
+                }
+                _ => self.lower_expr(source)?,
+            },
+            _ => self.lower_expr(source)?,
+        };
+        let (negative, unsigned) = match &amount.node {
+            ast::Expr::Unary { op: ast::UnaryOp::Neg, operand } => (true, &**operand),
+            _ => (false, &**amount),
+        };
+        let sign = if negative { -1.0 } else { 1.0 };
+        let (amount, unit) = match &unsigned.node {
+            ast::Expr::Octaves(v) => (HirNode::new(HirExpr::Float(sign * v), unsigned.span, Type::Any), "oct"),
+            ast::Expr::Percent(v) => (HirNode::new(HirExpr::Float(sign * v), unsigned.span, Type::Any), "%"),
+            ast::Expr::Decibel(v) => (HirNode::new(HirExpr::Float(sign * v), unsigned.span, Type::Any), "db"),
+            _ => (self.lower_expr(amount)?, ""),
+        };
+        let arg = |value| HirArg { name: None, value };
+        let unit = HirNode::new(HirExpr::String(unit.to_string()), span, Type::Any);
+        let callee = HirNode::new(HirExpr::ModRef("mod_value".to_string()), span, Type::Any);
+        Ok(HirNode::new(
+            HirExpr::Call { callee: Box::new(callee), args: vec![arg(base), arg(source), arg(amount), arg(unit)] },
+            span,
+            Type::Any,
+        ))
+    }
+
     fn lower_expr(&mut self, expr: &Spanned<ast::Expr>) -> Result<HirNode<HirExpr>, ResolveError> {
         let hir = match &expr.node {
             ast::Expr::Integer(n) => HirExpr::Int(*n),
@@ -1292,6 +1352,8 @@ impl LowerCtx {
             }
 
             ast::Expr::Decibel(db) => HirExpr::Decibel(*db),
+            ast::Expr::Octaves(v) => HirExpr::Float(*v),
+            ast::Expr::Percent(v) => HirExpr::Float(*v),
 
             ast::Expr::Ratio { num, denom } => HirExpr::Ratio {
                 num: *num,
@@ -1366,6 +1428,10 @@ impl LowerCtx {
                     .map(|(n, v)| Ok((n.node.clone(), self.lower_expr(v)?)))
                     .collect::<Result<Vec<_>, _>>()?,
             ),
+
+            ast::Expr::Binary { op: ast::BinaryOp::Modulate, left, right } => {
+                return self.lower_modulated(left, right, expr.span);
+            }
 
             ast::Expr::Binary { op, left, right } => {
                 let left_hir = self.lower_expr(left)?;
@@ -2032,7 +2098,7 @@ fn lower_binary_op(op: ast::BinaryOp) -> BinaryOp {
         ast::BinaryOp::And => BinaryOp::And,
         ast::BinaryOp::Or => BinaryOp::Or,
         ast::BinaryOp::NullCoalesce => BinaryOp::NullCoalesce,
-        ast::BinaryOp::Arrow | ast::BinaryOp::Sequence | ast::BinaryOp::Pipe | ast::BinaryOp::Range | ast::BinaryOp::RangeInclusive | ast::BinaryOp::At => {
+        ast::BinaryOp::Arrow | ast::BinaryOp::Sequence | ast::BinaryOp::Pipe | ast::BinaryOp::Range | ast::BinaryOp::RangeInclusive | ast::BinaryOp::At | ast::BinaryOp::Modulate => {
             unreachable!("handled separately")
         }
     }

@@ -49,6 +49,7 @@ pub(crate) fn process_in_steps(
             time_samples: ctx.time_samples + start as u64,
             tempo: ctx.tempo,
             time_sig: ctx.time_sig,
+            tempo_map: ctx.tempo_map,
             mod_sources: ctx.mod_sources,
         };
         inner.process(&sub, &chunk_inputs[..count], &mut output[lo..hi]);
@@ -80,19 +81,23 @@ impl TimelineParamProcessor {
     }
 }
 
+/// The value of a `line { … }` or `curve(…) { … }` envelope at `seconds`
+/// into the song, or `None` for any other processor.
+pub(crate) fn curve_value(envelope: &dyn Processor, seconds: f64) -> Option<f64> {
+    envelope.as_any().and_then(|any| {
+        if let Some(line) = any.downcast_ref::<crate::stdlib::env::LineEnvelope>() {
+            Some(line.value_at(seconds))
+        } else {
+            any.downcast_ref::<crate::stdlib::env::CurveEnvelope>().map(|curve| curve.value_at(seconds))
+        }
+    })
+}
+
 impl Processor for TimelineParamProcessor {
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
         let time = ctx.time_samples as f64 / ctx.sample_rate;
         for (name, envelope, scale) in &self.envelopes {
-            let value = envelope.as_any().and_then(|any| {
-                if let Some(line) = any.downcast_ref::<crate::stdlib::env::LineEnvelope>() {
-                    Some(line.value_at(time))
-                } else {
-                    any.downcast_ref::<crate::stdlib::env::CurveEnvelope>()
-                        .map(|curve| curve.value_at(time))
-                }
-            });
-            if let Some(value) = value {
+            if let Some(value) = curve_value(envelope.as_ref(), time) {
                 self.inner.set_param(name, (value * scale) as f32);
             }
         }
@@ -115,6 +120,8 @@ impl Processor for TimelineParamProcessor {
         }
     }
 
+    fn wrapped(&self) -> Option<&dyn Processor> { Some(self.inner.as_ref()) }
+    fn wrapped_mut(&mut self) -> Option<&mut dyn Processor> { Some(self.inner.as_mut()) }
     fn prepare(&mut self, sample_rate: f64, max_frames: usize) { self.inner.prepare(sample_rate, max_frames); }
     fn holds_sound(&self) -> bool { self.inner.holds_sound() }
     fn takes_input(&self) -> bool { self.inner.takes_input() }
@@ -874,6 +881,7 @@ mod ramp_tests {
             time_samples: 0,
             tempo: bpm,
             time_sig: (4, 4),
+            tempo_map: &[],
             mod_sources: None,
         };
         let mut out = vec![0.0; 16];
@@ -897,6 +905,7 @@ mod ramp_tests {
                 time_samples: 0,
                 tempo: bpm,
                 time_sig: (4, 4),
+                tempo_map: &[],
                 mod_sources: None,
             };
             let mut out = vec![0.0; 16];
@@ -1305,6 +1314,7 @@ impl ModulationRegistry {
         time_samples: u64,
         tempo: f64,
         time_sig: (u8, u8),
+        tempo_map: &[(u64, f64)],
     ) {
         if let Some(parts) = self.sources.get_mut(BLOCK_START_SOURCE) {
             const PART: u64 = (1 << 21) - 1;
@@ -1334,6 +1344,7 @@ impl ModulationRegistry {
                 time_samples,
                 tempo,
                 time_sig,
+                tempo_map,
                 mod_sources: None,
             };
 
@@ -1393,6 +1404,7 @@ mod tests {
                 time_samples: 0,
                 tempo: 120.0,
                 time_sig: (4, 4),
+                tempo_map: &[],
                 mod_sources: None,
             }
         }
@@ -1451,7 +1463,7 @@ mod tests {
         let mut buffers = BufferPool::new(256, 4);
 
         registry.register("lfo", Box::new(Lfo::new(2.0, LfoShape::Sine)));
-        registry.process(44100.0, 256, &mut buffers, 0, 120.0, (4, 4));
+        registry.process(44100.0, 256, &mut buffers, 0, 120.0, (4, 4), &[]);
 
         let buffer = registry.get_buffer("lfo").unwrap();
         assert_eq!(buffer.len(), 256);
@@ -1566,6 +1578,7 @@ mod tests {
             time_samples: 0,
             tempo: 120.0,
             time_sig: (4, 4),
+            tempo_map: &[],
             mod_sources: Some(&mod_sources),
         };
 

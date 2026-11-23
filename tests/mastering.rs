@@ -41,6 +41,7 @@ fn run_stereo(processor: &mut dyn Processor, left: &[f32], right: &[f32]) -> (Ve
             time_samples: start as u64,
             tempo: 120.0,
             time_sig: (4, 4),
+            tempo_map: &[],
             mod_sources: None,
         };
         processor.process(&ctx, &[&input[..2 * frames]], &mut output[..2 * frames]);
@@ -521,7 +522,7 @@ fn an_effect_on_the_side_leaves_the_mid_untouched() {
     let mut pool = BufferPool::new(BLOCK, 0);
     let mut expected = vec![0.0f32; len];
     for (input, out) in side.chunks(BLOCK).zip(expected.chunks_mut(BLOCK)) {
-        let ctx = ProcessContext { sample_rate: SR, block_size: input.len(), channels: 1, buffers: &mut pool, time_samples: 0, tempo: 120.0, time_sig: (4, 4), mod_sources: None };
+        let ctx = ProcessContext { sample_rate: SR, block_size: input.len(), channels: 1, buffers: &mut pool, time_samples: 0, tempo: 120.0, time_sig: (4, 4), tempo_map: &[], mod_sources: None };
         filter.process(&ctx, &[input], out);
     }
     let worst_side = oside.iter().zip(&expected).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);

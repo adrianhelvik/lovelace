@@ -563,6 +563,10 @@ pub enum Expr {
     Duration { value: f64, unit: DurationUnit },
     /// Decibel: `6db`, `-3db`
     Decibel(f64),
+    /// Octaves: `2oct`
+    Octaves(f64),
+    /// Percent: `40%`
+    Percent(f64),
     /// Ratio: `4/4`, `1/8`
     Ratio { num: i64, denom: i64 },
     /// Additive ratio: `3+3+2/8`
@@ -747,6 +751,9 @@ pub enum BinaryOp {
     Arrow,    // ->
     Sequence, // >>
     Pipe,     // |>
+
+    // Modulation: `800hz ~ lfo(1/4) * 2oct`
+    Modulate, // ~
 
     // Range
     Range,          // ..

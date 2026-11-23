@@ -67,9 +67,39 @@ pub struct ProcessContext<'a> {
     pub time_samples: u64,
     pub tempo: f64,
     pub time_sig: (u8, u8),
+    /// Where each tempo of the song starts, as `(start frame, BPM)` in time
+    /// order. Empty when the song keeps `tempo` throughout.
+    pub tempo_map: &'a [(u64, f64)],
     /// Modulation source buffers, keyed by name (e.g., "lfo", "env").
     /// Each buffer contains per-sample modulation values in range [-1, 1].
     pub mod_sources: Option<&'a std::collections::HashMap<String, Vec<f32>>>,
+}
+
+impl ProcessContext<'_> {
+    /// The song's position in beats at frame `frame`, through the tempo map.
+    pub fn beats_at(&self, frame: u64) -> f64 {
+        beats_at(self.tempo_map, self.tempo, self.sample_rate, frame)
+    }
+}
+
+/// The song's position in beats at frame `frame`: at `tempo` throughout
+/// when `tempo_map` is empty, and through the map's tempos otherwise. The
+/// first tempo of the map holds from frame 0.
+pub fn beats_at(tempo_map: &[(u64, f64)], tempo: f64, sample_rate: f64, frame: u64) -> f64 {
+    let per_frame = |bpm: f64| bpm.max(1.0) / 60.0 / sample_rate.max(1.0);
+    if tempo_map.is_empty() {
+        return frame as f64 * per_frame(tempo);
+    }
+    let mut beats = 0.0;
+    for (i, &(start, bpm)) in tempo_map.iter().enumerate() {
+        let start = if i == 0 { 0 } else { start };
+        if frame <= start {
+            break;
+        }
+        let end = tempo_map.get(i + 1).map_or(frame, |next| next.0.min(frame));
+        beats += end.saturating_sub(start) as f64 * per_frame(bpm);
+    }
+    beats
 }
 
 /// What one input of a processor carries.
@@ -115,6 +145,42 @@ pub trait Processor: Send {
 
     /// Reset state (e.g., after voice steal).
     fn reset(&mut self);
+
+    /// The processor this one wraps, such as an effect with its values on
+    /// curves or modulators. A processor of the wrapped kind takes over its
+    /// state through it, see [`state_source`]. Default: none.
+    fn wrapped(&self) -> Option<&dyn Processor> {
+        None
+    }
+
+    /// After `new`, the processor that replaces this one, has taken over its
+    /// state, hand it the values this one played, so a value that this one
+    /// moved and `new` does not glides from where it was. The audio thread
+    /// calls it, so it must not allocate. Default: nothing.
+    fn hand_values_to(&self, _new: &mut dyn Processor) {}
+
+    /// The values a modulator moves, by the processor's name for each, with
+    /// the meter that holds the value it plays at. Default: none.
+    fn value_meters(&self) -> Vec<(String, super::effect_mod::ValueMeter)> {
+        Vec::new()
+    }
+
+    /// [`Processor::wrapped`], to change.
+    fn wrapped_mut(&mut self) -> Option<&mut dyn Processor> {
+        None
+    }
+
+    /// Hand the processor the audio of input `index` of the sounds it
+    /// hears beside its own input, such as the track an envelope follower
+    /// follows, as one slice per lane. It runs before every block, on the
+    /// audio thread, so it must not allocate. Default: ignore it.
+    fn hear(&mut self, _index: usize, _lanes: &[&[f32]]) {}
+
+    /// The names of the tracks and buses the processor hears, in the order
+    /// [`Processor::hear`] receives them. Default: none.
+    fn heard(&self) -> Vec<String> {
+        Vec::new()
+    }
 
     /// Take over the running state of `other`, a processor of the same kind
     /// in the same place of an older graph: its delay lines, filter
@@ -390,13 +456,19 @@ pub(crate) use downcastable;
 /// `other` as a `T`, when it is one. A [`Processor::copy_state_from`] starts
 /// with it.
 pub fn state_source<T: 'static>(other: &dyn Processor) -> Option<&T> {
-    other.as_any()?.downcast_ref::<T>()
+    match other.as_any().and_then(|any| any.downcast_ref::<T>()) {
+        Some(found) => Some(found),
+        None => state_source(other.wrapped()?),
+    }
 }
 
 /// `other` as a `T` to change, when it is one. A
 /// [`Processor::take_state_from`] starts with it.
 pub fn state_source_mut<T: 'static>(other: &mut dyn Processor) -> Option<&mut T> {
-    other.as_any_mut()?.downcast_mut::<T>()
+    if other.as_any().is_some_and(|any| any.is::<T>()) {
+        return other.as_any_mut()?.downcast_mut::<T>();
+    }
+    state_source_mut(other.wrapped_mut()?)
 }
 
 /// Whether each buffer of `to` has the length of the buffer of `from` at the
@@ -1197,6 +1269,11 @@ impl SignalGraph {
         // Return output node's buffer
         self.output_node.and_then(|id|
             self.nodes.get(&id).map(|n| n.output.as_slice()))
+    }
+
+    /// Whether sound from `from` reaches `to` through the graph's edges.
+    pub fn feeds(&self, from: NodeId, to: NodeId) -> bool {
+        from == to || self.path_exists(from, to)
     }
 
     /// Return true if `target` is reachable from `start` by following node outputs.
@@ -2486,6 +2563,7 @@ mod tests {
                 time_samples: 0,
                 tempo: 120.0,
                 time_sig: (4, 4),
+                tempo_map: &[],
                 mod_sources: None,
             };
             graph.process(&mut ctx);
@@ -2607,6 +2685,7 @@ mod tests {
             time_samples: 0,
             tempo: 120.0,
             time_sig: (4, 4),
+            tempo_map: &[],
             mod_sources: None,
         };
         copy.prepare(rate, 2048);
@@ -2686,6 +2765,7 @@ mod tests {
             time_samples: 0,
             tempo: 120.0,
             time_sig: (4, 4),
+            tempo_map: &[],
             mod_sources: None,
         };
         copy.prepare(44100.0, 64);

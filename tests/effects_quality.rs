@@ -39,6 +39,7 @@ fn run_stereo(processor: &mut dyn Processor, left: &[f32], right: &[f32]) -> (Ve
             time_samples: start as u64,
             tempo: 120.0,
             time_sig: (4, 4),
+            tempo_map: &[],
             mod_sources: None,
         };
         processor.process(&ctx, &[&input[..2 * frames]], &mut output[..2 * frames]);
@@ -67,6 +68,7 @@ fn run_mono(processor: &mut dyn Processor, input: &[f32]) -> Vec<f32> {
             time_samples: start as u64,
             tempo: 120.0,
             time_sig: (4, 4),
+            tempo_map: &[],
             mod_sources: None,
         };
         processor.process(&ctx, &[&input[start..start + frames]], &mut output[..frames]);
@@ -524,6 +526,7 @@ fn changing_reverb_parameters_neither_clicks_nor_clears_the_tail() {
             time_samples: (n * BLOCK) as u64,
             tempo: 120.0,
             time_sig: (4, 4),
+            tempo_map: &[],
             mod_sources: None,
         };
         swept.process(&ctx, &[&block[..2 * chunk.len()]], &mut result[..2 * chunk.len()]);
