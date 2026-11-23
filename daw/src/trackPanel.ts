@@ -27,6 +27,17 @@ export type PanelSubject =
 
 export type PanelPart = "sound" | "effects" | "output";
 
+/** A request to show a part of the Track panel. Each new `seq` opens the
+ *  part and scrolls to it. With `effectRow`, the effects part also opens
+ *  that row and puts focus on it, or on its control with the accessible
+ *  name `control`. */
+export interface PanelFocus {
+  part: PanelPart;
+  seq: number;
+  effectRow?: "first" | "last";
+  control?: string;
+}
+
 /** The sound the Sound part edits. `usageCount` is the number of phrases
  *  that play a shared sound. It is absent for a sound of one track. */
 export interface PanelSound { name: string; expression: string; usageCount?: number }

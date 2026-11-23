@@ -203,10 +203,10 @@ import MixCheckPanel from "./components/MixCheckPanel";
 import RightDock, { type DockTab } from "./components/RightDock";
 import { createWindowWidth, rightDockLayout } from "./windowLayout";
 import { linkedNotice, pasteEffects } from "./effectCopy";
-import { chainCommands, chainDestination } from "./chainCommands";
+import { addEffectCommands, chainCommands, chainDestination } from "./chainCommands";
 import { SendBusActions, sendToNewBus, type SendBusActionsValue, type SendBusKind } from "./sendBus";
 import TrackPanel from "./components/TrackPanel";
-import type { PanelPart, PanelSubject } from "./trackPanel";
+import type { PanelFocus, PanelPart, PanelSubject } from "./trackPanel";
 import ContextMenuHost from "./components/ContextMenuHost";
 import ChoiceDialogHost from "./components/ChoiceDialogHost";
 import BrowserSidebar from "./components/BrowserSidebar";
@@ -366,10 +366,10 @@ export default function App() {
   const [panelSubject, setPanelSubject] = createSignal<PanelSubject | null>(null);
   /** The part the Track panel scrolls to. Each request counts up `seq`, so
    *  a second request for the same part scrolls to it again. */
-  const [panelFocus, setPanelFocus] = createSignal<{ part: PanelPart; seq: number }>({ part: "sound", seq: 0 });
-  function showPanel(subject: PanelSubject, part: PanelPart) {
+  const [panelFocus, setPanelFocus] = createSignal<PanelFocus>({ part: "sound", seq: 0 });
+  function showPanel(subject: PanelSubject, part: PanelPart, row?: Pick<PanelFocus, "effectRow" | "control">) {
     setPanelSubject(subject);
-    setPanelFocus((focus) => ({ part, seq: focus.seq + 1 }));
+    setPanelFocus((focus) => ({ part, seq: focus.seq + 1, ...row }));
     setDockTab("track"); setDockOpen(true);
   }
   function closeDock() { setDockOpen(false); clearPanelSound(); }
@@ -398,10 +398,10 @@ export default function App() {
     return { kind: "shared", instrumentId: only.instrumentId, phraseId: phraseIds.length === 1 ? phraseIds[0] : undefined, songId, trackId };
   }
   /** Open the Track panel on a track, scrolled to `part`. */
-  function openTrackPanel(trackId: number, part: PanelPart) {
+  function openTrackPanel(trackId: number, part: PanelPart, row?: Pick<PanelFocus, "effectRow" | "control">) {
     const target = trackSoundTarget(trackId);
     if (target !== soundTarget()) { stopSoundListening(); setSoundTarget(target); }
-    showPanel({ kind: "track", trackId }, part);
+    showPanel({ kind: "track", trackId }, part, row);
   }
   // The Track panel lets go of a track or a bus that is gone, and of a sound
   // that is no longer open.
@@ -8006,7 +8006,7 @@ export default function App() {
       ...noteCommands(),
       { id: "sound", label: "Choose a sound", group: "Selection", keywords: "instrument preset synth", disabled: !track, run: () => { if (track) { setBrowserTargetTrackId(track.id); openBrowserSidebar(); } } },
       { id: "motion", label: "Shape motion", group: "Selection", keywords: "automate automation vibrato tremolo filter sweep delay drive expression", disabled: !track, run: () => { if (track) openMotion(track.id, edited?.clip.id); } },
-      { id: "effects", label: "Open effects", group: "Selection", keywords: "fx rack reverb compressor track panel", disabled: !track, run: () => { if (track) openTrackPanel(track.id, "effects"); } },
+      { id: "effects", label: "Open effects", group: "Selection", keywords: "fx rack reverb compressor track panel", disabled: !track, run: () => { if (track) openTrackPanel(track.id, "effects", { effectRow: "first" }); } },
       { id: "track-sound", label: "Open sound", group: "Selection", keywords: "instrument synth envelope filter track panel", disabled: !track, run: () => { if (track) openTrackPanel(track.id, "sound"); } },
       { id: "open-demo", label: "Open demo song", group: "Project", run: () => void handleOpenDemo() },
       { id: "edit-notes", label: "Edit notes", group: "Selection", disabled: editorTarget() != null || soleSelectedClipId() == null, run: () => { const id = soleSelectedClipId(); if (id != null) handleOpenClip(id); } },
@@ -8036,6 +8036,17 @@ export default function App() {
       { id: "stems", label: "Export stems", group: "Export", run: () => void handleExportStems() },
       { id: "shortcuts", label: "Keyboard shortcuts", group: "Help", shortcut: "?", run: () => setShowShortcuts(true) },
     ];
+    for (const command of addEffectCommands()) {
+      items.push({
+        id: `add-effect-${command.id}`, label: command.label, group: "Effects", keywords: command.keywords,
+        disabled: !track || structuralEdit,
+        run: () => {
+          if (!track) return;
+          handleEffectsChainChange(track.id, [...(track.effects ?? []), command.effect()]);
+          openTrackPanel(track.id, "effects", { effectRow: "last", control: command.focus });
+        },
+      });
+    }
     const chainPlace = chainDestination(dockOpen() && dockTab() === "track" ? panelSubject() : null, track?.id ?? null);
     for (const entry of chainCommands(userEffectChains())) {
       items.push({

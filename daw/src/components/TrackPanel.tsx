@@ -1,6 +1,6 @@
 import { soundUseLabel } from "../soundUse";
 import { FULLY_WET_NOTICE, busIsFedBySends, droppedEffects, newBusEffect, startsFullyWet } from "../sendBus";
-import { For, Index, Show, createEffect, createMemo, createSignal, on, onCleanup, type JSX } from "solid-js";
+import { For, Index, Show, createEffect, createMemo, createSignal, on, onCleanup, untrack, type JSX } from "solid-js";
 import { Portal } from "solid-js/web";
 import { COPY_PLACES, DRAG_START_DISTANCE, copyOwnerOfHit, dragHitOf, dropLineOf, placeOfHit, type DragHit } from "../effectDrag";
 import { busLevelDb } from "../busRouting";
@@ -26,6 +26,7 @@ import {
   trackPanelView,
   type PanelContext,
   type PanelEdit,
+  type PanelFocus,
   type PanelPart,
   type PanelRow,
   type PanelSound,
@@ -74,8 +75,8 @@ type DragOutcome =
 export interface TrackPanelProps {
   session: Session;
   subject: PanelSubject;
-  /** The part to show. Each new `seq` opens the part and scrolls to it. */
-  focus: { part: PanelPart; seq: number };
+  /** The part to show. */
+  focus: PanelFocus;
   /** The track's colour. */
   color?: string;
 
@@ -169,8 +170,29 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
   createEffect(on(() => [props.focus.part, props.focus.seq] as const, ([part]) => {
     setCurrent(part);
     setCollapsed((set) => { const next = new Set(set); next.delete(part); return next; });
-    queueMicrotask(() => partElements.get(part)?.scrollIntoView?.({ block: "start", behavior: "smooth" }));
+    const focus = untrack(() => props.focus);
+    // After the effect below that closes every row of a new subject.
+    queueMicrotask(() => {
+      partElements.get(part)?.scrollIntoView?.({ block: "start", behavior: "smooth" });
+      const wanted = focusRow(focus);
+      if (!wanted) return;
+      setReplacing(null); setAdding(false); setOpenKey(wanted);
+      focusInRow(wanted, focus.control);
+    });
   }));
+  /** The key of the effect row a focus request asks for, if any. */
+  function focusRow(focus: PanelFocus): string | null {
+    if (focus.part !== "effects" || !focus.effectRow) return null;
+    const rows = [...view().soundRows, ...view().ownRows];
+    const row = focus.effectRow === "first" ? rows[0] : rows[rows.length - 1];
+    return row?.key ?? null;
+  }
+  function focusInRow(key: string, control?: string) {
+    const row = partElements.get("effects")?.querySelector<HTMLElement>(`[data-effect-key="${key}"]`);
+    const target = (control && row?.querySelector<HTMLElement>(`[aria-label="${control.replace(/["\\]/g, "\\$&")}"]`))
+      || row?.querySelector<HTMLElement>("button[aria-expanded]");
+    target?.focus();
+  }
   // A new subject starts with every row closed.
   createEffect(on(() => JSON.stringify(props.subject), () => {
     setOpenKey(null); setReplacing(null); setAdding(false); setNotice(null); setBrowsing(false); setCoding(false);
