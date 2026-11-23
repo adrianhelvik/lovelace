@@ -7,7 +7,7 @@ import { isTextEntry } from "./keyTarget";
 function handlers(): MenuHandlers {
   return {
     openDemo: vi.fn(), exportStems: vi.fn(), exportMidi: vi.fn(), toggleMixer: vi.fn(), togglePatch: vi.fn(), toggleMixCheck: vi.fn(),
-    toggleSounds: vi.fn(), showShortcuts: vi.fn(), openRecent: vi.fn(),
+    toggleSounds: vi.fn(), showShortcuts: vi.fn(), openAudioSettings: vi.fn(), openRecent: vi.fn(),
   };
 }
 

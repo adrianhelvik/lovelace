@@ -23,6 +23,8 @@ interface Props {
   onToggleAutomationWrite: () => void;
   onChangeSwing: (next: number) => void;
   onChangeBpm: (next: number) => void;
+  /** Open the Audio settings. Without it the button is left out. */
+  onOpenAudioSettings?: () => void;
 }
 
 const actionButton =
@@ -258,6 +260,14 @@ export default function TransportOptionsPopover(props: Props): JSX.Element {
               >
                 Write automation <span aria-hidden="true">{props.automationWrite ? "Armed" : "Off"}</span>
               </button>
+              <Show when={props.onOpenAudioSettings}>
+                <button
+                  class={`${actionButton} col-span-2`}
+                  onClick={() => { setOpen(false); props.onOpenAudioSettings?.(); }}
+                >
+                  Audio settings…
+                </button>
+              </Show>
             </div>
           </section>
         </div>

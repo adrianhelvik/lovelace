@@ -224,6 +224,8 @@ import { placeForNewPhrase } from "./soundTrack";
 import { dropTracks, moveTracksToGroup, type TrackDrop } from "./trackGroups";
 import { menuButtons, menuItem, menuSeparator, menuSubmenu, menuSwatches, openContextMenu } from "./contextMenu";
 import { showToast } from "./toasts";
+import { createAudioSettings } from "./audioSettings";
+import AudioSettingsDialog from "./components/AudioSettingsDialog";
 import { focusOpeningDialogs, modalDialogOpen } from "./modalDialogs";
 import { listenForEscapeDuringDrags } from "./escapeCancelsDrag";
 import { loopAfterMeterChange } from "./loopBars";
@@ -1497,6 +1499,8 @@ export default function App() {
   const [showShortcuts, setShowShortcuts] = createSignal(false);
   const [showProjectInfo, setShowProjectInfo] = createSignal(false);
   const [showExport, setShowExport] = createSignal(false);
+  const [showAudioSettings, setShowAudioSettings] = createSignal(false);
+  const audioSettings = createAudioSettings();
   const [showSections, setShowSections] = createSignal(false);
   const [showBuses, setShowBuses] = createSignal(false);
   const [showGraphSynths, setShowGraphSynths] = createSignal(false);
@@ -8071,6 +8075,7 @@ export default function App() {
         toggleMixCheck,
         toggleSounds: toggleBrowserSidebar,
         showShortcuts: () => setShowShortcuts(true),
+        openAudioSettings: () => setShowAudioSettings(true),
         openRecent: (path) => void handleOpenRecent(path),
       });
       // A menu that the backend refused has removed its own listeners.
@@ -8167,6 +8172,7 @@ export default function App() {
       { id: "open", label: "Open project", group: "Project", shortcut: "⌘O", run: () => void handleOpen() },
       { id: "bounce", label: "Export audio", group: "Export", shortcut: "⌘B", keywords: "bounce render wav flac loudness", run: handleBounce },
       { id: "stems", label: "Export stems", group: "Export", run: () => void handleExportStems() },
+      { id: "audio-settings", label: "Audio settings", group: "Settings", keywords: "output device sample rate buffer latency interface cpu record offset", run: () => setShowAudioSettings(true) },
       { id: "shortcuts", label: "Keyboard shortcuts", group: "Help", shortcut: "?", run: () => setShowShortcuts(true) },
     ];
     for (const command of addEffectCommands()) {
@@ -8269,6 +8275,8 @@ export default function App() {
         masterVolume={masterVolume()}
         swing={swing()}
         level={transport.level()}
+        cpu={audioSettings.cpu()}
+        onOpenAudioSettings={() => setShowAudioSettings(true)}
         mixCheckOpen={showMixCheck()}
         onToggleMixCheck={toggleMixCheck}
         recording={recording()}
@@ -9458,6 +9466,15 @@ export default function App() {
           projectName={projectName()}
           onExported={(label) => status.flash(label)}
           onClose={() => setShowExport(false)}
+        />
+      </Show>
+      <Show when={showAudioSettings()}>
+        <AudioSettingsDialog
+          audio={audioSettings}
+          inputDevices={inputDevices()}
+          inputDevice={inputDeviceName()}
+          onSelectInputDevice={setInputDeviceName}
+          onClose={() => setShowAudioSettings(false)}
         />
       </Show>
       <Show when={showProjectInfo() && session()}>

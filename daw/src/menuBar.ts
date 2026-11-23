@@ -46,6 +46,7 @@ export interface MenuHandlers {
   toggleMixCheck: () => void;
   toggleSounds: () => void;
   showShortcuts: () => void;
+  openAudioSettings: () => void;
   openRecent: (path: string) => void;
 }
 
@@ -79,6 +80,7 @@ export function runMenuAction(action: string, handlers: MenuHandlers): void {
     case "view-patch": handlers.togglePatch(); break;
     case "view-mix-check": handlers.toggleMixCheck(); break;
     case "view-sounds": handlers.toggleSounds(); break;
+    case "audio-settings": handlers.openAudioSettings(); break;
     case "view-shortcuts":
     case "help-shortcuts": handlers.showShortcuts(); break;
   }
