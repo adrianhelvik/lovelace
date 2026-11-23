@@ -42,15 +42,15 @@ export function thinSamples(samples: RecSample[], tolerance: number): RecSample[
   const stack: Array<[number, number]> = [[0, samples.length - 1]];
   while (stack.length > 0) {
     const [lo, hi] = stack.pop()!;
-    if (hi - lo < 2) continue;
-    const a = samples[lo]!;
-    const b = samples[hi]!;
+    const a = samples[lo];
+    const b = samples[hi];
+    if (hi - lo < 2 || !a || !b) continue;
     const span = b.beat - a.beat;
 
     let maxDev = -1;
     let maxIdx = -1;
-    for (let i = lo + 1; i < hi; i++) {
-      const p = samples[i]!;
+    for (const [offset, p] of samples.slice(lo + 1, hi).entries()) {
+      const i = lo + 1 + offset;
       // Value on the straight line a→b at p.beat (flat if the segment has no
       // beat span, e.g. samples captured while the transport was paused).
       const lineVal =
@@ -69,9 +69,7 @@ export function thinSamples(samples: RecSample[], tolerance: number): RecSample[
     }
   }
 
-  const out: RecSample[] = [];
-  for (let i = 0; i < samples.length; i++) if (keep[i]) out.push(samples[i]!);
-  return out;
+  return samples.filter((_, i) => keep[i]);
 }
 
 /**
@@ -122,11 +120,10 @@ export function recordIntoCurve(
   samples: RecSample[],
   tolerance: number,
 ): AutoPoint[] {
-  const deduped = dedupeByBeat(samples);
-  if (deduped.length === 0) return existing.slice();
-  const thinned = thinSamples(deduped, tolerance);
+  const thinned = thinSamples(dedupeByBeat(samples), tolerance);
+  const first = thinned[0];
+  const last = thinned[thinned.length - 1];
+  if (!first || !last) return existing.slice();
   const points: AutoPoint[] = thinned.map((s) => ({ beat: s.beat, value: s.value }));
-  const start = thinned[0]!.beat;
-  const end = thinned[thinned.length - 1]!.beat;
-  return spliceCurveRange(existing, points, start, end);
+  return spliceCurveRange(existing, points, first.beat, last.beat);
 }

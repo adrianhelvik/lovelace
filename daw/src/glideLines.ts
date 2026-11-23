@@ -22,9 +22,9 @@ export function glideLines(notes: readonly Note[], voicing: Voicing, bpm: number
   const beats = (voicing.glide * Math.max(1, bpm)) / 60;
   const played = notes.filter((n) => !n.muted).slice().sort((a, b) => a.start_beats - b.start_beats);
   const lines: GlideLine[] = [];
-  for (let i = 1; i < played.length; i++) {
-    const note = played[i]!;
-    const last = played[i - 1]!;
+  for (const [i, note] of played.entries()) {
+    const last = played[i - 1];
+    if (last === undefined) continue;
     const overlapping = played.slice(0, i).some((n) => n.start_beats + n.length_beats > note.start_beats);
     if (voicing.legatoGlide && !overlapping) continue;
     if (last.pitch === note.pitch) continue;

@@ -482,8 +482,9 @@ export function effectCall(effect: EffectSpec, options: { curves?: boolean } = {
   if (effect.kind === "gain" && p.length === 1) return `fader(${p[0]}db)`;
   // A delay with a note length writes it as the time, so the engine reads it
   // at the song's tempo.
-  if (effect.kind === "delay" && p.length > 3) {
-    const time = p[3]! > 0 ? `${Number(p[3]!.toFixed(6))}beats` : String(p[0]);
+  const beats = p[3];
+  if (effect.kind === "delay" && beats !== undefined) {
+    const time = beats > 0 ? `${Number(beats.toFixed(6))}beats` : String(p[0]);
     return `delay(${time}, ${p[1]}, ${p[2]})`;
   }
   if (effect.kind === EQUALIZER_KIND) return equalizerCall(effect);
@@ -513,18 +514,21 @@ function curveText(points: readonly AutoPoint[] | undefined): string | null {
 
 /** The points of a curve that {@link curveText} writes, or null when `text`
  *  is not one. */
-function readCurve(text: string): AutoPoint[] | null {
+function readCurve(text: string): [AutoPoint, ...AutoPoint[]] | null {
   const match = /^(?:line|curve\(\s*"(linear|exponential|logarithmic|step)"\s*\))\s*\{([\s\S]*)\}$/.exec(text.trim());
   if (!match) return null;
-  const shape = (match[1] ?? "linear") as CurveKind;
+  const [, shapeName = "linear", body = ""] = match;
+  const shape = shapeName as CurveKind;
   const points: AutoPoint[] = [];
-  for (const entry of match[2]!.split(",").map((part) => part.trim()).filter(Boolean)) {
+  for (const entry of body.split(",").map((part) => part.trim()).filter(Boolean)) {
     const point = /^(0|[+-]?(?:\d+(?:\.\d*)?|\.\d+)beats?)\s*:\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)$/.exec(entry);
     if (!point) return null;
-    const beat = point[1] === "0" ? 0 : Number.parseFloat(point[1]!);
-    points.push(shape === "linear" ? { beat, value: Number(point[2]) } : { beat, value: Number(point[2]), curve: shape });
+    const [, beatText = "", valueText] = point;
+    const beat = beatText === "0" ? 0 : Number.parseFloat(beatText);
+    points.push(shape === "linear" ? { beat, value: Number(valueText) } : { beat, value: Number(valueText), curve: shape });
   }
-  return points.length >= 1 ? points : null;
+  const [first, ...rest] = points;
+  return first ? [first, ...rest] : null;
 }
 
 /** `text` split at the commas outside brackets and braces. */
@@ -532,7 +536,7 @@ function splitArgs(text: string): string[] {
   const parts: string[] = [];
   let depth = 0, start = 0, quote = false;
   for (let i = 0; i < text.length; i++) {
-    const c = text[i]!;
+    const c = text.charAt(i);
     if (c === '"') quote = !quote;
     if (quote) continue;
     if (c === "(" || c === "[" || c === "{") depth++;
@@ -550,22 +554,24 @@ export function parseEffectCall(stage: string): EffectSpec | null {
   const match = stage.trim().match(/^([A-Za-z_][A-Za-z0-9_]*)\s*\(([\s\S]*)\)$/);
   if (!match) return null;
   const numeric = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
-  const raw = match[2]!.trim();
-  if (match[1] === "fader") {
+  const [, kind = "", inner = ""] = match;
+  const raw = inner.trim();
+  if (kind === "fader") {
     const db = raw.match(/^([+-]?(?:\d+(?:\.\d*)?|\.\d+))db$/);
     return db ? { kind: "gain", params: [Number(db[1])] } : null;
   }
-  if (match[1] === EQUALIZER_KIND) return parseEqualizerCall(raw);
-  const def = effectDef(match[1]!);
-  if (!def || match[1] === "multiband") return null;
+  if (kind === EQUALIZER_KIND) return parseEqualizerCall(raw);
+  const def = effectDef(kind);
+  if (!def || kind === "multiband") return null;
   const args = raw === "" ? [] : splitArgs(raw);
-  const beats = match[1] === "delay" ? args[0]?.match(/^([+-]?(?:\d+(?:\.\d*)?|\.\d+))beats?$|^beat\(\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+))\s*\)$/) : null;
+  const beats = kind === "delay" ? args[0]?.match(/^([+-]?(?:\d+(?:\.\d*)?|\.\d+))beats?$|^beat\(\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+))\s*\)$/) : null;
   if (beats) {
     // A delay in beats follows the tempo. Its free time keeps the default,
     // and a left-out feedback and mix get the engine's 0.4 and 0.5.
     const rest = args.slice(1);
-    if (rest.length > 2 || !rest.every((arg) => numeric.test(arg))) return null;
-    return { kind: "delay", params: [def.params[0]!.default, Number(rest[0] ?? 0.4), Number(rest[1] ?? 0.5), Number(beats[1] ?? beats[2])] };
+    const [time] = def.params;
+    if (!time || rest.length > 2 || !rest.every((arg) => numeric.test(arg))) return null;
+    return { kind: "delay", params: [time.default, Number(rest[0] ?? 0.4), Number(rest[1] ?? 0.5), Number(beats[1] ?? beats[2])] };
   }
   const params: number[] = [];
   const curves: Record<number, AutoPoint[]> = {};
@@ -574,7 +580,7 @@ export function parseEffectCall(stage: string): EffectSpec | null {
     if (curve) {
       if (params.length >= def.params.length || def.params[params.length]?.arg) return null;
       curves[params.length] = curve;
-      params.push(curve[0]!.value);
+      params.push(curve[0].value);
       continue;
     }
     const named = arg.match(/^([A-Za-z_][A-Za-z0-9_]*)\s*:\s*([\s\S]+)$/);
@@ -583,20 +589,18 @@ export function parseEffectCall(stage: string): EffectSpec | null {
       params.push(Number(arg));
       continue;
     }
-    const at = def.params.findIndex((param) => param.arg === named[1]);
-    if (at < 0) return null;
-    const param = def.params[at]!;
-    const text = named[2]!.match(/^"(.*)"$/);
-    const value = text ? param.texts?.indexOf(text[1]!) ?? -1 : numeric.test(named[2]!) ? Number(named[2]) : NaN;
+    const [, argName, argText = ""] = named;
+    const at = def.params.findIndex((param) => param.arg === argName);
+    const param = def.params[at];
+    if (!param) return null;
+    const text = argText.match(/^"(.*)"$/);
+    const value = text ? param.texts?.indexOf(text[1] ?? "") ?? -1 : numeric.test(argText) ? Number(argText) : NaN;
     if (!Number.isFinite(value) || value < 0 && text) return null;
-    while (params.length < at) {
-      const gap = def.params[params.length]!;
-      params.push(gap.engineDefault ?? gap.default);
-    }
+    params.push(...def.params.slice(params.length, at).map((gap) => gap.engineDefault ?? gap.default));
     params[at] = value;
   }
   if (!fitsParamCount(def, params.length)) return null;
-  return Object.keys(curves).length > 0 ? { kind: match[1]!, params, param_automation: curves } : { kind: match[1]!, params };
+  return Object.keys(curves).length > 0 ? { kind, params, param_automation: curves } : { kind, params };
 }
 
 /** `effect` with setting `param` at `value`. A setting past the stored ones
@@ -606,7 +610,7 @@ export function withEffectParam(effect: EffectSpec, param: number, value: number
   const specs = effectDef(effect.kind)?.params ?? [];
   if (param >= Math.max(specs.length, effect.params.length)) return effect;
   const params = [...effect.params];
-  while (params.length < param) params.push(specs[params.length]!.engineDefault ?? specs[params.length]!.default);
+  params.push(...specs.slice(params.length, param).map((spec) => spec.engineDefault ?? spec.default));
   params[param] = value;
   return { ...effect, params };
 }

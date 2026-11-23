@@ -23,7 +23,8 @@ export function stepsOf(notes: readonly Note[], pitch: number, spanBeats: number
   const count = Math.max(0, Math.ceil(spanBeats * denom - 1e-6));
   return Array.from({ length: count }, (_, index) => {
     const hit = noteIndicesAtCell(notes, pitch, index, denom)[0];
-    return { index, startBeats: index / denom, on: hit != null, velocity: hit != null ? notes[hit]!.velocity : 0 };
+    const note = hit === undefined ? undefined : notes[hit];
+    return { index, startBeats: index / denom, on: note !== undefined, velocity: note?.velocity ?? 0 };
   });
 }
 

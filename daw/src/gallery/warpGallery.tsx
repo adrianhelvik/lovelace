@@ -18,7 +18,7 @@ const peaks = Array.from({ length: 2000 }, (_, i) => {
 
 function Page() {
   // The hit of beat 6, the fifth of the second bar.
-  const late = hitSeconds[12]!;
+  const late = 6 * beat + 0.04;
   const [audio, setAudio] = createSignal(
     `warp(file("loops/amen 92.wav"), tempo: ${BPM}, markers: [{ at: ${(5 * beat).toFixed(3)}, beat: 5 }, { at: ${late.toFixed(3)}, beat: 6 }, { at: ${(7 * beat).toFixed(3)}, beat: 7 }])`,
   );

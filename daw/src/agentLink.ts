@@ -90,19 +90,24 @@ export function createAgentLink(deps: AgentLinkDeps) {
   function state() {
     const session = deps.session();
     const beatsPerBar = Math.max(1, session?.time_signature[0] ?? 4);
-    const trackAt = (id: number) => session?.tracks.findIndex((track) => track.id === id) ?? -1;
+    const tracks = session?.tracks ?? [];
+    const buses = session?.buses ?? [];
+    const trackAt = (id: number) => tracks.findIndex((track) => track.id === id);
     const selected = [...deps.selectedTrackIds()].flatMap((id) => {
       const i = trackAt(id);
-      return i < 0 ? [] : [{ id, name: session!.tracks[i]!.name, path: `/tracks/${i}` }];
+      const track = tracks[i];
+      return track ? [{ id, name: track.name, path: `/tracks/${i}` }] : [];
     });
     const subject = deps.panelSubject();
     let panel: Record<string, unknown> | null = null;
     if (subject?.kind === "track") {
       const i = trackAt(subject.trackId);
-      if (i >= 0) panel = { kind: "track", id: subject.trackId, name: session!.tracks[i]!.name, path: `/tracks/${i}` };
+      const track = tracks[i];
+      if (track) panel = { kind: "track", id: subject.trackId, name: track.name, path: `/tracks/${i}` };
     } else if (subject?.kind === "bus") {
-      const i = session?.buses?.findIndex((bus) => bus.id === subject.busId) ?? -1;
-      if (i >= 0) panel = { kind: "bus", id: subject.busId, name: session!.buses![i]!.name, path: `/buses/${i}` };
+      const i = buses.findIndex((bus) => bus.id === subject.busId);
+      const bus = buses[i];
+      if (bus) panel = { kind: "bus", id: subject.busId, name: bus.name, path: `/buses/${i}` };
     } else if (subject?.kind === "master") {
       panel = { kind: "master", path: "/master_effects" };
     }

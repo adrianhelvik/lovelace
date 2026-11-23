@@ -120,7 +120,7 @@ export function parsePanText(text: string): number | null {
   const clean = text.trim().toUpperCase();
   if (clean === "C") return 0;
   const side = /^([LR])\s*(\d+(?:[.,]\d+)?)$/.exec(clean);
-  const percent = side ? (side[1] === "L" ? -1 : 1) * parseDecimal(side[2]!) : parseDecimal(clean);
+  const percent = side ? (side[1] === "L" ? -1 : 1) * parseDecimal(side[2] ?? "") : parseDecimal(clean);
   if (!Number.isFinite(percent)) return null;
   return Math.max(-1, Math.min(1, percent / 100));
 }

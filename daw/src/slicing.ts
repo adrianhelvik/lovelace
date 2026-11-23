@@ -68,7 +68,8 @@ export function hitCuts(hits: readonly Hit[], sensitivity: number, place: Pick<C
   for (const hit of [...hits].sort((a, b) => a.seconds - b.seconds)) {
     if (hit.rise_seconds > CLEAR_RISE || hit.strength < floor) continue;
     if (hit.seconds < place.start + MIN_PIECE || hit.seconds > place.end - MIN_PIECE) continue;
-    if (cuts.length > 0 && hit.seconds - cuts[cuts.length - 1]! < MIN_PIECE) continue;
+    const lastCut = cuts[cuts.length - 1];
+    if (lastCut !== undefined && hit.seconds - lastCut < MIN_PIECE) continue;
     cuts.push(hit.seconds);
   }
   return cuts;
@@ -111,13 +112,13 @@ export function modeForHits(hits: readonly Hit[]): "hits" | "smooth" {
  *  mode from the piece alone. So each piece is written with `mode`, the mode
  *  of the whole clip. */
 export function sliceAudioClip(clip: Clip, cuts: readonly number[], place: ClipAudioPlace, beatsPerBar: number, mode?: "hits" | "smooth"): Omit<Clip, "id">[] {
-  const edges = [place.start, ...cuts.filter((c) => c > place.start && c < place.end).sort((a, b) => a - b), place.end];
+  const ends = [...cuts.filter((c) => c > place.start && c < place.end).sort((a, b) => a - b), place.end];
   const offset = Math.max(0, place.edit.trimStart ?? 0);
   const pieces: Omit<Clip, "id">[] = [];
-  for (let i = 0; i + 1 < edges.length; i++) {
-    const [from, to] = [edges[i]!, edges[i + 1]!];
+  let from = place.start;
+  for (const [i, to] of ends.entries()) {
     const first = i === 0;
-    const last = i + 2 === edges.length;
+    const last = i + 1 === ends.length;
     const e: SampleEdit = {
       ...place.edit,
       trimStart: round(from),
@@ -137,6 +138,7 @@ export function sliceAudioClip(clip: Clip, cuts: readonly number[], place: ClipA
       audio: buildSampleEdit(e),
       name: `${clip.name ?? "Slice"} ${i + 1}`,
     });
+    from = to;
   }
   return pieces;
 }

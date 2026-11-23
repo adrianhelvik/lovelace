@@ -13,9 +13,12 @@ export interface Chord {
   diatonic?: "triad" | "seventh";
 }
 
+/** The default chord, a single note. It means chord mode is off. */
+export const CHORD_OFF: Chord = { name: "—", intervals: [0] };
+
 /** The first entry is the default and means chord mode is off. */
 export const CHORDS: readonly Chord[] = [
-  { name: "—", intervals: [0] },
+  CHORD_OFF,
   // Scale-aware: quality (Cm / Ddim / E♭…) falls out of the active scale.
   { name: "Diatonic Triad", intervals: [0, 4, 7], diatonic: "triad" },
   { name: "Diatonic 7th", intervals: [0, 4, 7, 10], diatonic: "seventh" },
@@ -45,8 +48,6 @@ export const CHORDS: readonly Chord[] = [
   { name: "Power (5)", intervals: [0, 7] },
   { name: "Octave", intervals: [0, 12] },
 ] as const;
-
-export const CHORD_OFF: Chord = CHORDS[0]!;
 
 export function chordByName(name: string): Chord {
   return CHORDS.find((c) => c.name === name) ?? CHORD_OFF;

@@ -30,7 +30,7 @@ export function soundName(expression: string): string {
   if (trimmed.startsWith("drum_kit(")) return "Drums";
   const sample = /^file\("((?:[^"\\]|\\.)*)"\)/.exec(trimmed);
   if (sample) {
-    const path = sample[1]!.replace(/\\\\/g, "\\");
+    const path = (sample[1] ?? "").replace(/\\\\/g, "\\");
     const file = path.slice(Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) + 1);
     return file.replace(/\.[^.]+$/, "") || "Sample";
   }

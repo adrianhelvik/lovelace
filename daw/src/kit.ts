@@ -55,7 +55,10 @@ function readPitch(text: string): number | null {
   }
   const m = /^([A-G])(#|b)?(-?\d+)$/.exec(t);
   if (!m) return null;
-  const midi = (Number(m[3]) + 1) * 12 + NOTE_STEPS[m[1]!]! + (m[2] === "#" ? 1 : m[2] === "b" ? -1 : 0);
+  const [, letter = "", accidental, octave] = m;
+  const step = NOTE_STEPS[letter];
+  if (step === undefined) return null;
+  const midi = (Number(octave) + 1) * 12 + step + (accidental === "#" ? 1 : accidental === "b" ? -1 : 0);
   return midi >= 0 && midi <= 127 ? midi : null;
 }
 
@@ -64,7 +67,7 @@ function splitTopLevel(text: string): string[] {
   const parts: string[] = [];
   let depth = 0, quote = "", escaped = false, start = 0;
   for (let i = 0; i < text.length; i++) {
-    const c = text[i]!;
+    const c = text.charAt(i);
     if (quote) {
       if (escaped) escaped = false;
       else if (c === "\\") escaped = true;
@@ -87,7 +90,7 @@ function splitTopLevel(text: string): string[] {
 function closingBracket(text: string, open: number): number {
   let depth = 0, quote = "", escaped = false;
   for (let i = open; i < text.length; i++) {
-    const c = text[i]!;
+    const c = text.charAt(i);
     if (quote) {
       if (escaped) escaped = false;
       else if (c === "\\") escaped = true;
@@ -124,7 +127,8 @@ function readPad(pitch: number, value: string): Pad | null {
   const named = new Map<string, string>();
   for (const arg of args) {
     const n = /^([a-z_]+)\s*:\s*([\s\S]*)$/.exec(arg);
-    if (n) named.set(n[1]!, n[2]!);
+    const [, argName, argText] = n ?? [];
+    if (argName !== undefined && argText !== undefined) named.set(argName, argText);
     else positional.push(arg);
   }
   const name = named.get("name") ?? positional[0];
@@ -232,8 +236,7 @@ export function addPad(kit: Kit, name: string, sound: string): Kit {
  *  with the others instead of below them. */
 export function sharedPadLevel(kit: Kit): number {
   const levels = kit.pads.map((p) => p.levelDb).filter(Number.isFinite).sort((a, b) => a - b);
-  if (levels.length === 0) return 0;
-  return levels[Math.floor((levels.length - 1) / 2)]!;
+  return levels[Math.floor((levels.length - 1) / 2)] ?? 0;
 }
 
 /** `kit` with the pad on `pitch` changed by `change`. */
@@ -275,7 +278,7 @@ export function isBuiltInDrumKit(expression: string): boolean {
 export function drumKitAsPads(expression: string): string | null {
   const match = /^\s*drum_kit\s*\(\s*\)([\s\S]*)$/.exec(expression);
   if (!match) return null;
-  const after = match[1]!.trim();
+  const after = (match[1] ?? "").trim();
   if (after !== "" && !after.startsWith("->")) return null;
   return printKit(after === "" ? GM_KIT : { ...GM_KIT, after: ` ${after}` });
 }
@@ -325,7 +328,7 @@ export function padFileName(sound: string): string | null {
   const match = /^\s*file\s*\(\s*("(?:[^"\\]|\\.)*")\s*\)\s*$/.exec(sound);
   if (!match) return null;
   try {
-    const path = JSON.parse(match[1]!) as string;
+    const path = JSON.parse(match[1] ?? "") as string;
     return path.slice(Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) + 1);
   } catch {
     return null;

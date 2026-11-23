@@ -150,7 +150,7 @@ export function transferPlacement(inputProject: ProjectDocument, input: Transfer
   clip = { ...clip, id, start_bars: input.target.startBeats / targetMeter, canvas_y: input.target.y };
   songs = songs.map((song) => song.id !== destSong.id ? song : ({ ...song, buses: clonedBuses, master_mix: clonedMix, tracks: newTrack
     ? [...song.tracks, ...(newGroup ? [newGroup] : []), { ...newTrack, clips: [clip] }]
-    : song.tracks.map((track) => track.id === destTrack!.id ? { ...track, clips: [...track.clips, clip] } : track) }));
+    : song.tracks.map((track) => track.id === destTrack.id ? { ...track, clips: [...track.clips, clip] } : track) }));
   return { project: { ...project, patterns, songs, loose_placements: placements }, selection: { kind: "song", songId: destSong.id, trackId: destTrack.id, clipId: id } };
 }
 

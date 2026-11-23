@@ -208,7 +208,8 @@ function cutSections(high: boolean, freq: number, resonance: number, slope: numb
  *  them (see `equalizer.ts` for the layout). A band that is off, or a bell
  *  or a shelf at 0 dB, has none. */
 function bandSections(params: readonly number[], band: number, sampleRate: number): Coeffs[] {
-  const slot = BANDS[band]!;
+  const slot = BANDS[band];
+  if (!slot) return [];
   const p = bandParams(band);
   const at = (i: number, fallback: number) => params[i] ?? fallback;
   const freq = clamp(at(p.freq, slot.freq), 20, 20000);

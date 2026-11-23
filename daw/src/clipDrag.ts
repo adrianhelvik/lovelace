@@ -144,11 +144,12 @@ export function clipLaneMoves(
   const moves = new Map<number, LaneMove>();
   for (const trackId of sourceTrackIds) {
     const from = index(trackId);
+    const fromLane = lanes[from];
     const to = lanes[from + laneDelta];
-    const stays = laneDelta === 0 || from < 0 || !to || !canReceive(to.trackId);
+    const stays = laneDelta === 0 || !fromLane || !to || !canReceive(to.trackId);
     moves.set(trackId, stays
       ? { trackId, offsetPx: 0 }
-      : { trackId: to.trackId, offsetPx: to.top - lanes[from]!.top });
+      : { trackId: to.trackId, offsetPx: to.top - fromLane.top });
   }
   return moves;
 }
@@ -164,9 +165,10 @@ export function nudgeLaneMoves(
 ): Map<number, LaneMove> {
   const sources = [...sourceTrackIds];
   const indices = sources.map((trackId) => lanes.findIndex((lane) => lane.trackId === trackId)).filter((i) => i >= 0);
-  if (indices.length === 0) return new Map(sources.map((trackId) => [trackId, { trackId, offsetPx: 0 }]));
   const applied = Math.max(-Math.min(...indices), Math.min(dLanes, lanes.length - 1 - Math.max(...indices)));
-  const anchor = lanes[indices[0]!]!.trackId;
-  const target = lanes[indices[0]! + applied]!.trackId;
-  return clipLaneMoves(lanes, anchor, target, sources, canReceive);
+  const [first = -1] = indices;
+  const anchor = lanes[first];
+  const target = lanes[first + applied];
+  if (!anchor || !target) return new Map(sources.map((trackId) => [trackId, { trackId, offsetPx: 0 }]));
+  return clipLaneMoves(lanes, anchor.trackId, target.trackId, sources, canReceive);
 }

@@ -162,11 +162,12 @@ function tidy(items: Array<MenuItem | false | null | undefined>): MenuItem[] {
   for (const it of items) {
     if (!it) continue;
     if (it.type === "separator") {
-      if (out.length === 0 || out[out.length - 1]!.type === "separator") continue;
+      const last = out[out.length - 1];
+      if (!last || last.type === "separator") continue;
     }
     out.push(it);
   }
-  while (out.length > 0 && out[out.length - 1]!.type === "separator") out.pop();
+  while (out[out.length - 1]?.type === "separator") out.pop();
   return out;
 }
 

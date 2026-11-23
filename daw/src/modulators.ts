@@ -158,11 +158,8 @@ export function rateInHz(rate: ModRate, bpm: number): number {
 export function rateInBeats(rate: ModRate, bpm: number): number {
   if ("beats" in rate) return rate.beats;
   const beats = bpm / 60 / Math.max(rate.hz, 1e-6);
-  let best = RATE_NOTE_LENGTHS[0]!.beats;
-  for (const { beats: length } of RATE_NOTE_LENGTHS) {
-    if (Math.abs(Math.log(length / beats)) < Math.abs(Math.log(best / beats))) best = length;
-  }
-  return best;
+  return RATE_NOTE_LENGTHS.map((length) => length.beats)
+    .reduce((best, length) => (Math.abs(Math.log(length / beats)) < Math.abs(Math.log(best / beats)) ? length : best));
 }
 
 /** The tracks and buses a follower can follow, by name. */

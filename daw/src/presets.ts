@@ -238,10 +238,13 @@ export function saveUserPresets(presets: InstrumentPreset[]): void {
   }
 }
 
+/** The name a preset saved as `name` gets. */
+const userPresetName = (name: string) => name.trim() || "Untitled";
+
 /** Add a preset under the "User" category (or replace one with the same
  *  name). Returns the updated list so callers can refresh their state. */
 export function addUserPreset(name: string, expression: string, description: string): InstrumentPreset[] {
-  const trimmed = name.trim() || "Untitled";
+  const trimmed = userPresetName(name);
   const existing = userPresetList();
   const next = existing.filter((p) => p.name !== trimmed);
   next.unshift({
@@ -270,8 +273,8 @@ export { userPresetList };
 /** Save `expression` as a preset called `name`, and return the notice that
  *  says where to find it. */
 export function saveSoundAsPreset(name: string, expression: string): string {
-  const saved = addUserPreset(name, expression, "")[0]!;
-  return `Saved \u201c${saved.name}\u201d. Find it under ${YOUR_SOUNDS} in the sound picker.`;
+  addUserPreset(name, expression, "");
+  return `Saved \u201c${userPresetName(name)}\u201d. Find it under ${YOUR_SOUNDS} in the sound picker.`;
 }
 
 // Favourite-preset names (by preset.name). Surfaced in a pinned "Favorites"

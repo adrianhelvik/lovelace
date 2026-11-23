@@ -130,7 +130,10 @@ export function frequencyPicture(effect: EffectSpec, frame: PictureFrame = FREQU
       ? [0, 1, 2].map((i) => ({ id: `crossover${i}`, x: freqToX(frame, effect.params[i] ?? 1000), freqParam: i, label: hzText(effect.params[i] ?? 1000) }))
       : [];
   const edges = effect.kind === "multiband" ? [frame.left, ...[...lines].map((l) => l.x).sort((a, b) => a - b), frame.right] : [];
-  const bands = edges.slice(0, -1).map((left, i) => ({ left, right: edges[i + 1]!, label: CROSSOVER_LABELS[i]! }));
+  const bands = edges.slice(0, -1).flatMap((left, i) => {
+    const right = edges[i + 1], label = CROSSOVER_LABELS[i];
+    return right === undefined || label === undefined ? [] : [{ left, right, label }];
+  });
   const step = max - min > 50 ? 24 : 12;
   const levelGrid: { y: number; label: string }[] = [];
   // A multiband compressor draws no curve, so it has no level axis.

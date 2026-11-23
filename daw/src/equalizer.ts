@@ -62,7 +62,8 @@ export function bandOfParam(param: number): { band: number; value: number } {
 /** The values of band `band` of `effect`. A number the effect leaves out
  *  gets the band's default. */
 export function bandValues(effect: EffectSpec, band: number): Band {
-  const slot = BANDS[band]!;
+  const slot = BANDS[band];
+  if (!slot) throw new RangeError(`The EQ has no band ${band}.`);
   const p = bandParams(band);
   const at = (i: number, fallback: number) => effect.params[i] ?? fallback;
   return { ...slot, freq: at(p.freq, slot.freq), level: at(p.level, slot.level), shape: at(p.shape, slot.shape), on: at(p.on, slot.on ? 1 : 0) >= 0.5 };
@@ -131,7 +132,8 @@ export function equalizerCall(effect: EffectSpec): string {
     }
     if (!band.on) texts.push("on: false");
     // The backend writes the values in the order of the band's numbers.
-    texts.sort((a, b) => fields.indexOf(a.split(":")[0]!) - fields.indexOf(b.split(":")[0]!));
+    const fieldOf = (text: string) => text.slice(0, text.indexOf(":"));
+    texts.sort((a, b) => fields.indexOf(fieldOf(a)) - fields.indexOf(fieldOf(b)));
     bands.push(`${slot.name}: { ${texts.join(", ")} }`);
   });
   return `${EQUALIZER_KIND}(${bands.join(", ")})`;
@@ -149,23 +151,26 @@ export function parseEqualizerCall(args: string): EffectSpec | null {
     bandPattern.lastIndex = at;
     const match = bandPattern.exec(text);
     if (!match) return null;
-    const b = BANDS.findIndex((band) => band.name === match[1]);
-    if (b < 0) return null;
+    const [, bandName, body = ""] = match;
+    const b = BANDS.findIndex((band) => band.name === bandName);
+    const slot = BANDS[b];
+    if (!slot) return null;
     const p = bandParams(b);
-    const fields = FIELDS(BANDS[b]!.kind);
+    const fields = FIELDS(slot.kind);
     params[p.on] = 1;
-    for (const field of match[2]!.split(",").map((f) => f.trim()).filter(Boolean)) {
+    for (const field of body.split(",").map((f) => f.trim()).filter(Boolean)) {
       const named = field.match(/^([a-z]+)\s*:\s*(.+)$/);
       if (!named) return null;
-      const index = fields.indexOf(named[1] === "frequency" ? "freq" : named[1] === "resonance" ? "res" : named[1]!);
+      const [, name = "", valueText = ""] = named;
+      const index = fields.indexOf(name === "frequency" ? "freq" : name === "resonance" ? "res" : name);
       if (index < 0) return null;
-      const raw = named[2]!.trim();
+      const raw = valueText.trim();
       const value = raw === "true" ? 1 : raw === "false" ? 0 : number(raw);
       if (value == null) return null;
       params[bandParams(b).freq + index] = value;
     }
     at = bandPattern.lastIndex;
-    while (at < text.length && /\s/.test(text[at]!)) at++;
+    while (at < text.length && /\s/.test(text.charAt(at))) at++;
   }
   return { kind: EQUALIZER_KIND, params };
 }

@@ -44,9 +44,10 @@ export function reconcilePhraseEdits(previous: Session, updated: Session, select
     // mixed batches must not overwrite the independently trimmed result.
     for (const clip of changed.filter(isStructural)) fork(clip, true);
     const contentEdits = changed.filter((clip) => !isStructural(clip));
-    if (!contentEdits.length) continue;
-    if (contentEdits.every((clip) => !notesDiffer(clip.notes, contentEdits[0]!.notes))) {
-      result = updatePhraseNotes(result, pattern.id, contentEdits[0]!.notes);
+    const [first] = contentEdits;
+    if (!first) continue;
+    if (contentEdits.every((clip) => !notesDiffer(clip.notes, first.notes))) {
+      result = updatePhraseNotes(result, pattern.id, first.notes);
     } else {
       // There is no single shared authority for divergent edits. Preserve every
       // result as an independent variation rather than choosing the first one.

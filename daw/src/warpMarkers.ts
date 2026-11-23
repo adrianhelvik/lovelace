@@ -28,8 +28,9 @@ export function moveWarpMarker(f: FollowEdit, index: number, beat: number): Foll
   const s = sorted(f);
   const m = s.markers[index];
   if (!m) return f;
-  const low = index > 0 ? s.markers[index - 1]!.beat + MIN_BEATS : -Infinity;
-  const high = index + 1 < s.markers.length ? s.markers[index + 1]!.beat - MIN_BEATS : Infinity;
+  const before = s.markers[index - 1], after = s.markers[index + 1];
+  const low = before ? before.beat + MIN_BEATS : -Infinity;
+  const high = after ? after.beat - MIN_BEATS : Infinity;
   const held = Math.min(high, Math.max(low, beat));
   return { ...s, markers: s.markers.map((x, i) => (i === index ? { ...x, beat: held } : x)) };
 }

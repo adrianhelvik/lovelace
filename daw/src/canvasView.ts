@@ -41,7 +41,8 @@ export function saveCanvasView(path: string, view: CanvasView): void {
 
 /** Preserve a saved view whenever it sees content; otherwise reveal the nearest item. */
 export function boundCanvasView(view: CanvasView, items: readonly CanvasItemBounds[], width: number, height: number): CanvasView {
-  if (!validView(view) || width <= 0 || height <= 0 || items.length === 0) return view;
+  const [first] = items;
+  if (!validView(view) || width <= 0 || height <= 0 || first === undefined) return view;
   const left = -view.x / view.zoom;
   const top = -view.y / view.zoom;
   const right = left + width / view.zoom;
@@ -56,7 +57,7 @@ export function boundCanvasView(view: CanvasView, items: readonly CanvasItemBoun
     const dy = centerY - Math.max(item.y, Math.min(centerY, item.y + item.height));
     const distance = dx * dx + dy * dy;
     return distance < best.distance ? { item, distance } : best;
-  }, { item: items[0]!, distance: Infinity }).item;
+  }, { item: first, distance: Infinity }).item;
   return { ...view, x: width / 2 - (nearest.x + nearest.width / 2) * view.zoom,
     y: height / 2 - (nearest.y + nearest.height / 2) * view.zoom };
 }

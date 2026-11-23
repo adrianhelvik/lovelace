@@ -79,8 +79,9 @@ export function delayFollowChanges(effect: EffectSpec, on: boolean, bpm: number)
   if (!on) {
     // To a tenth of a millisecond, not to the slider's step, so the echoes
     // stay on the beat.
-    const range = effectDef("delay")!.params[0]!;
-    return [[0, Math.min(range.max, Math.max(range.min, Math.round(seconds * 10000) / 10000))], [DELAY_NOTE_LENGTH, 0]];
+    const range = effectDef("delay")?.params[0];
+    const free = Math.round(seconds * 10000) / 10000;
+    return [[0, range ? Math.min(range.max, Math.max(range.min, free)) : free], [DELAY_NOTE_LENGTH, 0]];
   }
   const near = bpm > 0 ? noteLengthOf(seconds, bpm) : null;
   return [[DELAY_NOTE_LENGTH, near?.beats ?? 0.75]];

@@ -15,6 +15,7 @@
 
 import { EQUALIZER_KIND, equalizerSummary } from "./equalizer";
 import { busLevelDb, playsStraightToMaster } from "./busRouting";
+import { single } from "./lists";
 import { effectDef } from "./effects";
 import { readSoundExpressionEffects } from "./soundExpressionEffects";
 import { parseChain } from "./synthShape";
@@ -146,7 +147,8 @@ export function editableTrackSound(session: Session, trackId: number): SoundRef 
   const track = session.tracks.find((t) => t.id === trackId);
   if (!track || track.is_group) return undefined;
   const sounds = trackSounds(session, track);
-  return sounds.length === 1 && sounds[0]!.expression != null ? sounds[0] : undefined;
+  const only = single(sounds);
+  return only?.expression != null ? only : undefined;
 }
 
 /** The chain an owner holds. */
@@ -188,10 +190,23 @@ export function trackSounds(session: Session, track: Track): SoundRef[] {
 
 /** How many phrases outside `track` play its one shared sound. */
 function otherUses(session: Session, track: Track, sounds: SoundRef[]): number {
-  const id = sounds.length === 1 ? sounds[0]!.instrumentId : undefined;
+  const id = single(sounds)?.instrumentId;
   if (id == null) return 0;
   const own = new Set(track.clips.flatMap((clip) => (clip.pattern_id == null ? [] : [clip.pattern_id])));
   return (session.patterns ?? []).filter((phrase) => phrase.instrument_id === id && !own.has(phrase.id)).length;
+}
+
+/** Each item with the one after it, in order. */
+function adjacentPairs<T>(items: readonly T[]): [from: T, to: T][] {
+  const pairs: [from: T, to: T][] = [];
+  const [first, ...rest] = items;
+  if (first === undefined) return pairs;
+  let from: T = first;
+  for (const to of rest) {
+    pairs.push([from, to]);
+    from = to;
+  }
+  return pairs;
 }
 
 /** Whether the engine plays `track` at all, after mute and solo. A folder's
@@ -241,14 +256,13 @@ export function buildPatchGraph(session: Session): PatchGraph {
     rows.push({ id: rowId, kind: "track", trackId: track.id, boxIds: ids, soundBoxIds, groupName: group?.name });
 
     const audible = audibleTrack.get(track.id)!;
-    for (let i = 1; i < ids.length; i++) {
-      const to = ids[i]!;
+    for (const [from, to] of adjacentPairs(ids)) {
       const toBox = boxes.get(to)!;
       // A new effect goes before the box the cable leads to. The cable that
       // leaves the sound's outline leads to the track's first effect.
       const insert: EffectSlot | undefined = toBox.kind === "effect" ? { owner: toBox.owner, index: toBox.index }
         : toBox.kind === "fader" ? { owner, index: effects.length } : undefined;
-      cables.push({ kind: "chain", id: `${ids[i - 1]}->${to}`, from: ids[i - 1]!, to, insert, audible });
+      cables.push({ kind: "chain", id: `${from}->${to}`, from, to, insert, audible });
     }
 
     const fader = faderBoxId(track.id);
@@ -271,18 +285,19 @@ export function buildPatchGraph(session: Session): PatchGraph {
     const feeders = tracks.filter((t) => (bus.inputs ?? []).includes(t.id) || (t.sends ?? []).some((s) => s.bus === bus.name));
     const fed = feeders.length > 0;
     const audible = feeders.some((t) => audibleTrack.get(t.id));
-    const ids = [add({ kind: "bus", id: busBoxId(bus.id), rowId, busId: bus.id, name: bus.name, levelDb: busLevelDb(bus, session.master_mix), fed })];
+    const busBox = add({ kind: "bus", id: busBoxId(bus.id), rowId, busId: bus.id, name: bus.name, levelDb: busLevelDb(bus, session.master_mix), fed });
+    const ids = [busBox];
     const owner: EffectOwner = { kind: "bus", busId: bus.id };
     const effects = bus.effects ?? [];
     effects.forEach((effect, index) => ids.push(add({
       kind: "effect", id: effectBoxId(owner, index), rowId, owner, index, effect, bypass: effect.enabled === false ? "off" : null,
     })));
     rows.push({ id: rowId, kind: "bus", busId: bus.id, boxIds: ids, soundBoxIds: [] });
-    for (let i = 1; i < ids.length; i++) {
-      cables.push({ kind: "chain", id: `${ids[i - 1]}->${ids[i]}`, from: ids[i - 1]!, to: ids[i]!, insert: { owner, index: i - 1 }, audible });
-    }
+    adjacentPairs(ids).forEach(([from, to], index) => {
+      cables.push({ kind: "chain", id: `${from}->${to}`, from, to, insert: { owner, index }, audible });
+    });
     // The engine leaves a bus with nothing in it out of the mix.
-    const last = ids[ids.length - 1]!;
+    const last = ids[ids.length - 1] ?? busBox;
     cables.push({ kind: "route", id: `${last}->${masterInput}`, from: last, to: masterInput, busId: bus.id,
       levelDb: busLevelDb(bus, session.master_mix), insert: { owner, index: effects.length }, audible: fed && audible });
   }
@@ -297,9 +312,9 @@ export function buildPatchGraph(session: Session): PatchGraph {
     })));
     ids.push(add({ kind: "output", id: OUTPUT_BOX_ID, rowId }));
     rows.push({ id: rowId, kind: "master", boxIds: ids, soundBoxIds: [] });
-    for (let i = 1; i < ids.length; i++) {
-      cables.push({ kind: "chain", id: `${ids[i - 1]}->${ids[i]}`, from: ids[i - 1]!, to: ids[i]!, insert: { owner, index: i - 1 }, audible: !session.master_muted });
-    }
+    adjacentPairs(ids).forEach(([from, to], index) => {
+      cables.push({ kind: "chain", id: `${from}->${to}`, from, to, insert: { owner, index }, audible: !session.master_muted });
+    });
   }
 
   (session.ducks ?? []).forEach((duck, duckIndex) => {
@@ -419,7 +434,8 @@ export function layoutPatchGraph(graph: PatchGraph): PatchLayout {
   });
   trackRows.forEach((row, index) => {
     const y = index * ROW_PITCH;
-    place(row.boxIds[row.boxIds.length - 1]!, faderX, y);
+    const fader = row.boxIds[row.boxIds.length - 1];
+    if (fader !== undefined) place(fader, faderX, y);
     rows.set(row.id, { x: 0, y, width: faderX + PATCH_SIZES.fader.width, height: ROW_PITCH });
   });
   const faderRight = faderX + PATCH_SIZES.fader.width;
@@ -428,11 +444,11 @@ export function layoutPatchGraph(graph: PatchGraph): PatchLayout {
 
   const taken = new Set<number>();
   const below = busRows.map((_, i) => tracksBottom + i * ROW_PITCH);
-  const feeders = (busBox: string) => graph.cables
-    .filter((c) => c.to === busBox && (c.kind === "route" || c.kind === "send"))
+  const feeders = (busRowId: string) => graph.cables
+    .filter((c) => (c.kind === "route" || c.kind === "send") && graph.boxes.get(c.to)?.rowId === busRowId)
     .map((c) => ({ y: rows.get(graph.boxes.get(c.from)!.rowId)!.y, input: c.kind === "route" }));
   const wants = busRows.map((row, order) => {
-    const from = feeders(row.boxIds[0]!);
+    const from = feeders(row.id);
     const y = from.length > 0 ? from.reduce((sum, f) => sum + f.y, 0) / from.length : tracksBottom;
     return { row, y, order, inputRows: from.filter((f) => f.input).map((f) => f.y) };
   });
@@ -461,7 +477,7 @@ export function layoutPatchGraph(graph: PatchGraph): PatchLayout {
   // Cables. The buses take lanes in the order they stand, top to bottom.
   const busOrder = [...busRows].sort((a, b) => rows.get(a.id)!.y - rows.get(b.id)!.y);
   const laneStep = Math.min(16, (ROUTE_GAP - FIRST_BUS_LANE - 20) / Math.max(1, busOrder.length - 1));
-  const busLane = new Map(busOrder.map((row, i) => [row.boxIds[0]!, faderRight + FIRST_BUS_LANE + i * laneStep]));
+  const busLane = new Map(busOrder.map((row, i) => [row.id, faderRight + FIRST_BUS_LANE + i * laneStep]));
   const trunkX = busRight + ROUTE_GAP / 2;
   const cables = new Map<string, Point[]>();
   const cableLabels = new Map<string, Point>();
@@ -469,7 +485,7 @@ export function layoutPatchGraph(graph: PatchGraph): PatchLayout {
   const leftMid = (r: Rect): Point => ({ x: r.x, y: r.y + r.height / 2 });
   const middle = (a: Point, b: Point): Point => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
   /** Right from `start` to `turnX`, up or down, then right or left to `end`. */
-  const elbow = (start: Point, turnX: number, end: Point): Point[] => Math.abs(start.y - end.y) < 0.5
+  const elbow = (start: Point, turnX: number, end: Point): [Point, Point, ...Point[]] => Math.abs(start.y - end.y) < 0.5
     ? [start, end]
     : [start, { x: turnX, y: start.y }, { x: turnX, y: end.y }, end];
 
@@ -490,19 +506,22 @@ export function layoutPatchGraph(graph: PatchGraph): PatchLayout {
       const gap = Math.round((low + high) / 2 / ROW_PITCH) * ROW_PITCH;
       label = { x: lane, y: gap > low + 8 && gap < high - 8 ? gap : (low + high) / 2 };
     } else if (cable.to === MIX_BOX_ID && fromBox.rowId !== MASTER_ROW_ID) {
-      points = elbow(rightMid(from), trunkX, leftMid(to));
-      label = middle(points[0]!, points[1]!);
+      const path = elbow(rightMid(from), trunkX, leftMid(to));
+      points = path;
+      label = middle(path[0], path[1]);
     } else if (toBox.kind === "bus") {
       const start = rightMid(from), end = leftMid(to);
-      points = elbow(start, busLane.get(cable.to)!, end);
-      if (points.length === 2) label = middle(start, end);
+      const path = elbow(start, busLane.get(toBox.rowId)!, end);
+      points = path;
+      if (path.length === 2) label = middle(start, end);
       else {
         const toward = Math.sign(end.y - start.y);
-        label = { x: points[1]!.x, y: start.y + toward * Math.min(28, Math.abs(end.y - start.y) / 2) };
+        label = { x: path[1].x, y: start.y + toward * Math.min(28, Math.abs(end.y - start.y) / 2) };
       }
     } else {
-      points = [rightMid(from), leftMid(to)];
-      label = middle(points[0]!, points[1]!);
+      const start = rightMid(from), end = leftMid(to);
+      points = [start, end];
+      label = middle(start, end);
     }
     cables.set(cable.id, points);
     cableLabels.set(cable.id, label);
@@ -523,8 +542,9 @@ export const SIDECHAIN_PORT_X = 0.82;
 
 /** An SVG path through a cable's corners, with each corner rounded. */
 export function cablePath(points: readonly Point[], radius = 10): string {
-  if (points.length === 0) return "";
-  const parts = [`M${points[0]!.x},${points[0]!.y}`];
+  const first = points[0], last = points[points.length - 1];
+  if (first === undefined || last === undefined) return "";
+  const parts = [`M${first.x},${first.y}`];
   for (let i = 1; i < points.length - 1; i++) {
     const a = points[i - 1]!, p = points[i]!, b = points[i + 1]!;
     const inLength = Math.hypot(p.x - a.x, p.y - a.y), outLength = Math.hypot(b.x - p.x, b.y - p.y);
@@ -534,7 +554,6 @@ export function cablePath(points: readonly Point[], radius = 10): string {
     const after = { x: p.x + ((b.x - p.x) / outLength) * r, y: p.y + ((b.y - p.y) / outLength) * r };
     parts.push(`L${before.x},${before.y}`, `Q${p.x},${p.y} ${after.x},${after.y}`);
   }
-  const last = points[points.length - 1]!;
   parts.push(`L${last.x},${last.y}`);
   return parts.join(" ");
 }
@@ -577,13 +596,15 @@ export function effectSummaryParts(effect: EffectSpec): string[] {
   const picks = TELLING_PARAMS[effect.kind] ?? [0, 1];
   // A delay that follows the tempo tells its note length in place of a time.
   const beats = effect.kind === "delay" ? delayBeats(effect.params) : null;
-  return picks
-    .filter((index) => index < effect.params.length)
-    .map((index) => index === 0 && beats != null
+  return picks.flatMap((index) => {
+    const value = effect.params[index];
+    if (value === undefined) return [];
+    return [index === 0 && beats != null
       ? noteLengthOfBeats(beats)?.label ?? `${formatDecimal(beats, 3)} beats`
       : (effect.param_automation?.[index]?.length ?? 0) >= 2
       ? `${effectDef(effect.kind)?.params[index]?.name ?? "value"} auto`
-      : formatEffectParam(effect.kind, index, effect.params[index]!));
+      : formatEffectParam(effect.kind, index, value)];
+  });
 }
 
 /** The one or two settings that say most about an effect, on one line. */

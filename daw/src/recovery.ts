@@ -98,13 +98,15 @@ function canonicalDraft(value: unknown): RecoveryDraft | null {
     const session = candidate.session as Session | undefined;
     if (!session || !Array.isArray(session.tracks)) return null;
     const project = migrateSessionToProject(session);
+    const [song] = project.songs;
+    if (!song) return null;
     const recording = (candidate.recording_draft as RecoverableRecordingDraft | null) ?? null;
     return {
       version: 2, sequence: typeof candidate.sequence === "number" ? candidate.sequence : undefined,
-      project, active_song_id: project.songs[0]!.id,
+      project, active_song_id: song.id,
       project_path: candidate.project_path as string | null,
       source_draft: (candidate.source_draft as RecoverableSourceDraft | null) ?? null,
-      recording_draft: recording ? { ...recording, target_song_id: recording.target_song_id ?? project.songs[0]!.id } : null,
+      recording_draft: recording ? { ...recording, target_song_id: recording.target_song_id ?? song.id } : null,
       updated_at_ms: candidate.updated_at_ms as number,
     };
   }
@@ -219,15 +221,14 @@ export function recoveryDraft(
   activeSongId?: number,
 ): RecoveryDraft {
   const project = "schema_version" in source && source.schema_version === 2
-    ? source as ProjectDocument
+    ? source
     : migrateSessionToProject(source as Session);
-  const activeSong = activeSongId != null && project.songs.some(({ id }) => id === activeSongId)
-    ? activeSongId
-    : project.songs[0]!.id;
+  const activeSong = project.songs.find(({ id }) => id === activeSongId) ?? project.songs[0];
+  if (!activeSong) throw new Error("A project to recover needs at least one song.");
   return {
     version: RECOVERY_VERSION,
     project,
-    active_song_id: activeSong,
+    active_song_id: activeSong.id,
     project_path: projectPath,
     source_draft: sourceDraft,
     recording_draft: recordingDraft,
@@ -236,6 +237,9 @@ export function recoveryDraft(
 }
 
 export function recoverySession(draft: RecoveryDraft): Session {
-  return projectSongSession(draft.project, draft.active_song_id)
-    ?? projectSongSession(draft.project, draft.project.songs[0]!.id)!;
+  const [first] = draft.project.songs;
+  const session = projectSongSession(draft.project, draft.active_song_id)
+    ?? (first && projectSongSession(draft.project, first.id));
+  if (!session) throw new Error("A recovered project needs at least one song.");
+  return session;
 }

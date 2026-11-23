@@ -41,7 +41,7 @@ function mapStrings<T>(value: T, change: (text: string) => string): T {
 export function audioPathsOf(project: ProjectDocument): string[] {
   const paths = new Set<string>();
   mapStrings(project, (text) => {
-    for (const match of text.matchAll(FILE_CALL)) paths.add(unescape(match[1]!));
+    for (const [, path = ""] of text.matchAll(FILE_CALL)) paths.add(unescape(path));
     return text;
   });
   return [...paths];

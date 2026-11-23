@@ -167,8 +167,9 @@ const mod12 = (n: number) => ((n % 12) + 12) % 12;
 export function parseKey(text: string): VocalKey | null {
   const trimmed = text.trim();
   const letter = trimmed[0]?.toUpperCase();
-  if (!letter || !(letter in LETTER_PITCH)) return null;
-  let root = LETTER_PITCH[letter]!;
+  const letterPitch = letter === undefined ? undefined : LETTER_PITCH[letter];
+  if (letterPitch === undefined) return null;
+  let root = letterPitch;
   let rest = trimmed.slice(1);
   if (rest.startsWith("#")) {
     root += 1;
@@ -180,7 +181,7 @@ export function parseKey(text: string): VocalKey | null {
   }
   if (rest !== "" && !/^\s/.test(rest)) return null;
   const scaleName = rest.trim().split(/\s+/).filter(Boolean).join(" ").toLowerCase();
-  const scale = scaleName === "" ? KEY_SCALES[0]! : KEY_SCALES.find((item) => item.name === scaleName);
+  const scale = KEY_SCALES.find((item) => item.name === (scaleName === "" ? "major" : scaleName));
   if (!scale) return null;
   return { root: mod12(root), scale: scale.name, steps: scale.steps };
 }
@@ -310,9 +311,10 @@ export function formatPitch(pitch: number, alwaysCents = false): string {
 const quote = (text: string) => `"${text.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
 
 function formatCurve(curve: Curve): string | null {
-  if (curve.length === 0) return null;
+  const [first] = curve;
+  if (first === undefined) return null;
   if (curve.length === 1) {
-    const value = formatVocalNumber(curve[0]![1]);
+    const value = formatVocalNumber(first[1]);
     return value === "0" ? null : value;
   }
   const points = curve.map(([time, value]) => `${formatVocalNumber(time)}: ${formatVocalNumber(value)}`);
@@ -359,7 +361,7 @@ function tokenize(text: string): Token[] {
   const tokens: Token[] = [];
   let i = 0;
   while (i < text.length) {
-    const c = text[i]!;
+    const c = text.charAt(i);
     if (/\s/.test(c)) {
       i++;
     } else if (/[0-9]/.test(c) || (c === "." && /[0-9]/.test(text[i + 1] ?? ""))) {
@@ -401,20 +403,25 @@ const PITCH_LITERAL = /^([A-G])(#|b)?(-?\d+)$/;
 function pitchLiteral(word: string): number | null {
   const match = PITCH_LITERAL.exec(word);
   if (!match) return null;
-  const accidental = match[2] === "#" ? 1 : match[2] === "b" ? -1 : 0;
-  return (Number(match[3]) + 1) * 12 + LETTER_PITCH[match[1]!]! + accidental;
+  const [, letter = "", sign, octave] = match;
+  const letterPitch = LETTER_PITCH[letter];
+  if (letterPitch === undefined) return null;
+  const accidental = sign === "#" ? 1 : sign === "b" ? -1 : 0;
+  return (Number(octave) + 1) * 12 + letterPitch + accidental;
 }
+
+const END: Token = { kind: "end" };
 
 class Reader {
   private position = 0;
   constructor(private readonly tokens: Token[]) {}
 
   peek(): Token {
-    return this.tokens[this.position]!;
+    return this.tokens[this.position] ?? END;
   }
 
   next(): Token {
-    const token = this.tokens[this.position]!;
+    const token = this.peek();
     if (token.kind !== "end") this.position++;
     return token;
   }
@@ -667,16 +674,15 @@ export function clearNote(edit: VocalEdit, span: NoteSpan): VocalEdit {
  *  note, the edit is returned unchanged. */
 export function splitNote(edit: VocalEdit, span: NoteSpan, time: number): VocalEdit {
   const index = findNoteEdit(edit, span);
-  const source: NoteEdit = index >= 0
-    ? edit.notes[index]!
-    : { at: span.start, length: span.end - span.start, pitch: null, vibrato: null, drift: null };
+  const found = edit.notes[index];
+  const source: NoteEdit = found ?? { at: span.start, length: span.end - span.start, pitch: null, vibrato: null, drift: null };
   const start = source.at;
   const end = source.at + source.length;
   const cut = roundVocal(time);
   if (!(cut - start >= MIN_NOTE_SECONDS - TIME_SLACK && end - cut >= MIN_NOTE_SECONDS - TIME_SLACK)) return edit;
   const first: NoteEdit = { ...source, at: roundVocal(start), length: roundVocal(cut - start) };
   const second: NoteEdit = { ...source, at: cut, length: roundVocal(end - cut) };
-  const rest = index >= 0 ? edit.notes.filter((_, i) => i !== index) : edit.notes;
+  const rest = found ? edit.notes.filter((_, i) => i !== index) : edit.notes;
   return { ...edit, notes: sortNotes([...rest, first, second]) };
 }
 
@@ -698,7 +704,7 @@ function partsOutside(note: NoteEdit, start: number, end: number): NoteEdit[] {
  *  found note. */
 export function setNoteTimes(edit: VocalEdit, span: NoteSpan, start: number, end: number): VocalEdit {
   const index = findNoteEdit(edit, span);
-  const fields = index >= 0 ? edit.notes[index]! : { pitch: null, vibrato: null, drift: null };
+  const fields = edit.notes[index] ?? { pitch: null, vibrato: null, drift: null };
   const at = roundVocal(start);
   const stop = roundVocal(end);
   const moved: NoteEdit = { ...fields, at, length: roundVocal(stop - at) };
@@ -717,14 +723,15 @@ function sortCurve(curve: Curve): Curve {
 /** The value of `curve` at `seconds`, as the engine reads it: straight lines
  *  between points, held before the first point and after the last. */
 export function curveValueAt(curve: Curve, seconds: number): number {
-  if (curve.length === 0) return 0;
-  if (seconds <= curve[0]![0]) return curve[0]![1];
-  for (let i = 1; i < curve.length; i++) {
-    const [t0, v0] = curve[i - 1]!;
-    const [t1, v1] = curve[i]!;
+  const [first, ...rest] = curve;
+  if (first === undefined) return 0;
+  let [t0, v0] = first;
+  if (seconds <= t0) return v0;
+  for (const [t1, v1] of rest) {
     if (seconds <= t1) return t1 <= t0 ? v1 : v0 + (v1 - v0) * ((seconds - t0) / (t1 - t0));
+    [t0, v0] = [t1, v1];
   }
-  return curve[curve.length - 1]![1];
+  return v0;
 }
 
 /** A curve that holds `value` everywhere. 0 is the empty curve. */
@@ -782,8 +789,9 @@ export function addBendPoint(curve: Curve, time: number): { curve: Curve; index:
  *  neighbours, so the order of the points never changes. */
 export function moveBendPoint(curve: Curve, index: number, time: number, value: number): Curve {
   if (!curve[index]) return curve;
-  const lowest = index > 0 ? curve[index - 1]![0] + POINT_GAP : 0;
-  const highest = index < curve.length - 1 ? curve[index + 1]![0] - POINT_GAP : Infinity;
+  const before = curve[index - 1], after = curve[index + 1];
+  const lowest = before ? before[0] + POINT_GAP : 0;
+  const highest = after ? after[0] - POINT_GAP : Infinity;
   const moved: [number, number] = [roundVocal(Math.min(highest, Math.max(lowest, time))), roundVocal(value)];
   return curve.map((point, i) => (i === index ? moved : point));
 }

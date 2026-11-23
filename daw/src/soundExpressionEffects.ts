@@ -12,15 +12,15 @@ export interface SoundExpressionParts {
  * byte-for-byte, so an unsupported synth expression can safely pass through. */
 function splitStages(expression: string): string[] {
   const arrows = scan(expression).arrows;
-  return arrows.map((at, index) => expression.slice(index ? arrows[index - 1]! + 2 : 0, at))
-    .concat(expression.slice((arrows.length ? arrows[arrows.length - 1]! : -2) + 2));
+  const starts = [0, ...arrows.map((at) => at + 2)];
+  return starts.map((start, index) => expression.slice(start, arrows[index]));
 }
 
 function scan(expression: string): { arrows: number[]; marker: number } {
   const arrows: number[] = [];
   let marker = -1, depth = 0, quote = "", escaped = false, blockDepth = 0, lineComment = false;
   for (let i = 0; i < expression.length; i++) {
-    const c = expression[i]!, n = expression[i + 1];
+    const c = expression.charAt(i), n = expression[i + 1];
     if (lineComment) { if (c === "\n") lineComment = false; continue; }
     if (quote) {
       if (escaped) escaped = false;
@@ -66,21 +66,18 @@ export function readSoundExpressionEffects(expression: string): SoundExpressionP
     const sourceExpression = expression.slice(0, markerAt).trim().replace(/\s*->\s*$/, "");
     const suffix = expression.slice(markerAt + SOUND_EFFECTS_MARKER.length).trim().replace(/^->\s*/, "");
     const effects = splitStages(suffix).map(numericEffect);
-    return effects.every((effect) => effect != null)
-      ? { sourceExpression, effects: effects as EffectSpec[] }
+    return effects.every((effect): effect is EffectSpec => effect != null)
+      ? { sourceExpression, effects }
       : { sourceExpression: expression, effects: [] };
   }
   const stages = splitStages(expression);
-  let boundary = -1;
-  for (let i = stages.length - 1; i >= 0; i--) {
-    if (/^\s*adsr\s*\(/.test(stages[i]!)) { boundary = i; break; }
-  }
+  const boundary = stages.map((stage) => /^\s*adsr\s*\(/.test(stage)).lastIndexOf(true);
   if (boundary < 0 || boundary === stages.length - 1) return { sourceExpression: expression, effects: [] };
   const parsed = stages.slice(boundary + 1).map(numericEffect);
-  if (!parsed.every((effect) => effect != null)) return { sourceExpression: expression, effects: [] };
+  if (!parsed.every((effect): effect is EffectSpec => effect != null)) return { sourceExpression: expression, effects: [] };
   return {
     sourceExpression: expression.slice(0, scan(expression).arrows[boundary]).replace(/\s+$/, ""),
-    effects: parsed as EffectSpec[],
+    effects: parsed,
   };
 }
 

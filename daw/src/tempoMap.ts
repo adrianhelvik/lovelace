@@ -64,25 +64,29 @@ export function createTempoMap(bpm: number, beatsPerBar: number, changes: readon
     .map((change) => ({ bar: Math.max(0, roundHalfAwayFromZero(change.bar)), bpm: usableBpm(change.bpm) }))
     .sort((a, b) => a.bar - b.bar);
 
-  const stretches: Stretch[] = [{ beat: 0, seconds: 0, bpm: usableBpm(bpm) }];
+  const first: Stretch = { beat: 0, seconds: 0, bpm: usableBpm(bpm) };
+  const stretches: Stretch[] = [first];
+  let last = first;
   for (const change of byBar) {
     const beat = change.bar * perBar;
-    const last = stretches[stretches.length - 1]!;
     if (beat === last.beat) {
       last.bpm = change.bpm;
       continue;
     }
-    stretches.push({ beat, seconds: last.seconds + (beat - last.beat) * 60 / last.bpm, bpm: change.bpm });
+    last = { beat, seconds: last.seconds + (beat - last.beat) * 60 / last.bpm, bpm: change.bpm };
+    stretches.push(last);
   }
+  /** The last stretch for which `before` holds, or the first stretch. */
+  const stretchWhere = (before: (stretch: Stretch) => boolean) => stretches[partitionPoint(stretches, before) - 1] ?? first;
 
   const secondsAt = (beat: number) => {
     const at = Math.max(0, beat);
-    const stretch = stretches[Math.max(0, partitionPoint(stretches, (s) => s.beat <= at) - 1)]!;
+    const stretch = stretchWhere((s) => s.beat <= at);
     return stretch.seconds + (at - stretch.beat) * 60 / stretch.bpm;
   };
   const beatAt = (seconds: number) => {
     const at = Math.max(0, seconds);
-    const stretch = stretches[Math.max(0, partitionPoint(stretches, (s) => s.seconds <= at) - 1)]!;
+    const stretch = stretchWhere((s) => s.seconds <= at);
     return stretch.beat + (at - stretch.seconds) * stretch.bpm / 60;
   };
   return {
@@ -111,8 +115,10 @@ export function sameTiming(a: SongTiming, b: SongTiming): boolean {
 function sameTempoChanges(a: readonly TempoChange[] | undefined, b: readonly TempoChange[] | undefined): boolean {
   const left = a ?? [];
   const right = b ?? [];
-  return left === right || (left.length === right.length && left.every((change, index) =>
-    change.bar === right[index]!.bar && change.bpm === right[index]!.bpm
-    && change.time_signature?.[0] === right[index]!.time_signature?.[0]
-    && change.time_signature?.[1] === right[index]!.time_signature?.[1]));
+  return left === right || (left.length === right.length && left.every((change, index) => {
+    const other = right[index];
+    return other !== undefined && change.bar === other.bar && change.bpm === other.bpm
+      && change.time_signature?.[0] === other.time_signature?.[0]
+      && change.time_signature?.[1] === other.time_signature?.[1];
+  }));
 }

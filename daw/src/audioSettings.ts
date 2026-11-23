@@ -60,14 +60,15 @@ export const DEFAULT_SETTINGS: AudioSettings = { outputDevice: null, sampleRate:
 export const RECORD_OFFSET_RANGE = { min: -200, max: 200 };
 
 /** The outputs of a plain browser, which has no engine. */
+const BUILT_IN_OUTPUT: OutputDevice = { name: "Built-in Output", isDefault: true, currentRate: 48_000, sampleRates: [44_100, 48_000, 96_000], bufferSizes: [128, 256, 512, 1024, 2048] };
 export const BROWSER_OUTPUTS: OutputDevice[] = [
-  { name: "Built-in Output", isDefault: true, currentRate: 48_000, sampleRates: [44_100, 48_000, 96_000], bufferSizes: [128, 256, 512, 1024, 2048] },
+  BUILT_IN_OUTPUT,
   { name: "Studio Interface", isDefault: false, currentRate: 44_100, sampleRates: [44_100, 48_000, 88_200, 96_000, 192_000], bufferSizes: [64, 128, 256, 512, 1024, 2048] },
 ];
 
 const BROWSER_STATUS: AudioStatus = {
   settings: DEFAULT_SETTINGS,
-  device: BROWSER_OUTPUTS[0]!.name,
+  device: BUILT_IN_OUTPUT.name,
   missing: null,
   sampleRate: 48_000,
   bufferFrames: 512,
@@ -160,7 +161,7 @@ export function createAudioSettings(bridge: AudioBridge | null = isTauri() ? tau
   async function apply(patch: Partial<AudioSettings>) {
     const settings = { ...status().settings, ...patch };
     if (!bridge) {
-      const device = BROWSER_OUTPUTS.find((d) => d.name === settings.outputDevice) ?? BROWSER_OUTPUTS[0]!;
+      const device = BROWSER_OUTPUTS.find((d) => d.name === settings.outputDevice) ?? BUILT_IN_OUTPUT;
       setStatus({
         ...status(),
         settings,

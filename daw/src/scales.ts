@@ -11,10 +11,13 @@ export interface Scale {
   intervals: readonly number[];
 }
 
+/** The default scale: every pitch is in it, so scale highlighting is off. */
+export const CHROMATIC: Scale = { name: "Chromatic", intervals: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] };
+
 /** The first entry is the default and means "every pitch is in scale" — i.e.
  *  scale highlighting is effectively off. */
 export const SCALES: readonly Scale[] = [
-  { name: "Chromatic", intervals: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] },
+  CHROMATIC,
   { name: "Major (Ionian)", intervals: [0, 2, 4, 5, 7, 9, 11] },
   { name: "Natural Minor (Aeolian)", intervals: [0, 2, 3, 5, 7, 8, 10] },
   { name: "Harmonic Minor", intervals: [0, 2, 3, 5, 7, 8, 11] },
@@ -42,8 +45,6 @@ export const SCALES: readonly Scale[] = [
   { name: "Bebop Dominant", intervals: [0, 2, 4, 5, 7, 9, 10, 11] },
   { name: "Major Bebop", intervals: [0, 2, 4, 5, 7, 8, 9, 11] },
 ] as const;
-
-export const CHROMATIC: Scale = SCALES[0]!;
 
 export function scaleByName(name: string): Scale {
   return SCALES.find((s) => s.name === name) ?? CHROMATIC;

@@ -9,9 +9,10 @@ const TICKS_PER_BEAT = 24;
 export function parseBarPosition(raw: string, beatsPerBar: number): number | null {
   const match = /^(\d+)(?:\.(\d+))?(?:\.(\d+))?$/.exec(raw.trim());
   if (!match) return null;
-  const bar = parseInt(match[1]!, 10);
-  const beat = match[2] ? parseInt(match[2], 10) : 1;
-  const tick = match[3] ? parseInt(match[3], 10) : 0;
+  const [, barText = "", beatText, tickText] = match;
+  const bar = parseInt(barText, 10);
+  const beat = beatText ? parseInt(beatText, 10) : 1;
+  const tick = tickText ? parseInt(tickText, 10) : 0;
   if (bar < 1 || beat < 1) return null;
   return (bar - 1) * beatsPerBar + (beat - 1) + tick / TICKS_PER_BEAT;
 }

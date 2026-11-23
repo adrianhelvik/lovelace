@@ -2,7 +2,7 @@
  *  box over a dimmed page, such as the macro dialog or the export dialog. */
 export function topModalDialog(doc: Document = document): HTMLElement | null {
   const open = doc.querySelectorAll<HTMLElement>('[role="dialog"][aria-modal="true"], [role="alertdialog"][aria-modal="true"]');
-  return open.length > 0 ? open[open.length - 1]! : null;
+  return open[open.length - 1] ?? null;
 }
 
 /** True while a modal dialog is open. The app's own shortcuts then do

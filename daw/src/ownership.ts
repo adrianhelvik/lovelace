@@ -1,4 +1,4 @@
-import type { InstrumentDefinition, Pattern, ProjectDocument } from "./types";
+import type { InstrumentDefinition, ProjectDocument } from "./types";
 
 /** Where a phrase plays: on one track of one song, or as a card on the
  *  canvas. */
@@ -35,8 +35,8 @@ const nextIdAfter = (ids: Iterable<number>) => Math.max(0, ...ids) + 1;
 
 /** The place that keeps `owned` when it plays in several: one it already
  *  played in before the edit, else the first. */
-function keeper<T>(places: readonly T[], before: readonly T[] | undefined): T {
-  return places.find((place) => before?.includes(place)) ?? places[0]!;
+function keeper<T>(places: readonly T[], before: readonly T[] | undefined): T | undefined {
+  return places.find((place) => before?.includes(place)) ?? places[0];
 }
 
 /** Each song owns what it plays. A phrase plays on one track of one song, or
@@ -124,7 +124,7 @@ export function giveEachPlaceItsOwnMaterial(project: ProjectDocument, previous?:
 /** For each sound, the phrases that play it, by the place they play in. */
 function soundPlaces(project: ProjectDocument, places: Map<number, PhrasePlace[]>): Map<number, Map<string, number[]>> {
   const uses = new Map<number, Map<string, number[]>>();
-  for (const phrase of project.patterns as Pattern[]) {
+  for (const phrase of project.patterns) {
     if (phrase.instrument_id == null || phrase.audio != null) continue;
     const byPlace = uses.get(phrase.instrument_id) ?? new Map<string, number[]>();
     const place = soundPlace(phrase.id, places);

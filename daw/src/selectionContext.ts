@@ -1,3 +1,4 @@
+import { single } from "./lists";
 import type { Session } from "./types";
 
 export interface ClipSelectionContext {
@@ -18,6 +19,6 @@ export function contextForClipSelection(
 
   return {
     trackIds,
-    browserTargetTrackId: trackIds.length === 1 ? trackIds[0]! : null,
+    browserTargetTrackId: single(trackIds) ?? null,
   };
 }

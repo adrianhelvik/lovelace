@@ -193,7 +193,10 @@ export function bandEditor(effect: EffectSpec, band: number): BandEditor {
     on: values.on,
     onParam: p.on,
     onAutomated: paramAutomated(effect, p.on),
-    controls: [p.freq, p.level, p.shape].map((param, i) => ({ param, spec: specs[param]!, label: labels[i]!, automated: paramAutomated(effect, param) })),
+    controls: [p.freq, p.level, p.shape].flatMap((param, i) => {
+      const spec = specs[param], label = labels[i];
+      return spec && label ? [{ param, spec, label, automated: paramAutomated(effect, param) }] : [];
+    }),
   };
 }
 
