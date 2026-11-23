@@ -3,7 +3,7 @@
 use crate::lexer::{Token, TokenKind};
 
 use super::ast::{
-    BinaryOp, CallArg, Expr, MatchArm, Param, Pattern, Spanned, TypeExpr, UnaryOp,
+    BinaryOp, CallArg, EnvelopePoint, Expr, MatchArm, Param, Pattern, Spanned, TypeExpr, UnaryOp,
 };
 use super::error::ParseError;
 use super::Parser;
@@ -1280,7 +1280,7 @@ impl<'a> Parser<'a> {
     /// Parse envelope points.
     fn parse_envelope_points(
         &mut self,
-    ) -> Result<Vec<(Spanned<Expr>, Spanned<Expr>)>, ParseError> {
+    ) -> Result<Vec<EnvelopePoint>, ParseError> {
         let mut points = Vec::new();
 
         while !self.check(&TokenKind::RBrace) && !self.is_at_end() {

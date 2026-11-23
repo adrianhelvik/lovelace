@@ -1133,7 +1133,7 @@ impl<'a> Parser<'a> {
 
     fn parse_note_attributes(
         &mut self,
-    ) -> Result<Vec<(Spanned<String>, Spanned<Expr>)>, ParseError> {
+    ) -> Result<Vec<Field>, ParseError> {
         self.expect(&TokenKind::LParen)?;
         let mut attrs = Vec::new();
 

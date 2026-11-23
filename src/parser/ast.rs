@@ -298,18 +298,25 @@ pub enum PatternElement {
     Repeat(Box<Spanned<PatternElement>>, u32),
 }
 
+/// A `name: value` pair: a field of an object literal `{ gain: 0.5 }`, an
+/// attribute of a note `A4:2(pan: -0.8)` or an override in `with { … }`.
+pub type Field = (Spanned<String>, Spanned<Expr>);
+
+/// A `time: value` point of a `line { … }` or `curve(…) { … }` envelope.
+pub type EnvelopePoint = (Spanned<Expr>, Spanned<Expr>);
+
 #[derive(Debug, Clone)]
 pub struct NoteExpr {
     pub pitch: Spanned<Expr>,
     pub duration: Spanned<Expr>,
-    pub attributes: Vec<(Spanned<String>, Spanned<Expr>)>,
+    pub attributes: Vec<Field>,
 }
 
 #[derive(Debug, Clone)]
 pub struct ChordExpr {
     pub pitches: Vec<Spanned<Expr>>,
     pub duration: Spanned<Expr>,
-    pub attributes: Vec<(Spanned<String>, Spanned<Expr>)>,
+    pub attributes: Vec<Field>,
 }
 
 #[derive(Debug, Clone)]
@@ -590,7 +597,7 @@ pub enum Expr {
     /// Array: `[1, 2, 3]`
     Array(Vec<Spanned<Expr>>),
     /// Object: `{ foo: 1, bar: 2 }`
-    Object(Vec<(Spanned<String>, Spanned<Expr>)>),
+    Object(Vec<Field>),
     /// Tuple: `(a, b, c)`
     Tuple(Vec<Spanned<Expr>>),
 
@@ -676,12 +683,12 @@ pub enum Expr {
     // Music-specific
     /// Line envelope: `line { 0: 0, 1s: 1, 2s: 0 }`
     Line {
-        points: Vec<(Spanned<Expr>, Spanned<Expr>)>,
+        points: Vec<EnvelopePoint>,
     },
     /// Curve envelope: `curve(ease) { 0: 0, 1s: 1 }`
     Curve {
         easing: Box<Spanned<Expr>>,
-        points: Vec<(Spanned<Expr>, Spanned<Expr>)>,
+        points: Vec<EnvelopePoint>,
     },
     /// Drum kit: `kit { C2: pad("Kick", kick()), D2: snare() }`. Each entry
     /// is a pitch and the pad that plays at it.
@@ -702,7 +709,7 @@ pub enum Expr {
     /// With modifier: `track with { pattern: alt }`
     With {
         base: Box<Spanned<Expr>>,
-        overrides: Vec<(Spanned<String>, Spanned<Expr>)>,
+        overrides: Vec<Field>,
     },
     /// At timing: `sample at beat(0)`
     At {
