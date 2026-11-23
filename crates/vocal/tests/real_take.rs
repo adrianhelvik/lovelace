@@ -4,7 +4,10 @@
 //! vocadito dataset (see `examples/vocal/CREDITS.md`). People checked its pitch
 //! by hand, frame by frame, so the tracker has a real answer to be held to.
 
+// The test only reads WAV files. The examples that share this module also
+// write them.
 #[path = "../examples/support/wav.rs"]
+#[allow(dead_code)]
 mod wav;
 
 use std::path::PathBuf;

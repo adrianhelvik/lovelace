@@ -801,7 +801,7 @@ mod low_overlap_tests {
         if alternate {
             let half = RATE as usize / 4;
             for i in 0..frames {
-                let on_a = (i / half) % 2 == 0;
+                let on_a = (i / half).is_multiple_of(2);
                 // A 5 ms fade at each edge keeps the switch from clicking.
                 let edge = (i % half).min(half - 1 - i % half) as f32 / (RATE as f32 * 0.005);
                 let g = edge.min(1.0);

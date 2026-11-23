@@ -241,8 +241,8 @@ mod tests {
             out.push(limiter.pop());
         }
         let delayed = |n: usize| if n >= 50 + ZERO_CROSSINGS { (n - 50 - ZERO_CROSSINGS) as f32 * 0.01 } else { 0.0 };
-        for n in 50 + 2 * ZERO_CROSSINGS..200 {
-            assert!((out[n] - delayed(n)).abs() < 1e-4, "sample {n}: {} vs {}", out[n], delayed(n));
+        for (n, &got) in out.iter().enumerate().skip(50 + 2 * ZERO_CROSSINGS) {
+            assert!((got - delayed(n)).abs() < 1e-4, "sample {n}: {got} vs {}", delayed(n));
         }
     }
 }

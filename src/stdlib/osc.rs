@@ -58,7 +58,7 @@ impl Processor for Saw {
                     sum += self.fm_buffer.get(base + ch).copied().unwrap_or(0.0) as f64;
                 }
                 sum / channels as f64
-            } else if let Some(fm) = inputs.get(0) {
+            } else if let Some(fm) = inputs.first() {
                 let mut sum = 0.0_f64;
                 for ch in 0..channels {
                     sum += fm.get(base + ch).copied().unwrap_or(0.0) as f64;
@@ -181,7 +181,7 @@ impl Processor for Sine {
                     sum += self.fm_buffer.get(base + ch).copied().unwrap_or(0.0) as f64;
                 }
                 sum / channels as f64
-            } else if let Some(fm) = inputs.get(0) {
+            } else if let Some(fm) = inputs.first() {
                 let mut sum = 0.0_f64;
                 for ch in 0..channels {
                     sum += fm.get(base + ch).copied().unwrap_or(0.0) as f64;
@@ -323,7 +323,7 @@ impl Glottal {
 
 impl Processor for Glottal {
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
-        let fm_input = inputs.get(0);
+        let fm_input = inputs.first();
         let breath = self.breath as f32;
         let channels = ctx.channels.max(1);
         let frames = output.len() / channels;
@@ -465,7 +465,7 @@ impl Processor for Square {
                     sum += self.fm_buffer.get(base + ch).copied().unwrap_or(0.0) as f64;
                 }
                 sum / channels as f64
-            } else if let Some(fm) = inputs.get(0) {
+            } else if let Some(fm) = inputs.first() {
                 let mut sum = 0.0_f64;
                 for ch in 0..channels {
                     sum += fm.get(base + ch).copied().unwrap_or(0.0) as f64;
@@ -588,7 +588,7 @@ impl Processor for Triangle {
                     sum += self.fm_buffer.get(base + ch).copied().unwrap_or(0.0) as f64;
                 }
                 sum / channels as f64
-            } else if let Some(fm) = inputs.get(0) {
+            } else if let Some(fm) = inputs.first() {
                 let mut sum = 0.0_f64;
                 for ch in 0..channels {
                     sum += fm.get(base + ch).copied().unwrap_or(0.0) as f64;
@@ -1009,7 +1009,7 @@ impl Processor for PinkNoise {
             let white = self.next_white_sample();
             self.b0 = 0.99886 * self.b0 + white * 0.0555179;
             self.b1 = 0.99332 * self.b1 + white * 0.0750759;
-            self.b2 = 0.96900 * self.b2 + white * 0.1538520;
+            self.b2 = 0.96900 * self.b2 + white * 0.153852;
             self.b3 = 0.86650 * self.b3 + white * 0.3104856;
             self.b4 = 0.55000 * self.b4 + white * 0.5329522;
             self.b5 = -0.7616 * self.b5 - white * 0.0168980;
@@ -1521,11 +1521,11 @@ fn sample_table(table: &[f32], phase: f64) -> f32 {
 /// Triangle harmonic amplitudes: odd harmonics only, 1/n² with alternating sign
 /// (the Fourier series of a triangle wave).
 fn triangle_harmonic(n: usize) -> f64 {
-    if n % 2 == 0 {
+    if n.is_multiple_of(2) {
         return 0.0;
     }
     let k = (n - 1) / 2;
-    let sign = if k % 2 == 0 { 1.0 } else { -1.0 };
+    let sign = if k.is_multiple_of(2) { 1.0 } else { -1.0 };
     sign / (n as f64 * n as f64)
 }
 

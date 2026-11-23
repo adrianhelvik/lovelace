@@ -169,14 +169,12 @@ pub fn gain(sample: &SampleData, db: f64) -> SampleData {
 pub fn reverse(sample: &SampleData) -> SampleData {
     let channels = sample.channels.max(1) as usize;
     let total = sample.length_samples;
+    let used = total * channels;
     let mut buffer = vec![0.0f32; sample.buffer.len()];
 
-    for frame in 0..total {
-        let src = frame * channels;
-        let dst = (total - 1 - frame) * channels;
-        for ch in 0..channels {
-            buffer[dst + ch] = sample.buffer[src + ch];
-        }
+    let backwards = sample.buffer[..used].chunks_exact(channels).rev();
+    for (to, from) in buffer[..used].chunks_exact_mut(channels).zip(backwards) {
+        to.copy_from_slice(from);
     }
 
     SampleData {

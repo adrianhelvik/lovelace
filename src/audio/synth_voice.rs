@@ -874,10 +874,8 @@ impl SynthVoicePool {
         let capacity = limit + CUT_ROOM.min(limit + 1);
         let mut voices = Vec::with_capacity(capacity);
         for _ in 0..capacity {
-            match SynthVoice::from_template(template, &voicing, block_size, sample_rate) {
-                Some(voice) => voices.push(voice),
-                None => return None, // Template contains un-clonable processor
-            }
+            // `None` means the template holds a processor that cannot be cloned.
+            voices.push(SynthVoice::from_template(template, &voicing, block_size, sample_rate)?);
         }
 
         Some(Self {

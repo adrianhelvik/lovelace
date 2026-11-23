@@ -584,7 +584,7 @@ mod tests {
         let bytes = std::fs::read(fixture("sine_440_mono.mp3")).expect("read the fixture");
         let tag_end = end_of_leading_tags(&bytes);
         let mut padded = bytes[..tag_end].to_vec();
-        padded.extend(std::iter::repeat(0u8).take(300));
+        padded.extend(std::iter::repeat_n(0u8, 300));
         padded.extend_from_slice(&bytes[tag_end..]);
         let path = scratch("padding").join("zeros_after_the_tag.mp3");
         std::fs::write(&path, padded).expect("write the file");

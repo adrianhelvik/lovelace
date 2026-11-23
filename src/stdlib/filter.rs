@@ -289,9 +289,9 @@ impl Processor for Lpf {
 
         // Process embedded modulation source (voice pool path). It writes
         // interleaved frames like any other processor.
-        if self.mod_source.is_some() && self.mod_depth != 0.0 {
+        if let Some(source) = self.mod_source.as_mut().filter(|_| self.mod_depth != 0.0) {
             self.mod_buffer.resize(ctx.block_size * channels, 0.0);
-            self.mod_source.as_mut().unwrap().process(ctx, &[], &mut self.mod_buffer);
+            source.process(ctx, &[], &mut self.mod_buffer);
         }
 
         // Determine audio input and modulation source.
@@ -556,7 +556,7 @@ impl Processor for Hpf {
             self.update_coefficients();
         }
 
-        let input = inputs.first().map(|i| *i).unwrap_or(&[]);
+        let input = inputs.first().copied().unwrap_or(&[]);
         let channels = ctx.channels.max(1);
         let filtered = channels.min(FILTER_CHANNELS);
         let frames = output.len() / channels;
@@ -725,7 +725,7 @@ impl Processor for Bpf {
             self.update_coefficients();
         }
 
-        let input = inputs.first().map(|i| *i).unwrap_or(&[]);
+        let input = inputs.first().copied().unwrap_or(&[]);
         let channels = ctx.channels.max(1);
         let filtered = channels.min(FILTER_CHANNELS);
         let frames = output.len() / channels;
@@ -863,7 +863,7 @@ impl Processor for CombFilter {
             self.recalculate_delay();
         }
 
-        let input = inputs.first().map(|i| *i).unwrap_or(&[]);
+        let input = inputs.first().copied().unwrap_or(&[]);
         let channels = ctx.channels.max(1);
         let filtered_channels = channels.min(FILTER_CHANNELS);
         let frames = output.len() / channels;
@@ -995,7 +995,7 @@ impl Processor for Svf {
         let a2 = g * a1;
         let a3 = g * a2;
 
-        let input = inputs.first().map(|i| *i).unwrap_or(&[]);
+        let input = inputs.first().copied().unwrap_or(&[]);
         let channels = ctx.channels.max(1);
         let filtered = channels.min(FILTER_CHANNELS);
         let frames = output.len() / channels;
@@ -1189,9 +1189,9 @@ impl Processor for LadderFilter {
 
         // Process embedded modulation source (voice pool path). It writes
         // interleaved frames like any other processor.
-        if self.mod_source.is_some() && self.mod_depth != 0.0 {
+        if let Some(source) = self.mod_source.as_mut().filter(|_| self.mod_depth != 0.0) {
             self.mod_buffer.resize(ctx.block_size * channels, 0.0);
-            self.mod_source.as_mut().unwrap().process(ctx, &[], &mut self.mod_buffer);
+            source.process(ctx, &[], &mut self.mod_buffer);
         }
 
         // Handle input routing: graph connections > embedded mod_source > none
@@ -1464,9 +1464,9 @@ impl Processor for FormantFilter {
 
         // Process embedded modulation source. It writes interleaved frames
         // like any other processor.
-        if self.mod_source.is_some() && self.mod_depth != 0.0 {
+        if let Some(source) = self.mod_source.as_mut().filter(|_| self.mod_depth != 0.0) {
             self.mod_buffer.resize(ctx.block_size * channels, 0.0);
-            self.mod_source.as_mut().unwrap().process(ctx, &[], &mut self.mod_buffer);
+            source.process(ctx, &[], &mut self.mod_buffer);
         }
 
         // The audio is the last input. With two, the first is the
@@ -2270,6 +2270,9 @@ mod tests {
         assert_eq!(channel(&out, 1), expected, "{label}: right channel must equal the mono output");
     }
 
+    /// Builds a fresh filter, so a test can compare a used one with a new one.
+    type MakeFilter = fn() -> Box<dyn Processor>;
+
     fn lpf() -> Box<dyn Processor> { Box::new(Lpf::new(1200.0, 0.6)) }
     fn hpf() -> Box<dyn Processor> { Box::new(Hpf::new(800.0, 0.4)) }
     fn bpf() -> Box<dyn Processor> { Box::new(Bpf::new(1000.0, 2.0)) }
@@ -2418,7 +2421,7 @@ mod tests {
     fn reset_clears_the_state_of_every_channel() {
         let frames = STEREO_BLOCK;
         let input = interleave(&noise(6, frames), &noise(7, frames));
-        let filters: [(&str, fn() -> Box<dyn Processor>); 6] = [
+        let filters: [(&str, MakeFilter); 6] = [
             ("lpf", lpf), ("hpf", hpf), ("bpf", bpf),
             ("comb", comb), ("ladder", ladder), ("formant", formant),
         ];

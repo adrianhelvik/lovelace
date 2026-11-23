@@ -589,7 +589,7 @@ mod tests {
         assert!((band.level_dbfs.unwrap() + 9.03).abs() < 0.1, "{band:?}");
         assert!(band.relative_db.unwrap() > -0.1, "{band:?}");
         let low = bands.iter().find(|b| b.center_hz == 100.0).unwrap();
-        assert!(low.relative_db.map_or(true, |r| r < -80.0), "{low:?}");
+        assert!(low.relative_db.is_none_or(|r| r < -80.0), "{low:?}");
     }
 
     #[test]

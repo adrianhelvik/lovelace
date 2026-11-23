@@ -847,9 +847,7 @@ fn a_note_edit_over_unvoiced_frames_is_ignored() {
 #[test]
 fn a_note_edit_over_an_unvoiced_hole_inside_a_note_does_not_cut_the_note() {
     let mut analysis = take(1.3, vec![(0.2, 1.0, steady(61.4))]);
-    for i in frame_at(0.5)..frame_at(0.6) {
-        analysis.f0[i] = 0.0;
-    }
+    analysis.f0[frame_at(0.5)..frame_at(0.6)].fill(0.0);
     let edit = with(|e| e.notes = vec![NoteEdit { pitch: Some(80.0), ..note_edit(0.5, 0.1) }]);
     let plan = plan(&analysis, &edit);
     assert_eq!(plan.notes.len(), 1);
@@ -961,9 +959,7 @@ fn a_voiced_frame_outside_every_note_takes_the_offset_of_the_nearest_note() {
     for i in voiced_frames(&take(1.5, vec![(0.2, 0.4, steady(61.4))]), 0.2..0.4) {
         analysis.f0[i] = midi_to_hz(61.4);
     }
-    for i in frame_at(0.9)..frame_at(1.1) {
-        analysis.f0[i] = midi_to_hz(69.3);
-    }
+    analysis.f0[frame_at(0.9)..frame_at(1.1)].fill(midi_to_hz(69.3));
     analysis.notes = vec![Note { start: 0.2, end: 0.4, pitch: 61.4 }, Note { start: 0.9, end: 1.1, pitch: 69.3 }];
     let plan = plan(&analysis, &glide_edit(0.0));
     for i in voiced_frames(&analysis, 0.4..0.6) {
@@ -982,9 +978,7 @@ fn a_voiced_frame_outside_every_note_takes_the_offset_of_the_nearest_note() {
 #[test]
 fn a_voiced_frame_before_the_first_note_takes_the_offset_of_that_note() {
     let mut analysis = take(1.5, vec![(0.5, 1.0, steady(61.4))]);
-    for i in frame_at(0.2)..frame_at(0.5) {
-        analysis.f0[i] = midi_to_hz(61.4);
-    }
+    analysis.f0[frame_at(0.2)..frame_at(0.5)].fill(midi_to_hz(61.4));
     let plan = plan(&analysis, &glide_edit(0.0));
     for i in voiced_frames(&analysis, 0.2..1.0) {
         assert_cents(shift_at(&analysis, &plan, i), 0.6, 0.05);
@@ -1317,8 +1311,8 @@ fn every_array_is_as_long_as_f0_and_nothing_is_nan_for_odd_input() {
         for pair in plan.notes.windows(2) {
             assert!(pair[0].end <= pair[1].start);
         }
-        for i in 0..plan.f0.len() {
-            assert!(plan.f0[i] == 0.0 || (40.0..=2000.0).contains(&plan.f0[i]), "edit {n} frame {i}");
+        for (i, &f0) in plan.f0.iter().enumerate() {
+            assert!(f0 == 0.0 || (40.0..=2000.0).contains(&f0), "edit {n} frame {i}");
         }
         assert!((0..analysis.f0.len()).all(|i| plan.breath[i] >= 0.0 && plan.breath[i] <= 1.0));
     }

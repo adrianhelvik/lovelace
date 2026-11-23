@@ -173,7 +173,7 @@ fn every_note_of_the_lead_sits_on_the_key_an_octave_above_the_take() {
 #[test]
 fn the_formants_of_the_lead_sit_a_minor_third_higher_than_the_take() {
     let take = male_take();
-    let lead = process(&[take.clone()], SAMPLE_RATE, &female_lead()).remove(0);
+    let lead = process(std::slice::from_ref(&take), SAMPLE_RATE, &female_lead()).remove(0);
 
     let mut sung = Vec::new();
     let mut heard = Vec::new();
@@ -196,7 +196,7 @@ fn the_formants_of_the_lead_sit_a_minor_third_higher_than_the_take() {
 #[test]
 fn the_lead_has_air_that_the_take_does_not() {
     let take = male_take();
-    let lead = process(&[take.clone()], SAMPLE_RATE, &female_lead()).remove(0);
+    let lead = process(std::slice::from_ref(&take), SAMPLE_RATE, &female_lead()).remove(0);
 
     for note in &TAKE {
         let before = air_db(middle_of(&take, note), midi_to_hz(note.sung) as f64);

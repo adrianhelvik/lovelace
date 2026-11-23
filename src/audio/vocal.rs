@@ -154,11 +154,11 @@ fn content_hash(sample: &SampleData) -> ContentHash {
     hasher.write_u8(sample.channels);
     hasher.write_usize(sample.buffer.len());
     // Two samples per call halves the number of hasher calls.
-    let mut pairs = sample.buffer.chunks_exact(2);
-    for pair in &mut pairs {
-        hasher.write_u64((u64::from(pair[0].to_bits()) << 32) | u64::from(pair[1].to_bits()));
+    let (pairs, rest) = sample.buffer.as_chunks::<2>();
+    for &[a, b] in pairs {
+        hasher.write_u64((u64::from(a.to_bits()) << 32) | u64::from(b.to_bits()));
     }
-    for last in pairs.remainder() {
+    for last in rest {
         hasher.write_u32(last.to_bits());
     }
     hasher.finish()

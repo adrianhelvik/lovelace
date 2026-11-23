@@ -468,7 +468,7 @@ impl Reverb {
     }
 
     fn is_prime(n: usize) -> bool {
-        n >= 2 && (2..).take_while(|d| d * d <= n).all(|d| n % d != 0)
+        n >= 2 && (2..).take_while(|d| d * d <= n).all(|d| !n.is_multiple_of(d))
     }
 
     /// Line lengths for `sample_rate`: scaled, then moved up to distinct primes.
@@ -2859,9 +2859,7 @@ impl Processor for Eq {
     fn reset(&mut self) {
         self.low_shelf_state = [[0.0; 2]; MAX_CHANNELS];
         self.high_shelf_state = [[0.0; 2]; MAX_CHANNELS];
-        for state in &mut self.band_states {
-            *state = [[0.0; 2]; MAX_CHANNELS];
-        }
+        self.band_states.fill([[0.0; 2]; MAX_CHANNELS]);
     }
 
     fn debug_name(&self) -> &'static str {

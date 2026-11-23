@@ -199,11 +199,7 @@ impl Processor for Sampler {
                 }
             }
             "loop" | "looping" => self.looping = value > 0.5,
-            "stop" => {
-                if value > 0.5 {
-                    self.stop();
-                }
-            }
+            "stop" if value > 0.5 => self.stop(),
             _ => {}
         }
     }

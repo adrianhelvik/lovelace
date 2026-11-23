@@ -1695,7 +1695,7 @@ impl AudioEngine {
             MusicalEvent::ParamChange { node_id, param, value, } => {
                 let nid = graph::NodeId(node_id);
                 if let Some(node) = self.graph.get_node_mut(nid) {
-                    node.processor.set_param(&param, value);
+                    node.processor.set_param(param, value);
                 }
             }
             MusicalEvent::ContextChange { name: _, value: _ } => {
@@ -2798,9 +2798,9 @@ mod tests {
 
         let mut left_peak = 0.0f32;
         let mut right_peak = 0.0f32;
-        for frame in out.chunks_exact(2) {
-            left_peak = left_peak.max(frame[0].abs());
-            right_peak = right_peak.max(frame[1].abs());
+        for &[l, r] in out.as_chunks::<2>().0 {
+            left_peak = left_peak.max(l.abs());
+            right_peak = right_peak.max(r.abs());
         }
         assert!(left_peak > 0.5, "left channel should carry the clip, got {left_peak}");
         assert!(right_peak < 1e-4, "right channel should stay silent, got {right_peak}");
@@ -2838,9 +2838,9 @@ mod tests {
         let mut out = vec![0.0f32; block * 2];
         engine.process(&mut out);
 
-        for frame in out.chunks_exact(2) {
-            assert!((frame[0] - 0.5).abs() < 1e-4, "left should be centred mono");
-            assert_eq!(frame[0], frame[1], "mono clip must be centred (L == R)");
+        for &[l, r] in out.as_chunks::<2>().0 {
+            assert!((l - 0.5).abs() < 1e-4, "left should be centred mono");
+            assert_eq!(l, r, "mono clip must be centred (L == R)");
         }
     }
 
@@ -2876,9 +2876,9 @@ mod tests {
     fn stereo_peaks(out: &[f32]) -> (f32, f32) {
         let mut l = 0.0f32;
         let mut r = 0.0f32;
-        for frame in out.chunks_exact(2) {
-            l = l.max(frame[0].abs());
-            r = r.max(frame[1].abs());
+        for &[left, right] in out.as_chunks::<2>().0 {
+            l = l.max(left.abs());
+            r = r.max(right.abs());
         }
         (l, r)
     }
@@ -2961,7 +2961,7 @@ mod tests {
         };
 
         let rms = |out: &[f32]| -> f32 {
-            let l: Vec<f32> = out.chunks_exact(2).map(|f| f[0]).collect();
+            let l: Vec<f32> = out.as_chunks::<2>().0.iter().map(|&[l, _]| l).collect();
             (l.iter().map(|s| s * s).sum::<f32>() / l.len() as f32).sqrt()
         };
 
@@ -3041,9 +3041,9 @@ mod tests {
         push_clip(&mut engine, 0.5, 0.5, 512, None);
         let mut out = vec![0.0f32; block * 2];
         engine.process(&mut out);
-        for frame in out.chunks_exact(2) {
-            assert!((frame[0] - 0.5).abs() < 1e-4, "legacy clip unchanged (L)");
-            assert!((frame[1] - 0.5).abs() < 1e-4, "legacy clip unchanged (R)");
+        for &[l, r] in out.as_chunks::<2>().0 {
+            assert!((l - 0.5).abs() < 1e-4, "legacy clip unchanged (L)");
+            assert!((r - 0.5).abs() < 1e-4, "legacy clip unchanged (R)");
         }
     }
 
@@ -3082,10 +3082,10 @@ mod tests {
         engine.process(&mut out);
 
         let (mut ll, mut rr, mut dot) = (0.0f64, 0.0f64, 0.0f64);
-        for f in out.chunks_exact(2) {
-            ll += (f[0] * f[0]) as f64;
-            rr += (f[1] * f[1]) as f64;
-            dot += (f[0] * f[1]) as f64;
+        for &[l, r] in out.as_chunks::<2>().0 {
+            ll += (l * l) as f64;
+            rr += (r * r) as f64;
+            dot += (l * r) as f64;
         }
         assert!(ll > 1e-6 && rr > 1e-6, "both sides must sound: L={ll} R={rr}");
         let corr = dot / (ll.sqrt() * rr.sqrt()).max(1e-9);
@@ -3133,10 +3133,10 @@ mod tests {
         let mut ll = 0.0f64;
         let mut rr = 0.0f64;
         let mut dot = 0.0f64;
-        for f in out.chunks_exact(2) {
-            ll += (f[0] * f[0]) as f64;
-            rr += (f[1] * f[1]) as f64;
-            dot += (f[0] * f[1]) as f64;
+        for &[l, r] in out.as_chunks::<2>().0 {
+            ll += (l * l) as f64;
+            rr += (r * r) as f64;
+            dot += (l * r) as f64;
         }
         let (lrms, rrms) = ((ll / (block as f64)).sqrt(), (rr / (block as f64)).sqrt());
         assert!(lrms > 0.001 && rrms > 0.001, "both sides audible: L={lrms} R={rrms}");

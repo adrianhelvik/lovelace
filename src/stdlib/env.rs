@@ -397,7 +397,7 @@ impl Processor for Ar {
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
         self.sample_rate = ctx.sample_rate;
 
-        let gate_input = inputs.first().map(|i| *i);
+        let gate_input = inputs.first().copied();
         let channels = ctx.channels.max(1);
         let frames = output.len() / channels;
 

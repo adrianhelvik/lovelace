@@ -2182,9 +2182,9 @@ impl Processor for CopiedGraph {
                 for input in &node.inputs {
                     if let CopiedInput::Node { from, edge: Some(edge) } = input {
                         let scaled = &mut edge_buffers[*edge][..len];
-                        for (frame, source) in scaled.chunks_exact_mut(2).zip(done[*from][..len].chunks_exact(2)) {
-                            frame[0] = source[0] * left;
-                            frame[1] = source[1] * right;
+                        let sources = done[*from][..len].as_chunks::<2>().0;
+                        for (frame, &[l, r]) in scaled.as_chunks_mut::<2>().0.iter_mut().zip(sources) {
+                            *frame = [l * left, r * right];
                         }
                     }
                 }

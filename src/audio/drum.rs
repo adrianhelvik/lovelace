@@ -529,7 +529,7 @@ impl DrumState {
             x += shaped * (self.noise_env + self.tail_env) * 2.0;
             self.noise_env *= self.noise_mul;
             self.tail_env *= self.tail_mul;
-            if self.burst_spacing > 0 && self.bursts_left > 0 && (self.age + 1) % self.burst_spacing == 0 {
+            if self.burst_spacing > 0 && self.bursts_left > 0 && (self.age + 1).is_multiple_of(self.burst_spacing) {
                 self.bursts_left -= 1;
                 self.noise_env = 1.0;
                 if self.bursts_left == 0 {

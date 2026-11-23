@@ -301,11 +301,13 @@ mod tests {
             // The ring holds 64 items. Wait for the reader when it is full,
             // the way an engine reserves before it hands back.
             if collector.pending() < 64 {
-                let mut expression = NoteExpression::default();
-                expression.bend = Some(super::super::scheduler::NoteExpressionRange {
-                    points: std::sync::Arc::clone(&points),
+                let expression = NoteExpression {
+                    bend: Some(super::super::scheduler::NoteExpressionRange {
+                        points: std::sync::Arc::clone(&points),
+                        ..Default::default()
+                    }),
                     ..Default::default()
-                });
+                };
                 retirer.retire(Retired::Expression(expression));
                 sent += 1;
             }
@@ -325,11 +327,13 @@ mod tests {
         let (mut retirer, collector) = retire_channel(1);
         retirer.reserve_overflow(4);
         for _ in 0..3 {
-            let mut expression = NoteExpression::default();
-            expression.bend = Some(super::super::scheduler::NoteExpressionRange {
-                points: std::sync::Arc::clone(&points),
+            let expression = NoteExpression {
+                bend: Some(super::super::scheduler::NoteExpressionRange {
+                    points: std::sync::Arc::clone(&points),
+                    ..Default::default()
+                }),
                 ..Default::default()
-            });
+            };
             retirer.retire(Retired::Expression(expression));
         }
         assert_eq!(std::sync::Arc::strong_count(&points), 4);

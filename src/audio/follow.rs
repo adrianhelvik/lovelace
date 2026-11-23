@@ -254,17 +254,17 @@ pub fn stretch_to_map(sample: &SampleData, map: &[(f64, f64)], hits: &[f64], mod
             _ => ideal,
         };
         for (c, plane) in planar.iter().enumerate() {
-            for i in 0..frame {
+            for (i, &w) in window.iter().enumerate() {
                 let (o, x) = (out_pos + i as i64, grain + i as i64);
                 if o >= 0 && x >= 0 && (x as usize) < frames {
-                    out[c][o as usize] += plane[x as usize] * window[i];
+                    out[c][o as usize] += plane[x as usize] * w;
                 }
             }
         }
-        for i in 0..frame {
+        for (i, &w) in window.iter().enumerate() {
             let o = out_pos + i as i64;
             if o >= 0 {
-                norm[o as usize] += window[i];
+                norm[o as usize] += w;
             }
         }
         previous = Some(grain);
