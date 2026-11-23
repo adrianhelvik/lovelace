@@ -1028,6 +1028,9 @@ export function withChainArg(
   const positional = loc.spans.filter((s) => s.key == null);
   const target = byKey ?? positional[index];
   if (target) {
+    // A token that already holds the value stays as written, so `1.0` does
+    // not turn into `1` when another value of the call moves.
+    if (parseScalar(target.raw) === parseScalar(formatWithUnit(value, target.raw))) return expr;
     return expr.slice(0, target.valStart) + formatWithUnit(value, target.raw) + expr.slice(target.valEnd);
   }
   // Positional arg omitted (e.g. `lpf(800)` setting resonance) → append it.
@@ -1152,4 +1155,232 @@ export function envelopeHandleLabel(handle: "a" | "ds" | "r", env: Envelope): st
   if (handle === "a") return `Attack ${formatEnvelopeTime(env.attack)}`;
   if (handle === "r") return `Release ${formatEnvelopeTime(env.release)}`;
   return `Decay ${formatEnvelopeTime(env.decay)} · Sustain ${env.sustain.toFixed(2)}`;
+}
+
+// ── stages of the source chain ──────────────────────────────────────────────
+
+/** The text of each stage of `source`, split at its top-level arrows. Text
+ *  in strings and comments, and inside parentheses, stays whole. */
+function sourceStages(source: string): { text: string; start: number; end: number }[] {
+  const out: { text: string; start: number; end: number }[] = [];
+  let depth = 0;
+  let quote = "";
+  let start = 0;
+  const push = (end: number) => {
+    let s = start;
+    let e = end;
+    while (s < e && /\s/.test(source[s]!)) s++;
+    while (e > s && /\s/.test(source[e - 1]!)) e--;
+    if (e > s) out.push({ text: source.slice(s, e), start: s, end: e });
+  };
+  for (let i = 0; i < source.length; i++) {
+    const c = source[i]!;
+    if (quote) {
+      if (c === "\\") i++;
+      else if (c === quote) quote = "";
+      continue;
+    }
+    if (c === '"' || c === "'") quote = c;
+    else if (c === "(" || c === "[" || c === "{") depth++;
+    else if (c === ")" || c === "]" || c === "}") depth = Math.max(0, depth - 1);
+    else if (depth === 0 && c === "-" && source[i + 1] === ">") {
+      push(i);
+      start = i + 2;
+      i++;
+    }
+  }
+  push(source.length);
+  return out;
+}
+
+/** The stage of `expr`'s source chain that is a call to `fn`, when there is
+ *  one, with its place in `expr`. */
+function stageCall(expr: string, fn: string): { stage: { text: string; start: number; end: number }; call: Call } | null {
+  const source = readSoundExpressionEffects(expr).sourceExpression;
+  for (const stage of sourceStages(source)) {
+    const parsed = parseLeadingCall(stage.text);
+    if (parsed && parsed.call.fn === fn && parsed.end === stage.text.length - 1) return { stage, call: parsed.call };
+  }
+  return null;
+}
+
+/** `expr` with `text` as a new stage just before the first stage that ends
+ *  the part every note plays (`adsr`, `ar`, `reverb`, `delay`), or at the end
+ *  of the source chain. The managed effects after it stay as they are. */
+function withStageBeforeEnvelope(expr: string, text: string): string {
+  const { sourceExpression, effects } = readSoundExpressionEffects(expr);
+  const stages = sourceStages(sourceExpression);
+  const end = stages.find((s, i) => i > 0 && /^(adsr|ar|reverb|reverb_mod|delay|delay_mod)\s*\(/.test(s.text));
+  const source = end
+    ? `${sourceExpression.slice(0, end.start)}${text} -> ${sourceExpression.slice(end.start)}`
+    : `${sourceExpression.trimEnd()} -> ${text}`;
+  return effects.length ? writeSoundExpressionEffects(source, effects) : expr.replace(sourceExpression, source);
+}
+
+/** `expr` with the stage `stage` (found in the source chain) and one of the
+ *  arrows next to it taken out. */
+function withoutStage(expr: string, stage: { start: number; end: number }): string {
+  const { sourceExpression } = readSoundExpressionEffects(expr);
+  const before = sourceExpression.slice(0, stage.start);
+  const after = sourceExpression.slice(stage.end);
+  const arrowBefore = /\s*->\s*$/.exec(before);
+  const source = arrowBefore
+    ? before.slice(0, arrowBefore.index) + after
+    : before + after.replace(/^\s*->\s*/, "");
+  return expr.replace(sourceExpression, source);
+}
+
+// ── the LFO ─────────────────────────────────────────────────────────────────
+
+export type LfoShape = "sine" | "triangle" | "square" | "saw";
+export const LFO_SHAPES: readonly LfoShape[] = ["sine", "triangle", "square", "saw"];
+
+/** The note lengths an LFO can take for one cycle, longest first. */
+export const LFO_SYNC_LENGTHS = ["4/1", "2/1", "1/1", "1/2", "1/4", "1/8", "1/16", "1/32"] as const;
+
+/** A sound's LFO, as `modulate(rate, shape, pitch:, cutoff:, level:,
+ *  retrigger:)` writes it. The rate is in Hz, or a note length for one cycle
+ *  that follows the song's tempo. `pitch` is semitones each way, `cutoff`
+ *  octaves each way, `level` how deep the level dips (0..1). */
+export interface Lfo {
+  rate: { hz: number } | { note: string };
+  shape: LfoShape;
+  pitch: number;
+  cutoff: number;
+  level: number;
+  /** True when every note starts the LFO from the start of its cycle. */
+  retrigger: boolean;
+}
+
+export const LFO_FIELDS = {
+  rate: { name: "Rate", unit: "Hz", min: 0.05, max: 50, step: 0.01, scale: "log", default: 5 },
+  pitch: { name: "Vibrato", unit: "st", min: -24, max: 24, step: 0.01, scale: "linear", default: 0 },
+  cutoff: { name: "Wobble", unit: "oct", min: -8, max: 8, step: 0.01, scale: "linear", default: 0 },
+  level: { name: "Tremolo", unit: "%", min: 0, max: 100, step: 1, scale: "linear", default: 0 },
+} as const satisfies Record<string, ShapeField>;
+
+const TARGET_SLOTS = { pitch: 2, cutoff: 3, level: 4 } as const;
+
+/** The sound's LFO, or null when it has none the editor can show: a rate or
+ *  a depth that is not a plain number, a shape other than the four, or a
+ *  rate in bars or beats. */
+export function extractLfo(expr: string): Lfo | null {
+  const found = stageCall(expr, "modulate");
+  if (!found) return null;
+  const { call } = found;
+  const raw = (key: string, index: number) =>
+    call.args.find((a) => a.key === key)?.raw ?? call.args.filter((a) => a.key == null)[index]?.raw;
+  const rateRaw = raw("rate", 0);
+  let rate: Lfo["rate"];
+  if (rateRaw != null && (LFO_SYNC_LENGTHS as readonly string[]).includes(rateRaw.replace(/\s+/g, ""))) {
+    rate = { note: rateRaw.replace(/\s+/g, "") };
+  } else {
+    const hz = rateRaw == null ? null : rateRaw.trim().match(/^\d+(\.\d+)?(hz)?$/i) ? parseScalar(rateRaw) : null;
+    if (hz == null) return null;
+    rate = { hz };
+  }
+  const shapeRaw = raw("shape", 1);
+  const shape = shapeRaw == null ? "sine" : shapeRaw.match(/^"(sine|triangle|square|saw)"$/)?.[1];
+  if (!shape) return null;
+  const target = (key: keyof typeof TARGET_SLOTS) => {
+    const text = raw(key, TARGET_SLOTS[key]);
+    return text == null ? 0 : parseScalar(text);
+  };
+  const [pitch, cutoff, level] = [target("pitch"), target("cutoff"), target("level")];
+  if (pitch == null || cutoff == null || level == null) return null;
+  const retriggerRaw = raw("retrigger", 5);
+  if (retriggerRaw != null && retriggerRaw !== "true" && retriggerRaw !== "false") return null;
+  return { rate, shape: shape as LfoShape, pitch, cutoff, level, retrigger: retriggerRaw !== "false" };
+}
+
+/** The `modulate(...)` text of `lfo`. A target at zero is left out, and so
+ *  is `retrigger` when every note restarts the LFO. */
+function lfoText(lfo: Lfo): string {
+  const f = LFO_FIELDS;
+  const rate = "note" in lfo.rate
+    ? lfo.rate.note
+    : `${fmt(Math.round(clamp(lfo.rate.hz, f.rate.min, f.rate.max) * 100) / 100)}hz`;
+  const parts = [rate, `"${lfo.shape}"`];
+  const pitch = Math.round(clamp(lfo.pitch, f.pitch.min, f.pitch.max) * 100) / 100;
+  const cutoff = Math.round(clamp(lfo.cutoff, f.cutoff.min, f.cutoff.max) * 100) / 100;
+  const level = Math.round(clamp01(lfo.level) * 100) / 100;
+  if (pitch !== 0) parts.push(`pitch: ${fmt(pitch)}`);
+  if (cutoff !== 0) parts.push(`cutoff: ${fmt(cutoff)}`);
+  if (level !== 0) parts.push(`level: ${fmt(level)}`);
+  if (!lfo.retrigger) parts.push("retrigger: false");
+  return `modulate(${parts.join(", ")})`;
+}
+
+/** `expr` with its LFO set to `lfo`. Only the `modulate` stage changes. A
+ *  sound without one gets it before its envelope. */
+export function withLfo(expr: string, lfo: Lfo): string {
+  const found = stageCall(expr, "modulate");
+  if (!found) return withStageBeforeEnvelope(expr, lfoText(lfo));
+  // An LFO the editor cannot show is the code's to change.
+  const current = extractLfo(expr);
+  if (!current || JSON.stringify(current) === JSON.stringify(lfo)) return expr;
+  const { sourceExpression } = readSoundExpressionEffects(expr);
+  const source = sourceExpression.slice(0, found.stage.start) + lfoText(lfo) + sourceExpression.slice(found.stage.end);
+  return expr.replace(sourceExpression, source);
+}
+
+/** `expr` with a gentle vibrato, unless it already has an LFO. */
+export function withDefaultLfo(expr: string): string {
+  if (stageCall(expr, "modulate")) return expr;
+  return withLfo(expr, { rate: { hz: 5 }, shape: "sine", pitch: 0.2, cutoff: 0, level: 0, retrigger: true });
+}
+
+/** `expr` without its LFO. */
+export function withoutLfo(expr: string): string {
+  const found = stageCall(expr, "modulate");
+  return found && extractLfo(expr) ? withoutStage(expr, found.stage) : expr;
+}
+
+/** The LFO's value, from -1 to 1, `cycles` cycles after its start, as the
+ *  engine plays it (`src/audio/sound_lfo.rs`). */
+export function lfoValueAt(shape: LfoShape, cycles: number): number {
+  const p = ((cycles % 1) + 1) % 1;
+  switch (shape) {
+    case "sine": return Math.sin(p * 2 * Math.PI);
+    case "triangle": return p < 0.25 ? 4 * p : p < 0.75 ? 2 - 4 * p : 4 * p - 4;
+    case "saw": return 2 * ((p + 0.5) % 1) - 1;
+    case "square": return p < 0.5 ? 1 : -1;
+  }
+}
+
+/** `cycles` cycles of the LFO's wave as an SVG path in a `w`×`h` box. */
+export function lfoWavePath(shape: LfoShape, cycles: number, w: number, h: number, pad = 2): string {
+  const n = Math.min(2000, Math.max(64, Math.ceil(cycles * 48)));
+  const mid = h / 2;
+  const amp = h / 2 - pad;
+  const pts: string[] = [];
+  for (let i = 0; i <= n; i++) {
+    const t = i / n;
+    pts.push(`${round(pad + t * (w - 2 * pad))} ${round(mid - lfoValueAt(shape, t * cycles) * amp)}`);
+  }
+  return `M ${pts.join(" L ")}`;
+}
+
+// ── parts the editor cannot show ────────────────────────────────────────────
+
+/** The text of each stage of the sound's source chain that no section of the
+ *  editor shows. The editor shows them as they are, so nothing is lost. */
+export function customStages(expr: string): string[] {
+  const source = readSoundExpressionEffects(expr).sourceExpression;
+  const stages = sourceStages(source);
+  const shown = new Set<number>();
+  const firstWhere = (test: (fn: string) => boolean) =>
+    stages.findIndex((s) => { const p = parseLeadingCall(s.text); return !!p && p.end === s.text.length - 1 && test(p.call.fn); });
+  // The source: an oscillator the editor shows, or a drum.
+  if (stages.length && (oscillatorMode(expr) || extractMorph(expr) || drumVoice(expr))) {
+    const head = parseLeadingCall(stages[0]!.text);
+    if (head && head.end === stages[0]!.text.length - 1) shown.add(0);
+  }
+  const filterAt = firstWhere((fn) => FILTER_KINDS.has(fn));
+  if (filterAt >= 0 && extractFilter(expr)) shown.add(filterAt);
+  const envAt = firstWhere((fn) => fn === "adsr" || fn === "ar");
+  if (envAt >= 0 && extractEnvelope(expr)) shown.add(envAt);
+  const lfoAt = firstWhere((fn) => fn === "modulate");
+  if (lfoAt >= 0 && extractLfo(expr)) shown.add(lfoAt);
+  return stages.filter((_, i) => !shown.has(i)).map((s) => s.text);
 }

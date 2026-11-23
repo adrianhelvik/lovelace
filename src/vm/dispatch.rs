@@ -2506,6 +2506,48 @@ impl VM {
         (time, depth, rate, mix)
     }
 
+    /// The rate of `modulate`: Hz, or a note length for one cycle.
+    fn lfo_rate(value: &Value) -> Result<crate::audio::sound_lfo::LfoRate, RuntimeError> {
+        use crate::audio::sound_lfo::LfoRate;
+        use crate::vm::value::DurationRepr;
+        let rate = match value {
+            Value::Ratio { num, denom } if *denom != 0 => LfoRate::Beats(4.0 * *num as f64 / *denom as f64),
+            Value::Duration(DurationRepr::Beats(b)) => LfoRate::Beats(*b),
+            Value::Duration(DurationRepr::Bars(b)) => LfoRate::Beats(4.0 * b),
+            Value::Duration(DurationRepr::Seconds(s)) => LfoRate::Hertz(1.0 / s.max(1e-3)),
+            Value::Duration(DurationRepr::Milliseconds(ms)) => LfoRate::Hertz(1000.0 / ms.max(1.0)),
+            Value::Time { seconds } => LfoRate::Hertz(1.0 / seconds.max(1e-3)),
+            other => match other.as_float() {
+                Some(hz) => LfoRate::Hertz(hz),
+                None => {
+                    return Err(RuntimeError::new(format!(
+                        "modulate() takes its rate in Hz, such as 5hz, or as a note length, such as 1/8. It got a {}.",
+                        other.type_name()
+                    )))
+                }
+            },
+        };
+        Ok(match rate {
+            LfoRate::Hertz(hz) => LfoRate::Hertz(hz.clamp(0.01, 50.0)),
+            LfoRate::Beats(b) => LfoRate::Beats(b.clamp(1.0 / 64.0, 256.0)),
+        })
+    }
+
+    /// An LFO shape from its name.
+    fn lfo_shape(name: &str) -> Result<crate::audio::LfoShape, RuntimeError> {
+        use crate::audio::LfoShape;
+        match name.to_lowercase().as_str() {
+            "sine" | "sin" => Ok(LfoShape::Sine),
+            "triangle" | "tri" => Ok(LfoShape::Triangle),
+            "saw" | "sawtooth" => Ok(LfoShape::Saw),
+            "square" | "sq" => Ok(LfoShape::Square),
+            "random" => Ok(LfoShape::Random),
+            other => Err(RuntimeError::new(format!(
+                "modulate() has no shape \"{other}\". Use \"sine\", \"triangle\", \"square\", \"saw\" or \"random\"."
+            ))),
+        }
+    }
+
     fn parse_tremolo_params(args: &[Value]) -> (f64, f64, f64, crate::stdlib::TremoloShape) {
         use crate::stdlib::TremoloShape;
         let default_rate = 5.0;
@@ -3683,6 +3725,65 @@ impl VM {
             let audio = vm.audio.as_mut()
                 .ok_or_else(|| RuntimeError::new("no audio engine"))?;
             let node_id = audio.graph.add_node(processor);
+
+            Ok(Value::Signal(SignalId(node_id.0)))
+        });
+
+        // A sound's LFO: modulate(rate, shape, pitch:, cutoff:, level:, retrigger:).
+        // `rate` is in Hz (`5hz`, `5`) or a note length the LFO takes for one
+        // cycle (`1/8`, `1beats`, `2bars`). `pitch` swings the pitch by that
+        // many semitones each way, `cutoff` the cutoff of the sound's filters by
+        // that many octaves, and `level` dips the level by up to that fraction.
+        // In a synth's per-note part every note runs its own LFO, from the
+        // start of its cycle unless `retrigger: false`, which runs it with the
+        // song. See `crate::audio::sound_lfo`.
+        self.define_native_variadic("modulate", 1, 6, |vm, args| {
+            use crate::audio::sound_lfo::{Modulate, SoundLfo};
+            let rate = Self::lfo_rate(&args[0])?;
+            let shape = match &args[1] {
+                Value::String(s) => Self::lfo_shape(s)?,
+                Value::None => LfoShape::Sine,
+                other => {
+                    return Err(RuntimeError::new(format!(
+                        "modulate() takes its shape as a string such as \"sine\", \"triangle\", \"square\" or \"saw\", not a {}.",
+                        other.type_name()
+                    )))
+                }
+            };
+            let amount = |index: usize, name: &str, low: f64, high: f64| -> Result<f64, RuntimeError> {
+                match &args[index] {
+                    Value::None => Ok(0.0),
+                    Value::Frequency(_) => Err(RuntimeError::new(format!(
+                        "modulate() moves the {name} in {}, not in Hz. Write {name}: 1 for one {} each way.",
+                        if name == "cutoff" { "octaves" } else { "semitones" },
+                        if name == "cutoff" { "octave" } else { "semitone" },
+                    ))),
+                    value => value
+                        .as_float()
+                        .map(|v| v.clamp(low, high))
+                        .ok_or_else(|| RuntimeError::new(format!("modulate() takes the {name} as a number, not a {}.", value.type_name()))),
+                }
+            };
+            let lfo = SoundLfo {
+                rate,
+                shape,
+                pitch: amount(2, "pitch", -24.0, 24.0)?,
+                cutoff: amount(3, "cutoff", -8.0, 8.0)?,
+                level: amount(4, "level", 0.0, 1.0)?,
+                retrigger: match &args[5] {
+                    Value::None => true,
+                    Value::Bool(b) => *b,
+                    other => other.as_float().map(|v| v != 0.0).unwrap_or(true),
+                },
+            };
+            let audio = vm.audio.as_mut()
+                .ok_or_else(|| RuntimeError::new("no audio engine"))?;
+            let node_id = audio.graph.add_node(Box::new(Modulate::new(lfo)));
+            // A pitch or a cutoff moves a note, so it belongs in the per-note
+            // part of a synth.
+            if lfo.moves_a_note() {
+                vm.per_note_nodes.insert(node_id.0, "an LFO on the pitch or the cutoff");
+            }
 
             Ok(Value::Signal(SignalId(node_id.0)))
         });

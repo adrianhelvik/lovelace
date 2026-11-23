@@ -94,3 +94,147 @@ fn a_negative_filter_envelope_amount_closes_the_filter_at_the_start() {
     // up to about 700 Hz inside it.
     assert!(closing < open - 15.0, "a negative amount should darken the start: {open:.1} dB, then {closing:.1} dB");
 }
+
+/// Renders `sound` playing `pattern`, a pattern body such as `A3:8 >> A3:8`,
+/// at 120 BPM. Returns the left channel from the song's start.
+fn render_pattern(sound: &str, pattern: &str, seconds: f64) -> Result<Vec<f32>, String> {
+    let lace = format!(
+        "ctx tempo = 120\nctx time = 4/4\n\n\
+         synth s {{\n  out = {sound}\n}}\n\n\
+         pattern p = {{\n  {pattern}\n}}\n\n\
+         track t {{\n  s plays p\n}}\n\n\
+         section main {{\n  t:8bars\n}}\n\n\
+         song tune {{\n  ctx tempo = 120\n  ctx time = 4/4\n  structure {{ main }}\n}}\n\n\
+         play(tune)\n"
+    );
+    let config = RenderConfig { sample_rate: SR, duration_seconds: seconds, channels: 2, rng_seed: Some(DEFAULT_RNG_SEED) };
+    let samples = render_to_samples(&lace, &config).map_err(|e| e.to_string())?;
+    Ok(samples.chunks(2).map(|frame| frame[0]).collect())
+}
+
+fn rms(x: &[f32]) -> f64 {
+    (x.iter().map(|&s| (s as f64).powi(2)).sum::<f64>() / x.len().max(1) as f64).sqrt()
+}
+
+/// A value measured every `hop` seconds over `x`: `measure` of the frame of
+/// `frame` seconds that starts there.
+fn track(x: &[f32], frame: f64, hop: f64, measure: impl Fn(&[f32]) -> f64) -> Vec<f64> {
+    let (frame, hop) = ((frame * SR) as usize, (hop * SR) as usize);
+    (0..).map(|i| i * hop).take_while(|&at| at + frame <= x.len()).map(|at| measure(&x[at..at + frame])).collect()
+}
+
+/// The strongest rate, in Hz, at which `series` (sampled every `hop`
+/// seconds) swings, searched from 0.5 to 20 Hz in steps of 0.05 Hz.
+fn swing_rate(series: &[f64], hop: f64) -> f64 {
+    let mean = series.iter().sum::<f64>() / series.len() as f64;
+    let power = |hz: f64| {
+        let w = 2.0 * std::f64::consts::PI * hz * hop;
+        let (re, im) = series.iter().enumerate().fold((0.0, 0.0), |(re, im), (i, v)| {
+            (re + (v - mean) * (w * i as f64).cos(), im + (v - mean) * (w * i as f64).sin())
+        });
+        re * re + im * im
+    };
+    (10..=400).map(|i| i as f64 * 0.05).max_by(|a, b| power(*a).total_cmp(&power(*b))).unwrap()
+}
+
+/// How bright a frame is: the energy of its change from sample to sample
+/// against its energy, which does not depend on its level.
+fn brightness(frame: &[f32]) -> f64 {
+    let diff: f64 = frame.windows(2).map(|w| ((w[1] - w[0]) as f64).powi(2)).sum();
+    let all: f64 = frame.iter().map(|&s| (s as f64).powi(2)).sum();
+    diff / all.max(1e-12)
+}
+
+/// The frequency of a pure tone in each frame, from its upward zero
+/// crossings, with the fraction of a sample between two samples.
+fn tone_frequency(frame: &[f32]) -> f64 {
+    let crossings: Vec<f64> = frame
+        .windows(2)
+        .enumerate()
+        .filter(|(_, w)| w[0] < 0.0 && w[1] >= 0.0)
+        .map(|(i, w)| i as f64 + (w[0] / (w[0] - w[1])) as f64)
+        .collect();
+    if crossings.len() < 2 {
+        return 0.0;
+    }
+    (crossings.len() - 1) as f64 * SR / (crossings[crossings.len() - 1] - crossings[0])
+}
+
+#[test]
+fn an_lfo_on_the_cutoff_swings_the_brightness_at_its_rate() {
+    let sound = |octaves: f64| format!("saw(@pitch) -> lpf(700, 0.1) -> modulate(5hz, \"sine\", cutoff: {octaves}) -> adsr(0.001, 0.1, 1.0, 0.1)");
+    // Frames of whole cycles of A2 hold the brightness and not the wave's shape.
+    let frame = 3.0 / 110.0;
+    let still = track(&render(&sound(0.0), "A2", 2.0)[4410..88200], frame, 0.005, brightness);
+    let moving = track(&render(&sound(2.0), "A2", 2.0)[4410..88200], frame, 0.005, brightness);
+    let spread = |s: &[f64]| s.iter().cloned().fold(f64::MIN, f64::max) / s.iter().cloned().fold(f64::MAX, f64::min);
+    let rate = swing_rate(&moving, 0.005);
+    eprintln!("cutoff LFO: brightness swings at {rate:.2} Hz, brightest/darkest {:.1}x with 2 octaves, {:.2}x with none", spread(&moving), spread(&still));
+    assert!((rate - 5.0).abs() <= 0.1, "the brightness swings at {rate:.2} Hz, want 5 Hz");
+    assert!(spread(&moving) > 4.0, "2 octaves each way should swing the brightness a lot: {:.2}x", spread(&moving));
+    assert!(spread(&still) < 1.2, "without depth the brightness should hold: {:.2}x", spread(&still));
+}
+
+#[test]
+fn a_tremolo_depth_of_half_swings_the_level_by_six_db() {
+    let sound = |level: f64| format!("sine(@pitch) -> modulate(4hz, \"sine\", level: {level}) -> adsr(0.001, 0.01, 1.0, 0.1)");
+    // Frames of one cycle of A4 hold the level and not the wave's shape.
+    let frame = 1.0 / 440.0 * 4.0;
+    let swing = |level: f64| {
+        let levels = track(&render(&sound(level), "A4", 2.0)[4410..88200], frame, 0.002, rms);
+        let (lo, hi) = levels.iter().fold((f64::MAX, f64::MIN), |(lo, hi), v| (lo.min(*v), hi.max(*v)));
+        (db(hi / lo), swing_rate(&levels, 0.002))
+    };
+    let (half, rate) = swing(0.5);
+    let (none, _) = swing(0.0);
+    eprintln!("tremolo: level swings {half:.2} dB at {rate:.2} Hz with depth 0.5, {none:.2} dB with depth 0");
+    assert!((half - 6.02).abs() < 0.5, "depth 0.5 swings the level {half:.2} dB, want 6 dB");
+    assert!((rate - 4.0).abs() <= 0.1, "the level swings at {rate:.2} Hz, want 4 Hz");
+    assert!(none < 0.3, "without depth the level should hold: {none:.2} dB");
+}
+
+#[test]
+fn an_lfo_on_the_pitch_swings_the_note_by_its_semitones() {
+    let sound = "sine(@pitch) -> modulate(5hz, \"sine\", pitch: 1) -> adsr(0.001, 0.01, 1.0, 0.1)";
+    let freqs = track(&render(sound, "A4", 2.0)[4410..88200], 0.02, 0.002, tone_frequency);
+    let (lo, hi) = freqs.iter().fold((f64::MAX, f64::MIN), |(lo, hi), v| (lo.min(*v), hi.max(*v)));
+    let rate = swing_rate(&freqs, 0.002);
+    eprintln!("vibrato: A4 swings from {lo:.1} Hz to {hi:.1} Hz at {rate:.2} Hz");
+    // A 20 ms frame averages a tenth of the cycle, so the extremes read a
+    // little inside one semitone (415.3 Hz and 466.2 Hz).
+    assert!(hi > 462.0 && hi < 467.5, "the top of the swing is {hi:.1} Hz, want near 466.2 Hz");
+    assert!(lo > 414.0 && lo < 419.0, "the bottom of the swing is {lo:.1} Hz, want near 415.3 Hz");
+    assert!((rate - 5.0).abs() <= 0.1, "the pitch swings at {rate:.2} Hz, want 5 Hz");
+}
+
+#[test]
+fn a_retriggered_lfo_starts_each_note_at_the_start_of_its_cycle_and_a_free_one_runs_with_the_song() {
+    // A square LFO with one cycle per beat, full depth: the first half of
+    // each cycle is loud, the second half silent. The second note starts
+    // half a beat after the first.
+    let sound = |retrigger: bool| {
+        format!("sine(@pitch) -> modulate(1/4, \"square\", level: 1, retrigger: {retrigger}) -> adsr(0.001, 0.01, 1.0, 0.005)")
+    };
+    let starts = |retrigger: bool| {
+        let x = render_pattern(&sound(retrigger), "A4:8 >> A4:8", 1.0).expect("renders");
+        let first = x.iter().position(|s| s.abs() > 1e-6).expect("sounds");
+        let second = first + (0.25 * SR) as usize;
+        (rms(&x[first + 220..first + 2420]), rms(&x[second + 220..second + 2420]))
+    };
+    let (a, b) = starts(true);
+    eprintln!("retriggered: first note starts at {a:.3}, second at {b:.3}");
+    assert!(a > 0.01 && (db(b / a)).abs() < 1.0, "each note should start loud: {a:.3} and {b:.3}");
+    let (a, b) = starts(false);
+    eprintln!("free: first note starts at {a:.3}, second at {b:.4}");
+    assert!(a > 0.01 && b < a * 0.05, "the second note starts in the silent half of the song's cycle: {a:.3} and {b:.4}");
+}
+
+#[test]
+fn an_lfo_on_the_pitch_after_the_envelope_does_not_build() {
+    let error = render_pattern("saw(@pitch) -> adsr(0.01, 0.1, 0.8, 0.1) -> modulate(5hz, \"sine\", pitch: 1)", "A4:4", 0.5)
+        .expect_err("a pitch LFO on the sum of the notes has no note to move");
+    assert!(error.contains("Move `modulate` before the adsr stage"), "{error}");
+    // The level alone works on the sum, as a tremolo.
+    render_pattern("saw(@pitch) -> adsr(0.01, 0.1, 0.8, 0.1) -> modulate(5hz, \"sine\", level: 0.5)", "A4:4", 0.5)
+        .expect("a level LFO works on the sum of the notes");
+}

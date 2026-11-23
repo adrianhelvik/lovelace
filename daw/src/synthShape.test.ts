@@ -40,7 +40,17 @@ import {
   filterPeakCutoff,
   filterRangePath,
   withFilterDepth,
+  extractLfo,
+  withLfo,
+  withoutLfo,
+  withDefaultLfo,
+  lfoValueAt,
+  lfoWavePath,
+  LFO_SYNC_LENGTHS,
+  customStages,
+  type Lfo,
 } from "./synthShape";
+import { INSTRUMENT_PRESETS } from "./presets";
 
 describe("extractOscType", () => {
   it("maps the first oscillator to a Web-Audio type", () => {
@@ -740,5 +750,137 @@ describe("the filter envelope's amount", () => {
     expect(range).toContain(`L ${lastPeakPoint}`);
     expect(filterRangePath(extractFilter("saw(@pitch) -> lpf_env(400, 0, 0.3)")!, 288, 96)).toBeNull();
     expect(filterRangePath(extractFilter("saw(@pitch) -> lpf(400, 0.3)")!, 288, 96)).toBeNull();
+  });
+});
+
+describe("the LFO", () => {
+  const plain = "saw(@pitch) -> lpf(900, 0.3) -> adsr(0.01, 0.2, 0.7, 0.3)";
+
+  it("reads an LFO in Hz with its shape and each target", () => {
+    expect(extractLfo("saw(@pitch) -> lpf(900, 0.3) -> modulate(5hz, \"triangle\", pitch: 0.3, cutoff: 1.5, level: 0.4) -> adsr(0.01, 0.2, 0.7, 0.3)"))
+      .toEqual({ rate: { hz: 5 }, shape: "triangle", pitch: 0.3, cutoff: 1.5, level: 0.4, retrigger: true });
+  });
+
+  it("reads a rate synced to the tempo as a note length, and a free-running LFO", () => {
+    expect(extractLfo("saw(@pitch) -> modulate(1/8, \"square\", level: 1, retrigger: false) -> adsr(0.01, 0.2, 0.7, 0.3)"))
+      .toEqual({ rate: { note: "1/8" }, shape: "square", pitch: 0, cutoff: 0, level: 1, retrigger: false });
+  });
+
+  it("reads positional targets and the engine's defaults", () => {
+    expect(extractLfo("saw(@pitch) -> modulate(3, \"saw\", 0.5, 2, 0.25)"))
+      .toEqual({ rate: { hz: 3 }, shape: "saw", pitch: 0.5, cutoff: 2, level: 0.25, retrigger: true });
+    expect(extractLfo("saw(@pitch) -> modulate(3)")).toMatchObject({ shape: "sine", pitch: 0, cutoff: 0, level: 0 });
+  });
+
+  it("leaves an LFO it cannot show to the code", () => {
+    expect(extractLfo("saw(@pitch) -> modulate(rate, \"sine\", pitch: 1)")).toBeNull();
+    expect(extractLfo("saw(@pitch) -> modulate(5hz, \"random\", pitch: 1)")).toBeNull();
+    expect(extractLfo("saw(@pitch) -> modulate(2bars, \"sine\", pitch: 1)")).toBeNull();
+    expect(extractLfo("saw(@pitch) -> modulate(5hz, \"sine\", pitch: depth)")).toBeNull();
+    expect(extractLfo(plain)).toBeNull();
+  });
+
+  it("adds an LFO in the part every note plays, before the envelope", () => {
+    const added = withDefaultLfo(plain);
+    expect(added).toBe("saw(@pitch) -> lpf(900, 0.3) -> modulate(5hz, \"sine\", pitch: 0.2) -> adsr(0.01, 0.2, 0.7, 0.3)");
+    expect(withDefaultLfo("saw(@pitch)")).toBe("saw(@pitch) -> modulate(5hz, \"sine\", pitch: 0.2)");
+    expect(withDefaultLfo(added)).toBe(added);
+  });
+
+  it("writes every control as ordinary text and reads the same positions back", () => {
+    const base = withDefaultLfo(plain);
+    const cases: Lfo[] = [
+      { rate: { hz: 0.5 }, shape: "sine", pitch: 0, cutoff: 2, level: 0, retrigger: true },
+      { rate: { note: "1/16" }, shape: "square", pitch: 0, cutoff: 0, level: 0.5, retrigger: false },
+      { rate: { hz: 6.5 }, shape: "saw", pitch: -0.25, cutoff: 1, level: 0.3, retrigger: true },
+    ];
+    for (const lfo of cases) {
+      const text = withLfo(base, lfo);
+      expect(extractLfo(text), text).toEqual(lfo);
+    }
+    expect(withLfo(base, cases[1]!)).toBe("saw(@pitch) -> lpf(900, 0.3) -> modulate(1/16, \"square\", level: 0.5, retrigger: false) -> adsr(0.01, 0.2, 0.7, 0.3)");
+    expect(withLfo(base, cases[2]!)).toBe("saw(@pitch) -> lpf(900, 0.3) -> modulate(6.5hz, \"saw\", pitch: -0.25, cutoff: 1, level: 0.3) -> adsr(0.01, 0.2, 0.7, 0.3)");
+  });
+
+  it("keeps typed values inside what the engine takes", () => {
+    const text = withLfo(withDefaultLfo(plain), { rate: { hz: 400 }, shape: "sine", pitch: 99, cutoff: -20, level: 3, retrigger: true });
+    expect(extractLfo(text)).toEqual({ rate: { hz: 50 }, shape: "sine", pitch: 24, cutoff: -8, level: 1, retrigger: true });
+  });
+
+  it("removes the LFO and nothing else", () => {
+    expect(withoutLfo(withDefaultLfo(plain))).toBe(plain);
+    expect(withoutLfo("saw(@pitch) -> modulate(5hz)")).toBe("saw(@pitch)");
+  });
+
+  it("offers the note lengths a musician syncs to", () => {
+    expect(LFO_SYNC_LENGTHS).toEqual(["4/1", "2/1", "1/1", "1/2", "1/4", "1/8", "1/16", "1/32"]);
+  });
+
+  it("draws the wave the engine plays: every shape starts at its rest and rises", () => {
+    expect(lfoValueAt("sine", 0)).toBe(0);
+    expect(lfoValueAt("sine", 0.25)).toBeCloseTo(1, 9);
+    expect(lfoValueAt("triangle", 0.25)).toBe(1);
+    expect(lfoValueAt("triangle", 0.75)).toBe(-1);
+    expect(lfoValueAt("saw", 0)).toBe(0);
+    expect(lfoValueAt("saw", 0.499)).toBeCloseTo(0.998, 3);
+    expect(lfoValueAt("square", 0.1)).toBe(1);
+    expect(lfoValueAt("square", 0.6)).toBe(-1);
+  });
+
+  it("draws as many cycles as the LFO runs in the picture's time", () => {
+    // Two cycles of a square: it falls, rises, falls, and rises at the end
+    // into the next cycle.
+    const path = lfoWavePath("square", 2, 100, 20);
+    const jumps = path.split(" L ").map((p) => Number(p.replace("M ", "").split(" ")[1])).filter((y, i, ys) => i > 0 && Math.abs(y - ys[i - 1]!) > 10);
+    expect(jumps.length).toBe(4);
+  });
+});
+
+describe("parts the editor cannot show", () => {
+  const ODD = [
+    "saw -> lpf(freq: 1200, res: 0.4) -> adsr(a: 0.01, d: 0.2, s: 0.7, r: 0.3)",
+    "pluck(220hz, decay: 0.991, damping: 0.34, excite: 0.84)",
+    "supersaw(220hz, 5, 12, 0.62)",
+    "my_osc -> lpf_mod(400, my_lfo, 1200, 0.7)",
+    "sine(55hz) -> lpf(160hz, 0.08) -> drive(0.8)",
+    "fender_rhodes(model: \"mark_i\", drive: 0.2)",
+    "mix(saw(@pitch), sine(@pitch * 2)) -> adsr(0.01, 0.1, 0.8, 0.2)",
+    "saw(@pitch) -> modulate(rate, \"sine\", pitch: 1) -> adsr(0.01, 0.1, 0.8, 0.2)",
+  ];
+
+  it("lists each part it cannot show with its text", () => {
+    expect(customStages(ODD[0]!)).toEqual(["saw"]);
+    expect(customStages(ODD[1]!)).toEqual(["pluck(220hz, decay: 0.991, damping: 0.34, excite: 0.84)"]);
+    expect(customStages(ODD[2]!)).toEqual(["supersaw(220hz, 5, 12, 0.62)"]);
+    expect(customStages(ODD[3]!)).toEqual(["my_osc", "lpf_mod(400, my_lfo, 1200, 0.7)"]);
+    expect(customStages(ODD[4]!)).toEqual(["drive(0.8)"]);
+    expect(customStages(ODD[5]!)).toEqual(["fender_rhodes(model: \"mark_i\", drive: 0.2)"]);
+    expect(customStages(ODD[6]!)).toEqual(["mix(saw(@pitch), sine(@pitch * 2))"]);
+    expect(customStages(ODD[7]!)).toEqual(["modulate(rate, \"sine\", pitch: 1)"]);
+    expect(customStages(plainSound)).toEqual([]);
+  });
+
+  it("keeps every odd part byte for byte when a control is used", () => {
+    for (const odd of ODD) {
+      const withLfoAdded = withDefaultLfo(odd);
+      for (const part of customStages(odd)) expect(withLfoAdded, odd).toContain(part);
+      expect(withoutLfo(withLfoAdded), odd).toBe(odd);
+    }
+  });
+});
+
+const plainSound = "saw(@pitch) -> lpf_env(1200, 4500, 0.3) -> modulate(5hz, \"sine\", cutoff: 1) -> adsr(0.002, 0.2, 0.0, 0.1)";
+
+describe("every preset in the sound picker", () => {
+  it("writes back its own text when each section is written with the values it reads", () => {
+    for (const preset of INSTRUMENT_PRESETS) {
+      const expr = preset.expression;
+      const lfo = extractLfo(expr);
+      if (lfo) expect(withLfo(expr, lfo), preset.name).toBe(expr);
+      const filter = extractFilter(expr);
+      if (filter?.velDepth != null && /lpf_(env|vel)\([^)]*,/.test(expr)) expect(withFilterDepth(expr, filter.velDepth), preset.name).toBe(expr);
+      const env = extractEnvelope(expr);
+      if (env) expect(withEnvelope(expr, env), preset.name).toBe(expr);
+    }
   });
 });

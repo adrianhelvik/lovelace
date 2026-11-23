@@ -65,6 +65,7 @@ bus moving {
   -> delay_mod(0.2, lfo(0.7), 0.002, 0.3, 0.3)
   -> formant_mod(lfo(0.4), 1)
   -> lpf_mod(2000hz, ramp(2000hz, 500hz, 4), 1, 0.1)
+  -> modulate(2hz, "triangle", level: 0.3)
 }
 
 bus dynamics {

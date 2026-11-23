@@ -1466,6 +1466,37 @@ closes as the envelope rises, or as notes get harder. The cutoff stays
 between 20 Hz and 20 kHz. Without an amount, `lpf_env` uses 3000 Hz and
 `lpf_vel` 2000 Hz. Both take `keytrack:` and `root:` as `lpf` does.
 
+#### 6.1.4b An LFO in a Sound
+
+`modulate(rate, shape, pitch:, cutoff:, level:, retrigger:)` is a stage that
+moves a sound with an LFO:
+
+```lovelace
+synth wob = saw(@pitch) -> lpf(700, 0.3) -> modulate(1/8, "sine", cutoff: 2) -> adsr(0.01, 0.2, 0.8, 0.3)
+synth lead = saw(@pitch) -> modulate(5hz, "triangle", pitch: 0.3, level: 0.2) -> adsr(0.01, 0.2, 0.8, 0.3)
+```
+
+- `rate` is in Hz, such as `5hz`, or a note length for one cycle, such as
+  `1/8`. A note length follows the song's tempo.
+- `shape` is `"sine"`, `"triangle"`, `"square"`, `"saw"` or `"random"`. The
+  default is `"sine"`. Each shape starts at its middle and rises, except the
+  square, which starts high.
+- `pitch` moves the pitch by that many semitones each way.
+- `cutoff` moves the cutoff of every filter in the sound by that many octaves
+  each way.
+- `level` dips the level. At `level: 0.5` the level falls to half at the
+  bottom of each cycle.
+- `retrigger` is `true` unless written. Each note then starts the LFO from
+  the start of its cycle, as a plucked sound wants. With `retrigger: false`
+  the LFO runs with the song, and all notes share its phase, as a pad wants.
+
+Targets left out do not move. One stage can move several targets.
+
+Every note runs its own LFO, so `modulate` belongs in the part of the chain
+every note plays, before the `adsr`. A `modulate` with a `pitch` or a
+`cutoff` after the `adsr` fails to build. With only a `level`, it works
+anywhere, also on a track, a bus or the master, and runs with the song.
+
 #### 6.1.5 Oscillators
 
 The oscillators are band-limited: a note's partials above half the sample rate
