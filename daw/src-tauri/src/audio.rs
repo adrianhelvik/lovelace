@@ -1051,7 +1051,8 @@ impl AudioEngine {
         if update.load.is_some() {
             self.publish_ids(&cache);
         }
-        drop(cache);
+        // The cache stays locked until the messages are sent, so two edits
+        // reach the player in the order their mixers were numbered.
         self.song
             .send(SongMsg::SetMix(update.strips, update.master))
             .map_err(|e| format!("mix send: {e}"))?;
@@ -1063,6 +1064,7 @@ impl AudioEngine {
         if let Some(load) = update.load {
             self.song.send(SongMsg::Load(Box::new(load))).map_err(|e| format!("song send: {e}"))?;
         }
+        drop(cache);
         Ok(())
     }
 

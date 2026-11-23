@@ -563,7 +563,13 @@ impl LivePlayer {
         self.strips.iter().all(|s| s.stem.is_complete() && s.next.as_ref().is_none_or(|(n, _)| n.is_complete()))
     }
 
+    /// Take `load` into the playing song. A load made for an older mixer
+    /// than the one playing, such as a build that finished late, is ignored.
     pub fn load(&mut self, mut load: Load, retire: &mut impl FnMut(Retired)) {
+        if load.mixer_number < self.mixer_number {
+            retire(Box::new(load));
+            return;
+        }
         self.mixer_number = load.mixer_number;
         let mut new_layout = false;
         if let Some(mut mixer) = load.mixer.take() {
@@ -1754,6 +1760,33 @@ pub(crate) mod tests {
         };
         let (one_fade, two_fades) = (played(&[&second]), played(&[&second, &third]));
         assert!(two_fades <= one_fade * 1.25, "a corner of {two_fades}, one fade turns at most {one_fade}");
+    }
+
+    /// Two edits build two mixers, and the second build reaches the player
+    /// first. The older one that comes after it is ignored, so the song
+    /// plays the newest edit.
+    #[test]
+    fn a_mixer_older_than_the_playing_one_is_ignored() {
+        let song = crate::live::drag_bench::plucked_saw(effects(serde_json::json!([
+            { "kind": "drive", "params": [0.6, 1.0] },
+            { "kind": "lpf", "params": [2000.0, 0.2] }
+        ])));
+        let mut older = song.clone();
+        older.tracks[0].effects[0].enabled = false;
+        let mut newer = older.clone();
+        newer.tracks[0].effects.remove(1);
+        let (mut player, mut cache) = loaded(&song);
+        let mut prepare = |s: &Session| {
+            cache.prepare(s, false, &std::env::temp_dir(), false, &mut |job| job(), Arc::new(|e| panic!("{e}"))).expect("prepare")
+        };
+        let (first, second) = (prepare(&older), prepare(&newer));
+        player.load(second, &mut drop);
+        player.load(first, &mut drop);
+        player.start_at(0, &mut drop);
+        let live = play(&mut player, 333, 22_050);
+        let bounce = crate::mixdown::render_mix(&newer, &std::env::temp_dir(), None).expect("bounce");
+        let first_off = live.iter().zip(&bounce).position(|(a, b)| a != b).map(|i| i / 2);
+        assert_eq!(first_off, None, "playback departs from the bounce of the newest edit at this frame");
     }
 
     /// A held saw through a delay of half a beat, with the tempo falling to
