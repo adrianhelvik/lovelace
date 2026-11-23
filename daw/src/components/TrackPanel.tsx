@@ -2,6 +2,7 @@ import { soundUseLabel } from "../soundUse";
 import { FULLY_WET_NOTICE, busIsFedBySends, droppedEffects, newBusEffect, startsFullyWet } from "../sendBus";
 import { For, Index, Show, createEffect, createMemo, createSignal, on, onCleanup, untrack, type JSX } from "solid-js";
 import { Portal } from "solid-js/web";
+import { resolveAutomationLane } from "../automationLane";
 import { COPY_PLACES, DRAG_START_DISTANCE, copyOwnerOfHit, dragHitOf, dropLineOf, placeOfHit, type DragHit } from "../effectDrag";
 import { busLevelDb } from "../busRouting";
 import { confirmAction } from "../choiceDialog";
@@ -163,6 +164,11 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
   const track = () => (props.subject.kind === "track" ? props.session.tracks.find((t) => t.id === (props.subject as { trackId: number }).trackId) : undefined);
   const bus = () => (props.subject.kind === "bus" ? props.session.buses?.find((b) => b.id === (props.subject as { busId: number }).busId) : undefined);
   const title = () => track()?.name ?? (bus() ? `Bus ${bus()!.name}` : props.subject.kind === "master" ? "Master" : props.sound?.name ?? "Sound");
+  /** The name of the curve the track's lane shows, if it shows one. */
+  const laneCurve = () => {
+    const t = track();
+    return t?.automation_view ? resolveAutomationLane(t, t.automation_view)?.range.label ?? null : null;
+  };
   const ownColor = () => (props.subject.kind === "bus" ? "var(--color-bus)" : props.color ?? "var(--color-accent)");
 
   // A request for a part opens it and scrolls to it, also when it asks for
@@ -824,6 +830,14 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
           </Show>
         </h2>
       </header>
+      <Show when={laneCurve()}>
+        {(label) => (
+          <p role="status" aria-label="Curve in the lane" class="flex shrink-0 items-center gap-1.5 border-b border-(--color-border) px-3 py-1 text-[11px] text-(--color-text-dim)">
+            <UiIcon name="automation" size={12} class="shrink-0 text-(--color-accent-bright)" />
+            <span class="min-w-0 truncate">The lane shows the {label()} curve</span>
+          </p>
+        )}
+      </Show>
       <div class="relative min-h-0 flex-1 overflow-y-auto pr-1 pt-1 [scrollbar-gutter:stable]">
         <div class="pointer-events-none absolute bottom-3 left-[14px] top-3 w-px bg-(--color-border-strong)" aria-hidden="true" />
         <Show when={view().parts.includes("sound")}><SoundPart /></Show>

@@ -2,41 +2,9 @@ import { For, Show, createSignal, type JSX } from "solid-js";
 import type { AutoPoint, Track, AudioPeaks } from "../types";
 import { snapToGrid } from "../snap";
 import Clip from "./Clip";
-import AutomationOverlay, { paramRange, type AutoRange } from "./AutomationOverlay";
-import { effectDef } from "../effects";
+import AutomationOverlay from "./AutomationOverlay";
+import { resolveAutomationLane } from "../automationLane";
 import { PRESET_NAME_MIME } from "../presets";
-
-/** Resolve the automation curve a track's `automation_view` key points at:
- *  `"volume"` / `"pan"` (track transforms) or `"fx:<i>:<j>"` (effect `i`'s
- *  param `j`). Returns `null` when the key no longer resolves (e.g. the effect
- *  was removed) — the caller treats that as "no overlay". */
-function resolveAutomationLane(
-  track: Track,
-  key: string,
-): { points: AutoPoint[]; staticValue: number; range: AutoRange } | null {
-  if (key.startsWith("fx:")) {
-    const [, iStr, jStr] = key.split(":");
-    const i = Number(iStr);
-    const j = Number(jStr);
-    const fx = track.effects?.[i];
-    if (!fx) return null;
-    const def = effectDef(fx.kind);
-    const pdef = def?.params[j];
-    if (!pdef) return null;
-    const fmt = (v: number) =>
-      `${pdef.step >= 1 ? v.toFixed(0) : v.toFixed(2)}${pdef.unit ? ` ${pdef.unit}` : ""}`;
-    return {
-      points: fx.param_automation?.[j] ?? [],
-      staticValue: fx.params[j] ?? pdef.default,
-      range: { lo: pdef.min, hi: pdef.max, label: `${def?.label ?? fx.kind} · ${pdef.name}`, fmt },
-    };
-  }
-  return {
-    points: track.automation?.[key] ?? [],
-    staticValue: key === "pan" ? (track.pan ?? 0) : (track.volume ?? 1),
-    range: paramRange(key),
-  };
-}
 
 interface Props {
   track: Track;
@@ -207,6 +175,8 @@ export default function TrackLane(props: Props): JSX.Element {
                   trackColor={props.trackColor}
                   onChange={(pts) => props.onChangeAutomation(viewKey(), pts)}
                   onClose={() => props.onSetAutomationView(undefined)}
+                  snapBeats={props.clipSnapBars * props.beatsPerBar}
+                  beatsPerBar={props.beatsPerBar}
                 />
               )}
             </Show>

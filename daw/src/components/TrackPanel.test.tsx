@@ -499,3 +499,22 @@ describe("the Output part's volume and pan", () => {
     expect(within(output).getByRole("button", { name: "Automate Lead pan" })).toBeTruthy();
   });
 });
+
+describe("the curve the track's lane shows", () => {
+  it("is named at the top of the panel, and follows the lane when another curve replaces it", () => {
+    const [session, setSession] = createSignal(song({ effects: [fx("equalizer")], automation_view: "fx:0:0" }));
+    const [focus] = createSignal<{ part: PanelPart; seq: number }>({ part: "effects", seq: 0 });
+    render(() => (
+      <TrackPanel session={session()} subject={{ kind: "track", trackId: 1 }} focus={focus()}
+        sound={{ name: "Lead", expression: SOURCE }} onSoundChange={() => {}} onEdit={() => {}}
+        onOpenBus={() => {}} onBeginEdit={() => {}} onChangeVolume={() => {}} onChangePan={() => {}}
+        onChangeTrackSends={() => {}} onSendToNewBus={() => {}} onAddDuck={() => {}} onChangeDuck={() => {}} onRemoveDuck={() => {}}
+        onChangeBusLevel={() => {}} onChangeMasterVolume={() => {}} onClose={() => {}} />
+    ));
+    expect(screen.getByRole("status", { name: "Curve in the lane" }).textContent).toBe("The lane shows the EQ · low cut frequency curve");
+    setSession((s) => ({ ...s, tracks: s.tracks.map((t) => (t.id === 1 ? { ...t, automation_view: "volume" } : t)) }));
+    expect(screen.getByRole("status", { name: "Curve in the lane" }).textContent).toBe("The lane shows the Volume curve");
+    setSession((s) => ({ ...s, tracks: s.tracks.map((t) => (t.id === 1 ? { ...t, automation_view: undefined } : t)) }));
+    expect(screen.queryByRole("status", { name: "Curve in the lane" })).toBeNull();
+  });
+});
