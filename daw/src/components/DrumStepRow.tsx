@@ -5,6 +5,7 @@ import type { KitRow } from "../soundRange";
 import { stepRowPixelsPerBeat, stepsOf } from "../stepRow";
 import { midiToName } from "./PianoKeys";
 import Playhead from "./Playhead";
+import { draggedAudioFile, dragHasAudioFile } from "../fileBrowser";
 
 const LABEL_WIDTH = 112;
 const RULER_HEIGHT = 28;
@@ -39,6 +40,9 @@ interface Props {
   onGestureEnd?: () => void;
   /** Play the row's sound. */
   onPlayRow?: (pitch: number) => void;
+  /** Put the audio file at `path` on the pad of the row on `pitch`. Rows take
+   *  a dropped file only with it. */
+  onDropFile?: (pitch: number, path: string) => void;
   onShowKeys: () => void;
 }
 
@@ -48,6 +52,8 @@ export default function DrumStepRow(props: Props): JSX.Element {
   // The steps fill the width the editor gives them, so a one-bar phrase is
   // not a short strip at the left of a wide editor.
   const [available, setAvailable] = createSignal(0);
+  /** The row a dragged audio file is over. */
+  const [dropPitch, setDropPitch] = createSignal<number | null>(null);
   let scroller: HTMLDivElement | undefined;
   onMount(() => {
     if (!scroller || typeof ResizeObserver === "undefined") return;
@@ -120,6 +126,23 @@ export default function DrumStepRow(props: Props): JSX.Element {
               title={props.onPlayRow ? `Play ${row.name}` : row.name}
               aria-label={`Play ${row.name}`}
               onPointerDown={(e) => { if (e.button === 0) props.onPlayRow?.(row.pitch); }}
+              classList={{ "ring-1 ring-inset ring-(--color-accent)": dropPitch() === row.pitch }}
+              onDragOver={(event) => {
+                if (!props.onDropFile || !dragHasAudioFile(event.dataTransfer)) return;
+                event.preventDefault();
+                event.stopPropagation();
+                if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
+                setDropPitch(row.pitch);
+              }}
+              onDragLeave={() => setDropPitch(null)}
+              onDrop={(event) => {
+                setDropPitch(null);
+                const path = draggedAudioFile(event.dataTransfer);
+                if (!props.onDropFile || path == null) return;
+                event.preventDefault();
+                event.stopPropagation();
+                props.onDropFile(row.pitch, path);
+              }}
             >
               <span class="w-full truncate text-[11px] font-medium text-(--color-text)">{row.name}</span>
               <span class="font-mono text-[10px] leading-none text-(--color-text-muted)">{midiToName(row.pitch)}</span>

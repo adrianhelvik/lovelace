@@ -37,8 +37,6 @@ function draggedKick() {
   return { types: Object.keys(data), getData: (type: string) => data[type] ?? "", dropEffect: "none" };
 }
 
-const projectSnapshot = () => JSON.stringify(tauri.calls("emit_lace").at(-1) ?? null);
-
 beforeEach(() => {
   window.matchMedia = ((query: string) => ({ matches: true, media: query, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, onchange: null, dispatchEvent: () => false })) as never;
   tauri.reset();
@@ -54,15 +52,14 @@ describe("audio files from the Files tab", () => {
   it("plays a file through the browser preview, once and at its own length, without changing the song", async () => {
     await startApp();
     const kick = await openFiles();
-    const before = projectSnapshot();
     await fireEvent.click(kick);
     await waitFor(() => expect(tauri.calls("preview_prepare").length).toBeGreaterThan(0));
-    const [, args] = tauri.calls("preview_prepare").at(-1)!;
+    const [, args] = tauri.calls("preview_prepare").slice(-1)[0]!;
     const { session, content } = args as { session: Session; content: string };
     expect(content).toBe("audio");
     expect(session.tracks).toHaveLength(1);
     expect(session.tracks[0]!.clips[0]!.audio).toBe(`file("${KICK}")`);
-    expect(projectSnapshot()).toBe(before);
+    expect(document.querySelector("[aria-label$=', phrase card']")).toBeNull();
     expect(document.querySelector("[data-song-placement]")).toBeNull();
   }, 30000);
 

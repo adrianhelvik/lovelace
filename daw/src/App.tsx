@@ -39,6 +39,7 @@ import { importSongSession } from "./songImport";
 import { importParsedSession, importAudio } from "./fileImport";
 import { demoFileBrowser, draggedAudioFile, dragHasAudioFile, tauriFileBrowser } from "./fileBrowser";
 import { prepareFileAudition } from "./fileAudition";
+import { kitWithFileOnPad } from "./kit";
 import { createSplitResizeController } from "./splitResizeGesture";
 import {
   dropPointInPage, isMidiPath, nativeFileDropTarget, planNativeFileDrop, staggerCanvasDestination, type CanvasPointResolver, type NativeFileDropTarget,
@@ -8918,6 +8919,12 @@ export default function App() {
                       : undefined}
                     onRegisterCommands={(commands) => setNoteCommands(commands ?? [])}
                     onDropInstrument={(expression) => changeEditingSound(expression, true)}
+                    onDropFileOnPad={(pitch, path) => {
+                      const expression = editingPreview()?.session.tracks.find((track) => track.id === editingPreview()?.trackId)?.instrument;
+                      const next = expression == null ? null : kitWithFileOnPad(expression, pitch, path);
+                      if (next == null) { showToast("This row has no pad to put the file on.", "warn"); return; }
+                      changeEditingSound(next, true);
+                    }}
                     onDropEffect={(kind) => {
                       // An effect goes onto the track, as every other drop does.
                       // A phrase opened without a track has only its sound.

@@ -85,3 +85,42 @@ it("keeps the mouse wheel inside the pad picker's list", async () => {
   const scroller = document.querySelector("[data-preset-choice]")!.closest<HTMLElement>(".overflow-y-auto")!;
   expect(scroller.className).toContain("overscroll-contain");
 });
+
+/** A drag from the Files tab, as a pad sees it at the drop. */
+function draggedFile(path: string) {
+  const data: Record<string, string> = { "application/x-lovelace-audio-file": path };
+  return { types: Object.keys(data), getData: (type: string) => data[type] ?? "", dropEffect: "none" };
+}
+
+it("puts a file dropped on a pad on that pad, and keeps the drop from reaching the page", async () => {
+  const { last } = renderPads();
+  const snare = document.querySelector('[data-pad-pitch="38"]')!;
+  const pageDrop = vi.fn();
+  window.addEventListener("drop", pageDrop);
+  const over = await fireEvent.dragOver(snare, { dataTransfer: draggedFile("/Samples/Snares/Rim.wav") });
+  expect(over).toBe(false);
+  await fireEvent.drop(snare, { dataTransfer: draggedFile("/Samples/Snares/Rim.wav") });
+  window.removeEventListener("drop", pageDrop);
+  expect(last().pads[1]).toMatchObject({ name: "Snare", sound: 'file("/Samples/Snares/Rim.wav")', note: 60 });
+  expect(pageDrop).not.toHaveBeenCalled();
+});
+
+it("shows the name of a pad's file as its sound", () => {
+  render(() => <KitPads kit={parseKit('kit {\n  C2: pad("Kick", file("/Samples/Kicks/Deep.wav"), note: C4),\n}')!} onChange={() => {}} />);
+  expect(screen.getByRole("button", { name: "Change the sound of Kick" }).textContent).toBe("Deep.wav");
+});
+
+it("puts a file picked with From a file… on a pad and on a new pad", async () => {
+  const onChange = vi.fn<(expression: string, discrete: boolean) => void>();
+  const pickFile = vi.fn(async () => "/Samples/Kicks/Deep.wav");
+  render(() => <KitPads kit={KIT} onChange={onChange} onPickFile={pickFile} />);
+  await fireEvent.click(screen.getByRole("button", { name: "Change the sound of Kick" }));
+  await fireEvent.click(screen.getByRole("button", { name: "From a file…" }));
+  await vi.waitFor(() => expect(onChange).toHaveBeenCalled());
+  expect(parseKit(onChange.mock.lastCall![0])!.pads[0]).toMatchObject({ name: "Kick", sound: 'file("/Samples/Kicks/Deep.wav")', note: 60 });
+
+  await fireEvent.click(screen.getByRole("button", { name: "+ Add pad" }));
+  await fireEvent.click(screen.getByRole("button", { name: "From a file…" }));
+  await vi.waitFor(() => expect(onChange).toHaveBeenCalledTimes(2));
+  expect(parseKit(onChange.mock.lastCall![0])!.pads[2]).toMatchObject({ pitch: 39, name: "Deep", sound: 'file("/Samples/Kicks/Deep.wav")', note: 60 });
+});

@@ -893,6 +893,32 @@ mod round_trip {
     }
 
     #[test]
+    fn a_kit_with_an_audio_file_on_a_pad_reads_back_and_sounds_the_same() {
+        let dir = std::env::temp_dir().join(format!("lovelace_song_text_pad_file_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("Deep \"808\" kick.wav");
+        let tone: Vec<f32> = (0..2000).map(|i| 0.5 * (i as f32 * 0.3).sin()).collect();
+        lovelace::write_wav(&path, &tone, 8000, 1).unwrap();
+        let file = format!("file({})", serde_json::to_string(&path.display().to_string()).unwrap());
+        let kit = format!("kit {{\n  C2: pad(\"Kick\", {file}, note: C4),\n  D2: pad(\"Snare\", snare(0.58)),\n}}");
+        let note = |pitch: u8, start: f64| crate::session::Note { pitch, start_beats: start, length_beats: 0.25, velocity: 0.9, ..Default::default() };
+        let mut drums = melodic(1, "Drums", vec![note(36, 0.0), note(38, 1.0), note(36, 2.0)]);
+        drums.instrument = kit.clone();
+        let mut song = crate::project::blank_session();
+        song.tracks = vec![drums];
+
+        let text = song.to_song_text().unwrap();
+        assert!(text.contains(&format!("C2: pad(\"Kick\", {file}, note: C4)")), "the pad is ordinary song text\n{text}");
+        let back = read(&text);
+        assert_eq!(back.tracks[0].instrument, kit, "the kit reads back as it was written\n{text}");
+        assert_eq!(back.to_song_text().unwrap(), text);
+        assert_same_sound(&song, 2.0);
+        let (written, read_back) = (render(&song.to_lace().unwrap(), 2.0), render(&back.to_lace().unwrap(), 2.0));
+        assert_eq!(written, read_back, "the song read back plays the file on the pad");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_soloed_song_keeps_every_track() {
         let mut song = default_session();
         song.tracks[4].solo = true;
