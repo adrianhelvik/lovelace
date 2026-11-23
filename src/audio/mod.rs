@@ -18,6 +18,7 @@ pub mod mp3;
 pub mod retire;
 pub mod sample;
 pub mod scheduler;
+pub mod sound_lfo;
 pub mod stereo;
 pub mod synth_voice;
 pub mod vocal;

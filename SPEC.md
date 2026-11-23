@@ -1455,6 +1455,72 @@ ratio, so `fm(sine(@pitch), sine(@pitch * 2), 300)` keeps its 1:2 ratio on every
 key. A modulator at a fixed frequency (`sine(880hz)`) stays fixed. A chain the
 engine cannot build is an error.
 
+#### 6.1.4a A Filter That Moves With the Note
+
+`lpf_env(cutoff, amount, res)` is a low-pass filter whose cutoff follows the
+note's amp envelope. At the envelope's peak the cutoff is `cutoff + amount`
+Hz. When the note is silent it is `cutoff`. `lpf_vel(cutoff, amount, res)`
+moves the cutoff by the note's velocity instead: a note at full velocity
+plays at `cutoff + amount`. The amount can be negative. The filter then
+closes as the envelope rises, or as notes get harder. The cutoff stays
+between 20 Hz and 20 kHz. Without an amount, `lpf_env` uses 3000 Hz and
+`lpf_vel` 2000 Hz. Both take `keytrack:` and `root:` as `lpf` does.
+
+#### 6.1.4b An LFO in a Sound
+
+`modulate(rate, shape, pitch:, cutoff:, level:, retrigger:)` is a stage that
+moves a sound with an LFO:
+
+```lovelace
+synth wob = saw(@pitch) -> lpf(700, 0.3) -> modulate(1/8, "sine", cutoff: 2) -> adsr(0.01, 0.2, 0.8, 0.3)
+synth lead = saw(@pitch) -> modulate(5hz, "triangle", pitch: 0.3, level: 0.2) -> adsr(0.01, 0.2, 0.8, 0.3)
+```
+
+- `rate` is in Hz, such as `5hz`, or a note length for one cycle, such as
+  `1/8`. A note length follows the song's tempo.
+- `shape` is `"sine"`, `"triangle"`, `"square"`, `"saw"` or `"random"`. The
+  default is `"sine"`. Each shape starts at its middle and rises, except the
+  square, which starts high.
+- `pitch` moves the pitch by that many semitones each way.
+- `cutoff` moves the cutoff of every filter in the sound by that many octaves
+  each way.
+- `level` dips the level. At `level: 0.5` the level falls to half at the
+  bottom of each cycle.
+- `retrigger` is `true` unless written. Each note then starts the LFO from
+  the start of its cycle, as a plucked sound wants. With `retrigger: false`
+  the LFO runs with the song, and all notes share its phase, as a pad wants.
+
+Targets left out do not move. One stage can move several targets.
+
+Every note runs its own LFO, so `modulate` belongs in the part of the chain
+every note plays, before the `adsr`. A `modulate` with a `pitch` or a
+`cutoff` after the `adsr` fails to build. With only a `level`, it works
+anywhere, also on a track, a bus or the master, and runs with the song.
+
+#### 6.1.4c A Second Oscillator, a Sub and Noise
+
+`blend(wave, semitones:, cents:, mix:, sub:, noise:)` follows a sound's
+oscillator and adds to it:
+
+```lovelace
+synth thick = saw(@pitch) -> blend("saw", cents: 7, mix: 0.5) -> lpf(1800, 0.3) -> adsr(0.01, 0.2, 0.8, 0.3)
+synth organ = square(@pitch) -> blend("sine", semitones: 12, mix: 0.4, sub: 0.3) -> adsr(0.01, 0.1, 1.0, 0.2)
+```
+
+- `wave` is the second oscillator: `"sine"`, `"triangle"`, `"saw"` or
+  `"square"`.
+- `semitones` and `cents` set its pitch from the note. Both are 0 unless
+  written. It follows the note's bend, vibrato and LFO as the first does.
+- `mix` runs from the first oscillator alone (0) to the second alone (1).
+  The default is 0.5.
+- `sub` adds a sine one octave below the note, from 0 to 1.
+- `noise` adds white noise, from 0 to 1.
+
+The sum is divided by `1 + sub + noise`, so the blend never peaks above the
+level one oscillator has. The second oscillator and the sub start with every
+note, in step with the first. A `blend` tunes to the note, so it belongs
+before the `adsr`. After it, the synth fails to build.
+
 #### 6.1.5 Oscillators
 
 The oscillators are band-limited: a note's partials above half the sample rate

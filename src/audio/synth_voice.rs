@@ -8,6 +8,7 @@
 use super::buffer::BufferPool;
 use super::graph::{Processor, ProcessContext};
 use super::scheduler::NoteExpression;
+use super::sound_lfo::{Modulate, SoundLfo};
 use super::voice::VoiceId;
 
 /// Constant-power pan law used to place a *mono* voice in the stereo field.
@@ -141,6 +142,10 @@ pub struct SynthVoice {
     /// Such a chain runs in steps of `MOD_STEP` samples, each with the
     /// envelope's current level, so a filter sweep moves smoothly.
     follows_envelope: bool,
+    /// The LFOs of the chain's `modulate` stages. The voice runs them for
+    /// each note: they move the oscillator's pitch, the cutoff of the
+    /// chain's filters, and the note's level.
+    lfos: Vec<SoundLfo>,
     /// Buffer pool for the contexts of those steps. Processors never draw
     /// from it, so it stays empty.
     step_pool: BufferPool,
@@ -166,6 +171,13 @@ impl SynthVoice {
         // is placed with the pan law.
         let stereo = chain.first().is_some_and(|head| head.is_stereo_source());
         let follows_envelope = chain.iter().any(|p| p.follows_envelope());
+        let mut lfos = Vec::new();
+        for proc in chain.iter_mut() {
+            if let Some(stage) = proc.as_any().and_then(|any| any.downcast_ref::<Modulate>()) {
+                lfos.push(stage.lfo());
+                proc.set_param("in_voice", 1.0);
+            }
+        }
 
         Some(Self {
             chain,
@@ -187,6 +199,7 @@ impl SynthVoice {
             pitch_bend_semitones: 0.0,
             note_expression: NoteExpression::default(),
             follows_envelope,
+            lfos,
             step_pool: BufferPool::new(0, 0),
         })
     }
@@ -252,6 +265,9 @@ impl SynthVoice {
         // period of that loop, so the order matters.
         if let Some(first) = self.chain.first_mut() {
             first.restart();
+        }
+        for proc in self.chain.iter_mut().skip(1) {
+            proc.note_started();
         }
         previous
     }
@@ -391,8 +407,10 @@ impl SynthVoice {
         // Bend and vibrato move the oscillator's pitch, and an envelope that
         // a processor follows moves that processor. When either moves, the
         // chain runs in steps of MOD_STEP samples, each with its own values.
-        let expression_moves = self.note_expression.bend.is_some() || self.note_expression.vibrato.is_some();
-        let step = if expression_moves || self.follows_envelope {
+        let expression_moves = self.note_expression.bend.is_some()
+            || self.note_expression.vibrato.is_some()
+            || self.lfos.iter().any(|lfo| lfo.pitch != 0.0);
+        let step = if expression_moves || self.follows_envelope || self.lfos.iter().any(|lfo| lfo.cutoff != 0.0) {
             crate::audio::modulation::MOD_STEP
         } else {
             len
@@ -402,7 +420,7 @@ impl SynthVoice {
         let mut start = 0;
         while start < len {
             let n = step.min(len - start);
-            self.update_modulation(start as u64, n, n >= len, expression_moves, ctx);
+            self.update_modulation(start as u64, n, n >= len, expression_moves, ctx.time_samples + from as u64, ctx);
             let sub = ProcessContext {
                 sample_rate: ctx.sample_rate,
                 block_size: n,
@@ -428,7 +446,7 @@ impl SynthVoice {
             let (bal_l, bal_r) = stereo_balance(self.pan);
             for i in from..end {
                 let at = (i - from) as u64;
-                let env = self.envelope(at) * self.tremolo_gain(at, ctx) * self.velocity as f32 * 0.3;
+                let env = self.envelope(at) * self.tremolo_gain(at, ctx) * self.lfo_gain(at, ctx.time_samples + i as u64, ctx) * self.velocity as f32 * 0.3;
                 out_l[i] += chain_output[2 * i] * env * bal_l;
                 out_r[i] += chain_output[2 * i + 1] * env * bal_r;
             }
@@ -436,7 +454,7 @@ impl SynthVoice {
             let (pan_l, pan_r) = constant_power_pan(self.pan);
             for i in from..end {
                 let at = (i - from) as u64;
-                let env = self.envelope(at) * self.tremolo_gain(at, ctx);
+                let env = self.envelope(at) * self.tremolo_gain(at, ctx) * self.lfo_gain(at, ctx.time_samples + i as u64, ctx);
                 let sample = chain_output[i] * env * self.velocity as f32 * 0.3;
                 out_l[i] += sample * pan_l;
                 out_r[i] += sample * pan_r;
@@ -446,11 +464,41 @@ impl SynthVoice {
         self.advance_timing(len);
     }
 
-    /// Set the pitch (bend and vibrato) and the envelope level the chain uses
-    /// for the `len` samples that start `offset` samples into the block.
-    fn update_modulation(&mut self, offset: u64, len: usize, whole: bool, expression_moves: bool, ctx: &ProcessContext) {
+    /// The gain the LFOs give the note `offset` samples into this range, at
+    /// song position `time`.
+    fn lfo_gain(&self, offset: u64, time: u64, ctx: &ProcessContext) -> f32 {
+        let mut gain = 1.0;
+        for lfo in self.lfos.iter().filter(|lfo| lfo.level != 0.0) {
+            let cycles = lfo.cycles(self.age + offset, time, ctx.sample_rate, ctx.tempo);
+            gain *= lfo.gain(lfo.value_at(cycles));
+        }
+        gain as f32
+    }
+
+    /// How far the LFOs move the pitch (semitones) and the cutoff (octaves)
+    /// `offset` samples into this range, at song position `time`.
+    fn lfo_offsets(&self, offset: u64, time: u64, ctx: &ProcessContext) -> (f64, f64) {
+        let mut pitch = 0.0;
+        let mut cutoff = 0.0;
+        for lfo in self.lfos.iter().filter(|lfo| lfo.moves_a_note()) {
+            let value = lfo.value_at(lfo.cycles(self.age + offset, time, ctx.sample_rate, ctx.tempo));
+            pitch += lfo.pitch * value;
+            cutoff += lfo.cutoff * value;
+        }
+        (pitch, cutoff)
+    }
+
+    /// Set the pitch (bend, vibrato and LFOs), the envelope level and the
+    /// LFOs' cutoff offset the chain uses for the `len` samples that start
+    /// `offset` samples into the range, which starts at song position
+    /// `range_time`.
+    fn update_modulation(&mut self, offset: u64, len: usize, whole: bool, expression_moves: bool, range_time: u64, ctx: &ProcessContext) {
+        // A whole range reads the modulation at its start. A step reads it at
+        // its middle.
+        let at = if whole { offset } else { offset + len as u64 / 2 };
+        let (lfo_pitch, lfo_cutoff) = self.lfo_offsets(at, range_time + at, ctx);
         if expression_moves {
-            let semitones = self.expression_pitch_offset(offset, ctx);
+            let semitones = self.expression_pitch_offset(offset, ctx) + lfo_pitch as f32;
             let freq = 440.0 * 2.0_f64.powf((self.pitch as f64 - 69.0 + semitones as f64) / 12.0);
             if let Some(osc) = self.chain.first_mut() {
                 osc.set_param("freq", freq as f32);
@@ -460,12 +508,13 @@ impl SynthVoice {
                 proc.set_param("note", note);
             }
         }
-        // A whole range reads the envelope at its start. A step reads it at
-        // its middle.
-        let at = if whole { offset } else { offset + len as u64 / 2 };
         let env_level = self.envelope(at);
+        let moves_cutoff = self.lfos.iter().any(|lfo| lfo.cutoff != 0.0);
         for proc in self.chain.iter_mut() {
             proc.set_param("env_mod", env_level);
+            if moves_cutoff {
+                proc.set_param("lfo_cutoff", lfo_cutoff as f32);
+            }
         }
     }
 

@@ -38,6 +38,28 @@ import {
   formatEnvelopeTime,
   withEnvelopeField,
   withFilterValues,
+  filterDepthField,
+  filterPeakCutoff,
+  filterRangePath,
+  withFilterDepth,
+  extractLfo,
+  withLfo,
+  withoutLfo,
+  withDefaultLfo,
+  lfoWavePath,
+  LFO_FIELDS,
+  LFO_SHAPES,
+  LFO_SYNC_LENGTHS,
+  customStages,
+  extractBlend,
+  withBlend,
+  withDefaultBlend,
+  withoutBlend,
+  blendWavePath,
+  BLEND_FIELDS,
+  type Blend,
+  type BasicWave,
+  type Lfo,
   type OscillatorMode,
   type Envelope,
   type EnvelopeKey,
@@ -80,6 +102,11 @@ export default function SynthShape(props: Props): JSX.Element {
   /** A drum voice has its own envelope, so it offers no envelope and no
    *  filter to add. */
   const drum = createMemo(() => drumVoice(props.expression));
+  const lfo = createMemo(() => extractLfo(props.expression));
+  const custom = createMemo(() => customStages(props.expression));
+  const hasLfoStage = createMemo(() => sourceCalls().some(({ fn }) => fn === "modulate"));
+  const blend = createMemo(() => extractBlend(props.expression));
+  const hasBlendStage = createMemo(() => sourceCalls().some(({ fn }) => fn === "blend"));
 
   const hz = (f: number) => (f >= 1000 ? `${(f / 1000).toFixed(1)} kHz` : `${Math.round(f)} Hz`);
   const secs = formatEnvelopeTime;
@@ -373,6 +400,10 @@ export default function SynthShape(props: Props): JSX.Element {
             );
           }}
         </Show>
+        <Show when={blend()}>
+          {(b) => <BlendFigure blend={b()} first={osc() ?? "saw"} wide={!!props.wide}
+            onChange={props.onChange ? (next) => props.onChange?.(next ? withBlend(props.expression, next) : withoutBlend(props.expression)) : undefined} />}
+        </Show>
         <Show when={env()}>
           {(e) => {
             return (
@@ -474,6 +505,9 @@ export default function SynthShape(props: Props): JSX.Element {
         <Show when={filter()}>
           {(f) => {
             const cx = () => freqToX(f().cutoff, W);
+            const peak = () => filterPeakCutoff(f());
+            const range = () => filterRangePath(f(), W, H);
+            const depthField = () => filterDepthField(f());
             return (
               <figure class="bg-(--color-bg) border border-(--color-border) rounded p-1.5" classList={{ "w-full": props.wide, "min-w-56": !!props.onChange && !props.wide }}>
                 <svg
@@ -483,7 +517,7 @@ export default function SynthShape(props: Props): JSX.Element {
                   class="block"
                   classList={{ "cursor-ew-resize touch-none": !!props.onChange, "w-full h-auto": props.wide }}
                   role="img"
-                  aria-label={`${f().kind} response, cutoff ${hz(f().cutoff)}, resonance ${(f().res ?? 0).toFixed(2)}`}
+                  aria-label={`${f().kind} response, cutoff ${hz(f().cutoff)}, resonance ${(f().res ?? 0).toFixed(2)}${peak() == null ? "" : `, opens to ${hz(peak()!)} ${f().envTracking ? "at the envelope's peak" : "at full velocity"}`}`}
                   on:pointerdown={props.onChange ? filterDrag.onPointerDown : undefined}
                   on:pointermove={props.onChange ? filterDrag.onPointerMove : undefined}
                   on:pointerup={props.onChange ? filterDrag.onPointerUp : undefined}
@@ -506,6 +540,14 @@ export default function SynthShape(props: Props): JSX.Element {
                     fill-opacity="0.1"
                     stroke="none"
                   />
+                  <Show when={range()}>
+                    {(outline) => <path d={outline()} data-filter-range fill="var(--color-accent-bright)" fill-opacity="0.18" stroke="none" />}
+                  </Show>
+                  <Show when={peak() != null && range()}>
+                    <path d={filterResponsePath({ ...f(), cutoff: peak()! }, W, H)} data-filter-peak fill="none"
+                      stroke="var(--color-accent-bright)" stroke-width="1" stroke-dasharray="3 2" stroke-opacity="0.8" />
+                    <line x1={freqToX(peak()!, W)} y1="2" x2={freqToX(peak()!, W)} y2={H - 2} stroke="var(--color-accent-bright)" stroke-width="1" stroke-dasharray="1 2" stroke-opacity="0.5" />
+                  </Show>
                   <path d={filterResponsePath(f(), W, H)} fill="none" stroke="var(--color-accent-bright)" stroke-width="1.5" />
                   <Show when={props.onChange}>
                     <circle cx={cx()} cy="5" r={props.wide ? 4 : 3} fill="var(--color-accent-bright)" stroke="var(--color-bg)" stroke-width="1"
@@ -519,7 +561,7 @@ export default function SynthShape(props: Props): JSX.Element {
                   </Show>
                 </svg>
                 <figcaption class="text-[10px] text-(--color-text-muted) tracking-wide text-center mt-0.5 tabular">
-                  <span class="uppercase">{f().kind}</span> · {hz(f().cutoff)} · res {(f().res ?? 0).toFixed(2)}
+                  <span class="uppercase">{f().kind}</span> · {hz(f().cutoff)}<Show when={peak() != null && range()}> → {hz(peak()!)}</Show> · res {(f().res ?? 0).toFixed(2)}
                 </figcaption>
                 <Show when={props.onChange}>
                   <div class="mt-1.5 flex flex-col gap-1">
@@ -553,6 +595,18 @@ export default function SynthShape(props: Props): JSX.Element {
                       </div>
                     );
                   })()}
+                </Show>
+                <Show when={props.onChange && depthField()}>
+                  {(field) => (
+                    <div class="mt-1" title={f().envTracking
+                      ? "How far the envelope moves the cutoff at its peak. Below zero, the envelope closes the filter."
+                      : "How far a note at full velocity moves the cutoff. Below zero, harder notes are darker."}>
+                      <ParameterControl label={field().name} value={Math.round(f().velDepth ?? 0)} min={field().min} max={field().max}
+                        step={field().step} unit={field().unit} scale={field().scale}
+                        onInput={(value) => props.onChange?.(withFilterDepth(props.expression, value))}
+                        onReset={() => props.onChange?.(withFilterDepth(props.expression, field().default))} />
+                    </div>
+                  )}
                 </Show>
                 <Show when={props.onChange}>
                   <label
@@ -597,6 +651,29 @@ export default function SynthShape(props: Props): JSX.Element {
             </figure>
           )}
         </Show>
+        <Show when={lfo()}>
+          {(l) => <LfoFigure lfo={l()} wide={!!props.wide} hasFilter={hasFilterStage()}
+            onChange={props.onChange ? (next) => props.onChange?.(next ? withLfo(props.expression, next) : withoutLfo(props.expression)) : undefined} />}
+        </Show>
+        <Show when={custom().length > 0}>
+          <figure class="min-w-0 rounded border border-(--color-border) bg-(--color-bg) p-2" classList={{ "w-full": props.wide, "min-w-56": !props.wide }} aria-label="Custom">
+            <figcaption class="mb-1 text-[10px] uppercase tracking-wider text-(--color-text-muted)">Custom</figcaption>
+            <p class="mb-1 text-[10px] text-(--color-text-dim)">These parts play as written. Edit them as code.</p>
+            <For each={custom()}>
+              {(text) => <code class="mb-0.5 block break-all rounded bg-(--color-panel-hi) px-1.5 py-1 font-mono text-[10px] text-(--color-text)">{text}</code>}
+            </For>
+          </figure>
+        </Show>
+        <Show when={props.onChange && (mode() || morph()) && !hasBlendStage()}>
+          <button class="self-start rounded border border-(--color-border) px-2 py-1 text-[10px] text-(--color-text-dim) hover:bg-(--color-panel-hi)" onClick={() => props.onChange?.(withDefaultBlend(props.expression))}>
+            Add second oscillator
+          </button>
+        </Show>
+        <Show when={props.onChange && sourceCalls().length > 0 && !hasLfoStage() && !drum()}>
+          <button class="self-start rounded border border-(--color-border) px-2 py-1 text-[10px] text-(--color-text-dim) hover:bg-(--color-panel-hi)" onClick={() => props.onChange?.(withDefaultLfo(props.expression))}>
+            Add LFO
+          </button>
+        </Show>
         <Show when={props.onChange && sourceCalls().length > 0 && !hasEnvelopeStage() && !drum()}>
           <button class="self-start rounded border border-(--color-border) px-2 py-1 text-[10px] text-(--color-text-dim) hover:bg-(--color-panel-hi)" onClick={() => props.onChange?.(withDefaultEnvelope(props.expression))}>
             Add envelope
@@ -610,5 +687,162 @@ export default function SynthShape(props: Props): JSX.Element {
         </div>
       </div>
     </Show>
+  );
+}
+
+/** The note length `note` (`1/8`, `2/1`) in whole notes. */
+function wholeNotes(note: string): number {
+  const [num, den] = note.split("/").map(Number);
+  return (num ?? 1) / (den ?? 1);
+}
+
+/** The sound's LFO: a picture of its wave, its rate, its shape, and how far
+ *  it moves the pitch, the filter and the level. */
+function LfoFigure(props: { lfo: Lfo; wide: boolean; hasFilter: boolean; onChange?: (lfo: Lfo | null) => void }): JSX.Element {
+  const W = props.wide ? 288 : 132;
+  const H = props.wide ? 48 : 30;
+  const set = (change: Partial<Lfo>) => props.onChange?.({ ...props.lfo, ...change });
+  // The picture spans one second, or one bar when the rate follows the
+  // tempo. A cycle longer than a bar gets as many bars as it takes.
+  const view = () => {
+    const rate = props.lfo.rate;
+    if ("hz" in rate) return { cycles: rate.hz, span: "1 second" };
+    const bars = Math.max(1, wholeNotes(rate.note));
+    return { cycles: bars / wholeNotes(rate.note), span: bars === 1 ? "1 bar" : `${bars} bars` };
+  };
+  const synced = () => "note" in props.lfo.rate;
+  const syncIndex = () => {
+    const rate = props.lfo.rate;
+    return "note" in rate ? LFO_SYNC_LENGTHS.indexOf(rate.note as (typeof LFO_SYNC_LENGTHS)[number]) : -1;
+  };
+  const f = LFO_FIELDS;
+  const toggle = "toggle flex-1 rounded-sm py-0.5 text-[10px]";
+  return (
+    <figure class="min-w-0 rounded border border-(--color-border) bg-(--color-bg) p-1.5" classList={{ "w-full": props.wide, "min-w-56": !props.wide }} aria-label="LFO">
+      <div class="mb-1 flex items-center justify-between">
+        <figcaption class="text-[10px] uppercase tracking-wider text-(--color-text-muted)">LFO</figcaption>
+        <Show when={props.onChange}>
+          <button class="rounded px-1 text-[10px] text-(--color-text-dim) hover:bg-(--color-panel-hi)" aria-label="Remove the LFO" title="Remove the LFO" onClick={() => props.onChange?.(null)}>Remove</button>
+        </Show>
+      </div>
+      <svg width={props.wide ? undefined : W} height={props.wide ? undefined : H} viewBox={`0 0 ${W} ${H}`} class="block" classList={{ "w-full h-auto": props.wide }}
+        role="img" aria-label={`LFO wave: ${props.lfo.shape}, ${Math.round(view().cycles * 100) / 100} cycles in ${view().span}`}>
+        <line x1="2" y1={H / 2} x2={W - 2} y2={H / 2} stroke="var(--color-border)" stroke-width="0.5" />
+        <path d={lfoWavePath(props.lfo.shape, view().cycles, W, H, 3)} fill="none" stroke="var(--color-accent-bright)" stroke-width="1.25" />
+      </svg>
+      <div class="mt-0.5 text-center text-[10px] tabular text-(--color-text-muted)">{view().span}</div>
+      <Show when={props.onChange}>
+        <div class="mt-1.5 flex flex-col gap-1">
+          <div class="flex gap-0.5" role="group" aria-label="Rate in">
+            <button class={toggle} aria-pressed={!synced()} aria-label="Rate in Hz" title="A rate in Hz"
+              onClick={() => { if (synced()) set({ rate: { hz: f.rate.default } }); }}>Hz</button>
+            <button class={toggle} aria-pressed={synced()} aria-label="Sync the rate to the tempo" title="One cycle per note length, at the song's tempo"
+              onClick={() => { if (!synced()) set({ rate: { note: "1/8" } }); }}>Sync</button>
+          </div>
+          <Show when={synced()} fallback={
+            <ParameterControl label={f.rate.name} value={"hz" in props.lfo.rate ? props.lfo.rate.hz : f.rate.default} min={f.rate.min} max={f.rate.max} step={f.rate.step}
+              unit={f.rate.unit} scale={f.rate.scale}
+              onInput={(hz) => set({ rate: { hz } })} onReset={() => set({ rate: { hz: f.rate.default } })} />
+          }>
+            <ParameterControl label={f.rate.name} value={syncIndex()} min={0} max={LFO_SYNC_LENGTHS.length - 1} step={1}
+              choices={LFO_SYNC_LENGTHS.map((note, i) => ({ value: i, label: note }))}
+              onInput={(i) => set({ rate: { note: LFO_SYNC_LENGTHS[i] ?? "1/8" } })} />
+          </Show>
+          <div class="flex gap-0.5" role="group" aria-label="LFO shape">
+            <For each={LFO_SHAPES}>
+              {(shape) => (
+                <button class="toggle flex min-w-0 flex-1 flex-col items-center rounded-sm px-0.5 py-0.5" aria-pressed={props.lfo.shape === shape}
+                  aria-label={`${shape[0]!.toUpperCase()}${shape.slice(1)} LFO`} title={`${shape} wave`} onClick={() => set({ shape })}>
+                  <svg width="16" height="10" viewBox="0 0 16 10" class="block"><path d={lfoWavePath(shape, 1, 16, 10, 1)} fill="none" stroke="currentColor" stroke-width="1" /></svg>
+                  <span class="text-[10px] capitalize">{shape}</span>
+                </button>
+              )}
+            </For>
+          </div>
+          <div title="How far the LFO moves the pitch, in semitones each way">
+            <ParameterControl label={f.pitch.name} value={props.lfo.pitch} min={f.pitch.min} max={f.pitch.max} step={f.pitch.step} unit={f.pitch.unit}
+              onInput={(pitch) => set({ pitch })} onReset={() => set({ pitch: 0 })} />
+          </div>
+          <Show when={props.hasFilter || props.lfo.cutoff !== 0}>
+            <div title="How far the LFO moves the filter's cutoff, in octaves each way">
+              <ParameterControl label={f.cutoff.name} value={props.lfo.cutoff} min={f.cutoff.min} max={f.cutoff.max} step={f.cutoff.step} unit={f.cutoff.unit}
+                onInput={(cutoff) => set({ cutoff })} onReset={() => set({ cutoff: 0 })} />
+            </div>
+          </Show>
+          <div title="How deep the LFO dips the level">
+            <ParameterControl label={f.level.name} value={Math.round(props.lfo.level * 100)} min={f.level.min} max={f.level.max} step={f.level.step} unit={f.level.unit}
+              onInput={(percent) => set({ level: percent / 100 })} onReset={() => set({ level: 0 })} />
+          </div>
+          <label class="flex items-center gap-1.5 text-[10px] text-(--color-text-muted)"
+            title="On: every note starts the LFO from the start of its cycle, as a pluck wants. Off: the LFO runs with the song, as a pad wants.">
+            <input type="checkbox" checked={props.lfo.retrigger} class="accent-(--color-accent-bright)"
+              onChange={(e) => set({ retrigger: e.currentTarget.checked })} />
+            Restart on each note
+          </label>
+        </div>
+      </Show>
+    </figure>
+  );
+}
+
+/** The sound's second oscillator, sub and noise: a picture of the summed
+ *  wave, the second wave, its pitch, and the three levels. */
+function BlendFigure(props: { blend: Blend; first: BasicWave; wide: boolean; onChange?: (blend: Blend | null) => void }): JSX.Element {
+  const W = props.wide ? 288 : 132;
+  const H = props.wide ? 56 : 34;
+  const set = (change: Partial<Blend>) => props.onChange?.({ ...props.blend, ...change });
+  const f = BLEND_FIELDS;
+  const interval = () => {
+    const st = props.blend.semitones + props.blend.cents / 100;
+    if (st === 0) return "at the same pitch";
+    const n = Math.round(Math.abs(st) * 100) / 100;
+    return `${n} semitone${n === 1 ? "" : "s"} ${st > 0 ? "up" : "down"}`;
+  };
+  const percent = (key: "mix" | "sub" | "noise") => (
+    <ParameterControl label={f[key].name} value={Math.round(props.blend[key] * 100)} min={f[key].min} max={f[key].max} step={f[key].step} unit={f[key].unit}
+      onInput={(v) => set({ [key]: v / 100 })} onReset={() => set({ [key]: f[key].default / 100 })} />
+  );
+  return (
+    <figure class="min-w-0 rounded border border-(--color-border) bg-(--color-bg) p-1.5" classList={{ "w-full": props.wide, "min-w-56": !props.wide }} aria-label="Second oscillator">
+      <div class="mb-1 flex items-center justify-between">
+        <figcaption class="text-[10px] uppercase tracking-wider text-(--color-text-muted)">Second oscillator</figcaption>
+        <Show when={props.onChange}>
+          <button class="rounded px-1 text-[10px] text-(--color-text-dim) hover:bg-(--color-panel-hi)" aria-label="Remove the second oscillator" title="Remove the second oscillator, the sub and the noise" onClick={() => props.onChange?.(null)}>Remove</button>
+        </Show>
+      </div>
+      <svg width={props.wide ? undefined : W} height={props.wide ? undefined : H} viewBox={`0 0 ${W} ${H}`} class="block" classList={{ "w-full h-auto": props.wide }}
+        role="img" aria-label={`summed wave: ${props.first} and ${props.blend.wave} ${interval()}, mix ${Math.round(props.blend.mix * 100)}%, sub ${Math.round(props.blend.sub * 100)}%, noise ${Math.round(props.blend.noise * 100)}%`}>
+        <line x1="2" y1={H / 2} x2={W - 2} y2={H / 2} stroke="var(--color-border)" stroke-width="0.5" />
+        <line x1="2" y1="2" x2={W - 2} y2="2" stroke="var(--color-border)" stroke-width="0.5" stroke-dasharray="2 3" />
+        <line x1="2" y1={H - 2} x2={W - 2} y2={H - 2} stroke="var(--color-border)" stroke-width="0.5" stroke-dasharray="2 3" />
+        <path d={blendWavePath(props.first, props.blend, W, H, 2)} fill="none" stroke="var(--color-accent-bright)" stroke-width="1.25" />
+      </svg>
+      <Show when={props.onChange}>
+        <div class="mt-1.5 flex flex-col gap-1">
+          <div class="flex gap-0.5" role="group" aria-label="Second oscillator wave">
+            <For each={BASIC_WAVES}>
+              {(w) => (
+                <button class="toggle flex min-w-0 flex-1 flex-col items-center rounded-sm px-0.5 py-0.5" aria-pressed={props.blend.wave === w}
+                  aria-label={`Second oscillator: ${w}`} title={`${w} wave`} onClick={() => set({ wave: w })}>
+                  <svg width="16" height="10" viewBox="0 0 16 10" class="block"><path d={waveformPath(w, 16, 10, 1)} fill="none" stroke="currentColor" stroke-width="1" /></svg>
+                  <span class="text-[10px] capitalize">{w}</span>
+                </button>
+              )}
+            </For>
+          </div>
+          <div title="How far the second oscillator sits from the note, in semitones">
+            <ParameterControl label={f.semitones.name} value={props.blend.semitones} min={f.semitones.min} max={f.semitones.max} step={f.semitones.step} unit={f.semitones.unit}
+              onInput={(semitones) => set({ semitones })} onReset={() => set({ semitones: 0 })} />
+          </div>
+          <div title="A fine detune of the second oscillator, in cents (hundredths of a semitone)">
+            <ParameterControl label={f.cents.name} value={props.blend.cents} min={f.cents.min} max={f.cents.max} step={f.cents.step} unit={f.cents.unit}
+              onInput={(cents) => set({ cents })} onReset={() => set({ cents: 0 })} />
+          </div>
+          <div title="0% plays the first oscillator alone, 100% the second alone">{percent("mix")}</div>
+          <div title="A sine one octave below the note">{percent("sub")}</div>
+          <div title="White noise, for breath and grit">{percent("noise")}</div>
+        </div>
+      </Show>
+    </figure>
   );
 }

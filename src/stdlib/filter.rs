@@ -28,6 +28,12 @@ fn key_tracked_freq(base_freq: f64, note: f64, amount: f64, root_note: f64) -> f
     (base_freq * 2.0_f64.powf((note - root_note) * amount / 12.0)).clamp(20.0, 20000.0)
 }
 
+/// `freq` moved by `octaves`. A sound's LFO moves a cutoff this way. With no
+/// LFO, the cutoff stays exactly as it was.
+fn with_lfo(freq: f64, octaves: f64) -> f64 {
+    if octaves == 0.0 { freq } else { freq * octaves.exp2() }
+}
+
 /// Number of channels that get their own filter state. Channel 0 is left and
 /// channel 1 is right. Any further channel receives the mean of the two.
 const FILTER_CHANNELS: usize = 2;
@@ -107,6 +113,9 @@ pub enum FilterMode {
 /// When a modulation signal is connected, the cutoff frequency is:
 /// `base_freq + mod_signal * mod_depth`
 pub struct Lpf {
+    /// How many octaves a sound's LFO moves the cutoff, pushed by the synth
+    /// voice through `set_param("lfo_cutoff")`.
+    lfo_octaves: f64,
     freq: f64,
     resonance: f64,
     /// Modulation depth in Hz (how much the mod signal affects cutoff)
@@ -160,6 +169,7 @@ impl Lpf {
             freq,
             resonance: resonance.clamp(0.0, 1.0),
             mod_depth: 0.0,
+            lfo_octaves: 0.0,
             base_freq: freq,
             vel_depth: 0.0,
             env_depth: 0.0,
@@ -228,7 +238,7 @@ impl Lpf {
 
     fn recompute_freq(&mut self) {
         let base = self.base_freq + self.velocity * self.vel_depth + self.env_level * self.env_depth;
-        self.freq = key_tracked_freq(base, self.note, self.keytrack, self.root_note);
+        self.freq = with_lfo(key_tracked_freq(base, self.note, self.keytrack, self.root_note), self.lfo_octaves);
         self.needs_update = true;
     }
 
@@ -390,6 +400,10 @@ impl Processor for Lpf {
                     self.recompute_freq();
                 }
             }
+            "lfo_cutoff" => {
+                self.lfo_octaves = value as f64;
+                self.recompute_freq();
+            }
             "note" | "midi_note" => {
                 self.note = value as f64;
                 if self.keytrack != 0.0 {
@@ -433,6 +447,9 @@ impl Processor for Lpf {
 
 /// Highpass filter (2-pole).
 pub struct Hpf {
+    /// How many octaves a sound's LFO moves the cutoff, pushed by the synth
+    /// voice through `set_param("lfo_cutoff")`.
+    lfo_octaves: f64,
     freq: f64,
     base_freq: f64,
     keytrack: f64,
@@ -460,6 +477,7 @@ impl Hpf {
         Self {
             freq,
             base_freq: freq,
+            lfo_octaves: 0.0,
             keytrack: 0.0,
             root_note: 60.0,
             note: 60.0,
@@ -485,7 +503,7 @@ impl Hpf {
     }
 
     fn recompute_freq(&mut self) {
-        self.freq = key_tracked_freq(self.base_freq, self.note, self.keytrack, self.root_note);
+        self.freq = with_lfo(key_tracked_freq(self.base_freq, self.note, self.keytrack, self.root_note), self.lfo_octaves);
         self.needs_update = true;
     }
 
@@ -589,6 +607,10 @@ impl Processor for Hpf {
                 self.resonance = (value as f64).clamp(0.0, 1.0);
                 self.needs_update = true;
             }
+            "lfo_cutoff" => {
+                self.lfo_octaves = value as f64;
+                self.recompute_freq();
+            }
             "note" | "midi_note" => {
                 self.note = value as f64;
                 if self.keytrack != 0.0 { self.recompute_freq(); }
@@ -613,6 +635,9 @@ impl Processor for Hpf {
 
 /// Bandpass filter.
 pub struct Bpf {
+    /// How many octaves a sound's LFO moves the cutoff, pushed by the synth
+    /// voice through `set_param("lfo_cutoff")`.
+    lfo_octaves: f64,
     freq: f64,
     base_freq: f64,
     keytrack: f64,
@@ -636,6 +661,7 @@ impl Bpf {
         Self {
             freq,
             base_freq: freq,
+            lfo_octaves: 0.0,
             keytrack: 0.0,
             root_note: 60.0,
             note: 60.0,
@@ -659,7 +685,7 @@ impl Bpf {
     }
 
     fn recompute_freq(&mut self) {
-        self.freq = key_tracked_freq(self.base_freq, self.note, self.keytrack, self.root_note);
+        self.freq = with_lfo(key_tracked_freq(self.base_freq, self.note, self.keytrack, self.root_note), self.lfo_octaves);
         self.needs_update = true;
     }
 
@@ -724,6 +750,10 @@ impl Processor for Bpf {
             "q" => {
                 self.q = (value as f64).max(0.1);
                 self.needs_update = true;
+            }
+            "lfo_cutoff" => {
+                self.lfo_octaves = value as f64;
+                self.recompute_freq();
             }
             "note" | "midi_note" => {
                 self.note = value as f64;
@@ -1035,6 +1065,9 @@ impl Processor for Svf {
 ///
 /// Based on the Huovilainen improved model with tanh saturation for stability.
 pub struct LadderFilter {
+    /// How many octaves a sound's LFO moves the cutoff, pushed by the synth
+    /// voice through `set_param("lfo_cutoff")`.
+    lfo_octaves: f64,
     /// Cutoff frequency in Hz.
     freq: f64,
     base_freq: f64,
@@ -1073,6 +1106,7 @@ impl LadderFilter {
         let mut filter = Self {
             freq: freq.clamp(20.0, 20000.0),
             base_freq: freq.clamp(20.0, 20000.0),
+            lfo_octaves: 0.0,
             keytrack: 0.0,
             root_note: 60.0,
             note: 60.0,
@@ -1111,7 +1145,7 @@ impl LadderFilter {
     }
 
     fn recompute_freq(&mut self) {
-        self.freq = key_tracked_freq(self.base_freq, self.note, self.keytrack, self.root_note);
+        self.freq = with_lfo(key_tracked_freq(self.base_freq, self.note, self.keytrack, self.root_note), self.lfo_octaves);
         self.last_freq = 0.0;
     }
 
@@ -1256,6 +1290,10 @@ impl Processor for LadderFilter {
             }
             "mod_depth" | "depth" => {
                 self.mod_depth = value as f64;
+            }
+            "lfo_cutoff" => {
+                self.lfo_octaves = value as f64;
+                self.recompute_freq();
             }
             "note" | "midi_note" => {
                 self.note = value as f64;
@@ -1537,6 +1575,9 @@ const STEEP_SECTIONS: usize = 4;
 /// the section with the highest Q by the factor `lpf` and `hpf` use at
 /// 12 dB per octave, which adds a peak at the cutoff.
 pub struct SteepFilter {
+    /// How many octaves a sound's LFO moves the cutoff, pushed by the synth
+    /// voice through `set_param("lfo_cutoff")`.
+    lfo_octaves: f64,
     kind: SteepKind,
     /// 2 or 4.
     sections: usize,
@@ -1561,6 +1602,7 @@ impl SteepFilter {
             kind,
             sections: if slope >= 48 { 4 } else { 2 },
             base_freq: freq,
+            lfo_octaves: 0.0,
             freq,
             resonance: resonance.clamp(0.0, 1.0),
             keytrack: 0.0,
@@ -1595,7 +1637,7 @@ impl SteepFilter {
 
     fn recompute_freq(&mut self) {
         let base = self.base_freq + self.velocity * self.vel_depth;
-        self.freq = key_tracked_freq(base, self.note, self.keytrack, self.root_note);
+        self.freq = with_lfo(key_tracked_freq(base, self.note, self.keytrack, self.root_note), self.lfo_octaves);
         self.needs_update = true;
     }
 
@@ -1674,6 +1716,10 @@ impl Processor for SteepFilter {
                     self.velocity = (value as f64).clamp(0.0, 1.0);
                     self.recompute_freq();
                 }
+            }
+            "lfo_cutoff" => {
+                self.lfo_octaves = value as f64;
+                self.recompute_freq();
             }
             "note" | "midi_note" => {
                 self.note = value as f64;

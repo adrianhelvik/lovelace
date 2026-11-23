@@ -644,10 +644,13 @@ export function withDefaultEnvelope(expr: string): string {
   const { sourceExpression, effects } = readSoundExpressionEffects(expr);
   const calls = parseChain(sourceExpression);
   if (!calls.length || calls.some((call) => call.fn === "adsr" || call.fn === "ar")) return expr;
-  const filter = calls.find((call) => FILTER_KINDS.has(call.fn));
-  const preceding = locateCall(sourceExpression, filter?.fn ?? calls[0].fn);
-  if (!preceding) return expr;
-  const at = preceding.close + 1;
+  // The envelope ends the part every note plays, so it follows the source,
+  // the second oscillator, the first filter and the LFO.
+  const stages = sourceStages(sourceExpression);
+  const filterAt = stages.findIndex((st) => FILTER_KINDS.has(parseLeadingCall(st.text)?.call.fn ?? ""));
+  const perNote = stages.filter((st, i) => i === 0 || i === filterAt || /^(blend|modulate)\s*\(/.test(st.text));
+  const at = perNote[perNote.length - 1]?.end;
+  if (at == null) return expr;
   const source = `${sourceExpression.slice(0, at)} -> adsr(0.005, 0.1, 0.7, 0.2)${sourceExpression.slice(at)}`;
   return effects.length ? writeSoundExpressionEffects(source, effects) : source;
 }
@@ -726,6 +729,8 @@ export interface Filter {
 }
 
 const FILTER_KINDS: ReadonlySet<string> = new Set(["lpf", "hpf", "bpf", "ladder", "lpf_vel", "lpf_env"]);
+/** The depth (Hz) the engine uses when `lpf_vel` or `lpf_env` leaves it out. */
+const ENGINE_DEPTH_DEFAULT = { vel: 2000, env: 3000 } as const;
 /** Default modulation depth (Hz) when turning a plain lpf into lpf_vel/lpf_env. */
 export const DEFAULT_VEL_DEPTH = 4000;
 
@@ -760,7 +765,9 @@ export function extractFilter(expr: string): Filter | null {
     const res =
       arg(call, "res", resIndex) ?? arg(call, "q", resIndex) ?? arg(call, "resonance", resIndex);
     const q = res == null ? 0.707 : resonanceToQ(res);
-    const velDepth = hasDepth ? arg(call, "depth", 1) ?? undefined : undefined;
+    const velDepth = hasDepth
+      ? arg(call, ["depth", "env_depth", "vel_depth"].find((k) => call.args.some((a) => a.key === k)) ?? "depth", 1) ?? ENGINE_DEPTH_DEFAULT[mode]
+      : undefined;
     const keytrackIndex = hasDepth ? 3 : call.fn === "ladder" ? 4 : 2;
     const keyTracking =
       arg(call, "keytrack", keytrackIndex) ?? arg(call, "key_tracking", keytrackIndex) ?? 0;
@@ -788,9 +795,12 @@ export function withDefaultFilter(expr: string): string {
   const { sourceExpression, effects } = readSoundExpressionEffects(expr);
   const calls = parseChain(sourceExpression);
   if (!calls.length || calls.some((call) => FILTER_KINDS.has(call.fn))) return expr;
-  const oscillator = locateCall(sourceExpression, calls[0].fn);
-  if (!oscillator) return expr;
-  const source = `${sourceExpression.slice(0, oscillator.close + 1)} -> lpf(4000, 0.2)${sourceExpression.slice(oscillator.close + 1)}`;
+  // The filter follows the source and its second oscillator, so both pass
+  // through it.
+  const stages = sourceStages(sourceExpression);
+  const before = /^blend\s*\(/.test(stages[1]?.text ?? "") ? stages[1] : stages[0];
+  if (!before) return expr;
+  const source = `${sourceExpression.slice(0, before.end)} -> lpf(4000, 0.2)${sourceExpression.slice(before.end)}`;
   return effects.length ? writeSoundExpressionEffects(source, effects) : source;
 }
 
@@ -1024,6 +1034,9 @@ export function withChainArg(
   const positional = loc.spans.filter((s) => s.key == null);
   const target = byKey ?? positional[index];
   if (target) {
+    // A token that already holds the value stays as written, so `1.0` does
+    // not turn into `1` when another value of the call moves.
+    if (parseScalar(target.raw) === parseScalar(formatWithUnit(value, target.raw))) return expr;
     return expr.slice(0, target.valStart) + formatWithUnit(value, target.raw) + expr.slice(target.valEnd);
   }
   // Positional arg omitted (e.g. `lpf(800)` setting resonance) → append it.
@@ -1078,6 +1091,7 @@ export function withEnvelopeField(expr: string, env: Envelope, key: EnvelopeKey,
 export const FILTER_FIELDS = {
   cutoff: { name: "cutoff", unit: "Hz", min: 20, max: 20000, step: 1, scale: "log", default: 1000 },
   resonance: { name: "resonance", min: 0, max: 1, step: 0.01, scale: "linear", default: 0.3 },
+  depth: { name: "amount", unit: "Hz", min: -12000, max: 12000, step: 10, scale: "linear", default: 3000 },
 } as const satisfies Record<string, ShapeField>;
 
 /** `expr` with the filter's cutoff and resonance set. It writes the real
@@ -1086,6 +1100,55 @@ export function withFilterValues(expr: string, filter: Filter, cutoff: number, r
   const fn = filter.srcFn ?? filter.kind;
   const next = withChainArg(expr, fn, "freq", 0, Math.round(clamp(cutoff, FILTER_FIELDS.cutoff.min, FILTER_FIELDS.cutoff.max)));
   return withChainArg(next, fn, filter.resKey ?? "res", filter.resIndex ?? 1, round(clamp01(resonance)));
+}
+
+/** The field for how far the envelope (`lpf_env`) or the velocity
+ *  (`lpf_vel`) moves the cutoff, or null for a filter that does not move.
+ *  The amount is in Hz, the unit both functions take: the cutoff at the
+ *  envelope's peak, or at full velocity, is the cutoff plus the amount. A
+ *  negative amount closes the filter instead. */
+export function filterDepthField(filter: Filter): ShapeField | null {
+  if (filter.envTracking) return { ...FILTER_FIELDS.depth, name: "env amount" };
+  if (filter.velTracking) return { ...FILTER_FIELDS.depth, name: "vel amount" };
+  return null;
+}
+
+/** `expr` with the amount of its moving filter set to `hz`. The amount keeps
+ *  its unit and its name. A left-out amount is added after the cutoff, or by
+ *  name when the call already has named arguments. A fixed filter is left
+ *  alone. */
+export function withFilterDepth(expr: string, hz: number): string {
+  const filter = extractFilter(expr);
+  if (!filter?.srcFn || !filterDepthField(filter)) return expr;
+  const field = FILTER_FIELDS.depth;
+  const value = Math.round(clamp(hz, field.min, field.max) / field.step) * field.step;
+  const loc = locateCall(expr, filter.srcFn);
+  if (!loc) return expr;
+  const named = loc.spans.find((s) => s.key === "depth" || s.key === "env_depth" || s.key === "vel_depth");
+  const positional = loc.spans.filter((s) => s.key == null);
+  const target = named ?? positional[1];
+  if (target) return expr.slice(0, target.valStart) + formatWithUnit(value, target.raw) + expr.slice(target.valEnd);
+  const insert = positional.length === loc.spans.length && positional.length === 1 ? `, ${fmt(value)}` : `, depth: ${fmt(value)}`;
+  return expr.slice(0, loc.close) + insert + expr.slice(loc.close);
+}
+
+/** The cutoff at the envelope's peak (or at full velocity), kept between
+ *  20 Hz and 20 kHz as the engine keeps it. Null for a filter that does not
+ *  move. */
+export function filterPeakCutoff(filter: Filter): number | null {
+  if (!filterDepthField(filter) || filter.velDepth == null) return null;
+  return clamp(filter.cutoff + filter.velDepth, 20, 20000);
+}
+
+/** The outline of the range a moving filter sweeps: along the curve at rest,
+ *  then back along the curve at the envelope's peak. Null when the filter
+ *  does not move. */
+export function filterRangePath(filter: Filter, w: number, h: number): string | null {
+  const peak = filterPeakCutoff(filter);
+  if (peak == null || Math.abs(peak - filter.cutoff) < 1e-9) return null;
+  const rest = filterResponsePath(filter, w, h);
+  const top = filterResponsePath({ ...filter, cutoff: peak }, w, h).slice(2).split(" L ").reverse();
+  return `${rest} L ${top.join(" L ")} Z`;
 }
 
 /** A time as people read it: "10 ms", "1.20 s". */
@@ -1098,4 +1161,374 @@ export function envelopeHandleLabel(handle: "a" | "ds" | "r", env: Envelope): st
   if (handle === "a") return `Attack ${formatEnvelopeTime(env.attack)}`;
   if (handle === "r") return `Release ${formatEnvelopeTime(env.release)}`;
   return `Decay ${formatEnvelopeTime(env.decay)} · Sustain ${env.sustain.toFixed(2)}`;
+}
+
+// ── stages of the source chain ──────────────────────────────────────────────
+
+/** The text of each stage of `source`, split at its top-level arrows. Text
+ *  in strings and comments, and inside parentheses, stays whole. */
+function sourceStages(source: string): { text: string; start: number; end: number }[] {
+  const out: { text: string; start: number; end: number }[] = [];
+  let depth = 0;
+  let quote = "";
+  let start = 0;
+  const push = (end: number) => {
+    let s = start;
+    let e = end;
+    while (s < e && /\s/.test(source[s]!)) s++;
+    while (e > s && /\s/.test(source[e - 1]!)) e--;
+    if (e > s) out.push({ text: source.slice(s, e), start: s, end: e });
+  };
+  for (let i = 0; i < source.length; i++) {
+    const c = source[i]!;
+    if (quote) {
+      if (c === "\\") i++;
+      else if (c === quote) quote = "";
+      continue;
+    }
+    if (c === '"' || c === "'") quote = c;
+    else if (c === "(" || c === "[" || c === "{") depth++;
+    else if (c === ")" || c === "]" || c === "}") depth = Math.max(0, depth - 1);
+    else if (depth === 0 && c === "-" && source[i + 1] === ">") {
+      push(i);
+      start = i + 2;
+      i++;
+    }
+  }
+  push(source.length);
+  return out;
+}
+
+/** The stage of `expr`'s source chain that is a call to `fn`, when there is
+ *  one, with its place in `expr`. */
+function stageCall(expr: string, fn: string): { stage: { text: string; start: number; end: number }; call: Call } | null {
+  const source = readSoundExpressionEffects(expr).sourceExpression;
+  for (const stage of sourceStages(source)) {
+    const parsed = parseLeadingCall(stage.text);
+    if (parsed && parsed.call.fn === fn && parsed.end === stage.text.length - 1) return { stage, call: parsed.call };
+  }
+  return null;
+}
+
+/** `expr` with `text` as a new stage just before the first stage that ends
+ *  the part every note plays (`adsr`, `ar`, `reverb`, `delay`), or at the end
+ *  of the source chain. The managed effects after it stay as they are. */
+function withStageBeforeEnvelope(expr: string, text: string): string {
+  const { sourceExpression, effects } = readSoundExpressionEffects(expr);
+  const stages = sourceStages(sourceExpression);
+  const end = stages.find((s, i) => i > 0 && /^(adsr|ar|reverb|reverb_mod|delay|delay_mod)\s*\(/.test(s.text));
+  const source = end
+    ? `${sourceExpression.slice(0, end.start)}${text} -> ${sourceExpression.slice(end.start)}`
+    : `${sourceExpression.trimEnd()} -> ${text}`;
+  return effects.length ? writeSoundExpressionEffects(source, effects) : expr.replace(sourceExpression, source);
+}
+
+/** `expr` with the stage `stage` (found in the source chain) and one of the
+ *  arrows next to it taken out. */
+function withoutStage(expr: string, stage: { start: number; end: number }): string {
+  const { sourceExpression } = readSoundExpressionEffects(expr);
+  const before = sourceExpression.slice(0, stage.start);
+  const after = sourceExpression.slice(stage.end);
+  const arrowBefore = /\s*->\s*$/.exec(before);
+  const source = arrowBefore
+    ? before.slice(0, arrowBefore.index) + after
+    : before + after.replace(/^\s*->\s*/, "");
+  return expr.replace(sourceExpression, source);
+}
+
+// ── the LFO ─────────────────────────────────────────────────────────────────
+
+export type LfoShape = "sine" | "triangle" | "square" | "saw";
+export const LFO_SHAPES: readonly LfoShape[] = ["sine", "triangle", "square", "saw"];
+
+/** The note lengths an LFO can take for one cycle, longest first. */
+export const LFO_SYNC_LENGTHS = ["4/1", "2/1", "1/1", "1/2", "1/4", "1/8", "1/16", "1/32"] as const;
+
+/** A sound's LFO, as `modulate(rate, shape, pitch:, cutoff:, level:,
+ *  retrigger:)` writes it. The rate is in Hz, or a note length for one cycle
+ *  that follows the song's tempo. `pitch` is semitones each way, `cutoff`
+ *  octaves each way, `level` how deep the level dips (0..1). */
+export interface Lfo {
+  rate: { hz: number } | { note: string };
+  shape: LfoShape;
+  pitch: number;
+  cutoff: number;
+  level: number;
+  /** True when every note starts the LFO from the start of its cycle. */
+  retrigger: boolean;
+}
+
+export const LFO_FIELDS = {
+  rate: { name: "Rate", unit: "Hz", min: 0.05, max: 50, step: 0.01, scale: "log", default: 5 },
+  pitch: { name: "Vibrato", unit: "st", min: -24, max: 24, step: 0.01, scale: "linear", default: 0 },
+  cutoff: { name: "Wobble", unit: "oct", min: -8, max: 8, step: 0.01, scale: "linear", default: 0 },
+  level: { name: "Tremolo", unit: "%", min: 0, max: 100, step: 1, scale: "linear", default: 0 },
+} as const satisfies Record<string, ShapeField>;
+
+const TARGET_SLOTS = { pitch: 2, cutoff: 3, level: 4 } as const;
+
+/** The sound's LFO, or null when it has none the editor can show: a rate or
+ *  a depth that is not a plain number, a shape other than the four, or a
+ *  rate in bars or beats. */
+export function extractLfo(expr: string): Lfo | null {
+  const found = stageCall(expr, "modulate");
+  if (!found) return null;
+  const { call } = found;
+  const raw = (key: string, index: number) =>
+    call.args.find((a) => a.key === key)?.raw ?? call.args.filter((a) => a.key == null)[index]?.raw;
+  const rateRaw = raw("rate", 0);
+  let rate: Lfo["rate"];
+  if (rateRaw != null && (LFO_SYNC_LENGTHS as readonly string[]).includes(rateRaw.replace(/\s+/g, ""))) {
+    rate = { note: rateRaw.replace(/\s+/g, "") };
+  } else {
+    const hz = rateRaw == null ? null : rateRaw.trim().match(/^\d+(\.\d+)?(hz)?$/i) ? parseScalar(rateRaw) : null;
+    if (hz == null) return null;
+    rate = { hz };
+  }
+  const shapeRaw = raw("shape", 1);
+  const shape = shapeRaw == null ? "sine" : shapeRaw.match(/^"(sine|triangle|square|saw)"$/)?.[1];
+  if (!shape) return null;
+  const target = (key: keyof typeof TARGET_SLOTS) => {
+    const text = raw(key, TARGET_SLOTS[key]);
+    return text == null ? 0 : parseScalar(text);
+  };
+  const [pitch, cutoff, level] = [target("pitch"), target("cutoff"), target("level")];
+  if (pitch == null || cutoff == null || level == null) return null;
+  const retriggerRaw = raw("retrigger", 5);
+  if (retriggerRaw != null && retriggerRaw !== "true" && retriggerRaw !== "false") return null;
+  return { rate, shape: shape as LfoShape, pitch, cutoff, level, retrigger: retriggerRaw !== "false" };
+}
+
+/** The `modulate(...)` text of `lfo`. A target at zero is left out, and so
+ *  is `retrigger` when every note restarts the LFO. */
+function lfoText(lfo: Lfo): string {
+  const f = LFO_FIELDS;
+  const rate = "note" in lfo.rate
+    ? lfo.rate.note
+    : `${fmt(Math.round(clamp(lfo.rate.hz, f.rate.min, f.rate.max) * 100) / 100)}hz`;
+  const parts = [rate, `"${lfo.shape}"`];
+  const pitch = Math.round(clamp(lfo.pitch, f.pitch.min, f.pitch.max) * 100) / 100;
+  const cutoff = Math.round(clamp(lfo.cutoff, f.cutoff.min, f.cutoff.max) * 100) / 100;
+  const level = Math.round(clamp01(lfo.level) * 100) / 100;
+  if (pitch !== 0) parts.push(`pitch: ${fmt(pitch)}`);
+  if (cutoff !== 0) parts.push(`cutoff: ${fmt(cutoff)}`);
+  if (level !== 0) parts.push(`level: ${fmt(level)}`);
+  if (!lfo.retrigger) parts.push("retrigger: false");
+  return `modulate(${parts.join(", ")})`;
+}
+
+/** `expr` with its LFO set to `lfo`. Only the `modulate` stage changes. A
+ *  sound without one gets it before its envelope. */
+export function withLfo(expr: string, lfo: Lfo): string {
+  const found = stageCall(expr, "modulate");
+  if (!found) return withStageBeforeEnvelope(expr, lfoText(lfo));
+  // An LFO the editor cannot show is the code's to change.
+  const current = extractLfo(expr);
+  if (!current || JSON.stringify(current) === JSON.stringify(lfo)) return expr;
+  const { sourceExpression } = readSoundExpressionEffects(expr);
+  const source = sourceExpression.slice(0, found.stage.start) + lfoText(lfo) + sourceExpression.slice(found.stage.end);
+  return expr.replace(sourceExpression, source);
+}
+
+/** `expr` with a gentle vibrato, unless it already has an LFO. */
+export function withDefaultLfo(expr: string): string {
+  if (stageCall(expr, "modulate")) return expr;
+  return withLfo(expr, { rate: { hz: 5 }, shape: "sine", pitch: 0.2, cutoff: 0, level: 0, retrigger: true });
+}
+
+/** `expr` without its LFO. */
+export function withoutLfo(expr: string): string {
+  const found = stageCall(expr, "modulate");
+  return found && extractLfo(expr) ? withoutStage(expr, found.stage) : expr;
+}
+
+/** The LFO's value, from -1 to 1, `cycles` cycles after its start, as the
+ *  engine plays it (`src/audio/sound_lfo.rs`). */
+export function lfoValueAt(shape: LfoShape, cycles: number): number {
+  const p = ((cycles % 1) + 1) % 1;
+  switch (shape) {
+    case "sine": return Math.sin(p * 2 * Math.PI);
+    case "triangle": return p < 0.25 ? 4 * p : p < 0.75 ? 2 - 4 * p : 4 * p - 4;
+    case "saw": return 2 * ((p + 0.5) % 1) - 1;
+    case "square": return p < 0.5 ? 1 : -1;
+  }
+}
+
+/** `cycles` cycles of the LFO's wave as an SVG path in a `w`×`h` box. */
+export function lfoWavePath(shape: LfoShape, cycles: number, w: number, h: number, pad = 2): string {
+  const n = Math.min(2000, Math.max(64, Math.ceil(cycles * 48)));
+  const mid = h / 2;
+  const amp = h / 2 - pad;
+  const pts: string[] = [];
+  for (let i = 0; i <= n; i++) {
+    const t = i / n;
+    pts.push(`${round(pad + t * (w - 2 * pad))} ${round(mid - lfoValueAt(shape, t * cycles) * amp)}`);
+  }
+  return `M ${pts.join(" L ")}`;
+}
+
+// ── parts the editor cannot show ────────────────────────────────────────────
+
+/** The text of each stage of the sound's source chain that no section of the
+ *  editor shows. The editor shows them as they are, so nothing is lost. */
+export function customStages(expr: string): string[] {
+  const source = readSoundExpressionEffects(expr).sourceExpression;
+  const stages = sourceStages(source);
+  const shown = new Set<number>();
+  const firstWhere = (test: (fn: string) => boolean) =>
+    stages.findIndex((s) => { const p = parseLeadingCall(s.text); return !!p && p.end === s.text.length - 1 && test(p.call.fn); });
+  // The source: an oscillator the editor shows, or a drum.
+  if (stages.length && (oscillatorMode(expr) || extractMorph(expr) || drumVoice(expr))) {
+    const head = parseLeadingCall(stages[0]!.text);
+    if (head && head.end === stages[0]!.text.length - 1) shown.add(0);
+  }
+  const filterAt = firstWhere((fn) => FILTER_KINDS.has(fn));
+  if (filterAt >= 0 && extractFilter(expr)) shown.add(filterAt);
+  const envAt = firstWhere((fn) => fn === "adsr" || fn === "ar");
+  if (envAt >= 0 && extractEnvelope(expr)) shown.add(envAt);
+  const lfoAt = firstWhere((fn) => fn === "modulate");
+  if (lfoAt >= 0 && extractLfo(expr)) shown.add(lfoAt);
+  const blendAt = firstWhere((fn) => fn === "blend");
+  if (blendAt >= 0 && extractBlend(expr)) shown.add(blendAt);
+  return stages.filter((_, i) => !shown.has(i)).map((s) => s.text);
+}
+
+// ── the second oscillator ───────────────────────────────────────────────────
+
+/** A second oscillator, a sub and noise, as `blend(wave, semitones:, cents:,
+ *  mix:, sub:, noise:)` writes them right after the sound's oscillator.
+ *  `mix` runs from the first oscillator alone (0) to the second alone (1).
+ *  `sub` is a sine one octave below the note, `noise` white noise. The
+ *  engine divides the sum by `1 + sub + noise`. */
+export interface Blend {
+  wave: BasicWave;
+  semitones: number;
+  cents: number;
+  mix: number;
+  sub: number;
+  noise: number;
+}
+
+export const BLEND_FIELDS = {
+  semitones: { name: "Pitch", unit: "st", min: -48, max: 48, step: 1, scale: "linear", default: 0 },
+  cents: { name: "Fine", unit: "ct", min: -100, max: 100, step: 1, scale: "linear", default: 0 },
+  mix: { name: "Mix", unit: "%", min: 0, max: 100, step: 1, scale: "linear", default: 50 },
+  sub: { name: "Sub", unit: "%", min: 0, max: 100, step: 1, scale: "linear", default: 0 },
+  noise: { name: "Noise", unit: "%", min: 0, max: 100, step: 1, scale: "linear", default: 0 },
+} as const satisfies Record<string, ShapeField>;
+
+const BLEND_SLOTS = { semitones: 1, cents: 2, mix: 3, sub: 4, noise: 5 } as const;
+
+/** The sound's second oscillator, or null when it has none the editor can
+ *  show: a wave other than the four, or a value that is not a plain number. */
+export function extractBlend(expr: string): Blend | null {
+  const found = stageCall(expr, "blend");
+  if (!found) return null;
+  const { call } = found;
+  const raw = (key: string, index: number) =>
+    call.args.find((a) => a.key === key)?.raw ?? call.args.filter((a) => a.key == null)[index]?.raw;
+  const wave = raw("wave", 0)?.match(/^"(sine|triangle|saw|square)"$/)?.[1];
+  if (!wave) return null;
+  const value = (key: keyof typeof BLEND_SLOTS, fallback: number) => {
+    const text = raw(key, BLEND_SLOTS[key]);
+    return text == null ? fallback : parseScalar(text);
+  };
+  const blend = {
+    wave: wave as BasicWave,
+    semitones: value("semitones", 0),
+    cents: value("cents", 0),
+    mix: value("mix", 0.5),
+    sub: value("sub", 0),
+    noise: value("noise", 0),
+  };
+  return Object.values(blend).some((v) => v == null) ? null : (blend as Blend);
+}
+
+/** The `blend(...)` text of `blend`. A pitch, sub or noise at zero is left
+ *  out. The mix is always written. */
+function blendText(blend: Blend): string {
+  const f = BLEND_FIELDS;
+  const semitones = Math.round(clamp(blend.semitones, f.semitones.min, f.semitones.max));
+  const cents = Math.round(clamp(blend.cents, f.cents.min, f.cents.max));
+  const level = (v: number) => Math.round(clamp01(v) * 100) / 100;
+  const parts = [`"${blend.wave}"`];
+  if (semitones !== 0) parts.push(`semitones: ${semitones}`);
+  if (cents !== 0) parts.push(`cents: ${cents}`);
+  parts.push(`mix: ${fmt(level(blend.mix))}`);
+  if (level(blend.sub) !== 0) parts.push(`sub: ${fmt(level(blend.sub))}`);
+  if (level(blend.noise) !== 0) parts.push(`noise: ${fmt(level(blend.noise))}`);
+  return `blend(${parts.join(", ")})`;
+}
+
+/** `expr` with its second oscillator set to `blend`. Only the `blend` stage
+ *  changes. A sound without one gets it right after its oscillator. */
+export function withBlend(expr: string, blend: Blend): string {
+  const found = stageCall(expr, "blend");
+  const { sourceExpression } = readSoundExpressionEffects(expr);
+  if (!found) {
+    const head = sourceStages(sourceExpression)[0];
+    if (!head) return expr;
+    const source = `${sourceExpression.slice(0, head.end)} -> ${blendText(blend)}${sourceExpression.slice(head.end)}`;
+    return expr.replace(sourceExpression, source);
+  }
+  // A blend the editor cannot show is the code's to change.
+  const current = extractBlend(expr);
+  if (!current || JSON.stringify(current) === JSON.stringify(blend)) return expr;
+  const source = sourceExpression.slice(0, found.stage.start) + blendText(blend) + sourceExpression.slice(found.stage.end);
+  return expr.replace(sourceExpression, source);
+}
+
+/** `expr` with a second saw seven cents up, mixed half and half, unless it
+ *  already has a second oscillator. */
+export function withDefaultBlend(expr: string): string {
+  if (stageCall(expr, "blend")) return expr;
+  return withBlend(expr, { wave: "saw", semitones: 0, cents: 7, mix: 0.5, sub: 0, noise: 0 });
+}
+
+/** `expr` without its second oscillator. */
+export function withoutBlend(expr: string): string {
+  const found = stageCall(expr, "blend");
+  return found && extractBlend(expr) ? withoutStage(expr, found.stage) : expr;
+}
+
+/** One sample of a basic wave at `p` cycles, as the pictures draw it. */
+function basicWaveAt(wave: BasicWave, p: number): number {
+  const t = ((p % 1) + 1) % 1;
+  switch (wave) {
+    case "sine": return Math.sin(t * 2 * Math.PI);
+    case "triangle": return t < 0.25 ? 4 * t : t < 0.75 ? 2 - 4 * t : 4 * t - 4;
+    case "saw": return 2 * t - 1;
+    case "square": return t < 0.5 ? 1 : -1;
+  }
+}
+
+/** `n` samples of two cycles of the sound's summed wave: the first
+ *  oscillator's `first` wave, the second oscillator, the sub and the noise,
+ *  mixed as the engine mixes them. The noise is the same on every draw. */
+export function blendWaveSamples(first: BasicWave, blend: Blend, n: number): number[] {
+  const ratio = 2 ** ((blend.semitones + blend.cents / 100) / 12);
+  const scale = 1 / (1 + blend.sub + blend.noise);
+  let seed = 12345;
+  const noise = () => {
+    seed = (seed * 1103515245 + 12345) % 2147483648;
+    return (seed / 2147483648) * 2 - 1;
+  };
+  const out: number[] = [];
+  for (let i = 0; i < n; i++) {
+    const p = (2 * i) / n;
+    const v = (1 - blend.mix) * basicWaveAt(first, p) + blend.mix * basicWaveAt(blend.wave, p * ratio)
+      + blend.sub * Math.sin(Math.PI * p) + blend.noise * noise();
+    out.push(v * scale);
+  }
+  return out;
+}
+
+/** The summed wave of {@link blendWaveSamples} as an SVG path in a `w`×`h`
+ *  box, on the same scale as one oscillator at full level. */
+export function blendWavePath(first: BasicWave, blend: Blend, w: number, h: number, pad = 2): string {
+  const n = 192;
+  const samples = blendWaveSamples(first, blend, n);
+  const mid = h / 2;
+  const amp = h / 2 - pad;
+  return `M ${samples.map((v, i) => `${round(pad + (i / (n - 1)) * (w - 2 * pad))} ${round(mid - v * amp)}`).join(" L ")}`;
 }
