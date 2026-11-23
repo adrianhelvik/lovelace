@@ -148,7 +148,8 @@ import {
   setSampleFollow,
   type FollowEdit,
 } from "./warp";
-import { analyzeBeats, clipLengthBars, followForDrop, followLengthBeats, scaleFollowTempo } from "./clipTempo";
+import { analyzeBeats, clipLengthBars, followForDrop, followLengthBeats, scaleFollowTempo, type BeatAnalysis } from "./clipTempo";
+import { SLICE_SENSITIVITIES, clipAudioPlace, gridCuts, hitCuts, modeForHits, sliceAudioClip } from "./slicing";
 import { audioClipMaxBars, audioClipMinStartBars, trimAudioLeft, trimAudioRight } from "./audioTrim";
 import { clipLaneMoves, clipMoveCommits, clipMoveMagnets, laneAtY, nudgeLaneMoves, readLaneBoxes, resizeNoteClipsRight, type LaneMove } from "./clipDrag";
 import { cropClipNotesToSpan, fitClipLengthToNotes, trimClipLeadingSilence } from "./clipNoteEdits";
@@ -1434,6 +1435,9 @@ export default function App() {
   /** Source WAV duration (seconds) per audio-clip id, keyed by clip id. Fetched
    *  alongside the peaks; used to clamp edge-trim to the source bounds and to
    *  compute which sub-window of the waveform a trimmed clip displays. */
+  /** The hits and tempo of each audio clip's file, by path. Null while the
+   *  detector runs or when it cannot read the file. */
+  const [fileBeats, setFileBeats] = createSignal<Record<string, BeatAnalysis | null>>({});
   const [clipDurations, setClipDurations] = createSignal<Record<number, { path: string; secs: number }>>({});
   const clipDurationFor = (clipId: number): number | undefined => clipDurations()[clipId]?.secs;
   /** The fraction [start, end] of the source waveform a trimmed audio clip shows
@@ -1551,6 +1555,10 @@ export default function App() {
           setClipDurations((cur) => ({ ...cur, [clipId]: { path, secs } }));
         }
       });
+    }
+    if (!(path in fileBeats())) {
+      setFileBeats((cur) => ({ ...cur, [path]: null }));
+      void analyzeBeats(path).then((found) => setFileBeats((cur) => ({ ...cur, [path]: found })));
     }
     if (clipPeaks()[clipId]?.path === path) return;
     const peaks = await readAudioPeaks(path, SAMPLE_PEAKS_BUCKETS);
@@ -4520,6 +4528,27 @@ export default function App() {
   /** Right-click on a clip in the arrangement. Selects the clip first (unless
    *  it's already part of the selection — then the whole group is the target),
    *  then opens a context menu of clip operations. */
+  /** The rows of the clip menu that cut an audio clip. Each says how many
+   *  clips it gives before the cut. */
+  function audioSliceRows(clip: Clip) {
+    const place = audioPlaceOf(clip);
+    const path = clip.audio ? samplePath(clip.audio) : null;
+    const beats = path ? fileBeats()[path] : undefined;
+    if (!place) return [menuItem("Slice at hits", () => {}, { disabled: true, hint: "reading the file…" })];
+    const pieces = (cuts: number[]) => `${cuts.length + 1} clips`;
+    const grid = (label: string, step: number) => {
+      const cuts = gridCuts(place, step);
+      return menuItem(`Slice at ${label}`, () => handleSliceAudioClip(clip.id, cuts), { disabled: cuts.length === 0, hint: pieces(cuts) });
+    };
+    const hitRows = beats
+      ? [menuButtons("Slice at hits", SLICE_SENSITIVITIES.map(({ label, value }) => {
+          const cuts = hitCuts(beats.hits, value, place);
+          return { label: `${label} · ${cuts.length + 1}`, title: `${label} sensitivity: ${pieces(cuts)}`, onSelect: () => handleSliceAudioClip(clip.id, cuts) };
+        }), { hint: "sensitivity · clips" })]
+      : [menuItem("Slice at hits", () => {}, { disabled: true, hint: "finding hits…" })];
+    return [...hitRows, grid("bars", beatsPerBar()), grid("1/8", 0.5), grid("1/16", 0.25)];
+  }
+
   const formatClipTempo = (tempo: number) => String(Math.round(tempo * 100) / 100);
 
   function handleClipContextMenu(clipId: number, e: MouseEvent) {
@@ -4598,8 +4627,9 @@ export default function App() {
             ),
           ]
         : []),
-      !multi && clip.length_bars > 1.000001 &&
+      !multi && !clip.audio && clip.length_bars > 1.000001 &&
         menuItem(`Slice into ${Math.ceil(clip.length_bars - 1e-9)} bar clips`, () => handleSliceClipToBars(clipId)),
+      isAudioClip && menuSubmenu("Slice", audioSliceRows(clip)),
       multi &&
         menuItem(`Consolidate ${n} clips`, () => handleConsolidateSelectedClips(), { hint: "⌘J" }),
       menuSeparator,
@@ -7829,6 +7859,30 @@ export default function App() {
         : cur,
     );
     selectClips([right.id]);
+  }
+
+  /** Where the audio of an audio clip plays, once its file's length is known. */
+  function audioPlaceOf(clip: Clip) {
+    const take = clipDurationFor(clip.id);
+    return clip.audio && take ? clipAudioPlace(clip.audio, take, bpm()) : null;
+  }
+
+  /** Replace an audio clip with pieces cut at `cuts`, seconds of its file. */
+  function handleSliceAudioClip(clipId: number, cuts: number[]) {
+    const s = session();
+    const track = s?.tracks.find((t) => t.clips.some((c) => c.id === clipId));
+    const clip = track?.clips.find((c) => c.id === clipId);
+    const place = clip && audioPlaceOf(clip);
+    if (!s || !track || !clip || !place || cuts.length === 0) return;
+    let nextClipId = nextId(s.tracks.flatMap((t) => t.clips.map((c) => c.id)));
+    const path = samplePath(clip.audio!);
+    const hits = path ? fileBeats()[path]?.hits : undefined;
+    const pieces: Clip[] = sliceAudioClip(clip, cuts, place, s.time_signature[0], hits ? modeForHits(hits) : undefined).map((piece) => ({ ...piece, id: nextClipId++ }));
+    history.beginTransaction();
+    setSession((cur) =>
+      cur ? { ...cur, tracks: cur.tracks.map((t) => (t.id === track.id ? { ...t, clips: t.clips.flatMap((c) => (c.id === clipId ? pieces : [c])) } : t)) } : cur,
+    );
+    selectClips(pieces.map((c) => c.id));
   }
 
   /** Replace a clip with one clip per bar of its span — each holds the notes

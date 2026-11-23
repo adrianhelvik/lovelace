@@ -974,6 +974,103 @@ pub(crate) mod round_trip {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A song whose one track plays the audio clips `clips`, as (audio,
+    /// start in bars, length in bars).
+    fn audio_song(clips: &[(String, f64, f64)]) -> Session {
+        let mut song = crate::project::blank_session();
+        let mut track = base_track(1, "Break", "sine(440)");
+        track.clips = clips
+            .iter()
+            .enumerate()
+            .map(|(i, (audio, start, length))| {
+                let mut c = clip(10 + i as u32, *start, *length, false, vec![]);
+                c.audio = Some(audio.clone());
+                c
+            })
+            .collect();
+        song.tracks = vec![track];
+        song
+    }
+
+    /// The largest difference of two renders, and the largest at least 6 ms
+    /// away from every cut, relative to the loudest sample.
+    fn difference_away_from_cuts(a: &[f32], b: &[f32], cuts_seconds: &[f64]) -> (f32, f32) {
+        let rate = 8000.0;
+        let peak = a.iter().fold(0.0f32, |m, x| m.max(x.abs()));
+        let (mut worst, mut away) = (0.0f32, 0.0f32);
+        for (i, (x, y)) in a.iter().zip(b).enumerate() {
+            let t = (i / 2) as f64 / rate;
+            let d = (x - y).abs() / peak;
+            worst = worst.max(d);
+            if cuts_seconds.iter().all(|c| (t - c).abs() > 0.006) {
+                away = away.max(d);
+            }
+        }
+        (worst, away)
+    }
+
+    #[test]
+    fn pieces_cut_at_the_hits_play_like_the_clip() {
+        let (dir, file) = loop_file("slices");
+        let beat = 60.0 / 128.0;
+        // The kicks of the loop, as the cuts "Slice at hits" makes. At 120
+        // BPM in 4/4 a bar is 2 s, so a second of the file is half a bar.
+        let edges: Vec<f64> = (0..=8).map(|k| k as f64 * beat).collect();
+        let whole = audio_song(&[(file.clone(), 0.0, edges[8] / 2.0)]);
+        let pieces: Vec<(String, f64, f64)> = edges
+            .windows(2)
+            .map(|w| (format!("fade(trim({file}, {}, {}), 0.001, 0.004)", w[0], w[1]), w[0] / 2.0, (w[1] - w[0]) / 2.0))
+            .collect();
+        let sliced = audio_song(&pieces);
+        let (a, b) = (render(&whole.to_lace().unwrap(), 4.0), render(&sliced.to_lace().unwrap(), 4.0));
+        let (worst, away) = difference_away_from_cuts(&a, &b, &edges);
+        eprintln!("plain: worst {:.1} dB, away from the cuts {:.1} dB", 20.0 * worst.log10(), 20.0 * away.max(1e-12).log10());
+        assert!(away < 1e-5, "the pieces differ from the clip away from the cuts by {away}");
+        // The fade of 1 ms at each cut takes the first millisecond of a kick
+        // down a little.
+        assert!(worst < 0.1, "a cut changes the sound by {worst} of the peak");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pieces_of_a_clip_that_follows_the_tempo_play_like_the_clip() {
+        let (dir, file) = loop_file("follow_slices");
+        let beat = 60.0 / 128.0;
+        let edges: Vec<f64> = (0..=8).map(|k| k as f64 * beat).collect();
+        let whole = audio_song(&[(format!("follow({file}, tempo: 128, mode: \"hits\")"), 0.0, 2.0)]);
+        let pieces: Vec<(String, f64, f64)> = edges
+            .windows(2)
+            .enumerate()
+            .map(|(k, w)| (format!("fade(follow(trim({file}, {}, {}), tempo: 128, mode: \"hits\"), 0.001, 0.004)", w[0], w[1]), k as f64 / 4.0, 0.25))
+            .collect();
+        let sliced = audio_song(&pieces);
+        let (a, b) = (render(&whole.to_lace().unwrap(), 4.5), render(&sliced.to_lace().unwrap(), 4.5));
+        // A stretched tail is never the same sample for sample, so this
+        // compares what a listener hears: where the hits are, and the level
+        // over time.
+        let mono = |x: &[f32]| x.chunks(2).map(|f| f[0]).collect::<Vec<f32>>();
+        // The time of the loudest sample of each beat, 0.5 s apart.
+        let hits = |x: &[f32]| {
+            mono(x)
+                .chunks(4000)
+                .enumerate()
+                .filter(|(_, c)| c.iter().any(|v| v.abs() > 0.1))
+                .map(|(k, c)| (k * 4000 + c.iter().enumerate().fold((0, 0.0f32), |m, (i, v)| if v.abs() > m.1 { (i, v.abs()) } else { m }).0) as f64 / 8000.0)
+                .collect::<Vec<f64>>()
+        };
+        let (ha, hb) = (hits(&a), hits(&b));
+        assert_eq!((ha.len(), hb.len()), (8, 8), "hits {ha:?} and {hb:?}");
+        let worst_hit = ha.iter().zip(&hb).map(|(x, y)| (x - y).abs()).fold(0.0, f64::max);
+        let level = |x: &[f32]| mono(x).chunks(400).map(|c| (c.iter().map(|v| v * v).sum::<f32>() / c.len() as f32).sqrt()).collect::<Vec<f32>>();
+        let (la, lb) = (level(&a), level(&b));
+        let loud = la.iter().fold(0.0f32, |m, v| m.max(*v));
+        let worst_level = la.iter().zip(&lb).filter(|(x, _)| **x > 0.1 * loud).map(|(x, y)| (20.0 * (y / x).log10()).abs()).fold(0.0f32, f32::max);
+        eprintln!("follow: hits {:.2} ms apart at most, level within {worst_level:.2} dB", worst_hit * 1000.0);
+        assert!(worst_hit <= 0.001, "a hit moved by {:.2} ms", worst_hit * 1000.0);
+        assert!(worst_level <= 1.0, "the level differs by {worst_level:.2} dB");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_soloed_song_keeps_every_track() {
         let mut song = default_session();

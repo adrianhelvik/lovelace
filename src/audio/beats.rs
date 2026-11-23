@@ -145,7 +145,7 @@ pub fn detect_hits(x: &[f32], rate: f64) -> Vec<Hit> {
     let mut hits: Vec<Hit> = Vec::new();
     for (index, value) in peaks {
         let rough = index as f64 * hop_seconds + frame_seconds;
-        let Some((seconds, rise_seconds)) = envelope.place(rough) else { continue };
+        let Some((seconds, rise_seconds)) = envelope.place(rough, frame_seconds) else { continue };
         let strength = value / max;
         // The bass of a kick keeps rising for a frame or two after the
         // broadband click.
@@ -275,11 +275,15 @@ impl TrailingMax {
         Self { bins, bin_seconds: bin as f64 / rate }
     }
 
-    /// The start and the rise time of the hit that the flux found near
-    /// `rough` seconds. `None` when the level does not rise there.
-    fn place(&self, rough: f64) -> Option<(f64, f64)> {
+    /// The start and the rise time of the hit that the flux found in the
+    /// frame of `frame` seconds that ends at `rough` seconds. `None` when the
+    /// level does not rise there.
+    fn place(&self, rough: f64, frame: f64) -> Option<(f64, f64)> {
         let index = |s: f64| ((s / self.bin_seconds).round().max(0.0) as usize).min(self.bins.len());
-        let lo = index(rough - 0.03);
+        // The hit started somewhere in the frame. Look back over the whole
+        // frame and a little more, for the level before it.
+        let back = frame + 0.008;
+        let lo = index(rough - back);
         let hi = index(rough + 0.012);
         if hi <= lo + 1 {
             return None;
@@ -291,7 +295,7 @@ impl TrailingMax {
         // The level before the rise: the quietest point between the start
         // of the window and the peak.
         // Before the start of the recording there is silence.
-        let floor = if rough - 0.03 < 0.0 { 0.0 } else { self.bins[lo..=peak_at].iter().copied().fold(f32::INFINITY, f32::min) };
+        let floor = if rough - back < 0.0 { 0.0 } else { self.bins[lo..=peak_at].iter().copied().fold(f32::INFINITY, f32::min) };
         if peak < floor * 1.25 + 1e-4 {
             return None;
         }
@@ -656,6 +660,24 @@ mod tests {
         let (found, _) = check(128.0, &four_on_the_floor(2), 8.0, 0.08);
         let downbeat = found.tempo.unwrap().first_downbeat_seconds;
         assert!((downbeat - 0.08).abs() <= 0.005, "first downbeat at {downbeat}");
+    }
+
+    #[test]
+    fn every_kick_is_found_at_8_khz() {
+        let rate = 8000.0;
+        let beat = 60.0 / 128.0;
+        let x: Vec<f32> = (0..(8.0 * beat * rate) as usize)
+            .map(|i| {
+                let t = i as f64 / rate;
+                let since = t - (t / beat).floor() * beat;
+                (0.8 * (std::f64::consts::TAU * 60.0 * since).sin() * (-since / 0.08).exp()) as f32
+            })
+            .collect();
+        let found: Vec<f64> = detect_hits(&x, rate).iter().map(|h| h.seconds).collect();
+        assert_eq!(found.len(), 8, "{found:?}");
+        for (k, s) in found.iter().enumerate() {
+            assert!((s - k as f64 * beat).abs() <= 0.003, "kick {k} at {s}");
+        }
     }
 
     #[test]
