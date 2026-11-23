@@ -90,6 +90,9 @@ const SYNTHESIS_TYPES: Record<SynthesisType["id"], SynthesisType> = {
 export function synthesisType(expression: string): SynthesisType {
   if (/^\s*kit\s*\{/.test(expression)) return SYNTHESIS_TYPES.kit;
   const m = /^\s*([a-z_][a-z0-9_]*)\s*\(/.exec(expression.trim());
+  // A layered sound, such as `mix(sine(@pitch), saw(@pitch) -> …)`, is the
+  // kind its first layer is.
+  if (m?.[1] === "mix") return synthesisType(expression.trim().slice(m[0].length));
   switch (m?.[1]) {
     case "drum_kit":
       return SYNTHESIS_TYPES.kit;
@@ -97,6 +100,9 @@ export function synthesisType(expression: string): SynthesisType {
     case "snare":
     case "clap":
     case "hat":
+    case "tom":
+    case "crash":
+    case "ride":
       return SYNTHESIS_TYPES.drum;
     case "fm":
       return SYNTHESIS_TYPES.fm;
@@ -137,25 +143,42 @@ export function synthesisType(expression: string): SynthesisType {
 // each preset to about the same loudness.
 const LIBRARY_PRESETS: InstrumentPreset[] = presetLibrary.instruments;
 
-/** The kit the "Drum kit" entry makes: the library's own kick, snare, clap
- *  and hats, each on its General MIDI row. The pads play louder than the
- *  library's drums alone, so that a first beat sits at the level of a first
- *  bassline. A test in daw/src-tauri/src/presets.rs measures both. */
-export const STARTER_KIT: Kit = {
-  pads: presetLibrary.starterKit.map(({ pitch, name, preset, levelDb }: { pitch: number; name: string; preset: string; levelDb?: number }) => {
-    const sound = LIBRARY_PRESETS.find((p) => p.name === preset);
-    if (!sound) throw new Error(`The starter kit uses "${preset}", which the sound library does not have.`);
-    return { pitch, name, sound: sound.expression, levelDb: levelDb ?? 0, pan: 0 };
-  }),
-};
+type LibraryPad = { pitch: number; name: string; preset: string; levelDb?: number };
 
-/** The two kits the sound picker offers at the top of the drums. */
+/** A kit whose pads play sounds of the library, each on its General MIDI
+ *  row. */
+function kitFromLibrary(kitName: string, pads: readonly LibraryPad[]): Kit {
+  return {
+    pads: pads.map(({ pitch, name, preset, levelDb }) => {
+      const sound = LIBRARY_PRESETS.find((p) => p.name === preset);
+      if (!sound) throw new Error(`The ${kitName} uses "${preset}", which the sound library does not have.`);
+      return { pitch, name, sound: sound.expression, levelDb: levelDb ?? 0, pan: 0 };
+    }),
+  };
+}
+
+/** The kit the "Drum kit" entry makes: the library's own kick, snare, clap
+ *  and hats. The pads play louder than the library's drums alone, so that a
+ *  first beat sits at the level of a first bassline. A test in
+ *  daw/src-tauri/src/presets.rs measures both. */
+export const STARTER_KIT: Kit = kitFromLibrary("starter kit", presetLibrary.starterKit);
+
+/** A harder kit for club and hip hop beats, at the starter kit's level. */
+export const PUNCH_KIT: Kit = kitFromLibrary("punch kit", presetLibrary.punchKit);
+
+/** The kits the sound picker offers at the top of the drums. */
 export const KIT_PRESETS: InstrumentPreset[] = [
   {
     category: "Synth Drums",
     name: "Drum kit",
     description: "Kick, snare, clap and two hats in one sound. Click a beat into its rows.",
     expression: printKit(STARTER_KIT),
+  },
+  {
+    category: "Synth Drums",
+    name: "Punch kit",
+    description: "A hard kick, a fat snare, snaps, trap hats, rim, cowbell and shaker.",
+    expression: printKit(PUNCH_KIT),
   },
   {
     category: "Synth Drums",

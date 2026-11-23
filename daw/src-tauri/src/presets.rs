@@ -198,7 +198,11 @@ fn every_preset_builds_and_plays_one_note_at_the_shared_level() {
 
 /// Whether a sound is one of the language's drum voices, like `kick(0.72)`.
 fn is_drum_voice(expression: &str) -> bool {
-    ["kick(", "snare(", "clap(", "hat("].iter().any(|voice| expression.trim_start().starts_with(voice))
+    // A layered drum, such as `mix(kick(0.9), noise() -> …)`, counts by its
+    // first layer.
+    let expression = expression.trim_start();
+    let expression = expression.strip_prefix("mix(").unwrap_or(expression).trim_start();
+    ["kick(", "snare(", "clap(", "hat(", "tom(", "crash(", "ride("].iter().any(|voice| expression.starts_with(voice))
 }
 
 #[test]

@@ -28,7 +28,11 @@ const lanePitch = (name: string) => drumLanes.find((lane) => lane.name === name)
 const DRUM_WORDS: Array<[RegExp, number]> = [
   [/\bkick|\bbass ?drum/i, lanePitch("Kick")],
   [/\bsnare/i, lanePitch("Snare")],
-  [/\bclap/i, lanePitch("Clap")],
+  [/\bclap|\bsnap/i, lanePitch("Clap")],
+  // The drum view has no lane for these. They go on their General MIDI rows.
+  [/\brim/i, 37],
+  [/\bcowbell/i, 56],
+  [/\bshaker|\bmaracas/i, 70],
   [/\bopen ?hat|\bhat ?open/i, lanePitch("OpHat")],
   [/\b(hi-?)?hat|\bhh\b/i, lanePitch("ClHat")],
   [/\btom\b/i, lanePitch("LoTom")],

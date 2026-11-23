@@ -83,6 +83,36 @@
       "expression": "fm(saw(@pitch), sine(@pitch * 0.5), 800) -> lpf(1800, 0.5) -> amp(0.56) -> adsr(0.01, 0.2, 0.75, 0.2)"
     },
     {
+      "category": "Bass",
+      "name": "808 Bass",
+      "description": "A driven sine that booms and slides. Trap and hip hop.",
+      "tags": [
+        "boomy",
+        "gliding"
+      ],
+      "expression": "sine(@pitch) -> drive(0.35) -> voices(\"mono\", glide: 60ms) -> amp(1.0) -> adsr(0.002, 1.6, 0.0, 0.3)"
+    },
+    {
+      "category": "Bass",
+      "name": "Layered Bass",
+      "description": "A sine for weight under a filtered saw for bite.",
+      "tags": [
+        "full",
+        "solid"
+      ],
+      "expression": "mix(sine(@pitch), saw(@pitch) -> lpf(900, 0.3) -> amp(0.5)) -> voices(\"legato\", glide: 40ms, legato_glide: true) -> amp(1.0) -> adsr(0.003, 0.2, 0.8, 0.12)"
+    },
+    {
+      "category": "Bass",
+      "name": "Ladder Bass",
+      "description": "A saw through a ladder filter. Fat and vintage.",
+      "tags": [
+        "fat",
+        "vintage"
+      ],
+      "expression": "saw(@pitch) -> ladder(500, 0.6) -> drive(0.3) -> voices(\"mono\", glide: 30ms, legato_glide: true) -> amp(3.2) -> adsr(0.002, 0.3, 0.5, 0.1)"
+    },
+    {
       "category": "Lead",
       "name": "Bright Saw",
       "description": "Open filter, sustained — modern lead",
@@ -174,6 +204,26 @@
       "expression": "morph_env(@pitch, 0.9, 0.0) -> lpf(3000, 0.35) -> amp(0.87) -> adsr(0.01, 0.25, 0.7, 0.3)"
     },
     {
+      "category": "Lead",
+      "name": "Hoover",
+      "description": "A huge detuned saw that swoops between notes. 90s rave.",
+      "tags": [
+        "rave",
+        "huge"
+      ],
+      "expression": "supersaw(@pitch, 7, 45, 0.9) -> lpf(2200, 0.3) -> voices(\"mono\", glide: 180ms) -> amp(1.0) -> adsr(0.01, 0.4, 0.8, 0.3) -> chorus(0.6, 6, 0.4)"
+    },
+    {
+      "category": "Lead",
+      "name": "Talkbox Lead",
+      "description": "A saw whose vowel opens and closes as it holds.",
+      "tags": [
+        "talking",
+        "funky"
+      ],
+      "expression": "saw(@pitch) -> formant_mod(lfo(1.2hz), 0.3, 0.7) -> voices(\"mono\", glide: 50ms, legato_glide: true) -> amp(2.04) -> adsr(0.01, 0.2, 0.8, 0.2)"
+    },
+    {
       "category": "Pad",
       "name": "Soft Pad",
       "description": "Slow attack sine with reverb",
@@ -232,6 +282,36 @@
         "moving"
       ],
       "expression": "wavetable_mod(@pitch, lfo(0.2hz), 0.5) -> lpf(2400, 0.3) -> amp(0.51) -> adsr(0.6, 0.4, 0.8, 1.4) -> reverb(0.65, 0.5, 0.35)"
+    },
+    {
+      "category": "Pad",
+      "name": "Unison Pad",
+      "description": "Five detuned saws spread wide, in a big room.",
+      "tags": [
+        "lush",
+        "wide"
+      ],
+      "expression": "saw(@pitch) -> voices(unison: 5, detune: 15, spread: 0.8) -> lpf(2200, 0.2) -> amp(0.479) -> adsr(0.5, 0.6, 0.8, 1.4) -> reverb(0.7, 0.5, 0.35)"
+    },
+    {
+      "category": "Pad",
+      "name": "Shimmer Pad",
+      "description": "A soft pad with an octave above it, chorused in a large hall.",
+      "tags": [
+        "airy",
+        "shimmering"
+      ],
+      "expression": "mix(triangle(@pitch), sine(@pitch * 2) -> amp(0.35)) -> voices(unison: 3, detune: 8, spread: 1) -> amp(0.759) -> adsr(0.8, 0.5, 0.8, 2.0) -> chorus(0.4, 6, 0.4) -> reverb(0.85, 0.4, 0.45)"
+    },
+    {
+      "category": "Pad",
+      "name": "Dark Drone",
+      "description": "Detuned saws under a closed ladder filter. Cinematic.",
+      "tags": [
+        "dark",
+        "cinematic"
+      ],
+      "expression": "supersaw(@pitch, 5, 12, 0.6) -> ladder(380, 0.65) -> amp(2.19) -> adsr(1.2, 0.5, 0.9, 2.5) -> reverb(0.8, 0.6, 0.4)"
     },
     {
       "category": "Keys",
@@ -294,6 +374,26 @@
       "expression": "morph_vel(@pitch, 0.8, 0.1) -> lpf(2600, 0.35) -> amp(0.76) -> adsr(0.005, 0.2, 0.75, 0.25)"
     },
     {
+      "category": "Keys",
+      "name": "Tape Piano",
+      "description": "A warm electric piano on a worn tape that wobbles.",
+      "tags": [
+        "lo-fi",
+        "warbly"
+      ],
+      "expression": "triangle(@pitch) -> lpf(2200, 0.3) -> saturate(0.4) -> vibrato(0.6, 0.0015, 1) -> amp(1.3) -> adsr(0.003, 1.4, 0.1, 0.5) -> chorus(0.3, 4, 0.3)"
+    },
+    {
+      "category": "Keys",
+      "name": "Clav",
+      "description": "A bright, plucky keyboard for funk.",
+      "tags": [
+        "funky",
+        "percussive"
+      ],
+      "expression": "square(@pitch) -> bpf(1400, 1.5) -> drive(0.3) -> amp(3.13) -> adsr(0.001, 0.35, 0.1, 0.08)"
+    },
+    {
       "category": "Bells",
       "name": "FM Bell",
       "description": "3.5:1 inharmonic ratio — clangorous, churchy bell",
@@ -332,6 +432,46 @@
         "soft"
       ],
       "expression": "sine(@pitch) -> amp(1.2) -> adsr(0.05, 0.8, 0.6, 1.0) -> chorus(1.2, 6, 0.4)"
+    },
+    {
+      "category": "Bells",
+      "name": "Kalimba",
+      "description": "A thumb piano: a soft tine with a woody knock.",
+      "tags": [
+        "woody",
+        "gentle"
+      ],
+      "expression": "fm(sine(@pitch), sine(@pitch * 5.4), 300) -> amp(2.04) -> adsr(0.001, 0.6, 0.0, 0.3) -> reverb(0.4, 0.5, 0.2)"
+    },
+    {
+      "category": "Bells",
+      "name": "Marimba",
+      "description": "Wooden bars over resonators.",
+      "tags": [
+        "woody",
+        "round"
+      ],
+      "expression": "fm(sine(@pitch), sine(@pitch * 4), 500) -> lpf(3000, 0.2) -> amp(1.66) -> adsr(0.001, 0.5, 0.0, 0.25)"
+    },
+    {
+      "category": "Bells",
+      "name": "Steel Drum",
+      "description": "A bright, ringing steel pan.",
+      "tags": [
+        "tropical",
+        "bright"
+      ],
+      "expression": "fm(sine(@pitch), sine(@pitch * 1.5), 350) -> amp(1.55) -> adsr(0.002, 0.8, 0.0, 0.4) -> reverb(0.35, 0.4, 0.15)"
+    },
+    {
+      "category": "Bells",
+      "name": "Music Box",
+      "description": "A tiny, high comb plucked in a room.",
+      "tags": [
+        "tiny",
+        "sweet"
+      ],
+      "expression": "fm(sine(@pitch * 2), sine(@pitch * 8), 600) -> amp(1.62) -> adsr(0.001, 1.2, 0.0, 0.8) -> reverb(0.5, 0.4, 0.3)"
     },
     {
       "category": "Brass",
@@ -404,6 +544,16 @@
       "expression": "wavetable_mod(@pitch, ramp(1, 0, 0.4s), 0.6, 0.2) -> lpf(3000, 0.4) -> amp(1.7) -> adsr(0.001, 0.6, 0.0, 0.3)"
     },
     {
+      "category": "Pluck",
+      "name": "Dub Chord",
+      "description": "A short filtered stab echoing into the distance. Dub techno.",
+      "tags": [
+        "dub",
+        "echoing"
+      ],
+      "expression": "saw(@pitch) -> lpf(1100, 0.3) -> amp(5.96) -> adsr(0.002, 0.2, 0.0, 0.1) -> delay(0.375, 0.5, 0.45) -> reverb(0.6, 0.5, 0.3)"
+    },
+    {
       "category": "Vocal",
       "name": "Choir Ahh",
       "description": "Breathy glottal pulse shaped into an open vowel",
@@ -422,6 +572,16 @@
         "moving"
       ],
       "expression": "glottal(@pitch, 0.15, 0.7) -> formant_mod(lfo(0.25hz), 0.35, 0.5) -> amp(9.8) -> adsr(0.2, 0.3, 0.8, 0.5) -> reverb(0.5, 0.4, 0.25)"
+    },
+    {
+      "category": "Vocal",
+      "name": "Wide Choir",
+      "description": "Three breathy voices spread wide.",
+      "tags": [
+        "breathy",
+        "wide"
+      ],
+      "expression": "glottal(@pitch, 0.2, 0.6) -> formant(0.3, 0.0) -> voices(unison: 3, detune: 10, spread: 0.9) -> amp(6.59) -> adsr(0.4, 0.3, 0.8, 0.8) -> reverb(0.65, 0.4, 0.3)"
     },
     {
       "category": "Organ",
@@ -548,6 +708,116 @@
       "expression": "sine(@pitch) -> wavefold(2.5) -> amp(2.2) -> adsr(0.001, 0.35, 0.0, 0.08)"
     },
     {
+      "category": "Synth Drums",
+      "name": "Punch Kick",
+      "description": "A hard, clicky kick that cuts through a busy mix.",
+      "tags": [
+        "punchy",
+        "tight"
+      ],
+      "expression": "kick(0.9) -> transient(1.2, -0.3, 1) -> saturate(0.3) -> amp(0.32)"
+    },
+    {
+      "category": "Synth Drums",
+      "name": "Boom Kick",
+      "description": "A low kick with a long, round tail. The 808 sound.",
+      "tags": [
+        "boomy",
+        "deep"
+      ],
+      "expression": "kick(0.05) -> amp(1.2)"
+    },
+    {
+      "category": "Synth Drums",
+      "name": "Fat Snare",
+      "description": "A low, saturated snare in a short room.",
+      "tags": [
+        "fat",
+        "roomy"
+      ],
+      "expression": "snare(0.35) -> saturate(0.45) -> amp(0.5) -> reverb(0.25, 0.5, 0.15)"
+    },
+    {
+      "category": "Synth Drums",
+      "name": "Rimshot",
+      "description": "A short, woody click on the rim.",
+      "tags": [
+        "woody",
+        "short"
+      ],
+      "expression": "mix(square(480hz), sine(1700hz)) -> bpf(1700, 3) -> amp(19) -> adsr(0.0005, 0.04, 0.0, 0.02) -> clip(-5, 0.5)"
+    },
+    {
+      "category": "Synth Drums",
+      "name": "Cowbell",
+      "description": "Two squares through a band-pass. The 808 cowbell.",
+      "tags": [
+        "metallic",
+        "classic"
+      ],
+      "expression": "mix(square(540hz), square(800hz)) -> bpf(800, 1.2) -> amp(1.78) -> adsr(0.0005, 0.35, 0.0, 0.05)"
+    },
+    {
+      "category": "Synth Drums",
+      "name": "Shaker",
+      "description": "A quick shake of high noise.",
+      "tags": [
+        "light",
+        "airy"
+      ],
+      "expression": "noise() -> bpf(7000, 1.5) -> amp(5.69) -> adsr(0.012, 0.07, 0.0, 0.03)"
+    },
+    {
+      "category": "Synth Drums",
+      "name": "Snap",
+      "description": "A finger snap in a small room.",
+      "tags": [
+        "crisp",
+        "dry"
+      ],
+      "expression": "noise() -> bpf(2200, 2) -> amp(18.2) -> adsr(0.0005, 0.06, 0.0, 0.03) -> reverb(0.2, 0.5, 0.2) -> clip(-5, 0.5)"
+    },
+    {
+      "category": "Synth Drums",
+      "name": "Trap Hat",
+      "description": "A very short, bright hat for fast rolls.",
+      "tags": [
+        "tight",
+        "bright"
+      ],
+      "expression": "hat(0.02) -> hpf(9000, 0.3)"
+    },
+    {
+      "category": "Synth Drums",
+      "name": "Low Tom",
+      "description": "A tom that drops in pitch.",
+      "tags": [
+        "round",
+        "deep"
+      ],
+      "expression": "tom(170hz, 80hz)"
+    },
+    {
+      "category": "Synth Drums",
+      "name": "Crash",
+      "description": "A crash cymbal with a long wash.",
+      "tags": [
+        "washy",
+        "long"
+      ],
+      "expression": "crash()"
+    },
+    {
+      "category": "Synth Drums",
+      "name": "Ride",
+      "description": "A ride cymbal for steady patterns.",
+      "tags": [
+        "metallic",
+        "steady"
+      ],
+      "expression": "ride()"
+    },
+    {
       "category": "FX",
       "name": "Saw Stab",
       "description": "Sharp filtered saw with quick decay",
@@ -644,6 +914,56 @@
       "pitch": 46,
       "name": "Open hat",
       "preset": "Open Hat",
+      "levelDb": 4.5
+    }
+  ],
+  "punchKit": [
+    {
+      "pitch": 36,
+      "name": "Kick",
+      "preset": "Punch Kick",
+      "levelDb": 4.5
+    },
+    {
+      "pitch": 37,
+      "name": "Rim",
+      "preset": "Rimshot",
+      "levelDb": 4.5
+    },
+    {
+      "pitch": 38,
+      "name": "Snare",
+      "preset": "Fat Snare",
+      "levelDb": 4.5
+    },
+    {
+      "pitch": 39,
+      "name": "Snap",
+      "preset": "Snap",
+      "levelDb": 4.5
+    },
+    {
+      "pitch": 42,
+      "name": "Closed hat",
+      "preset": "Trap Hat",
+      "levelDb": 4.5
+    },
+    {
+      "pitch": 46,
+      "name": "Open hat",
+      "preset": "Open Hat",
+      "levelDb": 4.5
+    },
+    {
+      "pitch": 56,
+      "name": "Cowbell",
+      "preset": "Cowbell",
+      "levelDb": 4.5
+    },
+    {
+      "pitch": 70,
+      "name": "Shaker",
+      "preset": "Shaker",
       "levelDb": 4.5
     }
   ],

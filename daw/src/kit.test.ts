@@ -84,7 +84,7 @@ describe("the kits of the sound picker", () => {
 
   it("come first among the drums", () => {
     const drums = INSTRUMENT_PRESETS.filter((p) => p.category === "Synth Drums").map((p) => p.name);
-    expect(drums.slice(0, 2)).toEqual(["Drum kit", "GM drum kit"]);
+    expect(drums.slice(0, 3)).toEqual(["Drum kit", "Punch kit", "GM drum kit"]);
   });
 });
 
