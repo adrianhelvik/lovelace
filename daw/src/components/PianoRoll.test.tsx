@@ -1047,6 +1047,20 @@ describe("PianoRoll undo steps", () => {
     expect(history.session()!.notes).toHaveLength(2);
   });
 
+  for (const button of [2, 0]) {
+    it(`plays what sounds at the pointer on a ⌥ press with the ${button === 2 ? "right" : "left"} button, and adds no note`, () => {
+      const { container, history } = renderWithHistory({ id: 1, start_bars: 0, length_bars: 2, notes: [
+        { pitch: 60, start_beats: 0, length_beats: 2, velocity: 0.8 },
+      ] });
+      // An empty row well above the note, at a time the note sounds.
+      const y = Number(noteAt(container, 0).style.top.replace("px", "")) - 100;
+      container.querySelector("[data-grid]")!.dispatchEvent(pointerEvent("pointerdown", { clientX: 150, clientY: y, button, altKey: true }));
+      expect(lastSoundedPitches()).toEqual([60]);
+      release(150, y);
+      expect(history.session()!.notes).toHaveLength(1);
+    });
+  }
+
   it("undoes an erase drag with a pause in one step", () => {
     const { container, history } = renderWithHistory({ id: 1, start_bars: 0, length_bars: 2, notes: [
       { pitch: 60, start_beats: 0, length_beats: 1, velocity: 0.8 },

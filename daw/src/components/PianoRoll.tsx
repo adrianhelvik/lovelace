@@ -1412,23 +1412,26 @@ export default function PianoRoll(props: Props): JSX.Element {
     // themselves stopPropagation, so this only fires for outside clicks).
     closeHeaderMenus();
     if (e.button === 0 || e.button === 2) openPointerUndoStep();
+    // ⌥ with either button scrubs. A two-finger trackpad click can arrive as
+    // a left click, and ⌥ means listen, never draw.
+    const scrubs = e.altKey && (e.button === 2 || (e.button === 0 && !e.shiftKey && !e.metaKey && !e.ctrlKey));
+    if (scrubs) {
+      e.preventDefault();
+      setDrag({ kind: "scrub" });
+      updateScrub(eventToGridXY(e).x / props.pixelsPerBeat);
+      startWindowPointerTracking(e);
+      return;
+    }
     if (e.button === 2) {
       // Right-button drag on empty grid (right-clicks on notes are handled by
       // the note itself and never reach here). The matching onContextMenu
       // suppresses the native menu so the drag isn't interrupted.
       e.preventDefault();
-      if (e.altKey) {
-        // ⌥ + right-drag → audition / scrub the notes under the cursor
-        // (FL Studio's Playback/Scrub gesture).
-        setDrag({ kind: "scrub" });
-        updateScrub(eventToGridXY(e).x / props.pixelsPerBeat);
-      } else {
-        // Plain right-drag → erase notes the cursor passes over. A right
-        // press outside the selection lets go of it, as a left press does.
-        setSelection(new Set<number>());
-        setDrag({ kind: "erase" });
-        eraseAt(e);
-      }
+      // Right-drag erases notes the cursor passes over. A right press
+      // outside the selection lets go of it, as a left press does.
+      setSelection(new Set<number>());
+      setDrag({ kind: "erase" });
+      eraseAt(e);
       startWindowPointerTracking(e);
       return;
     }
