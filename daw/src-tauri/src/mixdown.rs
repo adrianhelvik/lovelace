@@ -483,6 +483,9 @@ pub enum ChainOwner {
 #[derive(Debug, Clone, Default)]
 pub struct EffectMap {
     master: Vec<usize>,
+    /// Where the master rack starts in the master chain, see
+    /// [`EffectRacks::master_from`].
+    master_from: usize,
     /// By bus name: the bus id and its effects.
     buses: HashMap<String, (u32, Vec<usize>)>,
     tracks: HashMap<u32, Vec<usize>>,
@@ -508,6 +511,7 @@ impl EffectMap {
         };
         Self {
             master: switched_on(&session.master_effects, session.master_fx_bypass),
+            master_from: session.kept_master_stages(),
             buses: session.buses.iter().map(|b| (b.name.clone(), (b.id, switched_on(&b.effects, false)))).collect(),
             tracks: session
                 .tracks
@@ -536,10 +540,10 @@ impl EffectMap {
 
     /// The index in `owner`'s `effects` of the effect at `position` in its chain.
     pub fn effect_index(&self, owner: &ChainOwner, position: usize) -> Option<usize> {
-        let effects = match owner {
-            ChainOwner::Master => &self.master,
-            ChainOwner::Bus { name, .. } => &self.buses.get(name)?.1,
-            ChainOwner::Track(id) => self.tracks.get(id)?,
+        let (effects, position) = match owner {
+            ChainOwner::Master => (&self.master, position.checked_sub(self.master_from)?),
+            ChainOwner::Bus { name, .. } => (&self.buses.get(name)?.1, position),
+            ChainOwner::Track(id) => (self.tracks.get(id)?, position),
         };
         effects.get(position).copied()
     }
@@ -697,6 +701,10 @@ pub fn premaster_pass(render: &MixRender, base: &std::path::Path, heard: &[u32])
 pub struct EffectRacks {
     #[serde(default)]
     pub master: Vec<crate::session::EffectSpec>,
+    /// Where the master rack starts in the master chain: after the stages
+    /// of a master block the session keeps as text.
+    #[serde(skip)]
+    pub master_from: usize,
     #[serde(default)]
     pub master_bypass: bool,
     #[serde(default)]
@@ -782,6 +790,7 @@ impl EffectRacks {
     pub fn of(session: &Session) -> Self {
         Self {
             master: session.master_effects.clone(),
+            master_from: session.kept_master_stages(),
             master_bypass: session.master_fx_bypass,
             buses: session.buses.iter().map(|b| BusRack { name: b.name.clone(), effects: b.effects.clone() }).collect(),
             tracks: session
@@ -793,12 +802,13 @@ impl EffectRacks {
         }
     }
 
-    /// Every chain with where the mix program runs it.
-    fn chains(&self) -> Vec<(lovelace::audio::meter::ChainPlace, &[crate::session::EffectSpec], bool)> {
+    /// Every chain with where the mix program runs it, and the position
+    /// of its first effect in that chain.
+    fn chains(&self) -> Vec<(lovelace::audio::meter::ChainPlace, &[crate::session::EffectSpec], bool, usize)> {
         use lovelace::audio::meter::ChainPlace;
-        let mut chains = vec![(ChainPlace::Master, &self.master[..], self.master_bypass)];
-        chains.extend(self.buses.iter().map(|b| (ChainPlace::Bus(b.name.clone()), &b.effects[..], false)));
-        chains.extend(self.tracks.iter().map(|t| (ChainPlace::Track(format!("t_{}", t.id)), &t.effects[..], t.bypass)));
+        let mut chains = vec![(ChainPlace::Master, &self.master[..], self.master_bypass, self.master_from)];
+        chains.extend(self.buses.iter().map(|b| (ChainPlace::Bus(b.name.clone()), &b.effects[..], false, 0)));
+        chains.extend(self.tracks.iter().map(|t| (ChainPlace::Track(format!("t_{}", t.id)), &t.effects[..], t.bypass, 0)));
         chains
     }
 
@@ -811,11 +821,11 @@ impl EffectRacks {
             return None;
         }
         let mut changes = Vec::new();
-        for ((place, old, old_bypass), (next_place, new, new_bypass)) in before.into_iter().zip(after) {
+        for ((place, old, old_bypass, first), (next_place, new, new_bypass, _)) in before.into_iter().zip(after) {
             if place != next_place || old_bypass != new_bypass || old.len() != new.len() {
                 return None;
             }
-            let mut position = 0;
+            let mut position = first;
             for (a, b) in old.iter().zip(new) {
                 let same_curves = serde_json::to_value(&a.param_automation).ok() == serde_json::to_value(&b.param_automation).ok();
                 if a.kind != b.kind || a.enabled != b.enabled || a.params.len() != b.params.len() || !same_curves {
@@ -1257,6 +1267,73 @@ pub(crate) mod tests {
     pub(crate) fn every_mix_kind() -> Session {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/fixtures/every_mix_kind.lace");
         crate::lace_import::import_lace_file(&path).expect("the fixture imports")
+    }
+
+    /// A song whose master block mixes a bus by name, so the importer keeps
+    /// the block as text.
+    pub(crate) const BUS_MASTER_SONG: &str = "const BPM = 120\n\
+        synth keys { out = saw(@pitch) -> adsr(0.01, 0.1, 0.7, 0.1) }\n\
+        pattern chords = { [C4 E4 G4]:2 >> [A3 C4 E4]:2 }\n\
+        track t_1 { keys plays chords }\n\
+        bus room { inputs: [t_1] -> reverb(0.4, 0.5, 0.3) }\n\
+        master {\n  mix [\n    room: -3db,\n  ]\n  -> compress(ratio: 2, threshold: -10db)\n}\n\
+        section main { t_1:2bars }\n\
+        song tune { ctx tempo = BPM\n structure { main } }\n\
+        play(tune)\n";
+
+    /// A low-pass that a person adds to the master of [`BUS_MASTER_SONG`].
+    fn kept_master_with_an_lpf() -> (Session, Session) {
+        let song = crate::lace_import::import_lace_source(BUS_MASTER_SONG, None).expect("the song imports");
+        assert!(song.preserved.regions.iter().any(|r| r.kind == crate::session::PreservedKind::Master), "the master block is kept as text");
+        assert!(song.master_effects.is_empty(), "the compressor stays in the block");
+        let mut edited = song.clone();
+        edited.master_effects = serde_json::from_value(serde_json::json!([{ "kind": "lpf", "params": [300.0, 0.1] }])).unwrap();
+        (song, edited)
+    }
+
+    #[test]
+    fn an_effect_added_to_a_kept_master_block_is_heard_in_the_bounce_and_the_text() {
+        let base = crate::plugins::plugins_dir();
+        let (song, edited) = kept_master_with_an_lpf();
+        let (before, after) = (super::render_mix(&song, &base, None).unwrap(), super::render_mix(&edited, &base, None).unwrap());
+        let scale = peak(&before);
+        let moved = before.iter().zip(&after).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+        assert!(moved > scale * 0.1, "the low-pass changes the bounce by only {moved} of {scale}");
+        for text in [edited.to_lace().unwrap(), edited.to_song_text().unwrap()] {
+            let played = lovelace::render_to_samples_with_base(
+                &text,
+                &base,
+                &lovelace::RenderConfig { sample_rate: 44100.0, duration_seconds: 0.0, channels: 2, rng_seed: None },
+            )
+            .unwrap();
+            let n = played.len().min(after.len());
+            let worst = played[..n].iter().zip(&after[..n]).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+            assert!(worst < scale * 1e-4, "the text departs from the bounce by {worst} of {scale}:\n{text}");
+        }
+    }
+
+    #[test]
+    fn an_effect_added_to_a_kept_master_block_reads_back_into_the_master_rack() {
+        let (_, edited) = kept_master_with_an_lpf();
+        let text = edited.to_song_text().unwrap();
+        let back = crate::lace_import::import_lace_source(&text, None).unwrap();
+        assert_eq!(back.master_effects, edited.master_effects, "the master rack reads back\n{text}");
+        assert_eq!(back.to_song_text().unwrap(), text, "a second write gives the same text");
+        let mut off = edited.clone();
+        off.master_effects[0].enabled = false;
+        let text = off.to_song_text().unwrap();
+        assert_eq!(crate::lace_import::import_lace_source(&text, None).unwrap().master_effects, off.master_effects, "an effect that is off reads back\n{text}");
+    }
+
+    #[test]
+    fn a_hand_written_master_block_writes_back_as_it_was() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/fixtures/every_mix_kind.lace");
+        let source = std::fs::read_to_string(&path).unwrap();
+        let block = &source[source.find("master {").unwrap()..];
+        let block = &block[..=block.find("\n}").unwrap() + 1];
+        let song = every_mix_kind();
+        assert!(song.master_effects.is_empty(), "the hand-written stages stay in the block");
+        assert!(song.to_song_text().unwrap().contains(block), "the master block is written as it was");
     }
 
     /// When a new mixer, built from the same song as the playing one, takes

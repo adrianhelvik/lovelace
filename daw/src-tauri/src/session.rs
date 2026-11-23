@@ -1016,7 +1016,7 @@ impl EffectSpec {
         Some(points)
     }
 
-    fn to_call(&self, beats_per_bar: f64) -> String {
+    pub(crate) fn to_call(&self, beats_per_bar: f64) -> String {
         let curve = |i: usize| automation_curve_lace(self.held_curve(i, |v| v).as_ref(), 1.0, beats_per_bar);
         let arg = |i: usize| curve(i).unwrap_or_else(|| format_float(self.params[i]));
         match self.kind.as_str() {
@@ -1170,7 +1170,7 @@ fn format_float(v: f64) -> String {
 /// curve at the track's breakpoint beats.
 /// Append `-> stage` to the chain of a `master { … }` block, on its own line
 /// when the block is written one stage per line.
-fn with_last_stage(block: &str, stage: &str) -> String {
+pub(crate) fn with_last_stage(block: &str, stage: &str) -> String {
     let Some(close) = block.rfind('}') else { return block.to_string() };
     let body_end = block[..close].trim_end().len();
     let separator = if block[body_end..close].contains('\n') { "\n  " } else { " " };
@@ -2064,14 +2064,15 @@ impl Session {
                 }
             }
             PreservedKind::Master => {
-                // The master block is emitted verbatim, with the master fader
-                // added as its last stage. The synthesized master path
-                // (UI-authored sessions with no preserved master) is emitted by
-                // the caller from `master_mix` / `master_effects`, not here.
-                match self.master_fader_stage(beats_per_bar) {
-                    Some(stage) => push_region_text(buf, &with_last_stage(&region.source, &stage)),
-                    None => push_region_text(buf, &region.source),
-                }
+                // The master block as it was written, then the master rack,
+                // then the master fader. A session with no kept block writes
+                // its master in `emit_master_tail`.
+                let block = self
+                    .master_rack_stages(beats_per_bar, ids)
+                    .into_iter()
+                    .chain(self.master_fader_stage(beats_per_bar))
+                    .fold(region.source.clone(), |block, stage| with_last_stage(&block, &stage));
+                push_region_text(buf, &block);
             }
             PreservedKind::Send => {
                 // Tier 3.2: match this Send region to its model `Send` by
@@ -3372,9 +3373,8 @@ impl Session {
         //
         // `master_fx_bypass` shortcuts the whole chain — kept in the rack
         // so it can be flipped back on, mirroring per-track `fx_bypass`.
-        // NOTE: when a `master { … }` block was preserved verbatim above (an
-        // imported file's master chain), `master_effects` is empty, so we do
-        // not emit a second, conflicting `master` block here.
+        // When a `master { … }` block was kept as written above, the rack
+        // and the fader are its last stages, and no second block is written.
         if phrase_lanes.is_empty() {
             self.emit_model_buses_without_region(&mut buf, beats_per_bar, ids);
             self.emit_model_sends_ducks_without_region(&mut buf, ids);
@@ -3388,8 +3388,8 @@ impl Session {
 
     /// Emit the trailing `master { … }` block for both emit paths, choosing one
     /// of three forms in priority order:
-    ///   1. A `master` block was preserved verbatim above → already emitted; emit
-    ///      nothing here (no second, conflicting block).
+    ///   1. A `master` block was kept as written → already emitted with the
+    ///      rack and the fader as its last stages; emit nothing here.
     ///   2. Tier 3.1 model master mix-matrix (`master_mix` populated, UI-authored)
     ///      → synthesize `master { mix [bus: gaindb, …] -> fx }`.
     ///   3. The DAW's implicit master FX rack → `master { mix -> fx -> … }`.
@@ -3408,21 +3408,44 @@ impl Session {
             }
             return;
         }
-        // The text for people writes an effect that does not play as
-        // `off(…)`. The playback text leaves it out.
-        let effects: Vec<String> = self
-            .master_effects
+        let stages: Vec<String> =
+            self.master_rack_stages(beats_per_bar, ids).into_iter().chain(self.master_fader_stage(beats_per_bar)).collect();
+        if !stages.is_empty() {
+            buf.push_str(&format!("master {{ mix -> {} }}\n\n", stages.join(" -> ")));
+        }
+    }
+
+    /// The number of stages a master block kept as text runs before the
+    /// master rack. 0 when the session keeps no master block.
+    pub(crate) fn kept_master_stages(&self) -> usize {
+        let Some(region) = self.preserved.regions.iter().find(|r| r.kind == PreservedKind::Master) else { return 0 };
+        let Some(program) = lovelace::Parser::parse(&region.source).ast else { return 0 };
+        program
+            .items
+            .iter()
+            .find_map(|item| match &item.node {
+                lovelace::ast::Item::Master(decl) => Some(decl.effects.as_ref().map_or(0, |effects| {
+                    let mut stages = Vec::new();
+                    crate::lace_import::flatten_arrow(effects, &mut stages);
+                    stages.len()
+                })),
+                _ => None,
+            })
+            .unwrap_or(0)
+    }
+
+    /// The effects of the master rack as stages of the master chain. The
+    /// text for people writes an effect that does not play as `off(…)`. The
+    /// playback text leaves it out.
+    pub(crate) fn master_rack_stages(&self, beats_per_bar: f64, ids: &Idents) -> Vec<String> {
+        self.master_effects
             .iter()
             .filter_map(|fx| match fx.enabled && !self.master_fx_bypass {
                 true => Some(fx.to_call(beats_per_bar)),
                 false if ids.for_people() => Some(format!("off({})", fx.to_call(beats_per_bar))),
                 false => None,
             })
-            .collect();
-        let stages: Vec<String> = effects.into_iter().chain(self.master_fader_stage(beats_per_bar)).collect();
-        if !stages.is_empty() {
-            buf.push_str(&format!("master {{ mix -> {} }}\n\n", stages.join(" -> ")));
-        }
+            .collect()
     }
 
     /// The master fader as the last stage of the master chain: `fader(0)` when

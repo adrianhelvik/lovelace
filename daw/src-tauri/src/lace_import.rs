@@ -421,6 +421,10 @@ impl<'a> Importer<'a> {
                             self.master_effects = Some(rack);
                             continue;
                         }
+                        if let Some((kept, rack)) = self.peel_master_rack(decl, span.start.offset, &source, fader.map(|(cut, _)| cut.0)) {
+                            source = kept;
+                            self.master_effects = Some(rack);
+                        }
                     }
                     self.preserved.regions.push(PreservedRegion { kind, source, label });
                     self.region_offsets.push(span.start.offset);
@@ -441,18 +445,68 @@ impl<'a> Importer<'a> {
         if let Some(effects) = &decl.effects {
             flatten_arrow(effects, &mut stages);
         }
-        let mut rack = Vec::new();
-        for stage in stages.into_iter().filter(|s| fader_from.is_none_or(|at| s.span.start.offset < at)) {
-            let (call, enabled) = match &stage.node {
-                Expr::Call { callee, args } if ident_name(&callee.node) == Some("off") && args.len() == 1 => (&args[0].value.node, false),
-                other => (other, true),
-            };
-            let Expr::Call { callee, args } = call else { return None };
-            let mut spec = self.effect_spec_from_call(ident_name(&callee.node)?, args, true)?;
-            spec.enabled = enabled;
-            rack.push(spec);
+        stages
+            .into_iter()
+            .filter(|s| fader_from.is_none_or(|at| s.span.start.offset < at))
+            .map(|stage| self.rack_effect(stage))
+            .collect()
+    }
+
+    /// The master rack at the end of a master block that is kept as text.
+    ///
+    /// The writer writes the rack after the stages of a kept block, so the
+    /// last stages of a block may be the rack. They are, when each is an
+    /// effect the rack holds and writing the rest of the block with them
+    /// added gives `source` again, character for character. A stage a person
+    /// wrote in another spelling stays in the block. Returns the block without
+    /// those stages, and the rack. `source` is the block's text, without a
+    /// master fader, which starts at `fader_from`.
+    fn peel_master_rack(
+        &self,
+        decl: &lovelace::ast::MasterDecl,
+        block_start: usize,
+        source: &str,
+        fader_from: Option<usize>,
+    ) -> Option<(String, Vec<EffectSpec>)> {
+        let mut stages = Vec::new();
+        if let Some(effects) = &decl.effects {
+            flatten_arrow(effects, &mut stages);
         }
-        Some(rack)
+        stages.retain(|s| fader_from.is_none_or(|at| s.span.start.offset < at));
+        for first in 0..stages.len() {
+            let Some(rack) = stages[first..].iter().map(|stage| self.rack_effect(stage)).collect::<Option<Vec<_>>>() else {
+                continue;
+            };
+            let cut_from = match first {
+                0 => decl.mix.span.end.offset,
+                _ => stages[first - 1].span.end.offset,
+            } - block_start;
+            let cut_to = stages.last()?.span.end.offset - block_start;
+            let mut kept = source.to_string();
+            kept.replace_range(cut_from..cut_to, "");
+            let written = rack.iter().fold(kept.clone(), |block, effect| {
+                let call = effect.to_call(self.beats_per_bar);
+                let stage = if effect.enabled { call } else { format!("off({call})") };
+                crate::session::with_last_stage(&block, &stage)
+            });
+            if written == source {
+                return Some((kept, rack));
+            }
+        }
+        None
+    }
+
+    /// The effect a stage of a master chain is, `off(…)` for one that is
+    /// switched off. `None` when the rack cannot hold it.
+    fn rack_effect(&self, stage: &lovelace::ast::Spanned<Expr>) -> Option<EffectSpec> {
+        let (call, enabled) = match &stage.node {
+            Expr::Call { callee, args } if ident_name(&callee.node) == Some("off") && args.len() == 1 => (&args[0].value.node, false),
+            other => (other, true),
+        };
+        let Expr::Call { callee, args } = call else { return None };
+        let mut spec = self.effect_spec_from_call(ident_name(&callee.node)?, args, true)?;
+        spec.enabled = enabled;
+        Some(spec)
     }
 
     /// Keeps every top-level declaration that verbatim emitted text still refers
@@ -2998,7 +3052,7 @@ fn read_markers(program: &Program) -> Vec<crate::session::Marker> {
 }
 
 /// The stages of a `->` chain, in order.
-fn flatten_arrow<'e>(expr: &'e Spanned<Expr>, out: &mut Vec<&'e Spanned<Expr>>) {
+pub(crate) fn flatten_arrow<'e>(expr: &'e Spanned<Expr>, out: &mut Vec<&'e Spanned<Expr>>) {
     match &expr.node {
         Expr::Binary { op: lovelace::ast::BinaryOp::Arrow, left, right } => {
             flatten_arrow(left, out);

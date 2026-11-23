@@ -1830,6 +1830,26 @@ master { mix -> compress(-12db, 3) -> limit(-1db) -> fader(0.8) }
 
 The DAW writes its track and master faders in these two forms.
 
+When the DAW reads a `master` block that mixes buses by name, or that has a
+stage its master rack cannot hold, it keeps the block as written. An effect
+added to the master in the DAW then follows the block's own stages, before the
+master fader:
+
+```lovelace
+master {
+  mix [
+    drums: -2db,
+  ]
+  -> compress(ratio: 2, threshold: -10db)
+  -> lpf(300.0, 0.1)
+  -> fader(0.8)
+}
+```
+
+When the DAW reads the block again, the last stages go back into the master
+rack when the DAW writes them back in the same spelling. Here that is
+`lpf(300.0, 0.1)`.
+
 #### The `at` Keyword
 
 Use `at` for delayed entries and sample triggers:

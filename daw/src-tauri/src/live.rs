@@ -1127,9 +1127,8 @@ impl SongCache {
     }
 
     /// The song last prepared with the effect chains of `view`. `None`
-    /// when there is no such song, `view` carries no effects or the effects
-    /// the mixer plays, or an effect edit is in text this session keeps as
-    /// it was imported.
+    /// when there is no such song, or `view` carries no effects or the
+    /// effects the mixer plays.
     fn with_effects_of(&self, view: &crate::mixdown::MixView) -> Option<crate::session::Session> {
         let racks = view.effects.as_ref()?;
         let (song, _) = self.song.as_ref()?;
@@ -1149,10 +1148,6 @@ impl SongCache {
         }
         let mut edited = song.clone();
         if edited.master_effects != racks.master || edited.master_fx_bypass != racks.master_bypass {
-            let imported = edited.preserved.regions.iter().any(|r| r.kind == crate::session::PreservedKind::Master);
-            if imported {
-                return None;
-            }
             edited.master_effects = racks.master.clone();
             edited.master_fx_bypass = racks.master_bypass;
         }

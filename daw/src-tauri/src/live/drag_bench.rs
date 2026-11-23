@@ -935,6 +935,30 @@ mod bar {
         assert!(ms(heard as u64) <= HEARD_MS, "the drive is heard after {} ms", ms(heard as u64));
     }
 
+    /// A song keeps its master block as text when the block mixes a bus by
+    /// name. A low-pass on the master plays after the block's compressor. A
+    /// drag of its cutoff is heard at once, and playback lands on the bounce
+    /// of the edited song.
+    #[test]
+    fn a_drag_of_a_master_effect_after_a_kept_master_block_is_heard_at_once_and_lands_on_the_bounce() {
+        let mut song = crate::lace_import::import_lace_source(crate::mixdown::tests::BUS_MASTER_SONG, None).expect("the song imports");
+        song.master_effects = vec![spec(serde_json::json!({ "kind": "lpf", "params": [3000.0, 0.1] }))];
+        let mut edited = song.clone();
+        edited.master_effects[0].params[0] = 300.0;
+        let total = 3.0;
+        let frames = (total * RATE) as usize;
+        let (before, after) = (bounce(&song, frames), bounce(&edited, frames));
+        let played = play_edits(&song, vec![(1.0, edited)], total, Delivery::WithTheMix, Clock::Frames);
+        let edit = RATE as usize;
+        let early = (0..edit).find(|&i| frame_differs(&played.out, &before, i));
+        assert_eq!(early, None, "before the drag, playback is the bounce of the song");
+        let heard = (edit..frames).find(|&i| frame_differs(&played.out, &before, i)).expect("the drag is heard") - edit;
+        assert!(ms(heard as u64) <= HEARD_MS, "the drag is heard after {} ms", ms(heard as u64));
+        let settled = (2.0 * RATE) as usize;
+        let off = (settled..frames).filter(|&i| frame_differs(&played.out, &after, i)).count();
+        assert_eq!(off, 0, "a second after the drag, {off} frames differ from the bounce of the edited song");
+    }
+
     /// The importer reads `master { mix -> compress(…) -> limit(…) }` into
     /// the master rack. A drag of the compressor's threshold is heard at
     /// once, and playback lands on the bounce of the edited song.
