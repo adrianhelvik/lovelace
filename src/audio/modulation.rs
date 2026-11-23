@@ -103,6 +103,7 @@ impl Processor for TimelineParamProcessor {
     fn holds_sound(&self) -> bool { self.inner.holds_sound() }
     fn takes_input(&self) -> bool { self.inner.takes_input() }
     fn set_param(&mut self, name: &str, value: f32) { self.inner.set_param(name, value); }
+    fn glide_param(&mut self, name: &str, value: f32) { self.inner.glide_param(name, value); }
     fn latency(&self, sample_rate: f64) -> usize { self.inner.latency(sample_rate) }
     fn reset(&mut self) { self.inner.reset(); }
     fn rate(&self) -> ProcessingRate { self.inner.rate() }
@@ -231,6 +232,14 @@ impl Processor for ModulatedProcessor {
             mod_param.base = value as f64;
         } else {
             self.inner.set_param(name, value);
+        }
+    }
+
+    fn glide_param(&mut self, name: &str, value: f32) {
+        if self.param_mods.contains_key(name) {
+            self.set_param(name, value);
+        } else {
+            self.inner.glide_param(name, value);
         }
     }
 
@@ -374,6 +383,14 @@ impl Processor for GraphParamModulator {
             self.base = value as f64;
         } else {
             self.inner.set_param(name, value);
+        }
+    }
+
+    fn glide_param(&mut self, name: &str, value: f32) {
+        if name == self.param_name {
+            self.set_param(name, value);
+        } else {
+            self.inner.glide_param(name, value);
         }
     }
 

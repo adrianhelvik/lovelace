@@ -12,6 +12,7 @@ pub mod filter;
 pub mod env;
 pub mod equalizer;
 pub mod fx;
+pub mod glide;
 pub mod mix;
 pub mod oversample;
 pub mod sampler;

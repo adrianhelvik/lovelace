@@ -9,6 +9,7 @@ use crate::audio::graph::{
     MAX_CHANNELS, HOLD_LEVEL,
 };
 use crate::stdlib::filter::cutoff_for_rate;
+use crate::stdlib::glide::Glide;
 
 /// Feedback delay. Each channel has its own delay line, so a stereo input
 /// echoes on its own sides.
@@ -25,6 +26,8 @@ pub struct Delay {
     sample_rate: f64,
     /// Frames since a sample at or above [`HOLD_LEVEL`] went into a line.
     since_loud: usize,
+    /// The feedback and the mix, while a hand moves them.
+    glide: [Glide; 2],
 }
 
 impl Delay {
@@ -47,6 +50,7 @@ impl Delay {
             mix: mix.clamp(0.0, 1.0),
             sample_rate,
             since_loud: usize::MAX,
+            glide: [Glide::new(0.0); 2],
         }
     }
 
@@ -104,11 +108,21 @@ impl Processor for Delay {
             }
         }
         let delay_samples = self.delay_samples;
-        let feedback = self.feedback as f32;
-        let mix = self.mix as f32;
+        let mut feedback = self.feedback as f32;
+        let mut mix = self.mix as f32;
+        let moving = self.glide.map(|g| g.is_moving());
 
         let since_loud = &mut self.since_loud;
+        let glide = &mut self.glide;
         process_per_channel(ctx, inputs, output, |ch, dry| {
+            if ch == 0 {
+                if moving[0] {
+                    feedback = glide[0].advance(1) as f32;
+                }
+                if moving[1] {
+                    mix = glide[1].advance(1) as f32;
+                }
+            }
             let line = &mut self.lines[ch];
             let write_pos = &mut self.write_pos[ch];
             let read_pos = if *write_pos >= delay_samples {
@@ -135,6 +149,12 @@ impl Processor for Delay {
             // Mix dry and wet
             dry * (1.0 - mix) + delayed * mix
         });
+        if moving[0] {
+            self.feedback = self.glide[0].value();
+        }
+        if moving[1] {
+            self.mix = self.glide[1].value();
+        }
     }
 
     fn prepare(&mut self, sample_rate: f64, _max_frames: usize) {
@@ -159,9 +179,23 @@ impl Processor for Delay {
                 self.beats = None;
                 self.recalculate_delay();
             }
-            "feedback" | "fb" => self.feedback = (value as f64).clamp(0.0, 0.99),
-            "mix" | "wet" => self.mix = (value as f64).clamp(0.0, 1.0),
+            "feedback" | "fb" => {
+                self.glide[0].set(0.0);
+                self.feedback = (value as f64).clamp(0.0, 0.99);
+            }
+            "mix" | "wet" => {
+                self.glide[1].set(0.0);
+                self.mix = (value as f64).clamp(0.0, 1.0);
+            }
             _ => {}
+        }
+    }
+
+    fn glide_param(&mut self, name: &str, value: f32) {
+        match name {
+            "feedback" | "fb" => self.glide[0].begin(self.feedback, (value as f64).clamp(0.0, 0.99), self.sample_rate),
+            "mix" | "wet" => self.glide[1].begin(self.mix, (value as f64).clamp(0.0, 1.0), self.sample_rate),
+            _ => self.set_param(name, value),
         }
     }
 
@@ -674,6 +708,12 @@ impl Processor for Reverb {
         self.dc = [DcBlocker::default(); 2];
         self.quiet_frames = 0;
         self.since_loud = usize::MAX;
+        // The lines' modulation starts from its first phase, as in a new
+        // reverb, so a reset reverb sounds the same as a new one.
+        for i in 0..REVERB_LINES {
+            let start = 2.0 * PI * i as f64 / REVERB_LINES as f64;
+            self.mod_phase[i] = (start.cos(), start.sin());
+        }
     }
 
     fn debug_name(&self) -> &'static str {
@@ -893,6 +933,8 @@ pub struct Compressor {
     sample_rate: f64,
     meter: crate::audio::meter::GainReductionMeter,
     block: crate::audio::meter::BlockReduction,
+    /// The threshold, ratio, makeup, knee and mix, while a hand moves them.
+    glide: [Glide; 5],
 }
 
 impl Compressor {
@@ -922,6 +964,7 @@ impl Compressor {
             sample_rate,
             meter: crate::audio::meter::GainReductionMeter::new(),
             block: Default::default(),
+            glide: [Glide::new(0.0); 5],
         };
         compressor.update_hpf();
         compressor
@@ -993,6 +1036,16 @@ impl Compressor {
         }
     }
 
+    /// Move every gliding value on by one frame.
+    fn step_glides(&mut self) {
+        let [threshold, ratio, makeup, knee, mix] = &mut self.glide;
+        for (glide, value) in [(threshold, &mut self.threshold), (ratio, &mut self.ratio), (makeup, &mut self.makeup), (knee, &mut self.knee), (mix, &mut self.mix)] {
+            if glide.is_moving() {
+                *value = glide.advance(1);
+            }
+        }
+    }
+
     fn set_sample_rate(&mut self, sample_rate: f64) {
         self.sample_rate = sample_rate;
         self.peak = PeakDetector::new(sample_rate);
@@ -1009,11 +1062,17 @@ impl Processor for Compressor {
 
         let attack_coef = (-1.0 / (self.attack * self.sample_rate)).exp();
         let release_coef = (-1.0 / (self.release * self.sample_rate)).exp();
-        let makeup = self.total_makeup_db();
-        let mix = self.mix;
+        let mut makeup = self.total_makeup_db();
+        let mut mix = self.mix;
         let filtered = self.detector_hpf > 0.0;
+        let gliding = self.glide.iter().any(Glide::is_moving);
 
         process_stereo_frames(ctx, inputs, output, |left, right| {
+            if gliding {
+                self.step_glides();
+                makeup = self.total_makeup_db();
+                mix = self.mix;
+            }
             let (mut dl, mut dr) = (left as f64, right as f64);
             if filtered {
                 let [l, r] = &mut self.hpf_state;
@@ -1050,13 +1109,28 @@ impl Processor for Compressor {
 
     fn set_param(&mut self, name: &str, value: f32) {
         match name {
-            "threshold" | "thresh" => self.threshold = value as f64,
-            "ratio" => self.ratio = (value as f64).max(1.0),
+            "threshold" | "thresh" => {
+                self.glide[0].set(0.0);
+                self.threshold = value as f64;
+            }
+            "ratio" => {
+                self.glide[1].set(0.0);
+                self.ratio = (value as f64).max(1.0);
+            }
             "attack" => self.attack = (value as f64).max(0.0001),
             "release" => self.release = (value as f64).max(0.001),
-            "makeup" | "gain" => self.makeup = value as f64,
-            "knee" => self.knee = (value as f64).max(0.0),
-            "mix" | "wet" => self.mix = (value as f64).clamp(0.0, 1.0),
+            "makeup" | "gain" => {
+                self.glide[2].set(0.0);
+                self.makeup = value as f64;
+            }
+            "knee" => {
+                self.glide[3].set(0.0);
+                self.knee = (value as f64).max(0.0);
+            }
+            "mix" | "wet" => {
+                self.glide[4].set(0.0);
+                self.mix = (value as f64).clamp(0.0, 1.0);
+            }
             "detector_hpf" | "sidechain_hpf" => {
                 self.detector_hpf = (value as f64).max(0.0);
                 self.update_hpf();
@@ -1066,6 +1140,18 @@ impl Processor for Compressor {
                 self.rms.set_seconds(self.window, self.sample_rate);
             }
             _ => {}
+        }
+    }
+
+    fn glide_param(&mut self, name: &str, value: f32) {
+        let (value, sr) = (value as f64, self.sample_rate);
+        match name {
+            "threshold" | "thresh" => self.glide[0].begin(self.threshold, value, sr),
+            "ratio" => self.glide[1].begin(self.ratio, value.max(1.0), sr),
+            "makeup" | "gain" => self.glide[2].begin(self.makeup, value, sr),
+            "knee" => self.glide[3].begin(self.knee, value.max(0.0), sr),
+            "mix" | "wet" => self.glide[4].begin(self.mix, value.clamp(0.0, 1.0), sr),
+            _ => self.set_param(name, value as f32),
         }
     }
 
@@ -1198,6 +1284,9 @@ impl Processor for Gate {
 pub struct Drive {
     amount: f64,
     mix: f64,
+    /// The amount and the mix, while a hand moves them.
+    glide: [Glide; 2],
+    sample_rate: f64,
 }
 
 impl Drive {
@@ -1205,6 +1294,8 @@ impl Drive {
         Self {
             amount: amount.clamp(0.0, 10.0),
             mix: 1.0,
+            glide: [Glide::new(0.0); 2],
+            sample_rate: 44100.0,
         }
     }
 
@@ -1216,13 +1307,25 @@ impl Drive {
 
 impl Processor for Drive {
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
-        let amount = self.amount as f32;
-        let drive = 1.0 + amount;
-        let normalize = drive.tanh().max(1e-6);
-        let transparent = amount <= f32::EPSILON;
+        self.sample_rate = ctx.sample_rate;
+        let moving = self.glide.map(|g| g.is_moving());
+        let shape = |amount: f32| {
+            let drive = 1.0 + amount;
+            (drive, drive.tanh().max(1e-6), amount <= f32::EPSILON)
+        };
+        let (mut drive, mut normalize, mut transparent) = shape(self.amount as f32);
 
-        let mix = self.mix as f32;
-        process_per_channel(ctx, inputs, output, |_, dry| {
+        let mut mix = self.mix as f32;
+        let glide = &mut self.glide;
+        process_per_channel(ctx, inputs, output, |ch, dry| {
+            if ch == 0 {
+                if moving[0] {
+                    (drive, normalize, transparent) = shape(glide[0].advance(1) as f32);
+                }
+                if moving[1] {
+                    mix = glide[1].advance(1) as f32;
+                }
+            }
             let wet = if transparent {
                 dry
             } else {
@@ -1230,12 +1333,32 @@ impl Processor for Drive {
             };
             dry * (1.0 - mix) + wet * mix
         });
+        if moving[0] {
+            self.amount = self.glide[0].value();
+        }
+        if moving[1] {
+            self.mix = self.glide[1].value();
+        }
+    }
+
+    fn glide_param(&mut self, name: &str, value: f32) {
+        match name {
+            "amount" | "drive" | "gain" => self.glide[0].begin(self.amount, (value as f64).clamp(0.0, 10.0), self.sample_rate),
+            "mix" | "wet" => self.glide[1].begin(self.mix, (value as f64).clamp(0.0, 1.0), self.sample_rate),
+            _ => self.set_param(name, value),
+        }
     }
 
     fn set_param(&mut self, name: &str, value: f32) {
         match name {
-            "amount" | "drive" | "gain" => self.amount = (value as f64).clamp(0.0, 10.0),
-            "mix" | "wet" => self.mix = (value as f64).clamp(0.0, 1.0),
+            "amount" | "drive" | "gain" => {
+                self.glide[0].set(0.0);
+                self.amount = (value as f64).clamp(0.0, 10.0);
+            }
+            "mix" | "wet" => {
+                self.glide[1].set(0.0);
+                self.mix = (value as f64).clamp(0.0, 1.0);
+            }
             _ => {}
         }
     }
@@ -1271,6 +1394,8 @@ pub struct Chorus {
     mix: f64,
     phase: f64,
     sample_rate: f64,
+    /// The depth and the mix, while a hand moves them.
+    glide: [Glide; 2],
 }
 
 /// Centre of the chorus' modulated delay line, in milliseconds.
@@ -1292,6 +1417,7 @@ impl Chorus {
             mix: mix.clamp(0.0, 1.0),
             phase: 0.0,
             sample_rate: 44100.0,
+            glide: [Glide::new(0.0); 2],
         };
         chorus.resize_buffer();
         chorus
@@ -1348,9 +1474,17 @@ impl Processor for Chorus {
             self.resize_buffer();
         }
         let phase_inc = self.rate / self.sample_rate;
-        let mix = self.mix as f32;
+        let mut mix = self.mix as f32;
+        let moving = self.glide.map(|g| g.is_moving());
 
         process_stereo_frames(ctx, inputs, output, |left, right| {
+            if moving[0] {
+                self.depth = self.glide[0].advance(1);
+            }
+            if moving[1] {
+                mix = self.glide[1].advance(1) as f32;
+                self.mix = mix as f64;
+            }
             let len = self.lines[0].len();
             self.lines[0][self.write_pos] = left;
             self.lines[1][self.write_pos] = right;
@@ -1389,9 +1523,23 @@ impl Processor for Chorus {
     fn set_param(&mut self, name: &str, value: f32) {
         match name {
             "rate" | "freq" => self.rate = (value as f64).clamp(0.1, 10.0),
-            "depth" => self.depth = (value as f64).clamp(0.0, CHORUS_MAX_DEPTH_MS),
-            "mix" | "wet" => self.mix = (value as f64).clamp(0.0, 1.0),
+            "depth" => {
+                self.glide[0].set(0.0);
+                self.depth = (value as f64).clamp(0.0, CHORUS_MAX_DEPTH_MS);
+            }
+            "mix" | "wet" => {
+                self.glide[1].set(0.0);
+                self.mix = (value as f64).clamp(0.0, 1.0);
+            }
             _ => {}
+        }
+    }
+
+    fn glide_param(&mut self, name: &str, value: f32) {
+        match name {
+            "depth" => self.glide[0].begin(self.depth, (value as f64).clamp(0.0, CHORUS_MAX_DEPTH_MS), self.sample_rate),
+            "mix" | "wet" => self.glide[1].begin(self.mix, (value as f64).clamp(0.0, 1.0), self.sample_rate),
+            _ => self.set_param(name, value),
         }
     }
 
