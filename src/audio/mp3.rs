@@ -675,13 +675,27 @@ mod tests {
     }
 
     #[test]
+    fn the_shared_loader_reads_flac_and_aiff_files() {
+        for name in ["sine_440_660_stereo.flac", "sine_440_660_stereo.aiff"] {
+            let sample = SampleData::load(&fixture(name)).unwrap_or_else(|error| panic!("load {name}: {error}"));
+            assert_eq!((sample.sample_rate, sample.channels, sample.length_samples), (44_100, 2, 4_410), "{name}");
+            let left: Vec<f32> = sample.buffer.iter().step_by(2).copied().collect();
+            let right: Vec<f32> = sample.buffer.iter().skip(1).step_by(2).copied().collect();
+            assert!((tone_hz(&left, 44_100) - 440.0).abs() < 15.0, "{name}: the left channel is 440 Hz");
+            assert!((tone_hz(&right, 44_100) - 660.0).abs() < 15.0, "{name}: the right channel is 660 Hz");
+            let peak = left.iter().fold(0f32, |max, s| max.max(s.abs()));
+            assert!((peak - 16_000.0 / 32_768.0).abs() < 0.01, "{name}: the left channel keeps its level, peak {peak}");
+        }
+    }
+
+    #[test]
     fn a_file_that_is_neither_wav_nor_mp3_is_refused_with_a_reason() {
         let dir = std::env::temp_dir().join(format!("lovelace_mp3_refuse_{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("create temp dir");
         let text = dir.join("notes.txt");
         std::fs::write(&text, "not audio at all").expect("write the text file");
         let error = SampleData::load(&text).expect_err("a text file is not audio");
-        assert_eq!(error.to_string(), "unsupported format: the file is not a WAV or MP3 file");
+        assert_eq!(error.to_string(), "unsupported format: the file is not a WAV, MP3, FLAC or AIFF file");
 
         let fake = dir.join("fake.mp3");
         std::fs::write(&fake, "not audio at all").expect("write the fake MP3");
