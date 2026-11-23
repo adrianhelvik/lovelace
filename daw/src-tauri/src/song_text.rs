@@ -1161,6 +1161,14 @@ mod round_trip {
         assert_eq!(kinds(&back), kinds(&song));
     }
 
+    #[test]
+    fn a_wrong_setting_in_the_text_is_an_error_with_its_line() {
+        let text = small_song().to_song_text().unwrap().replacen("  bass_sound plays bass_notes", "  bass_sound plays bass_notes\n  solo: maybe", 1);
+        let line = text.lines().position(|l| l == "  solo: maybe").unwrap() + 1;
+        let error = import_lace_source(&text, None).unwrap_err();
+        assert_eq!(error, format!("line {line}:9: In track `bass`, `solo` is `true` or `false`, not `maybe`."));
+    }
+
     const HAND_WRITTEN: &str = r#"const BPM = 120
 synth bass_synth = saw(@pitch)
 synth pad_synth = sine(@pitch)
@@ -1211,8 +1219,9 @@ play(tune)
     }
 }
 
-/// What a musician sets that the song text does not carry. Run with
-/// `cargo test -p lovelace-daw --lib song_text::fields -- --ignored --nocapture`.
+/// What a musician sets that the song text carries: each field set on the
+/// demo song reads back the same, and the text read back writes the same
+/// text again.
 #[cfg(test)]
 mod fields {
     use crate::lace_import::import_lace_source;
@@ -1271,21 +1280,57 @@ mod fields {
             ("master pan", |s| s.master_pan = 0.2, |s| format!("{:?}", s.master_pan)),
             ("master effects", |_| {}, |s| format!("{:?}", s.master_effects.iter().map(|e| e.kind.clone()).collect::<Vec<_>>())),
             ("metronome volume", |s| s.metronome_volume = 0.9, |s| format!("{:?}", s.metronome_volume)),
-            ("ducks", |_| {}, |s| format!("{:?}", s.ducks.iter().map(|d| (d.trigger.clone(), d.target.clone())).collect::<Vec<_>>())),
+            ("ducks", |_| {}, |s| {
+                let name = |end: &str| s.tracks.iter().find(|t| format!("t_{}", t.id) == end).map_or(end.to_string(), |t| t.name.clone());
+                format!("{:?}", s.ducks.iter().map(|d| (name(&d.trigger), name(&d.target))).collect::<Vec<_>>())
+            }),
         ]
     }
 
+    /// The fields the text leaves out, each with the reason.
+    const LEFT_OUT: &[(&str, &str)] = &[
+        ("track height", "View state. It does not change the song."),
+        ("track locked", "View state. It does not change the song."),
+        ("loop region", "View state. It does not change the song."),
+        ("metronome volume", "View state. The song text never plays the metronome."),
+        ("track delay", "The writer moves the notes by the delay. The language has no delay setting."),
+        ("global swing", "The writer folds it into the swing of each track."),
+        ("master pan", "The writer folds it into the pan of each track."),
+        ("author", "The language has no form for it."),
+        ("song notes", "The language has no form for it."),
+        ("clip name", "The language has no form for a clip. See the clip design in the report."),
+        ("clip colour", "The language has no form for a clip."),
+        ("clip place", "The language has no form for a clip. The notes of a track are one pattern."),
+        ("clip mute", "The language has no form for a clip. A muted clip is written as rests."),
+    ];
+
     #[test]
-    #[ignore = "a report, not a check: it prints which fields the song text keeps"]
-    fn what_the_song_text_keeps() {
+    fn the_song_text_keeps_what_a_musician_sets() {
+        let mut lost = Vec::new();
         for (field, set, read) in cases() {
+            if LEFT_OUT.iter().any(|(name, _)| *name == field) {
+                continue;
+            }
             let mut song = default_session();
             set(&mut song);
             let text = song.to_song_text().expect("write");
             let back = import_lace_source(&text, None).expect("read");
             let (want, got) = (read(&song), read(&back));
-            println!("{} {field}: {want} -> {got}", if want == got { "KEPT" } else { "LOST" });
+            if want != got {
+                lost.push(format!("{field}: {want} -> {got}"));
+            }
+            if back.to_song_text().expect("write again") != text {
+                lost.push(format!("{field}: a second write changes the text"));
+            }
+        }
+        assert!(lost.is_empty(), "the song text loses:\n{}", lost.join("\n"));
+    }
+
+    #[test]
+    fn every_field_left_out_is_a_field_of_the_check() {
+        let fields: Vec<_> = cases().into_iter().map(|(field, _, _)| field).collect();
+        for (name, _) in LEFT_OUT {
+            assert!(fields.contains(name), "{name} is not a field");
         }
     }
 }
-

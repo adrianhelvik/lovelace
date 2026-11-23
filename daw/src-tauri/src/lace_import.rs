@@ -157,8 +157,9 @@ pub fn import_lace_file<P: AsRef<Path>>(path: P) -> Result<Session, String> {
 pub fn import_lace_source(source: &str, base_dir: Option<&Path>) -> Result<Session, String> {
     let parse = Parser::parse(source);
     if !parse.errors.is_empty() {
-        let msgs: Vec<String> = parse.errors.iter().map(|e| format!("{e:?}")).collect();
-        return Err(format!("parse errors: {}", msgs.join("; ")));
+        // Each error reads `line:column: sentence`.
+        let msgs: Vec<String> = parse.errors.iter().map(|e| format!("line {e}")).collect();
+        return Err(msgs.join("\n"));
     }
     let program = parse.ast.ok_or_else(|| "parser produced no AST".to_string())?;
     let mut importer = Importer::new(source);
