@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 
 pub mod beat_map;
+pub mod beats;
 pub mod buffer;
 pub mod cache;
 pub mod drum;
