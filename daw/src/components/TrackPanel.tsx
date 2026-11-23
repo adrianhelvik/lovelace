@@ -166,6 +166,8 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
   const [coding, setCoding] = createSignal(false);
   const [codeDraft, setCodeDraft] = createSignal("");
   const partElements = new Map<PanelPart, HTMLElement>();
+  /** The sound's Change… button. The focus goes back to it after a pick. */
+  let changeSoundButton: HTMLButtonElement | undefined;
 
   const view = createMemo(() => trackPanelView(props.session, props.subject, props.sound));
   /** The pads of each track's kit, for the ducks a track takes part in. */
@@ -219,6 +221,13 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
   }, { defer: true }));
 
   let noticeTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Put the focus on the first control of the open effect, once it shows.
+   *  Without it the focus would drop to the page when the picker closes. */
+  const focusOpenEffect = () => requestAnimationFrame(() => {
+    const effects = partElements.get("effects");
+    const control = effects?.querySelector<HTMLElement>("[data-effect-controls] input, [data-effect-controls] select, [data-effect-controls] button");
+    (control ?? effects?.querySelector<HTMLElement>("button"))?.focus();
+  });
   const say = (message: string | null, tone: "warning" | "done" = "warning") => {
     setNotice(message ? { text: message, tone } : null);
     clearTimeout(noticeTimer);
@@ -506,7 +515,7 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
             </button>
           )}
         </Show>
-        <button class="toggle rounded border border-(--color-border) px-2 py-0.5 text-[11px]" aria-pressed={browsing()} onClick={() => setBrowsing((value) => !value)}>Change…</button>
+        <button ref={changeSoundButton} class="toggle rounded border border-(--color-border) px-2 py-0.5 text-[11px]" aria-pressed={browsing()} onClick={() => setBrowsing((value) => !value)}>Change…</button>
         <button class="icon-button h-6 w-6" aria-label="More for the sound" aria-haspopup="menu" onClick={soundMenu}><UiIcon name="more" size={13} /></button>
       </Show>}
       subtitle={<Show when={props.sound}>
@@ -540,8 +549,8 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
             <Show when={browsing()}>
               <div class="flex h-[min(440px,46dvh)] flex-col overflow-hidden rounded-lg border border-(--color-border)">
                 <InstrumentLibrary embedded="browser" currentExpression={sourceExpression()} trackName={sound().name} trackColor="var(--color-sound)"
-                  onClose={() => setBrowsing(false)} onAudition={props.onAuditionPreset} auditionSource={props.presetAuditionSource}
-                  onSelect={(next, name) => { props.onSoundChange(replaceSoundExpressionSource(sound().expression, next), true, name); setBrowsing(false); }}
+                  onClose={() => { setBrowsing(false); changeSoundButton?.focus(); }} onAudition={props.onAuditionPreset} auditionSource={props.presetAuditionSource}
+                  onSelect={(next, name) => { props.onSoundChange(replaceSoundExpressionSource(sound().expression, next), true, name); setBrowsing(false); changeSoundButton?.focus(); }}
                   onTweakInstrument={() => {}} />
               </div>
             </Show>
@@ -702,6 +711,7 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
             const effect = newBusEffect(kind, fedBySends);
             if (apply(planInsert(ctx(), { group, index }, [effect]))) {
               setOpenKey(`${group}:${index}`);
+              focusOpenEffect();
               if (startsFullyWet(kind, fedBySends)) say(FULLY_WET_NOTICE, "done");
             }
           }} chains={props.savedChains} onPickChain={(chain) => {

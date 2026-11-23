@@ -88,8 +88,14 @@ export default function KitPads(props: Props): JSX.Element {
                 </button>
                 <input class="min-w-0 flex-1 rounded border border-transparent bg-transparent px-1 py-0.5 text-xs font-medium text-(--color-text) outline-none hover:border-(--color-border) focus:border-(--color-accent)"
                   aria-label={`Name of the pad on ${pitchName(pad.pitch)}`} value={pad.name} placeholder={pitchName(pad.pitch)}
-                  onChange={(e) => write(updatePad(props.kit, pad.pitch, { name: e.currentTarget.value.trim() }))}
-                  onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }} />
+                  onChange={(e) => {
+                    const label = e.currentTarget.getAttribute("aria-label");
+                    const kept = document.activeElement === e.currentTarget;
+                    write(updatePad(props.kit, pad.pitch, { name: e.currentTarget.value.trim() }));
+                    // The list redraws, so the focus goes back to the same field.
+                    if (kept && label) queueMicrotask(() => list?.querySelector<HTMLInputElement>(`[aria-label="${label}"]`)?.focus());
+                  }}
+                  onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.dispatchEvent(new Event("change", { bubbles: true })); }} />
                 <button class="icon-button h-6 w-6 shrink-0" aria-label={`Remove ${padLabel(pad)}`} title="Remove the pad"
                   onClick={() => remove(pad)}>
                   <UiIcon name="close" size={12} />

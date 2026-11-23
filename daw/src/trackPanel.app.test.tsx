@@ -181,3 +181,19 @@ it("undoes with Cmd+Z and redoes with Shift+Cmd+Z while the volume slider has th
   await fireEvent.keyDown(document.activeElement ?? slider, { key: "z", metaKey: true, shiftKey: true });
   await waitFor(() => expect(Number((within(trackPanel()!).getAllByRole("slider", { name: "Volume" })[0] as HTMLInputElement).value)).toBeCloseTo(1.05));
 }, 30000);
+
+it("puts the focus on a new effect's first control after Enter in the effect picker, and keeps it in a value field after Enter", async () => {
+  await startWithSong();
+  await fireEvent.click(screen.getByRole("button", { name: /^Open effects for Keys/ }));
+  const panel = trackPanel()!;
+  await fireEvent.click(within(panel).getByRole("button", { name: "+ Add effect" }));
+  const search = within(panel).getByRole("textbox", { name: "Filter effects" });
+  await fireEvent.input(search, { target: { value: "High-pass" } });
+  await fireEvent.keyDown(search, { key: "Enter" });
+  await waitFor(() => expect(document.activeElement?.closest("[data-effect-controls]")?.getAttribute("data-effect-controls")).toBe("hpf"));
+  const field = panel.querySelector<HTMLInputElement>('[data-effect-controls="hpf"] input[aria-label="cutoff value"]')!;
+  field.focus();
+  await fireEvent.input(field, { target: { value: "40" } });
+  await fireEvent.keyDown(field, { key: "Enter" });
+  expect(document.activeElement?.getAttribute("aria-label")).toBe("cutoff value");
+}, 30000);

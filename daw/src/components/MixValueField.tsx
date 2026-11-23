@@ -1,4 +1,5 @@
 import { createSignal, type JSX } from "solid-js";
+import { leaveValueField } from "../leaveField";
 
 /** A mix value as text a person can type over: a volume in dB or a pan.
  *  It shows `format(value)`. A focus selects the text, Enter or leaving the
@@ -40,8 +41,12 @@ export default function MixValueField(props: {
       onBlur={commit}
       onKeyDown={(event) => {
         event.stopPropagation();
-        if (event.key === "Enter") { event.preventDefault(); commit(); event.currentTarget.blur(); }
-        else if (event.key === "Escape") { event.preventDefault(); setDraft(null); event.currentTarget.blur(); }
+        // After Enter the focus stays here, with the value selected, so the
+        // next value can be typed over it. Escape goes to the slider beside it.
+        const field = event.currentTarget;
+        const keepTyping = () => queueMicrotask(() => { setDraft(props.format(props.value)); field.select(); });
+        if (event.key === "Enter") { event.preventDefault(); commit(); keepTyping(); }
+        else if (event.key === "Escape") { event.preventDefault(); setDraft(null); leaveValueField(field); }
       }}
     />
   );
