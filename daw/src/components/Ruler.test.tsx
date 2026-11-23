@@ -41,6 +41,14 @@ describe("Ruler bar selection", () => {
     fireEvent.dblClick(ruler, { button: 0, clientX: 200 });
     expect(calls.clearLoop).toHaveBeenCalledOnce();
   });
+
+  it("clears the selected bars on a ⌘-click, without seeking", () => {
+    const { ruler, calls } = renderRuler();
+    fireEvent.mouseDown(ruler, { button: 0, clientX: 200, metaKey: true });
+    fireEvent.mouseUp(window, { button: 0, clientX: 200, metaKey: true });
+    expect(calls.clearLoop).toHaveBeenCalledOnce();
+    expect(calls.seek).not.toHaveBeenCalled();
+  });
 });
 
 describe("Ruler seek", () => {

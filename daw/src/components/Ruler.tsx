@@ -104,6 +104,12 @@ export default function Ruler(props: Props): JSX.Element {
 
   function onMouseDown(e: MouseEvent) {
     if (e.button !== 0) return;
+    // ⌘-click clears the selected bars, as a double-click does.
+    if (e.metaKey && props.onClearLoop) {
+      e.preventDefault();
+      props.onClearLoop();
+      return;
+    }
     const el = e.currentTarget as HTMLDivElement;
     const rect = el.getBoundingClientRect();
     const downX = e.clientX - rect.left;
@@ -324,7 +330,7 @@ export default function Ruler(props: Props): JSX.Element {
       onMouseLeave={() => setHoverX(null)}
       onContextMenu={onRulerContextMenu}
       onDblClick={() => props.onClearLoop?.()}
-      title="click to seek to the grid · Alt-click to seek exactly · drag to select bars · double-click to clear them · right-click to add a marker"
+      title="click to seek to the grid · Alt-click to seek exactly · drag to select bars · double-click or ⌘-click to clear them · right-click to add a marker"
     >
       <For each={bars()}>
         {(bar) => (
