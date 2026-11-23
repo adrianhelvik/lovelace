@@ -190,18 +190,13 @@ pub struct AudioEngine {
     /// The `VoiceManager` voice playing each started note, keyed by the
     /// note's id from its `NoteOn` event. Its `NoteOff` releases that voice.
     note_voices: HashMap<VoiceId, VoiceId>,
-    /// Scheduled one-shot events (sample data, start_beat, optional channel strip).
-    /// A `Some` strip routes the clip through its owning track's inserts +
-    /// volume + pan (DAW sprint 565); `None` keeps the legacy direct-to-master
-    /// one-shot behaviour.
+    /// Audio clips placed on the timeline and not yet prepared for playback.
     ///
     /// This deliberately stores the send-safe audio payload rather than a VM
     /// `Value`. Runtime values use the VM's single-threaded GC; retaining one in
     /// the render engine prevented an otherwise callback-safe engine from being
     /// transferred to an audio thread after compilation.
-    pub scheduled_oneshots: Vec<(
-        std::sync::Arc<sample::SampleData>, f64, Option<OneshotStrip>,
-        Option<String>, Option<std::sync::Arc<follow::FollowTempo>>)>,
+    pub scheduled_oneshots: Vec<ScheduledOneshot>,
     /// Next track ID to assign.
     next_track_id: u32,
     /// Track ID -> index mapping for fast event routing.
@@ -289,6 +284,28 @@ struct ScheduledSample {
     bus_name: Option<String>,
 }
 
+/// An audio clip placed on the timeline at a beat, before playback timing is
+/// known. [`AudioEngine::prepare_scheduled_oneshots_mapped`] turns it into a
+/// [`ScheduledSample`] that starts at a sample.
+pub struct ScheduledOneshot {
+    pub sample: std::sync::Arc<sample::SampleData>,
+    /// The song beat the clip starts on.
+    pub beat: f64,
+    /// The owning track's inserts, volume and pan. `None` plays the clip
+    /// straight to the master.
+    pub strip: Option<OneshotStrip>,
+    /// The bus the clip plays into, if any.
+    pub bus: Option<String>,
+    /// The clip's own tempo, when it is stretched to follow the song's beats.
+    pub follow: Option<std::sync::Arc<follow::FollowTempo>>,
+}
+
+impl ScheduledOneshot {
+    fn new(sample: std::sync::Arc<sample::SampleData>, beat: f64) -> Self {
+        Self { sample, beat, strip: None, bus: None, follow: None }
+    }
+}
+
 /// Authoring-time channel-strip spec for a scheduled one-shot, passed to
 /// [`AudioEngine::schedule_oneshot_with_strip`]. Carries the owning track's
 /// volume + pan and an already-owned copy of its insert processors (cloned out
@@ -355,14 +372,8 @@ pub struct RetiredClip(#[allow(dead_code)] ClipParts);
 // The parts are only held, so that dropping them frees their memory.
 #[allow(dead_code)]
 enum ClipParts {
-    /// A clip scheduled but not prepared yet: its sample, its strip and the
-    /// bus it goes to.
-    Scheduled(
-        std::sync::Arc<sample::SampleData>,
-        Option<OneshotStrip>,
-        Option<String>,
-        Option<std::sync::Arc<follow::FollowTempo>>,
-    ),
+    /// A clip scheduled but not prepared yet.
+    Scheduled(ScheduledOneshot),
     /// A prepared clip with its sampler and its strip's effects.
     Prepared(ScheduledSample),
 }
@@ -572,7 +583,7 @@ impl AudioEngine {
         };
         let scheduled = std::mem::take(&mut self.scheduled_oneshots);
         let mut end = 0u64;
-        for (sample, beat, strip_spec, bus_name, follow) in scheduled {
+        for ScheduledOneshot { sample, beat, strip: strip_spec, bus: bus_name, follow } in scheduled {
             let start_sample = beat_to_sample(beat);
             // A clip that follows the tempo is stretched so each of its beats
             // lands on the song's beat after its start, at the output rate.
@@ -1736,8 +1747,8 @@ impl AudioEngine {
         self.scheduler.clear();
         let retirer = self.graph.retirer_mut();
         self.scheduler.hand_back(retirer);
-        for (sample, _, strip, bus, follow) in self.scheduled_oneshots.drain(..) {
-            retirer.retire(retire::Retired::Clip(RetiredClip(ClipParts::Scheduled(sample, strip, bus, follow))));
+        for clip in self.scheduled_oneshots.drain(..) {
+            retirer.retire(retire::Retired::Clip(RetiredClip(ClipParts::Scheduled(clip))));
         }
         for clip in self.oneshots.drain(..) {
             retirer.retire(retire::Retired::Clip(RetiredClip(ClipParts::Prepared(clip))));
@@ -2268,14 +2279,14 @@ impl AudioEngine {
     /// song's beats when the song is prepared.
     pub fn follow_last_scheduled(&mut self, follow: std::sync::Arc<follow::FollowTempo>) {
         if let Some(last) = self.scheduled_oneshots.last_mut() {
-            last.4 = Some(follow);
+            last.follow = Some(follow);
         }
     }
 
     /// Schedule a one-shot event (sample trigger, etc.) at a specific beat.
     pub fn schedule_oneshot(&mut self, sample: std::sync::Arc<sample::SampleData>, beat: f64) {
         self.graph.retirer_mut().reserve(1);
-        self.scheduled_oneshots.push((sample, beat, None, None, None));
+        self.scheduled_oneshots.push(ScheduledOneshot::new(sample, beat));
     }
 
     /// Schedule a stereo one-shot into a named bus. The bus owns all lane FX.
@@ -2302,8 +2313,7 @@ impl AudioEngine {
             );
         }
         self.graph.retirer_mut().reserve(1);
-        self.scheduled_oneshots
-            .push((sample, beat, None, Some(bus_name), None));
+        self.scheduled_oneshots.push(ScheduledOneshot { bus: Some(bus_name), ..ScheduledOneshot::new(sample, beat) });
     }
 
     /// Schedule a stripped stereo one-shot into a named aggregate lane bus.
@@ -2333,15 +2343,11 @@ impl AudioEngine {
             );
         }
         self.graph.retirer_mut().reserve(1);
-        self.scheduled_oneshots.push((
-            sample,
-            beat,
-            Some(OneshotStrip {
-                volume,
-                pan,
-                inserts,
-            }),
-            Some(bus_name), None));
+        self.scheduled_oneshots.push(ScheduledOneshot {
+            strip: Some(OneshotStrip { volume, pan, inserts }),
+            bus: Some(bus_name),
+            ..ScheduledOneshot::new(sample, beat)
+        });
     }
 
     /// Schedule a one-shot clip routed through its owning track's channel strip:
@@ -2358,10 +2364,10 @@ impl AudioEngine {
         inserts: Vec<Box<dyn graph::Processor>>,
     ) {
         self.graph.retirer_mut().reserve(1);
-        self.scheduled_oneshots
-            .push((
-            sample, beat, Some(OneshotStrip { volume, pan, inserts, }),
-            None, None));
+        self.scheduled_oneshots.push(ScheduledOneshot {
+            strip: Some(OneshotStrip { volume, pan, inserts }),
+            ..ScheduledOneshot::new(sample, beat)
+        });
     }
 
     /// Add an effect to the active effect chain.
