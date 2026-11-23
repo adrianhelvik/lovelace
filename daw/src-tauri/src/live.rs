@@ -1809,6 +1809,15 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn playback_matches_the_bounce_with_a_loop_that_follows_the_tempo() {
+        let (dir, file) = crate::song_text::round_trip::loop_file("live_follow");
+        let mut s = crate::song_text::round_trip::following_loop_song(&file);
+        s.tracks[0].effects = effects(serde_json::json!([{ "kind": "lpf", "params": [2000.0, 0.3] }]));
+        assert_playback_equals_the_bounce(&s);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn playback_matches_the_bounce_with_effects_in_a_song_with_a_tempo_change() {
         let mut s = crate::live::drag_bench::tempo_song();
         s.tracks[0].clips[0].length_bars = 3.0;

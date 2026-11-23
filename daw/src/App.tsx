@@ -145,7 +145,12 @@ import {
   nudgeSampleTranspose,
   setSampleStretch,
   samplePath,
+  formatFollowArgs,
+  setSampleFollow,
+  type FollowEdit,
 } from "./warp";
+import { analyzeBeats, clipLengthBars, followForDrop, followLengthBeats, scaleFollowTempo, type BeatAnalysis } from "./clipTempo";
+import { SLICE_SENSITIVITIES, clipAudioPlace, gridCuts, hitCuts, modeForHits, sliceAudioClip, slicesToKit } from "./slicing";
 import { audioClipMaxBars, audioClipMinStartBars, trimAudioLeft, trimAudioRight } from "./audioTrim";
 import { clipLaneMoves, clipMoveCommits, clipMoveMagnets, laneAtY, nudgeLaneMoves, readLaneBoxes, resizeNoteClipsRight, type LaneMove } from "./clipDrag";
 import { cropClipNotesToSpan, fitClipLengthToNotes, trimClipLeadingSilence } from "./clipNoteEdits";
@@ -180,6 +185,7 @@ import { normalizePhraseWorkspace, getPhraseInstrument, createOrReuseInstrument,
 import SessionDetails from "./components/SessionDetails";
 import PianoRoll from "./components/PianoRoll";
 import VocalEditor from "./components/VocalEditor";
+import WarpEditor from "./components/WarpEditor";
 import InstrumentLibrary from "./components/InstrumentLibrary";
 import MotionPanel from "./components/MotionPanel";
 import CommandPalette, { type Command } from "./components/CommandPalette";
@@ -1430,6 +1436,9 @@ export default function App() {
   /** Source WAV duration (seconds) per audio-clip id, keyed by clip id. Fetched
    *  alongside the peaks; used to clamp edge-trim to the source bounds and to
    *  compute which sub-window of the waveform a trimmed clip displays. */
+  /** The hits and tempo of each audio clip's file, by path. Null while the
+   *  detector runs or when it cannot read the file. */
+  const [fileBeats, setFileBeats] = createSignal<Record<string, BeatAnalysis | null>>({});
   const [clipDurations, setClipDurations] = createSignal<Record<number, { path: string; secs: number }>>({});
   const clipDurationFor = (clipId: number): number | undefined => clipDurations()[clipId]?.secs;
   /** The fraction [start, end] of the source waveform a trimmed audio clip shows
@@ -1453,13 +1462,13 @@ export default function App() {
     const s = session();
     const clip = s?.tracks.flatMap((t) => t.clips).find((c) => c.id === clipId);
     if (!s || !clip?.audio) return undefined;
-    return audioClipMaxBars(clip.audio, clipDurationFor(clipId), secondsPerBar(s));
+    return audioClipMaxBars(clip.audio, clipDurationFor(clipId), secondsPerBar(s), s.bpm);
   }
   function clipMinStartBarsFor(clipId: number): number | undefined {
     const s = session();
     const clip = s?.tracks.flatMap((t) => t.clips).find((c) => c.id === clipId);
     if (!s || !clip?.audio) return undefined;
-    return audioClipMinStartBars(clip.audio, clip.start_bars, secondsPerBar(s));
+    return audioClipMinStartBars(clip.audio, clip.start_bars, secondsPerBar(s), s.bpm);
   }
   /** `clipSampleWindow` by clip id — resolves the clip from the live session. */
   function clipWindowFor(clipId: number): { start: number; end: number } | undefined {
@@ -1547,6 +1556,10 @@ export default function App() {
           setClipDurations((cur) => ({ ...cur, [clipId]: { path, secs } }));
         }
       });
+    }
+    if (!(path in fileBeats())) {
+      setFileBeats((cur) => ({ ...cur, [path]: null }));
+      void analyzeBeats(path).then((found) => setFileBeats((cur) => ({ ...cur, [path]: found })));
     }
     if (clipPeaks()[clipId]?.path === path) return;
     const peaks = await readAudioPeaks(path, SAMPLE_PEAKS_BUCKETS);
@@ -1983,13 +1996,15 @@ export default function App() {
                 }
                 showToast(`Imported ${importedPhraseIds.length} MIDI phrase${importedPhraseIds.length === 1 ? "" : "s"}.`, "info");
               } else {
-                const seconds = await readAudioDuration(path);
+                const [seconds, beats] = await Promise.all([readAudioDuration(path), analyzeBeats(path)]);
                 if (workspace.project() !== captured) { showToast("The project changed while audio was opening. Drop it again.", "warn"); return; }
                 if (seconds == null) throw new Error("Could not read the length of the audio file.");
+                const meter = fileDestination.kind === "canvas" ? 4 : (projectSongSession(captured, fileDestination.songId)?.time_signature[0] ?? 4);
+                const follow = beats ? followForDrop(beats, meter) : null;
                 let importedPhraseId: number | undefined;
                 workspace.editProject((project) => {
                   const known = new Set(project.patterns.map(({ id }) => id));
-                  const result = importAudio(project, path, seconds, fileDestination);
+                  const result = importAudio(project, path, seconds, fileDestination, follow);
                   importedPhraseId = result.patterns.find(({ id }) => !known.has(id))?.id;
                   return result;
                 });
@@ -4357,6 +4372,71 @@ export default function App() {
     if (!transport.loopEnabled()) void toggleSongLoop();
   }
 
+  /** Give an audio clip new audio and size it to what that audio plays. */
+  function setClipAudioSized(clipId: number, audio: string) {
+    const s = session();
+    if (!s) return;
+    const take = clipDurationFor(clipId);
+    const bars = take != null ? clipLengthBars(audio, take, s.bpm, s.time_signature[0]) : null;
+    history.beginTransaction();
+    setSession((cur) =>
+      cur
+        ? {
+            ...cur,
+            tracks: cur.tracks.map((t) => ({
+              ...t,
+              clips: t.clips.map((c) => (c.id === clipId ? { ...c, audio, ...(bars != null && bars > 0 ? { length_bars: Math.max(MIN_CLIP_BARS, bars) } : {}) } : c)),
+            })),
+          }
+        : cur,
+    );
+  }
+
+  /** The audio clip `clipId` and its parsed edit. */
+  function audioClipById(clipId: number) {
+    const clip = session()?.tracks.flatMap((t) => t.clips).find((c) => c.id === clipId);
+    const edit = clip?.audio ? parseSampleEdit(clip.audio) : null;
+    return clip?.audio && edit ? { clip, audio: clip.audio, edit } : null;
+  }
+
+  /** Turn "Follow tempo" on or off. On, the clip takes the tempo the
+   *  detector found in its file, or asks for one. */
+  async function handleFollowTempo(clipId: number, on: boolean) {
+    const found = audioClipById(clipId);
+    if (!found) return;
+    if (!on) {
+      setClipAudioSized(clipId, setSampleFollow(found.audio, null));
+      return;
+    }
+    const songId = workspace.activeSongId();
+    const path = samplePath(found.audio);
+    const beats = path ? await analyzeBeats(path) : null;
+    let tempo = beats?.tempo?.bpm != null ? Math.round(beats.tempo.bpm * 100) / 100 : null;
+    if (tempo == null) {
+      tempo = await enterNumber({ title: "Clip tempo", label: "The tempo the audio was played at, in BPM", value: Math.round(bpm()), min: 20, step: 0.01, submitLabel: "Follow tempo" });
+    }
+    if (tempo == null || workspace.activeSongId() !== songId) return;
+    const now = audioClipById(clipId);
+    if (!now) return;
+    setClipAudioSized(clipId, setSampleFollow(now.audio, { tempo, markers: [] }));
+  }
+
+  /** Change the clip tempo of a clip that follows the tempo. */
+  function changeClipFollow(clipId: number, change: (follow: FollowEdit) => FollowEdit) {
+    const found = audioClipById(clipId);
+    if (!found?.edit.follow) return;
+    setClipAudioSized(clipId, setSampleFollow(found.audio, change(found.edit.follow)));
+  }
+
+  async function handleTypeClipTempo(clipId: number) {
+    const follow = audioClipById(clipId)?.edit.follow;
+    if (!follow) return;
+    const songId = workspace.activeSongId();
+    const tempo = await enterNumber({ title: "Clip tempo", label: "The tempo the audio was played at, in BPM", value: follow.tempo, min: 20, step: 0.01, submitLabel: "Set tempo" });
+    if (tempo == null || workspace.activeSongId() !== songId) return;
+    changeClipFollow(clipId, (f) => scaleFollowTempo(f, tempo / f.tempo));
+  }
+
   /** Extend `clipId`'s length to butt up against the next clip on the same
    *  track (sorted by `start_bars`). With no next clip, extend to the longest
    *  track's right edge. No-op if the clip is already at that boundary. */
@@ -4453,6 +4533,35 @@ export default function App() {
   /** Right-click on a clip in the arrangement. Selects the clip first (unless
    *  it's already part of the selection — then the whole group is the target),
    *  then opens a context menu of clip operations. */
+  /** The rows of the clip menu that cut an audio clip. Each says how many
+   *  clips it gives before the cut. */
+  function audioSliceRows(clip: Clip) {
+    const place = audioPlaceOf(clip);
+    const path = clip.audio ? samplePath(clip.audio) : null;
+    const beats = path ? fileBeats()[path] : undefined;
+    if (!place) return [menuItem("Slice at hits", () => {}, { disabled: true, hint: "reading the file…" })];
+    const pieces = (cuts: number[]) => `${cuts.length + 1} clips`;
+    const grid = (label: string, step: number) => {
+      const cuts = gridCuts(place, step);
+      return menuItem(`Slice at ${label}`, () => handleSliceAudioClip(clip.id, cuts), { disabled: cuts.length === 0, hint: pieces(cuts) });
+    };
+    const hitRows = beats
+      ? [menuButtons("Slice at hits", SLICE_SENSITIVITIES.map(({ label, value }) => {
+          const cuts = hitCuts(beats.hits, value, place);
+          return { label: `${label} · ${cuts.length + 1}`, title: `${label} sensitivity: ${pieces(cuts)}`, onSelect: () => handleSliceAudioClip(clip.id, cuts) };
+        }), { hint: "sensitivity · clips" })]
+      : [menuItem("Slice at hits", () => {}, { disabled: true, hint: "finding hits…" })];
+    const kitRow = beats
+      ? [menuButtons("Slices to a drum kit", SLICE_SENSITIVITIES.map(({ label, value }) => {
+          const cuts = hitCuts(beats.hits, value, place);
+          return { label: `${label} · ${cuts.length + 1}`, title: `${label} sensitivity: a kit of ${cuts.length + 1} pads`, onSelect: () => handleSlicesToKit(clip.id, cuts) };
+        }), { hint: "sensitivity · pads" })]
+      : [];
+    return [...hitRows, grid("bars", beatsPerBar()), grid("1/8", 0.5), grid("1/16", 0.25), ...kitRow];
+  }
+
+  const formatClipTempo = (tempo: number) => String(Math.round(tempo * 100) / 100);
+
   function handleClipContextMenu(clipId: number, e: MouseEvent) {
     if (!selectedClipIds().has(clipId)) selectClips([clipId]);
     const s = session();
@@ -4487,7 +4596,8 @@ export default function App() {
       return i >= 0 && i + 1 < sorted.length;
     })();
     openContextMenu(e, [
-      menuItem(clip.audio ? "Edit vocal" : "Edit notes", () => handleOpenClip(clipId)),
+      menuItem(clip.audio ? "Edit vocal" : "Edit notes", () => handleOpenClip(clipId, "vocal")),
+      !!audioEdit?.follow && menuItem("Warp markers", () => handleOpenClip(clipId, "warp")),
       !multi && menuItem("Rename clip…", () => handleRenameClip(clipId), { hint: "F2" }),
       menuSeparator,
       // Tier 1.1 — shared patterns (edit-once-update-all). A linked clip shows
@@ -4528,8 +4638,9 @@ export default function App() {
             ),
           ]
         : []),
-      !multi && clip.length_bars > 1.000001 &&
+      !multi && !clip.audio && clip.length_bars > 1.000001 &&
         menuItem(`Slice into ${Math.ceil(clip.length_bars - 1e-9)} bar clips`, () => handleSliceClipToBars(clipId)),
+      isAudioClip && menuSubmenu("Slice", audioSliceRows(clip)),
       multi &&
         menuItem(`Consolidate ${n} clips`, () => handleConsolidateSelectedClips(), { hint: "⌘J" }),
       menuSeparator,
@@ -4606,7 +4717,7 @@ export default function App() {
           ],
           { hint: (audioEdit?.semitones ?? 0) !== 0 ? formatSemitones(audioEdit?.semitones ?? 0) : "recorded pitch" },
         ),
-        isAudioClip && menuButtons(
+        isAudioClip && !audioEdit?.follow && menuButtons(
           "Time-stretch",
           [
             { label: "0.5×", title: "half length, pitch held", onSelect: () => editAudio((x) => setSampleStretch(x, 0.5)) },
@@ -4649,6 +4760,23 @@ export default function App() {
           () => editAudio(toggleSampleReverse),
           { hint: audioEdit?.reverse ? "backwards" : "off" },
         ),
+      ]),
+      isAudioClip && menuSubmenu("Tempo", [
+        menuItem(
+          audioEdit?.follow ? "Follow tempo ✓" : "Follow tempo",
+          () => void handleFollowTempo(clipId, !audioEdit?.follow),
+          { hint: audioEdit?.follow ? `${formatClipTempo(audioEdit.follow.tempo)} BPM` : "plays as recorded" },
+        ),
+        !!audioEdit?.follow && menuItem("Clip tempo…", () => void handleTypeClipTempo(clipId), { hint: `${formatClipTempo(audioEdit.follow.tempo)} BPM` }),
+        !!audioEdit?.follow && menuButtons("Clip tempo", [
+          { label: "÷2", title: "half the clip tempo: the loop was heard at double time", onSelect: () => changeClipFollow(clipId, (f) => scaleFollowTempo(f, 0.5)) },
+          { label: "×2", title: "double the clip tempo: the loop was heard at half time", onSelect: () => changeClipFollow(clipId, (f) => scaleFollowTempo(f, 2)) },
+        ]),
+        !!audioEdit?.follow && menuButtons("Stretch", [
+          { label: "Auto", title: "keep the hits when the audio has clear hits", onSelect: () => changeClipFollow(clipId, ({ mode: _mode, ...f }) => f) },
+          { label: "Hits", title: "keep each hit's attack, stretch between hits", onSelect: () => changeClipFollow(clipId, (f) => ({ ...f, mode: "hits" })) },
+          { label: "Smooth", title: "stretch everywhere alike, for pads and voices", onSelect: () => changeClipFollow(clipId, (f) => ({ ...f, mode: "smooth" })) },
+        ], { hint: audioEdit?.follow?.mode ?? "auto" }),
       ]),
       menuSubmenu("Fades", [
         (multi || !isAudioClip) && menuButtons(
@@ -6861,6 +6989,23 @@ export default function App() {
   /** Write the vocal editor's audio text into the open clip or phrase. The
    *  text belongs to the phrase, so every placement of it plays the same edit,
    *  and repeated edits do not split the phrase into variations. */
+  /** Which editor an audio clip opens in. */
+  const [audioEditor, setAudioEditor] = createSignal<"warp" | "vocal">("vocal");
+
+  /** Like `changeEditingAudio`, and the clip's length follows what the new
+   *  audio plays, as warp markers change it. */
+  function changeEditingAudioSized(audio: string) {
+    const info = editingClipInfo();
+    if (!info) return;
+    const take = clipDurationFor(info.clip.id);
+    const bars = take != null ? clipLengthBars(audio, take, bpm(), beatsPerBar()) : null;
+    if (info.clip.pattern_id != null) {
+      mutateWorkspace((current) => updatePhraseContent(current, info.clip.pattern_id!, { audio, ...(bars ? { lengthBeats: bars * beatsPerBar() } : {}) }), false);
+      return;
+    }
+    handleClipChange((clip) => ({ ...clip, audio, ...(bars ? { length_bars: Math.max(MIN_CLIP_BARS, bars) } : {}) }), info.clip.id);
+  }
+
   function changeEditingAudio(audio: string) {
     const info = editingClipInfo();
     if (!info) return;
@@ -6869,7 +7014,12 @@ export default function App() {
     else mutateWorkspace((current) => updatePhraseContent(current, phraseId, { audio }), false);
   }
 
-  function handleOpenClip(clipId: number) {
+  /** Open the editor of a clip. An audio clip that follows the tempo opens
+   *  its warp markers, other audio clips the vocal editor, unless `editor`
+   *  says which. */
+  function handleOpenClip(clipId: number, editor?: "warp" | "vocal") {
+    const opened = session()?.tracks.flatMap((track) => track.clips).find((clip) => clip.id === clipId);
+    setAudioEditor(editor ?? (opened?.audio && parseSampleEdit(opened.audio)?.follow ? "warp" : "vocal"));
     const song = songTarget();
     if (song) playback.chooseTarget(song);
     editorOpenedAt = performance.now();
@@ -7177,11 +7327,12 @@ export default function App() {
     if (!cur) return;
     const bpb = cur.time_signature[0];
     const escaped = path.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
-    const audio = `file("${escaped}")`;
-    const secs = (await readAudioDuration(path)) ?? 0;
+    const [secs, beats] = await Promise.all([readAudioDuration(path).then((d) => d ?? 0), analyzeBeats(path)]);
     if (!scopeIsCurrent() || blocked()) return;
+    const follow = beats && secs > 0 ? followForDrop(beats, bpb) : null;
+    const audio = follow ? `follow(file("${escaped}"), ${formatFollowArgs(follow)})` : `file("${escaped}")`;
     const secPerBeat = 60 / bpm();
-    const lengthBars = secs > 0 ? Math.max(0.25, secs / (secPerBeat * bpb)) : 1;
+    const lengthBars = follow ? Math.max(0.25, followLengthBeats(follow, secs) / bpb) : secs > 0 ? Math.max(0.25, secs / (secPerBeat * bpb)) : 1;
     const startBars = Math.max(0, transport.positionBeats(songTiming()) / bpb);
     const slash = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
     const base = (slash >= 0 ? path.slice(slash + 1) : path).replace(/\.[^.]+$/, "");
@@ -7463,6 +7614,7 @@ export default function App() {
       secondsPerBar: secondsPerBar(s),
       minBars: MIN_CLIP_BARS,
       sourceSecs: clipDurationFor(clip.id),
+      songBpm: s.bpm,
     });
     if (!r) return;
     if (Math.abs(r.lengthBars - clip.length_bars) < 1e-9 && r.audio === clip.audio) return;
@@ -7503,6 +7655,7 @@ export default function App() {
       secondsPerBar: secondsPerBar(s),
       minBars: MIN_CLIP_BARS,
       sourceSecs: clipDurationFor(clip.id),
+      songBpm: s.bpm,
     });
     if (!r) return;
     if (Math.abs(r.startBars - clip.start_bars) < 1e-9 && r.audio === clip.audio) return;
@@ -7717,6 +7870,66 @@ export default function App() {
         : cur,
     );
     selectClips([right.id]);
+  }
+
+  /** Where the audio of an audio clip plays, once its file's length is known. */
+  function audioPlaceOf(clip: Clip) {
+    const take = clipDurationFor(clip.id);
+    return clip.audio && take ? clipAudioPlace(clip.audio, take, bpm()) : null;
+  }
+
+  /** Replace an audio clip with pieces cut at `cuts`, seconds of its file. */
+  function handleSliceAudioClip(clipId: number, cuts: number[]) {
+    const s = session();
+    const track = s?.tracks.find((t) => t.clips.some((c) => c.id === clipId));
+    const clip = track?.clips.find((c) => c.id === clipId);
+    const place = clip && audioPlaceOf(clip);
+    if (!s || !track || !clip || !place || cuts.length === 0) return;
+    let nextClipId = nextId(s.tracks.flatMap((t) => t.clips.map((c) => c.id)));
+    const path = samplePath(clip.audio!);
+    const hits = path ? fileBeats()[path]?.hits : undefined;
+    const pieces: Clip[] = sliceAudioClip(clip, cuts, place, s.time_signature[0], hits ? modeForHits(hits) : undefined).map((piece) => ({ ...piece, id: nextClipId++ }));
+    history.beginTransaction();
+    setSession((cur) =>
+      cur ? { ...cur, tracks: cur.tracks.map((t) => (t.id === track.id ? { ...t, clips: t.clips.flatMap((c) => (c.id === clipId ? pieces : [c])) } : t)) } : cur,
+    );
+    selectClips(pieces.map((c) => c.id));
+  }
+
+  /** Make a kit track whose pads play the pieces of an audio clip cut at
+   *  `cuts`, with a phrase that plays them where they played. The clip is
+   *  muted, so the song sounds as before, and the hits can now be moved in
+   *  the drum grid. */
+  function handleSlicesToKit(clipId: number, cuts: number[]) {
+    const s = session();
+    const track = s?.tracks.find((t) => t.clips.some((c) => c.id === clipId));
+    const clip = track?.clips.find((c) => c.id === clipId);
+    const place = clip && audioPlaceOf(clip);
+    if (!s || !track || !clip || !place || cuts.length === 0) return;
+    const path = samplePath(clip.audio!);
+    const hits = path ? fileBeats()[path]?.hits : undefined;
+    const pieces = sliceAudioClip(clip, cuts, place, s.time_signature[0], hits ? modeForHits(hits) : undefined);
+    const kit = slicesToKit(pieces, clip.start_bars, s.bpm, s.time_signature[0]);
+    const trackId = nextId(s.tracks.map((t) => t.id));
+    const kitClipId = nextId(s.tracks.flatMap((t) => t.clips.map((c) => c.id)));
+    const base = `${clip.name ?? track.name} kit`;
+    const name = s.tracks.some((t) => t.name.trim().toLowerCase() === base.toLowerCase()) ? newTrackName(s.tracks, base) : base;
+    const kitTrack: Track = {
+      id: trackId,
+      name,
+      instrument: kit.instrument,
+      clips: [{ id: kitClipId, start_bars: clip.start_bars, length_bars: clip.length_bars, notes: kit.notes, name }],
+    };
+    history.beginTransaction();
+    setSession((cur) => {
+      if (!cur) return cur;
+      const at = cur.tracks.findIndex((t) => t.id === track.id);
+      const tracks = cur.tracks.map((t) => (t.id === track.id ? { ...t, clips: t.clips.map((c) => (c.id === clipId ? { ...c, muted: true } : c)) } : t));
+      tracks.splice(at + 1, 0, kitTrack);
+      return { ...cur, tracks };
+    });
+    selectClips([kitClipId]);
+    showToast(`Made "${name}" with ${kit.notes.length} slices. The audio clip is muted.`, "info");
   }
 
   /** Replace a clip with one clip per bar of its span — each holds the notes
@@ -8947,6 +9160,7 @@ export default function App() {
                     style={info().target.kind === "phrase" ? { "transform-origin": "top left" } : { height: "clamp(220px, 52dvh, 62%)" }}
                   >
                   <Show when={!info().clip.audio} fallback={
+                    <Show when={audioEditor() === "warp" && !!parseSampleEdit(info().clip.audio!)?.follow} fallback={
                     <VocalEditor
                       audio={info().clip.audio!}
                       title={info().clip.name ?? "Vocal"}
@@ -8962,6 +9176,20 @@ export default function App() {
                         ? editorSecondsToBeats(seconds, 0, false)
                         : editorSecondsToBeats(seconds, info().clip.start_bars * beatsPerBar(), true))}
                     />
+                    }>
+                      <WarpEditor
+                        audio={info().clip.audio!}
+                        title={info().clip.name ?? "Audio"}
+                        songBpm={bpm()}
+                        beatsPerBar={beatsPerBar()}
+                        onChange={changeEditingAudioSized}
+                        onBeginEdit={() => history.beginTransaction()}
+                        onOpenUndoStep={() => history.openStep()}
+                        onCloseUndoStep={() => history.closeStep()}
+                        onClose={handlePianoRollClose}
+                        onEditVocal={() => setAudioEditor("vocal")}
+                      />
+                    </Show>
                   }>
                   <PianoRoll
                     inactive={showMixer()}

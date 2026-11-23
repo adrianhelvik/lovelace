@@ -17,7 +17,15 @@
 //! (`sourceSecs`) for source-bounds clamping. They're pure so the clamping math
 //! is unit-testable without a running DAW.
 
-import { parseSampleEdit, setSampleTrim } from "./warp";
+import { buildSampleEdit, parseSampleEdit, setSampleTrim } from "./warp";
+
+/** Seconds of the take that play in one bar of the clip. A clip that follows
+ *  the tempo plays its take at its own tempo, so a bar holds the take's bar.
+ *  Markers bend that within the clip, and a trim reads them as straight. */
+function takeSecondsPerBar(audio: string, secondsPerBar: number, songBpm: number | undefined): number {
+  const follow = parseSampleEdit(audio)?.follow;
+  return follow && songBpm && songBpm > 0 ? (secondsPerBar * songBpm) / follow.tempo : secondsPerBar;
+}
 
 export interface AudioTrim {
   audio: string;
@@ -28,20 +36,20 @@ export interface AudioTrim {
 /** Longest length (bars) an audio clip can reach from its current source
  *  offset: what remains of the source. `undefined` when the source duration is
  *  not known or `audio` is not a sample expression. */
-export function audioClipMaxBars(audio: string, sourceSecs: number | undefined, secondsPerBar: number): number | undefined {
+export function audioClipMaxBars(audio: string, sourceSecs: number | undefined, secondsPerBar: number, songBpm?: number): number | undefined {
   const edit = parseSampleEdit(audio);
   if (!edit || sourceSecs == null) return undefined;
-  return (sourceSecs - Math.max(0, edit.trimStart ?? 0)) / secondsPerBar;
+  return (sourceSecs - Math.max(0, edit.trimStart ?? 0)) / takeSecondsPerBar(audio, secondsPerBar, songBpm);
 }
 
 /** Earliest start (bars) a left-edge trim can reach for an audio clip that
  *  starts at `startBars`: where the clip would start if it played its source
  *  from the beginning. `undefined` when `audio` is not a sample expression.
  *  {@link trimAudioLeft} stops at the same bar. */
-export function audioClipMinStartBars(audio: string, startBars: number, secondsPerBar: number): number | undefined {
+export function audioClipMinStartBars(audio: string, startBars: number, secondsPerBar: number, songBpm?: number): number | undefined {
   const edit = parseSampleEdit(audio);
   if (!edit) return undefined;
-  return startBars - Math.max(0, edit.trimStart ?? 0) / secondsPerBar;
+  return startBars - Math.max(0, edit.trimStart ?? 0) / takeSecondsPerBar(audio, secondsPerBar, songBpm);
 }
 
 /** Right-edge trim: keep `startBars`, set the source window END so the retained
@@ -55,14 +63,16 @@ export function trimAudioRight(opts: {
   secondsPerBar: number;
   minBars: number;
   sourceSecs?: number;
+  /** The song's tempo. A clip that follows the tempo needs it. */
+  songBpm?: number;
 }): AudioTrim | null {
   const edit = parseSampleEdit(opts.audio);
   if (!edit) return null;
-  const spb = opts.secondsPerBar;
+  const spb = takeSecondsPerBar(opts.audio, opts.secondsPerBar, opts.songBpm);
   const minSecs = opts.minBars * spb;
   const ts = Math.max(0, edit.trimStart ?? 0);
   let durSecs = Math.max(minSecs, opts.newLengthBars * spb);
-  const maxBars = audioClipMaxBars(opts.audio, opts.sourceSecs, spb);
+  const maxBars = audioClipMaxBars(opts.audio, opts.sourceSecs, opts.secondsPerBar, opts.songBpm);
   if (maxBars != null) durSecs = Math.min(durSecs, Math.max(minSecs, maxBars * spb));
   const audio = setSampleTrim(opts.audio, ts, ts + durSecs);
   return { audio, startBars: opts.startBars, lengthBars: durSecs / spb };
@@ -81,10 +91,12 @@ export function trimAudioLeft(opts: {
   secondsPerBar: number;
   minBars: number;
   sourceSecs?: number;
+  /** The song's tempo. A clip that follows the tempo needs it. */
+  songBpm?: number;
 }): AudioTrim | null {
   const edit = parseSampleEdit(opts.audio);
   if (!edit) return null;
-  const spb = opts.secondsPerBar;
+  const spb = takeSecondsPerBar(opts.audio, opts.secondsPerBar, opts.songBpm);
   const minSecs = opts.minBars * spb;
   const ts = Math.max(0, edit.trimStart ?? 0);
   // Current window END (secs): explicit, else the source end, else the window
@@ -97,7 +109,18 @@ export function trimAudioLeft(opts: {
   const maxDelta = te - ts - minSecs;
   deltaSecs = Math.max(minDelta, Math.min(maxDelta, deltaSecs));
   const newTs = ts + deltaSecs;
-  const audio = setSampleTrim(opts.audio, newTs, te);
+  let audio = setSampleTrim(opts.audio, newTs, te);
+  // The markers of a following clip count from the trim start, so they move
+  // back with it, and the clip's beats with them. Each stays on its audio.
+  const moved = parseSampleEdit(audio);
+  if (moved?.follow && moved.follow.markers.length > 0) {
+    const beats = (deltaSecs * moved.follow.tempo) / 60;
+    moved.follow = {
+      ...moved.follow,
+      markers: moved.follow.markers.map((m) => ({ at: m.at - deltaSecs, beat: m.beat - beats })).filter((m) => m.at >= 0),
+    };
+    audio = buildSampleEdit(moved);
+  }
   return {
     audio,
     startBars: Math.max(0, opts.startBars + deltaSecs / spb),

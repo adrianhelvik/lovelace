@@ -1248,7 +1248,16 @@ impl<'a> Importer<'a> {
             // the duration of the audio file directly so it imports at its natural
             // length; if the file can't be read it falls back to 1 bar.
             let seconds_per_bar = (60.0 / bpm) * beats_per_bar;
-            let length_bars = match trim_window_secs(&src) {
+            // A clip that follows the tempo lasts the beats its audio holds
+            // at the clip's own tempo, from beat 0.
+            let follow_length = follow_of(&src).and_then(|(follow, inner)| {
+                let seconds = match trim_window_secs(&inner) {
+                    Some((ts, te)) if te > ts => te - ts,
+                    _ => self.sample_file_path(&inner).and_then(|p| audio_duration_secs(&p))?,
+                };
+                Some((follow.beat_at(seconds) / beats_per_bar).max(0.0625))
+            });
+            let length_bars = if let Some(bars) = follow_length { bars } else { match trim_window_secs(&src) {
                 Some((ts, te)) if te > ts => ((te - ts) / seconds_per_bar).max(0.0625),
                 _ => match self
                     .sample_file_path(&src)
@@ -1259,7 +1268,7 @@ impl<'a> Importer<'a> {
                     }
                     _ => 1.0,
                 },
-            };
+            } };
             let clip = Clip {
                 id: self.next_clip_id(),
                 start_bars,
@@ -3169,6 +3178,64 @@ fn file_path_arg(expr: &str) -> Option<String> {
         }
         search = at + 5;
     }
+}
+
+/// The `follow(...)` of an audio clip's source text: the clip's tempo and
+/// warp markers, and the source given to `follow`. `None` without one, or
+/// when its arguments are not plain numbers.
+pub(crate) fn follow_of(src: &str) -> Option<(lovelace::audio::follow::FollowTempo, String)> {
+    use lovelace::ast::{Expr, Item, UnaryOp};
+    use lovelace::audio::follow::{FollowTempo, StretchMode, WarpMarker};
+    fn number(expr: &Expr) -> Option<f64> {
+        match expr {
+            Expr::Integer(n) => Some(*n as f64),
+            Expr::Float(f) => Some(*f),
+            Expr::Unary { op: UnaryOp::Neg, operand } => number(&operand.node).map(|n| -n),
+            Expr::Paren(inner) => number(&inner.node),
+            _ => None,
+        }
+    }
+    fn find(expr: &Expr, text: &str) -> Option<(FollowTempo, String)> {
+        match expr {
+            Expr::Call { callee, args } => {
+                if matches!(&callee.node, Expr::Ident(name) if name == "follow") {
+                    let source = args.first().filter(|a| a.name.is_none())?;
+                    let named = |name: &str| args.iter().find(|a| a.name.as_ref().is_some_and(|n| n.node == name)).map(|a| &a.value.node);
+                    let tempo = number(named("tempo").or_else(|| args.get(1).filter(|a| a.name.is_none()).map(|a| &a.value.node))?)?;
+                    let markers = match named("markers") {
+                        None => Vec::new(),
+                        Some(Expr::Array(items)) => items
+                            .iter()
+                            .map(|item| match &item.node {
+                                Expr::Object(fields) => {
+                                    let field = |key: &str| fields.iter().find(|(k, _)| k.node == key).and_then(|(_, v)| number(&v.node));
+                                    Some(WarpMarker { seconds: field("at")?, beat: field("beat")? })
+                                }
+                                _ => None,
+                            })
+                            .collect::<Option<Vec<_>>>()?,
+                        Some(_) => return None,
+                    };
+                    let mode = match named("mode") {
+                        Some(Expr::String(text)) => StretchMode::parse(text),
+                        _ => None,
+                    };
+                    let span = source.value.span;
+                    let inner = text.get(span.start.offset..span.end.offset)?.to_string();
+                    return FollowTempo::new(tempo, markers, mode).ok().map(|f| (f, inner));
+                }
+                args.iter().find_map(|a| find(&a.value.node, text))
+            }
+            Expr::Paren(inner) => find(&inner.node, text),
+            _ => None,
+        }
+    }
+    let text = format!("sample follow_clip = {src}\n");
+    let ast = lovelace::Parser::parse(&text).ast?;
+    ast.items.iter().find_map(|item| match &item.node {
+        Item::Sample(decl) => find(&decl.source.node, &text),
+        _ => None,
+    })
 }
 
 /// The duration of a WAV or MP3 file in seconds. `None` on any read or format

@@ -722,6 +722,9 @@ pub struct SampleValue {
     /// Optional destination bus selected by `route_sample(sample, bus)`.
     /// Kept on the immutable sample value until `at beat(..)` schedules it.
     pub route_bus: Option<String>,
+    /// The clip's own tempo and warp markers, from `follow(...)`. A placed
+    /// clip with them is stretched so its beats land on the song's beats.
+    pub follow: Option<Arc<crate::audio::follow::FollowTempo>>,
 }
 
 /// A per-clip channel strip specification carried on a [`SampleValue`].
