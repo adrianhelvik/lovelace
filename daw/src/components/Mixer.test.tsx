@@ -193,7 +193,7 @@ describe("Mixer volume and pan curves", () => {
   it("says a curve sets the volume and opens that curve when the fader is clicked", () => {
     const { handler } = setup({ tracks: [fading] });
     const strip = screen.getByRole("slider", { name: "Pad volume" }).closest("[data-mixer-strip]") as HTMLElement;
-    expect(strip.textContent).toContain("curve");
+    expect((within(strip).getByRole("textbox", { name: "Pad volume value" }) as HTMLInputElement).value).toBe("curve");
     fireEvent.pointerDown(screen.getByRole("slider", { name: "Pad volume" }), { button: 0, pointerId: 1 });
     expect(handler("onOpenTrackCurve")).toHaveBeenCalledWith(7, "volume");
     expect(handler("onChangeVolume")).not.toHaveBeenCalled();
@@ -311,8 +311,8 @@ describe("Mixer bus strips", () => {
     const padFader = screen.getByRole("slider", { name: "pad_bus level" });
     const kickFader = screen.getByRole("slider", { name: "kick_bus level" });
     expect(Number(padFader.getAttribute("aria-valuenow"))).toBeCloseTo(dbToGain(-3));
-    expect(screen.getByRole("group", { name: "Bus pad_bus" }).textContent).toContain("−3.0 dB");
-    expect(screen.getByRole("group", { name: "Bus kick_bus" }).textContent).toContain("+0.0 dB");
+    expect((screen.getByRole("textbox", { name: "pad_bus level value" }) as HTMLInputElement).value).toBe("−3.0 dB");
+    expect((screen.getByRole("textbox", { name: "kick_bus level value" }) as HTMLInputElement).value).toBe("+0.0 dB");
     fireEvent.keyDown(kickFader, { key: "ArrowDown" });
     expect(change).toHaveBeenLastCalledWith("kick_bus", -1);
     fireEvent.keyDown(padFader, { key: "PageUp" });

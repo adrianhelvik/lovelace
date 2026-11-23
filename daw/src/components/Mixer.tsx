@@ -6,7 +6,8 @@ import { Index, Show, createSignal, type JSX } from "solid-js";
 import type { Bus, Duck, EffectSpec, MasterMixEntry, Send, Track } from "../types";
 import Meter, { MeterBarV } from "./Meter";
 import LoudnessReadout from "./LoudnessReadout";
-import { formatGainDb } from "../units";
+import { formatGainDb, parsePanText, parseVolumeText } from "../units";
+import MixValueField from "./MixValueField";
 import { menuItem, menuSeparator, menuSwatches, openContextMenu } from "../contextMenu";
 import type { UserEffectChain } from "../effects";
 import { buildFxChipMenu } from "../fxChipMenu";
@@ -643,10 +644,11 @@ export default function Mixer(props: Props): JSX.Element {
                     <div data-pan-control class="flex flex-col gap-0.5 px-0.5">
                       <div class="flex items-center justify-between gap-1 text-[10px]">
                         <span class="text-(--color-text-muted)">Pan</span>
-                        <span class="ml-auto font-mono tabular text-(--color-text-muted)" classList={{ "text-(--color-accent-bright)": panAutomated() }}
-                          title={panAutomated() ? `A curve sets the pan, ${curveRangeText("pan", track().automation?.pan)}` : undefined}>
-                          {panAutomated() ? "curve" : panLabel(pan())}
-                        </span>
+                        <MixValueField label={`${track().name} pan value`} value={pan()} format={panLabel} parse={parsePanText}
+                          onCommit={(v) => props.onChangePan(track().id, v)}
+                          disabled={panAutomated()} disabledText="curve"
+                          title={panAutomated() ? `A curve sets the pan, ${curveRangeText("pan", track().automation?.pan)}` : "Pan. Type C, L20 or R20 and press Enter."}
+                          class={`ml-auto w-10 ${panAutomated() ? "text-(--color-accent-bright)" : "text-(--color-text-muted)"}`} />
                         <Show when={props.onOpenTrackCurve}>
                           <CurveButton subject={`${track().name} pan`} automated={panAutomated()} size="small"
                             onClick={() => props.onOpenTrackCurve!(track().id, "pan")} />
@@ -677,13 +679,12 @@ export default function Mixer(props: Props): JSX.Element {
                     <MeterBarV level={meterLevel(track())} />
                   </div>
                   <div class="flex items-center justify-center gap-1">
-                    <span
-                      class="text-[10px] font-mono text-center tabular leading-tight"
-                      classList={{ "text-(--color-accent-bright)": volumeAutomated(), "text-(--color-text-dim)": !volumeAutomated() }}
-                      title={volumeAutomated() ? `A curve sets the volume, ${curveRangeText("volume", track().automation?.volume)}` : "Fader volume"}
-                    >
-                      {volumeAutomated() ? "curve" : formatGainDb(vol())}
-                    </span>
+                    <MixValueField label={`${track().name} volume value`} value={vol()} format={formatGainDb}
+                      parse={(text) => { const v = parseVolumeText(text); return v == null ? null : Math.min(VOL_MAX, v); }}
+                      onCommit={(v) => props.onChangeVolume(track().id, v)}
+                      disabled={volumeAutomated()} disabledText="curve"
+                      title={volumeAutomated() ? `A curve sets the volume, ${curveRangeText("volume", track().automation?.volume)}` : "Fader volume. Type a value and press Enter."}
+                      class={`w-[4.5rem] text-center leading-tight ${volumeAutomated() ? "text-(--color-accent-bright)" : "text-(--color-text-dim)"}`} />
                     <Show when={props.onOpenTrackCurve && !isGroup()}>
                       <CurveButton subject={`${track().name} volume`} automated={volumeAutomated()} size="small"
                         onClick={() => props.onOpenTrackCurve!(track().id, "volume")} />
@@ -806,23 +807,12 @@ export default function Mixer(props: Props): JSX.Element {
               />
             </div>
             <div class="flex items-center justify-center gap-1">
-              <span
-                class="text-[10px] font-mono tabular"
-                classList={{
-                  "text-(--color-danger)": props.masterMuted,
-                  "text-(--color-accent-bright)": !props.masterMuted && props.masterVolumeAutomated,
-                  "text-(--color-text-dim)": !props.masterMuted && !props.masterVolumeAutomated,
-                }}
-                title={
-                  props.masterMuted
-                    ? "master output muted"
-                    : props.masterVolumeAutomated
-                      ? "master volume automated — see the master automation panel"
-                      : "Master volume"
-                }
-              >
-                {props.masterMuted ? "MUTED" : props.masterVolumeAutomated ? "curve" : formatGainDb(props.masterVolume)}
-              </span>
+              <MixValueField label="Master volume value" value={props.masterVolume} format={formatGainDb}
+                parse={(text) => { const v = parseVolumeText(text); return v == null ? null : Math.min(VOL_MAX, v); }}
+                onCommit={props.onChangeMasterVolume}
+                disabled={props.masterMuted || props.masterVolumeAutomated} disabledText={props.masterMuted ? "MUTED" : "curve"}
+                title={props.masterMuted ? "The master output is muted" : props.masterVolumeAutomated ? "A curve sets the master volume" : "Master volume. Type a value and press Enter."}
+                class={`w-[4.5rem] text-center ${props.masterMuted ? "text-(--color-danger)" : props.masterVolumeAutomated ? "text-(--color-accent-bright)" : "text-(--color-text-dim)"}`} />
               {/* Opens the master-volume automation curve in the
                   floating master-automation panel (or seeds a flat curve
                   if none exists). Same gesture per-track sliders use. */}

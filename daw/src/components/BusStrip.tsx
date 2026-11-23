@@ -2,7 +2,8 @@ import { For, Show, type JSX } from "solid-js";
 import { activeEffectCount, busFaderGain, busLevelFromFaderGain, ducksFrom, ducksOn, effectList, tracksFeeding } from "../busRouting";
 import { duckEndLabel } from "../trackDucks";
 import type { Bus, Duck, Track } from "../types";
-import { formatDb, formatGainDb } from "../units";
+import { formatDb, formatGainDb, parseVolumeText } from "../units";
+import MixValueField from "./MixValueField";
 import InlineEdit from "./InlineEdit";
 import { MeterBarV } from "./Meter";
 import VFader, { VOL_MAX } from "./VFader";
@@ -107,9 +108,12 @@ export default function BusStrip(props: {
         </Show>
         <MeterBarV level={props.peak} label={`${props.bus.name} playback level`} />
       </div>
-      <span class="text-[10px] font-mono text-center text-(--color-text-dim) tabular leading-tight" title="Bus level in the master mix">
-        {formatGainDb(busFaderGain(props.levelDb))}
-      </span>
+      <MixValueField label={`${props.bus.name} level value`} value={busFaderGain(props.levelDb)} format={formatGainDb}
+        parse={(text) => { const v = parseVolumeText(text); return v == null ? null : Math.min(VOL_MAX, v); }}
+        onCommit={(gain) => props.onChangeLevel?.(busLevelFromFaderGain(gain))}
+        disabled={!props.onChangeLevel}
+        title="Bus level in the master mix. Type a value and press Enter."
+        class="w-[4.5rem] self-center text-center leading-tight text-(--color-text-dim)" />
       <span class="text-[10px] font-mono text-center text-(--color-text-muted) tabular leading-tight" title="Peak level">
         {formatGainDb(props.peak)}
       </span>

@@ -104,3 +104,30 @@ export function formatPan(pan: number): string {
   if (percent === 0) return "C";
   return `${pan < 0 ? "L" : "R"}${percent}`;
 }
+
+/** A typed volume in decibels, such as "-3", "−3 dB" or "-inf", as a linear
+ *  gain. Null when the text is not a level. */
+export function parseVolumeText(text: string): number | null {
+  const clean = text.trim().replace(/db$/i, "").trim();
+  if (/^[-−]?\s*(inf|∞)$/i.test(clean)) return 0;
+  const db = parseDecimal(clean);
+  return Number.isFinite(db) ? 10 ** (db / 20) : null;
+}
+
+/** A typed pan, such as "C", "L20", "R35" or "-20", from −1 (left) to 1
+ *  (right). Null when the text is not a pan. */
+export function parsePanText(text: string): number | null {
+  const clean = text.trim().toUpperCase();
+  if (clean === "C") return 0;
+  const side = /^([LR])\s*(\d+(?:[.,]\d+)?)$/.exec(clean);
+  const percent = side ? (side[1] === "L" ? -1 : 1) * parseDecimal(side[2]!) : parseDecimal(clean);
+  if (!Number.isFinite(percent)) return null;
+  return Math.max(-1, Math.min(1, percent / 100));
+}
+
+/** A typed level in decibels, such as "-3" or "+1.5 dB". Null when the text
+ *  is not a level. */
+export function parseDbText(text: string): number | null {
+  const db = parseDecimal(text.trim().replace(/db$/i, "").trim());
+  return Number.isFinite(db) ? db : null;
+}

@@ -483,7 +483,7 @@ describe("the Output part's volume and pan", () => {
     mount(song({ automation: fadeIn }), undefined, { onOpenTrackCurve });
     const output = screen.getByRole("region", { name: "Output" });
     expect((within(output).getByRole("slider", { name: "Volume" }) as HTMLInputElement).disabled).toBe(true);
-    expect(output.textContent).toContain("curve");
+    expect((within(output).getByRole("textbox", { name: "Volume value" }) as HTMLInputElement).value).toBe("curve");
     fireEvent.click(within(output).getByRole("button", { name: "Show Lead volume curve" }));
     expect(onOpenTrackCurve).toHaveBeenCalledWith(1, "volume");
   });

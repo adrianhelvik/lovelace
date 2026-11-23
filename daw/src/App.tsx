@@ -204,6 +204,7 @@ import RightDock, { type DockTab } from "./components/RightDock";
 import { createWindowWidth, rightDockLayout } from "./windowLayout";
 import { linkedNotice, pasteEffects } from "./effectCopy";
 import { addEffectCommands, chainCommands, chainDestination } from "./chainCommands";
+import { listenForSliderKeyRuns } from "./sliderKeyRuns";
 import { SendBusActions, sendToNewBus, type SendBusActionsValue, type SendBusKind } from "./sendBus";
 import TrackPanel from "./components/TrackPanel";
 import type { PanelFocus, PanelPart, PanelSubject } from "./trackPanel";
@@ -270,6 +271,8 @@ function findClipAndTrackIndex(
 export default function App() {
   const workspace = createProjectWorkspace();
   const history = workspace.history;
+  // A run of arrow-key presses on one slider undoes as one step.
+  onMount(() => onCleanup(listenForSliderKeyRuns(window, history)));
   /** The vocal editor counts seconds from the start of its clip, and the
    *  transport counts beats. A clip in the song follows the song's tempo map
    *  from its start beat. A phrase heard by itself plays at the song's
