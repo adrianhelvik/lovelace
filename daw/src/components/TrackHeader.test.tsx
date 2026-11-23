@@ -191,7 +191,6 @@ describe("ducking a track from its header", () => {
         "Drums ▸ Kick plays",
         "Kick plays",
         "Drums plays",
-        "Drums ▸ Kick plays",
         "Drums ▸ Closed hat plays",
       ]);
       const suggested = contextMenu()!.items.find((item) => item.type === "item" && item.hint === "Suggested");

@@ -93,7 +93,9 @@ export interface TrackPanelProps {
   sounds?: SoundRef[];
   onPickSound?: (sound: SoundRef) => void;
   /** Write the sound. `discrete` makes the change its own undo step. */
-  onSoundChange: (expression: string, discrete: boolean) => void;
+  /** `name` comes with a sound picked from the library, which then takes
+   *  that name. */
+  onSoundChange: (expression: string, discrete: boolean, name?: string) => void;
   onMakePrivateCopy?: () => void;
   /** Choose which shared sound the phrase plays. */
   onChooseSound?: () => void;
@@ -535,13 +537,13 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
               <div class="flex h-[min(440px,46dvh)] flex-col overflow-hidden rounded-lg border border-(--color-border)">
                 <InstrumentLibrary embedded="browser" currentExpression={sourceExpression()} trackName={sound().name} trackColor="var(--color-sound)"
                   onClose={() => setBrowsing(false)} onAudition={props.onAuditionPreset} auditionSource={props.presetAuditionSource}
-                  onSelect={(next) => { props.onSoundChange(replaceSoundExpressionSource(sound().expression, next), true); setBrowsing(false); }}
+                  onSelect={(next, name) => { props.onSoundChange(replaceSoundExpressionSource(sound().expression, next), true, name); setBrowsing(false); }}
                   onTweakInstrument={() => {}} />
               </div>
             </Show>
             <Show when={parseKit(sourceExpression())} fallback={
               <InstrumentLibrary embedded="controls" currentExpression={sourceExpression()} trackName={sound().name} trackColor="var(--color-sound)" onClose={() => {}}
-                onSelect={(next) => props.onSoundChange(replaceSoundExpressionSource(sound().expression, next), true)}
+                onSelect={(next, name) => props.onSoundChange(replaceSoundExpressionSource(sound().expression, next), true, name)}
                 onTweakInstrument={(next) => props.onSoundChange(writeSoundExpressionEffects(next, soundEffects()), false)} />
             }>
               {(kit) => (

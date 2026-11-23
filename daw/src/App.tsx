@@ -1,4 +1,4 @@
-import { newTrackName, soundName } from "./trackNames";
+import { followSoundNames, newTrackName, soundName } from "./trackNames";
 import { formatBars, formatDb, formatSemitones } from "./units";
 import { songRegionDropAtPoint, songRegionSize } from "./components/songRegionGeometry";
 import { describeEdit } from "./describeEdit";
@@ -332,13 +332,15 @@ export default function App() {
   const setSession: typeof history.setSession = (next) => history.setSession((current) => {
     const normalized = current ? normalizePhraseWorkspace(current) : null;
     const updated = typeof next === "function" ? next(normalized) : next;
-    return normalized && updated ? reconcilePhraseEdits(normalized, updated, selectedPhraseId()) : updated;
+    if (!normalized || !updated) return updated;
+    return followSoundNames(normalized, reconcilePhraseEdits(normalized, updated, selectedPhraseId()));
   });
   /** Explicit phrase commands already maintain canonical/cache invariants and
    * must not pass through the legacy diff-inference compatibility boundary. */
   const setCanonicalSession: typeof history.setSession = (next) => history.setSession((current) => {
     const normalized = current ? normalizePhraseWorkspace(current) : null;
-    return typeof next === "function" ? next(normalized) : next;
+    const updated = typeof next === "function" ? next(normalized) : next;
+    return normalized && updated ? followSoundNames(normalized, updated) : updated;
   });
   const [showArrangement, setShowArrangement] = createSignal(false);
   const [arrangementPresentation, setArrangementPresentation] = createSignal<ArrangementPresentation>("focused");
@@ -6572,10 +6574,12 @@ export default function App() {
   });
 
 
-  function changePanelSound(expression: string, discrete: boolean) {
+  /** Change the panel's sound. A sound picked from the library brings its
+   *  `name`. */
+  function changePanelSound(expression: string, discrete: boolean, name?: string) {
     const target = soundTarget();
     if (!target || !soundTargetInfo()) return;
-    if (target.kind === "shared") mutateWorkspace((current) => withoutDucksOnMissingPads(updateInstrumentDefinition(current, target.instrumentId, { expression })), discrete);
+    if (target.kind === "shared") mutateWorkspace((current) => withoutDucksOnMissingPads(updateInstrumentDefinition(current, target.instrumentId, name ? { expression, name } : { expression })), discrete);
     else if (target.songId === workspace.activeSongId()) {
       if (discrete) handleChangeInstrument(target.trackId, expression);
       else handleTweakInstrument(target.trackId, expression);
@@ -9237,7 +9241,12 @@ export default function App() {
                         const target = soundTarget(); clearPanelSound();
                         if (target?.kind === "shared" && target.phraseId != null) setSoundAssignmentPhraseIds([target.phraseId]);
                       } : undefined}
-                      onSaveSoundPreset={(expression, name) => { void saveSoundPreset(expression, name); }}
+                      onSaveSoundPreset={(expression, name) => {
+                        // A track's own sound is known by the track's name. The
+                        // dialog proposes the sound's name, without the number.
+                        const target = soundTarget();
+                        void saveSoundPreset(expression, target?.kind === "shared" ? name : name.replace(/ \d+$/, "") || soundName(expression));
+                      }}
                       onAuditionPreset={isTauri() ? auditionPresetForSoundTarget : undefined}
                       presetAuditionSource={sharedPresetSource()}
                       audition={soundTarget() ? {
