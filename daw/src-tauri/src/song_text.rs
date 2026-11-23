@@ -1,0 +1,946 @@
+//! The identifiers the song text gives tracks, synths, patterns and buses.
+//!
+//! The writer ([`crate::session::Session`]'s `emit`) has two tables. The
+//! machine table writes `t_<id>`, `s_<id>`, `p_<id>` and `phrase_lane_<id>`.
+//! Playback, the bounce and the stems read those by track id, and they do not
+//! change when a person renames a track. The readable table derives every
+//! identifier from the name a person typed, so the text a person or an agent
+//! reads says `track kick { kick_sound plays kick_notes }`. When the
+//! identifier cannot give the name back, the declaration carries the name as a
+//! string: `track lead_vocal "Lead Vocal" { … }`.
+//!
+//! In the readable table, identifiers follow these shapes:
+//!
+//! - a track: its name made legal, such as `lead_vocal`.
+//! - one voice of a chord track: `<track>_v<n>`, always with the name string.
+//!   The reader folds the voices back into one track (see `lace_import`).
+//! - a track's part in one section of a song with tempo changes or
+//!   per-section mixes: `<track>_seg<n>`, always with the name string.
+//! - the synth a track plays: `<track>_sound`.
+//! - the notes a track plays: `<track>_notes`.
+//! - the bus that carries a track's effects when a duck or a phrase needs it:
+//!   `<track>_bus`.
+//!
+//! A track's identifier never ends in `_v<n>` or `_seg<n>`, so a voice or a
+//! section part can never take the identifier of another track.
+
+use std::collections::{HashMap, HashSet};
+
+use crate::session::{PreservedKind, Session};
+
+/// The identifiers one emit of a session uses.
+pub(crate) struct Idents {
+    /// Whether the text is for people (`true`) or for playback (`false`).
+    readable: bool,
+    /// The readable identifiers. The machine text uses them only to find a
+    /// track that a bus, send or duck refers to by its readable identifier.
+    table: ReadableIdents,
+}
+
+impl Idents {
+    pub(crate) fn machine(session: &Session) -> Self {
+        Self { readable: false, table: ReadableIdents::new(session, session) }
+    }
+
+    /// The readable identifiers for `session`. When `session` is the playback
+    /// form of `original`, with extra tracks for phrases that play other
+    /// instruments, the tracks of `original` get their identifiers first, so
+    /// the extra tracks never change them.
+    pub(crate) fn readable(session: &Session, original: &Session) -> Self {
+        Self { readable: true, table: ReadableIdents::new(session, original) }
+    }
+
+    pub(crate) fn machine_with(session: &Session, original: &Session) -> Self {
+        Self { readable: false, table: ReadableIdents::new(session, original) }
+    }
+
+    /// The identifier of a track that the text declares as one `track`.
+    pub(crate) fn track(&self, id: u32) -> String {
+        if self.readable {
+            if let Some(base) = self.table.tracks.get(&id) {
+                return base.clone();
+            }
+        }
+        format!("t_{id}")
+    }
+
+    /// The identifier of one voice of a track that sounds `count` voices.
+    pub(crate) fn track_voice(&self, id: u32, voice: usize, count: usize) -> String {
+        if count <= 1 {
+            return self.track(id);
+        }
+        if self.readable && self.table.tracks.contains_key(&id) {
+            return format!("{}_v{voice}", self.track(id));
+        }
+        format!("t_{id}_{voice}")
+    }
+
+    /// The pattern one voice of a track plays.
+    pub(crate) fn notes_voice(&self, id: u32, voice: usize, count: usize) -> String {
+        if self.readable {
+            if let Some(notes) = self.table.notes.get(&id) {
+                return if count <= 1 { notes.clone() } else { format!("{notes}_v{voice}") };
+            }
+        }
+        if count <= 1 { format!("p_{id}") } else { format!("p_{id}_{voice}") }
+    }
+
+    /// One voice of a track in section part `part` of a song that is written
+    /// as one section per tempo or per-section mix.
+    pub(crate) fn part_track(&self, part: usize, id: u32, voice: usize, count: usize) -> String {
+        if self.readable && self.table.tracks.contains_key(&id) {
+            let base = format!("{}_seg{part}", self.track(id));
+            return if count <= 1 { base } else { format!("{base}_v{voice}") };
+        }
+        format!("seg{part}_t_{}", machine_suffix(id, voice, count))
+    }
+
+    /// The pattern for [`Idents::part_track`].
+    pub(crate) fn part_notes(&self, part: usize, id: u32, voice: usize, count: usize) -> String {
+        if self.readable {
+            if let Some(notes) = self.table.notes.get(&id) {
+                let base = format!("{notes}_seg{part}");
+                return if count <= 1 { base } else { format!("{base}_v{voice}") };
+            }
+        }
+        format!("seg{part}_p_{}", machine_suffix(id, voice, count))
+    }
+
+    /// The synth a track plays when it keeps no synth name of its own.
+    pub(crate) fn synth(&self, id: u32) -> String {
+        if self.readable {
+            if let Some(sound) = self.table.sounds.get(&id) {
+                return sound.clone();
+            }
+        }
+        format!("s_{id}")
+    }
+
+    /// The bus that carries a track's effects, in the readable text. `None`
+    /// keeps the machine name, `phrase_lane_<id>`.
+    pub(crate) fn track_bus(&self, id: u32) -> Option<String> {
+        self.readable.then(|| self.table.buses.get(&id).cloned()).flatten()
+    }
+
+    /// The identifier of a shared pattern (a phrase). `kept` is the pattern's
+    /// own identifier from the text it was read from, when the machine text
+    /// can keep it.
+    pub(crate) fn phrase(&self, pattern_id: u32, kept: Option<&str>) -> String {
+        if self.readable {
+            if let Some(ident) = self.table.phrases.get(&pattern_id) {
+                return ident.clone();
+            }
+        }
+        kept.map(str::to_string).unwrap_or_else(|| format!("pat_{pattern_id}"))
+    }
+
+    /// The text after `track` for a track declared once: the identifier, and
+    /// the name as a string when the identifier cannot give it back.
+    pub(crate) fn track_head(&self, id: u32, ident: &str) -> String {
+        match self.track_name(id) {
+            Some(name) if self.readable && name != ident => format!("{ident} {}", quote(name)),
+            _ => ident.to_string(),
+        }
+    }
+
+    /// The text after `track` for one voice or one section part of a track.
+    /// It always carries the name, which marks the declaration as a part of
+    /// that one track.
+    pub(crate) fn track_part_head(&self, id: u32, ident: &str) -> String {
+        match self.track_name(id) {
+            Some(name) if self.readable => format!("{ident} {}", quote(name)),
+            _ => ident.to_string(),
+        }
+    }
+
+    /// The text after `pattern` for a shared pattern.
+    pub(crate) fn phrase_head(&self, pattern_id: u32, ident: &str) -> String {
+        match self.table.phrase_names.get(&pattern_id) {
+            Some(name) if self.readable && name != ident => format!("{ident} {}", quote(name)),
+            _ => ident.to_string(),
+        }
+    }
+
+    /// The identifier and name string of a section of a song that is written
+    /// as one section per part.
+    pub(crate) fn section_head(&self, ident: &str, name: &str) -> String {
+        if self.readable && name != ident {
+            format!("{ident} {}", quote(name))
+        } else {
+            ident.to_string()
+        }
+    }
+
+    /// The identifier for an authored section, from its name.
+    pub(crate) fn section_ident(&self, name: &str) -> String {
+        if self.readable { legal(slug(name), "section") } else { crate::session::sanitize_section_ident(name) }
+    }
+
+    /// Whether `name`, as a duck or a routing statement writes it, means the
+    /// track `id` called `track_name`.
+    pub(crate) fn refers_to_track(&self, name: &str, id: u32, track_name: &str) -> bool {
+        name == format!("t_{id}")
+            || name == track_name
+            || self.table.tracks.get(&id).is_some_and(|ident| ident == name)
+    }
+
+    /// The readable identifier of track `id`, in either table.
+    pub(crate) fn readable_track(&self, id: u32) -> Option<&str> {
+        self.table.tracks.get(&id).map(String::as_str)
+    }
+
+    fn track_name(&self, id: u32) -> Option<&str> {
+        self.table.names.get(&id).map(String::as_str)
+    }
+}
+
+fn machine_suffix(id: u32, voice: usize, count: usize) -> String {
+    if count <= 1 { format!("{id}") } else { format!("{id}_{voice}") }
+}
+
+/// The readable identifier of every track, synth, pattern and track bus.
+pub(crate) struct ReadableIdents {
+    tracks: HashMap<u32, String>,
+    names: HashMap<u32, String>,
+    sounds: HashMap<u32, String>,
+    notes: HashMap<u32, String>,
+    buses: HashMap<u32, String>,
+    phrases: HashMap<u32, String>,
+    phrase_names: HashMap<u32, String>,
+}
+
+/// Identifiers in use. Tracks and patterns have separate name spaces in the
+/// language: a track and a pattern can share a name. A synth shares its name
+/// space with both, and with the functions the language has built in.
+struct Taken {
+    tracks: HashSet<String>,
+    patterns: HashSet<String>,
+    /// Built-in functions. Only a synth may not take one of these names.
+    builtins: &'static HashSet<String>,
+}
+
+impl Default for Taken {
+    fn default() -> Self {
+        Self { tracks: HashSet::new(), patterns: HashSet::new(), builtins: builtin_names() }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Space {
+    Track,
+    Pattern,
+    Synth,
+}
+
+impl Taken {
+    fn is_free(&self, space: Space, ident: &str) -> bool {
+        match space {
+            Space::Track => !self.tracks.contains(ident),
+            Space::Pattern => !self.patterns.contains(ident),
+            Space::Synth => {
+                !self.tracks.contains(ident) && !self.patterns.contains(ident) && !self.builtins.contains(ident)
+            }
+        }
+    }
+
+    fn take(&mut self, space: Space, ident: &str) {
+        match space {
+            Space::Track => {
+                self.tracks.insert(ident.to_string());
+            }
+            Space::Pattern => {
+                self.patterns.insert(ident.to_string());
+            }
+            Space::Synth => {
+                self.tracks.insert(ident.to_string());
+                self.patterns.insert(ident.to_string());
+            }
+        }
+    }
+
+    /// Takes `wanted` in `space`, or `wanted_2`, `wanted_3` … when it is in use
+    /// or has the shape of a voice or a section part.
+    fn claim(&mut self, space: Space, wanted: &str) -> String {
+        let fits = |taken: &Self, ident: &str| taken.is_free(space, ident) && !ends_like_a_part(ident);
+        self.claim_where(space, wanted, fits)
+    }
+
+    /// Takes a name the text it came from gave, or `wanted_2` … when it is
+    /// in use.
+    fn claim_kept(&mut self, space: Space, wanted: &str) -> String {
+        self.claim_where(space, wanted, |taken: &Self, ident: &str| taken.is_free(space, ident))
+    }
+
+    fn claim_where(&mut self, space: Space, wanted: &str, fits: impl Fn(&Self, &str) -> bool) -> String {
+        let mut ident = wanted.to_string();
+        let mut n = 2;
+        while !fits(self, &ident) {
+            ident = format!("{wanted}_{n}");
+            n += 1;
+        }
+        self.take(space, &ident);
+        ident
+    }
+
+    /// Takes a track identifier. Its voices (`_v<n>`) and section parts
+    /// (`_seg<n>`) must not be in use either, so a voice keeps the shape the
+    /// reader folds.
+    fn claim_track(&mut self, wanted: &str) -> String {
+        let mut ident = wanted.to_string();
+        let mut n = 2;
+        while !self.is_free(Space::Track, &ident) || self.has_part_of(&ident) || ends_like_a_part(&ident) {
+            ident = format!("{wanted}_{n}");
+            n += 1;
+        }
+        self.take(Space::Track, &ident);
+        ident
+    }
+
+    fn has_part_of(&self, base: &str) -> bool {
+        self.tracks.iter().any(|ident| {
+            ident.strip_prefix(base).and_then(|rest| rest.strip_prefix('_')).is_some_and(is_part_suffix)
+        })
+    }
+}
+
+/// The track a voice (`pad_v1`) or a section part (`pad_seg2`, `pad_seg2_v1`)
+/// of the readable text belongs to (`pad`). `None` for any other identifier.
+pub(crate) fn part_base(ident: &str) -> Option<&str> {
+    ident
+        .match_indices('_')
+        .map(|(i, _)| i)
+        .find(|&i| i > 0 && is_part_suffix(&ident[i + 1..]))
+        .map(|i| &ident[..i])
+}
+
+/// Whether `rest` (what follows `<base>_`) is `v<n>`, `seg<n>` or
+/// `seg<n>_v<n>`.
+fn is_part_suffix(rest: &str) -> bool {
+    let digits = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit());
+    if let Some(n) = rest.strip_prefix('v') {
+        return digits(n);
+    }
+    if let Some(after) = rest.strip_prefix("seg") {
+        return match after.split_once("_v") {
+            Some((part, voice)) => digits(part) && digits(voice),
+            None => digits(after),
+        };
+    }
+    false
+}
+
+/// Whether `ident` ends in `_v<n>` or `_seg<n>`, the shapes of a voice and of
+/// a section part.
+fn ends_like_a_part(ident: &str) -> bool {
+    let Some((_, last)) = ident.rsplit_once('_') else { return false };
+    let digits = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit());
+    last.strip_prefix('v').is_some_and(digits) || last.strip_prefix("seg").is_some_and(digits)
+}
+
+impl ReadableIdents {
+    fn new(session: &Session, original: &Session) -> Self {
+        let mut taken = Taken::default();
+        for name in reserved_names(session) {
+            taken.take(Space::Synth, &name);
+        }
+        // Names a hand-written song gave its synths and patterns stay.
+        for track in session.tracks.iter().filter(|t| !t.is_group) {
+            if let Some(name) = track.source_synth.as_deref() {
+                taken.take(Space::Synth, name);
+            }
+        }
+        for bus in &session.buses {
+            taken.take(Space::Track, &bus.name);
+        }
+
+        let mut table = Self {
+            tracks: HashMap::new(),
+            names: HashMap::new(),
+            sounds: HashMap::new(),
+            notes: HashMap::new(),
+            buses: HashMap::new(),
+            phrases: HashMap::new(),
+            phrase_names: HashMap::new(),
+        };
+        let original_ids: HashSet<u32> = original.tracks.iter().map(|t| t.id).collect();
+        let tracks = session.tracks.iter().filter(|t| !t.is_group);
+        let (first, extra): (Vec<_>, Vec<_>) = tracks.partition(|t| original_ids.contains(&t.id));
+        for track in first.iter().chain(extra.iter()) {
+            let ident = taken.claim_track(&track_ident(&track.name));
+            table.tracks.insert(track.id, ident);
+            table.names.insert(track.id, track.name.clone());
+        }
+        for track in first.iter().chain(extra.iter()) {
+            let base = table.tracks[&track.id].clone();
+            table.sounds.insert(track.id, taken.claim(Space::Synth, &format!("{base}_sound")));
+        }
+        // Shared patterns keep a name a person gave them, then the name from
+        // the text they came from, before the notes of single tracks.
+        for pattern in &session.patterns {
+            let ident = match (pattern.name.as_deref(), pattern.source_name.as_deref()) {
+                (Some(name), _) if !name.trim().is_empty() => taken.claim(Space::Pattern, &pattern_ident(name)),
+                (_, Some(kept)) => taken.claim_kept(Space::Pattern, kept),
+                _ => taken.claim(Space::Pattern, &format!("phrase_{}", pattern.id)),
+            };
+            table.phrases.insert(pattern.id, ident);
+            if let Some(name) = pattern.name.as_deref() {
+                table.phrase_names.insert(pattern.id, name.to_string());
+            }
+        }
+        for track in first.iter().chain(extra.iter()) {
+            let base = table.tracks[&track.id].clone();
+            table.notes.insert(track.id, taken.claim(Space::Pattern, &format!("{base}_notes")));
+            table.buses.insert(track.id, taken.claim(Space::Track, &format!("{base}_bus")));
+        }
+        table
+    }
+}
+
+/// Every name the text declares that the table does not make: keywords, the
+/// tempo constant, the song and the main section, the declarations kept as
+/// they were written, and the identifiers the writer makes for samples,
+/// gaps, the metronome and silence.
+fn reserved_names(session: &Session) -> Vec<String> {
+    let mut names: Vec<String> = KEYWORDS.iter().map(|k| k.to_string()).collect();
+    names.extend(["BPM", "main", "daw_session", "s_metro", "p_metro", "t_metro", "s_silent", "p_silent", "t_silent"].map(String::from));
+    if let Some(song) = &session.preserved.song_name {
+        names.push(song.clone());
+    }
+    for graph in &session.graph_synths {
+        names.push(graph.name.clone());
+    }
+    for region in &session.preserved.regions {
+        if let Some(label) = &region.label {
+            names.push(label.clone());
+        }
+        if region.kind != PreservedKind::Master {
+            names.extend(declared_names(&region.source));
+        }
+    }
+    names
+}
+
+/// The names the top-level declarations of `source` declare.
+fn declared_names(source: &str) -> Vec<String> {
+    use lovelace::ast::Item;
+    let Some(program) = lovelace::Parser::parse(source).ast else { return Vec::new() };
+    program
+        .items
+        .iter()
+        .filter_map(|item| match &item.node {
+            Item::Const(d) => Some(d.name.node.clone()),
+            Item::Let(d) => Some(d.name.node.clone()),
+            Item::Fn(d) => Some(d.name.node.clone()),
+            Item::Synth(d) => Some(d.name.node.clone()),
+            Item::Pattern(d) => Some(d.name.node.clone()),
+            Item::Drums(d) => Some(d.name.node.clone()),
+            Item::Track(d) => Some(d.name.node.clone()),
+            Item::Bus(d) => Some(d.name.node.clone()),
+            Item::Section(d) => Some(d.name.node.clone()),
+            Item::Sample(d) => Some(d.name.node.clone()),
+            Item::Instrument(d) => Some(d.name.node.clone()),
+            Item::Effect(d) => Some(d.name.node.clone()),
+            Item::Audio(d) => Some(d.name.node.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+const KEYWORDS: &[&str] = &[
+    "fn", "let", "var", "const", "ctx", "type", "match", "if", "else", "for", "while", "in", "return",
+    "break", "continue", "import", "export", "from", "as", "synth", "instrument", "effect", "track",
+    "pattern", "drums", "section", "song", "piece", "layer", "bus", "master", "node", "mod", "audio",
+    "sample", "duck", "true", "false", "none", "and", "or", "not", "with", "at", "plays", "over", "out",
+];
+
+fn builtin_names() -> &'static HashSet<String> {
+    static NAMES: std::sync::OnceLock<HashSet<String>> = std::sync::OnceLock::new();
+    NAMES.get_or_init(|| {
+        let resolver = lovelace::hir::resolve::ResolveCtx::new();
+        // The resolver does not list every effect the DAW writes, so add the
+        // effect catalogue and the stages the writer adds itself.
+        let catalogue: serde_json::Value =
+            serde_json::from_str(include_str!("../../src/effectCatalog.json")).expect("effectCatalog.json is valid");
+        let mut names: HashSet<String> = ["fader", "lpf_env", "route_sample"].iter().map(|s| s.to_string()).collect();
+        names.extend(catalogue.as_array().into_iter().flatten().filter_map(|e| e["kind"].as_str().map(str::to_string)));
+        for candidate in CANDIDATE_BUILTINS {
+            if resolver.is_builtin(candidate) {
+                names.insert(candidate.to_string());
+            }
+        }
+        names
+    })
+}
+
+/// Names that might be built in. [`builtin_names`] keeps the ones the
+/// language's resolver knows.
+const CANDIDATE_BUILTINS: &[&str] = &[
+    "saw", "sine", "square", "triangle", "tri", "glottal", "pluck", "noise", "wavetable", "wavetable_mod",
+    "wavetable_file", "morph_env", "morph_vel", "supersaw", "lpf", "lpf_mod", "hpf", "hpf_mod", "bpf",
+    "bpf_mod", "svf", "comb", "ladder", "amp", "adsr", "ar", "lfo", "ramp", "seq", "reverb", "reverb_mod",
+    "delay", "delay_mod", "compress", "compressor", "gate", "drive", "drive_mod", "chorus", "tremolo",
+    "vibrato", "doubler", "bitcrush", "saturate", "exciter", "deess", "transient", "eq", "eq_peak",
+    "equalizer", "tilt", "limit", "flanger", "phaser", "wavefold", "stutter", "formant", "formant_mod",
+    "band_split", "band_merge", "fm", "duck", "file", "stretch", "pitch", "vocal", "sin", "cos", "tan",
+    "sqrt", "abs", "floor", "ceil", "round", "min", "max", "pow", "clamp", "lerp", "asin", "acos", "atan",
+    "atan2", "log", "log2", "log10", "exp", "sign", "fract", "trunc", "random", "randomInt",
+    "randomChoice", "seed", "len", "push", "pop", "concat", "slice", "rev", "map", "filter", "reduce",
+    "reverse", "sort", "flat", "first", "last", "find", "zip", "index_of", "split", "join", "trim",
+    "upper", "lower", "starts_with", "ends_with", "contains", "keys", "values", "object_merge",
+    "to_string", "parse_int", "parse_float", "type_of", "range", "transpose", "humanize", "swing",
+    "quantize", "volume", "pan", "fade_in", "fade_out", "mix", "send", "create_bus", "silence",
+    "pitch_shift", "drums", "kick", "snare", "clap", "hat", "drum_kit", "kit", "pad", "beat", "bar", "ms",
+    "s", "hz", "db", "play", "print", "dbg",
+];
+
+/// A name made into a legal identifier: lower case, with every run of other
+/// characters made one `_`. It keeps letters outside ASCII, which the
+/// language allows. It is empty when the name has no letter or digit.
+pub(crate) fn slug(name: &str) -> String {
+    let mut out = String::new();
+    for c in name.chars().flat_map(char::to_lowercase) {
+        if c.is_alphanumeric() {
+            out.push(c);
+        } else if !out.ends_with('_') && !out.is_empty() {
+            out.push('_');
+        }
+    }
+    out.trim_end_matches('_').to_string()
+}
+
+/// The identifier a track's name asks for, before it is made distinct.
+fn track_ident(name: &str) -> String {
+    legal(slug(name), "track")
+}
+
+/// The identifier a shared pattern's name asks for.
+fn pattern_ident(name: &str) -> String {
+    legal(slug(name), "phrase")
+}
+
+/// Makes a slug into an identifier that lexes as one identifier: `kind`
+/// stands in for an empty name and goes before a name that starts with a
+/// digit. It goes after a keyword, and after a name of one letter, which the
+/// language reads as a note or a rest.
+fn legal(mut ident: String, kind: &str) -> String {
+    if ident.is_empty() {
+        return format!("untitled_{kind}");
+    }
+    if ident.starts_with(|c: char| c.is_ascii_digit()) {
+        ident = format!("{kind}_{ident}");
+    }
+    if ident.chars().count() == 1 || KEYWORDS.contains(&ident.as_str()) {
+        ident = format!("{ident}_{kind}");
+    }
+    while !lexes_as_one_ident(&ident) {
+        ident.push('_');
+    }
+    ident
+}
+
+fn lexes_as_one_ident(ident: &str) -> bool {
+    let tokens = lovelace::Lexer::new(ident).tokenize();
+    let kinds: Vec<_> = tokens.iter().map(|t| &t.kind).filter(|k| !matches!(k, lovelace::TokenKind::Eof)).collect();
+    matches!(kinds.as_slice(), [lovelace::TokenKind::Ident(name)] if name == ident)
+}
+
+/// A name as a string literal of the song text.
+pub(crate) fn quote(name: &str) -> String {
+    let mut out = String::from("\"");
+    for c in name.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_name_becomes_a_lower_case_identifier() {
+        assert_eq!(track_ident("Kick"), "kick");
+        assert_eq!(track_ident("Lead Vocal"), "lead_vocal");
+        assert_eq!(track_ident("  Lead -- Vocal!! "), "lead_vocal");
+        assert_eq!(track_ident("æøå"), "æøå");
+    }
+
+    #[test]
+    fn a_name_that_is_not_an_identifier_still_gives_one() {
+        assert_eq!(track_ident("808"), "track_808");
+        assert_eq!(track_ident(""), "untitled_track");
+        assert_eq!(track_ident("🎸"), "untitled_track");
+        assert_eq!(track_ident("track"), "track_track");
+        assert_eq!(track_ident("Drums"), "drums_track");
+        assert_eq!(track_ident("A"), "a_track");
+        for ident in ["track_808", "untitled_track", "track_track", "a_track", "æøå"] {
+            assert!(lexes_as_one_ident(ident), "{ident}");
+        }
+    }
+
+    #[test]
+    fn a_voice_or_section_part_shape_is_never_a_track_identifier() {
+        let mut taken = Taken::default();
+        assert_eq!(taken.claim_track("pad_v0"), "pad_v0_2");
+        assert_eq!(taken.claim_track("pad_seg1"), "pad_seg1_2");
+        assert_eq!(taken.claim_track("pad"), "pad");
+        assert_eq!(taken.claim_track("pad"), "pad_2");
+    }
+
+    #[test]
+    fn a_track_does_not_take_a_name_whose_voices_are_in_use() {
+        let mut taken = Taken::default();
+        taken.take(Space::Track, "pad_v1");
+        assert_eq!(taken.claim_track("pad"), "pad_2");
+    }
+
+    #[test]
+    fn a_name_string_escapes_quotes_and_backslashes() {
+        assert_eq!(quote(r#"Say "hi" \o/"#), r#""Say \"hi\" \\o/""#);
+    }
+}
+
+#[cfg(test)]
+mod round_trip {
+    use crate::lace_import::import_lace_source;
+    use crate::project::{base_track, clip, default_session, fx, note};
+    use crate::session::{Bus, Duck, Send, Session, Track};
+
+    fn read(text: &str) -> Session {
+        import_lace_source(text, None).unwrap_or_else(|e| panic!("{e}\n{text}"))
+    }
+
+    fn sorted(mut names: Vec<String>) -> Vec<String> {
+        names.sort();
+        names
+    }
+
+    fn track_names(session: &Session) -> Vec<String> {
+        sorted(session.tracks.iter().filter(|t| !t.is_group).map(|t| t.name.clone()).collect())
+    }
+
+    fn render(text: &str, seconds: f64) -> Vec<f32> {
+        let config = lovelace::RenderConfig { sample_rate: 8000.0, duration_seconds: seconds, channels: 2, rng_seed: Some(7) };
+        lovelace::render_to_samples_capped(text, &config).unwrap_or_else(|e| panic!("{e}\n{text}"))
+    }
+
+    /// Both texts of `session` render to the same samples.
+    fn assert_same_sound(session: &Session, seconds: f64) {
+        let machine = session.to_lace().expect("the machine text");
+        let readable = session.to_song_text().expect("the readable text");
+        assert_ne!(machine, readable, "the readable text uses other identifiers");
+        let (a, b) = (render(&machine, seconds), render(&readable, seconds));
+        assert!(a.iter().any(|x| x.abs() > 1e-3), "the song is silent");
+        assert_eq!(a.len(), b.len());
+        let worst = a.iter().zip(&b).map(|(x, y)| (x - y).abs()).fold(0.0f32, f32::max);
+        assert!(worst == 0.0, "the texts differ by up to {worst}\n--- machine ---\n{machine}\n--- readable ---\n{readable}");
+    }
+
+    fn melodic(id: u32, name: &str, notes: Vec<crate::session::Note>) -> Track {
+        let mut track = base_track(id, name, "saw(@pitch) -> adsr(0.01, 0.1, 0.6, 0.1)");
+        track.clips = vec![clip(id * 10, 0.0, 1.0, false, notes)];
+        track
+    }
+
+    fn chord(at: f64) -> Vec<crate::session::Note> {
+        vec![note(60, at, 2.0, 0.8), note(64, at, 2.0, 0.8), note(67, at, 2.0, 0.8)]
+    }
+
+    /// A kit whose kick pad ducks a tone, a send to a bus with a reverb, a
+    /// chord track and two tracks called "Pad".
+    fn routed_song() -> Session {
+        let mut song = crate::pad_duck::tests::kit_duck_song(Some(36));
+        let mut pad = melodic(3, "Pad", chord(0.0));
+        pad.effects = vec![fx("lpf", &[1800.0, 0.2])];
+        pad.sends = vec![Send { bus: "Reverb".into(), gain_db: Some(-6.0), ..Default::default() }];
+        let mut other_pad = melodic(4, "Pad", vec![note(72, 1.0, 1.0, 0.7)]);
+        other_pad.pan = 0.4;
+        song.tracks.extend([pad, other_pad]);
+        song.buses = vec![Bus { id: 1, name: "Reverb".into(), effects: vec![fx("reverb", &[0.5, 0.4, 1.0])], modified: true, ..Default::default() }];
+        song
+    }
+
+    /// Names a person may type that are not identifiers.
+    fn awkward_song() -> Session {
+        let names = ["808", "Lead Vocal", "track", "Pad", "Pad", "", "🎸 Gitar", "æøå", "Kick Sound", "Kick", "pad_v0", "BPM"];
+        let mut song = crate::project::blank_session();
+        for (i, name) in names.iter().enumerate() {
+            let id = i as u32 + 1;
+            let notes = if *name == "Pad" && i == 3 { chord(0.0) } else { vec![note(48 + i as u8, (i % 4) as f64, 1.0, 0.8)] };
+            song.tracks.push(melodic(id, name, notes));
+        }
+        song.tracks[2].muted = true;
+        song.buses = vec![Bus { id: 1, name: "Reverb".into(), inputs: vec![2], effects: vec![fx("reverb", &[0.5, 0.4, 1.0])], modified: true, ..Default::default() }];
+        song.ducks = vec![Duck { trigger: "t_10".into(), trigger_pad: None, target: "t_2".into(), amount_db: -6.0, attack_ms: Some(2.0), release_ms: Some(80.0), source: None, modified: true }];
+        song
+    }
+
+    #[test]
+    fn the_demo_song_keeps_its_track_names_when_written_as_text_and_read_back() {
+        let session = default_session();
+        let back = read(&session.to_song_text().expect("the demo song writes as text"));
+        assert_eq!(track_names(&back), track_names(&session));
+    }
+
+    #[test]
+    fn the_demo_song_text_names_its_tracks_after_their_names() {
+        let text = default_session().to_song_text().unwrap();
+        for line in ["track kick \"Kick\" {", "track bass \"Bass\" {", "track pad_v0 \"Pad\" {", "track pad_v1 \"Pad\" {", "kick_sound plays kick_notes"] {
+            assert!(text.contains(line), "missing `{line}` in\n{text}");
+        }
+        assert!(!text.contains("t_1"), "a machine identifier is left in\n{text}");
+    }
+
+    #[test]
+    fn the_demo_song_sounds_the_same_from_both_texts() {
+        assert_same_sound(&default_session(), 33.0);
+    }
+
+    #[test]
+    fn a_routed_song_sounds_the_same_from_both_texts() {
+        assert_same_sound(&routed_song(), 2.5);
+    }
+
+    #[test]
+    fn a_song_with_awkward_names_sounds_the_same_from_both_texts() {
+        assert_same_sound(&awkward_song(), 2.5);
+    }
+
+    #[test]
+    fn a_song_with_a_tempo_change_sounds_the_same_from_both_texts() {
+        let mut song = routed_song();
+        for track in song.tracks.iter_mut() {
+            track.clips[0].length_bars = 2.0;
+            track.clips[0].loop_clip = true;
+        }
+        song.tempo_changes = vec![crate::session::TempoChange { bar: 1.0, bpm: 90.0, time_signature: None }];
+        song.sections = vec![crate::session::Section { name: "Verse 1".into(), start_bar: 0.0, length_bars: 2.0, track_overrides: Default::default() }];
+        let text = song.to_song_text().unwrap();
+        assert!(text.contains("section verse_1 \"Verse 1\""), "{text}");
+        assert!(text.contains("track tone_seg0 \"Tone\""), "{text}");
+        assert_same_sound(&song, 5.0);
+    }
+
+    #[test]
+    fn the_same_song_always_gives_the_same_text() {
+        for song in [default_session(), routed_song(), awkward_song()] {
+            assert_eq!(song.to_song_text().unwrap(), song.to_song_text().unwrap());
+        }
+    }
+
+    fn assert_round_trip_keeps_names(song: &Session) {
+        let text = song.to_song_text().unwrap();
+        let back = read(&text);
+        assert_eq!(track_names(&back), track_names(song), "\n{text}");
+        let buses = sorted(back.buses.iter().map(|b| b.name.clone()).collect());
+        for bus in &song.buses {
+            assert!(buses.contains(&bus.name), "bus {} is lost: {buses:?}", bus.name);
+        }
+    }
+
+    #[test]
+    fn reading_the_text_back_keeps_every_name() {
+        for song in [default_session(), routed_song(), awkward_song()] {
+            assert_round_trip_keeps_names(&song);
+        }
+    }
+
+    #[test]
+    #[ignore = "the reader gives a song its own form: shared patterns, a bus per duck end and declarations in another order. The text settles after one read, see text_read_back_twice_writes_the_same_text"]
+    fn text_read_back_writes_the_same_text() {
+        for song in [default_session(), routed_song(), awkward_song()] {
+            let first = song.to_song_text().unwrap();
+            let second = read(&first).to_song_text().unwrap();
+            assert_eq!(second, first, "\n--- first ---\n{first}\n--- second ---\n{second}");
+        }
+    }
+
+    #[test]
+    fn text_read_back_twice_writes_the_same_text() {
+        for song in [default_session(), routed_song(), awkward_song()] {
+            let second = read(&song.to_song_text().unwrap()).to_song_text().unwrap();
+            let back = read(&second);
+            assert_eq!(back.to_song_text().unwrap(), second);
+            assert_eq!(track_names(&back), track_names(&song));
+        }
+    }
+
+    #[test]
+    fn a_song_read_back_sounds_like_the_song() {
+        for (song, seconds) in [(default_session(), 33.0), (routed_song(), 2.5), (awkward_song(), 2.5)] {
+            let before = render(&song.to_lace().unwrap(), seconds);
+            let after = render(&read(&song.to_song_text().unwrap()).to_lace().unwrap(), seconds);
+            let worst = before.iter().zip(&after).map(|(x, y)| (x - y).abs()).fold(0.0f32, f32::max);
+            assert!(worst == 0.0, "the song read back differs by up to {worst}");
+        }
+    }
+
+    #[test]
+    fn a_muted_track_reads_back_muted_with_its_notes_and_sound() {
+        let mut song = default_session();
+        song.tracks[1].muted = true;
+        let bass = song.tracks[1].clone();
+        let back = read(&song.to_song_text().unwrap());
+        let read_bass = back.tracks.iter().find(|t| t.name == "Bass").expect("the muted track is read back");
+        assert!(read_bass.muted);
+        assert_eq!(read_bass.instrument, bass.instrument);
+        assert_eq!(read_bass.effects.len(), bass.effects.len());
+        let notes = |t: &Track| t.clips.iter().map(|c| c.notes.len()).sum::<usize>();
+        assert_eq!(notes(read_bass), notes(&bass) * 3, "the clip loops three times over its twelve bars");
+        assert_eq!(track_names(&back), track_names(&song));
+        assert_eq!(back.tracks.iter().map(|t| t.name.as_str()).collect::<Vec<_>>()[..3], ["Kick", "Bass", "Sub"], "the muted track keeps its place");
+    }
+
+    #[test]
+    fn a_soloed_song_keeps_every_track() {
+        let mut song = default_session();
+        song.tracks[4].solo = true;
+        let back = read(&song.to_song_text().unwrap());
+        assert_eq!(track_names(&back), track_names(&song));
+    }
+
+    #[test]
+    #[ignore = "the song text has no form for solo: the tracks that are not soloed read back muted"]
+    fn a_soloed_track_reads_back_soloed() {
+        let mut song = default_session();
+        song.tracks[4].solo = true;
+        let back = read(&song.to_song_text().unwrap());
+        let solo: Vec<_> = back.tracks.iter().map(|t| (t.name.clone(), t.solo, t.muted)).collect();
+        assert!(solo.iter().all(|(name, solo, muted)| *solo == (name == "Lead") && !muted), "{solo:?}");
+    }
+
+    const HAND_WRITTEN: &str = r#"const BPM = 120
+synth bass_synth = saw(@pitch)
+synth pad_synth = sine(@pitch)
+synth pad_synth_2 = sine(@pitch)
+pattern bass_line = { C2:4 >> G2:4 }
+pattern pad_line = { C4:2 }
+track bass { bass_synth plays bass_line }
+track pad_0 { pad_synth plays pad_line }
+track pad_1 { pad_synth_2 plays pad_line }
+section main { bass:1bars + pad_0:1bars + pad_1:1bars }
+song tune { ctx tempo = BPM  structure { main } }
+play(tune)
+"#;
+
+    #[test]
+    fn a_hand_written_song_keeps_its_identifiers() {
+        let session = read(HAND_WRITTEN);
+        let text = session.to_song_text().unwrap();
+        for line in ["track bass {", "bass_synth plays bass_line", "track pad_0 {", "track pad_1 {"] {
+            assert!(text.contains(line), "missing `{line}` in\n{text}");
+        }
+    }
+
+    #[test]
+    fn hand_written_tracks_that_look_like_voices_stay_apart() {
+        let text = HAND_WRITTEN.replace("pad_0", "pad_v0").replace("pad_1", "pad_v1");
+        for source in [HAND_WRITTEN.to_string(), text] {
+            assert_eq!(read(&source).tracks.len(), 3, "{source}");
+        }
+    }
+
+    #[test]
+    fn voices_with_one_name_fold_into_one_track() {
+        let text = HAND_WRITTEN
+            .replace("track pad_0 {", "track pad_v0 \"Pad\" {")
+            .replace("track pad_1 { pad_synth_2", "track pad_v1 \"Pad\" { pad_synth")
+            .replace("pad_0:", "pad_v0:")
+            .replace("pad_1:", "pad_v1:");
+        let session = read(&text);
+        assert_eq!(track_names(&session), ["Pad", "bass"]);
+    }
+
+    #[test]
+    fn a_name_string_names_a_phrase_and_a_section() {
+        let text = HAND_WRITTEN.replace("pattern bass_line =", "pattern bass_line \"Bass line\" =");
+        let session = read(&text);
+        assert!(session.patterns.iter().any(|p| p.name.as_deref() == Some("Bass line")), "{:?}", session.patterns);
+    }
+}
+
+/// What a musician sets that the song text does not carry. Run with
+/// `cargo test -p lovelace-daw --lib song_text::fields -- --ignored --nocapture`.
+#[cfg(test)]
+mod fields {
+    use crate::lace_import::import_lace_source;
+    use crate::project::default_session;
+    use crate::session::{LoopRegion, Marker, Section, Session, Track};
+
+    type Check = fn(&Session) -> String;
+
+    fn track<'s>(s: &'s Session, name: &str) -> Option<&'s Track> {
+        s.tracks.iter().find(|t| t.name == name)
+    }
+
+    fn cases() -> Vec<(&'static str, fn(&mut Session), Check)> {
+        vec![
+            ("track mute", |s| s.tracks[1].muted = true, |s| format!("{:?}", track(s, "Bass").map(|t| t.muted))),
+            ("track solo", |s| s.tracks[4].solo = true, |s| format!("{:?} tracks {}", track(s, "Lead").map(|t| t.solo), s.tracks.len())),
+            ("track pan", |_| {}, |s| format!("{:?}", track(s, "Lead").map(|t| t.pan))),
+            ("track volume", |_| {}, |s| format!("{:?}", track(s, "Lead").map(|t| t.volume))),
+            ("track colour", |_| {}, |s| format!("{:?}", track(s, "Kick").map(|t| t.color.clone()))),
+            ("track transpose", |s| s.tracks[1].transpose = 2, |s| format!("{:?}", track(s, "Bass").map(|t| t.transpose))),
+            ("track delay", |s| s.tracks[1].delay_beats = 0.25, |s| format!("{:?}", track(s, "Bass").map(|t| t.delay_beats))),
+            ("track swing", |_| {}, |s| format!("{:?}", track(s, "Hats").map(|t| t.swing))),
+            ("track notes", |s| s.tracks[1].notes = Some("Play it softer".into()), |s| format!("{:?}", track(s, "Bass").map(|t| t.notes.clone()))),
+            ("track icon", |s| s.tracks[1].icon = Some("🎸".into()), |s| format!("{:?}", track(s, "Bass").map(|t| t.icon.clone()))),
+            ("track height", |s| s.tracks[1].height = Some(120.0), |s| format!("{:?}", track(s, "Bass").map(|t| t.height))),
+            ("track locked", |s| s.tracks[1].locked = true, |s| format!("{:?}", track(s, "Bass").map(|t| t.locked))),
+            ("track effects off", |s| s.tracks[1].fx_bypass = true, |s| format!("{:?}", track(s, "Bass").map(|t| (t.fx_bypass, t.effects.len())))),
+            ("one effect off", |s| s.tracks[1].effects[1].enabled = false, |s| format!("{:?}", track(s, "Bass").map(|t| t.effects.iter().map(|e| (e.kind.clone(), e.enabled)).collect::<Vec<_>>()))),
+            ("solo safe", |s| s.tracks[1].solo_defeat = true, |s| format!("{:?}", track(s, "Bass").map(|t| t.solo_defeat))),
+            ("track effects", |_| {}, |s| format!("{:?}", track(s, "Kick").map(|t| t.effects.iter().map(|e| e.kind.clone()).collect::<Vec<_>>()))),
+            ("group", |s| {
+                let mut group = crate::project::base_track(20, "Drums", "");
+                group.is_group = true;
+                s.tracks.insert(0, group);
+                for t in s.tracks.iter_mut().filter(|t| t.name == "Kick" || t.name == "Hats") { t.group_id = Some(20); }
+            }, |s| format!("group {:?} members {:?}", s.tracks.iter().find(|t| t.is_group).map(|t| t.name.clone()), s.tracks.iter().filter(|t| t.group_id.is_some()).map(|t| t.name.clone()).collect::<Vec<_>>())),
+            ("collapsed group", |s| {
+                let mut group = crate::project::base_track(20, "Drums", "");
+                group.is_group = true;
+                group.collapsed = true;
+                s.tracks.insert(0, group);
+                s.tracks[1].group_id = Some(20);
+            }, |s| format!("{:?}", s.tracks.iter().find(|t| t.is_group).map(|t| t.collapsed))),
+            ("markers", |s| s.markers = vec![Marker { id: 1, bar: 8.0, name: "Drop".into(), color: None }], |s| format!("{:?}", s.markers.iter().map(|m| (m.bar, m.name.clone())).collect::<Vec<_>>())),
+            ("loop region", |s| s.loop_region = Some(LoopRegion { start_beats: 0.0, end_beats: 16.0, enabled: true }), |s| format!("{:?}", s.loop_region)),
+            ("sections", |s| s.sections = vec![Section { name: "Intro".into(), start_bar: 0.0, length_bars: 8.0, track_overrides: Default::default() }, Section { name: "Drop".into(), start_bar: 8.0, length_bars: 8.0, track_overrides: Default::default() }], |s| format!("{:?}", s.sections.iter().map(|x| (x.name.clone(), x.start_bar)).collect::<Vec<_>>())),
+            ("clip name", |s| s.tracks[4].clips[0].name = Some("Hook".into()), |s| format!("{:?}", track(s, "Lead").map(|t| t.clips.iter().map(|c| c.name.clone()).collect::<Vec<_>>()))),
+            ("clip colour", |s| s.tracks[4].clips[0].color = Some("#fff".into()), |s| format!("{:?}", track(s, "Lead").map(|t| t.clips.iter().map(|c| c.color.clone()).collect::<Vec<_>>()))),
+            ("clip place", |_| {}, |s| format!("{:?}", track(s, "Lead").map(|t| t.clips.iter().map(|c| (c.start_bars, c.length_bars, c.loop_clip)).collect::<Vec<_>>()))),
+            ("clip mute", |s| s.tracks[4].clips[0].muted = true, |s| format!("{:?}", track(s, "Lead").map(|t| t.clips.iter().map(|c| c.muted).collect::<Vec<_>>()))),
+            ("title", |_| {}, |s| format!("{:?}", s.title)),
+            ("author", |s| s.author = Some("Ada".into()), |s| format!("{:?}", s.author)),
+            ("song notes", |s| s.notes = Some("Mix at -14 LUFS".into()), |s| format!("{:?}", s.notes)),
+            ("global swing", |s| s.swing = 0.2, |s| format!("{:?}", s.swing)),
+            ("master volume", |s| s.master_volume = 0.8, |s| format!("{:?}", s.master_volume)),
+            ("master pan", |s| s.master_pan = 0.2, |s| format!("{:?}", s.master_pan)),
+            ("master effects", |_| {}, |s| format!("{:?}", s.master_effects.iter().map(|e| e.kind.clone()).collect::<Vec<_>>())),
+            ("metronome volume", |s| s.metronome_volume = 0.9, |s| format!("{:?}", s.metronome_volume)),
+            ("ducks", |_| {}, |s| format!("{:?}", s.ducks.iter().map(|d| (d.trigger.clone(), d.target.clone())).collect::<Vec<_>>())),
+        ]
+    }
+
+    #[test]
+    #[ignore = "a report, not a check: it prints which fields the song text keeps"]
+    fn what_the_song_text_keeps() {
+        for (field, set, read) in cases() {
+            let mut song = default_session();
+            set(&mut song);
+            let text = song.to_song_text().expect("write");
+            let back = import_lace_source(&text, None).expect("read");
+            let (want, got) = (read(&song), read(&back));
+            println!("{} {field}: {want} -> {got}", if want == got { "KEPT" } else { "LOST" });
+        }
+    }
+}

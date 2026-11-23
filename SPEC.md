@@ -695,6 +695,49 @@ track name {
 }
 ```
 
+#### 4.8.1 Names
+
+A `track`, `synth`, `pattern`, `drums`, `bus` or `section` can carry the name a
+person gave it, as a string after its identifier. The program refers to it by
+the identifier. The DAW shows the name.
+
+```lovelace
+synth warm_pad "Warm Pad" = supersaw(@pitch, 7, 18, 0.8)
+pattern verse "Verse chords" = { [C4 E4 G4]:1 }
+track lead_vocal "Lead Vocal" { warm_pad plays verse }
+section verse_1 "Verse 1" { lead_vocal:4bars }
+```
+
+- Without the string, the identifier is the name.
+- The string changes nothing that plays.
+- When the DAW reads the text, a track and a phrase get the name in the
+  string, and so does a section. A bus keeps its identifier as its name.
+
+#### 4.8.2 Tracks the DAW Writes
+
+When the DAW writes a song as text, every identifier comes from a name:
+
+| Declaration | Identifier | Example for a track called "Kick" |
+|---|---|---|
+| the track | the name in lower case, with `_` for spaces and other signs | `track kick "Kick"` |
+| its synth | `<track>_sound` | `synth kick_sound` |
+| its notes | `<track>_notes` | `pattern kick_notes` |
+| a bus for its effects, when a duck needs one | `<track>_bus` | `bus kick_bus` |
+
+- **A name that is not an identifier still gives one.** "808" gives
+  `track_808`, an empty name gives `untitled_track`, a keyword such as
+  "track" gives `track_track`. Two tracks called "Pad" give `pad` and `pad_2`.
+- **A chord track is one `track` per voice.** A track sounds one note at a time,
+  so a track that plays chords is written as `pad_v0`, `pad_v1`, …, each with
+  the track's name as a string. When the DAW reads the text, declarations
+  become one track when all of these hold: the identifiers are `<base>_v0` to
+  `<base>_v<n>` with no number missing, they carry the same name string, they
+  play the same synth, and they play in the same places. `pad_v0` and `pad_v1`
+  written without a string stay two tracks.
+- **A song with tempo changes or a different mix per section** is written as
+  one section per part. A track's part in section part `n` is
+  `<track>_seg<n>`.
+
 ### 4.9 Sections
 
 ```
@@ -1014,6 +1057,8 @@ master { mix [drums: 0db, space: -4db] }
   same way. A bus that lists another bus in its `inputs` takes that bus
   exclusively.
 - A bus at unity changes no level, in a stereo render and in a mono render.
+- A track in `inputs` or in a `send` can be an identifier or a string with the
+  track's identifier: `inputs: ["kick"]` is `inputs: [kick]`.
 
 ---
 

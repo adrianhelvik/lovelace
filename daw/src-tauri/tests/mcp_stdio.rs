@@ -237,6 +237,20 @@ fn song_text_from_get_song_text_writes_a_song_the_tools_read_back() {
     assert_eq!(std::fs::read_to_string(path(&dir, "demo.lace")).unwrap(), text);
 }
 
+#[test]
+fn song_text_written_back_keeps_the_track_names() {
+    let dir = folder("text-names");
+    let mut server = Server::start();
+    let text = server.ok("get_song_text", json!({"song": "demo"}));
+    assert!(text.contains("track kick \"Kick\" {"), "{text}");
+    let out = path(&dir, "demo.lvld");
+    server.ok("write_song_text", json!({"text": text, "save_to": out}));
+    let song = server.ok_json("get_song", json!({"song": out}));
+    let mut names: Vec<&str> = song["tracks"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+    names.sort();
+    assert_eq!(names, ["Arp", "Bass", "Hats", "Kick", "Lead", "Pad", "Sub"], "{song}");
+}
+
 const SKETCH: &str = "synth s = sine(440hz)\npattern p { A4:1 C5:1 }\ntrack t { s plays p }\nsection m { t }\nsong x { section m { t } }\nplay(x)\n";
 
 #[test]

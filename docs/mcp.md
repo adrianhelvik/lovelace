@@ -148,11 +148,16 @@ The song as JSON, the form `edit_song` patches. The notes are left out unless `n
 
 ### `get_song_text`
 
-The song in the Lovelace song language, as the app plays it.
+The song in the Lovelace song language. It plays the same as the app plays the song.
 
 ```json
 {"song": "/songs/night.lvld", "project_song": "Verse idea"}
 ```
+
+- **Identifiers come from the names.** A track called "Kick" is `track kick "Kick"`, its synth is `kick_sound` and its notes are `kick_notes`. When the identifier cannot give the name back, the name follows it as a string.
+- **A chord track is one `track` per voice:** `track pad_v0 "Pad"`, `track pad_v1 "Pad"`. When the text is read back, these become one track again.
+- **A track that a duck reaches** sends its effects through a bus named after it, such as `kick_bus`.
+- **Text read back keeps the names.** Pass this text to `write_song_text`, and each track keeps its name.
 
 ### `edit_song`
 
@@ -182,6 +187,8 @@ Applies JSON Patch operations ([RFC 6902](https://www.rfc-editor.org/rfc/rfc6902
 ### `write_song_text`
 
 Makes a song from `.lace` text and saves it. The text must parse, import and compile, or nothing is saved. A parse error gives its line and column. A `.lace` save keeps the text as written. A `.lvld` save makes a new project with this one song.
+
+A track gets the name string after its identifier, or the identifier when there is none: `track lead_vocal "Lead Vocal" { … }` is a track called "Lead Vocal".
 
 ```json
 {
