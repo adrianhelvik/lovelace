@@ -181,3 +181,19 @@ describe("AutomationOverlay pointer lifecycle", () => {
     expect(points()).toEqual([{ beat: 1, value: 5 }, { beat: 8, value: 8 }]);
   });
 });
+
+describe("AutomationOverlay value labels", () => {
+  afterEach(cleanup);
+
+  it("keeps the label of the first and the last point inside the lane", async () => {
+    renderOverlay([{ beat: 0, value: 2 }, { beat: 8, value: 4 }]);
+    await fireEvent.pointerEnter(pointAt(0));
+    const first = screen.getByText("2.00 · bar 1");
+    expect(first.style.left).toBe("0px");
+    expect(first.className).not.toContain("-translate-x-1/2");
+    await fireEvent.pointerLeave(pointAt(0));
+    await fireEvent.pointerEnter(pointAt(8));
+    const last = screen.getByText("4.00 · bar 3");
+    expect(last.className).toContain("-translate-x-full");
+  });
+});

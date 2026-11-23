@@ -130,7 +130,7 @@ export default function TrackLane(props: Props): JSX.Element {
       data-track-lane={props.track.id}
       data-automation-active={props.track.automation_view ? "true" : undefined}
       classList={{ "opacity-40": props.dimmed, "ring-1 ring-inset ring-(--color-accent)": dropActive() }}
-      style={{ width: `${width()}px`, height: `${props.height}px` }}
+      style={{ width: `${width()}px`, height: `${props.height}px`, isolation: "isolate", overflow: "hidden" }}
       onContextMenu={onLaneContextMenu}
       onDragOver={(event) => { if (acceptsAsset(event)) { event.preventDefault(); event.stopPropagation(); setDropActive(true); } }}
       onDragLeave={(event) => { if (!(event.currentTarget as HTMLElement).contains(event.relatedTarget as Node | null)) setDropActive(false); }}

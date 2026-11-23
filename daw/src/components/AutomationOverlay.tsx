@@ -98,6 +98,9 @@ interface Props {
 
 const PAD = 7; // px inset so points don't clip at the top / bottom edges
 
+/** Half the width of a point's value label, in pixels. */
+const LABEL_ROOM = 64;
+
 export default function AutomationOverlay(props: Props): JSX.Element {
   const range = () => props.range;
 
@@ -122,6 +125,13 @@ export default function AutomationOverlay(props: Props): JSX.Element {
     const beatNumber = Math.floor(inBar + 1e-9) + 1;
     const rest = inBar - (beatNumber - 1);
     return Math.abs(rest) < 1e-6 ? `bar ${bar + 1}.${beatNumber}` : `bar ${bar + 1}.${beatNumber}.${Math.round(rest * 24)}`;
+  };
+  /** How a point's label sits on the point: centred, or pushed in from the
+   *  lane's edge so the whole label shows. "" starts it at the lane's left. */
+  const labelShift = (beat: number) => {
+    const x = xOf(beat);
+    if (x < LABEL_ROOM) return "";
+    return xOf(props.songBeats) - x < LABEL_ROOM ? "-translate-x-full" : "-translate-x-1/2";
   };
   const pointText = (point: { beat: number; value: number }) => `${range().fmt(point.value)} · ${barText(point.beat)}`;
   const valueFromY = (py: number) => {
@@ -455,8 +465,8 @@ export default function AutomationOverlay(props: Props): JSX.Element {
       </div>
       <Show when={shownPoint()}>
         {(point) => (
-          <span class="absolute z-10 -translate-x-1/2 whitespace-nowrap rounded bg-(--color-bg)/90 px-1 font-mono text-[10px] text-(--color-text) pointer-events-none"
-            style={{ left: `${xOf(point().beat)}px`, top: `${yOf(point().value) < 30 ? yOf(point().value) + 8 : yOf(point().value) - 20}px` }}>
+          <span class={`absolute z-10 whitespace-nowrap rounded bg-(--color-bg)/90 px-1 font-mono text-[10px] text-(--color-text) pointer-events-none ${labelShift(point().beat)}`}
+            style={{ left: `${labelShift(point().beat) === "" ? 0 : xOf(point().beat)}px`, top: `${yOf(point().value) < 30 ? yOf(point().value) + 8 : yOf(point().value) - 20}px` }}>
             {pointText(point())}
           </span>
         )}
