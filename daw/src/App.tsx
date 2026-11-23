@@ -183,6 +183,7 @@ import { normalizePhraseWorkspace, getPhraseInstrument, createOrReuseInstrument,
 import SessionDetails from "./components/SessionDetails";
 import PianoRoll from "./components/PianoRoll";
 import VocalEditor from "./components/VocalEditor";
+import WarpEditor from "./components/WarpEditor";
 import InstrumentLibrary from "./components/InstrumentLibrary";
 import MotionPanel from "./components/MotionPanel";
 import CommandPalette, { type Command } from "./components/CommandPalette";
@@ -4555,7 +4556,8 @@ export default function App() {
       return i >= 0 && i + 1 < sorted.length;
     })();
     openContextMenu(e, [
-      menuItem(clip.audio ? "Edit vocal" : "Edit notes", () => handleOpenClip(clipId)),
+      menuItem(clip.audio ? "Edit vocal" : "Edit notes", () => handleOpenClip(clipId, "vocal")),
+      !!audioEdit?.follow && menuItem("Warp markers", () => handleOpenClip(clipId, "warp")),
       !multi && menuItem("Rename clip…", () => handleRenameClip(clipId), { hint: "F2" }),
       menuSeparator,
       // Tier 1.1 — shared patterns (edit-once-update-all). A linked clip shows
@@ -6946,6 +6948,23 @@ export default function App() {
   /** Write the vocal editor's audio text into the open clip or phrase. The
    *  text belongs to the phrase, so every placement of it plays the same edit,
    *  and repeated edits do not split the phrase into variations. */
+  /** Which editor an audio clip opens in. */
+  const [audioEditor, setAudioEditor] = createSignal<"warp" | "vocal">("vocal");
+
+  /** Like `changeEditingAudio`, and the clip's length follows what the new
+   *  audio plays, as warp markers change it. */
+  function changeEditingAudioSized(audio: string) {
+    const info = editingClipInfo();
+    if (!info) return;
+    const take = clipDurationFor(info.clip.id);
+    const bars = take != null ? clipLengthBars(audio, take, bpm(), beatsPerBar()) : null;
+    if (info.clip.pattern_id != null) {
+      mutateWorkspace((current) => updatePhraseContent(current, info.clip.pattern_id!, { audio, ...(bars ? { lengthBeats: bars * beatsPerBar() } : {}) }), false);
+      return;
+    }
+    handleClipChange((clip) => ({ ...clip, audio, ...(bars ? { length_bars: Math.max(MIN_CLIP_BARS, bars) } : {}) }), info.clip.id);
+  }
+
   function changeEditingAudio(audio: string) {
     const info = editingClipInfo();
     if (!info) return;
@@ -6954,7 +6973,12 @@ export default function App() {
     else mutateWorkspace((current) => updatePhraseContent(current, phraseId, { audio }), false);
   }
 
-  function handleOpenClip(clipId: number) {
+  /** Open the editor of a clip. An audio clip that follows the tempo opens
+   *  its warp markers, other audio clips the vocal editor, unless `editor`
+   *  says which. */
+  function handleOpenClip(clipId: number, editor?: "warp" | "vocal") {
+    const opened = session()?.tracks.flatMap((track) => track.clips).find((clip) => clip.id === clipId);
+    setAudioEditor(editor ?? (opened?.audio && parseSampleEdit(opened.audio)?.follow ? "warp" : "vocal"));
     const song = songTarget();
     if (song) playback.chooseTarget(song);
     editorOpenedAt = performance.now();
@@ -9035,6 +9059,7 @@ export default function App() {
                     style={info().target.kind === "phrase" ? { "transform-origin": "top left" } : { height: "clamp(220px, 52dvh, 62%)" }}
                   >
                   <Show when={!info().clip.audio} fallback={
+                    <Show when={audioEditor() === "warp" && !!parseSampleEdit(info().clip.audio!)?.follow} fallback={
                     <VocalEditor
                       audio={info().clip.audio!}
                       title={info().clip.name ?? "Vocal"}
@@ -9050,6 +9075,20 @@ export default function App() {
                         ? editorSecondsToBeats(seconds, 0, false)
                         : editorSecondsToBeats(seconds, info().clip.start_bars * beatsPerBar(), true))}
                     />
+                    }>
+                      <WarpEditor
+                        audio={info().clip.audio!}
+                        title={info().clip.name ?? "Audio"}
+                        songBpm={bpm()}
+                        beatsPerBar={beatsPerBar()}
+                        onChange={changeEditingAudioSized}
+                        onBeginEdit={() => history.beginTransaction()}
+                        onOpenUndoStep={() => history.openStep()}
+                        onCloseUndoStep={() => history.closeStep()}
+                        onClose={handlePianoRollClose}
+                        onEditVocal={() => setAudioEditor("vocal")}
+                      />
+                    </Show>
                   }>
                   <PianoRoll
                     inactive={showMixer()}
