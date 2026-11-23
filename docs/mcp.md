@@ -54,7 +54,7 @@ A `.json` song is the form the app hands to the audio engine: tempo, tracks, cli
 
 ### Audio clips and the song's tempo
 
-An audio clip's `audio` is song text. `follow(file("loop.wav"), tempo: 128)` makes a loop played at 128 BPM land on the song's beats, at the song's tempo and through its tempo changes. Warp markers pin a second of the file to a beat of the clip: `follow(file("loop.wav"), tempo: 128, markers: [{ at: 0.96, beat: 2 }])`. Without `follow`, a clip plays as recorded. A slice of a loop is a clip of the same file through `trim` and a short `fade`. A kit of slices has one `pad("Slice n", …)` per slice. See `SPEC.md`, "Follow tempo".
+An audio clip's `audio` is song text. `warp(file("loop.wav"), tempo: 128)` makes a loop played at 128 BPM land on the song's beats, at the song's tempo and through its tempo changes. Warp markers pin a second of the file to a beat of the clip: `warp(file("loop.wav"), tempo: 128, markers: [{ at: 0.96, beat: 2 }])`. Without `follow`, a clip plays as recorded. A slice of a loop is a clip of the same file through `trim` and a short `fade`. A kit of slices has one `pad("Slice n", …)` per slice. See `SPEC.md`, "Follow tempo".
 
 ## The loop
 

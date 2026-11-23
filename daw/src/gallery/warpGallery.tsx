@@ -20,7 +20,7 @@ function Page() {
   // The hit of beat 6, the fifth of the second bar.
   const late = hitSeconds[12]!;
   const [audio, setAudio] = createSignal(
-    `follow(file("loops/amen 92.wav"), tempo: ${BPM}, markers: [{ at: ${(5 * beat).toFixed(3)}, beat: 5 }, { at: ${late.toFixed(3)}, beat: 6 }, { at: ${(7 * beat).toFixed(3)}, beat: 7 }])`,
+    `warp(file("loops/amen 92.wav"), tempo: ${BPM}, markers: [{ at: ${(5 * beat).toFixed(3)}, beat: 5 }, { at: ${late.toFixed(3)}, beat: 6 }, { at: ${(7 * beat).toFixed(3)}, beat: 7 }])`,
   );
   return (
     <div style={{ position: "relative", height: "320px", margin: "16px" }}>

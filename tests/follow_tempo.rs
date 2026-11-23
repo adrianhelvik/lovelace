@@ -1,5 +1,5 @@
-//! A loop placed with `follow(..., tempo: n)` plays its beats on the song's
-//! beats, through tempo changes too. Without `follow`, it plays as recorded.
+//! A loop placed with `warp(..., tempo: n)` plays its beats on the song's
+//! beats, through tempo changes too. Without `warp`, it plays as recorded.
 
 use lovelace::audio::beats::detect_hits;
 use lovelace::{render_to_samples_with_base, RenderConfig};
@@ -88,7 +88,7 @@ fn assert_kicks(found: &[f64], expected: &[f64]) {
 fn a_loop_at_128_placed_in_a_song_at_120_plays_on_the_songs_beats() {
     let dir = temp_dir("128");
     write_loop(&dir, 128.0, 8);
-    let found = kicks(&dir, &song("", "follow(file(\"loop.wav\"), tempo: 128)", 4.0), 7.0);
+    let found = kicks(&dir, &song("", "warp(file(\"loop.wav\"), tempo: 128)", 4.0), 7.0);
     let expected: Vec<f64> = (0..8).map(|b| 2.0 + b as f64 * 0.5).collect();
     assert_kicks(&found, &expected);
 }
@@ -97,14 +97,14 @@ fn a_loop_at_128_placed_in_a_song_at_120_plays_on_the_songs_beats() {
 fn a_loop_follows_a_tempo_change_in_the_middle_of_the_clip() {
     let dir = temp_dir("change");
     write_loop(&dir, 128.0, 8);
-    let found = kicks(&dir, &song("tempo 60 at bar(1)", "follow(file(\"loop.wav\"), tempo: 128)", 0.0), 7.0);
+    let found = kicks(&dir, &song("tempo 60 at bar(1)", "warp(file(\"loop.wav\"), tempo: 128)", 0.0), 7.0);
     // Four beats of 0.5 s, then four of 1 s.
     let expected = [0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 5.0];
     assert_kicks(&found, &expected);
 }
 
 #[test]
-fn a_loop_without_follow_plays_as_recorded() {
+fn a_loop_without_warp_plays_as_recorded() {
     let dir = temp_dir("plain");
     write_loop(&dir, 128.0, 8);
     let found = kicks(&dir, &song("", "file(\"loop.wav\")", 0.0), 5.0);
@@ -119,17 +119,17 @@ fn warp_markers_in_the_text_pull_a_hit_onto_a_beat() {
     // Tell the clip that the kick of beat 4 is beat 4.5: the song hears it
     // a quarter of a second late, and the beats around it follow.
     let beat4 = 4.0 * 60.0 / 128.0;
-    let clip = format!("follow(file(\"loop.wav\"), tempo: 128, markers: [{{ at: 0, beat: 0 }}, {{ at: {beat4}, beat: 4.5 }}])");
+    let clip = format!("warp(file(\"loop.wav\"), tempo: 128, markers: [{{ at: 0, beat: 0 }}, {{ at: {beat4}, beat: 4.5 }}])");
     let found = kicks(&dir, &song("", &clip, 0.0), 6.0);
     let expected = [0.0, 0.5625, 1.125, 1.6875, 2.25, 2.75, 3.25, 3.75];
     assert_kicks(&found, &expected);
 }
 
 #[test]
-fn a_stretch_inside_follow_is_an_error_with_the_fix() {
+fn a_stretch_around_warp_is_an_error_with_the_fix() {
     let dir = temp_dir("error");
     write_loop(&dir, 128.0, 4);
     let config = RenderConfig { sample_rate: SR, duration_seconds: 1.0, channels: 1, rng_seed: Some(1) };
-    let err = render_to_samples_with_base(&song("", "stretch(follow(file(\"loop.wav\"), tempo: 128), 2)", 0.0), &dir, &config).unwrap_err();
-    assert!(err.to_string().contains("Write follow() around it"), "{err}");
+    let err = render_to_samples_with_base(&song("", "stretch(warp(file(\"loop.wav\"), tempo: 128), 2)", 0.0), &dir, &config).unwrap_err();
+    assert!(err.to_string().contains("Write warp() around it"), "{err}");
 }

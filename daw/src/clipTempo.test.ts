@@ -43,19 +43,19 @@ describe("a clip that follows the tempo", () => {
 
   it("is written as follow() and read back", () => {
     const audio = setSampleFollow('fade(trim(file("a.wav"), 0, 4), 0, 0.01)', { tempo: 128, markers: [{ at: 0.08, beat: 0 }], mode: "hits" });
-    expect(audio).toBe('fade(follow(trim(file("a.wav"), 0, 4), tempo: 128, markers: [{ at: 0.08, beat: 0 }], mode: "hits"), 0, 0.01)');
+    expect(audio).toBe('fade(warp(trim(file("a.wav"), 0, 4), tempo: 128, markers: [{ at: 0.08, beat: 0 }], mode: "hits"), 0, 0.01)');
     expect(parseSampleEdit(audio)?.follow).toEqual({ tempo: 128, markers: [{ at: 0.08, beat: 0 }], mode: "hits" });
     expect(setSampleFollow(audio, null)).toBe('fade(trim(file("a.wav"), 0, 4), 0, 0.01)');
   });
 
   it("maps clip time to file time at the song's tempo", () => {
-    const map = clipTimeMap('follow(trim(file("a.wav"), 1, 4.75), tempo: 128)', 10, 120);
+    const map = clipTimeMap('warp(trim(file("a.wav"), 1, 4.75), tempo: 128)', 10, 120);
     expect(map).not.toBeNull();
     // Beat 4 plays 2 s into the clip at 120 BPM. At 128 BPM it is 1.875 s
     // into the trimmed audio, so 2.875 s into the file.
     expect(map!.toFile(2)).toBeCloseTo(2.875, 9);
     expect(map!.toClip(2.875)).toBeCloseTo(2, 9);
     expect(map!.length).toBeCloseTo(4, 9);
-    expect(clipTimeMap('follow(file("a.wav"), tempo: 128)', 10)).toBeNull();
+    expect(clipTimeMap('warp(file("a.wav"), tempo: 128)', 10)).toBeNull();
   });
 });

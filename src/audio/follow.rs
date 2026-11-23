@@ -1,6 +1,6 @@
 //! Audio that follows the song's tempo.
 //!
-//! `follow(file("loop.wav"), tempo: 128)` says that the loop was played at
+//! `warp(file("loop.wav"), tempo: 128)` says that the loop was played at
 //! 128 BPM. When the clip is placed in a song, every beat of the loop lands
 //! on a beat of the song, at the song's tempo, through tempo changes too.
 //! Warp markers pin a place in the file to a beat of the clip, so a late hit
@@ -41,7 +41,7 @@ use crate::audio::sample::SampleData;
 /// A place in the audio pinned to a beat of the clip.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct WarpMarker {
-    /// Seconds from the start of the audio given to `follow`.
+    /// Seconds from the start of the audio given to `warp`.
     pub seconds: f64,
     /// The beat of the clip, counted from 0 at its start.
     pub beat: f64,

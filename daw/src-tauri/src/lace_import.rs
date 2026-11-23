@@ -3180,8 +3180,8 @@ fn file_path_arg(expr: &str) -> Option<String> {
     }
 }
 
-/// The `follow(...)` of an audio clip's source text: the clip's tempo and
-/// warp markers, and the source given to `follow`. `None` without one, or
+/// The `warp(...)` of an audio clip's source text: the clip's tempo and
+/// warp markers, and the source given to `warp`. `None` without one, or
 /// when its arguments are not plain numbers.
 pub(crate) fn follow_of(src: &str) -> Option<(lovelace::audio::follow::FollowTempo, String)> {
     use lovelace::ast::{Expr, Item, UnaryOp};
@@ -3198,7 +3198,7 @@ pub(crate) fn follow_of(src: &str) -> Option<(lovelace::audio::follow::FollowTem
     fn find(expr: &Expr, text: &str) -> Option<(FollowTempo, String)> {
         match expr {
             Expr::Call { callee, args } => {
-                if matches!(&callee.node, Expr::Ident(name) if name == "follow") {
+                if matches!(&callee.node, Expr::Ident(name) if name == "warp") {
                     let source = args.first().filter(|a| a.name.is_none())?;
                     let named = |name: &str| args.iter().find(|a| a.name.as_ref().is_some_and(|n| n.node == name)).map(|a| &a.value.node);
                     let tempo = number(named("tempo").or_else(|| args.get(1).filter(|a| a.name.is_none()).map(|a| &a.value.node))?)?;

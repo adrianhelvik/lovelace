@@ -575,10 +575,10 @@ pub struct VM {
     callback_node_ranges: Vec<std::ops::Range<u32>>,
 }
 
-/// The error for an edit that changes the time of a sample after `follow`.
+/// The error for an edit that changes the time of a sample inside `warp`.
 fn follow_outside(edit: &str) -> RuntimeError {
     RuntimeError::new(format!(
-        "{edit}() cannot change a sample that follows the tempo. Write follow() around it instead, such as follow({edit}(file(\"loop.wav\"), ...), tempo: 128)."
+        "{edit}() cannot change a sample that follows the tempo. Write warp() around it instead, such as warp({edit}(file(\"loop.wav\"), ...), tempo: 128)."
     ))
 }
 
@@ -5029,15 +5029,15 @@ impl VM {
         });
 
         // A clip that follows the song's tempo.
-        // follow(sample, tempo: 128, markers: [{ at: 0.48, beat: 1 }], mode: "hits")
-        self.define_native_variadic("follow", 1, 4, |vm, args| {
+        // warp(sample, tempo: 128, markers: [{ at: 0.48, beat: 1 }], mode: "hits")
+        self.define_native_variadic("warp", 1, 4, |vm, args| {
             use crate::audio::follow::{FollowTempo, StretchMode, WarpMarker};
-            const EXAMPLE: &str = "follow(file(\"loop.wav\"), tempo: 128)";
+            const EXAMPLE: &str = "warp(file(\"loop.wav\"), tempo: 128)";
             let sample = args[0].as_sample().ok_or_else(|| {
-                RuntimeError::new(format!("follow() needs a sample first, such as {EXAMPLE}."))
+                RuntimeError::new(format!("warp() needs a sample first, such as {EXAMPLE}."))
             })?;
             if sample.follow.is_some() {
-                return Err(RuntimeError::new(format!("follow() needs a sample that does not follow the tempo yet, such as {EXAMPLE}.")));
+                return Err(RuntimeError::new(format!("warp() needs a sample that does not follow the tempo yet, such as {EXAMPLE}.")));
             }
             let number = |value: &Value| match value {
                 Value::Int(n) => Some(*n as f64),
@@ -5045,7 +5045,7 @@ impl VM {
                 _ => None,
             };
             let bpm = args.get(1).and_then(number).ok_or_else(|| {
-                RuntimeError::new(format!("follow() needs the tempo the audio was played at, such as {EXAMPLE}."))
+                RuntimeError::new(format!("warp() needs the tempo the audio was played at, such as {EXAMPLE}."))
             })?;
             let markers = match args.get(2) {
                 None | Some(Value::None) => Vec::new(),
@@ -5061,7 +5061,7 @@ impl VM {
                         match (field("at"), field("beat")) {
                             (Some(seconds), Some(beat)) => Ok(WarpMarker { seconds, beat }),
                             _ => Err(RuntimeError::new(format!(
-                                "follow() needs at and beat in warp marker {}, such as markers: [{{ at: 0.48, beat: 1 }}].",
+                                "warp() needs at and beat in warp marker {}, such as markers: [{{ at: 0.48, beat: 1 }}].",
                                 index + 1
                             ))),
                         }
@@ -5069,18 +5069,18 @@ impl VM {
                     .collect::<Result<Vec<_>, _>>()?,
                 Some(_) => {
                     return Err(RuntimeError::new(
-                        "follow() needs a list of warp markers, such as markers: [{ at: 0.48, beat: 1 }].",
+                        "warp() needs a list of warp markers, such as markers: [{ at: 0.48, beat: 1 }].",
                     ))
                 }
             };
             let mode = match args.get(3) {
                 None | Some(Value::None) => None,
                 Some(Value::String(text)) => Some(StretchMode::parse(text).ok_or_else(|| {
-                    RuntimeError::new(format!("follow() knows the modes \"hits\" and \"smooth\", not \"{text}\"."))
+                    RuntimeError::new(format!("warp() knows the modes \"hits\" and \"smooth\", not \"{text}\"."))
                 })?),
-                Some(_) => return Err(RuntimeError::new("follow() needs the mode as text, such as mode: \"hits\".")),
+                Some(_) => return Err(RuntimeError::new("warp() needs the mode as text, such as mode: \"hits\".")),
             };
-            let follow = FollowTempo::new(bpm, markers, mode).map_err(|e| RuntimeError::new(format!("follow(): {e}")))?;
+            let follow = FollowTempo::new(bpm, markers, mode).map_err(|e| RuntimeError::new(format!("warp(): {e}")))?;
             let value = SampleValue {
                 data: sample.data.clone(),
                 name: sample.name.clone(),

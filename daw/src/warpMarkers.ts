@@ -44,7 +44,7 @@ export function resetWarpMarkers(f: FollowEdit): FollowEdit {
 }
 
 /** The beat of the clip where each hit plays. `hits` are seconds in the file,
- *  and the audio given to `follow` starts `offset` seconds into the file. */
+ *  and the audio given to `warp` starts `offset` seconds into the file. */
 export function hitBeats(f: FollowEdit, hits: readonly number[], offset: number): number[] {
   return hits.map((h) => Math.round(followBeatAt(f, h - offset) * 1e6) / 1e6);
 }

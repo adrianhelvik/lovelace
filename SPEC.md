@@ -1194,15 +1194,15 @@ to mono like the per-note sampler path; section-relative placement and stereo
 clip imaging are future work.) This is the canonical form the DAW emits and
 re-imports, so hand-authored `.lace` and DAW edits round-trip losslessly.
 
-#### Follow tempo — `follow`
+#### Follow tempo — `warp`
 
-`follow` says at which tempo a recording was played. When the clip is placed
+`warp` says at which tempo a recording was played. When the clip is placed
 with `at`, each beat of the recording lands on a beat of the song, at the
 song's tempo, through tempo changes too. The pitch stays.
 
 ```lovelace
 // A drum loop recorded at 128 BPM, in a song at 120 BPM.
-sample beat = follow(file("loops/break_128.wav"), tempo: 128)
+sample beat = warp(file("loops/break_128.wav"), tempo: 128)
 song s { section main { beat at bar(4) } }
 ```
 
@@ -1225,10 +1225,10 @@ song s { section main { beat at bar(4) } }
   the audio between hits. It suits drums and plucked sounds. `"smooth"`
   stretches everywhere alike and suits a pad or a voice. Without `mode`, a
   recording with at least four clear hits is stretched with `"hits"`.
-- **Order of edits.** `follow` goes around `trim`, `reverse` and `vocal`. The
-  times of the markers count from the start of the audio given to `follow`.
-  `pitch`, `fade`, `normalize` and `gain` can go around `follow`. `trim`,
-  `reverse`, `stretch` and `vocal` around `follow` are errors, with a message
+- **Order of edits.** `warp` goes around `trim`, `reverse` and `vocal`. The
+  times of the markers count from the start of the audio given to `warp`.
+  `pitch`, `fade`, `normalize` and `gain` can go around `warp`. `trim`,
+  `reverse`, `stretch` and `vocal` around `warp` are errors, with a message
   that shows the fix.
 - The clip is stretched when the song is prepared, never while it plays. The
   bounce, playback in the DAW and the song text on its own play the same
@@ -1237,7 +1237,7 @@ song s { section main { beat at bar(4) } }
   same file through `trim`, with a fade of 1 ms in and 4 ms out:
   `fade(trim(file("loop.wav"), 0.469, 0.938), 0.001, 0.004)`. A piece of a
   clip that follows the tempo keeps its markers and the clip's mode:
-  `fade(follow(trim(file("loop.wav"), 0.469, 0.938), tempo: 128, mode: "hits"), 0.001, 0.004)`.
+  `fade(warp(trim(file("loop.wav"), 0.469, 0.938), tempo: 128, mode: "hits"), 0.001, 0.004)`.
 - **Slices on drum pads.** "Slices to a drum kit" writes a kit with one pad
   per slice from C2 up:
   `C2: pad("Slice 1", fade(trim(file("loop.wav"), 0, 0.469), 0.001, 0.004) -> adsr(0, 0, 1, 0.005), level: 13.47db, note: C4)`.
@@ -1248,7 +1248,7 @@ song s { section main { beat at bar(4) } }
 
 ```lovelace
 // The third kick of the loop is late. Pull it onto beat 2.
-sample beat = follow(file("loops/break_128.wav"), tempo: 128, markers: [
+sample beat = warp(file("loops/break_128.wav"), tempo: 128, markers: [
   { at: 0.0, beat: 0 },
   { at: 0.96, beat: 2 },
 ])

@@ -944,7 +944,7 @@ pub(crate) mod round_trip {
         let mut song = crate::project::blank_session();
         let mut track = base_track(1, "Break", "sine(440)");
         let mut c = clip(10, 1.0, 2.0, false, vec![]);
-        c.audio = Some(format!("follow({file}, tempo: 128, markers: [{{ at: 0, beat: 0 }}, {{ at: 1.9, beat: 4 }}])"));
+        c.audio = Some(format!("warp({file}, tempo: 128, markers: [{{ at: 0, beat: 0 }}, {{ at: 1.9, beat: 4 }}])"));
         track.clips = vec![c];
         song.tracks = vec![track];
         song.tempo_changes = vec![crate::session::TempoChange { bar: 2.0, bpm: 100.0, time_signature: None }];
@@ -956,7 +956,7 @@ pub(crate) mod round_trip {
         let (dir, file) = loop_file("follow");
         let song = following_loop_song(&file);
         let text = song.to_song_text().unwrap();
-        assert!(text.contains(&format!("follow({file}, tempo: 128, markers: [{{ at: 0, beat: 0 }}, {{ at: 1.9, beat: 4 }}])")), "{text}");
+        assert!(text.contains(&format!("warp({file}, tempo: 128, markers: [{{ at: 0, beat: 0 }}, {{ at: 1.9, beat: 4 }}])")), "{text}");
         let back = read(&text);
         let clip = back.tracks.iter().flat_map(|t| &t.clips).find(|c| c.audio.is_some()).expect("the audio clip reads back");
         assert_eq!(clip.audio, song.tracks[0].clips[0].audio);
@@ -1037,11 +1037,11 @@ pub(crate) mod round_trip {
         let (dir, file) = loop_file("follow_slices");
         let beat = 60.0 / 128.0;
         let edges: Vec<f64> = (0..=8).map(|k| k as f64 * beat).collect();
-        let whole = audio_song(&[(format!("follow({file}, tempo: 128, mode: \"hits\")"), 0.0, 2.0)]);
+        let whole = audio_song(&[(format!("warp({file}, tempo: 128, mode: \"hits\")"), 0.0, 2.0)]);
         let pieces: Vec<(String, f64, f64)> = edges
             .windows(2)
             .enumerate()
-            .map(|(k, w)| (format!("fade(follow(trim({file}, {}, {}), tempo: 128, mode: \"hits\"), 0.001, 0.004)", w[0], w[1]), k as f64 / 4.0, 0.25))
+            .map(|(k, w)| (format!("fade(warp(trim({file}, {}, {}), tempo: 128, mode: \"hits\"), 0.001, 0.004)", w[0], w[1]), k as f64 / 4.0, 0.25))
             .collect();
         let sliced = audio_song(&pieces);
         let (a, b) = (render(&whole.to_lace().unwrap(), 4.5), render(&sliced.to_lace().unwrap(), 4.5));

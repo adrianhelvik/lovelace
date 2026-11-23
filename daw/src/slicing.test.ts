@@ -27,13 +27,13 @@ describe("slicing an audio clip", () => {
 
   it("keeps the time map of a clip that follows the tempo in each piece", () => {
     // A loop at 128 BPM: beat 4 is at 1.875 s of the file.
-    const c = clip('follow(file("a.wav"), tempo: 128, markers: [{ at: 1.9, beat: 4 }])', 0, 2);
+    const c = clip('warp(file("a.wav"), tempo: 128, markers: [{ at: 1.9, beat: 4 }])', 0, 2);
     const place = clipAudioPlace(c.audio!, 3.75, 120)!;
     const pieces = sliceAudioClip(c, [1.9], place, 4, "hits");
     expect(pieces[0]!.start_bars).toBeCloseTo(0, 9);
     expect(pieces[1]!.start_bars).toBeCloseTo(1, 9);
     expect(pieces[1]!.audio).toBe(
-      `fade(follow(trim(file("a.wav"), 1.9, 3.75), tempo: 128, markers: [{ at: 0, beat: 0 }, { at: 1.85, beat: 3.947 }], mode: "hits"), ${SLICE_FADE_IN}, ${SLICE_FADE_OUT})`,
+      `fade(warp(trim(file("a.wav"), 1.9, 3.75), tempo: 128, markers: [{ at: 0, beat: 0 }, { at: 1.85, beat: 3.947 }], mode: "hits"), ${SLICE_FADE_IN}, ${SLICE_FADE_OUT})`,
     );
   });
 
@@ -67,7 +67,7 @@ describe("slices to a drum kit", () => {
   });
 
   it("stretches the slices of a clip that follows the tempo to the song's tempo", () => {
-    const c = clip('follow(file("a.wav"), tempo: 128)', 0, 2);
+    const c = clip('warp(file("a.wav"), tempo: 128)', 0, 2);
     const pieces = sliceAudioClip(c, [1.875], clipAudioPlace(c.audio!, 3.75, 120)!, 4, "hits");
     const kit = slicesToKit(pieces, 0, 120, 4);
     // 1.875 s of the take play in 2 s of the song.

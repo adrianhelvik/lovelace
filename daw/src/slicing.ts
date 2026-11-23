@@ -88,7 +88,7 @@ export function gridCuts(place: ClipAudioPlace, stepBeats: number): number[] {
 const round = (x: number) => Math.round(x * 1e6) / 1e6;
 
 /** The markers of `f` for a piece that runs from `from` to `to` seconds of
- *  the audio given to `follow`: those inside, counted from the piece's start,
+ *  the audio given to `warp`: those inside, counted from the piece's start,
  *  with one at each end so the piece keeps the same time map. */
 function pieceFollow(f: FollowEdit, from: number, to: number, mode: FollowEdit["mode"]): FollowEdit {
   const kept = f.mode ?? mode;

@@ -45,7 +45,7 @@ export interface SampleEdit {
   /** Time-stretch factor (1 = none; >1 longer/slower, <1 shorter/faster). */
   factor: number;
   /** The clip's own tempo and warp markers, when it follows the song's
-   *  tempo. Written as `follow(…)` where `stretch` would go. */
+   *  tempo. Written as `warp(…)` where `stretch` would go. */
   follow?: FollowEdit | null;
   /** Transpose in semitones (0 = none). */
   semitones: number;
@@ -67,13 +67,13 @@ export interface SampleEdit {
 
 /** A place in the audio pinned to a beat of the clip. */
 export interface WarpMarker {
-  /** Seconds from the start of the audio given to `follow`. */
+  /** Seconds from the start of the audio given to `warp`. */
   at: number;
   /** The beat of the clip, from 0 at its start. */
   beat: number;
 }
 
-/** The arguments of `follow(sample, tempo: …, markers: […], mode: "…")`. */
+/** The arguments of `warp(sample, tempo: …, markers: […], mode: "…")`. */
 export interface FollowEdit {
   tempo: number;
   markers: WarpMarker[];
@@ -393,7 +393,7 @@ export function parseSampleEdit(expr: string): SampleEdit | null {
       case "stretch":
         e.factor = Number(args[1]);
         break;
-      case "follow": {
+      case "warp": {
         const follow = parseFollowArgs(args.slice(1));
         if (!follow) {
           guard = 99;
@@ -449,7 +449,7 @@ export function buildSampleEdit(e: SampleEdit): string {
     core = `trim(${core}, ${fmt(e.trimStart)}, ${fmt(e.trimEnd)})`;
   }
   if (e.reverse) core = `reverse(${core})`;
-  if (e.follow) core = `follow(${core}, ${formatFollowArgs(e.follow)})`;
+  if (e.follow) core = `warp(${core}, ${formatFollowArgs(e.follow)})`;
   else if (Math.abs(e.factor - 1) > 1e-9) core = `stretch(${core}, ${fmt(e.factor)})`;
   if (e.semitones !== 0) core = `pitch(${core}, ${fmt(e.semitones)})`;
   if (e.fadeIn > 0 || e.fadeOut > 0) {
@@ -460,7 +460,7 @@ export function buildSampleEdit(e: SampleEdit): string {
   return e.tail ? `${core}${e.arrowLead ?? " "}-> ${e.tail}` : core;
 }
 
-/** The named arguments of `follow` after its sample, or null when one is not
+/** The named arguments of `warp` after its sample, or null when one is not
  *  a plain tempo, a list of plain markers or a known mode. */
 function parseFollowArgs(args: string[]): FollowEdit | null {
   const named = (text: string): [string, string] | null => {
@@ -495,7 +495,7 @@ function parseFollowArgs(args: string[]): FollowEdit | null {
   return mode ? { tempo, markers, mode } : { tempo, markers };
 }
 
-/** The named arguments of `follow` after its sample. */
+/** The named arguments of `warp` after its sample. */
 export function formatFollowArgs(f: FollowEdit): string {
   let text = `tempo: ${fmt(f.tempo)}`;
   if (f.markers.length > 0) text += `, markers: [${f.markers.map((m) => `{ at: ${fmt(m.at)}, beat: ${fmt(m.beat)} }`).join(", ")}]`;
@@ -503,7 +503,7 @@ export function formatFollowArgs(f: FollowEdit): string {
   return text;
 }
 
-/** Make the clip follow the song's tempo with `follow`, or play as recorded
+/** Make the clip follow the song's tempo with `warp`, or play as recorded
  *  with `null`. A stretch factor gives way to the clip's tempo. */
 export function setSampleFollow(expr: string, follow: FollowEdit | null): string {
   return edit(expr, (e) => {
@@ -730,8 +730,8 @@ export function clipTimeMap(expr: string, takeSeconds: number, songBpm?: number)
   let length = takeSeconds;
   let follow: FollowEdit | null = null;
   for (const { name, args } of wrappers) {
-    if (follow && (name === "trim" || name === "reverse" || name === "stretch" || name === "follow")) return null;
-    if (name === "follow") {
+    if (follow && (name === "trim" || name === "reverse" || name === "stretch" || name === "warp")) return null;
+    if (name === "warp") {
       follow = parseFollowArgs(args.slice(1));
       if (!follow || !(songBpm && songBpm > 0)) return null;
       continue;
@@ -769,7 +769,7 @@ export function clipTimeMap(expr: string, takeSeconds: number, songBpm?: number)
     }
   }
   if (follow && songBpm) {
-    // The audio given to `follow` runs from 0 to `length`. The clip plays
+    // The audio given to `warp` runs from 0 to `length`. The clip plays
     // its beats at the song's tempo, from beat 0.
     const f = follow;
     const secondsPerBeat = 60 / songBpm;
@@ -785,7 +785,7 @@ export function clipTimeMap(expr: string, takeSeconds: number, songBpm?: number)
 }
 
 /** The beat of a following clip at `seconds` into the audio given to
- *  `follow`, read the way the engine reads it (`src/audio/follow.rs`):
+ *  `warp`, read the way the engine reads it (`src/audio/follow.rs`):
  *  linear between markers, at the clip's tempo outside them. */
 export function followBeatAt(f: FollowEdit, seconds: number): number {
   const rate = f.tempo / 60;
@@ -799,7 +799,7 @@ export function followBeatAt(f: FollowEdit, seconds: number): number {
   return a.beat + ((seconds - a.at) / (b.at - a.at)) * (b.beat - a.beat);
 }
 
-/** The second of the audio given to `follow` that plays on `beat`. */
+/** The second of the audio given to `warp` that plays on `beat`. */
 export function followSecondsAt(f: FollowEdit, beat: number): number {
   const rate = f.tempo / 60;
   const m = [...f.markers].sort((a, b) => a.at - b.at);

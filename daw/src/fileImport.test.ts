@@ -100,7 +100,7 @@ describe("explicit file import destinations", () => {
   it("makes a loop follow the song's tempo and sizes it in the loop's beats", () => {
     const result = importAudio(project(), "loop.wav", 3.83, { kind: "song", songId: 2 }, { tempo: 128, markers: [{ at: 0.08, beat: 0 }] });
     const clip = result.songs[1]!.tracks[result.songs[1]!.tracks.length - 1]!.clips[0]!;
-    expect(clip.audio).toBe('follow(file("loop.wav"), tempo: 128, markers: [{ at: 0.08, beat: 0 }])');
+    expect(clip.audio).toBe('warp(file("loop.wav"), tempo: 128, markers: [{ at: 0.08, beat: 0 }])');
     expect(clip.length_bars).toBeCloseTo(2, 9);
     expect(result.patterns[result.patterns.length - 1]!.length_beats).toBeCloseTo(8, 9);
   });

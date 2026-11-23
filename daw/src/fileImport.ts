@@ -168,7 +168,7 @@ export function importParsedSession(project: ProjectDocument, imported: Session,
 }
 
 /** Create a true audio phrase from the length of an audio file. Canvas scope also creates an occurrence.
- *  With `follow`, the audio follows the song's tempo and lasts the beats it
+ *  With `follow` set, the audio follows the song's tempo and lasts the beats it
  *  holds at its own tempo. */
 export function importAudio(project: ProjectDocument, path: string, durationSeconds: number, destination: FileImportDestination, follow?: FollowEdit | null): ProjectDocument {
   assertDestination(destination);
@@ -180,7 +180,7 @@ export function importAudio(project: ProjectDocument, path: string, durationSeco
   const lengthBeats = Math.max(0.25, follow ? followLengthBeats(follow, durationSeconds) : durationSeconds * bpm / 60);
   const id = nextId(base.patterns.map(({ id }) => id));
   const name = path.slice(Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) + 1).replace(/\.[^.]+$/, "") || `Audio ${id}`;
-  const audio = follow ? `follow(${recordedAudioExpr(path)}, ${formatFollowArgs(follow)})` : recordedAudioExpr(path);
+  const audio = follow ? `warp(${recordedAudioExpr(path)}, ${formatFollowArgs(follow)})` : recordedAudioExpr(path);
   const phrase: Pattern = { id, name, notes: [], audio, length_beats: lengthBeats,
     canvas_position: destination.kind === "canvas" ? destination.position : freeCanvasPosition(base) };
   let result = { ...base, patterns: [...base.patterns, phrase] };

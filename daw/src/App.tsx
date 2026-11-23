@@ -7330,7 +7330,7 @@ export default function App() {
     const [secs, beats] = await Promise.all([readAudioDuration(path).then((d) => d ?? 0), analyzeBeats(path)]);
     if (!scopeIsCurrent() || blocked()) return;
     const follow = beats && secs > 0 ? followForDrop(beats, bpb) : null;
-    const audio = follow ? `follow(file("${escaped}"), ${formatFollowArgs(follow)})` : `file("${escaped}")`;
+    const audio = follow ? `warp(file("${escaped}"), ${formatFollowArgs(follow)})` : `file("${escaped}")`;
     const secPerBeat = 60 / bpm();
     const lengthBars = follow ? Math.max(0.25, followLengthBeats(follow, secs) / bpb) : secs > 0 ? Math.max(0.25, secs / (secPerBeat * bpb)) : 1;
     const startBars = Math.max(0, transport.positionBeats(songTiming()) / bpb);

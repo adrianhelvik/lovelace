@@ -153,17 +153,17 @@ describe("trimming a clip that follows the tempo", () => {
   // 1.875 s of the take.
   const spb = 2;
   it("keeps a bar of the take per bar of the clip at the right edge", () => {
-    const r = trimAudioRight({ audio: 'follow(file("a.wav"), tempo: 128)', startBars: 0, newLengthBars: 1, secondsPerBar: spb, minBars: 0.25, sourceSecs: 10, songBpm: 120 });
-    expect(r!.audio).toBe('follow(trim(file("a.wav"), 0, 1.875), tempo: 128)');
+    const r = trimAudioRight({ audio: 'warp(file("a.wav"), tempo: 128)', startBars: 0, newLengthBars: 1, secondsPerBar: spb, minBars: 0.25, sourceSecs: 10, songBpm: 120 });
+    expect(r!.audio).toBe('warp(trim(file("a.wav"), 0, 1.875), tempo: 128)');
     expect(r!.lengthBars).toBeCloseTo(1, 9);
   });
 
   it("moves the markers with the left edge so each stays on its audio", () => {
     const r = trimAudioLeft({
-      audio: 'follow(trim(file("a.wav"), 0, 3.75), tempo: 128, markers: [{ at: 0.5, beat: 1 }, { at: 2, beat: 4 }])',
+      audio: 'warp(trim(file("a.wav"), 0, 3.75), tempo: 128, markers: [{ at: 0.5, beat: 1 }, { at: 2, beat: 4 }])',
       startBars: 0, lengthBars: 2, newStartBars: 1, secondsPerBar: spb, minBars: 0.25, sourceSecs: 10, songBpm: 120,
     });
     expect(r!.startBars).toBeCloseTo(1, 9);
-    expect(r!.audio).toBe('follow(trim(file("a.wav"), 1.875, 3.75), tempo: 128, markers: [{ at: 0.125, beat: 0 }])');
+    expect(r!.audio).toBe('warp(trim(file("a.wav"), 1.875, 3.75), tempo: 128, markers: [{ at: 0.125, beat: 0 }])');
   });
 });

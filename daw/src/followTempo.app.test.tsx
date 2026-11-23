@@ -56,7 +56,7 @@ describe("a dropped audio file", () => {
     await startApp();
     await dropOnCanvas("/loops/break.wav");
     const { audio, lengthBars } = await playedAudio("break");
-    expect(audio).toBe('follow(file("/loops/break.wav"), tempo: 128)');
+    expect(audio).toBe('warp(file("/loops/break.wav"), tempo: 128)');
     expect(lengthBars).toBeCloseTo(2, 9);
   }, 30000);
 
