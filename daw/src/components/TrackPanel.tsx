@@ -763,7 +763,11 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
       return;
     }
     if (event.key === "Escape") {
+      // A field or a menu inside the panel that took the key keeps it.
+      if (event.defaultPrevented) return;
       event.preventDefault(); event.stopPropagation();
+      // Escape in a text field leaves the field and nothing else.
+      if (typing) { (event.target as HTMLElement).blur(); return; }
       if (replacing()) setReplacing(null);
       else if (adding()) setAdding(false);
       else if (browsing()) setBrowsing(false);

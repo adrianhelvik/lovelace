@@ -414,6 +414,26 @@ describe("the Track panel of a bus fed by sends", () => {
   });
 });
 
+describe("Escape in the Track panel", () => {
+  it("leaves a text field and keeps the panel open", async () => {
+    const onClose = vi.fn();
+    mount(song(), { kind: "track", trackId: 1 }, { onClose });
+    const field = document.querySelector<HTMLInputElement>("[role=region] input[type=text], [role=region] input:not([type])")!;
+    expect(field).toBeTruthy();
+    field.focus();
+    await fireEvent.keyDown(field, { key: "Escape" });
+    expect(onClose).not.toHaveBeenCalled();
+    expect(document.activeElement).not.toBe(field);
+  });
+
+  it("closes the panel when nothing inside it is open", async () => {
+    const onClose = vi.fn();
+    mount(song(), { kind: "track", trackId: 1 }, { onClose });
+    await fireEvent.keyDown(document.querySelector("[role=region]")!, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("the Track panel of a bus and of the master", () => {
   it("shows a bus's effects and output, without a sound or curves", async () => {
     mount(song(), { kind: "bus", busId: 1 });
