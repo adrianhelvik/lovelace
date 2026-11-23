@@ -265,6 +265,10 @@ function StripButton(props: {
   );
 }
 
+/** The narrowest a track strip gets. Its fx, macro and send chips, its pan
+ *  row and its mute and solo buttons fit in it without being cut. */
+const STRIP_WIDTH = 108;
+
 export default function Mixer(props: Props): JSX.Element {
   // Drag-and-drop reorder state. `dragSourceId` is the track id of the strip
   // being dragged; `dropIndex` is the slot it'd drop into (using pre-removal
@@ -370,7 +374,7 @@ export default function Mixer(props: Props): JSX.Element {
               knobs and the faders stay in line. */}
           <div
             class="grid gap-x-px"
-            style={{ "grid-auto-flow": "column", "grid-auto-columns": "88px", "grid-template-rows": "repeat(5, auto) minmax(0, 1fr) repeat(3, auto)" }}
+            style={{ "grid-auto-flow": "column", "grid-auto-columns": `${STRIP_WIDTH}px`, "grid-template-rows": "repeat(5, auto) minmax(0, 1fr) repeat(3, auto)" }}
           >
           <Index each={props.tracks}>
             {(track, i) => {

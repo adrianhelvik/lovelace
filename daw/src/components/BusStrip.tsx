@@ -35,7 +35,7 @@ export default function BusStrip(props: {
   const duckedBy = () => ducksOn(props.bus.name, props.ducks);
   return (
     <div
-      class="w-[88px] shrink-0 flex flex-col items-stretch gap-2 px-2 py-2 rounded bg-(--color-bus-tint) border border-(--color-border)"
+      class="w-[108px] shrink-0 flex flex-col items-stretch gap-2 px-2 py-2 rounded bg-(--color-bus-tint) border border-(--color-border)"
       style={{ "box-shadow": "inset 0 3px 0 var(--color-bus)" }}
       role="group"
       aria-label={`Bus ${props.bus.name}`}

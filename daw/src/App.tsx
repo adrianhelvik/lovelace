@@ -9680,7 +9680,7 @@ export default function App() {
       </Show>
       <ContextMenuHost />
       <ChoiceDialogHost />
-      <ToastHost />
+      <ToastHost placement={showMixer() || showPatch() ? "top" : "bottom"} />
     </main>
     </SendBusActions.Provider>
   );
