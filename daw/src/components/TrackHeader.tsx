@@ -977,7 +977,7 @@ export default function TrackHeader(props: Props): JSX.Element {
                   ? `Effects (${fxCount()}), bypassed${fxAutomationCount() > 0 ? `. ${fxAutomationCount()} automated. Right-click to open a curve.` : ""}`
                   : `Effects (${fxCount()})${fxAutomationCount() > 0 ? `. ${fxAutomationCount()} automated. Right-click to open a curve.` : ""}`
             }
-            aria-label={`Open effects for ${props.track.name}${fxCount() ? `, ${fxCount()} effects` : ""}`}
+            aria-label={`Open effects for ${props.track.name}${fxCount() ? `, ${fxCount() === 1 ? "1 effect" : `${fxCount()} effects`}` : ""}`}
           >
             <UiIcon name="effects" size={13} />
             <Show when={fxCount() > 0}><span class="absolute -right-0.5 -top-0.5 min-w-3 rounded-full bg-(--color-panel) px-0.5 text-center font-mono text-[10px] leading-3 text-(--color-accent-bright)">{fxCount()}</span></Show>
