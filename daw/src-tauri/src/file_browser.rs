@@ -322,6 +322,28 @@ pub fn info(root: &Path, relative: &str, buckets: usize) -> Result<FileInfo, Str
     Ok(FileInfo { seconds, channels: sample.channels, peaks })
 }
 
+/// The paths in `paths` of audio files that are not on disk. Only absolute
+/// paths with an audio extension are checked, so the page cannot use this to
+/// learn about other files.
+pub fn missing(paths: &[String]) -> Vec<String> {
+    paths
+        .iter()
+        .filter(|path| {
+            let path = Path::new(path.as_str());
+            let audio = path.file_name().and_then(|name| name.to_str()).is_some_and(is_audio_name);
+            path.is_absolute() && audio && !path.is_file()
+        })
+        .cloned()
+        .collect()
+}
+
+/// The audio files of a project that are gone, so the app can say which and
+/// ask where they went.
+#[tauri::command]
+pub fn missing_audio_files(paths: Vec<String>) -> Vec<String> {
+    missing(&paths)
+}
+
 fn store_path<R: Runtime>(app: &AppHandle<R>) -> Result<PathBuf, String> {
     let dir = crate::profile_dir(app)?;
     std::fs::create_dir_all(&dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
@@ -560,6 +582,18 @@ mod tests {
         assert_eq!(folders.add(PathBuf::from("/samples/loops")).id, 3);
         let stored: Folders = serde_json::from_str(&serde_json::to_string(&folders).unwrap()).unwrap();
         assert_eq!(stored.folders, folders.folders);
+    }
+
+    #[test]
+    fn the_missing_files_of_a_project_are_the_audio_paths_that_are_gone() {
+        let root = Scratch::new("missing");
+        let here = root.wav("here.wav", 0.1).display().to_string();
+        let gone = root.0.join("gone.wav").display().to_string();
+        let folder = root.0.join("folder.wav");
+        std::fs::create_dir_all(&folder).unwrap();
+        let folder = folder.display().to_string();
+        let paths = vec![here, gone.clone(), folder.clone(), "relative/kick.wav".into(), "/etc/hosts".into()];
+        assert_eq!(missing(&paths), vec![gone, folder], "an absolute audio path that is not a file is missing");
     }
 
     #[test]

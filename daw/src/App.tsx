@@ -12,7 +12,7 @@ import SoundAssignmentPanel from "./components/SoundAssignmentPanel";
 import PhraseUsagePanel from "./components/PhraseUsagePanel";
 import type { PlaybackTarget } from "./playbackTarget";
 import { createPlayback, sameSounding, type WaitingTake } from "./playback";
-import { TAKE_CANCELLED, transportErrorSentence } from "./playbackMessages";
+import { TAKE_CANCELLED, isMissingAudioError, transportErrorSentence } from "./playbackMessages";
 import { removeOnCleanup } from "./subscription";
 import { createEffect, createMemo, createSignal, getOwner, on, onCleanup, onMount, runWithOwner, Show, untrack } from "solid-js";
 import { invoke, isTauri } from "@tauri-apps/api/core";
@@ -40,6 +40,8 @@ import { importParsedSession, importAudio } from "./fileImport";
 import { demoFileBrowser, draggedAudioFile, dragHasAudioFile, tauriFileBrowser } from "./fileBrowser";
 import { prepareFileAudition } from "./fileAudition";
 import { kitWithFileOnPad } from "./kit";
+import { audioPathsOf, filesFoundBeside, replaceAudioPath } from "./missingFiles";
+import MissingFiles from "./components/MissingFiles";
 import { createSplitResizeController } from "./splitResizeGesture";
 import {
   dropPointInPage, isMidiPath, nativeFileDropTarget, planNativeFileDrop, staggerCanvasDestination, type CanvasPointResolver, type NativeFileDropTarget,
@@ -841,6 +843,39 @@ export default function App() {
     }
   }
   const fileBrowser = isTauri() ? tauriFileBrowser() : demoFileBrowser();
+
+  /** The audio files of the open project that are gone from disk. */
+  const [missingFiles, setMissingFiles] = createSignal<string[]>([]);
+  async function checkMissingFiles() {
+    const project = workspace.project();
+    if (!project || !isTauri()) return;
+    const paths = audioPathsOf(project);
+    if (paths.length === 0) { setMissingFiles([]); return; }
+    try {
+      const missing = await invoke<string[]>("missing_audio_files", { paths });
+      if (workspace.project() === project) setMissingFiles(missing);
+    } catch (error) {
+      console.error("couldn't look for missing audio files", error);
+    }
+  }
+  /** Ask where the missing file at `from` went, and point every use of it
+   *  there. The other missing files that are beside it there move too. */
+  async function locateMissingFile(from: string) {
+    const to = await pickSampleFile();
+    if (!to) return;
+    const beside = filesFoundBeside(to, missingFiles().filter((path) => path !== from));
+    let found: { from: string; to: string }[] = [];
+    if (beside.length > 0) {
+      try {
+        const stillMissing = new Set(await invoke<string[]>("missing_audio_files", { paths: beside.map((move) => move.to) }));
+        found = beside.filter((move) => !stillMissing.has(move.to));
+      } catch {
+        found = [];
+      }
+    }
+    workspace.editProject((project) => [{ from, to }, ...found].reduce((next, move) => replaceAudioPath(next, move.from, move.to), project));
+    await checkMissingFiles();
+  }
   /** Add the audio file at `path` at the playhead: as a clip on the browser's
    *  track when that is an audio track, else on a new track. Without a song
    *  open, it goes on the canvas. */
@@ -1608,6 +1643,8 @@ export default function App() {
   const [chordName, setChordName] = createSignal("—"); // piano-roll chord stamp
   const [clipSnapBars, setClipSnapBars] = createSignal(DEFAULT_SNAP_BARS); // arrangement snap
   const transport = createTransport();
+  // A song that fails on a missing file shows the list of missing files.
+  createEffect(on(() => transport.error(), (error) => { if (error && isMissingAudioError(error)) void checkMissingFiles(); }));
   createEffect(() => { if (transport.error() == null) setDismissedError(null); });
   const playback = createPlayback({
     project: workspace.project, activeSongId: workspace.activeSongId, session, transport, phrasePlayback,
@@ -2016,6 +2053,7 @@ export default function App() {
       workspace.resetProject(result.project);
       setProjectPath(result.path);
       restoreCanvasView(result.path);
+      void checkMissingFiles();
       await restoreLoopFromSession(session()!);
     } catch (error) {
       // Leave the blank project and let the user pick another.
@@ -3290,6 +3328,7 @@ export default function App() {
     workspace.resetProject(result.project);
     setProjectPath(result.path);
     restoreCanvasView(result.path);
+    void checkMissingFiles();
     setEmitted("");
     clearClipSelection();
     clearTrackSelection();
@@ -3320,6 +3359,7 @@ export default function App() {
       workspace.resetProject(result.project);
       setProjectPath(result.path);
       restoreCanvasView(result.path);
+      void checkMissingFiles();
       setEmitted("");
       setSourceDraftState(null);
       setRecordingRecovery(null);
@@ -8462,15 +8502,20 @@ export default function App() {
           layout does not move when it appears. Close hides it until the
           engine reports a different problem. */}
       <div class="relative z-40 h-0 shrink-0">
+        <div class="absolute inset-x-0 top-0 flex flex-col">
         <Show when={transport.error() !== dismissedError() ? transport.error() : null}>
           {(error) => (
-            <div role="alert" title={error()} class="absolute inset-x-0 top-0 flex items-center gap-3 px-5 py-2 bg-(--color-danger-tint) border-b border-(--color-danger-border) text-(--color-danger) text-xs shadow-lg backdrop-blur">
+            <div role="alert" title={error()} class="flex items-center gap-3 px-5 py-2 bg-(--color-danger-tint) border-b border-(--color-danger-border) text-(--color-danger) text-xs shadow-lg backdrop-blur">
               <span data-message class="min-w-0 flex-1">{transportErrorSentence(error())}</span>
               <button class="grid h-6 w-6 shrink-0 place-items-center rounded hover:bg-(--color-danger)/15" aria-label="Close the message" title="Close"
                 onClick={() => setDismissedError(error())}><UiIcon name="close" size={12} /></button>
             </div>
           )}
         </Show>
+        <Show when={missingFiles().length > 0}>
+          <MissingFiles files={missingFiles()} onLocate={(path) => void locateMissingFile(path)} onClose={() => setMissingFiles([])} />
+        </Show>
+        </div>
       </div>
 
       <Show

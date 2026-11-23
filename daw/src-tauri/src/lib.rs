@@ -1044,6 +1044,7 @@ pub fn run() {
             file_browser::file_folder_list,
             file_browser::file_search,
             file_browser::file_info,
+            file_browser::missing_audio_files,
             recents::recents_get,
             recents::recents_push,
             recents::recents_clear,
