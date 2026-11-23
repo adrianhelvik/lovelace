@@ -245,12 +245,15 @@ interface Props {
   onCloseUndoStep?: () => void;
   /** Contextual commands contributed while this piano roll is open. */
   onRegisterCommands?: (commands: Command[] | null) => void;
-  /** Scale the shared horizontal zoom by `factor` (the App owns the clamp).
+  /** Scale the roll's horizontal zoom by `factor` (the App owns the clamp).
    *  Wired to ⌘/Ctrl-wheel and trackpad pinch inside the grid; the roll keeps
    *  the beat under the cursor fixed while the scale changes. */
   onZoomBy?: (factor: number) => void;
   /** True while another view covers the roll. It then takes no keys. */
   inactive?: boolean;
+  /** True while the person works in the song above the roll. F then fits
+   *  the song, so the roll leaves it alone. */
+  songHasFocus?: boolean;
   /** Set the zoom, in pixels per beat, to fit the phrase to the roll. */
   onSetZoom?: (pixelsPerBeat: number) => void;
   /** Register (or clear, with `null`) this roll's live-MIDI handler with the App
@@ -2853,6 +2856,7 @@ export default function PianoRoll(props: Props): JSX.Element {
       }
     }
     if ((e.key === "f" || e.key === "F") && !mod) {
+      if (props.songHasFocus) return;
       e.preventDefault();
       zoomToSelection();
       return;

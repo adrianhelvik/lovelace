@@ -1650,6 +1650,13 @@ export default function App() {
   /** Persisted width of the left browser sidebar (px) — drag-resizable. */
   const [browserWidth, setBrowserWidth] = createSignal(280);
   const [pixelsPerBeat, setPixelsPerBeat] = createSignal(DEFAULT_PIXELS_PER_BEAT);
+  /** The note editor's zoom. It is its own, so zooming the notes leaves the
+   *  song as it is. The first clip opened starts at the song's zoom. */
+  const [rollPixelsPerBeat, setRollPixelsPerBeat] = createSignal(DEFAULT_PIXELS_PER_BEAT);
+  let rollZoomChosen = false;
+  /** True after a press in the song while the note editor is open, until a
+   *  press in the editor. F then fits the song instead of the notes. */
+  const [songHasFocus, setSongHasFocus] = createSignal(false);
   // The arrangement's scroll offset, mirrored into signals so the workspace
   // effect can persist it. The Arrangement reports back via `onScrollChange`
   // (debounced through a rAF in App's scroll listener).
@@ -2767,7 +2774,8 @@ export default function App() {
         toggleSongLoop();
       } else if (!mod && (e.key === "f" || e.key === "F")) {
         // F — zoom horizontally to fit the whole arrangement (last clip + 1 bar).
-        if (editorTarget() == null) {
+        // With the note editor open, F fits the pane last pressed in.
+        if (editorTarget() == null || songHasFocus()) {
           e.preventDefault();
           zoomToFit();
         }
@@ -6428,14 +6436,20 @@ export default function App() {
     return `translate(${phraseOrigin.left - target.left}px, ${phraseOrigin.top - target.top}px) scale(${phraseOrigin.width / target.width}, ${phraseOrigin.height / target.height})`;
   }
 
-  // The note editor fits its phrase with the zoom the arrangement shares. A
-  // clip opened from the arrangement gives the arrangement its zoom back.
-  let arrangementZoom: number | null = null;
-  createEffect(on(editorTarget, (target, previous) => {
-    if (target?.kind === "clip" && previous == null) arrangementZoom = untrack(pixelsPerBeat);
-    else if (target == null && arrangementZoom != null) { setPixelsPerBeat(arrangementZoom); arrangementZoom = null; }
-    else if (target?.kind !== "clip") arrangementZoom = null;
+  createEffect(on(editorTarget, (target) => {
+    if (target == null) return;
+    setSongHasFocus(false);
+    if (!rollZoomChosen) { setRollPixelsPerBeat(untrack(pixelsPerBeat)); rollZoomChosen = true; }
   }, { defer: true }));
+  /** Follows the pane a press lands in, for keys that act on one pane. */
+  function followPressedPane(event: PointerEvent) {
+    const hit = event.target instanceof Node ? event.target : null;
+    if (!hit) return;
+    if (phraseEditorEl?.contains(hit)) setSongHasFocus(false);
+    else if (arrangementScrollEl?.contains(hit)) setSongHasFocus(true);
+  }
+  window.addEventListener("pointerdown", followPressedPane, true);
+  onCleanup(() => window.removeEventListener("pointerdown", followPressedPane, true));
 
   function openPhrase(phraseId: number, origin?: { left: number; top: number; width: number; height: number }) {
     phraseTransition?.cancel();
@@ -6445,7 +6459,8 @@ export default function App() {
     const width = phraseWorkspaceEl?.clientWidth ?? 1000;
     phraseEntryZoom = Math.max(MIN_PIXELS_PER_BEAT, Math.min(96, (width - 90) / Math.max(4, phrase?.length_beats ?? 16)));
     phraseExitProgress = 1;
-    setPixelsPerBeat(phraseEntryZoom);
+    setRollPixelsPerBeat(phraseEntryZoom);
+    rollZoomChosen = true;
     setSelectedPhraseId(phraseId);
     playback.chooseTarget({ kind: "phrase", id: phraseId });
     editorOpenedAt = performance.now();
@@ -9249,7 +9264,8 @@ export default function App() {
                     }}
                     clip={info().clip}
                     beatsPerBar={beatsPerBar()}
-                    pixelsPerBeat={pixelsPerBeat()}
+                    pixelsPerBeat={rollPixelsPerBeat()}
+                    songHasFocus={songHasFocus()}
                     trackColor={resolveTrackColor(info().trackIdx)}
                     instrument={editingPreview()?.session.tracks.find((track) => track.id === editingPreview()?.trackId)?.instrument}
                     session={editingPreview()?.session}
@@ -9280,14 +9296,14 @@ export default function App() {
                     onSetZoom={(wanted) => {
                       const zoom = Math.max(MIN_PIXELS_PER_BEAT, Math.min(MAX_PIXELS_PER_BEAT, wanted));
                       if (info().target.kind === "phrase") { phraseEntryZoom = zoom; phraseExitProgress = 1; }
-                      setPixelsPerBeat(zoom);
+                      setRollPixelsPerBeat(zoom);
                     }}
                     onZoomBy={(factor) => {
-                      if (info().target.kind === "phrase" && factor < 1 && pixelsPerBeat() <= phraseEntryZoom) {
+                      if (info().target.kind === "phrase" && factor < 1 && rollPixelsPerBeat() <= phraseEntryZoom) {
                         phraseExitProgress *= factor;
                         if (phraseExitProgress < .72) { handlePianoRollClose(); return; }
                       } else phraseExitProgress = 1;
-                      setPixelsPerBeat((p) => Math.max(MIN_PIXELS_PER_BEAT, Math.min(MAX_PIXELS_PER_BEAT, p * factor)));
+                      setRollPixelsPerBeat((p) => Math.max(MIN_PIXELS_PER_BEAT, Math.min(MAX_PIXELS_PER_BEAT, p * factor)));
                     }}
                     patternInstances={info().clip.pattern_id != null ? patternInstanceCount(info().clip.pattern_id!) : 0}
                     onMakeUnique={info().target.kind === "clip" && info().clip.pattern_id != null

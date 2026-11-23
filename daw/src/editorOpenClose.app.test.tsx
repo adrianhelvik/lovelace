@@ -87,3 +87,35 @@ for (const how of ["its + button", "a double-click"] as const) {
     await waitFor(() => expect(editorTitle()).toBe(name));
   }, 30000);
 }
+
+const laneWidth = () => lane(1).style.width;
+const rollGridWidth = () => document.querySelector<HTMLElement>("[data-grid]")!.style.width;
+
+it("zooms the notes without zooming the song", async () => {
+  await startInArrangement();
+  const songWidth = laneWidth();
+  await fireEvent.dblClick(arrangementClips()[0]!);
+  await screen.findByRole("button", { name: "Close piano roll" });
+  await pastOpeningClicks();
+  const notesWidth = rollGridWidth();
+  await fireEvent.wheel(screen.getByLabelText("Notes"), { deltaY: -100, metaKey: true });
+  await waitFor(() => expect(rollGridWidth()).not.toBe(notesWidth));
+  expect(laneWidth()).toBe(songWidth);
+}, 30000);
+
+it("fits only the pane last pressed in when F is pressed", async () => {
+  await startInArrangement();
+  await fireEvent.dblClick(arrangementClips()[0]!);
+  await screen.findByRole("button", { name: "Close piano roll" });
+  await pastOpeningClicks();
+  const songWidth = laneWidth();
+  // The editor is the pane in use after it opens.
+  await fireEvent.keyDown(window, { key: "f" });
+  expect(laneWidth()).toBe(songWidth);
+  // A press in the song hands F to the song, and the notes stay as they are.
+  await fireEvent.pointerDown(lane(2), { button: 0 });
+  const notesWidth = rollGridWidth();
+  await fireEvent.keyDown(window, { key: "f" });
+  await waitFor(() => expect(laneWidth()).not.toBe(songWidth));
+  expect(rollGridWidth()).toBe(notesWidth);
+}, 30000);
