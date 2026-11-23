@@ -63,6 +63,27 @@ enum VoiceRecipe {
     Kit { pads: Vec<crate::audio::kit::KitPad>, effects: Vec<Box<dyn crate::audio::Processor>> },
 }
 
+/// How a track plays the notes of its pattern: through its drums when it
+/// has any, otherwise as synth notes with this waveform and these envelopes.
+struct TrackVoice {
+    track_id: u32,
+    /// A drum or a kit. A pitch the kit has no pad for plays nothing.
+    drums: Option<ResolvedDrums>,
+    waveform: crate::audio::Waveform,
+    adsr: Option<Envelope>,
+    pitch_env: Option<(f64, f64, f64)>,
+}
+
+/// The MIDI note a pitch in a pattern event plays. A number is clamped to
+/// 0..=127, and any other value plays middle C.
+fn midi_of(pitch: &Value) -> u8 {
+    match pitch {
+        Value::Pitch { midi, .. } => *midi,
+        Value::Int(n) => (*n).clamp(0, 127) as u8,
+        _ => 60,
+    }
+}
+
 /// What `setup_synth_voices` built for a track.
 #[derive(Default)]
 struct SynthSetup {
@@ -6106,10 +6127,14 @@ impl VM {
             .map(|voice| voice.waveform())
             .or(track.waveform)
             .unwrap_or(crate::audio::Waveform::Saw);
-        let mut max_sample_extent = self.schedule_pattern(
-            &pattern, sample_offset, waveform, synth_adsr, track_id, synth_pitch_env,
-            resolved_drums.as_ref(),
-        )?;
+        let voice = TrackVoice {
+            track_id,
+            drums: resolved_drums,
+            waveform,
+            adsr: synth_adsr,
+            pitch_env: synth_pitch_env,
+        };
+        let mut max_sample_extent = self.schedule_pattern(&pattern, sample_offset, &voice)?;
 
         if let Some(ref dur_val) = track.duration {
             let audio = self.audio.as_ref().unwrap();
@@ -6806,126 +6831,71 @@ impl VM {
     }
 
     /// Schedule all events in `pattern` starting at `sample_offset` (an
-    /// absolute sample position).  By operating in the sample domain, sections
-    /// at different tempos never corrupt each other's start offsets.
+    /// absolute sample position), played by `voice`. Returns the sample where
+    /// the last event ends. By operating in the sample domain, sections at
+    /// different tempos never corrupt each other's start offsets.
     fn schedule_pattern(
         &mut self,
         pattern: &PatternValue,
         sample_offset: u64,
-        waveform: crate::audio::Waveform,
-        synth_adsr: Option<Envelope>,
-        track_id: u32,
-        pitch_env: Option<(f64, f64, f64)>,
-        resolved_drums: Option<&ResolvedDrums>,
+        voice: &TrackVoice,
     ) -> Result<u64, RuntimeError> {
         let audio = self.audio.as_mut()
             .ok_or_else(|| RuntimeError::new("no audio engine"))?;
 
-        // Track the furthest sample endpoint for section-duration computation.
         let mut max_sample_extent: u64 = 0;
-
         for event in &pattern.elements {
-            match event {
+            // A rest plays nothing, but its end counts toward the length of
+            // the section, so a section that ends in rests keeps its length.
+            let (pitches, duration, offset, played) = match event {
                 PatternEvent::Note { pitch, duration, velocity, offset, pan, expression } => {
-                    let midi = match pitch {
-                        Value::Pitch { midi, .. } => *midi,
-                        Value::Int(n) => (*n).clamp(0, 127) as u8,
-                        _ => 60,
-                    };
-
-                    let dur_beats = Self::duration_value_to_beats(duration, audio.tempo, audio.time_sig, audio.config.sample_rate)
-                        .unwrap_or(1.0);
-
-                    // Convert only within-section beat offsets using the section's
-                    // own tempo; add the tempo-agnostic section sample offset.
-                    let start_samples = audio.sample_after(sample_offset, *offset);
-                    let end_samples = audio.sample_after(start_samples, dur_beats);
-                    let dur_samples = end_samples - start_samples;
-                    if end_samples > max_sample_extent {
-                        max_sample_extent = end_samples;
-                    }
-
-                    let voice = resolved_drums.and_then(|drums| drums.voice_for(midi));
-                    if let Some(drum) = voice {
-                        let _ = audio.schedule_drum_note(
-                            midi,
-                            *velocity,
-                            start_samples,
-                            dur_samples,
-                            drum,
-                            Some(track_id),
-                            pan.map(|p| p as f32),
-                            expression.clone(),
-                        );
-                    } else if resolved_drums.is_none() {
-                        let _ = audio.schedule_note_expressive(
-                            midi,
-                            *velocity,
-                            start_samples,
-                            dur_samples,
-                            waveform,
-                            synth_adsr,
-                            Some(track_id),
-                            pitch_env,
-                            pan.map(|p| p as f32),
-                            expression.clone(),
-                        );
-                    }
+                    (std::slice::from_ref(pitch), duration, *offset, Some((*velocity, *pan, expression)))
                 }
                 PatternEvent::Chord { pitches, duration, velocity, offset, pan, expression } => {
-                    let dur_beats = Self::duration_value_to_beats(duration, audio.tempo, audio.time_sig, audio.config.sample_rate)
-                        .unwrap_or(1.0);
+                    (pitches.as_slice(), duration, *offset, Some((*velocity, *pan, expression)))
+                }
+                PatternEvent::Rest { duration, offset } => (&[][..], duration, *offset, None),
+            };
 
-                    let start_samples = audio.sample_after(sample_offset, *offset);
-                    let end_samples = audio.sample_after(start_samples, dur_beats);
-                    let dur_samples = end_samples - start_samples;
-                    if end_samples > max_sample_extent {
-                        max_sample_extent = end_samples;
-                    }
+            // The offset within the section uses the section's own tempo.
+            let dur_beats = Self::duration_value_to_beats(duration, audio.tempo, audio.time_sig, audio.config.sample_rate)
+                .unwrap_or(1.0);
+            let start = audio.sample_after(sample_offset, offset);
+            let end = audio.sample_after(start, dur_beats);
+            max_sample_extent = max_sample_extent.max(end);
 
-                    for pitch in pitches {
-                        let midi = match pitch {
-                            Value::Pitch { midi, .. } => *midi,
-                            Value::Int(n) => (*n).clamp(0, 127) as u8,
-                            _ => 60,
-                        };
-                        let voice = resolved_drums.and_then(|drums| drums.voice_for(midi));
-                        if let Some(drum) = voice {
-                            let _ = audio.schedule_drum_note(
+            let Some((velocity, pan, expression)) = played else { continue };
+            let pan = pan.map(|p| p as f32);
+            for pitch in pitches {
+                let midi = midi_of(pitch);
+                match &voice.drums {
+                    Some(drums) => {
+                        if let Some(drum) = drums.voice_for(midi) {
+                            audio.schedule_drum_note(
                                 midi,
-                                *velocity,
-                                start_samples,
-                                dur_samples,
+                                velocity,
+                                start,
+                                end - start,
                                 drum,
-                                Some(track_id),
-                                pan.map(|p| p as f32),
-                                expression.clone(),
-                            );
-                        } else if resolved_drums.is_none() {
-                            let _ = audio.schedule_note_expressive(
-                                midi,
-                                *velocity,
-                                start_samples,
-                                dur_samples,
-                                waveform,
-                                synth_adsr,
-                                Some(track_id),
-                                pitch_env,
-                                pan.map(|p| p as f32),
+                                Some(voice.track_id),
+                                pan,
                                 expression.clone(),
                             );
                         }
                     }
-                }
-                PatternEvent::Rest { duration, offset } => {
-                    // Rests contribute to the section duration even though they
-                    // produce no audio events, so that sections with only (or
-                    // trailing) rests are correctly sequenced in the song.
-                    let dur_beats = Self::duration_value_to_beats(duration, audio.tempo, audio.time_sig, audio.config.sample_rate)
-                        .unwrap_or(1.0);
-                    let end_samples = audio.sample_after(audio.sample_after(sample_offset, *offset), dur_beats);
-                    if end_samples > max_sample_extent {
-                        max_sample_extent = end_samples;
+                    None => {
+                        audio.schedule_note_expressive(
+                            midi,
+                            velocity,
+                            start,
+                            end - start,
+                            voice.waveform,
+                            voice.adsr,
+                            Some(voice.track_id),
+                            voice.pitch_env,
+                            pan,
+                            expression.clone(),
+                        );
                     }
                 }
             }
