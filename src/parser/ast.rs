@@ -173,6 +173,9 @@ pub struct TypeDecl {
 #[derive(Debug, Clone)]
 pub struct SynthDecl {
     pub name: Spanned<String>,
+    /// The name a person gave it, written as a string after the identifier:
+    /// `track lead_vocal "Lead Vocal" { … }`. `None` when the identifier is the name.
+    pub label: Option<Spanned<String>>,
     pub body: SynthBody,
 }
 
@@ -260,6 +263,9 @@ pub enum EffectBody {
 #[derive(Debug, Clone)]
 pub struct PatternDecl {
     pub name: Spanned<String>,
+    /// The name a person gave it, written as a string after the identifier:
+    /// `track lead_vocal "Lead Vocal" { … }`. `None` when the identifier is the name.
+    pub label: Option<Spanned<String>>,
     pub body: Vec<Spanned<PatternElement>>,
 }
 
@@ -301,6 +307,9 @@ pub struct ChordExpr {
 #[derive(Debug, Clone)]
 pub struct DrumsDecl {
     pub name: Spanned<String>,
+    /// The name a person gave it, written as a string after the identifier:
+    /// `track lead_vocal "Lead Vocal" { … }`. `None` when the identifier is the name.
+    pub label: Option<Spanned<String>>,
     pub grid: Option<Spanned<Expr>>,
     pub lines: Vec<DrumLine>,
 }
@@ -314,6 +323,9 @@ pub struct DrumLine {
 #[derive(Debug, Clone)]
 pub struct TrackDecl {
     pub name: Spanned<String>,
+    /// The name a person gave it, written as a string after the identifier:
+    /// `track lead_vocal "Lead Vocal" { … }`. `None` when the identifier is the name.
+    pub label: Option<Spanned<String>>,
     pub body: TrackBody,
 }
 
@@ -327,6 +339,9 @@ pub struct TrackBody {
 #[derive(Debug, Clone)]
 pub struct SectionDecl {
     pub name: Spanned<String>,
+    /// The name a person gave it, written as a string after the identifier:
+    /// `track lead_vocal "Lead Vocal" { … }`. `None` when the identifier is the name.
+    pub label: Option<Spanned<String>>,
     pub time_spec: Option<TimeSpec>,
     pub body: SectionBody,
 }
@@ -386,6 +401,9 @@ pub struct DuckDecl {
 #[derive(Debug, Clone)]
 pub struct BusDecl {
     pub name: Spanned<String>,
+    /// The name a person gave it, written as a string after the identifier:
+    /// `track lead_vocal "Lead Vocal" { … }`. `None` when the identifier is the name.
+    pub label: Option<Spanned<String>>,
     pub inputs: Spanned<Expr>,
     pub effects: Option<Spanned<Expr>>,
 }

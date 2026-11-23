@@ -451,6 +451,7 @@ impl<'a> Parser<'a> {
 
         let name_token = self.expect_ident()?;
         let name = Spanned::new(self.token_to_string(&name_token), name_token.span);
+        let label = self.parse_decl_label();
 
         let body = if self.check(&TokenKind::Eq) {
             // Chain form: `synth name = expr` or `synth name = expr { config }`
@@ -490,7 +491,7 @@ impl<'a> Parser<'a> {
         };
 
         Ok(Spanned::new(
-            Item::Synth(SynthDecl { name, body }),
+            Item::Synth(SynthDecl { name, label, body }),
             self.span_from(start_span, self.previous().span),
         ))
     }
@@ -800,6 +801,7 @@ impl<'a> Parser<'a> {
 
         let name_token = self.expect_ident()?;
         let name = Spanned::new(self.token_to_string(&name_token), name_token.span);
+        let label = self.parse_decl_label();
 
         // `=` is optional before `{` — both `pattern p = { ... }` and `pattern p { ... }` work
         if self.check(&TokenKind::Eq) {
@@ -818,7 +820,7 @@ impl<'a> Parser<'a> {
         };
 
         Ok(Spanned::new(
-            Item::Pattern(PatternDecl { name, body }),
+            Item::Pattern(PatternDecl { name, label, body }),
             self.span_from(start_span, end_span),
         ))
     }
@@ -1139,6 +1141,7 @@ impl<'a> Parser<'a> {
 
         let name_token = self.expect_ident()?;
         let name = Spanned::new(self.token_to_string(&name_token), name_token.span);
+        let label = self.parse_decl_label();
 
         // Optional grid size: [16]
         let grid = if self.check(&TokenKind::LBracket) {
@@ -1155,7 +1158,7 @@ impl<'a> Parser<'a> {
         let end_token = self.expect(&TokenKind::RBrace)?;
 
         Ok(Spanned::new(
-            Item::Drums(DrumsDecl { name, grid, lines }),
+            Item::Drums(DrumsDecl { name, label, grid, lines }),
             self.span_from(start_span, end_token.span),
         ))
     }
@@ -1221,6 +1224,7 @@ impl<'a> Parser<'a> {
 
         let name_token = self.expect_ident()?;
         let name = Spanned::new(self.token_to_string(&name_token), name_token.span);
+        let label = self.parse_decl_label();
 
         self.expect(&TokenKind::LBrace)?;
 
@@ -1252,6 +1256,7 @@ impl<'a> Parser<'a> {
         Ok(Spanned::new(
             Item::Track(TrackDecl {
                 name,
+                label,
                 body: TrackBody {
                     instrument,
                     pattern,
@@ -1269,6 +1274,7 @@ impl<'a> Parser<'a> {
 
         let name_token = self.expect_ident()?;
         let name = Spanned::new(self.token_to_string(&name_token), name_token.span);
+        let label = self.parse_decl_label();
 
         // Optional time spec: [duration @ tempo]
         let time_spec = if self.check(&TokenKind::LBracket) {
@@ -1289,6 +1295,7 @@ impl<'a> Parser<'a> {
         Ok(Spanned::new(
             Item::Section(SectionDecl {
                 name,
+                label,
                 time_spec,
                 body,
             }),
@@ -1586,6 +1593,7 @@ impl<'a> Parser<'a> {
 
         let name_token = self.expect_ident()?;
         let name = Spanned::new(self.token_to_string(&name_token), name_token.span);
+        let label = self.parse_decl_label();
 
         self.expect(&TokenKind::LBrace)?;
 
@@ -1611,6 +1619,7 @@ impl<'a> Parser<'a> {
         Ok(Spanned::new(
             Item::Bus(BusDecl {
                 name,
+                label,
                 inputs,
                 effects,
             }),
@@ -1896,6 +1905,18 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// Read the optional name string after a declaration's identifier:
+    /// `track lead_vocal "Lead Vocal" { … }`.
+    fn parse_decl_label(&mut self) -> Option<Spanned<String>> {
+        if let TokenKind::String(label) = &self.peek().kind {
+            let label = label.clone();
+            let token = self.advance();
+            Some(Spanned::new(label, token.span))
+        } else {
+            None
+        }
+    }
+
     /// Expect a specific identifier.
     pub fn expect_ident_str(&mut self, name: &str) -> Result<Token, ParseError> {
         if self.check_ident(name) {
@@ -1995,6 +2016,38 @@ mod tests {
     fn test_fn_decl() {
         let result = parse("fn add(a: int, b: int) -> int { a + b }");
         assert!(result.is_ok());
+    }
+
+    #[test]
+    fn a_declaration_can_carry_the_name_a_person_gave_it() {
+        let source = r#"
+synth warm_pad "Warm Pad" = saw(@pitch)
+pattern chords "Verse chords" = { C4:4 }
+drums beat "Main beat" [4] {
+  kick: x . . .
+}
+track lead_vocal "Lead Vocal" { warm_pad plays chords }
+bus drum_bus "Drum Bus" { inputs: [lead_vocal] }
+section verse "Verse 1" { lead_vocal:4bars }
+"#;
+        let program = parse(source).ast.expect("the labelled declarations parse");
+        let labels: Vec<Option<String>> = program.items.iter().map(|item| match &item.node {
+            Item::Synth(d) => d.label.as_ref().map(|l| l.node.clone()),
+            Item::Pattern(d) => d.label.as_ref().map(|l| l.node.clone()),
+            Item::Drums(d) => d.label.as_ref().map(|l| l.node.clone()),
+            Item::Track(d) => d.label.as_ref().map(|l| l.node.clone()),
+            Item::Bus(d) => d.label.as_ref().map(|l| l.node.clone()),
+            Item::Section(d) => d.label.as_ref().map(|l| l.node.clone()),
+            _ => None,
+        }).collect();
+        assert_eq!(labels, ["Warm Pad", "Verse chords", "Main beat", "Lead Vocal", "Drum Bus", "Verse 1"].map(|l| Some(l.to_string())));
+    }
+
+    #[test]
+    fn a_declaration_without_a_name_string_has_no_label() {
+        let program = parse("track lead { saw plays p }").ast.expect("parses");
+        let Item::Track(track) = &program.items[0].node else { panic!("not a track") };
+        assert!(track.label.is_none());
     }
 
     #[test]
