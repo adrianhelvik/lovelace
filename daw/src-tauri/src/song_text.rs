@@ -54,6 +54,11 @@ impl Idents {
         Self { readable: false, table: ReadableIdents::new(session, original) }
     }
 
+    /// Whether the text is for people and agents to read, not for playback.
+    pub(crate) fn for_people(&self) -> bool {
+        self.readable
+    }
+
     /// The identifier of a track that the text declares as one `track`.
     pub(crate) fn track(&self, id: u32) -> String {
         if self.readable {
@@ -810,7 +815,6 @@ mod round_trip {
     }
 
     #[test]
-    #[ignore = "the song text has no form for solo: the tracks that are not soloed read back muted"]
     fn a_soloed_track_reads_back_soloed() {
         let mut song = default_session();
         song.tracks[4].solo = true;
@@ -859,6 +863,47 @@ mod round_trip {
         let mut song = small_song();
         song.tracks[1].clips[0].muted = true;
         assert_keeps(&song, |s| s.tracks.iter().find(|t| t.name == "Lead").map(mix_of).unwrap_or_default());
+    }
+
+    fn solo_and_mute(song: &Session) -> String {
+        let flags: Vec<_> = song.tracks.iter().map(|t| (t.name.clone(), t.muted, t.solo, t.solo_defeat)).collect();
+        format!("{flags:?}")
+    }
+
+    #[test]
+    fn a_soloed_track_stays_soloed_and_the_others_stay_unmuted() {
+        let mut song = small_song();
+        song.tracks[1].solo = true;
+        assert_keeps(&song, solo_and_mute);
+        assert!(song.to_song_text().unwrap().contains("  solo: true\n"));
+    }
+
+    #[test]
+    fn a_solo_safe_track_stays_solo_safe() {
+        let mut song = small_song();
+        song.tracks[1].solo = true;
+        song.tracks[0].solo_defeat = true;
+        assert_keeps(&song, solo_and_mute);
+    }
+
+    #[test]
+    fn a_muted_track_keeps_its_fader_and_pan() {
+        let mut song = small_song();
+        song.tracks[1].muted = true;
+        assert_keeps(&song, |s| format!("{} {}", solo_and_mute(s), mix_of(lead(s))));
+    }
+
+    #[test]
+    fn a_song_with_every_track_muted_reads_back_with_its_tracks_and_nothing_more() {
+        let mut song = small_song();
+        for track in song.tracks.iter_mut() {
+            track.muted = true;
+        }
+        let text = song.to_song_text().unwrap();
+        let back = read(&text);
+        assert_eq!(solo_and_mute(&back), solo_and_mute(&song), "\n{text}");
+        assert_eq!(back.to_song_text().unwrap(), text);
+        assert_eq!(render(&text, 2.0), render(&song.to_lace().unwrap(), 2.0));
     }
 
     const HAND_WRITTEN: &str = r#"const BPM = 120

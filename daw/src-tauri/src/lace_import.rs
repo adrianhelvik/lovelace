@@ -824,6 +824,9 @@ impl<'a> Importer<'a> {
                     Some(x) => x,
                     None => continue,
                 };
+                if is_silent_placeholder(track_name) {
+                    continue;
+                }
                 let played = self.expand_track(track_name, &section_xforms, beats_per_bar, &mut track_swing, &mut pending);
                 section_length_beats = section_length_beats.max(played);
             }
@@ -953,7 +956,7 @@ impl<'a> Importer<'a> {
         for item in &program.items {
             let Item::Track(decl) = &item.node else { continue };
             let name = decl.name.node.as_str();
-            if track_index.contains_key(name) || daw_tracks.iter().any(|t| t.name == name) {
+            if is_silent_placeholder(name) || track_index.contains_key(name) || daw_tracks.iter().any(|t| t.name == name) {
                 previous = Some(name);
                 continue;
             }
@@ -1589,14 +1592,17 @@ impl<'a> Importer<'a> {
             effects.extend(self.collect_effect_calls(&expr.node));
         }
 
+        let on = |key: &str| {
+            decl.settings.iter().any(|s| s.key.node == key && matches!(s.value.node, Expr::Bool(true)))
+        };
         Track {
             id: self.next_track_id(),
             name: decl.name.node.clone(),
             instrument,
             source_synth,
             clips: Vec::new(),
-            muted: false,
-            solo: false,
+            muted: on("mute"),
+            solo: on("solo"),
             volume: 1.0,
             pan: 0.0,
             transpose: 0,
@@ -1610,7 +1616,7 @@ impl<'a> Importer<'a> {
             automation: HashMap::new(),
             automation_view: None,
             delay_beats: 0.0,
-            solo_defeat: false,
+            solo_defeat: on("solo_safe"),
             fx_bypass: false,
             notes: None,
             icon: drum_view.then(|| "🥁".to_string()),
@@ -2843,6 +2849,15 @@ fn voice_of(ident: &str, label: Option<&str>) -> Option<(String, usize)> {
 /// produced one aligned clip per lane). Any mismatch leaves the tracks
 /// untouched — so hand-authored tracks that merely happen to collide on the
 /// lane-name shape are not silently fused.
+/// Whether `track` is the silent track the writer adds when nothing else in
+/// the song plays: `t_silent`, or `seg<n>_t_silent` in a section part.
+fn is_silent_placeholder(track: &str) -> bool {
+    track == "t_silent"
+        || track.strip_prefix("seg").and_then(|rest| rest.split_once("_t_silent")).is_some_and(|(n, tail)| {
+            tail.is_empty() && !n.is_empty() && n.chars().all(|c| c.is_ascii_digit())
+        })
+}
+
 /// Whether `pattern` is the pattern the song text writes for the notes of
 /// `track` alone: `<track>_notes`, or the same with a voice or section-part
 /// suffix (`pad_notes_v1`, `pad_seg2` plays `pad_notes_seg2`). See

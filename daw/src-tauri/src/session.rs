@@ -1783,6 +1783,31 @@ impl Session {
         &track.effects
     }
 
+    /// The `key: value` lines a track declaration carries in the text for
+    /// people, each on its own line after the play line. Empty for the
+    /// playback text, which leaves a track that does not play out of the
+    /// song instead.
+    fn track_settings_text(&self, track: &Track, ids: &Idents) -> String {
+        if !ids.for_people() {
+            return String::new();
+        }
+        let mut lines = String::new();
+        for (key, on) in [("mute", track.muted), ("solo", track.solo), ("solo_safe", track.solo_defeat)] {
+            if on {
+                lines.push_str(&format!("\n  {key}: true"));
+            }
+        }
+        lines
+    }
+
+    /// Whether the text writes `track` into the song even when it does not
+    /// play. The text for people writes every track and says why one is
+    /// silent with its settings. A track in a group stays out, because the
+    /// text has no form for a group.
+    fn written_when_silent(&self, track: &Track, ids: &Idents) -> bool {
+        ids.for_people() && track.group_id.is_none()
+    }
+
     /// Render a DAW rack after the runtime's voice pool. Effects inside
     /// `synth out` would instead be cloned into every voice.
     fn track_effect_suffix(&self, track: &Track, beats_per_bar: f64) -> String {
@@ -2962,11 +2987,12 @@ impl Session {
                 refs.push(pattern_ident(pid));
             }
             buf.push_str(&format!(
-                "track {} {{\n  {} plays {}{}\n}}\n\n",
+                "track {} {{\n  {} plays {}{}{}\n}}\n\n",
                 ids.track_head(t.id, &ids.track(t.id)),
                 synth_ident,
                 refs.join(" >> "),
                 self.track_effect_suffix(t, beats_per_bar),
+                self.track_settings_text(t, ids),
             ));
         }
 
@@ -2977,11 +3003,12 @@ impl Session {
                 let ident = ids.track_voice(t.id, li, lane_count);
                 let head = if lane_count > 1 { ids.track_part_head(t.id, &ident) } else { ids.track_head(t.id, &ident) };
                 buf.push_str(&format!(
-                    "track {} {{\n  {} plays {}{}\n}}\n\n",
+                    "track {} {{\n  {} plays {}{}{}\n}}\n\n",
                     head,
                     synth_ident,
                     ids.notes_voice(t.id, li, lane_count),
                     self.track_effect_suffix(t, beats_per_bar),
+                    self.track_settings_text(t, ids),
                 ));
             }
         }
@@ -2999,8 +3026,11 @@ impl Session {
             track_lanes.iter().map(|(t, lanes)| (t.id, lanes.len())).collect();
 
         let mut section_lines: Vec<String> = Vec::new();
+        let mut any_track_plays = false;
         for (t, plan) in &track_plans {
-            if !track_active(t) {
+            if track_active(t) {
+                any_track_plays = true;
+            } else if !self.written_when_silent(t, ids) {
                 continue;
             }
             // The parent folder's fader folds into each lane's fader — scaling
@@ -3136,17 +3166,16 @@ impl Session {
         // Build a placeholder synth+pattern+track for an all-silent section
         // so the parser still has something to render when everything is
         // muted (and no track is soloed) and the metronome is off.
-        let mut section_body = if section_lines.is_empty() && audio_placements.is_empty() {
+        if !metronome && !any_track_plays && audio_placements.is_empty() {
             buf.push_str(&format!(
                 "synth s_silent {{\n  out = sine(@pitch)\n}}\n\n\
                  pattern p_silent = {{\n  r:{}bars\n}}\n\n\
                  track t_silent {{\n  s_silent plays p_silent\n}}\n\n",
                 max_bars
             ));
-            format!("t_silent:{}bars", max_bars)
-        } else {
-            section_lines.join("\n  + ")
-        };
+            section_lines.push(format!("t_silent:{}bars", max_bars));
+        }
+        let mut section_body = section_lines.join("\n  + ");
         // Audio-clip placements follow the `+`-joined track refs on their own
         // lines (a `track + sample` is a type error, so they can't be joined
         // with `+`). For a pure-audio section, `section_body` starts empty and
@@ -3486,7 +3515,7 @@ impl Session {
                 for track in self
                     .tracks
                     .iter()
-                    .filter(|track| !track.is_group && track_active(track))
+                    .filter(|track| !track.is_group && (track_active(track) || self.written_when_silent(track, ids)))
                 {
                     let events = track_note_events(track, beats_per_bar)
                         .into_iter()
@@ -3524,8 +3553,9 @@ impl Session {
             let seg_section = section_at(seg_start_bar);
 
             let mut seg_section_lines: Vec<String> = Vec::new();
+            let mut any_track_plays = false;
             for t in self.tracks.iter().filter(|t| !t.is_group) {
-                if !track_active(t) {
+                if !track_active(t) && !self.written_when_silent(t, ids) {
                     continue;
                 }
                 // Full-song events, then keep only those whose start lands in
@@ -3551,9 +3581,14 @@ impl Session {
                         lane_pattern_body(lane, seg_total_beats)?
                     ));
                     buf.push_str(&format!(
-                        "track {} {{\n  {} plays {}{}\n}}\n\n",
-                        ids.track_part_head(t.id, &tid), synth_ident, pid, self.track_effect_suffix(t, beats_per_bar)
+                        "track {} {{\n  {} plays {}{}{}\n}}\n\n",
+                        ids.track_part_head(t.id, &tid),
+                        synth_ident,
+                        pid,
+                        self.track_effect_suffix(t, beats_per_bar),
+                        self.track_settings_text(t, ids),
                     ));
+                    any_track_plays |= track_active(t);
                     // Volume / pan / transpose folded into the line. Tier 2.2:
                     // the per-section override (from the covering section) wins
                     // over the track default per field; absent → the track
@@ -3635,18 +3670,18 @@ impl Session {
             // note lines, EVEN when audio placements are present; the placements
             // are then appended on their own lines (a `track + sample` is a type
             // error and can't be `+`-joined). Sprint 568.
-            let mut body = if seg_section_lines.is_empty() {
+            if !any_track_plays && !metronome {
                 buf.push_str(&format!(
                     "synth seg{}_s_silent {{\n  out = sine(@pitch)\n}}\n\n\
                      pattern seg{}_p_silent = {{\n  r:{}bars\n}}\n\n\
                      track seg{}_t_silent {{\n  seg{}_s_silent plays seg{}_p_silent\n}}\n\n",
                     si, si, seg_bars as u32, si, si, si
                 ));
-                format!("seg{}_t_silent:{}bars", si, seg_bars as u32)
+                seg_section_lines.push(format!("seg{}_t_silent:{}bars", si, seg_bars as u32));
             } else {
                 any_section_has_content = true;
-                seg_section_lines.join("\n  + ")
-            };
+            }
+            let mut body = seg_section_lines.join("\n  + ");
             if !seg_placements.is_empty() {
                 any_section_has_content = true;
             }
