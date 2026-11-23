@@ -94,6 +94,7 @@ pub fn params_for(native: &str) -> Option<Signature> {
         "lfo" => &[&["rate", "speed", "freq"], &["shape", "mode", "wave"]],
         "blend" => &[&["wave"], &["semitones"], &["cents"], &["mix"], &["sub"], &["noise"]],
         "modulate" => &[&["rate"], &["shape"], &["pitch"], &["cutoff"], &["level"], &["retrigger"]],
+        "voices" => &[&["mode"], &["glide"], &["legato_glide"], &["unison"], &["detune"], &["spread"]],
 
         // Dynamics. `compress` slots are (threshold, ratio) while every call
         // site writes `ratio:` first — which only rendered correctly because of

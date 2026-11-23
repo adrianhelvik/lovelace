@@ -3867,6 +3867,71 @@ impl VM {
             Ok(Value::Signal(SignalId(node_id.0)))
         });
 
+        // How a sound plays its notes:
+        // voices(mode, glide:, legato_glide:, unison:, detune:, spread:).
+        // `mode` is "poly", "mono" or "legato". `glide` is a time (`80ms`, or
+        // seconds as a number). `unison` is 1 to 8 copies of each note,
+        // `detune` cents to the outermost copies, `spread` 0 to 1 across the
+        // stereo field. The voice pool reads the stage, so it belongs in a
+        // synth's per-note part. See `crate::audio::voicing`.
+        self.define_native_variadic("voices", 0, 6, |vm, args| {
+            use crate::audio::voicing::{VoiceMode, Voices, Voicing, MAX_UNISON};
+            use crate::vm::value::DurationRepr;
+            let arg = |index: usize| args.get(index).unwrap_or(&Value::None);
+            let mode = match arg(0) {
+                Value::None => VoiceMode::Poly,
+                Value::String(name) => VoiceMode::from_name(name).ok_or_else(|| {
+                    RuntimeError::new(format!(
+                        "voices() has no mode \"{name}\". Use \"poly\", \"mono\" or \"legato\"."
+                    ))
+                })?,
+                other => {
+                    return Err(RuntimeError::new(format!(
+                        "voices() takes its mode as a string such as \"mono\", not a {}.",
+                        other.type_name()
+                    )))
+                }
+            };
+            let glide = match arg(1) {
+                Value::None => 0.0,
+                Value::Duration(DurationRepr::Milliseconds(ms)) => ms / 1000.0,
+                Value::Duration(DurationRepr::Seconds(s)) => *s,
+                Value::Time { seconds } => *seconds,
+                other => other.as_float().ok_or_else(|| {
+                    RuntimeError::new(format!(
+                        "voices() takes the glide as a time such as 80ms, not a {}.",
+                        other.type_name()
+                    ))
+                })?,
+            };
+            let number = |index: usize, name: &str, low: f64, high: f64, default: f64| -> Result<f64, RuntimeError> {
+                match arg(index) {
+                    Value::None => Ok(default),
+                    value => value
+                        .as_float()
+                        .map(|v| v.clamp(low, high))
+                        .ok_or_else(|| RuntimeError::new(format!("voices() takes the {name} as a number, not a {}.", value.type_name()))),
+                }
+            };
+            let voicing = Voicing {
+                mode,
+                glide: glide.clamp(0.0, 10.0),
+                legato_glide: match arg(2) {
+                    Value::None => false,
+                    Value::Bool(b) => *b,
+                    other => other.as_float().map(|v| v != 0.0).unwrap_or(false),
+                },
+                unison: number(3, "unison", 1.0, MAX_UNISON as f64, 1.0)?.round() as usize,
+                detune: number(4, "detune", 0.0, 100.0, 0.0)?,
+                spread: number(5, "spread", 0.0, 1.0, 0.0)?,
+            };
+            let audio = vm.audio.as_mut()
+                .ok_or_else(|| RuntimeError::new("no audio engine"))?;
+            let node_id = audio.graph.add_node(Box::new(Voices::new(voicing)));
+            vm.per_note_nodes.insert(node_id.0, "the way its notes share voices");
+            Ok(Value::Signal(SignalId(node_id.0)))
+        });
+
         // Envelope generators
         //
         // `adsr(attack, decay, sustain, release)` is a synth's amplitude
@@ -6358,7 +6423,7 @@ impl VM {
             let per_note = if split > 0 { self.clone_sample_inserts(&inserts[..split]).ok_or_else(cannot_copy)? } else { Vec::new() };
             template.extend(per_note);
             let effects = if split < inserts.len() { self.clone_sample_inserts(&inserts[split..]).ok_or_else(cannot_copy)? } else { Vec::new() };
-            let pool = crate::audio::SynthVoicePool::new(&template, 8, block_size, sample_rate);
+            let pool = crate::audio::SynthVoicePool::new(&template, crate::audio::synth_voice::POLY_VOICES, block_size, sample_rate);
             return Ok(VoiceRecipe::Voices { pool, envelope: amp_envelope, effects });
         }
 
@@ -6458,7 +6523,7 @@ impl VM {
             .graph
             .clone_chain_processors(per_note)
             .and_then(|template| {
-                crate::audio::SynthVoicePool::new(&template, 8, block_size, sample_rate)
+                crate::audio::SynthVoicePool::new(&template, crate::audio::synth_voice::POLY_VOICES, block_size, sample_rate)
             });
         match pool {
             Some(pool) => {

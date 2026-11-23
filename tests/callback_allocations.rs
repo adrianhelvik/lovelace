@@ -629,7 +629,8 @@ fn expressions_a_full_set_aside_buffer_cannot_take_are_counted_as_lost() {
     let collected = engine.collect_retired();
     let lost = engine.retire_collector().lost();
     assert!(lost > 0, "the expressions kept forever must be counted, lost is {lost}");
-    // Every replaced expression is either handed back or counted. The last
-    // one is still in the voice.
-    assert_eq!(collected + lost, 299, "{collected} handed back and {lost} counted lost, of 299 replaced");
+    // Every replaced expression is either handed back or counted. A pool of
+    // one voice keeps two more for notes it cut while they fall silent, and
+    // the last three notes are still in those voices.
+    assert_eq!(collected + lost, 297, "{collected} handed back and {lost} counted lost, of 297 replaced");
 }

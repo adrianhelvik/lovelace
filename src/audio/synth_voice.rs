@@ -10,6 +10,7 @@ use super::graph::{Processor, ProcessContext};
 use super::scheduler::NoteExpression;
 use super::sound_lfo::{Modulate, SoundLfo};
 use super::voice::VoiceId;
+use super::voicing::{Voices, Voicing, MAX_UNISON};
 
 /// Constant-power pan law used to place a *mono* voice in the stereo field.
 ///
@@ -91,13 +92,39 @@ pub(crate) fn adsr_level(
     }
 }
 
-/// A single polyphonic synth voice with its own cloned signal chain.
-pub struct SynthVoice {
+/// The most notes a poly sound plays at once. A chord track plays all its
+/// notes on one sound, so two four-note chords with long releases and the
+/// notes over them fit.
+pub const POLY_VOICES: usize = 16;
+
+/// How long a voice takes to fall silent when it is cut: when a mono sound
+/// plays a new note, or when a new note needs the voice. Long enough that the
+/// fall makes no click, short enough that the cut note is not heard under the
+/// new one.
+pub const CUT_SECONDS: f64 = 0.005;
+
+/// How many samples at most a copy of a unison stack runs ahead of the first
+/// when its note starts. See [`SynthVoice::run_copies_ahead`].
+const MAX_COPY_LEAD: usize = 512;
+
+/// One copy of a note in a unison stack: its own chain, tuned `cents` from
+/// the note and placed `pan` from the note's own place.
+struct UnisonCopy {
     /// Processors in the chain, ordered from oscillator (head) to output (tail).
     chain: Vec<Box<dyn Processor>>,
     /// Intermediate buffers for chaining processors. Each holds two channels
     /// of a block, interleaved, so a stereo chain fits.
     buffers: Vec<Vec<f32>>,
+    cents: f64,
+    pan: f32,
+}
+
+/// A single polyphonic synth voice. It plays one note as one or more copies
+/// of the per-note chain (see [`Voicing`]), all under one envelope.
+pub struct SynthVoice {
+    copies: Vec<UnisonCopy>,
+    /// The gain of each copy, so the stack peaks no higher than one copy.
+    copy_gain: f32,
     /// True when the chain starts with a natively stereo source (a spread
     /// `SuperSaw`, a stereo sample). The whole chain then runs on interleaved
     /// stereo, every stage keeps its own state per side, and `pan` acts as a
@@ -134,10 +161,26 @@ pub struct SynthVoice {
     /// so releasing mid-attack or mid-decay produces a smooth fade instead
     /// of a discontinuous jump to sustain followed by a fade (audible click).
     release_start_level: f32,
+    /// The length of the fall, in samples, when the voice was cut. It takes
+    /// the place of the release.
+    cut: Option<u64>,
     /// Current signed pitch-bend offset in semitones.
     pitch_bend_semitones: f32,
     /// Note-local bend/vibrato/tremolo, reset independently for every voice.
     note_expression: NoteExpression,
+    /// The voice's age when `note_expression` began. A legato note takes
+    /// over the voice of the note before it, and its expression starts there.
+    expression_start: u64,
+    /// How far the pitch was from the note when the glide began, in
+    /// semitones.
+    glide_from: f64,
+    /// The glide's length and how far it is, in samples. A length of 0 is no
+    /// glide.
+    glide_len: u64,
+    glide_pos: u64,
+    /// True when the copies of a unison stack still have to run ahead of the
+    /// first, which happens in the first block the note renders.
+    copies_need_lead: bool,
     /// Whether a processor in the chain reads the amp envelope (`env_mod`).
     /// Such a chain runs in steps of `MOD_STEP` samples, each with the
     /// envelope's current level, so a filter sweep moves smoothly.
@@ -151,37 +194,43 @@ pub struct SynthVoice {
     step_pool: BufferPool,
 }
 
-impl SynthVoice {
-    /// Create a new voice by cloning processors from a template chain.
-    fn from_template(template: &[Box<dyn Processor>], block_size: usize, sample_rate: f64) -> Option<Self> {
-        let mut chain = Vec::with_capacity(template.len());
-        for proc in template {
-            match proc.clone_processor() {
-                Some(cloned) => chain.push(cloned),
-                None => return None, // Can't clone this processor
-            }
-        }
+fn note_hz(note: f64) -> f64 {
+    440.0 * ((note - 69.0) / 12.0).exp2()
+}
 
-        let buffers = (0..chain.len() + 1)
-            .map(|_| vec![0.0f32; 2 * block_size])
-            .collect();
+impl SynthVoice {
+    /// Create a new voice by cloning processors from a template chain, once
+    /// for every copy of `voicing`'s unison stack.
+    fn from_template(template: &[Box<dyn Processor>], voicing: &Voicing, block_size: usize, sample_rate: f64) -> Option<Self> {
+        let copies = voicing.unison.clamp(1, MAX_UNISON);
+        let mut stack = Vec::with_capacity(copies);
+        for i in 0..copies {
+            let chain = template.iter().map(|proc| proc.clone_processor()).collect::<Option<Vec<_>>>()?;
+            let buffers = (0..chain.len() + 1).map(|_| vec![0.0f32; 2 * block_size]).collect();
+            stack.push(UnisonCopy { chain, buffers, cents: voicing.cents(i), pan: voicing.pan(i) as f32 });
+        }
 
         // A chain whose source is natively stereo runs in stereo from its
         // source to its last per-note stage. Every other chain runs mono and
         // is placed with the pan law.
-        let stereo = chain.first().is_some_and(|head| head.is_stereo_source());
-        let follows_envelope = chain.iter().any(|p| p.follows_envelope());
-        let mut lfos = Vec::new();
-        for proc in chain.iter_mut() {
-            if let Some(stage) = proc.as_any().and_then(|any| any.downcast_ref::<Modulate>()) {
-                lfos.push(stage.lfo());
-                proc.set_param("in_voice", 1.0);
+        let first = &stack[0].chain;
+        let stereo = first.first().is_some_and(|head| head.is_stereo_source());
+        let follows_envelope = first.iter().any(|p| p.follows_envelope());
+        let lfos: Vec<SoundLfo> = first
+            .iter()
+            .filter_map(|proc| proc.as_any().and_then(|any| any.downcast_ref::<Modulate>()).map(Modulate::lfo))
+            .collect();
+        for copy in &mut stack {
+            for proc in copy.chain.iter_mut() {
+                if proc.as_any().is_some_and(|any| any.is::<Modulate>()) {
+                    proc.set_param("in_voice", 1.0);
+                }
             }
         }
 
         Some(Self {
-            chain,
-            buffers,
+            copies: stack,
+            copy_gain: voicing.copy_gain(),
             stereo,
             pan: 0.0,
             active: false,
@@ -196,15 +245,73 @@ impl SynthVoice {
             decay_samples: (sample_rate * 0.05) as u64,
             sustain_level: 0.7,
             release_start_level: 0.0,
+            cut: None,
             pitch_bend_semitones: 0.0,
             note_expression: NoteExpression::default(),
+            expression_start: 0,
+            glide_from: 0.0,
+            glide_len: 0,
+            glide_pos: 0,
+            copies_need_lead: false,
             follows_envelope,
             lfos,
             step_pool: BufferPool::new(0, 0),
         })
     }
 
+    /// Whether the voice plays a note that is still held: not released and
+    /// not cut.
+    fn is_held(&self) -> bool {
+        self.active && self.gate > 0.5 && self.cut.is_none()
+    }
+
+    /// Whether the voice still counts toward the pool's limit: it sounds,
+    /// and it is not falling silent after a cut.
+    fn is_sounding(&self) -> bool {
+        self.active && self.cut.is_none()
+    }
+
+    /// How far the glide holds the pitch from the note `offset` samples
+    /// into this range, in semitones.
+    fn glide_offset(&self, offset: u64) -> f64 {
+        let pos = self.glide_pos + offset;
+        if self.glide_len == 0 || pos >= self.glide_len {
+            0.0
+        } else {
+            self.glide_from * (1.0 - pos as f64 / self.glide_len as f64)
+        }
+    }
+
+    fn is_gliding(&self) -> bool {
+        self.glide_len > 0
+    }
+
+    /// The pitch the voice plays now, in semitones (a MIDI number with the
+    /// glide), without the bend.
+    fn sounding_note(&self) -> f64 {
+        self.pitch as f64 + self.glide_offset(0)
+    }
+
+    /// Tune every copy `semitones` from the note: set its oscillator's
+    /// frequency and tell every stage its note, for key tracking, the second
+    /// oscillator and an FM modulator.
+    fn tune(&mut self, semitones: f64) {
+        let base = self.pitch as f64 + semitones;
+        for copy in &mut self.copies {
+            let note = base + copy.cents / 100.0;
+            if let Some(osc) = copy.chain.first_mut() {
+                osc.set_param("freq", note_hz(note) as f32);
+            }
+            for proc in copy.chain.iter_mut() {
+                proc.set_param("note", note as f32);
+            }
+        }
+    }
+
     /// Trigger a note on this voice, optionally overriding the ADSR envelope.
+    /// The pitch starts `glide_from` semitones from the note and slides to
+    /// it over `glide_len` samples.
+    #[allow(clippy::too_many_arguments)]
     fn note_on(
         &mut self,
         pitch: u8,
@@ -213,6 +320,8 @@ impl SynthVoice {
         adsr: Option<(f64, f64, f32, f64)>,
         sample_rate: f64,
         expression: NoteExpression,
+        glide_from: f64,
+        glide_len: u64,
     ) -> NoteExpression {
         self.pitch = pitch;
         self.velocity = velocity;
@@ -220,8 +329,11 @@ impl SynthVoice {
         self.gate = 1.0;
         self.age = 0;
         self.release_time = 0;
+        self.cut = None;
         self.active = true;
+        self.expression_start = 0;
         let previous = std::mem::replace(&mut self.note_expression, expression);
+        (self.glide_from, self.glide_len, self.glide_pos) = if glide_len > 0 { (glide_from, glide_len, 0) } else { (0.0, 0, 0) };
 
         // Apply ADSR if provided
         if let Some((attack, decay, sustain, release)) = adsr {
@@ -231,19 +343,14 @@ impl SynthVoice {
             self.release_samples = (release * sample_rate) as u64;
         }
 
-        // Set the frequency on the first processor (the oscillator).
-        let freq = 440.0 * 2.0_f64.powf((pitch as f64 - 69.0 + self.pitch_bend_semitones as f64) / 12.0);
-        if let Some(osc) = self.chain.first_mut() {
-            osc.set_param("freq", freq as f32);
-        }
-
-        // Push per-note expression into the whole voice chain. Filters can use
-        // the MIDI note for keyboard tracking and velocity-aware processors can
-        // respond independently for every voice. Unknown params are inert.
-        let note = pitch as f32 + self.pitch_bend_semitones;
-        for proc in self.chain.iter_mut() {
-            proc.set_param("note", note);
-            proc.set_param("velocity", velocity as f32);
+        // Tune the oscillators, and tell the whole chain the note: filters
+        // use it for key tracking. Velocity-aware processors respond
+        // independently for every voice. Unknown params are inert.
+        self.tune(self.pitch_bend_semitones as f64 + self.glide_offset(0));
+        for copy in &mut self.copies {
+            for proc in copy.chain.iter_mut() {
+                proc.set_param("velocity", velocity as f32);
+            }
         }
 
         // A stereo voice places its chain with a balance. A mono signal in
@@ -251,25 +358,43 @@ impl SynthVoice {
         // constant-power pan law of a mono voice, so it keeps its level and
         // place.
         if self.stereo {
-            let (pan_l, pan_r) = constant_power_pan(self.pan);
-            let (bal_l, bal_r) = stereo_balance(self.pan);
-            let ratio = |pan: f32, balance: f32| if balance > 0.0 { pan / balance } else { 0.0 };
-            for proc in self.chain.iter_mut() {
-                proc.set_param("mono_in_stereo_left", ratio(pan_l, bal_l));
-                proc.set_param("mono_in_stereo_right", ratio(pan_r, bal_r));
+            for copy in &mut self.copies {
+                let place = (self.pan + copy.pan).clamp(-1.0, 1.0);
+                let (pan_l, pan_r) = constant_power_pan(place);
+                let (bal_l, bal_r) = stereo_balance(place);
+                let ratio = |pan: f32, balance: f32| if balance > 0.0 { pan / balance } else { 0.0 };
+                for proc in copy.chain.iter_mut() {
+                    proc.set_param("mono_in_stereo_left", ratio(pan_l, bal_l));
+                    proc.set_param("mono_in_stereo_right", ratio(pan_r, bal_r));
+                }
             }
         }
 
         // Restart the first processor once it is tuned. A plucked string
         // tunes its loop to the frequency, and its reset fills exactly one
         // period of that loop, so the order matters.
-        if let Some(first) = self.chain.first_mut() {
-            first.restart();
+        for copy in &mut self.copies {
+            if let Some(first) = copy.chain.first_mut() {
+                first.restart();
+            }
+            for proc in copy.chain.iter_mut().skip(1) {
+                proc.note_started();
+            }
         }
-        for proc in self.chain.iter_mut().skip(1) {
-            proc.note_started();
-        }
+        self.copies_need_lead = self.copies.len() > 1;
         previous
+    }
+
+    /// Let a new note take over this voice, as a legato note does: the pitch
+    /// moves to `pitch`, sliding over `glide_len` samples, and the envelope
+    /// carries on. Returns the expression of the note before.
+    fn take_over(&mut self, pitch: u8, glide_len: u64, expression: NoteExpression) -> NoteExpression {
+        let from = self.sounding_note() - pitch as f64;
+        self.pitch = pitch;
+        (self.glide_from, self.glide_len, self.glide_pos) = if glide_len > 0 { (from, glide_len, 0) } else { (0.0, 0, 0) };
+        self.expression_start = self.age;
+        self.tune(self.pitch_bend_semitones as f64 + self.glide_offset(0));
+        std::mem::replace(&mut self.note_expression, expression)
     }
 
     /// Release this voice.
@@ -280,6 +405,21 @@ impl SynthVoice {
         self.release_time = 0;
     }
 
+    /// Let the voice fall silent over `samples`, from the level it has now,
+    /// to make room for another note. It no longer answers to its note.
+    fn cut(&mut self, samples: u64) {
+        self.release_start_level = self.envelope(0);
+        self.gate = 0.0;
+        self.release_time = 0;
+        self.cut = Some(samples.max(1));
+        self.note = None;
+    }
+
+    /// The level the voice has now, for picking which cut voice to reuse.
+    fn level(&self) -> f32 {
+        self.envelope(0)
+    }
+
     /// Apply a signed semitone pitch bend to this voice immediately.
     fn pitch_bend(&mut self, semitones: f32) {
         self.pitch_bend_semitones = if semitones.is_finite() {
@@ -287,15 +427,13 @@ impl SynthVoice {
         } else {
             0.0
         };
-        let freq = 440.0
-            * 2.0_f64.powf((self.pitch as f64 - 69.0 + self.pitch_bend_semitones as f64) / 12.0);
-        if let Some(osc) = self.chain.first_mut() {
-            osc.set_param("freq", freq as f32);
-        }
-        let note = self.pitch as f32 + self.pitch_bend_semitones;
-        for proc in self.chain.iter_mut() {
-            proc.set_param("note", note);
-        }
+        self.tune(self.pitch_bend_semitones as f64 + self.glide_offset(0));
+    }
+
+    /// The release length now in force: the cut's fall when the voice was
+    /// cut, else the envelope's release.
+    fn release_len(&self) -> u64 {
+        self.cut.unwrap_or(self.release_samples)
     }
 
     /// The amplitude envelope level `sample_offset` samples into this block.
@@ -307,9 +445,15 @@ impl SynthVoice {
             self.decay_samples,
             self.sustain_level,
             self.release_time + sample_offset,
-            self.release_samples,
+            self.release_len(),
             self.release_start_level,
         )
+    }
+
+    /// Samples since the note's expression began.
+    #[inline]
+    fn expression_age(&self, sample_offset: u64) -> u64 {
+        (self.age + sample_offset).saturating_sub(self.expression_start)
     }
 
     #[inline]
@@ -317,14 +461,14 @@ impl SynthVoice {
         if self.note_expression.duration_samples == 0 {
             0.0
         } else {
-            ((self.age + sample_offset) as f64 / self.note_expression.duration_samples as f64)
+            (self.expression_age(sample_offset) as f64 / self.note_expression.duration_samples as f64)
                 .clamp(0.0, 1.0) as f32
         }
     }
 
     #[inline]
     fn expression_cycles(&self, rate_hz: f32, sample_offset: u64, sample_rate: f64) -> f32 {
-        (self.age + sample_offset) as f32 * rate_hz / sample_rate.max(1.0) as f32
+        self.expression_age(sample_offset) as f32 * rate_hz / sample_rate.max(1.0) as f32
     }
 
     fn expression_pitch_offset(&self, sample_offset: u64, ctx: &ProcessContext) -> f32 {
@@ -375,13 +519,43 @@ impl SynthVoice {
     /// Allocate the voice's buffers and its processors' storage for blocks
     /// of up to `max_frames` frames at `sample_rate`.
     fn prepare(&mut self, sample_rate: f64, max_frames: usize) {
-        for buffer in &mut self.buffers {
-            if buffer.len() < 2 * max_frames {
-                buffer.resize(2 * max_frames, 0.0);
+        for copy in &mut self.copies {
+            for buffer in &mut copy.buffers {
+                if buffer.len() < 2 * max_frames {
+                    buffer.resize(2 * max_frames, 0.0);
+                }
+            }
+            for processor in &mut copy.chain {
+                processor.prepare(sample_rate, max_frames);
             }
         }
-        for processor in &mut self.chain {
-            processor.prepare(sample_rate, max_frames);
+    }
+
+    /// Run copy `i` of a unison stack `i / n` of a cycle of its note ahead
+    /// of the first, at most [`MAX_COPY_LEAD`] samples, so the copies do not
+    /// start in phase. In phase, they would sum to one loud copy at the
+    /// start of every note and spread only as their detune pulls them apart.
+    fn run_copies_ahead(&mut self, ctx: &ProcessContext, channels: usize) {
+        let n = self.copies.len();
+        let period = ctx.sample_rate / note_hz(self.sounding_note() + self.pitch_bend_semitones as f64);
+        let room = self.copies[0].buffers[0].len() / channels;
+        for (i, copy) in self.copies.iter_mut().enumerate().skip(1) {
+            let mut lead = ((i as f64 / n as f64 * period).round() as usize).min(MAX_COPY_LEAD);
+            while lead > 0 {
+                let len = lead.min(room).min(ctx.block_size.max(1));
+                let sub = ProcessContext {
+                    sample_rate: ctx.sample_rate,
+                    block_size: len,
+                    channels,
+                    buffers: &mut self.step_pool,
+                    time_samples: ctx.time_samples,
+                    tempo: ctx.tempo,
+                    time_sig: ctx.time_sig,
+                    mod_sources: ctx.mod_sources,
+                };
+                Self::run_chain(&mut copy.chain, &mut copy.buffers, &sub, 0, len * channels);
+                lead -= len;
+            }
         }
     }
 
@@ -404,11 +578,13 @@ impl SynthVoice {
             return;
         }
 
-        // Bend and vibrato move the oscillator's pitch, and an envelope that
-        // a processor follows moves that processor. When either moves, the
-        // chain runs in steps of MOD_STEP samples, each with its own values.
+        // Bend, vibrato and glide move the oscillator's pitch, and an
+        // envelope that a processor follows moves that processor. When either
+        // moves, the chain runs in steps of MOD_STEP samples, each with its
+        // own values.
         let expression_moves = self.note_expression.bend.is_some()
             || self.note_expression.vibrato.is_some()
+            || self.is_gliding()
             || self.lfos.iter().any(|lfo| lfo.pitch != 0.0);
         let step = if expression_moves || self.follows_envelope || self.lfos.iter().any(|lfo| lfo.cutoff != 0.0) {
             crate::audio::modulation::MOD_STEP
@@ -416,49 +592,55 @@ impl SynthVoice {
             len
         };
         let channels = if self.stereo { 2 } else { 1 };
+        if std::mem::take(&mut self.copies_need_lead) {
+            self.run_copies_ahead(ctx, channels);
+        }
 
         let mut start = 0;
         while start < len {
             let n = step.min(len - start);
             self.update_modulation(start as u64, n, n >= len, expression_moves, ctx.time_samples + from as u64, ctx);
-            let sub = ProcessContext {
-                sample_rate: ctx.sample_rate,
-                block_size: n,
-                channels,
-                buffers: &mut self.step_pool,
-                time_samples: ctx.time_samples + (from + start) as u64,
-                tempo: ctx.tempo,
-                time_sig: ctx.time_sig,
-                mod_sources: ctx.mod_sources,
-            };
-            Self::run_chain(&mut self.chain, &mut self.buffers, &sub, (from + start) * channels, n * channels);
+            for copy in &mut self.copies {
+                let sub = ProcessContext {
+                    sample_rate: ctx.sample_rate,
+                    block_size: n,
+                    channels,
+                    buffers: &mut self.step_pool,
+                    time_samples: ctx.time_samples + (from + start) as u64,
+                    tempo: ctx.tempo,
+                    time_sig: ctx.time_sig,
+                    mod_sources: ctx.mod_sources,
+                };
+                Self::run_chain(&mut copy.chain, &mut copy.buffers, &sub, (from + start) * channels, n * channels);
+            }
             start += n;
         }
 
-        let final_idx = self.chain.len();
+        let final_idx = self.copies[0].chain.len();
         if final_idx == 0 {
             self.advance_timing(len);
             return;
         }
-        let chain_output = &self.buffers[final_idx];
         let end = (from + len).min(out_l.len()).min(out_r.len());
-        if self.stereo {
-            let (bal_l, bal_r) = stereo_balance(self.pan);
-            for i in from..end {
-                let at = (i - from) as u64;
-                let env = self.envelope(at) * self.tremolo_gain(at, ctx) * self.lfo_gain(at, ctx.time_samples + i as u64, ctx) * self.velocity as f32 * 0.3;
-                out_l[i] += chain_output[2 * i] * env * bal_l;
-                out_r[i] += chain_output[2 * i + 1] * env * bal_r;
+        let mut gains = [(0.0f32, 0.0f32); MAX_UNISON];
+        for (gain, copy) in gains.iter_mut().zip(&self.copies) {
+            let place = (self.pan + copy.pan).clamp(-1.0, 1.0);
+            let (l, r) = if self.stereo { stereo_balance(place) } else { constant_power_pan(place) };
+            *gain = (l * self.copy_gain, r * self.copy_gain);
+        }
+        let gains = &gains[..self.copies.len()];
+        for i in from..end {
+            let at = (i - from) as u64;
+            let env = self.envelope(at) * self.tremolo_gain(at, ctx) * self.lfo_gain(at, ctx.time_samples + i as u64, ctx) * self.velocity as f32 * 0.3;
+            let (mut left, mut right) = (0.0f32, 0.0f32);
+            for (copy, &(gain_l, gain_r)) in self.copies.iter().zip(gains) {
+                let out = &copy.buffers[final_idx];
+                let (l, r) = if self.stereo { (out[2 * i], out[2 * i + 1]) } else { (out[i], out[i]) };
+                left += l * gain_l;
+                right += r * gain_r;
             }
-        } else {
-            let (pan_l, pan_r) = constant_power_pan(self.pan);
-            for i in from..end {
-                let at = (i - from) as u64;
-                let env = self.envelope(at) * self.tremolo_gain(at, ctx) * self.lfo_gain(at, ctx.time_samples + i as u64, ctx);
-                let sample = chain_output[i] * env * self.velocity as f32 * 0.3;
-                out_l[i] += sample * pan_l;
-                out_r[i] += sample * pan_r;
-            }
+            out_l[i] += left * env;
+            out_r[i] += right * env;
         }
 
         self.advance_timing(len);
@@ -488,9 +670,9 @@ impl SynthVoice {
         (pitch, cutoff)
     }
 
-    /// Set the pitch (bend, vibrato and LFOs), the envelope level and the
-    /// LFOs' cutoff offset the chain uses for the `len` samples that start
-    /// `offset` samples into the range, which starts at song position
+    /// Set the pitch (bend, vibrato, LFOs and glide), the envelope level and
+    /// the LFOs' cutoff offset the chain uses for the `len` samples that
+    /// start `offset` samples into the range, which starts at song position
     /// `range_time`.
     fn update_modulation(&mut self, offset: u64, len: usize, whole: bool, expression_moves: bool, range_time: u64, ctx: &ProcessContext) {
         // A whole range reads the modulation at its start. A step reads it at
@@ -498,22 +680,17 @@ impl SynthVoice {
         let at = if whole { offset } else { offset + len as u64 / 2 };
         let (lfo_pitch, lfo_cutoff) = self.lfo_offsets(at, range_time + at, ctx);
         if expression_moves {
-            let semitones = self.expression_pitch_offset(offset, ctx) + lfo_pitch as f32;
-            let freq = 440.0 * 2.0_f64.powf((self.pitch as f64 - 69.0 + semitones as f64) / 12.0);
-            if let Some(osc) = self.chain.first_mut() {
-                osc.set_param("freq", freq as f32);
-            }
-            let note = self.pitch as f32 + semitones;
-            for proc in self.chain.iter_mut() {
-                proc.set_param("note", note);
-            }
+            let semitones = self.expression_pitch_offset(offset, ctx) as f64 + lfo_pitch + self.glide_offset(at);
+            self.tune(semitones);
         }
         let env_level = self.envelope(at);
         let moves_cutoff = self.lfos.iter().any(|lfo| lfo.cutoff != 0.0);
-        for proc in self.chain.iter_mut() {
-            proc.set_param("env_mod", env_level);
-            if moves_cutoff {
-                proc.set_param("lfo_cutoff", lfo_cutoff as f32);
+        for copy in &mut self.copies {
+            for proc in copy.chain.iter_mut() {
+                proc.set_param("env_mod", env_level);
+                if moves_cutoff {
+                    proc.set_param("lfo_cutoff", lfo_cutoff as f32);
+                }
             }
         }
     }
@@ -540,13 +717,22 @@ impl SynthVoice {
     }
 
     /// Advance the voice's age / release clocks by one block and deactivate once
-    /// the release tail has fully elapsed.
+    /// the release tail has fully elapsed. A glide that ends lands the pitch
+    /// on the note.
     fn advance_timing(&mut self, block_size: usize) {
         self.age += block_size as u64;
+        if self.is_gliding() {
+            self.glide_pos += block_size as u64;
+            if self.glide_pos >= self.glide_len {
+                (self.glide_from, self.glide_len, self.glide_pos) = (0.0, 0, 0);
+                self.tune(self.pitch_bend_semitones as f64);
+            }
+        }
         if self.gate < 0.5 {
             self.release_time += block_size as u64;
-            if self.release_time > self.release_samples {
+            if self.release_time > self.release_len() {
                 self.active = false;
+                self.cut = None;
             }
         }
     }
@@ -585,7 +771,32 @@ pub struct SynthVoicePool {
     /// Expressions that found the outbox full and were kept forever. The
     /// next hand-back counts them in the ring's lost count.
     outbox_lost: usize,
+    /// How the sound plays its notes, from its `voices(...)` stage.
+    voicing: Voicing,
+    /// The most notes that sound at once. A new note beyond it cuts one.
+    limit: usize,
+    /// The voice that plays the note started last, and that note's pitch.
+    /// A glide starts from where that voice is, or from that pitch once the
+    /// voice is silent.
+    last: Option<(usize, f64)>,
+    /// The notes a mono sound holds, oldest first. When the note that sounds
+    /// ends, the sound goes back to the newest note still held.
+    held: Vec<HeldNote>,
 }
+
+/// A note a mono sound holds.
+#[derive(Clone, Copy)]
+struct HeldNote {
+    note: Option<VoiceId>,
+    pitch: u8,
+}
+
+/// How many more voices than its limit a pool keeps, so a cut voice can
+/// fall silent while the new note plays.
+const CUT_ROOM: usize = 4;
+
+/// How many held notes a mono sound remembers.
+const HELD_NOTES: usize = 128;
 
 /// A note event waiting for its frame in the next block.
 struct QueuedEvent {
@@ -623,9 +834,15 @@ impl SynthVoicePool {
         block_size: usize,
         sample_rate: f64,
     ) -> Option<Self> {
-        let mut voices = Vec::with_capacity(max_voices);
-        for _ in 0..max_voices {
-            match SynthVoice::from_template(template, block_size, sample_rate) {
+        let voicing = template
+            .iter()
+            .find_map(|proc| proc.as_any().and_then(|any| any.downcast_ref::<Voices>()).map(Voices::voicing))
+            .unwrap_or_default();
+        let limit = if voicing.mode.is_mono() { 1 } else { max_voices.max(1) };
+        let capacity = limit + CUT_ROOM.min(limit + 1);
+        let mut voices = Vec::with_capacity(capacity);
+        for _ in 0..capacity {
+            match SynthVoice::from_template(template, &voicing, block_size, sample_rate) {
                 Some(voice) => voices.push(voice),
                 None => return None, // Template contains un-clonable processor
             }
@@ -642,8 +859,12 @@ impl SynthVoicePool {
             pitch_bend_semitones: 0.0,
             events: Vec::new(),
             sounded: false,
-            outbox: Vec::with_capacity(2 * max_voices + 64),
+            outbox: Vec::with_capacity(2 * capacity + 64),
             outbox_lost: 0,
+            voicing,
+            limit,
+            last: None,
+            held: Vec::with_capacity(HELD_NOTES),
         })
     }
 
@@ -712,16 +933,10 @@ impl SynthVoicePool {
     fn apply(&mut self, event: PoolEvent) {
         match event {
             PoolEvent::On { note, pitch, velocity, pan, adsr, expression } => {
-                if let Some(i) = self.start_voice(pitch, velocity, pan, adsr, expression) {
-                    self.voices[i].note = Some(note);
-                }
+                self.start_voice(Some(note), pitch, velocity, pan, adsr, expression);
             }
             PoolEvent::Off { note } => {
-                for voice in &mut self.voices {
-                    if voice.active && voice.note == Some(note) && voice.gate > 0.5 {
-                        voice.note_off();
-                    }
-                }
+                self.end_notes(|held| held.note == Some(note), |voice| voice.note == Some(note));
             }
         }
     }
@@ -746,58 +961,134 @@ impl SynthVoicePool {
         adsr: Option<(f64, f64, f32, f64)>,
         expression: NoteExpression,
     ) {
-        self.start_voice(pitch, velocity, pan, adsr, expression);
+        self.start_voice(None, pitch, velocity, pan, adsr, expression);
     }
 
-    /// Start a note on a free voice, or on the oldest one, and return its
-    /// index. The voice has no note identity until the caller gives it one.
+    /// The glide a new note gets, in samples: none without a glide time,
+    /// and none for a note after a gap when the sound glides only between
+    /// overlapping notes.
+    fn glide_samples(&self, overlapping: bool) -> u64 {
+        if self.voicing.glide <= 0.0 || (self.voicing.legato_glide && !overlapping) {
+            0
+        } else {
+            (self.voicing.glide * self._sample_rate).round().max(1.0) as u64
+        }
+    }
+
+    /// The pitch a glide to a new note starts from: where the voice of the
+    /// last note is now, or that note's pitch once the voice is silent.
+    fn glide_source(&self) -> Option<f64> {
+        let (i, pitch) = self.last?;
+        let voice = &self.voices[i];
+        Some(if voice.active { voice.sounding_note() } else { pitch })
+    }
+
+    /// Start a note and return the voice that plays it.
+    ///
+    /// A poly sound plays it on a voice of its own. When as many notes sound
+    /// as the limit allows, the note that was released first falls silent
+    /// to make room, or the oldest held note when none was released.
+    ///
+    /// A mono sound cuts the note it plays and starts the new one on a fresh
+    /// voice. A legato sound does the same after a gap. While a note is
+    /// held, the new note takes over that note's voice and its envelope.
     fn start_voice(
         &mut self,
+        note: Option<VoiceId>,
         pitch: u8,
         velocity: f64,
         pan: f32,
         adsr: Option<(f64, f64, f32, f64)>,
         expression: NoteExpression,
     ) -> Option<usize> {
-        // Find a free voice index, or steal the oldest
-        let mut idx = None;
-        for (i, v) in self.voices.iter().enumerate() {
-            if !v.active {
-                idx = Some(i);
-                break;
+        let overlapping = self.voices.iter().any(SynthVoice::is_held);
+        let source = self.glide_source();
+        let glide_len = if source.is_some() { self.glide_samples(overlapping) } else { 0 };
+        let cut = (CUT_SECONDS * self._sample_rate).round() as u64;
+
+        if self.voicing.mode.is_mono() {
+            if self.held.len() < self.held.capacity() {
+                self.held.push(HeldNote { note, pitch });
             }
-        }
-        if idx.is_none() {
-            // Steal the oldest active voice
-            let mut oldest_age = 0;
-            for (i, v) in self.voices.iter().enumerate() {
-                if v.active && v.age >= oldest_age {
-                    oldest_age = v.age;
-                    idx = Some(i);
+            let current = self.voices.iter().position(SynthVoice::is_sounding);
+            if let Some(i) = current {
+                if self.voicing.mode == super::voicing::VoiceMode::Legato && self.voices[i].is_held() {
+                    let previous = self.voices[i].take_over(pitch, glide_len, expression);
+                    self.retire_expression(previous);
+                    self.voices[i].note = note;
+                    self.last = Some((i, pitch as f64));
+                    return Some(i);
                 }
+                self.voices[i].cut(cut);
+            }
+        } else if self.voices.iter().filter(|v| v.is_sounding()).count() >= self.limit {
+            let released = self
+                .voices
+                .iter()
+                .enumerate()
+                .filter(|(_, v)| v.is_sounding() && !v.is_held())
+                .max_by_key(|(_, v)| v.release_time);
+            let held = self.voices.iter().enumerate().filter(|(_, v)| v.is_held()).max_by_key(|(_, v)| v.age);
+            if let Some((i, _)) = released.or(held) {
+                self.voices[i].cut(cut);
             }
         }
 
-        if let Some(i) = idx {
-            let was_active = self.voices[i].active;
-            self.voices[i].pitch_bend(self.pitch_bend_semitones);
-            let previous = self.voices[i].note_on(pitch, velocity, pan, adsr, self._sample_rate, expression);
-            self.retire_expression(previous);
-            self.voices[i].note = None;
-            if !was_active {
-                self.active_voice_count += 1;
-            }
+        // A silent voice, or else the cut voice that has fallen furthest.
+        let i = match self.voices.iter().position(|v| !v.active) {
+            Some(i) => i,
+            None => self
+                .voices
+                .iter()
+                .enumerate()
+                .filter(|(_, v)| !v.is_sounding())
+                .min_by(|(_, a), (_, b)| a.level().total_cmp(&b.level()))
+                .map(|(i, _)| i)?,
+        };
+        let was_active = self.voices[i].active;
+        let glide_from = source.map_or(0.0, |from| from - pitch as f64);
+        self.voices[i].pitch_bend(self.pitch_bend_semitones);
+        let previous = self.voices[i].note_on(pitch, velocity, pan, adsr, self._sample_rate, expression, glide_from, glide_len);
+        self.retire_expression(previous);
+        self.voices[i].note = note;
+        if !was_active {
+            self.active_voice_count += 1;
         }
-        idx
+        self.last = Some((i, pitch as f64));
+        Some(i)
+    }
+
+    /// End the notes `held` matches. A poly sound releases the voices
+    /// `voice` matches. A mono sound goes back to the newest note it still
+    /// holds, and releases its voice when it holds none.
+    fn end_notes(&mut self, held: impl Fn(&HeldNote) -> bool, voice: impl Fn(&SynthVoice) -> bool) {
+        if !self.voicing.mode.is_mono() {
+            for v in &mut self.voices {
+                if v.is_held() && voice(v) {
+                    v.note_off();
+                }
+            }
+            return;
+        }
+        self.held.retain(|h| !held(h));
+        let Some(i) = self.voices.iter().position(|v| v.is_held() && voice(v)) else {
+            return;
+        };
+        match self.held.last().copied() {
+            Some(back) => {
+                let glide_len = self.glide_samples(true);
+                let previous = self.voices[i].take_over(back.pitch, glide_len, NoteExpression::default());
+                self.retire_expression(previous);
+                self.voices[i].note = back.note;
+                self.last = Some((i, back.pitch as f64));
+            }
+            None => self.voices[i].note_off(),
+        }
     }
 
     /// Release all voices playing a given pitch.
     pub fn note_off(&mut self, pitch: u8) {
-        for voice in &mut self.voices {
-            if voice.active && voice.pitch == pitch && voice.gate > 0.5 {
-                voice.note_off();
-            }
-        }
+        self.end_notes(|held| held.pitch == pitch, |voice| voice.pitch == pitch);
     }
 
     /// Apply a signed semitone bend to active voices and retain it for notes
@@ -826,8 +1117,9 @@ impl SynthVoicePool {
             }
         }
         self.events = events;
+        self.held.clear();
         for voice in &mut self.voices {
-            if voice.active && voice.gate > 0.5 {
+            if voice.is_held() {
                 voice.note_off();
             }
         }
@@ -1297,15 +1589,17 @@ mod tests {
         pool.note_on(64, 0.8, None);
         assert_eq!(pool.active_count(), 2);
 
-        // Third note steals the oldest active voice; active count should stay capped.
+        // The third note cuts the oldest voice. The cut voice falls silent
+        // within a block, and then two voices sound.
         pool.note_on(67, 0.8, None);
+        let mut tc = TestCtx::new(44100.0, 256);
+        let ctx = tc.ctx();
+        pool.process(&ctx);
         assert_eq!(pool.active_count(), 2);
 
         pool.note_off(60);
         pool.note_off(64);
         pool.note_off(67);
-        let mut tc = TestCtx::new(44100.0, 256);
-        let ctx = tc.ctx();
         for _ in 0..50 {
             pool.process(&ctx);
         }
