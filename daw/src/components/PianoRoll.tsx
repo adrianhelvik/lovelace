@@ -52,6 +52,8 @@ import {
 import { showToast } from "../toasts";
 import { duplicateDistance } from "../duplicateDistance";
 import { openingPitch, soundRange } from "../soundRange";
+import { glideLines } from "../glideLines";
+import { extractVoicing } from "../synthShape";
 import { fitsStepRows, setStepVelocity, stepRowsOf, toggleStep } from "../stepRow";
 import DrumStepRow from "./DrumStepRow";
 import type { MidiEvent } from "../midiInput";
@@ -570,6 +572,11 @@ export default function PianoRoll(props: Props): JSX.Element {
   const clipId = createMemo(() => props.clip.id);
   /** What the sound catalogue says about this phrase's sound. */
   const range = createMemo(() => soundRange({ name: props.soundName, expression: props.instrument }));
+  /** Where the sound glides from one note to the next. */
+  const glides = createMemo(() => {
+    const voicing = props.instrument && !props.drumView ? extractVoicing(props.instrument) : null;
+    return voicing ? glideLines(props.clip.notes, voicing, props.session?.bpm ?? 120) : [];
+  });
   /** The user's pick between the step row and the keys. Null follows the
    *  phrase: the step row when it fits. */
   const [stepRowChoice, setStepRowChoice] = createSignal<boolean | null>(null);
@@ -3833,6 +3840,27 @@ export default function PianoRoll(props: Props): JSX.Element {
                 </Show>
               )}
             </For>
+
+            {/* Glides, from the pitch of one note to the next, under the notes */}
+            <Show when={glides().length > 0}>
+              <svg class="absolute inset-0 pointer-events-none overflow-visible" width="100%" height="100%" aria-hidden="true" data-glide-lines>
+                <For each={glides()}>
+                  {(g) => (
+                    <line
+                      x1={g.startBeat * props.pixelsPerBeat}
+                      y1={pitchToY(g.fromPitch) + rowHeight() / 2}
+                      x2={g.endBeat * props.pixelsPerBeat}
+                      y2={pitchToY(g.toPitch) + rowHeight() / 2}
+                      stroke={noteColor(g.toPitch)}
+                      stroke-width="2"
+                      stroke-linecap="round"
+                      stroke-dasharray="3 2"
+                      opacity="0.8"
+                    />
+                  )}
+                </For>
+              </svg>
+            </Show>
 
             {/* Notes */}
             <For each={props.clip.notes}>
