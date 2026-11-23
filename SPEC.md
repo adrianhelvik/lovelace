@@ -487,7 +487,19 @@ Filters and EQ bands keep their cutoff below 45 % of the sample rate, so a
 cutoff written for 44.1 kHz stays stable at a lower rate. Filter, delay and
 reverb tails decay to zero, not to denormal numbers.
 
-#### 4.6.2 Built-in Effects
+#### 4.6.2 Switching an Effect Off
+
+`off(effect)` switches one effect off. The effect keeps its settings in the
+text, and the sound passes through it unchanged.
+
+```lovelace
+track lead { lead_sound plays melody -> off(lpf(800hz)) -> drive(0.3) }
+```
+
+To switch off all of a track's effects, use the track setting `bypass: true`
+(see §4.8.3).
+
+#### 4.6.3 Built-in Effects
 
 `reverb(size, damping, mix)` is a feedback delay network: input diffusion, eight
 delay lines of mutually prime lengths with slow modulation, a damping filter per
@@ -694,6 +706,84 @@ track name {
   -> effects...
 }
 ```
+
+#### 4.8.1 Names
+
+A `track`, `synth`, `pattern`, `drums`, `bus` or `section` can carry the name a
+person gave it, as a string after its identifier. The program refers to it by
+the identifier. The DAW shows the name.
+
+```lovelace
+synth warm_pad "Warm Pad" = supersaw(@pitch, 7, 18, 0.8)
+pattern verse "Verse chords" = { [C4 E4 G4]:1 }
+track lead_vocal "Lead Vocal" { warm_pad plays verse }
+section verse_1 "Verse 1" { lead_vocal:4bars }
+```
+
+A `song` can carry its title in the same way: `song tune "Copper Sunrise" { … }`.
+
+- Without the string, the identifier is the name.
+- The string changes nothing that plays.
+- When the DAW reads the text, a track, a phrase, a section and a bus get the
+  name in the string. A song gets it as its title.
+
+#### 4.8.2 Tracks the DAW Writes
+
+When the DAW writes a song as text, every identifier comes from a name:
+
+| Declaration | Identifier | Example for a track called "Kick" |
+|---|---|---|
+| the track | the name in lower case, with `_` for spaces and other signs | `track kick "Kick"` |
+| its synth | `<track>_sound` | `synth kick_sound` |
+| its notes | `<track>_notes` | `pattern kick_notes` |
+| a bus for its effects, when a duck needs one | `<track>_bus` | `bus kick_bus` |
+
+- **A name that is not an identifier still gives one.** "808" gives
+  `track_808`, an empty name gives `untitled_track`, a keyword such as
+  "track" gives `track_track`. Two tracks called "Pad" give `pad` and `pad_2`.
+- **A chord track is one `track` per voice.** A track sounds one note at a time,
+  so a track that plays chords is written as `pad_v0`, `pad_v1`, …, each with
+  the track's name as a string. When the DAW reads the text, declarations
+  become one track when all of these hold: the identifiers are `<base>_v0` to
+  `<base>_v<n>` with no number missing, they carry the same name string, they
+  play the same synth, and they play in the same places. `pad_v0` and `pad_v1`
+  written without a string stay two tracks.
+- **A song with tempo changes or a different mix per section** is written as
+  one section per part. A track's part in section part `n` is
+  `<track>_seg<n>`.
+
+#### 4.8.3 Track Settings
+
+After the line that plays the track, a track can carry settings, one
+`key: value` per line. A setting at its default is left out.
+
+```lovelace
+track kick "Kick" {
+  kick_sound plays kick_notes -> off(lpf(800hz)) -> drive(0.3)
+  mute: true
+  group: beats
+  color: "#e0a030"
+  note: "Layer with the 909 later"
+}
+```
+
+| Setting | Value | What it does |
+|---|---|---|
+| `mute` | `true` or `false` | The track plays nothing. |
+| `solo` | `true` or `false` | While any track or group is soloed, only soloed tracks play. |
+| `solo_safe` | `true` or `false` | The track plays while other tracks are soloed. |
+| `bypass` | `true` or `false` | The track's effects pass the sound through unchanged. They keep their settings. |
+| `group` | a group's identifier | The group's level, mute and solo act on the track. See §4.15. |
+| `color` | text | The track's colour in the DAW. |
+| `icon` | text | The track's icon in the DAW. |
+| `note` | text | A note for the people who work on the song. |
+
+- **A solo wins over a group's mute.** A soloed track in a muted group plays.
+- **Mute wins over solo.** A track with `mute: true` never plays.
+- `color`, `icon` and `note` change nothing that plays.
+- A setting that does not exist, a value of the wrong kind, a setting written
+  twice and a group that the song does not declare are errors. The error gives
+  the line and what the setting can be.
 
 ### 4.9 Sections
 
@@ -1014,6 +1104,36 @@ master { mix [drums: 0db, space: -4db] }
   same way. A bus that lists another bus in its `inputs` takes that bus
   exclusively.
 - A bus at unity changes no level, in a stereo render and in a mono render.
+- A track in `inputs` or in a `send` can be an identifier or a string with the
+  track's identifier: `inputs: ["kick"]` is `inputs: [kick]`.
+
+### 4.15 Groups
+
+A group is a set of tracks that share a level, a mute and a solo. It has no
+sound of its own: it is not a bus, and its tracks reach the master as they
+would without it.
+
+```lovelace
+group beats "Drums" {
+  volume: 0.8
+  mute: false
+  solo: true
+  collapsed: true
+}
+
+track kick { kick_sound plays kick_notes  group: beats }
+```
+
+| Setting | Value | What it does |
+|---|---|---|
+| `volume` | a level, `0.8` or `-3db` | Scales the fader of each track in the group. |
+| `mute` | `true` or `false` | The group's tracks play nothing, unless one is soloed. |
+| `solo` | `true` or `false` | The group's tracks count as soloed. |
+| `collapsed` | `true` or `false` | The DAW shows the group closed. |
+| `color` | text | The group's colour in the DAW. |
+
+- A group's identifier cannot be a word the language uses, such as `drums`.
+- A track names its group with `group: <identifier>`.
 
 ---
 
@@ -1727,7 +1847,26 @@ song name {
 }
 ```
 
-### 8.4 Free Time (Pieces)
+### 8.4 Markers and Named Stretches
+
+A marker names a place on the timeline. A named stretch names a part of it,
+from one place to the next. Neither plays anything. A place is `bar(n)`, `n`
+bars from the start of the song, so the song starts at `bar(0)`.
+
+```lovelace
+marker "Drop" at bar(16)
+marker "Breakdown" at bar(32) { color: "#e0a030" }
+
+section "Intro" at bar(0) to bar(8)
+section "Verse" at bar(8) to bar(24)
+```
+
+- A marker before `bar(0)` is an error.
+- A stretch that ends where it starts, or before, is an error.
+- A named stretch is written with a string after `section`. A `section` with an
+  identifier is a section of the song that plays tracks (§8.1).
+
+### 8.5 Free Time (Pieces)
 
 ```
 piece name {

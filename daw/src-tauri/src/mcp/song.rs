@@ -103,7 +103,7 @@ pub fn save(session: &Session, origin: Option<&(crate::project_document::Project
         Format::Lace => {
             let lace = match text {
                 Some(t) => t.to_string(),
-                None => playable(session).to_lace().map_err(|e| fail(e.to_string()))?,
+                None => playable(session).to_song_text().map_err(|e| fail(e.to_string()))?,
             };
             std::fs::write(path, lace).map_err(|e| fail(e.to_string()))?;
         }

@@ -148,11 +148,23 @@ The song as JSON, the form `edit_song` patches. The notes are left out unless `n
 
 ### `get_song_text`
 
-The song in the Lovelace song language, as the app plays it.
+The song in the Lovelace song language. It plays the same as the app plays the song.
 
 ```json
 {"song": "/songs/night.lvld", "project_song": "Verse idea"}
 ```
+
+- **Identifiers come from the names.** A track called "Kick" is `track kick "Kick"`, its synth is `kick_sound` and its notes are `kick_notes`. When the identifier cannot give the name back, the name follows it as a string.
+- **A chord track is one `track` per voice:** `track pad_v0 "Pad"`, `track pad_v1 "Pad"`. When the text is read back, these become one track again.
+- **A track that a duck reaches** sends its effects through a bus named after it, such as `kick_bus`.
+- **Text read back keeps the names.** Pass this text to `write_song_text`, and each track keeps its name.
+- **A track block carries its settings,** one `key: value` per line after the play line: `mute: true`, `solo: true`, `solo_safe: true`, `bypass: true`, `group: beats`, `color: "#e0a030"`, `icon: "🎸"`, `note: "…"`. A setting at its default is left out. To mute or solo a track, add or change the line. Do not remove the track from the section.
+- **An effect that is off** is written `off(lpf(800hz))`, in its place in the chain. It keeps its settings and passes the sound through.
+- **A group** is declared once, `group beats "Drums" { volume: 0.8  mute: true }`, and each of its tracks says `group: beats`. A group has no sound of its own. Its level, mute and solo act on its tracks.
+- **Markers and sections** are named places on the timeline: `marker "Drop" at bar(8)` and `section "Intro" at bar(0) to bar(8)`. `bar(0)` is the start of the song. They play nothing.
+- **The song's title** is the string after the song's identifier: `song daw_session "Copper Sunrise" { … }`.
+- **Text read back writes the same text.** Write a song as text, read it back, and write it again, and the text does not change.
+- **What the text does not carry:** where each clip starts and ends, its loop, name, colour and mute (a track's notes are one pattern), a track's delay, the song's swing and master pan (they are folded into each track), the author and the song notes. A change made through the text loses these. Use `edit_song` to change a song that has them.
 
 ### `edit_song`
 
@@ -182,6 +194,8 @@ Applies JSON Patch operations ([RFC 6902](https://www.rfc-editor.org/rfc/rfc6902
 ### `write_song_text`
 
 Makes a song from `.lace` text and saves it. The text must parse, import and compile, or nothing is saved. A parse error gives its line and column. A `.lace` save keeps the text as written. A `.lvld` save makes a new project with this one song.
+
+A track gets the name string after its identifier, or the identifier when there is none: `track lead_vocal "Lead Vocal" { … }` is a track called "Lead Vocal".
 
 ```json
 {

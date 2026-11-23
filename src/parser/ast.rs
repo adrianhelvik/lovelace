@@ -70,6 +70,12 @@ pub enum Item {
     Bus(BusDecl),
     /// `master { ... }`
     Master(MasterDecl),
+    /// `group name { volume: … mute: … }`
+    Group(GroupDecl),
+    /// `marker "Drop" at bar(8)`
+    Marker(MarkerDecl),
+    /// `section "Intro" at bar(0) to bar(8)`
+    SectionRange(SectionRangeDecl),
     /// `import { ... } from "path"` or `from "path" import { ... }`
     Import(ImportDecl),
     /// `export ...`
@@ -173,6 +179,9 @@ pub struct TypeDecl {
 #[derive(Debug, Clone)]
 pub struct SynthDecl {
     pub name: Spanned<String>,
+    /// The name a person gave it, written as a string after the identifier:
+    /// `track lead_vocal "Lead Vocal" { … }`. `None` when the identifier is the name.
+    pub label: Option<Spanned<String>>,
     pub body: SynthBody,
 }
 
@@ -260,6 +269,9 @@ pub enum EffectBody {
 #[derive(Debug, Clone)]
 pub struct PatternDecl {
     pub name: Spanned<String>,
+    /// The name a person gave it, written as a string after the identifier:
+    /// `track lead_vocal "Lead Vocal" { … }`. `None` when the identifier is the name.
+    pub label: Option<Spanned<String>>,
     pub body: Vec<Spanned<PatternElement>>,
 }
 
@@ -301,6 +313,9 @@ pub struct ChordExpr {
 #[derive(Debug, Clone)]
 pub struct DrumsDecl {
     pub name: Spanned<String>,
+    /// The name a person gave it, written as a string after the identifier:
+    /// `track lead_vocal "Lead Vocal" { … }`. `None` when the identifier is the name.
+    pub label: Option<Spanned<String>>,
     pub grid: Option<Spanned<Expr>>,
     pub lines: Vec<DrumLine>,
 }
@@ -314,7 +329,45 @@ pub struct DrumLine {
 #[derive(Debug, Clone)]
 pub struct TrackDecl {
     pub name: Spanned<String>,
+    /// The name a person gave it, written as a string after the identifier:
+    /// `track lead_vocal "Lead Vocal" { … }`. `None` when the identifier is the name.
+    pub label: Option<Spanned<String>>,
     pub body: TrackBody,
+    /// The `key: value` lines after the play line: `mute: true`, `group: drums`.
+    pub settings: Vec<Setting>,
+}
+
+/// One `key: value` line of a block of settings.
+#[derive(Debug, Clone)]
+pub struct Setting {
+    pub key: Spanned<String>,
+    pub value: Spanned<Expr>,
+}
+
+/// `group drums "Drums" { volume: 0.8  mute: true }`: tracks that share a
+/// level, a mute and a solo. A group has no sound of its own.
+#[derive(Debug, Clone)]
+pub struct GroupDecl {
+    pub name: Spanned<String>,
+    pub label: Option<Spanned<String>>,
+    pub settings: Vec<Setting>,
+}
+
+/// `marker "Drop" at bar(8)`: a named place on the timeline. It plays nothing.
+#[derive(Debug, Clone)]
+pub struct MarkerDecl {
+    pub name: Spanned<String>,
+    pub at: Spanned<Expr>,
+    pub settings: Vec<Setting>,
+}
+
+/// `section "Intro" at bar(0) to bar(8)`: a named stretch of the timeline. It
+/// plays nothing.
+#[derive(Debug, Clone)]
+pub struct SectionRangeDecl {
+    pub name: Spanned<String>,
+    pub start: Spanned<Expr>,
+    pub end: Spanned<Expr>,
 }
 
 #[derive(Debug, Clone)]
@@ -327,6 +380,9 @@ pub struct TrackBody {
 #[derive(Debug, Clone)]
 pub struct SectionDecl {
     pub name: Spanned<String>,
+    /// The name a person gave it, written as a string after the identifier:
+    /// `track lead_vocal "Lead Vocal" { … }`. `None` when the identifier is the name.
+    pub label: Option<Spanned<String>>,
     pub time_spec: Option<TimeSpec>,
     pub body: SectionBody,
 }
@@ -346,6 +402,9 @@ pub struct SectionBody {
 #[derive(Debug, Clone)]
 pub struct SongDecl {
     pub name: Spanned<String>,
+    /// The song's title, written as a string after the identifier:
+    /// `song daw_session "Copper Sunrise" { … }`.
+    pub label: Option<Spanned<String>>,
     pub body: SongBody,
 }
 
@@ -386,6 +445,9 @@ pub struct DuckDecl {
 #[derive(Debug, Clone)]
 pub struct BusDecl {
     pub name: Spanned<String>,
+    /// The name a person gave it, written as a string after the identifier:
+    /// `track lead_vocal "Lead Vocal" { … }`. `None` when the identifier is the name.
+    pub label: Option<Spanned<String>>,
     pub inputs: Spanned<Expr>,
     pub effects: Option<Spanned<Expr>>,
 }

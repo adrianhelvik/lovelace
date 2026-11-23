@@ -114,6 +114,7 @@ pub enum DefKind {
     Bus(HirBus),
     Duck(HirDuck),
     Master(HirMaster),
+    Group(HirGroup),
     Type {
         value: Type,
     },
@@ -214,6 +215,13 @@ pub struct HirTrack {
     pub instrument: HirNode<HirExpr>,
     pub pattern: HirNode<HirExpr>,
     pub effects: Option<HirNode<HirExpr>>,
+    pub settings: crate::vm::value::TrackSettings,
+}
+
+/// A `group` declaration. Its tracks name it with `group: <name>`.
+#[derive(Debug, Clone)]
+pub struct HirGroup {
+    pub settings: crate::vm::value::GroupSettings,
 }
 
 /// A section definition.

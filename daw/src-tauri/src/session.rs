@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+use crate::song_text::Idents;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Session {
     pub bpm: f64,
@@ -1075,18 +1077,16 @@ fn push_region_text(buf: &mut String, text: &str) {
     buf.push('\n');
 }
 
-/// Tier 3.2: render a model [`Send`] as `send(t_<track_id>, <bus>)` (the
-/// synthesized / future-edit path). The owning track is emitted as `track
-/// t_<id>`, so the send must reference that ident (same load-bearing reason
-/// Tier 3.1 synthesizes bus inputs as `t_<id>` — the human `Track.name` is not
-/// what the emitted program declares). An optional `gain_db` is appended as a
-/// third arg when present (corpus sends have none, so it's omitted).
-fn synthesize_send(track_id: u32, send: &Send) -> String {
+/// Tier 3.2: render a model [`Send`] as `send(<track>, <bus>)` (the
+/// synthesized / future-edit path). `track` is the identifier the emitted
+/// program declares the owning track with. An optional `gain_db` is appended
+/// as a third arg when present (corpus sends have none, so it's omitted).
+fn synthesize_send(track: &str, send: &Send) -> String {
     let gain = send
         .gain_db
         .map(|g| format!(", {}db", format_float(g)))
         .unwrap_or_default();
-    format!("send(t_{track_id}, {}{gain})", send.bus)
+    format!("send({track}, {}{gain})", crate::song_text::bus_ident(&send.bus))
 }
 
 /// Tier 3.3: render a model [`Duck`] as a `duck { trigger: … target: … amount:
@@ -1098,8 +1098,8 @@ fn synthesize_duck(duck: &Duck) -> String {
     let pad = duck.trigger_pad.map(|pitch| format!("[{}]", lovelace::drums::pitch_name(pitch))).unwrap_or_default();
     let mut out = format!(
         "duck {{\n  trigger: {}{pad}\n  target: {}\n  amount: {}db",
-        duck.trigger,
-        duck.target,
+        crate::song_text::bus_ident(&duck.trigger),
+        crate::song_text::bus_ident(&duck.target),
         format_float(duck.amount_db),
     );
     if let Some(a) = duck.attack_ms {
@@ -1126,6 +1126,11 @@ fn synthesize_graph_synth(g: &GraphSynth) -> String {
     }
     out.push_str(&format!("  out = {}\n}}", g.out));
     out
+}
+
+/// A bar position as `bar(n)` writes it: `8`, or `8.5`.
+fn bar_number(bar: f64) -> String {
+    if bar.fract() == 0.0 { format!("{}", bar as i64) } else { format!("{bar}") }
 }
 
 fn format_float(v: f64) -> String {
@@ -1505,8 +1510,19 @@ fn sound_expression(instrument: &str) -> &str {
 }
 
 impl Session {
+    /// The song as text for playback. Tracks, synths and patterns are
+    /// named by id (`t_1`, `s_1`, `p_1`), so the audio graph and the stems
+    /// find them by id, and a rename changes nothing that plays.
     pub fn to_lace(&self) -> Result<String, EmitError> {
-        self.emit(false)
+        self.emit(false, false)
+    }
+
+    /// The song as text for people and agents to read and edit. Tracks,
+    /// synths and patterns are named after the names a person gave them
+    /// (`track lead_vocal "Lead Vocal"`). It plays the same as [`Self::to_lace`],
+    /// and reading it back keeps the names.
+    pub fn to_song_text(&self) -> Result<String, EmitError> {
+        self.emit(false, true)
     }
 
     /// Resolve reusable content once at the native boundary. Placement geometry
@@ -1772,6 +1788,122 @@ impl Session {
         &track.effects
     }
 
+    /// The `key: value` lines a track declaration carries in the text for
+    /// people, each on its own line after the play line. Empty for the
+    /// playback text, which leaves a track that does not play out of the
+    /// song instead.
+    fn track_settings_text(&self, track: &Track, ids: &Idents) -> String {
+        if !ids.for_people() {
+            return String::new();
+        }
+        let mut lines = String::new();
+        let bypass = track.fx_bypass && !self.track_effects(track).is_empty();
+        for (key, on) in [("mute", track.muted), ("solo", track.solo), ("solo_safe", track.solo_defeat), ("bypass", bypass)] {
+            if on {
+                lines.push_str(&format!("\n  {key}: true"));
+            }
+        }
+        if let Some(group) = self.group_of(track).and_then(|g| ids.group(g.id)) {
+            lines.push_str(&format!("\n  group: {group}"));
+        }
+        // A drum track reads back with the drum icon when the text gives none.
+        let icon = track.icon.as_deref().filter(|icon| {
+            !(*icon == crate::lace_import::DRUM_ICON && crate::lace_import::opens_as_drums(&track.instrument))
+        });
+        for (key, text) in [("color", track.color.as_deref()), ("icon", icon), ("note", track.notes.as_deref())] {
+            if let Some(text) = text {
+                lines.push_str(&format!("\n  {key}: {}", crate::song_text::quote(text)));
+            }
+        }
+        lines
+    }
+
+    /// Whether the text writes `track` into the song even when it does not
+    /// play. The text for people writes every track and says why one is
+    /// silent with its settings and its group's settings.
+    fn written_when_silent(&self, _track: &Track, ids: &Idents) -> bool {
+        ids.for_people()
+    }
+
+    /// The group `track` is in, when that group exists.
+    fn group_of(&self, track: &Track) -> Option<&Track> {
+        let id = track.group_id?;
+        self.tracks.iter().find(|t| t.is_group && t.id == id)
+    }
+
+    /// The level a track's fader is scaled by: its group's level in the
+    /// playback text. In the text for people the group says its own level.
+    fn group_scale(&self, track: &Track, ids: &Idents) -> f64 {
+        match self.group_of(track) {
+            Some(group) if !ids.for_people() => group.volume,
+            _ => 1.0,
+        }
+    }
+
+    /// The sections of a song written as one section, in the text for
+    /// people: `section "Intro" at bar(0) to bar(8)`. A song written as one
+    /// section per part carries its sections' names on those parts instead.
+    fn emit_named_stretches(&self, buf: &mut String, ids: &Idents) {
+        if !ids.for_people() || self.sections.is_empty() {
+            return;
+        }
+        for section in &self.sections {
+            buf.push_str(&format!(
+                "section {} at bar({}) to bar({})\n",
+                crate::song_text::quote(&section.name),
+                bar_number(section.start_bar),
+                bar_number(section.start_bar + section.length_bars),
+            ));
+        }
+        buf.push('\n');
+    }
+
+    /// The song's title as the name string after its identifier, in the text
+    /// for people.
+    fn title_text(&self, ids: &Idents) -> String {
+        match self.title.as_deref() {
+            Some(title) if ids.for_people() && !title.is_empty() => format!(" {}", crate::song_text::quote(title)),
+            _ => String::new(),
+        }
+    }
+
+    /// The markers of the text for people: `marker "Drop" at bar(8)`.
+    fn emit_markers(&self, buf: &mut String, ids: &Idents) {
+        if !ids.for_people() || self.markers.is_empty() {
+            return;
+        }
+        for marker in &self.markers {
+            let color = marker
+                .color
+                .as_deref()
+                .map(|c| format!(" {{ color: {} }}", crate::song_text::quote(c)))
+                .unwrap_or_default();
+            buf.push_str(&format!("marker {} at bar({}){color}\n", crate::song_text::quote(&marker.name), bar_number(marker.bar)));
+        }
+        buf.push('\n');
+    }
+
+    /// The `group` declarations of the text for people.
+    fn emit_groups(&self, buf: &mut String, ids: &Idents) {
+        for group in self.tracks.iter().filter(|t| t.is_group) {
+            let Some(head) = ids.group_head(group.id, &group.name) else { continue };
+            let mut lines = String::new();
+            if (group.volume - 1.0).abs() > 1e-9 {
+                lines.push_str(&format!("\n  volume: {}", format_float(group.volume)));
+            }
+            for (key, on) in [("mute", group.muted), ("solo", group.solo), ("collapsed", group.collapsed)] {
+                if on {
+                    lines.push_str(&format!("\n  {key}: true"));
+                }
+            }
+            if let Some(color) = group.color.as_deref() {
+                lines.push_str(&format!("\n  color: {}", crate::song_text::quote(color)));
+            }
+            let body = if lines.is_empty() { " ".to_string() } else { format!("{lines}\n") };
+            buf.push_str(&format!("group {head} {{{body}}}\n\n"));
+        }
+    }
+
     /// Render a DAW rack after the runtime's voice pool. Effects inside
     /// `synth out` would instead be cloned into every voice.
     fn track_effect_suffix(&self, track: &Track, beats_per_bar: f64) -> String {
@@ -1783,12 +1915,40 @@ impl Session {
             .collect()
     }
 
+    /// The rack of a track whose effects move onto its lane bus. A bus has no
+    /// `bypass`, so in the text for people a bypassed rack writes each
+    /// effect as `off(…)`.
+    fn lane_effect_suffix(&self, track: &Track, ids: &Idents) -> String {
+        let beats_per_bar = self.time_signature.0 as f64;
+        if !ids.for_people() || !track.fx_bypass {
+            return self.written_effect_suffix(track, beats_per_bar, ids);
+        }
+        self.track_effects(track).iter().map(|effect| format!(" -> off({})", effect.to_call(beats_per_bar))).collect()
+    }
+
+    /// The rack as the text for people writes it: every effect, one that is
+    /// switched off as `off(…)`. A bypassed rack is written in full, and the
+    /// track says `bypass: true`. The playback text leaves out what does not
+    /// play.
+    fn written_effect_suffix(&self, track: &Track, beats_per_bar: f64, ids: &Idents) -> String {
+        if !ids.for_people() {
+            return self.track_effect_suffix(track, beats_per_bar);
+        }
+        self.track_effects(track)
+            .iter()
+            .map(|effect| match effect.enabled {
+                true => format!(" -> {}", effect.to_call(beats_per_bar)),
+                false => format!(" -> off({})", effect.to_call(beats_per_bar)),
+            })
+            .collect()
+    }
+
     /// The name of the synth each track plays. A track reuses its
     /// `source_synth` when that is a graph synth, or when no other track
     /// claims the name, since two tracks would otherwise declare one synth
     /// twice. Every other track gets `s_<id>`, with `_` added while a reused
     /// name already has it.
-    fn synth_ident_for<'a>(&'a self, graph_synth_names: &'a std::collections::HashSet<&'a str>) -> impl Fn(&Track) -> String + 'a {
+    fn synth_ident_for<'a>(&'a self, graph_synth_names: &'a std::collections::HashSet<&'a str>, ids: &'a Idents) -> impl Fn(&Track) -> String + 'a {
         let mut claims: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
         for t in self.tracks.iter().filter(|t| !t.is_group) {
             if let Some(name) = t.source_synth.as_deref() {
@@ -1799,7 +1959,7 @@ impl Session {
         move |t: &Track| match t.source_synth.as_deref() {
             Some(name) if reused(name) => name.to_string(),
             _ => {
-                let mut ident = format!("s_{}", t.id);
+                let mut ident = ids.synth(t.id);
                 while reused(&ident) {
                     ident.push('_');
                 }
@@ -1834,7 +1994,14 @@ impl Session {
     ///
     /// `MidSongCtx` is the caller's responsibility to filter (it differs between
     /// the flat and segmented paths); everything passed here is emitted.
-    fn emit_preserved_region(&self, region: &PreservedRegion, buf: &mut String, beats_per_bar: f64,) {
+    fn emit_preserved_region(
+        &self,
+        region: &PreservedRegion,
+        buf: &mut String,
+        beats_per_bar: f64,
+        ids: &Idents,
+        endpoints: &std::collections::HashMap<String, Vec<String>>,
+    ) {
         match region.kind {
             PreservedKind::Bus => {
                 // Match the model bus by name (the preserved region's label).
@@ -1845,16 +2012,16 @@ impl Session {
                 match model {
                     // Unmodified + has source → byte-identical verbatim emit.
                     Some(bus) if !bus.modified && bus.source.is_some() => {
-                        push_region_text(buf, bus.source.as_deref().unwrap());
+                        push_region_text(buf, &Self::remap_routing_source(bus.source.as_deref().unwrap(), endpoints));
                     }
                     // Modified (a future edit) → synthesize from the model fields.
                     Some(bus) => {
-                        let text = self.synthesize_bus(bus, beats_per_bar);
+                        let text = self.synthesize_bus(bus, beats_per_bar, ids);
                         push_region_text(buf, &text);
                     }
                     // No model bus (shouldn't happen for imported files) → keep
                     // the verbatim slice rather than drop the bus.
-                    None => push_region_text(buf, &region.source),
+                    None => push_region_text(buf, &Self::remap_routing_source(&region.source, endpoints)),
                 }
             }
             PreservedKind::Master => {
@@ -1875,12 +2042,12 @@ impl Session {
                 let model = self.find_send_for_region(&region.source);
                 match model {
                     Some((_, send)) if !send.modified && send.source.is_some() => {
-                        push_region_text(buf, send.source.as_deref().unwrap());
+                        push_region_text(buf, &Self::remap_routing_source(send.source.as_deref().unwrap(), endpoints));
                     }
                     Some((track_id, send)) => {
-                        push_region_text(buf, &synthesize_send(track_id, send));
+                        push_region_text(buf, &self.synthesize_sends(track_id, send, beats_per_bar, ids));
                     }
-                    None => push_region_text(buf, &region.source),
+                    None => push_region_text(buf, &Self::remap_routing_source(&region.source, endpoints)),
                 }
             }
             PreservedKind::Duck => {
@@ -1925,7 +2092,7 @@ impl Session {
     /// the region loop via `emit_preserved_region` (verbatim or synthesized); we
     /// must not double-emit those, so we skip any whose name is carried by a
     /// preserved Bus region's label.
-    fn emit_model_buses_without_region(&self, buf: &mut String, beats_per_bar: f64) {
+    fn emit_model_buses_without_region(&self, buf: &mut String, beats_per_bar: f64, ids: &Idents) {
         let region_bus_names: std::collections::HashSet<&str> = self
             .preserved
             .regions
@@ -1937,7 +2104,7 @@ impl Session {
             let text = if !bus.modified && bus.source.is_some() {
                 bus.source.clone().unwrap()
             } else {
-                self.synthesize_bus(bus, beats_per_bar)
+                self.synthesize_bus(bus, beats_per_bar, ids)
             };
             push_region_text(buf, &text);
         }
@@ -1948,7 +2115,7 @@ impl Session {
     /// are emitted in-place by the region loop via `emit_preserved_region`
     /// (verbatim or synthesized); we must not double-emit those, so we skip any
     /// whose verbatim `source` is carried by a preserved Send/Duck region.
-    fn emit_model_sends_ducks_without_region(&self, buf: &mut String) {
+    fn emit_model_sends_ducks_without_region(&self, buf: &mut String, beats_per_bar: f64, ids: &Idents) {
         let send_region_sources: std::collections::HashSet<&str> = self
             .preserved
             .regions
@@ -1972,7 +2139,7 @@ impl Session {
             let text = if !send.modified && send.source.is_some() {
                 send.source.clone().unwrap()
             } else {
-                synthesize_send(track_id, send)
+                self.synthesize_sends(track_id, send, beats_per_bar, ids)
             };
             push_region_text(buf, &text);
         }
@@ -2084,7 +2251,12 @@ impl Session {
     /// and the whole render fails (the sidechain-a-chord-pad case). Mirrors the
     /// lane split in `emit` (`track_note_events` → `allocate_voice_lanes`).
     pub(crate) fn bus_input_idents(&self, track_id: u32, beats_per_bar: f64) -> Vec<String> {
-        let single = || vec![format!("t_{track_id}")];
+        self.track_idents(track_id, beats_per_bar, &Idents::machine(self))
+    }
+
+    /// [`Self::bus_input_idents`], in the identifiers of `ids`.
+    fn track_idents(&self, track_id: u32, beats_per_bar: f64, ids: &Idents) -> Vec<String> {
+        let single = || vec![ids.track(track_id)];
         let Some(t) = self.tracks.iter().find(|t| t.id == track_id) else {
             return single(); // unknown id — defensive, keep today's ident
         };
@@ -2102,18 +2274,28 @@ impl Session {
         let events = track_note_events(t, beats_per_bar);
         let lane_count = if events.is_empty() { 1 } else { allocate_voice_lanes(events).len() };
         (0..lane_count)
-            .map(|li| lane_ident("t", track_id, li, lane_count))
+            .map(|li| ids.track_voice(track_id, li, lane_count))
             .collect()
     }
 
-    fn synthesize_bus(&self, bus: &Bus, beats_per_bar: f64) -> String {
+    /// One `send(…)` per track the text declares for `track_id`: a chord
+    /// track sends from each of its voices.
+    fn synthesize_sends(&self, track_id: u32, send: &Send, beats_per_bar: f64, ids: &Idents) -> String {
+        self.track_idents(track_id, beats_per_bar, ids)
+            .iter()
+            .map(|ident| synthesize_send(ident, send))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn synthesize_bus(&self, bus: &Bus, beats_per_bar: f64, ids: &Idents) -> String {
         let inputs = bus
             .inputs
             .iter()
-            .flat_map(|id| self.bus_input_idents(*id, beats_per_bar))
+            .flat_map(|id| self.track_idents(*id, beats_per_bar, ids))
             .collect::<Vec<_>>()
             .join(", ");
-        let mut out = format!("bus {} {{\n  inputs: [{}]", bus.name, inputs);
+        let mut out = format!("bus {} {{\n  inputs: [{}]", ids.bus_head(&bus.name), inputs);
         for fx in bus.effects.iter().filter(|fx| fx.enabled) {
             out.push_str(&format!("\n  -> {}", fx.to_call(beats_per_bar)));
         }
@@ -2136,7 +2318,7 @@ impl Session {
         }
         let mut out = String::from("master {\n  mix [\n");
         for entry in &self.master_mix {
-            out.push_str(&format!("    {}: {}db,\n", entry.bus, format_float(entry.gain_db)));
+            out.push_str(&format!("    {}: {}db,\n", crate::song_text::bus_ident(&entry.bus), format_float(entry.gain_db)));
         }
         out.push_str("  ]");
         for fx in &active_fx {
@@ -2153,7 +2335,7 @@ impl Session {
     /// first beat of each bar, a quieter click on the rest). Used for playback
     /// only — `bounce` and the preview use [`to_lace`].
     pub fn to_lace_with_metronome(&self) -> Result<String, EmitError> {
-        self.emit(true)
+        self.emit(true, false)
     }
 
     /// Build the audio-clip emission for the currently-active tracks: a deduped
@@ -2269,19 +2451,68 @@ impl Session {
     /// AST spans avoid changing declaration names, comments, or effect arguments.
     fn remap_routing_source(source: &str, endpoints: &std::collections::HashMap<String, Vec<String>>) -> String {
         use lovelace::ast::{Expr, Item, Spanned};
-        fn collect(expr: &Spanned<Expr>, endpoints: &std::collections::HashMap<String, Vec<String>>,
+        type Endpoints = std::collections::HashMap<String, Vec<String>>;
+        // A voice or a section part of a track in the readable text routes
+        // like the whole track.
+        fn lookup<'e>(endpoints: &'e Endpoints, name: &str) -> Option<&'e Vec<String>> {
+            endpoints.get(name).or_else(|| crate::song_text::part_base(name).and_then(|base| endpoints.get(base)))
+        }
+        fn collect(expr: &Spanned<Expr>, endpoints: &Endpoints, source: &str,
             edits: &mut Vec<(usize, usize, String)>) {
             match &expr.node {
+                Expr::Array(items) => {
+                    // A list of inputs is written again as a whole when an
+                    // input changes, so the voices of one track that expand
+                    // to the same endpoints are listed once.
+                    let mut out: Vec<String> = Vec::new();
+                    let mut changed = false;
+                    for item in items {
+                        let name = match &item.node { Expr::Ident(n) | Expr::String(n) => Some(n.as_str()), _ => None };
+                        match name.and_then(|n| lookup(endpoints, n).map(|values| (n, values))) {
+                            Some((name, values)) => {
+                                if !matches!(values.as_slice(), [value] if value.trim_matches('"') == name) {
+                                    changed = true;
+                                }
+                                for value in values {
+                                    if out.contains(value) { changed = true; } else { out.push(value.clone()); }
+                                }
+                            }
+                            None => out.push(source[item.span.start.offset..item.span.end.offset].to_string()),
+                        }
+                    }
+                    // A list that already names its endpoints, in either
+                    // spelling, keeps its spelling.
+                    let written: Vec<&str> = items
+                        .iter()
+                        .map(|item| match &item.node {
+                            Expr::Ident(n) | Expr::String(n) => n.as_str(),
+                            _ => "",
+                        })
+                        .collect();
+                    if written == out.iter().map(|value| value.trim_matches('"')).collect::<Vec<_>>() {
+                        changed = false;
+                    }
+                    if changed {
+                        edits.push((expr.span.start.offset, expr.span.end.offset, format!("[{}]", out.join(", "))));
+                    }
+                }
                 Expr::Ident(name) | Expr::String(name) => {
-                    if let Some(values) = endpoints.get(name) {
+                    if let Some(values) = lookup(endpoints, name) {
+                        // An operand that already names its one endpoint keeps
+                        // its spelling.
+                        if let [value] = values.as_slice() {
+                            if value.trim_matches('"') == name {
+                                return;
+                            }
+                        }
                         let value = if values.len() == 1 { values[0].clone() }
                             else { format!("[{}]", values.join(", ")) };
                         edits.push((expr.span.start.offset, expr.span.end.offset, value));
                     }
                 }
-                Expr::Paren(inner) => collect(inner, endpoints, edits),
-                Expr::Array(items) | Expr::Tuple(items) => {
-                    for item in items { collect(item, endpoints, edits); }
+                Expr::Paren(inner) => collect(inner, endpoints, source, edits),
+                Expr::Tuple(items) => {
+                    for item in items { collect(item, endpoints, source, edits); }
                 }
                 _ => {}
             }
@@ -2291,11 +2522,11 @@ impl Session {
         let mut edits = Vec::new();
         for item in &program.items {
             match &item.node {
-                Item::Bus(bus) => collect(&bus.inputs, endpoints, &mut edits),
+                Item::Bus(bus) => collect(&bus.inputs, endpoints, source, &mut edits),
                 Item::Expr(expr) => {
                     if let Expr::Call { callee, args } = &expr.node {
                         if matches!(&callee.node, Expr::Ident(name) if name == "send") {
-                            if let Some(arg) = args.first() { collect(&arg.value, endpoints, &mut edits); }
+                            if let Some(arg) = args.first() { collect(&arg.value, endpoints, source, &mut edits); }
                         }
                     }
                 }
@@ -2311,13 +2542,15 @@ impl Session {
     /// Named lane sums are shared by the dry output, sends, buses and ducks.
     /// Inputs are track-name strings: segmented track declarations may appear
     /// later, but routing is installed before section playback schedules them.
-    fn emit_phrase_routing(
+    /// What a routing operand that names a track becomes: the track's lane
+    /// bus, or the declared tracks that play it, as strings. Each track is
+    /// found by its machine identifier, its name and its readable identifier.
+    fn routing_endpoints(
         &self,
-        buf: &mut String,
-        beats_per_bar: f64,
         lanes: &[ResolvedPhraseLane],
         rendered: &std::collections::HashMap<u32, Vec<String>>,
-    ) {
+        ids: &Idents,
+    ) -> std::collections::HashMap<String, Vec<String>> {
         let endpoint = |id: u32| -> Vec<String> {
             if let Some(lane) = lanes.iter().find(|lane| lane.owner_id == id) {
                 vec![lane.bus_name.clone()]
@@ -2333,10 +2566,41 @@ impl Session {
         };
         let mut endpoints = std::collections::HashMap::new();
         for track in &self.tracks {
-            let values = endpoint(track.id);
-            endpoints.insert(format!("t_{}", track.id), values.clone());
-            endpoints.entry(track.name.clone()).or_insert(values);
+            endpoints.insert(format!("t_{}", track.id), endpoint(track.id));
         }
+        for track in &self.tracks {
+            endpoints.entry(track.name.clone()).or_insert_with(|| endpoint(track.id));
+        }
+        for track in &self.tracks {
+            if let Some(ident) = ids.readable_track(track.id) {
+                endpoints.entry(ident.to_string()).or_insert_with(|| endpoint(track.id));
+            }
+        }
+        endpoints
+    }
+
+    fn emit_phrase_routing(
+        &self,
+        buf: &mut String,
+        beats_per_bar: f64,
+        lanes: &[ResolvedPhraseLane],
+        rendered: &std::collections::HashMap<u32, Vec<String>>,
+        ids: &Idents,
+    ) {
+        let endpoint = |id: u32| -> Vec<String> {
+            if let Some(lane) = lanes.iter().find(|lane| lane.owner_id == id) {
+                vec![lane.bus_name.clone()]
+            } else {
+                rendered
+                    .get(&id)
+                    .cloned()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|name| format!("\"{}\"", name))
+                    .collect()
+            }
+        };
+        let endpoints = self.routing_endpoints(lanes, rendered, ids);
         for lane in lanes {
             let inputs = lane
                 .voice_ids
@@ -2362,7 +2626,7 @@ impl Session {
                 .flat_map(|id| endpoint(*id))
                 .collect::<Vec<_>>()
                 .join(", ");
-            buf.push_str(&format!("bus {} {{\n  inputs: [{}]", bus.name, inputs));
+            buf.push_str(&format!("bus {} {{\n  inputs: [{}]", ids.bus_head(&bus.name), inputs));
             for effect in bus.effects.iter().filter(|effect| effect.enabled) {
                 buf.push_str(&format!("\n  -> {}", effect.to_call(beats_per_bar)));
             }
@@ -2382,6 +2646,9 @@ impl Session {
                     for value in endpoint(track.id) {
                         let mut send_endpoints = endpoints.clone();
                         send_endpoints.insert(track.name.clone(), vec![value.clone()]);
+                        if let Some(ident) = ids.readable_track(track.id) {
+                            send_endpoints.insert(ident.to_string(), vec![value.clone()]);
+                        }
                         send_endpoints.insert(format!("t_{}", track.id), vec![value]);
                         push_region_text(buf, &Self::remap_routing_source(source, &send_endpoints));
                     }
@@ -2393,7 +2660,7 @@ impl Session {
                     .map(|gain| format!(", {}db", format_float(gain)))
                     .unwrap_or_default();
                 for source in endpoint(track.id) {
-                    buf.push_str(&format!("send({}, {}{})\n", source, send.bus, gain));
+                    buf.push_str(&format!("send({}, {}{})\n", source, crate::song_text::bus_ident(&send.bus), gain));
                 }
             }
         }
@@ -2409,11 +2676,9 @@ impl Session {
                 lanes
                     .iter()
                     .find(|lane| {
-                        name == format!("t_{}", lane.owner_id)
-                            || self
-                                .tracks
-                                .iter()
-                                .any(|track| track.id == lane.owner_id && track.name == name)
+                        self.tracks.iter().any(|track| {
+                            track.id == lane.owner_id && ids.refers_to_track(name, track.id, &track.name)
+                        }) || name == format!("t_{}", lane.owner_id)
                     })
                     .map(|lane| lane.bus_name.clone())
                     .unwrap_or_else(|| name.to_string())
@@ -2428,7 +2693,7 @@ impl Session {
     /// Materialize phrase content only for rendering. The persisted model keeps
     /// reusable definitions and placement identity intact. Each distinct sound
     /// on a lane gets its own render track with the lane's mixer and insert FX.
-    fn resolved_phrase_session_with_plan(&self) -> (Self, Vec<ResolvedPhraseLane>) {
+    fn resolved_phrase_session_with_plan(&self, ids: &Idents) -> (Self, Vec<ResolvedPhraseLane>) {
         let mut resolved = self.clone();
         let mut lanes = Vec::new();
         let mut next_id = self.tracks.iter().map(|t| t.id).max().unwrap_or(0);
@@ -2479,7 +2744,7 @@ impl Session {
                 let named_by_duck = self.ducks.iter().any(|duck| {
                     [duck.trigger.as_str(), duck.target.as_str()]
                         .iter()
-                        .any(|name| *name == format!("t_{}", track.id) || *name == track.name)
+                        .any(|name| ids.refers_to_track(name, track.id, &track.name))
                 });
                 let has_linked_placement = track.clips.iter().any(|clip| clip.pattern_id.is_some());
                 if has_linked_placement && (voice_ids.len() > 1
@@ -2496,8 +2761,7 @@ impl Session {
                     lanes.push(ResolvedPhraseLane {
                         owner_id: track.id,
                         voice_ids: voice_ids.clone(),
-                        effect_suffix: self
-                            .track_effect_suffix(track, self.time_signature.0 as f64),
+                        effect_suffix: self.lane_effect_suffix(track, ids),
                         bus_name,
                     });
                     for (_, voice) in &mut groups {
@@ -2516,17 +2780,20 @@ impl Session {
 
     #[cfg(test)]
     fn resolved_phrase_session(&self) -> Self {
-        self.resolved_phrase_session_with_plan().0
+        self.resolved_phrase_session_with_plan(&Idents::machine(self)).0
     }
 
-    fn emit(&self, metronome: bool) -> Result<String, EmitError> {
+    /// Writes the song. `readable` picks the identifiers: see
+    /// [`Self::to_lace`] and [`Self::to_song_text`].
+    fn emit(&self, metronome: bool, readable: bool) -> Result<String, EmitError> {
+        let own = Idents::machine(self);
         // A duck end that is a track needs that track's lane bus, because the
         // engine ducks a bus or a signal, never a track.
         let duck_ends_on_a_track = self.ducks.iter().any(|duck| {
             self.tracks.iter().any(|track| {
                 [duck.trigger.as_str(), duck.target.as_str()]
                     .iter()
-                    .any(|name| *name == format!("t_{}", track.id) || *name == track.name)
+                    .any(|name| own.refers_to_track(name, track.id, &track.name))
             })
         });
         if duck_ends_on_a_track
@@ -2536,16 +2803,31 @@ impl Session {
                 .flat_map(|t| &t.clips)
                 .any(|c| c.pattern_id.is_some())
         {
-            let (resolved, lanes) = self.resolved_phrase_session_with_plan();
-            return resolved.emit_resolved(metronome, &lanes);
+            let (resolved, mut lanes) = self.resolved_phrase_session_with_plan(&own);
+            let ids = if readable {
+                Idents::readable(&resolved, self)
+            } else {
+                Idents::machine_with(&resolved, self)
+            };
+            for lane in &mut lanes {
+                if let Some(name) = ids.track_bus(lane.owner_id) {
+                    lane.bus_name = name;
+                }
+                if let Some(owner) = self.tracks.iter().find(|t| t.id == lane.owner_id) {
+                    lane.effect_suffix = self.lane_effect_suffix(owner, &ids);
+                }
+            }
+            return resolved.emit_resolved(metronome, &lanes, &ids);
         }
-        self.emit_resolved(metronome, &[])
+        let ids = if readable { Idents::readable(self, self) } else { own };
+        self.emit_resolved(metronome, &[], &ids)
     }
 
     fn emit_resolved(
         &self,
         metronome: bool,
         phrase_lanes: &[ResolvedPhraseLane],
+        ids: &Idents,
     ) -> Result<String, EmitError> {
         if self.tracks.is_empty() {
             return Err(EmitError::NoTracks);
@@ -2562,7 +2844,7 @@ impl Session {
         // as before (the legacy + Tier 1.1 reuse paths are untouched).
         let has_section_overrides = self.sections.iter().any(|s| s.has_overrides());
         if !self.tempo_changes.is_empty() || has_section_overrides {
-            return self.emit_segmented(metronome, phrase_lanes);
+            return self.emit_segmented(metronome, phrase_lanes, ids);
         }
 
         let beats_per_bar = self.time_signature.0 as f64;
@@ -2609,7 +2891,6 @@ impl Session {
             }
         };
         // Volume contributed by a track's parent folder (1.0 when none).
-        let group_volume = |t: &Track| -> f64 { group_of(t).map_or(1.0, |g| g.volume) };
 
         let total_song_beats = max_bars as f64 * beats_per_bar;
 
@@ -2678,6 +2959,7 @@ impl Session {
         // and meter rather than the engine's 120 BPM, 4/4 defaults.
         buf.push_str(&format!("ctx tempo = BPM\nctx time = {}/{}\n\n",
             self.time_signature.0, self.time_signature.1));
+        self.emit_groups(&mut buf, ids);
 
         // Phase 0.2/0.1: resolve each non-group track to the synth identifier it
         // should reference. A track that was imported from a named `synth`
@@ -2690,7 +2972,7 @@ impl Session {
         // `synth_ident_for` returns the name to reference; the loop below emits
         // the generated `synth … { out = … }` only for non-graph synths.
         let graph_synth_names = self.graph_synth_names();
-        let synth_ident_for = self.synth_ident_for(&graph_synth_names);
+        let synth_ident_for = self.synth_ident_for(&graph_synth_names, ids);
 
         for t in self.tracks.iter().filter(|t| !t.is_group) {
             let synth_ident = synth_ident_for(t);
@@ -2775,17 +3057,18 @@ impl Session {
             }
         }
         let pattern_ident = |pid: u32| -> String {
-            match patterns_by_id.get(&pid).and_then(|p| p.source_name.as_deref()) {
-                Some(name) if pattern_name_claims.get(name).copied() == Some(1) => name.to_string(),
-                _ => format!("pat_{pid}"),
-            }
+            let kept = patterns_by_id
+                .get(&pid)
+                .and_then(|p| p.source_name.as_deref())
+                .filter(|name| pattern_name_claims.get(name).copied() == Some(1));
+            ids.phrase(pid, kept)
         };
         let gap_ident = |ticks: i64| -> String { format!("gap_{ticks}") };
         for &pid in &used_pattern_ids {
             let pat = patterns_by_id[&pid];
             let body = flat_pattern_body(&pat.notes, pat.length_beats)
                 .expect("reuse-path patterns are flat-representable by construction");
-            buf.push_str(&format!("pattern {} = {{\n  {}\n}}\n\n", pattern_ident(pid), body));
+            buf.push_str(&format!("pattern {} = {{\n  {}\n}}\n\n", ids.phrase_head(pid, &pattern_ident(pid)), body));
         }
         let mut gap_ticks_sorted: Vec<i64> = gap_durations.into_iter().collect();
         gap_ticks_sorted.sort_unstable();
@@ -2822,7 +3105,7 @@ impl Session {
             for (li, lane) in lanes.iter().enumerate() {
                 buf.push_str(&format!(
                     "pattern {} = {{\n  {}\n}}\n\n",
-                    lane_ident("p", t.id, li, lane_count),
+                    ids.notes_voice(t.id, li, lane_count),
                     lane_pattern_body(lane, total_song_beats)?
                 ));
             }
@@ -2842,11 +3125,12 @@ impl Session {
                 refs.push(pattern_ident(pid));
             }
             buf.push_str(&format!(
-                "track t_{} {{\n  {} plays {}{}\n}}\n\n",
-                t.id,
+                "track {} {{\n  {} plays {}{}{}\n}}\n\n",
+                ids.track_head(t.id, &ids.track(t.id)),
                 synth_ident,
                 refs.join(" >> "),
-                self.track_effect_suffix(t, beats_per_bar),
+                self.written_effect_suffix(t, beats_per_bar, ids),
+                self.track_settings_text(t, ids),
             ));
         }
 
@@ -2854,12 +3138,15 @@ impl Session {
             let lane_count = lanes.len();
             let synth_ident = synth_ident_for(t);
             for li in 0..lane_count {
+                let ident = ids.track_voice(t.id, li, lane_count);
+                let head = if lane_count > 1 { ids.track_part_head(t.id, &ident) } else { ids.track_head(t.id, &ident) };
                 buf.push_str(&format!(
-                    "track {} {{\n  {} plays {}{}\n}}\n\n",
-                    lane_ident("t", t.id, li, lane_count),
+                    "track {} {{\n  {} plays {}{}{}\n}}\n\n",
+                    head,
                     synth_ident,
-                    lane_ident("p", t.id, li, lane_count),
-                    self.track_effect_suffix(t, beats_per_bar),
+                    ids.notes_voice(t.id, li, lane_count),
+                    self.written_effect_suffix(t, beats_per_bar, ids),
+                    self.track_settings_text(t, ids),
                 ));
             }
         }
@@ -2877,13 +3164,16 @@ impl Session {
             track_lanes.iter().map(|(t, lanes)| (t.id, lanes.len())).collect();
 
         let mut section_lines: Vec<String> = Vec::new();
+        let mut any_track_plays = false;
         for (t, plan) in &track_plans {
-            if !track_active(t) {
+            if track_active(t) {
+                any_track_plays = true;
+            } else if !self.written_when_silent(t, ids) {
                 continue;
             }
             // The parent folder's fader folds into each lane's fader — scaling
             // the sum of the lanes is the same as scaling each one.
-            let vol_scale = group_volume(t);
+            let vol_scale = self.group_scale(t, ids);
             let eff_volume = t.volume * vol_scale;
             // The track fader: a curve (≥2 points) overrides the static value,
             // and the parent folder's fader scales either.
@@ -2943,11 +3233,11 @@ impl Session {
             // contributes its single `t_<id>`; a legacy track contributes one
             // ident per voice lane. Transforms are appended identically to each.
             let track_idents: Vec<String> = if plan.is_some() {
-                vec![format!("t_{}", t.id)]
+                vec![ids.track(t.id)]
             } else {
                 let lane_count = legacy_lane_counts.get(&t.id).copied().unwrap_or(1);
                 (0..lane_count)
-                    .map(|li| lane_ident("t", t.id, li, lane_count))
+                    .map(|li| ids.track_voice(t.id, li, lane_count))
                     .collect()
             };
             for ident in track_idents {
@@ -2991,39 +3281,39 @@ impl Session {
             ));
         }
 
+        let rendered: std::collections::HashMap<u32, Vec<String>> = self
+            .tracks
+            .iter()
+            .filter(|track| !track.is_group)
+            .map(|track| {
+                let names = if track.clips.iter().all(|clip| clip.audio.is_some())
+                    && !track.clips.is_empty()
+                {
+                    Vec::new()
+                } else {
+                    self.track_idents(track.id, beats_per_bar, ids)
+                };
+                (track.id, names)
+            })
+            .collect();
         if !phrase_lanes.is_empty() {
-            let rendered = self
-                .tracks
-                .iter()
-                .filter(|track| !track.is_group)
-                .map(|track| {
-                    let names = if track.clips.iter().all(|clip| clip.audio.is_some())
-                        && !track.clips.is_empty()
-                    {
-                        Vec::new()
-                    } else {
-                        self.bus_input_idents(track.id, beats_per_bar)
-                    };
-                    (track.id, names)
-                })
-                .collect();
-            self.emit_phrase_routing(&mut buf, beats_per_bar, phrase_lanes, &rendered);
+            self.emit_phrase_routing(&mut buf, beats_per_bar, phrase_lanes, &rendered, ids);
         }
+        let endpoints = self.routing_endpoints(phrase_lanes, &rendered, ids);
 
         // Build a placeholder synth+pattern+track for an all-silent section
         // so the parser still has something to render when everything is
         // muted (and no track is soloed) and the metronome is off.
-        let mut section_body = if section_lines.is_empty() && audio_placements.is_empty() {
+        if !metronome && !any_track_plays && audio_placements.is_empty() {
             buf.push_str(&format!(
                 "synth s_silent {{\n  out = sine(@pitch)\n}}\n\n\
                  pattern p_silent = {{\n  r:{}bars\n}}\n\n\
                  track t_silent {{\n  s_silent plays p_silent\n}}\n\n",
                 max_bars
             ));
-            format!("t_silent:{}bars", max_bars)
-        } else {
-            section_lines.join("\n  + ")
-        };
+            section_lines.push(format!("t_silent:{}bars", max_bars));
+        }
+        let mut section_body = section_lines.join("\n  + ");
         // Audio-clip placements follow the `+`-joined track refs on their own
         // lines (a `track + sample` is a type error, so they can't be joined
         // with `+`). For a pure-audio section, `section_body` starts empty and
@@ -3043,8 +3333,10 @@ impl Session {
         // Phase 0.2: keep the song's original identifier on a round trip
         // instead of regenerating `daw_session`. Falls back to `daw_session`
         // for UI-authored sessions that never had a `.lace` song name.
+        self.emit_named_stretches(&mut buf, ids);
+        self.emit_markers(&mut buf, ids);
         let song_name = self.preserved.song_name.as_deref().unwrap_or("daw_session");
-        buf.push_str(&format!("song {} {{\n", song_name));
+        buf.push_str(&format!("song {}{} {{\n", song_name, self.title_text(ids)));
         buf.push_str("  ctx tempo = BPM\n");
         buf.push_str(&format!(
             "  ctx time = {}/{}\n\n",
@@ -3079,7 +3371,7 @@ impl Session {
             if region.kind == PreservedKind::GraphSynth {
                 continue;
             }
-            self.emit_preserved_region(region, &mut buf, beats_per_bar);
+            self.emit_preserved_region(region, &mut buf, beats_per_bar, ids, &endpoints);
         }
 
         // Master FX rack — `master { mix -> fx1 -> fx2 -> ... }`. Emitted
@@ -3093,10 +3385,10 @@ impl Session {
         // imported file's master chain), `master_effects` is empty, so we do
         // not emit a second, conflicting `master` block here.
         if phrase_lanes.is_empty() {
-            self.emit_model_buses_without_region(&mut buf, beats_per_bar);
-            self.emit_model_sends_ducks_without_region(&mut buf);
+            self.emit_model_buses_without_region(&mut buf, beats_per_bar, ids);
+            self.emit_model_sends_ducks_without_region(&mut buf, beats_per_bar, ids);
         }
-        self.emit_master_tail(&mut buf, beats_per_bar);
+        self.emit_master_tail(&mut buf, beats_per_bar, ids);
 
         buf.push_str(&format!("play({})\n", song_name));
 
@@ -3110,7 +3402,7 @@ impl Session {
     ///   2. Tier 3.1 model master mix-matrix (`master_mix` populated, UI-authored)
     ///      → synthesize `master { mix [bus: gaindb, …] -> fx }`.
     ///   3. The DAW's implicit master FX rack → `master { mix -> fx -> … }`.
-    fn emit_master_tail(&self, buf: &mut String, beats_per_bar: f64) {
+    fn emit_master_tail(&self, buf: &mut String, beats_per_bar: f64, ids: &Idents) {
         let has_preserved_master = self
             .preserved
             .regions
@@ -3125,16 +3417,18 @@ impl Session {
             }
             return;
         }
-        let active_master_fx: Vec<&EffectSpec> = if self.master_fx_bypass {
-            Vec::new()
-        } else {
-            self.master_effects.iter().filter(|fx| fx.enabled).collect()
-        };
-        let stages: Vec<String> = active_master_fx
+        // The text for people writes an effect that does not play as
+        // `off(…)`. The playback text leaves it out.
+        let effects: Vec<String> = self
+            .master_effects
             .iter()
-            .map(|fx| fx.to_call(beats_per_bar))
-            .chain(self.master_fader_stage(beats_per_bar))
+            .filter_map(|fx| match fx.enabled && !self.master_fx_bypass {
+                true => Some(fx.to_call(beats_per_bar)),
+                false if ids.for_people() => Some(format!("off({})", fx.to_call(beats_per_bar))),
+                false => None,
+            })
             .collect();
+        let stages: Vec<String> = effects.into_iter().chain(self.master_fader_stage(beats_per_bar)).collect();
         if !stages.is_empty() {
             buf.push_str(&format!("master {{ mix -> {} }}\n\n", stages.join(" -> ")));
         }
@@ -3173,6 +3467,7 @@ impl Session {
         &self,
         metronome: bool,
         phrase_lanes: &[ResolvedPhraseLane],
+        ids: &Idents,
     ) -> Result<String, EmitError> {
         // Bar→beat factor: the song's initial meter numerator. Held constant so
         // the segment slicing matches the importer's single-meter layout. (A
@@ -3282,7 +3577,6 @@ impl Session {
                 !g.is_some_and(|g| g.muted)
             }
         };
-        let group_volume = |t: &Track| -> f64 { group_of(t).map_or(1.0, |g| g.volume) };
 
         // Sprint 568: audio clips survive the tempo map. Build the deduped
         // `sample` decls + strip-carrying placement exprs (same helper the flat
@@ -3312,13 +3606,14 @@ impl Session {
         buf.push_str(&format!("const BPM = {}\n\n", self.bpm.round() as i64));
         buf.push_str(&format!("ctx tempo = BPM\nctx time = {}/{}\n\n",
             self.time_signature.0, self.time_signature.1));
+        self.emit_groups(&mut buf, ids);
 
         // Synths (shared across segments). Mirrors the single-section path:
         // honour `source_synth` when it's a uniquely-claimed / graph-synth name,
         // else `s_<id>`; never re-declare a graph synth (its decl is emitted by
         // its own path).
         let graph_synth_names = self.graph_synth_names();
-        let synth_ident_for = self.synth_ident_for(&graph_synth_names);
+        let synth_ident_for = self.synth_ident_for(&graph_synth_names, ids);
         for t in self.tracks.iter().filter(|t| !t.is_group) {
             let synth_ident = synth_ident_for(t);
             if graph_synth_names.contains(synth_ident.as_str()) {
@@ -3355,14 +3650,14 @@ impl Session {
         // valid (one section decl per emitted segment).
         let mut used_section_names: std::collections::HashSet<String> =
             std::collections::HashSet::new();
-        if !phrase_lanes.is_empty() {
-            let mut rendered: std::collections::HashMap<u32, Vec<String>> =
-                std::collections::HashMap::new();
+        let mut rendered: std::collections::HashMap<u32, Vec<String>> =
+            std::collections::HashMap::new();
+        {
             for (si, window) in boundaries.windows(2).enumerate() {
                 for track in self
                     .tracks
                     .iter()
-                    .filter(|track| !track.is_group && track_active(track))
+                    .filter(|track| !track.is_group && (track_active(track) || self.written_when_silent(track, ids)))
                 {
                     let events = track_note_events(track, beats_per_bar)
                         .into_iter()
@@ -3378,13 +3673,14 @@ impl Session {
                     rendered
                         .entry(track.id)
                         .or_default()
-                        .extend((0..count).map(|index| {
-                            format!("seg{}_t_{}", si, lane_ident_suffix(track.id, index, count))
-                        }));
+                        .extend((0..count).map(|index| ids.part_track(si, track.id, index, count)));
                 }
             }
-            self.emit_phrase_routing(&mut buf, beats_per_bar, phrase_lanes, &rendered);
+            if !phrase_lanes.is_empty() {
+                self.emit_phrase_routing(&mut buf, beats_per_bar, phrase_lanes, &rendered, ids);
+            }
         }
+        let endpoints = self.routing_endpoints(phrase_lanes, &rendered, ids);
 
         for (si, win) in boundaries.windows(2).enumerate() {
             let seg_start_bar = win[0];
@@ -3399,8 +3695,9 @@ impl Session {
             let seg_section = section_at(seg_start_bar);
 
             let mut seg_section_lines: Vec<String> = Vec::new();
+            let mut any_track_plays = false;
             for t in self.tracks.iter().filter(|t| !t.is_group) {
-                if !track_active(t) {
+                if !track_active(t) && !self.written_when_silent(t, ids) {
                     continue;
                 }
                 // Full-song events, then keep only those whose start lands in
@@ -3418,17 +3715,22 @@ impl Session {
                 let lane_count = lanes.len();
                 let synth_ident = synth_ident_for(t);
                 for (li, lane) in lanes.iter().enumerate() {
-                    let pid = format!("seg{}_p_{}", si, lane_ident_suffix(t.id, li, lane_count));
-                    let tid = format!("seg{}_t_{}", si, lane_ident_suffix(t.id, li, lane_count));
+                    let pid = ids.part_notes(si, t.id, li, lane_count);
+                    let tid = ids.part_track(si, t.id, li, lane_count);
                     buf.push_str(&format!(
                         "pattern {} = {{\n  {}\n}}\n\n",
                         pid,
                         lane_pattern_body(lane, seg_total_beats)?
                     ));
                     buf.push_str(&format!(
-                        "track {} {{\n  {} plays {}{}\n}}\n\n",
-                        tid, synth_ident, pid, self.track_effect_suffix(t, beats_per_bar)
+                        "track {} {{\n  {} plays {}{}{}\n}}\n\n",
+                        ids.track_part_head(t.id, &tid),
+                        synth_ident,
+                        pid,
+                        self.written_effect_suffix(t, beats_per_bar, ids),
+                        self.track_settings_text(t, ids),
                     ));
+                    any_track_plays |= track_active(t);
                     // Volume / pan / transpose folded into the line. Tier 2.2:
                     // the per-section override (from the covering section) wins
                     // over the track default per field; absent → the track
@@ -3436,7 +3738,7 @@ impl Session {
                     // un-panned in the ballad sections emits `|> pan(-0.08)` only
                     // in the DnB-segment lines.
                     let (sec_pan, sec_volume, sec_transpose) = resolve_track_xform(seg_section, t);
-                    let eff_volume = sec_volume * group_volume(t);
+                    let eff_volume = sec_volume * self.group_scale(t, ids);
                     let mut line = format!("{}:{}bars", tid, seg_bars as u32);
                     if (eff_volume - 1.0).abs() > 1e-6 {
                         line.push_str(&format!(" |> fader({})", format_float(eff_volume)));
@@ -3478,7 +3780,7 @@ impl Session {
             // `seg_<k>` for a tempo-only split outside any section.
             let seg_name = {
                 let base = seg_section
-                    .map(|s| sanitize_section_ident(&s.name))
+                    .map(|s| ids.section_ident(&s.name))
                     .filter(|s| !s.is_empty())
                     .unwrap_or_else(|| format!("seg_{}", si));
                 let mut name = base.clone();
@@ -3510,18 +3812,18 @@ impl Session {
             // note lines, EVEN when audio placements are present; the placements
             // are then appended on their own lines (a `track + sample` is a type
             // error and can't be `+`-joined). Sprint 568.
-            let mut body = if seg_section_lines.is_empty() {
+            if !any_track_plays && !metronome {
                 buf.push_str(&format!(
                     "synth seg{}_s_silent {{\n  out = sine(@pitch)\n}}\n\n\
                      pattern seg{}_p_silent = {{\n  r:{}bars\n}}\n\n\
                      track seg{}_t_silent {{\n  seg{}_s_silent plays seg{}_p_silent\n}}\n\n",
                     si, si, seg_bars as u32, si, si, si
                 ));
-                format!("seg{}_t_silent:{}bars", si, seg_bars as u32)
+                seg_section_lines.push(format!("seg{}_t_silent:{}bars", si, seg_bars as u32));
             } else {
                 any_section_has_content = true;
-                seg_section_lines.join("\n  + ")
-            };
+            }
+            let mut body = seg_section_lines.join("\n  + ");
             if !seg_placements.is_empty() {
                 any_section_has_content = true;
             }
@@ -3531,9 +3833,13 @@ impl Session {
                 }
                 body.push_str(pl);
             }
+            let seg_head = match seg_section {
+                Some(section) => ids.section_head(&seg_name, &section.name),
+                None => seg_name.clone(),
+            };
             buf.push_str(&format!(
                 "section {} {{\n  ctx tempo = {}\n  ctx time = {}/{}\n\n  {}\n}}\n\n",
-                seg_name,
+                seg_head,
                 seg_bpm.round() as i64,
                 seg_ts.0,
                 seg_ts.1,
@@ -3544,8 +3850,9 @@ impl Session {
         let _ = any_section_has_content;
 
         // Song block: bar-0 tempo/time, then the segment sections in order.
+        self.emit_markers(&mut buf, ids);
         let song_name = self.preserved.song_name.as_deref().unwrap_or("daw_session");
-        buf.push_str(&format!("song {} {{\n", song_name));
+        buf.push_str(&format!("song {}{} {{\n", song_name, self.title_text(ids)));
         buf.push_str("  ctx tempo = BPM\n");
         buf.push_str(&format!(
             "  ctx time = {}/{}\n\n",
@@ -3580,14 +3887,14 @@ impl Session {
             }
             // Tier 3.1: Bus / Master from the model (verbatim while unmodified),
             // everything else verbatim — same dispatch as the flat path.
-            self.emit_preserved_region(region, &mut buf, beats_per_bar);
+            self.emit_preserved_region(region, &mut buf, beats_per_bar, ids, &endpoints);
         }
 
         if phrase_lanes.is_empty() {
-            self.emit_model_buses_without_region(&mut buf, beats_per_bar);
-            self.emit_model_sends_ducks_without_region(&mut buf);
+            self.emit_model_buses_without_region(&mut buf, beats_per_bar, ids);
+            self.emit_model_sends_ducks_without_region(&mut buf, beats_per_bar, ids);
         }
-        self.emit_master_tail(&mut buf, beats_per_bar);
+        self.emit_master_tail(&mut buf, beats_per_bar, ids);
 
         buf.push_str(&format!("play({})\n", song_name));
         Ok(buf)
@@ -3598,7 +3905,7 @@ impl Session {
 /// emission — keep `[A-Za-z0-9_]`, map anything else to `_`, and ensure it
 /// doesn't start with a digit (prefix `s_`). An empty/all-invalid name yields
 /// `""`, which the caller replaces with the `seg_<k>` fallback.
-fn sanitize_section_ident(name: &str) -> String {
+pub(crate) fn sanitize_section_ident(name: &str) -> String {
     let mut out: String = name
         .chars()
         .map(|c| { if c.is_ascii_alphanumeric() || c == '_' { c } else { '_'
@@ -3610,17 +3917,6 @@ fn sanitize_section_ident(name: &str) -> String {
     out
 }
 
-/// Lane-ident suffix shared by the segmented emitter: `<id>` for a single-lane
-/// track, `<id>_<lane>` for a polyphonic one. (The single-section emitter has
-/// its own `lane_ident`/`lane_ident` helpers; this keeps the segmented names
-/// distinct and self-describing.)
-fn lane_ident_suffix(track_id: u32, lane_idx: usize, lane_count: usize) -> String {
-    if lane_count <= 1 {
-        format!("{track_id}")
-    } else {
-        format!("{track_id}_{lane_idx}")
-    }
-}
 
 /// A click on every beat — `C6` on the first beat of each bar, `C5` otherwise —
 /// each a 1/16 note followed by a 3/16 rest (one DAW "beat" = a 1/4 note).
@@ -4150,14 +4446,6 @@ fn flat_pattern_body(notes: &[Note], length_beats: f64) -> Option<String> {
     Some(parts.join(" >> "))
 }
 
-/// `p_3` for a single-lane track, `p_3_0` / `p_3_1` / … for a polyphonic one.
-fn lane_ident(prefix: &str, track_id: u32, lane_idx: usize, lane_count: usize) -> String {
-    if lane_count <= 1 {
-        format!("{prefix}_{track_id}")
-    } else {
-        format!("{prefix}_{track_id}_{lane_idx}")
-    }
-}
 
 const PITCH_CLASSES: [&str; 12] = [
     "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",

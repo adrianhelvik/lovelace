@@ -131,21 +131,6 @@ fn plain_chain_out(body: &SynthBody) -> Option<&Spanned<Expr>> {
     }
 }
 
-/// Split `gen(…) -> fx1(…) -> fx2(…)` into the generator at the head of the
-/// chain and the effect tail, in chain order. `->` is left-associative, so the
-/// generator is the leftmost leaf and unwinding the spine right-to-left then
-/// reversing yields the effects in the order they were written.
-fn split_generator_and_fx(expr: &Spanned<Expr>) -> (&Spanned<Expr>, Vec<&Spanned<Expr>>) {
-    let mut tail = Vec::new();
-    let mut head = expr;
-    while let Expr::Binary { op: lovelace::ast::BinaryOp::Arrow, left, right } = &head.node {
-        tail.push(&**right);
-        head = &**left;
-    }
-    tail.reverse();
-    (head, tail)
-}
-
 /// Read a fixture into the editable model without command-level validation.
 /// The unit the effect rack stores the number at `index` of an effect of
 /// `kind` in, such as `"s"`, `"ms"` or `"Hz"`. `None` for a plain number and
@@ -172,8 +157,9 @@ pub fn import_lace_file<P: AsRef<Path>>(path: P) -> Result<Session, String> {
 pub fn import_lace_source(source: &str, base_dir: Option<&Path>) -> Result<Session, String> {
     let parse = Parser::parse(source);
     if !parse.errors.is_empty() {
-        let msgs: Vec<String> = parse.errors.iter().map(|e| format!("{e:?}")).collect();
-        return Err(format!("parse errors: {}", msgs.join("; ")));
+        // Each error reads `line:column: sentence`.
+        let msgs: Vec<String> = parse.errors.iter().map(|e| format!("line {e}")).collect();
+        return Err(msgs.join("\n"));
     }
     let program = parse.ast.ok_or_else(|| "parser produced no AST".to_string())?;
     let mut importer = Importer::new(source);
@@ -229,6 +215,8 @@ struct PendingClip {
     /// single-pattern track this equals the section length; for a sequence each
     /// instance keeps its own pattern length.
     length_beats: f64,
+    /// The track plays only rests here. It still becomes a track, with no clip.
+    rests_only: bool,
 }
 
 struct Importer<'a> {
@@ -279,19 +267,16 @@ struct Importer<'a> {
     /// Defaults match the importer's own `ctx` defaults.
     beats_per_bar: f64,
     bpm: f64,
-    /// PL-000039: synth name → the effect rack lifted out of its node-less graph
-    /// body (`synth s_1 { out = saw(@pitch) -> lpf(…) }`, the shape our own
-    /// emitter writes for `instrument -> rack`). Populated once, in
-    /// [`Importer::collect_preserved`], and read by both
-    /// [`Importer::synth_body_as_instrument`] and [`Importer::build_track`].
-    ///
-    /// Recording the decision instead of recomputing it is load-bearing: the
-    /// three sites must agree exactly. If one lifted the tail and another kept it
-    /// in the instrument string, the effects would be emitted twice.
-    lifted_racks: HashMap<String, Vec<EffectSpec>>,
     /// The argument of a `fader(…)` ending the master chain. It becomes the
     /// master volume, and the stage is cut from the preserved master block.
     master_fader: Option<Expr>,
+    /// The master rack, when the `master` block is `mix -> effect -> …` and
+    /// the rack can hold every effect.
+    master_effects: Option<Vec<EffectSpec>>,
+    /// Track identifier → the name string written after it
+    /// (`track lead_vocal "Lead Vocal"`). While importing, a track is known by
+    /// its identifier. It gets its name at the end.
+    track_labels: HashMap<String, String>,
 }
 
 impl<'a> Importer<'a> {
@@ -316,8 +301,9 @@ impl<'a> Importer<'a> {
             base_dir: None,
             beats_per_bar: 4.0,
             bpm: 120.0,
-            lifted_racks: HashMap::new(),
             master_fader: None,
+            master_effects: None,
+            track_labels: HashMap::new(),
         }
     }
 
@@ -387,17 +373,10 @@ impl<'a> Importer<'a> {
                 // build the Tier-4.1 structured model so a future node-graph UI
                 // can read/edit it. The referencing track points at it by name.
                 // A graph body with no nodes/mods is not a real graph — it's the
-                // shape our own emitter writes for `instrument -> rack`
-                // (PL-000039). Preserving it verbatim would pin the rack inside
-                // the synth decl where nothing can edit it, so when the whole
-                // tail is modellable we lift it here and let the emitter
-                // regenerate the decl from the model. When it is NOT fully
-                // modellable — a hand-authored `lpf(lfo(2hz))`, say — we fall
-                // back to preserving verbatim, because a partial lift would
-                // re-emit as `lpf()` and silently change the sound.
-                Item::Synth(d) if matches!(d.body, SynthBody::Graph(_)) && self.try_lift_rack(d) => {
-                    None
-                }
+                // shape our own emitter writes for a track's instrument. Its
+                // `out` chain is the instrument as written, every stage of it
+                // played per note (see `synth_body_as_instrument`).
+                Item::Synth(d) if plain_chain_out(&d.body).is_some() => None,
                 Item::Synth(d) if matches!(d.body, SynthBody::Graph(_)) => {
                     if let SynthBody::Graph(graph) = &d.body {
                         let verbatim = self
@@ -430,10 +409,17 @@ impl<'a> Importer<'a> {
                     // A master fader is modelled as the master volume; the
                     // emitter writes it back as the chain's last stage.
                     if let Item::Master(decl) = &item.node {
-                        if let Some((cut, arg)) = master_fader_stage(decl) {
+                        let fader = master_fader_stage(decl);
+                        if let Some((cut, arg)) = fader {
                             let (from, to) = (cut.0 - span.start.offset, cut.1 - span.start.offset);
                             source.replace_range(from..to, "");
                             self.master_fader = Some(arg.clone());
+                        }
+                        // A master that mixes everything through a chain of
+                        // effects the rack can hold becomes the master rack.
+                        if let Some(rack) = self.master_rack(decl, fader.map(|(cut, _)| cut.0)) {
+                            self.master_effects = Some(rack);
+                            continue;
                         }
                     }
                     self.preserved.regions.push(PreservedRegion { kind, source, label });
@@ -441,6 +427,32 @@ impl<'a> Importer<'a> {
                 }
             }
         }
+    }
+
+    /// The effects of `master { mix -> effect -> … }` as the master rack.
+    /// `fader_from` is where a master fader stage starts, which is not part
+    /// of the rack. `None` when the master mixes buses by name, or a stage is
+    /// not an effect the rack can hold.
+    fn master_rack(&self, decl: &lovelace::ast::MasterDecl, fader_from: Option<usize>) -> Option<Vec<EffectSpec>> {
+        if ident_name(&decl.mix.node) != Some("mix") {
+            return None;
+        }
+        let mut stages = Vec::new();
+        if let Some(effects) = &decl.effects {
+            flatten_arrow(effects, &mut stages);
+        }
+        let mut rack = Vec::new();
+        for stage in stages.into_iter().filter(|s| fader_from.is_none_or(|at| s.span.start.offset < at)) {
+            let (call, enabled) = match &stage.node {
+                Expr::Call { callee, args } if ident_name(&callee.node) == Some("off") && args.len() == 1 => (&args[0].value.node, false),
+                other => (other, true),
+            };
+            let Expr::Call { callee, args } = call else { return None };
+            let mut spec = self.effect_spec_from_call(ident_name(&callee.node)?, args, true)?;
+            spec.enabled = enabled;
+            rack.push(spec);
+        }
+        Some(rack)
     }
 
     /// Keeps every top-level declaration that verbatim emitted text still refers
@@ -552,6 +564,9 @@ impl<'a> Importer<'a> {
                 }
                 Item::Track(decl) => {
                     self.tracks.insert(decl.name.node.clone(), decl);
+                    if let Some(label) = &decl.label {
+                        self.track_labels.insert(decl.name.node.clone(), label.node.clone());
+                    }
                 }
                 Item::Section(decl) => {
                     self.sections.insert(decl.name.node.clone(), decl);
@@ -847,89 +862,11 @@ impl<'a> Importer<'a> {
                     Some(x) => x,
                     None => continue,
                 };
-                let Some(track_decl) = self.tracks.get(track_name) else { continue; };
-                // The track's `plays` expression: a single pattern, or — in our
-                // reuse-emitter's round-trip form — a `>>`-sequence of pattern
-                // references (with `gap_*` rest-patterns positioning instances).
-                // Flatten it into ordered segments; each note-bearing segment
-                // becomes its own clip, each rest-only segment advances the
-                // cursor. A track that isn't a clean ident/sequence (e.g. a
-                // parallel `+` body) leaves `segments` empty and we skip it.
-                let mut segments: Vec<(&str, Vec<PatternTransform>)> = Vec::new();
-                if !flatten_pattern_sequence(&track_decl.body.pattern.node, &mut segments) {
-                    segments.clear();
-                }
-                if segments.is_empty() {
+                if is_silent_placeholder(track_name) {
                     continue;
                 }
-                // Cursor (beats) within this section, advanced by each segment's
-                // length so sequenced instances land at the right offset.
-                let mut seg_cursor = 0.0_f64;
-                for (pattern_name, pattern_xforms) in segments {
-                    // Ordinary and compact drum declarations both become one
-                    // canonical note model. Drum patterns retain their full grid
-                    // width, including trailing rests; ordinary patterns keep
-                    // their historical note-span/shared-pattern contract.
-                    let (raw_notes, seg_len, shared_len) =
-                        if let Some(pattern_decl) = self.patterns.get(pattern_name) {
-                            let notes = self
-                                .expand_pattern_elements(&pattern_decl.body, &mut Vec::new());
-                            let note_len = notes
-                                .iter()
-                                .map(|note| note.start_beats + note.length_beats)
-                                .fold(0.0_f64, f64::max);
-                            let total = if note_len > 0.0 {
-                                note_len
-                            } else {
-                                self.pattern_total_beats(&pattern_decl.body)
-                            };
-                            (notes, total, note_len)
-                        } else if let Some(drum_decl) = self.drum_patterns.get(pattern_name) {
-                            let (notes, total) = self.expand_drum_pattern(drum_decl);
-                            (notes, total, total)
-                        } else {
-                            continue;
-                        };
-                    // Per-reference transforms (swing / humanize / …) baked into
-                    // the clip's note cache where we can. They do NOT mutate the
-                    // shared pattern.
-                    let mut notes = raw_notes.clone();
-                    for xform in &pattern_xforms {
-                        apply_pattern_transform(&mut notes, xform, beats_per_bar);
-                    }
-                    if let Some(s) = extract_swing(&pattern_xforms) {
-                        // Record this track's own swing (last one wins per track;
-                        // a track's segments normally carry the same swing).
-                        track_swing.insert(track_name.to_string(), s);
-                    }
-                    // A rest-only segment is pure spacing — advance and continue,
-                    // no clip.
-                    if raw_notes.is_empty() {
-                        seg_cursor += seg_len;
-                        continue;
-                    }
-                    let seg_end = seg_cursor
-                        + notes
-                            .iter()
-                            .map(|n| n.start_beats + n.length_beats)
-                            .fold(0.0_f64, f64::max);
-                    section_length_beats = section_length_beats.max(seg_end);
-                    // Materialise (or reuse) the shared pattern from RAW content.
-                    let pid = self.pattern_id_for(pattern_name, &raw_notes, shared_len);
-                    // Instance of the shared pattern only when the per-reference
-                    // transform didn't change the notes — else it's detached
-                    // (the import-time "make unique" gesture).
-                    let pattern_id = note_events_equal(&raw_notes, &notes).then_some(pid);
-                    pending.push(PendingClip {
-                        track_name: track_name.to_string(),
-                        notes,
-                        section_transforms: section_xforms.clone(),
-                        pattern_id,
-                        start_offset_beats: seg_cursor,
-                        length_beats: shared_len,
-                    });
-                    seg_cursor += seg_len;
-                }
+                let played = self.expand_track(track_name, &section_xforms, beats_per_bar, &mut track_swing, &mut pending);
+                section_length_beats = section_length_beats.max(played);
             }
 
             // Snap section length up to a whole bar so the next section
@@ -998,6 +935,9 @@ impl<'a> Importer<'a> {
                 if let Some(s) = extract_swing(&entry.section_transforms) {
                     track_swing.insert(entry.track_name.clone(), s);
                 }
+                if entry.rests_only {
+                    continue;
+                }
                 let (clip_start_bars, clip_length_bars) = if multi_segment {
                     let start = current_bars + entry.start_offset_beats / beats_per_bar;
                     let len = (entry.length_beats / beats_per_bar).max(1.0).ceil();
@@ -1038,13 +978,64 @@ impl<'a> Importer<'a> {
                 .filter(|(_, t)| !t.is_empty())
                 .collect();
             sections.push(crate::session::Section {
-                name: section_name.to_string(),
+                name: section.label.as_ref().map_or_else(|| section_name.to_string(), |label| label.node.clone()),
                 start_bar: current_bars,
                 length_bars: section_length_bars,
                 track_overrides,
             });
 
             current_bars += section_length_bars;
+        }
+
+        // A track the text declares but no section plays is a muted track. It
+        // keeps its notes, from the start of the song, and its place after the
+        // track declared before it.
+        let mut previous: Option<&'a str> = None;
+        for item in &program.items {
+            let Item::Track(decl) = &item.node else { continue };
+            let name = decl.name.node.as_str();
+            if is_silent_placeholder(name) || track_index.contains_key(name) || daw_tracks.iter().any(|t| t.name == name) {
+                previous = Some(name);
+                continue;
+            }
+            let mut pending = Vec::new();
+            let played = self.expand_track(name, &[], beats_per_bar, &mut track_swing, &mut pending);
+            if pending.is_empty() {
+                continue;
+            }
+            let multi_segment = pending.iter().any(|p| p.start_offset_beats > 1e-6);
+            let span_bars = (played / beats_per_bar).max(1.0).ceil();
+            let mut track = self.build_track(decl);
+            track.muted = true;
+            for entry in pending.into_iter().filter(|p| !p.rests_only) {
+                let (start_bars, length_bars) = if multi_segment {
+                    (entry.start_offset_beats / beats_per_bar, (entry.length_beats / beats_per_bar).max(1.0).ceil())
+                } else {
+                    (0.0, span_bars)
+                };
+                let clip = Clip {
+                    id: self.next_clip_id(),
+                    start_bars,
+                    length_bars,
+                    pattern_id: entry.pattern_id,
+                    notes: entry.notes.into_iter().map(|n| Note {
+                        pitch: n.pitch,
+                        start_beats: n.start_beats,
+                        length_beats: n.length_beats,
+                        velocity: n.velocity,
+                        muted: false,
+                        attributes: n.attributes,
+                        expression: n.expression,
+                    }).collect(),
+                    ..Default::default()
+                };
+                track.clips.push(clip);
+            }
+            let at = previous
+                .and_then(|p| daw_tracks.iter().position(|t| t.name == p))
+                .map_or(0, |i| i + 1);
+            daw_tracks.insert(at, track);
+            previous = Some(name);
         }
 
         // Audio clips: one track per distinct sample source (first-seen order),
@@ -1122,7 +1113,7 @@ impl<'a> Importer<'a> {
         // merged track's (renumbered) id, so `build_buses` can resolve lane
         // inputs. Must run before `build_buses`/`apply_sends` (they read the
         // final track names + ids).
-        let lane_alias = merge_voice_lanes(&mut daw_tracks, &mut sections);
+        let lane_alias = merge_voice_lanes(&mut daw_tracks, &mut sections, &mut self.track_labels);
 
         // Tier 3.1: populate the first-class Bus model + master mix-matrix from
         // the parsed `bus`/`master` decls, IN PARALLEL with the verbatim
@@ -1133,13 +1124,25 @@ impl<'a> Importer<'a> {
 
         // Tier 3.2: attach each top-level `send(track, bus)` to its SOURCE
         // track's `sends`, IN PARALLEL with the verbatim Send preserved regions.
-        self.apply_sends(program, &mut daw_tracks);
+        self.apply_sends(program, &mut daw_tracks, &lane_alias);
 
         // Tier 3.3: build the first-class duck model from the parsed `duck { … }`
         // decls, IN PARALLEL with the verbatim Duck preserved regions.
-        let ducks = self.build_ducks(program);
+        let mut ducks = self.build_ducks(program);
+        let mut buses = buses;
+        fold_duck_buses(&mut daw_tracks, &mut buses, &mut ducks, &master_mix, &mut self.preserved);
 
         self.keep_referenced_decls(program, &daw_tracks);
+        self.add_groups(program, &mut daw_tracks);
+        let mut master_mix = master_mix;
+        name_buses(program, &mut buses, &mut daw_tracks, &mut ducks, &mut master_mix, &mut self.preserved);
+
+        // A track declared with a name string gets that name.
+        for track in daw_tracks.iter_mut().filter(|t| !t.is_group) {
+            if let Some(label) = self.track_labels.get(&track.name) {
+                track.name = label.clone();
+            }
+        }
 
         let (master_volume, master_muted, master_automation) = self.master_fader_model();
         Ok(Session {
@@ -1149,12 +1152,12 @@ impl<'a> Importer<'a> {
             master_volume,
             master_pan: 0.0,
             swing: 0.0,
-            markers: Vec::new(),
-            title: None,
+            markers: read_markers(program),
+            title: song.label.as_ref().map(|label| label.node.clone()),
             author: None,
             notes: None,
             metronome_volume: 0.5,
-            master_effects: vec![],
+            master_effects: self.master_effects.take().unwrap_or_default(),
             loop_region: None,
             master_automation_view: None,
             master_fx_bypass: false,
@@ -1166,12 +1169,51 @@ impl<'a> Importer<'a> {
             patterns: self.materialised_patterns,
             tempo_changes,
             effect_chains: Vec::new(),
-            sections,
+            sections: named_stretches(program).unwrap_or_else(|| without_lone_main(sections)),
             buses,
             master_mix,
             ducks,
             graph_synths: self.graph_synths,
         })
+    }
+
+    /// Makes a group track for each `group` declaration, and puts each track
+    /// whose declaration says `group: <identifier>` in it. A group goes before
+    /// its first track, or at the end when no track is in it.
+    fn add_groups(&mut self, program: &'a Program, daw_tracks: &mut Vec<Track>) {
+        for item in &program.items {
+            let Item::Group(decl) = &item.node else { continue };
+            let setting = |key: &str| decl.settings.iter().find(|s| s.key.node == key).map(|s| &s.value.node);
+            let on = |key: &str| matches!(setting(key), Some(Expr::Bool(true)));
+            let name = decl.label.as_ref().map_or(&decl.name.node, |label| &label.node);
+            let mut group = crate::project::base_track(self.next_track_id(), name, "");
+            group.is_group = true;
+            group.volume = setting("volume").and_then(lovelace::parser::level).unwrap_or(1.0);
+            group.muted = on("mute");
+            group.solo = on("solo");
+            group.collapsed = on("collapsed");
+            group.color = match setting("color") {
+                Some(Expr::String(color)) => Some(color.clone()),
+                _ => None,
+            };
+            let ident = decl.name.node.as_str();
+            let in_group = |track: &Track| {
+                self.tracks.get(track.name.as_str()).is_some_and(|d| {
+                    d.settings.iter().any(|s| s.key.node == "group" && ident_name(&s.value.node) == Some(ident))
+                })
+            };
+            let mut first = None;
+            for (i, track) in daw_tracks.iter_mut().enumerate() {
+                if !track.is_group && in_group(track) {
+                    track.group_id = Some(group.id);
+                    first.get_or_insert(i);
+                }
+            }
+            match first {
+                Some(at) => daw_tracks.insert(at, group),
+                None => daw_tracks.push(group),
+            }
+        }
     }
 
     /// Tier 3.1: build the first-class `Bus` model + master mix-matrix from the
@@ -1326,7 +1368,7 @@ impl<'a> Importer<'a> {
     /// A `send(track, bus)` whose `track` ident doesn't resolve to a built track
     /// is dropped from the model (the verbatim `source` still round-trips it) —
     /// the same documented seam Tier 3.1 has for unresolved bus inputs.
-    fn apply_sends(&self, program: &'a Program, daw_tracks: &mut [Track]) {
+    fn apply_sends(&mut self, program: &'a Program, daw_tracks: &mut [Track], lane_alias: &HashMap<String, u32>) {
         // Track-name → index, so we can push the send onto the source track.
         // Owned keys (not `&str` into `daw_tracks`) so the map doesn't borrow
         // the slice we mutate below.
@@ -1335,6 +1377,18 @@ impl<'a> Importer<'a> {
             .enumerate()
             .map(|(i, t)| (t.name.clone(), i))
             .collect();
+        // A send from one voice of a chord track is a send from the track.
+        let idx_by_id: HashMap<u32, usize> = daw_tracks.iter().enumerate().map(|(i, t)| (t.id, i)).collect();
+        let idx_of = |name: &str| -> Option<(usize, bool)> {
+            if let Some(&idx) = idx_by_name.get(name) {
+                return Some((idx, false));
+            }
+            lane_alias.get(name).and_then(|id| idx_by_id.get(id)).map(|&idx| (idx, true))
+        };
+        // The voices of one track write one send each. They become one send,
+        // written again from the model for every voice.
+        let mut voice_sends: Vec<(usize, Send)> = Vec::new();
+        let mut voice_sources: Vec<String> = Vec::new();
 
         for item in &program.items {
             let Item::Expr(e) = &item.node else { continue };
@@ -1344,10 +1398,14 @@ impl<'a> Importer<'a> {
             // `send(track, bus)` — two positional ident args, plus an optional
             // third level arg.
             let Expr::Call { args, .. } = &e.node else { continue; };
-            let track_name = args.first().and_then(|a| ident_name(&a.value.node));
+            // The DAW writes the track as a string, `send("t_1", bus)`.
+            let track_name = args.first().and_then(|a| match &a.value.node {
+                Expr::String(name) => Some(name.as_str()),
+                other => ident_name(other),
+            });
             let bus_name = args.get(1).and_then(|a| ident_name(&a.value.node));
             let (Some(track_name), Some(bus_name)) = (track_name, bus_name) else { continue; };
-            let Some(&idx) = idx_by_name.get(track_name) else { continue; };
+            let Some((idx, from_a_voice)) = idx_of(track_name) else { continue; };
             let source = self
                 .source_slice(item.span.start.offset, item.span.end.offset)
                 .map(str::to_string);
@@ -1360,12 +1418,34 @@ impl<'a> Importer<'a> {
                 let value = self.eval_numeric(&a.value.node)?;
                 Some(if is_decibel_expr(&a.value.node) { value } else { linear_to_db(value) })
             });
+            if from_a_voice {
+                voice_sources.extend(source);
+                let send = Send { bus: bus_name.to_string(), gain_db, source: None, modified: true };
+                if !voice_sends.iter().any(|(i, s)| *i == idx && s.bus == send.bus && s.gain_db == send.gain_db) {
+                    voice_sends.push((idx, send));
+                }
+                continue;
+            }
             daw_tracks[idx].sends.push(Send {
                 bus: bus_name.to_string(),
                 gain_db,
                 source,
                 modified: false,
             });
+        }
+        for (idx, send) in voice_sends {
+            daw_tracks[idx].sends.push(send);
+        }
+        // The model writes those sends, so their text is not kept as well.
+        let mut index = 0;
+        while index < self.preserved.regions.len() {
+            let region = &self.preserved.regions[index];
+            if region.kind == PreservedKind::Send && voice_sources.contains(&region.source) {
+                self.preserved.regions.remove(index);
+                self.region_offsets.remove(index);
+            } else {
+                index += 1;
+            }
         }
     }
 
@@ -1425,8 +1505,14 @@ impl<'a> Importer<'a> {
         }
         let id = self.next_pattern_id;
         self.next_pattern_id += 1;
+        let label = self
+            .patterns
+            .get(name)
+            .and_then(|decl| decl.label.as_ref())
+            .or_else(|| self.drum_patterns.get(name).and_then(|decl| decl.label.as_ref()))
+            .map(|label| label.node.clone());
         self.materialised_patterns.push(crate::session::Pattern {
-            name: None,
+            name: label,
             instrument_id: None,
             canvas_position: None,
             audio: None,
@@ -1450,9 +1536,125 @@ impl<'a> Importer<'a> {
         id
     }
 
+    /// Expands the notes a track plays into the clips of one section
+    /// (`pending`), in the order the track plays them. Returns the length the
+    /// track plays, in beats.
+    fn expand_track(
+        &mut self,
+        track_name: &str,
+        section_xforms: &[PatternTransform],
+        beats_per_bar: f64,
+        track_swing: &mut HashMap<String, f64>,
+        pending: &mut Vec<PendingClip>,
+    ) -> f64 {
+        let mut length_beats: f64 = 0.0;
+        let Some(track_decl) = self.tracks.get(track_name).copied() else { return 0.0; };
+        // The track's `plays` expression: a single pattern, or — in our
+        // reuse-emitter's round-trip form — a `>>`-sequence of pattern
+        // references (with `gap_*` rest-patterns positioning instances).
+        // Flatten it into ordered segments; each note-bearing segment
+        // becomes its own clip, each rest-only segment advances the
+        // cursor. A track that isn't a clean ident/sequence (e.g. a
+        // parallel `+` body) leaves `segments` empty and we skip it.
+        let mut segments: Vec<(&str, Vec<PatternTransform>)> = Vec::new();
+        if !flatten_pattern_sequence(&track_decl.body.pattern.node, &mut segments) {
+            segments.clear();
+        }
+        if segments.is_empty() {
+            return 0.0;
+        }
+        // Cursor (beats) within this section, advanced by each segment's
+        // length so sequenced instances land at the right offset.
+        let mut seg_cursor = 0.0_f64;
+        for (pattern_name, pattern_xforms) in segments {
+            // Ordinary and compact drum declarations both become one
+            // canonical note model. Drum patterns retain their full grid
+            // width, including trailing rests; ordinary patterns keep
+            // their historical note-span/shared-pattern contract.
+            let (raw_notes, seg_len, shared_len) =
+                if let Some(pattern_decl) = self.patterns.get(pattern_name) {
+                    let notes = self
+                        .expand_pattern_elements(&pattern_decl.body, &mut Vec::new());
+                    let note_len = notes
+                        .iter()
+                        .map(|note| note.start_beats + note.length_beats)
+                        .fold(0.0_f64, f64::max);
+                    let total = if note_len > 0.0 {
+                        note_len
+                    } else {
+                        self.pattern_total_beats(&pattern_decl.body)
+                    };
+                    (notes, total, note_len)
+                } else if let Some(drum_decl) = self.drum_patterns.get(pattern_name) {
+                    let (notes, total) = self.expand_drum_pattern(drum_decl);
+                    (notes, total, total)
+                } else {
+                    continue;
+                };
+            // Per-reference transforms (swing / humanize / …) baked into
+            // the clip's note cache where we can. They do NOT mutate the
+            // shared pattern.
+            let mut notes = raw_notes.clone();
+            for xform in &pattern_xforms {
+                apply_pattern_transform(&mut notes, xform, beats_per_bar);
+            }
+            if let Some(s) = extract_swing(&pattern_xforms) {
+                // Record this track's own swing (last one wins per track;
+                // a track's segments normally carry the same swing).
+                track_swing.insert(track_name.to_string(), s);
+            }
+            // A rest-only segment is pure spacing — advance and continue,
+            // no clip.
+            if raw_notes.is_empty() {
+                seg_cursor += seg_len;
+                continue;
+            }
+            let seg_end = seg_cursor
+                + notes
+                    .iter()
+                    .map(|n| n.start_beats + n.length_beats)
+                    .fold(0.0_f64, f64::max);
+            length_beats = length_beats.max(seg_end);
+            // A track's own notes are its clip, not a shared pattern.
+            let own_notes = is_own_notes(track_name, pattern_name);
+            // Materialise (or reuse) the shared pattern from RAW content.
+            // Instance of the shared pattern only when the per-reference
+            // transform didn't change the notes — else it's detached
+            // (the import-time "make unique" gesture).
+            let pattern_id = if own_notes {
+                None
+            } else {
+                let pid = self.pattern_id_for(pattern_name, &raw_notes, shared_len);
+                note_events_equal(&raw_notes, &notes).then_some(pid)
+            };
+            pending.push(PendingClip {
+                track_name: track_name.to_string(),
+                notes,
+                section_transforms: section_xforms.to_vec(),
+                pattern_id,
+                start_offset_beats: seg_cursor,
+                length_beats: shared_len,
+                rests_only: false,
+            });
+            seg_cursor += seg_len;
+        }
+        if !pending.iter().any(|p| p.track_name == track_name) {
+            pending.push(PendingClip {
+                track_name: track_name.to_string(),
+                notes: Vec::new(),
+                section_transforms: section_xforms.to_vec(),
+                pattern_id: None,
+                start_offset_beats: 0.0,
+                length_beats: seg_cursor,
+                rests_only: true,
+            });
+        }
+        length_beats
+    }
+
     fn build_track(&mut self, decl: &TrackDecl) -> Track {
         let instrument = self.instrument_for_track(decl);
-        let drum_view = instrument.trim_start().starts_with("drum_kit(") || crate::kit::is_kit(&instrument);
+        let drum_view = opens_as_drums(&instrument);
         // Phase 0.2: when the track's instrument is a bare reference to a named
         // `synth`, carry that identifier through so the emitter can name the
         // per-track synth after it instead of regenerating `s_<id>`. Inline
@@ -1461,39 +1663,37 @@ impl<'a> Importer<'a> {
             .filter(|name| self.synths.contains_key(*name))
             .map(|name| name.to_string());
 
-        // The rack is assembled from two places, in signal order.
-        //
-        // First, the referenced synth's own body: our emitter writes a track's
-        // rack as the tail of `synth s_N { out = instrument -> fx… }`, so that
-        // tail IS the rack and must come back (PL-000039). Without this the rack
-        // survived as audio but vanished from the model — the UI showed an empty
-        // rack while the sound still had the filter, and the next edit re-emitted
-        // without it.
-        let mut effects = ident_name(&decl.body.instrument.node)
-            .and_then(|name| self.lifted_racks.get(name))
-            .cloned()
-            .unwrap_or_default();
-
-        // Then the track's own chain (`Synth plays pattern -> effect(…)`),
-        // parsed as an `Arrow`-binary expression in `decl.body.effects`. It sits
-        // downstream of the synth body, so it appends.
+        // The rack is the track's own chain (`Synth plays pattern -> effect(…)`),
+        // parsed as an `Arrow`-binary expression in `decl.body.effects`. It runs
+        // after the voices are summed. Stages inside the synth body run per
+        // note, so they stay in the instrument.
+        let mut effects = Vec::new();
         if let Some(expr) = decl.body.effects.as_ref() {
             effects.extend(self.collect_effect_calls(&expr.node));
         }
 
+        let on = |key: &str| {
+            decl.settings.iter().any(|s| s.key.node == key && matches!(s.value.node, Expr::Bool(true)))
+        };
+        let text = |key: &str| {
+            decl.settings.iter().find(|s| s.key.node == key).and_then(|s| match &s.value.node {
+                Expr::String(text) => Some(text.clone()),
+                _ => None,
+            })
+        };
         Track {
             id: self.next_track_id(),
             name: decl.name.node.clone(),
             instrument,
             source_synth,
             clips: Vec::new(),
-            muted: false,
-            solo: false,
+            muted: on("mute"),
+            solo: on("solo"),
             volume: 1.0,
             pan: 0.0,
             transpose: 0,
             effects,
-            color: None,
+            color: text("color"),
             collapsed: false,
             height: None,
             locked: false,
@@ -1502,10 +1702,10 @@ impl<'a> Importer<'a> {
             automation: HashMap::new(),
             automation_view: None,
             delay_beats: 0.0,
-            solo_defeat: false,
-            fx_bypass: false,
-            notes: None,
-            icon: drum_view.then(|| "🥁".to_string()),
+            solo_defeat: on("solo_safe"),
+            fx_bypass: on("bypass"),
+            notes: text("note"),
+            icon: text("icon").or_else(|| drum_view.then(|| DRUM_ICON.to_string())),
             drum_view,
             swing: None,
             effect_chain_id: None,
@@ -1702,23 +1902,15 @@ impl<'a> Importer<'a> {
     /// practice) case where the body string is needed anyway — never a saw that
     /// would silently replace the user's instrument in the audible output.
     ///
-    /// A node-less graph body is our own emitted `out = instrument -> rack`
-    /// (PL-000039): the instrument is only the generator at the head, since the
-    /// tail is lifted into `Track.effects` by [`Self::try_lift_rack`].
-    /// Taking the whole chain here would emit every effect twice.
+    /// A node-less graph body (`synth s { out = … }`) is the shape our own
+    /// emitter writes. Its whole `out` chain is the instrument, since every
+    /// stage in it runs per note: an envelope or a filter moved after the
+    /// voices would sound different.
     fn synth_body_as_instrument(&self, synth: &SynthDecl) -> String {
-        let span = match &synth.body {
-            SynthBody::Chain(expr) => expr.span,
-            // Only when the rack was actually lifted does the instrument shrink
-            // to the generator — otherwise the body is preserved verbatim and
-            // this string is dead.
-            SynthBody::Graph(_) if self.lifted_racks.contains_key(&synth.name.node) => {
-                match plain_chain_out(&synth.body) {
-                    Some(out) => split_generator_and_fx(out).0.span,
-                    None => return "sine(@pitch)".to_string(),
-                }
-            }
-            SynthBody::Graph(_) => return "sine(@pitch)".to_string(),
+        let span = match (&synth.body, plain_chain_out(&synth.body)) {
+            (SynthBody::Chain(expr), _) => expr.span,
+            (SynthBody::Graph(_), Some(out)) => out.span,
+            (SynthBody::Graph(_), None) => return "sine(@pitch)".to_string(),
         };
         let raw = match self.source_slice(span.start.offset, span.end.offset) {
             Some(s) => s,
@@ -1729,29 +1921,6 @@ impl<'a> Importer<'a> {
             return raw.to_string();
         }
         rewrite_first_arg_to_at_pitch(raw)
-    }
-
-    /// Try to lift a node-less graph synth's `out = instrument -> fx…` tail into
-    /// an editable rack, recording it under the synth's name. Returns whether the
-    /// lift happened — `false` means the caller should preserve the decl verbatim
-    /// (a true multi-node graph, or a tail carrying something the positional rack
-    /// model can't hold without mangling it).
-    fn try_lift_rack(&mut self, synth: &SynthDecl) -> bool {
-        let Some(out) = plain_chain_out(&synth.body) else {
-            return false;
-        };
-        let (_, tail) = split_generator_and_fx(out);
-        let mut rack = Vec::with_capacity(tail.len());
-        for call in &tail {
-            match self.effect_call_to_spec_strict(&call.node) {
-                Some(spec) => rack.push(spec),
-                // All or nothing: one unmodellable call and the whole body stays
-                // verbatim, so we never emit a half-translated chain.
-                None => return false,
-            }
-        }
-        self.lifted_racks.insert(synth.name.node.clone(), rack);
-        true
     }
 
     fn source_slice(&self, start: usize, end: usize) -> Option<&str> {
@@ -1775,6 +1944,14 @@ impl<'a> Importer<'a> {
             Expr::Binary { op: lovelace::ast::BinaryOp::Arrow, left, right } => {
                 self.collect_effect_calls_into(&left.node, out);
                 self.collect_effect_calls_into(&right.node, out);
+            }
+            // `off(effect)`: the effect is switched off and keeps its settings.
+            Expr::Call { callee, args } if ident_name(&callee.node) == Some("off") && args.len() == 1 => {
+                let at = out.len();
+                self.collect_effect_calls_into(&args[0].value.node, out);
+                for effect in &mut out[at..] {
+                    effect.enabled = false;
+                }
             }
             Expr::Call { callee, args } => {
                 if let Some(name) = ident_name(&callee.node) {
@@ -2026,15 +2203,6 @@ impl<'a> Importer<'a> {
             }
             other => self.eval_numeric(other),
         }
-    }
-
-    /// An effect call converted **only if nothing would be lost**. See
-    /// [`Self::effect_spec_from_call`].
-    fn effect_call_to_spec_strict(&self, expr: &Expr) -> Option<EffectSpec> {
-        let Expr::Call { callee, args } = expr else {
-            return None;
-        };
-        self.effect_spec_from_call(ident_name(&callee.node)?, args, true)
     }
 
     /// Parse a `line { 0: 0.2, 2bars: 0.9 }` / `curve("exponential") { … }`
@@ -2732,6 +2900,28 @@ fn parse_voice_lane_name(name: &str) -> Option<(u32, usize)> {
     Some((base, lane))
 }
 
+/// The track a declaration is one voice of, and the voice's number.
+///
+/// The readable song text writes each voice of a chord track as
+/// `track pad_v0 "Pad"`, `track pad_v1 "Pad"`, …: the track's identifier, `_v`
+/// and the voice number, with the track's name as a string. Only a
+/// declaration with a name string counts, so `pad_v0` and `pad_v1` written
+/// without one stay two tracks. The machine text writes voices as
+/// `t_<id>_<n>` (see [`parse_voice_lane_name`]).
+///
+/// The key holds the base identifier and the name, so voices fold only with
+/// voices of the same base and the same name.
+fn voice_of(ident: &str, label: Option<&str>) -> Option<(String, usize)> {
+    if let Some(label) = label {
+        let (base, voice) = ident.rsplit_once("_v")?;
+        if base.is_empty() || voice.is_empty() || !voice.chars().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        return Some((format!("{base}\u{0}{label}"), voice.parse().ok()?));
+    }
+    parse_voice_lane_name(ident).map(|(base, voice)| (format!("t_{base}"), voice))
+}
+
 /// Sprint 584c: merge sibling voice lanes back into one polyphonic DAW track.
 ///
 /// The emitter decomposes a polyphonic (chord / overlapping) track into
@@ -2753,9 +2943,210 @@ fn parse_voice_lane_name(name: &str) -> Option<(u32, usize)> {
 /// produced one aligned clip per lane). Any mismatch leaves the tracks
 /// untouched — so hand-authored tracks that merely happen to collide on the
 /// lane-name shape are not silently fused.
+/// The `section "…" at bar(a) to bar(b)` declarations, or `None` when the
+/// text has none.
+fn named_stretches(program: &Program) -> Option<Vec<crate::session::Section>> {
+    let sections: Vec<_> = program
+        .items
+        .iter()
+        .filter_map(|item| match &item.node {
+            Item::SectionRange(decl) => {
+                let start = lovelace::parser::bar_number(&decl.start.node)?;
+                let end = lovelace::parser::bar_number(&decl.end.node)?;
+                Some(crate::session::Section {
+                    name: decl.name.node.clone(),
+                    start_bar: start,
+                    length_bars: end - start,
+                    track_overrides: HashMap::new(),
+                })
+            }
+            _ => None,
+        })
+        .collect();
+    (!sections.is_empty()).then_some(sections)
+}
+
+/// The sections a song read as its parts, without the one `main` section a
+/// song with no sections of its own is written with.
+fn without_lone_main(sections: Vec<crate::session::Section>) -> Vec<crate::session::Section> {
+    match sections.as_slice() {
+        [only] if only.name == "main" && only.track_overrides.is_empty() => Vec::new(),
+        _ => sections,
+    }
+}
+
+/// The `marker "…" at bar(n)` declarations, in the order the text gives them.
+fn read_markers(program: &Program) -> Vec<crate::session::Marker> {
+    let markers = program.items.iter().filter_map(|item| match &item.node {
+        Item::Marker(decl) => Some(decl),
+        _ => None,
+    });
+    markers
+        .filter_map(|decl| {
+            let bar = lovelace::parser::bar_number(&decl.at.node)?;
+            let color = decl.settings.iter().find(|s| s.key.node == "color").and_then(|s| match &s.value.node {
+                Expr::String(color) => Some(color.clone()),
+                _ => None,
+            });
+            Some((bar, decl.name.node.clone(), color))
+        })
+        .enumerate()
+        .map(|(i, (bar, name, color))| crate::session::Marker { id: i as u32 + 1, bar, name, color })
+        .collect()
+}
+
+/// The stages of a `->` chain, in order.
+fn flatten_arrow<'e>(expr: &'e Spanned<Expr>, out: &mut Vec<&'e Spanned<Expr>>) {
+    match &expr.node {
+        Expr::Binary { op: lovelace::ast::BinaryOp::Arrow, left, right } => {
+            flatten_arrow(left, out);
+            flatten_arrow(right, out);
+        }
+        _ => out.push(expr),
+    }
+}
+
+/// The icon a track that plays a drum kit gets when the text gives none.
+pub(crate) const DRUM_ICON: &str = "🥁";
+
+/// Whether a track that plays `instrument` opens in the drum view.
+pub(crate) fn opens_as_drums(instrument: &str) -> bool {
+    instrument.trim_start().starts_with("drum_kit(") || crate::kit::is_kit(instrument)
+}
+
+/// Whether `track` is the silent track the writer adds when nothing else in
+/// the song plays: `t_silent`, or `seg<n>_t_silent` in a section part.
+fn is_silent_placeholder(track: &str) -> bool {
+    track == "t_silent"
+        || track.strip_prefix("seg").and_then(|rest| rest.split_once("_t_silent")).is_some_and(|(n, tail)| {
+            tail.is_empty() && !n.is_empty() && n.chars().all(|c| c.is_ascii_digit())
+        })
+}
+
+/// Gives each bus declared with a name string that name, and makes the
+/// sends, ducks and master mix that use its identifier use the name.
+fn name_buses(
+    program: &Program,
+    buses: &mut [Bus],
+    tracks: &mut [Track],
+    ducks: &mut [Duck],
+    master_mix: &mut [MasterMixEntry],
+    preserved: &mut PreservedLace,
+) {
+    let names: HashMap<&str, &str> = program
+        .items
+        .iter()
+        .filter_map(|item| match &item.node {
+            Item::Bus(decl) => decl.label.as_ref().map(|label| (decl.name.node.as_str(), label.node.as_str())),
+            _ => None,
+        })
+        .collect();
+    let rename = |name: &mut String| {
+        if let Some(label) = names.get(name.as_str()) {
+            *name = label.to_string();
+        }
+    };
+    for bus in buses.iter_mut() {
+        rename(&mut bus.name);
+    }
+    for region in preserved.regions.iter_mut().filter(|r| r.kind == PreservedKind::Bus) {
+        if let Some(label) = region.label.as_mut() {
+            rename(label);
+        }
+    }
+    for send in tracks.iter_mut().flat_map(|t| t.sends.iter_mut()) {
+        rename(&mut send.bus);
+    }
+    for duck in ducks.iter_mut() {
+        rename(&mut duck.trigger);
+        rename(&mut duck.target);
+    }
+    for entry in master_mix.iter_mut() {
+        rename(&mut entry.bus);
+    }
+}
+
+/// Whether `pattern` is the pattern the song text writes for the notes of
+/// `track` alone: `<track>_notes`, or the same with a voice or section-part
+/// suffix (`pad_notes_v1`, `pad_seg2` plays `pad_notes_seg2`). See
+/// [`crate::song_text`].
+fn is_own_notes(track: &str, pattern: &str) -> bool {
+    let base = crate::song_text::part_base(track).unwrap_or(track);
+    let base = base.strip_suffix("_seg").unwrap_or(base);
+    let Some(rest) = pattern.strip_prefix(base).and_then(|r| r.strip_prefix("_notes")) else { return false };
+    rest.is_empty() || rest.strip_prefix('_').is_some_and(|suffix| crate::song_text::part_base(&format!("x_{suffix}")).is_some())
+}
+
+/// Folds each bus the writer makes for a duck back into its track. The engine
+/// ducks a bus, never a track, so the writer gives a track with a duck its own
+/// bus, `<track>_bus`, that takes the track's effects. A bus is such a bus when
+/// it has that name, its one input is that track, the track has no effects of
+/// its own, a duck uses it, and nothing else does. Its effects become the
+/// track's effects, and the duck refers to the track.
+fn fold_duck_buses(
+    tracks: &mut [Track],
+    buses: &mut Vec<crate::session::Bus>,
+    ducks: &mut [Duck],
+    master_mix: &[MasterMixEntry],
+    preserved: &mut PreservedLace,
+) {
+    let sent_to = |name: &str| tracks.iter().any(|t| t.sends.iter().any(|s| s.bus == name));
+    let mut folded: Vec<(String, u32)> = Vec::new();
+    for bus in buses.iter() {
+        let Some(base) = bus.name.strip_suffix("_bus") else { continue };
+        let [input] = bus.inputs[..] else { continue };
+        let Some(track) = tracks.iter().find(|t| t.id == input) else { continue };
+        let named_after_track = track.name == base
+            || track.name.strip_prefix(base).is_some_and(|rest| rest.starts_with("_v") || rest.starts_with("_seg"));
+        let ducked = ducks.iter().any(|d| d.trigger == bus.name || d.target == bus.name);
+        let used_elsewhere = master_mix.iter().any(|m| m.bus == bus.name) || sent_to(&bus.name);
+        if named_after_track && ducked && !used_elsewhere && track.effects.is_empty() {
+            folded.push((bus.name.clone(), input));
+        }
+    }
+    for (bus_name, track_id) in &folded {
+        let Some(at) = buses.iter().position(|b| &b.name == bus_name) else { continue };
+        let bus = buses.remove(at);
+        if let Some(track) = tracks.iter_mut().find(|t| t.id == *track_id) {
+            track.effects = bus.effects;
+        }
+        preserved.regions.retain(|r| !(r.kind == PreservedKind::Bus && r.label.as_deref() == Some(bus_name.as_str())));
+        // Another bus that takes the folded bus as an input takes the track.
+        for other in buses.iter_mut() {
+            let Some(source) = other.source.as_deref() else { continue };
+            if !lovelace::Lexer::new(source).tokenize().iter().any(|t| matches!(&t.kind, lovelace::TokenKind::Ident(n) if n == bus_name)) {
+                continue;
+            }
+            if !other.inputs.contains(track_id) {
+                other.inputs.push(*track_id);
+            }
+            let name = other.name.clone();
+            preserved.regions.retain(|r| !(r.kind == PreservedKind::Bus && r.label.as_deref() == Some(name.as_str())));
+            other.source = None;
+            other.modified = true;
+        }
+        for duck in ducks.iter_mut() {
+            let mut changed = false;
+            for end in [&mut duck.trigger, &mut duck.target] {
+                if end == bus_name {
+                    *end = format!("t_{track_id}");
+                    changed = true;
+                }
+            }
+            if changed {
+                if let Some(source) = duck.source.take() {
+                    preserved.regions.retain(|r| !(r.kind == PreservedKind::Duck && r.source == source));
+                }
+                duck.modified = true;
+            }
+        }
+    }
+}
+
 fn merge_voice_lanes(
     daw_tracks: &mut Vec<Track>,
     sections: &mut [crate::session::Section],
+    labels: &mut HashMap<String, String>,
 ) -> HashMap<String, u32> {
     use std::collections::{BTreeMap, HashSet};
 
@@ -2768,10 +3159,10 @@ fn merge_voice_lanes(
         )
     };
 
-    // Group candidate lane tracks by base id, preserving lane order.
-    let mut groups: BTreeMap<u32, Vec<(usize, usize)>> = BTreeMap::new();
+    // Group candidate lane tracks by base, preserving lane order.
+    let mut groups: BTreeMap<String, Vec<(usize, usize)>> = BTreeMap::new();
     for (idx, t) in daw_tracks.iter().enumerate() {
-        if let Some((base, lane)) = parse_voice_lane_name(&t.name) {
+        if let Some((base, lane)) = voice_of(&t.name, labels.get(&t.name).map(String::as_str)) {
             groups.entry(base).or_default().push((lane, idx));
         }
     }
@@ -2781,7 +3172,7 @@ fn merge_voice_lanes(
     // immutable borrow, applied after.
     struct GroupPlan {
         merged_idx: usize,
-        base: u32,
+        base: String,
         extra: HashMap<(i64, i64), Vec<Note>>,
     }
     let mut plans: Vec<GroupPlan> = Vec::new();
@@ -2838,7 +3229,8 @@ fn merge_voice_lanes(
     // Apply merges: fold extras into the surviving lane-0 clips, drop their
     // pattern ids (a merged poly clip is no longer a shared-pattern instance —
     // this forces the emitter's legacy lane-split path, which re-derives the
-    // lanes), and rename the track to the bare `t_<base>`.
+    // lanes), and rename the track to the bare base identifier, which keeps
+    // the voices' name string.
     for plan in &plans {
         let t = &mut daw_tracks[plan.merged_idx];
         for c in t.clips.iter_mut() {
@@ -2847,7 +3239,14 @@ fn merge_voice_lanes(
             }
             c.pattern_id = None;
         }
-        t.name = format!("t_{}", plan.base);
+        let (base, label) = match plan.base.split_once('\u{0}') {
+            Some((base, label)) => (base.to_string(), Some(label.to_string())),
+            None => (plan.base.clone(), None),
+        };
+        if let Some(label) = label {
+            labels.insert(base.clone(), label);
+        }
+        t.name = base;
     }
 
     // Drop the folded-away lanes.
@@ -4769,10 +5168,18 @@ play(daw_session)
         let mut report = String::new();
         for path in CORPUS {
             let session = import_lace_file(path).unwrap_or_else(|e| panic!("import {path}: {e}"));
-            let emitted = session.to_lace().unwrap_or_else(|e| panic!("emit {path}: {e}"));
+            let emitted = session.to_song_text().unwrap_or_else(|e| panic!("emit {path}: {e}"));
             let regions = &session.preserved.regions;
             report.push_str(&format!("{path}: {} preserved region(s)\n", regions.len()));
+            // A song with tempo changes or per-section mixes is written as one
+            // track per section, so a bus or send that lists a track lists its
+            // parts instead.
+            let written_in_parts = !session.tempo_changes.is_empty()
+                || session.sections.iter().any(|s| s.has_overrides());
             for region in regions {
+                if written_in_parts && matches!(region.kind, PreservedKind::Bus | PreservedKind::Send) {
+                    continue;
+                }
                 assert!(
                     emitted.contains(&region.source),
                     "{path}: preserved {:?} region NOT byte-identical in emit.\n\
@@ -5840,16 +6247,16 @@ play(s)
         assert!(emitted.contains("node osc = saw(@pitch)"), "graph must stay verbatim:\n{emitted}");
     }
 
-    /// The DAW's own shape round-trips into an editable rack, and the generator
-    /// stays behind as the instrument — the inverse of the emitter appending the
-    /// rack to the synth body.
+    /// Every stage of a synth body runs per note. Moved to the track's rack it
+    /// would run on the sum of the notes and sound different, so the whole
+    /// chain stays the instrument.
     #[test]
-    fn node_less_graph_body_lifts_its_chain_into_the_rack() {
+    fn node_less_graph_body_keeps_its_chain_in_the_instrument() {
         let src = r#"
 synth s_1 {
   out = saw(@pitch) -> lpf(1200.0, 0.4) -> drive(0.5)
 }
-pattern p = { C4:4 >> E4:4 }
+pattern p = { [C4 E4 G4]:2 }
 track t_1 { s_1 plays p }
 section main { t_1 }
 song s {
@@ -5859,40 +6266,16 @@ song s {
 }
 play(s)
 "#;
-        let parse = lovelace::Parser::parse(src);
-        assert!(
-            parse.errors.is_empty(),
-            "fixture parse errors: {:?}",
-            parse.errors
-        );
-        let session = Importer::new(src).import(&parse.ast.unwrap()).unwrap();
-
+        let session = import_lace_source(src, None).expect("import");
         let t = &session.tracks[0];
-        assert_eq!(
-            t.effects
-                .iter()
-                .map(|e| e.kind.as_str())
-                .collect::<Vec<_>>(),
-            vec!["lpf", "drive"],
-            "chain must lift in order",
-        );
-        assert_eq!(t.effects[0].params, vec![1200.0, 0.4]);
-        assert_eq!(
-            t.instrument, "saw(@pitch)",
-            "instrument keeps only the generator"
-        );
-        // Emitted exactly once — not doubled by both the instrument and the rack.
+        assert!(t.effects.is_empty(), "the rack took {:?}", t.effects);
+        assert_eq!(t.instrument, "saw(@pitch) -> lpf(1200.0, 0.4) -> drive(0.5)");
         let emitted = session.to_lace().expect("emit");
-        assert_eq!(
-            emitted.matches("lpf(").count(),
-            1,
-            "effect emitted twice:\n{emitted}"
-        );
-        assert!(emitted.contains("out = saw(@pitch)\n"), "{emitted}");
-        assert!(
-            emitted.contains("plays p -> lpf(1200.0, 0.4) -> drive(0.5)"),
-            "{emitted}"
-        );
+        assert_eq!(emitted.matches("drive(").count(), 1, "effect emitted twice:\n{emitted}");
+        let config = lovelace::RenderConfig { sample_rate: 8000.0, duration_seconds: 1.5, channels: 2, rng_seed: Some(1) };
+        let before = lovelace::render_to_samples_capped(src, &config).expect("render the source");
+        let after = lovelace::render_to_samples_capped(&emitted, &config).expect("render the emit");
+        assert_eq!(before, after, "the chord sounds different after import:\n{emitted}");
     }
 
     /// PL-000037: a send's gain must be read back, not hardcoded to `None`. The

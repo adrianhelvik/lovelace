@@ -177,7 +177,7 @@ fn operand_len(op: OpCode) -> usize {
         | JumpIfFalse | JumpIfTrue | JumpIfNone | Loop | MakeArray | MakeObject | MakePattern
         | MakeSong | SetContext | GetProperty | SetProperty | MakeLineEnvelope
         | MakeCurveEnvelope => 2,
-        Closure => 3,
+        Closure | SetTrackSettings | DefineGroup => 3,
         _ => 0,
     }
 }
@@ -199,7 +199,8 @@ fn stack_effect(op: OpCode, operands: &[u8]) -> Option<(u32, u32)> {
         CloseUpvalue | ReserveLocals | CloseLocals | SetLocal | SetUpvalue | SetGlobal
         | JumpIfFalse | JumpIfTrue | JumpIfNone | PushContext | PopContext => (0, 0),
         Neg | Not | MakeDuration | MakeSection | Print | CastToFloat | CastToInt
-        | CastToString | CastToBool | GetProperty | MakeBus | MakeMaster => (1, 1),
+        | CastToString | CastToBool | GetProperty | MakeBus | MakeMaster | SetTrackSettings => (1, 1),
+        DefineGroup => (1, 0),
         Add | Sub | Mul | Div | Mod | Pow | Eq | Ne | Lt | Le | Gt | Ge | And | Or | Arrow
         | Pipe | Sequence | Parallel | MakePitch | MakeRatio | MakeTrack | GetIndex
         | SetProperty | SetDuration | Schedule | SetBusEffects | SetBusInputs | SendToBus
@@ -545,6 +546,15 @@ impl Compiler {
                 } else {
                     self.emit_byte(OpCode::MakeTrack as u8, line);
                 }
+                if track.settings != crate::vm::value::TrackSettings::default() {
+                    let group = match &track.settings.group {
+                        Some(group) => self.add_string_constant(group),
+                        None => u16::MAX,
+                    };
+                    self.emit_byte(OpCode::SetTrackSettings as u8, line);
+                    self.emit_byte(track.settings.flags(), line);
+                    self.emit_u16(group, line);
+                }
 
                 let name_idx = self.add_string_constant(&def.name);
                 self.emit_byte(OpCode::DefineGlobal as u8, line);
@@ -713,6 +723,15 @@ impl Compiler {
                 self.emit_u16(name_idx, line);
                 self.def_slots
                     .insert(def.id, VarLocation::Global(def.name.clone()));
+            }
+
+            DefKind::Group(group) => {
+                let idx = self.chunk.add_constant(Value::Float(group.settings.volume));
+                self.emit_const(idx, line);
+                let name_idx = self.add_string_constant(&def.name);
+                self.emit_byte(OpCode::DefineGroup as u8, line);
+                self.emit_u16(name_idx, line);
+                self.emit_byte(group.settings.mute as u8 | (group.settings.solo as u8) << 1, line);
             }
 
             DefKind::Duck(duck) => {
