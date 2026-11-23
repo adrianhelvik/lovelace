@@ -220,6 +220,14 @@ impl Processor for StemInput {
     }
 }
 
+/// An effect of an older mixer, `from`, and the effect of a new mixer that
+/// takes over its state, `to`. Each is a chain and a position in it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StatePair {
+    pub from: (ChainPlace, usize),
+    pub to: (ChainPlace, usize),
+}
+
 struct Strip {
     /// `StemInput` nodes of every engine track that carries this strip. The
     /// first receives the stem; the rest (extra voice lanes or sections of the
@@ -342,6 +350,25 @@ impl Mixer {
             }
             None => false,
         }
+    }
+
+    /// Take over the running state of the effects of `old`, a mixer this one
+    /// replaces: for each pair, the effect at `pair.to` in this mixer copies
+    /// the state of the effect at `pair.from` in `old`, see
+    /// [`Processor::copy_state_from`]. A reverb tail, an echo or a
+    /// compressor's envelope then plays on across the change. Returns how
+    /// many effects took over a state. The audio thread calls this, so it
+    /// does not allocate.
+    pub fn adopt_state(&mut self, old: &Mixer, pairs: &[StatePair]) -> usize {
+        let mut adopted = 0;
+        for pair in pairs {
+            let Some(from) = old.engine.effect(&pair.from.0, pair.from.1) else { continue };
+            let Some(to) = self.engine.effect_mut(&pair.to.0, pair.to.1) else { continue };
+            if to.copy_state_from(from) {
+                adopted += 1;
+            }
+        }
+        adopted
     }
 
     /// Whether strip `index` runs its track's effects in the mix program.

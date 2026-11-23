@@ -6,7 +6,7 @@
 //! `R = M - S`. A centred sound has no side, so it passes through the side
 //! processing untouched.
 
-use crate::audio::graph::{process_stereo_frames, ProcessContext, Processor};
+use crate::audio::graph::{downcastable, process_stereo_frames, state_source, ProcessContext, Processor};
 use crate::audio::BufferPool;
 use crate::stdlib::biquad::{Crossover, CrossoverCoeffs, Section};
 
@@ -16,6 +16,9 @@ use crate::stdlib::biquad::{Crossover, CrossoverCoeffs, Section};
 /// their level at every setting.
 pub struct Width {
     amount: f64,
+    /// The amount, while a hand moves it.
+    glide: crate::stdlib::glide::Glide,
+    sample_rate: f64,
 }
 
 impl Width {
@@ -23,24 +26,38 @@ impl Width {
     pub const MAX: f64 = 4.0;
 
     pub fn new(amount: f64) -> Self {
-        Self { amount: amount.clamp(0.0, Self::MAX) }
+        Self { amount: amount.clamp(0.0, Self::MAX), glide: crate::stdlib::glide::Glide::new(0.0), sample_rate: 44100.0 }
     }
 }
 
 impl Processor for Width {
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
-        let amount = self.amount;
+        self.sample_rate = ctx.sample_rate;
+        let mut amount = self.amount;
+        let glide = &mut self.glide;
+        let moving = glide.is_moving();
         process_stereo_frames(ctx, inputs, output, |left, right| {
+            if moving {
+                amount = glide.advance(1);
+            }
             let (l, r) = (left as f64, right as f64);
             let mid = 0.5 * (l + r);
             let side = 0.5 * (l - r) * amount;
             ((mid + side) as f32, (mid - side) as f32)
         });
+        self.amount = amount;
     }
 
     fn set_param(&mut self, name: &str, value: f32) {
         if matches!(name, "amount" | "width") {
+            self.glide.set(0.0);
             self.amount = (value as f64).clamp(0.0, Self::MAX);
+        }
+    }
+
+    fn glide_param(&mut self, name: &str, value: f32) {
+        if matches!(name, "amount" | "width") {
+            self.glide.begin(self.amount, (value as f64).clamp(0.0, Self::MAX), self.sample_rate);
         }
     }
 
@@ -86,6 +103,15 @@ impl MonoBelow {
 }
 
 impl Processor for MonoBelow {
+    downcastable!();
+
+    fn copy_state_from(&mut self, other: &dyn Processor) -> bool {
+        let Some(other) = state_source::<Self>(other) else { return false };
+        self.mid = other.mid;
+        self.side = other.side;
+        true
+    }
+
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
         if self.sample_rate != ctx.sample_rate {
             self.sample_rate = ctx.sample_rate;

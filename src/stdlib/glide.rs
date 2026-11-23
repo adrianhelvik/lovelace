@@ -162,6 +162,57 @@ mod tests {
         assert_glides("chorus", || Box::new(Chorus::new(1.0, 5.0, 0.0)), "mix", 1.0);
     }
 
+    /// One block of a steady stereo input `(l, r)` through `processor`,
+    /// right after `change`. Returns the left side.
+    fn block_after(processor: &mut dyn Processor, (l, r): (f32, f32), change: impl Fn(&mut dyn Processor)) -> Vec<f32> {
+        processor.prepare(SR, BLOCK);
+        let mut pool = BufferPool::new(BLOCK, 4);
+        let input: Vec<f32> = (0..BLOCK).flat_map(|_| [l, r]).collect();
+        let mut output = vec![0.0f32; BLOCK * 2];
+        let mut run = |p: &mut dyn Processor, output: &mut Vec<f32>| {
+            let ctx = ProcessContext {
+                sample_rate: SR,
+                block_size: BLOCK,
+                channels: 2,
+                buffers: &mut pool,
+                time_samples: 0,
+                tempo: 120.0,
+                time_sig: (4, 4),
+                mod_sources: None,
+            };
+            p.process(&ctx, &[&input], output);
+        };
+        for _ in 0..4 {
+            run(processor, &mut output);
+        }
+        change(processor);
+        run(processor, &mut output);
+        output.iter().step_by(2).copied().collect()
+    }
+
+    /// A value that a block takes whole jumps at the block's first frame. A
+    /// glide moves in steps far smaller than the whole move.
+    fn assert_moves_within_the_block(name: &str, out: &[f32], whole_move: f32) {
+        let largest = out.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0f32, f32::max);
+        assert!(largest < whole_move.abs() / 50.0, "{name}: a step of {largest} in one frame, the whole move is {whole_move}");
+        assert!((out[0] - out[out.len() - 1]).abs() > whole_move.abs() / 20.0, "{name}: the value does not move within the block");
+    }
+
+    #[test]
+    fn stereo_width_and_the_soft_clipper_glide_within_a_block() {
+        use crate::stdlib::{SoftClipper, Width};
+        // Left only: the side is half the input, so width 1 -> 3 moves the
+        // left side from 1.0 to 2.0.
+        let width = block_after(&mut Width::new(1.0), (1.0, 0.0), |p| p.glide_param("amount", 3.0));
+        assert!((width[0] - 1.0).abs() < 0.05, "width starts from where it was: {}", width[0]);
+        assert_moves_within_the_block("width", &width, 1.0);
+        // A steady 0.9 under a 0 dB ceiling passes. Under -12 dB it is cut.
+        let clip = block_after(&mut SoftClipper::new(0.0, 0.2), (0.9, 0.9), |p| p.glide_param("ceiling", -12.0));
+        assert_moves_within_the_block("clipper ceiling", &clip[SoftClipper::LATENCY..], 0.65);
+        let soft = block_after(&mut SoftClipper::new(-6.0, 0.0), (0.45, 0.45), |p| p.glide_param("softness", 1.0));
+        assert_moves_within_the_block("clipper softness", &soft[SoftClipper::LATENCY..], 0.05);
+    }
+
     #[test]
     fn a_new_target_starts_from_where_the_glide_is() {
         let mut g = Glide::new(0.0);

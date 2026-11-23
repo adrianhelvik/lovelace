@@ -22,7 +22,7 @@
 //! The values of a band are also four plain numbers (see
 //! [`Band::values`]), so a host can store the whole effect as 28 numbers.
 
-use crate::audio::graph::{Processor, ProcessContext, MAX_CHANNELS};
+use crate::audio::graph::{downcastable, state_source, Processor, ProcessContext, MAX_CHANNELS};
 use crate::stdlib::biquad::{Coeffs, Section};
 use crate::stdlib::filter::resonance_to_q;
 
@@ -438,6 +438,16 @@ impl Default for Equalizer {
 }
 
 impl Processor for Equalizer {
+    downcastable!();
+
+    fn copy_state_from(&mut self, other: &dyn Processor) -> bool {
+        let Some(other) = state_source::<Self>(other) else { return false };
+        for (a, b) in self.lanes.iter_mut().zip(&other.lanes) {
+            a.filter.memory = b.filter.memory;
+        }
+        true
+    }
+
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
         self.set_sample_rate(ctx.sample_rate);
         let channels = ctx.channels.max(1);

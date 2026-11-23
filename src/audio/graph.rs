@@ -116,6 +116,18 @@ pub trait Processor: Send {
     /// Reset state (e.g., after voice steal).
     fn reset(&mut self);
 
+    /// Take over the running state of `other`, a processor of the same kind
+    /// in the same place of an older graph: its delay lines, filter
+    /// memories, envelopes, LFO phases and noise generators. The parameters
+    /// stay this processor's own, so a processor built with new values plays
+    /// on from the sound the old one was making. Returns false, and changes
+    /// nothing, when `other` is of another kind or its state does not fit,
+    /// such as a delay line of another length. The audio thread calls it,
+    /// so it must not allocate. Default: false.
+    fn copy_state_from(&mut self, _other: &dyn Processor) -> bool {
+        false
+    }
+
     /// Get the processing rate.
     fn rate(&self) -> ProcessingRate {
         ProcessingRate::Audio
@@ -341,6 +353,41 @@ pub trait Processor: Send {
     /// then one per band from the lowest. Default: none.
     fn gain_reduction_meters(&self) -> Vec<super::meter::GainReductionMeter> {
         Vec::new()
+    }
+}
+
+/// [`Processor::as_any`] and [`Processor::as_any_mut`] that return the
+/// processor itself, for use inside an `impl Processor`.
+macro_rules! downcastable {
+    () => {
+        fn as_any(&self) -> Option<&dyn std::any::Any> {
+            Some(self)
+        }
+
+        fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+            Some(self)
+        }
+    };
+}
+pub(crate) use downcastable;
+
+/// `other` as a `T`, when it is one. A [`Processor::copy_state_from`] starts
+/// with it.
+pub fn state_source<T: 'static>(other: &dyn Processor) -> Option<&T> {
+    other.as_any()?.downcast_ref::<T>()
+}
+
+/// Whether each buffer of `to` has the length of the buffer of `from` at the
+/// same index, so [`copy_buffers`] can copy them.
+pub fn buffers_fit<T>(to: &[Vec<T>], from: &[Vec<T>]) -> bool {
+    to.len() == from.len() && to.iter().zip(from).all(|(a, b)| a.len() == b.len())
+}
+
+/// Copy each buffer of `from` into the buffer of `to` at the same index,
+/// without allocating. The lengths must fit, see [`buffers_fit`].
+pub fn copy_buffers<T: Copy>(to: &mut [Vec<T>], from: &[Vec<T>]) {
+    for (a, b) in to.iter_mut().zip(from) {
+        a.copy_from_slice(b);
     }
 }
 

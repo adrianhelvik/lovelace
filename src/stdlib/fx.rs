@@ -5,8 +5,8 @@
 use std::f64::consts::PI;
 
 use crate::audio::graph::{
-    flush_tiny, flush_tiny_f32, process_per_channel, process_stereo_frames, ProcessContext, Processor,
-    MAX_CHANNELS, HOLD_LEVEL,
+    buffers_fit, copy_buffers, downcastable, flush_tiny, flush_tiny_f32, process_per_channel,
+    process_stereo_frames, state_source, ProcessContext, Processor, MAX_CHANNELS, HOLD_LEVEL,
 };
 use crate::stdlib::filter::cutoff_for_rate;
 use crate::stdlib::glide::Glide;
@@ -94,6 +94,19 @@ impl Delay {
 }
 
 impl Processor for Delay {
+    downcastable!();
+
+    fn copy_state_from(&mut self, other: &dyn Processor) -> bool {
+        let Some(other) = state_source::<Self>(other) else { return false };
+        if !buffers_fit(&self.lines, &other.lines) {
+            return false;
+        }
+        copy_buffers(&mut self.lines, &other.lines);
+        self.write_pos = other.write_pos;
+        self.since_loud = other.since_loud;
+        true
+    }
+
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
         if self.sample_rate != ctx.sample_rate {
             self.sample_rate = ctx.sample_rate;
@@ -228,6 +241,19 @@ struct Allpass {
 impl Allpass {
     fn new(len: usize) -> Self {
         Self { buffer: vec![0.0; len.max(1)], pos: 0 }
+    }
+
+    /// Whether [`Allpass::copy_from`] can take over `other`: a line of the
+    /// same length.
+    fn fits(&self, other: &Self) -> bool {
+        self.buffer.len() == other.buffer.len()
+    }
+
+    /// Take over the contents of `other`. The lengths must fit, see
+    /// [`Allpass::fits`].
+    fn copy_from(&mut self, other: &Self) {
+        self.buffer.copy_from_slice(&other.buffer);
+        self.pos = other.pos;
     }
 
     #[inline]
@@ -604,6 +630,29 @@ impl Reverb {
 }
 
 impl Processor for Reverb {
+    downcastable!();
+
+    fn copy_state_from(&mut self, other: &dyn Processor) -> bool {
+        let Some(other) = state_source::<Self>(other) else { return false };
+        let diffusers_fit = self.diffusers.iter().flatten().zip(other.diffusers.iter().flatten()).all(|(a, b)| a.fits(b));
+        if !diffusers_fit || !buffers_fit(&self.predelay, &other.predelay) || !buffers_fit(&self.lines, &other.lines) {
+            return false;
+        }
+        copy_buffers(&mut self.predelay, &other.predelay);
+        self.predelay_pos = other.predelay_pos;
+        for (a, b) in self.diffusers.iter_mut().flatten().zip(other.diffusers.iter().flatten()) {
+            a.copy_from(b);
+        }
+        copy_buffers(&mut self.lines, &other.lines);
+        self.line_pos = other.line_pos;
+        self.mod_phase = other.mod_phase;
+        self.damp_state = other.damp_state;
+        self.dc = other.dc;
+        self.quiet_frames = other.quiet_frames;
+        self.since_loud = other.since_loud;
+        true
+    }
+
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
         if self.sample_rate != ctx.sample_rate {
             self.sample_rate = ctx.sample_rate;
@@ -747,6 +796,21 @@ impl SlidingMax {
         Self { values: vec![0.0; cap], stamps: vec![0; cap], head: 0, len: 0, window: window.max(1) as u64, count: 0 }
     }
 
+    /// Whether [`SlidingMax::copy_from`] can take over `other`: a ring of
+    /// the same length and the same window.
+    fn fits(&self, other: &Self) -> bool {
+        self.values.len() == other.values.len() && self.window == other.window
+    }
+
+    /// Take over the values `other` holds, without allocating.
+    fn copy_from(&mut self, other: &Self) {
+        self.values.copy_from_slice(&other.values);
+        self.stamps.copy_from_slice(&other.stamps);
+        self.head = other.head;
+        self.len = other.len;
+        self.count = other.count;
+    }
+
     /// Push `value` and return the largest value among the last `window`.
     #[inline]
     fn push(&mut self, value: f64) -> f64 {
@@ -821,6 +885,16 @@ impl PeakDetector {
         Self { envelope: 0.0, hold: SlidingMax::new(Self::hold_len(sample_rate)) }
     }
 
+    pub(crate) fn fits(&self, other: &Self) -> bool {
+        self.hold.fits(&other.hold)
+    }
+
+    /// Take over the envelope and the held peaks of `other`.
+    pub(crate) fn copy_from(&mut self, other: &Self) {
+        self.envelope = other.envelope;
+        self.hold.copy_from(&other.hold);
+    }
+
     fn hold_len(sample_rate: f64) -> usize {
         (Self::HOLD_SECONDS * sample_rate).round().max(1.0) as usize
     }
@@ -863,6 +937,19 @@ impl RmsWindow {
         let mut window = Self { squares: vec![0.0; capacity], len: 1, pos: 0, sum: 0.0 };
         window.set_seconds(seconds, sample_rate);
         window
+    }
+
+    /// Whether [`RmsWindow::copy_from`] can take over `other`: a ring and a
+    /// window of the same lengths.
+    fn fits(&self, other: &Self) -> bool {
+        self.squares.len() == other.squares.len() && self.len == other.len
+    }
+
+    /// Take over the squares and their sum, without allocating.
+    fn copy_from(&mut self, other: &Self) {
+        self.squares.copy_from_slice(&other.squares);
+        self.pos = other.pos;
+        self.sum = other.sum;
     }
 
     fn set_seconds(&mut self, seconds: f64, sample_rate: f64) {
@@ -1055,6 +1142,21 @@ impl Compressor {
 }
 
 impl Processor for Compressor {
+    downcastable!();
+
+    fn copy_state_from(&mut self, other: &dyn Processor) -> bool {
+        let Some(other) = state_source::<Self>(other) else { return false };
+        if !self.peak.fits(&other.peak) || !self.rms.fits(&other.rms) {
+            return false;
+        }
+        self.reduction = other.reduction;
+        self.peak.copy_from(&other.peak);
+        self.rms.copy_from(&other.rms);
+        self.hpf_state = other.hpf_state;
+        self.block = other.block;
+        true
+    }
+
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
         if self.sample_rate != ctx.sample_rate {
             self.set_sample_rate(ctx.sample_rate);
@@ -1223,6 +1325,15 @@ impl Gate {
 }
 
 impl Processor for Gate {
+    downcastable!();
+
+    fn copy_state_from(&mut self, other: &dyn Processor) -> bool {
+        let Some(other) = state_source::<Self>(other) else { return false };
+        self.envelope = other.envelope;
+        self.block = other.block;
+        true
+    }
+
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
         self.sample_rate = ctx.sample_rate;
         let threshold = Self::db_to_linear(self.threshold_db).max(1e-6);
@@ -1468,6 +1579,19 @@ fn read_cubic(line: &[f32], write_pos: usize, delay: f64) -> f32 {
 }
 
 impl Processor for Chorus {
+    downcastable!();
+
+    fn copy_state_from(&mut self, other: &dyn Processor) -> bool {
+        let Some(other) = state_source::<Self>(other) else { return false };
+        if !buffers_fit(&self.lines, &other.lines) {
+            return false;
+        }
+        copy_buffers(&mut self.lines, &other.lines);
+        self.write_pos = other.write_pos;
+        self.phase = other.phase;
+        true
+    }
+
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
         if (ctx.sample_rate - self.sample_rate).abs() > f64::EPSILON {
             self.sample_rate = ctx.sample_rate;
@@ -1623,6 +1747,14 @@ impl Tremolo {
 }
 
 impl Processor for Tremolo {
+    downcastable!();
+
+    fn copy_state_from(&mut self, other: &dyn Processor) -> bool {
+        let Some(other) = state_source::<Self>(other) else { return false };
+        self.phase = other.phase;
+        true
+    }
+
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
         self.sample_rate = ctx.sample_rate.max(1.0);
         let phase_inc = self.rate / self.sample_rate;
@@ -1737,6 +1869,19 @@ impl Vibrato {
 }
 
 impl Processor for Vibrato {
+    downcastable!();
+
+    fn copy_state_from(&mut self, other: &dyn Processor) -> bool {
+        let Some(other) = state_source::<Self>(other) else { return false };
+        if !buffers_fit(&self.lines, &other.lines) {
+            return false;
+        }
+        copy_buffers(&mut self.lines, &other.lines);
+        self.write_pos = other.write_pos;
+        self.phase = other.phase;
+        true
+    }
+
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
         if self.sample_rate != ctx.sample_rate {
             self.sample_rate = ctx.sample_rate;
@@ -1864,6 +2009,19 @@ impl Doubler {
 }
 
 impl Processor for Doubler {
+    downcastable!();
+
+    fn copy_state_from(&mut self, other: &dyn Processor) -> bool {
+        let Some(other) = state_source::<Self>(other) else { return false };
+        if !buffers_fit(&self.lines, &other.lines) {
+            return false;
+        }
+        copy_buffers(&mut self.lines, &other.lines);
+        self.write_pos = other.write_pos;
+        self.phase = other.phase;
+        true
+    }
+
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
         if self.sample_rate != ctx.sample_rate {
             self.sample_rate = ctx.sample_rate;
@@ -1975,6 +2133,15 @@ impl Bitcrush {
 }
 
 impl Processor for Bitcrush {
+    downcastable!();
+
+    fn copy_state_from(&mut self, other: &dyn Processor) -> bool {
+        let Some(other) = state_source::<Self>(other) else { return false };
+        self.sample_hold = other.sample_hold;
+        self.sample_count = other.sample_count;
+        true
+    }
+
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
         let levels = (2.0_f64.powf(self.bits) - 1.0) as f32;
         let hold_period = self.rate_reduction.round().max(1.0) as usize;
@@ -2078,6 +2245,14 @@ impl Saturate {
 }
 
 impl Processor for Saturate {
+    downcastable!();
+
+    fn copy_state_from(&mut self, other: &dyn Processor) -> bool {
+        let Some(other) = state_source::<Self>(other) else { return false };
+        self.dc = other.dc;
+        true
+    }
+
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
         self.sample_rate = ctx.sample_rate;
         if self.amount <= 0.0 {
@@ -2172,6 +2347,15 @@ impl Exciter {
 }
 
 impl Processor for Exciter {
+    downcastable!();
+
+    fn copy_state_from(&mut self, other: &dyn Processor) -> bool {
+        let Some(other) = state_source::<Self>(other) else { return false };
+        self.hp = other.hp;
+        self.dc = other.dc;
+        true
+    }
+
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
         self.sample_rate = ctx.sample_rate;
         let alpha = self.highpass_alpha() as f32;
@@ -2380,6 +2564,15 @@ impl Transient {
 }
 
 impl Processor for Transient {
+    downcastable!();
+
+    fn copy_state_from(&mut self, other: &dyn Processor) -> bool {
+        let Some(other) = state_source::<Self>(other) else { return false };
+        self.env_fast = other.env_fast;
+        self.env_slow = other.env_slow;
+        true
+    }
+
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
         self.sample_rate = ctx.sample_rate;
         let fast_coeff = Self::coeff(0.003, self.sample_rate);
@@ -2509,6 +2702,19 @@ impl Eq {
 }
 
 impl Processor for Eq {
+    downcastable!();
+
+    fn copy_state_from(&mut self, other: &dyn Processor) -> bool {
+        let Some(other) = state_source::<Self>(other) else { return false };
+        if self.band_states.len() != other.band_states.len() {
+            return false;
+        }
+        self.low_shelf_state = other.low_shelf_state;
+        self.high_shelf_state = other.high_shelf_state;
+        self.band_states.copy_from_slice(&other.band_states);
+        true
+    }
+
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
         self.sample_rate = ctx.sample_rate;
 
@@ -2669,6 +2875,14 @@ impl TiltEq {
 }
 
 impl Processor for TiltEq {
+    downcastable!();
+
+    fn copy_state_from(&mut self, other: &dyn Processor) -> bool {
+        let Some(other) = state_source::<Self>(other) else { return false };
+        self.low_state = other.low_state;
+        true
+    }
+
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
         if self.sample_rate != ctx.sample_rate {
             self.sample_rate = ctx.sample_rate;
@@ -2875,6 +3089,34 @@ impl Limiter {
 }
 
 impl Processor for Limiter {
+    downcastable!();
+
+    fn copy_state_from(&mut self, other: &dyn Processor) -> bool {
+        let Some(other) = state_source::<Self>(other) else { return false };
+        let fits = buffers_fit(&self.delay, &other.delay)
+            && self.window.len() == other.window.len()
+            && self.hold.fits(&other.hold)
+            && self.input_peak.fits(&other.input_peak);
+        if !fits {
+            return false;
+        }
+        copy_buffers(&mut self.delay, &other.delay);
+        self.delay_pos = other.delay_pos;
+        for (a, b) in self.interpolators.iter_mut().zip(&other.interpolators) {
+            a.copy_from(b);
+        }
+        self.recent = other.recent;
+        self.hold.copy_from(&other.hold);
+        self.input_peak.copy_from(&other.input_peak);
+        self.released = other.released;
+        self.window.copy_from_slice(&other.window);
+        self.window_pos = other.window_pos;
+        self.window_sum = other.window_sum;
+        self.block_min_gain = other.block_min_gain;
+        self.block_gain_sum = other.block_gain_sum;
+        true
+    }
+
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
         if self.sample_rate != ctx.sample_rate {
             self.sample_rate = ctx.sample_rate;
@@ -3033,6 +3275,19 @@ impl Flanger {
 }
 
 impl Processor for Flanger {
+    downcastable!();
+
+    fn copy_state_from(&mut self, other: &dyn Processor) -> bool {
+        let Some(other) = state_source::<Self>(other) else { return false };
+        if !buffers_fit(&self.lines, &other.lines) {
+            return false;
+        }
+        copy_buffers(&mut self.lines, &other.lines);
+        self.write_pos = other.write_pos;
+        self.phase = other.phase;
+        true
+    }
+
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
         self.sample_rate = ctx.sample_rate;
         let phase_inc = self.rate / self.sample_rate;
@@ -3126,6 +3381,23 @@ impl Phaser {
 }
 
 impl Processor for Phaser {
+    downcastable!();
+
+    fn copy_state_from(&mut self, other: &dyn Processor) -> bool {
+        let Some(other) = state_source::<Self>(other) else { return false };
+        // A phaser with another number of stages keeps the stages both have
+        // and the LFO's phase. Its other stages start from rest, which a
+        // stage forgets within a few samples.
+        for (mine, theirs) in self.allpass_states.iter_mut().zip(&other.allpass_states) {
+            let common = mine.len().min(theirs.len());
+            mine[..common].copy_from_slice(&theirs[..common]);
+            mine[common..].fill([0.0; 2]);
+        }
+        self.phase = other.phase;
+        self.last_output = other.last_output;
+        true
+    }
+
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
         self.sample_rate = ctx.sample_rate;
         let phase_inc = self.rate / self.sample_rate;
@@ -3284,6 +3556,15 @@ impl Wavefolder {
 }
 
 impl Processor for Wavefolder {
+    downcastable!();
+
+    fn copy_state_from(&mut self, other: &dyn Processor) -> bool {
+        let Some(other) = state_source::<Self>(other) else { return false };
+        self.dc_state = other.dc_state;
+        self.prev_input = other.prev_input;
+        true
+    }
+
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
         let os = self.oversample.clamp(1, 4);
         let os_inv = 1.0 / os as f64;
@@ -4682,6 +4963,42 @@ mod tests {
             low_hf,
             high_hf
         );
+    }
+
+    /// A reverb that takes over the state of a playing reverb plays its tail
+    /// on, sample for sample. A delay's state does not fit a reverb.
+    #[test]
+    fn a_reverb_that_takes_over_a_playing_reverb_plays_on_as_it_does() {
+        let mut ctx = make_ctx(48000.0, 256);
+        ctx.channels = 2;
+        let mut old = Reverb::new(0.8, 0.4, 0.6);
+        old.prepare(48000.0, 256);
+        let mut seed = 1u32;
+        let mut out = vec![0.0f32; 512];
+        for _ in 0..40 {
+            let noise: Vec<f32> = (0..512)
+                .map(|_| {
+                    seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                    (seed >> 9) as f32 / (1u32 << 23) as f32 - 0.5
+                })
+                .collect();
+            old.process(&ctx, &[&noise], &mut out);
+        }
+
+        let mut new = Reverb::new(0.8, 0.4, 0.6);
+        new.prepare(48000.0, 256);
+        assert!(new.copy_state_from(&old), "a reverb takes over the state of a reverb");
+        let silence = vec![0.0f32; 512];
+        let mut other = vec![0.0f32; 512];
+        for _ in 0..40 {
+            old.process(&ctx, &[&silence], &mut out);
+            new.process(&ctx, &[&silence], &mut other);
+            assert_eq!(out, other, "the new reverb plays the tail of the old one");
+        }
+        assert!(out.iter().any(|x| x.abs() > 1e-4), "the tail still sounds");
+
+        let delay = Delay::new(0.3, 0.5, 0.5);
+        assert!(!new.copy_state_from(&delay), "a reverb does not take over a delay's state");
     }
 
     #[test]

@@ -733,10 +733,10 @@ pub fn premaster_pass(render: &MixRender, base: &std::path::Path, heard: &[u32])
     Ok(out)
 }
 
-/// Every effect chain the mix program runs, as the session stores it: the
-/// master chain, each bus's chain, and the chain of each track in
-/// [`effects_in_mix`]. The frontend sends this with the mixer settings, so
-/// a moved control reaches the playing mix without a new render.
+/// Every effect chain of a session, as the session stores it: the master
+/// chain, each bus's chain and each track's chain. The frontend sends this
+/// with the mixer settings, so a moved control reaches the playing mix
+/// without a new render.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct EffectRacks {
     #[serde(default)]
@@ -821,8 +821,9 @@ fn is_live(effect: &crate::session::EffectSpec, index: usize) -> bool {
 }
 
 impl EffectRacks {
+    /// Every chain of `session`, as the page sends them: a track with no
+    /// effect switched on has a chain too, which its stem plays.
     pub fn of(session: &Session) -> Self {
-        let in_mix = effects_in_mix(session);
         Self {
             master: session.master_effects.clone(),
             master_bypass: session.master_fx_bypass,
@@ -830,7 +831,7 @@ impl EffectRacks {
             tracks: session
                 .tracks
                 .iter()
-                .filter(|t| in_mix.contains(&t.id))
+                .filter(|t| !t.is_group)
                 .map(|t| TrackRack { id: t.id, effects: session.track_effects(t).to_vec(), bypass: t.fx_bypass })
                 .collect(),
         }
@@ -881,6 +882,40 @@ impl EffectRacks {
             }
         }
         Some(changes)
+    }
+}
+
+impl EffectRacks {
+    /// For each effect of `next` that also plays in `self`, in the same
+    /// chain and of the same kind, the pair that lets a mixer built for
+    /// `next` take over the effect's state from the mixer that plays
+    /// `self`. An effect of a kind that a chain has twice pairs with the one
+    /// nearest its position. Effects that are switched off take no place in
+    /// a chain.
+    pub fn state_pairs(&self, next: &EffectRacks) -> Vec<lovelace::audio::mixer::StatePair> {
+        let playing = |effects: &[crate::session::EffectSpec], bypass: bool| -> Vec<String> {
+            if bypass {
+                return Vec::new();
+            }
+            effects.iter().filter(|e| e.enabled).map(|e| e.kind.clone()).collect()
+        };
+        let before = self.chains();
+        let mut pairs = Vec::new();
+        for (place, effects, bypass) in next.chains() {
+            let Some((_, old_effects, old_bypass)) = before.iter().find(|(p, _, _)| *p == place) else { continue };
+            let old = playing(old_effects, *old_bypass);
+            let mut taken = vec![false; old.len()];
+            for (to, kind) in playing(effects, bypass).iter().enumerate() {
+                let nearest = (0..old.len())
+                    .filter(|&i| !taken[i] && old[i] == *kind)
+                    .min_by_key(|&i| i.abs_diff(to));
+                if let Some(from) = nearest {
+                    taken[from] = true;
+                    pairs.push(lovelace::audio::mixer::StatePair { from: (place.clone(), from), to: (place.clone(), to) });
+                }
+            }
+        }
+        pairs
     }
 }
 
@@ -1176,6 +1211,58 @@ pub(crate) mod tests {
         assert_eq!(Session::collapse_lane_routing(bus, &lanes), "bus pad_bus {\n  inputs: [t_3, t_1]\n}");
         assert_eq!(Session::collapse_lane_routing("send(t_3_1, verb)", &lanes), "send(t_3, verb)");
         assert_eq!(Session::collapse_lane_routing("send(t_1, verb)", &lanes), "send(t_1, verb)");
+    }
+
+    /// For every effect of the catalogue: a new mixer that takes over the
+    /// state of a playing one plays on sample for sample as the playing one
+    /// does. So a change that brings a new mixer keeps reverb tails, echoes,
+    /// envelopes and LFOs where they are.
+    #[test]
+    fn a_new_mixer_that_takes_over_the_state_of_a_playing_one_plays_on_as_it_does() {
+        use lovelace::audio::meter::ChainPlace;
+        use lovelace::audio::mixer::StatePair;
+        let base = std::env::temp_dir();
+        let mut kinds = std::collections::HashSet::new();
+        let mut failed = Vec::new();
+        for m in crate::live::drag_bench::catalogue_moves() {
+            if !kinds.insert(m.kind.clone()) {
+                continue;
+            }
+            let effect = crate::session::EffectSpec { kind: m.kind.clone(), params: m.params.clone(), ..Default::default() };
+            let song = crate::live::drag_bench::plucked_saw(vec![effect]);
+            let render = super::render_mix_keeping_tracks(&song, &base, None, true, false).expect("render");
+            let plan = &render.plan;
+            let start = |mixer: &mut super::Mixer| {
+                for (i, p) in plan.strip_params(&plan.view).into_iter().enumerate() {
+                    mixer.set_strip(i, p);
+                }
+                mixer.set_master(plan.view.master());
+            };
+            let mut old = plan.compile_mixer(&base).expect("mixer");
+            start(&mut old);
+            let frames = old.block_frames();
+            let mut block = vec![0.0f32; frames * old.channels()];
+            let stem = |b: usize| &render.tracks[0][b * frames * 2..(b + 1) * frames * 2];
+            for b in 0..150 {
+                old.process(&[stem(b)], &mut block);
+            }
+            let mut new = plan.compile_mixer(&base).expect("mixer");
+            start(&mut new);
+            new.seek(old.position());
+            let place = (ChainPlace::Track("t_1".into()), 0);
+            new.adopt_state(&old, &[StatePair { from: place.clone(), to: place }]);
+            let mut other = block.clone();
+            let mut differs = false;
+            for b in 150..300 {
+                old.process(&[stem(b)], &mut block);
+                new.process(&[stem(b)], &mut other);
+                differs |= block != other;
+            }
+            if differs {
+                failed.push(m.kind.clone());
+            }
+        }
+        assert!(failed.is_empty(), "a new mixer does not play on from these effects: {failed:?}");
     }
 
     /// The frame where a fully wet delay's first echo of one short note at

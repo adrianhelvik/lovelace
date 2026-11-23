@@ -881,7 +881,7 @@ impl CurveKind {
 /// have no `curve` field) load with today's exact behaviour. The runtime
 /// resolves easing per-envelope, so the emitter derives one envelope easing
 /// from the point set — see [`automation_curve_lace`].
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct AutoPoint {
     pub beat: f64,
     pub value: f64,
@@ -894,7 +894,7 @@ pub struct AutoPoint {
 /// arguments. The DAW's effect catalog (frontend) is the source of valid
 /// shapes; the emitter renders `kind(params…)`, swapping in a `line { … }`
 /// envelope for any param that carries an automation curve.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EffectSpec {
     pub kind: String,
     #[serde(default)]

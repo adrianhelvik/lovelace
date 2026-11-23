@@ -629,6 +629,23 @@ impl AudioEngine {
         fx.chain_mut().processors_mut().get_mut(position)
     }
 
+    /// The processor at `position` in the chain at `place`, as
+    /// [`AudioEngine::effect_mut`] finds it.
+    pub fn effect(&self, place: &meter::ChainPlace, position: usize) -> Option<&dyn graph::Processor> {
+        let node = match place {
+            meter::ChainPlace::Master => return self.master_effects.get(position).map(|p| p.as_ref()),
+            meter::ChainPlace::Bus(name) => self.graph.bus_effect_nodes().find(|(bus, _)| bus == name)?.1,
+            meter::ChainPlace::Track(name) => {
+                let track = self.tracks.iter().find(|t| t.name.as_deref() == Some(name.as_str()))?;
+                if !track.effects.is_empty() {
+                    return track.effects.get(position).map(|p| p.as_ref());
+                }
+                *track.effect_nodes.first()?
+            }
+        };
+        self.stereo_chain_of(node)?.processors().get(position).map(|p| p.as_ref())
+    }
+
     fn stereo_chain_of(&self, id: graph::NodeId) -> Option<&stereo::StereoChain> {
         let node = self.graph.get_node(id)?;
         node.processor.as_any()?.downcast_ref::<stereo::StereoFxNode>().map(|fx| fx.chain())
