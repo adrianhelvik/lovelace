@@ -72,6 +72,7 @@ function renderRoll(initial: Clip, options: {
   onChangeScale?: (rootPc: number, scaleName: string) => void;
   onChangeChord?: (chordName: string) => void;
   onZoomBy?: (factor: number) => void;
+  onSetZoom?: (pixelsPerBeat: number) => void;
   drumView?: boolean;
   onRegisterMidi?: (handler: ((ev: MidiEvent) => void) | null) => void;
   playheadBeats?: number;
@@ -107,6 +108,7 @@ function renderRoll(initial: Clip, options: {
       onChangeScale={options.onChangeScale ?? (() => {})}
       onChangeChord={options.onChangeChord ?? (() => {})}
       onZoomBy={options.onZoomBy}
+      onSetZoom={options.onSetZoom}
       drumView={options.drumView}
       onRegisterMidi={options.onRegisterMidi}
       onChange={(next) =>
@@ -1446,5 +1448,44 @@ describe("PianoRoll opens at the rows that suit the sound", () => {
       { soundName: "Synth Kick", instrument: SYNTH_KICK },
     );
     expect(screen.queryByRole("group", { name: "Synth Kick steps" })).toBeNull();
+  });
+});
+
+describe("the piano roll's width", () => {
+  const width = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientWidth");
+  beforeEach(() => {
+    Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get() { return (this as HTMLElement).classList.contains("overflow-auto") ? 1000 : 0; } });
+  });
+  afterEach(() => { if (width) Object.defineProperty(HTMLElement.prototype, "clientWidth", width); });
+
+  it("fits a phrase to the roll when it opens and when its length changes", async () => {
+    const onSetZoom = vi.fn();
+    const { setClip } = renderRoll({ id: 1, start_bars: 0, length_bars: 1, notes: [] }, { onSetZoom });
+    await Promise.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(onSetZoom).toHaveBeenLastCalledWith(expect.closeTo((1000 - 8) / 4, 0));
+    setClip((c) => ({ ...c, length_bars: 2 }));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(onSetZoom).toHaveBeenLastCalledWith(expect.closeTo((1000 - 8) / 8, 0));
+  });
+
+  it("keeps a zoom the person made after the phrase opened", async () => {
+    const onSetZoom = vi.fn();
+    const { container, setClip } = renderRoll({ id: 1, start_bars: 0, length_bars: 1, notes: [] }, { onSetZoom, onZoomBy: vi.fn() });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const calls = onSetZoom.mock.calls.length;
+    fireEvent.wheel(container.querySelector(".overflow-auto")!, { deltaY: -50, ctrlKey: true, clientX: 100 });
+    setClip((c) => ({ ...c, length_bars: 2 }));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(onSetZoom.mock.calls.length).toBe(calls);
+  });
+
+  it("gives the grid the keyboard after a press in it", async () => {
+    const { container } = renderRoll({ id: 1, start_bars: 0, length_bars: 1, notes: [] }, { phraseMode: true, onChangePhraseLength: vi.fn() });
+    const bars = screen.getByLabelText("Phrase length in bars");
+    bars.focus();
+    const grid = container.querySelector<HTMLElement>(".overflow-auto")!;
+    fireEvent.pointerDown(grid, { button: 0, clientX: 50, clientY: 50, pointerId: 1 });
+    expect(document.activeElement).toBe(grid);
   });
 });

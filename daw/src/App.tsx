@@ -6129,6 +6129,15 @@ export default function App() {
     return `translate(${phraseOrigin.left - target.left}px, ${phraseOrigin.top - target.top}px) scale(${phraseOrigin.width / target.width}, ${phraseOrigin.height / target.height})`;
   }
 
+  // The note editor fits its phrase with the zoom the arrangement shares. A
+  // clip opened from the arrangement gives the arrangement its zoom back.
+  let arrangementZoom: number | null = null;
+  createEffect(on(editorTarget, (target, previous) => {
+    if (target?.kind === "clip" && previous == null) arrangementZoom = untrack(pixelsPerBeat);
+    else if (target == null && arrangementZoom != null) { setPixelsPerBeat(arrangementZoom); arrangementZoom = null; }
+    else if (target?.kind !== "clip") arrangementZoom = null;
+  }, { defer: true }));
+
   function openPhrase(phraseId: number, origin?: { left: number; top: number; width: number; height: number }) {
     phraseTransition?.cancel();
     phraseClosing = false;
@@ -8827,6 +8836,11 @@ export default function App() {
                     }}
                     onChangeChord={setChordName}
                     onChange={(next) => handleClipChange(next, info().clip.id)}
+                    onSetZoom={(wanted) => {
+                      const zoom = Math.max(MIN_PIXELS_PER_BEAT, Math.min(MAX_PIXELS_PER_BEAT, wanted));
+                      if (info().target.kind === "phrase") { phraseEntryZoom = zoom; phraseExitProgress = 1; }
+                      setPixelsPerBeat(zoom);
+                    }}
                     onZoomBy={(factor) => {
                       if (info().target.kind === "phrase" && factor < 1 && pixelsPerBeat() <= phraseEntryZoom) {
                         phraseExitProgress *= factor;

@@ -243,6 +243,8 @@ interface Props {
    *  Wired to ⌘/Ctrl-wheel and trackpad pinch inside the grid; the roll keeps
    *  the beat under the cursor fixed while the scale changes. */
   onZoomBy?: (factor: number) => void;
+  /** Set the zoom, in pixels per beat, to fit the phrase to the roll. */
+  onSetZoom?: (pixelsPerBeat: number) => void;
   /** Register (or clear, with `null`) this roll's live-MIDI handler with the App
    *  (sprint 589). The App forwards incoming MIDI here only when this track is
    *  NOT the armed recording target, so playing the controller with the roll
@@ -1086,10 +1088,25 @@ export default function PianoRoll(props: Props): JSX.Element {
     }
   }
 
+  /** True after the person zoomed this phrase. The roll then keeps their
+   *  zoom when the phrase's length changes. */
+  let zoomedByHand = false;
+  /** Zoom so the whole phrase fills the roll's width. */
+  function fitToPhrase() {
+    if (zoomedByHand || !props.onSetZoom || !gridRef) return;
+    const width = gridRef.clientWidth;
+    if (width <= 0) return;
+    props.onSetZoom((width - 8) / Math.max(1, totalBeats()));
+  }
+  const phraseBeats = createMemo(totalBeats);
+  createEffect(on(clipId, () => { zoomedByHand = false; setTimeout(fitToPhrase, 0); }));
+  createEffect(on(phraseBeats, () => setTimeout(fitToPhrase, 0), { defer: true }));
+
   /** Zoom by `factor`, keeping the beat under `anchorClientX` stationary.
    *  The App applies (and clamps) the new pixels-per-beat synchronously, so
    *  the corrected scrollLeft can be computed right after the callback. */
   function zoomBy(factor: number, anchorClientX: number) {
+    zoomedByHand = true;
     if (!props.onZoomBy || !gridRef || !gridContentRef) return;
     const prev = props.pixelsPerBeat;
     const rect = gridContentRef.getBoundingClientRect();
@@ -1156,6 +1173,7 @@ export default function PianoRoll(props: Props): JSX.Element {
     const rows = hiP - loP + 1 + 4; // pad two rows above and below
     setRowHeight(Math.max(MIN_ROW_HEIGHT, Math.min(MAX_ROW_HEIGHT, viewH / rows)));
     const beatsSpan = Math.max(minLength(), hiB - loB) * 1.1;
+    zoomedByHand = true;
     if (props.onZoomBy) props.onZoomBy((viewW / beatsSpan) / props.pixelsPerBeat);
     // Scroll after the new zoom/row-height have been applied to the layout.
     requestAnimationFrame(() => {
@@ -1562,6 +1580,11 @@ export default function PianoRoll(props: Props): JSX.Element {
   }
 
   function onPanPointerDown(e: PointerEvent) {
+    // A press in the grid gives it the keyboard, so note keys reach it and not
+    // a field, such as the phrase length, that had focus.
+    if (gridRef && document.activeElement !== gridRef && !(e.target as Element).closest?.("input, textarea, select, button")) {
+      gridRef.focus({ preventScroll: true });
+    }
     if (e.button !== 1 || !gridRef) return;
     e.preventDefault();
     panStart = {
@@ -3647,7 +3670,9 @@ export default function PianoRoll(props: Props): JSX.Element {
             gridRef = element;
             centreOnOpeningPitch();
           }}
-          class="flex-1 overflow-auto relative"
+          class="flex-1 overflow-auto relative outline-none"
+          tabIndex={-1}
+          aria-label="Notes"
           onPointerDown={onPanPointerDown}
           onPointerMove={onGridPointerMove}
           onScroll={syncKeysScroll}
