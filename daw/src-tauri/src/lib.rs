@@ -36,6 +36,8 @@ mod song_text;
 mod sound_search;
 mod tempo_map;
 mod vocal;
+#[cfg(test)]
+mod voices_agree;
 
 pub use cli::run_command_line;
 use audio::{AudioEngine, CHANNELS, SAMPLE_RATE};

@@ -25,6 +25,7 @@ pub mod stereo;
 pub mod synth_voice;
 pub mod vocal;
 pub mod voice;
+pub mod voicing;
 
 pub mod warp;
 

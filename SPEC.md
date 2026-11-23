@@ -1586,6 +1586,51 @@ level one oscillator has. The second oscillator and the sub start with every
 note, in step with the first. A `blend` tunes to the note, so it belongs
 before the `adsr`. After it, the synth fails to build.
 
+#### 6.1.4d How a Sound Plays Its Notes
+
+`voices(mode, glide:, legato_glide:, unison:, detune:, spread:)` sets how a
+sound plays its notes:
+
+```lovelace
+synth bass = saw(@pitch) -> lpf(400, 0.4) -> voices("legato", glide: 60ms) -> adsr(0.005, 0.2, 0.7, 0.1)
+synth lead = saw(@pitch) -> voices("mono", glide: 120ms, legato_glide: true) -> adsr(0.01, 0.1, 0.8, 0.2)
+synth pad = saw(@pitch) -> voices(unison: 5, detune: 15, spread: 0.8) -> lpf(2000) -> adsr(0.4, 0.5, 0.7, 1.2)
+```
+
+- `mode` is `"poly"`, `"mono"` or `"legato"`. The default is `"poly"`.
+  - Poly plays every note on a voice of its own.
+  - Mono plays one note at a time. A new note cuts the note that sounds and
+    starts the envelope again.
+  - Legato plays one note at a time too. A note that starts while the note
+    before it is still held takes over that note: the pitch moves to the new
+    note, and the envelope carries on with no new attack. A note after a gap
+    starts with its attack.
+  - When the note that sounds ends while an earlier note is still held, a
+    mono or legato sound goes back to the newest note still held.
+- `glide` is the time the pitch takes to slide from the last note played to
+  a new note, such as `80ms`. A number is seconds. The slide is a straight
+  line in semitones. In poly, each new note slides from the last note played.
+  The second oscillator of a `blend`, the key tracking of a filter and the
+  modulator of an `fm` follow the pitch as it slides.
+- `legato_glide: true` slides only to a note that starts while another note
+  is held. A note after a gap starts on its own pitch.
+- `unison` plays each note as that many copies, from 1 to 8.
+- `detune` is how far the outermost copies are from the note, in cents each
+  way. The copies are evenly spaced between them.
+- `spread` places the copies across the stereo field, from 0 (all in the
+  middle) to 1 (the lowest copy at the left, the highest at the right).
+
+Each copy plays at `1 / unison` of the level, so the copies together never
+peak above one copy alone. The copies start a fraction of a cycle apart, so
+they do not start in phase. Unison works with any source a note plays,
+also with `fm`, a wavetable and a `blend`. `supersaw` is a ready-made stack
+of detuned saws in one oscillator, and its own voices are not copies of the
+chain.
+
+A cut note, in mono or when the voices run out, falls silent over 5 ms, so it
+does not click. `voices` sets how the notes play, so it belongs before the
+`adsr`. After it, the synth fails to build.
+
 #### 6.1.5 Oscillators
 
 The oscillators are band-limited: a note's partials above half the sample rate
@@ -1628,7 +1673,10 @@ notes and drum hits, in a render and in live playback.
 
 A note's end releases that note only. When a note repeats at the same pitch
 and the next one starts before the first ends, the next one keeps sounding
-until its own end. A hit that takes the voice of a sounding hit leaves the
+until its own end. A sound plays up to 16 notes at once, the
+notes of a chord included. A new note beyond that takes the voice of the note
+that was released first. When every note is still held, it takes the voice of
+the note held longest. The note it takes falls silent over 5 ms. A hit that takes the voice of a sounding hit leaves the
 earlier hit's sound before it in place.
 
 ### 6.2 Graph Form

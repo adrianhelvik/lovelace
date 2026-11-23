@@ -55,6 +55,11 @@ import {
   withoutBlend,
   blendWaveSamples,
   type Blend,
+  extractVoicing,
+  withVoicing,
+  unisonCopies,
+  POLY,
+  type Voicing,
 } from "./synthShape";
 import { INSTRUMENT_PRESETS } from "./presets";
 
@@ -889,6 +894,8 @@ describe("every preset in the sound picker", () => {
       if (env) expect(withEnvelope(expr, env), preset.name).toBe(expr);
       const blend = extractBlend(expr);
       if (blend) expect(withBlend(expr, blend), preset.name).toBe(expr);
+      const voicing = extractVoicing(expr);
+      if (voicing) expect(withVoicing(expr, voicing), preset.name).toBe(expr);
       // Reading leaves nothing out: every stage is shown by a section or as custom text.
       expect(customStages(expr).every((part) => expr.includes(part)), preset.name).toBe(true);
     }
@@ -963,5 +970,87 @@ describe("adding a filter or an envelope to a sound with a second oscillator or 
       .toBe("saw(@pitch) -> blend(\"saw\", cents: 7, mix: 0.5) -> adsr(0.005, 0.1, 0.7, 0.2)");
     expect(withDefaultEnvelope("saw(@pitch) -> lpf(900, 0.3) -> modulate(5hz, \"sine\", cutoff: 1)"))
       .toBe("saw(@pitch) -> lpf(900, 0.3) -> modulate(5hz, \"sine\", cutoff: 1) -> adsr(0.005, 0.1, 0.7, 0.2)");
+  });
+});
+
+describe("the voices", () => {
+  const plain = "saw(@pitch) -> lpf(900, 0.3) -> adsr(0.01, 0.2, 0.7, 0.3)";
+
+  it("reads a sound without a voices stage as poly, with no glide and no unison", () => {
+    expect(extractVoicing(plain)).toEqual(POLY);
+    expect(POLY).toEqual({ mode: "poly", glide: 0, legatoGlide: false, unison: 1, detune: 0, spread: 0 });
+  });
+
+  it("reads the mode, the glide, the unison, the detune and the spread", () => {
+    expect(extractVoicing("saw(@pitch) -> voices(\"legato\", glide: 80ms, legato_glide: true, unison: 3, detune: 20, spread: 0.5) -> adsr(0.01, 0.2, 0.7, 0.3)"))
+      .toEqual({ mode: "legato", glide: 0.08, legatoGlide: true, unison: 3, detune: 20, spread: 0.5 });
+    expect(extractVoicing("saw(@pitch) -> voices(\"mono\")")).toEqual({ ...POLY, mode: "mono" });
+    expect(extractVoicing("saw(@pitch) -> voices(\"mono\", 0.1)")).toEqual({ ...POLY, mode: "mono", glide: 0.1 });
+    expect(extractVoicing("saw(@pitch) -> voices(unison: 4, detune: 12)")).toEqual({ ...POLY, unison: 4, detune: 12 });
+  });
+
+  it("leaves voices it cannot show to the code", () => {
+    for (const odd of [
+      "saw(@pitch) -> voices(mode) -> adsr(0.01, 0.2, 0.7, 0.3)",
+      "saw(@pitch) -> voices(\"mono\", glide: time) -> adsr(0.01, 0.2, 0.7, 0.3)",
+      "saw(@pitch) -> voices(\"drone\") -> adsr(0.01, 0.2, 0.7, 0.3)",
+      "saw(@pitch) -> voices(unison: copies) -> adsr(0.01, 0.2, 0.7, 0.3)",
+      "saw(@pitch) -> voices(\"mono\", legato_glide: overlap) -> adsr(0.01, 0.2, 0.7, 0.3)",
+    ]) {
+      expect(extractVoicing(odd), odd).toBeNull();
+      expect(withVoicing(odd, { ...POLY, mode: "mono" }), odd).toBe(odd);
+      expect(customStages(odd), odd).toEqual([odd.split(" -> ")[1]]);
+    }
+  });
+
+  it("writes the voices before the envelope, in the part every note plays", () => {
+    expect(withVoicing(plain, { ...POLY, mode: "mono" }))
+      .toBe("saw(@pitch) -> lpf(900, 0.3) -> voices(\"mono\") -> adsr(0.01, 0.2, 0.7, 0.3)");
+    expect(withVoicing("saw(@pitch)", { ...POLY, mode: "legato" })).toBe("saw(@pitch) -> voices(\"legato\")");
+  });
+
+  it("writes every control as ordinary text and reads the same positions back", () => {
+    const cases: [Voicing, string][] = [
+      [{ ...POLY, mode: "mono", glide: 0.08 }, "voices(\"mono\", glide: 80ms)"],
+      [{ ...POLY, mode: "legato", glide: 0.25, legatoGlide: true }, "voices(\"legato\", glide: 250ms, legato_glide: true)"],
+      [{ ...POLY, glide: 0.12 }, "voices(\"poly\", glide: 120ms)"],
+      [{ ...POLY, unison: 4, detune: 20, spread: 0.6 }, "voices(\"poly\", unison: 4, detune: 20, spread: 0.6)"],
+      [{ mode: "mono", glide: 0.05, legatoGlide: false, unison: 2, detune: 7, spread: 0 }, "voices(\"mono\", glide: 50ms, unison: 2, detune: 7)"],
+    ];
+    let text = plain;
+    for (const [voicing, stage] of cases) {
+      text = withVoicing(text, voicing);
+      expect(text).toBe(`saw(@pitch) -> lpf(900, 0.3) -> ${stage} -> adsr(0.01, 0.2, 0.7, 0.3)`);
+      expect(extractVoicing(text), text).toEqual(voicing);
+    }
+  });
+
+  it("takes the voices stage out when the sound goes back to poly with no glide and no unison", () => {
+    const mono = withVoicing(plain, { ...POLY, mode: "mono", glide: 0.08 });
+    expect(withVoicing(mono, POLY)).toBe(plain);
+  });
+
+  it("writes the detune and the spread only with unison, and the overlap only with a glide", () => {
+    expect(withVoicing(plain, { ...POLY, mode: "mono", legatoGlide: true, detune: 30, spread: 1 }))
+      .toBe("saw(@pitch) -> lpf(900, 0.3) -> voices(\"mono\") -> adsr(0.01, 0.2, 0.7, 0.3)");
+  });
+
+  it("keeps typed values inside what the engine takes", () => {
+    const text = withVoicing(plain, { mode: "poly", glide: 99, legatoGlide: false, unison: 12.4, detune: 300, spread: 2 });
+    expect(extractVoicing(text)).toEqual({ mode: "poly", glide: 5, legatoGlide: false, unison: 8, detune: 100, spread: 1 });
+    expect(extractVoicing(withVoicing(plain, { ...POLY, mode: "mono", glide: 0.0004, unison: 0 }))).toEqual({ ...POLY, mode: "mono" });
+  });
+
+  it("keeps the voices in the part every note plays when an envelope is added", () => {
+    expect(withDefaultEnvelope("saw(@pitch) -> voices(\"mono\")")).toBe("saw(@pitch) -> voices(\"mono\") -> adsr(0.005, 0.1, 0.7, 0.2)");
+  });
+
+  it("places the copies as the engine does: evenly, from the lowest on the left to the highest on the right", () => {
+    expect(unisonCopies({ ...POLY, unison: 3, detune: 20, spread: 0.5 })).toEqual([
+      { cents: -20, pan: -0.5 },
+      { cents: 0, pan: 0 },
+      { cents: 20, pan: 0.5 },
+    ]);
+    expect(unisonCopies({ ...POLY, detune: 20, spread: 1 })).toEqual([{ cents: 0, pan: 0 }]);
   });
 });
