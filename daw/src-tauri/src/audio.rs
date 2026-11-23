@@ -787,9 +787,21 @@ enum Cmd {
 /// Messages for the song player inside the audio callback.
 enum SongMsg {
     Load(Box<Load>),
-    SetMix(Vec<lovelace::audio::mixer::StripParams>, lovelace::audio::mixer::MasterParams),
+    SetMix(Box<crate::live::MixSettings>),
     /// Effect values for the mixer with this number to glide to.
     Effects(u64, Vec<crate::mixdown::ParamChange>),
+}
+
+/// The messages that bring a new mixer setting to the song player.
+fn mix_messages(update: crate::live::MixUpdate) -> Vec<SongMsg> {
+    let mut messages = vec![SongMsg::SetMix(Box::new(crate::live::MixSettings { strips: update.strips, master: update.master }))];
+    if !update.glides.is_empty() {
+        messages.push(SongMsg::Effects(update.mixer_number, update.glides));
+    }
+    if let Some(load) = update.load {
+        messages.push(SongMsg::Load(Box::new(load)));
+    }
+    messages
 }
 
 /// One stereo level per track, emitted with the master level while playing.
@@ -1053,16 +1065,8 @@ impl AudioEngine {
         }
         // The cache stays locked until the messages are sent, so two edits
         // reach the player in the order their mixers were numbered.
-        self.song
-            .send(SongMsg::SetMix(update.strips, update.master))
-            .map_err(|e| format!("mix send: {e}"))?;
-        if !update.glides.is_empty() {
-            self.song
-                .send(SongMsg::Effects(update.mixer_number, update.glides))
-                .map_err(|e| format!("effects send: {e}"))?;
-        }
-        if let Some(load) = update.load {
-            self.song.send(SongMsg::Load(Box::new(load))).map_err(|e| format!("song send: {e}"))?;
+        for msg in mix_messages(update) {
+            self.song.send(msg).map_err(|e| format!("mix send: {e}"))?;
         }
         drop(cache);
         Ok(())
@@ -1152,7 +1156,7 @@ fn audio_control_loop(
     std::thread::spawn(move || while retire_rx.recv().is_ok() {});
     let mut preview_mixer = PreviewMixer::new(preview_rx, retire_tx);
     // Old mixers and stems are dropped on this thread, never in the callback.
-    let (song_retire_tx, song_retire_rx) = crossbeam_channel::unbounded::<Retired>();
+    let (song_retire_tx, song_retire_rx) = song_retire_channel();
     std::thread::spawn(move || while song_retire_rx.recv().is_ok() {});
     let mut song = SongPlayback::new(song_rx, song_retire_tx);
     // The monitor reader (resampler state) is owned by this one output callback.
@@ -1338,6 +1342,23 @@ fn apply_command(shared: &Shared, cmd: Cmd) -> bool {
     }
 }
 
+/// The channel that takes what the song player lets go of to a thread that
+/// frees it.
+fn song_retire_channel() -> (crossbeam_channel::Sender<Retired>, crossbeam_channel::Receiver<Retired>) {
+    crossbeam_channel::bounded::<Retired>(SONG_RETIRED_CAPACITY)
+}
+
+/// Room in [`song_retire_channel`]. Its slots exist from the start, so the
+/// callback sends without allocating. An edit retires a few dozen items, and
+/// the freeing thread empties the channel at once.
+const SONG_RETIRED_CAPACITY: usize = 4096;
+
+/// Send `item` to the thread that frees it. When the channel is full, which
+/// takes thousands of items in one callback, the item is freed here.
+fn retire_to(sender: &crossbeam_channel::Sender<Retired>, item: Retired) {
+    let _ = sender.try_send(item);
+}
+
 /// The song player as the audio callback runs it: messages in, the live
 /// player, and the transport atomics it shares with the control thread.
 struct SongPlayback {
@@ -1357,13 +1378,14 @@ impl SongPlayback {
         while let Ok(msg) = self.rx.try_recv() {
             let retire = &self.retire;
             match msg {
-                SongMsg::Load(load) => self.player.load(*load, &mut |r| {
-                    let _ = retire.send(r);
-                }),
-                SongMsg::SetMix(strips, master) => self.player.set_mix(strips, master),
+                SongMsg::Load(load) => self.player.load(load, &mut |r| retire_to(retire, r)),
+                SongMsg::SetMix(mut mix) => {
+                    self.player.set_mix(&mut mix);
+                    retire_to(retire, Retired::Mix(mix));
+                }
                 SongMsg::Effects(mixer_number, changes) => {
                     self.player.glide_effects(mixer_number, &changes);
-                    let _ = retire.send(Box::new(changes));
+                    retire_to(retire, Retired::Glides(changes));
                 }
             }
         }
@@ -1380,9 +1402,7 @@ impl SongPlayback {
         if !self.was_playing {
             self.seek_gen = gen;
             let retire = &self.retire;
-            self.player.start_at(at, &mut |r| {
-                let _ = retire.send(r);
-            });
+            self.player.start_at(at, &mut |r| retire_to(retire, r));
         } else if gen != self.seek_gen {
             self.seek_gen = gen;
             self.player.seek(at);
@@ -1394,9 +1414,7 @@ impl SongPlayback {
         let region = (shared.loop_enabled.load(Ordering::Acquire) && end > start)
             .then_some(LoopRegion { start: start as u64, end: end as u64 });
         let retire = &self.retire;
-        let rendered = self.player.render(data, region, &mut |r| {
-            let _ = retire.send(r);
-        });
+        let rendered = self.player.render(data, region, &mut |r| retire_to(retire, r));
         if let Some(total) = self.player.song_frames() {
             shared.song_total.store(total as usize * ch, Ordering::Release);
         }
@@ -1631,6 +1649,90 @@ fn emit_state(app: &AppHandle, shared: &Shared) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Edits of every kind reach the song player while it plays: faders
+    /// with an effect switched off, a glide, a track added, a sound changed,
+    /// and a Play from the start after a track was removed. Once the first
+    /// song plays, the callback's song path neither allocates nor frees.
+    #[test]
+    fn the_song_callback_neither_allocates_nor_frees_while_edits_arrive() {
+        use crate::live::drag_bench::plucked_saw;
+        use crate::mixdown::MixView;
+        let base = std::env::temp_dir();
+        let fx = |json: serde_json::Value| -> crate::session::EffectSpec { serde_json::from_value(json).unwrap() };
+        let song = plucked_saw(vec![fx(serde_json::json!({ "kind": "drive", "params": [0.6, 1.0] })), fx(serde_json::json!({ "kind": "lpf", "params": [2000.0, 0.2] }))]);
+        let mut cache = crate::live::SongCache::default();
+        let (song_tx, song_rx) = crossbeam_channel::unbounded::<SongMsg>();
+        let (retire_tx, retire_rx) = song_retire_channel();
+        let mut playback = SongPlayback::new(song_rx, retire_tx);
+        let shared = Shared::default();
+        shared.source.store(SOURCE_SONG, Ordering::Release);
+        shared.strip_levels.lock().unwrap().levels.reserve(16);
+        shared.bus_levels.lock().unwrap().levels.reserve(16);
+        let report: crate::live::Report = Arc::new(|e| panic!("{e}"));
+        let prepare = |cache: &mut crate::live::SongCache, s: &crate::session::Session, crossfade: bool| {
+            cache.prepare(s, false, &base, crossfade, &mut |job| job(), report.clone()).expect("prepare")
+        };
+        song_tx.send(SongMsg::Load(Box::new(prepare(&mut cache, &song, false)))).unwrap();
+        shared.state.store(STATE_PLAYING, Ordering::Release);
+        let mut buf = vec![0.0f32; 128 * 2];
+        let callback = |playback: &mut SongPlayback, buf: &mut [f32]| {
+            playback.drain();
+            playback.render(&shared, buf);
+        };
+        // The first callbacks size the player's buffers for the song.
+        for _ in 0..50 {
+            callback(&mut playback, &mut buf);
+        }
+        let counted = |name: &str, playback: &mut SongPlayback, buf: &mut [f32]| {
+            let (_, allocations, frees) = alloc_count_callbacks(|| {
+                for _ in 0..40 {
+                    callback(playback, buf);
+                }
+            });
+            assert_eq!((allocations, frees), (0, 0), "{name}: the callback allocates and frees this often");
+        };
+
+        let mut faded = song.clone();
+        faded.tracks[0].volume = 0.4;
+        faded.tracks[0].effects[0].enabled = false;
+        for msg in mix_messages(cache.set_mix(&MixView::of(&faded), &base, &mut |job| job(), report.clone()).unwrap()) {
+            song_tx.send(msg).unwrap();
+        }
+        counted("a fader moved and an effect switched off", &mut playback, &mut buf);
+
+        let mut glided = faded.clone();
+        glided.tracks[0].effects[1].params[0] = 4000.0;
+        for msg in mix_messages(cache.set_mix(&MixView::of(&glided), &base, &mut |job| job(), report.clone()).unwrap()) {
+            song_tx.send(msg).unwrap();
+        }
+        counted("a glide", &mut playback, &mut buf);
+
+        let mut grown = glided.clone();
+        let mut other = crate::mixdown::tests::track(2, "triangle(@pitch)", serde_json::json!([{ "pitch": 64, "start_beats": 0.0, "length_beats": 32.0, "velocity": 0.6 }]));
+        other.clips[0].length_bars = 8.0;
+        grown.tracks.push(other);
+        song_tx.send(SongMsg::Load(Box::new(prepare(&mut cache, &grown, true)))).unwrap();
+        counted("a track added", &mut playback, &mut buf);
+
+        let mut changed = grown.clone();
+        changed.tracks[1].instrument = "square(@pitch)".into();
+        song_tx.send(SongMsg::Load(Box::new(prepare(&mut cache, &changed, true)))).unwrap();
+        counted("a sound changed", &mut playback, &mut buf);
+
+        shared.state.store(STATE_STOPPED, Ordering::Release);
+        callback(&mut playback, &mut buf);
+        song_tx.send(SongMsg::Load(Box::new(prepare(&mut cache, &glided, false)))).unwrap();
+        shared.cursor.store(0, Ordering::Release);
+        shared.state.store(STATE_PLAYING, Ordering::Release);
+        counted("a track removed, then Play from the start", &mut playback, &mut buf);
+        drop(retire_rx);
+    }
+
+    /// Allocations and frees while `body` runs on this thread.
+    fn alloc_count_callbacks(body: impl FnOnce()) -> ((), usize, usize) {
+        crate::alloc_count::count(body)
+    }
 
     fn test_prepared_preview() -> PreparedPreview {
         let engine = lovelace::AudioEngine::new(lovelace::audio::AudioConfig {

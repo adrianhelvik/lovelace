@@ -250,26 +250,31 @@ impl AudioEngine {
     /// Take over the running state of `old`, the engine this one replaces,
     /// as `hand_over` pairs them. It neither allocates nor frees, so the
     /// audio thread can run it. A pair whose node is missing is skipped.
-    pub fn adopt_state(&mut self, old: &AudioEngine, hand_over: &HandOver) -> Adopted {
+    ///
+    /// `old` plays at most `frames` more frames before it is dropped, such
+    /// as while it fades out. A processor with long buffers moves them over
+    /// and leaves `old` only what it reads in that time, see
+    /// [`Processor::take_state_from`].
+    pub fn adopt_state(&mut self, old: &mut AudioEngine, hand_over: &HandOver, frames: usize) -> Adopted {
         let mut adopted = Adopted::default();
         for &(from, to) in &hand_over.nodes {
-            let Some(from) = old.graph.get_node(from) else { continue };
+            let Some(from) = old.graph.get_node_mut(from) else { continue };
             let Some(to) = self.graph.get_node_mut(to) else { continue };
-            adopted.count(to.processor.copy_state_from(from.processor.as_ref()));
+            adopted.count(to.processor.take_state_from(from.processor.as_mut(), frames));
         }
         for (from, to, pairs) in &hand_over.chains {
-            let from = old.graph.get_node(*from).and_then(|n| n.processor.as_any()).and_then(|p| p.downcast_ref::<StereoFxNode>());
+            let from = old.graph.get_node_mut(*from).and_then(|n| n.processor.as_any_mut()).and_then(|p| p.downcast_mut::<StereoFxNode>());
             let to = self.graph.get_node_mut(*to).and_then(|n| n.processor.as_any_mut()).and_then(|p| p.downcast_mut::<StereoFxNode>());
             let (Some(from), Some(to)) = (from, to) else { continue };
             to.copy_strip_from(from);
             for &(f, t) in pairs {
-                let (Some(f), Some(t)) = (from.chain().processors().get(f), to.chain_mut().processors_mut().get_mut(t)) else { continue };
-                adopted.count(t.copy_state_from(f.as_ref()));
+                let (Some(f), Some(t)) = (from.chain_mut().processors_mut().get_mut(f), to.chain_mut().processors_mut().get_mut(t)) else { continue };
+                adopted.count(t.take_state_from(f.as_mut(), frames));
             }
         }
         for &(f, t) in &hand_over.master {
-            let (Some(f), Some(t)) = (old.master_effects.get(f), self.master_effects.get_mut(t)) else { continue };
-            adopted.count(t.copy_state_from(f.as_ref()));
+            let (Some(f), Some(t)) = (old.master_effects.get_mut(f), self.master_effects.get_mut(t)) else { continue };
+            adopted.count(t.take_state_from(f.as_mut(), frames));
         }
         for name in &hand_over.sources {
             adopted.count(self.mod_registry.copy_source_state(&old.mod_registry, name));

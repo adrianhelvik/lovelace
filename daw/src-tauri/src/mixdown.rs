@@ -1236,8 +1236,11 @@ pub(crate) mod tests {
             }
             mixer.set_master(plan.view.master());
         };
-        let mut old = plan.compile_mixer(&base).expect("mixer");
+        // `old` plays on with no swap. `taken` plays the same until the swap,
+        // when the new mixer takes over its state and it stops.
+        let (mut old, mut taken) = (plan.compile_mixer(&base).expect("mixer"), plan.compile_mixer(&base).expect("mixer"));
         start(&mut old);
+        start(&mut taken);
         let frames = old.block_frames();
         let mut played = vec![0.0f32; frames * old.channels()];
         let stems = |b: usize| -> Vec<&[f32]> { render.tracks.iter().map(|t| &t[b * frames * 2..(b + 1) * frames * 2]).collect() };
@@ -1246,15 +1249,17 @@ pub(crate) mod tests {
         for b in 0..swap_at {
             if b == swap_at - 1 {
                 old.set_strip(0, lovelace::audio::mixer::StripParams { gain: 0.3, ..Default::default() });
+                taken.set_strip(0, lovelace::audio::mixer::StripParams { gain: 0.3, ..Default::default() });
             }
             old.process(&stems(b), &mut played);
+            taken.process(&stems(b), &mut played);
         }
         let mut new = plan.compile_mixer(&base).expect("mixer");
         start(&mut new);
         new.set_strip(0, lovelace::audio::mixer::StripParams { gain: 0.3, ..Default::default() });
-        new.seek(old.position());
-        let hand_over = lovelace::audio::mixer::MixerHandOver::between(&old.layout(), &new.layout());
-        new.adopt_state(&old, &hand_over);
+        new.seek(taken.position());
+        let hand_over = lovelace::audio::mixer::MixerHandOver::between(&taken.layout(), &new.layout());
+        new.adopt_state(&mut taken, &hand_over, 0);
         let mut swapped = played.clone();
         let mut first_off = None;
         for b in swap_at..swap_at + 400 {
@@ -1295,8 +1300,11 @@ pub(crate) mod tests {
             }
             mixer.set_master(plan.view.master());
         };
-        let mut old = render.plan.compile_mixer(&base).expect("mixer");
+        // `old` plays on with no edit. `taken` plays the same until the edit,
+        // when the new mixer takes over its state.
+        let (mut old, mut taken) = (render.plan.compile_mixer(&base).expect("mixer"), render.plan.compile_mixer(&base).expect("mixer"));
         start(&render.plan, &mut old);
+        start(&render.plan, &mut taken);
         let frames = old.block_frames();
         let stems = |b: usize| -> Vec<&[f32]> { render.tracks.iter().map(|t| &t[b * frames * 2..(b + 1) * frames * 2]).collect() };
         let mut played = vec![0.0f32; frames * old.channels()];
@@ -1304,12 +1312,14 @@ pub(crate) mod tests {
         let swap_at = (2.05 * 22_050.0) as usize / frames;
         for b in 0..swap_at {
             old.process(&stems(b), &mut played);
+            taken.process(&stems(b), &mut played);
         }
         let plan = super::MixPlan::of(&edited).expect("plan");
         let mut new = plan.compile_mixer(&base).expect("mixer");
         start(&plan, &mut new);
-        new.seek(old.position());
-        new.adopt_state(&old, &lovelace::audio::mixer::MixerHandOver::between(&old.layout(), &new.layout()));
+        new.seek(taken.position());
+        let hand_over = lovelace::audio::mixer::MixerHandOver::between(&taken.layout(), &new.layout());
+        new.adopt_state(&mut taken, &hand_over, 0);
         let mut swapped = played.clone();
         let mut largest = 0.0f32;
         let mut loudest = 0.0f32;
@@ -1345,18 +1355,21 @@ pub(crate) mod tests {
                 }
                 mixer.set_master(plan.view.master());
             };
-            let mut old = plan.compile_mixer(&base).expect("mixer");
+            let (mut old, mut taken) = (plan.compile_mixer(&base).expect("mixer"), plan.compile_mixer(&base).expect("mixer"));
             start(&mut old);
+            start(&mut taken);
             let frames = old.block_frames();
             let mut block = vec![0.0f32; frames * old.channels()];
             let stem = |b: usize| &render.tracks[0][b * frames * 2..(b + 1) * frames * 2];
             for b in 0..150 {
                 old.process(&[stem(b)], &mut block);
+                taken.process(&[stem(b)], &mut block);
             }
             let mut new = plan.compile_mixer(&base).expect("mixer");
             start(&mut new);
-            new.seek(old.position());
-            new.adopt_state(&old, &lovelace::audio::mixer::MixerHandOver::between(&old.layout(), &new.layout()));
+            new.seek(taken.position());
+            let hand_over = lovelace::audio::mixer::MixerHandOver::between(&taken.layout(), &new.layout());
+            new.adopt_state(&mut taken, &hand_over, 0);
             let mut other = block.clone();
             let mut differs = false;
             for b in 150..300 {

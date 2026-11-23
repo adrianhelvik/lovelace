@@ -128,6 +128,16 @@ pub trait Processor: Send {
         false
     }
 
+    /// Take over the running state of `other` as
+    /// [`Processor::copy_state_from`] does, where `other` plays at most
+    /// `frames` more frames before it is dropped. A processor with long
+    /// buffers can then move them over instead of copying them, and give
+    /// `other` back only what it reads in those frames. The audio thread
+    /// calls it, so it must not allocate. Default: copy.
+    fn take_state_from(&mut self, other: &mut dyn Processor, _frames: usize) -> bool {
+        self.copy_state_from(other)
+    }
+
     /// Get the processing rate.
     fn rate(&self) -> ProcessingRate {
         ProcessingRate::Audio
@@ -375,6 +385,12 @@ pub(crate) use downcastable;
 /// with it.
 pub fn state_source<T: 'static>(other: &dyn Processor) -> Option<&T> {
     other.as_any()?.downcast_ref::<T>()
+}
+
+/// `other` as a `T` to change, when it is one. A
+/// [`Processor::take_state_from`] starts with it.
+pub fn state_source_mut<T: 'static>(other: &mut dyn Processor) -> Option<&mut T> {
+    other.as_any_mut()?.downcast_mut::<T>()
 }
 
 /// Whether each buffer of `to` has the length of the buffer of `from` at the

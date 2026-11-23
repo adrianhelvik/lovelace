@@ -108,6 +108,13 @@ impl Processor for TimelineParamProcessor {
         self.inner.copy_state_from(other)
     }
 
+    fn take_state_from(&mut self, other: &mut dyn Processor, frames: usize) -> bool {
+        match other.as_any_mut().and_then(|o| o.downcast_mut::<Self>()) {
+            Some(o) => self.inner.take_state_from(o.inner.as_mut(), frames),
+            None => self.inner.take_state_from(other, frames),
+        }
+    }
+
     fn prepare(&mut self, sample_rate: f64, max_frames: usize) { self.inner.prepare(sample_rate, max_frames); }
     fn holds_sound(&self) -> bool { self.inner.holds_sound() }
     fn takes_input(&self) -> bool { self.inner.takes_input() }
@@ -190,6 +197,13 @@ impl Processor for ModulatedProcessor {
     fn copy_state_from(&mut self, other: &dyn Processor) -> bool {
         let other = state_source::<Self>(other).map_or(other, |o| o.inner.as_ref());
         self.inner.copy_state_from(other)
+    }
+
+    fn take_state_from(&mut self, other: &mut dyn Processor, frames: usize) -> bool {
+        match other.as_any_mut().and_then(|o| o.downcast_mut::<Self>()) {
+            Some(o) => self.inner.take_state_from(o.inner.as_mut(), frames),
+            None => self.inner.take_state_from(other, frames),
+        }
     }
 
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {

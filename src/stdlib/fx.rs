@@ -107,6 +107,29 @@ impl Processor for Delay {
         true
     }
 
+    /// The lines move over whole. `other` keeps the part of each line it
+    /// reads in its next `frames` frames, so it plays on exactly until it is
+    /// dropped. That copies a few thousand samples instead of two seconds.
+    fn take_state_from(&mut self, other: &mut dyn Processor, frames: usize) -> bool {
+        let Some(other) = crate::audio::graph::state_source_mut::<Self>(other) else { return false };
+        if !buffers_fit(&self.lines, &other.lines) {
+            return false;
+        }
+        std::mem::swap(&mut self.lines, &mut other.lines);
+        let reach = other.delay_samples.min(frames);
+        for ((kept, taken), &write_pos) in other.lines.iter_mut().zip(&self.lines).zip(&other.write_pos) {
+            let len = taken.len();
+            let from = (write_pos + len - other.delay_samples % len) % len;
+            for i in 0..reach {
+                let at = (from + i) % len;
+                kept[at] = taken[at];
+            }
+        }
+        self.write_pos = other.write_pos;
+        self.since_loud = other.since_loud;
+        true
+    }
+
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
         if self.sample_rate != ctx.sample_rate {
             self.sample_rate = ctx.sample_rate;

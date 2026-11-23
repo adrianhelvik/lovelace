@@ -403,9 +403,10 @@ impl Mixer {
     /// as `hand_over` pairs them: every effect, duck, LFO and fader ramp.
     /// A reverb tail, an echo, a compressor's envelope or a duck then plays
     /// on across the change. A hand-over made for another mixer than `old`
-    /// changes nothing. The audio thread calls this, so it neither
-    /// allocates nor frees.
-    pub fn adopt_state(&mut self, old: &Mixer, hand_over: &MixerHandOver) -> Adopted {
+    /// changes nothing. `old` plays at most `frames` more frames, such as
+    /// while it fades out, see [`AudioEngine::adopt_state`]. The audio
+    /// thread calls this, so it neither allocates nor frees.
+    pub fn adopt_state(&mut self, old: &mut Mixer, hand_over: &MixerHandOver, frames: usize) -> Adopted {
         if hand_over.from != old.number {
             return Adopted::default();
         }
@@ -414,7 +415,7 @@ impl Mixer {
             (to.a, to.b, to.c, to.peak) = (from.a, from.b, from.c, from.peak);
         }
         self.started = old.started;
-        self.engine.adopt_state(&old.engine, &hand_over.engine)
+        self.engine.adopt_state(&mut old.engine, &hand_over.engine, frames)
     }
 
     /// Whether strip `index` runs its track's effects in the mix program.
@@ -476,6 +477,20 @@ impl Mixer {
 
     pub fn set_master(&mut self, params: MasterParams) {
         self.master = params;
+    }
+
+    /// Give strip `index` the settings in `params`, and leave its old
+    /// settings there, so the caller decides where they are freed.
+    pub fn swap_strip(&mut self, index: usize, params: &mut StripParams) {
+        if let Some(strip) = self.strips.get_mut(index) {
+            std::mem::swap(&mut strip.params, params);
+        }
+    }
+
+    /// Give the master the settings in `params`, and leave its old settings
+    /// there.
+    pub fn swap_master(&mut self, params: &mut MasterParams) {
+        std::mem::swap(&mut self.master, params);
     }
 
     /// Every gain-reduction meter in the mix program's track, bus and master

@@ -33,6 +33,10 @@ const SCALES_PER_CHUNK: usize = CHUNK_FRAMES / SCALE_FRAMES;
 pub const SWAP_FADE_FRAMES: u32 = 220;
 /// Length of the crossfade when a new mixer replaces a playing one: 10 ms.
 pub const MIXER_FADE_FRAMES: u32 = 441;
+/// The most frames a mixer that a new one replaced plays while it fades
+/// out: a fade, a block to start it, and room for further fades that new
+/// mixers bring before it ends.
+const FADING_PLAYS_AT_MOST: usize = 8_192;
 /// Stems for a whole song are stored as f32 while they fit this budget.
 pub const F32_BUDGET_BYTES: u64 = 400 * 1024 * 1024;
 
@@ -339,7 +343,7 @@ pub fn render_stem(stem: Arc<Stem>, mut engine: crate::mixdown::StemEngine, form
 }
 
 /// One strip's stem, and a replacement fading in once it reaches the playhead.
-struct StripSlot {
+pub struct StripSlot {
     /// The id of the track the strip plays.
     id: u32,
     stem: Arc<Stem>,
@@ -380,9 +384,30 @@ pub struct Load {
     silent: Vec<Arc<Stem>>,
 }
 
-/// Something the callback must not free itself: it is sent to another thread
-/// and dropped there.
-pub type Retired = Box<dyn std::any::Any + Send>;
+/// Something the player lets go of. The audio callback must not free it, so
+/// it is sent to another thread and dropped there. Sending it moves it and
+/// allocates nothing. Nothing reads the fields: they are only held until
+/// they are dropped.
+#[allow(dead_code)]
+pub enum Retired {
+    Stem(Arc<Stem>),
+    Mixer(Box<Mixer>),
+    /// A layout's strips and a block for each.
+    Strips(Vec<StripSlot>, Vec<Vec<f32>>),
+    /// Strips that left the song, with the list that held them.
+    Slots(std::vec::IntoIter<StripSlot>),
+    Load(Box<Load>),
+    /// Mixer settings the player replaced.
+    Mix(Box<MixSettings>),
+    Glides(Vec<ParamChange>),
+}
+
+/// The fader, pan, mute and solo of every strip, and the master's.
+#[derive(Default)]
+pub struct MixSettings {
+    pub strips: Vec<StripParams>,
+    pub master: MasterParams,
+}
 
 /// What happened in one call to [`LivePlayer::render`].
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -500,11 +525,11 @@ impl LivePlayer {
     /// strips to `retire`.
     fn end_fade(&mut self, retire: &mut impl FnMut(Retired)) {
         for old in self.fading.drain(..) {
-            retire(old.mixer);
+            retire(Retired::Mixer(old.mixer));
         }
-        for strips in self.fade_strips.drain(..) {
-            Self::cancel_unplayed(&strips.0, &self.strips);
-            retire(Box::new(strips));
+        for (strips, blocks) in self.fade_strips.drain(..) {
+            Self::cancel_unplayed(&strips, &self.strips);
+            retire(Retired::Strips(strips, blocks));
         }
         self.faded = 0;
     }
@@ -535,7 +560,7 @@ impl LivePlayer {
         }
         if self.fading.len() == MAX_FADING {
             let smallest = (0..self.fading.len()).min_by(|&a, &b| self.fading[a].weight.total_cmp(&self.fading[b].weight)).expect("full");
-            retire(self.fading.swap_remove(smallest).mixer);
+            retire(Retired::Mixer(self.fading.swap_remove(smallest).mixer));
         }
         self.fading.push(Fading { mixer: old, weight, strips: None });
         self.faded = 0;
@@ -581,9 +606,10 @@ impl LivePlayer {
 
     /// Take `load` into the playing song. A load made for an older mixer
     /// than the one playing, such as a build that finished late, is ignored.
-    pub fn load(&mut self, mut load: Load, retire: &mut impl FnMut(Retired)) {
+    pub fn load(&mut self, load: impl Into<Box<Load>>, retire: &mut impl FnMut(Retired)) {
+        let mut load = load.into();
         if load.mixer_number < self.mixer_number {
-            retire(Box::new(load));
+            retire(Retired::Load(load));
             return;
         }
         self.mixer_number = load.mixer_number;
@@ -592,8 +618,8 @@ impl LivePlayer {
         // mixer plays them.
         let mut gone = None;
         if let Some(mut mixer) = load.mixer.take() {
-            if let Some(old) = self.mixer.as_ref() {
-                mixer.adopt_state(old, &load.hand_over);
+            if let Some(old) = self.mixer.as_mut() {
+                mixer.adopt_state(old, &load.hand_over, FADING_PLAYS_AT_MOST);
             }
             mixer.seek(self.cursor);
             // The new mixer fades in over the old one, which keeps playing
@@ -606,7 +632,7 @@ impl LivePlayer {
                 if fade {
                     self.fade_out(old, retire);
                 } else {
-                    retire(old);
+                    retire(Retired::Mixer(old));
                 }
             }
             if !load.same_strips {
@@ -630,29 +656,29 @@ impl LivePlayer {
         // A stem that leaves a slot here plays no more, and its render stops.
         let mut drop_stem = |stem: Arc<Stem>| {
             stem.cancel();
-            retire(Box::new(stem));
+            retire(Retired::Stem(stem));
         };
-        let stems = std::mem::take(&mut load.stems);
         if new_layout {
             // A track that had a strip keeps playing its stem until a new
             // render of it reaches the playhead. A new track is silent until
             // then.
             let before = self.fade_strips.last().filter(|_| !self.fading.is_empty()).map(|(strips, _)| strips);
-            for (&id, stem) in load.ids.iter().zip(stems) {
+            for (&id, stem) in load.ids.iter().zip(load.stems.drain(..)) {
                 let playing = before.and_then(|strips| strips.iter().find(|slot| slot.id == id)).map(|slot| &slot.stem);
                 let slot = match playing {
                     Some(old) if Arc::ptr_eq(old, &stem) => StripSlot { id, stem, next: None },
                     Some(old) if load.crossfade => StripSlot { id, stem: old.clone(), next: Some((stem, 0)) },
-                    _ => match load.silent.pop() {
-                        Some(silent) if load.crossfade => StripSlot { id, stem: silent, next: Some((stem, 0)) },
-                        _ => StripSlot { id, stem, next: None },
+                    _ if load.crossfade => match load.silent.pop() {
+                        Some(silent) => StripSlot { id, stem: silent, next: Some((stem, 0)) },
+                        None => StripSlot { id, stem, next: None },
                     },
+                    _ => StripSlot { id, stem, next: None },
                 };
                 self.strips.push(slot);
             }
         } else {
             let mut old = std::mem::replace(&mut self.strips, std::mem::take(&mut load.strip_room)).into_iter();
-            for (&id, stem) in load.ids.iter().zip(stems) {
+            for (&id, stem) in load.ids.iter().zip(load.stems.drain(..)) {
                 match old.next() {
                     Some(mut slot) if Arc::ptr_eq(&slot.stem, &stem) => {
                         if let Some((next, _)) = slot.next.take() {
@@ -684,16 +710,16 @@ impl LivePlayer {
                     drop_stem(next);
                 }
             }
-            retire(Box::new(old));
+            retire(Retired::Slots(old));
         }
         if let Some((strips, blocks)) = gone {
             Self::cancel_unplayed(&strips, &self.strips);
-            retire(Box::new((strips, blocks)));
+            retire(Retired::Strips(strips, blocks));
         }
         if let Some(old) = std::mem::replace(&mut self.metronome, load.metronome.take()) {
-            retire(Box::new(old));
+            retire(Retired::Stem(old));
         }
-        self.set_mix(std::mem::take(&mut load.strips), std::mem::take(&mut load.master));
+        self.swap_mix(&mut load.strips, &mut load.master);
         self.glide_effects(load.mixer_number, &load.effects);
         let frames = self.mixer.as_ref().map_or(0, |m| m.block_frames());
         if self.stem_blocks.len() != self.strips.len() || self.stem_blocks.first().is_some_and(|b| b.len() != frames * 2) {
@@ -712,7 +738,7 @@ impl LivePlayer {
             std::mem::swap(&mut self.peaks, &mut load.peak_room);
         }
         self.peaks.resize(self.strips.len(), [0.0; 2]);
-        retire(Box::new(load));
+        retire(Retired::Load(load));
     }
 
     /// Move effect values of the playing mix. They are for mixer number
@@ -728,12 +754,18 @@ impl LivePlayer {
         }
     }
 
-    pub fn set_mix(&mut self, strips: Vec<StripParams>, master: MasterParams) {
+    /// Give the playing mixer the settings in `mix`, and leave its old
+    /// settings there, so the audio callback frees nothing.
+    pub fn set_mix(&mut self, mix: &mut MixSettings) {
+        self.swap_mix(&mut mix.strips, &mut mix.master);
+    }
+
+    fn swap_mix(&mut self, strips: &mut [StripParams], master: &mut MasterParams) {
         if let Some(mixer) = self.mixer.as_mut() {
-            for (i, p) in strips.into_iter().enumerate() {
-                mixer.set_strip(i, p);
+            for (i, p) in strips.iter_mut().enumerate() {
+                mixer.swap_strip(i, p);
             }
-            mixer.set_master(master);
+            mixer.swap_master(master);
         }
     }
 
@@ -808,7 +840,7 @@ impl LivePlayer {
                         let (next, _) = slot.next.take().expect("fading stem");
                         let replaced = std::mem::replace(&mut slot.stem, next);
                         replaced.cancel();
-                        retire(Box::new(replaced));
+                        retire(Retired::Stem(replaced));
                     }
                 }
             }
@@ -1472,7 +1504,7 @@ pub(crate) mod tests {
         let mut quiet = s.clone();
         quiet.tracks[0].volume = 0.0;
         let (strips, master) = cache.mix_params(&crate::mixdown::MixView::of(&quiet));
-        player.set_mix(strips, master);
+        player.set_mix(&mut MixSettings { strips, master });
         let after = play(&mut player, 300, 20_000);
 
         // Audio already mixed into the FIFO (under one block) still has the
