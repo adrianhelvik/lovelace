@@ -72,7 +72,7 @@ describe("note-relative free-point envelopes", () => {
     expect(withExpressionEndpoints(range, -3, 5).points?.map(p => p.value)).toEqual([-3, 12, 5]);
     const tremolo = { ...DEFAULT_TREMOLO, depth: range };
     const updated = withPeriodicExpression(withPeriodicExpression(note(), "tremolo", tremolo), "tremolo", { ...tremolo, depth: { ...range, from: 1 } });
-    expect(updated.expression?.tremolo?.depth.points?.[0].value).toBe(1);
-    expect(range.points?.[0].value).toBe(0);
+    expect(updated.expression?.tremolo?.depth.points?.[0]?.value).toBe(1);
+    expect(range.points?.[0]!.value).toBe(0);
   });
 });

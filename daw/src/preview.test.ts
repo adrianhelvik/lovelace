@@ -36,7 +36,7 @@ describe("native note preview command client", () => {
     const preview = createTrackPreview(fake.invoke);
     const ready = preview.setTrack(session, 7, "phrase", 3.25);
     expect(fake.calls.find((call) => call.command === "preview_prepare")?.args).toMatchObject({ content: "phrase", startBeat: 3.25 });
-    fake.prepareResolvers[0]();
+    fake.prepareResolvers[0]!();
     expect(await ready).toBe(true);
     preview.dispose();
   });

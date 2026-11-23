@@ -31,8 +31,8 @@ describe("describeEdit", () => {
   it("names a note edit by its phrase, not by every clip that plays it", () => {
     const before = project();
     const notes = [{ pitch: 40, start_beats: 0, length_beats: 1, velocity: 100 }];
-    const after = { ...editTrack(before, { clips: [{ ...before.songs[0].tracks[0].clips[0], notes }] }),
-      patterns: [{ ...before.patterns[0], notes }] };
+    const after = { ...editTrack(before, { clips: [{ ...before.songs[0]!.tracks[0]!.clips[0]!, notes }] }),
+      patterns: [{ ...before.patterns[0]!, notes }] };
     expect(describeEdit(before, after)).toBe("Phrase 1 notes");
   });
 
@@ -49,13 +49,13 @@ describe("describeEdit", () => {
 
   it("names a variation by the phrase it came from", () => {
     const before = project();
-    const after = { ...before, patterns: [...before.patterns, { ...before.patterns[0], id: 2, name: "Phrase 1 variation" }] };
+    const after = { ...before, patterns: [...before.patterns, { ...before.patterns[0]!, id: 2, name: "Phrase 1 variation" }] };
     expect(describeEdit(before, after)).toBe("Make variation of Phrase 1");
   });
 
   it("names added tracks, phrases, songs and tempo", () => {
     const before = project();
-    const song = before.songs[0];
+    const song = before.songs[0]!;
     expect(describeEdit(before, { ...before, songs: [{ ...song, tracks: [...song.tracks, { id: 2, name: "Synth Kick", instrument: "kick()", clips: [] }] }] }))
       .toBe("Add track Synth Kick");
     expect(describeEdit(before, { ...before, patterns: [...before.patterns, { id: 2, name: "Phrase 2", notes: [], length_beats: 16 }] }))

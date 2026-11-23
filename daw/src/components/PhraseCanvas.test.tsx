@@ -36,7 +36,7 @@ function fixture() {
   const patterns = [{ id: 7, name: "Night Figure", notes: [{ pitch: 60, start_beats: 0, length_beats: 1, velocity: .8 }], length_beats: 4, instrument_id: 2, canvas_position: { x: 20, y: 30 } }];
   const song = { id: 1, name: "First Light", canvas_position: { x: 300, y: 40 }, bpm: 120, time_signature: [4, 4] as [number, number], tracks: [{ id: 11, name: "Lead", instrument: "sine()", clips: [{ id: 31, start_bars: 1, length_bars: 2, notes: [], pattern_id: 7 }] }] };
   const session: Session = { bpm: 120, time_signature: [4, 4], instruments, patterns, tracks: song.tracks };
-  const project: ProjectDocument = { schema_version: 2, patterns, instruments, imports: [], graph_synths: [], next_song_id: 2, songs: [song], loose_placements: [{ id: 9, canvas_position: { x: 20, y: 30 }, beats_per_bar: 4, clip: { id: 9, start_bars: 0, length_bars: 1, notes: patterns[0].notes, pattern_id: 7, loop_unit_beats: 4, name: "Night Figure" } }] };
+  const project: ProjectDocument = { schema_version: 2, patterns, instruments, imports: [], graph_synths: [], next_song_id: 2, songs: [song], loose_placements: [{ id: 9, canvas_position: { x: 20, y: 30 }, beats_per_bar: 4, clip: { id: 9, start_bars: 0, length_bars: 1, notes: patterns[0]!.notes, pattern_id: 7, loop_unit_beats: 4, name: "Night Figure" } }] };
   return { session, project };
 }
 function setup(overrides: Partial<PhraseCanvasProps> = {}) {
@@ -60,7 +60,7 @@ function setup(overrides: Partial<PhraseCanvasProps> = {}) {
   };
   const merged = mergeProps(props, overrides);
   const result = render(() => <PhraseCanvas {...merged} />);
-  const canvas = result.getByLabelText("Open phrase workspace") as HTMLDivElement;
+  const canvas = result.getByLabelText<HTMLDivElement>("Open phrase workspace");
   vi.spyOn(canvas, "getBoundingClientRect").mockReturnValue({ left: 196, top: 0, right: 996, bottom: 500, width: 800, height: 500, x: 196, y: 0, toJSON: () => ({}) });
   return { ...result, calls, canvas };
 }
@@ -104,7 +104,7 @@ describe("PhraseCanvas occurrences and regions", () => {
       onAssignInstrument={() => {}}
       onDuplicatePhrase={() => {}} onMakeInstrumentPrivate={() => {}} onAddInstrument={() => {}}
       onEditInstrument={() => {}} />);
-    const canvas = result.getByLabelText("Open phrase workspace") as HTMLDivElement;
+    const canvas = result.getByLabelText<HTMLDivElement>("Open phrase workspace");
     let visible = false;
     vi.spyOn(canvas, "getBoundingClientRect").mockImplementation(() => ({ left: 0, top: 0,
       right: visible ? 800 : 0, bottom: visible ? 500 : 0, width: visible ? 800 : 0,
@@ -129,7 +129,7 @@ describe("PhraseCanvas occurrences and regions", () => {
       onAssignInstrument={() => {}}
       onDuplicatePhrase={() => {}} onMakeInstrumentPrivate={() => {}} onAddInstrument={() => {}}
       onEditInstrument={() => {}} />);
-    const canvas = result.getByLabelText("Open phrase workspace") as HTMLDivElement;
+    const canvas = result.getByLabelText<HTMLDivElement>("Open phrase workspace");
     vi.spyOn(canvas, "getBoundingClientRect").mockReturnValue({ left: 0, top: 0, right: 800,
       bottom: 500, width: 800, height: 500, x: 0, y: 0, toJSON: () => ({}) });
 
@@ -252,7 +252,7 @@ describe("PhraseCanvas occurrences and regions", () => {
     const { canvas, getByLabelText, calls } = setup();
     const loose = canvas.querySelector<HTMLElement>("[data-loose-placement]")!;
     fireEvent.keyDown(loose, { key: "F2" });
-    const input = getByLabelText("Rename Night Figure", { selector: "input" }) as HTMLInputElement;
+    const input = getByLabelText<HTMLInputElement>("Rename Night Figure", { selector: "input" });
     await Promise.resolve();
     expect(document.activeElement).toBe(input);
     fireEvent.input(input, { target: { value: "Night Figure II" } });
@@ -502,7 +502,7 @@ describe("PhraseCanvas menus and deleting", () => {
     const { canvas, getByLabelText, calls } = setup();
     fireEvent.contextMenu(canvas.querySelector("[data-loose-placement]")!);
     menuEntry("Rename").onSelect();
-    const input = getByLabelText("Rename Night Figure", { selector: "input" }) as HTMLInputElement;
+    const input = getByLabelText<HTMLInputElement>("Rename Night Figure", { selector: "input" });
     fireEvent.input(input, { target: { value: "Dawn" } });
     fireEvent.keyDown(input, { key: "Enter" });
     expect(calls.rename).toHaveBeenCalledWith(7, "Dawn");
@@ -603,7 +603,7 @@ describe("PhraseCanvas menus and deleting", () => {
     const { getByLabelText, calls } = setup();
     fireEvent.contextMenu(getByLabelText("Project instruments").querySelector("[data-instrument-id]")!);
     menuEntry("Rename").onSelect();
-    const input = getByLabelText("Rename Soft Pulse", { selector: "input" }) as HTMLInputElement;
+    const input = getByLabelText<HTMLInputElement>("Rename Soft Pulse", { selector: "input" });
     fireEvent.input(input, { target: { value: "Glass" } });
     fireEvent.keyDown(input, { key: "Enter" });
     expect(calls.renameInstrument).toHaveBeenCalledWith(2, "Glass");
@@ -666,7 +666,7 @@ describe("PhraseCanvas first view", () => {
       onAssignInstrument={() => {}}
       onDuplicatePhrase={() => {}} onMakeInstrumentPrivate={() => {}} onAddInstrument={() => {}}
       onEditInstrument={() => {}} />);
-    const canvas = result.getByLabelText("Open phrase workspace") as HTMLDivElement;
+    const canvas = result.getByLabelText<HTMLDivElement>("Open phrase workspace");
     vi.spyOn(canvas, "getBoundingClientRect").mockReturnValue({ left: 0, top: 0, right: 400,
       bottom: 300, width: 400, height: 300, x: 0, y: 0, toJSON: () => ({}) });
     setActive(true);

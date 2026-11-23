@@ -256,18 +256,18 @@ describe("ducking a track from its header", () => {
     const popover = screen.getByRole("dialog", { name: "Duck from Kick" });
     expect(popover.textContent).toContain("While Kick plays, Pad gets quieter.");
 
-    const amount = screen.getByRole("spinbutton", { name: "Amount of the duck from Kick, in dB" }) as HTMLInputElement;
+    const amount = screen.getByRole<HTMLInputElement>("spinbutton", { name: "Amount of the duck from Kick, in dB" });
     expect(amount.value).toBe("-8");
     amount.value = "-12";
     fireEvent.change(amount);
     expect(onChangeDuck).toHaveBeenLastCalledWith(1, { amount_db: -12 });
 
-    const release = screen.getByRole("spinbutton", { name: "Release of the duck from Kick, in ms" }) as HTMLInputElement;
+    const release = screen.getByRole<HTMLInputElement>("spinbutton", { name: "Release of the duck from Kick, in ms" });
     release.value = "220";
     fireEvent.change(release);
     expect(onChangeDuck).toHaveBeenLastCalledWith(1, { release_ms: 220 });
 
-    const attack = screen.getByRole("spinbutton", { name: "Attack of the duck from Kick, in ms" }) as HTMLInputElement;
+    const attack = screen.getByRole<HTMLInputElement>("spinbutton", { name: "Attack of the duck from Kick, in ms" });
     attack.value = "-3";
     fireEvent.change(attack);
     expect(onChangeDuck).not.toHaveBeenCalledWith(1, { attack_ms: -3 });

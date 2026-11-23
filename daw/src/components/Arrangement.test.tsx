@@ -194,7 +194,7 @@ describe("Arrangement semantic timeline zoom", () => {
     const view = renderArrangement(64, source, 2);
     expect(view.getByRole("group", { name: "Destination clip" })).toBeTruthy();
     expect(view.session()).toBe(source);
-    expect(source.tracks[0].collapsed).toBe(true);
+    expect(source.tracks[0]?.collapsed).toBe(true);
   });
   it("draws where a collapsed group's tracks have phrases in its lane", () => {
     const source: Session = { bpm: 120, time_signature: [4, 4], tracks: [
@@ -235,7 +235,7 @@ describe("Arrangement semantic timeline zoom", () => {
     const single = renderArrangement(64, shared);
     expect(single.container.textContent).toContain("Sub");
     single.unmount();
-    shared.tracks[0].clips.push({ id: 10, start_bars: 1, length_bars: 1, notes: [], pattern_id: 21 });
+    shared.tracks[0]!.clips.push({ id: 10, start_bars: 1, length_bars: 1, notes: [], pattern_id: 21 });
     const mixed = renderArrangement(64, shared);
     expect(mixed.container.textContent).toContain("2 sounds");
   });
@@ -461,7 +461,7 @@ describe("Arrangement clip erasing", () => {
       target.dispatchEvent(event);
     }
     expect(view.calls.erase).toHaveBeenCalledExactlyOnceWith(new Set([9]));
-    expect(view.session().tracks[0].clips).toEqual([]);
+    expect(view.session().tracks[0]?.clips).toEqual([]);
     expect(lane.querySelector("[data-clip-id]")).toBeNull();
   });
 });

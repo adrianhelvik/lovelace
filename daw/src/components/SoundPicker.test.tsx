@@ -62,7 +62,7 @@ it("finds the sounds that share a character word from the selected sound", async
   const { option } = setup();
   await fireEvent.click(option("Reese Bass"));
   await fireEvent.click(within(screen.getByRole("complementary", { name: "Selected sound" })).getByRole("button", { name: "dark" }));
-  expect((screen.getByRole("searchbox", { name: "Search sounds" }) as HTMLInputElement).value).toBe("dark");
+  expect(screen.getByRole<HTMLInputElement>("searchbox", { name: "Search sounds" }).value).toBe("dark");
   expect(option("Reese Bass")).toBeTruthy();
 });
 

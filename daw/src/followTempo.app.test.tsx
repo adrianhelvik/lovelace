@@ -40,7 +40,7 @@ const detected = (bpm: number, seconds: number) => ({
 });
 
 beforeEach(() => {
-  window.matchMedia = ((query: string) => ({ matches: true, media: query, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, onchange: null, dispatchEvent: () => false })) as never;
+  window.matchMedia = ((query: string) => ({ matches: true, media: query, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, onchange: null, dispatchEvent: () => false }));
   tauri.reset();
   for (const toast of toastList()) dismissToast(toast.id);
 });

@@ -7,7 +7,7 @@ afterEach(cleanup);
 
 it("shows decimals with a point, whatever the system locale", () => {
   render(() => <DecimalInput aria-label="Rate" value={0.3} />);
-  const field = screen.getByRole("spinbutton", { name: "Rate" }) as HTMLInputElement;
+  const field = screen.getByRole<HTMLInputElement>("spinbutton", { name: "Rate" });
   expect(field.type).toBe("text");
   expect(field.value).toBe("0.3");
 });
@@ -15,7 +15,7 @@ it("shows decimals with a point, whatever the system locale", () => {
 it("turns a typed comma into a point before the change handler reads it", () => {
   const change = vi.fn();
   render(() => <DecimalInput aria-label="Rate" value={1} onChange={(event) => change(Number(event.currentTarget.value))} />);
-  const field = screen.getByRole("spinbutton", { name: "Rate" }) as HTMLInputElement;
+  const field = screen.getByRole<HTMLInputElement>("spinbutton", { name: "Rate" });
   fireEvent.input(field, { target: { value: "0,3" } });
   expect(field.value).toBe("0.3");
   fireEvent.change(field);

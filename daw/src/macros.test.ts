@@ -55,11 +55,11 @@ describe("resolveMacro — effect targets", () => {
       value: 0,
       mappings: [{ kind: "effect", effect: 0, param: 0, min: 200, max: 8000 }],
     };
-    expect(resolveMacro(t, macro, 0.5).effects[0].params[0]).toBe(4100);
-    expect(resolveMacro(t, macro, 1).effects[0].params[0]).toBe(8000);
+    expect(resolveMacro(t, macro, 0.5).effects[0]?.params[0]).toBe(4100);
+    expect(resolveMacro(t, macro, 1).effects[0]?.params[0]).toBe(8000);
     // untouched params/effects are preserved
-    expect(resolveMacro(t, macro, 0.5).effects[0].params[1]).toBe(0.4);
-    expect(resolveMacro(t, macro, 0.5).effects[1].params).toEqual([0.6, 0.5, 0.3]);
+    expect(resolveMacro(t, macro, 0.5).effects[0]?.params[1]).toBe(0.4);
+    expect(resolveMacro(t, macro, 0.5).effects[1]?.params).toEqual([0.6, 0.5, 0.3]);
   });
 
   it("drives multiple targets from one position", () => {
@@ -73,8 +73,8 @@ describe("resolveMacro — effect targets", () => {
       ],
     };
     const out = resolveMacro(t, macro, 0.5);
-    expect(out.effects[0].params[0]).toBe(2750);
-    expect(out.effects[1].params[0]).toBe(0.5);
+    expect(out.effects[0]?.params[0]).toBe(2750);
+    expect(out.effects[1]?.params[0]).toBe(0.5);
   });
 
   it("clamps a resolved value into the effect's catalog range", () => {
@@ -85,7 +85,7 @@ describe("resolveMacro — effect targets", () => {
       value: 0,
       mappings: [{ kind: "effect", effect: 0, param: 0, min: 0, max: 50000 }],
     };
-    expect(resolveMacro(t, macro, 1).effects[0].params[0]).toBe(18000);
+    expect(resolveMacro(t, macro, 1).effects[0]?.params[0]).toBe(18000);
   });
 
   it("skips a mapping pointing at a missing effect / param without throwing", () => {
@@ -99,7 +99,7 @@ describe("resolveMacro — effect targets", () => {
       ],
     };
     expect(() => resolveMacro(t, macro, 1)).not.toThrow();
-    expect(resolveMacro(t, macro, 1).effects[0].params).toEqual([2000, 0.4]);
+    expect(resolveMacro(t, macro, 1).effects[0]?.params).toEqual([2000, 0.4]);
   });
 
   it("does not mutate the input effects", () => {
@@ -111,7 +111,7 @@ describe("resolveMacro — effect targets", () => {
       mappings: [{ kind: "effect", effect: 0, param: 0, min: 200, max: 8000 }],
     };
     resolveMacro(t, macro, 1);
-    expect(effects[0].params[0]).toBe(2000);
+    expect(effects[0]?.params[0]).toBe(2000);
   });
 });
 
@@ -156,8 +156,8 @@ describe("applyMacro", () => {
       macros: [{ name: "B", value: 0, mappings: [{ kind: "effect", effect: 0, param: 0, min: 200, max: 8000 }] }],
     });
     const next = applyMacro(t, 0, 0.5);
-    expect(next.macros![0].value).toBe(0.5);
-    expect(next.effects![0].params[0]).toBe(4100);
+    expect(next.macros![0]?.value).toBe(0.5);
+    expect(next.effects![0]?.params[0]).toBe(4100);
   });
 
   it("is a no-op for an out-of-range macro index", () => {
@@ -196,12 +196,12 @@ describe("pruneMacrosForEffectRemoval", () => {
       },
     ];
     const out = pruneMacrosForEffectRemoval(macros, 0);
-    expect(out[0].mappings).toHaveLength(2);
-    expect(out[0].mappings[0]).toMatchObject({ kind: "effect", effect: 1 });
-    expect(out[0].mappings[1]).toMatchObject({ kind: "synth", synthParam: "cutoff" });
+    expect(out[0]?.mappings).toHaveLength(2);
+    expect(out[0]?.mappings[0]).toMatchObject({ kind: "effect", effect: 1 });
+    expect(out[0]?.mappings[1]).toMatchObject({ kind: "synth", synthParam: "cutoff" });
     // name + position preserved
-    expect(out[0].name).toBe("B");
-    expect(out[0].value).toBe(0.5);
+    expect(out[0]?.name).toBe("B");
+    expect(out[0]?.value).toBe(0.5);
   });
 
   it("leaves earlier-indexed effect mappings unchanged", () => {
@@ -209,7 +209,7 @@ describe("pruneMacrosForEffectRemoval", () => {
       { name: "B", value: 0, mappings: [{ kind: "effect", effect: 0, param: 0, min: 0, max: 1 }] },
     ];
     const out = pruneMacrosForEffectRemoval(macros, 2);
-    expect(out[0].mappings[0]).toMatchObject({ effect: 0 });
+    expect(out[0]?.mappings[0]).toMatchObject({ effect: 0 });
   });
 });
 
@@ -262,14 +262,14 @@ describe("macroBoundToCc", () => {
 describe("bindMacroCc", () => {
   it("binds a controller to a macro", () => {
     const out = bindMacroCc([macro(), macro()], 1, 74);
-    expect(out[1].cc).toBe(74);
-    expect(out[0].cc).toBeUndefined();
+    expect(out[1]?.cc).toBe(74);
+    expect(out[0]!.cc).toBeUndefined();
   });
 
   it("steals the CC from another macro on the same track", () => {
     const out = bindMacroCc([macro({ cc: 74 }), macro()], 1, 74);
-    expect(out[0].cc).toBeUndefined(); // stolen
-    expect(out[1].cc).toBe(74);
+    expect(out[0]!.cc).toBeUndefined(); // stolen
+    expect(out[1]?.cc).toBe(74);
   });
 
   it("refuses to bind the reserved sustain controller", () => {
@@ -287,18 +287,18 @@ describe("bindMacroCc", () => {
   it("does not mutate its input", () => {
     const macros = [macro()];
     bindMacroCc(macros, 0, 74);
-    expect(macros[0].cc).toBeUndefined();
+    expect(macros[0]!.cc).toBeUndefined();
   });
 });
 
 describe("unbindMacroCc", () => {
   it("clears a binding", () => {
     const out = unbindMacroCc([macro({ cc: 74 })], 0);
-    expect(out[0].cc).toBeUndefined();
+    expect(out[0]!.cc).toBeUndefined();
   });
   it("is a no-op when unbound or index out of range", () => {
     const macros = [macro()];
-    expect(unbindMacroCc(macros, 0)[0].cc).toBeUndefined();
+    expect(unbindMacroCc(macros, 0)[0]!.cc).toBeUndefined();
     expect(unbindMacroCc(macros, 9)).toBe(macros);
   });
 });

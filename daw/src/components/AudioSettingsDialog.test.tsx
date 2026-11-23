@@ -21,7 +21,7 @@ describe("Audio settings dialog", () => {
   it("shows the output, its rate and buffer, and the latencies", async () => {
     const audio = standIn();
     render(() => <AudioSettingsDialog audio={audio} inputDevices={inputs} inputDevice={null} onSelectInputDevice={() => {}} onClose={() => {}} />);
-    const output = await screen.findByLabelText("Output") as HTMLSelectElement;
+    const output = await screen.findByLabelText<HTMLSelectElement>("Output");
     await waitFor(() => expect(output.options.length).toBe(1 + BROWSER_OUTPUTS.length));
 
     expect(output.options[0]!.text).toBe("System output (Built-in Output)");
@@ -33,13 +33,13 @@ describe("Audio settings dialog", () => {
   it("opens the chosen output at once, at the chosen rate and buffer", async () => {
     const audio = standIn();
     render(() => <AudioSettingsDialog audio={audio} inputDevices={inputs} inputDevice={null} onSelectInputDevice={() => {}} onClose={() => {}} />);
-    const output = await screen.findByLabelText("Output") as HTMLSelectElement;
+    const output = await screen.findByLabelText<HTMLSelectElement>("Output");
     await waitFor(() => expect(output.options.length).toBe(3));
     fireEvent.change(output, { target: { value: "Studio Interface" } });
     await waitFor(() => expect(audio.status().device).toBe("Studio Interface"));
-    const rate = screen.getByLabelText("Sample rate") as HTMLSelectElement;
+    const rate = screen.getByLabelText<HTMLSelectElement>("Sample rate");
     fireEvent.change(rate, { target: { value: "96000" } });
-    const buffer = screen.getByLabelText("Buffer") as HTMLSelectElement;
+    const buffer = screen.getByLabelText<HTMLSelectElement>("Buffer");
     expect([...buffer.options].map((o) => o.text)).toContain("64 samples · 0.7 ms");
     fireEvent.change(buffer, { target: { value: "64" } });
     await waitFor(() => expect(audio.status()).toMatchObject({ sampleRate: 96_000, bufferFrames: 64 }));
@@ -48,7 +48,7 @@ describe("Audio settings dialog", () => {
   it("keeps a Record offset within 200 ms either way", async () => {
     const audio = standIn();
     render(() => <AudioSettingsDialog audio={audio} inputDevices={inputs} inputDevice={null} onSelectInputDevice={() => {}} onClose={() => {}} />);
-    const offset = screen.getByLabelText("Record offset in ms") as HTMLInputElement;
+    const offset = screen.getByLabelText<HTMLInputElement>("Record offset in ms");
     fireEvent.change(offset, { target: { value: "450" } });
     await waitFor(() => expect(audio.status().settings.recordOffsetMs).toBe(200));
   });

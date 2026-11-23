@@ -21,7 +21,7 @@ function fixture() {
   const transfer = vi.fn();
   const props = { project, session, onTransferPlacement: transfer, onCreatePhrase: vi.fn(), onEditPhrase: vi.fn(), onAssignInstrument: vi.fn(), onDuplicatePhrase: vi.fn(), onMakeInstrumentPrivate: vi.fn(), onAddInstrument: vi.fn(), onEditInstrument: vi.fn() };
   const rendered = render(() => <PhraseCanvas {...props} />);
-  const canvas = rendered.getByLabelText("Open phrase workspace") as HTMLElement;
+  const canvas = rendered.getByLabelText<HTMLElement>("Open phrase workspace");
   vi.spyOn(canvas, "getBoundingClientRect").mockReturnValue({ left: 0, top: 0, right: 1200, bottom: 700, width: 1200, height: 700, x: 0, y: 0, toJSON: () => ({}) });
   return { ...rendered, transfer, canvas };
 }
@@ -49,8 +49,8 @@ describe("canvas occurrences", () => {
     window.dispatchEvent(pointer("pointermove", 400, 150));
     window.dispatchEvent(pointer("pointerup", 400, 150));
     expect(transfer).toHaveBeenCalledTimes(1);
-    expect(transfer.mock.calls[0][0]).toEqual({ kind: "loose", id: 20 });
-    expect(transfer.mock.calls[0][1]).toMatchObject({ kind: "song", songId: 1 });
-    expect(transfer.mock.calls[0][2]).toBe("copy");
+    expect(transfer.mock.calls[0]?.[0]).toEqual({ kind: "loose", id: 20 });
+    expect(transfer.mock.calls[0]?.[1]).toMatchObject({ kind: "song", songId: 1 });
+    expect(transfer.mock.calls[0]?.[2]).toBe("copy");
   });
 });

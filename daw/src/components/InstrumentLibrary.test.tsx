@@ -216,7 +216,7 @@ it("hears each result the arrow keys reach, and adds the one Enter picks", async
   const onAdd = vi.fn();
   const onAudition = vi.fn();
   render(() => <InstrumentLibrary currentExpression="sine(@pitch)" trackName="Add a sound" trackColor="#fff" onAdd={onAdd} onAudition={onAudition} onClose={vi.fn()} />);
-  const search = screen.getByRole("searchbox") as HTMLInputElement;
+  const search = screen.getByRole<HTMLInputElement>("searchbox");
   await Promise.resolve();
   await fireEvent.keyDown(search, { key: "ArrowDown" });
   const first = document.activeElement as HTMLElement;

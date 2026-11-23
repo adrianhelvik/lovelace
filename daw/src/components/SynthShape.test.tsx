@@ -11,7 +11,7 @@ it("shows a kick's drive as a plain control and offers no envelope or filter", a
   expect(screen.getByRole("figure", { name: "Kick drum" })).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Add envelope" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Add filter" })).toBeNull();
-  const field = screen.getByRole("spinbutton", { name: "drive value" }) as HTMLInputElement;
+  const field = screen.getByRole<HTMLInputElement>("spinbutton", { name: "drive value" });
   expect(field.value).toBe("0.5");
   await fireEvent.input(screen.getByRole("slider", { name: "drive slider" }), { target: { value: "0.7" } });
   expect(change).toHaveBeenLastCalledWith("kick(0.7)");
@@ -19,7 +19,7 @@ it("shows a kick's drive as a plain control and offers no envelope or filter", a
 
 it("shows a hi-hat's decay in seconds", () => {
   render(() => <SynthShape expression="hat(0.08)" onChange={() => {}} />);
-  expect((screen.getByRole("spinbutton", { name: "decay value" }) as HTMLInputElement).value).toBe("0.08");
+  expect(screen.getByRole<HTMLInputElement>("spinbutton", { name: "decay value" }).value).toBe("0.08");
   expect(screen.queryByRole("button", { name: "Add envelope" })).toBeNull();
 });
 
@@ -53,10 +53,10 @@ it("changes only the cutoff on a mostly sideways drag of the filter picture", ()
 it("shows the envelope as fields to type into, in milliseconds", async () => {
   const change = vi.fn();
   render(() => <SynthShape expression="saw(@pitch) -> adsr(0.01, 0.2, 0.7, 0.3)" onChange={change} />);
-  expect((screen.getByRole("spinbutton", { name: "attack value" }) as HTMLInputElement).value).toBe("10");
-  expect((screen.getByRole("spinbutton", { name: "decay value" }) as HTMLInputElement).value).toBe("200");
-  expect((screen.getByRole("spinbutton", { name: "sustain value" }) as HTMLInputElement).value).toBe("0.7");
-  expect((screen.getByRole("spinbutton", { name: "release value" }) as HTMLInputElement).value).toBe("300");
+  expect(screen.getByRole<HTMLInputElement>("spinbutton", { name: "attack value" }).value).toBe("10");
+  expect(screen.getByRole<HTMLInputElement>("spinbutton", { name: "decay value" }).value).toBe("200");
+  expect(screen.getByRole<HTMLInputElement>("spinbutton", { name: "sustain value" }).value).toBe("0.7");
+  expect(screen.getByRole<HTMLInputElement>("spinbutton", { name: "release value" }).value).toBe("300");
   const attack = screen.getByRole("spinbutton", { name: "attack value" });
   await fireEvent.focus(attack);
   await fireEvent.input(attack, { target: { value: "25" } });
@@ -95,7 +95,7 @@ it("draws larger pictures when it has the room", () => {
 it("shows how far the envelope opens the filter, as a typed amount and as a shaded range", async () => {
   const change = vi.fn();
   render(() => <SynthShape expression="saw(@pitch) -> lpf_env(400, 4000, 0.3)" onChange={change} />);
-  const amount = screen.getByRole("spinbutton", { name: "env amount value" }) as HTMLInputElement;
+  const amount = screen.getByRole<HTMLInputElement>("spinbutton", { name: "env amount value" });
   expect(amount.value).toBe("4000");
   amount.focus();
   await fireEvent.input(amount, { target: { value: "-300" } });
@@ -134,9 +134,9 @@ it("shows the LFO's rate, shape and targets, each typed into text", async () => 
   render(() => <SynthShape expression={LFO_SOUND} onChange={change} />);
   expect(screen.getByRole("figure", { name: "LFO" })).toBeTruthy();
   expect(screen.getByRole("img", { name: /LFO wave: sine, 5 cycles in 1 second/ })).toBeTruthy();
-  expect((screen.getByRole("spinbutton", { name: "Rate value" }) as HTMLInputElement).value).toBe("5");
-  expect((screen.getByRole("spinbutton", { name: "Wobble value" }) as HTMLInputElement).value).toBe("1");
-  expect((screen.getByRole("spinbutton", { name: "Vibrato value" }) as HTMLInputElement).value).toBe("0");
+  expect(screen.getByRole<HTMLInputElement>("spinbutton", { name: "Rate value" }).value).toBe("5");
+  expect(screen.getByRole<HTMLInputElement>("spinbutton", { name: "Wobble value" }).value).toBe("1");
+  expect(screen.getByRole<HTMLInputElement>("spinbutton", { name: "Vibrato value" }).value).toBe("0");
   await typeInto("Rate value", "2.5");
   expect(change).toHaveBeenLastCalledWith(LFO_SOUND.replace("5hz", "2.5hz"));
   await typeInto("Tremolo value", "50");
@@ -155,7 +155,7 @@ it("shows a synced rate as a note length to pick", async () => {
   const change = vi.fn();
   const sound = LFO_SOUND.replace("5hz", "1/16");
   render(() => <SynthShape expression={sound} onChange={change} />);
-  const rate = screen.getByRole("combobox", { name: "Rate" }) as HTMLSelectElement;
+  const rate = screen.getByRole<HTMLSelectElement>("combobox", { name: "Rate" });
   expect(rate.selectedOptions[0]!.textContent).toBe("1/16");
   expect(screen.getByRole("img", { name: /16 cycles in 1 bar/ })).toBeTruthy();
   const quarter = [...rate.options].find((o) => o.textContent === "1/4")!;
@@ -188,8 +188,8 @@ it("shows the second oscillator's wave, pitch and levels, each typed into text, 
   render(() => <SynthShape expression={BLEND_SOUND} onChange={change} />);
   expect(screen.getByRole("figure", { name: "Second oscillator" })).toBeTruthy();
   expect(screen.getByRole("img", { name: /summed wave: saw and square 7 semitones up/ })).toBeTruthy();
-  expect((screen.getByRole("spinbutton", { name: "Pitch value" }) as HTMLInputElement).value).toBe("7");
-  expect((screen.getByRole("spinbutton", { name: "Mix value" }) as HTMLInputElement).value).toBe("30");
+  expect(screen.getByRole<HTMLInputElement>("spinbutton", { name: "Pitch value" }).value).toBe("7");
+  expect(screen.getByRole<HTMLInputElement>("spinbutton", { name: "Mix value" }).value).toBe("30");
   await typeInto("Fine value", "-12");
   expect(change).toHaveBeenLastCalledWith(BLEND_SOUND.replace("semitones: 7,", "semitones: 7, cents: -12,"));
   await typeInto("Sub value", "40");

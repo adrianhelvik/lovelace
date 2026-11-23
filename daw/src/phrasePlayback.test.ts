@@ -21,7 +21,7 @@ describe("phrase playback lifecycle", () => {
     vi.useFakeTimers();
     const { playback, requests, request } = setup();
     const pending = playback.play(request);
-    playback.stop(); requests[0](true);
+    playback.stop(); requests[0]!(true);
     expect(await pending).toBe(false);
     expect(playback.active()).toBeNull();
     expect(vi.getTimerCount()).toBe(0);
@@ -36,7 +36,7 @@ describe("phrase playback lifecycle", () => {
     playback.stop();
     expect(playback.active()).toBeNull();
     expect(preview.cancel).toHaveBeenCalledTimes(2);
-    requests[0](true);
+    requests[0]!(true);
     expect(await pending).toBe(false);
     expect(playback.active()).toBeNull();
   });
@@ -44,7 +44,7 @@ describe("phrase playback lifecycle", () => {
   it("stops counting a phrase as playing when its preview cannot be prepared", async () => {
     const { playback, requests, request } = setup();
     const pending = playback.play(request);
-    requests[0](false);
+    requests[0]!(false);
     expect(await pending).toBe(false);
     expect(playback.active()).toBeNull();
   });
@@ -54,8 +54,8 @@ describe("phrase playback lifecycle", () => {
     const { playback, requests, request } = setup();
     const first = playback.play(request);
     const second = playback.play({ ...request, sound: { kind: "phrase", id: 8 } });
-    requests[1](true); expect(await second).toBe(true);
-    requests[0](true); expect(await first).toBe(false);
+    requests[1]!(true); expect(await second).toBe(true);
+    requests[0]!(true); expect(await first).toBe(false);
     expect(playback.active()).toEqual({ kind: "phrase", id: 8 });
     playback.dispose();
     expect(vi.getTimerCount()).toBe(0);
@@ -67,7 +67,7 @@ describe("phrase playback lifecycle", () => {
     const pending = playback.play(request);
     vi.advanceTimersByTime(500);
     expect(playback.positionBeats()).toBe(0);
-    requests[0](true); await pending;
+    requests[0]!(true); await pending;
     vi.advanceTimersByTime(990);
     expect(playback.positionBeats()).toBeCloseTo(1.98);
     vi.advanceTimersByTime(1010);
@@ -82,7 +82,7 @@ describe("phrase playback lifecycle", () => {
     const { playback, preview, requests, request } = setup();
     const pending = playback.play({ ...request, startBeat: 2 });
     expect(preview.setTrack).toHaveBeenCalledWith(request.session, 2, "phrase", 2);
-    requests[0](true); await pending;
+    requests[0]!(true); await pending;
     expect(playback.positionBeats()).toBe(2);
     vi.advanceTimersByTime(990);
     expect(playback.positionBeats()).toBeCloseTo(3.98);
@@ -100,7 +100,7 @@ describe("phrase playback lifecycle", () => {
   it("disposal invalidates pending work and is idempotent", async () => {
     const { playback, preview, requests, request } = setup();
     const pending = playback.play(request);
-    playback.dispose(); playback.dispose(); requests[0](true);
+    playback.dispose(); playback.dispose(); requests[0]!(true);
     expect(await pending).toBe(false);
     expect(preview.dispose).toHaveBeenCalledOnce();
     expect(await playback.play(request)).toBe(false);
@@ -113,7 +113,7 @@ describe("phrase playback length", () => {
     vi.useFakeTimers();
     const { playback, requests, request } = setup();
     const pending = playback.play({ ...request, lengthBeats: 12 });
-    requests[0](true);
+    requests[0]!(true);
     expect(await pending).toBe(true);
     expect(playback.lengthBeats()).toBe(12);
     playback.stop();

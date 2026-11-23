@@ -44,8 +44,8 @@ describe("ProjectDocument", () => {
     expect(project).toMatchObject({ schema_version: 2, title: "Album", author: "Ada", next_song_id: 2 });
     expect(project.songs).toHaveLength(1);
     expect(project.songs[0]).toMatchObject({ id: 1, name: "Opening", canvas_position: { x: 0, y: 154 }, bpm: 98, time_signature: [3, 4] });
-    expect(project.songs[0].effect_chains).toEqual(legacy.effect_chains);
-    expect(project.songs[0].preserved).toEqual(legacy.preserved);
+    expect(project.songs[0]!.effect_chains).toEqual(legacy.effect_chains);
+    expect(project.songs[0]!.preserved).toEqual(legacy.preserved);
     expect(project.imports).toEqual(legacy.imports);
     expect(project.graph_synths).toEqual(legacy.graph_synths);
     expect(project).not.toHaveProperty("tracks");
@@ -56,9 +56,9 @@ describe("ProjectDocument", () => {
       ...legacy,
       patterns: [{ id: 20, name: "High", notes: [], length_beats: 4, canvas_position: { x: 80, y: 300 } }],
     });
-    expect(migrated.songs[0].canvas_position).toEqual({ x: 80, y: 454 });
-    const explicit = { ...migrated, songs: [{ ...migrated.songs[0], canvas_position: { x: 0, y: 0 } }] };
-    expect(normalizeProjectDocument(explicit).songs[0].canvas_position).toEqual({ x: 0, y: 0 });
+    expect(migrated.songs[0]?.canvas_position).toEqual({ x: 80, y: 454 });
+    const explicit = { ...migrated, songs: [{ ...migrated.songs[0]!, canvas_position: { x: 0, y: 0 } }] };
+    expect(normalizeProjectDocument(explicit).songs[0]?.canvas_position).toEqual({ x: 0, y: 0 });
   });
 
   it("projects and commits shared phrase authority while keeping other songs local", () => {
@@ -66,7 +66,7 @@ describe("ProjectDocument", () => {
     const created = createSong(first, { name: "Second" });
     const secondBefore = created.project.songs[1];
     const projected = projectSongSession(created.project, 1)!;
-    const phrase = projected.patterns![0];
+    const phrase = projected.patterns![0]!;
     const notes = [{ pitch: 72, start_beats: 0, length_beats: 2, velocity: 1 }];
     const changed: Session = {
       ...projected,
@@ -74,10 +74,10 @@ describe("ProjectDocument", () => {
       patterns: projected.patterns!.map((item) => item.id === phrase.id ? { ...item, notes, length_beats: 6 } : item),
     };
     const committed = commitSongSession(created.project, 1, changed);
-    expect(committed.songs[0].bpm).toBe(110);
+    expect(committed.songs[0]?.bpm).toBe(110);
     expect(committed.songs[1]).toBe(secondBefore);
     expect(committed.patterns.find(({ id }) => id === phrase.id)?.notes).toBe(notes);
-    const placement = projectSongSession(committed, 1)!.tracks[0].clips[0];
+    const placement = projectSongSession(committed, 1)!.tracks[0]!.clips[0]!;
     expect(placement.notes).toBe(notes);
     expect(placement.loop_unit_beats).toBe(6);
   });
@@ -97,7 +97,7 @@ describe("ProjectDocument", () => {
     const renamed = commitSongSession(withNames, 1, { ...session, patterns: session.patterns!.map((pattern) => pattern.id === 20
       ? { ...pattern, name: "New" } : pattern) });
     expect(renamed.loose_placements?.map((placement) => placement.clip.name)).toEqual(["New", "Custom"]);
-    expect(renamed.songs[1].tracks[0].clips[0].name).toBe("New");
+    expect(renamed.songs[1]?.tracks[0]?.clips[0]?.name).toBe("New");
   });
 
   it("creates, renames, and moves songs with monotonic ids", () => {
@@ -116,7 +116,7 @@ describe("ProjectDocument", () => {
       ...base,
       next_song_id: 1,
       patterns: base.patterns.map((phrase) => ({ ...phrase, instrument_id: 999 })),
-      songs: [{ ...base.songs[0], effect_chains: [], tracks: base.songs[0].tracks.map((track) => ({
+      songs: [{ ...base.songs[0]!, effect_chains: [], tracks: base.songs[0]!.tracks.map((track) => ({
         ...track,
         clips: [...track.clips, { id: 99, pattern_id: 888, start_bars: 0, length_bars: 1, notes: [] }],
       })) }],
@@ -157,16 +157,16 @@ describe("ProjectDocument", () => {
     };
 
     const normalized = normalizeProjectDocument(raw);
-    const firstPhrase = normalized.songs[0].tracks[0].clips[0].pattern_id;
-    const secondPhrase = normalized.songs[1].tracks[0].clips[0].pattern_id;
+    const firstPhrase = normalized.songs[0]!.tracks[0]!.clips[0]!.pattern_id;
+    const secondPhrase = normalized.songs[1]!.tracks[0]!.clips[0]!.pattern_id;
     expect(firstPhrase).toBeDefined();
     expect(secondPhrase).toBeDefined();
     expect(firstPhrase).not.toBe(secondPhrase);
     expect(normalized.patterns.map(({ id }) => id)).toEqual([firstPhrase, secondPhrase]);
     // Each song's track plays a sound of its own, though they read the same.
     expect(normalized.instruments).toHaveLength(2);
-    expect(normalized.songs[1].tracks[0].sends).toEqual([{ bus: "bus_2" }]);
-    expect(normalized.songs[1].buses).toEqual([{ id: 4, name: "bus_2", inputs: [7] }]);
+    expect(normalized.songs[1]?.tracks[0]?.sends).toEqual([{ bus: "bus_2" }]);
+    expect(normalized.songs[1]?.buses).toEqual([{ id: 4, name: "bus_2", inputs: [7] }]);
     expect(normalizeProjectDocument(normalized)).toBe(normalized);
   });
 
@@ -186,9 +186,9 @@ describe("ProjectDocument", () => {
       }],
     };
     const normalized = normalizeProjectDocument(raw);
-    expect(normalized.songs[0].tracks[0].clips[0].pattern_id).toBe(40);
+    expect(normalized.songs[0]?.tracks[0]?.clips[0]?.pattern_id).toBe(40);
     expect(normalized.patterns.find(({ id }) => id === 40)?.instrument_id).toBe(20);
-    expect(normalized.songs[1].tracks[0].clips[0].pattern_id).toBe(41);
+    expect(normalized.songs[1]?.tracks[0]?.clips[0]?.pattern_id).toBe(41);
     expect(normalized.instruments.find(({ id }) => id === 20)?.expression).toBe("sine(@pitch)");
   });
 });
@@ -240,8 +240,8 @@ describe("deleting and duplicating canvas items", () => {
   it("deletes a phrase with every clip and card that plays it", () => {
     const withoutHook = deletePhrase(canvasProject(), 1);
     expect(withoutHook.patterns.map(({ id }) => id)).toEqual([2, 3, 4]);
-    expect(withoutHook.songs[0].tracks[0].clips.map(({ id }) => id)).toEqual([3]);
-    expect(withoutHook.songs[1].tracks[0].clips.map(({ id }) => id)).toEqual([2, 3]);
+    expect(withoutHook.songs[0]?.tracks[0]?.clips.map(({ id }) => id)).toEqual([3]);
+    expect(withoutHook.songs[1]?.tracks[0]?.clips.map(({ id }) => id)).toEqual([2, 3]);
     expect(validateProjectDocument(withoutHook)).toEqual([]);
     expect(deletePhrase(canvasProject(), 4).loose_placements).toEqual([]);
   });
@@ -270,8 +270,8 @@ describe("deleting and duplicating canvas items", () => {
     const copy = project.songs.find(({ id }) => id === songId)!;
     expect(songId).toBe(3);
     expect(copy.name).toBe("Song B copy");
-    expect(copy.canvas_position.y).toBeGreaterThan(before.songs[1].canvas_position.y);
-    const copied = copy.tracks[0].clips.map(({ pattern_id }) => pattern_id);
+    expect(copy.canvas_position.y).toBeGreaterThan(before.songs[1]!.canvas_position.y);
+    const copied = copy.tracks[0]!.clips.map(({ pattern_id }) => pattern_id);
     expect(copied[0]).toBe(copied[1]);
     expect(copied.some((id) => id === 3)).toBe(false);
     expect(project.patterns.find(({ id }) => id === copied[0])?.name).toBe("Only in B copy");

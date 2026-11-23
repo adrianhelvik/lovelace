@@ -36,7 +36,7 @@ describe("standalone Browser sound audition", () => {
   it("previews without changing canonical state and creates only on accept", async () => {
     const view = renderBrowser();
     const preset = INSTRUMENT_PRESETS.find((item) => item.name === "Sub Sine")!;
-    expect((screen.getByRole("combobox", { name: "Apply to track" }) as HTMLSelectElement).value).toBe("");
+    expect(screen.getByRole<HTMLSelectElement>("combobox", { name: "Apply to track" }).value).toBe("");
     expect(screen.getByRole("option", { name: "New phrase" })).toBeTruthy();
 
     await fireEvent.click(screen.getByRole("button", { name: preset.name }));

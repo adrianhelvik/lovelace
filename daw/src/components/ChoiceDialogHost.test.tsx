@@ -88,7 +88,7 @@ describe("ChoiceDialogHost", () => {
   it("selects initial text and submits a single-line entry with Enter", async () => {
     renderHost();
     const result = enterText({ title: "Rename clip", label: "Clip name", value: "Verse" });
-    const input = await screen.findByRole("textbox", { name: "Clip name" }) as HTMLInputElement;
+    const input = await screen.findByRole<HTMLInputElement>("textbox", { name: "Clip name" });
     await waitFor(() => expect(document.activeElement).toBe(input));
     expect([input.selectionStart, input.selectionEnd]).toEqual([0, 5]);
     fireEvent.input(input, { target: { value: "Chorus" } });

@@ -18,7 +18,7 @@ function song(trackCount = 1, clipsPerTrack = 1): SongDocument {
 describe("song region geometry", () => {
   it("fits every placement and the complete timeline", () => {
     const document = song(6, 9);
-    const last = document.tracks[5].clips[8] as typeof document.tracks[5]["clips"][number] & { canvas_y?: number };
+    const last = document.tracks[5]!.clips[8] as typeof document.tracks[5]["clips"][number] & { canvas_y?: number };
     last.canvas_y = 520;
     const size = songRegionSize(document);
     expect(size.width).toBeGreaterThanOrEqual(18 * 48 + 36);
@@ -77,13 +77,13 @@ describe("SongRegion", () => {
     expect(onOpen).toHaveBeenCalledWith(1);
     fireEvent.click(container.querySelector("[data-song-title]")!);
     expect(onSelect).toHaveBeenCalledWith(1);
-    fireEvent.click(screen.getAllByRole("button", { name: "Repeat Track 6" })[0]);
+    fireEvent.click(screen.getAllByRole("button", { name: "Repeat Track 6" })[0]!);
     expect(onRepeatPlacement).toHaveBeenCalledWith({ songId: 1, trackId: 6, clipId: 501 });
   });
 
   it("draws every pass of a looping clip, with the repeats marked", () => {
     const document = song(1, 1);
-    const clip = document.tracks[0].clips[0];
+    const clip = document.tracks[0]!.clips[0]!;
     Object.assign(clip, { length_bars: 4, loop: true, loop_unit_beats: 4 });
     const { container } = render(() => <SongRegion song={document} />);
     const placement = container.querySelector("[data-song-placement]")!;
@@ -95,7 +95,7 @@ describe("SongRegion", () => {
 
   it("draws the notes of a clip that does not loop once", () => {
     const document = song(1, 1);
-    Object.assign(document.tracks[0].clips[0], { length_bars: 4, loop: false });
+    Object.assign(document.tracks[0]!.clips[0]!, { length_bars: 4, loop: false });
     const { container } = render(() => <SongRegion song={document} />);
     const placement = container.querySelector("[data-song-placement]")!;
     expect(placement.querySelectorAll("span.rounded-sm")).toHaveLength(1);
@@ -107,7 +107,7 @@ describe("SongRegion", () => {
     const onOpen = vi.fn();
     render(() => <SongRegion song={song()} onRename={onRename} onOpen={onOpen} />);
     fireEvent.click(screen.getByRole("button", { name: "Rename song Song" }));
-    const input = screen.getByRole("textbox", { name: "Rename song Song" }) as HTMLInputElement;
+    const input = screen.getByRole<HTMLInputElement>("textbox", { name: "Rename song Song" });
     await Promise.resolve();
     expect(document.activeElement).toBe(input);
     fireEvent.input(input, { target: { value: "New song" } });

@@ -35,7 +35,7 @@ describe("sound audition lifecycle", () => {
     expect(state.audition.busy()).toBe(true);
     expect(state.audition.playing()).toBe(true);
     expect(state.preview.setTrack).toHaveBeenCalledWith(state.request!.session, 3, "phrase", 0);
-    state.preparations[0](true);
+    state.preparations[0]!(true);
     expect(await started).toBe(true);
     expect(state.audition.playing()).toBe(true);
     await vi.advanceTimersByTimeAsync(2_000);
@@ -47,7 +47,7 @@ describe("sound audition lifecycle", () => {
     const state = setup();
     const started = state.audition.start();
     state.audition.stop();
-    state.preparations[0](true);
+    state.preparations[0]!(true);
     expect(await started).toBe(false);
     expect(state.audition.playing()).toBe(false);
     expect(state.audition.busy()).toBe(false);
@@ -57,20 +57,20 @@ describe("sound audition lifecycle", () => {
     vi.useFakeTimers();
     const state = setup();
     const started = state.audition.start();
-    state.preparations[0](true);
+    state.preparations[0]!(true);
     await started;
     await vi.advanceTimersByTimeAsync(500);
     state.request = { ...state.request!, trackId: 4 };
     state.audition.refresh();
     expect(state.audition.playing()).toBe(true);
-    state.request = { ...state.request!, trackId: 5 };
+    state.request = { ...state.request, trackId: 5 };
     state.audition.refresh();
     expect(state.preview.dispose).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(49);
     expect(state.preview.setTrack).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(1);
     expect(state.preview.dispose).toHaveBeenCalledOnce();
-    expect(state.preview.setTrack).toHaveBeenLastCalledWith(state.request!.session, 5, "phrase", 1);
+    expect(state.preview.setTrack).toHaveBeenLastCalledWith(state.request.session, 5, "phrase", 1);
     expect(state.createPreview).toHaveBeenCalledTimes(2);
   });
 
@@ -79,10 +79,10 @@ describe("sound audition lifecycle", () => {
     const state = setup();
     state.request = { ...state.request!, lengthBeats: 8 };
     const started = state.audition.start();
-    state.preparations[0](true);
+    state.preparations[0]!(true);
     await started;
     await vi.advanceTimersByTimeAsync(5_000);
-    state.request = { ...state.request!, lengthBeats: 4 };
+    state.request = { ...state.request, lengthBeats: 4 };
     state.audition.refresh();
     await vi.advanceTimersByTimeAsync(50);
     expect(state.preview.setTrack).toHaveBeenLastCalledWith(
@@ -97,12 +97,12 @@ describe("sound audition lifecycle", () => {
     vi.useFakeTimers();
     const state = setup();
     const started = state.audition.start();
-    state.preparations[0](true);
+    state.preparations[0]!(true);
     await started;
     state.audition.refresh();
     await vi.advanceTimersByTimeAsync(50);
     state.audition.stop();
-    state.preparations[1](true);
+    state.preparations[1]!(true);
     await Promise.resolve();
     expect(state.audition.playing()).toBe(false);
     expect(vi.getTimerCount()).toBe(0);
@@ -113,7 +113,7 @@ describe("sound audition lifecycle", () => {
     const started = state.audition.start();
     state.audition.dispose();
     state.audition.dispose();
-    state.preparations[0](true);
+    state.preparations[0]!(true);
     expect(await started).toBe(false);
     expect(state.preview.dispose).toHaveBeenCalledOnce();
     expect(await state.audition.start()).toBe(false);

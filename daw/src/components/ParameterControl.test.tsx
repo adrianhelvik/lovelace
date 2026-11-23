@@ -41,7 +41,7 @@ it("resets only from the slider gesture and follows external values while idle",
   fireEvent.dblClick(screen.getByRole("slider", { name: "amount slider" }));
   expect(reset).toHaveBeenCalledOnce();
   setValue(0.75);
-  expect((screen.getByRole("spinbutton", { name: "amount value" }) as HTMLInputElement).value).toBe("0.75");
+  expect(screen.getByRole<HTMLInputElement>("spinbutton", { name: "amount value" }).value).toBe("0.75");
 });
 
 it("maps the middle of a log slider to the geometric mean of min and max", () => {
@@ -53,8 +53,8 @@ it("maps the middle of a log slider to the geometric mean of min and max", () =>
 
 it("places a log slider by the value's ratio and keeps the field in real units", () => {
   render(() => <ParameterControl label="freq" value={100} min={10} max={1000} step={1} scale="log" onInput={() => {}} />);
-  expect(Number((screen.getByRole("slider", { name: "freq slider" }) as HTMLInputElement).value)).toBeCloseTo(0.5);
-  expect((screen.getByRole("spinbutton", { name: "freq value" }) as HTMLInputElement).value).toBe("100");
+  expect(Number(screen.getByRole<HTMLInputElement>("slider", { name: "freq slider" }).value)).toBeCloseTo(0.5);
+  expect(screen.getByRole<HTMLInputElement>("spinbutton", { name: "freq value" }).value).toBe("100");
 });
 
 it("moves a log slider by at least one step when a small move rounds back to the same value", () => {

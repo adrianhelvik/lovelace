@@ -216,15 +216,15 @@ describe("PianoRoll pointer gestures", () => {
     });
     screen.getByRole("button", { name: "Carry vibrato from C5" }).dispatchEvent(pointerEvent("pointerdown", { clientX: 20, clientY: 35 }));
     window.dispatchEvent(pointerEvent("pointermove", { clientX: 20, clientY: 125 }));
-    expect(clip().notes[1].expression).toBeUndefined();
+    expect(clip().notes[1]!.expression).toBeUndefined();
     expect(screen.queryByRole("button", { name: "Carry vibrato from G4" })).toBeNull();
     expect(screen.getByRole("button", { name: "Carry vibrato from C4" })).toBeTruthy();
     window.dispatchEvent(pointerEvent("pointerup", { clientX: 20, clientY: 125 }));
     expect(begin).toHaveBeenCalledOnce();
-    expect(clip().notes[1].expression).toBeUndefined();
-    expect(clip().notes[2].expression?.vibrato).toEqual(vibrato);
-    expect(clip().notes[1].length_beats).toBe(2);
-    expect(clip().notes[1].velocity).toBe(.6);
+    expect(clip().notes[1]!.expression).toBeUndefined();
+    expect(clip().notes[2]!.expression?.vibrato).toEqual(vibrato);
+    expect(clip().notes[1]?.length_beats).toBe(2);
+    expect(clip().notes[1]?.velocity).toBe(.6);
     screen.getByRole("button", { name: "Carry vibrato from C5" }).dispatchEvent(pointerEvent("pointerdown", { clientX: 20, clientY: 35 }));
     window.dispatchEvent(pointerEvent("pointermove", { clientX: 20, clientY: 125 }));
     fireEvent.keyDown(window, { key: "Escape" });
@@ -252,7 +252,7 @@ describe("PianoRoll pointer gestures", () => {
   it("sets the phrase length from a clip that repeats its phrase", () => {
     const changePhraseLength = vi.fn();
     renderRoll({ id: 1, pattern_id: 3, loop_unit_beats: 4, notes: [], start_bars: 0, length_bars: 4 }, { onChangePhraseLength: changePhraseLength });
-    const length = screen.getByLabelText("Phrase length in bars") as HTMLInputElement;
+    const length = screen.getByLabelText<HTMLInputElement>("Phrase length in bars");
     expect(Number(length.value)).toBe(1);
     fireEvent.input(length, { target: { value: "4" } });
     expect(changePhraseLength).toHaveBeenCalledWith(4);
@@ -642,7 +642,7 @@ describe("PianoRoll pointer gestures", () => {
     // The expanded row moves with the note after each commit. A drag must keep
     // the row metric captured at press, so every 18px remains one semitone.
     note.dispatchEvent(pointerEvent("pointerdown", { clientX: 200, clientY: 198 }));
-    for (const [clientY, expectedPitch] of [[216, 59], [234, 58], [252, 57], [270, 56]]) {
+    for (const [clientY, expectedPitch] of [[216, 59], [234, 58], [252, 57], [270, 56]] as const) {
       window.dispatchEvent(pointerEvent("pointermove", { clientX: 200, clientY }));
       expect(clip().notes[0]?.pitch).toBe(expectedPitch);
     }
@@ -1535,7 +1535,7 @@ describe("PianoRoll opens at the rows that suit the sound", () => {
       { soundName: "Drum kit", instrument: KIT },
     );
     expect(screen.queryByRole("group", { name: "Kick steps" })).toBeNull();
-    expect((screen.getByRole("button", { name: "Show steps" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Show steps" }).disabled).toBe(true);
   });
 
   it("shows keys for a kick phrase with notes on other rows, so none are hidden", () => {

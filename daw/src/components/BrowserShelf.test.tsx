@@ -38,7 +38,7 @@ describe("compact sound shelf", () => {
   it("keeps all four drag payloads available before selecting a destination", async () => {
     const view = renderShelf();
     const transfer = { setData: vi.fn(), effectAllowed: "none" };
-    const sound = view.getByRole("button", { name: "Sub Sine" }) as HTMLButtonElement;
+    const sound = view.getByRole<HTMLButtonElement>("button", { name: "Sub Sine" });
     expect(sound.disabled).toBe(false);
     await fireEvent.click(sound);
     await fireEvent.dragStart(sound, { dataTransfer: transfer });

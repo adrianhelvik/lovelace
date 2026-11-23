@@ -49,7 +49,7 @@ describe("headlines", () => {
 
   it("colours each number by the worst finding that concerns it", () => {
     const report = mixCheckReport();
-    report.findings.push({ ...report.findings[1], id: "inter-sample-overs", level: "problem" });
+    report.findings.push({ ...report.findings[1]!, id: "inter-sample-overs", level: "problem" });
     const states = Object.fromEntries(headlines(report, streaming).map((h) => [h.key, h.state]));
     expect(states).toEqual({ loudness: "fine", "true-peak": "problem", "loudness-range": "fine", "crest-factor": "fine" });
   });
@@ -57,11 +57,11 @@ describe("headlines", () => {
   it("reads a check on the loudness as check", () => {
     const report = mixCheckReport();
     report.findings = report.findings.map((f) => (f.id === "loudness-target" ? { ...f, level: "check" as const } : f));
-    expect(headlines(report, streaming)[0].state).toBe("check");
+    expect(headlines(report, streaming)[0]?.state).toBe("check");
   });
 
   it("writes a profile without a loudness target as its lowest loudness", () => {
-    expect(headlines(mixCheckReport(), mixCheckProfiles[1])[0].target).toBe("at least −12.0 LUFS");
+    expect(headlines(mixCheckReport(), mixCheckProfiles[1])[0]?.target).toBe("at least −12.0 LUFS");
   });
 
   it("leaves the targets out when the profile is not known", () => {
@@ -145,8 +145,8 @@ describe("findingTracks", () => {
 
   it("gives no track for a finding about the whole mix", () => {
     const report = mixCheckReport();
-    expect(findingTracks(report.findings[1], tracks)).toEqual([]);
-    expect(findingTracks({ ...report.findings[1], stems: [] }, tracks)).toEqual([]);
+    expect(findingTracks(report.findings[1]!, tracks)).toEqual([]);
+    expect(findingTracks({ ...report.findings[1]!, stems: [] }, tracks)).toEqual([]);
   });
 });
 
@@ -202,17 +202,17 @@ describe("tone", () => {
 
   it("marks a range the profile's target gives no verdict on", () => {
     const report = mixCheckReport();
-    report.tone.target.ranges[0] = { ...report.tone.target.ranges[0], judged: false, outside_tolerance: false };
-    expect(toneRows(report)[0].judged).toBe(false);
-    expect(toneRows(report)[1].judged).toBe(true);
+    report.tone.target.ranges[0] = { ...report.tone.target.ranges[0]!, judged: false, outside_tolerance: false };
+    expect(toneRows(report)[0]!.judged).toBe(false);
+    expect(toneRows(report)[1]?.judged).toBe(true);
   });
 
   it("adds the distance from the reference when one was loaded", () => {
     const report = mixCheckReport({
       reference: { reference_integrated_lufs: -8, match_gain_db: -1.6, ranges: [{ name: "sub", difference_db: 2.4 }] },
     });
-    expect(toneRows(report)[0].fromReference).toBe(2.4);
-    expect(toneRows(report)[1].fromReference).toBeNull();
+    expect(toneRows(report)[0]?.fromReference).toBe(2.4);
+    expect(toneRows(report)[1]!.fromReference).toBeNull();
   });
 
   it("draws a bar from the centre to the right for more energy and to the left for less", () => {
@@ -250,7 +250,7 @@ describe("stems", () => {
   });
 
   it("writes a masking pair as one line", () => {
-    expect(maskingLabel(mixCheckReport().stems!.masking[0])).toBe("Kick and Bass in the bass, 62% of the time, +1.5 dB apart");
+    expect(maskingLabel(mixCheckReport().stems!.masking[0]!)).toBe("Kick and Bass in the bass, 62% of the time, +1.5 dB apart");
   });
 });
 
@@ -258,10 +258,10 @@ describe("loudnessChart", () => {
   it("draws one bar per bar of the song, louder bars taller", () => {
     const chart = loudnessChart(mixCheckReport(), -14, 120, 60)!;
     expect(chart.bars).toHaveLength(6);
-    expect(chart.bars[0].x).toBe(0);
-    expect(chart.bars[3].x).toBe(60);
-    expect(chart.bars[3].height).toBeGreaterThan(chart.bars[0].height);
-    expect(chart.bars[0].label).toBe("Bar 1: −14.0 LUFS");
+    expect(chart.bars[0]!.x).toBe(0);
+    expect(chart.bars[3]?.x).toBe(60);
+    expect(chart.bars[3]?.height).toBeGreaterThan(chart.bars[0]!.height);
+    expect(chart.bars[0]?.label).toBe("Bar 1: −14.0 LUFS");
     expect(chart.topLufs).toBe(-8);
     expect(chart.bottomLufs).toBe(-17);
   });
@@ -269,13 +269,13 @@ describe("loudnessChart", () => {
   it("keeps a few dB between loud bars visible when the song ends in a quiet tail", () => {
     const report = mixCheckReport();
     const last = report.over_time.windows.length - 1;
-    report.over_time.windows[last] = { ...report.over_time.windows[last], loudness_lufs: -80 };
+    report.over_time.windows[last] = { ...report.over_time.windows[last]!, loudness_lufs: -80 };
     const chart = loudnessChart(report, -14, 120, 60)!;
     // The scale still ends a few dB under the quietest loud bar, so the
     // tail sits at the bottom and the loud bars differ in height.
     expect(chart.bottomLufs).toBeGreaterThan(-30);
-    expect(chart.bars[last].height).toBe(0);
-    expect(chart.bars[3].height - chart.bars[0].height).toBeGreaterThan(10);
+    expect(chart.bars[last]!.height).toBe(0);
+    expect(chart.bars[3]!.height - chart.bars[0]!.height).toBeGreaterThan(10);
   });
 
   it("marks where each section starts and where the target sits", () => {

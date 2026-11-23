@@ -45,7 +45,7 @@ async function openVocalEditor(open: (card: HTMLElement) => unknown) {
 
 let now = 0;
 beforeEach(() => {
-  window.matchMedia = ((query: string) => ({ matches: true, media: query, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, onchange: null, dispatchEvent: () => false })) as never;
+  window.matchMedia = ((query: string) => ({ matches: true, media: query, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, onchange: null, dispatchEvent: () => false }));
   now = 10_000;
   vi.spyOn(performance, "now").mockImplementation(() => now);
   tauri.reset();

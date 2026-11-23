@@ -44,7 +44,7 @@ describe("copying effects", () => {
   });
 
   it("leaves curves behind", () => {
-    copyEffects([fx("lpf", { param_automation: { 0: [{ beat: 0, value: 1 }] } as EffectSpec["param_automation"] })]);
+    copyEffects([fx("lpf", { param_automation: { 0: [{ beat: 0, value: 1 }] } })]);
     expect(copiedEffects()![0]!.param_automation).toBeUndefined();
   });
 

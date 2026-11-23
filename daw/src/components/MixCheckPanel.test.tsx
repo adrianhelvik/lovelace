@@ -39,7 +39,7 @@ const analyzeCalls = () => core.invoke.mock.calls.filter(([name]) => name === "a
 
 async function runCheck() {
   fireEvent.click(checkButton());
-  await waitFor(() => expect(status().textContent).toBe("Checked just now."));
+  await waitFor(() => expect(status()?.textContent).toBe("Checked just now."));
 }
 
 beforeEach(() => {
@@ -61,18 +61,18 @@ describe("MixCheckPanel", () => {
     setup();
     await waitFor(() => expect(screen.getByRole("option", { name: "Club" })).toBeTruthy());
     expect(analyzeCalls()).toHaveLength(0);
-    expect(status().textContent).toMatch(/^Not checked yet\./);
+    expect(status()?.textContent).toMatch(/^Not checked yet\./);
   });
 
   it("starts on the streaming profile and checks with the profile chosen", async () => {
     setup();
     await waitFor(() => expect(screen.getByRole("option", { name: "Club" })).toBeTruthy());
-    const picker = screen.getByRole("combobox", { name: "Profile" }) as HTMLSelectElement;
+    const picker = screen.getByRole<HTMLSelectElement>("combobox", { name: "Profile" });
     expect(picker.value).toBe("streaming");
 
     fireEvent.change(picker, { target: { value: "club" } });
     await runCheck();
-    expect(analyzeCalls()[0][1]).toEqual({ session: song(), profile: "club" });
+    expect(analyzeCalls()[0]?.[1]).toEqual({ session: song(), profile: "club" });
   });
 
   it("disables Check and says Checking… while the check runs", async () => {
@@ -81,13 +81,13 @@ describe("MixCheckPanel", () => {
     setup();
     fireEvent.click(checkButton());
 
-    await waitFor(() => expect(status().textContent).toBe("Checking…"));
+    await waitFor(() => expect(status()?.textContent).toBe("Checking…"));
     expect((checkButton() as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(checkButton());
     expect(analyzeCalls()).toHaveLength(1);
 
     finish(mixCheckReport());
-    await waitFor(() => expect(status().textContent).toBe("Checked just now."));
+    await waitFor(() => expect(status()?.textContent).toBe("Checked just now."));
     expect((checkButton() as HTMLButtonElement).disabled).toBe(false);
   });
 
@@ -96,7 +96,7 @@ describe("MixCheckPanel", () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     setup();
     fireEvent.click(checkButton());
-    await waitFor(() => expect(status().textContent).toBe('Couldn\'t check the song. The error says: "render failed: no tracks". Try again.'));
+    await waitFor(() => expect(status()?.textContent).toBe('Couldn\'t check the song. The error says: "render failed: no tracks". Try again.'));
   });
 
   it("shows the four headline numbers, each with its state", async () => {
@@ -159,16 +159,16 @@ describe("MixCheckPanel", () => {
     const { setSession } = setup();
     await runCheck();
     setSession(song(0.5));
-    expect(status().textContent).toBe("The song changed since this check.");
+    expect(status()?.textContent).toBe("The song changed since this check.");
     setSession(song());
-    expect(status().textContent).toBe("Checked just now.");
+    expect(status()?.textContent).toBe("Checked just now.");
   });
 
   it("says when the profile changed since the check", async () => {
     setup();
     await runCheck();
     fireEvent.change(screen.getByRole("combobox", { name: "Profile" }), { target: { value: "club" } });
-    expect(status().textContent).toBe("The profile or the reference changed since this check.");
+    expect(status()?.textContent).toBe("The profile or the reference changed since this check.");
   });
 
   it("checks against a reference file and can clear it", async () => {
@@ -178,7 +178,7 @@ describe("MixCheckPanel", () => {
     await waitFor(() => expect(screen.getByText("Other Song.wav")).toBeTruthy());
 
     await runCheck();
-    expect(analyzeCalls()[0][1]).toEqual({ session: song(), profile: "streaming", referencePath: "/music/refs/Other Song.wav" });
+    expect(analyzeCalls()[0]?.[1]).toEqual({ session: song(), profile: "streaming", referencePath: "/music/refs/Other Song.wav" });
 
     fireEvent.click(screen.getByRole("button", { name: "Clear the reference" }));
     expect(screen.queryByText("Other Song.wav")).toBeNull();
@@ -229,13 +229,13 @@ describe("MixCheckPanel", () => {
     const writeText = vi.fn(async (_text: string) => {});
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
     setup();
-    const copy = screen.getByRole("button", { name: "Copy report as JSON" }) as HTMLButtonElement;
+    const copy = screen.getByRole<HTMLButtonElement>("button", { name: "Copy report as JSON" });
     expect(copy.disabled).toBe(true);
     await runCheck();
 
     fireEvent.click(copy);
     await waitFor(() => expect(screen.getByText("Copied the report.")).toBeTruthy());
-    expect(JSON.parse(writeText.mock.calls[0][0])).toEqual(mixCheckReport());
+    expect(JSON.parse(writeText.mock.calls[0]![0])).toEqual(mixCheckReport());
   });
 
   it("says why the report could not be copied", async () => {

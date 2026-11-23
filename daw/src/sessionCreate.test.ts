@@ -21,7 +21,7 @@ describe("addEmptyClip", () => {
   it("stops the new clip where the next clip on the track starts", () => {
     const later = { id: 5, start_bars: 4, length_bars: 2, notes: [] };
     const result = addEmptyClip(session({ clips: [later] }), 1, 2);
-    expect(result?.session.tracks[0]!.clips.find((clip) => clip.id === result!.clipId)).toMatchObject({ start_bars: 2, length_bars: 2 });
+    expect(result?.session.tracks[0]!.clips.find((clip) => clip.id === result.clipId)).toMatchObject({ start_bars: 2, length_bars: 2 });
   });
 
   it("adds a one-bar clip to a drum track", () => {

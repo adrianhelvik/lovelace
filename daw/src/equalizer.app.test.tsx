@@ -66,7 +66,7 @@ it("stores a bell's new frequency and gain from a drag of its point, and plays t
 
   const editor = trackPanel().querySelector<HTMLElement>("[data-band-editor]")!;
   expect(editor.getAttribute("data-band-editor")).toBe("Bell 2");
-  expect((within(editor).getByLabelText("Gain value") as HTMLInputElement).value).toBe("-9");
+  expect(within(editor).getByLabelText<HTMLInputElement>("Gain value").value).toBe("-9");
   expect(within(trackPanel()).getByRole("button", { name: /^EQ, Bell 2 −9 dB/ })).toBeTruthy();
 
   await fireEvent.click(screen.getByRole("button", { name: /^(Play|Stop)$/ }));

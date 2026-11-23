@@ -104,7 +104,7 @@ it("sets a filter's cutoff from a drag in its picture", async () => {
   await fireEvent.pointerDown(picture, { clientX: start, clientY: 40, button: 0 });
   await fireEvent.pointerMove(picture, { clientX: start + octave, clientY: 40 });
   await fireEvent.pointerUp(picture, { clientX: start + octave, clientY: 40 });
-  expect((within(trackPanel()!).getByLabelText("cutoff value") as HTMLInputElement).value).toBe("4000");
+  expect(within(trackPanel()!).getByLabelText<HTMLInputElement>("cutoff value").value).toBe("4000");
 }, 30000);
 
 it("shows the master limiter's live gain reduction while the song plays", async () => {

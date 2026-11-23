@@ -482,8 +482,8 @@ describe("the Output part's volume and pan", () => {
     const onOpenTrackCurve = vi.fn();
     mount(song({ automation: fadeIn }), undefined, { onOpenTrackCurve });
     const output = screen.getByRole("region", { name: "Output" });
-    expect((within(output).getByRole("slider", { name: "Volume" }) as HTMLInputElement).disabled).toBe(true);
-    expect((within(output).getByRole("textbox", { name: "Volume value" }) as HTMLInputElement).value).toBe("curve");
+    expect(within(output).getByRole<HTMLInputElement>("slider", { name: "Volume" }).disabled).toBe(true);
+    expect(within(output).getByRole<HTMLInputElement>("textbox", { name: "Volume value" }).value).toBe("curve");
     fireEvent.click(within(output).getByRole("button", { name: "Show Lead volume curve" }));
     expect(onOpenTrackCurve).toHaveBeenCalledWith(1, "volume");
   });

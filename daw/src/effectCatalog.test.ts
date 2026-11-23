@@ -16,7 +16,9 @@ const env = (globalThis as { process?: { env: Record<string, string | undefined>
 describe("effectCatalog.json", () => {
   it("holds the same effects as EFFECT_CATALOG in effects.ts", async () => {
     if (env.UPDATE_EFFECT_CATALOG) {
-      const fs = await import(/* @vite-ignore */ "node:fs" as string);
+      // Typed as a plain string, so tsc does not look for Node's types, which this project does not install.
+      const nodeFs: string = "node:fs";
+      const fs = await import(/* @vite-ignore */ nodeFs);
       fs.writeFileSync(new URL("./effectCatalog.json", import.meta.url), exported());
       return;
     }

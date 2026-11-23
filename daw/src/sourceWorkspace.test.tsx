@@ -22,7 +22,7 @@ describe("Lovelace source workspace", () => {
         onClose={() => {}}
       />
     ));
-    const editor = view.getByRole("textbox", { name: "Lovelace source editor" }) as HTMLTextAreaElement;
+    const editor = view.getByRole<HTMLTextAreaElement>("textbox", { name: "Lovelace source editor" });
     const submitted = "song first_edit { }\nplay(first_edit)";
     const continued = "song next_idea { }\nplay(next_idea)";
     const canonical = "song first_edit {\n}\nplay(first_edit)";
@@ -52,9 +52,9 @@ describe("Lovelace source workspace", () => {
         onClose={() => {}}
       />
     ));
-    const editor = view.getByRole("textbox", {
+    const editor = view.getByRole<HTMLTextAreaElement>("textbox", {
       name: "Lovelace source editor",
-    }) as HTMLTextAreaElement;
+    });
     await waitFor(() => expect(document.activeElement).toBe(editor));
 
     await fireEvent.input(editor, { target: { value: "song broken {" } });
@@ -84,9 +84,9 @@ describe("Lovelace source workspace", () => {
       />
       <ChoiceDialogHost />
     </>));
-    const editor = view.getByRole("textbox", {
+    const editor = view.getByRole<HTMLTextAreaElement>("textbox", {
       name: "Lovelace source editor",
-    }) as HTMLTextAreaElement;
+    });
 
     await fireEvent.input(editor, { target: { value: "song draft { }" } });
     await fireEvent.keyDown(editor, { key: "Enter", metaKey: true });
@@ -143,9 +143,9 @@ describe("Lovelace source workspace", () => {
     ));
 
     expect(
-      (view.getByRole("textbox", {
+      view.getByRole<HTMLTextAreaElement>("textbox", {
         name: "Lovelace source editor",
-      }) as HTMLTextAreaElement).value,
+      }).value,
     ).toBe(recovered.text);
     expect(onDraftChange).toHaveBeenLastCalledWith(recovered);
     await fireEvent.click(
@@ -158,9 +158,9 @@ describe("Lovelace source workspace", () => {
     setOpen(true);
     await waitFor(() =>
       expect(
-        (view.getByRole("textbox", {
+        view.getByRole<HTMLTextAreaElement>("textbox", {
           name: "Lovelace source editor",
-        }) as HTMLTextAreaElement).value,
+        }).value,
       ).toBe(recovered.text),
     );
   });

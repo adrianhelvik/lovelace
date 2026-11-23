@@ -65,8 +65,8 @@ it("adds an LFO to a cutoff from its button, shows the range it moves over, and 
 
   // A quarter note, sine, one octave each way from 2000 Hz.
   expect(within(panel()).getByRole("group", { name: "LFO on cutoff" })).toBeTruthy();
-  expect((within(panel()).getByRole("combobox", { name: "Rate" }) as HTMLSelectElement).selectedOptions[0]!.textContent).toBe("1/4");
-  expect((within(panel()).getByRole("combobox", { name: "Shape" }) as HTMLSelectElement).value).toBe("sine");
+  expect(within(panel()).getByRole<HTMLSelectElement>("combobox", { name: "Rate" }).selectedOptions[0]!.textContent).toBe("1/4");
+  expect(within(panel()).getByRole<HTMLSelectElement>("combobox", { name: "Shape" }).value).toBe("sine");
   expect(band()!.getAttribute("title")).toBe("Moves from 1000 Hz to 4000 Hz");
   expect(panel().querySelector("[data-effect-picture=frequency] [data-mod-swing]")).not.toBeNull();
   expect(within(panel()).getByRole("button", { name: "Hide modulators of cutoff" }).getAttribute("aria-expanded")).toBe("true");
@@ -102,14 +102,14 @@ it("changes the source and the amount, and each change is one undo step", async 
   expect(within(panel()).getAllByRole("slider", { name: /^Step \d+$/ })).toHaveLength(6);
 
   await choose("Source", "follow");
-  expect((within(panel()).getByRole("combobox", { name: "Follows" }) as HTMLSelectElement).selectedOptions[0]!.textContent).toBe("Kick");
+  expect(within(panel()).getByRole<HTMLSelectElement>("combobox", { name: "Follows" }).selectedOptions[0]!.textContent).toBe("Kick");
   // A follower moves the cutoff one way: up to two octaves with the kick's level.
   expect(band()!.getAttribute("title")).toBe("Moves from 2000 Hz to 8000 Hz");
   await choose("Follows", "bus:Drums");
-  expect((within(panel()).getByRole("combobox", { name: "Follows" }) as HTMLSelectElement).selectedOptions[0]!.textContent).toBe("Bus Drums");
+  expect(within(panel()).getByRole<HTMLSelectElement>("combobox", { name: "Follows" }).selectedOptions[0]!.textContent).toBe("Bus Drums");
 
   await fireEvent.keyDown(document.body, { key: "z", metaKey: true });
-  await waitFor(() => expect((within(panel()).getByRole("combobox", { name: "Follows" }) as HTMLSelectElement).selectedOptions[0]!.textContent).toBe("Kick"));
+  await waitFor(() => expect(within(panel()).getByRole<HTMLSelectElement>("combobox", { name: "Follows" }).selectedOptions[0]!.textContent).toBe("Kick"));
   await fireEvent.keyDown(document.body, { key: "z", metaKey: true });
   await waitFor(() => expect(within(panel()).getByRole("group", { name: "Steps on cutoff" })).toBeTruthy());
   expect(within(panel()).getAllByRole("slider", { name: /^Step \d+$/ })).toHaveLength(6);

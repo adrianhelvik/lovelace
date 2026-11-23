@@ -69,7 +69,7 @@ describe("mapPreserving", () => {
 describe("updateClipInSession preserves identity (regression: 100% DOM churn)", () => {
   it("leaves every track without the edited clip referentially identical", () => {
     const s = session();
-    const edited = { ...s.tracks[3].clips[2], notes: [note(72, 0)] };
+    const edited = { ...s.tracks[3]!.clips[2]!, notes: [note(72, 0)] };
     const next = updateClipInSession(s, edited.id, edited);
 
     expect(next).not.toBe(s);
@@ -81,18 +81,18 @@ describe("updateClipInSession preserves identity (regression: 100% DOM churn)", 
 
   it("leaves untouched clips within the edited track identical", () => {
     const s = session();
-    const edited = { ...s.tracks[0].clips[5], notes: [note(72, 0)] };
+    const edited = { ...s.tracks[0]!.clips[5]!, notes: [note(72, 0)] };
     const next = updateClipInSession(s, edited.id, edited);
 
-    expect(next.tracks[0].clips[5]).toBe(edited);
+    expect(next.tracks[0]!.clips[5]).toBe(edited);
     for (const ci of [0, 1, 2, 3, 4, 6, 7]) {
-      expect(next.tracks[0].clips[ci]).toBe(s.tracks[0].clips[ci]);
+      expect(next.tracks[0]!.clips[ci]).toBe(s.tracks[0]!.clips[ci]);
     }
   });
 
   it("recreates at most 1 of 8 tracks — the DOM-churn budget", () => {
     const s = session();
-    const edited = { ...s.tracks[6].clips[0], notes: [note(72, 0)] };
+    const edited = { ...s.tracks[6]!.clips[0]!, notes: [note(72, 0)] };
     const next = updateClipInSession(s, edited.id, edited);
 
     const recreated = next.tracks.filter((t, i) => t !== s.tracks[i]).length;
@@ -123,9 +123,9 @@ describe("propagatePatternNotes preserves identity", () => {
     expect(next.tracks[0]).not.toBe(s.tracks[0]);
     expect(next.tracks[1]).toBe(s.tracks[1]);
     expect(next.tracks[2]).toBe(s.tracks[2]);
-    expect(next.patterns![0].notes).toEqual([note(67, 0)]);
+    expect(next.patterns![0]?.notes).toEqual([note(67, 0)]);
     // The clip's denormalised cache is re-synced.
-    expect(next.tracks[0].clips[0].notes).toEqual([note(67, 0)]);
+    expect(next.tracks[0]?.clips[0]?.notes).toEqual([note(67, 0)]);
   });
 });
 
@@ -242,7 +242,7 @@ describe("notesDiffer", () => {
     // busy machine during a parallel test run cannot fail it.
     const a: Note[] = Array.from({ length: 500 }, (_, i) => note(60 + (i % 12), i));
     const b = a.slice();
-    b[250] = { ...b[250], pitch: 72 };
+    b[250] = { ...b[250]!, pitch: 72 };
 
     for (let i = 0; i < 100; i++) notesDiffer(a, b);
     let perCall = Infinity;

@@ -9,7 +9,7 @@ import { NOTE_LENGTHS, noteLengthOf } from "./timeEffects";
 import type { EffectSpec } from "./types";
 
 const curve = (param: number, from: number, to: number): EffectSpec["param_automation"] =>
-  ({ [param]: [{ beat: 0, value: from }, { beat: 4, value: to }] }) as EffectSpec["param_automation"];
+  ({ [param]: [{ beat: 0, value: from }, { beat: 4, value: to }] });
 const octave = plotWidth(FREQUENCY_FRAME) / Math.log2(1000);
 
 describe("frequency pictures", () => {

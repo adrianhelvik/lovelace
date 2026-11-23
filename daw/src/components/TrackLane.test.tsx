@@ -239,7 +239,7 @@ describe("TrackLane double-click", () => {
 
 describe("TrackLane curve", () => {
   it("draws its curve in a layer of its own, so the track header stays on top of it", () => {
-    renderLane({ automation_view: "volume", automation: { volume: [{ beat: 0, value: 1 }, { beat: 8, value: 0.5 }] } } as Partial<Track>);
+    renderLane({ automation_view: "volume", automation: { volume: [{ beat: 0, value: 1 }, { beat: 8, value: 0.5 }] } });
     const lane = document.querySelector<HTMLElement>("[data-track-lane]")!;
     expect(lane.querySelector("svg")).not.toBeNull();
     expect(lane.style.isolation).toBe("isolate");
@@ -254,7 +254,7 @@ describe("TrackLane clip pictures", () => {
     renderLane({ clips: [
       { id: 1, start_bars: 0, length_bars: 1, notes },
       { id: 2, start_bars: 1, length_bars: 1, notes: up },
-    ] } as Partial<Track>);
+    ] });
     const yOf = (clipId: number) => [...document.querySelectorAll(`[data-clip-id="${clipId}"] svg rect`)].map((r) => Number(r.getAttribute("y")) / Number((r.closest("svg")!.getAttribute("viewBox") ?? "0 0 0 1").split(" ")[3]));
     const low = yOf(1), high = yOf(2);
     expect(low.length).toBeGreaterThan(0);

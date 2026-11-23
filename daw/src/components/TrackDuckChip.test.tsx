@@ -10,7 +10,7 @@ afterEach(cleanup);
 
 const drums: Track = { id: 4, name: "Drum Kit 1", instrument: 'kit {\n  C2: pad("Kick", kick(0.72)),\n}', clips: [] };
 const bass: Track = { id: 2, name: "Bass", instrument: "saw(@pitch)", clips: [] };
-const duck: Duck = { trigger: "t_4", target: "t_2", trigger_pad: 36, amount_db: -6 } as Duck;
+const duck: Duck = { trigger: "t_4", target: "t_2", trigger_pad: 36, amount_db: -6 };
 const padsOf: PadsOf = (t) => parseKit(t.instrument)?.pads ?? [];
 
 function chipAt(top: number) {

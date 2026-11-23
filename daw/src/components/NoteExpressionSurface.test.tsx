@@ -147,9 +147,9 @@ describe("NoteExpressionSurface", () => {
     await fireEvent.click(screen.getByRole("tab", { name: "Tremolo" }));
     const before = document.querySelector("[data-tremolo-volume]")!.getAttribute("d");
     await fireEvent.keyDown(screen.getByRole("slider", { name: "Tremolo point 2" }), { key: "ArrowUp" });
-    expect(notes()[0].expression?.tremolo?.depth.to).toBeCloseTo(.51);
-    expect(notes()[0].expression?.bend).toEqual(source.expression!.bend);
-    expect(notes()[0].pitch).toBe(source.pitch);
+    expect(notes()[0]?.expression?.tremolo?.depth.to).toBeCloseTo(.51);
+    expect(notes()[0]!.expression?.bend).toEqual(source.expression!.bend);
+    expect(notes()[0]!.pitch).toBe(source.pitch);
     await fireEvent.click(screen.getByRole("button", { name: "Rate 1/16" }));
     expect(document.querySelector("[data-tremolo-volume]")!.getAttribute("d")).not.toBe(before);
   });
@@ -160,13 +160,13 @@ describe("NoteExpressionSurface", () => {
     const amount = screen.getByRole("button", { name: "Pitch range" });
     amount.dispatchEvent(pointer("pointerdown", 0, 100));
     window.dispatchEvent(pointer("pointermove", 0, 200));
-    expect(notes()[0].expression?.bend?.to).toBe(0);
+    expect(notes()[0]!.expression?.bend?.to).toBe(0);
     window.dispatchEvent(pointer("pointermove", 0, 60));
-    expect(notes()[0].expression?.bend?.points).toEqual([
+    expect(notes()[0]?.expression?.bend?.points).toEqual([
       { position: 0, value: 0 }, { position: .5, value: 8 }, { position: 1, value: 14 },
     ]);
     window.dispatchEvent(pointer("pointerup", 0, 60));
-    expect(notes()[0].expression?.tremolo).toEqual(source.expression!.tremolo);
+    expect(notes()[0]!.expression?.tremolo).toEqual(source.expression!.tremolo);
   });
 
   it("restores mixed selected velocities when an amount gesture is cancelled", () => {
@@ -182,20 +182,20 @@ describe("NoteExpressionSurface", () => {
     const source = { ...makeNote(), expression: { vibrato: { rate: { kind: "hz" as const, value: 5 }, depth: { from: 0, to: 8, curve: "linear" as const } } } };
     const { notes } = renderSurface([source], "vibrato");
     await fireEvent.click(screen.getByRole("button", { name: "Constant" }));
-    expect(notes()[0].expression?.vibrato?.depth.from).toBe(8);
-    expect(notes()[0].expression?.vibrato?.depth.to).toBe(8);
+    expect(notes()[0]?.expression?.vibrato?.depth.from).toBe(8);
+    expect(notes()[0]?.expression?.vibrato?.depth.to).toBe(8);
     await fireEvent.click(screen.getByRole("button", { name: "Swell" }));
-    expect(notes()[0].expression?.vibrato?.depth.points?.[1].value).toBe(8);
+    expect(notes()[0]?.expression?.vibrato?.depth.points?.[1]?.value).toBe(8);
   });
 
   it("preserves the audible rate when switching between beat and Hz units", async () => {
     const source = { ...makeNote(), expression: { vibrato: { rate: { kind: "beats" as const, value: .5 }, depth: { from: 8, to: 8, curve: "linear" as const } } } };
     const { notes } = renderSurface([source], "vibrato");
     await fireEvent.click(screen.getByRole("button", { name: "Free rate" }));
-    expect(notes()[0].expression?.vibrato?.rate).toEqual({ kind: "hz", value: 4 });
+    expect(notes()[0]?.expression?.vibrato?.rate).toEqual({ kind: "hz", value: 4 });
     await fireEvent.click(screen.getByRole("button", { name: "Sync rate" }));
-    expect(notes()[0].expression?.vibrato?.rate).toEqual({ kind: "beats", value: .5 });
-    expect(notes()[0].expression?.vibrato?.depth).toEqual(source.expression.vibrato.depth);
+    expect(notes()[0]?.expression?.vibrato?.rate).toEqual({ kind: "beats", value: .5 });
+    expect(notes()[0]!.expression?.vibrato?.depth).toEqual(source.expression.vibrato.depth);
   });
 
   it("edits velocity with a horizontal captured handle", () => {

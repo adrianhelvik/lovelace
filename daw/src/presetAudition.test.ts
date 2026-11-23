@@ -48,13 +48,13 @@ describe("preset audition isolation", () => {
     const audition = prepareSharedPresetAudition(shared, 9, "drum_kit()", 21)!;
     expect(sharedPresetContext(shared, 9, 21)?.materialLabel).toBe("Chosen melody");
     expect(audition.trackId).toBe(3);
-    expect(audition.notes).toEqual(shared.patterns![1].notes);
+    expect(audition.notes).toEqual(shared.patterns![1]!.notes);
     expect(audition.maxBeats).toBe(4);
     expect(audition.session.tracks.find(({ id }) => id === audition.trackId))
       .toMatchObject({ instrument: "drum_kit()", drum_view: true });
     expect(audition.session.tracks.some(({ id }) => id === 1)).toBe(false);
-    expect(shared.instruments![0].expression).toBe("sine(@pitch)");
-    expect(shared.tracks[0].instrument).toBe("sine(@pitch)");
+    expect(shared.instruments![0]?.expression).toBe("sine(@pitch)");
+    expect(shared.tracks[0]?.instrument).toBe("sine(@pitch)");
   });
 
   it("uses another playable shared phrase before falling back to the standalone C4 note", () => {
@@ -67,8 +67,8 @@ describe("preset audition isolation", () => {
           notes: [{ pitch: 72, start_beats: 0, length_beats: 1, velocity: 0.8 }] },
       ],
     };
-    expect(prepareSharedPresetAudition(shared, 9, "square(@pitch)", 20)?.notes[0].pitch).toBe(72);
-    shared.patterns = [shared.patterns![0]];
+    expect(prepareSharedPresetAudition(shared, 9, "square(@pitch)", 20)?.notes[0]?.pitch).toBe(72);
+    shared.patterns = [shared.patterns![0]!];
     const fallback = prepareSharedPresetAudition(shared, 9, "square(@pitch)")!;
     expect(fallback.trackId).toBe(1);
     expect(fallback.notes).toEqual(prepareStandalonePresetAudition("square(@pitch)").notes);

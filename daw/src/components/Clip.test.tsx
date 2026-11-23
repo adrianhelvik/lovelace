@@ -274,7 +274,7 @@ describe("arrangement sound objects", () => {
       const { container } = render(() => <Clip {...base} clip={{ ...clip([note]), length_bars: 2, loop: true }} />);
       const opacities = [...container.querySelectorAll("svg rect")].map((rect) => Number(rect.getAttribute("opacity")));
       expect(opacities).toHaveLength(2);
-      expect(opacities[1]).toBeLessThan(opacities[0] / 2);
+      expect(opacities[1]).toBeLessThan(opacities[0]! / 2);
     });
   });
 

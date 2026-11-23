@@ -132,16 +132,16 @@ it("shows the selected phrase's track when an undo takes away the group the pane
 it("undoes with Cmd+Z while a track header's volume slider has the focus", async () => {
   await startWithSong();
   await fireEvent.click(await screen.findByRole("button", { name: "Show arrangement" }));
-  const slider = (await screen.findByRole("slider", { name: "Keys volume" })) as HTMLInputElement;
+  const slider = await screen.findByRole<HTMLInputElement>("slider", { name: "Keys volume" });
   slider.focus();
   for (let i = 1; i <= 5; i++) {
     await fireEvent.keyDown(slider, { key: "ArrowUp" });
     await fireEvent.input(slider, { target: { value: String(1 + i * 0.01) } });
   }
   await fireEvent.keyDown(slider, { key: "z", metaKey: true });
-  await waitFor(() => expect((screen.getByRole("slider", { name: "Keys volume" }) as HTMLInputElement).value).toBe("1"));
+  await waitFor(() => expect(screen.getByRole<HTMLInputElement>("slider", { name: "Keys volume" }).value).toBe("1"));
   await fireEvent.keyDown(slider, { key: "z", metaKey: true, shiftKey: true });
-  await waitFor(() => expect(Number((screen.getByRole("slider", { name: "Keys volume" }) as HTMLInputElement).value)).toBeCloseTo(1.05));
+  await waitFor(() => expect(Number(screen.getByRole<HTMLInputElement>("slider", { name: "Keys volume" }).value)).toBeCloseTo(1.05));
 }, 30000);
 
 it("says Nothing to undo when nothing is left, and offers Undo after a track is deleted", async () => {

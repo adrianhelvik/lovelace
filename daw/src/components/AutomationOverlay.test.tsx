@@ -175,7 +175,7 @@ describe("AutomationOverlay keyboard point editing", () => {
   it("takes a typed value after a double-click on a point", async () => {
     const { points } = renderOverlay([{ beat: 4, value: 5 }, { beat: 6, value: 8 }]);
     await fireEvent.dblClick(pointAt(4));
-    const field = screen.getByRole("textbox", { name: "Amount at bar 2" }) as HTMLInputElement;
+    const field = screen.getByRole<HTMLInputElement>("textbox", { name: "Amount at bar 2" });
     await fireEvent.input(field, { target: { value: "7" } });
     await fireEvent.keyDown(field, { key: "Enter" });
     expect(points()).toEqual([{ beat: 4, value: 7 }, { beat: 6, value: 8 }]);

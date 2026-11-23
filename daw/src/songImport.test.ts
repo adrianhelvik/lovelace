@@ -11,7 +11,7 @@ function project() {
   const original = migrateSessionToProject(session());
   const added = createSong(original, { name: "Second song" });
   return { ...added.project, songs: added.project.songs.map((song) => song.id === added.songId
-    ? { ...song, tracks: original.songs[0].tracks } : song) };
+    ? { ...song, tracks: original.songs[0]!.tracks } : song) };
 }
 
 describe("source import into one song", () => {
@@ -21,12 +21,12 @@ describe("source import into one song", () => {
     const result = importSongSession(before, 1, { ...session(72), title: "Imported title", bpm: 93 });
     expect(result.songs[1]).toBe(before.songs[1]);
     expect(result.title).toBe("Project title");
-    expect(result.songs[0].name).toBe(before.songs[0].name);
-    expect(result.songs[0].bpm).toBe(93);
+    expect(result.songs[0]!.name).toBe(before.songs[0]!.name);
+    expect(result.songs[0]?.bpm).toBe(93);
     const after = projectSongSession(result, 2)!;
     expect(after.tracks).toEqual(inactive.tracks);
-    expect(projectSongSession(result, 1)!.tracks[0].clips[0].notes[0].pitch).toBe(72);
-    expect(result.songs[0].tracks[0].clips[0].pattern_id).not.toBe(before.songs[1].tracks[0].clips[0].pattern_id);
+    expect(projectSongSession(result, 1)!.tracks[0]?.clips[0]?.notes[0]?.pitch).toBe(72);
+    expect(result.songs[0]!.tracks[0]!.clips[0]!.pattern_id).not.toBe(before.songs[1]!.tracks[0]!.clips[0]!.pattern_id);
     expect(result.patterns[0]).toBe(before.patterns[0]);
     expect(result.instruments[0]).toBe(before.instruments[0]);
   });
@@ -45,8 +45,8 @@ describe("source import into one song", () => {
       effect_chains: [{ id: 5, name: "Rack", effects: [] }], preserved: { song_name: "imported", regions: [] } };
     const result = importSongSession(before, 1, imported);
     expect(result.imports).toEqual([{ path: "a", names: ["One", "Two"] }]);
-    expect(result.songs[0].effect_chains).toEqual(imported.effect_chains);
-    expect(result.songs[0].preserved).toEqual(imported.preserved);
-    expect(before.imports[0].names).toEqual(["One"]);
+    expect(result.songs[0]!.effect_chains).toEqual(imported.effect_chains);
+    expect(result.songs[0]!.preserved).toEqual(imported.preserved);
+    expect(before.imports[0]?.names).toEqual(["One"]);
   });
 });

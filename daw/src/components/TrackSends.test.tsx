@@ -21,7 +21,7 @@ function mount(track: Track, actions?: { sendToNewBus: (trackId: number, kind: "
 describe("a track's sends", () => {
   it("shows each send's level as a slider with its value in dB", () => {
     mount({ id: 7, name: "Bass", instrument: "sine", clips: [], sends: [{ bus: "verb", gain_db: -12 }] });
-    const slider = screen.getByRole("slider", { name: "Send level from Bass to verb" }) as HTMLInputElement;
+    const slider = screen.getByRole<HTMLInputElement>("slider", { name: "Send level from Bass to verb" });
     expect(Number(slider.value)).toBe(-12);
     expect(screen.getByRole("button", { name: "Send level from Bass to verb, in dB" }).textContent).toBe("−12.0");
   });

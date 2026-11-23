@@ -21,8 +21,8 @@ it("shows the loop as bars and loops the bars typed into its start and end field
   const { onSetLoop } = open([16, 36]);
   expect(screen.getByText("bars 5–9")).toBeTruthy();
   expect(screen.queryByText(/beats/)).toBeNull();
-  const start = screen.getByRole("textbox", { name: "Loop start bar" }) as HTMLInputElement;
-  const end = screen.getByRole("textbox", { name: "Loop end bar" }) as HTMLInputElement;
+  const start = screen.getByRole<HTMLInputElement>("textbox", { name: "Loop start bar" });
+  const end = screen.getByRole<HTMLInputElement>("textbox", { name: "Loop end bar" });
   expect([start.value, end.value]).toEqual(["5", "9"]);
   await fireEvent.input(end, { target: { value: "8" } });
   await fireEvent.keyDown(end, { key: "Enter" });

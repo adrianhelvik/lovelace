@@ -227,19 +227,19 @@ describe("parseChain", () => {
   it("splits a -> chain into ordered calls", () => {
     const chain = parseChain("saw(@pitch) -> lpf(2000hz, 0.4) -> adsr(0.005, 0.18, 0.6, 0.15)");
     expect(chain.map((c) => c.fn)).toEqual(["saw", "lpf", "adsr"]);
-    expect(chain[1].args.map((a) => a.raw)).toEqual(["2000hz", "0.4"]);
+    expect(chain[1]?.args.map((a) => a.raw)).toEqual(["2000hz", "0.4"]);
   });
   it("keeps named args with their keys", () => {
     const chain = parseChain("osc -> lpf(freq: cutoff, res: res) -> adsr(a: 0.005, d: punch, s: 0.6, r: 0.15)");
     // leading bare `osc` stage is skipped; the two calls remain
     expect(chain.map((c) => c.fn)).toEqual(["lpf", "adsr"]);
-    expect(chain[0].args[0]).toEqual({ key: "freq", raw: "cutoff" });
-    expect(chain[1].args[3]).toEqual({ key: "r", raw: "0.15" });
+    expect(chain[0]?.args[0]).toEqual({ key: "freq", raw: "cutoff" });
+    expect(chain[1]?.args[3]).toEqual({ key: "r", raw: "0.15" });
   });
   it("does not split a nested call's args", () => {
     const chain = parseChain("lpf_mod(400, lfo(4, \"sine\"), 1200, 0.7)");
-    expect(chain[0].fn).toBe("lpf_mod");
-    expect(chain[0].args.map((a) => a.raw)).toEqual(["400", 'lfo(4, "sine")', "1200", "0.7"]);
+    expect(chain[0]?.fn).toBe("lpf_mod");
+    expect(chain[0]?.args.map((a) => a.raw)).toEqual(["400", 'lfo(4, "sine")', "1200", "0.7"]);
   });
 });
 
@@ -665,7 +665,7 @@ describe("morphHarmonics", () => {
     const h = morphHarmonics(1, 8);
     expect(h[2]).toBeCloseTo(0, 5);
     expect(h[4]).toBeCloseTo(0, 5);
-    expect(Math.abs(h[3])).toBeGreaterThan(0.1); // 3rd harmonic present
+    expect(Math.abs(h[3]!)).toBeGreaterThan(0.1); // 3rd harmonic present
   });
   it("the DC term is zero (pure sine series)", () => {
     expect(morphHarmonics(0.5, 8)[0]).toBe(0);

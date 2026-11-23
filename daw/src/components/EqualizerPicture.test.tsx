@@ -46,7 +46,7 @@ it("shows the picked band's values, and a chip picks another band", async () => 
 it("sets a value from the picked band's control", async () => {
   const { effect } = show(flat());
   await fireEvent.click(screen.getByRole("tab", { name: /^Bell 2:/ }));
-  const input = within(editor()).getByLabelText("Gain value") as HTMLInputElement;
+  const input = within(editor()).getByLabelText<HTMLInputElement>("Gain value");
   await fireEvent.focus(input);
   await fireEvent.input(input, { target: { value: "-4.5" } });
   await fireEvent.keyDown(input, { key: "Enter" });
@@ -89,7 +89,7 @@ it("turns the picked band off from its switch, and the point goes hollow", async
 
 it("locks a value a curve sets, in the picture and in its control", async () => {
   const start = flat();
-  start.param_automation = { [bandParams(BELL2).level]: [{ beat: 0, value: 0 }, { beat: 4, value: -6 }] } as EffectSpec["param_automation"];
+  start.param_automation = { [bandParams(BELL2).level]: [{ beat: 0, value: 0 }, { beat: 4, value: -6 }] };
   const { svg, point, effect, automated } = show(start);
   const at = point(BELL2);
   await fireEvent.pointerDown(svg, { ...at, button: 0, pointerId: 1 });

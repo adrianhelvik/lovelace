@@ -20,29 +20,29 @@ function pointer(target: EventTarget, type: string, x: number, extra = {}) {
 }
 it('sweeps across clips between events, skips locks and commits once', () => {
   const { clips, remove, menu } = setup();
-  pointer(clips[0], 'pointerdown', 10);
+  pointer(clips[0]!, 'pointerdown', 10);
   pointer(window, 'pointermove', 105);
   expect(clips.map(c => c.hasAttribute('data-erase-pending'))).toEqual([true, false, true]);
   expect(remove).not.toHaveBeenCalled();
   pointer(window, 'pointerup', 105);
   expect(remove).toHaveBeenCalledExactlyOnceWith(new Set([1, 3]));
   expect(menu).not.toHaveBeenCalled();
-  expect(clips[0].hasAttribute('data-erase-pending')).toBe(false);
+  expect(clips[0]!.hasAttribute('data-erase-pending')).toBe(false);
 });
 it('keeps the clips it will delete in view and says what release does', () => {
   const { clips } = setup();
-  pointer(clips[0], 'pointerdown', 10);
+  pointer(clips[0]!, 'pointerdown', 10);
   pointer(window, 'pointermove', 105);
-  expect(clips[0].style.opacity).not.toBe('0');
-  expect(clips[0].style.outline).toContain('var(--color-danger)');
+  expect(clips[0]!.style.opacity).not.toBe('0');
+  expect(clips[0]?.style.outline).toContain('var(--color-danger)');
   expect(document.body.textContent).toContain('Release to delete 2 clips');
   pointer(window, 'pointerup', 105);
-  expect(clips[0].style.outline).toBe('');
+  expect(clips[0]!.style.outline).toBe('');
   expect(document.body.textContent).not.toContain('Release to delete');
 });
 it('treats a small wobble during a right-click as a click, not a sweep', () => {
   const { clips, remove, menu } = setup();
-  pointer(clips[0], 'pointerdown', 10);
+  pointer(clips[0]!, 'pointerdown', 10);
   pointer(window, 'pointermove', 18);
   pointer(window, 'pointerup', 18);
   expect(remove).not.toHaveBeenCalled();
@@ -50,9 +50,9 @@ it('treats a small wobble during a right-click as a click, not a sweep', () => {
 });
 it('preserves stationary right-click menus without erasing', () => {
   const { clips, remove, menu } = setup();
-  pointer(clips[0], 'pointerdown', 10);
+  pointer(clips[0]!, 'pointerdown', 10);
   const context = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
-  clips[0].dispatchEvent(context);
+  clips[0]!.dispatchEvent(context);
   expect(context.defaultPrevented).toBe(true);
   pointer(window, 'pointerup', 10);
   expect(menu).toHaveBeenCalledOnce();
@@ -60,7 +60,7 @@ it('preserves stationary right-click menus without erasing', () => {
 });
 it.each(['Escape', 'blur', 'pointercancel'])('cancels the entire sweep on %s', (kind) => {
   const { clips, remove } = setup();
-  pointer(clips[0], 'pointerdown', 10); pointer(window, 'pointermove', 105);
+  pointer(clips[0]!, 'pointerdown', 10); pointer(window, 'pointermove', 105);
   if (kind === 'Escape') window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
   else if (kind === 'blur') window.dispatchEvent(new Event('blur'));
   else pointer(window, 'pointercancel', 105);
@@ -71,10 +71,10 @@ it.each(['Escape', 'blur', 'pointercancel'])('cancels the entire sweep on %s', (
 });
 it('ignores left clicks and automation lanes', () => {
   const { root, clips, remove, menu } = setup();
-  pointer(clips[0], 'pointerdown', 10, { button: 0 });
+  pointer(clips[0]!, 'pointerdown', 10, { button: 0 });
   pointer(window, 'pointermove', 105); pointer(window, 'pointerup', 105);
   root.firstElementChild!.setAttribute('data-automation-active', 'true');
-  pointer(clips[0], 'pointerdown', 10); pointer(window, 'pointermove', 105); pointer(window, 'pointerup', 105);
+  pointer(clips[0]!, 'pointerdown', 10); pointer(window, 'pointermove', 105); pointer(window, 'pointerup', 105);
   expect(remove).not.toHaveBeenCalled(); expect(menu).not.toHaveBeenCalled();
 });
 it('can start in empty arrangement space and sweep into placements', () => {
@@ -82,7 +82,7 @@ it('can start in empty arrangement space and sweep into placements', () => {
   const empty = document.createElement('div'); empty.dataset.arrangementEmpty = 'true'; root.append(empty);
   pointer(empty, 'pointerdown', -20); pointer(window, 'pointermove', 105); pointer(window, 'pointerup', 105);
   expect(remove).toHaveBeenCalledExactlyOnceWith(new Set([1, 3]));
-  expect(clips[0].hasAttribute('data-erase-pending')).toBe(false);
+  expect(clips[0]!.hasAttribute('data-erase-pending')).toBe(false);
 });
 
 it('recognizes a sweep reported only at release', () => {
@@ -105,7 +105,7 @@ it('consumes Escape so cancelling does not dismiss the song', () => {
   const workspaceKey = vi.fn();
   window.addEventListener('keydown', workspaceKey);
   try {
-    pointer(clips[0], 'pointerdown', 10);
+    pointer(clips[0]!, 'pointerdown', 10);
     pointer(window, 'pointermove', 105);
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }));
     expect(workspaceKey).not.toHaveBeenCalled();

@@ -123,16 +123,16 @@ function createHarness() {
       },
       setVolume(volume: number) {
         setProject((current) => ({ ...current, songs: current.songs.map((song) => ({ ...song,
-          tracks: song.tracks.map((track) => ({ ...track, volume })) })) }) as ProjectDocument);
+          tracks: song.tracks.map((track) => ({ ...track, volume })) })) }));
       },
       /** A tempo change, and the re-render that App asks for once it settles. */
       setTempo(bpm: number) {
-        setProject((current) => ({ ...current, songs: current.songs.map((song) => ({ ...song, bpm })) }) as ProjectDocument);
+        setProject((current) => ({ ...current, songs: current.songs.map((song) => ({ ...song, bpm })) }));
         void playback.retimeSong(session()!);
       },
       /** A tempo-change edit, and the re-render that App asks for once it settles. */
       setTempoChanges(tempoChanges: TempoChange[]) {
-        setProject((current) => ({ ...current, songs: current.songs.map((song) => ({ ...song, tempo_changes: tempoChanges })) }) as ProjectDocument);
+        setProject((current) => ({ ...current, songs: current.songs.map((song) => ({ ...song, tempo_changes: tempoChanges })) }));
         void playback.retimeSong(session()!);
       },
       /** A note edit, and the swap that App asks for while the song plays. */
@@ -142,7 +142,7 @@ function createHarness() {
       },
       editContent() {
         setProject((current) => ({ ...current, songs: current.songs.map((song) => ({ ...song, tracks: song.tracks.map((track) => ({ ...track,
-          clips: track.clips.map((clip) => ({ ...clip, notes: [...clip.notes, { pitch: 64 + clip.notes.length, start_beats: 1, length_beats: 1, velocity: 90 }] })) })) })) }) as ProjectDocument);
+          clips: track.clips.map((clip) => ({ ...clip, notes: [...clip.notes, { pitch: 64 + clip.notes.length, start_beats: 1, length_beats: 1, velocity: 90 }] })) })) })) }));
       },
     };
     return { playback, transport, phrasePlayback, session, project, countingIn, capturing, takes, app, dispose, song: { kind: "song" as const, id: songId } };

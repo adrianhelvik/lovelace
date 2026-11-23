@@ -41,7 +41,7 @@ const output = (panel: HTMLElement) => within(panel).getByRole("region", { name:
 
 it("takes a typed volume and pan in the Track panel", async () => {
   const panel = await startWithTrack();
-  const volume = within(output(panel)).getByRole("textbox", { name: "Volume value" }) as HTMLInputElement;
+  const volume = within(output(panel)).getByRole<HTMLInputElement>("textbox", { name: "Volume value" });
   expect(volume.value).toBe("+0.0 dB");
   await fireEvent.focus(volume);
   await fireEvent.input(volume, { target: { value: "-3" } });
@@ -49,7 +49,7 @@ it("takes a typed volume and pan in the Track panel", async () => {
   await waitFor(() => expect(within(output(panel)).getByRole("slider", { name: "Volume" }).getAttribute("aria-valuetext")).toBe("−3.0 dB"));
   expect(volume.value).toBe("−3.0 dB");
 
-  const pan = within(output(panel)).getByRole("textbox", { name: "Pan value" }) as HTMLInputElement;
+  const pan = within(output(panel)).getByRole<HTMLInputElement>("textbox", { name: "Pan value" });
   await fireEvent.focus(pan);
   await fireEvent.input(pan, { target: { value: "L20" } });
   await fireEvent.keyDown(pan, { key: "Enter" });
@@ -58,7 +58,7 @@ it("takes a typed volume and pan in the Track panel", async () => {
 
 it("undoes a run of arrow-key presses on one slider as one step", async () => {
   const panel = await startWithTrack();
-  const slider = within(output(panel)).getByRole("slider", { name: "Volume" }) as HTMLInputElement;
+  const slider = within(output(panel)).getByRole<HTMLInputElement>("slider", { name: "Volume" });
   slider.focus();
   for (let i = 1; i <= 5; i++) {
     now += 300;
@@ -76,7 +76,7 @@ it("takes a typed volume in the mixer", async () => {
   await startWithTrack();
   await fireEvent.keyDown(window, { key: "M", shiftKey: true });
   const mixer = await screen.findByRole("dialog", { name: "Mixer" });
-  const field = within(mixer).getByRole("textbox", { name: "Keys volume value" }) as HTMLInputElement;
+  const field = within(mixer).getByRole<HTMLInputElement>("textbox", { name: "Keys volume value" });
   await fireEvent.focus(field);
   await fireEvent.input(field, { target: { value: "-6" } });
   await fireEvent.keyDown(field, { key: "Enter" });

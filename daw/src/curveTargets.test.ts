@@ -8,7 +8,7 @@ const track: Track = {
   id: 1, name: "Pad", instrument: "sine(@pitch)", clips: [],
   automation: { volume: [{ beat: 0, value: 0.5 }, { beat: 4, value: 1 }] },
   macros: [{ name: "Brightness", value: 0.5, targets: [] }] as unknown as Track["macros"],
-  effects: [{ kind: "reverb", params: [0.6, 0.5, 0.3], param_automation: { 2: [{ beat: 0, value: 0.1 }, { beat: 8, value: 0.6 }] } }] as unknown as Track["effects"],
+  effects: [{ kind: "reverb", params: [0.6, 0.5, 0.3], param_automation: { 2: [{ beat: 0, value: 0.1 }, { beat: 8, value: 0.6 }] } }],
 };
 const sound = "saw(@pitch) -> adsr(0.01, 0.2, 0.7, 0.3) -> chorus(0.5, 4, 0.35)";
 

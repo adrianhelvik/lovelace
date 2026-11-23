@@ -33,7 +33,7 @@ describe("createNoteMotionBrush", () => {
     expect(preview).toHaveBeenLastCalledWith(null);
     expect(begin).not.toHaveBeenCalled();
     expect(commit).not.toHaveBeenCalled();
-    expect(notes[0].expression?.vibrato).toBe(vibrato);
+    expect(notes[0]!.expression?.vibrato).toBe(vibrato);
     source.remove();
   });
 
@@ -58,10 +58,10 @@ describe("createNoteMotionBrush", () => {
     expect(begin).toHaveBeenCalledTimes(1);
     expect(commit).toHaveBeenCalledTimes(1);
     expect(notes).toEqual(original);
-    expect(committed?.[1]).toMatchObject({ pitch: 62, muted: true, attributes: { pan: -.4 }, expression: { bend: original[1].expression!.bend, vibrato } });
+    expect(committed?.[1]).toMatchObject({ pitch: 62, muted: true, attributes: { pan: -.4 }, expression: { bend: original[1]!.expression!.bend, vibrato } });
     expect(committed?.[2]).toMatchObject({ pitch: 64, length_beats: .75, velocity: .65, expression: { vibrato } });
     expect(committed?.[1]).not.toBe(notes[1]);
-    expect(committed?.[1].expression?.vibrato).not.toBe(vibrato);
+    expect(committed?.[1]!.expression?.vibrato).not.toBe(vibrato);
     source.remove();
   });
 
@@ -87,9 +87,9 @@ describe("createNoteMotionBrush", () => {
     window.dispatchEvent(pointer("pointerup", emptyDrop ? 120 : 95, emptyDrop ? 120 : 83));
     if (emptyDrop) expect(commit).not.toHaveBeenCalled();
     else {
-      const result = commit.mock.results[0].value as Note[];
+      const result = commit.mock.results[0]!.value as Note[];
       expect(result[1]).toBe(notes[1]);
-      expect(result[2].expression?.vibrato).toEqual(vibrato);
+      expect(result[2]!.expression?.vibrato).toEqual(vibrato);
     }
     source.remove();
   });

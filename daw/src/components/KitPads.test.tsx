@@ -24,7 +24,7 @@ it("lists each pad with its row, name and library sound", () => {
   renderPads();
   const pads = within(screen.getByRole("list", { name: "Pads" })).getAllByRole("listitem");
   expect(pads).toHaveLength(2);
-  expect((within(pads[0]!).getByRole("textbox") as HTMLInputElement).value).toBe("Kick");
+  expect(within(pads[0]!).getByRole<HTMLInputElement>("textbox").value).toBe("Kick");
   expect(within(pads[0]!).getByRole("button", { name: "Change the sound of Kick" }).textContent).toBe("Analog Kick");
   expect(pads[1]!.textContent).toContain("D2");
 });

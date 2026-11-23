@@ -86,7 +86,7 @@ describe("the EQ's closed row", () => {
 
   it("says auto for a band a curve moves", () => {
     const effect = eq();
-    effect.param_automation = { [bandParams(3).level]: [{ beat: 0, value: 0 }, { beat: 4, value: -6 }] } as EffectSpec["param_automation"];
+    effect.param_automation = { [bandParams(3).level]: [{ beat: 0, value: 0 }, { beat: 4, value: -6 }] };
     expect(equalizerSummary(effect)).toBe("Bell 2 auto");
   });
 });

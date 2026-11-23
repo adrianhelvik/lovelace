@@ -23,7 +23,7 @@ function setup(audio: string) {
   const changes: string[] = [];
   const view = render(() => <WarpEditor audio={audio} songBpm={120} beatsPerBar={4} onChange={(next) => changes.push(next)} />);
   const svg = view.container.querySelector<SVGSVGElement>("[data-warp-editor]")!;
-  svg.getBoundingClientRect = () => ({ left: 0, top: 0, width: 1000, height: 160, right: 1000, bottom: 160, x: 0, y: 0, toJSON() {} }) as DOMRect;
+  svg.getBoundingClientRect = () => ({ left: 0, top: 0, width: 1000, height: 160, right: 1000, bottom: 160, x: 0, y: 0, toJSON() {} });
   return { view, svg, changes };
 }
 

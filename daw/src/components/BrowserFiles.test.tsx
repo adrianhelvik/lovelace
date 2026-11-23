@@ -169,7 +169,7 @@ describe("the Files tab of the browser", () => {
     cleanup();
     renderFiles();
     await openFilesTab();
-    expect((screen.getByRole("slider", { name: "Preview level" }) as HTMLInputElement).value).toBe("-12");
+    expect(screen.getByRole<HTMLInputElement>("slider", { name: "Preview level" }).value).toBe("-12");
   });
 
   it("adds a folder through the folder dialog and removes one", async () => {

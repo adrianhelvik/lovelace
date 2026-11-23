@@ -18,7 +18,7 @@ function eq(changes: [band: number, value: "freq" | "level" | "shape" | "on", to
 
 /** `effect` with a curve on stored number `param`. */
 function automated(effect: EffectSpec, param: number): EffectSpec {
-  return { ...effect, param_automation: { [param]: [{ beat: 0, value: 0 }, { beat: 4, value: 1 }] } as EffectSpec["param_automation"] };
+  return { ...effect, param_automation: { [param]: [{ beat: 0, value: 0 }, { beat: 4, value: 1 }] } };
 }
 
 const BELL2 = 3;

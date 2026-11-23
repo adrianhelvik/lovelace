@@ -66,18 +66,18 @@ describe("createProjectWorkspace", () => {
     const workspace = createProjectWorkspace();
     workspace.resetProject(twoSongs(), 1);
     const before = workspace.project()!;
-    const clip = before.songs[0].tracks[0].clips[0];
+    const clip = before.songs[0]!.tracks[0]!.clips[0]!;
     workspace.editProject((project) => transferPlacement(project, { source: { kind: "song", songId: 1, trackId: 1, clipId: clip.id },
       target: { kind: "song", songId: 2, startBeats: 6, y: 40 }, mode: "move" }).project);
-    expect(workspace.project()!.songs[0].tracks[0].clips).toHaveLength(0);
-    expect(workspace.project()!.songs[1].tracks.flatMap((track) => track.clips)).toHaveLength(1);
+    expect(workspace.project()!.songs[0]!.tracks[0]!.clips).toHaveLength(0);
+    expect(workspace.project()!.songs[1]?.tracks.flatMap((track) => track.clips)).toHaveLength(1);
     workspace.selectSong(2);
     workspace.history.undo();
     expect(workspace.project()).toBe(before);
     expect(workspace.activeSongId()).toBe(2);
     workspace.history.redo();
-    expect(workspace.project()!.songs[0].tracks[0].clips).toHaveLength(0);
-    expect(workspace.project()!.songs[1].tracks.flatMap((track) => track.clips)).toHaveLength(1);
+    expect(workspace.project()!.songs[0]!.tracks[0]!.clips).toHaveLength(0);
+    expect(workspace.project()!.songs[1]?.tracks.flatMap((track) => track.clips)).toHaveLength(1);
   });
 
   it("does not coalesce rapid edits made on opposite sides of a song switch", () => {
@@ -88,10 +88,10 @@ describe("createProjectWorkspace", () => {
     workspace.history.setSession((session) => session ? { ...session, bpm: 95 } : session);
 
     workspace.history.undo();
-    expect(workspace.project()!.songs[0].bpm).toBe(130);
-    expect(workspace.project()!.songs[1].bpm).toBe(90);
+    expect(workspace.project()!.songs[0]?.bpm).toBe(130);
+    expect(workspace.project()!.songs[1]?.bpm).toBe(90);
     workspace.history.undo();
-    expect(workspace.project()!.songs[0].bpm).toBe(120);
+    expect(workspace.project()!.songs[0]?.bpm).toBe(120);
   });
 
   it("commits the active Session without changing inactive song state", () => {
@@ -101,7 +101,7 @@ describe("createProjectWorkspace", () => {
     workspace.history.beginTransaction();
     workspace.history.setSession((session) => session ? { ...session, bpm: 135 } : session);
 
-    expect(workspace.project()!.songs[0].bpm).toBe(135);
+    expect(workspace.project()!.songs[0]?.bpm).toBe(135);
     expect(workspace.project()!.songs[1]).toBe(inactive);
     workspace.selectSong(2);
     expect(workspace.session()?.bpm).toBe(90);
@@ -110,7 +110,7 @@ describe("createProjectWorkspace", () => {
   it("commits shared phrase edits to project authority and refreshes placements", () => {
     const workspace = createProjectWorkspace();
     workspace.resetProject(twoSongs(), 1);
-    const phraseId = workspace.session()!.patterns![0].id;
+    const phraseId = workspace.session()!.patterns![0]!.id;
     const notes = [{ pitch: 72, start_beats: 0, length_beats: 2, velocity: 1 }];
     workspace.history.beginTransaction();
     workspace.history.setSession((session) => session ? {
@@ -120,9 +120,9 @@ describe("createProjectWorkspace", () => {
         : phrase),
     } : session);
 
-    expect(workspace.project()!.patterns[0].notes).toBe(notes);
-    expect(workspace.session()!.tracks[0].clips[0].notes).toBe(notes);
-    expect(workspace.session()!.tracks[0].clips[0].loop_unit_beats).toBe(8);
+    expect(workspace.project()!.patterns[0]!.notes).toBe(notes);
+    expect(workspace.session()!.tracks[0]!.clips[0]!.notes).toBe(notes);
+    expect(workspace.session()!.tracks[0]?.clips[0]?.loop_unit_beats).toBe(8);
   });
 
   it("marks only the captured saved project, preserving edits made during a save", () => {
@@ -142,7 +142,7 @@ describe("createProjectWorkspace", () => {
   it("keeps a phrase that was placed in two songs apart, so an edit in one leaves the other, and saves clean", () => {
     const workspace = createProjectWorkspace();
     const project = twoSongs();
-    const phrase = project.patterns[0];
+    const phrase = project.patterns[0]!;
     const withInactivePlacement: ProjectDocument = {
       ...project,
       songs: project.songs.map((song) => song.id === 2 ? {
@@ -162,9 +162,9 @@ describe("createProjectWorkspace", () => {
     } : session);
 
     const captured = workspace.project()!;
-    expect(captured.songs[0].tracks[0].clips[0].notes).toBe(notes);
-    expect(captured.songs[1].tracks[0].clips[0].notes).toEqual(phrase.notes);
-    expect(captured.songs[1].tracks[0].clips[0].pattern_id).not.toBe(captured.songs[0].tracks[0].clips[0].pattern_id);
+    expect(captured.songs[0]!.tracks[0]!.clips[0]!.notes).toBe(notes);
+    expect(captured.songs[1]!.tracks[0]!.clips[0]!.notes).toEqual(phrase.notes);
+    expect(captured.songs[1]!.tracks[0]!.clips[0]!.pattern_id).not.toBe(captured.songs[0]!.tracks[0]!.clips[0]!.pattern_id);
     workspace.markSaved(captured);
     expect(workspace.history.isDirty()).toBe(false);
   });

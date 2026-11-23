@@ -16,19 +16,19 @@ function session(soundExpression: string): Session {
 describe("trackEffectCount", () => {
   it("counts a reverb added inside the track's sound", () => {
     const current = session(appendSoundExpressionEffect("saw(@pitch)", "reverb"));
-    expect(trackEffectCount(current, current.tracks[0])).toBe(1);
+    expect(trackEffectCount(current, current.tracks[0]!)).toBe(1);
   });
 
   it("adds the effects on the track to those in its sound", () => {
     const current = session(appendSoundExpressionEffect("saw(@pitch)", "reverb"));
-    current.tracks[0].effects = [{ kind: "delay", params: [] }, { kind: "chorus", params: [], enabled: false }];
-    expect(trackEffectCount(current, current.tracks[0])).toBe(3);
+    current.tracks[0]!.effects = [{ kind: "delay", params: [] }, { kind: "chorus", params: [], enabled: false }];
+    expect(trackEffectCount(current, current.tracks[0]!)).toBe(3);
   });
 
   it("agrees with the rows the Track panel lists for the track", () => {
     const current = session(appendSoundExpressionEffect("saw(@pitch)", "reverb"));
-    current.tracks[0].effects = [{ kind: "delay", params: [] }];
-    const view = trackPanelView(current, { kind: "track", trackId: 1 }, { name: "Saw Bass", expression: current.instruments![0].expression });
-    expect(trackEffectCount(current, current.tracks[0])).toBe(view.soundRows.length + view.ownRows.length);
+    current.tracks[0]!.effects = [{ kind: "delay", params: [] }];
+    const view = trackPanelView(current, { kind: "track", trackId: 1 }, { name: "Saw Bass", expression: current.instruments![0]!.expression });
+    expect(trackEffectCount(current, current.tracks[0]!)).toBe(view.soundRows.length + view.ownRows.length);
   });
 });
