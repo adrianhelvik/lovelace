@@ -995,7 +995,10 @@ impl SongCache {
             }
         }
         let metronome = self.song.as_ref().is_some_and(|(_, m)| *m);
-        let load = self.prepare(&edited, metronome, base, true, spawn, report)?;
+        let mut load = self.prepare(&edited, metronome, base, true, spawn, report)?;
+        // The song last prepared has the faders of its own time. The new
+        // mixer plays the faders of `view`.
+        (load.strips, load.master) = self.mix_params(view);
         update.mixer_number = load.mixer_number;
         update.load = Some(load);
         Ok(update)

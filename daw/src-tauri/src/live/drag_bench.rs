@@ -957,6 +957,27 @@ mod bar {
         assert_eq!(before, after, "the master block plays as written, with or without the edit");
     }
 
+    /// A person pulls the track's fader and the master fader down, then
+    /// switches an effect off 100 ms later. The effect brings a new mixer,
+    /// and both faders stay where the person left them.
+    #[test]
+    fn faders_stay_where_they_were_moved_when_an_effect_is_switched_off_right_after() {
+        let song = plucked_saw(vec![lpf(2000.0), spec(serde_json::json!({ "kind": "drive", "params": [0.6, 1.0] }))]);
+        let mut faded = song.clone();
+        faded.tracks[0].volume = 0.2;
+        faded.master_volume = 0.5;
+        let mut switched = faded.clone();
+        switched.tracks[0].effects[1].enabled = false;
+        let total = 3.0;
+        let frames = (total * RATE) as usize;
+        let after = bounce(&switched, frames);
+        let played = play_edits(&song, vec![(1.0, faded), (1.1, switched)], total, Delivery::WithTheMix, Clock::Frames);
+        let settled = (1.6 * RATE) as usize;
+        let off = (settled..frames).filter(|&i| frame_differs(&played.out, &after, i)).count();
+        let level = |x: &[f32]| rms(&x[settled * 2..]);
+        assert_eq!(off, 0, "half a second after the edits, playback is {:.2} times as loud as the bounce", level(&played.out) / level(&after));
+    }
+
     #[test]
     fn a_replay_from_the_start_equals_the_bounce() {
         let song = steady_saw(Place::Track);
