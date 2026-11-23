@@ -461,15 +461,28 @@ impl LivePlayer {
 
     /// Start playing at `frame`. A start where the last play stopped carries
     /// on, so a pause and a resume sound like one play. A start anywhere
-    /// else brings the mixer's effects to rest first, so the song sounds as
-    /// it does from a fresh render, as an export renders it.
-    pub fn start_at(&mut self, frame: u64) {
+    /// else brings the mixer's effects to rest first and ends a fade from
+    /// an older mixer, so the song sounds as it does from a fresh render, as
+    /// an export renders it. The older mixer goes to `retire`.
+    pub fn start_at(&mut self, frame: u64, retire: &mut impl FnMut(Retired)) {
         if frame != self.position() {
             if let Some(m) = self.mixer.as_mut() {
                 m.reset_effects();
             }
+            self.end_fade(retire);
         }
         self.seek(frame);
+    }
+
+    /// Stop the fade from an older mixer, and hand that mixer and its
+    /// strips to `retire`.
+    fn end_fade(&mut self, retire: &mut impl FnMut(Retired)) {
+        if let Some((old, _)) = self.fading.take() {
+            retire(Box::new(old));
+        }
+        if let Some(strips) = self.fading_strips.take() {
+            retire(Box::new(strips));
+        }
     }
 
     /// Jump to `frame`. Queued audio is dropped; the mixer's FX state is kept.
@@ -762,11 +775,7 @@ impl LivePlayer {
                 *faded = (*faded + 1).min(MIXER_FADE_FRAMES);
             }
             if *faded >= MIXER_FADE_FRAMES {
-                let (old, _) = self.fading.take().expect("fading mixer");
-                retire(Box::new(old));
-                if let Some(strips) = self.fading_strips.take() {
-                    retire(Box::new(strips));
-                }
+                self.end_fade(retire);
             }
         }
         self.fifo.drain(..self.fifo_read);
@@ -1629,6 +1638,33 @@ pub(crate) mod tests {
         assert_playback_equals_the_bounce(&s);
     }
 
+    /// An effect is switched off while the song plays, and Stop comes while
+    /// the new mixer still fades in. The next Play from the start sounds
+    /// like the bounce of the edited song, with nothing of the old mixer.
+    #[test]
+    fn play_after_a_stop_during_a_mixer_fade_equals_the_bounce() {
+        let song = crate::live::drag_bench::plucked_saw(effects(serde_json::json!([
+            { "kind": "lpf", "params": [2000.0, 0.2] },
+            { "kind": "drive", "params": [0.6, 1.0] }
+        ])));
+        let mut edited = song.clone();
+        edited.tracks[0].effects[1].enabled = false;
+        let (mut player, mut cache) = loaded(&song);
+        play(&mut player, 512, 44_100);
+        let load = cache
+            .prepare(&edited, false, &std::env::temp_dir(), true, &mut |job| job(), Arc::new(|e| panic!("{e}")))
+            .expect("prepare");
+        assert!(load.mixer.is_some(), "the edit brings a new mixer");
+        player.load(load, &mut drop);
+        play(&mut player, 64, 128);
+        player.start_at(0, &mut drop);
+        let frames = 22_050;
+        let live = play(&mut player, 333, frames);
+        let bounce = crate::mixdown::render_mix(&edited, &std::env::temp_dir(), None).expect("bounce");
+        let first_off = live.iter().zip(&bounce).position(|(a, b)| a != b).map(|i| i / 2);
+        assert_eq!(first_off, None, "playback departs from the bounce at this frame");
+    }
+
     /// A held saw through a delay of half a beat, with the tempo falling to
     /// 90 BPM at bar 1. The song is played, then its tempo change moves to
     /// 60 BPM, and Play starts it again from the start.
@@ -1646,7 +1682,7 @@ pub(crate) mod tests {
             .prepare(&edited, false, &std::env::temp_dir(), false, &mut |job| job(), Arc::new(|e| panic!("{e}")))
             .expect("prepare");
         player.load(load, &mut drop);
-        player.start_at(0);
+        player.start_at(0, &mut drop);
         let song_frames = crate::mixdown::song_frames(&edited) as usize;
         let live = play(&mut player, 333, song_frames);
         let bounce = crate::mixdown::render_mix(&edited, &std::env::temp_dir(), None).expect("bounce");
@@ -1670,7 +1706,7 @@ pub(crate) mod tests {
         let song_frames = crate::mixdown::song_frames(&s) as usize;
         let first = play(&mut player, 512, song_frames);
         // Stop puts the cursor back at the start, and Play starts from there.
-        player.start_at(0);
+        player.start_at(0, &mut drop);
         let second = play(&mut player, 512, song_frames);
         assert_eq!(second.len(), first.len());
         let peak = |x: &[f32]| x.iter().fold(0.0f32, |m, v| m.max(v.abs()));

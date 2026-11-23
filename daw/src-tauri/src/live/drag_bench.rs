@@ -985,7 +985,7 @@ mod bar {
         let bounce = bounce(&song, frames);
         let (mut player, _) = super::super::tests::loaded_song(&song);
         let mut first = super::super::tests::play_frames(&mut player, 333, frames);
-        player.start_at(0);
+        player.start_at(0, &mut drop);
         let second = super::super::tests::play_frames(&mut player, 333, frames);
         first.truncate(frames * 2);
         assert_eq!(first, bounce, "the first play equals the bounce");

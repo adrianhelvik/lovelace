@@ -1377,7 +1377,10 @@ impl SongPlayback {
         let at = (shared.cursor.load(Ordering::Acquire) / CHANNELS as usize) as u64;
         if !self.was_playing {
             self.seek_gen = gen;
-            self.player.start_at(at);
+            let retire = &self.retire;
+            self.player.start_at(at, &mut |r| {
+                let _ = retire.send(r);
+            });
         } else if gen != self.seek_gen {
             self.seek_gen = gen;
             self.player.seek(at);
