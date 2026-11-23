@@ -194,72 +194,27 @@ impl SampleData {
                     .map(|&b| (b as f32 - 128.0) / 128.0)
                     .collect()
             }
-            (1, 16) => {
-                // 16-bit signed PCM
-                let mut chunks = data_buffer.chunks_exact(2);
-                let out: Vec<f32> = chunks
-                    .by_ref()
-                    .map(|chunk| {
-                        let sample = i16::from_le_bytes([chunk[0], chunk[1]]);
-                        sample as f32 / 32768.0
-                    })
-                    .collect();
-                if !chunks.remainder().is_empty() {
-                    return Err(SampleError::InvalidFormat(
-                        "16-bit PCM data chunk has odd byte count".into(),
-                    ));
-                }
-                out
-            }
-            (1, 24) => {
-                // 24-bit signed PCM
-                let mut chunks = data_buffer.chunks_exact(3);
-                let out: Vec<f32> = chunks
-                    .by_ref()
-                    .map(|chunk| {
-                        let sign = if chunk[2] & 0x80 != 0 { 0xFF } else { 0x00 };
-                        let sample = i32::from_le_bytes([chunk[0], chunk[1], chunk[2], sign]);
-                        sample as f32 / 8388608.0
-                    })
-                    .collect();
-                if !chunks.remainder().is_empty() {
-                    return Err(SampleError::InvalidFormat(
-                        "24-bit PCM data chunk length is not divisible by 3".into(),
-                    ));
-                }
-                out
-            }
-            (1, 32) => {
-                // 32-bit signed PCM
-                let mut chunks = data_buffer.chunks_exact(4);
-                let out: Vec<f32> = chunks
-                    .by_ref()
-                    .map(|chunk| {
-                        let sample = i32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
-                        sample as f32 / 2147483648.0
-                    })
-                    .collect();
-                if !chunks.remainder().is_empty() {
-                    return Err(SampleError::InvalidFormat(
-                        "32-bit PCM data chunk length is not divisible by 4".into(),
-                    ));
-                }
-                out
-            }
-            (3, 32) => {
-                // 32-bit float
-                let mut chunks = data_buffer.chunks_exact(4);
-                let out: Vec<f32> = chunks
-                    .by_ref()
-                    .map(|chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
-                    .collect();
-                if !chunks.remainder().is_empty() {
-                    return Err(SampleError::InvalidFormat(
-                        "32-bit float data chunk length is not divisible by 4".into(),
-                    ));
-                }
-                out
-            }
+            (1, 16) => decode_samples::<2>(&data_buffer, "16-bit PCM data chunk has odd byte count", |b| {
+                i16::from_le_bytes(b) as f32 / 32768.0
+            })?,
+            (1, 24) => decode_samples::<3>(
+                &data_buffer,
+                "24-bit PCM data chunk length is not divisible by 3",
+                |[b0, b1, b2]| {
+                    let sign = if b2 & 0x80 != 0 { 0xFF } else { 0x00 };
+                    i32::from_le_bytes([b0, b1, b2, sign]) as f32 / 8388608.0
+                },
+            )?,
+            (1, 32) => decode_samples::<4>(
+                &data_buffer,
+                "32-bit PCM data chunk length is not divisible by 4",
+                |b| i32::from_le_bytes(b) as f32 / 2147483648.0,
+            )?,
+            (3, 32) => decode_samples::<4>(
+                &data_buffer,
+                "32-bit float data chunk length is not divisible by 4",
+                f32::from_le_bytes,
+            )?,
             _ => {
                 return Err(SampleError::UnsupportedFormat(format!(
                     "audio format {} with {} bits not supported",
@@ -325,6 +280,20 @@ impl SampleData {
     }
 }
 
+/// Decodes a WAV data chunk of little-endian samples, `N` bytes each. A chunk
+/// that ends partway through a sample is refused with `partial_sample`.
+fn decode_samples<const N: usize>(
+    data: &[u8],
+    partial_sample: &str,
+    decode: impl Fn([u8; N]) -> f32,
+) -> Result<Vec<f32>, SampleError> {
+    let (samples, rest) = data.as_chunks::<N>();
+    if !rest.is_empty() {
+        return Err(SampleError::InvalidFormat(partial_sample.into()));
+    }
+    Ok(samples.iter().map(|&bytes| decode(bytes)).collect())
+}
+
 /// Shared sample data that can be used across multiple samplers.
 pub type SharedSampleData = Arc<SampleData>;
 
@@ -380,9 +349,11 @@ pub fn load_wavetable_frames(path: &Path) -> Result<Vec<Vec<f32>>, SampleError> 
 /// once per synth definition; the cache additionally coalesces the *same* file
 /// used across multiple synths or a graph rebuild, so we never reload/re-split a
 /// wavetable we've already seen. Mirrors the intent of sample reuse via `Arc`.
-static WAVETABLE_CACHE: std::sync::OnceLock<
-    std::sync::Mutex<std::collections::HashMap<String, Arc<Vec<Vec<f32>>>>>,
-> = std::sync::OnceLock::new();
+static WAVETABLE_CACHE: std::sync::OnceLock<std::sync::Mutex<WavetableFramesByPath>> =
+    std::sync::OnceLock::new();
+
+/// The single-cycle frames of each wavetable WAV read so far, by resolved path.
+type WavetableFramesByPath = std::collections::HashMap<String, Arc<Vec<Vec<f32>>>>;
 
 /// Load-and-split a wavetable WAV, caching the frames by resolved path so a
 /// repeated load is a cheap `Arc` clone rather than a re-read.
