@@ -140,6 +140,29 @@ pub fn play_drag_with(
     delivery: Delivery,
     clock: Clock,
 ) -> Played {
+    // When each hand-over is due, in seconds of song time, and the song then.
+    let timed: Vec<(f64, f64)> = match delivery {
+        Delivery::EachChange | Delivery::WithTheMix => values
+            .iter()
+            .enumerate()
+            .map(|(i, v)| (start + span * i as f64 / (values.len() - 1).max(1) as f64, *v))
+            .collect(),
+        Delivery::AfterTheDrag => vec![(start + span + 0.2, *values.last().unwrap())],
+    };
+    let mut current = song.clone();
+    let due = timed
+        .into_iter()
+        .map(|(at, value)| {
+            control.set(&mut current, value);
+            (at, current.clone())
+        })
+        .collect();
+    play_edits(song, due, total, delivery, clock)
+}
+
+/// Play `song` for `total` seconds. At each `(seconds, session)` of `due`,
+/// the session reaches the player by `delivery`.
+pub fn play_edits(song: &Session, due: Vec<(f64, Session)>, total: f64, delivery: Delivery, clock: Clock) -> Played {
     let base = std::env::temp_dir();
     let running = Arc::new(AtomicUsize::new(0));
     let most = Arc::new(AtomicUsize::new(0));
@@ -172,17 +195,6 @@ pub fn play_drag_with(
     started.store(0, Ordering::Relaxed);
     most.store(0, Ordering::Relaxed);
 
-    // When each hand-over is due, in seconds of song time, and the value then.
-    let due: Vec<(f64, f64)> = match delivery {
-        Delivery::EachChange | Delivery::WithTheMix => values
-            .iter()
-            .enumerate()
-            .map(|(i, v)| (start + span * i as f64 / (values.len() - 1).max(1) as f64, *v))
-            .collect(),
-        Delivery::AfterTheDrag => vec![(start + span + 0.2, *values.last().unwrap())],
-    };
-
-    let mut current = song.clone();
     let mut played = Played {
         out: Vec::with_capacity((total * RATE) as usize * 2),
         edits: Vec::new(),
@@ -196,6 +208,7 @@ pub fn play_drag_with(
     let mut next = 0;
     let begin = Instant::now();
     let mut last_edit_at = None;
+    let mut later_stems = Vec::new();
     while played.out.len() < (total * RATE) as usize * 2 {
         let at = Duration::from_secs_f64(played.out.len() as f64 / 2.0 / RATE);
         let now = match clock {
@@ -208,7 +221,7 @@ pub fn play_drag_with(
             Clock::Frames => at.as_secs_f64(),
         };
         while next < due.len() && now >= due[next].0 {
-            control.set(&mut current, due[next].1);
+            let current = &due[next].1;
             let t = Instant::now();
             match delivery {
                 Delivery::WithTheMix => {
@@ -220,7 +233,8 @@ pub fn play_drag_with(
                     player.glide_effects(number, &changes);
                 }
                 Delivery::EachChange | Delivery::AfterTheDrag => {
-                    let load = cache.prepare(&current, false, &base, true, &mut spawn, report.clone()).expect("prepare");
+                    let load = cache.prepare(current, false, &base, true, &mut spawn, report.clone()).expect("prepare");
+                    later_stems.extend(load.stems.iter().cloned());
                     player.load(load, &mut drop);
                 }
             }
@@ -242,7 +256,7 @@ pub fn play_drag_with(
     played.out.truncate((total * RATE) as usize * 2);
     played.renders = started.load(Ordering::Relaxed);
     played.most_renders_at_once = most.load(Ordering::Relaxed);
-    for stem in stems {
+    for stem in stems.iter().chain(&later_stems) {
         stem.cancel();
     }
     drop(cache);
@@ -359,6 +373,158 @@ pub fn references(song: &Session, control: Control, values: &[f64], start: f64, 
     References { before: bounce(song, frames), after: bounce(&last, frames), ideal: bounce(&automated, frames) }
 }
 
+/// When an edit handed over at frame `edit` is first heard, and when the
+/// output has settled on `after`, in ms from the edit. A frame hears the
+/// edit when it has moved at least half way from `before` toward `after`.
+/// `None` for "heard" when the output never does. `None` for "settled" when
+/// the output is still off `after` in the last 50 ms.
+pub fn heard_and_settled(out: &[f32], before: &[f32], after: &[f32], edit: usize) -> (Option<f64>, Option<f64>) {
+    let frames = out.len().min(before.len()).min(after.len()) / 2;
+    let apart = |i: usize, c: usize| (after[2 * i + c] - before[2 * i + c]).abs();
+    let heard = (edit..frames)
+        .find(|&i| (0..2).any(|c| apart(i, c) > 1e-3 && (out[2 * i + c] - before[2 * i + c]).abs() > 0.5 * apart(i, c)))
+        .map(|i| ms((i - edit) as u64));
+    let off = |i: usize| (0..2).any(|c| (out[2 * i + c] - after[2 * i + c]).abs() > 1e-3);
+    let settled = match (edit..frames).rev().find(|&i| off(i)) {
+        None => Some(0.0),
+        Some(i) if i + (RATE / 20.0) as usize >= frames => None,
+        Some(i) => Some(ms((i + 1 - edit) as u64)),
+    };
+    (heard, settled)
+}
+
+/// Whether two renders differ anywhere after frame `from`.
+pub fn differ_after(a: &[f32], b: &[f32], from: usize) -> bool {
+    a.iter().zip(b).skip(from * 2).any(|(x, y)| (x - y).abs() > 1e-3)
+}
+
+/// The effect catalogue of the app.
+pub fn catalogue() -> Vec<serde_json::Value> {
+    serde_json::from_str(include_str!("../../../src/effectCatalog.json")).expect("effectCatalog.json is valid")
+}
+
+/// One value of one catalogue effect, moved from `from` to `to`.
+#[derive(Clone, Debug)]
+pub struct CatalogueMove {
+    pub kind: String,
+    pub index: usize,
+    pub name: String,
+    /// Every number of the effect before the move.
+    pub params: Vec<f64>,
+    pub to: f64,
+}
+
+/// For every value of every effect of the catalogue, a move that changes the
+/// sound: from the catalogue default to a value well inside the range. An
+/// equalizer band is switched on with a 6 dB gain, so its other values can be
+/// heard. A delay's time is moved with its note length at 0, where the time
+/// is in seconds.
+pub fn catalogue_moves() -> Vec<CatalogueMove> {
+    let mut moves = Vec::new();
+    for effect in catalogue() {
+        let kind = effect["kind"].as_str().unwrap().to_string();
+        let specs = effect["params"].as_array().unwrap();
+        let mut base: Vec<f64> = specs.iter().map(|p| p["default"].as_f64().unwrap()).collect();
+        for (i, p) in specs.iter().enumerate() {
+            let name = p["name"].as_str().unwrap();
+            let tone = matches!(kind.as_str(), "equalizer" | "eq" | "eq_peak") && name.contains("gain");
+            if tone || (kind == "tilt" && name == "amount") {
+                base[i] = 6.0;
+            }
+            if kind == "equalizer" && name.ends_with(" on") {
+                base[i] = 1.0;
+            }
+        }
+        for (index, p) in specs.iter().enumerate() {
+            let (min, max) = (p["min"].as_f64().unwrap(), p["max"].as_f64().unwrap());
+            let step = p["step"].as_f64().unwrap_or(0.0);
+            let mut params = base.clone();
+            if kind == "delay" && index == 0 {
+                params[crate::session::DELAY_NOTE_LENGTH] = 0.0;
+            }
+            let from = params[index];
+            let raw = if from < (min + max) / 2.0 { max - (max - min) * 0.25 } else { min + (max - min) * 0.25 };
+            let mut to = if step > 0.0 { min + ((raw - min) / step).round() * step } else { raw };
+            if to == from {
+                to = if from == max { min } else { max };
+            }
+            // A filter's slope is 12, 24 or 48 dB per octave.
+            if p["name"].as_str().unwrap().contains("slope") {
+                to = if from == 24.0 { 48.0 } else { 24.0 };
+            }
+            let name = p["name"].as_str().unwrap().to_string();
+            moves.push(CatalogueMove { kind: kind.clone(), index, name, params, to });
+        }
+    }
+    moves
+}
+
+/// Loud, wide saw plucks on every eighth note for eight bars at 120 BPM,
+/// each held until the next, so filters, dynamics, stereo and time effects
+/// all have something to work on. The notes never overlap, so the track plays as one voice
+/// lane. `effects` are the track's effects.
+pub fn plucked_saw(effects: Vec<EffectSpec>) -> Session {
+    let notes: Vec<serde_json::Value> = (0..64)
+        .map(|i| {
+            let pitch = if i % 2 == 0 { 45 } else { 57 };
+            serde_json::json!({ "pitch": pitch, "start_beats": i as f64 * 0.5, "length_beats": 0.45, "velocity": 0.8 })
+        })
+        .collect();
+    let mut t = track(1, "supersaw(@pitch, 5, 18, 0.8) -> adsr(0.004, 0.08, 0.5, 0.02) -> amp(3)", serde_json::Value::Array(notes));
+    t.clips[0].length_bars = 8.0;
+    t.effects = effects;
+    session(vec![t])
+}
+
+/// A kick on every beat and a held saw through a low-pass, for two
+/// bars. A duck from the kick lowers the saw.
+pub fn ducked_song() -> Session {
+    let hits: Vec<serde_json::Value> = (0..8)
+        .map(|b| serde_json::json!({ "pitch": 36, "start_beats": b as f64, "length_beats": 0.25, "velocity": 0.9 }))
+        .collect();
+    let mut kick = track(1, "sine(@pitch) -> adsr(0.001, 0.1, 0.0, 0.05)", serde_json::Value::Array(hits));
+    kick.clips[0].length_bars = 2.0;
+    kick.effects = vec![lpf(3000.0)];
+    let mut saw = track(2, "saw(@pitch)", serde_json::json!([{ "pitch": 45, "start_beats": 0.0, "length_beats": 32.0, "velocity": 0.8 }]));
+    saw.clips[0].length_bars = 8.0;
+    saw.effects = vec![lpf(1000.0)];
+    let mut s = session(vec![kick, saw]);
+    s.ducks = serde_json::from_value(serde_json::json!([
+        { "trigger": "t_1", "target": "t_2", "amount_db": -9.0, "attack_ms": 5.0, "release_ms": 120.0 }
+    ]))
+    .unwrap();
+    s
+}
+
+/// A held three-note saw chord through a low-pass, for eight bars.
+pub fn chord_song() -> Session {
+    let notes: Vec<serde_json::Value> = [45, 52, 57]
+        .iter()
+        .map(|p| serde_json::json!({ "pitch": p, "start_beats": 0.0, "length_beats": 32.0, "velocity": 0.6 }))
+        .collect();
+    let mut t = track(1, "saw(@pitch)", serde_json::Value::Array(notes));
+    t.clips[0].length_bars = 8.0;
+    t.effects = vec![lpf(1000.0)];
+    session(vec![t])
+}
+
+/// [`steady_saw`] on a track, with the tempo falling to 90 BPM at bar 1.
+pub fn tempo_song() -> Session {
+    let mut s = steady_saw(Place::Track);
+    s.tempo_changes = vec![crate::session::TempoChange { bar: 1.0, bpm: 90.0, time_signature: None }];
+    s
+}
+
+/// The effect at `index` of the track with `id`, for a [`Control`].
+pub fn track_effect(id: u32, index: usize) -> fn(&mut Session) -> &mut EffectSpec {
+    match (id, index) {
+        (1, 0) => |s| &mut s.tracks.iter_mut().find(|t| t.id == 1).unwrap().effects[0],
+        (2, 0) => |s| &mut s.tracks.iter_mut().find(|t| t.id == 2).unwrap().effects[0],
+        (3, 0) => |s| &mut s.tracks.iter_mut().find(|t| t.id == 3).unwrap().effects[0],
+        _ => unreachable!("no such test control"),
+    }
+}
+
 #[cfg(test)]
 mod bar {
     //! A moved effect control is heard within about 30 ms, with no click,
@@ -431,6 +597,36 @@ mod bar {
             .map(|i| (played.out[i] - refs.after[i]).abs())
             .fold(0.0f32, f32::max);
         assert!(off < 1e-3, "{place:?}, {changes} changes: after the drag, the output is {off} off a render with the last value");
+    }
+
+    fn assert_drag_heard_at_once(name: &str, song: Session, control: Control, value: f64) {
+        let drag = Drag { song, control, values: vec![value], start: 2.0, span: 0.0, total: 3.0 };
+        let (played, refs) = drag.play();
+        let m = measure(&played, &refs.before, &refs.after, &refs.after, drag.drag_end());
+        let heard = m.first_heard_ms.unwrap_or_else(|| panic!("{name}: the change is not heard while the song plays"));
+        assert!(heard <= HEARD_MS, "{name}: the change is heard after {heard} ms");
+        let settled = m.settled_ms.unwrap_or_else(|| panic!("{name}: the output never reaches the final value"));
+        assert!(settled <= HEARD_MS + 20.0, "{name}: the output reaches the final value after {settled} ms");
+    }
+
+    #[test]
+    fn an_effect_of_a_track_a_duck_lowers_is_heard_at_once() {
+        assert_drag_heard_at_once("ducked track", ducked_song(), Control { effect: track_effect(2, 0), param: 0 }, 3000.0);
+    }
+
+    #[test]
+    fn an_effect_of_the_track_that_triggers_a_duck_is_heard_at_once() {
+        assert_drag_heard_at_once("duck trigger", ducked_song(), Control { effect: track_effect(1, 0), param: 0 }, 60.0);
+    }
+
+    #[test]
+    fn an_effect_of_a_chord_track_is_heard_at_once() {
+        assert_drag_heard_at_once("chord track", chord_song(), Control { effect: track_effect(1, 0), param: 0 }, 3000.0);
+    }
+
+    #[test]
+    fn an_effect_in_a_song_with_a_tempo_change_is_heard_at_once() {
+        assert_drag_heard_at_once("tempo change", tempo_song(), Control { effect: track_effect(1, 0), param: 0 }, 3000.0);
     }
 
     #[test]
@@ -564,6 +760,125 @@ mod bench {
         eprintln!("   hand-over per change       mean {:.2} ms, max {:.2} ms", mean(&played.hand_over), most(&played.hand_over));
         eprintln!("   stem renders started       {}, at most {} at once", played.renders, played.most_renders_at_once);
         eprintln!("   renders busy after drag    {:?}", played.renders_done_after.map(|d| (d.as_secs_f64() * 1000.0).round()));
+    }
+
+    fn fx(json: serde_json::Value) -> EffectSpec {
+        serde_json::from_value(json).unwrap()
+    }
+
+    /// How long an edit takes to be heard, through the mixer settings the app
+    /// sends on every edit (frame clock), and through a swap of the song
+    /// (real time, stems rendering on threads). Times in ms from the edit.
+    fn timed(song: &Session, edited: &Session, at: f64, total: f64, swap: bool) -> String {
+        let frames = (total * RATE) as usize;
+        let (before, after) = (bounce(song, frames), bounce(edited, frames));
+        if !differ_after(&before, &after, (at * RATE) as usize) {
+            return "no change to hear".into();
+        }
+        let show = |played: Played| {
+            let edit = played.edits[0] as usize;
+            let (heard, settled) = heard_and_settled(&played.out, &before, &after, edit);
+            let corner = largest_corner(&played.out, edit, frames.min(edit + RATE as usize));
+            let calm = largest_corner(&before, edit, frames.min(edit + RATE as usize))
+                .max(largest_corner(&after, edit, frames.min(edit + RATE as usize)));
+            let f = |v: Option<f64>| v.map_or("never".to_string(), |v| format!("{v:.0}"));
+            let hand_over = played.hand_over[0].as_secs_f64() * 1000.0;
+            format!("heard {:>5}  settled {:>5}  corner x{:.2}  hand-over {hand_over:.1} ms", f(heard), f(settled), corner / calm.max(1e-9))
+        };
+        let mix = show(play_edits(song, vec![(at, edited.clone())], total, Delivery::WithTheMix, Clock::Frames));
+        if !swap {
+            return format!("mix: {mix}");
+        }
+        let swapped = show(play_edits(song, vec![(at, edited.clone())], total, Delivery::EachChange, Clock::RealTime));
+        format!("mix: {mix} | swap: {swapped}")
+    }
+
+    /// Per case of the live-edit work, how long a change takes to be heard
+    /// while the song plays. "never" means it waits for the next Play.
+    /// `CARGO_PROFILE_DEV_DEBUG=0 cargo test -p lovelace-daw --lib measure_live_edits -- --ignored --nocapture --test-threads=1`
+    /// Set `LIVE_EDITS=1`, `2` or `3` for one part only.
+    #[test]
+    #[ignore]
+    fn measure_live_edits() {
+        let part = std::env::var("LIVE_EDITS").ok();
+        let wants = |p: &str| part.as_deref().is_none_or(|w| w == p);
+        if wants("1") {
+            eprintln!("== 1. effects of tracks the mixer did not run");
+            let cases: Vec<(&str, Session, Control, f64)> = vec![
+                ("ducked track, low-pass", ducked_song(), Control { effect: track_effect(2, 0), param: 0 }, 3000.0),
+                ("duck trigger track, low-pass", ducked_song(), Control { effect: track_effect(1, 0), param: 0 }, 60.0),
+                ("voice-lane chord, low-pass", chord_song(), Control { effect: track_effect(1, 0), param: 0 }, 3000.0),
+                ("song with a tempo change, low-pass", tempo_song(), Control { effect: track_effect(1, 0), param: 0 }, 3000.0),
+                ("demo Kick, clipper ceiling", crate::project::default_session(), Control { effect: track_effect(1, 0), param: 0 }, -4.0),
+                ("demo Pad, high-pass", crate::project::default_session(), Control { effect: track_effect(3, 0), param: 0 }, 800.0),
+            ];
+            for (name, song, control, value) in cases {
+                let mut edited = song.clone();
+                control.set(&mut edited, value);
+                eprintln!("{name:<40} {}", timed(&song, &edited, 5.0, 7.0, true));
+            }
+        }
+        if wants("2") {
+            eprintln!("== 2. every value of every effect, moved at 2 s");
+            for m in catalogue_moves() {
+                let effect = EffectSpec { kind: m.kind.clone(), params: m.params.clone(), ..Default::default() };
+                let song = plucked_saw(vec![effect.clone()]);
+                let mut edited = song.clone();
+                edited.tracks[0].effects[0].params[m.index] = m.to;
+                eprintln!("{:<12} {:<26} {:>9} -> {:<9} {}", m.kind, m.name, m.params[m.index], m.to, timed(&song, &edited, 2.0, 3.5, false));
+            }
+            let demo = crate::project::default_session();
+            let pad_dip = Control { effect: |s| &mut s.tracks.iter_mut().find(|t| t.id == 3).unwrap().effects[1], param: 0 };
+            report("demo song, Pad bell frequency, sweep", &demo, pad_dip, &sweep(350.0, 1400.0, 60), 2.0, 1.0, Delivery::WithTheMix);
+            for kind in ["lpf", "reverb", "drive", "width"] {
+                let m = catalogue_moves().into_iter().find(|m| m.kind == kind).unwrap();
+                let song = plucked_saw(vec![EffectSpec { kind: m.kind.clone(), params: m.params.clone(), ..Default::default() }]);
+                let mut edited = song.clone();
+                edited.tracks[0].effects[0].enabled = false;
+                eprintln!("{kind:<12} {:<26} {}", "switched off", timed(&song, &edited, 2.0, 3.5, false));
+            }
+        }
+        if wants("3") {
+            eprintln!("== 3. structural edits");
+            let base = plucked_saw(vec![lpf(2000.0), fx(serde_json::json!({ "kind": "reverb", "params": [0.7, 0.4, 0.4] }))]);
+            let mut two = base.clone();
+            let mut other = track(2, "triangle(@pitch)", serde_json::json!([{ "pitch": 64, "start_beats": 0.0, "length_beats": 32.0, "velocity": 0.6 }]));
+            other.clips[0].length_bars = 8.0;
+            two.tracks.push(other);
+            let mut with_bus = base.clone();
+            with_bus.buses = serde_json::from_value(serde_json::json!([{ "id": 4, "name": "glue", "inputs": [1], "effects": [{ "kind": "drive", "params": [0.6, 1.0] }] }])).unwrap();
+            let mut with_send = base.clone();
+            with_send.buses = serde_json::from_value(serde_json::json!([{ "id": 5, "name": "space", "inputs": [], "effects": [{ "kind": "reverb", "params": [0.9, 0.3, 1.0] }] }])).unwrap();
+            let mut sent = with_send.clone();
+            sent.tracks[0].sends = serde_json::from_value(serde_json::json!([{ "bus": "space" }])).unwrap();
+            let mut ducked = two.clone();
+            ducked.ducks = serde_json::from_value(serde_json::json!([
+                { "trigger": "t_1", "target": "t_2", "amount_db": -12.0, "attack_ms": 5.0, "release_ms": 120.0 }
+            ]))
+            .unwrap();
+            let edit = |song: &Session, change: &dyn Fn(&mut Session)| {
+                let mut s = song.clone();
+                change(&mut s);
+                s
+            };
+            let cases: Vec<(&str, Session, Session)> = vec![
+                ("add an effect", base.clone(), edit(&base, &|s| s.tracks[0].effects.push(fx(serde_json::json!({ "kind": "drive", "params": [0.6, 1.0] }))))),
+                ("remove the low-pass before the reverb", base.clone(), edit(&base, &|s| { s.tracks[0].effects.remove(0); })),
+                ("reorder two effects", base.clone(), edit(&base, &|s| s.tracks[0].effects.swap(0, 1))),
+                ("replace the low-pass by a high-pass", base.clone(), edit(&base, &|s| s.tracks[0].effects[0] = fx(serde_json::json!({ "kind": "hpf", "params": [800.0, 0.2] })))),
+                ("add a track", base.clone(), two.clone()),
+                ("remove a track", two.clone(), base.clone()),
+                ("add a bus", base.clone(), with_bus.clone()),
+                ("remove a bus", with_bus.clone(), base.clone()),
+                ("add a send", with_send.clone(), sent.clone()),
+                ("remove a send", sent.clone(), with_send.clone()),
+                ("add a duck", two.clone(), ducked.clone()),
+                ("remove a duck", ducked.clone(), two.clone()),
+            ];
+            for (name, song, edited) in cases {
+                eprintln!("{name:<40} {}", timed(&song, &edited, 2.0, 3.5, true));
+            }
+        }
     }
 
     /// The audio callback's share of real time while the demo song plays.

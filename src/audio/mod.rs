@@ -2198,6 +2198,13 @@ impl AudioEngine {
         self.tempo_map = timeline.iter().map(|s| (s.start_sample, s.tempo)).collect();
     }
 
+    /// Play at `bpm` from each `(frame, bpm)` of `points`, sorted by frame.
+    /// A host that runs a program at one tempo uses this to follow a song's
+    /// tempo changes.
+    pub fn set_tempo_points(&mut self, points: Vec<(u64, f64)>) {
+        self.tempo_map = points;
+    }
+
     /// The tempo in force at `sample`, or `None` when the song has no tempo map.
     fn tempo_at(&self, sample: u64) -> Option<f64> {
         let first = self.tempo_map.first()?;

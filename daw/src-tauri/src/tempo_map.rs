@@ -88,6 +88,11 @@ impl TempoMap {
         stretch.beat + (seconds - stretch.seconds) * stretch.bpm / 60.0
     }
 
+    /// The frame where each tempo starts, at `sample_rate`, and its BPM.
+    pub fn starts(&self, sample_rate: u32) -> Vec<(u64, f64)> {
+        self.stretches.iter().map(|s| ((s.seconds * sample_rate as f64).round() as u64, s.bpm)).collect()
+    }
+
     /// The whole sample frame where `beat` sounds, at `sample_rate`.
     pub fn frame_at(&self, beat: f64, sample_rate: u32) -> usize {
         (self.seconds_at(beat) * sample_rate as f64).round() as usize

@@ -1394,18 +1394,86 @@ pub(crate) mod tests {
     fn a_kit_with_an_effect_and_a_duck_on_one_pad_plays_like_the_bounce() {
         let mut s = crate::pad_duck::tests::kit_duck_song(Some(36));
         s.tracks[0].effects = vec![crate::session::EffectSpec { kind: "lpf".into(), params: vec![1800.0, 0.3], ..Default::default() }];
-        // The pad comes from a cue track, so the kit's own track is no end of
-        // the duck, and its effect runs in the mixer. The tone the duck
-        // lowers keeps its effects in its stem.
+        s.tracks[1].effects = vec![crate::session::EffectSpec { kind: "drive".into(), params: vec![0.5, 1.0], ..Default::default() }];
         let in_mix = crate::mixdown::effects_in_mix(&s);
         assert!(in_mix.contains(&s.tracks[0].id), "the kit track's effect runs in the mixer");
-        assert!(!in_mix.contains(&s.tracks[1].id), "the ducked track's effects stay in its stem");
+        assert!(in_mix.contains(&s.tracks[1].id), "the effect of the track the duck lowers runs in the mixer");
         let bounce = crate::mixdown::render_mix(&s, &std::env::temp_dir(), None).expect("bounce");
         let (mut player, _) = loaded(&s);
         let song_frames = crate::mixdown::song_frames(&s) as usize;
         let live = play(&mut player, 333, song_frames);
         let max_err = live.iter().zip(&bounce).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
         assert_eq!(max_err, 0.0, "playback must equal the bounce sample for sample");
+    }
+
+    /// Play `s` through the live path and compare it with its bounce, sample
+    /// for sample, over the whole song.
+    fn assert_playback_equals_the_bounce(s: &Session) {
+        let bounce = crate::mixdown::render_mix(s, &std::env::temp_dir(), None).expect("bounce");
+        assert!(bounce.iter().any(|x| x.abs() > 0.05), "the song is audible");
+        let (mut player, _) = loaded(s);
+        let song_frames = crate::mixdown::song_frames(s) as usize;
+        let live = play(&mut player, 333, song_frames);
+        let max_err = live.iter().zip(&bounce).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+        assert_eq!(max_err, 0.0, "playback must equal the bounce sample for sample");
+    }
+
+    fn nonlinear_effects() -> Vec<crate::session::EffectSpec> {
+        effects(serde_json::json!([
+            { "kind": "compress", "params": [-24.0, 4.0, 0.005, 0.1] },
+            { "kind": "drive", "params": [0.5, 1.0] },
+            { "kind": "reverb", "params": [0.5, 0.4, 0.3] }
+        ]))
+    }
+
+    #[test]
+    fn playback_matches_the_bounce_with_effects_on_both_ends_of_a_duck() {
+        let mut s = crate::live::drag_bench::ducked_song();
+        s.tracks[0].clips[0].length_bars = 2.0;
+        s.tracks[1].clips[0].length_bars = 2.0;
+        s.tracks[1].clips[0].notes[0].length_beats = 8.0;
+        s.tracks[0].effects.extend(nonlinear_effects());
+        s.tracks[1].effects.extend(nonlinear_effects());
+        s.tracks[1].volume = 0.6;
+        let in_mix = crate::mixdown::effects_in_mix(&s);
+        assert!(in_mix.contains(&1) && in_mix.contains(&2), "both ends of the duck run their effects in the mixer: {in_mix:?}");
+        assert_playback_equals_the_bounce(&s);
+    }
+
+    #[test]
+    fn playback_matches_the_bounce_with_effects_on_a_chord_track() {
+        let mut s = crate::live::drag_bench::chord_song();
+        s.tracks[0].clips[0].length_bars = 2.0;
+        for n in &mut s.tracks[0].clips[0].notes {
+            n.length_beats = 8.0;
+        }
+        s.tracks[0].effects.extend(nonlinear_effects());
+        assert!(crate::mixdown::effects_in_mix(&s).contains(&1), "the chord track runs its effects in the mixer");
+        assert_playback_equals_the_bounce(&s);
+    }
+
+    #[test]
+    fn playback_matches_the_bounce_with_effects_in_a_song_with_a_tempo_change() {
+        let mut s = crate::live::drag_bench::tempo_song();
+        s.tracks[0].clips[0].length_bars = 3.0;
+        s.tracks[0].clips[0].notes[0].length_beats = 12.0;
+        s.tracks[0].effects.extend(nonlinear_effects());
+        s.tracks[0].effects.push(effects(serde_json::json!([{ "kind": "delay", "params": [0.25, 0.3, 0.3, 0.5] }])).remove(0));
+        s.tracks[0].effects[0].param_automation.insert(0, vec![
+            crate::session::AutoPoint { beat: 2.0, value: 500.0, curve: Default::default() },
+            crate::session::AutoPoint { beat: 8.0, value: 4000.0, curve: Default::default() },
+        ]);
+        assert!(crate::mixdown::effects_in_mix(&s).contains(&1), "the track runs its effects in the mixer");
+        assert_playback_equals_the_bounce(&s);
+    }
+
+    /// An imported song whose pad plays as three voice lanes into a bus
+    /// that a duck lowers.
+    #[test]
+    fn the_imported_copper_sunrise_plays_like_its_bounce() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/fixtures/copper_sunrise.lace");
+        let s = crate::lace_import::import_lace_file(&path).expect("the fixture imports");
+        assert_playback_equals_the_bounce(&s);
     }
 
     #[test]

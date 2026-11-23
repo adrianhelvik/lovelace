@@ -1484,6 +1484,15 @@ impl std::fmt::Display for EmitError {
 
 impl std::error::Error for EmitError {}
 
+/// Where the effects of a track that plays through a lane bus run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LaneEffects {
+    /// On the lane bus, once for all the voices of the track.
+    OnBus,
+    /// On the track itself, before its fader.
+    OnTrack,
+}
+
 #[derive(Debug, Clone)]
 struct ResolvedPhraseLane {
     owner_id: u32,
@@ -1507,6 +1516,16 @@ fn sound_expression(instrument: &str) -> &str {
 impl Session {
     pub fn to_lace(&self) -> Result<String, EmitError> {
         self.emit(false)
+    }
+
+    /// The text of a mix program, see `crate::mixdown::mix_session`. It is
+    /// [`Session::to_lace`] with one difference. A track that a duck uses
+    /// plays through a bus of its own in both, so the duck can hear it or
+    /// lower it. Here the track's effects stay on the track, before its
+    /// fader, and the bus carries none. A mix program has one input track
+    /// per DAW track, so no effect runs twice.
+    pub(crate) fn to_mix_lace(&self) -> Result<String, EmitError> {
+        self.emit_with(false, LaneEffects::OnTrack)
     }
 
     /// Resolve reusable content once at the native boundary. Placement geometry
@@ -2308,6 +2327,60 @@ impl Session {
         output
     }
 
+    /// `source`, a bus or a send as imported text, with every voice lane of
+    /// `lanes` written as the track it belongs to. A bus lists the track
+    /// once, where its first lane was. A mix program has one input track per
+    /// DAW track, and imported text may still list the lanes of the full
+    /// program.
+    pub(crate) fn collapse_lane_routing(source: &str, lanes: &std::collections::HashMap<String, String>) -> String {
+        use lovelace::ast::{Expr, Item};
+        let ident = |expr: &lovelace::ast::Spanned<Expr>| match &expr.node {
+            Expr::Ident(name) | Expr::String(name) => Some(name.clone()),
+            _ => None,
+        };
+        let parsed = lovelace::Parser::parse(source);
+        let Some(program) = parsed.ast else { return source.to_string() };
+        let mut edits: Vec<(usize, usize, String)> = Vec::new();
+        for item in &program.items {
+            match &item.node {
+                Item::Bus(bus) => {
+                    let Expr::Array(items) = &bus.inputs.node else { continue };
+                    if !items.iter().any(|i| ident(i).is_some_and(|n| lanes.contains_key(&n))) {
+                        continue;
+                    }
+                    let mut names: Vec<String> = Vec::new();
+                    for i in items {
+                        let text = match ident(i) {
+                            Some(n) => lanes.get(&n).cloned().unwrap_or(n),
+                            None => source[i.span.start.offset..i.span.end.offset].to_string(),
+                        };
+                        if !names.contains(&text) {
+                            names.push(text);
+                        }
+                    }
+                    edits.push((bus.inputs.span.start.offset, bus.inputs.span.end.offset, format!("[{}]", names.join(", "))));
+                }
+                Item::Expr(expr) => {
+                    let Expr::Call { callee, args } = &expr.node else { continue };
+                    if !matches!(&callee.node, Expr::Ident(name) if name == "send") {
+                        continue;
+                    }
+                    let Some(first) = args.first() else { continue };
+                    if let Some(track) = ident(&first.value).and_then(|n| lanes.get(&n).cloned()) {
+                        edits.push((first.value.span.start.offset, first.value.span.end.offset, track));
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut output = source.to_string();
+        edits.sort_by_key(|edit| std::cmp::Reverse(edit.0));
+        for (start, end, replacement) in edits {
+            output.replace_range(start..end, &replacement);
+        }
+        output
+    }
+
     /// Named lane sums are shared by the dry output, sends, buses and ducks.
     /// Inputs are track-name strings: segmented track declarations may appear
     /// later, but routing is installed before section playback schedules them.
@@ -2428,7 +2501,7 @@ impl Session {
     /// Materialize phrase content only for rendering. The persisted model keeps
     /// reusable definitions and placement identity intact. Each distinct sound
     /// on a lane gets its own render track with the lane's mixer and insert FX.
-    fn resolved_phrase_session_with_plan(&self) -> (Self, Vec<ResolvedPhraseLane>) {
+    fn resolved_phrase_session_with_plan(&self, lane_effects: LaneEffects) -> (Self, Vec<ResolvedPhraseLane>) {
         let mut resolved = self.clone();
         let mut lanes = Vec::new();
         let mut next_id = self.tracks.iter().map(|t| t.id).max().unwrap_or(0);
@@ -2493,17 +2566,22 @@ impl Session {
                     while self.buses.iter().any(|bus| bus.name == bus_name) {
                         bus_name.push('_');
                     }
+                    let effect_suffix = match lane_effects {
+                        LaneEffects::OnBus => self.track_effect_suffix(track, self.time_signature.0 as f64),
+                        LaneEffects::OnTrack => String::new(),
+                    };
                     lanes.push(ResolvedPhraseLane {
                         owner_id: track.id,
                         voice_ids: voice_ids.clone(),
-                        effect_suffix: self
-                            .track_effect_suffix(track, self.time_signature.0 as f64),
+                        effect_suffix,
                         bus_name,
                     });
-                    for (_, voice) in &mut groups {
-                        voice.effects.clear();
-                        voice.effect_chain_id = None;
-                        voice.fx_bypass = true;
+                    if lane_effects == LaneEffects::OnBus {
+                        for (_, voice) in &mut groups {
+                            voice.effects.clear();
+                            voice.effect_chain_id = None;
+                            voice.fx_bypass = true;
+                        }
                     }
                 }
                 resolved
@@ -2516,10 +2594,14 @@ impl Session {
 
     #[cfg(test)]
     fn resolved_phrase_session(&self) -> Self {
-        self.resolved_phrase_session_with_plan().0
+        self.resolved_phrase_session_with_plan(LaneEffects::OnBus).0
     }
 
     fn emit(&self, metronome: bool) -> Result<String, EmitError> {
+        self.emit_with(metronome, LaneEffects::OnBus)
+    }
+
+    fn emit_with(&self, metronome: bool, lane_effects: LaneEffects) -> Result<String, EmitError> {
         // A duck end that is a track needs that track's lane bus, because the
         // engine ducks a bus or a signal, never a track.
         let duck_ends_on_a_track = self.ducks.iter().any(|duck| {
@@ -2536,7 +2618,7 @@ impl Session {
                 .flat_map(|t| &t.clips)
                 .any(|c| c.pattern_id.is_some())
         {
-            let (resolved, lanes) = self.resolved_phrase_session_with_plan();
+            let (resolved, lanes) = self.resolved_phrase_session_with_plan(lane_effects);
             return resolved.emit_resolved(metronome, &lanes);
         }
         self.emit_resolved(metronome, &[])
