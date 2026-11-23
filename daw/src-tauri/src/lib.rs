@@ -752,14 +752,18 @@ fn start_recording(
     recorder: State<'_, Recorder>,
     meter: State<'_, InputMeter>,
     monitor: State<'_, Arc<MonitorBus>>,
+    engine: State<'_, AudioEngine>,
 ) -> Result<RecordInfo, String> {
     meter.stop();
+    let status = engine.audio_status();
     recorder.start(
         start_beat,
         count_in_secs.unwrap_or(0.0),
         device,
         meter.shared_level(),
         monitor.inner().clone(),
+        status.output_latency_ms,
+        status.settings.record_offset_ms,
     )
 }
 
@@ -820,6 +824,15 @@ fn audio_status(engine: State<'_, AudioEngine>) -> audio_device::AudioStatus {
 #[tauri::command]
 fn set_audio_settings(settings: audio_device::AudioSettings, engine: State<'_, AudioEngine>) -> Result<(), String> {
     engine.set_audio_settings(settings)
+}
+
+/// The input latency the system reports for `device` (or the system input),
+/// in ms. `None` where the system does not say.
+#[tauri::command]
+async fn input_latency_ms(device: Option<String>) -> Result<Option<f64>, String> {
+    tauri::async_runtime::spawn_blocking(move || recording::input_latency_ms(device.as_deref()))
+        .await
+        .map_err(|e| format!("input latency join: {e}"))
 }
 
 /// Start a lightweight input-monitoring stream so the frontend meter can show
@@ -1058,6 +1071,7 @@ pub fn run() {
             list_output_devices,
             audio_status,
             set_audio_settings,
+            input_latency_ms,
             start_input_meter,
             stop_input_meter,
             set_input_monitoring,

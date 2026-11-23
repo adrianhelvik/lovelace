@@ -18,15 +18,16 @@
 //! handed back over a one-shot channel so `start` can report a failure
 //! (no device, unsupported format) synchronously.
 //!
-//! ## Latency (documented hook, not implemented)
+//! ## Latency
 //!
 //! We timestamp the recording's *musical* start (the transport beat at the
 //! moment `start` is called, passed through from the frontend) and place the
-//! resulting clip there. We do **not** compensate for round-trip I/O latency —
-//! the delay between a sound reaching the mic and the samples arriving in the
-//! callback. A proper fix would measure (or let the user calibrate) the
-//! input+output latency and shift the clip earlier by that amount. See
-//! `RecordResult::latency_hint_ms` and the sprint doc's "Latency" section.
+//! resulting clip there. A sound the player makes on a beat reaches the take
+//! later than the beat: the beat leaves the output after the output latency,
+//! and the sound reaches the callback after the input latency. `stop` trims
+//! that time off the front of the take, as it trims the count-in, so the
+//! sound lands on the beat. The latencies are the ones the system reports
+//! ([`RecordLatency`]), plus the Record offset from the Audio dialog.
 
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -51,6 +52,11 @@ struct Active {
     channels: u16,
     /// Musical beat where recording started (from the transport clock).
     start_beat: f64,
+    /// Leading interleaved samples of silence still to add, when the Record
+    /// offset moves the take later than the latency moves it earlier.
+    pad_remaining: usize,
+    /// What the take is moved earlier by, in ms. See [`RecordLatency`].
+    latency_ms: f64,
     /// Leading interleaved samples still to discard for the count-in. Keeping
     /// this as a decreasing counter lets each checkpoint drain the live buffer
     /// without retaining or repeatedly copying the already-trimmed preamble.
@@ -74,6 +80,63 @@ pub fn count_in_trim_samples(count_in_secs: f64, sample_rate: u32, channels: u16
     }
     let frames = (count_in_secs * sample_rate as f64).round() as usize;
     frames * channels as usize
+}
+
+/// What moves a take earlier: the output's latency, the input's latency, and
+/// the Record offset from the Audio dialog. A latency the system does not
+/// report counts as 0.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RecordLatency {
+    pub output_ms: Option<f64>,
+    pub input_ms: Option<f64>,
+    pub offset_ms: f64,
+}
+
+impl RecordLatency {
+    /// The latency of an input that reports it, with the output's latency and
+    /// the Record offset.
+    pub fn of(input: &impl ReportsLatency, output_ms: Option<f64>, offset_ms: f64) -> Self {
+        Self { output_ms, input_ms: input.input_latency_ms(), offset_ms }
+    }
+
+    pub fn total_ms(&self) -> f64 {
+        self.output_ms.unwrap_or(0.0) + self.input_ms.unwrap_or(0.0) + self.offset_ms
+    }
+}
+
+/// An input that can say how long its sound takes to reach the callback.
+pub trait ReportsLatency {
+    fn input_latency_ms(&self) -> Option<f64>;
+}
+
+/// A cpal input device, by the latency Core Audio reports for it.
+struct SystemInput {
+    name: Option<String>,
+    rate: u32,
+}
+
+impl ReportsLatency for SystemInput {
+    fn input_latency_ms(&self) -> Option<f64> {
+        let frames = crate::audio_device::reported_latency_frames(self.name.as_deref()?, true)?;
+        Some(crate::audio_device::frames_to_ms(frames, self.rate))
+    }
+}
+
+/// The input latency the system reports for the input `requested` resolves
+/// to, in ms.
+pub fn input_latency_ms(requested: Option<&str>) -> Option<f64> {
+    let host = cpal::default_host();
+    let device = open_input_device(&host, requested).ok()?;
+    let rate = device.default_input_config().ok()?.sample_rate().0;
+    SystemInput { name: device.name().ok(), rate }.input_latency_ms()
+}
+
+/// The leading samples to drop (count-in and latency) and the silence to add
+/// (a Record offset that moves the take later), both interleaved.
+pub fn lead_samples(count_in_secs: f64, latency_ms: f64, sample_rate: u32, channels: u16) -> (usize, usize) {
+    let trim = count_in_trim_samples(count_in_secs.max(0.0) + latency_ms / 1000.0, sample_rate, channels);
+    let pad = count_in_trim_samples(-(count_in_secs.max(0.0) + latency_ms / 1000.0), sample_rate, channels);
+    (trim, pad)
 }
 
 /// A shared, lock-free input-peak value (block peak, linear 0..1+). Written by
@@ -229,9 +292,8 @@ pub struct RecordResult {
     pub channels: u16,
     pub duration_secs: f64,
     pub start_beat: f64,
-    /// Currently always 0.0 — see the module-level "Latency" note. Kept in the
-    /// payload so a future calibration pass can populate it without a shape
-    /// change to the command's return type.
+    /// How much earlier the take was moved, in ms: the reported latencies
+    /// and the Record offset. See the module's "Latency" note.
     pub latency_hint_ms: f64,
 }
 
@@ -274,6 +336,8 @@ impl Recorder {
         device_name: Option<String>,
         level: Arc<InputLevel>,
         monitor: Arc<MonitorBus>,
+        output_latency_ms: Option<f64>,
+        record_offset_ms: f64,
     ) -> Result<RecordInfo, String> {
         let mut guard = self
             .active
@@ -286,6 +350,8 @@ impl Recorder {
         let host = cpal::default_host();
         let device = open_input_device(&host, device_name.as_deref())?;
         let (config, sample_format, sample_rate, channels) = device_config(&device)?;
+        let input = SystemInput { name: device.name().ok(), rate: sample_rate };
+        let latency = RecordLatency::of(&input, output_latency_ms, record_offset_ms);
 
         // Tell the monitor consumer this stream's rate so its resampler matches
         // the output rate (sprint 575). Feeding the ring is gated by the user's
@@ -347,19 +413,7 @@ impl Recorder {
             }
         }
 
-        *guard = Some(Active {
-            stop,
-            samples,
-            join: Some(join),
-            sample_rate,
-            channels,
-            start_beat,
-            trim_remaining: count_in_trim_samples(count_in_secs, sample_rate, channels),
-            take_stem: recording_stem(),
-            checkpoint_sequence: 0,
-            checkpointed_samples: 0,
-            checkpoint_paths: Vec::new(),
-        });
+        *guard = Some(Active::new(start_beat, count_in_secs, latency, sample_rate, channels, samples, stop, Some(join)));
         Ok(RecordInfo {
             sample_rate,
             channels,
@@ -413,7 +467,7 @@ impl Recorder {
                 active.channels,
             ),
             start_beat: active.start_beat,
-            latency_hint_ms: 0.0,
+            latency_hint_ms: active.latency_ms,
         }))
     }
 
@@ -455,7 +509,7 @@ impl Recorder {
             channels: active.channels,
             duration_secs: duration_secs(total_samples, active.sample_rate, active.channels),
             start_beat: active.start_beat,
-            latency_hint_ms: 0.0,
+            latency_hint_ms: active.latency_ms,
         })
     }
 
@@ -478,6 +532,38 @@ impl Recorder {
     }
 }
 
+impl Active {
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        start_beat: f64,
+        count_in_secs: f64,
+        latency: RecordLatency,
+        sample_rate: u32,
+        channels: u16,
+        samples: Arc<Mutex<Vec<f32>>>,
+        stop: Arc<AtomicBool>,
+        join: Option<JoinHandle<()>>,
+    ) -> Self {
+        let latency_ms = latency.total_ms();
+        let (trim_remaining, pad_remaining) = lead_samples(count_in_secs, latency_ms, sample_rate, channels);
+        Self {
+            stop,
+            samples,
+            join,
+            sample_rate,
+            channels,
+            start_beat,
+            pad_remaining,
+            latency_ms,
+            trim_remaining,
+            take_stem: recording_stem(),
+            checkpoint_sequence: 0,
+            checkpointed_samples: 0,
+            checkpoint_paths: Vec::new(),
+        }
+    }
+}
+
 /// Remove the count-in prefix and atomically detach all complete frames from
 /// the callback buffer. The callback lock is never held during disk I/O.
 fn take_pending_samples(active: &mut Active) -> Result<Vec<f32>, String> {
@@ -490,6 +576,12 @@ fn take_pending_samples(active: &mut Active) -> Result<Vec<f32>, String> {
     active.trim_remaining -= trim;
     if trim > 0 {
         captured = captured.split_off(trim);
+    }
+    if active.pad_remaining > 0 && !captured.is_empty() {
+        let mut padded = vec![0.0; active.pad_remaining];
+        padded.append(&mut captured);
+        captured = padded;
+        active.pad_remaining = 0;
     }
     let channels = active.channels.max(1) as usize;
     let complete = captured.len() / channels * channels;
@@ -973,6 +1065,8 @@ mod tests {
             sample_rate: 48_000,
             channels: 2,
             start_beat: 4.0,
+            pad_remaining: 0,
+            latency_ms: 0.0,
             trim_remaining: 2,
             take_stem: "test".into(),
             checkpoint_sequence: 0,
@@ -986,6 +1080,58 @@ mod tests {
         );
         assert!(samples.lock().unwrap().is_empty());
         assert_eq!(active.trim_remaining, 0);
+    }
+
+    struct FakeInput {
+        latency_ms: f64,
+    }
+
+    impl ReportsLatency for FakeInput {
+        fn input_latency_ms(&self) -> Option<f64> {
+            Some(self.latency_ms)
+        }
+    }
+
+    /// Records a mono take at 48 kHz after a count-in of `count_in` seconds.
+    /// The player claps on the beat they hear, and the clap reaches the take
+    /// `heard_after_ms` after the end of the count-in. Returns the take and
+    /// what the recorder reported.
+    fn take_with_a_clap(count_in: f64, latency: RecordLatency, heard_after_ms: f64, tag: &str) -> (Vec<f32>, RecordResult) {
+        let rate = 48_000;
+        let samples = Arc::new(Mutex::new(Vec::new()));
+        let recorder = Recorder::default();
+        *recorder.active.lock().unwrap() =
+            Some(Active::new(4.0, count_in, latency, rate, 1, samples.clone(), Arc::new(AtomicBool::new(false)), None));
+        let clap = ((count_in + heard_after_ms / 1000.0) * rate as f64).round() as usize;
+        let mut captured = vec![0.0f32; rate as usize * 2];
+        captured[clap] = 0.9;
+        *samples.lock().unwrap() = captured;
+        let dir = std::env::temp_dir().join(format!("lovelace-latency-{tag}-{}", std::process::id()));
+        let result = recorder.stop(&dir).unwrap();
+        let take = lovelace::audio::sample::SampleData::load_wav(std::path::Path::new(&result.path)).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        (take.buffer.to_vec(), result)
+    }
+
+    fn first_sound(take: &[f32]) -> usize {
+        take.iter().position(|s| s.abs() > 0.5).expect("the clap is in the take")
+    }
+
+    #[test]
+    fn a_take_lands_on_the_beat_after_the_reported_latency_and_the_record_offset() {
+        let latency = RecordLatency::of(&FakeInput { latency_ms: 6.0 }, Some(10.0), 2.0);
+        let (take, result) = take_with_a_clap(0.5, latency, 18.0, "known");
+        assert_eq!(first_sound(&take), 0);
+        assert_eq!(result.latency_hint_ms, 18.0);
+        assert_eq!(result.start_beat, 4.0);
+    }
+
+    #[test]
+    fn a_negative_record_offset_moves_the_take_later() {
+        let latency = RecordLatency { output_ms: None, input_ms: None, offset_ms: -100.0 };
+        // Without a count-in, the clap comes as the take starts.
+        let (take, _) = take_with_a_clap(0.0, latency, 0.0, "negative");
+        assert_eq!(first_sound(&take), 4_800, "the clap sits 100 ms into the take");
     }
 
     /// Count-in trim is sample-accurate: N seconds at the device rate becomes
