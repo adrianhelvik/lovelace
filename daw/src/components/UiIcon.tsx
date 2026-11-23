@@ -23,7 +23,7 @@ const paths: Record<string, string> = {
   save: "M4 3h14l3 3v15H3V3ZM7 3v6h10V3M7 21v-8h10v8", sparkle: "m12 2 3 7 7 3-7 3-3 7-3-7-7-3 7-3Z",
   audio: "M4 10v4M8 6v12M12 3v18M16 8v8M20 11v2", tile: "M3 6h18v12H3ZM9 6v12M15 6v12M5 12h2M11 12h2M17 12h2",
   repeat: "M3 6h8v12H3ZM17 9v6M14 12h6", sync: "M3 4v16M21 4v16M3 12c2-5 4-5 6 0s4 5 6 0 4-5 6 0",
-  automation: "M3 20h18M3 16l5-6 5 4 7-8", curve: "M3 18c4 0 5-12 9-12s5 12 9 12", restart: "M5 5v14M19 5l-9 7 9 7Z",
+  automation: "M3 20h18M3 16l5-6 5 4 7-8", modulator: "M2 12c2-7 5-7 7 0s5 7 7 0M21 4v16M18.5 6.5 21 4l2.5 2.5M18.5 17.5 21 20l2.5-2.5", curve: "M3 18c4 0 5-12 9-12s5 12 9 12", restart: "M5 5v14M19 5l-9 7 9 7Z",
   velocity: "M3 21h18M6 21v-8M10 21V7M14 21v-5M18 21V10", song: "M3 6h9M7 12h14M3 18h7M14 18h7",
   drums: "M4 11c0-1.7 3.6-3 8-3s8 1.3 8 3-3.6 3-8 3-8-1.3-8-3ZM4 11v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6M7 3l4 5M17 3l-4 5",
   monitor: "M4 17v-4a8 8 0 0 1 16 0v4M4 15h3v6H4ZM17 15h3v6h-3Z",

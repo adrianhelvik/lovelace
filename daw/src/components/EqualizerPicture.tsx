@@ -1,10 +1,9 @@
 import { For, Index, Show, createMemo, createSignal, type JSX } from "solid-js";
-import { effectParamScale } from "../effects";
 import {
   EQUALIZER_FRAME, bandAt, bandChips, bandEditor, bandSwitched, equalizerDrag, equalizerPicture, equalizerTitle, firstBand, shapeAfterWheel,
 } from "../equalizerPicture";
 import type { EffectSpec } from "../types";
-import ParameterControl from "./ParameterControl";
+import EffectValueRow, { type ValueModulation } from "./EffectValueRow";
 import { pictureDrag, pointInPicture } from "./pictureDrag";
 import UiIcon from "./UiIcon";
 
@@ -18,6 +17,8 @@ export default function EqualizerPicture(props: {
   onParam: (param: number, value: number) => void;
   /** Without it there is no curve button, as for an effect inside a sound. */
   onAutomate?: (param: number) => void;
+  /** Without it there is no modulator button. */
+  modulation?: ValueModulation;
 }): JSX.Element {
   const picture = createMemo(() => equalizerPicture(props.effect));
   const [selected, setSelected] = createSignal(firstBand(props.effect));
@@ -147,20 +148,11 @@ export default function EqualizerPicture(props: {
           </Show>
         </div>
         <Index each={editor().controls}>
-          {(control) => <div class="flex items-center gap-1.5">
-            <div class="min-w-0 flex-1" classList={{ "opacity-40": control().automated }}
-              title={control().automated ? "A curve sets this value" : undefined}>
-              <ParameterControl label={control().label} value={props.effect.params[control().param] ?? control().spec.default}
-                min={control().spec.min} max={control().spec.max} step={control().spec.step} unit={control().spec.unit}
-                scale={effectParamScale(control().spec)} choices={control().spec.choices}
-                onInput={(next) => props.onParam(control().param, next)}
-                onReset={() => props.onParam(control().param, control().spec.default)} />
-            </div>
-            <Show when={props.onAutomate}>
-              <AutomateButton automated={control().automated} label={`${editor().label} ${control().label.toLowerCase()}`}
-                onClick={() => props.onAutomate!(control().param)} />
-            </Show>
-          </div>}
+          {(control) => <EffectValueRow effect={props.effect} param={control().param} spec={control().spec} label={control().label}
+            subject={`${editor().label} ${control().label.toLowerCase()}`} value={props.effect.params[control().param] ?? control().spec.default}
+            onParam={(next) => props.onParam(control().param, next)}
+            onAutomate={props.onAutomate ? () => props.onAutomate!(control().param) : undefined}
+            modulation={props.modulation} />}
         </Index>
       </div>
     </div>

@@ -28,6 +28,7 @@ import { removeBus, renameBus, withBusLevel } from "./busRouting";
 import { recordIntoCurve, type RecSample } from "./automationRecord";
 import { createBusMeters, createTrackMeters } from "./trackMeters";
 import { createGainReduction } from "./gainReduction";
+import { createModulationValues } from "./modulationValues";
 import { createSongNavigation } from "./createSongNavigation";
 import { presentationForSongOpen, songSwitchBlockedMessage, workspaceEscapeAction, workspaceHandlesKey, type ArrangementPresentation } from "./workspaceNavigation";
 import { barAt, parseBarPosition } from "./barPosition";
@@ -1619,6 +1620,10 @@ export default function App() {
   });
   // The gain reduction of each compressor, limiter, clipper and gate.
   const gainReduction = createGainReduction({
+    playing: () => transport.state() === "playing",
+  });
+  // The values the modulators on effects move, while the song plays.
+  const modulationValues = createModulationValues({
     playing: () => transport.state() === "playing",
   });
 
@@ -9253,6 +9258,7 @@ export default function App() {
                 <PatchCanvas
                   session={s()}
                   gainReduction={gainReduction}
+                  modulation={modulationValues}
                   trackColor={resolveTrackColor}
                   trackLevel={trackMeters.level}
                   busLevel={busMeters.level}
@@ -9355,7 +9361,7 @@ export default function App() {
                   <p class="p-4 text-xs text-(--color-text-muted)">Select a track to see its sound, its effects and where it goes.</p>
                 }>
                   {(subject) => (
-                    <TrackPanel session={s()} subject={subject()} focus={panelFocus()} gainReduction={gainReduction}
+                    <TrackPanel session={s()} subject={subject()} focus={panelFocus()} gainReduction={gainReduction} modulation={modulationValues}
                       playedBy={subject().kind === "sound" ? tracksPlayingSound(s(), (() => { const t = soundTarget(); return t?.kind === "shared" ? t.instrumentId : undefined; })()) : undefined}
                       onOpenTrack={(trackId) => openTrackPanel(trackId, "sound")}
                       color={subject().kind === "track" ? resolveTrackColor(s().tracks.findIndex((t) => t.id === (subject() as { trackId: number }).trackId)) : undefined}

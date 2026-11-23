@@ -1,14 +1,15 @@
 import { Index, Show, type JSX } from "solid-js";
-import { effectDef, effectLabel, effectParamScale, paramAutomated } from "../effects";
+import { effectDef, effectLabel } from "../effects";
 import { EQUALIZER_KIND } from "../equalizer";
 import { delayHidesParam } from "../timePicture";
-import type { EffectSpec } from "../types";
+import type { EffectSpec, Modulator } from "../types";
 import EffectPicture, { type EffectMeter } from "./EffectPicture";
-import ParameterControl from "./ParameterControl";
+import EffectValueRow, { type ValueModulation } from "./EffectValueRow";
+import type { FollowChoices } from "./ModulatorPanel";
 import UiIcon from "./UiIcon";
 
-/** The controls of one effect: every value, a curve button per value, and
- *  Replace, Reset and Remove. The Track panel shows them in an open row and
+/** The controls of one effect: every value with its curve and modulator
+ *  buttons, and Replace, Reset and Remove. The Track panel shows them in an open row and
  *  the patch canvas in its popover, so an effect looks the same in both. */
 export function EffectControls(props: {
   effect: EffectSpec;
@@ -23,6 +24,14 @@ export function EffectControls(props: {
   /** The live gain reduction, for an effect on a track, a bus or the master.
    *  An effect inside a sound has none. */
   meter?: EffectMeter;
+  /** Without it there is no modulator button, as for an effect inside a
+   *  sound. */
+  onModulators?: (next: Modulator[]) => void;
+  /** The tracks and buses a modulator can follow. */
+  followable?: FollowChoices;
+  /** The value the effect plays at while the song plays, for a value a
+   *  modulator moves. */
+  liveValue?: (param: number) => number | null;
   /** The song's tempo, for a delay's note lengths. */
   bpm?: number;
   beatsPerBar?: number;
@@ -32,43 +41,28 @@ export function EffectControls(props: {
 }): JSX.Element {
   const def = () => effectDef(props.effect.kind);
   const name = () => effectLabel(props.effect.kind);
+  const modulation = (): ValueModulation | undefined => props.onModulators && {
+    onModulators: props.onModulators, followable: props.followable, bpm: props.bpm ?? 120, live: props.liveValue,
+  };
   return (
     <div class="flex flex-col gap-1.5" data-effect-controls={props.effect.kind}>
       <Show when={def()?.description}><p class="text-[11px] leading-snug text-(--color-text-dim)">{def()!.description}</p></Show>
       {props.note}
       <EffectPicture effect={props.effect} onParam={props.onParam} meter={props.meter} bpm={props.bpm} beatsPerBar={props.beatsPerBar}
-        onAutomate={props.onAutomate} off={props.off || props.effect.enabled === false} />
+        onAutomate={props.onAutomate} modulation={modulation()} off={props.off || props.effect.enabled === false} />
       <Index each={props.effect.params}>
         {(value, param) => {
           const spec = () => def()?.params[param];
-          const label = () => spec()?.name ?? `value ${param + 1}`;
-          const automated = () => paramAutomated(props.effect, param);
           // A delay's picture sets its note length. A delay that follows the
           // tempo has no free time to set.
           // The EQ's picture holds the values of its selected band.
           const hidden = () => (props.effect.kind === "delay" && delayHidesParam(props.effect, param)) || props.effect.kind === EQUALIZER_KIND;
           return (
             <Show when={!hidden()}>
-              <div class="flex items-center gap-1.5">
-                <div class="min-w-0 flex-1" classList={{ "opacity-40": automated() }} title={automated() ? "A curve sets this value" : undefined}>
-                  <ParameterControl label={label()} value={value()} min={spec()?.min ?? 0} max={spec()?.max ?? 1} step={spec()?.step ?? 0.01}
-                    unit={spec()?.unit} scale={effectParamScale(spec())} choices={spec()?.choices}
-                    onInput={(next) => props.onParam(param, next)}
-                    onReset={() => { const fallback = spec()?.default; if (fallback != null) props.onParam(param, fallback); }} />
-                </div>
-                <Show when={props.onAutomate}>
-                  <button class="grid h-6 w-6 shrink-0 place-items-center rounded transition-colors"
-                    classList={{
-                      "bg-(--color-accent) text-(--color-on-accent)": automated(),
-                      "text-(--color-text-muted) hover:bg-(--color-panel-hi) hover:text-(--color-text)": !automated(),
-                    }}
-                    aria-label={automated() ? `Show ${label()} curve` : `Automate ${label()}`}
-                    title={automated() ? "Show this value's curve on the track" : "Draw a curve for this value on the track"}
-                    onClick={() => props.onAutomate!(param)}>
-                    <UiIcon name="automation" size={12} />
-                  </button>
-                </Show>
-              </div>
+              <EffectValueRow effect={props.effect} param={param} spec={spec()} label={spec()?.name ?? `value ${param + 1}`} value={value()}
+                onParam={(next) => props.onParam(param, next)}
+                onAutomate={props.onAutomate ? () => props.onAutomate!(param) : undefined}
+                modulation={modulation()} />
             </Show>
           );
         }}
@@ -77,7 +71,7 @@ export function EffectControls(props: {
         <button class="chip-button hover:chip-button-hover flex items-center gap-1 text-[11px]" aria-label={`Replace ${name()}`} title="Swap in another effect" onClick={() => props.onReplace()}>
           <UiIcon name="swap" size={12} /> Replace
         </button>
-        <button class="chip-button hover:chip-button-hover flex items-center gap-1 text-[11px]" aria-label={`Reset ${name()}`} title="Set every value back to its default. Curves stay." onClick={() => props.onReset()}>
+        <button class="chip-button hover:chip-button-hover flex items-center gap-1 text-[11px]" aria-label={`Reset ${name()}`} title="Set every value back to its default. Curves and modulators stay." onClick={() => props.onReset()}>
           <UiIcon name="reset" size={12} /> Reset
         </button>
         <button class="chip-button ml-auto flex items-center gap-1 text-[11px] hover:bg-(--color-danger-tint) hover:text-(--color-danger)" aria-label={`Remove ${name()}`} onClick={() => props.onRemove()}>

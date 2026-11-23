@@ -1,8 +1,10 @@
 import { For, createSignal, onCleanup } from "solid-js";
 import { render } from "solid-js/web";
+import ContextMenuHost from "../components/ContextMenuHost";
 import { EffectControls } from "../components/EffectRow";
 import { createDefaultEffect, effectLabel, withEffectParam } from "../effects";
 import { BANDS, EQUALIZER_KIND, bandParams } from "../equalizer";
+import { modAmountUnit, modRange, type FollowChoices } from "../modulators";
 import type { EffectSpec } from "../types";
 import "../styles.css";
 
@@ -16,7 +18,7 @@ function eq(changes: [band: string, value: "freq" | "level" | "shape" | "on", to
 /** Settings to show, a few per kind. The free delay times are note lengths
  *  at 124 BPM, as in the demo song. `?kind=delay` shows one kind only, and
  *  `?width=288` sets the width of each sample, as the Track panel's. */
-const SAMPLES: EffectSpec[] = [
+const SAMPLES: EffectSpec[] = ([
   createDefaultEffect(EQUALIZER_KIND),
   eq([["low_cut", "on", 1], ["bell1", "freq", 350], ["bell1", "level", -3], ["bell1", "shape", 0.8]]),
   eq([
@@ -52,10 +54,33 @@ const SAMPLES: EffectSpec[] = [
   { kind: "reverb", params: [0.6, 0.5, 0.3] },
   { kind: "reverb", params: [1, 0.9, 0.4] },
   { kind: "chorus", params: [0.8, 3, 0.35] },
-].map((effect) => ({ enabled: true, ...effect }))
+  { kind: "lpf", params: [900, 0.5, 24], modulators: [
+    { source: { kind: "lfo", rate: { beats: 1 }, shape: "triangle", phase: 0, free: false }, targets: [{ param: 0, amount: 1.5 }, { param: 1, amount: -20 }] },
+  ] },
+  { kind: "ladder", params: [700, 0.6], modulators: [
+    { source: { kind: "steps", rate: { beats: 0.25 }, values: [1, 0.25, -0.5, 0, 0.75, -1, 0.5, -0.25] }, targets: [{ param: 0, amount: 2 }] },
+  ] },
+  { kind: "hpf", params: [120, 0.2, 12], modulators: [
+    { source: { kind: "follow", track: 1, attack_ms: 10, release_ms: 150 }, targets: [{ param: 0, amount: 2 }] },
+  ] },
+  { kind: "tremolo", params: [4, 0.5, 1], modulators: [
+    { source: { kind: "random", rate: { hz: 3 }, smooth_ms: 40, seed: 1 }, targets: [{ param: 1, amount: 30 }] },
+  ] },
+] satisfies EffectSpec[]).map((effect): EffectSpec => ({ enabled: true, ...effect }))
   .filter((effect) => [effect.kind, null].includes(new URLSearchParams(location.search).get("kind")));
 
 const WIDTH = Number(new URLSearchParams(location.search).get("width")) || 300;
+
+/** The tracks and buses of the demo song, for a modulator that follows one. */
+const FOLLOWABLE: FollowChoices = { tracks: [{ id: 1, name: "Kick" }, { id: 2, name: "Bass" }, { id: 3, name: "Pad" }], buses: ["Drums"] };
+
+/** A fake live value that sweeps over the range a modulator moves `param`. */
+function sweep(effect: EffectSpec, param: number, phase: number): number | null {
+  const range = modRange(effect, param);
+  if (!range) return null;
+  const s = (Math.sin(phase) + 1) / 2;
+  return modAmountUnit(effect.kind, param) === "oct" ? range.low * (range.high / range.low) ** s : range.low + (range.high - range.low) * s;
+}
 
 function Gallery() {
   const [time, setTime] = createSignal(0);
@@ -66,6 +91,7 @@ function Gallery() {
   const peak = (seed: number) => (band = 0) => 8 + band + seed % 3;
   return (
     <main class="grid gap-4 p-4" style={{ "grid-template-columns": `repeat(auto-fill, ${WIDTH}px)` }}>
+      <ContextMenuHost />
       <For each={SAMPLES}>
         {(sample, i) => {
           const [effect, setEffect] = createSignal<EffectSpec>(sample);
@@ -75,7 +101,9 @@ function Gallery() {
               <EffectControls effect={effect()} bpm={124} beatsPerBar={4}
                 meter={{ reduction: fake(i()), peak: peak(i()) }}
                 onParam={(param, value) => setEffect((e) => withEffectParam(e, param, value))}
-                onAutomate={() => {}} onReplace={() => {}} onReset={() => setEffect(sample)} onRemove={() => {}} />
+                onAutomate={() => {}} onReplace={() => {}} onReset={() => setEffect(sample)} onRemove={() => {}}
+                onModulators={(modulators) => setEffect((e) => ({ ...e, modulators }))} followable={FOLLOWABLE}
+                liveValue={(param) => sweep(effect(), param, time() * 2 + i())} />
             </section>
           );
         }}

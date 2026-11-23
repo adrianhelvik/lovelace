@@ -21,6 +21,7 @@ import {
   planEnabled,
   planInsert,
   planMove,
+  planModulators,
   planParam,
   planRemove,
   planReplace,
@@ -42,6 +43,8 @@ import { padsOfSession } from "../duckPads";
 import type { Duck, EffectSpec, Send, Session } from "../types";
 import { formatDb, formatGainDb, formatPan, parseDbText, parsePanText, parseVolumeText } from "../units";
 import { meterOf, type GainReduction } from "../gainReduction";
+import { modulationOf, type ModulationValues } from "../modulationValues";
+import { followChoices } from "../modulators";
 import BusRouteChip from "./BusRouteChip";
 import EffectPicker from "./EffectPicker";
 import EffectRow, { EffectControls, type DropMark } from "./EffectRow";
@@ -147,6 +150,8 @@ export interface TrackPanelProps {
   onClose: () => void;
   /** The live gain reduction of the effects on tracks, buses and the master. */
   gainReduction?: GainReduction;
+  /** The values modulators move, while the song plays. */
+  modulation?: ModulationValues;
 }
 
 const PART_TITLES: Record<PanelPart, string> = { sound: "Sound", effects: "Effects", output: "Output" };
@@ -172,6 +177,7 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
   const view = createMemo(() => trackPanelView(props.session, props.subject, props.sound));
   /** The pads of each track's kit, for the ducks a track takes part in. */
   const padsOf = createMemo(() => padsOfSession(props.session));
+  const followable = createMemo(() => followChoices(props.session, props.subject));
   const ctx = (): PanelContext => ({ session: props.session, subject: props.subject, sound: props.sound });
   const track = () => (props.subject.kind === "track" ? props.session.tracks.find((t) => t.id === (props.subject as { trackId: number }).trackId) : undefined);
   const bus = () => (props.subject.kind === "bus" ? props.session.buses?.find((b) => b.id === (props.subject as { busId: number }).busId) : undefined);
@@ -631,6 +637,9 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
               onReset={() => apply(planReset(ctx(), placeOf(row())))}
               onRemove={() => removeRow(row())}
               meter={row().group === "own" ? meterOf(props.gainReduction, props.subject, row().index) : undefined}
+              onModulators={row().group === "own" && props.subject.kind !== "sound" ? (next) => apply(planModulators(ctx(), placeOf(row()), next), gesture) : undefined}
+              followable={followable()}
+              liveValue={row().group === "own" ? modulationOf(props.modulation, props.subject, row().index) : undefined}
               off={!row().on || view().bypassed}
               bpm={props.session.bpm} beatsPerBar={props.session.time_signature?.[0]} />
           </div>

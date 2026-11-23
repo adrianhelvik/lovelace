@@ -4,6 +4,7 @@ import { LEVEL_PICTURE_KINDS } from "../levelPicture";
 import type { EffectSpec } from "../types";
 import { EQUALIZER_KIND } from "../equalizer";
 import EqualizerPicture from "./EqualizerPicture";
+import type { ValueModulation } from "./EffectValueRow";
 import FrequencyPicture from "./FrequencyPicture";
 import LevelPicture from "./LevelPicture";
 import { DelayPicture, ReverbPicture } from "./TimePictures";
@@ -26,6 +27,7 @@ export default function EffectPicture(props: {
   beatsPerBar?: number;
   /** For the EQ, whose picture holds the controls of its values. */
   onAutomate?: (param: number) => void;
+  modulation?: ValueModulation;
   /** True when the effect does not play: it is switched off, or the whole
    *  list is bypassed. The picture then shows faded and grey. */
   off?: boolean;
@@ -52,11 +54,12 @@ function Pictures(props: {
   bpm?: number;
   beatsPerBar?: number;
   onAutomate?: (param: number) => void;
+  modulation?: ValueModulation;
 }): JSX.Element {
   return (
     <Switch>
       <Match when={props.effect.kind === EQUALIZER_KIND}>
-        <EqualizerPicture effect={props.effect} onParam={props.onParam} onAutomate={props.onAutomate} />
+        <EqualizerPicture effect={props.effect} onParam={props.onParam} onAutomate={props.onAutomate} modulation={props.modulation} />
       </Match>
       <Match when={FREQUENCY_PICTURE_KINDS.has(props.effect.kind)}>
         <FrequencyPicture effect={props.effect} onParam={props.onParam} meter={props.effect.kind === "multiband" ? props.meter : undefined} />

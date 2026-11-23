@@ -1,5 +1,6 @@
 import { effectDef, fitEffectParam, paramAutomated } from "./effects";
 import { frequencyResponse } from "./effectResponse";
+import { effectAtModEnd } from "./modulators";
 import { HIGHEST_HZ, LOWEST_HZ, dbToY, freqToX, hzText, pathOf, plotHeight, shiftFreq, type PictureFrame } from "./pictureFrame";
 import type { EffectSpec } from "./types";
 
@@ -85,17 +86,39 @@ export function frequencyGrid(frame: PictureFrame, min: number, max: number, ste
   return { freqGrid: FREQ_GRID.map(({ freq, label }) => ({ x: freqToX(frame, freq), label })), levelGrid };
 }
 
+/** The points of the response curve of `effect`, low to high, or null for
+ *  an effect without one. */
+function responsePoints(effect: EffectSpec, frame: PictureFrame): [number, number][] | null {
+  const { min, max } = rangeOf(effect.kind);
+  const response = frequencyResponse(effect.kind, effect.params);
+  if (!response) return null;
+  const points: [number, number][] = [];
+  const count = 140;
+  for (let i = 0; i <= count; i++) {
+    const freq = LOWEST_HZ * (HIGHEST_HZ / LOWEST_HZ) ** (i / count);
+    points.push([freqToX(frame, freq), dbToY(frame, response(freq), min, max)]);
+  }
+  return points;
+}
+
+/** The response of `effect` at both ends of its modulators' swing, and the
+ *  area between the two curves. Null when no modulator moves the effect, or
+ *  when it has no curve. */
+export function frequencyRange(effect: EffectSpec, frame: PictureFrame = FREQUENCY_FRAME): { low: string; high: string; area: string } | null {
+  if (!effect.modulators?.some((m) => m.targets.length > 0)) return null;
+  const low = responsePoints(effectAtModEnd(effect, "low"), frame);
+  const high = responsePoints(effectAtModEnd(effect, "high"), frame);
+  if (!low || !high) return null;
+  const back = [...high].reverse().map(([x, y]) => `L${x.toFixed(1)} ${y.toFixed(1)}`).join(" ");
+  return { low: pathOf(low), high: pathOf(high), area: `${pathOf(low)} ${back} Z` };
+}
+
 /** The picture of `effect`: its response curve, the handles and the lines. */
 export function frequencyPicture(effect: EffectSpec, frame: PictureFrame = FREQUENCY_FRAME): FrequencyPicture {
   const { min, max } = rangeOf(effect.kind);
   const response = frequencyResponse(effect.kind, effect.params);
   const at = (freq: number) => dbToY(frame, response ? response(freq) : 0, min, max);
-  const points: [number, number][] = [];
-  const count = 140;
-  for (let i = 0; i <= count; i++) {
-    const freq = LOWEST_HZ * (HIGHEST_HZ / LOWEST_HZ) ** (i / count);
-    points.push([freqToX(frame, freq), at(freq)]);
-  }
+  const points = responsePoints(effect, frame) ?? [];
   const filled = effect.kind === "lpf" || effect.kind === "hpf" || effect.kind === "bpf" || effect.kind === "ladder" || effect.kind === "mono_below";
   const handles = handleParams(effect.kind).map(({ id, freq, level }) => {
     const hz = effect.params[freq] ?? 1000;

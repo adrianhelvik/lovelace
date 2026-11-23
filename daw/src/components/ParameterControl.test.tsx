@@ -79,3 +79,20 @@ it("turns from a list of choices into a slider and back when the value it shows 
   setChoices([{ value: 24, label: "24 dB/oct" }]);
   expect(screen.getByRole("combobox", { name: "Slope" })).toBeTruthy();
 });
+
+it("shows the range a modulator moves the value over, by octave on a log slider", () => {
+  render(() => <ParameterControl label="cutoff" value={800} min={20} max={18000} step={1} scale="log" range={{ low: 400, high: 1600 }} onInput={() => {}} />);
+  const band = document.querySelector<HTMLElement>("[data-mod-range]")!;
+  const at = (hz: number) => Math.log(hz / 20) / Math.log(18000 / 20);
+  expect(Number(band.dataset.from)).toBeCloseTo(at(400));
+  expect(Number(band.dataset.to)).toBeCloseTo(at(1600));
+  expect(band.getAttribute("title")).toBe("Moves from 400 to 1600");
+});
+
+it("marks the value the effect plays at, and no mark without one", () => {
+  const [live, setLive] = createSignal<number | null>(null);
+  render(() => <ParameterControl label="amount" value={0.5} min={0} max={1} step={0.01} range={{ low: 0.25, high: 0.75 }} live={live()} onInput={() => {}} />);
+  expect(document.querySelector("[data-mod-live]")).toBeNull();
+  setLive(0.7);
+  expect(Number(document.querySelector<HTMLElement>("[data-mod-live]")!.dataset.at)).toBeCloseTo(0.7);
+});

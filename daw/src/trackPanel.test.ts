@@ -1,14 +1,17 @@
 import { describe, expect, it } from "vitest";
 import { createDefaultEffect } from "./effects";
+import { addModulator } from "./modulators";
 import { readSoundExpressionEffects, writeSoundExpressionEffects } from "./soundExpressionEffects";
 import {
   MULTI_SOUND_REFUSAL,
   SOUND_CAPTION,
   planBypass,
   planInsert,
+  planModulators,
   planMove,
   planParam,
   planRemove,
+  planReplace,
   planReset,
   trackPanelView,
   type PanelContext,
@@ -214,5 +217,41 @@ describe("editing a row", () => {
     expect(applied(ctx, planBypass(ctx, true)).tracks[0]!.fx_bypass).toBe(true);
     const master = ctxOf(session(), { kind: "master" }, undefined);
     expect(applied(master, planBypass(master, true)).master_fx_bypass).toBe(true);
+  });
+});
+
+describe("modulators on a row", () => {
+  const moving = () => addModulator(fx("lpf", { params: [380, 0.1, 12] }), 0);
+
+  it("sets the modulators of a track's effect, of a bus's and of the master's", () => {
+    const lfo = moving().modulators!;
+    const ctx = ctxOf(session());
+    expect(applied(ctx, planModulators(ctx, { group: "own", index: 0 }, lfo)).tracks[0]!.effects![0]!.modulators).toEqual(lfo);
+    const bus = ctxOf(session(), { kind: "bus", busId: 1 }, undefined);
+    expect(applied(bus, planModulators(bus, { group: "own", index: 0 }, lfo)).buses![0]!.effects![0]!.modulators).toEqual(lfo);
+    const master = ctxOf(session(), { kind: "master" }, undefined);
+    expect(applied(master, planModulators(master, { group: "own", index: 0 }, lfo)).master_effects![0]!.modulators).toEqual(lfo);
+  });
+
+  it("takes the modulators away when the list is empty", () => {
+    const ctx = ctxOf(session({ effects: [moving()] }));
+    expect(applied(ctx, planModulators(ctx, { group: "own", index: 0 }, [])).tracks[0]!.effects![0]!).not.toHaveProperty("modulators");
+  });
+
+  it("gives no modulator to an effect inside the sound", () => {
+    const s = session({ instrument: withSoundFx("lpf") });
+    expect(planModulators(ctxOf(s), { group: "sound", index: 0 }, moving().modulators!).kind).toBe("none");
+  });
+
+  it("keeps the modulators when the effect is reset, and drops them when it is replaced", () => {
+    const ctx = ctxOf(session({ effects: [moving()] }));
+    expect(applied(ctx, planReset(ctx, { group: "own", index: 0 })).tracks[0]!.effects![0]!.modulators).toEqual(moving().modulators);
+    expect(applied(ctx, planReplace(ctx, { group: "own", index: 0 }, "hpf")).tracks[0]!.effects![0]!.modulators).toBeUndefined();
+  });
+
+  it("refuses to move an effect with a modulator into the sound", () => {
+    const ctx = ctxOf(session({ effects: [moving()] }));
+    const edit = planMove(ctx, { group: "own", index: 0 }, { group: "sound", index: 0 });
+    expect(edit).toEqual({ kind: "refused", reason: "A modulator moves its cutoff. A sound cannot hold a modulator." });
   });
 });
