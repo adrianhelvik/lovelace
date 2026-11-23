@@ -1,12 +1,16 @@
 //! Offline mixdown through the live mixer.
 //!
 //! A session is mixed in two halves. Each DAW track renders alone into a
-//! *stem*: its instrument, clips and insert FX, with the fader at unity. The
-//! *mix program* holds everything after the faders: buses, sends, ducks, the
-//! master mix and master FX, with one silent input track per DAW track. A
-//! [`Mixer`] takes over the mix program and applies each strip's fader, pan,
-//! mute and solo. Bounce and stem export run here; live playback runs the same
-//! two halves in `audio::LivePlayer`.
+//! *stem*: its instrument and clips, with the fader at unity. The *mix
+//! program* holds everything after that: the tracks' insert effects, buses,
+//! sends, ducks, the master mix and master FX, with one silent input track
+//! per DAW track. A [`Mixer`] takes over the mix program and applies each
+//! strip's fader, pan, mute and solo. Bounce and stem export run here; live
+//! playback runs the same two halves in `audio::LivePlayer`.
+//!
+//! A track's insert effects run in the mix program, so a change to one is
+//! heard at once while the song plays. Some tracks keep their effects in
+//! their stem instead, see [`effects_in_mix`].
 
 use std::collections::HashMap;
 
@@ -17,11 +21,49 @@ use serde::{Deserialize, Serialize};
 use crate::audio::{CHANNELS, SAMPLE_RATE};
 use crate::session::{AutoPoint, CurveKind, PreservedKind, Section, Session, TempoChange, Track};
 
-/// The `.lace` program for one track on its own, fader at unity.
-pub fn stem_session(session: &Session, track_id: u32) -> Session {
+/// The tracks whose insert effects run in the mix program, after the
+/// track's input. Every other track keeps its effects in its stem:
+///
+/// - A track with no effect switched on has nothing to run.
+/// - A track that a duck sends or receives plays through a bus of its own in
+///   the mix program, and its effects would run before its fader there.
+/// - A track with overlapping notes and no voice pool plays as several
+///   input tracks, one per voice lane, and each lane runs its own effects.
+/// - In a song with tempo changes, every track does: the mix program plays
+///   at one tempo, and an effect timed in beats would drift.
+pub fn effects_in_mix(session: &Session) -> std::collections::HashSet<u32> {
+    let beats_per_bar = session.time_signature.0.max(1) as f64;
+    if !session.tempo_changes.is_empty() {
+        return Default::default();
+    }
+    session
+        .tracks
+        .iter()
+        .filter(|t| !t.is_group && !t.fx_bypass)
+        .filter(|t| session.track_effects(t).iter().any(|e| e.enabled))
+        .filter(|t| {
+            !session.ducks.iter().any(|duck| {
+                [duck.trigger.as_str(), duck.target.as_str()]
+                    .iter()
+                    .any(|name| *name == format!("t_{}", t.id) || *name == t.name)
+            })
+        })
+        .filter(|t| session.bus_input_idents(t.id, beats_per_bar).len() == 1)
+        .map(|t| t.id)
+        .collect()
+}
+
+/// The `.lace` program for one track on its own, fader at unity. With
+/// `without_effects`, the track's insert effects are left out, because the
+/// mix program runs them.
+pub fn stem_session(session: &Session, track_id: u32, without_effects: bool) -> Session {
     let mut stem = session.clone();
     stem.tracks.retain(|t| t.id == track_id && !t.is_group);
     for t in &mut stem.tracks {
+        if without_effects {
+            t.effects.clear();
+            t.effect_chain_id = None;
+        }
         t.muted = false;
         t.solo = false;
         t.solo_defeat = false;
@@ -58,11 +100,13 @@ pub fn stem_session(session: &Session, track_id: u32) -> Session {
 
 /// The mix program: every DAW track becomes a silent input track with the
 /// same `.lace` names as in the full program, so bus, send and duck code finds
-/// them. Returns the session and, per input track, the names that carry it.
-pub fn mix_session(session: &Session) -> (Session, Vec<(u32, Vec<String>)>) {
+/// them. A track in `with_effects` keeps its insert effects after its input.
+/// Returns the session and, per input track, the names that carry it.
+pub fn mix_session(session: &Session, with_effects: &std::collections::HashSet<u32>) -> (Session, Vec<(u32, Vec<String>)>) {
     let beats_per_bar = session.time_signature.0.max(1) as f64;
     let mut mix = session.clone();
     for t in mix.tracks.iter_mut().filter(|t| !t.is_group) {
+        let effects = with_effects.contains(&t.id).then(|| session.track_effects(t).to_vec());
         let lanes = session.bus_input_idents(t.id, beats_per_bar).len().max(1);
         // Overlapping notes give the emitter the same number of voice lanes,
         // and so the same `t_<id>_<lane>` names, as the full program.
@@ -75,7 +119,7 @@ pub fn mix_session(session: &Session) -> (Session, Vec<(u32, Vec<String>)>) {
         .expect("input clip")];
         t.instrument = "sine(@pitch)".into();
         t.source_synth = None;
-        t.effects.clear();
+        t.effects = effects.unwrap_or_default();
         t.effect_chain_id = None;
         t.fx_bypass = false;
         t.automation.clear();
@@ -124,6 +168,10 @@ pub struct MixView {
     pub master_muted: bool,
     #[serde(default)]
     pub master_automation: HashMap<String, Vec<AutoPoint>>,
+    /// The effect chains, for a moved effect control to reach the playing
+    /// mix. `None` from a sender that leaves them out.
+    #[serde(default)]
+    pub effects: Option<EffectRacks>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -179,6 +227,7 @@ impl MixView {
             master_pan: session.master_pan,
             master_muted: session.master_muted,
             master_automation: session.master_automation.clone(),
+            effects: Some(EffectRacks::of(session)),
         }
     }
 
@@ -342,11 +391,14 @@ pub struct MixPlan {
 
 impl MixPlan {
     pub fn of(session: &Session) -> Result<Self, String> {
-        let (mix_session, inputs) = mix_session(session);
+        let live = effects_in_mix(session);
+        let (mix_session, inputs) = mix_session(session, &live);
         let mix = mix_session.to_lace().map_err(|e| e.to_string())?;
         let stems = inputs
             .iter()
-            .map(|(id, _)| stem_session(session, *id).to_lace().map(|lace| (*id, lace)).map_err(|e| e.to_string()))
+            .map(|(id, _)| {
+                stem_session(session, *id, live.contains(id)).to_lace().map(|lace| (*id, lace)).map_err(|e| e.to_string())
+            })
             .collect::<Result<Vec<_>, _>>()?;
         Ok(Self { stems, mix, inputs, view: MixView::of(session), song_frames: song_frames(session) })
     }
@@ -399,6 +451,9 @@ pub struct EffectMap {
     /// By bus name: the bus id and its effects.
     buses: HashMap<String, (u32, Vec<usize>)>,
     tracks: HashMap<u32, Vec<usize>>,
+    /// The tracks whose effects run in the mix program. Their stems hold
+    /// only the stages of their instrument.
+    in_mix: std::collections::HashSet<u32>,
 }
 
 /// The id of the track a phrase-lane bus carries the effects of. The emitter
@@ -424,6 +479,7 @@ impl EffectMap {
                 .iter()
                 .map(|t| (t.id, switched_on(session.track_effects(t), t.fx_bypass)))
                 .collect(),
+            in_mix: effects_in_mix(session),
         }
     }
 
@@ -437,7 +493,8 @@ impl EffectMap {
                 (None, Some(track)) => ChainOwner::Track(track),
                 (None, None) => ChainOwner::Bus { id: None, name: name.clone() },
             }),
-            (GainSource::Track(id), ChainPlace::Track(_)) => Some(ChainOwner::Track(id)),
+            (GainSource::Track(id), ChainPlace::Track(_)) => (!self.in_mix.contains(&id)).then_some(ChainOwner::Track(id)),
+            (GainSource::Mix, ChainPlace::Track(name)) => name.strip_prefix("t_")?.parse().ok().map(ChainOwner::Track),
             _ => None,
         }
     }
@@ -596,6 +653,188 @@ pub fn premaster_pass(render: &MixRender, base: &std::path::Path, heard: &[u32])
     }
     out.truncate(render.mix.len());
     Ok(out)
+}
+
+/// Every effect chain the mix program runs, as the session stores it: the
+/// master chain, each bus's chain, and the chain of each track in
+/// [`effects_in_mix`]. The frontend sends this with the mixer settings, so
+/// a moved control reaches the playing mix without a new render.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct EffectRacks {
+    #[serde(default)]
+    pub master: Vec<crate::session::EffectSpec>,
+    #[serde(default)]
+    pub master_bypass: bool,
+    #[serde(default)]
+    pub buses: Vec<BusRack>,
+    #[serde(default)]
+    pub tracks: Vec<TrackRack>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BusRack {
+    pub name: String,
+    #[serde(default)]
+    pub effects: Vec<crate::session::EffectSpec>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TrackRack {
+    pub id: u32,
+    #[serde(default)]
+    pub effects: Vec<crate::session::EffectSpec>,
+    #[serde(default)]
+    pub bypass: bool,
+}
+
+/// One value of one effect for the playing mix to glide to.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ParamChange {
+    pub place: lovelace::audio::meter::ChainPlace,
+    /// The effect's position in its chain, which counts the effects that
+    /// are switched on.
+    pub position: usize,
+    /// The processor's name for the value, see `Processor::set_param`.
+    pub name: String,
+    pub value: f32,
+}
+
+/// The processor's name for stored number `index` of an effect of `kind`,
+/// when the running processor can take a new value for it. Any other
+/// change to the number needs a new mix program.
+pub fn live_param(kind: &str, params: &[f64], index: usize) -> Option<String> {
+    let name = match (kind, index) {
+        // A slope other than 12 dB makes a steep filter, which has no glide.
+        ("lpf" | "hpf", 0 | 1) if params.get(2).is_none_or(|slope| *slope == 12.0) => ["freq", "res"][index],
+        ("compress" | "compressor", 0) => "threshold",
+        ("compress" | "compressor", 1) => "ratio",
+        ("compress" | "compressor", 2) => "attack",
+        ("compress" | "compressor", 3) => "release",
+        ("compress" | "compressor", 4) => "makeup",
+        ("compress", 5) => "knee",
+        ("compress", 7) => "detector_hpf",
+        ("compress", 8) => "mix",
+        ("reverb", 0) => "size",
+        ("reverb", 1) => "damping",
+        ("reverb", 2) => "mix",
+        ("delay", 1) => "feedback",
+        ("delay", 2) => "mix",
+        ("drive", 0) => "amount",
+        ("drive", 1) => "mix",
+        ("chorus", 0) => "rate",
+        ("chorus", 1) => "depth",
+        ("chorus", 2) => "mix",
+        ("limit", 0) => "ceiling",
+        ("limit", 1) => "release",
+        ("clip", 0) => "ceiling",
+        ("clip", 1) => "softness",
+        ("width", 0) => "amount",
+        (crate::equalizer::KIND, _) => return crate::equalizer::live_param(index),
+        _ => return None,
+    };
+    Some(name.to_string())
+}
+
+/// Whether stored number `index` of `effect` is set by a value the running
+/// processor can take, rather than by a curve.
+fn is_live(effect: &crate::session::EffectSpec, index: usize) -> bool {
+    !effect.param_automation.get(&index).is_some_and(|curve| curve.len() >= 2)
+        && live_param(&effect.kind, &effect.params, index).is_some()
+}
+
+impl EffectRacks {
+    pub fn of(session: &Session) -> Self {
+        let in_mix = effects_in_mix(session);
+        Self {
+            master: session.master_effects.clone(),
+            master_bypass: session.master_fx_bypass,
+            buses: session.buses.iter().map(|b| BusRack { name: b.name.clone(), effects: b.effects.clone() }).collect(),
+            tracks: session
+                .tracks
+                .iter()
+                .filter(|t| in_mix.contains(&t.id))
+                .map(|t| TrackRack { id: t.id, effects: session.track_effects(t).to_vec(), bypass: t.fx_bypass })
+                .collect(),
+        }
+    }
+
+    /// Every chain with where the mix program runs it.
+    fn chains(&self) -> Vec<(lovelace::audio::meter::ChainPlace, &[crate::session::EffectSpec], bool)> {
+        use lovelace::audio::meter::ChainPlace;
+        let mut chains = vec![(ChainPlace::Master, &self.master[..], self.master_bypass)];
+        chains.extend(self.buses.iter().map(|b| (ChainPlace::Bus(b.name.clone()), &b.effects[..], false)));
+        chains.extend(self.tracks.iter().map(|t| (ChainPlace::Track(format!("t_{}", t.id)), &t.effects[..], t.bypass)));
+        chains
+    }
+
+    /// The values that changed from `self` to `next`, or `None` when the
+    /// change needs a new mix program: an effect added, removed, moved,
+    /// switched or changed in a number the running processor cannot take.
+    pub fn changes_to(&self, next: &EffectRacks) -> Option<Vec<ParamChange>> {
+        let (before, after) = (self.chains(), next.chains());
+        if before.len() != after.len() {
+            return None;
+        }
+        let mut changes = Vec::new();
+        for ((place, old, old_bypass), (next_place, new, new_bypass)) in before.into_iter().zip(after) {
+            if place != next_place || old_bypass != new_bypass || old.len() != new.len() {
+                return None;
+            }
+            let mut position = 0;
+            for (a, b) in old.iter().zip(new) {
+                let same_curves = serde_json::to_value(&a.param_automation).ok() == serde_json::to_value(&b.param_automation).ok();
+                if a.kind != b.kind || a.enabled != b.enabled || a.params.len() != b.params.len() || !same_curves {
+                    return None;
+                }
+                if !a.enabled || new_bypass {
+                    continue;
+                }
+                for (index, (x, y)) in a.params.iter().zip(&b.params).enumerate() {
+                    if x == y {
+                        continue;
+                    }
+                    if !is_live(a, index) || !is_live(b, index) {
+                        return None;
+                    }
+                    let name = live_param(&b.kind, &b.params, index)?;
+                    changes.push(ParamChange { place: place.clone(), position, name, value: *y as f32 });
+                }
+                position += 1;
+            }
+        }
+        Some(changes)
+    }
+}
+
+/// The mix program of `session` with every value the running processors
+/// can take set to 0. Two sessions with the same shape differ only in such
+/// values, so one mix can play both.
+pub fn mix_shape(session: &Session) -> Result<String, String> {
+    let live = effects_in_mix(session);
+    let mut shaped = session.clone();
+    let flatten = |effects: &mut Vec<crate::session::EffectSpec>| {
+        for effect in effects.iter_mut() {
+            for index in 0..effect.params.len() {
+                if is_live(effect, index) {
+                    effect.params[index] = 0.0;
+                }
+            }
+        }
+    };
+    flatten(&mut shaped.master_effects);
+    for bus in &mut shaped.buses {
+        flatten(&mut bus.effects);
+    }
+    for i in 0..shaped.tracks.len() {
+        if live.contains(&shaped.tracks[i].id) {
+            let mut effects = shaped.track_effects(&shaped.tracks[i]).to_vec();
+            flatten(&mut effects);
+            shaped.tracks[i].effects = effects;
+            shaped.tracks[i].effect_chain_id = None;
+        }
+    }
+    let (mix, _) = mix_session(&shaped, &live);
+    mix.to_lace().map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

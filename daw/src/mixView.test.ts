@@ -46,6 +46,24 @@ describe("mixViewOf", () => {
     expect(view.tracks[1]).toMatchObject({ id: 9, is_group: true, volume: 0.5, muted: true });
   });
 
+  it("carries the effect chains, with a shared chain in place of the track's own", () => {
+    const lpf = { kind: "lpf", params: [800, 0.2], enabled: true };
+    const verb = { kind: "reverb", params: [0.5, 0.4, 0.3], enabled: true };
+    const withFx = {
+      ...session,
+      master_effects: [verb],
+      buses: [{ id: 3, name: "drums", inputs: [1], effects: [lpf] }],
+      effect_chains: [{ id: 4, effects: [verb] }],
+      tracks: [{ ...session.tracks[0], effects: [lpf], effect_chain_id: 4, fx_bypass: true }, session.tracks[1]],
+    } as unknown as Session;
+    expect(mixViewOf(withFx).effects).toEqual({
+      master: [verb],
+      master_bypass: false,
+      buses: [{ name: "drums", effects: [lpf] }],
+      tracks: [{ id: 1, effects: [verb], bypass: true }],
+    });
+  });
+
   it("leaves out notes and clips", () => {
     expect(JSON.stringify(mixViewOf(session))).not.toContain("notes");
   });

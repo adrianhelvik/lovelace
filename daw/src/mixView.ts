@@ -1,8 +1,9 @@
-import type { Session } from "./types";
+import type { EffectSpec, Session } from "./types";
 
 /** The mixer fields of a session, in the shape `transport_set_mix` reads.
- *  Sent on every fader, pan, mute or solo change while playing, so it leaves
- *  out the notes and clips the mixer never needs. */
+ *  Sent on every fader, pan, mute, solo or effect change while playing, so it
+ *  leaves out the notes and clips the mixer never needs. The effect chains
+ *  let a moved effect control reach the playing mix at once. */
 export interface MixView {
   bpm: number;
   time_signature: [number, number];
@@ -23,6 +24,12 @@ export interface MixView {
   master_pan: number;
   master_muted: boolean;
   master_automation: NonNullable<Session["master_automation"]>;
+  effects: {
+    master: EffectSpec[];
+    master_bypass: boolean;
+    buses: { name: string; effects: EffectSpec[] }[];
+    tracks: { id: number; effects: EffectSpec[]; bypass: boolean }[];
+  };
 }
 
 const MIX_CURVES = ["volume", "pan"] as const;
@@ -55,5 +62,21 @@ export function mixViewOf(session: Session): MixView {
     master_pan: session.master_pan ?? 0,
     master_muted: session.master_muted ?? false,
     master_automation: session.master_automation ?? {},
+    effects: {
+      master: session.master_effects ?? [],
+      master_bypass: session.master_fx_bypass ?? false,
+      buses: (session.buses ?? []).map((bus) => ({ name: bus.name, effects: bus.effects ?? [] })),
+      tracks: session.tracks
+        .filter((t) => !t.is_group)
+        .map((t) => ({ id: t.id, effects: trackEffects(session, t), bypass: t.fx_bypass ?? false })),
+    },
   };
+}
+
+/** The effects a track plays: its shared chain when it has one, else its own. */
+function trackEffects(session: Session, track: Session["tracks"][number]): EffectSpec[] {
+  const shared = track.effect_chain_id == null
+    ? undefined
+    : session.effect_chains?.find((chain) => chain.id === track.effect_chain_id);
+  return shared?.effects ?? track.effects ?? [];
 }

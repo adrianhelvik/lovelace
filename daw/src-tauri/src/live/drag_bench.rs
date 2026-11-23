@@ -87,8 +87,11 @@ pub fn sweep(from: f64, to: f64, count: usize) -> Vec<f64> {
 /// How the edits of a drag reach the engine.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Delivery {
-    /// Every change is handed to the engine as it happens.
+    /// Every change is handed to the engine as it happens, as a new song.
     EachChange,
+    /// Every change is sent with the mixer settings, as the app sends a
+    /// moved control while playing (`AudioEngine::set_mix`).
+    WithTheMix,
     /// The app's rule for an effect edit: one swap 200 ms after the last
     /// change, and only while a loop plays.
     AfterTheDrag,
@@ -109,9 +112,34 @@ pub struct Played {
     pub renders_done_after: Option<Duration>,
 }
 
+/// How the playback keeps time.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Clock {
+    /// Each device buffer waits for its time, as a sound card asks for it.
+    /// Background renders race the playhead as they do in the app.
+    RealTime,
+    /// Buffers follow each other at once, and each change arrives at its
+    /// frame of the song. The result is the same on every run.
+    Frames,
+}
+
 /// Play `song` for `total` seconds in real time. From `start`, `values`
 /// reach `control` over `span` seconds.
 pub fn play_drag(song: &Session, control: Control, values: &[f64], start: f64, span: f64, total: f64, delivery: Delivery) -> Played {
+    play_drag_with(song, control, values, start, span, total, delivery, Clock::RealTime)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn play_drag_with(
+    song: &Session,
+    control: Control,
+    values: &[f64],
+    start: f64,
+    span: f64,
+    total: f64,
+    delivery: Delivery,
+    clock: Clock,
+) -> Played {
     let base = std::env::temp_dir();
     let running = Arc::new(AtomicUsize::new(0));
     let most = Arc::new(AtomicUsize::new(0));
@@ -146,7 +174,7 @@ pub fn play_drag(song: &Session, control: Control, values: &[f64], start: f64, s
 
     // When each hand-over is due, in seconds of song time, and the value then.
     let due: Vec<(f64, f64)> = match delivery {
-        Delivery::EachChange => values
+        Delivery::EachChange | Delivery::WithTheMix => values
             .iter()
             .enumerate()
             .map(|(i, v)| (start + span * i as f64 / (values.len() - 1).max(1) as f64, *v))
@@ -170,14 +198,32 @@ pub fn play_drag(song: &Session, control: Control, values: &[f64], start: f64, s
     let mut last_edit_at = None;
     while played.out.len() < (total * RATE) as usize * 2 {
         let at = Duration::from_secs_f64(played.out.len() as f64 / 2.0 / RATE);
-        if let Some(wait) = at.checked_sub(begin.elapsed()) {
-            std::thread::sleep(wait);
-        }
-        while next < due.len() && begin.elapsed().as_secs_f64() >= due[next].0 {
+        let now = match clock {
+            Clock::RealTime => {
+                if let Some(wait) = at.checked_sub(begin.elapsed()) {
+                    std::thread::sleep(wait);
+                }
+                begin.elapsed().as_secs_f64()
+            }
+            Clock::Frames => at.as_secs_f64(),
+        };
+        while next < due.len() && now >= due[next].0 {
             control.set(&mut current, due[next].1);
             let t = Instant::now();
-            let load = cache.prepare(&current, false, &base, true, &mut spawn, report.clone()).expect("prepare");
-            player.load(load, &mut drop);
+            match delivery {
+                Delivery::WithTheMix => {
+                    let view = crate::mixdown::MixView::of(&current);
+                    let (strips, master) = cache.mix_params(&view);
+                    let changes = cache.effect_changes(&view);
+                    let (number, _) = cache.bus_ids();
+                    player.set_mix(strips, master);
+                    player.glide_effects(number, &changes);
+                }
+                Delivery::EachChange | Delivery::AfterTheDrag => {
+                    let load = cache.prepare(&current, false, &base, true, &mut spawn, report.clone()).expect("prepare");
+                    player.load(load, &mut drop);
+                }
+            }
             played.hand_over.push(t.elapsed());
             played.edits.push(player.position());
             next += 1;
@@ -243,9 +289,6 @@ pub struct Measured {
     /// From the last change until the output stays equal to a bounce with
     /// the final value.
     pub settled_ms: Option<f64>,
-    /// Share of the drag in which the output differs from the song with no
-    /// edit.
-    pub heard_during_drag: f64,
     /// 10 ms windows after the output first changed in which it equals the
     /// song with no edit again, while the same sweep as an automation curve
     /// sounds different there.
@@ -270,7 +313,6 @@ pub fn measure(played: &Played, before: &[f32], after: &[f32], ideal: &[f32], dr
         None => Some(0.0),
     };
     let drag = drag_end.max(first + 1);
-    let heard = (first..drag).filter(|&i| frame_differs(out, before, i)).count() as f64 / (drag - first) as f64;
     let window = (RATE / 100.0) as usize;
     let back_to_old = match first_diff {
         Some(from) => (from / window + 1..frames / window)
@@ -293,7 +335,6 @@ pub fn measure(played: &Played, before: &[f32], after: &[f32], ideal: &[f32], dr
     Measured {
         first_heard_ms: first_diff.map(|i| ms((i - first) as u64)),
         settled_ms,
-        heard_during_drag: heard,
         back_to_old,
         silent_windows,
         underruns: played.underruns,
@@ -316,6 +357,184 @@ pub fn references(song: &Session, control: Control, values: &[f64], start: f64, 
     let mut automated = song.clone();
     control.curve(&mut automated, start, start + span.max(1e-3), values);
     References { before: bounce(song, frames), after: bounce(&last, frames), ideal: bounce(&automated, frames) }
+}
+
+#[cfg(test)]
+mod bar {
+    //! A moved effect control is heard within about 30 ms, with no click,
+    //! no gap and no repeat, at any speed, and the last value wins.
+
+    use super::*;
+
+    /// Within this, a change is heard at once.
+    const HEARD_MS: f64 = 30.0;
+
+    struct Drag {
+        song: Session,
+        control: Control,
+        values: Vec<f64>,
+        start: f64,
+        span: f64,
+        total: f64,
+    }
+
+    impl Drag {
+        fn play(&self) -> (Played, References) {
+            let frames = (self.total * RATE) as usize;
+            let refs = references(&self.song, self.control, &self.values, self.start, self.span, frames);
+            let played = play_drag_with(&self.song, self.control, &self.values, self.start, self.span, self.total, Delivery::WithTheMix, Clock::Frames);
+            (played, refs)
+        }
+
+        fn drag_end(&self) -> usize {
+            ((self.start + self.span) * RATE) as usize
+        }
+    }
+
+    fn jump(place: Place) -> Drag {
+        Drag { song: steady_saw(place), control: Control::saw_cutoff(place), values: vec![4000.0], start: 2.0, span: 0.0, total: 3.0 }
+    }
+
+    /// Sixty changes in a second, as a hand on a mouse gives.
+    fn sweep_at(place: Place, changes: usize) -> Drag {
+        Drag { song: steady_saw(place), control: Control::saw_cutoff(place), values: sweep(1000.0, 4000.0, changes), start: 2.0, span: 1.0, total: 4.0 }
+    }
+
+    fn assert_heard_at_once(place: Place) {
+        let drag = jump(place);
+        let (played, refs) = drag.play();
+        let m = measure(&played, &refs.before, &refs.after, &refs.ideal, drag.drag_end());
+        let heard = m.first_heard_ms.expect("the change is heard");
+        assert!(heard <= HEARD_MS, "{place:?}: the change is heard after {heard} ms");
+        let settled = m.settled_ms.expect("the output reaches the final value");
+        assert!(settled <= HEARD_MS + 20.0, "{place:?}: the output reaches the final value after {settled} ms");
+    }
+
+    /// The drag is as smooth as the same sweep written as an automation
+    /// curve, never goes silent, never goes back to the old sound, and ends
+    /// on the sound of the last value.
+    fn assert_smooth(place: Place, changes: usize) {
+        let drag = sweep_at(place, changes);
+        let (played, refs) = drag.play();
+        let m = measure(&played, &refs.before, &refs.after, &refs.ideal, drag.drag_end());
+        let (from, to) = ((drag.start * RATE) as usize, drag.drag_end() + RATE as usize / 2);
+        let (curve_step, curve_corner) = (largest_step(&refs.ideal, from, to), largest_corner(&refs.ideal, from, to));
+        assert!(m.step <= curve_step * 1.1, "{place:?}, {changes} changes: largest step {} against {curve_step} for the curve", m.step);
+        assert!(m.corner <= curve_corner * 1.1, "{place:?}, {changes} changes: largest corner {} against {curve_corner} for the curve", m.corner);
+        assert_eq!((m.underruns, m.silent_windows), (0, 0), "{place:?}, {changes} changes: the output goes silent");
+        assert_eq!(m.back_to_old, 0, "{place:?}, {changes} changes: the output goes back to the old sound");
+        let settled = m.settled_ms.expect("the output reaches the final value");
+        assert!(settled <= HEARD_MS + 20.0, "{place:?}, {changes} changes: the last value is heard after {settled} ms");
+        let tail = drag.drag_end() + (RATE * 0.1) as usize;
+        let off = (tail..played.out.len() / 2)
+            .flat_map(|i| (0..2).map(move |c| 2 * i + c))
+            .map(|i| (played.out[i] - refs.after[i]).abs())
+            .fold(0.0f32, f32::max);
+        assert!(off < 1e-3, "{place:?}, {changes} changes: after the drag, the output is {off} off a render with the last value");
+    }
+
+    #[test]
+    fn a_track_effect_change_is_heard_at_once() {
+        assert_heard_at_once(Place::Track);
+    }
+
+    #[test]
+    fn a_bus_effect_change_is_heard_at_once() {
+        assert_heard_at_once(Place::Bus);
+    }
+
+    #[test]
+    fn a_master_effect_change_is_heard_at_once() {
+        assert_heard_at_once(Place::Master);
+    }
+
+    #[test]
+    fn a_track_effect_drag_is_smooth_and_ends_on_the_last_value() {
+        assert_smooth(Place::Track, 60);
+    }
+
+    #[test]
+    fn a_bus_effect_drag_is_smooth_and_ends_on_the_last_value() {
+        assert_smooth(Place::Bus, 60);
+    }
+
+    #[test]
+    fn a_master_effect_drag_is_smooth_and_ends_on_the_last_value() {
+        assert_smooth(Place::Master, 60);
+    }
+
+    /// A thousand changes in a second: several in one block of the mixer.
+    #[test]
+    fn a_drag_faster_than_the_mixer_blocks_is_smooth_and_the_last_value_wins() {
+        for place in [Place::Track, Place::Bus, Place::Master] {
+            assert_smooth(place, 1000);
+        }
+    }
+
+    /// The demo song, seven tracks: one effect of the Arp moves.
+    #[test]
+    fn an_effect_of_one_track_of_the_demo_song_is_heard_at_once_without_a_click() {
+        let control = Control { effect: |s| &mut s.tracks.iter_mut().find(|t| t.id == 5).unwrap().effects[0], param: 0 };
+        let drag = Drag { song: crate::project::default_session(), control, values: vec![1500.0], start: 2.0, span: 0.0, total: 3.0 };
+        let (played, refs) = drag.play();
+        let m = measure(&played, &refs.before, &refs.after, &refs.after, drag.drag_end());
+        let heard = m.first_heard_ms.expect("the change is heard");
+        assert!(heard <= HEARD_MS, "the change is heard after {heard} ms");
+        let (from, to) = ((drag.start * RATE) as usize, played.out.len() / 2);
+        let (still, last) = (largest_corner(&refs.before, from, to), largest_corner(&refs.after, from, to));
+        assert!(m.corner <= still.max(last) * 1.1, "largest corner {} against {still} before and {last} after", m.corner);
+        // The Arp's delay and reverb come after the high-pass. Their echoes
+        // of notes played before the change keep the old filter, as they do
+        // in any mixer, so the output can sound like the old song between
+        // two notes. Only gaps are counted here.
+        assert_eq!((m.underruns, m.silent_windows), (0, 0));
+    }
+
+    /// An effect added to a bus while the song plays brings a new mix
+    /// program. The new mixer fades in over the old one.
+    #[test]
+    fn an_effect_added_while_playing_comes_in_without_a_click() {
+        let song = steady_saw(Place::Bus);
+        let mut added = song.clone();
+        added.buses[0].effects.push(serde_json::from_value(serde_json::json!({ "kind": "drive", "params": [2.0, 1.0] })).unwrap());
+        let frames = (3.0 * RATE) as usize;
+        let (before, after) = (bounce(&song, frames), bounce(&added, frames));
+        let (mut player, mut cache) = super::super::tests::loaded_song(&song);
+        let mut out = Vec::new();
+        let mut buf = vec![0.0f32; DEVICE_FRAMES * 2];
+        while out.len() < frames * 2 {
+            if out.len() / 2 >= 2 * RATE as usize && out.len() / 2 < 2 * RATE as usize + DEVICE_FRAMES {
+                let load = cache.prepare(&added, false, &std::env::temp_dir(), true, &mut |job| job(), Arc::new(|e| panic!("{e}"))).unwrap();
+                assert!(load.mixer.is_some() && load.same_strips, "a new effect brings a new mixer for the same strips");
+                player.load(load, &mut drop);
+            }
+            assert!(!player.render(&mut buf, None, &mut drop).underrun);
+            out.extend_from_slice(&buf);
+        }
+        out.truncate(frames * 2);
+        let from = 2 * RATE as usize - DEVICE_FRAMES;
+        let corner = largest_corner(&out, from, frames);
+        let (old, new) = (largest_corner(&before, from, frames), largest_corner(&after, from, frames));
+        assert!(corner <= old.max(new) * 1.1, "largest corner {corner} against {old} before and {new} after");
+        let heard = (from..frames).find(|&i| frame_differs(&out, &before, i)).expect("the drive is heard") - 2 * RATE as usize;
+        assert!(ms(heard as u64) <= HEARD_MS, "the drive is heard after {} ms", ms(heard as u64));
+    }
+
+    /// A song played, stopped and played again from the start sounds as its
+    /// bounce does, sample for sample, both times.
+    #[test]
+    fn a_replay_from_the_start_equals_the_bounce() {
+        let song = steady_saw(Place::Track);
+        let frames = (2.0 * RATE) as usize;
+        let bounce = bounce(&song, frames);
+        let (mut player, _) = super::super::tests::loaded_song(&song);
+        let mut first = super::super::tests::play_frames(&mut player, 333, frames);
+        player.start_at(0);
+        let second = super::super::tests::play_frames(&mut player, 333, frames);
+        first.truncate(frames * 2);
+        assert_eq!(first, bounce, "the first play equals the bounce");
+        assert_eq!(second, bounce, "the second play equals the bounce");
+    }
 }
 
 #[cfg(test)]
