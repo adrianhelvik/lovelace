@@ -91,7 +91,6 @@ pub fn stem_session(session: &Session, track_id: u32, without_effects: bool) -> 
 /// that the program's one tempo turns into the seconds where the curve's
 /// points sound in the song.
 pub fn mix_session(session: &Session, with_effects: &std::collections::HashSet<u32>) -> (Session, Vec<(u32, Vec<String>)>) {
-    let beats_per_bar = session.time_signature.0.max(1) as f64;
     let mut mix = session.clone();
     let tempo = crate::tempo_map::TempoMap::of(session);
     let retimed = |effects: &mut Vec<crate::session::EffectSpec>| {
@@ -109,8 +108,7 @@ pub fn mix_session(session: &Session, with_effects: &std::collections::HashSet<u
     for t in mix.tracks.iter_mut().filter(|t| !t.is_group) {
         let mut effects = with_effects.contains(&t.id).then(|| session.track_effects(t).to_vec()).unwrap_or_default();
         retimed(&mut effects);
-        // One note: one input track `t_<id>`, whatever voice lanes the
-        // track's own notes need in its stem.
+        // One note: one input track `t_<id>`.
         t.clips = vec![serde_json::from_value(serde_json::json!({
             "id": t.id, "start_bars": 0.0, "length_bars": 1.0, "loop_clip": false,
             "notes": [{ "pitch": 60, "start_beats": 0.0, "length_beats": 1.0, "velocity": 0.5 }],
@@ -136,7 +134,6 @@ pub fn mix_session(session: &Session, with_effects: &std::collections::HashSet<u
     for bus in &mut mix.buses {
         retimed(&mut bus.effects);
     }
-    collapse_lanes(session, &mut mix);
     mix.sections.clear();
     mix.tempo_changes.clear();
     mix.swing = 0.0;
@@ -148,50 +145,9 @@ pub fn mix_session(session: &Session, with_effects: &std::collections::HashSet<u
         .tracks
         .iter()
         .filter(|t| !t.is_group)
-        .map(|t| (t.id, mix.bus_input_idents(t.id, beats_per_bar)))
+        .map(|t| (t.id, mix.bus_input_idents(t.id)))
         .collect();
     (mix, inputs)
-}
-
-/// Imported bus and send text of `mix` that names the voice lanes a track
-/// of `session` plays as, rewritten to name the one input track of the mix
-/// program. Each lane had a send of its own, so a track keeps one of them.
-fn collapse_lanes(session: &Session, mix: &mut Session) {
-    let beats_per_bar = session.time_signature.0.max(1) as f64;
-    let mut lanes = HashMap::new();
-    for t in session.tracks.iter().filter(|t| !t.is_group) {
-        let idents = session.bus_input_idents(t.id, beats_per_bar);
-        if idents.len() > 1 {
-            for lane in idents {
-                lanes.insert(lane, format!("t_{}", t.id));
-            }
-        }
-    }
-    if lanes.is_empty() {
-        return;
-    }
-    let collapse = |text: &mut String| *text = Session::collapse_lane_routing(text, &lanes);
-    for bus in &mut mix.buses {
-        if let Some(source) = bus.source.as_mut() {
-            collapse(source);
-        }
-    }
-    for t in &mut mix.tracks {
-        for send in &mut t.sends {
-            if let Some(source) = send.source.as_mut() {
-                collapse(source);
-            }
-        }
-        let mut seen = std::collections::HashSet::new();
-        t.sends.retain(|send| send.source.as_ref().is_none_or(|source| seen.insert(source.clone())));
-    }
-    let mut seen_sends = std::collections::HashSet::new();
-    mix.preserved.regions.retain_mut(|region| {
-        if matches!(region.kind, PreservedKind::Bus | PreservedKind::Send) {
-            collapse(&mut region.source);
-        }
-        region.kind != PreservedKind::Send || seen_sends.insert(region.source.clone())
-    });
 }
 
 /// The mixer-relevant part of a session. The frontend sends this shape while
@@ -527,6 +483,9 @@ pub enum ChainOwner {
 #[derive(Debug, Clone, Default)]
 pub struct EffectMap {
     master: Vec<usize>,
+    /// Where the master rack starts in the master chain, see
+    /// [`EffectRacks::master_from`].
+    master_from: usize,
     /// By bus name: the bus id and its effects.
     buses: HashMap<String, (u32, Vec<usize>)>,
     tracks: HashMap<u32, Vec<usize>>,
@@ -552,6 +511,7 @@ impl EffectMap {
         };
         Self {
             master: switched_on(&session.master_effects, session.master_fx_bypass),
+            master_from: session.kept_master_stages(),
             buses: session.buses.iter().map(|b| (b.name.clone(), (b.id, switched_on(&b.effects, false)))).collect(),
             tracks: session
                 .tracks
@@ -580,10 +540,10 @@ impl EffectMap {
 
     /// The index in `owner`'s `effects` of the effect at `position` in its chain.
     pub fn effect_index(&self, owner: &ChainOwner, position: usize) -> Option<usize> {
-        let effects = match owner {
-            ChainOwner::Master => &self.master,
-            ChainOwner::Bus { name, .. } => &self.buses.get(name)?.1,
-            ChainOwner::Track(id) => self.tracks.get(id)?,
+        let (effects, position) = match owner {
+            ChainOwner::Master => (&self.master, position.checked_sub(self.master_from)?),
+            ChainOwner::Bus { name, .. } => (&self.buses.get(name)?.1, position),
+            ChainOwner::Track(id) => (self.tracks.get(id)?, position),
         };
         effects.get(position).copied()
     }
@@ -741,6 +701,10 @@ pub fn premaster_pass(render: &MixRender, base: &std::path::Path, heard: &[u32])
 pub struct EffectRacks {
     #[serde(default)]
     pub master: Vec<crate::session::EffectSpec>,
+    /// Where the master rack starts in the master chain: after the stages
+    /// of a master block the session keeps as text.
+    #[serde(skip)]
+    pub master_from: usize,
     #[serde(default)]
     pub master_bypass: bool,
     #[serde(default)]
@@ -826,6 +790,7 @@ impl EffectRacks {
     pub fn of(session: &Session) -> Self {
         Self {
             master: session.master_effects.clone(),
+            master_from: session.kept_master_stages(),
             master_bypass: session.master_fx_bypass,
             buses: session.buses.iter().map(|b| BusRack { name: b.name.clone(), effects: b.effects.clone() }).collect(),
             tracks: session
@@ -837,12 +802,13 @@ impl EffectRacks {
         }
     }
 
-    /// Every chain with where the mix program runs it.
-    fn chains(&self) -> Vec<(lovelace::audio::meter::ChainPlace, &[crate::session::EffectSpec], bool)> {
+    /// Every chain with where the mix program runs it, and the position
+    /// of its first effect in that chain.
+    fn chains(&self) -> Vec<(lovelace::audio::meter::ChainPlace, &[crate::session::EffectSpec], bool, usize)> {
         use lovelace::audio::meter::ChainPlace;
-        let mut chains = vec![(ChainPlace::Master, &self.master[..], self.master_bypass)];
-        chains.extend(self.buses.iter().map(|b| (ChainPlace::Bus(b.name.clone()), &b.effects[..], false)));
-        chains.extend(self.tracks.iter().map(|t| (ChainPlace::Track(format!("t_{}", t.id)), &t.effects[..], t.bypass)));
+        let mut chains = vec![(ChainPlace::Master, &self.master[..], self.master_bypass, self.master_from)];
+        chains.extend(self.buses.iter().map(|b| (ChainPlace::Bus(b.name.clone()), &b.effects[..], false, 0)));
+        chains.extend(self.tracks.iter().map(|t| (ChainPlace::Track(format!("t_{}", t.id)), &t.effects[..], t.bypass, 0)));
         chains
     }
 
@@ -855,11 +821,11 @@ impl EffectRacks {
             return None;
         }
         let mut changes = Vec::new();
-        for ((place, old, old_bypass), (next_place, new, new_bypass)) in before.into_iter().zip(after) {
+        for ((place, old, old_bypass, first), (next_place, new, new_bypass, _)) in before.into_iter().zip(after) {
             if place != next_place || old_bypass != new_bypass || old.len() != new.len() {
                 return None;
             }
-            let mut position = 0;
+            let mut position = first;
             for (a, b) in old.iter().zip(new) {
                 let same_curves = serde_json::to_value(&a.param_automation).ok() == serde_json::to_value(&b.param_automation).ok();
                 if a.kind != b.kind || a.enabled != b.enabled || a.params.len() != b.params.len() || !same_curves {
@@ -1153,6 +1119,90 @@ pub(crate) mod tests {
         assert!(max_err < scale * 1e-4, "the .lace text must mix like playback: error {max_err} of {scale}");
     }
 
+    /// A pad that plays a chord and, over it, a note of another length, with
+    /// drive and a compressor. A kick plays on every beat.
+    fn chord_pad_song() -> Session {
+        let chord = serde_json::json!([
+            { "pitch": 57, "start_beats": 0.0, "length_beats": 4.0, "velocity": 0.8 },
+            { "pitch": 60, "start_beats": 0.0, "length_beats": 4.0, "velocity": 0.8 },
+            { "pitch": 64, "start_beats": 0.0, "length_beats": 4.0, "velocity": 0.8 },
+            { "pitch": 69, "start_beats": 1.0, "length_beats": 2.0, "velocity": 0.7 },
+        ]);
+        let hits: Vec<serde_json::Value> = (0..4)
+            .map(|b| serde_json::json!({ "pitch": 36, "start_beats": b as f64, "length_beats": 0.25, "velocity": 0.9 }))
+            .collect();
+        let kick = track(1, "sine(@pitch) -> adsr(0.001, 0.1, 0.0, 0.05)", serde_json::Value::Array(hits));
+        let mut pad = track(2, "saw(@pitch) -> adsr(0.01, 0.1, 0.7, 0.2)", chord);
+        pad.name = "Pad".into();
+        pad.effects = serde_json::from_value(serde_json::json!([
+            { "kind": "drive", "params": [0.6, 1.0] },
+            { "kind": "compress", "params": [-24.0, 4.0, 0.005, 0.1] },
+        ]))
+        .unwrap();
+        session(vec![kick, pad])
+    }
+
+    /// Both texts of `s` play what the bounce plays, and the song text reads
+    /// back to one pad with one effect chain.
+    fn assert_the_text_plays_the_bounce(s: &Session) {
+        let mixed = super::render_mix(s, &std::env::temp_dir(), None).unwrap();
+        let scale = peak(&mixed);
+        assert!(scale > 0.05, "the song is audible");
+        for text in [s.to_lace().unwrap(), s.to_song_text().unwrap()] {
+            let played = lovelace::render_to_samples_with_base(
+                &text,
+                std::env::temp_dir(),
+                &lovelace::RenderConfig { sample_rate: 44100.0, duration_seconds: 0.0, channels: 2, rng_seed: None },
+            )
+            .unwrap();
+            let n = played.len().min(mixed.len());
+            let worst = played[..n].iter().zip(&mixed[..n]).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+            assert!(worst < scale * 1e-4, "the text departs from the bounce by {worst} of {scale}:\n{text}");
+        }
+        let text = s.to_song_text().unwrap();
+        let back = crate::lace_import::import_lace_source(&text, None).unwrap();
+        let pads: Vec<_> = back.tracks.iter().filter(|t| t.name == "Pad").collect();
+        assert_eq!(pads.len(), 1, "the pad reads back as one track:\n{text}");
+        let kinds = |t: &Track| s.track_effects(t).iter().map(|e| e.kind.clone()).collect::<Vec<_>>();
+        assert_eq!(kinds(pads[0]), kinds(&s.tracks[1]), "the pad keeps one effect chain:\n{text}");
+    }
+
+    #[test]
+    fn a_chord_track_plays_its_effects_once_in_the_text_as_in_the_bounce() {
+        assert_the_text_plays_the_bounce(&chord_pad_song());
+    }
+
+    #[test]
+    fn a_ducked_chord_track_plays_its_effects_once_in_the_text_as_in_the_bounce() {
+        let mut s = chord_pad_song();
+        s.ducks = serde_json::from_value(serde_json::json!([
+            { "trigger": "t_1", "target": "t_2", "amount_db": -9.0, "attack_ms": 5.0, "release_ms": 120.0 }
+        ]))
+        .unwrap();
+        assert_the_text_plays_the_bounce(&s);
+    }
+
+    #[test]
+    fn a_chord_track_with_a_send_plays_its_effects_once_in_the_text_as_in_the_bounce() {
+        let mut s = chord_pad_song();
+        s.tracks[1].sends = vec![crate::session::Send { bus: "Room".into(), gain_db: Some(-6.0), ..Default::default() }];
+        s.buses = serde_json::from_value(serde_json::json!([
+            { "id": 1, "name": "Room", "effects": [{ "kind": "reverb", "params": [0.5, 0.4, 1.0] }], "modified": true }
+        ]))
+        .unwrap();
+        assert_the_text_plays_the_bounce(&s);
+    }
+
+    #[test]
+    fn a_chord_track_with_an_effect_curve_plays_its_effects_once_in_the_text_as_in_the_bounce() {
+        let mut s = chord_pad_song();
+        s.tracks[1].effects[0].param_automation.insert(
+            0,
+            serde_json::from_value(serde_json::json!([{ "beat": 0.0, "value": 0.1 }, { "beat": 4.0, "value": 0.9 }])).unwrap(),
+        );
+        assert_the_text_plays_the_bounce(&s);
+    }
+
     #[test]
     fn a_track_with_a_graph_synth_is_a_plain_input_of_the_mix() {
         // The importer keeps `s_4` as a graph synth, because its filter
@@ -1205,12 +1255,11 @@ pub(crate) mod tests {
 
     #[test]
     fn imported_bus_and_send_text_names_one_input_per_track_in_the_mix() {
-        let lanes: std::collections::HashMap<String, String> =
-            [("t_3_0", "t_3"), ("t_3_1", "t_3"), ("t_3_2", "t_3")].iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
+        let endpoints: std::collections::HashMap<String, Vec<String>> =
+            [("t_3", "\"t_3\""), ("t_1", "\"t_1\"")].iter().map(|(a, b)| (a.to_string(), vec![b.to_string()])).collect();
         let bus = "bus pad_bus {\n  inputs: [t_3_0, t_1, t_3_1, t_3_2]\n}";
-        assert_eq!(Session::collapse_lane_routing(bus, &lanes), "bus pad_bus {\n  inputs: [t_3, t_1]\n}");
-        assert_eq!(Session::collapse_lane_routing("send(t_3_1, verb)", &lanes), "send(t_3, verb)");
-        assert_eq!(Session::collapse_lane_routing("send(t_1, verb)", &lanes), "send(t_1, verb)");
+        assert_eq!(Session::remap_routing_source(bus, &endpoints), "bus pad_bus {\n  inputs: [\"t_3\", \"t_1\"]\n}");
+        assert_eq!(Session::remap_routing_source("send(t_3_1, verb)", &endpoints), "send(\"t_3\", verb)");
     }
 
     /// An imported song with every kind of node and effect a mix program
@@ -1218,6 +1267,73 @@ pub(crate) mod tests {
     pub(crate) fn every_mix_kind() -> Session {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/fixtures/every_mix_kind.lace");
         crate::lace_import::import_lace_file(&path).expect("the fixture imports")
+    }
+
+    /// A song whose master block mixes a bus by name, so the importer keeps
+    /// the block as text.
+    pub(crate) const BUS_MASTER_SONG: &str = "const BPM = 120\n\
+        synth keys { out = saw(@pitch) -> adsr(0.01, 0.1, 0.7, 0.1) }\n\
+        pattern chords = { [C4 E4 G4]:2 >> [A3 C4 E4]:2 }\n\
+        track t_1 { keys plays chords }\n\
+        bus room { inputs: [t_1] -> reverb(0.4, 0.5, 0.3) }\n\
+        master {\n  mix [\n    room: -3db,\n  ]\n  -> compress(ratio: 2, threshold: -10db)\n}\n\
+        section main { t_1:2bars }\n\
+        song tune { ctx tempo = BPM\n structure { main } }\n\
+        play(tune)\n";
+
+    /// A low-pass that a person adds to the master of [`BUS_MASTER_SONG`].
+    fn kept_master_with_an_lpf() -> (Session, Session) {
+        let song = crate::lace_import::import_lace_source(BUS_MASTER_SONG, None).expect("the song imports");
+        assert!(song.preserved.regions.iter().any(|r| r.kind == crate::session::PreservedKind::Master), "the master block is kept as text");
+        assert!(song.master_effects.is_empty(), "the compressor stays in the block");
+        let mut edited = song.clone();
+        edited.master_effects = serde_json::from_value(serde_json::json!([{ "kind": "lpf", "params": [300.0, 0.1] }])).unwrap();
+        (song, edited)
+    }
+
+    #[test]
+    fn an_effect_added_to_a_kept_master_block_is_heard_in_the_bounce_and_the_text() {
+        let base = crate::plugins::plugins_dir();
+        let (song, edited) = kept_master_with_an_lpf();
+        let (before, after) = (super::render_mix(&song, &base, None).unwrap(), super::render_mix(&edited, &base, None).unwrap());
+        let scale = peak(&before);
+        let moved = before.iter().zip(&after).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+        assert!(moved > scale * 0.1, "the low-pass changes the bounce by only {moved} of {scale}");
+        for text in [edited.to_lace().unwrap(), edited.to_song_text().unwrap()] {
+            let played = lovelace::render_to_samples_with_base(
+                &text,
+                &base,
+                &lovelace::RenderConfig { sample_rate: 44100.0, duration_seconds: 0.0, channels: 2, rng_seed: None },
+            )
+            .unwrap();
+            let n = played.len().min(after.len());
+            let worst = played[..n].iter().zip(&after[..n]).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+            assert!(worst < scale * 1e-4, "the text departs from the bounce by {worst} of {scale}:\n{text}");
+        }
+    }
+
+    #[test]
+    fn an_effect_added_to_a_kept_master_block_reads_back_into_the_master_rack() {
+        let (_, edited) = kept_master_with_an_lpf();
+        let text = edited.to_song_text().unwrap();
+        let back = crate::lace_import::import_lace_source(&text, None).unwrap();
+        assert_eq!(back.master_effects, edited.master_effects, "the master rack reads back\n{text}");
+        assert_eq!(back.to_song_text().unwrap(), text, "a second write gives the same text");
+        let mut off = edited.clone();
+        off.master_effects[0].enabled = false;
+        let text = off.to_song_text().unwrap();
+        assert_eq!(crate::lace_import::import_lace_source(&text, None).unwrap().master_effects, off.master_effects, "an effect that is off reads back\n{text}");
+    }
+
+    #[test]
+    fn a_hand_written_master_block_writes_back_as_it_was() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/fixtures/every_mix_kind.lace");
+        let source = std::fs::read_to_string(&path).unwrap();
+        let block = &source[source.find("master {").unwrap()..];
+        let block = &block[..=block.find("\n}").unwrap() + 1];
+        let song = every_mix_kind();
+        assert!(song.master_effects.is_empty(), "the hand-written stages stay in the block");
+        assert!(song.to_song_text().unwrap().contains(block), "the master block is written as it was");
     }
 
     /// When a new mixer, built from the same song as the playing one, takes

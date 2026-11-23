@@ -736,21 +736,34 @@ When the DAW writes a song as text, every identifier comes from a name:
 | the track | the name in lower case, with `_` for spaces and other signs | `track kick "Kick"` |
 | its synth | `<track>_sound` | `synth kick_sound` |
 | its notes | `<track>_notes` | `pattern kick_notes` |
-| a bus for its effects, when a duck needs one | `<track>_bus` | `bus kick_bus` |
+| a bus the track plays through, when a duck needs one | `<track>_bus` | `bus kick_bus` |
 
 - **A name that is not an identifier still gives one.** "808" gives
   `track_808`, an empty name gives `untitled_track`, a keyword such as
   "track" gives `track_track`. Two tracks called "Pad" give `pad` and `pad_2`.
-- **A chord track is one `track` per voice.** A track sounds one note at a time,
-  so a track that plays chords is written as `pad_v0`, `pad_v1`, …, each with
-  the track's name as a string. When the DAW reads the text, declarations
-  become one track when all of these hold: the identifiers are `<base>_v0` to
-  `<base>_v<n>` with no number missing, they carry the same name string, they
-  play the same synth, and they play in the same places. `pad_v0` and `pad_v1`
-  written without a string stay two tracks.
+- **A chord track is one `track`.** Its pattern writes notes that start and
+  end together as a chord, `[A3 C4 E4]:1`. Notes that overlap in any other way
+  go on lines of their own, joined with `+`, and the lines play at once:
+
+  ```lovelace
+  pattern pad_notes = {
+    [A3 C4 E4]:1
+    + r:1/4 >> A4:1/2 >> r:1/4
+  }
+  ```
+
+  The track's effects run once, on the sum of its notes.
+- **Text the DAW wrote with one `track` per voice** still reads as one track.
+  Declarations become one track when all of these hold: the identifiers are
+  `<base>_v0` to `<base>_v<n>` with no number missing, they carry the same name
+  string, they play the same synth, and they play in the same places. `pad_v0`
+  and `pad_v1` written without a string stay two tracks.
 - **A song with tempo changes or a different mix per section** is written as
   one section per part. A track's part in section part `n` is
-  `<track>_seg<n>`.
+  `track <track>_seg<n> "<name>"`. When the DAW reads the text, the parts of a
+  track become one track again when they carry the same name string and play
+  the same synth. A section `seg_<n>` with no name string is a part the DAW
+  made for a tempo change, and is not a section of the song.
 
 #### 4.8.3 Track Settings
 
@@ -1816,6 +1829,26 @@ master { mix -> compress(-12db, 3) -> limit(-1db) -> fader(0.8) }
 ```
 
 The DAW writes its track and master faders in these two forms.
+
+When the DAW reads a `master` block that mixes buses by name, or that has a
+stage its master rack cannot hold, it keeps the block as written. An effect
+added to the master in the DAW then follows the block's own stages, before the
+master fader:
+
+```lovelace
+master {
+  mix [
+    drums: -2db,
+  ]
+  -> compress(ratio: 2, threshold: -10db)
+  -> lpf(300.0, 0.1)
+  -> fader(0.8)
+}
+```
+
+When the DAW reads the block again, the last stages go back into the master
+rack when the DAW writes them back in the same spelling. Here that is
+`lpf(300.0, 0.1)`.
 
 #### The `at` Keyword
 

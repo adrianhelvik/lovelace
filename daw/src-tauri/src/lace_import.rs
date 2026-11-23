@@ -421,6 +421,10 @@ impl<'a> Importer<'a> {
                             self.master_effects = Some(rack);
                             continue;
                         }
+                        if let Some((kept, rack)) = self.peel_master_rack(decl, span.start.offset, &source, fader.map(|(cut, _)| cut.0)) {
+                            source = kept;
+                            self.master_effects = Some(rack);
+                        }
                     }
                     self.preserved.regions.push(PreservedRegion { kind, source, label });
                     self.region_offsets.push(span.start.offset);
@@ -441,18 +445,68 @@ impl<'a> Importer<'a> {
         if let Some(effects) = &decl.effects {
             flatten_arrow(effects, &mut stages);
         }
-        let mut rack = Vec::new();
-        for stage in stages.into_iter().filter(|s| fader_from.is_none_or(|at| s.span.start.offset < at)) {
-            let (call, enabled) = match &stage.node {
-                Expr::Call { callee, args } if ident_name(&callee.node) == Some("off") && args.len() == 1 => (&args[0].value.node, false),
-                other => (other, true),
-            };
-            let Expr::Call { callee, args } = call else { return None };
-            let mut spec = self.effect_spec_from_call(ident_name(&callee.node)?, args, true)?;
-            spec.enabled = enabled;
-            rack.push(spec);
+        stages
+            .into_iter()
+            .filter(|s| fader_from.is_none_or(|at| s.span.start.offset < at))
+            .map(|stage| self.rack_effect(stage))
+            .collect()
+    }
+
+    /// The master rack at the end of a master block that is kept as text.
+    ///
+    /// The writer writes the rack after the stages of a kept block, so the
+    /// last stages of a block may be the rack. They are, when each is an
+    /// effect the rack holds and writing the rest of the block with them
+    /// added gives `source` again, character for character. A stage a person
+    /// wrote in another spelling stays in the block. Returns the block without
+    /// those stages, and the rack. `source` is the block's text, without a
+    /// master fader, which starts at `fader_from`.
+    fn peel_master_rack(
+        &self,
+        decl: &lovelace::ast::MasterDecl,
+        block_start: usize,
+        source: &str,
+        fader_from: Option<usize>,
+    ) -> Option<(String, Vec<EffectSpec>)> {
+        let mut stages = Vec::new();
+        if let Some(effects) = &decl.effects {
+            flatten_arrow(effects, &mut stages);
         }
-        Some(rack)
+        stages.retain(|s| fader_from.is_none_or(|at| s.span.start.offset < at));
+        for first in 0..stages.len() {
+            let Some(rack) = stages[first..].iter().map(|stage| self.rack_effect(stage)).collect::<Option<Vec<_>>>() else {
+                continue;
+            };
+            let cut_from = match first {
+                0 => decl.mix.span.end.offset,
+                _ => stages[first - 1].span.end.offset,
+            } - block_start;
+            let cut_to = stages.last()?.span.end.offset - block_start;
+            let mut kept = source.to_string();
+            kept.replace_range(cut_from..cut_to, "");
+            let written = rack.iter().fold(kept.clone(), |block, effect| {
+                let call = effect.to_call(self.beats_per_bar);
+                let stage = if effect.enabled { call } else { format!("off({call})") };
+                crate::session::with_last_stage(&block, &stage)
+            });
+            if written == source {
+                return Some((kept, rack));
+            }
+        }
+        None
+    }
+
+    /// The effect a stage of a master chain is, `off(…)` for one that is
+    /// switched off. `None` when the rack cannot hold it.
+    fn rack_effect(&self, stage: &lovelace::ast::Spanned<Expr>) -> Option<EffectSpec> {
+        let (call, enabled) = match &stage.node {
+            Expr::Call { callee, args } if ident_name(&callee.node) == Some("off") && args.len() == 1 => (&args[0].value.node, false),
+            other => (other, true),
+        };
+        let Expr::Call { callee, args } = call else { return None };
+        let mut spec = self.effect_spec_from_call(ident_name(&callee.node)?, args, true)?;
+        spec.enabled = enabled;
+        Some(spec)
     }
 
     /// Keeps every top-level declaration that verbatim emitted text still refers
@@ -1113,7 +1167,9 @@ impl<'a> Importer<'a> {
         // merged track's (renumbered) id, so `build_buses` can resolve lane
         // inputs. Must run before `build_buses`/`apply_sends` (they read the
         // final track names + ids).
-        let lane_alias = merge_voice_lanes(&mut daw_tracks, &mut sections, &mut self.track_labels);
+        let mut lane_alias = merge_voice_lanes(&mut daw_tracks, &mut sections, &mut self.track_labels);
+        let part_alias = merge_section_parts(&mut daw_tracks, &mut sections, &mut self.track_labels, &mut lane_alias);
+        lane_alias.extend(part_alias);
 
         // Tier 3.1: populate the first-class Bus model + master mix-matrix from
         // the parsed `bus`/`master` decls, IN PARALLEL with the verbatim
@@ -2996,7 +3052,7 @@ fn read_markers(program: &Program) -> Vec<crate::session::Marker> {
 }
 
 /// The stages of a `->` chain, in order.
-fn flatten_arrow<'e>(expr: &'e Spanned<Expr>, out: &mut Vec<&'e Spanned<Expr>>) {
+pub(crate) fn flatten_arrow<'e>(expr: &'e Spanned<Expr>, out: &mut Vec<&'e Spanned<Expr>>) {
     match &expr.node {
         Expr::Binary { op: lovelace::ast::BinaryOp::Arrow, left, right } => {
             flatten_arrow(left, out);
@@ -3079,10 +3135,10 @@ fn is_own_notes(track: &str, pattern: &str) -> bool {
 
 /// Folds each bus the writer makes for a duck back into its track. The engine
 /// ducks a bus, never a track, so the writer gives a track with a duck its own
-/// bus, `<track>_bus`, that takes the track's effects. A bus is such a bus when
-/// it has that name, its one input is that track, the track has no effects of
-/// its own, a duck uses it, and nothing else does. Its effects become the
-/// track's effects, and the duck refers to the track.
+/// bus, `<track>_bus`. A bus is such a bus when it has that name, its one
+/// input is that track, a duck uses it, nothing else does, and the track and
+/// the bus do not both have effects. Effects on the bus become the track's
+/// effects, and the duck refers to the track.
 fn fold_duck_buses(
     tracks: &mut [Track],
     buses: &mut Vec<crate::session::Bus>,
@@ -3100,7 +3156,7 @@ fn fold_duck_buses(
             || track.name.strip_prefix(base).is_some_and(|rest| rest.starts_with("_v") || rest.starts_with("_seg"));
         let ducked = ducks.iter().any(|d| d.trigger == bus.name || d.target == bus.name);
         let used_elsewhere = master_mix.iter().any(|m| m.bus == bus.name) || sent_to(&bus.name);
-        if named_after_track && ducked && !used_elsewhere && track.effects.is_empty() {
+        if named_after_track && ducked && !used_elsewhere && (track.effects.is_empty() || bus.effects.is_empty()) {
             folded.push((bus.name.clone(), input));
         }
     }
@@ -3108,7 +3164,9 @@ fn fold_duck_buses(
         let Some(at) = buses.iter().position(|b| &b.name == bus_name) else { continue };
         let bus = buses.remove(at);
         if let Some(track) = tracks.iter_mut().find(|t| t.id == *track_id) {
-            track.effects = bus.effects;
+            if !bus.effects.is_empty() {
+                track.effects = bus.effects;
+            }
         }
         preserved.regions.retain(|r| !(r.kind == PreservedKind::Bus && r.label.as_deref() == Some(bus_name.as_str())));
         // Another bus that takes the folded bus as an input takes the track.
@@ -3286,6 +3344,166 @@ fn merge_voice_lanes(
         }
     }
 
+    *daw_tracks = keep;
+    alias
+}
+
+/// The track a section part belongs to, and the part's number.
+///
+/// The song text writes a track's part in section part `n` of a song with
+/// tempo changes or a mix per section as `track bass_seg2 "Bass"`: the
+/// track's identifier, `_seg` and the number, with the track's name as a
+/// string. The playback text writes it as `seg2_t_<id>`.
+///
+/// The key holds the base identifier and the name, so parts fold only with
+/// parts of the same base and the same name.
+fn part_of(ident: &str, label: Option<&str>) -> Option<(String, usize)> {
+    let number = |s: &str| (!s.is_empty() && s.chars().all(|c| c.is_ascii_digit())).then(|| s.parse().ok()).flatten();
+    if let Some(label) = label {
+        let (base, part) = ident.rsplit_once("_seg")?;
+        return Some((format!("{base}\u{0}{label}"), number(part)?));
+    }
+    let (part, track) = ident.strip_prefix("seg")?.split_once("_t_")?;
+    number(track)?;
+    Some((format!("t_{track}"), number(part)?))
+}
+
+/// Whether a section of the text is a part the writer made only because the
+/// tempo or the meter changes there: `seg_<n>`, with no name string.
+fn is_tempo_part(section: &crate::session::Section) -> bool {
+    section.name.strip_prefix("seg_").is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// Folds the section parts of each track back into one track.
+///
+/// A song with tempo changes or a mix per section is written as one section
+/// per part, and each track as one declaration per part (see [`part_of`]).
+/// The parts of one track, with the same sound, become one track with every
+/// clip of every part. Its fader, pan and transpose are those of a part in a
+/// section the writer made for a tempo change, which always plays the
+/// track's own mix, or else those of its first part. A part that plays
+/// another mix gives its section a mix of its own for the track.
+///
+/// When anything folds, the sections the writer made for tempo changes are
+/// dropped, and sections next to each other with the same name and the same
+/// mix become one: a tempo change inside a section splits it in two.
+///
+/// Returns the alias from each part's identifier to the folded track's id,
+/// with the ids renumbered `1..N` as [`merge_voice_lanes`] does. The ids in
+/// `voice_alias` follow the same renumbering.
+fn merge_section_parts(
+    daw_tracks: &mut Vec<Track>,
+    sections: &mut Vec<crate::session::Section>,
+    labels: &mut HashMap<String, String>,
+    voice_alias: &mut HashMap<String, u32>,
+) -> HashMap<String, u32> {
+    use std::collections::{BTreeMap, HashSet};
+
+    let mut groups: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    for (idx, t) in daw_tracks.iter().enumerate() {
+        if let Some((base, _)) = part_of(&t.name, labels.get(&t.name).map(String::as_str)) {
+            groups.entry(base).or_default().push(idx);
+        }
+    }
+    let mut alias: HashMap<String, u32> = HashMap::new();
+    if groups.is_empty() {
+        return alias;
+    }
+    let section_at = |sections: &[crate::session::Section], bar: f64| {
+        sections.iter().position(|s| bar + 1e-9 >= s.start_bar && bar < s.start_bar + s.length_bars - 1e-9)
+    };
+    let first_bar = |t: &Track| t.clips.iter().map(|c| c.start_bars).fold(f64::INFINITY, f64::min);
+    let mut remove: HashSet<usize> = HashSet::new();
+    // The id of each folded part, and the id of the track it folds into.
+    let mut folded_into: HashMap<u32, u32> = HashMap::new();
+    for (base, parts) in groups {
+        let first = parts[0];
+        let same_sound = parts.iter().all(|&i| {
+            daw_tracks[i].instrument == daw_tracks[first].instrument && daw_tracks[i].source_synth == daw_tracks[first].source_synth
+        });
+        if !same_sound {
+            continue;
+        }
+        let own_mix = parts
+            .iter()
+            .copied()
+            .find(|&i| section_at(sections, first_bar(&daw_tracks[i])).is_some_and(|s| is_tempo_part(&sections[s])))
+            .unwrap_or(first);
+        let (volume, pan, transpose) = (daw_tracks[own_mix].volume, daw_tracks[own_mix].pan, daw_tracks[own_mix].transpose);
+        let merged_id = daw_tracks[first].id;
+        for &i in &parts {
+            alias.insert(daw_tracks[i].name.clone(), merged_id);
+            let part = &daw_tracks[i];
+            let mix = crate::session::SectionTransforms {
+                volume: ((part.volume - volume).abs() > 1e-9).then_some(part.volume),
+                pan: ((part.pan - pan).abs() > 1e-9).then_some(part.pan),
+                transpose: (part.transpose != transpose).then_some(part.transpose),
+                ..Default::default()
+            };
+            if !mix.is_empty() {
+                if let Some(s) = section_at(sections, first_bar(part)) {
+                    sections[s].track_overrides.insert(merged_id, mix);
+                }
+            }
+            if i != first {
+                folded_into.insert(daw_tracks[i].id, merged_id);
+                let clips = std::mem::take(&mut daw_tracks[i].clips);
+                daw_tracks[first].clips.extend(clips);
+                remove.insert(i);
+            }
+        }
+        let t = &mut daw_tracks[first];
+        (t.volume, t.pan, t.transpose) = (volume, pan, transpose);
+        let (base, label) = match base.split_once('\u{0}') {
+            Some((base, label)) => (base.to_string(), Some(label.to_string())),
+            None => (base, None),
+        };
+        if let Some(label) = label {
+            labels.insert(base.clone(), label);
+        }
+        t.name = base;
+    }
+    sections.retain(|s| !is_tempo_part(s));
+    let mut joined: Vec<crate::session::Section> = Vec::with_capacity(sections.len());
+    for section in std::mem::take(sections) {
+        match joined.last_mut() {
+            Some(last)
+                if last.name == section.name
+                    && (last.start_bar + last.length_bars - section.start_bar).abs() < 1e-9
+                    && last.track_overrides == section.track_overrides =>
+            {
+                last.length_bars += section.length_bars;
+            }
+            _ => joined.push(section),
+        }
+    }
+    *sections = joined;
+
+    let mut keep: Vec<Track> = Vec::with_capacity(daw_tracks.len());
+    for (i, t) in std::mem::take(daw_tracks).into_iter().enumerate() {
+        if !remove.contains(&i) {
+            keep.push(t);
+        }
+    }
+    let id_remap: HashMap<u32, u32> = keep.iter().enumerate().map(|(i, t)| (t.id, (i + 1) as u32)).collect();
+    for t in keep.iter_mut() {
+        t.id = id_remap[&t.id];
+        if let Some(g) = t.group_id {
+            t.group_id = id_remap.get(&g).copied().or(Some(g));
+        }
+    }
+    for s in sections.iter_mut() {
+        s.track_overrides = std::mem::take(&mut s.track_overrides)
+            .into_iter()
+            .filter_map(|(k, v)| id_remap.get(&k).map(|nk| (*nk, v)))
+            .collect();
+    }
+    for v in alias.values_mut().chain(voice_alias.values_mut()) {
+        let into = folded_into.get(v).copied().unwrap_or(*v);
+        if let Some(n) = id_remap.get(&into) {
+            *v = *n;
+        }
+    }
     *daw_tracks = keep;
     alias
 }
