@@ -268,6 +268,15 @@ function findClipAndTrackIndex(
   return null;
 }
 
+/** The tracks of `session` that play the sound `instrumentId` in a phrase. */
+function tracksPlayingSound(session: Session, instrumentId: number | undefined): { id: number; name: string }[] {
+  if (instrumentId == null) return [];
+  const phrases = new Set((session.patterns ?? []).filter((p) => p.instrument_id === instrumentId).map((p) => p.id));
+  return session.tracks
+    .filter((t) => !t.is_group && t.clips.some((c) => c.pattern_id != null && phrases.has(c.pattern_id)))
+    .map((t) => ({ id: t.id, name: t.name }));
+}
+
 export default function App() {
   const workspace = createProjectWorkspace();
   const history = workspace.history;
@@ -9209,6 +9218,8 @@ export default function App() {
                 }>
                   {(subject) => (
                     <TrackPanel session={s()} subject={subject()} focus={panelFocus()} gainReduction={gainReduction}
+                      playedBy={subject().kind === "sound" ? tracksPlayingSound(s(), (() => { const t = soundTarget(); return t?.kind === "shared" ? t.instrumentId : undefined; })()) : undefined}
+                      onOpenTrack={(trackId) => openTrackPanel(trackId, "sound")}
                       color={subject().kind === "track" ? resolveTrackColor(s().tracks.findIndex((t) => t.id === (subject() as { trackId: number }).trackId)) : undefined}
                       sound={panelSound()}
                       sounds={(() => { const current = subject(); if (current.kind !== "track") return undefined; const t = s().tracks.find((x) => x.id === current.trackId); return t ? trackSounds(s(), t) : undefined; })()}

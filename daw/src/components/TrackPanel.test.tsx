@@ -518,3 +518,27 @@ describe("the curve the track's lane shows", () => {
     expect(screen.queryByRole("status", { name: "Curve in the lane" })).toBeNull();
   });
 });
+
+describe("what the panel shows", () => {
+  it("says it shows a track, a sound or a bus", () => {
+    mount(song());
+    expect(screen.getByRole("heading", { level: 2 }).textContent).toBe("TrackLead");
+    cleanup();
+    mount(song(), { kind: "sound" }, { sound: { name: "Saw Lead", expression: SOURCE, usageCount: 2 }, playedBy: [] });
+    expect(screen.getByRole("heading", { level: 2 }).textContent).toBe("SoundSaw Lead");
+  });
+
+  it("names the tracks that play a sound, each a way to that track's panel", async () => {
+    const onOpenTrack = vi.fn();
+    mount(song(), { kind: "sound" }, { sound: { name: "Saw Lead", expression: SOURCE, usageCount: 2 }, playedBy: [{ id: 1, name: "Lead" }, { id: 2, name: "Kick" }], onOpenTrack });
+    const line = screen.getByRole("group", { name: "Tracks that play this sound" });
+    expect(line.textContent).toContain("Played by");
+    await fireEvent.click(within(line).getByRole("button", { name: "Open the track Kick" }));
+    expect(onOpenTrack).toHaveBeenCalledWith(2);
+  });
+
+  it("says the sound's effects are in the sound", () => {
+    mount(song(), { kind: "sound" }, { sound: { name: "Saw Lead", expression: writeSoundExpressionEffects(SOURCE, [fx("lpf")]), usageCount: 2 } });
+    expect(captionOf("sound").textContent).toBe(SOUND_CAPTION);
+  });
+});

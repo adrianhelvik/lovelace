@@ -166,14 +166,14 @@ export function trackPanelView(session: Session, subject: PanelSubject, sound: P
     } : undefined,
   }));
 
-  const showCaptions = subject.kind === "track" && soundRows.length > 0;
+  const showCaptions = (subject.kind === "track" || subject.kind === "sound") && soundRows.length > 0;
   const chainId = track?.effect_chain_id;
   const chainCount = chainId == null ? 0 : session.tracks.filter((t) => t.effect_chain_id === chainId).length;
   return {
     parts: panelParts(subject),
     soundRows, ownRows,
     soundCaption: showCaptions ? SOUND_CAPTION : null,
-    ownCaption: showCaptions ? ownCaptionFor(subject) : null,
+    ownCaption: showCaptions && subject.kind === "track" ? ownCaptionFor(subject) : null,
     sharedChain: chainCount > 1 ? { count: chainCount } : null,
     bypassed,
     canBypass: subject.kind === "track" || subject.kind === "master",

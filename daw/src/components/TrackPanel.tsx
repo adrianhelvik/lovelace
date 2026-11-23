@@ -79,6 +79,10 @@ export interface TrackPanelProps {
   subject: PanelSubject;
   /** The part to show. */
   focus: PanelFocus;
+  /** For a sound: the tracks of the song that play it. */
+  playedBy?: readonly { id: number; name: string }[];
+  /** Show a track in the panel. */
+  onOpenTrack?: (trackId: number) => void;
   /** The track's colour. */
   color?: string;
 
@@ -165,6 +169,10 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
   const track = () => (props.subject.kind === "track" ? props.session.tracks.find((t) => t.id === (props.subject as { trackId: number }).trackId) : undefined);
   const bus = () => (props.subject.kind === "bus" ? props.session.buses?.find((b) => b.id === (props.subject as { busId: number }).busId) : undefined);
   const title = () => track()?.name ?? (bus() ? `Bus ${bus()!.name}` : props.subject.kind === "master" ? "Master" : props.sound?.name ?? "Sound");
+  /** What the panel shows, in one word, before its name. The master needs
+   *  none, its name says it. */
+  const kindLabel = () => props.subject.kind === "track" ? (track()?.is_group ? "Group" : "Track")
+    : props.subject.kind === "sound" ? "Sound" : props.subject.kind === "bus" ? "Bus" : null;
   /** The name of the curve the track's lane shows, if it shows one. */
   const laneCurve = () => {
     const t = track();
@@ -826,11 +834,28 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
       <header class="flex h-10 shrink-0 items-center gap-2 border-b border-(--color-border) px-3">
         <span class="h-2.5 w-2.5 shrink-0 rounded-full" style={{ "background-color": props.subject.kind === "track" ? ownColor() : props.subject.kind === "bus" ? "var(--color-bus)" : props.subject.kind === "sound" ? "var(--color-sound)" : "var(--color-accent)" }} />
         <h2 class="min-w-0 flex-1 truncate text-sm font-semibold" aria-label={title()}>
-          <Show when={bus()} fallback={title()}>
-            <span class="mr-1.5 text-[10px] font-medium uppercase tracking-wider text-(--color-bus)">Bus</span>{bus()!.name}
+          <Show when={kindLabel()}>
+            {(kind) => <span class="mr-1.5 text-[10px] font-medium uppercase tracking-wider"
+              classList={{ "text-(--color-bus)": !!bus(), "text-(--color-sound)": props.subject.kind === "sound", "text-(--color-text-muted)": !bus() && props.subject.kind !== "sound" }}>{kind()}</span>}
           </Show>
+          {bus() ? bus()!.name : title()}
         </h2>
       </header>
+      <Show when={props.subject.kind === "sound" && props.playedBy}>
+        {(tracks) => (
+          <div role="group" aria-label="Tracks that play this sound" class="flex shrink-0 flex-wrap items-center gap-1 border-b border-(--color-border) px-3 py-1.5 text-[11px] text-(--color-text-dim)">
+            <span>{tracks().length > 0 ? "Played by" : "No track in this song plays it yet."}</span>
+            <For each={tracks()}>
+              {(t) => (
+                <button class="chip-button hover:chip-button-hover text-[11px]" aria-label={`Open the track ${t.name}`}
+                  title="Show this track's effects, output, sends and ducks" onClick={() => props.onOpenTrack?.(t.id)}>
+                  {t.name}
+                </button>
+              )}
+            </For>
+          </div>
+        )}
+      </Show>
       <Show when={laneCurve()}>
         {(label) => (
           <p role="status" aria-label="Curve in the lane" class="flex shrink-0 items-center gap-1.5 border-b border-(--color-border) px-3 py-1 text-[11px] text-(--color-text-dim)">
