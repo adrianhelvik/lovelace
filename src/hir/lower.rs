@@ -334,6 +334,7 @@ impl LowerCtx {
                         .as_ref()
                         .map(|e| self.lower_expr(e))
                         .transpose()?,
+                    settings: track_settings(&decl.settings),
                 };
                 self.defs.get_mut(&id).unwrap().kind = DefKind::Track(track);
                 self.defs.get_mut(&id).unwrap().ty = Type::Track;
@@ -586,6 +587,24 @@ impl LowerCtx {
                 let hir_expr = self.lower_expr(&stmt.value)?;
                 Ok(HirItem::Expr(hir_expr))
             }
+
+            ast::Item::Group(decl) => {
+                let id = DefId::fresh();
+                let bool_of = |key: &str| setting(&decl.settings, key).is_some_and(|v| matches!(v, ast::Expr::Bool(true)));
+                let settings = crate::vm::value::GroupSettings {
+                    volume: setting(&decl.settings, "volume").and_then(crate::parser::level).unwrap_or(1.0),
+                    mute: bool_of("mute"),
+                    solo: bool_of("solo"),
+                };
+                self.defs.insert(
+                    id,
+                    HirDef { id, name: decl.name.node.clone(), kind: DefKind::Group(HirGroup { settings }), span, ty: Type::Unit },
+                );
+                Ok(HirItem::Def(id))
+            }
+
+            // A marker and a named stretch of the timeline play nothing.
+            ast::Item::Marker(_) | ast::Item::SectionRange(_) => Ok(HirItem::Def(DefId::fresh())),
 
             ast::Item::Error => Ok(HirItem::Def(DefId::fresh())),
         }
@@ -2764,5 +2783,25 @@ mod tests {
     fn test_lower_ctx() {
         let ctx = LowerCtx::new();
         assert!(ctx.resolve.lookup("saw").is_some());
+    }
+}
+
+/// The value of the setting `key`, when the block sets it.
+fn setting<'s>(settings: &'s [ast::Setting], key: &str) -> Option<&'s ast::Expr> {
+    settings.iter().find(|s| s.key.node == key).map(|s| &s.value.node)
+}
+
+/// The settings of a track declaration. The parser has checked their values.
+fn track_settings(settings: &[ast::Setting]) -> crate::vm::value::TrackSettings {
+    let on = |key: &str| matches!(setting(settings, key), Some(ast::Expr::Bool(true)));
+    crate::vm::value::TrackSettings {
+        mute: on("mute"),
+        solo: on("solo"),
+        solo_safe: on("solo_safe"),
+        bypass: on("bypass"),
+        group: match setting(settings, "group") {
+            Some(ast::Expr::Ident(name)) => Some(name.clone()),
+            _ => None,
+        },
     }
 }

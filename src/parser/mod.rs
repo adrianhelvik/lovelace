@@ -6,6 +6,9 @@
 pub mod ast;
 pub mod error;
 mod expr;
+mod settings;
+
+pub use settings::{bar_number, level};
 
 use crate::lexer::{Span, Token, TokenKind};
 use ast::*;
@@ -117,6 +120,8 @@ impl<'a> Parser<'a> {
             }
         }
 
+        self.check_group_references(&items);
+
         if self.errors.is_empty() {
             ParseResult::ok(Program::new(items))
         } else {
@@ -153,7 +158,16 @@ impl<'a> Parser<'a> {
             TokenKind::Pattern => self.parse_pattern_decl(),
             TokenKind::Drums => self.parse_drums_decl(),
             TokenKind::Track => self.parse_track_decl(),
+            TokenKind::Section if matches!(self.peek_nth(1).map(|t| &t.kind), Some(TokenKind::String(_))) => {
+                self.parse_section_range_decl()
+            }
             TokenKind::Section => self.parse_section_decl(),
+            TokenKind::Ident(word) if word == "group" && self.at_group_decl() => {
+                self.parse_group_decl()
+            }
+            TokenKind::Ident(word) if word == "marker" && matches!(self.peek_nth(1).map(|t| &t.kind), Some(TokenKind::String(_))) => {
+                self.parse_marker_decl()
+            }
             TokenKind::Song => self.parse_song_decl(),
             TokenKind::Piece => self.parse_piece_decl(),
             TokenKind::Audio => self.parse_audio_decl(),
@@ -1251,6 +1265,9 @@ impl<'a> Parser<'a> {
             None
         };
 
+        let settings = self.parse_settings()?;
+        self.check_track_settings(&name.node, &settings);
+
         let end_token = self.expect(&TokenKind::RBrace)?;
 
         Ok(Spanned::new(
@@ -1262,6 +1279,7 @@ impl<'a> Parser<'a> {
                     pattern,
                     effects,
                 },
+                settings,
             }),
             self.span_from(start_span, end_token.span),
         ))
@@ -1366,13 +1384,14 @@ impl<'a> Parser<'a> {
 
         let name_token = self.expect_ident()?;
         let name = Spanned::new(self.token_to_string(&name_token), name_token.span);
+        let label = self.parse_decl_label();
 
         self.expect(&TokenKind::LBrace)?;
         let body = self.parse_song_body()?;
         let end_token = self.expect(&TokenKind::RBrace)?;
 
         Ok(Spanned::new(
-            Item::Song(SongDecl { name, body }),
+            Item::Song(SongDecl { name, label, body }),
             self.span_from(start_span, end_token.span),
         ))
     }

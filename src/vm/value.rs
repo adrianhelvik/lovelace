@@ -597,6 +597,56 @@ pub struct TrackValue {
     pub waveform: Option<crate::audio::Waveform>,
     /// Duration override (e.g., from `track_name:8bars` in section body).
     pub duration: Option<Value>,
+    /// The `key: value` settings of the track declaration.
+    pub settings: TrackSettings,
+}
+
+/// The settings a track declaration carries that change how it plays.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TrackSettings {
+    /// `mute: true`: the track plays nothing.
+    pub mute: bool,
+    /// `solo: true`: while any track or group is soloed, only soloed tracks play.
+    pub solo: bool,
+    /// `solo_safe: true`: the track plays while others are soloed.
+    pub solo_safe: bool,
+    /// `bypass: true`: the track's effects pass the sound through unchanged.
+    pub bypass: bool,
+    /// `group: drums`: the group whose level, mute and solo act on the track.
+    pub group: Option<String>,
+}
+
+impl TrackSettings {
+    pub(crate) const MUTE: u8 = 1;
+    pub(crate) const SOLO: u8 = 2;
+    pub(crate) const SOLO_SAFE: u8 = 4;
+    pub(crate) const BYPASS: u8 = 8;
+
+    pub(crate) fn flags(&self) -> u8 {
+        (self.mute as u8 * Self::MUTE)
+            | (self.solo as u8 * Self::SOLO)
+            | (self.solo_safe as u8 * Self::SOLO_SAFE)
+            | (self.bypass as u8 * Self::BYPASS)
+    }
+
+    pub(crate) fn from_flags(flags: u8, group: Option<String>) -> Self {
+        Self {
+            mute: flags & Self::MUTE != 0,
+            solo: flags & Self::SOLO != 0,
+            solo_safe: flags & Self::SOLO_SAFE != 0,
+            bypass: flags & Self::BYPASS != 0,
+            group,
+        }
+    }
+}
+
+/// A `group` declaration: its level, mute and solo act on its tracks.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GroupSettings {
+    /// Linear level that scales each member track's fader.
+    pub volume: f64,
+    pub mute: bool,
+    pub solo: bool,
 }
 
 /// Section runtime value.

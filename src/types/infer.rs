@@ -342,6 +342,7 @@ impl InferCtx {
             }
             Item::Import(_) | Item::Export(_) => Ok(Type::Unit),
             Item::Duck(_) | Item::Bus(_) | Item::Master(_) => Ok(Type::Unit),
+            Item::Group(_) | Item::Marker(_) | Item::SectionRange(_) => Ok(Type::Unit),
             Item::Expr(expr) => self.infer_expr(&expr.node),
             Item::Assign(stmt) => self.infer_expr(&stmt.value.node),
             Item::Error => Ok(Type::Error),

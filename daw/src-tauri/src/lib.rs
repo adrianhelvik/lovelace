@@ -1316,7 +1316,7 @@ mod tests {
 
         let error = evaluate_lace_source_impl("song broken {", None)
             .expect_err("invalid source must not produce a replacement session");
-        assert!(error.contains("parse errors"), "unexpected error: {error}");
+        assert!(error.starts_with("line 1:"), "unexpected error: {error}");
     }
 
     #[test]
