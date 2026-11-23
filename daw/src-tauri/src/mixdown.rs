@@ -1203,6 +1203,38 @@ pub(crate) mod tests {
         plan.compile_mixer(&std::env::temp_dir()).map(|_| ()).expect("the mix program compiles");
     }
 
+    /// A low-pass at 8 kHz on a held saw, for three bars at 120 BPM. With
+    /// `curve`, a curve on the cutoff holds 300 Hz from bar 2 on.
+    fn filtered_saw(curve: bool) -> Session {
+        let mut t = track(1, "saw(@pitch)", serde_json::json!([{ "pitch": 45, "start_beats": 0.0, "length_beats": 12.0, "velocity": 0.8 }]));
+        t.clips[0].length_bars = 3.0;
+        let mut lpf = crate::session::EffectSpec { kind: "lpf".into(), params: vec![8000.0, 0.1], ..Default::default() };
+        if curve {
+            lpf.param_automation.insert(0, vec![
+                crate::session::AutoPoint { beat: 8.0, value: 300.0, curve: Default::default() },
+                crate::session::AutoPoint { beat: 12.0, value: 300.0, curve: Default::default() },
+            ]);
+        }
+        t.effects = vec![lpf];
+        session(vec![t])
+    }
+
+    #[test]
+    fn before_the_first_point_of_an_effect_curve_the_effect_plays_the_value_on_its_control() {
+        let base = crate::plugins::plugins_dir();
+        let curved = super::render_mix(&filtered_saw(true), &base, None).expect("render");
+        let plain = super::render_mix(&filtered_saw(false), &base, None).expect("render");
+        let bar = 2 * 44_100 * 2;
+        let rms = |x: &[f32]| (x.iter().map(|v| (*v as f64).powi(2)).sum::<f64>() / x.len() as f64).sqrt();
+        let first_two_bars = 0..2 * bar - 2000;
+        let diff: Vec<f32> = curved[first_two_bars.clone()].iter().zip(&plain[first_two_bars.clone()]).map(|(a, b)| a - b).collect();
+        let off = rms(&diff) / rms(&plain[first_two_bars]);
+        assert!(off < 1e-3, "before the curve's first point, the sound is {:.1} % off the value on the control", off * 100.0);
+        let slope = |x: &[f32]| rms(&x.chunks(2).collect::<Vec<_>>().windows(2).map(|w| w[1][0] - w[0][0]).collect::<Vec<_>>());
+        let third = 2 * bar + 8000..3 * bar - 2000;
+        assert!(slope(&curved[third.clone()]) < slope(&plain[third]) * 0.3, "from the first point on, the curve darkens the saw");
+    }
+
     #[test]
     fn imported_bus_and_send_text_names_one_input_per_track_in_the_mix() {
         let lanes: std::collections::HashMap<String, String> =

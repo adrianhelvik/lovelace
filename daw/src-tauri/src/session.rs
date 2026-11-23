@@ -990,20 +990,39 @@ pub(crate) fn delay_beats_lace(beats: f64) -> String {
 pub(crate) const MULTIBAND_PARAMS: usize = 12;
 pub(crate) const MULTIBAND_SCALARS: [&str; 5] = ["ratio", "attack", "release", "makeup", "knee"];
 
+/// How long before an effect curve's first point the value on the control
+/// gives way to the curve: a few samples at any usual tempo.
+const CURVE_TAKEOVER_BEATS: f64 = 1e-4;
+
 impl EffectSpec {
+    /// The curve on stored number `index`, sorted. Before its first point
+    /// the effect plays the value on its control, `params[index]`, so a curve
+    /// that starts later in the song leaves the bars before it as they were.
+    /// `None` without a curve of two points or more.
+    fn held_curve(&self, index: usize, value: impl Fn(f64) -> f64) -> Option<Vec<AutoPoint>> {
+        let mut points = self.param_automation.get(&index).filter(|p| p.len() >= 2)?.clone();
+        points.sort_by(|a, b| a.beat.total_cmp(&b.beat));
+        for p in &mut points {
+            p.value = value(p.value);
+        }
+        let first = points[0].beat;
+        let control = self.params.get(index).copied().map(&value);
+        if let Some(control) = control.filter(|_| first > CURVE_TAKEOVER_BEATS) {
+            let hold = |beat: f64| AutoPoint { beat, value: control, curve: CurveKind::Linear };
+            points.splice(0..0, [hold(0.0), hold(first - CURVE_TAKEOVER_BEATS)]);
+        }
+        Some(points)
+    }
+
     fn to_call(&self, beats_per_bar: f64) -> String {
-        let arg = |i: usize| {
-            automation_curve_lace(self.param_automation.get(&i), 1.0, beats_per_bar)
-                .unwrap_or_else(|| format_float(self.params[i]))
-        };
+        let curve = |i: usize| automation_curve_lace(self.held_curve(i, |v| v).as_ref(), 1.0, beats_per_bar);
+        let arg = |i: usize| curve(i).unwrap_or_else(|| format_float(self.params[i]));
         match self.kind.as_str() {
             // A gain in dB. `fader` reads a decibel literal as a level. A
             // curve becomes a curve of linear levels, one per point, so the
             // level between two points moves linearly in amplitude.
             "gain" if self.params.len() == 1 => {
-                let linear: Option<Vec<AutoPoint>> = self.param_automation.get(&0).map(|points| {
-                    points.iter().map(|p| AutoPoint { value: (10f64.powf(p.value / 20.0) * 1e6).round() / 1e6, ..p.clone() }).collect()
-                });
+                let linear = self.held_curve(0, |db| (10f64.powf(db / 20.0) * 1e6).round() / 1e6);
                 return match automation_curve_lace(linear.as_ref(), 1.0, beats_per_bar) {
                     Some(curve) => format!("fader({curve})"),
                     None => format!("fader({}db)", format_float(self.params[0])),
@@ -1018,9 +1037,7 @@ impl EffectSpec {
                 return format!("delay({time}, {})", rest.join(", "));
             }
             crate::equalizer::KIND => {
-                return crate::equalizer::to_call(&self.params, |i| {
-                    automation_curve_lace(self.param_automation.get(&i), 1.0, beats_per_bar)
-                });
+                return crate::equalizer::to_call(&self.params, curve);
             }
             "multiband" if self.params.len() == MULTIBAND_PARAMS => {
                 let p = |i: usize| format_float(self.params[i]);
