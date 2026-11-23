@@ -149,7 +149,7 @@ import {
   type FollowEdit,
 } from "./warp";
 import { analyzeBeats, clipLengthBars, followForDrop, followLengthBeats, scaleFollowTempo, type BeatAnalysis } from "./clipTempo";
-import { SLICE_SENSITIVITIES, clipAudioPlace, gridCuts, hitCuts, modeForHits, sliceAudioClip } from "./slicing";
+import { SLICE_SENSITIVITIES, clipAudioPlace, gridCuts, hitCuts, modeForHits, sliceAudioClip, slicesToKit } from "./slicing";
 import { audioClipMaxBars, audioClipMinStartBars, trimAudioLeft, trimAudioRight } from "./audioTrim";
 import { clipLaneMoves, clipMoveCommits, clipMoveMagnets, laneAtY, nudgeLaneMoves, readLaneBoxes, resizeNoteClipsRight, type LaneMove } from "./clipDrag";
 import { cropClipNotesToSpan, fitClipLengthToNotes, trimClipLeadingSilence } from "./clipNoteEdits";
@@ -4546,7 +4546,13 @@ export default function App() {
           return { label: `${label} · ${cuts.length + 1}`, title: `${label} sensitivity: ${pieces(cuts)}`, onSelect: () => handleSliceAudioClip(clip.id, cuts) };
         }), { hint: "sensitivity · clips" })]
       : [menuItem("Slice at hits", () => {}, { disabled: true, hint: "finding hits…" })];
-    return [...hitRows, grid("bars", beatsPerBar()), grid("1/8", 0.5), grid("1/16", 0.25)];
+    const kitRow = beats
+      ? [menuButtons("Slices to a drum kit", SLICE_SENSITIVITIES.map(({ label, value }) => {
+          const cuts = hitCuts(beats.hits, value, place);
+          return { label: `${label} · ${cuts.length + 1}`, title: `${label} sensitivity: a kit of ${cuts.length + 1} pads`, onSelect: () => handleSlicesToKit(clip.id, cuts) };
+        }), { hint: "sensitivity · pads" })]
+      : [];
+    return [...hitRows, grid("bars", beatsPerBar()), grid("1/8", 0.5), grid("1/16", 0.25), ...kitRow];
   }
 
   const formatClipTempo = (tempo: number) => String(Math.round(tempo * 100) / 100);
@@ -7883,6 +7889,42 @@ export default function App() {
       cur ? { ...cur, tracks: cur.tracks.map((t) => (t.id === track.id ? { ...t, clips: t.clips.flatMap((c) => (c.id === clipId ? pieces : [c])) } : t)) } : cur,
     );
     selectClips(pieces.map((c) => c.id));
+  }
+
+  /** Make a kit track whose pads play the pieces of an audio clip cut at
+   *  `cuts`, with a phrase that plays them where they played. The clip is
+   *  muted, so the song sounds as before, and the hits can now be moved in
+   *  the drum grid. */
+  function handleSlicesToKit(clipId: number, cuts: number[]) {
+    const s = session();
+    const track = s?.tracks.find((t) => t.clips.some((c) => c.id === clipId));
+    const clip = track?.clips.find((c) => c.id === clipId);
+    const place = clip && audioPlaceOf(clip);
+    if (!s || !track || !clip || !place || cuts.length === 0) return;
+    const path = samplePath(clip.audio!);
+    const hits = path ? fileBeats()[path]?.hits : undefined;
+    const pieces = sliceAudioClip(clip, cuts, place, s.time_signature[0], hits ? modeForHits(hits) : undefined);
+    const kit = slicesToKit(pieces, clip.start_bars, s.bpm, s.time_signature[0]);
+    const trackId = nextId(s.tracks.map((t) => t.id));
+    const kitClipId = nextId(s.tracks.flatMap((t) => t.clips.map((c) => c.id)));
+    const base = `${clip.name ?? track.name} kit`;
+    const name = s.tracks.some((t) => t.name.trim().toLowerCase() === base.toLowerCase()) ? newTrackName(s.tracks, base) : base;
+    const kitTrack: Track = {
+      id: trackId,
+      name,
+      instrument: kit.instrument,
+      clips: [{ id: kitClipId, start_bars: clip.start_bars, length_bars: clip.length_bars, notes: kit.notes, name }],
+    };
+    history.beginTransaction();
+    setSession((cur) => {
+      if (!cur) return cur;
+      const at = cur.tracks.findIndex((t) => t.id === track.id);
+      const tracks = cur.tracks.map((t) => (t.id === track.id ? { ...t, clips: t.clips.map((c) => (c.id === clipId ? { ...c, muted: true } : c)) } : t));
+      tracks.splice(at + 1, 0, kitTrack);
+      return { ...cur, tracks };
+    });
+    selectClips([kitClipId]);
+    showToast(`Made "${name}" with ${kit.notes.length} slices. The audio clip is muted.`, "info");
   }
 
   /** Replace a clip with one clip per bar of its span — each holds the notes

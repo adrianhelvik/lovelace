@@ -1072,6 +1072,48 @@ pub(crate) mod round_trip {
     }
 
     #[test]
+    fn a_kit_of_the_slices_of_a_loop_plays_like_the_loop() {
+        let (dir, file) = loop_file("slice_kit");
+        let beat = 60.0 / 128.0;
+        let edges: Vec<f64> = (0..=8).map(|k| k as f64 * beat).collect();
+        let whole = audio_song(&[(file.clone(), 0.0, edges[8] / 2.0)]);
+        // What "Slices to a drum kit" writes: a pad per slice from C2 up, at
+        // the level that makes a pad as loud as the clip, and a note per
+        // slice where it played. At 120 BPM a second is two beats.
+        let pads: Vec<String> = edges
+            .windows(2)
+            .enumerate()
+            .map(|(k, w)| format!("  {}: pad(\"Slice {}\", fade(trim({file}, {}, {}), 0.001, 0.004) -> adsr(0, 0, 1, 0.005), level: 13.47db, note: C4),", ["C2", "C#2", "D2", "D#2", "E2", "F2", "F#2", "G2"][k], k + 1, w[0], w[1]))
+            .collect();
+        let notes: Vec<crate::session::Note> = edges
+            .windows(2)
+            .enumerate()
+            .map(|(k, w)| crate::session::Note { pitch: 36 + k as u8, start_beats: w[0] * 2.0, length_beats: (w[1] - w[0]) * 2.0, velocity: 1.0, ..Default::default() })
+            .collect();
+        let mut kit = melodic(1, "Break kit", notes);
+        kit.instrument = format!("kit {{\n{}\n}}", pads.join("\n"));
+        kit.clips[0].length_bars = 2.0;
+        let mut song = crate::project::blank_session();
+        song.tracks = vec![kit];
+        let (a, b) = (render(&whole.to_lace().unwrap(), 4.0), render(&song.to_lace().unwrap(), 4.0));
+        let (worst, away) = difference_away_from_cuts(&a, &b, &edges);
+        let peak = |x: &[f32]| x.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        eprintln!(
+            "kit: peaks {:.3} and {:.3}, worst {:.1} dB, away from the cuts {:.1} dB",
+            peak(&a), peak(&b), 20.0 * worst.log10(), 20.0 * away.max(1e-12).log10()
+        );
+        assert!((peak(&b) / peak(&a) - 1.0).abs() < 0.02, "the kit plays at {} of the loop's level", peak(&b) / peak(&a));
+        assert!(away < 0.01, "the kit differs from the loop away from the cuts by {away} of the peak");
+        assert!(worst < 0.1, "a cut differs by {worst} of the peak");
+        let text = song.to_song_text().unwrap();
+        let back = read(&text);
+        assert_eq!(back.tracks[0].instrument, song.tracks[0].instrument, "the kit reads back\n{text}");
+        assert_eq!(back.to_song_text().unwrap(), text, "a second write gives the same text");
+        assert_eq!(render(&back.to_lace().unwrap(), 4.0), b, "the kit read back plays the same");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_soloed_song_keeps_every_track() {
         let mut song = default_session();
         song.tracks[4].solo = true;

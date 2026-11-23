@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { clipAudioPlace, gridCuts, hitCuts, sliceAudioClip, SLICE_FADE_IN, SLICE_FADE_OUT } from "./slicing";
+import { clipAudioPlace, gridCuts, hitCuts, sliceAudioClip, slicesToKit, SLICE_FADE_IN, SLICE_FADE_OUT, SLICE_PAD_ENVELOPE } from "./slicing";
 import type { Clip } from "./types";
 
 const hit = (seconds: number, strength = 0.9) => ({ seconds, strength, rise_seconds: 0.001, bass: 0.5 });
@@ -44,5 +44,33 @@ describe("slicing an audio clip", () => {
 
   it("does not slice a clip that plays backwards", () => {
     expect(clipAudioPlace('reverse(file("a.wav"))', 10, 120)).toBeNull();
+  });
+});
+
+describe("slices to a drum kit", () => {
+  it("puts each slice on a pad from C2 up and plays them in their places", () => {
+    const c = clip('trim(file("a.wav"), 1, 3)');
+    const pieces = sliceAudioClip(c, [1.5, 2.25], clipAudioPlace(c.audio!, 10, 120)!, 4);
+    const kit = slicesToKit(pieces, c.start_bars, 120, 4);
+    expect(kit.instrument).toBe(
+      "kit {\n" +
+        `  C2: pad("Slice 1", fade(trim(file("a.wav"), 1, 1.5), 0.001, 0.004) -> ${SLICE_PAD_ENVELOPE}, level: 13.47db, note: C4),\n` +
+        `  C#2: pad("Slice 2", fade(trim(file("a.wav"), 1.5, 2.25), 0.001, 0.004) -> ${SLICE_PAD_ENVELOPE}, level: 13.47db, note: C4),\n` +
+        `  D2: pad("Slice 3", fade(trim(file("a.wav"), 2.25, 3), 0.001, 0.004) -> ${SLICE_PAD_ENVELOPE}, level: 13.47db, note: C4),\n` +
+        "}",
+    );
+    expect(kit.notes).toEqual([
+      { pitch: 36, start_beats: 0, length_beats: 1, velocity: 1 },
+      { pitch: 37, start_beats: 1, length_beats: 1.5, velocity: 1 },
+      { pitch: 38, start_beats: 2.5, length_beats: 1.5, velocity: 1 },
+    ]);
+  });
+
+  it("stretches the slices of a clip that follows the tempo to the song's tempo", () => {
+    const c = clip('follow(file("a.wav"), tempo: 128)', 0, 2);
+    const pieces = sliceAudioClip(c, [1.875], clipAudioPlace(c.audio!, 3.75, 120)!, 4, "hits");
+    const kit = slicesToKit(pieces, 0, 120, 4);
+    // 1.875 s of the take play in 2 s of the song.
+    expect(kit.instrument).toContain('fade(stretch(trim(file("a.wav"), 0, 1.875), 1.067), 0.001, 0.004)');
   });
 });

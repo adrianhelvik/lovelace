@@ -6,7 +6,8 @@
 //! clicking.
 
 import type { Hit } from "./clipTempo";
-import type { Clip } from "./types";
+import { printKit, type Pad } from "./kit";
+import type { Clip, Note } from "./types";
 import { buildSampleEdit, clipTimeMap, followBeatAt, parseSampleEdit, type FollowEdit, type SampleEdit } from "./warp";
 
 /** The fade at each cut, in seconds. A cut sits where a hit starts to rise,
@@ -138,4 +139,53 @@ export function sliceAudioClip(clip: Clip, cuts: readonly number[], place: ClipA
     });
   }
   return pieces;
+}
+
+/** The level of a slice pad. A note on a pad plays its sound at 0.3 of its
+ *  velocity, placed in the centre at √½ on each side, where an audio clip
+ *  plays at unity. 20·log10(1 / (0.3 · √½)) is 13.47 dB, so a slice on its
+ *  pad at velocity 1 plays as loud as in the clip. A song text test renders
+ *  both (`a_kit_of_the_slices_of_a_loop_plays_like_the_loop`). */
+export const SLICE_PAD_LEVEL_DB = 13.47;
+
+/** The envelope of a slice pad: no attack and full level, so the hit keeps
+ *  its attack, and a short release when the note ends. Without it, a pad
+ *  plays its file through the voice's default envelope, which softens the
+ *  first 10 ms and drops to 0.7. */
+export const SLICE_PAD_ENVELOPE = "adsr(0, 0, 1, 0.005)";
+
+/** The first pad of a kit of slices, C2. */
+export const FIRST_SLICE_PITCH = 36;
+
+/** The highest pitch a pad can sit on. */
+const LAST_PAD_PITCH = 127;
+
+/** A kit track's sound and notes for `pieces`, the slices of a clip that
+ *  starts at `startBars`: one pad per slice, called "Slice 1" and on, from
+ *  C2 up, and one note per slice where it played. A slice of a clip that
+ *  follows the tempo is stretched to the song's tempo now, since a pad plays
+ *  its sound at its own speed. */
+export function slicesToKit(pieces: readonly Omit<Clip, "id">[], startBars: number, songBpm: number, beatsPerBar: number) {
+  const usable = pieces.slice(0, LAST_PAD_PITCH - FIRST_SLICE_PITCH + 1);
+  const pads: Pad[] = [];
+  const notes: Note[] = [];
+  usable.forEach((piece, i) => {
+    const pitch = FIRST_SLICE_PITCH + i;
+    const edit = parseSampleEdit(piece.audio ?? "");
+    if (!edit) return;
+    if (edit.follow) {
+      const takeSeconds = (edit.trimEnd ?? 0) - (edit.trimStart ?? 0);
+      const songSeconds = (piece.length_bars * beatsPerBar * 60) / songBpm;
+      edit.factor = takeSeconds > 0 ? songSeconds / takeSeconds : 1;
+      edit.follow = null;
+    }
+    pads.push({ pitch, name: `Slice ${i + 1}`, sound: `${buildSampleEdit(edit)} -> ${SLICE_PAD_ENVELOPE}`, levelDb: SLICE_PAD_LEVEL_DB, pan: 0, note: 60 });
+    notes.push({
+      pitch,
+      start_beats: round((piece.start_bars - startBars) * beatsPerBar),
+      length_beats: round(piece.length_bars * beatsPerBar),
+      velocity: 1,
+    });
+  });
+  return { instrument: printKit({ pads }), notes };
 }
