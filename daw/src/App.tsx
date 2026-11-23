@@ -201,7 +201,8 @@ import PatchCanvas from "./components/PatchCanvas";
 import MixCheckPanel from "./components/MixCheckPanel";
 import RightDock, { type DockTab } from "./components/RightDock";
 import { createWindowWidth, rightDockLayout } from "./windowLayout";
-import { linkedNotice } from "./effectCopy";
+import { linkedNotice, pasteEffects } from "./effectCopy";
+import { chainCommands, chainDestination } from "./chainCommands";
 import { SendBusActions, sendToNewBus, type SendBusActionsValue, type SendBusKind } from "./sendBus";
 import TrackPanel from "./components/TrackPanel";
 import type { PanelPart, PanelSubject } from "./trackPanel";
@@ -8034,6 +8035,19 @@ export default function App() {
       { id: "stems", label: "Export stems", group: "Export", run: () => void handleExportStems() },
       { id: "shortcuts", label: "Keyboard shortcuts", group: "Help", shortcut: "?", run: () => setShowShortcuts(true) },
     ];
+    const chainPlace = chainDestination(dockOpen() && dockTab() === "track" ? panelSubject() : null, track?.id ?? null);
+    for (const entry of chainCommands(userEffectChains())) {
+      items.push({
+        id: entry.id, label: entry.label, group: "Effects", keywords: "saved effect chain fx",
+        disabled: !chainPlace || structuralEdit,
+        run: () => {
+          if (!chainPlace) return;
+          history.beginTransaction();
+          setSession((cur) => (cur ? pasteEffects(cur, chainPlace, entry.chain.chain) : cur));
+          if (chainPlace.kind !== "sound") showPanel(chainPlace, "effects");
+        },
+      });
+    }
     return items;
   }
 
