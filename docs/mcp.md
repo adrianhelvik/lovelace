@@ -156,6 +156,7 @@ The song in the Lovelace song language. It plays the same as the app plays the s
 
 - **Identifiers come from the names.** A track called "Kick" is `track kick "Kick"`, its synth is `kick_sound` and its notes are `kick_notes`. When the identifier cannot give the name back, the name follows it as a string.
 - **A chord track is one `track`.** Notes that start and end together are a chord, `[A3 C4 E4]:1`. Notes that overlap in any other way go on lines of their own in the pattern, joined with `+`. The track's effects run once, on the sum.
+- **A song with tempo changes or a different mix per section** is written as one section per part, and each track as one `track` per part: `track bass_seg0 "Bass"`, `track bass_seg1 "Bass"`. When the text is read back, the parts become one track again.
 - **A track that a duck reaches** plays through a bus named after it, such as `kick_bus`. When one DAW track plays as several tracks, the bus carries its effects.
 - **Text read back keeps the names.** Pass this text to `write_song_text`, and each track keeps its name.
 - **A track block carries its settings,** one `key: value` per line after the play line: `mute: true`, `solo: true`, `solo_safe: true`, `bypass: true`, `group: beats`, `color: "#e0a030"`, `icon: "🎸"`, `note: "…"`. A setting at its default is left out. To mute or solo a track, add or change the line. Do not remove the track from the section.

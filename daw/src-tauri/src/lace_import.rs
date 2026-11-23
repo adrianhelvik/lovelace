@@ -1113,7 +1113,9 @@ impl<'a> Importer<'a> {
         // merged track's (renumbered) id, so `build_buses` can resolve lane
         // inputs. Must run before `build_buses`/`apply_sends` (they read the
         // final track names + ids).
-        let lane_alias = merge_voice_lanes(&mut daw_tracks, &mut sections, &mut self.track_labels);
+        let mut lane_alias = merge_voice_lanes(&mut daw_tracks, &mut sections, &mut self.track_labels);
+        let part_alias = merge_section_parts(&mut daw_tracks, &mut sections, &mut self.track_labels, &mut lane_alias);
+        lane_alias.extend(part_alias);
 
         // Tier 3.1: populate the first-class Bus model + master mix-matrix from
         // the parsed `bus`/`master` decls, IN PARALLEL with the verbatim
@@ -3288,6 +3290,166 @@ fn merge_voice_lanes(
         }
     }
 
+    *daw_tracks = keep;
+    alias
+}
+
+/// The track a section part belongs to, and the part's number.
+///
+/// The song text writes a track's part in section part `n` of a song with
+/// tempo changes or a mix per section as `track bass_seg2 "Bass"`: the
+/// track's identifier, `_seg` and the number, with the track's name as a
+/// string. The playback text writes it as `seg2_t_<id>`.
+///
+/// The key holds the base identifier and the name, so parts fold only with
+/// parts of the same base and the same name.
+fn part_of(ident: &str, label: Option<&str>) -> Option<(String, usize)> {
+    let number = |s: &str| (!s.is_empty() && s.chars().all(|c| c.is_ascii_digit())).then(|| s.parse().ok()).flatten();
+    if let Some(label) = label {
+        let (base, part) = ident.rsplit_once("_seg")?;
+        return Some((format!("{base}\u{0}{label}"), number(part)?));
+    }
+    let (part, track) = ident.strip_prefix("seg")?.split_once("_t_")?;
+    number(track)?;
+    Some((format!("t_{track}"), number(part)?))
+}
+
+/// Whether a section of the text is a part the writer made only because the
+/// tempo or the meter changes there: `seg_<n>`, with no name string.
+fn is_tempo_part(section: &crate::session::Section) -> bool {
+    section.name.strip_prefix("seg_").is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// Folds the section parts of each track back into one track.
+///
+/// A song with tempo changes or a mix per section is written as one section
+/// per part, and each track as one declaration per part (see [`part_of`]).
+/// The parts of one track, with the same sound, become one track with every
+/// clip of every part. Its fader, pan and transpose are those of a part in a
+/// section the writer made for a tempo change, which always plays the
+/// track's own mix, or else those of its first part. A part that plays
+/// another mix gives its section a mix of its own for the track.
+///
+/// When anything folds, the sections the writer made for tempo changes are
+/// dropped, and sections next to each other with the same name and the same
+/// mix become one: a tempo change inside a section splits it in two.
+///
+/// Returns the alias from each part's identifier to the folded track's id,
+/// with the ids renumbered `1..N` as [`merge_voice_lanes`] does. The ids in
+/// `voice_alias` follow the same renumbering.
+fn merge_section_parts(
+    daw_tracks: &mut Vec<Track>,
+    sections: &mut Vec<crate::session::Section>,
+    labels: &mut HashMap<String, String>,
+    voice_alias: &mut HashMap<String, u32>,
+) -> HashMap<String, u32> {
+    use std::collections::{BTreeMap, HashSet};
+
+    let mut groups: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    for (idx, t) in daw_tracks.iter().enumerate() {
+        if let Some((base, _)) = part_of(&t.name, labels.get(&t.name).map(String::as_str)) {
+            groups.entry(base).or_default().push(idx);
+        }
+    }
+    let mut alias: HashMap<String, u32> = HashMap::new();
+    if groups.is_empty() {
+        return alias;
+    }
+    let section_at = |sections: &[crate::session::Section], bar: f64| {
+        sections.iter().position(|s| bar + 1e-9 >= s.start_bar && bar < s.start_bar + s.length_bars - 1e-9)
+    };
+    let first_bar = |t: &Track| t.clips.iter().map(|c| c.start_bars).fold(f64::INFINITY, f64::min);
+    let mut remove: HashSet<usize> = HashSet::new();
+    // The id of each folded part, and the id of the track it folds into.
+    let mut folded_into: HashMap<u32, u32> = HashMap::new();
+    for (base, parts) in groups {
+        let first = parts[0];
+        let same_sound = parts.iter().all(|&i| {
+            daw_tracks[i].instrument == daw_tracks[first].instrument && daw_tracks[i].source_synth == daw_tracks[first].source_synth
+        });
+        if !same_sound {
+            continue;
+        }
+        let own_mix = parts
+            .iter()
+            .copied()
+            .find(|&i| section_at(sections, first_bar(&daw_tracks[i])).is_some_and(|s| is_tempo_part(&sections[s])))
+            .unwrap_or(first);
+        let (volume, pan, transpose) = (daw_tracks[own_mix].volume, daw_tracks[own_mix].pan, daw_tracks[own_mix].transpose);
+        let merged_id = daw_tracks[first].id;
+        for &i in &parts {
+            alias.insert(daw_tracks[i].name.clone(), merged_id);
+            let part = &daw_tracks[i];
+            let mix = crate::session::SectionTransforms {
+                volume: ((part.volume - volume).abs() > 1e-9).then_some(part.volume),
+                pan: ((part.pan - pan).abs() > 1e-9).then_some(part.pan),
+                transpose: (part.transpose != transpose).then_some(part.transpose),
+                ..Default::default()
+            };
+            if !mix.is_empty() {
+                if let Some(s) = section_at(sections, first_bar(part)) {
+                    sections[s].track_overrides.insert(merged_id, mix);
+                }
+            }
+            if i != first {
+                folded_into.insert(daw_tracks[i].id, merged_id);
+                let clips = std::mem::take(&mut daw_tracks[i].clips);
+                daw_tracks[first].clips.extend(clips);
+                remove.insert(i);
+            }
+        }
+        let t = &mut daw_tracks[first];
+        (t.volume, t.pan, t.transpose) = (volume, pan, transpose);
+        let (base, label) = match base.split_once('\u{0}') {
+            Some((base, label)) => (base.to_string(), Some(label.to_string())),
+            None => (base, None),
+        };
+        if let Some(label) = label {
+            labels.insert(base.clone(), label);
+        }
+        t.name = base;
+    }
+    sections.retain(|s| !is_tempo_part(s));
+    let mut joined: Vec<crate::session::Section> = Vec::with_capacity(sections.len());
+    for section in std::mem::take(sections) {
+        match joined.last_mut() {
+            Some(last)
+                if last.name == section.name
+                    && (last.start_bar + last.length_bars - section.start_bar).abs() < 1e-9
+                    && last.track_overrides == section.track_overrides =>
+            {
+                last.length_bars += section.length_bars;
+            }
+            _ => joined.push(section),
+        }
+    }
+    *sections = joined;
+
+    let mut keep: Vec<Track> = Vec::with_capacity(daw_tracks.len());
+    for (i, t) in std::mem::take(daw_tracks).into_iter().enumerate() {
+        if !remove.contains(&i) {
+            keep.push(t);
+        }
+    }
+    let id_remap: HashMap<u32, u32> = keep.iter().enumerate().map(|(i, t)| (t.id, (i + 1) as u32)).collect();
+    for t in keep.iter_mut() {
+        t.id = id_remap[&t.id];
+        if let Some(g) = t.group_id {
+            t.group_id = id_remap.get(&g).copied().or(Some(g));
+        }
+    }
+    for s in sections.iter_mut() {
+        s.track_overrides = std::mem::take(&mut s.track_overrides)
+            .into_iter()
+            .filter_map(|(k, v)| id_remap.get(&k).map(|nk| (*nk, v)))
+            .collect();
+    }
+    for v in alias.values_mut().chain(voice_alias.values_mut()) {
+        let into = folded_into.get(v).copied().unwrap_or(*v);
+        if let Some(n) = id_remap.get(&into) {
+            *v = *n;
+        }
+    }
     *daw_tracks = keep;
     alias
 }

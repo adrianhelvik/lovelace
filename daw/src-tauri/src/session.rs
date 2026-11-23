@@ -4106,6 +4106,13 @@ fn clip_note_events_attr(
 /// Flatten all of a track's non-muted clips into one timeline of note events
 /// with absolute beat positions, sorted by start (then by length). Applies the
 /// track's `delay_beats` (clamping the resulting absolute start at 0).
+/// Every note `track` plays, as `(start, length, pitch, velocity)` with
+/// `start` the beat in the song.
+#[cfg(test)]
+pub(crate) fn track_notes(track: &Track, beats_per_bar: f64) -> Vec<(f64, f64, u8, f32)> {
+    track_note_events(track, beats_per_bar).into_iter().map(|e| (e.start, e.length, e.pitch, e.velocity)).collect()
+}
+
 fn track_note_events(track: &Track, beats_per_bar: f64) -> Vec<NoteEvent> {
     let mut clips: Vec<&Clip> = track.clips.iter().collect();
     clips.sort_by(|a, b| {

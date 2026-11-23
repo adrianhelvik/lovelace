@@ -13,7 +13,8 @@
 //!
 //! - a track: its name made legal, such as `lead_vocal`.
 //! - a track's part in one section of a song with tempo changes or
-//!   per-section mixes: `<track>_seg<n>`, always with the name string.
+//!   per-section mixes: `<track>_seg<n>`, always with the name string. The
+//!   reader folds the parts back into one track (see `lace_import`).
 //! - the synth a track plays: `<track>_sound`.
 //! - the notes a track plays: `<track>_notes`.
 //! - the bus a track plays through when a duck or a phrase needs it:
@@ -1091,16 +1092,116 @@ mod round_trip {
         song.tracks[1].muted = true;
         let text = song.to_song_text().unwrap();
         assert!(text.contains("track lead_seg0 \"Lead\""), "{text}");
-        // Each section part reads back as a track of its own. Each part of
-        // the lead keeps the mute, the fader and the pan.
         let back = read(&text);
-        let parts: Vec<_> = back.tracks.iter().filter(|t| t.name == "Lead").collect();
-        assert_eq!(parts.len(), 2, "\n{text}");
-        for part in parts {
-            assert!(part.muted, "\n{text}");
-            assert_eq!(mix_of(part), mix_of(lead(&song)), "\n{text}");
-        }
+        let leads: Vec<_> = back.tracks.iter().filter(|t| t.name == "Lead").collect();
+        assert_eq!(leads.len(), 1, "\n{text}");
+        assert!(leads[0].muted, "\n{text}");
+        assert_eq!(mix_of(leads[0]), mix_of(lead(&song)), "\n{text}");
         assert_same_sound(&song, 4.0);
+    }
+
+    /// `small_song` over four bars, every clip looped.
+    fn four_bar_song() -> Session {
+        let mut song = small_song();
+        for track in song.tracks.iter_mut() {
+            track.clips[0].length_bars = 4.0;
+            track.clips[0].loop_clip = true;
+        }
+        song
+    }
+
+    fn tempo_change(bar: f64, bpm: f64, time_signature: Option<(u8, u8)>) -> crate::session::TempoChange {
+        crate::session::TempoChange { bar, bpm, time_signature }
+    }
+
+    /// Every note of every track, at its beat in the song.
+    fn notes_of(song: &Session) -> String {
+        let beats_per_bar = song.time_signature.0 as f64;
+        let tracks: Vec<_> = song
+            .tracks
+            .iter()
+            .filter(|t| !t.is_group)
+            .map(|t| {
+                let mut notes: Vec<_> = crate::session::track_notes(t, beats_per_bar)
+                    .into_iter()
+                    .map(|(start, length, pitch, velocity)| format!("{pitch}@{start:.4}+{length:.4}v{velocity:.2}"))
+                    .collect();
+                notes.sort();
+                (t.name.clone(), notes)
+            })
+            .collect();
+        format!("{tracks:?}")
+    }
+
+    /// The track list as the mixer shows it: names in order, sounds,
+    /// effects, faders and pans.
+    fn track_list(song: &Session) -> String {
+        let tracks: Vec<_> = song.tracks.iter().filter(|t| !t.is_group).map(mix_of).collect();
+        format!("{tracks:#?}")
+    }
+
+    /// The song reads back from its text with the same tracks, tempo changes
+    /// and notes. The text plays the samples the song plays, and a second
+    /// write gives the same text.
+    fn assert_parts_read_back_as_one_track(song: &Session) {
+        let text = song.to_song_text().unwrap();
+        let back = read(&text);
+        assert_eq!(track_list(&back), track_list(song), "the tracks changed on the way back\n{text}");
+        assert_eq!(format!("{:?}", back.tempo_changes), format!("{:?}", song.tempo_changes), "\n{text}");
+        assert_eq!(notes_of(&back), notes_of(song), "the notes moved on the way back\n{text}");
+        assert_same_sound(song, 8.0);
+        let (before, after) = (render(&song.to_lace().unwrap(), 8.0), render(&back.to_lace().unwrap(), 8.0));
+        let worst = before.iter().zip(&after).map(|(x, y)| (x - y).abs()).fold(0.0f32, f32::max);
+        assert!(worst == 0.0, "the song read back plays other samples, by up to {worst}\n{text}");
+        let again = back.to_song_text().unwrap();
+        assert_eq!(again, text, "a second write changed the text\n--- first ---\n{text}\n--- second ---\n{again}");
+    }
+
+    #[test]
+    fn a_song_with_a_tempo_change_reads_back_with_each_track_once() {
+        let mut song = four_bar_song();
+        song.tempo_changes = vec![tempo_change(2.0, 90.0, None)];
+        assert_parts_read_back_as_one_track(&song);
+    }
+
+    #[test]
+    fn a_song_with_two_tempo_changes_reads_back_with_each_track_once() {
+        let mut song = four_bar_song();
+        song.tempo_changes = vec![tempo_change(1.0, 90.0, None), tempo_change(3.0, 140.0, None)];
+        assert_parts_read_back_as_one_track(&song);
+    }
+
+    #[test]
+    fn a_song_with_a_time_signature_change_reads_back_with_each_track_once() {
+        let mut song = four_bar_song();
+        song.tempo_changes = vec![tempo_change(2.0, 120.0, Some((3, 4)))];
+        assert_parts_read_back_as_one_track(&song);
+    }
+
+    #[test]
+    fn a_chord_track_in_a_song_with_a_tempo_change_reads_back_as_one_track() {
+        let mut song = four_bar_song();
+        song.tracks[2].effects = vec![fx("drive", &[0.6, 1.0]), fx("compress", &[-24.0, 4.0, 0.005, 0.1])];
+        song.tempo_changes = vec![tempo_change(2.0, 90.0, None)];
+        assert_parts_read_back_as_one_track(&song);
+    }
+
+    #[test]
+    fn a_song_with_a_mix_per_section_reads_back_with_each_track_once() {
+        let mut song = four_bar_song();
+        let louder = crate::session::SectionTransforms { volume: Some(1.2), pan: Some(0.3), ..Default::default() };
+        song.sections = vec![
+            crate::session::Section { name: "Verse".into(), start_bar: 0.0, length_bars: 2.0, track_overrides: Default::default() },
+            crate::session::Section { name: "Chorus".into(), start_bar: 2.0, length_bars: 2.0, track_overrides: [(2, louder)].into_iter().collect() },
+        ];
+        assert_parts_read_back_as_one_track(&song);
+        let back = read(&song.to_song_text().unwrap());
+        assert_eq!(sections_of(&back), sections_of(&song));
+        assert_eq!(
+            format!("{:?}", back.sections[1].track_overrides.get(&back.tracks[1].id)),
+            format!("{:?}", song.sections[1].track_overrides.get(&2)),
+            "the chorus keeps its mix for the lead",
+        );
     }
 
     #[test]
