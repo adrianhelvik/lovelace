@@ -1,4 +1,5 @@
 import { For, Show, createEffect, createMemo, createSignal, on, onCleanup, onMount, untrack, type JSX } from "solid-js";
+import { modalDialogOpen } from "../modalDialogs";
 import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 
 import {
@@ -623,6 +624,7 @@ export default function VocalEditor(props: VocalEditorProps): JSX.Element {
   }
 
   function onKeyDown(event: KeyboardEvent) {
+    if (modalDialogOpen()) return;
     if (event.defaultPrevented || isTyping(event.target)) return;
     if (event.key === "Escape") {
       event.preventDefault();

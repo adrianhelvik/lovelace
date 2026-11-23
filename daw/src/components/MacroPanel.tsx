@@ -105,14 +105,14 @@ export default function MacroPanel(props: Props): JSX.Element {
 
   return (
     <div
-      class="absolute inset-0 z-40 flex items-center justify-center bg-(--color-scrim) backdrop-blur-sm p-4"
+      class="absolute inset-0 z-40 flex items-start justify-center bg-(--color-scrim) backdrop-blur-sm px-4 pb-4 pt-[min(8vh,72px)]"
       onClick={props.onClose}
       role="dialog"
       aria-modal="true"
       aria-labelledby="macro-panel-title"
     >
       <div
-        class="relative w-full max-w-[560px] max-h-[90vh] flex flex-col bg-(--color-surface) rounded-lg border border-(--color-border-strong) shadow-2xl overflow-hidden"
+        class="relative w-full max-w-[560px] max-h-[calc(100vh-min(8vh,72px)-1rem)] flex flex-col bg-(--color-surface) rounded-lg border border-(--color-border-strong) shadow-2xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         <header class="flex items-center gap-3 px-5 py-3 border-b border-(--color-border) shrink-0">

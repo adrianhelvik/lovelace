@@ -84,7 +84,7 @@ export default function ChoiceDialogHost(): JSX.Element {
   </form>;
 
   return <Show when={choiceDialog()}>{(open) => <Portal>
-    <div class="fixed inset-0 z-[120] grid place-items-center bg-(--color-scrim) p-4 backdrop-blur-[2px]"
+    <div class="fixed inset-0 z-[120] flex items-start justify-center bg-(--color-scrim) px-4 pb-4 pt-[min(16vh,130px)] backdrop-blur-[2px]"
       onPointerDown={(event) => { if (event.target === event.currentTarget) closeChoiceDialog(); }} onKeyDown={(event) => event.stopPropagation()}>
       <div ref={panel} role="dialog" aria-modal="true" aria-labelledby="choice-dialog-title" class="w-full max-w-md rounded-xl border border-(--color-border-strong) bg-(--color-surface) p-4 shadow-2xl shadow-black/50">
         <h2 id="choice-dialog-title" class="text-sm font-semibold text-(--color-text)">{open().request.title}</h2>

@@ -222,6 +222,7 @@ import { placeForNewPhrase } from "./soundTrack";
 import { dropTracks, moveTracksToGroup, type TrackDrop } from "./trackGroups";
 import { menuButtons, menuItem, menuSeparator, menuSubmenu, menuSwatches, openContextMenu } from "./contextMenu";
 import { showToast } from "./toasts";
+import { focusOpeningDialogs, modalDialogOpen } from "./modalDialogs";
 import { phrasePreviewSession } from "./phrasePreview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { connectMenuBar, windowTitle } from "./menuBar";
@@ -1502,6 +1503,7 @@ export default function App() {
   onMount(() => {
     const commandShortcut = (event: KeyboardEvent) => {
       if (choiceDialog()) return;
+      if (modalDialogOpen() && !showCommands()) return;
       if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "k") return;
       event.preventDefault();
       event.stopImmediatePropagation();
@@ -1509,6 +1511,7 @@ export default function App() {
     };
     window.addEventListener("keydown", commandShortcut, true);
     onCleanup(() => window.removeEventListener("keydown", commandShortcut, true));
+    onCleanup(focusOpeningDialogs());
   });
   const [noteCommands, setNoteCommands] = createSignal<Command[]>([]);
   const [showPatternManager, setShowPatternManager] = createSignal(false);
@@ -2299,6 +2302,8 @@ export default function App() {
 
     const handler = async (e: KeyboardEvent) => {
       if (choiceDialog() || showExport()) return;
+      // A modal dialog keeps its keys to itself.
+      if (modalDialogOpen()) return;
       const target = e.target as HTMLElement | null;
       if (!workspaceHandlesKey(e.key, keyBelongsToField(e.key, target))) return;
       const mod = e.metaKey || e.ctrlKey;

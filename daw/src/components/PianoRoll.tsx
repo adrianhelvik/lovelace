@@ -1,4 +1,5 @@
 import { formatBeats, formatDecimal, formatGainDb, formatSemitones } from "../units";
+import { modalDialogOpen } from "../modalDialogs";
 import drumLanes from "../drumLanes.json";
 import {
   For,
@@ -2666,6 +2667,7 @@ export default function PianoRoll(props: Props): JSX.Element {
   }
 
   function onKeyDown(e: KeyboardEvent) {
+    if (modalDialogOpen()) return;
     if (e.defaultPrevented || props.inactive) return;
     // Don't hijack typing in the clip-name field (or any other input).
     const target = e.target as HTMLElement | null;
