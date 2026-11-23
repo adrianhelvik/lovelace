@@ -214,6 +214,8 @@ struct PendingClip {
     /// single-pattern track this equals the section length; for a sequence each
     /// instance keeps its own pattern length.
     length_beats: f64,
+    /// The track plays only rests here. It still becomes a track, with no clip.
+    rests_only: bool,
 }
 
 struct Importer<'a> {
@@ -892,6 +894,9 @@ impl<'a> Importer<'a> {
                 if let Some(s) = extract_swing(&entry.section_transforms) {
                     track_swing.insert(entry.track_name.clone(), s);
                 }
+                if entry.rests_only {
+                    continue;
+                }
                 let (clip_start_bars, clip_length_bars) = if multi_segment {
                     let start = current_bars + entry.start_offset_beats / beats_per_bar;
                     let len = (entry.length_beats / beats_per_bar).max(1.0).ceil();
@@ -961,7 +966,7 @@ impl<'a> Importer<'a> {
             let span_bars = (played / beats_per_bar).max(1.0).ceil();
             let mut track = self.build_track(decl);
             track.muted = true;
-            for entry in pending {
+            for entry in pending.into_iter().filter(|p| !p.rests_only) {
                 let (start_bars, length_bars) = if multi_segment {
                     (entry.start_offset_beats / beats_per_bar, (entry.length_beats / beats_per_bar).max(1.0).ceil())
                 } else {
@@ -1546,8 +1551,20 @@ impl<'a> Importer<'a> {
                 pattern_id,
                 start_offset_beats: seg_cursor,
                 length_beats: shared_len,
+                rests_only: false,
             });
             seg_cursor += seg_len;
+        }
+        if !pending.iter().any(|p| p.track_name == track_name) {
+            pending.push(PendingClip {
+                track_name: track_name.to_string(),
+                notes: Vec::new(),
+                section_transforms: section_xforms.to_vec(),
+                pattern_id: None,
+                start_offset_beats: 0.0,
+                length_beats: seg_cursor,
+                rests_only: true,
+            });
         }
         length_beats
     }

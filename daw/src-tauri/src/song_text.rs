@@ -854,6 +854,13 @@ mod round_trip {
         format!("{} {} vol {} pan {} {effects:?} bypass {}", track.name, track.instrument, track.volume, track.pan, track.fx_bypass)
     }
 
+    #[test]
+    fn a_track_whose_only_clip_is_muted_reads_back_with_its_sound_and_mix() {
+        let mut song = small_song();
+        song.tracks[1].clips[0].muted = true;
+        assert_keeps(&song, |s| s.tracks.iter().find(|t| t.name == "Lead").map(mix_of).unwrap_or_default());
+    }
+
     const HAND_WRITTEN: &str = r#"const BPM = 120
 synth bass_synth = saw(@pitch)
 synth pad_synth = sine(@pitch)
