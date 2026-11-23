@@ -231,7 +231,7 @@ fn silence_is_unvoiced_and_has_no_notes() {
 fn white_noise_is_unvoiced_and_has_no_long_notes() {
     for sample_rate in [16_000, 44_100, 48_000] {
         let mut noise = Noise::new(42);
-        let audio: Vec<f32> = (0..sample_rate * 3).map(|_| 0.5 * noise.next()).collect();
+        let audio: Vec<f32> = (0..sample_rate * 3).map(|_| 0.5 * noise.sample()).collect();
         let analysis = analyze(&audio, sample_rate);
         check_shape(&analysis, audio.len(), sample_rate);
         let unvoiced = analysis.f0.iter().filter(|&&hz| hz == 0.0).count() as f32 / analysis.f0.len() as f32;

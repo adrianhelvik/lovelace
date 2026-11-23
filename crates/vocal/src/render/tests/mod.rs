@@ -379,7 +379,7 @@ fn tension_one_tilts_by_3_db_per_octave_between_250_hz_and_4_khz() {
     let mut failures = Failures::default();
     for rate in RATES {
         let mut noise = Noise::new(0x7E57 + rate as u64);
-        let hiss: Vec<f32> = (0..rate as usize).map(|_| 0.2 * noise.next()).collect();
+        let hiss: Vec<f32> = (0..rate as usize).map(|_| 0.2 * noise.sample()).collect();
         let hiss_analysis = Analysis { sample_rate: rate, f0: vec![0.0; frame_count(hiss.len(), rate)], energy: Vec::new(), notes: Vec::new() };
         let sung = sing(&Voice { breath: 1.0, ..Voice::ah() }, &[SungNote::steady(0.0, 1.0, 45.0)], 1.0, rate);
         for (what, audio, analysis) in [("noise", &hiss, hiss_analysis), ("voice", &sung.audio, analysis_of(&sung))] {
@@ -591,7 +591,7 @@ fn noise_through(voice: &Voice, seconds: f64, rate: u32, seed: u64) -> Vec<f32> 
     use rustfft::{num_complex::Complex, FftPlanner};
     let length = (seconds * rate as f64).round() as usize;
     let mut noise = Noise::new(seed);
-    let mut spectrum: Vec<Complex<f64>> = (0..length).map(|_| Complex::new(noise.next() as f64, 0.0)).collect();
+    let mut spectrum: Vec<Complex<f64>> = (0..length).map(|_| Complex::new(noise.sample() as f64, 0.0)).collect();
     let mut planner = FftPlanner::new();
     planner.plan_fft_forward(length).process(&mut spectrum);
     for (k, value) in spectrum.iter_mut().enumerate() {
@@ -790,7 +790,7 @@ fn damaged(analysis: &Analysis, seed: u64) -> Analysis {
     let mut noise = Noise::new(seed);
     for (i, value) in f0.iter_mut().enumerate() {
         if *value > 0.0 {
-            *value *= 2f32.powf(noise.next() * 10.0 / 1200.0);
+            *value *= 2f32.powf(noise.sample() * 10.0 / 1200.0);
             if i % 37 == 0 {
                 *value = 0.0;
             }
@@ -980,7 +980,7 @@ fn odd_inputs_do_not_panic() {
     // All unvoiced: breath acts on voiced sound only, so the audio passes
     // through. Every control at once still gives finite samples.
     let mut noise = Noise::new(3);
-    let hiss: Vec<f32> = (0..rate as usize / 2).map(|_| 0.3 * noise.next()).collect();
+    let hiss: Vec<f32> = (0..rate as usize / 2).map(|_| 0.3 * noise.sample()).collect();
     let frames = frame_count(hiss.len(), rate);
     let analysis = Analysis { f0: vec![0.0; frames], ..empty_analysis.clone() };
     let out = render(std::slice::from_ref(&hiss), rate, &analysis, &with_breath(&analysis, 1.0));

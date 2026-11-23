@@ -171,7 +171,7 @@ pub fn sing(voice: &Voice, notes: &[SungNote], seconds: f64, sample_rate: u32) -
         }
 
         // Breath noise, with the lows taken out so it sits above the voice.
-        let white = noise.next();
+        let white = noise.sample();
         let high_passed = white - smoothed_noise;
         smoothed_noise += 0.2 * (white - smoothed_noise);
 
@@ -246,7 +246,8 @@ impl Noise {
         Self(seed.max(1))
     }
 
-    pub fn next(&mut self) -> f32 {
+    /// The next sample of the noise.
+    pub fn sample(&mut self) -> f32 {
         // xorshift64*
         self.0 ^= self.0 >> 12;
         self.0 ^= self.0 << 25;
@@ -317,8 +318,8 @@ mod tests {
     fn noise_is_repeatable_and_centred() {
         let mut a = Noise::new(7);
         let mut b = Noise::new(7);
-        let values: Vec<f32> = (0..10_000).map(|_| a.next()).collect();
-        assert!(values.iter().zip((0..10_000).map(|_| b.next())).all(|(x, y)| *x == y));
+        let values: Vec<f32> = (0..10_000).map(|_| a.sample()).collect();
+        assert!(values.iter().zip((0..10_000).map(|_| b.sample())).all(|(x, y)| *x == y));
         let mean: f32 = values.iter().sum::<f32>() / values.len() as f32;
         assert!(mean.abs() < 0.05);
         assert!(values.iter().all(|v| (-1.0..=1.0).contains(v)));

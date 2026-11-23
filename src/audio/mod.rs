@@ -1498,16 +1498,16 @@ impl AudioEngine {
                 let mixed = self.graph_output_buffer[i]
                     + self.track_mix_buffer[i]
                     + self.untracked_buffer[i];
-                let gain = self.master_out[0].next();
-                self.master_out[1].next();
+                let gain = self.master_out[0].advance();
+                self.master_out[1].advance();
                 output[i] = self.finish_sample(mixed, gain);
             }
         } else {
             for (i, frame) in output.chunks_exact_mut(channels).take(frames).enumerate() {
                 let graph = self.graph_output_buffer[i];
                 let untracked = self.untracked_buffer[i];
-                let gain_l = self.master_out[0].next();
-                let gain_r = self.master_out[1].next();
+                let gain_l = self.master_out[0].advance();
+                let gain_r = self.master_out[1].advance();
                 let left = self.finish_sample(
                     graph + self.track_mix_left_buffer[i] + untracked,
                     gain_l,

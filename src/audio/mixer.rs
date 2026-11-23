@@ -39,7 +39,7 @@ impl Ramp {
         Self { value, target: value, step: 0.0, left: 0 }
     }
 
-    /// Head for `target`, arriving after `frames` calls to [`Ramp::next`].
+    /// Head for `target`, arriving after `frames` calls to [`Ramp::advance`].
     /// A new target mid-ramp starts a fresh ramp from the current value.
     pub fn set_target(&mut self, target: f32, frames: u32) {
         if target == self.target {
@@ -65,7 +65,7 @@ impl Ramp {
     /// Advance one frame and return the value for it. At rest this is exactly
     /// the target, so a unity ramp leaves samples bit-identical.
     #[inline]
-    pub fn next(&mut self) -> f32 {
+    pub fn advance(&mut self) -> f32 {
         if self.left > 0 {
             self.left -= 1;
             self.value = if self.left == 0 { self.target } else { self.value + self.step };
@@ -616,7 +616,7 @@ impl Mixer {
                 let r = stem.get(2 * i + 1).copied().unwrap_or(0.0);
                 let mid = (l + r) * std::f32::consts::FRAC_1_SQRT_2;
                 let side = (l - r) * 0.5;
-                let (a, b, c) = (strip.a.next(), strip.b.next(), strip.c.next());
+                let (a, b, c) = (strip.a.advance(), strip.b.advance(), strip.c.advance());
                 let out_l = a * mid + c * side;
                 let out_r = b * mid - c * side;
                 self.block[2 * i] = out_l;
@@ -671,7 +671,7 @@ mod tests {
     fn ramp_reaches_target_in_exactly_its_length() {
         let mut ramp = Ramp::new(1.0);
         ramp.set_target(0.0, 4);
-        let values: Vec<f32> = (0..6).map(|_| ramp.next()).collect();
+        let values: Vec<f32> = (0..6).map(|_| ramp.advance()).collect();
         assert_eq!(values, vec![0.75, 0.5, 0.25, 0.0, 0.0, 0.0]);
     }
 
@@ -680,10 +680,10 @@ mod tests {
         let mut ramp = Ramp::new(0.0);
         ramp.set_target(1.0, 10);
         for _ in 0..5 {
-            ramp.next();
+            ramp.advance();
         }
         ramp.set_target(0.0, 10);
-        let first = ramp.next();
+        let first = ramp.advance();
         assert!((first - 0.45).abs() < 1e-6, "got {first}");
     }
 

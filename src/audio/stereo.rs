@@ -245,7 +245,7 @@ impl StripStage {
         for (l, r) in left.iter_mut().zip(right.iter_mut()) {
             let mid = (*l + *r) * SQRT_HALF;
             let side = (*l - *r) * 0.5;
-            let (a, b, c) = (self.a.next(), self.b.next(), self.c.next());
+            let (a, b, c) = (self.a.advance(), self.b.advance(), self.c.advance());
             *l = a * mid + c * side;
             *r = b * mid - c * side;
             peak[0] = peak[0].max(l.abs());

@@ -48,7 +48,7 @@ pub(super) fn add_breath(channels: &mut [Vec<f32>], controls: &Controls, voiced:
 
     let frames = Frames::new(sample_rate);
     let mut generator = Noise::new(NOISE_SEED);
-    let noise: Vec<f32> = (0..length).map(|_| generator.next()).collect();
+    let noise: Vec<f32> = (0..length).map(|_| generator.sample()).collect();
     let mut voice = vec![Complex::new(0.0f32, 0.0); frames.size];
     let mut shaped = vec![Complex::new(0.0f32, 0.0); frames.size];
 
@@ -130,7 +130,8 @@ impl Noise {
         Self(seed.max(1))
     }
 
-    fn next(&mut self) -> f32 {
+    /// The next sample of the noise.
+    fn sample(&mut self) -> f32 {
         self.0 ^= self.0 >> 12;
         self.0 ^= self.0 << 25;
         self.0 ^= self.0 >> 27;
