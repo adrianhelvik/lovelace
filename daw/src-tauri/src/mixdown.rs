@@ -723,6 +723,43 @@ pub fn premaster_pass(render: &MixRender, base: &std::path::Path, heard: &[u32])
     Ok(out)
 }
 
+/// Runs the kept track audio of `render` through a pre-master mixer with
+/// every strip as the song has it, and returns what the bus `bus` plays:
+/// after its effects and its level in the master mix. Interleaved stereo,
+/// as long as the mix. `None` when the mix has no such bus.
+pub fn bus_pass(render: &MixRender, base: &std::path::Path, bus: &str) -> Result<Option<Vec<f32>>, String> {
+    let plan = &render.plan;
+    let mut mixer = compile_premaster_mixer(plan, base)?;
+    if !mixer.bus_names().iter().any(|name| name == bus) {
+        return Ok(None);
+    }
+    for (i, p) in plan.strip_params(&plan.view).into_iter().enumerate() {
+        mixer.set_strip(i, p);
+    }
+    mixer.set_master(plan.view.master());
+    let frames = mixer.block_frames();
+    let channels = mixer.channels();
+    let total = render.mix.len() / channels.max(1);
+    let mut out = Vec::with_capacity(render.mix.len());
+    let mut block = vec![0.0; frames * channels];
+    let mut bus_block = vec![0.0; frames * 2];
+    let mut start = 0;
+    while start < total {
+        let inputs: Vec<&[f32]> = render
+            .tracks
+            .iter()
+            .map(|t| &t[(start * 2).min(t.len())..((start + frames) * 2).min(t.len())])
+            .collect();
+        mixer.process(&inputs, &mut block);
+        mixer.bus_block(bus, &mut bus_block);
+        out.extend_from_slice(&bus_block);
+        start += frames;
+        mixer.collect_retired();
+    }
+    out.truncate(render.mix.len());
+    Ok(Some(out))
+}
+
 /// Every effect chain of a session, as the session stores it: the master
 /// chain, each bus's chain and each track's chain. The frontend sends this
 /// with the mixer settings, so a moved control reaches the playing mix

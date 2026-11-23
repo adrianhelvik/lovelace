@@ -646,65 +646,118 @@ fn analysis_profiles() -> Vec<lovelace::analysis::Profile> {
     lovelace::analysis::profiles::all()
 }
 
-/// Render every (non-folder) track to its own file in `dir`, named after the
-/// track. Each stem is that track alone through the mixer: its fader, pan,
-/// sends, the buses it feeds and the master chain. Its own mute and solo are
-/// ignored, so every stem has audio.
+/// Which stems an export writes, and over which part of the song.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct StemChoice {
+    /// One file per track: the track alone through its fader, pan, sends
+    /// and the buses it feeds. The track stems add up to the master before
+    /// its effects.
+    pub tracks: bool,
+    /// One file per bus: what the bus plays in the whole mix, after its
+    /// effects. A bus stem holds sound the track stems also hold.
+    pub buses: bool,
+    /// One file per group: the sum of its tracks' stems.
+    pub groups: bool,
+}
+
+impl Default for StemChoice {
+    fn default() -> Self {
+        Self { tracks: true, buses: false, groups: false }
+    }
+}
+
+/// A file name the file system takes: letters, digits, spaces, `-` and `_`.
+fn stem_file_name(name: &str) -> String {
+    name.chars()
+        .map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' || c == '_' { c } else { '_' })
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+/// The stems `choice` asks for, written to `dir`, named for what they are:
+/// "03 Bass.wav", "Group Drums.wav", "Bus Reverb.wav". A track's number is
+/// its place among the song's tracks. A beat range in `start_beat` and
+/// `end_beat` keeps only those bars, as `bounce_session` does. The stems
+/// are rendered at the export's sample rate and leave out the master
+/// effects, so the track stems add up to the master before them.
 ///
-/// With a loudness target, every stem gets the gain that normalises the full
-/// mix, so the stems still add up to the normalised mix.
+/// With a loudness target, every stem gets the gain that normalises the
+/// mix, so the stems keep their balance.
 fn write_stems(
     session: &Session,
     dir: &std::path::Path,
     options: &export::ExportOptions,
+    choice: &StemChoice,
+    start_beat: f64,
+    end_beat: f64,
 ) -> Result<Vec<export::ExportReport>, String> {
-    let (gain_db, ceiling_limited) = match &options.normalize {
-        Some(normalize) => {
-            let mix = mixdown::render_mix(session, &plugins::plugins_dir(), None)
-                .map_err(|e| format!("stems: {e}"))?;
-            export::normalization_of(&mix, CHANNELS, SAMPLE_RATE, normalize)
+    let rate = options.render_rate();
+    let base = plugins::plugins_dir();
+    let render = mixdown::render_mix_at(session, &base, None, true, false, rate).map_err(|e| format!("stems: {e}"))?;
+    let tempo = TempoMap::of(session);
+    let range = (start_beat.is_finite() && end_beat.is_finite() && start_beat >= 0.0 && end_beat > start_beat)
+        .then(|| (song_offset_at_rate(start_beat, &tempo, rate), song_offset_at_rate(end_beat, &tempo, rate)));
+    let cut = |mut samples: Vec<f32>| -> Vec<f32> {
+        if let Some((lo, hi)) = range {
+            let lo = lo.min(samples.len());
+            samples.truncate(hi.min(samples.len()).max(lo));
+            samples.drain(..lo);
         }
+        samples
+    };
+    let (gain_db, ceiling_limited) = match &options.normalize {
+        Some(normalize) => export::normalization_of(&cut(render.mix.clone()), CHANNELS, rate, normalize),
         None => (0.0, false),
     };
+
+    let mut stems: Vec<(String, Vec<f32>)> = Vec::new();
+    let tracks: Vec<&session::Track> = session.tracks.iter().filter(|t| !t.is_group).collect();
+    if choice.tracks {
+        for (number, track) in tracks.iter().enumerate() {
+            let audio = mixdown::premaster_pass(&render, &base, &[track.id]).map_err(|e| format!("stem {}: {e}", track.name))?;
+            let name = match stem_file_name(&track.name) {
+                n if n.is_empty() => format!("{:02} Track {}", number + 1, track.id),
+                n => format!("{:02} {n}", number + 1),
+            };
+            stems.push((name, audio));
+        }
+    }
+    if choice.groups {
+        for group in session.tracks.iter().filter(|t| t.is_group) {
+            let members: Vec<u32> = tracks.iter().filter(|t| t.group_id == Some(group.id)).map(|t| t.id).collect();
+            let audio = mixdown::premaster_pass(&render, &base, &members).map_err(|e| format!("group {}: {e}", group.name))?;
+            stems.push((format!("Group {}", stem_file_name(&group.name)), audio));
+        }
+    }
+    if choice.buses {
+        for bus in &session.buses {
+            if let Some(audio) = mixdown::bus_pass(&render, &base, &bus.name).map_err(|e| format!("bus {}: {e}", bus.name))? {
+                stems.push((format!("Bus {}", stem_file_name(&bus.name)), audio));
+            }
+        }
+    }
+
     let mut written = Vec::new();
     let mut used_names: std::collections::HashSet<String> = std::collections::HashSet::new();
-    for track in session.tracks.iter().filter(|t| !t.is_group) {
-        // De-dup / sanitise the file name.
-        let mut base: String = track
-            .name
-            .chars()
-            .map(|c| { if c.is_alphanumeric() || c == ' ' || c == '-' || c == '_' { c } else { '_'
-                } })
-            .collect();
-        base = base.trim().to_string();
-        if base.is_empty() {
-            base = format!("track_{}", track.id);
-        }
-        let mut name = base.clone();
+    for (base_name, audio) in stems {
+        let mut name = base_name.clone();
         let mut n = 2;
         while !used_names.insert(name.clone()) {
-            name = format!("{base} ({n})");
+            name = format!("{base_name} ({n})");
             n += 1;
         }
         let path = dir.join(format!("{name}.{}", options.format.extension()));
-        let samples = mixdown::render_mix(session, &plugins::plugins_dir(), Some(track.id))
+        let report = export::write_audio_at_gain(&path, &cut(audio), rate, CHANNELS, options.format, gain_db, ceiling_limited)
             .map_err(|e| format!("stem {name}: {e}"))?;
-        let report = export::write_audio_at_gain(
-            &path,
-            &samples,
-            SAMPLE_RATE,
-            CHANNELS,
-            options.format,
-            gain_db,
-            ceiling_limited,
-        )
-        .map_err(|e| format!("stem {name}: {e}"))?;
         written.push(report);
     }
     Ok(written)
 }
 
-/// Write the stems (see `write_stems`) and return the written paths.
+/// Write the track stems of the whole song (see `write_stems`) and return
+/// the written paths.
 #[tauri::command]
 fn export_stems(
     mut session: Session,
@@ -712,19 +765,31 @@ fn export_stems(
     options: Option<export::ExportOptions>,
 ) -> Result<Vec<String>, String> {
     apply_plugin_imports(&mut session);
-    let reports = write_stems(&session, std::path::Path::new(&dir), &options.unwrap_or_default())?;
+    let reports = write_stems(&session, std::path::Path::new(&dir), &options.unwrap_or_default(), &StemChoice::default(), 0.0, 0.0)?;
     Ok(reports.into_iter().map(|r| r.path).collect())
 }
 
-/// Write the stems (see `write_stems`) and return what each file holds.
+/// Write the stems `choice` asks for (see `write_stems`) and return what
+/// each file holds. Without a choice it writes the track stems. Pass
+/// `0.0`/`0.0` or leave out the beats for the whole song.
 #[tauri::command]
 fn export_stems_report(
     mut session: Session,
     dir: String,
     options: Option<export::ExportOptions>,
+    choice: Option<StemChoice>,
+    start_beat: Option<f64>,
+    end_beat: Option<f64>,
 ) -> Result<Vec<export::ExportReport>, String> {
     apply_plugin_imports(&mut session);
-    write_stems(&session, std::path::Path::new(&dir), &options.unwrap_or_default())
+    write_stems(
+        &session,
+        std::path::Path::new(&dir),
+        &options.unwrap_or_default(),
+        &choice.unwrap_or_default(),
+        start_beat.unwrap_or(0.0),
+        end_beat.unwrap_or(0.0),
+    )
 }
 
 fn estimate_duration_seconds(session: &Session) -> f64 {
@@ -1244,7 +1309,7 @@ mod tests {
         let normalize = export::Normalize { target_lufs: -20.0, ceiling_dbtp: -1.0 };
         let options = export::ExportOptions { format: export::ExportFormat::Wav24, normalize: Some(normalize), sample_rate: None };
         let dir = export_dir("stems_target");
-        let reports = write_stems(&session, &dir, &options).unwrap();
+        let reports = write_stems(&session, &dir, &options, &StemChoice::default(), 0.0, 0.0).unwrap();
         assert_eq!(reports.len(), 2);
         let mix = mixdown::render_mix(&session, &plugins::plugins_dir(), None).unwrap();
         let (mix_gain, _) = export::normalization_of(&mix, CHANNELS, SAMPLE_RATE, &normalize);
@@ -1254,6 +1319,91 @@ mod tests {
         }
         let paths = export_stems(session, dir.to_string_lossy().into_owned(), None).unwrap();
         assert_eq!(paths, reports.iter().map(|r| r.path.clone()).collect::<Vec<_>>());
+    }
+
+    /// Two tracks in a group "Keys", a third that plays into the bus
+    /// "verb" through a low-pass, and a drive on the master.
+    fn grouped_song_with_a_bus() -> Session {
+        let note = |pitch: u8| serde_json::json!([{ "pitch": pitch, "start_beats": 0.0, "length_beats": 8.0, "velocity": 0.6 }]);
+        let mut keys = mixdown::tests::track(10, "sine(@pitch)", serde_json::json!([]));
+        keys.name = "Keys".into();
+        keys.is_group = true;
+        keys.clips.clear();
+        let mut tracks = vec![
+            keys,
+            mixdown::tests::track(1, "sine(@pitch)", note(69)),
+            mixdown::tests::track(2, "triangle(@pitch)", note(76)),
+            mixdown::tests::track(3, "saw(@pitch)", note(57)),
+        ];
+        tracks[1].group_id = Some(10);
+        tracks[2].group_id = Some(10);
+        tracks[1].name = "Bass".into();
+        tracks[3].name = "Lead/Pad".into();
+        for track in tracks.iter_mut().skip(1) {
+            track.clips[0].length_bars = 2.0;
+        }
+        let mut session = mixdown::tests::session(tracks);
+        session.buses = serde_json::from_value(serde_json::json!([
+            { "id": 5, "name": "verb", "inputs": [3], "effects": [{ "kind": "lpf", "params": [2000.0, 0.7] }] }
+        ]))
+        .unwrap();
+        session.master_effects = serde_json::from_value(serde_json::json!([{ "kind": "drive", "params": [0.8, 1.0] }])).unwrap();
+        session
+    }
+
+    fn read_stem(path: &str) -> Vec<f32> {
+        lovelace::audio::sample::SampleData::load_wav(std::path::Path::new(path)).unwrap().buffer.to_vec()
+    }
+
+    fn float_stems() -> export::ExportOptions {
+        export::ExportOptions { format: export::ExportFormat::Wav32Float, normalize: None, sample_rate: None }
+    }
+
+    /// The track stems add up to the master as it sounds before its
+    /// effects: the same song rendered without them.
+    #[test]
+    fn the_track_stems_add_up_to_the_master_without_its_effects() {
+        let session = grouped_song_with_a_bus();
+        let dir = export_dir("stems_sum");
+        let reports = write_stems(&session, &dir, &float_stems(), &StemChoice::default(), 0.0, 0.0).unwrap();
+        assert_eq!(reports.len(), 3);
+        let stems: Vec<Vec<f32>> = reports.iter().map(|r| read_stem(&r.path)).collect();
+        let mut dry = session.clone();
+        dry.master_effects.clear();
+        let master = mixdown::render_mix(&dry, &plugins::plugins_dir(), None).unwrap();
+        let with_effects = mixdown::render_mix(&session, &plugins::plugins_dir(), None).unwrap();
+        let mut worst = 0.0f32;
+        let mut moved = 0.0f32;
+        for (i, m) in master.iter().enumerate() {
+            let sum: f32 = stems.iter().map(|s| s.get(i).copied().unwrap_or(0.0)).sum();
+            worst = worst.max((sum - m).abs());
+            moved = moved.max((sum - with_effects[i]).abs());
+        }
+        assert!(worst < 1e-4, "the stems add up to within {worst} of the master without its effects");
+        assert!(moved > 1e-2, "the master's drive is left out of the stems");
+    }
+
+    /// Stems of tracks, groups and buses over the loop region: each named
+    /// for what it holds, each as long as the region, and a group's stem is
+    /// the sum of its tracks' stems.
+    #[test]
+    fn stems_of_tracks_groups_and_buses_cover_only_the_loop_region() {
+        let session = grouped_song_with_a_bus();
+        let dir = export_dir("stems_all");
+        let choice = StemChoice { tracks: true, buses: true, groups: true };
+        // Beats 2 to 6 at 120 BPM: two seconds.
+        let reports = write_stems(&session, &dir, &float_stems(), &choice, 2.0, 6.0).unwrap();
+        let names: Vec<String> = reports.iter().map(|r| std::path::Path::new(&r.path).file_name().unwrap().to_string_lossy().into_owned()).collect();
+        assert_eq!(names, ["01 Bass.wav", "02 Track 2.wav", "03 Lead_Pad.wav", "Group Keys.wav", "Bus verb.wav"]);
+        for report in &reports {
+            assert!((report.duration_seconds - 2.0).abs() < 1e-3, "{report:?}");
+        }
+        let stem = |name: &str| read_stem(&reports[names.iter().position(|n| n == name).unwrap()].path);
+        let (bass, other, group) = (stem("01 Bass.wav"), stem("02 Track 2.wav"), stem("Group Keys.wav"));
+        let worst = group.iter().zip(bass.iter().zip(&other)).map(|(g, (a, b))| (g - (a + b)).abs()).fold(0.0f32, f32::max);
+        assert!(worst < 1e-5, "the group's stem is {worst} off the sum of its tracks");
+        let bus = stem("Bus verb.wav");
+        assert!(bus.iter().any(|s| s.abs() > 0.01), "the bus stem holds the bus");
     }
 
     #[test]

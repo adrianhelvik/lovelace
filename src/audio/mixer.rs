@@ -516,6 +516,29 @@ impl Mixer {
         &self.bus_peaks
     }
 
+    /// Write the output of the bus `name` in the block the engine just ran,
+    /// after its effects and its level in the master mix, as interleaved
+    /// stereo into `out`. A bus that does not exist or that no track feeds
+    /// writes silence. Returns false when there is no such bus.
+    pub fn bus_block(&self, name: &str, out: &mut [f32]) -> bool {
+        out.fill(0.0);
+        let graph = &self.engine.graph;
+        let Some(bus) = graph.get_bus(name) else { return false };
+        if bus.inputs.is_empty() {
+            return true;
+        }
+        let level = graph.master_levels().get(name).copied().unwrap_or(0.0);
+        let gain = 10.0f64.powf(level / 20.0) as f32;
+        let (left, right) = bus.outputs();
+        for (channel, node) in [left, right].into_iter().enumerate() {
+            let Some(samples) = graph.get_node_output(node) else { continue };
+            for (frame, s) in samples.iter().take(out.len() / 2).enumerate() {
+                out[frame * 2 + channel] = s * gain;
+            }
+        }
+        true
+    }
+
     /// Measure every bus output of the block the engine just ran.
     fn measure_buses(&mut self) {
         let frames = self.block_frames();
