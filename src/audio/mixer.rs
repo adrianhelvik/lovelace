@@ -2,12 +2,21 @@
 //! program (buses, sends, ducks, master mix, master FX).
 //!
 //! A *strip* is one DAW track. Its audio arrives as a stereo stem, rendered
-//! somewhere else with the track's instrument and insert FX at unity. The
-//! mixer scales and places each stem, injects it into the mix program through
-//! a [`StemInput`] node, and runs the program. Offline export and live playback
-//! drive the same [`Mixer::process`], so they mix by one rule.
+//! somewhere else with the track's instrument at unity. The mixer scales and
+//! places each stem, injects it into the mix program through a [`StemInput`]
+//! node, and runs the program. Offline export and live playback drive the
+//! same [`Mixer::process`], so they mix by one rule.
+//!
+//! A track's insert effects either come baked into its stem, or run in the
+//! mix program, after the track's input. Then the mixer injects the stem as
+//! it is, and the fader and pan run after the effects, in a [`StripStage`] at
+//! the end of the chain. A change to such an effect reaches the running
+//! processor through [`Mixer::glide_effect`], as a change to a bus or master
+//! effect does.
 
 use super::graph::{NodeId, ProcessContext, Processor};
+use super::meter::ChainPlace;
+use super::stereo::{StereoFxNode, StripStage};
 use super::AudioEngine;
 use crate::stdlib::env::{CurveEnvelope, EnvCurve};
 
@@ -216,6 +225,9 @@ struct Strip {
     /// first receives the stem; the rest (extra voice lanes or sections of the
     /// same DAW track) receive silence, so routing is kept and nothing doubles.
     nodes: Vec<NodeId>,
+    /// The track's effect chain in the mix program, which ends in the
+    /// strip's fader and pan. `None` when the effects are in the stem.
+    chain: Option<NodeId>,
     params: StripParams,
     /// out_l = a·mid + c·side, out_r = b·mid − c·side
     a: Ramp,
@@ -241,30 +253,45 @@ pub struct Mixer {
 
 impl Mixer {
     /// Take over a compiled mix program. `inputs[i]` lists the `.lace` track
-    /// names that carry strip `i`. Each of those tracks must be a plain input:
-    /// a voice pool with no FX of its own.
+    /// names that carry strip `i`. Each of those tracks must be an input: a
+    /// voice pool with no FX of its own, or the one track of its strip with
+    /// its effects in one stereo chain after the voice pool.
     pub fn new(mut engine: AudioEngine, inputs: &[Vec<String>]) -> Result<Self, String> {
         engine.clear_timeline();
         let block_size = engine.config.block_size;
         let mut strips = Vec::with_capacity(inputs.len());
         for names in inputs {
             let mut nodes = Vec::new();
+            let mut chain = None;
             for name in names {
-                let tracks: Vec<NodeId> = engine
+                let graph = &engine.graph;
+                let tracks: Vec<(NodeId, Option<NodeId>)> = engine
                     .tracks
                     .iter()
                     .filter(|t| t.name.as_deref() == Some(name.as_str()))
-                    .map(|t| match t.voice_node {
-                        Some(node) if t.track_output_node == Some(node) && t.effects.is_empty() => {
-                            Ok(node)
+                    .map(|t| match (t.voice_node, t.track_output_node) {
+                        (Some(node), Some(out)) if out == node && t.effects.is_empty() => Ok((node, None)),
+                        (Some(node), Some(out))
+                            if t.effects.is_empty()
+                                && graph.node_inputs(out) == Some(&[node][..])
+                                && graph.get_node(out).and_then(|n| n.processor.as_any()).is_some_and(|p| p.is::<StereoFxNode>()) =>
+                        {
+                            Ok((node, Some(out)))
                         }
-                        _ => Err(format!("mix input `{name}` is not a plain input track")),
+                        _ => Err(format!("mix input `{name}` is not an input track")),
                     })
                     .collect::<Result<_, _>>()?;
                 if tracks.is_empty() {
                     return Err(format!("mix program has no input track `{name}`"));
                 }
-                for node in tracks {
+                for (node, fx) in tracks {
+                    if let Some(fx) = fx {
+                        if names.len() > 1 || chain.is_some() || !nodes.is_empty() {
+                            return Err(format!("mix input `{name}` has effects, and its strip has more than one input"));
+                        }
+                        Self::stereo_fx(&mut engine, fx).ok_or_else(|| format!("mix input `{name}` lost its effects"))?.add_strip();
+                        chain = Some(fx);
+                    }
                     let slot = engine
                         .graph
                         .get_node_mut(node)
@@ -275,6 +302,7 @@ impl Mixer {
             }
             strips.push(Strip {
                 nodes,
+                chain,
                 params: StripParams::default(),
                 a: Ramp::new(std::f32::consts::FRAC_1_SQRT_2),
                 b: Ramp::new(std::f32::consts::FRAC_1_SQRT_2),
@@ -293,6 +321,32 @@ impl Mixer {
             started: false,
             engine,
         })
+    }
+
+    fn stereo_fx(engine: &mut AudioEngine, node: NodeId) -> Option<&mut StereoFxNode> {
+        engine.graph.get_node_mut(node)?.processor.as_any_mut()?.downcast_mut::<StereoFxNode>()
+    }
+
+    fn strip_stage(engine: &mut AudioEngine, node: NodeId) -> Option<&mut StripStage> {
+        Self::stereo_fx(engine, node)?.strip_mut()
+    }
+
+    /// Move a value of the effect at `position` in the chain at `place` while
+    /// the mix plays. A track's chain is found by the `.lace` name of its
+    /// input track. Returns false when there is no such effect.
+    pub fn glide_effect(&mut self, place: &ChainPlace, position: usize, name: &str, value: f32) -> bool {
+        match self.engine.effect_mut(place, position) {
+            Some(effect) => {
+                effect.glide_param(name, value);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Whether strip `index` runs its track's effects in the mix program.
+    pub fn strip_runs_effects(&self, index: usize) -> bool {
+        self.strips.get(index).is_some_and(|s| s.chain.is_some())
     }
 
     /// True when the mix has gone quiet and nothing in its buses or master
@@ -334,6 +388,11 @@ impl Mixer {
     /// compressor and duck envelopes) carries on.
     pub fn seek(&mut self, frame: u64) {
         self.engine.time_samples = frame;
+    }
+
+    /// Bring every effect of the mix back to rest, as a new mixer starts.
+    pub fn reset_effects(&mut self) {
+        self.engine.reset_effects();
     }
 
     pub fn set_strip(&mut self, index: usize, params: StripParams) {
@@ -420,11 +479,21 @@ impl Mixer {
                 .as_ref()
                 .map_or(strip.params.pan, |curve| curve.value_at(seconds));
             let (cp_l, cp_r) = AudioEngine::constant_power_pan_gains(pan);
+            let stem: &[f32] = stems.get(index).map_or(&[], |s| s.as_ref());
+            if let Some(stage) = strip.chain.and_then(|fx| Self::strip_stage(&mut self.engine, fx)) {
+                stage.a.set_target(gain * cp_l, ramp);
+                stage.b.set_target(gain * cp_r, ramp);
+                stage.c.set_target(gain, ramp);
+                for (i, out) in self.block.iter_mut().enumerate() {
+                    *out = stem.get(i).copied().unwrap_or(0.0);
+                }
+                self.engine.graph.inject_audio(strip.nodes[0], &self.block);
+                continue;
+            }
             strip.a.set_target(gain * cp_l, ramp);
             strip.b.set_target(gain * cp_r, ramp);
             strip.c.set_target(gain, ramp);
 
-            let stem: &[f32] = stems.get(index).map_or(&[], |s| s.as_ref());
             let mut peak = [0.0f32; 2];
             for i in 0..frames {
                 let l = stem.get(2 * i).copied().unwrap_or(0.0);
@@ -469,6 +538,11 @@ impl Mixer {
         }
 
         self.engine.process(out);
+        for strip in &mut self.strips {
+            if let Some(stage) = strip.chain.and_then(|fx| Self::strip_stage(&mut self.engine, fx)) {
+                strip.peak = stage.peak;
+            }
+        }
         self.measure_buses();
     }
 }
