@@ -466,3 +466,23 @@ fn the_basses_and_leads_play_one_note_at_a_time_and_glide_between_overlapping_no
         assert!((held / high - 1.0).abs() < 0.015 && repeats > 0.98, "{name} plays only {second} while both are held: {held:.1} Hz, repeating to {repeats:.3}");
     }
 }
+
+/// A drifting sound wanders off its pitch and back, slowly, and the same way
+/// in every render.
+#[test]
+fn a_drifting_note_wanders_and_renders_the_same_every_time() {
+    let drifting = "sine(@pitch) -> voices(drift: 15) -> adsr(0.01, 0.1, 1.0, 0.1)";
+    let first = render_samples(drifting, "A4:1");
+    assert_eq!(first, render_samples(drifting, "A4:1"), "two renders of a drifting note differ");
+    let cents = |at: f64| 1200.0 * (pitch_between(&first, at, 400.0, 480.0).0 / 440.0).log2();
+    let heard: Vec<f64> = [0.1, 0.4, 0.7, 1.0, 1.3, 1.6].iter().map(|&at| cents(at)).collect();
+    eprintln!("cents from A4 over the note: {heard:?}");
+    let low = heard.iter().copied().fold(f64::INFINITY, f64::min);
+    let high = heard.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    assert!(high - low > 3.0, "the pitch holds still: {heard:?}");
+    assert!(heard.iter().all(|c| c.abs() < 60.0), "the pitch wanders too far: {heard:?}");
+    // Without drift, the same note holds its pitch.
+    let still = render_samples("sine(@pitch) -> adsr(0.01, 0.1, 1.0, 0.1)", "A4:1");
+    let steady: Vec<f64> = [0.1, 1.0, 1.6].iter().map(|&at| 1200.0 * (pitch_between(&still, at, 400.0, 480.0).0 / 440.0).log2()).collect();
+    assert!(steady.iter().all(|c| c.abs() < 2.0), "an undrifting note moves: {steady:?}");
+}

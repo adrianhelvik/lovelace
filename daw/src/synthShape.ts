@@ -1541,9 +1541,10 @@ export type VoiceMode = "poly" | "mono" | "legato";
 export const VOICE_MODES: readonly VoiceMode[] = ["poly", "mono", "legato"];
 
 /** How a sound plays its notes, as `voices(mode, glide:, legato_glide:,
- *  unison:, detune:, spread:)` writes it. `glide` is in seconds. `detune` is
- *  the cents from the note to the outermost copies, `spread` how far they
- *  sit toward the sides (0..1). */
+ *  unison:, detune:, spread:, drift:)` writes it. `glide` is in seconds.
+ *  `detune` is the cents from the note to the outermost copies, `spread` how
+ *  far they sit toward the sides (0..1), and `drift` how far each copy
+ *  wanders from its tuning over time, in cents rms. */
 export interface Voicing {
   mode: VoiceMode;
   glide: number;
@@ -1552,19 +1553,21 @@ export interface Voicing {
   unison: number;
   detune: number;
   spread: number;
+  drift: number;
 }
 
 /** A sound with no `voices` stage. */
-export const POLY: Readonly<Voicing> = { mode: "poly", glide: 0, legatoGlide: false, unison: 1, detune: 0, spread: 0 };
+export const POLY: Readonly<Voicing> = { mode: "poly", glide: 0, legatoGlide: false, unison: 1, detune: 0, spread: 0, drift: 0 };
 
 export const VOICE_FIELDS = {
   glide: { name: "Glide", unit: "ms", min: 0, max: 5000, step: 1, scale: "linear", default: 80 },
   unison: { name: "Unison", min: 1, max: 8, step: 1, scale: "linear", default: 1 },
   detune: { name: "Detune", unit: "ct", min: 0, max: 100, step: 1, scale: "linear", default: 15 },
   spread: { name: "Spread", unit: "%", min: 0, max: 100, step: 1, scale: "linear", default: 50 },
+  drift: { name: "Drift", unit: "ct", min: 0, max: 50, step: 0.5, scale: "linear", default: 4 },
 } as const satisfies Record<string, ShapeField>;
 
-const VOICE_SLOTS = { mode: 0, glide: 1, legato_glide: 2, unison: 3, detune: 4, spread: 5 } as const;
+const VOICE_SLOTS = { mode: 0, glide: 1, legato_glide: 2, unison: 3, detune: 4, spread: 5, drift: 6 } as const;
 
 /** The sound's voices: {@link POLY} when it has no `voices` stage, and null
  *  when its stage holds something the editor cannot show. */
@@ -1579,7 +1582,7 @@ export function extractVoicing(expr: string): Voicing | null {
   if (!mode) return null;
   const overlapRaw = raw("legato_glide");
   if (overlapRaw != null && overlapRaw !== "true" && overlapRaw !== "false") return null;
-  const number = (key: "glide" | "unison" | "detune" | "spread", fallback: number) => {
+  const number = (key: "glide" | "unison" | "detune" | "spread" | "drift", fallback: number) => {
     const text = raw(key);
     return text == null ? fallback : parseScalar(text);
   };
@@ -1590,6 +1593,7 @@ export function extractVoicing(expr: string): Voicing | null {
     unison: number("unison", 1),
     detune: number("detune", 0),
     spread: number("spread", 0),
+    drift: number("drift", 0),
   };
   if (voicing.unison != null && !Number.isInteger(voicing.unison)) return null;
   return Object.values(voicing).some((v) => v == null) ? null : (voicing as Voicing);
@@ -1609,6 +1613,7 @@ function clampVoicing(voicing: Voicing): Voicing {
     unison,
     detune: unison > 1 ? Math.round(clamp(voicing.detune, f.detune.min, f.detune.max) * 10) / 10 : 0,
     spread: unison > 1 ? Math.round(clamp01(voicing.spread) * 100) / 100 : 0,
+    drift: Math.round(clamp(voicing.drift, f.drift.min, f.drift.max) * 10) / 10,
   };
 }
 
@@ -1622,6 +1627,7 @@ function voicingText(voicing: Voicing): string {
   if (v.unison > 1) parts.push(`unison: ${v.unison}`);
   if (v.detune !== 0) parts.push(`detune: ${fmt(v.detune)}`);
   if (v.spread !== 0) parts.push(`spread: ${fmt(v.spread)}`);
+  if (v.drift !== 0) parts.push(`drift: ${fmt(v.drift)}`);
   return `voices(${parts.join(", ")})`;
 }
 

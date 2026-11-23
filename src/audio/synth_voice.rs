@@ -117,6 +117,8 @@ struct UnisonCopy {
     buffers: Vec<Vec<f32>>,
     cents: f64,
     pan: f32,
+    /// Seeds this copy's drift. Set when its note first renders.
+    drift_seed: u64,
 }
 
 /// A single polyphonic synth voice. It plays one note as one or more copies
@@ -192,6 +194,14 @@ pub struct SynthVoice {
     /// Buffer pool for the contexts of those steps. Processors never draw
     /// from it, so it stays empty.
     step_pool: BufferPool,
+    /// How far each copy wanders from its tuning, in cents rms (`voices(drift:)`).
+    drift: f64,
+    /// True once the playing note's copies have their drift seeds. A note
+    /// takes them from the song sample it starts on, in its first block.
+    drift_seeded: bool,
+    /// The voice's age, in samples, that the next `tune` reads the drift at.
+    drift_age: u64,
+    sample_rate: f64,
 }
 
 fn note_hz(note: f64) -> f64 {
@@ -207,7 +217,7 @@ impl SynthVoice {
         for i in 0..copies {
             let chain = template.iter().map(|proc| proc.clone_processor()).collect::<Option<Vec<_>>>()?;
             let buffers = (0..chain.len() + 1).map(|_| vec![0.0f32; 2 * block_size]).collect();
-            stack.push(UnisonCopy { chain, buffers, cents: voicing.cents(i), pan: voicing.pan(i) as f32 });
+            stack.push(UnisonCopy { chain, buffers, cents: voicing.cents(i), pan: voicing.pan(i) as f32, drift_seed: 0 });
         }
 
         // A chain whose source is natively stereo runs in stereo from its
@@ -256,6 +266,10 @@ impl SynthVoice {
             follows_envelope,
             lfos,
             step_pool: BufferPool::new(0, 0),
+            drift: voicing.drift,
+            drift_seeded: false,
+            drift_age: 0,
+            sample_rate,
         })
     }
 
@@ -297,8 +311,11 @@ impl SynthVoice {
     /// oscillator and an FM modulator.
     fn tune(&mut self, semitones: f64) {
         let base = self.pitch as f64 + semitones;
+        let drifts = self.drift > 0.0 && self.drift_seeded;
+        let seconds = self.drift_age as f64 / self.sample_rate.max(1.0);
         for copy in &mut self.copies {
-            let note = base + copy.cents / 100.0;
+            let drift = if drifts { self.drift * crate::audio::voicing::drift_at(copy.drift_seed, seconds) } else { 0.0 };
+            let note = base + (copy.cents + drift) / 100.0;
             if let Some(osc) = copy.chain.first_mut() {
                 osc.set_param("freq", note_hz(note) as f32);
             }
@@ -328,6 +345,8 @@ impl SynthVoice {
         self.pan = pan.clamp(-1.0, 1.0);
         self.gate = 1.0;
         self.age = 0;
+        self.drift_seeded = false;
+        self.drift_age = 0;
         self.release_time = 0;
         self.cut = None;
         self.active = true;
@@ -586,7 +605,17 @@ impl SynthVoice {
         let expression_moves = self.note_expression.bend.is_some()
             || self.note_expression.vibrato.is_some()
             || self.is_gliding()
-            || self.lfos.iter().any(|lfo| lfo.pitch != 0.0);
+            || self.lfos.iter().any(|lfo| lfo.pitch != 0.0)
+            || self.drift > 0.0;
+        // A drifting note takes its seeds from the song sample it starts on,
+        // so it wanders the same way in every render.
+        if self.drift > 0.0 && !self.drift_seeded {
+            let start = (ctx.time_samples + from as u64).saturating_sub(self.age);
+            for (i, copy) in self.copies.iter_mut().enumerate() {
+                copy.drift_seed = crate::audio::voicing::drift_seed(start, self.pitch, i);
+            }
+            self.drift_seeded = true;
+        }
         let step = if expression_moves || self.follows_envelope || self.lfos.iter().any(|lfo| lfo.cutoff != 0.0) {
             crate::audio::modulation::MOD_STEP
         } else {
@@ -683,6 +712,7 @@ impl SynthVoice {
         let (lfo_pitch, lfo_cutoff) = self.lfo_offsets(at, range_time + at, ctx);
         if expression_moves {
             let semitones = self.expression_pitch_offset(offset, ctx) as f64 + lfo_pitch + self.glide_offset(at);
+            self.drift_age = self.age + at;
             self.tune(semitones);
         }
         let env_level = self.envelope(at);

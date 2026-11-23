@@ -1741,8 +1741,8 @@ before the `adsr`. After it, the synth fails to build.
 
 #### 6.1.4d How a Sound Plays Its Notes
 
-`voices(mode, glide:, legato_glide:, unison:, detune:, spread:)` sets how a
-sound plays its notes:
+`voices(mode, glide:, legato_glide:, unison:, detune:, spread:, drift:)` sets
+how a sound plays its notes:
 
 ```lovelace
 synth bass = saw(@pitch) -> lpf(400, 0.4) -> voices("legato", glide: 60ms) -> adsr(0.005, 0.2, 0.7, 0.1)
@@ -1772,6 +1772,14 @@ synth pad = saw(@pitch) -> voices(unison: 5, detune: 15, spread: 0.8) -> lpf(200
   way. The copies are evenly spaced between them.
 - `spread` places the copies across the stereo field, from 0 (all in the
   middle) to 1 (the lowest copy at the left, the highest at the right).
+- `drift` lets each copy wander slowly off its tuning, by that many cents rms
+  (0 to 50). Unlike `detune`, which is fixed, the wander is slow random
+  noise, most of it below 2 Hz, and each copy wanders on its own, so a
+  stack sounds like players rather than a chorus. It works on one copy too.
+  The noise is seeded by the sample the note starts on, its pitch and the
+  copy, so a song renders the same every time. A few cents suits a plucked
+  string, 5 to 10 a bowed section:
+  `saw(@pitch) -> voices(unison: 6, detune: 6, spread: 0.8, drift: 8)`.
 
 Each copy plays at `1 / √unison` of the level, so the stack is as loud as
 one copy alone. The copies start a fraction of a cycle apart, so

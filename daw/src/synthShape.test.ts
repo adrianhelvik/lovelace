@@ -978,12 +978,12 @@ describe("the voices", () => {
 
   it("reads a sound without a voices stage as poly, with no glide and no unison", () => {
     expect(extractVoicing(plain)).toEqual(POLY);
-    expect(POLY).toEqual({ mode: "poly", glide: 0, legatoGlide: false, unison: 1, detune: 0, spread: 0 });
+    expect(POLY).toEqual({ mode: "poly", glide: 0, legatoGlide: false, unison: 1, detune: 0, spread: 0, drift: 0 });
   });
 
-  it("reads the mode, the glide, the unison, the detune and the spread", () => {
-    expect(extractVoicing("saw(@pitch) -> voices(\"legato\", glide: 80ms, legato_glide: true, unison: 3, detune: 20, spread: 0.5) -> adsr(0.01, 0.2, 0.7, 0.3)"))
-      .toEqual({ mode: "legato", glide: 0.08, legatoGlide: true, unison: 3, detune: 20, spread: 0.5 });
+  it("reads the mode, the glide, the unison, the detune, the spread and the drift", () => {
+    expect(extractVoicing("saw(@pitch) -> voices(\"legato\", glide: 80ms, legato_glide: true, unison: 3, detune: 20, spread: 0.5, drift: 3) -> adsr(0.01, 0.2, 0.7, 0.3)"))
+      .toEqual({ mode: "legato", glide: 0.08, legatoGlide: true, unison: 3, detune: 20, spread: 0.5, drift: 3 });
     expect(extractVoicing("saw(@pitch) -> voices(\"mono\")")).toEqual({ ...POLY, mode: "mono" });
     expect(extractVoicing("saw(@pitch) -> voices(\"mono\", 0.1)")).toEqual({ ...POLY, mode: "mono", glide: 0.1 });
     expect(extractVoicing("saw(@pitch) -> voices(unison: 4, detune: 12)")).toEqual({ ...POLY, unison: 4, detune: 12 });
@@ -1015,7 +1015,9 @@ describe("the voices", () => {
       [{ ...POLY, mode: "legato", glide: 0.25, legatoGlide: true }, "voices(\"legato\", glide: 250ms, legato_glide: true)"],
       [{ ...POLY, glide: 0.12 }, "voices(\"poly\", glide: 120ms)"],
       [{ ...POLY, unison: 4, detune: 20, spread: 0.6 }, "voices(\"poly\", unison: 4, detune: 20, spread: 0.6)"],
-      [{ mode: "mono", glide: 0.05, legatoGlide: false, unison: 2, detune: 7, spread: 0 }, "voices(\"mono\", glide: 50ms, unison: 2, detune: 7)"],
+      [{ mode: "mono", glide: 0.05, legatoGlide: false, unison: 2, detune: 7, spread: 0, drift: 0 }, "voices(\"mono\", glide: 50ms, unison: 2, detune: 7)"],
+      [{ ...POLY, unison: 3, detune: 6, spread: 0.5, drift: 4 }, "voices(\"poly\", unison: 3, detune: 6, spread: 0.5, drift: 4)"],
+      [{ ...POLY, drift: 2.5 }, "voices(\"poly\", drift: 2.5)"],
     ];
     let text = plain;
     for (const [voicing, stage] of cases) {
@@ -1036,8 +1038,8 @@ describe("the voices", () => {
   });
 
   it("keeps typed values inside what the engine takes", () => {
-    const text = withVoicing(plain, { mode: "poly", glide: 99, legatoGlide: false, unison: 12.4, detune: 300, spread: 2 });
-    expect(extractVoicing(text)).toEqual({ mode: "poly", glide: 5, legatoGlide: false, unison: 8, detune: 100, spread: 1 });
+    const text = withVoicing(plain, { mode: "poly", glide: 99, legatoGlide: false, unison: 12.4, detune: 300, spread: 2, drift: 80 });
+    expect(extractVoicing(text)).toEqual({ mode: "poly", glide: 5, legatoGlide: false, unison: 8, detune: 100, spread: 1, drift: 50 });
     expect(extractVoicing(withVoicing(plain, { ...POLY, mode: "mono", glide: 0.0004, unison: 0 }))).toEqual({ ...POLY, mode: "mono" });
   });
 

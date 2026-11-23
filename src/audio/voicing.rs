@@ -16,6 +16,11 @@
 //!   apart at the outermost copies each way, and `spread` places them across
 //!   the stereo field, from 0 (all in the middle) to 1 (the outermost copies
 //!   at the sides).
+//! - `drift` lets each copy wander slowly off its tuning, by that many cents
+//!   rms, the way a player's pitch never holds still. Unlike `detune`, which
+//!   is fixed, the wander is slow random noise, and each copy wanders on its
+//!   own. It works on one copy too. A note wanders the same way in every
+//!   render, because its noise is seeded by where the note starts.
 
 use super::graph::{downcastable, ProcessContext, Processor};
 
@@ -47,6 +52,10 @@ impl VoiceMode {
 /// The most copies unison plays of a note.
 pub const MAX_UNISON: usize = 8;
 
+/// The most a copy can drift, in cents rms. Past a quarter tone the sound is
+/// out of tune, not alive.
+pub const MAX_DRIFT_CENTS: f64 = 50.0;
+
 /// The settings of a `voices(...)` stage.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Voicing {
@@ -63,11 +72,13 @@ pub struct Voicing {
     /// How far the outermost copies are from the middle of the stereo field,
     /// from 0 to 1.
     pub spread: f64,
+    /// How far each copy wanders from its tuning over time, in cents rms.
+    pub drift: f64,
 }
 
 impl Default for Voicing {
     fn default() -> Self {
-        Self { mode: VoiceMode::Poly, glide: 0.0, legato_glide: false, unison: 1, detune: 0.0, spread: 0.0 }
+        Self { mode: VoiceMode::Poly, glide: 0.0, legato_glide: false, unison: 1, detune: 0.0, spread: 0.0, drift: 0.0 }
     }
 }
 
@@ -99,6 +110,43 @@ impl Voicing {
     pub fn copy_gain(&self) -> f32 {
         1.0 / (self.unison.max(1) as f32).sqrt()
     }
+}
+
+/// The seed of copy `copy` of a note that starts at song sample `start` on
+/// `pitch`. The same note always gets the same seed, whichever voice plays it.
+pub fn drift_seed(start: u64, pitch: u8, copy: usize) -> u64 {
+    mix64(mix64(start ^ ((pitch as u64) << 56)) ^ (copy as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15))
+}
+
+/// How far a copy with `seed` has wandered `seconds` into its note, in units
+/// of its rms: multiply by `drift` for cents. The wander is two layers of
+/// smooth random noise, a slow one and one about three times faster at half
+/// the size. Most of its movement is below 2 Hz, as measured in held sung
+/// notes, which drift by about 5 cents rms below 1 Hz (Cook 1995). It depends
+/// only on `seed` and `seconds`, so it runs the same in every render.
+pub fn drift_at(seed: u64, seconds: f64) -> f64 {
+    const SLOW_HZ: f64 = 0.6;
+    const FAST_HZ: f64 = 1.7;
+    // Scales the sum to an rms of 1. See the test that measures it.
+    const NORMALIZE: f64 = 1.80;
+    (smooth_noise(seed, seconds * SLOW_HZ) + 0.5 * smooth_noise(mix64(seed ^ 0xD1B5_4A32_D192_ED03), seconds * FAST_HZ)) * NORMALIZE
+}
+
+/// Random values from -1 to 1 at whole `x`, joined by smoothstep curves.
+fn smooth_noise(seed: u64, x: f64) -> f64 {
+    let knot = x.floor();
+    let t = x - knot;
+    let at = |k: f64| (mix64(seed ^ (k as i64 as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9)) >> 11) as f64 / (1u64 << 53) as f64 * 2.0 - 1.0;
+    let (a, b) = (at(knot), at(knot + 1.0));
+    a + (b - a) * t * t * (3.0 - 2.0 * t)
+}
+
+/// The splitmix64 finaliser: spreads every input bit over the output.
+fn mix64(mut z: u64) -> u64 {
+    z = z.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
 }
 
 /// The `voices(...)` stage. See the module documentation.
@@ -150,5 +198,33 @@ mod tests {
         assert_eq!([v.pan(0), v.pan(1), v.pan(2)], [-0.5, 0.0, 0.5]);
         let one = Voicing { unison: 1, detune: 20.0, spread: 1.0, ..Voicing::default() };
         assert_eq!((one.cents(0), one.pan(0)), (0.0, 0.0));
+    }
+
+    #[test]
+    fn a_drift_is_the_same_in_every_render_and_differs_between_copies() {
+        let seed = drift_seed(44_100, 60, 0);
+        assert_eq!(drift_at(seed, 1.25), drift_at(drift_seed(44_100, 60, 0), 1.25));
+        assert_ne!(drift_at(seed, 1.25), drift_at(drift_seed(44_100, 60, 1), 1.25));
+        assert_ne!(drift_at(seed, 1.25), drift_at(drift_seed(88_200, 60, 0), 1.25));
+    }
+
+    #[test]
+    fn a_drift_has_an_rms_of_one_and_moves_slowly() {
+        let (mut sum, mut count, mut fastest) = (0.0, 0.0, 0.0f64);
+        for copy in 0..64 {
+            let seed = drift_seed(copy * 1000, 60, copy as usize);
+            let mut last = drift_at(seed, 0.0);
+            for step in 1..2000 {
+                let value = drift_at(seed, step as f64 * 0.01);
+                sum += value * value;
+                count += 1.0;
+                fastest = fastest.max((value - last).abs() / 0.01);
+                last = value;
+            }
+        }
+        let rms = (sum / count).sqrt();
+        assert!((rms - 1.0).abs() < 0.1, "rms {rms}");
+        // Never faster than a few rms per second: a wander, not a wobble.
+        assert!(fastest < 8.0, "fastest {fastest} rms per second");
     }
 }

@@ -933,6 +933,10 @@ function VoicesFigure(props: { voicing: Voicing; wide: boolean; onChange?: (voic
                 onInput={(percent) => set({ spread: percent / 100 })} onReset={() => set({ spread: f.spread.default / 100 })} />
             </div>
           </Show>
+          <div title="How far each copy wanders off its tuning over time, slowly and unevenly, the way a player's pitch never holds still. In cents. The same in every playback">
+            <ParameterControl label={f.drift.name} value={props.voicing.drift} min={f.drift.min} max={f.drift.max} step={f.drift.step} unit={f.drift.unit}
+              onInput={(drift) => set({ drift })} onReset={() => set({ drift: 0 })} />
+          </div>
         </div>
       </Show>
     </figure>

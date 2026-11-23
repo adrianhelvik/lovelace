@@ -3897,8 +3897,8 @@ impl VM {
         // `detune` cents to the outermost copies, `spread` 0 to 1 across the
         // stereo field. The voice pool reads the stage, so it belongs in a
         // synth's per-note part. See `crate::audio::voicing`.
-        self.define_native_variadic("voices", 0, 6, |vm, args| {
-            use crate::audio::voicing::{VoiceMode, Voices, Voicing, MAX_UNISON};
+        self.define_native_variadic("voices", 0, 7, |vm, args| {
+            use crate::audio::voicing::{VoiceMode, Voices, Voicing, MAX_DRIFT_CENTS, MAX_UNISON};
             use crate::vm::value::DurationRepr;
             let arg = |index: usize| args.get(index).unwrap_or(&Value::None);
             let mode = match arg(0) {
@@ -3947,6 +3947,7 @@ impl VM {
                 unison: number(3, "unison", 1.0, MAX_UNISON as f64, 1.0)?.round() as usize,
                 detune: number(4, "detune", 0.0, 100.0, 0.0)?,
                 spread: number(5, "spread", 0.0, 1.0, 0.0)?,
+                drift: number(6, "drift", 0.0, MAX_DRIFT_CENTS, 0.0)?,
             };
             let audio = vm.audio.as_mut()
                 .ok_or_else(|| RuntimeError::new("no audio engine"))?;
