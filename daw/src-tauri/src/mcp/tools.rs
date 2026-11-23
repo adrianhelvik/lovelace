@@ -573,7 +573,7 @@ fn render_song(args: &Args) -> Result<Output, String> {
     };
     let (loaded, open) = load(args)?;
     let samples = crate::mixdown::render_mix(&song::playable(&loaded.session), &crate::plugins::plugins_dir(), None)?;
-    let report = crate::export::write_audio(std::path::Path::new(save_to), &samples, crate::audio::SAMPLE_RATE, crate::audio::CHANNELS, &ExportOptions { format, normalize })?;
+    let report = crate::export::write_audio(std::path::Path::new(save_to), &samples, crate::audio::SAMPLE_RATE, crate::audio::CHANNELS, &ExportOptions { format, normalize, sample_rate: None })?;
     Ok(about(compact(&json!({
         "saved": report.path,
         "format": report.format,

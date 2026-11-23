@@ -95,6 +95,22 @@ pub struct ExportOptions {
     pub format: ExportFormat,
     #[serde(default)]
     pub normalize: Option<Normalize>,
+    /// The rate the engine renders the export at. `None` is 44.1 kHz.
+    #[serde(default)]
+    pub sample_rate: Option<u32>,
+}
+
+/// The rates an export can be rendered at.
+pub const EXPORT_RATES: [u32; 3] = [44_100, 48_000, 96_000];
+
+impl ExportOptions {
+    /// The rate to render at: the chosen one when the format holds it, or
+    /// else the highest rate the format holds below it.
+    pub fn render_rate(&self) -> u32 {
+        let chosen = self.sample_rate.filter(|r| EXPORT_RATES.contains(r)).unwrap_or(crate::audio::SAMPLE_RATE);
+        let max = self.format.max_sample_rate();
+        if chosen <= max { chosen } else { EXPORT_RATES.iter().copied().filter(|r| *r <= max).max().unwrap_or(crate::audio::SAMPLE_RATE) }
+    }
 }
 
 /// What an export wrote. Loudness and peak describe the file after the gain.
@@ -489,7 +505,7 @@ mod tests {
             (ExportFormat::Flac24, Some(24), 1.5 / 8_388_608.0),
         ] {
             let path = dir.join(format!("{format:?}.{}", format.extension()));
-            let options = ExportOptions { format, normalize: None };
+            let options = ExportOptions { format, normalize: None, sample_rate: None };
             let report = write_audio(&path, &samples, RATE, 2, &options).unwrap();
             let (decoded, rate, channels, decoded_bits) = decode(&path);
             assert_eq!((rate, channels), (RATE, 2), "{format:?}");
@@ -515,7 +531,7 @@ mod tests {
         for format in [ExportFormat::Mp3_320, ExportFormat::Mp3_256, ExportFormat::Mp3_192] {
             let path = dir.join(format!("{format:?}.{}", format.extension()));
             assert_eq!(format.extension(), "mp3");
-            let report = write_audio(&path, &samples, RATE, 2, &ExportOptions { format, normalize: None }).unwrap();
+            let report = write_audio(&path, &samples, RATE, 2, &ExportOptions { format, normalize: None, sample_rate: None }).unwrap();
             let (decoded, rate, channels, _) = decode(&path);
             assert_eq!((rate, channels), (RATE, 2), "{format:?}");
             let frames = (decoded.len() / 2) as i64 - (samples.len() / 2) as i64;
@@ -547,7 +563,7 @@ mod tests {
         let dir = temp_dir("reproducible");
         let samples = music(0.3);
         for format in [ExportFormat::Wav16, ExportFormat::Wav24, ExportFormat::Flac16, ExportFormat::Flac24] {
-            let options = ExportOptions { format, normalize: None };
+            let options = ExportOptions { format, normalize: None, sample_rate: None };
             let a = dir.join(format!("a.{}", format.extension()));
             let b = dir.join(format!("b.{}", format.extension()));
             write_audio(&a, &samples, RATE, 2, &options).unwrap();
@@ -563,7 +579,7 @@ mod tests {
         let samples = stereo_sine(997.0, -30.0, 8.0, RATE);
         let path = dir.join("target.wav");
         let normalize = Normalize { target_lufs: -14.0, ceiling_dbtp: -1.0 };
-        let options = ExportOptions { format: ExportFormat::Wav24, normalize: Some(normalize) };
+        let options = ExportOptions { format: ExportFormat::Wav24, normalize: Some(normalize), sample_rate: None };
         let report = write_audio(&path, &samples, RATE, 2, &options).unwrap();
         assert!(!report.ceiling_limited);
         let (decoded, ..) = decode(&path);
@@ -581,7 +597,7 @@ mod tests {
         let samples = stereo_sine(997.0, -20.0, 8.0, RATE);
         let path = dir.join("ceiling.wav");
         let normalize = Normalize { target_lufs: 0.0, ceiling_dbtp: -1.0 };
-        let options = ExportOptions { format: ExportFormat::Wav32Float, normalize: Some(normalize) };
+        let options = ExportOptions { format: ExportFormat::Wav32Float, normalize: Some(normalize), sample_rate: None };
         let report = write_audio(&path, &samples, RATE, 2, &options).unwrap();
         assert!(report.ceiling_limited, "{report:?}");
         let (decoded, ..) = decode(&path);

@@ -215,7 +215,7 @@ fn render(args: &[String], positional_out: bool) -> Result<(), String> {
         &samples,
         crate::audio::SAMPLE_RATE,
         crate::audio::CHANNELS,
-        &ExportOptions { format, normalize },
+        &ExportOptions { format, normalize, sample_rate: None },
     )?;
     eprintln!(
         "Wrote {} ({:.1} s, {} LUFS, true peak {} dBTP, gain {:+.1} dB).",

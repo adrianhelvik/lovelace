@@ -278,7 +278,12 @@ fn transport_tempo(bpm: f64, tempo_changes: Option<Vec<session::TempoChange>>, t
 /// The interleaved sample offset where `beat` sounds in the rendered song.
 /// It is a whole sample frame, so the L/R channels stay aligned.
 fn song_offset_at(beat: f64, tempo: &TempoMap) -> usize {
-    tempo.frame_at(beat, SAMPLE_RATE).saturating_mul(CHANNELS as usize)
+    song_offset_at_rate(beat, tempo, SAMPLE_RATE)
+}
+
+/// [`song_offset_at`] in a render at `rate`.
+fn song_offset_at_rate(beat: f64, tempo: &TempoMap, rate: u32) -> usize {
+    tempo.frame_at(beat, rate).saturating_mul(CHANNELS as usize)
 }
 
 /// Move the playhead to `beat`. Works whether stopped, paused, or playing
@@ -557,15 +562,20 @@ async fn audition_lace(path: String, serial: u64, engine: State<'_, AudioEngine>
 /// those bars are kept. The whole song is still rendered, then cut, so the
 /// audio inside the range is bit-for-bit the same.
 fn render_session_range(session: &Session, start_beat: f64, end_beat: f64) -> Result<Vec<f32>, String> {
-    let mut samples = mixdown::render_mix(session, &plugins::plugins_dir(), None)?;
+    render_session_range_at(session, start_beat, end_beat, SAMPLE_RATE)
+}
+
+/// [`render_session_range`], rendered by the engine at `rate`.
+fn render_session_range_at(session: &Session, start_beat: f64, end_beat: f64, rate: u32) -> Result<Vec<f32>, String> {
+    let mut samples = mixdown::render_mix_at(session, &plugins::plugins_dir(), None, false, false, rate)?.mix;
     let region = end_beat.is_finite()
         && start_beat.is_finite()
         && start_beat >= 0.0
         && end_beat > start_beat;
     if region {
         let tempo = TempoMap::of(session);
-        let lo = song_offset_at(start_beat, &tempo).min(samples.len());
-        let hi = song_offset_at(end_beat, &tempo).min(samples.len()).max(lo);
+        let lo = song_offset_at_rate(start_beat, &tempo, rate).min(samples.len());
+        let hi = song_offset_at_rate(end_beat, &tempo, rate).min(samples.len()).max(lo);
         samples.truncate(hi);
         samples.drain(..lo);
     }
@@ -586,8 +596,10 @@ fn bounce_session(
     options: Option<export::ExportOptions>,
 ) -> Result<export::ExportReport, String> {
     apply_plugin_imports(&mut session);
-    let samples = render_session_range(&session, start_beat, end_beat).map_err(|e| format!("bounce: {e}"))?;
-    export::write_audio(std::path::Path::new(&path), &samples, SAMPLE_RATE, CHANNELS, &options.unwrap_or_default())
+    let options = options.unwrap_or_default();
+    let rate = options.render_rate();
+    let samples = render_session_range_at(&session, start_beat, end_beat, rate).map_err(|e| format!("bounce: {e}"))?;
+    export::write_audio(std::path::Path::new(&path), &samples, rate, CHANNELS, &options)
 }
 
 /// Measure the loudness of the session's mix, rendered offline as an export
@@ -1135,6 +1147,47 @@ mod tests {
     }
 
     /// Two sine tracks, each holding one long note for two bars.
+    /// The same song exported at 44.1, 48 and 96 kHz: each file says its
+    /// rate, is as long, and has the same spectrum where all three reach.
+    #[test]
+    fn an_export_at_48_or_96_khz_sounds_like_one_at_44_1() {
+        use lovelace::analysis::{spectrum, Audio};
+        let session = two_track_song();
+        let dir = export_dir("rates");
+        let mut renders = Vec::new();
+        for rate in export::EXPORT_RATES {
+            let path = dir.join(format!("{rate}.wav"));
+            let options = export::ExportOptions { format: export::ExportFormat::Wav32Float, normalize: None, sample_rate: Some(rate) };
+            let report = bounce_session(session.clone(), path.to_string_lossy().into_owned(), 0.0, 0.0, Some(options)).unwrap();
+            assert_eq!(report.sample_rate, rate);
+            let file = lovelace::audio::sample::SampleData::load_wav(&path).unwrap();
+            assert_eq!(file.sample_rate, rate);
+            renders.push((rate, file.buffer.to_vec(), report));
+        }
+        let (_, base, base_report) = &renders[0];
+        let base_spectrum = spectrum::third_octaves(&spectrum::Spectrum::of(&Audio::new(base, 2, 44_100)));
+        let loudest = base_spectrum.iter().filter_map(|b| b.level_dbfs).fold(f64::MIN, f64::max);
+        for (rate, samples, report) in &renders[1..] {
+            assert!((report.duration_seconds - base_report.duration_seconds).abs() < 0.05,
+                "{rate} Hz lasts {} s, 44.1 kHz lasts {} s", report.duration_seconds, base_report.duration_seconds);
+            let loudness = (report.integrated_lufs.unwrap() - base_report.integrated_lufs.unwrap()).abs();
+            assert!(loudness < 0.3, "{rate} Hz is {loudness} LU off");
+            let bands = spectrum::third_octaves(&spectrum::Spectrum::of(&Audio::new(samples, 2, *rate)));
+            for (a, b) in base_spectrum.iter().zip(&bands) {
+                let (Some(la), Some(lb)) = (a.level_dbfs, b.level_dbfs) else { continue };
+                if a.center_hz >= 100.0 && a.center_hz <= 10_000.0 && la > loudest - 20.0 {
+                    assert!((la - lb).abs() < 1.0, "at {rate} Hz the band at {} Hz reads {lb} dB, at 44.1 kHz {la} dB", a.center_hz);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn mp3_exports_at_96_khz_render_at_48_khz() {
+        let options = export::ExportOptions { format: export::ExportFormat::Mp3_320, normalize: None, sample_rate: Some(96_000) };
+        assert_eq!(options.render_rate(), 48_000);
+    }
+
     fn two_track_song() -> Session {
         let note = |pitch: u8| serde_json::json!([{ "pitch": pitch, "start_beats": 0.0, "length_beats": 8.0, "velocity": 0.8 }]);
         let mut session = mixdown::tests::session(vec![
@@ -1177,6 +1230,7 @@ mod tests {
         let options = export::ExportOptions {
             format: export::ExportFormat::Flac24,
             normalize: Some(export::Normalize { target_lufs: -30.0, ceiling_dbtp: -1.0 }),
+            sample_rate: None,
         };
         let report = bounce_session(two_track_song(), path.to_string_lossy().into_owned(), 0.0, 0.0, Some(options)).unwrap();
         assert!((report.integrated_lufs.unwrap() + 30.0).abs() <= 0.1, "{report:?}");
@@ -1188,7 +1242,7 @@ mod tests {
     fn stems_with_a_loudness_target_all_get_the_gain_of_the_mix() {
         let session = two_track_song();
         let normalize = export::Normalize { target_lufs: -20.0, ceiling_dbtp: -1.0 };
-        let options = export::ExportOptions { format: export::ExportFormat::Wav24, normalize: Some(normalize) };
+        let options = export::ExportOptions { format: export::ExportFormat::Wav24, normalize: Some(normalize), sample_rate: None };
         let dir = export_dir("stems_target");
         let reports = write_stems(&session, &dir, &options).unwrap();
         assert_eq!(reports.len(), 2);
