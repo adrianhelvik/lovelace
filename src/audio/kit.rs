@@ -9,6 +9,10 @@
 //! [`super::VoicePoolNode`]. A centred mono hit gives its own sample on both
 //! lanes, so a sound in a pad is as loud as the same sound on a track of its
 //! own. Each pad then applies its level and its pan.
+//!
+//! A duck can listen to one pad. The kit then adds that pad's two lanes, after
+//! the pad's level and pan, into a [`PadSidechain`], and a [`PadTap`] node
+//! writes them into the graph for the duck to read.
 
 use super::drum::{DrumModel, DrumState};
 use super::graph::{ProcessContext, Processor};
@@ -16,6 +20,8 @@ use super::scheduler::NoteExpression;
 use super::stereo::{BlockClock, StereoChain};
 use super::synth_voice::SynthVoicePool;
 use super::voice::VoiceId;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
 
 /// How many hits of one drum pad can sound at once. A fifth hit takes the
 /// place of the oldest.
@@ -55,6 +61,85 @@ impl KitPad {
     }
 }
 
+/// The sound of one pad, passed from the kits that play it to a [`PadTap`].
+///
+/// Every kit that plays the pad adds its block into the sidechain, so the
+/// lanes of a track split over several voice lanes or sections add up. The tap
+/// reads the sum and clears it. The graph runs every kit before the tap,
+/// because each kit is an input of the tap.
+pub struct PadSidechain {
+    left: Box<[AtomicU32]>,
+    right: Box<[AtomicU32]>,
+}
+
+impl PadSidechain {
+    /// A sidechain for blocks of up to `frames` frames.
+    pub fn new(frames: usize) -> Arc<Self> {
+        let lane = || (0..frames).map(|_| AtomicU32::new(0f32.to_bits())).collect::<Box<[_]>>();
+        Arc::new(Self { left: lane(), right: lane() })
+    }
+
+    fn add(&self, left: &[f32], right: &[f32], gain_l: f32, gain_r: f32) {
+        for (lane, samples, gain) in [(&self.left, left, gain_l), (&self.right, right, gain_r)] {
+            for (slot, sample) in lane.iter().zip(samples) {
+                let sum = f32::from_bits(slot.load(Ordering::Relaxed)) + sample * gain;
+                slot.store(sum.to_bits(), Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// Move the sum into `left` and `right` and clear it.
+    fn take(&self, left: &mut [f32], right: &mut [f32]) {
+        for (lane, out) in [(&self.left, left), (&self.right, right)] {
+            for (i, sample) in out.iter_mut().enumerate() {
+                *sample = lane.get(i).map_or(0.0, |slot| f32::from_bits(slot.swap(0f32.to_bits(), Ordering::Relaxed)));
+            }
+        }
+    }
+}
+
+/// A graph node that writes the sound of one kit pad as two lanes, the left
+/// and the right. A duck reads it as its trigger. Its inputs are the kits that
+/// play the pad, and it reads their pad through its [`PadSidechain`].
+pub struct PadTap {
+    sidechain: Arc<PadSidechain>,
+}
+
+impl PadTap {
+    pub fn new(sidechain: Arc<PadSidechain>) -> Self {
+        Self { sidechain }
+    }
+}
+
+impl Processor for PadTap {
+    fn process(&mut self, _ctx: &ProcessContext, _inputs: &[&[f32]], output: &mut [f32]) {
+        let frames = output.len() / 2;
+        let (left, right) = output.split_at_mut(frames);
+        self.sidechain.take(left, right);
+    }
+
+    fn lanes(&self) -> usize {
+        2
+    }
+
+    /// The kits only order the graph. Their mixed sound is not the pad's.
+    fn input_kind(&self, _index: usize, _count: usize) -> super::graph::InputKind {
+        super::graph::InputKind::Control
+    }
+
+    fn set_param(&mut self, _name: &str, _value: f32) {}
+
+    fn reset(&mut self) {}
+
+    fn debug_name(&self) -> &'static str {
+        "PadTap"
+    }
+
+    fn active_count(&self) -> usize {
+        1
+    }
+}
+
 /// The running state of one pad.
 struct PadVoice {
     pad: KitPad,
@@ -83,6 +168,8 @@ pub struct KitNode {
     hits: Vec<QueuedHit>,
     scratch: Vec<f32>,
     sounded: bool,
+    /// The pads a duck listens to: the pad index and where its sound goes.
+    taps: Vec<(usize, Arc<PadSidechain>)>,
 }
 
 impl KitNode {
@@ -103,7 +190,15 @@ impl KitNode {
                 }
             })
             .collect();
-        Self { pads, by_pitch, hits: Vec::new(), scratch: vec![0.0; block_size], sounded: false }
+        Self { pads, by_pitch, hits: Vec::new(), scratch: vec![0.0; block_size], sounded: false, taps: Vec::new() }
+    }
+
+    /// Send the sound of the pad on `pitch`, after its level and pan, into
+    /// `sidechain` from now on. Returns false when no pad sits on `pitch`.
+    pub fn tap(&mut self, pitch: u8, sidechain: Arc<PadSidechain>) -> bool {
+        let Some(pad) = self.pad_of(pitch) else { return false };
+        self.taps.push((pad, sidechain));
+        true
     }
 
     /// The pitches that play a pad, in pitch order.
@@ -240,6 +335,14 @@ impl Processor for KitNode {
             for i in 0..frames {
                 out_l[i] += voice.left[i] * gain_l;
                 out_r[i] += voice.right[i] * gain_r;
+            }
+        }
+        for (pad, sidechain) in &self.taps {
+            let voice = &self.pads[*pad];
+            if voice.sounded {
+                let (gain_l, gain_r) = balance(voice.pad.pan);
+                let gain = voice.pad.gain;
+                sidechain.add(&voice.left[..frames], &voice.right[..frames], gain_l * gain, gain_r * gain);
             }
         }
     }

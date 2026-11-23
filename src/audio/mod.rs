@@ -1867,14 +1867,15 @@ impl AudioEngine {
 
     /// Play a track's notes through a kit. Like a voice pool, the kit is a
     /// graph node, so the track's effects, buses and sends follow it.
-    pub fn set_track_kit(&mut self, track_id: u32, mut kit: kit::KitNode) {
-        if let Some(&idx) = self.track_indices.get(&track_id) {
-            kit.reserve_events(self.pool_events_reserved.max(MIN_POOL_EVENTS));
-            kit.prepare(self.config.sample_rate, self.config.block_size);
-            let node_id = self.graph.add_node(Box::new(kit));
-            self.tracks[idx].voice_node = Some(node_id);
-            self.migrate_effects_to_graph(idx, node_id);
-        }
+    /// Returns the kit's node, or `None` when no track has `track_id`.
+    pub fn set_track_kit(&mut self, track_id: u32, mut kit: kit::KitNode) -> Option<graph::NodeId> {
+        let &idx = self.track_indices.get(&track_id)?;
+        kit.reserve_events(self.pool_events_reserved.max(MIN_POOL_EVENTS));
+        kit.prepare(self.config.sample_rate, self.config.block_size);
+        let node_id = self.graph.add_node(Box::new(kit));
+        self.tracks[idx].voice_node = Some(node_id);
+        self.migrate_effects_to_graph(idx, node_id);
+        Some(node_id)
     }
 
     /// Set the monophonic synth output node for a track.

@@ -952,6 +952,34 @@ either side ducks. It applies one gain to both sides of the target bus. The
 trigger and the target must be different buses: a duck of a bus by itself is
 an error.
 
+The trigger can be one pad of a kit (7.5.2). Write the track that plays the
+kit, then the pad's pitch in brackets:
+
+```lovelace
+duck {
+  trigger: kit_track[C2]   // only the kick pad of the kit
+  target: bass_bus
+  amount: -6db
+  attack: 4ms
+  release: 150ms
+}
+```
+
+- **A pad is picked by its pitch**, as in the kit: `[C2]`, `[F#2]`, or a MIDI
+  number such as `[36]`.
+- **A bus works as well.** `drums_bus[C2]` listens to the pad on `C2` of the
+  kit of every track that is an input of `drums_bus`. A track of the bus whose
+  kit has no pad on `C2` adds nothing.
+- **A track's kit must have the pad.** `kit_track[D2]` for a kit with no pad on
+  `D2` is an error.
+- **The duck hears the pad after the pad's own `level` and `pan`.** It does not
+  hear the stages after the kit (`kit { … } -> reverb(…)`), the track's
+  effects or its fader. A pad turned all the way down ducks nothing. Between
+  those ends the level matters little. The duck lowers its target towards
+  `amount` while the trigger is above -20 dBFS, so the pad's level only sets
+  how long each hit stays above that line.
+- The other pads of the kit play as before and do not duck.
+
 ### 4.14 Buses and Sends
 
 A track reaches the master in one of two ways: directly, or through the buses
@@ -1586,6 +1614,7 @@ A sound without `pad(…)`, such as `C2: kick()`, is a pad with no name.
   starts, as on a single drum track (7.5.1).
 - Stages after the kit, as in `kit { … } -> reverb(0.4)`, run on the sum of
   all pads, before the track's own effects. The whole kit is one mixer strip.
+- A duck can listen to one pad: `trigger: kit_track[C2]` (4.13).
 - Rows of a `drums` block lower to the pitches of 7.5, so a kit with its kick
   on `C2`, its snare on `D2` and its hat on `F#2` plays the rows `kick`,
   `snare` and `hat`.
@@ -2010,11 +2039,12 @@ ctx_decl       = "ctx" IDENTIFIER "=" expression ;
 audio_decl     = "audio" IDENTIFIER "=" file_expr ("->" processor)* ;
 sample_decl    = "sample" IDENTIFIER "=" file_expr ;
 duck_decl      = "duck" "{" duck_fields "}" ;
-duck_fields    = ("trigger:" expression ",")?
+duck_fields    = ("trigger:" (expression | pad_trigger) ",")?
                  ("target:" expression ",")?
                  ("amount:" decibel ",")?
                  ("attack:" duration ",")?
                  ("release:" duration)? ;
+pad_trigger    = IDENTIFIER "[" (pitch | integer) "]" ;   // a track or a bus
 
 fn_decl        = "fn" IDENTIFIER generics? "(" params? ")" ("->" type)? block ;
 generics       = "<" IDENTIFIER (":" constraint)? ("," IDENTIFIER (":" constraint)?)* ">" ;
