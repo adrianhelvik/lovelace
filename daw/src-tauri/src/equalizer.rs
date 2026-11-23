@@ -71,6 +71,14 @@ pub fn to_call(params: &[f64], curve: impl Fn(usize) -> Option<String>) -> Strin
     format!("{KIND}({})", bands.join(", "))
 }
 
+/// The processor's name for stored number `index`, such as `bell2_gain`.
+/// The running equalizer glides every value to a new one.
+pub fn live_param(index: usize) -> Option<String> {
+    let slot = BANDS.get(index / VALUES_PER_BAND)?;
+    let names = value_names(slot.kind);
+    Some(format!("{}_{}", slot.name, names.get(index % VALUES_PER_BAND)?))
+}
+
 /// The stored number that field `field` of band `band` sets, such as
 /// `("bell2", "gain")`. `frequency` and `resonance` are the long names of
 /// `freq` and `res`.

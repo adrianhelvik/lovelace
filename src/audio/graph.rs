@@ -96,8 +96,22 @@ pub trait Processor: Send {
         None
     }
 
+    /// [`Processor::as_any`] for changing the processor. Default: not
+    /// downcastable.
+    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+        None
+    }
+
     /// Set a parameter by name.
     fn set_param(&mut self, name: &str, value: f32);
+
+    /// Move a parameter to `value` while the processor plays, as a hand on a
+    /// control does. A processor that can glide reaches the value within
+    /// about 20 ms with no click. Default: [`Processor::set_param`], which
+    /// takes the value at the next block.
+    fn glide_param(&mut self, name: &str, value: f32) {
+        self.set_param(name, value);
+    }
 
     /// Reset state (e.g., after voice steal).
     fn reset(&mut self);
@@ -1242,6 +1256,13 @@ impl SignalGraph {
     /// Get a mutable reference to a node.
     pub fn get_node_mut(&mut self, id: NodeId) -> Option<&mut SignalNode> {
         self.nodes.get_mut(&id)
+    }
+
+    /// Bring every processor back to rest, as if no audio had gone through.
+    pub fn reset_processors(&mut self) {
+        for node in self.nodes.values_mut() {
+            node.processor.reset();
+        }
     }
 
     /// Get all node IDs.

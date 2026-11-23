@@ -600,6 +600,35 @@ impl AudioEngine {
             .collect()
     }
 
+    /// Bring every effect and node back to rest: reverb and echo tails end,
+    /// compressors let go, and modulation starts from its first phase.
+    pub fn reset_effects(&mut self) {
+        self.graph.reset_processors();
+        for processor in self.master_effects.iter_mut().chain(self.tracks.iter_mut().flat_map(|t| t.effects.iter_mut())) {
+            processor.reset();
+        }
+    }
+
+    /// The processor at `position` in the chain at `place`, to change it
+    /// while the engine plays. See [`AudioEngine::gain_reduction_meters`]
+    /// for how a chain counts. A track played in several sections gives its
+    /// first chain.
+    pub fn effect_mut(&mut self, place: &meter::ChainPlace, position: usize) -> Option<&mut Box<dyn graph::Processor>> {
+        let node = match place {
+            meter::ChainPlace::Master => return self.master_effects.get_mut(position),
+            meter::ChainPlace::Bus(name) => self.graph.bus_effect_nodes().find(|(bus, _)| bus == name)?.1,
+            meter::ChainPlace::Track(name) => {
+                let track = self.tracks.iter_mut().find(|t| t.name.as_deref() == Some(name.as_str()))?;
+                if !track.effects.is_empty() {
+                    return track.effects.get_mut(position);
+                }
+                *track.effect_nodes.first()?
+            }
+        };
+        let fx = self.graph.get_node_mut(node)?.processor.as_any_mut()?.downcast_mut::<stereo::StereoFxNode>()?;
+        fx.chain_mut().processors_mut().get_mut(position)
+    }
+
     fn stereo_chain_of(&self, id: graph::NodeId) -> Option<&stereo::StereoChain> {
         let node = self.graph.get_node(id)?;
         node.processor.as_any()?.downcast_ref::<stereo::StereoFxNode>().map(|fx| fx.chain())

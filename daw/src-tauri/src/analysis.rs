@@ -477,7 +477,9 @@ mod tests {
         let ceiling = 20.0 * (peak(&dry) as f64).log10() - 4.0;
         s.tracks[0].effects = vec![serde_json::from_value(serde_json::json!({ "kind": "clip", "params": [ceiling, 0.3] })).unwrap()];
         crate::apply_plugin_imports(&mut s);
-        let clipped = mixdown::render_mix_keeping_tracks(&s, &base, None, true, false).unwrap().tracks.remove(0);
+        // The clipper runs in the mixer, after the track's stem, so its cut
+        // shows in the mix. One centred track at unity mixes as its stem.
+        let clipped = mixdown::render_mix(&s, &base, None).unwrap();
         let knee = 10f64.powf(ceiling / 20.0) * 0.7;
         let latency = 2 * lovelace::stdlib::SoftClipper::LATENCY;
         let largest = dry

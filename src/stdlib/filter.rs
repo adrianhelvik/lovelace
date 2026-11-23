@@ -6,6 +6,10 @@ use std::f64::consts::PI;
 
 use crate::audio::graph::{flush_tiny, flush_tiny_f32};
 use crate::audio::graph::{Processor, ProcessContext};
+use crate::stdlib::glide::Glide;
+
+/// While a control glides, a filter works out new coefficients this often.
+const GLIDE_STEP_FRAMES: usize = 16;
 
 /// Map normalized resonance (0.0–1.0) to Q factor.
 /// Starts at Butterworth Q (0.707) for flat response, ramps to 10 for resonant peak.
@@ -144,6 +148,10 @@ pub struct Lpf {
     mod_source: Option<Box<dyn Processor>>,
     /// Scratch buffer for embedded mod_source output.
     mod_buffer: Vec<f32>,
+    /// The cutoff as a base-2 logarithm and the resonance, while a hand
+    /// moves them.
+    cutoff_glide: Glide,
+    res_glide: Glide,
 }
 
 impl Lpf {
@@ -171,6 +179,20 @@ impl Lpf {
             last_freq: 0.0,
             mod_source: None,
             mod_buffer: Vec::new(),
+            cutoff_glide: Glide::new(0.0),
+            res_glide: Glide::new(0.0),
+        }
+    }
+
+    /// Move the gliding cutoff and resonance on by `frames` frames.
+    fn step_glides(&mut self, frames: u32) {
+        if self.cutoff_glide.is_moving() {
+            self.base_freq = self.cutoff_glide.advance(frames).exp2();
+            self.recompute_freq();
+        }
+        if self.res_glide.is_moving() {
+            self.resonance = self.res_glide.advance(frames);
+            self.needs_update = true;
         }
     }
 
@@ -273,8 +295,15 @@ impl Processor for Lpf {
 
         let filtered = channels.min(FILTER_CHANNELS);
         let frames = output.len() / channels;
+        let gliding = self.cutoff_glide.is_moving() || self.res_glide.is_moving();
         for frame_idx in 0..frames {
             let base = frame_idx * channels;
+            if gliding && frame_idx % GLIDE_STEP_FRAMES == 0 {
+                self.step_glides(GLIDE_STEP_FRAMES as u32);
+                if !has_modulation {
+                    self.update_coefficients();
+                }
+            }
             // One cutoff per frame, shared by every channel.
             if has_modulation {
                 let mod_val = if let Some(gm) = graph_mod {
@@ -304,13 +333,33 @@ impl Processor for Lpf {
         }
     }
 
+    fn glide_param(&mut self, name: &str, value: f32) {
+        match name {
+            "freq" | "frequency" | "cutoff" => {
+                if !self.cutoff_glide.is_moving() {
+                    self.cutoff_glide.set(self.base_freq.log2());
+                }
+                self.cutoff_glide.glide_to((value as f64).clamp(20.0, 20000.0).log2(), self.sample_rate);
+            }
+            "res" | "resonance" | "q" => {
+                if !self.res_glide.is_moving() {
+                    self.res_glide.set(self.resonance);
+                }
+                self.res_glide.glide_to((value as f64).clamp(0.0, 1.0), self.sample_rate);
+            }
+            _ => self.set_param(name, value),
+        }
+    }
+
     fn set_param(&mut self, name: &str, value: f32) {
         match name {
             "freq" | "frequency" | "cutoff" => {
+                self.cutoff_glide.set(0.0);
                 self.base_freq = (value as f64).clamp(20.0, 20000.0);
                 self.recompute_freq();
             }
             "res" | "resonance" | "q" => {
+                self.res_glide.set(0.0);
                 self.resonance = (value as f64).clamp(0.0, 1.0);
                 self.needs_update = true;
             }
@@ -392,6 +441,10 @@ pub struct Hpf {
     b2: f64,
     needs_update: bool,
     sample_rate: f64,
+    /// The cutoff as a base-2 logarithm and the resonance, while a hand
+    /// moves them.
+    cutoff_glide: Glide,
+    res_glide: Glide,
 }
 
 impl Hpf {
@@ -411,6 +464,8 @@ impl Hpf {
             b2: 0.0,
             needs_update: true,
             sample_rate: 44100.0,
+            cutoff_glide: Glide::new(0.0),
+            res_glide: Glide::new(0.0),
         }
     }
 
@@ -424,6 +479,18 @@ impl Hpf {
     fn recompute_freq(&mut self) {
         self.freq = key_tracked_freq(self.base_freq, self.note, self.keytrack, self.root_note);
         self.needs_update = true;
+    }
+
+    /// Move the gliding cutoff and resonance on by `frames` frames.
+    fn step_glides(&mut self, frames: u32) {
+        if self.cutoff_glide.is_moving() {
+            self.base_freq = self.cutoff_glide.advance(frames).exp2();
+            self.recompute_freq();
+        }
+        if self.res_glide.is_moving() {
+            self.resonance = self.res_glide.advance(frames);
+            self.needs_update = true;
+        }
     }
 
     fn update_coefficients(&mut self) {
@@ -459,9 +526,14 @@ impl Processor for Hpf {
         let channels = ctx.channels.max(1);
         let filtered = channels.min(FILTER_CHANNELS);
         let frames = output.len() / channels;
+        let gliding = self.cutoff_glide.is_moving() || self.res_glide.is_moving();
 
         for frame_idx in 0..frames {
             let base = frame_idx * channels;
+            if gliding && frame_idx % GLIDE_STEP_FRAMES == 0 {
+                self.step_glides(GLIDE_STEP_FRAMES as u32);
+                self.update_coefficients();
+            }
             for ch in 0..filtered {
                 let x = input_sample(input, base + ch);
                 let y = self.state[ch].process(x, self.a0, self.a1, self.a2, self.b1, self.b2);
@@ -471,13 +543,33 @@ impl Processor for Hpf {
         }
     }
 
+    fn glide_param(&mut self, name: &str, value: f32) {
+        match name {
+            "freq" | "frequency" | "cutoff" => {
+                if !self.cutoff_glide.is_moving() {
+                    self.cutoff_glide.set(self.base_freq.log2());
+                }
+                self.cutoff_glide.glide_to((value as f64).clamp(20.0, 20000.0).log2(), self.sample_rate);
+            }
+            "res" | "resonance" | "q" => {
+                if !self.res_glide.is_moving() {
+                    self.res_glide.set(self.resonance);
+                }
+                self.res_glide.glide_to((value as f64).clamp(0.0, 1.0), self.sample_rate);
+            }
+            _ => self.set_param(name, value),
+        }
+    }
+
     fn set_param(&mut self, name: &str, value: f32) {
         match name {
             "freq" | "frequency" | "cutoff" => {
+                self.cutoff_glide.set(0.0);
                 self.base_freq = (value as f64).clamp(20.0, 20000.0);
                 self.recompute_freq();
             }
             "res" | "resonance" | "q" => {
+                self.res_glide.set(0.0);
                 self.resonance = (value as f64).clamp(0.0, 1.0);
                 self.needs_update = true;
             }

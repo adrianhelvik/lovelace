@@ -788,6 +788,8 @@ enum Cmd {
 enum SongMsg {
     Load(Box<Load>),
     SetMix(Vec<lovelace::audio::mixer::StripParams>, lovelace::audio::mixer::MasterParams),
+    /// Effect values for the mixer with this number to glide to.
+    Effects(u64, Vec<crate::mixdown::ParamChange>),
 }
 
 /// One stereo level per track, emitted with the master level while playing.
@@ -1026,16 +1028,23 @@ impl AudioEngine {
     }
 
     /// Apply new fader, pan, mute, solo and master settings to the song that
-    /// is loaded. Heard within one block plus the ramp.
+    /// is loaded, and new values of the effects the mixer runs. Heard within
+    /// one block plus the ramp or the effect's glide.
     pub fn set_mix(&self, view: &MixView) -> Result<(), String> {
-        let (strips, master) = self
-            .cache
-            .lock()
-            .map_err(|e| format!("song cache: {e}"))?
-            .mix_params(view);
+        let mut cache = self.cache.lock().map_err(|e| format!("song cache: {e}"))?;
+        let (strips, master) = cache.mix_params(view);
+        let effects = cache.effect_changes(view);
+        let (mixer_number, _) = cache.bus_ids();
+        drop(cache);
         self.song
             .send(SongMsg::SetMix(strips, master))
-            .map_err(|e| format!("mix send: {e}"))
+            .map_err(|e| format!("mix send: {e}"))?;
+        if !effects.is_empty() {
+            self.song
+                .send(SongMsg::Effects(mixer_number, effects))
+                .map_err(|e| format!("effects send: {e}"))?;
+        }
+        Ok(())
     }
 
     pub fn preview_sender(&self) -> PreviewSender {
@@ -1331,6 +1340,10 @@ impl SongPlayback {
                     let _ = retire.send(r);
                 }),
                 SongMsg::SetMix(strips, master) => self.player.set_mix(strips, master),
+                SongMsg::Effects(mixer_number, changes) => {
+                    self.player.glide_effects(mixer_number, &changes);
+                    let _ = retire.send(Box::new(changes));
+                }
             }
         }
     }
@@ -1342,9 +1355,13 @@ impl SongPlayback {
             return;
         }
         let gen = shared.seek_gen.load(Ordering::Acquire);
-        if gen != self.seek_gen || !self.was_playing {
+        let at = (shared.cursor.load(Ordering::Acquire) / CHANNELS as usize) as u64;
+        if !self.was_playing {
             self.seek_gen = gen;
-            self.player.seek((shared.cursor.load(Ordering::Acquire) / CHANNELS as usize) as u64);
+            self.player.start_at(at);
+        } else if gen != self.seek_gen {
+            self.seek_gen = gen;
+            self.player.seek(at);
         }
         self.was_playing = true;
 
@@ -2004,7 +2021,7 @@ mod tests {
     fn mixer_number_of(msg: SongMsg) -> u64 {
         match msg {
             SongMsg::Load(load) => load.mixer_number,
-            SongMsg::SetMix(..) => panic!("expected a song load"),
+            SongMsg::SetMix(..) | SongMsg::Effects(..) => panic!("expected a song load"),
         }
     }
 

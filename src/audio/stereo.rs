@@ -112,6 +112,10 @@ impl StereoChain {
         &self.processors
     }
 
+    pub fn processors_mut(&mut self) -> &mut [Box<dyn Processor>] {
+        &mut self.processors
+    }
+
     /// Process a left and a right buffer of equal length in place.
     pub fn process(&mut self, clock: BlockClock, left: &mut [f32], right: &mut [f32]) {
         if self.processors.is_empty() {
@@ -188,21 +192,82 @@ enum StereoInput {
 pub struct StereoFxNode {
     chain: StereoChain,
     input: StereoInput,
+    /// A mixer strip's fader and pan after the chain, when the mixer runs
+    /// the chain of a track live.
+    strip: Option<StripStage>,
+}
+
+/// A fader and a pan on two lanes, as a mixer strip places a stereo stem:
+/// `l' = a·mid + c·side` and `r' = b·mid − c·side`, with
+/// `mid = (l + r)·√½` and `side = (l − r)·½`.
+pub struct StripStage {
+    pub a: super::mixer::Ramp,
+    pub b: super::mixer::Ramp,
+    pub c: super::mixer::Ramp,
+    /// The largest sample of the last block on each side, at the level of a
+    /// stem: the lanes carry `√2` times a stem's level.
+    pub peak: [f32; 2],
+}
+
+impl StripStage {
+    pub fn new() -> Self {
+        use super::mixer::Ramp;
+        Self {
+            a: Ramp::new(std::f32::consts::FRAC_1_SQRT_2),
+            b: Ramp::new(std::f32::consts::FRAC_1_SQRT_2),
+            c: Ramp::new(1.0),
+            peak: [0.0; 2],
+        }
+    }
+
+    fn run(&mut self, left: &mut [f32], right: &mut [f32]) {
+        const SQRT_HALF: f32 = std::f32::consts::FRAC_1_SQRT_2;
+        let mut peak = [0.0f32; 2];
+        for (l, r) in left.iter_mut().zip(right.iter_mut()) {
+            let mid = (*l + *r) * SQRT_HALF;
+            let side = (*l - *r) * 0.5;
+            let (a, b, c) = (self.a.next(), self.b.next(), self.c.next());
+            *l = a * mid + c * side;
+            *r = b * mid - c * side;
+            peak[0] = peak[0].max(l.abs());
+            peak[1] = peak[1].max(r.abs());
+        }
+        self.peak = peak.map(|p| p * SQRT_HALF);
+    }
+}
+
+impl Default for StripStage {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl StereoFxNode {
     /// A node fed by one node: a one-lane signal or a two-lane signal.
     pub fn lanes(processors: Vec<Box<dyn Processor>>, block_size: usize) -> Self {
-        Self { chain: StereoChain::new(processors, block_size), input: StereoInput::Lanes }
+        Self { chain: StereoChain::new(processors, block_size), input: StereoInput::Lanes, strip: None }
     }
 
     /// A node fed by two one-lane nodes, left first.
     pub fn pair(processors: Vec<Box<dyn Processor>>, block_size: usize) -> Self {
-        Self { chain: StereoChain::new(processors, block_size), input: StereoInput::Pair }
+        Self { chain: StereoChain::new(processors, block_size), input: StereoInput::Pair, strip: None }
+    }
+
+    /// Add a fader and pan after the chain. See [`StripStage`].
+    pub fn add_strip(&mut self) {
+        self.strip = Some(StripStage::new());
+    }
+
+    pub fn strip_mut(&mut self) -> Option<&mut StripStage> {
+        self.strip.as_mut()
     }
 
     pub fn chain(&self) -> &StereoChain {
         &self.chain
+    }
+
+    pub fn chain_mut(&mut self) -> &mut StereoChain {
+        &mut self.chain
     }
 }
 
@@ -234,6 +299,9 @@ impl Processor for StereoFxNode {
             out_r[i] = in_r.get(i).copied().unwrap_or(0.0);
         }
         self.chain.process(BlockClock::of(ctx), out_l, out_r);
+        if let Some(strip) = self.strip.as_mut() {
+            strip.run(out_l, out_r);
+        }
     }
 
     fn lanes(&self) -> usize {
@@ -241,6 +309,10 @@ impl Processor for StereoFxNode {
     }
 
     fn as_any(&self) -> Option<&dyn std::any::Any> {
+        Some(self)
+    }
+
+    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
         Some(self)
     }
 
@@ -273,7 +345,7 @@ impl Processor for StereoFxNode {
     fn clone_processor(&self) -> Option<Box<dyn Processor>> {
         let block_size = self.chain.frames.len() / 2;
         let chain = self.chain.try_clone(block_size)?;
-        Some(Box::new(Self { chain, input: self.input }))
+        Some(Box::new(Self { chain, input: self.input, strip: self.strip.as_ref().map(|_| StripStage::new()) }))
     }
 
     /// Effects keep ringing after their input stops, so the node always
