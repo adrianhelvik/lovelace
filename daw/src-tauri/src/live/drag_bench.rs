@@ -935,26 +935,29 @@ mod bar {
         assert!(ms(heard as u64) <= HEARD_MS, "the drive is heard after {} ms", ms(heard as u64));
     }
 
-    /// A song played, stopped and played again from the start sounds as its
-    /// bounce does, sample for sample, both times.
-    /// An imported song keeps its `master { … }` block as written, so a
-    /// master effect added on the page plays neither in the bounce nor in
-    /// playback. A drag of it leaves playback equal to the bounce, and moves
-    /// no effect of the master block.
+    /// The importer reads `master { mix -> compress(…) -> limit(…) }` into
+    /// the master rack. A drag of the compressor's threshold is heard at
+    /// once, and playback lands on the bounce of the edited song.
     #[test]
-    fn a_drag_of_a_master_effect_of_an_imported_song_plays_as_the_bounce_does() {
+    fn a_drag_of_a_master_effect_of_an_imported_song_is_heard_at_once_and_lands_on_the_bounce() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/fixtures/copper_sunrise.lace");
-        let mut song = crate::lace_import::import_lace_file(&path).expect("the fixture imports");
-        song.master_effects = vec![spec(serde_json::json!({ "kind": "compress", "params": [-30.0, 8.0, 0.005, 0.1] }))];
+        let song = crate::lace_import::import_lace_file(&path).expect("the fixture imports");
+        assert_eq!(song.master_effects[0].kind, "compress", "the master block is in the rack");
         let mut edited = song.clone();
-        edited.master_effects[0].params[0] = -6.0;
+        edited.master_effects[0].params[0] = -30.0;
         let total = 3.0;
         let frames = (total * RATE) as usize;
         let (before, after) = (bounce(&song, frames), bounce(&edited, frames));
         let played = play_edits(&song, vec![(1.0, edited)], total, Delivery::WithTheMix, Clock::Frames);
-        let first_off = played.out.iter().zip(&after).position(|(a, b)| a != b).map(|i| i / 2);
-        assert_eq!(first_off, None, "playback departs from the bounce of the edited song at this frame");
-        assert_eq!(before, after, "the master block plays as written, with or without the edit");
+        let edit = RATE as usize;
+        let early = (0..edit).find(|&i| frame_differs(&played.out, &before, i));
+        assert_eq!(early, None, "before the drag, playback is the bounce of the song as imported");
+        let heard = (edit..frames).find(|&i| frame_differs(&played.out, &before, i)).expect("the drag is heard") - edit;
+        // The compressor's 10 ms attack comes after the glide to the new threshold.
+        assert!(ms(heard as u64) <= 2.0 * HEARD_MS, "the drag is heard after {} ms", ms(heard as u64));
+        let settled = (2.0 * RATE) as usize;
+        let off = (settled..frames).filter(|&i| frame_differs(&played.out, &after, i)).count();
+        assert_eq!(off, 0, "a second after the drag, {off} frames differ from the bounce of the edited song");
     }
 
     /// A person pulls the track's fader and the master fader down, then
