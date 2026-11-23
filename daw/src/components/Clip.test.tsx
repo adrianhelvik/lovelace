@@ -84,6 +84,17 @@ describe("arrangement sound objects", () => {
     expect(title).toContain("Ctrl-drag to copy");
   });
 
+  it("gives each edge a grab zone of at least 10 px that reaches past the edge", () => {
+    const { container } = render(() => <Clip {...base} clip={clip()} onResize={() => {}} onResizeLeft={() => {}} />);
+    const [left, right] = [...container.querySelectorAll<HTMLElement>(".cursor-ew-resize")];
+    expect(parseFloat(left!.style.width)).toBeGreaterThanOrEqual(10);
+    expect(parseFloat(right!.style.width)).toBeGreaterThanOrEqual(10);
+    expect(parseFloat(left!.style.left)).toBeLessThan(0);
+    expect(parseFloat(right!.style.right)).toBeLessThan(0);
+    // The clip clips its picture, not its handles.
+    expect(screen.getByRole("group").classList.contains("overflow-hidden")).toBe(false);
+  });
+
   describe("right-edge resize", () => {
     // 32px per beat × 4 beats per bar = 128px per bar.
     function dragRightEdge(props: Partial<Parameters<typeof Clip>[0]>, toBars: number) {
@@ -148,7 +159,8 @@ describe("arrangement sound objects", () => {
       const { container } = render(() => <Clip {...base} clip={{ ...clip(), length_bars: 9 / 128 }} />);
       const handles = [...container.querySelectorAll<HTMLElement>(".cursor-ew-resize")];
       expect(handles).toHaveLength(2);
-      for (const handle of handles) expect(parseFloat(handle.style.width)).toBeLessThanOrEqual(3);
+      // The part of each grab zone inside the clip.
+      for (const handle of handles) expect(parseFloat(handle.style.width) + parseFloat(handle.style.left || handle.style.right)).toBeLessThanOrEqual(3);
     });
 
     it("hides the hover toolbar, whose actions are in the right-click menu", () => {

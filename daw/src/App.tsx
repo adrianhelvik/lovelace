@@ -4573,8 +4573,9 @@ export default function App() {
             { label: "÷2", title: "halve the clip's length (truncates if not looped)", onSelect: () => patchSelectedClips((c) => ({ length_bars: Math.max(0.25, c.length_bars / 2) })) },
             { label: "×2", title: "double the clip's length (silent tail if not looped)", onSelect: () => patchSelectedClips((c) => ({ length_bars: c.length_bars * 2 })) },
           ],
-          { hint: !multi ? `${clip.length_bars.toFixed(2).replace(/\.00$/, "")} bars` : undefined },
+          { hint: !multi ? formatBars(clip.length_bars) : undefined },
         ),
+        menuItem(multi ? `Set length… (${n} clips)` : "Set length…", () => { void typeSelectedClipLength(clip.length_bars, multi ? n : 1); }),
       ]),
       menuSubmenu("Notes", [
         menuButtons(
@@ -7993,6 +7994,18 @@ export default function App() {
       selectClips([clipId]);
       handleApplyPatternToSelectedClips(pattern, false);
     } catch { /* Ignore malformed drag payloads. */ }
+  }
+
+  /** Ask for a length in bars and give it to every selected clip. */
+  async function typeSelectedClipLength(current: number, count: number) {
+    const songId = workspace.activeSongId();
+    const bars = await enterNumber({
+      title: count > 1 ? `Set the length of ${count} clips` : "Set the clip's length",
+      label: "Length in bars", value: Number(current.toFixed(3)), min: 0.25, step: 0.25, submitLabel: "Set length",
+      validate: (value) => (value > 0 ? null : "Enter a length above 0 bars."),
+    });
+    if (bars == null || bars <= 0 || workspace.activeSongId() !== songId) return;
+    patchSelectedClips(() => ({ length_bars: bars }));
   }
 
   function workspaceCommands(): Command[] {
