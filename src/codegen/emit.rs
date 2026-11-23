@@ -38,6 +38,28 @@ fn upvalue_index(upvalues: &mut Vec<UpvalueDesc>, desc: UpvalueDesc) -> u8 {
     }
 }
 
+/// One note of a pattern, as the parts of the note event object its code
+/// builds at run time.
+struct NoteEvent<'a> {
+    pitch: &'a HirExpr,
+    duration: &'a HirExpr,
+    /// `None` plays the note at velocity 0.8.
+    velocity: Option<&'a HirNode<HirExpr>>,
+    /// Where the note starts, in beats from the start of the pattern.
+    offset: f64,
+    /// The pan of this note alone, any expression. `None` plays the note at
+    /// the track's pan.
+    pan: Option<&'a HirNode<HirExpr>>,
+    expression: NoteExpression,
+}
+
+impl<'a> NoteEvent<'a> {
+    /// A note with no pan and no expression of its own.
+    fn plain(pitch: &'a HirExpr, duration: &'a HirExpr, velocity: Option<&'a HirNode<HirExpr>>, offset: f64) -> Self {
+        Self { pitch, duration, velocity, offset, pan: None, expression: NoteExpression::default() }
+    }
+}
+
 /// Compiler state.
 pub struct Compiler {
     /// Current chunk being compiled.
@@ -2453,16 +2475,15 @@ impl Compiler {
                     };
                 // Extract per-note pan from the note's attribute map, if present.
                 // e.g. `A4:2(pan: -0.8)` sets pan=-0.8 for just this note.
-                let pan = attributes.get("pan");
-                self.emit_note_event_with_pan(
-                    actual_pitch,
-                    actual_duration,
-                    velocity,
-                    current_offset,
-                    line,
-                    pan,
-                    expression.clone(),
-                )?;
+                let note = NoteEvent {
+                    pitch: actual_pitch,
+                    duration: actual_duration,
+                    velocity: velocity.as_ref(),
+                    offset: *current_offset,
+                    pan: attributes.get("pan"),
+                    expression: expression.clone(),
+                };
+                self.emit_note_event(note, line)?;
                 *current_offset += self.estimate_duration_beats_from_expr(actual_duration);
                 Ok(1)
             }
@@ -2736,79 +2757,36 @@ impl Compiler {
                 Ok(left_count + right_count)
             }
             HirExpr::WithDuration { expr: inner, duration } => {
-                // This is a note with explicit duration
-                let pitch = &inner.node;
-                let dur = &duration.node;
-                self.emit_note_event(pitch, dur, velocity, current_offset, line)?;
-                *current_offset += self.estimate_duration_beats_from_expr(dur);
+                let note = NoteEvent::plain(&inner.node, &duration.node, velocity.as_ref(), *current_offset);
+                self.emit_note_event(note, line)?;
+                *current_offset += self.estimate_duration_beats_from_expr(&duration.node);
                 Ok(1)
             }
-            HirExpr::Pitch { .. } => {
-                // Just a pitch, use default duration (quarter note)
-                let default_dur = HirExpr::Ratio { num: 1, denom: 4 };
-                self.emit_note_event(expr, &default_dur, velocity, current_offset, line)?;
-                *current_offset += 1.0;
-                Ok(1)
-            }
+            // A pitch, or any other expression played as one, lasts a
+            // quarter note.
             _ => {
-                // Unknown expression type, try to emit it as a pitch
-                let default_dur = HirExpr::Ratio { num: 1, denom: 4 };
-                self.emit_note_event(expr, &default_dur, velocity, current_offset, line)?;
+                let quarter = HirExpr::Ratio { num: 1, denom: 4 };
+                self.emit_note_event(NoteEvent::plain(expr, &quarter, velocity.as_ref(), *current_offset), line)?;
                 *current_offset += 1.0;
                 Ok(1)
             }
         }
     }
 
-
-
-    /// Emit a single note event object
-    fn emit_note_event(
-        &mut self,
-        pitch: &HirExpr,
-        duration: &HirExpr,
-        velocity: &Option<HirNode<HirExpr>>,
-        current_offset: &f64,
-        line: u32,
-    ) -> Result<(), CompileError> {
-        self.emit_note_event_with_pan(
-            pitch,
-            duration,
-            velocity,
-            current_offset,
-            line,
-            None,
-            NoteExpression::default(),
-        )
-    }
-
-    /// Emit a single note event object, with an optional per-note pan override.
-    ///
-    /// Pan is expressed as a `HirNode<HirExpr>` so it can be any expression
-    /// (float literal, `@velocity` context, etc.).  When `None`, the note
-    /// inherits the track's pan at scheduling time.
-    fn emit_note_event_with_pan(
-        &mut self,
-        pitch: &HirExpr,
-        duration: &HirExpr,
-        velocity: &Option<HirNode<HirExpr>>,
-        current_offset: &f64,
-        line: u32,
-        pan: Option<&HirNode<HirExpr>>,
-        expression: NoteExpression,
-    ) -> Result<(), CompileError> {
+    /// Emit the code that builds the event object of `note`.
+    fn emit_note_event(&mut self, note: NoteEvent, line: u32) -> Result<(), CompileError> {
         // Push key-value pairs for the note object
         let pitch_key = self.add_string_constant("pitch");
         self.emit_const(pitch_key, line);
-        self.compile_expr(pitch, line)?;
+        self.compile_expr(note.pitch, line)?;
 
         let dur_key = self.add_string_constant("duration");
         self.emit_const(dur_key, line);
-        self.compile_expr(duration, line)?;
+        self.compile_expr(note.duration, line)?;
 
         let vel_key = self.add_string_constant("velocity");
         self.emit_const(vel_key, line);
-        if let Some(vel) = velocity {
+        if let Some(vel) = note.velocity {
             self.compile_expr(&vel.node, vel.span.start.line)?;
         } else {
             let vel_idx = self.chunk.add_constant(Value::Float(0.8));
@@ -2817,10 +2795,10 @@ impl Compiler {
 
         let offset_key = self.add_string_constant("offset");
         self.emit_const(offset_key, line);
-        let offset_idx = self.chunk.add_constant(Value::Float(*current_offset));
+        let offset_idx = self.chunk.add_constant(Value::Float(note.offset));
         self.emit_const(offset_idx, line);
 
-        let mut num_pairs = if let Some(pan_node) = pan {
+        let mut num_pairs = if let Some(pan_node) = note.pan {
             let pan_key = self.add_string_constant("pan");
             self.emit_const(pan_key, line);
             self.compile_expr(&pan_node.node, pan_node.span.start.line)?;
@@ -2829,7 +2807,7 @@ impl Compiler {
             4
         };
 
-        num_pairs += self.emit_note_expression_pairs(expression, line);
+        num_pairs += self.emit_note_expression_pairs(note.expression, line);
 
         self.emit_byte(OpCode::MakeObject as u8, line);
         self.emit_u16(num_pairs as u16, line);
