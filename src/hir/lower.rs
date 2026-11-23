@@ -513,36 +513,21 @@ impl LowerCtx {
             }
 
             ast::Item::Export(decl) => {
-                for item in &decl.items {
-                    let export = match item {
-                        ast::ExportItem::Named { kind: _, name } => {
-                            if let Some(id) = self.resolve.lookup(&name.node) {
-                                Export {
-                                    kind: ExportKind::Named {
-                                        def_id: id,
-                                        name: name.node.clone(),
-                                    },
-                                    span,
-                                }
-                            } else {
-                                return Err(ResolveError::new(format!(
-                                    "cannot export undefined: {}",
-                                    name.node
-                                ))
-                                .with_span(name.span));
-                            }
-                        }
-                        ast::ExportItem::Master => Export {
-                            kind: ExportKind::Master,
-                            span,
-                        },
-                    };
-                    return Ok(HirItem::Export(export));
-                }
-                Ok(HirItem::Export(Export {
-                    kind: ExportKind::Master,
-                    span,
-                }))
+                // The parser builds one item per `export` declaration.
+                let kind = match decl.items.first() {
+                    Some(ast::ExportItem::Named { kind: _, name }) => {
+                        let Some(def_id) = self.resolve.lookup(&name.node) else {
+                            return Err(ResolveError::new(format!(
+                                "cannot export undefined: {}",
+                                name.node
+                            ))
+                            .with_span(name.span));
+                        };
+                        ExportKind::Named { def_id, name: name.node.clone() }
+                    }
+                    Some(ast::ExportItem::Master) | None => ExportKind::Master,
+                };
+                Ok(HirItem::Export(Export { kind, span }))
             }
 
             ast::Item::Bus(decl) => {
@@ -2916,5 +2901,35 @@ mod tests {
     fn test_lower_ctx() {
         let ctx = LowerCtx::new();
         assert!(ctx.resolve.lookup("saw").is_some());
+    }
+
+    fn lower(source: &str) -> Result<HirProgram, Vec<ResolveError>> {
+        let parsed = crate::parser::Parser::parse(source);
+        assert!(parsed.errors.is_empty(), "the program must parse: {:?}", parsed.errors);
+        LowerCtx::new().lower_program(&parsed.ast.unwrap())
+    }
+
+    fn exports(program: &HirProgram) -> Vec<&ExportKind> {
+        program
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                HirItem::Export(export) => Some(&export.kind),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_export_of_a_definition_refers_to_it() {
+        let program = lower("let tempo = 120\nexport tempo\nexport master").unwrap();
+        let exports = exports(&program);
+        assert!(matches!(exports[..], [ExportKind::Named { name, .. }, ExportKind::Master] if name == "tempo"));
+    }
+
+    #[test]
+    fn an_export_of_an_undefined_name_is_an_error() {
+        let errors = lower("export nothing_here").unwrap_err();
+        assert!(errors.iter().any(|e| e.message.contains("cannot export undefined: nothing_here")), "{errors:?}");
     }
 }
