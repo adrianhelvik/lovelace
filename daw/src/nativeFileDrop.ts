@@ -2,6 +2,9 @@ import type { ProjectDocument } from "./types";
 import type { FileImportDestination } from "./fileImport";
 import { snapToGrid } from "./snap";
 import { songRegionDropAtPoint } from "./components/songRegionGeometry";
+import { AUDIO_FORMATS, isAudioPath } from "./audioFiles";
+
+export { isAudioPath };
 
 interface ArrangementDropGeometry {
   element: HTMLElement;
@@ -34,7 +37,6 @@ export type NativeFileDropTarget =
   | { kind: "nowhere" };
 
 export const isMidiPath = (path: string) => /\.midi?$/i.test(path);
-export const isAudioPath = (path: string) => /\.(?:wav|mp3)$/i.test(path);
 
 /** The drop point of a `tauri://drag-drop` event in CSS pixels from the top
  *  left of the page. Tauri types the position as physical pixels. On Windows
@@ -108,15 +110,15 @@ function quotedList(names: string[]): string {
   return quoted.length < 2 ? quoted.join("") : `${quoted.slice(0, -1).join(", ")} and ${quoted[quoted.length - 1]}`;
 }
 
-/** Decide what a drop of `paths` on `target` does. MIDI, WAV and MP3 files
+/** Decide what a drop of `paths` on `target` does. MIDI and audio files
  *  are imported. Any other file is named in the warning. */
 export function planNativeFileDrop(paths: readonly string[], target: NativeFileDropTarget): NativeFileDropPlan {
   const files = paths.filter((path) => isMidiPath(path) || isAudioPath(path));
   const skipped = paths.filter((path) => !files.includes(path)).map(fileName);
-  const skippedWarning = skipped.length > 0 ? `Cannot import ${quotedList(skipped)}. Only MIDI, WAV and MP3 files can be dropped.` : null;
+  const skippedWarning = skipped.length > 0 ? `Cannot import ${quotedList(skipped)}. Only MIDI and audio files (${AUDIO_FORMATS}) can be dropped.` : null;
   if (files.length === 0) return { files: [], destination: null, warning: skippedWarning };
   const refusal = target.kind === "refused" ? target.reason
-    : target.kind === "nowhere" ? "To import MIDI, WAV or MP3 files, drop them on the canvas, a song or a track."
+    : target.kind === "nowhere" ? "To import MIDI or audio files, drop them on the canvas, a song or a track."
     : null;
   if (refusal !== null) return { files: [], destination: null, warning: [skippedWarning, refusal].filter(Boolean).join(" ") };
   return { files, destination: target.kind === "destination" ? target.destination : null, warning: skippedWarning };

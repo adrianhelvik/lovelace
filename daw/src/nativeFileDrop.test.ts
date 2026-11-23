@@ -103,21 +103,22 @@ describe("native file drop position", () => {
 describe("native file drop plan", () => {
   const onCanvas = { kind: "destination" as const, destination: { kind: "canvas" as const, position: { x: 0, y: 0 }, bpm: 120 } };
 
-  it("imports MIDI, WAV and MP3 files, in any letter case", () => {
-    const paths = ["/takes/lead.mp3", "/takes/Pad.MP3", "/takes/drums.wav", "/takes/bass.mid", "/takes/keys.MIDI"];
+  it("imports MIDI, WAV, MP3, FLAC and AIFF files, in any letter case", () => {
+    const paths = ["/takes/lead.mp3", "/takes/Pad.MP3", "/takes/drums.wav", "/takes/bass.mid", "/takes/keys.MIDI",
+      "/takes/room.aiff", "/takes/old.FLAC", "/takes/hit.aif"];
     expect(planNativeFileDrop(paths, onCanvas)).toEqual({ files: paths, destination: onCanvas.destination, warning: null });
   });
 
   it("names a dropped file it cannot import", () => {
     expect(planNativeFileDrop(["/notes/todo.txt"], onCanvas))
-      .toEqual({ files: [], destination: null, warning: 'Cannot import "todo.txt". Only MIDI, WAV and MP3 files can be dropped.' });
+      .toEqual({ files: [], destination: null, warning: 'Cannot import "todo.txt". Only MIDI and audio files (WAV, MP3, FLAC, AIFF) can be dropped.' });
   });
 
   it("imports the files it can and names the ones it skips", () => {
-    expect(planNativeFileDrop(["/takes/room.aiff", "/takes/lead.wav", "C:\\notes\\todo.txt", "/takes/old.flac"], onCanvas)).toEqual({
+    expect(planNativeFileDrop(["/takes/room.ogg", "/takes/lead.wav", "C:\\notes\\todo.txt", "/takes/._lead.wav"], onCanvas)).toEqual({
       files: ["/takes/lead.wav"],
       destination: onCanvas.destination,
-      warning: 'Cannot import "room.aiff", "todo.txt" and "old.flac". Only MIDI, WAV and MP3 files can be dropped.',
+      warning: 'Cannot import "room.ogg", "todo.txt" and "._lead.wav". Only MIDI and audio files (WAV, MP3, FLAC, AIFF) can be dropped.',
     });
   });
 
@@ -128,6 +129,6 @@ describe("native file drop plan", () => {
 
   it("asks for a canvas or a song only when there is nowhere to put the file", () => {
     expect(planNativeFileDrop(["/takes/lead.mp3"], { kind: "nowhere" }))
-      .toEqual({ files: [], destination: null, warning: "To import MIDI, WAV or MP3 files, drop them on the canvas, a song or a track." });
+      .toEqual({ files: [], destination: null, warning: "To import MIDI or audio files, drop them on the canvas, a song or a track." });
   });
 });

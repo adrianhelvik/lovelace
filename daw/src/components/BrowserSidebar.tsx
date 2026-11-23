@@ -18,11 +18,13 @@ import { menuItem, menuSeparator, openContextMenu } from "../contextMenu";
 import BrowserEffects from "./BrowserEffects";
 import BrowserPatterns from "./BrowserPatterns";
 import BrowserAuditionBar from "./BrowserAuditionBar";
+import BrowserFiles, { type PickedFile } from "./BrowserFiles";
+import type { AudioFileInfo, FileBrowserApi } from "../fileBrowser";
 import UiIcon from "./UiIcon";
 import { invoke } from "@tauri-apps/api/core";
 import { matchesLocalSoundSearch } from "../soundSearch";
 
-type Tab = "instruments" | "effects" | "patterns";
+type Tab = "instruments" | "effects" | "patterns" | "files";
 
 interface Props {
   tracks: Track[];
@@ -68,6 +70,14 @@ interface Props {
   /** Open the standalone Pattern Manager modal — full rename / delete UI. */
   onOpenPatternManager: () => void;
   onClose: () => void;
+  /** The folders of audio files of the Files tab. Without it the tab is
+   *  not shown. */
+  files?: FileBrowserApi;
+  /** Play the audio file at `path`, `seconds` long, at `levelDb`, without
+   *  changing the song. */
+  onAuditionFile?: (path: string, seconds: number, levelDb: number) => void;
+  /** Add the audio file at `path` to the song at the playhead. */
+  onPlaceFile?: (path: string) => void;
   /** Current sidebar width in px (persisted by App). */
   width: number;
   /** Live width update during drag; App debounces persistence. */
@@ -105,7 +115,27 @@ interface AuditionedPattern {
   previewing: boolean;
 }
 
+interface AuditionedFile {
+  kind: "file";
+  trackId: number | null;
+  name: string;
+  file: PickedFile;
+}
+
+/** Where the preview level of the Files tab is kept between runs. */
+const FILE_LEVEL_KEY = "lovelace.filePreviewLevel";
+
+function storedFileLevel(): number {
+  try {
+    const stored = Number(localStorage.getItem(FILE_LEVEL_KEY));
+    return localStorage.getItem(FILE_LEVEL_KEY) != null && Number.isFinite(stored) ? Math.max(-30, Math.min(6, stored)) : 0;
+  } catch {
+    return 0;
+  }
+}
+
 type AuditionedChoice =
+  | AuditionedFile
   | AuditionedInstrument
   | AuditionedEffects
   | AuditionedPattern;
@@ -127,6 +157,12 @@ export default function BrowserSidebar(props: Props): JSX.Element {
   let soundSearchRequest = 0;
   const [auditionedChoice, setAuditionedChoice] =
     createSignal<AuditionedChoice | null>(null);
+  const [fileLevel, setFileLevel] = createSignal(storedFileLevel());
+  /** Whether the picked file still sounds. A click on it then stops it. */
+  const [fileSounding, setFileSounding] = createSignal(false);
+  let fileSoundingTimer: ReturnType<typeof setTimeout> | undefined;
+  let fileAuditionRequest = 0;
+  onCleanup(() => clearTimeout(fileSoundingTimer));
   let sidebar: HTMLElement | undefined;
   let searchInput: HTMLInputElement | undefined;
   onMount(() => queueMicrotask(() => {
@@ -249,6 +285,7 @@ export default function BrowserSidebar(props: Props): JSX.Element {
   const targetTrackName = () => {
     const choice = auditionedChoice();
     if (choice?.kind === "instrument" && choice.trackId == null) return "New phrase";
+    if (choice?.kind === "file") return "the song";
     return props.tracks.find((track) => track.id === choice?.trackId)?.name ?? "track";
   };
 
@@ -256,7 +293,7 @@ export default function BrowserSidebar(props: Props): JSX.Element {
     if (choice.kind === "effects" && choice.previewKind === "audio") {
       return "Previewing first audio clip with ";
     }
-    if (choice.kind === "instrument" || choice.previewing) return undefined;
+    if (choice.kind === "instrument" || choice.kind === "file" || choice.previewing) return undefined;
     return choice.kind === "effects"
       ? "Ready to add (audio preview unavailable) "
       : "Ready to use (audio preview unavailable) ";
@@ -264,6 +301,7 @@ export default function BrowserSidebar(props: Props): JSX.Element {
 
   function auditionAcceptLabel(choice: AuditionedChoice): string {
     if (choice.kind === "instrument") return choice.trackId == null ? "Create phrase" : "Use sound";
+    if (choice.kind === "file") return "Add at playhead";
     return choice.kind === "effects" ? choice.acceptLabel : "Use phrase";
   }
 
@@ -310,14 +348,58 @@ export default function BrowserSidebar(props: Props): JSX.Element {
   }
 
   function stopAudition() {
+    fileAuditionRequest++;
+    clearTimeout(fileSoundingTimer);
+    setFileSounding(false);
     if (auditionedChoice() == null) return;
     props.onStopBrowserAudition();
     setAuditionedChoice(null);
   }
 
+  /** Play `file`, or stop it when it is the picked file and still sounds. */
+  async function auditionFile(file: PickedFile, known: AudioFileInfo | null) {
+    const current = auditionedChoice();
+    if (current?.kind === "file" && current.file.path === file.path && fileSounding()) {
+      stopAudition();
+      return;
+    }
+    const request = ++fileAuditionRequest;
+    setAuditionedChoice({ kind: "file", trackId: effectiveTargetId(), name: file.name, file });
+    let info = known;
+    if (!info && props.files) {
+      try {
+        info = await props.files.info(file.folder, file.relative, 48);
+      } catch {
+        info = null;
+      }
+    }
+    if (request !== fileAuditionRequest) return;
+    if (!info) {
+      setAuditionedChoice(null);
+      return;
+    }
+    clearTimeout(fileSoundingTimer);
+    setFileSounding(true);
+    fileSoundingTimer = setTimeout(() => setFileSounding(false), info.seconds * 1000 + 250);
+    props.onAuditionFile?.(file.path, info.seconds, fileLevel());
+  }
+
+  function changeFileLevel(db: number) {
+    setFileLevel(db);
+    try {
+      localStorage.setItem(FILE_LEVEL_KEY, String(db));
+    } catch {
+      // The level then lasts until the app closes.
+    }
+  }
+
   function acceptAudition() {
     const current = auditionedChoice();
     if (current == null || current.trackId !== effectiveTargetId()) return;
+    if (current.kind === "file") {
+      props.onPlaceFile?.(current.file.path);
+      return;
+    }
     props.onStopBrowserAudition();
     setAuditionedChoice(null);
     if (current.kind === "instrument") {
@@ -444,7 +526,7 @@ export default function BrowserSidebar(props: Props): JSX.Element {
       const current = auditionedChoice();
       if (
         current != null &&
-        current.kind !== "instrument" &&
+        (current.kind === "effects" || current.kind === "pattern") &&
         current.trackId === effectiveTargetId() &&
         current.key === key
       ) {
@@ -542,7 +624,7 @@ export default function BrowserSidebar(props: Props): JSX.Element {
       <div class="shrink-0 flex items-center gap-1 px-2 py-1 border-b border-(--color-border)">
         <div role="tablist" aria-label="Sound browser categories" class="flex flex-1 gap-1"
           onKeyDown={(event) => {
-            const tabs: Tab[] = ["instruments", "effects", "patterns"];
+            const tabs: Tab[] = props.files ? ["instruments", "effects", "patterns", "files"] : ["instruments", "effects", "patterns"];
             const index = tabs.indexOf(tab());
             const next = event.key === "ArrowRight" ? (index + 1) % tabs.length
               : event.key === "ArrowLeft" ? (index + tabs.length - 1) % tabs.length
@@ -557,6 +639,7 @@ export default function BrowserSidebar(props: Props): JSX.Element {
             { key: "instruments" as Tab, icon: "sound", label: "Sounds" },
             { key: "effects" as Tab, icon: "effects", label: "Effects" },
             { key: "patterns" as Tab, icon: "pattern", label: "Saved phrases" },
+            ...(props.files ? [{ key: "files" as Tab, icon: "folder", label: "Files" }] : []),
           ]}>
             {(item) => <button
               id={`browser-tab-${item.key}`}
@@ -769,6 +852,16 @@ export default function BrowserSidebar(props: Props): JSX.Element {
             onCandidateKeyDown={onCandidateKeyDown}
             onRemoveUserEffectChain={props.onRemoveUserEffectChain}
           />
+        </Show>
+
+        <Show when={tab() === "files" && props.files}>
+          {(api) => (
+            <BrowserFiles api={api()} query={query()}
+              selectedPath={((choice) => choice?.kind === "file" ? choice.file.path : null)(auditionedChoice())}
+              onAudition={(file, info) => void auditionFile(file, info)}
+              onPlace={(file) => props.onPlaceFile?.(file.path)}
+              level={fileLevel()} onLevel={changeFileLevel} />
+          )}
         </Show>
 
         <Show when={tab() === "patterns"}>

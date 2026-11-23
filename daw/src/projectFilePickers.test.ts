@@ -8,10 +8,10 @@ import { bounceToWav, pickSampleFile, pickWavetableFile } from "./project";
 afterEach(() => vi.clearAllMocks());
 
 describe("file pickers", () => {
-  it("offers WAV and MP3 when picking a sample or an audio clip", async () => {
+  it("offers every audio format the engine plays when picking a sample or an audio clip", async () => {
     dialog.open.mockResolvedValue("/takes/lead.mp3");
     expect(await pickSampleFile()).toBe("/takes/lead.mp3");
-    expect(dialog.open).toHaveBeenCalledWith(expect.objectContaining({ filters: [{ name: "Audio", extensions: ["wav", "mp3"] }] }));
+    expect(dialog.open).toHaveBeenCalledWith(expect.objectContaining({ filters: [{ name: "Audio", extensions: ["wav", "mp3", "flac", "aif", "aiff"] }] }));
   });
 
   it("offers only WAV when picking a wavetable", async () => {

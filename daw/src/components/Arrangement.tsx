@@ -15,6 +15,7 @@ import TrackLane from "./TrackLane";
 import Playhead from "./Playhead";
 import { menuItem, openContextMenu } from "../contextMenu";
 import { TRACK_MIME, groupOfDrop, type TrackDrop } from "../trackGroups";
+import { AUDIO_FORMATS } from "../audioFiles";
 
 const TRACK_COLORS = [
   "var(--color-track-1)",
@@ -910,7 +911,7 @@ export default function Arrangement(props: Props): JSX.Element {
               e.preventDefault();
               openContextMenu(e, [
                 menuItem("Add empty track", () => props.onAddTrack(), { hint: "left-click" }),
-                menuItem("Add sample track…", () => props.onAddSampleTrack(), { hint: "WAV, MP3" }),
+                menuItem("Add sample track…", () => props.onAddSampleTrack(), { hint: AUDIO_FORMATS }),
               ]);
             }}
             title="Add track · right-click for sample track" aria-label="Add track"
@@ -934,7 +935,7 @@ export default function Arrangement(props: Props): JSX.Element {
                   <div class="text-(--color-text-dim) mb-1 text-sm">No tracks yet — start here</div>
                   <div class="font-mono text-[11px]">
                     <span class="text-(--color-text)">+ Add track</span> at left ·
-                    drop a <span class="text-(--color-text)">.wav</span> or <span class="text-(--color-text)">.mp3</span> on the workspace ·
+                    drop an <span class="text-(--color-text)">audio file</span> on the workspace ·
                     press <span class="text-(--color-text)">?</span> for shortcuts
                   </div>
                 </div>

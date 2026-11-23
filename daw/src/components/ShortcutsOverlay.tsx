@@ -171,7 +171,7 @@ const SECTIONS: Array<{ title: string; items: Array<[string, string]> }> = [
       ["Track list (sound browser)", "The track the next sound goes to, or a new phrase"],
       ["drag tile → track header", "Apply instrument / append effect to that track"],
       ["drag mixer strip name", "Reorder the strip — an accent line shows the drop position"],
-      ["drop .wav or .mp3 from Finder", "Import as an audio phrase or clip where it is dropped: the canvas, a song or a track"],
+      ["drop an audio file from Finder", "Import as an audio phrase or clip where it is dropped: the canvas, a song or a track"],
       ["drop .mid from Finder", "Import as a phrase where it is dropped: the canvas, a song or a track"],
     ],
   },

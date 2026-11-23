@@ -179,10 +179,10 @@ export function takeErrorMessage(path: string, failure: unknown): string {
       : `Could not find the file "${path}". Give the clip the full path to the file.`;
   }
   if (/unsupported format/i.test(detail)) {
-    return `Could not read the file "${path}" because it is not a WAV or MP3 file.`;
+    return `Could not read the file "${path}" because it is not a WAV, MP3, FLAC or AIFF file.`;
   }
   if (/invalid format/i.test(detail)) {
-    return `Could not read the file "${path}". It looks like a damaged WAV or MP3 file.`;
+    return `Could not read the file "${path}". It looks like a damaged audio file.`;
   }
   return `Could not read the file "${path}". The error was: ${detail}`;
 }

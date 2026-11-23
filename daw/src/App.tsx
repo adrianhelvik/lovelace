@@ -37,6 +37,8 @@ import { commitSongSession, createSong, renameSong, moveSong, projectSongSession
   duplicateSong, deleteInstrument, duplicateInstrument } from "./projectDocument";
 import { importSongSession } from "./songImport";
 import { importParsedSession, importAudio } from "./fileImport";
+import { demoFileBrowser, draggedAudioFile, dragHasAudioFile, tauriFileBrowser } from "./fileBrowser";
+import { prepareFileAudition } from "./fileAudition";
 import { createSplitResizeController } from "./splitResizeGesture";
 import {
   dropPointInPage, isMidiPath, nativeFileDropTarget, planNativeFileDrop, staggerCanvasDestination, type CanvasPointResolver, type NativeFileDropTarget,
@@ -836,6 +838,24 @@ export default function App() {
         audition.fallbackPitch,
       );
     }
+  }
+  const fileBrowser = isTauri() ? tauriFileBrowser() : demoFileBrowser();
+  /** Add the audio file at `path` at the playhead: as a clip on the browser's
+   *  track when that is an audio track, else on a new track. Without a song
+   *  open, it goes on the canvas. */
+  function placeFileAtPlayhead(path: string) {
+    const songId = workspace.activeSongId();
+    const current = session();
+    if (songId == null || !current) {
+      void importFilesAt([path], { kind: "destination", destination: { kind: "canvas", position: canvasCreationPosition?.() ?? { x: 52, y: 48 }, bpm: current?.bpm ?? 120 } });
+      return;
+    }
+    const offsetBars = Math.max(0, transport.positionBeats(songTiming()) / beatsPerBar());
+    const track = current.tracks.find(({ id }) => id === browserTargetTrackId());
+    const audioTrack = track != null && !track.is_group && !track.locked && track.clips.length > 0 && track.clips.every((clip) => clip.audio != null);
+    void importFilesAt([path], { kind: "destination", destination: audioTrack
+      ? { kind: "lane", songId, trackId: track!.id, offsetBars }
+      : { kind: "song", songId, offsetBars } });
   }
   function auditionPreset(trackId: number, instrument: string) {
     const current = untrack(session);
@@ -1876,23 +1896,22 @@ export default function App() {
   // identity prevents a slow file read from mutating a newly opened project.
   // Outside the Tauri shell (a browser smoke test) the OS drop is skipped. The
   // "Load sample…" picker still works there.
-  onMount(() => {
-    removeOnCleanup(listen<{ paths: string[]; position: { x: number; y: number } }>(
-        "tauri://drag-drop",
-        async (event) => {
-          if (choiceDialog()) return;
-          const drop = dropPointInPage(event.payload.position, {
-            windows: /Windows/i.test(navigator.userAgent), devicePixelRatio: window.devicePixelRatio || 1,
-          });
-          const hit = document.elementFromPoint(drop.x, drop.y) as HTMLElement | null;
-          const dropProject = workspace.project();
-          const target: NativeFileDropTarget = dropProject ? nativeFileDropTarget({
-            hit, clientX: drop.x, clientY: drop.y, project: dropProject, activeSongId: workspace.activeSongId(),
-            resolveCanvasPoint: resolveCanvasPoint ?? undefined,
-            arrangement: arrangementScrollEl ? { element: arrangementScrollEl, scrollLeft: arrangementScrollEl.scrollLeft,
-              pixelsPerBeat: pixelsPerBeat(), beatsPerBar: beatsPerBar(), snapBars: clipSnapBars(), headerWidth: TRACK_HEADER_WIDTH } : undefined,
-          }) : { kind: "nowhere" };
-          const plan = planNativeFileDrop(event.payload.paths, target);
+  /** Where a file dropped at the page point `x`, `y` on `hit` goes. */
+  function fileDropTargetAt(hit: HTMLElement | null, x: number, y: number): NativeFileDropTarget {
+    const dropProject = workspace.project();
+    return dropProject ? nativeFileDropTarget({
+      hit, clientX: x, clientY: y, project: dropProject, activeSongId: workspace.activeSongId(),
+      resolveCanvasPoint: resolveCanvasPoint ?? undefined,
+      arrangement: arrangementScrollEl ? { element: arrangementScrollEl, scrollLeft: arrangementScrollEl.scrollLeft,
+        pixelsPerBeat: pixelsPerBeat(), beatsPerBar: beatsPerBar(), snapBars: clipSnapBars(), headerWidth: TRACK_HEADER_WIDTH } : undefined,
+    }) : { kind: "nowhere" };
+  }
+
+  /** Import MIDI and audio files at `target`: an audio file becomes an audio
+   *  phrase on the canvas, a clip on a track, or a new track with the clip. A
+   *  file from Finder and a file from the Files tab go the same way. */
+  async function importFilesAt(paths: readonly string[], target: NativeFileDropTarget) {
+          const plan = planNativeFileDrop(paths, target);
           if (plan.warning) showToast(plan.warning, "warn");
           const destination = plan.destination;
           for (let fileIndex = 0; fileIndex < plan.files.length; fileIndex++) {
@@ -1938,8 +1957,42 @@ export default function App() {
               return;
             }
           }
+  }
+
+  onMount(() => {
+    removeOnCleanup(listen<{ paths: string[]; position: { x: number; y: number } }>(
+        "tauri://drag-drop",
+        async (event) => {
+          if (choiceDialog()) return;
+          const drop = dropPointInPage(event.payload.position, {
+            windows: /Windows/i.test(navigator.userAgent), devicePixelRatio: window.devicePixelRatio || 1,
+          });
+          const hit = document.elementFromPoint(drop.x, drop.y) as HTMLElement | null;
+          await importFilesAt(event.payload.paths, fileDropTargetAt(hit, drop.x, drop.y));
         },
       ));
+  });
+
+  // A file dragged out of the Files tab lands where a file from Finder would.
+  // A drum pad takes the drop itself before it reaches the page.
+  onMount(() => {
+    const over = (event: DragEvent) => {
+      if (!dragHasAudioFile(event.dataTransfer) || choiceDialog()) return;
+      event.preventDefault();
+      if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
+    };
+    const drop = (event: DragEvent) => {
+      const path = draggedAudioFile(event.dataTransfer);
+      if (path == null || choiceDialog()) return;
+      event.preventDefault();
+      void importFilesAt([path], fileDropTargetAt(event.target as HTMLElement | null, event.clientX, event.clientY));
+    };
+    window.addEventListener("dragover", over);
+    window.addEventListener("drop", drop);
+    onCleanup(() => {
+      window.removeEventListener("dragover", over);
+      window.removeEventListener("drop", drop);
+    });
   });
 
   let startupRecents: string[] = [];
@@ -8462,6 +8515,9 @@ export default function App() {
                   ]);
                 }}
                 onStopBrowserAudition={() => playback.stopAuditions()}
+                files={fileBrowser}
+                onAuditionFile={(path, seconds, levelDb) => { void playBrowserAudition(prepareFileAudition(path, seconds, levelDb), 1); }}
+                onPlaceFile={placeFileAtPlayhead}
                 userPresets={userPresets()}
                 onRemoveUserPreset={handleRemoveUserPreset}
                 favorites={favorites()}
