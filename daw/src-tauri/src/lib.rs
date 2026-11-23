@@ -1088,6 +1088,27 @@ pub(crate) fn profile_dir<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Resul
     }
 }
 
+/// Appends an error the page did not catch to `page-errors.log` in the
+/// profile folder, so a fault that leaves the page stuck can be read later.
+/// The log starts over once it passes 1 MB.
+#[tauri::command]
+fn log_page_error(app: tauri::AppHandle, text: String) -> Result<(), String> {
+    use std::io::Write;
+    let dir = profile_dir(&app)?;
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let path = dir.join("page-errors.log");
+    let too_big = std::fs::metadata(&path).map(|m| m.len() > 1_000_000).unwrap_or(false);
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .append(!too_big)
+        .truncate(too_big)
+        .open(&path)
+        .map_err(|e| e.to_string())?;
+    let seconds = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    writeln!(file, "--- {seconds} (unix seconds)\n{text}").map_err(|e| e.to_string())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -1116,6 +1137,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            log_page_error,
             sound_search::sound_search_available,
             sound_search::search_sounds,
             emit_lace,
