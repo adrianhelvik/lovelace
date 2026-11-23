@@ -649,6 +649,13 @@ impl Processor for Reverb {
         self.damp_state = other.damp_state;
         self.dc = other.dc;
         self.quiet_frames = other.quiet_frames;
+        // The values that glide toward this reverb's settings go on from
+        // where the old reverb had them.
+        self.predelay_now = other.predelay_now;
+        self.diffuser_gain = other.diffuser_gain;
+        self.t60_now = other.t60_now;
+        self.damping_now = other.damping_now;
+        self.mix_now = other.mix_now;
         self.since_loud = other.since_loud;
         true
     }
@@ -2461,6 +2468,15 @@ impl DeEsser {
 }
 
 impl Processor for DeEsser {
+    downcastable!();
+
+    fn copy_state_from(&mut self, other: &dyn Processor) -> bool {
+        let Some(other) = state_source::<Self>(other) else { return false };
+        self.hp = other.hp;
+        self.envelope = other.envelope;
+        true
+    }
+
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
         self.sample_rate = ctx.sample_rate;
 
@@ -3760,6 +3776,26 @@ impl Stutter {
 }
 
 impl Processor for Stutter {
+    downcastable!();
+
+    /// The recorded slice and where playback is in it. A new stutter with
+    /// another slice length starts its next slice at its own length.
+    fn copy_state_from(&mut self, other: &dyn Processor) -> bool {
+        let Some(other) = state_source::<Self>(other) else { return false };
+        if !buffers_fit(&self.buffers, &other.buffers) {
+            return false;
+        }
+        copy_buffers(&mut self.buffers, &other.buffers);
+        self.write_pos = other.write_pos;
+        self.read_pos = other.read_pos;
+        self.retrigger_countdown = other.retrigger_countdown.min(self.retrigger_samples);
+        self.current_forward = other.current_forward;
+        self.active = other.active;
+        self.crossfade_pos = other.crossfade_pos;
+        self.crossfade_from = other.crossfade_from;
+        true
+    }
+
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
         self.sample_rate = ctx.sample_rate;
         let buf_len = self.buffers[0].len();
@@ -3906,6 +3942,21 @@ impl PitchShift {
 }
 
 impl Processor for PitchShift {
+    downcastable!();
+
+    fn copy_state_from(&mut self, other: &dyn Processor) -> bool {
+        let Some(other) = state_source::<Self>(other) else { return false };
+        if !buffers_fit(&self.buffers, &other.buffers) || self.grain_size != other.grain_size {
+            return false;
+        }
+        copy_buffers(&mut self.buffers, &other.buffers);
+        self.write_pos = other.write_pos;
+        self.read_pos_a = other.read_pos_a;
+        self.read_pos_b = other.read_pos_b;
+        self.grain_pos = other.grain_pos;
+        true
+    }
+
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
         self.sample_rate = ctx.sample_rate;
         let buf_len = self.buffers[0].len();
@@ -4017,6 +4068,14 @@ impl LrLpf {
 }
 
 impl Processor for LrLpf {
+    downcastable!();
+
+    fn copy_state_from(&mut self, other: &dyn Processor) -> bool {
+        let Some(other) = state_source::<Self>(other) else { return false };
+        self.states = other.states;
+        true
+    }
+
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
         if self.sample_rate != ctx.sample_rate {
             self.sample_rate = ctx.sample_rate;
@@ -4098,6 +4157,14 @@ impl LrHpf {
 }
 
 impl Processor for LrHpf {
+    downcastable!();
+
+    fn copy_state_from(&mut self, other: &dyn Processor) -> bool {
+        let Some(other) = state_source::<Self>(other) else { return false };
+        self.states = other.states;
+        true
+    }
+
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
         if self.sample_rate != ctx.sample_rate {
             self.sample_rate = ctx.sample_rate;

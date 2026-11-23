@@ -9,6 +9,7 @@ pub mod drum;
 pub mod ducker;
 pub mod edit;
 pub mod graph;
+pub mod hand_over;
 pub mod kit;
 pub mod meter;
 pub mod mixer;

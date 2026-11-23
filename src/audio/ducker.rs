@@ -91,6 +91,14 @@ impl Ducker {
 }
 
 impl Processor for Ducker {
+    super::graph::downcastable!();
+
+    fn copy_state_from(&mut self, other: &dyn Processor) -> bool {
+        let Some(other) = super::graph::state_source::<Self>(other) else { return false };
+        self.envelope = other.envelope;
+        true
+    }
+
     /// The first inputs are the trigger, which only sets the gain. The rest
     /// are the audio the ducker turns down.
     fn input_kind(&self, index: usize, _count: usize) -> crate::audio::graph::InputKind {

@@ -15,6 +15,7 @@
 //! effect does.
 
 use super::graph::{NodeId, ProcessContext, Processor};
+use super::hand_over::{Adopted, HandOver, Layout};
 use super::meter::ChainPlace;
 use super::stereo::{StereoFxNode, StripStage};
 use super::AudioEngine;
@@ -220,15 +221,51 @@ impl Processor for StemInput {
     }
 }
 
-/// An effect of an older mixer, `from`, and the effect of a new mixer that
-/// takes over its state, `to`. Each is a chain and a position in it.
-#[derive(Clone, Debug, PartialEq)]
-pub struct StatePair {
-    pub from: (ChainPlace, usize),
-    pub to: (ChainPlace, usize),
+/// What a mixer holds that carries state from block to block, without the
+/// state itself. See [`super::hand_over`].
+#[derive(Clone, Debug, Default)]
+pub struct MixerLayout {
+    mixer: u64,
+    engine: Layout,
+    /// The name of the first input of each strip.
+    strips: Vec<Option<String>>,
 }
 
+/// Which state of an older mixer each part of a new mixer takes over.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MixerHandOver {
+    /// The number of the mixer whose state this is.
+    from: u64,
+    engine: HandOver,
+    /// `(old strip, new strip)`.
+    strips: Vec<(usize, usize)>,
+}
+
+impl MixerHandOver {
+    /// Pair each part of the mixer `new` describes with its counterpart in
+    /// the mixer `old` describes. It allocates, so it runs off the audio
+    /// thread.
+    pub fn between(old: &MixerLayout, new: &MixerLayout) -> Self {
+        let strips = new
+            .strips
+            .iter()
+            .enumerate()
+            .filter_map(|(to, name)| {
+                let from = old.strips.iter().position(|o| o.is_some() && o == name)?;
+                Some((from, to))
+            })
+            .collect();
+        Self { from: old.mixer, engine: HandOver::between(&old.engine, &new.engine), strips }
+    }
+}
+
+/// Every mixer gets its own number, so a hand-over finds the mixer it was
+/// made for.
+static NEXT_MIXER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
 struct Strip {
+    /// The `.lace` name of the strip's first input track.
+    name: Option<String>,
     /// `StemInput` nodes of every engine track that carries this strip. The
     /// first receives the stem; the rest (extra voice lanes or sections of the
     /// same DAW track) receive silence, so routing is kept and nothing doubles.
@@ -246,6 +283,8 @@ struct Strip {
 
 /// Per-strip gain, pan, mute and solo in front of a compiled mix program.
 pub struct Mixer {
+    /// See [`NEXT_MIXER`].
+    number: u64,
     engine: AudioEngine,
     strips: Vec<Strip>,
     /// Name of every bus of the mix program, in name order.
@@ -309,6 +348,7 @@ impl Mixer {
                 }
             }
             strips.push(Strip {
+                name: names.first().cloned(),
                 nodes,
                 chain,
                 params: StripParams::default(),
@@ -320,6 +360,7 @@ impl Mixer {
         }
         let bus_names: Vec<String> = engine.graph.bus_entries().map(|(name, _)| name.to_string()).collect();
         Ok(Self {
+            number: NEXT_MIXER.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             bus_peaks: vec![[0.0; 2]; bus_names.len()],
             bus_names,
             block: vec![0.0; block_size * 2],
@@ -352,23 +393,28 @@ impl Mixer {
         }
     }
 
-    /// Take over the running state of the effects of `old`, a mixer this one
-    /// replaces: for each pair, the effect at `pair.to` in this mixer copies
-    /// the state of the effect at `pair.from` in `old`, see
-    /// [`Processor::copy_state_from`]. A reverb tail, an echo or a
-    /// compressor's envelope then plays on across the change. Returns how
-    /// many effects took over a state. The audio thread calls this, so it
-    /// does not allocate.
-    pub fn adopt_state(&mut self, old: &Mixer, pairs: &[StatePair]) -> usize {
-        let mut adopted = 0;
-        for pair in pairs {
-            let Some(from) = old.engine.effect(&pair.from.0, pair.from.1) else { continue };
-            let Some(to) = self.engine.effect_mut(&pair.to.0, pair.to.1) else { continue };
-            if to.copy_state_from(from) {
-                adopted += 1;
-            }
+    /// Describe what of this mixer carries state, for a
+    /// [`MixerHandOver`] to a mixer that replaces it. It allocates.
+    pub fn layout(&self) -> MixerLayout {
+        MixerLayout { mixer: self.number, engine: Layout::of(&self.engine), strips: self.strips.iter().map(|s| s.name.clone()).collect() }
+    }
+
+    /// Take over the running state of `old`, the mixer this one replaces,
+    /// as `hand_over` pairs them: every effect, duck, LFO and fader ramp.
+    /// A reverb tail, an echo, a compressor's envelope or a duck then plays
+    /// on across the change. A hand-over made for another mixer than `old`
+    /// changes nothing. The audio thread calls this, so it neither
+    /// allocates nor frees.
+    pub fn adopt_state(&mut self, old: &Mixer, hand_over: &MixerHandOver) -> Adopted {
+        if hand_over.from != old.number {
+            return Adopted::default();
         }
-        adopted
+        for &(from, to) in &hand_over.strips {
+            let (Some(from), Some(to)) = (old.strips.get(from), self.strips.get_mut(to)) else { continue };
+            (to.a, to.b, to.c, to.peak) = (from.a, from.b, from.c, from.peak);
+        }
+        self.started = old.started;
+        self.engine.adopt_state(&old.engine, &hand_over.engine)
     }
 
     /// Whether strip `index` runs its track's effects in the mix program.

@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use lovelace::audio::meter::{ChainPlace, GainReductionMeter, PlacedMeter};
-use lovelace::audio::mixer::{MasterParams, Mixer, StripParams};
+use lovelace::audio::mixer::{MasterParams, Mixer, MixerHandOver, MixerLayout, StripParams};
 use serde::Serialize;
 
 use crate::mixdown::{ChainOwner, EffectMap, EffectRacks, GainSource, ParamChange};
@@ -360,9 +360,9 @@ pub struct Load {
     pub master: MasterParams,
     /// Effect values for the mixer the player keeps to glide to.
     pub effects: Vec<ParamChange>,
-    /// The effects of the new mixer that take over the state of the
-    /// mixer it replaces, so tails, echoes and envelopes play on.
-    pub adopt: Vec<lovelace::audio::mixer::StatePair>,
+    /// Which state of the mixer it replaces the new mixer takes over, so
+    /// tails, echoes, ducks and envelopes play on.
+    pub hand_over: MixerHandOver,
     /// The new mixer has the strips of the one it replaces, track for track,
     /// so the player can fade from one to the other.
     pub same_strips: bool,
@@ -515,7 +515,7 @@ impl LivePlayer {
         let mut new_layout = false;
         if let Some(mut mixer) = load.mixer.take() {
             if let Some(old) = self.mixer.as_ref() {
-                mixer.adopt_state(old, &load.adopt);
+                mixer.adopt_state(old, &load.hand_over);
             }
             mixer.seek(self.cursor);
             // The new mixer fades in over the old one, which keeps playing
@@ -816,6 +816,8 @@ pub struct SongCache {
     mix_shape: Option<String>,
     /// The effect values that mixer plays.
     racks: EffectRacks,
+    /// What of that mixer carries state, for the mixer that replaces it.
+    layout: MixerLayout,
     strip_ids: Vec<u32>,
     /// The strips of [`SongCache::strip_ids`] that play one kit pad for a duck.
     strip_cues: Vec<crate::pad_duck::PadCue>,
@@ -869,10 +871,14 @@ impl SongCache {
         let shape = crate::mixdown::mix_shape(session)?;
         let racks = EffectRacks::of(session);
         let glides = (self.mix_shape.as_deref() == Some(shape.as_str())).then(|| self.racks.changes_to(&racks)).flatten();
+        let mut hand_over = MixerHandOver::default();
         let mixer = if glides.is_some() {
             None
         } else {
             let mixer = plan.compile_mixer(base)?;
+            let layout = mixer.layout();
+            hand_over = MixerHandOver::between(&self.layout, &layout);
+            self.layout = layout;
             self.block_frames = mixer.block_frames();
             self.mix_meters = mixer.gain_reduction_meters();
             self.mixer_number += 1;
@@ -883,7 +889,6 @@ impl SongCache {
                 .collect();
             Some(Box::new(mixer))
         };
-        let adopt = if mixer.is_some() { self.racks.state_pairs(&racks) } else { Vec::new() };
         self.song = Some((session.clone(), metronome));
         let format = StemFormat::for_song(plan.stems.len() + usize::from(metronome), plan.song_frames);
         let mut start = |lace: String, label: String| -> Arc<Stem> {
@@ -959,7 +964,7 @@ impl SongCache {
             strips: plan.strip_params(&plan.view),
             master: plan.view.master(),
             effects: glides.unwrap_or_default(),
-            adopt,
+            hand_over,
             same_strips,
             crossfade,
             ids: plan.stems.iter().map(|(id, _)| *id).collect(),

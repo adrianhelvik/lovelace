@@ -269,6 +269,17 @@ impl StereoFxNode {
     pub fn chain_mut(&mut self) -> &mut StereoChain {
         &mut self.chain
     }
+
+    /// Take over the fader and pan ramps of `other`'s strip, when both
+    /// nodes have a strip.
+    pub fn copy_strip_from(&mut self, other: &StereoFxNode) {
+        if let (Some(to), Some(from)) = (self.strip.as_mut(), other.strip.as_ref()) {
+            to.a = from.a;
+            to.b = from.b;
+            to.c = from.c;
+            to.peak = from.peak;
+        }
+    }
 }
 
 impl Processor for StereoFxNode {

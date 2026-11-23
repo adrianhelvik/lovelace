@@ -336,6 +336,18 @@ impl GraphParamModulator {
 }
 
 impl Processor for GraphParamModulator {
+    super::graph::downcastable!();
+
+    /// The inner processor and the embedded modulation source take over the
+    /// state of `other`'s.
+    fn copy_state_from(&mut self, other: &dyn Processor) -> bool {
+        let Some(other) = state_source::<Self>(other) else { return self.inner.copy_state_from(other) };
+        if let (Some(to), Some(from)) = (self.mod_source.as_mut(), other.mod_source.as_ref()) {
+            to.copy_state_from(from.as_ref());
+        }
+        self.inner.copy_state_from(other.inner.as_ref())
+    }
+
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
         // Two paths depending on how this wrapper is being run:
         //
@@ -559,6 +571,16 @@ impl Lfo {
 }
 
 impl Processor for Lfo {
+    super::graph::downcastable!();
+
+    fn copy_state_from(&mut self, other: &dyn Processor) -> bool {
+        let Some(other) = state_source::<Self>(other) else { return false };
+        self.phase = other.phase;
+        self.random_state = other.random_state;
+        self.last_random = other.last_random;
+        true
+    }
+
     fn process(&mut self, ctx: &ProcessContext, _inputs: &[&[f32]], output: &mut [f32]) {
         let channels = ctx.channels.max(1);
         let frames = output.len() / channels;
@@ -756,6 +778,14 @@ impl Ramp {
 }
 
 impl Processor for Ramp {
+    super::graph::downcastable!();
+
+    fn copy_state_from(&mut self, other: &dyn Processor) -> bool {
+        let Some(other) = state_source::<Self>(other) else { return false };
+        self.elapsed_samples = other.elapsed_samples;
+        true
+    }
+
     fn process(&mut self, ctx: &ProcessContext, _inputs: &[&[f32]], output: &mut [f32]) {
         let channels = ctx.channels.max(1);
         let frames = output.len() / channels;
@@ -1081,6 +1111,20 @@ impl StepSequencer {
 }
 
 impl Processor for StepSequencer {
+    super::graph::downcastable!();
+
+    fn copy_state_from(&mut self, other: &dyn Processor) -> bool {
+        let Some(other) = state_source::<Self>(other) else { return false };
+        self.current_step = other.current_step.min(self.steps.len().saturating_sub(1));
+        self.ping_pong_forward = other.ping_pong_forward;
+        self.random_state = other.random_state;
+        self.current_value = other.current_value;
+        self.target_value = other.target_value;
+        self.step_samples = other.step_samples;
+        self.finished = other.finished;
+        true
+    }
+
     fn process(&mut self, ctx: &ProcessContext, _inputs: &[&[f32]], output: &mut [f32]) {
         if self.steps.is_empty() {
             output.fill(0.0);
@@ -1291,6 +1335,20 @@ impl ModulationRegistry {
     /// Get a specific modulation buffer.
     pub fn get_buffer(&self, name: &str) -> Option<&Vec<f32>> {
         self.sources.get(name)
+    }
+
+    /// The name of every source.
+    pub fn source_names(&self) -> impl Iterator<Item = &str> {
+        self.processors.keys().map(String::as_str)
+    }
+
+    /// The source `name` takes over the state of the source of that name in
+    /// `old`. See [`Processor::copy_state_from`]. It does not allocate.
+    pub fn copy_source_state(&mut self, old: &ModulationRegistry, name: &str) -> bool {
+        match (self.processors.get_mut(name), old.processors.get(name)) {
+            (Some(to), Some(from)) => to.copy_state_from(from.as_ref()),
+            _ => false,
+        }
     }
 }
 

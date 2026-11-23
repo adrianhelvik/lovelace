@@ -885,40 +885,6 @@ impl EffectRacks {
     }
 }
 
-impl EffectRacks {
-    /// For each effect of `next` that also plays in `self`, in the same
-    /// chain and of the same kind, the pair that lets a mixer built for
-    /// `next` take over the effect's state from the mixer that plays
-    /// `self`. An effect of a kind that a chain has twice pairs with the one
-    /// nearest its position. Effects that are switched off take no place in
-    /// a chain.
-    pub fn state_pairs(&self, next: &EffectRacks) -> Vec<lovelace::audio::mixer::StatePair> {
-        let playing = |effects: &[crate::session::EffectSpec], bypass: bool| -> Vec<String> {
-            if bypass {
-                return Vec::new();
-            }
-            effects.iter().filter(|e| e.enabled).map(|e| e.kind.clone()).collect()
-        };
-        let before = self.chains();
-        let mut pairs = Vec::new();
-        for (place, effects, bypass) in next.chains() {
-            let Some((_, old_effects, old_bypass)) = before.iter().find(|(p, _, _)| *p == place) else { continue };
-            let old = playing(old_effects, *old_bypass);
-            let mut taken = vec![false; old.len()];
-            for (to, kind) in playing(effects, bypass).iter().enumerate() {
-                let nearest = (0..old.len())
-                    .filter(|&i| !taken[i] && old[i] == *kind)
-                    .min_by_key(|&i| i.abs_diff(to));
-                if let Some(from) = nearest {
-                    taken[from] = true;
-                    pairs.push(lovelace::audio::mixer::StatePair { from: (place.clone(), from), to: (place.clone(), to) });
-                }
-            }
-        }
-        pairs
-    }
-}
-
 /// The mix program of `session` with every value the running processors
 /// can take set to 0. Two sessions with the same shape differ only in such
 /// values, so one mix can play both.
@@ -1245,14 +1211,121 @@ pub(crate) mod tests {
         assert_eq!(Session::collapse_lane_routing("send(t_1, verb)", &lanes), "send(t_1, verb)");
     }
 
+    /// An imported song with every kind of node and effect a mix program
+    /// can hold, see `scripts/fixtures/every_mix_kind.lace`.
+    pub(crate) fn every_mix_kind() -> Session {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/fixtures/every_mix_kind.lace");
+        crate::lace_import::import_lace_file(&path).expect("the fixture imports")
+    }
+
+    /// When a new mixer, built from the same song as the playing one, takes
+    /// over its state mid-song, it plays on bit for bit as the playing one
+    /// does: every delay line, envelope, duck, LFO phase and fader ramp
+    /// carries over.
+    #[test]
+    fn a_new_mixer_of_the_same_song_plays_on_bit_for_bit_as_the_playing_one() {
+        let base = crate::plugins::plugins_dir();
+        let song = every_mix_kind();
+        let render = super::render_mix_keeping_tracks(&song, &base, None, true, false).expect("render");
+        let plan = &render.plan;
+        let start = |mixer: &mut super::Mixer| {
+            for (i, p) in plan.strip_params(&plan.view).into_iter().enumerate() {
+                mixer.set_strip(i, p);
+            }
+            mixer.set_master(plan.view.master());
+        };
+        let mut old = plan.compile_mixer(&base).expect("mixer");
+        start(&mut old);
+        let frames = old.block_frames();
+        let mut played = vec![0.0f32; frames * old.channels()];
+        let stems = |b: usize| -> Vec<&[f32]> { render.tracks.iter().map(|t| &t[b * frames * 2..(b + 1) * frames * 2]).collect() };
+        // A fader moves just before the swap, so its ramp is still running.
+        let swap_at = 300;
+        for b in 0..swap_at {
+            if b == swap_at - 1 {
+                old.set_strip(0, lovelace::audio::mixer::StripParams { gain: 0.3, ..Default::default() });
+            }
+            old.process(&stems(b), &mut played);
+        }
+        let mut new = plan.compile_mixer(&base).expect("mixer");
+        start(&mut new);
+        new.set_strip(0, lovelace::audio::mixer::StripParams { gain: 0.3, ..Default::default() });
+        new.seek(old.position());
+        let hand_over = lovelace::audio::mixer::MixerHandOver::between(&old.layout(), &new.layout());
+        new.adopt_state(&old, &hand_over);
+        let mut swapped = played.clone();
+        let mut first_off = None;
+        for b in swap_at..swap_at + 400 {
+            old.process(&stems(b), &mut played);
+            new.process(&stems(b), &mut swapped);
+            assert!(played.iter().all(|v| v.is_finite()), "the song plays finite samples");
+            if first_off.is_none() && played.iter().zip(&swapped).any(|(a, b)| a.to_bits() != b.to_bits()) {
+                first_off = Some(b - swap_at);
+            }
+        }
+        assert_eq!(first_off, None, "the new mixer departs from the playing one this many blocks after the swap");
+    }
+
+    /// A kick on every beat ducks a held pad by 12 dB. When the pad gains
+    /// its first effect, a gain at 0 dB, the new mixer has a node more on
+    /// the pad's way. The duck still holds, so the pad sounds as before.
+    #[test]
+    fn a_duck_keeps_holding_when_the_track_it_lowers_gains_its_first_effect() {
+        let base = crate::plugins::plugins_dir();
+        let hits: Vec<serde_json::Value> =
+            (0..16).map(|b| serde_json::json!({ "pitch": 36, "start_beats": b as f64, "length_beats": 0.25, "velocity": 0.9 })).collect();
+        let mut kick = track(1, "sine(@pitch) -> adsr(0.001, 0.1, 0.0, 0.05)", serde_json::Value::Array(hits));
+        kick.clips[0].length_bars = 4.0;
+        let mut pad = track(2, "saw(@pitch)", serde_json::json!([{ "pitch": 45, "start_beats": 0.0, "length_beats": 16.0, "velocity": 0.8 }]));
+        pad.clips[0].length_bars = 4.0;
+        let mut song = session(vec![kick, pad]);
+        song.ducks = serde_json::from_value(serde_json::json!([
+            { "trigger": "t_1", "target": "t_2", "amount_db": -12.0, "attack_ms": 30.0, "release_ms": 300.0 }
+        ]))
+        .unwrap();
+        let mut edited = song.clone();
+        edited.tracks[1].effects = vec![crate::session::EffectSpec { kind: "gain".into(), params: vec![0.0], ..Default::default() }];
+
+        let render = super::render_mix_keeping_tracks(&song, &base, None, true, false).expect("render");
+        let start = |plan: &super::MixPlan, mixer: &mut super::Mixer| {
+            for (i, p) in plan.strip_params(&plan.view).into_iter().enumerate() {
+                mixer.set_strip(i, p);
+            }
+            mixer.set_master(plan.view.master());
+        };
+        let mut old = render.plan.compile_mixer(&base).expect("mixer");
+        start(&render.plan, &mut old);
+        let frames = old.block_frames();
+        let stems = |b: usize| -> Vec<&[f32]> { render.tracks.iter().map(|t| &t[b * frames * 2..(b + 1) * frames * 2]).collect() };
+        let mut played = vec![0.0f32; frames * old.channels()];
+        // Just after the third beat's hit, the duck holds the pad down.
+        let swap_at = (2.05 * 22_050.0) as usize / frames;
+        for b in 0..swap_at {
+            old.process(&stems(b), &mut played);
+        }
+        let plan = super::MixPlan::of(&edited).expect("plan");
+        let mut new = plan.compile_mixer(&base).expect("mixer");
+        start(&plan, &mut new);
+        new.seek(old.position());
+        new.adopt_state(&old, &lovelace::audio::mixer::MixerHandOver::between(&old.layout(), &new.layout()));
+        let mut swapped = played.clone();
+        let mut largest = 0.0f32;
+        let mut loudest = 0.0f32;
+        for b in swap_at..swap_at + 16 {
+            old.process(&stems(b), &mut played);
+            new.process(&stems(b), &mut swapped);
+            largest = played.iter().zip(&swapped).map(|(a, b)| (a - b).abs()).fold(largest, f32::max);
+            loudest = played.iter().map(|a| a.abs()).fold(loudest, f32::max);
+        }
+        assert!(largest < loudest * 1e-3, "the pad departs by {largest} from the ducked pad, which peaks at {loudest}");
+    }
+
     /// For every effect of the catalogue: a new mixer that takes over the
     /// state of a playing one plays on sample for sample as the playing one
     /// does. So a change that brings a new mixer keeps reverb tails, echoes,
     /// envelopes and LFOs where they are.
     #[test]
     fn a_new_mixer_that_takes_over_the_state_of_a_playing_one_plays_on_as_it_does() {
-        use lovelace::audio::meter::ChainPlace;
-        use lovelace::audio::mixer::StatePair;
         let base = std::env::temp_dir();
         let mut kinds = std::collections::HashSet::new();
         let mut failed = Vec::new();
@@ -1281,8 +1354,7 @@ pub(crate) mod tests {
             let mut new = plan.compile_mixer(&base).expect("mixer");
             start(&mut new);
             new.seek(old.position());
-            let place = (ChainPlace::Track("t_1".into()), 0);
-            new.adopt_state(&old, &[StatePair { from: place.clone(), to: place }]);
+            new.adopt_state(&old, &lovelace::audio::mixer::MixerHandOver::between(&old.layout(), &new.layout()));
             let mut other = block.clone();
             let mut differs = false;
             for b in 150..300 {
