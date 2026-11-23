@@ -373,8 +373,32 @@ pub struct SectionRangeDecl {
 #[derive(Debug, Clone)]
 pub struct TrackBody {
     pub instrument: Spanned<Expr>,
+    /// What the track plays. For a list of clips, an empty array: the clips
+    /// are in `clips`.
     pub pattern: Spanned<Expr>,
+    /// `plays [ hook at bar(8) for 8bars { loop: true }, … ]`: the clips of the
+    /// track, each a pattern placed on the timeline. `None` when the track
+    /// plays one pattern expression.
+    pub clips: Option<Vec<ClipPlacement>>,
     pub effects: Option<Spanned<Expr>>,
+}
+
+/// One clip of a track: `hook "Hook" at bar(8) for 8bars { loop: true }`.
+#[derive(Debug, Clone)]
+pub struct ClipPlacement {
+    /// The pattern the clip plays.
+    pub pattern: Spanned<String>,
+    /// The clip's name, written as a string after the pattern.
+    pub label: Option<Spanned<String>>,
+    /// Where the clip starts: `bar(n)` or `beat(n)`, from the start of the
+    /// section that plays the track.
+    pub at: Spanned<Expr>,
+    /// How long the clip lasts: `8bars`, `6beats`.
+    pub length: Spanned<Expr>,
+    /// `loop`, `mute`, `transpose`, `gain`, `fade_in`, `fade_out`, `color`,
+    /// `note` and `locked`.
+    pub settings: Vec<Setting>,
+    pub span: Span,
 }
 
 #[derive(Debug, Clone)]

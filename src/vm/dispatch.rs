@@ -1283,6 +1283,9 @@ impl VM {
             let n = args[0].as_float().unwrap_or(1.0);
             Ok(Value::Duration(DurationRepr::Bars(n)))
         });
+        // The clips of a track, `plays [ hook at bar(8) for 8bars, … ]`. The
+        // compiler passes them as one array of objects.
+        self.define_native("place_clips", 1, |vm, args| vm.place_clips(&args[0]));
         self.define_native("ms", 1, |_, args| {
             let n = args[0].as_float().unwrap_or(0.0);
             Ok(Value::Duration(DurationRepr::Milliseconds(n)))
@@ -5721,6 +5724,165 @@ impl VM {
         }
 
         Ok(max_sample_extent)
+    }
+
+    /// The one pattern a track's clips play. Each clip is an object with
+    /// `pattern`, `at` and `length`, and the settings that change the sound:
+    ///
+    /// - The clip's notes start at `at` and are cut at `length`. A note that
+    ///   starts at or after the end is left out. A note that crosses the end
+    ///   ends there.
+    /// - `loop: true` repeats the pattern, its trailing rests included, until
+    ///   the clip ends. `loop: 2bars` repeats every 2 bars.
+    /// - `mute: true` plays nothing.
+    /// - `transpose` moves each note by semitones, within MIDI 0 to 127.
+    /// - `gain` (0 to 1) scales each note's velocity. `fade_in` and `fade_out`
+    ///   scale it from 0 at the clip's start, and to 0 at its end, by the place
+    ///   where the note starts.
+    ///
+    /// The pattern lasts until the end of the last clip.
+    fn place_clips(&mut self, clips: &Value) -> Result<Value, RuntimeError> {
+        const EPS: f64 = 1e-9;
+        let (tempo, time_sig, sample_rate) = match &self.audio {
+            Some(audio) => (audio.tempo, audio.time_sig, audio.config.sample_rate),
+            None => (120.0, (4_u8, 4_u8), 44100.0_f64),
+        };
+        let beats = |value: &Value| Self::duration_value_to_beats(value, tempo, time_sig, sample_rate);
+        let Value::Array(list) = clips else {
+            return Err(RuntimeError::new("The clips of a track are a list in `[ ]`."));
+        };
+        let mut elements: Vec<PatternEvent> = Vec::new();
+        let mut end = 0.0_f64;
+        for clip in list.iter() {
+            let Value::Object(fields) = clip else {
+                return Err(RuntimeError::new("A clip is written `pattern at bar(n) for 4bars`."));
+            };
+            let Some(Value::Pattern(pattern)) = fields.get("pattern") else {
+                return Err(RuntimeError::new("A clip plays a pattern."));
+            };
+            let at = fields.get("at").and_then(&beats).unwrap_or(0.0);
+            let length = fields.get("length").and_then(&beats).unwrap_or(0.0);
+            end = end.max(at + length);
+            if fields.get("mute").and_then(Value::as_bool) == Some(true) {
+                continue;
+            }
+            let pattern_length = |p: &PatternValue| {
+                p.elements
+                    .iter()
+                    .map(|event| {
+                        let (offset, duration) = match event {
+                            PatternEvent::Note { offset, duration, .. }
+                            | PatternEvent::Rest { offset, duration }
+                            | PatternEvent::Chord { offset, duration, .. } => (*offset, duration),
+                        };
+                        offset + beats(duration).unwrap_or(0.0)
+                    })
+                    .fold(0.0_f64, f64::max)
+            };
+            let unit = match fields.get("loop") {
+                Some(Value::Bool(true)) => Some(pattern_length(pattern)),
+                Some(value @ Value::Duration(_)) => beats(value),
+                _ => None,
+            };
+            let semitones = fields.get("transpose").and_then(Value::as_int).unwrap_or(0);
+            let gain = match fields.get("gain") {
+                Some(Value::Decibel(db)) => 10f64.powf(db / 20.0),
+                Some(value) => value.as_float().unwrap_or(1.0),
+                None => 1.0,
+            }
+            .clamp(0.0, 1.0);
+            let fade_in = fields.get("fade_in").and_then(&beats).unwrap_or(0.0).max(0.0);
+            let fade_out = fields.get("fade_out").and_then(&beats).unwrap_or(0.0).max(0.0);
+            let fade_at = |start: f64| {
+                let mut f = 1.0_f64;
+                if fade_in > EPS && start < fade_in {
+                    f *= (start / fade_in).clamp(0.0, 1.0);
+                }
+                if fade_out > EPS && length - start < fade_out {
+                    f *= ((length - start) / fade_out).clamp(0.0, 1.0);
+                }
+                f
+            };
+            let shift = |pitch: &Value| match pitch {
+                Value::Pitch { midi, cents } => {
+                    Value::Pitch { midi: (*midi as i64 + semitones).clamp(0, 127) as u8, cents: *cents }
+                }
+                other => other.clone(),
+            };
+            let changes_velocity = gain < 1.0 || fade_in > EPS || fade_out > EPS;
+            let velocity_at = |velocity: f64, start: f64| {
+                if changes_velocity { (velocity * gain * fade_at(start)).clamp(0.0, 1.0) } else { velocity }
+            };
+            // One pass of the pattern, `copy` beats into the clip.
+            let place = |copy: f64, out: &mut Vec<PatternEvent>| {
+                for event in &pattern.elements {
+                    let (offset, duration) = match event {
+                        PatternEvent::Note { offset, duration, .. } | PatternEvent::Chord { offset, duration, .. } => {
+                            (*offset, duration)
+                        }
+                        PatternEvent::Rest { .. } => continue,
+                    };
+                    let start = copy + offset.max(0.0);
+                    if start >= length - EPS {
+                        continue;
+                    }
+                    let note_beats = beats(duration).unwrap_or(0.0);
+                    let cut = start + note_beats > length;
+                    let kept = if cut { length - start } else { note_beats };
+                    if kept <= EPS {
+                        continue;
+                    }
+                    let duration =
+                        if cut { Value::Duration(crate::vm::value::DurationRepr::Beats(kept)) } else { duration.clone() };
+                    let offset = at + start;
+                    out.push(match event {
+                        PatternEvent::Note { pitch, velocity, pan, expression, .. } => PatternEvent::Note {
+                            pitch: shift(pitch),
+                            duration,
+                            velocity: velocity_at(*velocity, start),
+                            offset,
+                            pan: *pan,
+                            expression: expression.clone(),
+                        },
+                        PatternEvent::Chord { pitches, velocity, pan, expression, .. } => PatternEvent::Chord {
+                            pitches: pitches.iter().map(&shift).collect(),
+                            duration,
+                            velocity: velocity_at(*velocity, start),
+                            offset,
+                            pan: *pan,
+                            expression: expression.clone(),
+                        },
+                        PatternEvent::Rest { .. } => unreachable!("rests are skipped above"),
+                    });
+                }
+            };
+            match unit {
+                Some(unit) if unit > EPS => {
+                    let mut copy = 0usize;
+                    while (copy as f64) * unit < length - EPS && copy < 100_000 {
+                        place(copy as f64 * unit, &mut elements);
+                        copy += 1;
+                    }
+                }
+                Some(_) => {}
+                None => place(0.0, &mut elements),
+            }
+        }
+        elements.sort_by(|a, b| {
+            let offset = |e: &PatternEvent| match e {
+                PatternEvent::Note { offset, .. } | PatternEvent::Rest { offset, .. } | PatternEvent::Chord { offset, .. } => {
+                    *offset
+                }
+            };
+            offset(a).partial_cmp(&offset(b)).unwrap_or(std::cmp::Ordering::Equal)
+        });
+        if end > EPS {
+            elements.push(PatternEvent::Rest {
+                duration: Value::Duration(crate::vm::value::DurationRepr::Beats(end)),
+                offset: 0.0,
+            });
+        }
+        Ok(Value::Pattern(self.heap.alloc(PatternValue { elements })))
     }
 
     /// Total duration of a pattern in beats — the largest `offset + duration`

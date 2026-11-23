@@ -121,6 +121,7 @@ impl<'a> Parser<'a> {
         }
 
         self.check_group_references(&items);
+        self.check_clip_patterns(&items);
 
         if self.errors.is_empty() {
             ParseResult::ok(Program::new(items))
@@ -1245,10 +1246,13 @@ impl<'a> Parser<'a> {
         // Parse: instrument plays pattern [-> effects | fx = effects]
         let instrument = self.parse_expr()?;
         self.expect(&TokenKind::Plays)?;
-        // Stop before Arrow so `->` is left for effects parsing below.
-        let pattern = self.parse_expr_with_precedence(
-            crate::parser::expr::Precedence::Sequence,
-        )?;
+        let (pattern, clips) = if self.at_clip_list() {
+            let (span, clips) = self.parse_clip_list(&name.node)?;
+            (Spanned::new(Expr::Array(Vec::new()), span), Some(clips))
+        } else {
+            // Stop before Arrow so `->` is left for effects parsing below.
+            (self.parse_expr_with_precedence(crate::parser::expr::Precedence::Sequence)?, None)
+        };
 
         // Effects can be specified either:
         // 1. With -> on the same line: instrument plays pattern -> effects
@@ -1277,6 +1281,7 @@ impl<'a> Parser<'a> {
                 body: TrackBody {
                     instrument,
                     pattern,
+                    clips,
                     effects,
                 },
                 settings,
