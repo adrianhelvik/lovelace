@@ -98,6 +98,30 @@ fn band_words(slot: &BandSlot) -> String {
     }
 }
 
+/// How the stored numbers are laid out, in a few lines for an agent that
+/// writes a JSON Patch for one band.
+pub fn layout() -> Vec<String> {
+    let bands: Vec<String> = BANDS
+        .iter()
+        .enumerate()
+        .map(|(b, slot)| format!("{}: params {} to {}", band_words(slot), b * VALUES_PER_BAND, b * VALUES_PER_BAND + VALUES_PER_BAND - 1))
+        .collect();
+    vec![
+        format!("{} numbers: {} bands of {}, from low to high. Band b starts at params[{} * b].", BANDS.len() * VALUES_PER_BAND, BANDS.len(), VALUES_PER_BAND, VALUES_PER_BAND),
+        format!("The bands: {}.", bands.join(", ")),
+        "A shelf or a bell is: frequency in Hz, gain in dB, Q, on. A bell's Q is its width: higher is narrower. A shelf's Q is its steepness.".into(),
+        "A cut is: frequency in Hz, resonance from 0 to 1, slope in dB per octave (12, 24 or 48), on.".into(),
+        "The fourth number switches the band: 1 is on and 0 is off. A new EQ has both cuts off and the other bands on at 0 dB, so a shelf or a bell is heard once its gain is not 0.".into(),
+        "Each number's range is in settings, under its name.".into(),
+        format!(
+            "Example: bell 2 at 2 kHz, -3 dB, Q 1.5 replaces params {}, {} and {} with 2000, -3 and 1.5.",
+            param_of("bell2", "freq").unwrap_or(0),
+            param_of("bell2", "gain").unwrap_or(0),
+            param_of("bell2", "q").unwrap_or(0),
+        ),
+    ]
+}
+
 /// A number with at most `places` decimals, without trailing zeros.
 fn short(v: f64, places: i32) -> String {
     let f = 10f64.powi(places);

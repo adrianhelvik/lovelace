@@ -143,7 +143,7 @@ pub fn definitions() -> Vec<Value> {
         json!({
             "name": "list_effects",
             "title": "List the effects",
-            "description": "Returns the effects a track, bus or the master can hold: each kind with its label, what it does, and its settings with name, unit, range and default, in the order of the effect's params list. Use it before you add an effect with edit_song, as {\"kind\": \"lpf\", \"params\": [2000, 0.4]}.",
+            "description": "Returns the effects a track, bus or the master can hold: each kind with its label, what it does, and its settings with name, unit, range and default, in the order of the effect's params list. Use it before you add an effect with edit_song, as {\"kind\": \"lpf\", \"params\": [2000, 0.4]}. The EQ (kind equalizer) also has a layout: which of its 28 numbers belong to which band, and what each is.",
             "inputSchema": schema(json!({"kind": {"type": "string", "description": "One effect kind, such as lpf. Without it, every effect."}}), &[]),
             "annotations": {"readOnlyHint": true},
         }),

@@ -246,6 +246,13 @@ Writes a WAV or FLAC. `format` is `wav16`, `wav24`, `wav32f`, `flac16` or `flac2
 
 The effects a track, bus or the master can hold: kind, label, what it does, and each setting with name, unit, range and default, in the order of `params`.
 
+The EQ (`equalizer`) stores 28 numbers: seven bands of four. Its entry also has `layout`, a few lines that say which numbers belong to which band, what each number is, and how a band is switched on. With it, a JSON Patch can change one band:
+
+```json
+[{"op": "replace", "path": "/tracks/1/effects/0/params/12", "value": 2000},
+ {"op": "replace", "path": "/tracks/1/effects/0/params/13", "value": -3}]
+```
+
 ```json
 {"kind": "compress"}
 ```

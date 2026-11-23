@@ -498,3 +498,12 @@ fn open_song_state_says_what_the_person_is_looking_at() {
     assert_eq!(state["playhead_bars"], 4.0);
     assert_eq!(state["playing"], false);
 }
+
+#[test]
+fn list_effects_says_how_the_eq_numbers_are_laid_out() {
+    let mut server = Server::start();
+    let eq = server.ok_json("list_effects", json!({"kind": "equalizer"}));
+    let layout: Vec<&str> = eq[0]["layout"].as_array().unwrap().iter().map(|l| l.as_str().unwrap()).collect();
+    println!("{}", layout.join("\n"));
+    assert!(layout.iter().any(|l| l.contains("bell 2: params 12 to 15")), "{layout:?}");
+}
