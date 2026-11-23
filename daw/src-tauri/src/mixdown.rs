@@ -323,13 +323,8 @@ pub fn compile_stem(lace: &str, base: &std::path::Path, song_frames: u64) -> Res
     Ok(StemEngine { engine, frames: own.max(song_frames) })
 }
 
-/// Compile the mix program and hand its input tracks to a [`Mixer`].
-pub fn compile_mixer(lace: &str, base: &std::path::Path, inputs: &[(u32, Vec<String>)]) -> Result<Mixer, String> {
-    compile_mixer_hiding(lace, base, inputs, &[])
-}
-
-/// [`compile_mixer`], with the buses `hidden` kept out of the master. A duck
-/// can still listen to them.
+/// Compile the mix program and hand its input tracks to a [`Mixer`], with the
+/// buses `hidden` kept out of the master. A duck can still listen to them.
 fn compile_mixer_hiding(lace: &str, base: &std::path::Path, inputs: &[(u32, Vec<String>)], hidden: &[String]) -> Result<Mixer, String> {
     let mut engine = lovelace::prepare_audio_engine_with_base(lace, base, &render_config())
         .map_err(|e| format!("mix: {e}"))?;

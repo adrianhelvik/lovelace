@@ -582,6 +582,37 @@ mod tests {
     }
 
     #[test]
+    fn a_tap_holds_the_sound_of_its_pad_only_after_its_level_and_pan() {
+        let kick = || drum_pad(36, DrumModel::kick(0.7), 0.5, -0.5);
+        let mut kit = KitNode::new(vec![kick(), drum_pad(42, DrumModel::hat(0.05), 1.0, 0.0)], BLOCK);
+        let sidechain = PadSidechain::new(BLOCK);
+        assert!(kit.tap(36, sidechain.clone()));
+        assert!(!kit.tap(38, PadSidechain::new(BLOCK)), "no pad on D2");
+        kit.note_on_at(10, VoiceId(1), 36, 1.0, 0.0, None, NoteExpression::default());
+        kit.note_on_at(0, VoiceId(2), 42, 1.0, 0.0, None, NoteExpression::default());
+        // The kick alone, as the kit plays it.
+        let mut alone = KitNode::new(vec![kick()], BLOCK);
+        alone.note_on_at(10, VoiceId(1), 36, 1.0, 0.0, None, NoteExpression::default());
+        let (want_l, want_r) = render(&mut alone, 1);
+
+        render(&mut kit, 1);
+        let mut tap = PadTap::new(sidechain.clone());
+        let mut buffers = BufferPool::new(BLOCK, 4);
+        let ctx = ProcessContext {
+            sample_rate: RATE, block_size: BLOCK, channels: 1, buffers: &mut buffers,
+            time_samples: 0, tempo: 120.0, time_sig: (4, 4), mod_sources: None,
+        };
+        let mut out = vec![0.0; 2 * BLOCK];
+        tap.process(&ctx, &[], &mut out);
+        assert_eq!(&out[..BLOCK], &want_l[..], "the left lane is the kick's");
+        assert_eq!(&out[BLOCK..], &want_r[..], "the right lane is the kick's");
+        assert!(peak(&out) > 0.05, "the kick sounds in the tap");
+        // The tap clears the sidechain once read.
+        tap.process(&ctx, &[], &mut out);
+        assert_eq!(peak(&out), 0.0);
+    }
+
+    #[test]
     fn a_closed_hat_stops_the_open_hat_of_the_kit() {
         let pads = vec![drum_pad(42, DrumModel::hat(0.035), 1.0, 0.0), drum_pad(46, DrumModel::hat(0.6), 1.0, 0.0)];
         let mut kit = KitNode::new(pads, BLOCK);
