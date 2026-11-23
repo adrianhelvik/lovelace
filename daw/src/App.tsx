@@ -6242,14 +6242,18 @@ export default function App() {
       : undefined;
   }
 
-  function auditionPresetForSoundTarget(expression: string) {
+  /** Hear `expression` in place of the sound the Track panel edits. A
+   *  failure names the sound heard, not the track it borrows to play. */
+  function auditionPresetForSoundTarget(expression: string, name?: string) {
     const target = soundTarget(), current = session();
     if (target?.kind !== "shared" || !current) {
-      void playBrowserAudition(prepareStandalonePresetAudition(expression), 1);
+      void playBrowserAudition(prepareStandalonePresetAudition(expression, name), 1);
       return;
     }
     const audition = prepareSharedPresetAudition(current, target.instrumentId, expression, target.phraseId ?? selectedPhraseId());
-    if (audition) void playBrowserAudition(audition, audition.trackId);
+    if (!audition) return;
+    const named = name ? { ...audition, session: { ...audition.session, tracks: audition.session.tracks.map((t) => (t.id === audition.trackId ? { ...t, name } : t)) } } : audition;
+    void playBrowserAudition(named, audition.trackId);
   }
 
   function addSharedInstrument(expression: string, name?: string) {
@@ -8436,8 +8440,8 @@ export default function App() {
                   handleSelectTrack(trackId, false, false);
                 }}
                 onAuditionPreset={auditionPreset}
-                onAuditionStandalonePreset={(expression) => {
-                  void playBrowserAudition(prepareStandalonePresetAudition(expression), 1);
+                onAuditionStandalonePreset={(expression, name) => {
+                  void playBrowserAudition(prepareStandalonePresetAudition(expression, name), 1);
                 }}
                 onCreatePhraseFromPreset={(expression, name) => {
                   dropCanvasInstrument(expression, canvasCreationPosition?.() ?? { x: 52, y: 48 }, name);
@@ -9291,7 +9295,7 @@ export default function App() {
                   trackColor="var(--color-accent)"
                   auditionSource="Reference · C4"
                   onAudition={isTauri()
-                    ? (expression) => { void playBrowserAudition(prepareStandalonePresetAudition(expression), 1); }
+                    ? (expression, name) => { void playBrowserAudition(prepareStandalonePresetAudition(expression, name), 1); }
                     : undefined}
                   onAdd={(expression, name) => { playback.stopAuditions(); addTrackWithSound(expression, name); setAddingTrackSound(false); }}
                   onClose={() => { playback.stopAuditions(); setAddingTrackSound(false); }} />
@@ -9304,7 +9308,7 @@ export default function App() {
                   trackColor="var(--color-accent)"
                   auditionSource="Reference · C4"
                   onAudition={isTauri()
-                    ? (expression) => { void playBrowserAudition(prepareStandalonePresetAudition(expression), 1); }
+                    ? (expression, name) => { void playBrowserAudition(prepareStandalonePresetAudition(expression, name), 1); }
                     : undefined}
                   onAdd={(expression, name) => { playback.stopAuditions(); addSharedInstrument(expression, name); }}
                   onClose={() => { playback.stopAuditions(); setAddingSharedSound(false); }} />

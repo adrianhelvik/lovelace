@@ -19,7 +19,7 @@ type Props = {
   trackName: string;
   trackColor: string;
   onClose: () => void;
-  onAudition?: (expression: string) => void;
+  onAudition?: (expression: string, name: string) => void;
   /** Musical material used by Hear; omitted by libraries without a known source. */
   auditionSource?: string;
   /** Return true when the pointer drop was accepted and the library should close. */
@@ -210,12 +210,21 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
     return [...(presetResults?.querySelectorAll<HTMLButtonElement>("[data-preset-choice]") ?? [])];
   }
 
+  /** Put the focus on result `button` and play it, so the arrow keys let a
+   *  person hear each sound before picking one. */
+  function reach(button: HTMLButtonElement | undefined) {
+    if (!button) return;
+    button.focus();
+    const preset = filtered().find((p) => p.name === button.getAttribute("aria-label"));
+    if (preset) props.onAudition?.(preset.expression, preset.name);
+  }
+
   function onSearchKeyDown(event: KeyboardEvent) {
     if (event.key === "ArrowDown") {
       const first = resultButtons()[0];
       if (first) {
         event.preventDefault();
-        first.focus();
+        reach(first);
       }
     } else if (event.key === "Enter" && filtered().length === 1) {
       event.preventDefault();
@@ -223,14 +232,21 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
     }
   }
 
-  function onPresetKeyDown(event: KeyboardEvent) {
+  /** The arrow keys move between the results and play each one. Enter picks
+   *  the focused one. */
+  function onPresetKeyDown(event: KeyboardEvent, preset: InstrumentPreset) {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      selectPreset(preset);
+      return;
+    }
     if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
     const buttons = resultButtons();
     const index = buttons.indexOf(event.currentTarget as HTMLButtonElement);
     if (index < 0) return;
     event.preventDefault();
     if (event.key === "ArrowUp" && index === 0) searchInput?.focus();
-    else buttons[index + (event.key === "ArrowDown" ? 1 : -1)]?.focus();
+    else reach(buttons[index + (event.key === "ArrowDown" ? 1 : -1)]);
   }
 
   // The dialog's own key handler covers Escape while focus is inside it.
@@ -438,7 +454,7 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
                                 "cursor-grab active:cursor-grabbing": !!props.onDropPresetAt,
                               }}
                               onClick={() => selectPreset(preset)}
-                              onKeyDown={onPresetKeyDown}
+                              onKeyDown={(event) => onPresetKeyDown(event, preset)}
                               style={{ "touch-action": props.onDropPresetAt ? "none" : undefined }}
                               onPointerDown={(event) => startPresetPointer(event, preset)}
                               draggable={!props.onDropPresetAt}
@@ -467,7 +483,7 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
                                 aria-label={`Hear ${preset.name}`}
                                 title={`Hear ${preset.name}`}
                                 onPointerDown={(event) => event.stopPropagation()}
-                                onClick={() => props.onAudition?.(preset.expression)}
+                                onClick={() => props.onAudition?.(preset.expression, preset.name)}
                               >
                                 <UiIcon name="play" size={13} />
                               </button>

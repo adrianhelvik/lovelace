@@ -100,7 +100,7 @@ export interface TrackPanelProps {
   /** Choose which shared sound the phrase plays. */
   onChooseSound?: () => void;
   onSaveSoundPreset?: (expression: string, name: string) => void;
-  onAuditionPreset?: (expression: string) => void;
+  onAuditionPreset?: (expression: string, name?: string) => void;
   presetAuditionSource?: string;
   audition?: { playing: boolean; busy: boolean; disabled: boolean; label: string; onToggle: () => void };
 
