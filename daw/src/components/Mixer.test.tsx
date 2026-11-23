@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, within } from "@solidjs/testing-lib
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { closeContextMenu, contextMenu } from "../contextMenu";
 import type { Bus, Duck, Track } from "../types";
+import { dragHitOf } from "../effectDrag";
 import Mixer from "./Mixer";
 
 afterEach(() => { cleanup(); closeContextMenu(); });
@@ -499,5 +500,12 @@ describe("Mixer pan", () => {
     expect(handler("onChangePan")).toHaveBeenLastCalledWith(7, 0.32);
     fireEvent.dblClick(pan);
     expect(handler("onChangePan")).toHaveBeenLastCalledWith(7, 0);
+  });
+});
+
+describe("Mixer master strip", () => {
+  it("takes an effect row dragged from the Track panel", () => {
+    setup();
+    expect(dragHitOf(screen.getByRole("slider", { name: "Master volume" }), 0)).toEqual({ kind: "master" });
   });
 });

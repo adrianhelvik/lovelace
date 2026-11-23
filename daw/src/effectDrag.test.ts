@@ -20,6 +20,10 @@ describe("what a dragged effect row is over", () => {
     expect(dragHitOf(element(`<div data-bus-strip="Reverb"><b id="x"></b></div>`, "#x"), 0)).toEqual({ kind: "bus", busName: "Reverb" });
   });
 
+  it("reads the master strip", () => {
+    expect(dragHitOf(element(`<div data-master-strip><b id="x"></b></div>`, "#x"), 0)).toEqual({ kind: "master" });
+  });
+
   it("is nothing over the rest of the page", () => {
     expect(dragHitOf(element(`<main id="x"></main>`, "#x"), 0)).toBeNull();
     expect(dragHitOf(null, 0)).toBeNull();

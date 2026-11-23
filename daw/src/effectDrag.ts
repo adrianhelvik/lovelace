@@ -4,10 +4,12 @@
 // drop, so the drag works the same in every web view. Each pointer move asks
 // what is under the pointer, and this module turns that element into a place.
 //
-// Inside the panel a drop moves the row. On a track header, a mixer strip or
-// a bus strip a drop adds a copy of the effect there.
+// Inside the panel a drop moves the row. On a track header, a mixer strip, a
+// bus strip or the master strip a drop adds a copy of the effect there.
 
+import type { EffectOwner } from "./patchGraph";
 import type { RowGroup, RowPlace } from "./trackPanel";
+import type { Session } from "./types";
 
 /** What is under the pointer during a row drag. */
 export type DragHit =
@@ -16,7 +18,8 @@ export type DragHit =
   | { kind: "into-sound" }
   | { kind: "end" }
   | { kind: "track"; trackId: number }
-  | { kind: "bus"; busName: string };
+  | { kind: "bus"; busName: string }
+  | { kind: "master" };
 
 /** The attributes the panel puts on its drop places. */
 export const DROP_ATTR = {
@@ -25,6 +28,9 @@ export const DROP_ATTR = {
   intoSound: "data-drop-into-sound",
   end: "data-drop-end",
 } as const;
+
+/** The elements outside the panel that take a copy of a dropped row. */
+export const COPY_PLACES = "[data-track-id], [data-mixer-strip], [data-bus-strip], [data-master-strip]";
 
 /** The pixels a pointer moves before a press on a row becomes a drag. A
  *  shorter move stays a click, which opens the row. */
@@ -53,7 +59,23 @@ export function dragHitOf(element: Element | null, clientY: number): DragHit | n
   }
   const bus = element.closest("[data-bus-strip]")?.getAttribute("data-bus-strip");
   if (bus) return { kind: "bus", busName: bus };
+  if (element.closest("[data-master-strip]")) return { kind: "master" };
   return null;
+}
+
+/** The track, bus or master a hit outside the panel copies a row to. Null
+ *  for a hit inside the panel, or for a track or bus the song does not
+ *  have. */
+export function copyOwnerOfHit(hit: DragHit, session: Session): EffectOwner | null {
+  switch (hit.kind) {
+    case "track": return session.tracks.some((t) => t.id === hit.trackId) ? { kind: "track", trackId: hit.trackId } : null;
+    case "bus": {
+      const id = session.buses?.find((b) => b.name === hit.busName)?.id;
+      return id == null ? null : { kind: "bus", busId: id };
+    }
+    case "master": return { kind: "master" };
+    default: return null;
+  }
 }
 
 /** The lengths of the panel's two groups, and the group "+ Add effect" adds

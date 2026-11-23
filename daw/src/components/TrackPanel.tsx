@@ -2,7 +2,7 @@ import { soundUseLabel } from "../soundUse";
 import { FULLY_WET_NOTICE, busIsFedBySends, newBusEffect, startsFullyWet } from "../sendBus";
 import { For, Index, Show, createEffect, createMemo, createSignal, on, onCleanup, type JSX } from "solid-js";
 import { Portal } from "solid-js/web";
-import { DRAG_START_DISTANCE, dragHitOf, dropLineOf, placeOfHit, type DragHit } from "../effectDrag";
+import { COPY_PLACES, DRAG_START_DISTANCE, copyOwnerOfHit, dragHitOf, dropLineOf, placeOfHit, type DragHit } from "../effectDrag";
 import { busLevelDb } from "../busRouting";
 import { confirmAction } from "../choiceDialog";
 import { menuItem, menuSeparator, menuPosition, openContextMenu, openContextMenuAt, type MenuItem } from "../contextMenu";
@@ -280,7 +280,7 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
   // A row moves with pointer events, which behave the same in every web view.
   // A press becomes a drag after a short move. Each move asks what is under
   // the pointer: a place in the list moves the row there, and a track header,
-  // a mixer strip or a bus strip gets a copy of the effect.
+  // a mixer strip, a bus strip or the master strip gets a copy of the effect.
 
   const shape = () => ({ sound: view().soundRows.length, own: view().ownRows.length, addGroup: view().addGroup });
   const dragging = () => rowDrag()?.started === true;
@@ -290,14 +290,9 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
     if (!drag?.started || !drag.hit) return null;
     const place = placeOfHit(drag.hit, shape());
     if (place) return { kind: "move", place, edit: planMove(ctx(), placeOf(drag.row), place) };
-    const owner: EffectOwner | null = drag.hit.kind === "track"
-      ? { kind: "track", trackId: drag.hit.trackId }
-      : drag.hit.kind === "bus"
-        ? (() => { const name = (drag.hit as { busName: string }).busName; const id = props.session.buses?.find((b) => b.name === name)?.id; return id == null ? null : { kind: "bus", busId: id } as const; })()
-        : null;
+    const owner = copyOwnerOfHit(drag.hit, props.session);
     const own = ownOwner(props.subject);
     if (!owner || (own && JSON.stringify(own) === JSON.stringify(owner))) return null;
-    if (owner.kind === "track" && !props.session.tracks.some((t) => t.id === owner.trackId)) return null;
     return { kind: "copy", owner, where: destinationLabel(props.session, owner) };
   });
 
@@ -323,8 +318,8 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
     if (!drag.started) setOpenKey(null);
     const under = document.elementFromPoint?.(event.clientX, event.clientY) ?? null;
     const hit = dragHitOf(under, event.clientY);
-    const zone = hit && (hit.kind === "track" || hit.kind === "bus")
-      ? under?.closest("[data-track-id], [data-mixer-strip], [data-bus-strip]")?.getBoundingClientRect() ?? null
+    const zone = hit && (hit.kind === "track" || hit.kind === "bus" || hit.kind === "master")
+      ? under?.closest(COPY_PLACES)?.getBoundingClientRect() ?? null
       : null;
     setRowDrag({ ...drag, started: true, x: event.clientX, y: event.clientY, hit, zone });
   }

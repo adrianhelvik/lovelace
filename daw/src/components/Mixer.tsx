@@ -761,7 +761,7 @@ export default function Mixer(props: Props): JSX.Element {
           </Show>
 
           {/* master strip */}
-          <div class="w-[96px] shrink-0 flex flex-col items-stretch gap-2 px-2 py-2 bg-(--color-panel) rounded ml-2 border border-(--color-border)">
+          <div data-master-strip class="w-[96px] shrink-0 flex flex-col items-stretch gap-2 px-2 py-2 bg-(--color-panel) rounded ml-2 border border-(--color-border)">
             <div class="flex items-center justify-between gap-1">
               <span class="text-[10px] font-semibold uppercase tracking-wider text-(--color-text)">
                 Master
