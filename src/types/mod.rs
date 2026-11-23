@@ -101,14 +101,6 @@ impl Type {
         )
     }
 
-    /// Check if this type is a signal-related type.
-    pub fn is_signal_related(&self) -> bool {
-        matches!(
-            self,
-            Type::Signal(_) | Type::Instrument | Type::Effect | Type::Pattern | Type::Track
-        )
-    }
-
     /// Check if this type is the dynamic `Any` type.
     pub fn is_any(&self) -> bool {
         matches!(self, Type::Any)

@@ -781,15 +781,9 @@ impl InferCtx {
                 Ok(self.apply(&left_ty))
             }
 
-            // Signal flow
-            BinaryOp::Arrow => {
-                // signal -> effect/processor
-                if left_ty.is_signal_related() || right_ty.is_signal_related() {
-                    Ok(Type::signal(Type::Float))
-                } else {
-                    Ok(Type::signal(Type::Float))
-                }
-            }
+            // Signal flow: a chain `source -> effect` makes an audio signal,
+            // whatever its operands are.
+            BinaryOp::Arrow => Ok(Type::signal(Type::Float)),
 
             BinaryOp::Sequence => {
                 // >> for patterns or sections
