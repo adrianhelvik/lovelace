@@ -998,6 +998,25 @@ describe("PianoRoll undo steps", () => {
     expect(history.session()!.notes[0]?.start_beats).toBe(1);
   });
 
+  it("deselects the notes when the right button presses empty grid, and erases nothing", () => {
+    const { container, history } = renderWithHistory({ id: 1, start_bars: 0, length_bars: 2, notes: [
+      { pitch: 60, start_beats: 0, length_beats: 1, velocity: 0.8 },
+      { pitch: 64, start_beats: 1, length_beats: 1, velocity: 0.8 },
+    ] });
+    press(noteAt(container, 0), 150, 200);
+    release(150, 200);
+    press(noteAt(container, 1), 150, 200, { shiftKey: true });
+    release(150, 200);
+    expect(screen.getByText("2 notes selected")).toBeTruthy();
+
+    // A row well above both notes, late in the clip.
+    const y = Number(noteAt(container, 1).style.top.replace("px", "")) - 100;
+    press(container.querySelector("[data-grid]")!, 400, y, { button: 2 });
+    release(400, y);
+    expect(screen.queryByText(/notes? selected/)).toBeNull();
+    expect(history.session()!.notes).toHaveLength(2);
+  });
+
   it("undoes an erase drag with a pause in one step", () => {
     const { container, history } = renderWithHistory({ id: 1, start_bars: 0, length_bars: 2, notes: [
       { pitch: 60, start_beats: 0, length_beats: 1, velocity: 0.8 },

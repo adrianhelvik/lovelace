@@ -1408,7 +1408,9 @@ export default function PianoRoll(props: Props): JSX.Element {
         setDrag({ kind: "scrub" });
         updateScrub(eventToGridXY(e).x / props.pixelsPerBeat);
       } else {
-        // Plain right-drag → erase notes the cursor passes over.
+        // Plain right-drag → erase notes the cursor passes over. A right
+        // press outside the selection lets go of it, as a left press does.
+        setSelection(new Set<number>());
         setDrag({ kind: "erase" });
         eraseAt(e);
       }
