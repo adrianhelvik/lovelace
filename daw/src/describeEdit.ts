@@ -36,6 +36,12 @@ function describeSong(before: SongDocument, after: SongDocument): string | undef
   if (added.length === 1 && removed.length === 0) return `Add track ${added[0].name}`;
   if (removed.length === 1 && added.length === 0) return `Delete track ${removed[0].name}`;
   if (added.length || removed.length) return "Tracks";
+  const busesAdded = (after.buses ?? []).filter((bus) => !(before.buses ?? []).some(({ id }) => id === bus.id));
+  const busesRemoved = (before.buses ?? []).filter((bus) => !(after.buses ?? []).some(({ id }) => id === bus.id));
+  if (busesAdded.length === 1 && !busesRemoved.length) return `Add bus ${busesAdded[0].name}`;
+  if (busesRemoved.length === 1 && !busesAdded.length) return `Remove bus ${busesRemoved[0].name}`;
+  const renamedBus = (after.buses ?? []).find((bus) => (before.buses ?? []).some((old) => old.id === bus.id && old.name !== bus.name));
+  if (renamedBus) return `Rename bus ${before.buses!.find(({ id }) => id === renamedBus.id)!.name} to ${renamedBus.name}`;
   const tracks = after.tracks.flatMap((track) => {
     const old = before.tracks.find(({ id }) => id === track.id);
     const label = old && describeTrack(old, track);

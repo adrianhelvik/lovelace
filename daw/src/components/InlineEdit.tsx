@@ -1,4 +1,4 @@
-import { Show, createSignal, type JSX } from "solid-js";
+import { Show, createEffect, createSignal, on, type JSX } from "solid-js";
 
 interface Props {
   value: string;
@@ -12,6 +12,9 @@ interface Props {
    *  label reads better (e.g. `🎵 vocals.wav` for a `file(...) -> adsr(...)`
    *  instrument). Editing still operates on `value`. */
   displayLabel?: string;
+  /** Each new value opens the field for typing, as a click does. A menu's
+   *  Rename item raises it. */
+  editRequest?: number;
 }
 
 export default function InlineEdit(props: Props): JSX.Element {
@@ -28,6 +31,7 @@ export default function InlineEdit(props: Props): JSX.Element {
     setDraft(props.value);
     setEditing(true);
   }
+  createEffect(on(() => props.editRequest, (request) => { if (request) start(); }, { defer: true }));
 
   return (
     <Show

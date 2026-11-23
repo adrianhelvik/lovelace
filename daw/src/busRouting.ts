@@ -193,3 +193,36 @@ export function routeTrackToMaster(session: Session, trackId: number): Session {
 export function playsStraightToMaster(track: Track, buses: readonly Bus[]): boolean {
   return !buses.some((bus) => (bus.inputs ?? []).includes(track.id));
 }
+
+/** The session without bus `busId`, and a notice that says what changed.
+ *  The tracks that played through the bus play into the master. The sends
+ *  to it, its ducks and its master mix entry go with it, so nothing is left
+ *  pointing at a bus that is gone. */
+export function removeBus(session: Session, busId: number): { session: Session; notice: string } | null {
+  const bus = session.buses?.find((b) => b.id === busId);
+  if (!bus) return null;
+  const fed = session.tracks.filter((track) => !track.is_group && (bus.inputs ?? []).includes(track.id));
+  const sending = session.tracks.filter((track) => track.sends?.some((send) => send.bus === bus.name));
+  const next: Session = {
+    ...session,
+    buses: (session.buses ?? []).filter((b) => b.id !== busId),
+    master_mix: session.master_mix?.filter((entry) => entry.bus !== bus.name),
+    tracks: session.tracks.map((track) => sending.includes(track)
+      ? { ...track, sends: track.sends!.filter((send) => send.bus !== bus.name) }
+      : track),
+    ducks: session.ducks?.filter((duck) => duck.trigger !== bus.name && duck.target !== bus.name),
+  };
+  const names = (tracks: readonly Track[]) => listNames(tracks.map((track) => track.name));
+  const parts = [`Removed bus ${bus.name}.`];
+  if (fed.length > 0) parts.push(`${names(fed)} ${fed.length === 1 ? "plays" : "play"} into the master.`);
+  if (sending.length > 0) parts.push(`Removed the ${sending.length === 1 ? "send" : "sends"} from ${names(sending)}.`);
+  const ducks = (session.ducks?.length ?? 0) - (next.ducks?.length ?? 0);
+  if (ducks > 0) parts.push(`Removed ${ducks === 1 ? "its duck" : `its ${ducks} ducks`}.`);
+  return { session: next, notice: parts.join(" ") };
+}
+
+/** "Kick", "Kick and Bass", "Kick, Bass and Pad". */
+function listNames(names: readonly string[]): string {
+  if (names.length <= 1) return names[0] ?? "";
+  return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+}

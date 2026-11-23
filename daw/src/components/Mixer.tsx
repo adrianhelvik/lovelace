@@ -225,6 +225,8 @@ interface Props {
   onChangeBusLevel?: (busName: string, gainDb: number) => void;
   /** Rename a bus. Without it the bus names are read only. */
   onRenameBus?: (busId: number, name: string) => void;
+  /** Remove a bus. Its strip's right-click menu offers it. */
+  onRemoveBus?: (busId: number) => void;
   /** Make track `targetId` quieter while track `triggerId` plays, or while
    *  the pad `pad` of its kit plays. */
   onAddDuck?: (targetId: number, triggerId: number, pad?: number) => void;
@@ -763,6 +765,7 @@ export default function Mixer(props: Props): JSX.Element {
                     onOpenEffects={() => props.onOpenBusEffects!(bus().id)}
                     onChangeLevel={props.onChangeBusLevel ? (gainDb) => props.onChangeBusLevel!(bus().name, gainDb) : undefined}
                     onRename={props.onRenameBus ? (name) => props.onRenameBus!(bus().id, name) : undefined}
+                    onRemove={props.onRemoveBus ? () => props.onRemoveBus!(bus().id) : undefined}
                   />
                 )}
               </Index>

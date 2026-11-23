@@ -24,7 +24,7 @@ import { createTransport } from "./transport";
 import { sameTiming, tempoMapOf, type SongTiming } from "./tempoMap";
 import { ducksWithoutTracks, withDuckChanged, withTrackDuck } from "./trackDucks";
 import { padsOfSession, withoutDucksOnMissingPads } from "./duckPads";
-import { renameBus, withBusLevel } from "./busRouting";
+import { removeBus, renameBus, withBusLevel } from "./busRouting";
 import { recordIntoCurve, type RecSample } from "./automationRecord";
 import { createBusMeters, createTrackMeters } from "./trackMeters";
 import { createGainReduction } from "./gainReduction";
@@ -6884,6 +6884,18 @@ export default function App() {
     setSession((cur) => (cur ? renameBus(cur, busId, name) : cur));
   }
 
+  /** Remove a bus as one undo step. A notice says which tracks went back to
+   *  the master and which sends went, and offers Undo. */
+  function handleRemoveBus(busId: number) {
+    const cur = session();
+    const result = cur && removeBus(cur, busId);
+    if (!result) return;
+    history.beginTransaction();
+    setSession(result.session);
+    history.beginTransaction();
+    showToast(result.notice, "info", 8000, { label: "Undo", run: () => stepHistory("undo") });
+  }
+
   // --- Tier 3.2 / 3.3: sends + ducks -------------------------------------
   function handleChangeTrackSends(trackId: number, sends: Send[]) {
     history.beginTransaction();
@@ -9165,6 +9177,7 @@ export default function App() {
                   onOpenBusEffects={(busId) => showPanel({ kind: "bus", busId }, "effects")}
                   onChangeBusLevel={handleChangeBusLevel}
                   onRenameBus={handleRenameBus}
+                  onRemoveBus={handleRemoveBus}
                   onAddDuck={handleAddTrackDuck}
                   onChangeDuck={handleChangeDuck}
                   onRemoveDuck={handleRemoveDuck}
@@ -9193,6 +9206,8 @@ export default function App() {
                   onChangeMasterVolume={handleChangeMasterVolume}
                   onToggleMasterMute={() => setSession((cur) => (cur ? { ...cur, master_muted: !cur.master_muted } : cur))}
                   onOpenSound={(trackId) => openTrackPanel(trackId, "sound")}
+                  onRemoveBus={handleRemoveBus}
+                  onOpenBusEffects={(busId) => { setShowPatch(false); showPanel({ kind: "bus", busId }, "effects"); }}
                   onAuditionSound={isTauri() ? auditionPreset : undefined}
                   onClose={() => setShowPatch(false)}
                 />
@@ -9454,6 +9469,7 @@ export default function App() {
           session={session()!}
           onChangeBuses={handleChangeBuses}
           onRenameBus={handleRenameBus}
+          onRemoveBus={handleRemoveBus}
           onChangeMasterMix={handleChangeMasterMix}
           onEditBusFx={(busId) => showPanel({ kind: "bus", busId }, "effects")}
           onChangeTrackSends={handleChangeTrackSends}

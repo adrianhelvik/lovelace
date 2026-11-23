@@ -100,6 +100,10 @@ export interface PatchCanvasProps {
   onOpenSound: (trackId: number) => void;
   /** Play a sound the sound picker offers, on the track it would replace. */
   onAuditionSound?: (trackId: number, expression: string) => void;
+  /** Remove a bus as one undo step, with a notice. */
+  onRemoveBus?: (busId: number) => void;
+  /** Open a bus's effects in the Track panel. */
+  onOpenBusEffects?: (busId: number) => void;
   onClose: () => void;
 }
 
@@ -519,6 +523,17 @@ export default function PatchCanvas(props: PatchCanvasProps): JSX.Element {
   /** The track whose sound box a browser drag is over. */
   const soundDropTarget = () => { const d = drag(); return d?.kind === "sound" && d.target?.kind === "track" ? d.target.trackId : null; };
 
+  /** The bus box's menu: rename, open its effects, or remove it. */
+  function busMenu(x: number, y: number, busId: number, rename: () => void) {
+    setSelected(busBoxId(busId));
+    openContextMenuAt(x, y, [
+      menuItem("Rename…", rename),
+      menuItem("Open effects", () => props.onOpenBusEffects?.(busId), props.onOpenBusEffects ? undefined : { disabled: true }),
+      menuSeparator,
+      menuItem("Remove bus", () => props.onRemoveBus?.(busId), { danger: true, disabled: !props.onRemoveBus, hint: "Delete" }),
+    ]);
+  }
+
   // ── Popovers ──────────────────────────────────────────────────────────
   function openEffect(event: MouseEvent, box: Extract<PatchBox, { kind: "effect" }>) {
     if (suppressClick) { suppressClick = false; return; }
@@ -534,6 +549,13 @@ export default function PatchCanvas(props: PatchCanvasProps): JSX.Element {
     if (event.key !== "Delete" && event.key !== "Backspace") return;
     const id = selected();
     const box = id ? graph().boxes.get(id) : undefined;
+    if (box?.kind === "bus" && props.onRemoveBus) {
+      event.preventDefault();
+      event.stopPropagation();
+      setSelected(null);
+      props.onRemoveBus(box.busId);
+      return;
+    }
     if (box?.kind !== "effect") return;
     event.preventDefault();
     event.stopPropagation();
@@ -812,14 +834,20 @@ export default function PatchCanvas(props: PatchCanvasProps): JSX.Element {
                           />}
                         </Match>
                         <Match when={box().kind === "bus" && (box() as Extract<PatchBox, { kind: "bus" }>)}>
-                          {(bus) => (
-                            <div role="group" aria-label={`Bus ${bus().name}`}
-                              class="flex h-full w-full gap-2 rounded-lg border bg-(--color-bus-tint) py-1.5 pl-2.5 pr-3 transition-shadow"
-                              classList={{ "ring-2 ring-(--color-bus)": state() === "valid" && (drag() as { target?: unknown })?.target === id }}
+                          {(bus) => {
+                            const [renameRequest, setRenameRequest] = createSignal(0);
+                            return (
+                            <div role="group" aria-label={`Bus ${bus().name}`} tabIndex={0}
+                              class="flex h-full w-full gap-2 rounded-lg border bg-(--color-bus-tint) py-1.5 pl-2.5 pr-3 transition-shadow outline-none"
+                              classList={{ "ring-2 ring-(--color-bus)": (state() === "valid" && (drag() as { target?: unknown })?.target === id) || selected() === id }}
+                              title="Click to select. Delete removes the bus. Right-click for more."
+                              onClick={(event) => { if (!(event.target as HTMLElement).closest("input")) { setSelected(id); (event.currentTarget as HTMLElement).focus(); } }}
+                              onFocus={() => setSelected(id)}
+                              onContextMenu={(event) => { event.preventDefault(); busMenu(event.clientX, event.clientY, bus().busId, () => setRenameRequest((n) => n + 1)); }}
                               style={{ "border-color": "var(--color-bus)", "box-shadow": state() === "valid" ? "0 0 0 1px var(--color-bus), 0 0 12px color-mix(in srgb, var(--color-bus) 50%, transparent)" : undefined }}>
                               <div class="flex min-w-0 flex-1 flex-col justify-center gap-1">
                               <div class="flex items-center gap-1 text-[10px] uppercase tracking-wider text-(--color-bus)">bus</div>
-                              <InlineEdit value={bus().name} class="text-xs font-semibold" fullWidth
+                              <InlineEdit value={bus().name} class="text-xs font-semibold" fullWidth editRequest={renameRequest()}
                                 onCommit={(name) => { const busId = bus().busId; props.onEdit((s) => renameBus(s, busId, name)); }} />
                               <label class="flex items-center gap-1 font-mono text-[10px] text-(--color-text-dim)" title="The bus level in the master mix">
                                 <DecimalInput step="0.5"
@@ -838,7 +866,8 @@ export default function PatchCanvas(props: PatchCanvasProps): JSX.Element {
                               </div>
                               <MeterBarV level={props.busLevel?.(bus().busId) ?? 0} label={`${bus().name} playback level`} />
                             </div>
-                          )}
+                            );
+                          }}
                         </Match>
                         <Match when={box().kind === "mix"}>
                           <div class="flex h-full w-full items-center justify-center rounded-full border text-[10px] uppercase tracking-wider text-(--color-accent-bright)"

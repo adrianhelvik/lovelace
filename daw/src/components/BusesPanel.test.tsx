@@ -18,7 +18,7 @@ function renderPanel() {
   const onChangeBuses = vi.fn();
   const onChangeMasterMix = vi.fn();
   render(() => (
-    <BusesPanel session={session} onRenameBus={onRenameBus} onChangeBuses={onChangeBuses} onChangeMasterMix={onChangeMasterMix}
+    <BusesPanel session={session} onRenameBus={onRenameBus} onRemoveBus={vi.fn()} onChangeBuses={onChangeBuses} onChangeMasterMix={onChangeMasterMix}
       onEditBusFx={() => {}} onChangeTrackSends={() => {}} onChangeDucks={() => {}} onClose={() => {}} />
   ));
   const field = screen.getAllByDisplayValue("verb").find((el) => el.tagName === "INPUT" && (el as HTMLInputElement).type !== "hidden") as HTMLInputElement;

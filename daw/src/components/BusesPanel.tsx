@@ -16,6 +16,8 @@ interface Props {
   /** Give bus `busId` a new name. The master mix, the sends and the ducks
    *  that use the old name follow it. */
   onRenameBus: (busId: number, name: string) => void;
+  /** Remove a bus as one undo step. */
+  onRemoveBus: (busId: number) => void;
   /** Open the shared EffectRack bound to this bus's FX chain. */
   onEditBusFx: (busId: number) => void;
   /** Persist a track's aux sends (Tier 3.2). Edits flip Send.modified. */
@@ -47,12 +49,6 @@ export default function BusesPanel(props: Props): JSX.Element {
     const name = `bus_${id}`;
     // UI-authored bus: no source, so it always synthesizes.
     props.onChangeBuses([...buses(), { id, name, inputs: [], effects: [], modified: true }]);
-  }
-
-  function removeBus(b: Bus) {
-    props.onChangeBuses(buses().filter((x) => x.id !== b.id));
-    // Drop any master-mix row referencing it.
-    props.onChangeMasterMix(masterMix().filter((m) => m.bus !== b.name));
   }
 
   function toggleInput(b: Bus, trackId: number) {
@@ -199,7 +195,7 @@ export default function BusesPanel(props: Props): JSX.Element {
                         <button class="text-(--color-text-muted) hover:text-(--color-danger)" title="remove from master mix (master sums it at unity by default)" onClick={() => setMixGain(b.name, null)}>×</button>
                       </Show>
                     </div>
-                    <button class="text-(--color-text-muted) hover:text-(--color-danger) ml-1" title="delete bus" onClick={() => removeBus(b)}>🗑</button>
+                    <button class="chip-button hover:chip-button-hover ml-1 px-1.5 hover:text-(--color-danger)" aria-label={`Remove bus ${b.name}`} title="Remove this bus. Its tracks play into the master." onClick={() => props.onRemoveBus(b.id)}>Remove</button>
                   </div>
                   {/* Input track routing */}
                   <div class="text-[10px] text-(--color-text-muted) mb-1">inputs ({(b.inputs ?? []).length} tracks)</div>

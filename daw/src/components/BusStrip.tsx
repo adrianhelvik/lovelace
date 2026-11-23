@@ -1,4 +1,5 @@
-import { For, Show, type JSX } from "solid-js";
+import { For, Show, createSignal, type JSX } from "solid-js";
+import { menuItem, menuSeparator, openContextMenu } from "../contextMenu";
 import { activeEffectCount, busFaderGain, busLevelFromFaderGain, ducksFrom, ducksOn, effectList, tracksFeeding } from "../busRouting";
 import { duckEndLabel } from "../trackDucks";
 import type { Bus, Duck, Track } from "../types";
@@ -24,7 +25,10 @@ export default function BusStrip(props: {
   onChangeLevel?: (gainDb: number) => void;
   /** Rename the bus. Without it the name is read only. */
   onRename?: (name: string) => void;
+  /** Remove the bus. Its right-click menu offers it. */
+  onRemove?: () => void;
 }): JSX.Element {
+  const [renameRequest, setRenameRequest] = createSignal(0);
   const effectCount = () => activeEffectCount(props.bus.effects);
   const feeders = () => tracksFeeding(props.bus, props.tracks);
   const ducking = () => ducksFrom(props.bus.name, props.ducks);
@@ -36,6 +40,15 @@ export default function BusStrip(props: {
       role="group"
       aria-label={`Bus ${props.bus.name}`}
       data-bus-strip={props.bus.name}
+      onContextMenu={(event) => {
+        if ((event.target as HTMLElement).closest("input, textarea")) return;
+        openContextMenu(event, [
+          menuItem("Rename…", () => setRenameRequest((n) => n + 1), props.onRename ? undefined : { disabled: true }),
+          menuItem("Open effects", () => props.onOpenEffects()),
+          menuSeparator,
+          menuItem("Remove bus", () => props.onRemove?.(), { danger: true, disabled: !props.onRemove }),
+        ]);
+      }}
     >
       <div class="flex flex-col min-w-0">
         <span class="text-[10px] uppercase tracking-wider text-(--color-bus)">bus</span>
@@ -50,6 +63,7 @@ export default function BusStrip(props: {
           <InlineEdit
             value={props.bus.name}
             onCommit={(next) => props.onRename!(next)}
+            editRequest={renameRequest()}
             class="text-[10px] font-semibold text-(--color-text)"
             fullWidth
           />
