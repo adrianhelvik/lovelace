@@ -566,6 +566,27 @@ mod bench {
         eprintln!("   renders busy after drag    {:?}", played.renders_done_after.map(|d| (d.as_secs_f64() * 1000.0).round()));
     }
 
+    /// The audio callback's share of real time while the demo song plays.
+    /// `CARGO_PROFILE_DEV_DEBUG=0 cargo test -p lovelace-daw --lib measure_demo_callback -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn measure_demo_callback() {
+        let demo = crate::project::default_session();
+        let (mut player, _) = super::super::tests::loaded_song(&demo);
+        let frames = crate::mixdown::song_frames(&demo) as usize;
+        let mut buf = vec![0.0f32; DEVICE_FRAMES * 2];
+        let mut worst = Duration::ZERO;
+        let begin = Instant::now();
+        for _ in 0..frames / DEVICE_FRAMES {
+            let t = Instant::now();
+            player.render(&mut buf, None, &mut drop);
+            worst = worst.max(t.elapsed());
+        }
+        let spent = begin.elapsed().as_secs_f64();
+        let budget = DEVICE_FRAMES as f64 / RATE;
+        eprintln!("demo callback: {:.2} % of real time, worst buffer {:.0} % of its time", spent / (frames as f64 / RATE) * 100.0, worst.as_secs_f64() / budget * 100.0);
+    }
+
     /// `CARGO_PROFILE_DEV_DEBUG=0 cargo test -p lovelace-daw --lib measure_a_drag -- --ignored --nocapture --test-threads=1`
     #[test]
     #[ignore]
