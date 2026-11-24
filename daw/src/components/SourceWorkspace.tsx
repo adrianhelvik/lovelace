@@ -30,13 +30,16 @@ function errorText(error: unknown): string {
 /** A guarded draft surface: GUI/project state remains on the last valid
  * program until parse + import + native graph construction all succeed. */
 export default function SourceWorkspace(props: Props): JSX.Element {
+  // The draft and the source it started from are taken once. The effect below
+  // follows the source from then on.
   const initialDraft = props.initialDraft;
-  const [draft, setDraft] = createSignal(initialDraft?.text ?? props.source);
+  const initialSource = untrack(() => props.source);
+  const [draft, setDraft] = createSignal(initialDraft?.text ?? initialSource);
   const [baseline, setBaseline] = createSignal(
-    initialDraft?.baseline ?? props.source,
+    initialDraft?.baseline ?? initialSource,
   );
   const [guiChanged, setGuiChanged] = createSignal(
-    initialDraft != null && initialDraft.baseline !== props.source,
+    initialDraft != null && initialDraft.baseline !== initialSource,
   );
   const [applying, setApplying] = createSignal(false);
   const [applyError, setApplyError] = createSignal<string | null>(null);

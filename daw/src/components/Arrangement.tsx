@@ -1,6 +1,6 @@
 import { trackEffectCount } from "../effectCount";
 import { installArrangementErase } from "../arrangementErase";
-import { For, Show, createEffect, createMemo, createSignal, on, onMount, onCleanup, type JSX } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, on, onMount, onCleanup, untrack, type JSX } from "solid-js";
 import { createPlayheadFollow } from "../playheadFollow";
 import { padsOfSession } from "../duckPads";
 import type { AutoPoint, Duck, EffectSpec, Marker, Section, Session, TempoChange, Track, AudioPeaks } from "../types";
@@ -272,8 +272,9 @@ export default function Arrangement(props: Props): JSX.Element {
   // A track muted while muted tracks are hidden stays on screen, so it can be
   // unmuted, until the user presses anywhere outside its row.
   const [dismissals, setDismissals] = createSignal(0);
-  let mutedBefore = new Set(props.session.tracks.filter((t) => t.muted).map((t) => t.id));
-  let hidingBefore = props.hideMutedTracks;
+  // What the memo below compares against, taken once as it starts.
+  let mutedBefore = untrack(() => new Set(props.session.tracks.filter((t) => t.muted).map((t) => t.id)));
+  let hidingBefore = untrack(() => props.hideMutedTracks);
   let dismissalsBefore = 0;
   const justMutedIds = createMemo<ReadonlySet<number>>((kept) => {
     const muted = new Set(props.session.tracks.filter((t) => t.muted).map((t) => t.id));

@@ -10,6 +10,7 @@ import {
   createSignal,
   onCleanup,
   onMount,
+  untrack,
   on,
   type JSX,
 } from "solid-js";
@@ -584,7 +585,8 @@ export default function PianoRoll(props: Props): JSX.Element {
     });
   // The notes array the roll last produced or accepted. A different array that
   // the roll did not commit came from outside.
-  let knownNotes: readonly Note[] = props.clip.notes;
+  // Seeded with the notes the roll opens on; the effect below keeps it current.
+  let knownNotes: readonly Note[] = untrack(() => props.clip.notes);
   let emitting = false;
 
   /** Every clip edit from the roll goes through here, so the roll can tell its

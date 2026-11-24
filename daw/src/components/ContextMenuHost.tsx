@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createMemo, createSignal, onCleanup, onMount, type JSX } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, onCleanup, onMount, untrack, type JSX } from "solid-js";
 import { Portal } from "solid-js/web";
 import { contextMenu, closeContextMenu, placeMenu, placeSubmenu, type MenuItem } from "../contextMenu";
 
@@ -157,7 +157,8 @@ function MenuPanel(props: {
   setOpenPath: (path: number[]) => void;
 }): JSX.Element {
   let panelEl: HTMLDivElement | undefined;
-  const [size, setSize] = createSignal({ width: MENU_WIDTH, height: estimateHeight(props.items) });
+  // A first guess from the items; onMount measures the real size.
+  const [size, setSize] = createSignal({ width: MENU_WIDTH, height: untrack(() => estimateHeight(props.items)) });
   const position = () => props.place(size());
   onMount(() => {
     // Place again with the real size once the panel has been laid out.

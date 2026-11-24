@@ -1,4 +1,4 @@
-import { For, Show, createMemo, createSignal, onCleanup, type JSX } from "solid-js";
+import { For, Show, createMemo, createSignal, onCleanup, untrack, type JSX } from "solid-js";
 import { Portal } from "solid-js/web";
 import { rankSearch } from "../soundSearch";
 import { closeOnEscape } from "../escapeDismiss";
@@ -50,7 +50,9 @@ type Props = {
 });
 
 export default function InstrumentLibrary(props: Props): JSX.Element {
-  const [draft, setDraft] = createSignal(props.currentExpression);
+  // The draft starts from the sound as it is when the library opens; after that
+  // it is the user's own working copy.
+  const [draft, setDraft] = createSignal(untrack(() => props.currentExpression));
   const expression = () => (props.onAdd ? draft() : props.currentExpression);
   function tweak(next: string) {
     if (props.onAdd) setDraft(next);
@@ -63,7 +65,7 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
     else props.onSelect(preset.expression, preset.name);
   }
   const [search, setSearch] = createSignal("");
-  const [activeCategory, setActiveCategory] = createSignal<string | null>(props.startCategory ?? null);
+  const [activeCategory, setActiveCategory] = createSignal<string | null>(untrack(() => props.startCategory) ?? null);
   const [customOpen, setCustomOpen] = createSignal(false);
   const [dragging, setDragging] = createSignal(false);
   let dragFrame: number | undefined;

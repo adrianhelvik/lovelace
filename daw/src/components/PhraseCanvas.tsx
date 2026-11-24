@@ -375,7 +375,8 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
     owner.addEventListener("keydown", key, true); cancelGesture = cancel;
   }
   const active = () => props.active !== false;
-  let wasActive = active();
+  // The tab was active or not when the canvas was made; the effect below tracks it from there.
+  let wasActive = untrack(active);
   createEffect(() => {
     const isActive = active();
     if (isActive) {
@@ -526,7 +527,8 @@ export default function PhraseCanvas(props: PhraseCanvasProps): JSX.Element {
     lastRevealedPhraseId = id;
     untrack(revealSelectedPhrase);
   });
-  let knownSongIds = new Set(songs().map(({ id }) => id));
+  // The songs that exist now are not "new"; the effect below spots later ones.
+  let knownSongIds = new Set(untrack(songs).map(({ id }) => id));
   createEffect(() => {
     const currentSongs = songs();
     const added = currentSongs.find(({ id }) => !knownSongIds.has(id));

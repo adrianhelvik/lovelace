@@ -1,4 +1,4 @@
-import { Show, createEffect, createSignal, on, type JSX } from "solid-js";
+import { Show, createEffect, createSignal, on, untrack, type JSX } from "solid-js";
 
 interface Props {
   value: string;
@@ -19,7 +19,8 @@ interface Props {
 
 export default function InlineEdit(props: Props): JSX.Element {
   const [editing, setEditing] = createSignal(false);
-  const [draft, setDraft] = createSignal(props.value);
+  // start() sets the draft from the value each time editing begins.
+  const [draft, setDraft] = createSignal(untrack(() => props.value));
 
   function commit() {
     const v = draft().trim();

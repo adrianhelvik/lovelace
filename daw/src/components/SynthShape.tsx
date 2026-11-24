@@ -1,6 +1,6 @@
 import { pictureDrag } from "./pictureDrag";
 import MixValueField from "./MixValueField";
-import { For, Show, createMemo, createSignal, type JSX } from "solid-js";
+import { For, Show, createMemo, createSignal, untrack, type JSX } from "solid-js";
 import {
   parseChain,
   extractEnvelope,
@@ -108,9 +108,10 @@ export function typedInRange(text: string, min: number, max: number): number | n
 
 export default function SynthShape(props: Props): JSX.Element {
   // The pictures' size in view box units. A wide picture also scales to the
-  // width of its column.
-  const W = props.wide ? 288 : 132;
-  const H = props.wide ? 96 : 46;
+  // width of its column. Fixed for the life of the shape: the drag frame below
+  // is built once, and every caller passes a constant.
+  const W = untrack(() => (props.wide ? 288 : 132));
+  const H = untrack(() => (props.wide ? 96 : 46));
   const [hovered, setHovered] = createSignal<"a" | "ds" | "r" | null>(null);
   const [filterHover, setFilterHover] = createSignal(false);
   const env = createMemo(() => extractEnvelope(props.expression));
@@ -729,8 +730,9 @@ function wholeNotes(note: string): number {
 /** The sound's LFO: a picture of its wave, its rate, its shape, and how far
  *  it moves the pitch, the filter and the level. */
 function LfoFigure(props: { lfo: Lfo; wide: boolean; hasFilter: boolean; onChange?: (lfo: Lfo | null) => void }): JSX.Element {
-  const W = props.wide ? 288 : 132;
-  const H = props.wide ? 48 : 30;
+  // Fixed for the life of the figure, as in SynthShape.
+  const W = untrack(() => (props.wide ? 288 : 132));
+  const H = untrack(() => (props.wide ? 48 : 30));
   const set = (change: Partial<Lfo>) => props.onChange?.({ ...props.lfo, ...change });
   // The picture spans one second, or one bar when the rate follows the
   // tempo. A cycle longer than a bar gets as many bars as it takes.
@@ -818,8 +820,9 @@ function LfoFigure(props: { lfo: Lfo; wide: boolean; hasFilter: boolean; onChang
 /** The sound's second oscillator, sub and noise: a picture of the summed
  *  wave, the second wave, its pitch, and the three levels. */
 function BlendFigure(props: { blend: Blend; first: BasicWave; wide: boolean; onChange?: (blend: Blend | null) => void }): JSX.Element {
-  const W = props.wide ? 288 : 132;
-  const H = props.wide ? 56 : 34;
+  // Fixed for the life of the figure, as in SynthShape.
+  const W = untrack(() => (props.wide ? 288 : 132));
+  const H = untrack(() => (props.wide ? 56 : 34));
   const set = (change: Partial<Blend>) => props.onChange?.({ ...props.blend, ...change });
   const f = BLEND_FIELDS;
   const interval = () => {
@@ -887,8 +890,9 @@ const MODE_LABEL: Record<Voicing["mode"], { label: string; title: string }> = {
  *  notes, and unison copies of each note with a picture of where they sit
  *  in pitch and across the stereo field. */
 function VoicesFigure(props: { voicing: Voicing; wide: boolean; onChange?: (voicing: Voicing) => void }): JSX.Element {
-  const W = props.wide ? 288 : 132;
-  const H = props.wide ? 48 : 34;
+  // Fixed for the life of the figure, as in SynthShape.
+  const W = untrack(() => (props.wide ? 288 : 132));
+  const H = untrack(() => (props.wide ? 48 : 34));
   const set = (change: Partial<Voicing>) => props.onChange?.({ ...props.voicing, ...change });
   const f = VOICE_FIELDS;
   const toggle = "toggle flex-1 rounded-sm py-0.5 text-[10px]";

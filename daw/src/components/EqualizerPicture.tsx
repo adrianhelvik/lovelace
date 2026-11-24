@@ -1,4 +1,4 @@
-import { For, Index, Show, createMemo, createSignal, type JSX } from "solid-js";
+import { For, Index, Show, createMemo, createSignal, untrack, type JSX } from "solid-js";
 import {
   EQUALIZER_FRAME, bandAt, bandChips, bandEditor, bandSwitched, equalizerDrag, equalizerPicture, equalizerTitle, firstBand, shapeAfterWheel,
 } from "../equalizerPicture";
@@ -21,7 +21,8 @@ export default function EqualizerPicture(props: {
   modulation?: ValueModulation;
 }): JSX.Element {
   const picture = createMemo(() => equalizerPicture(props.effect));
-  const [selected, setSelected] = createSignal(firstBand(props.effect));
+  // The band to start on. Which band is selected is the user's from then on.
+  const [selected, setSelected] = createSignal(untrack(() => firstBand(props.effect)));
   const [hovered, setHovered] = createSignal<number | null>(null);
   const editor = createMemo(() => bandEditor(props.effect, selected()));
   const send = (changes: readonly (readonly [number, number])[]) => {

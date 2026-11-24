@@ -1,4 +1,4 @@
-import { createMemo, createRoot, createSignal, onCleanup } from "solid-js";
+import { createMemo, createRoot, createSignal, onCleanup, untrack } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PlacementSource } from "./canvasPlacements";
 import { mixViewOf } from "./mixView";
@@ -87,7 +87,8 @@ async function reload(h: Harness, { subscribed = true } = {}) {
 function createHarness() {
   return createRoot((dispose) => {
     const [project, setProject] = createSignal(projectFixture());
-    const songId = project().songs[0]!.id;
+    // The harness drives the song the project starts with.
+    const songId = untrack(project).songs[0]!.id;
     // As in App, the session is a memo, so an unchanged song keeps its object
     // and a Play after Stop resumes it.
     const session = createMemo(() => projectSongSession(project(), songId) ?? null);

@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createSignal, type JSX } from "solid-js";
+import { For, Show, createEffect, createSignal, untrack, type JSX } from "solid-js";
 import { leaveValueField } from "../leaveField";
 import DecimalInput from "./DecimalInput";
 import { VALUE_GAP, valueColumnsTemplate } from "../valueRowLayout";
@@ -34,7 +34,8 @@ export default function ParameterControl(props: { label: string; value: number; 
    *  it as a mark. */
   live?: number | null }): JSX.Element {
   const [editing, setEditing] = createSignal(false);
-  const [draft, setDraft] = createSignal(String(props.value));
+  // The effect below keeps the draft on the value while it is not being edited.
+  const [draft, setDraft] = createSignal(String(untrack(() => props.value)));
   const clamp = (value: number) => Math.min(props.max, Math.max(props.min, value));
   const normalize = (value: number) => {
     const step = props.step > 0 ? props.step : 1;

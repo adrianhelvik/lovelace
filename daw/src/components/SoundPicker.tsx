@@ -111,7 +111,7 @@ export default function SoundPicker(props: SoundPickerProps): JSX.Element {
     return library().find((sound) => sound.expression.trim() === current.expression.trim() && !SOURCE_CATEGORIES.has(sound.category));
   });
   if (originalPreset) setFilter({ ...NO_FILTER, kind: originalPreset.category });
-  const [selectedName, setSelectedName] = createSignal<string>(originalPreset?.name ?? (props.current ? CURRENT : ""));
+  const [selectedName, setSelectedName] = createSignal<string>(originalPreset?.name ?? (untrack(() => props.current) ? CURRENT : ""));
   /** The row of the sound a try goes back to. */
   const isOriginal = (sound: InstrumentPreset) => trying() && (sound === originalPreset || sound.category === CURRENT);
   const selected = createMemo(() => {

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { createSignal } from "solid-js";
+import { createSignal, untrack } from "solid-js";
 import { GM_KIT, printKit } from "./kit";
 import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -105,7 +105,7 @@ describe("blank project to first instrument", () => {
     fireEvent.change(screen.getByRole("combobox", { name: /apply to/i }), {
       target: { value: "1" },
     });
-    expect(target()).toBe(1);
+    expect(untrack(target)).toBe(1);
 
     fireEvent.click(preset);
     expect(audition).toHaveBeenCalledTimes(1);
