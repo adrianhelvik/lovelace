@@ -42,11 +42,14 @@ export default function BusStrip(props: {
       data-bus-strip={props.bus.name}
       onContextMenu={(event) => {
         if ((event.target as HTMLElement).closest("input, textarea")) return;
+        // The menu stays open a moment. Its rows act on the handlers it opened with.
+        const openEffects = props.onOpenEffects;
+        const remove = props.onRemove;
         openContextMenu(event, [
           menuItem("Rename…", () => setRenameRequest((n) => n + 1), props.onRename ? undefined : { disabled: true }),
-          menuItem("Open effects", () => props.onOpenEffects()),
+          menuItem("Open effects", () => openEffects()),
           menuSeparator,
-          menuItem("Remove bus", () => props.onRemove?.(), { danger: true, disabled: !props.onRemove }),
+          menuItem("Remove bus", () => remove?.(), { danger: true, disabled: !remove }),
         ]);
       }}
     >
