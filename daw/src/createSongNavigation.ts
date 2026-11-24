@@ -12,6 +12,10 @@ export interface SongNavigationDependencies {
   invalidateRender: () => void;
   clearScopedUi: () => void;
   restoreLoop: (session: Session) => void | Promise<void>;
+  /** Called once no request is left. Whoever was told to wait while the song
+   *  changed goes on: an undo while the song plays swaps the undone song in
+   *  from here, because the transport sent nothing during the step. */
+  transitionEnded?: () => void;
 }
 
 export interface SongNavigationController {
@@ -43,6 +47,7 @@ export function createSongNavigation(deps: SongNavigationDependencies): SongNavi
     return task.finally(() => {
       pending--;
       transitioning = pending > 0;
+      if (!transitioning) deps.transitionEnded?.();
     });
   }
 

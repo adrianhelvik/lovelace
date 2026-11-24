@@ -6619,6 +6619,7 @@ export default function App() {
     stopPreview: finalizeAutoGesture,
     stopTransport: playback.stopForSongChange, invalidateRender: transport.invalidateRender,
     clearScopedUi: clearSongScopedUi, restoreLoop: restoreLoopFromSession,
+    transitionEnded: playback.resumeAfterSongChange,
   });
   // The agent link: an agent reads and changes the song in this window
   // through `lovelace-daw mcp`. Its change is an ordinary edit, one undo step.

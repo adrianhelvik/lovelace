@@ -63,6 +63,22 @@ describe("createSongNavigation", () => {
     expect(navigation.isTransitioning()).toBe(false);
   });
 
+  it("tells whoever waited that the change ended, once no request is left", async () => {
+    const h = harness();
+    const ended = vi.fn(() => expect(h.navigation.isTransitioning()).toBe(false));
+    const navigation = createSongNavigation({
+      activeSongId: h.active, session: () => h.songs.get(h.active()) ?? null,
+      selectSong: () => true, canLeave: () => true, stopPreview: vi.fn(), stopTransport: vi.fn(async () => {}),
+      invalidateRender: vi.fn(), clearScopedUi: h.clear, restoreLoop: () => {}, transitionEnded: ended,
+    });
+    const first = navigation.historyStep(() => {});
+    const second = navigation.historyStep(() => {});
+    await first;
+    expect(ended).not.toHaveBeenCalled();
+    await second;
+    expect(ended).toHaveBeenCalledOnce();
+  });
+
   it("clears song-scoped ids and restores the fallback after history removes the active song", async () => {
     const h = harness();
     h.setActive(2);

@@ -753,6 +753,12 @@ export function createPlayback(deps: PlaybackDependencies) {
     pump();
   }
 
+  /** Sends what the engine still lacks. A song change holds every command
+   *  back, and this goes on when it ends. */
+  function resumeAfterSongChange() {
+    pump();
+  }
+
   /** Brings an edit into the playing song without stopping it. */
   function swapSong() {
     swapWanted = true;
@@ -832,7 +838,7 @@ export function createPlayback(deps: PlaybackDependencies) {
     target, targetName, sounding, isPlaying, playState, playingRegion, playingPhraseId, chip,
     chooseTarget, play, stop, stopAll: () => stopAll(), stopAuditions, stopForSongChange, togglePlay, playOrStop, playRegion, prepareTake,
     playFromStart, playFromLoopStart, pauseOrResume, playFromRuler, replayEditedIdea, phrasePlayheadBeats,
-    retimeSong, swapSong, toggleMetronome,
+    retimeSong, swapSong, toggleMetronome, resumeAfterSongChange,
   };
 }
 
