@@ -2072,16 +2072,18 @@ export default function App() {
   }
 
   onMount(() => {
+    async function importDroppedFiles(event: { payload: { paths: string[]; position: { x: number; y: number } } }) {
+      if (choiceDialog()) return;
+      const drop = dropPointInPage(event.payload.position, {
+        windows: /Windows/i.test(navigator.userAgent), devicePixelRatio: window.devicePixelRatio || 1,
+      });
+      const hit = document.elementFromPoint(drop.x, drop.y) as HTMLElement | null;
+      await importFilesAt(event.payload.paths, fileDropTargetAt(hit, drop.x, drop.y));
+    }
+
     removeOnCleanup(listen<{ paths: string[]; position: { x: number; y: number } }>(
         "tauri://drag-drop",
-        asHandler(async (event) => {
-          if (choiceDialog()) return;
-          const drop = dropPointInPage(event.payload.position, {
-            windows: /Windows/i.test(navigator.userAgent), devicePixelRatio: window.devicePixelRatio || 1,
-          });
-          const hit = document.elementFromPoint(drop.x, drop.y) as HTMLElement | null;
-          await importFilesAt(event.payload.paths, fileDropTargetAt(hit, drop.x, drop.y));
-        }),
+        asHandler(importDroppedFiles),
       ));
   });
 
@@ -2284,7 +2286,7 @@ export default function App() {
     }
   }
 
-  onMount(asHandler(async () => {
+  async function startUp() {
     // Solid's owner is gone after the first await. Effects and cleanups made
     // after the awaits run under the owner kept here, so an unmount removes
     // them. An app that unmounted during an await stops there.
@@ -2430,7 +2432,7 @@ export default function App() {
     // Autosave the explicit project path every minute. Untitled work never
     // triggers a surprise file dialog; the recovery path above protects it.
     const AUTOSAVE_MS = 60_000; // 1 minute
-    const autosaveTimer = window.setInterval(async () => {
+    async function autosave() {
       if (!history.isDirty()) return;
       const cur = session();
       const path = projectPath();
@@ -2444,7 +2446,9 @@ export default function App() {
       } catch {
         // Quiet: failed autosave shouldn't pop a dialog mid-edit.
       }
-    }, AUTOSAVE_MS);
+    }
+
+    const autosaveTimer = window.setInterval(autosave, AUTOSAVE_MS);
     onUnmount(() => window.clearInterval(autosaveTimer));
 
     const flushHiddenRecovery = () => {
@@ -2473,7 +2477,7 @@ export default function App() {
     window.addEventListener("beforeunload", beforeUnload);
     onUnmount(() => window.removeEventListener("beforeunload", beforeUnload));
 
-    const handler = asHandler(async (e: KeyboardEvent) => {
+    async function handleWindowKeyDown(e: KeyboardEvent) {
       if (choiceDialog() || showExport()) return;
       // A modal dialog keeps its keys to itself.
       if (modalDialogOpen()) return;
@@ -3073,10 +3077,14 @@ export default function App() {
         e.preventDefault();
         setShowShortcuts((v) => !v);
       }
-    });
+    }
+
+    const handler = asHandler(handleWindowKeyDown);
     window.addEventListener("keydown", handler);
     onUnmount(() => window.removeEventListener("keydown", handler));
-  }));
+  }
+
+  onMount(() => { void startUp(); });
 
   /** Select the next (1) or previous (-1) phrase on the selected phrase's
    *  track, or the first / last phrase of the one selected track. Returns
@@ -4664,6 +4672,42 @@ export default function App() {
       const i = sorted.findIndex((c) => c.id === clipId);
       return i >= 0 && i + 1 < sorted.length;
     })();
+    async function commentOnClip() {
+      const songId = workspace.activeSongId(), ids = new Set(selectedClipIds());
+      const next = await enterText({ title: "Clip comment", label: "Comment", value: clip.comment ?? "", multiline: true, submitLabel: "Save" });
+      if (next == null) return;
+      const liveIds = selectedClipIds();
+      if (workspace.activeSongId() !== songId || liveIds.size !== ids.size || ![...ids].every((id) => liveIds.has(id))) return;
+      const trimmed = next.trim();
+      patchSelectedClips(() => ({ comment: trimmed.length === 0 ? undefined : trimmed }));
+    }
+
+    async function staggerClips() {
+      const songId = workspace.activeSongId(), ids = new Set(selectedClipIds());
+      const step = await enterNumber({ title: `Stagger ${n} clips`, label: "Interval in bars", value: 2, min: 0.01, step: 0.01, submitLabel: "Stagger" });
+      const liveIds = selectedClipIds();
+      if (workspace.activeSongId() !== songId || !step || liveIds.size !== ids.size || ![...ids].every((id) => liveIds.has(id))) return;
+      handleStaggerSelectedClips(step);
+    }
+
+    async function setCustomClipColour() {
+      const songId = workspace.activeSongId();
+      const next = await enterText({ title: "Custom clip colour", label: "Hex colour", value: clip.color ?? "", placeholder: "#2a6fdc", submitLabel: "Set colour",
+        validate: (value) => !value.trim() || /^#[0-9a-fA-F]{3,8}$/.test(value.trim()) ? null : "Use a hex colour such as #2a6fdc." });
+      if (next == null) return;
+      if (workspace.activeSongId() !== songId) return;
+      const trimmed = next.trim();
+      if (!trimmed) {
+        handleColorSelectedClips(undefined);
+        return;
+      }
+      if (!/^#[0-9a-fA-F]{3,8}$/.test(trimmed)) {
+        showToast(`Not a valid hex colour: "${trimmed}". Expected #rrggbb`, "error");
+        return;
+      }
+      handleColorSelectedClips(trimmed);
+    }
+
     openContextMenu(e, [
       menuItem(clip.audio ? "Edit vocal" : "Edit notes", () => handleOpenClip(clipId, "vocal")),
       !!audioEdit?.follow && menuItem("Warp markers", () => handleOpenClip(clipId, "warp")),
@@ -4721,23 +4765,7 @@ export default function App() {
       }),
       menuSubmenu("More colours", [
         menuItem("🎲 Random colour", () => handleColorSelectedClips(CLIP_COLORS[Math.floor(Math.random() * CLIP_COLORS.length)] ?? CLIP_COLORS[0])),
-        menuItem("Custom colour…", asHandler(async () => {
-          const songId = workspace.activeSongId();
-          const next = await enterText({ title: "Custom clip colour", label: "Hex colour", value: clip.color ?? "", placeholder: "#2a6fdc", submitLabel: "Set colour",
-            validate: (value) => !value.trim() || /^#[0-9a-fA-F]{3,8}$/.test(value.trim()) ? null : "Use a hex colour such as #2a6fdc." });
-          if (next == null) return;
-          if (workspace.activeSongId() !== songId) return;
-          const trimmed = next.trim();
-          if (!trimmed) {
-            handleColorSelectedClips(undefined);
-            return;
-          }
-          if (!/^#[0-9a-fA-F]{3,8}$/.test(trimmed)) {
-            showToast(`Not a valid hex colour: "${trimmed}". Expected #rrggbb`, "error");
-            return;
-          }
-          handleColorSelectedClips(trimmed);
-        })),
+        menuItem("Custom colour…", asHandler(setCustomClipColour)),
       ]),
       menuSeparator,
       !multi && menuItem(clip.muted ? "Unmute clip" : "Mute clip", () => handleToggleClipMute(clipId)),
@@ -4882,13 +4910,7 @@ export default function App() {
         multi && menuItem(`Distribute ${n} clips evenly`, () => handleDistributeSelectedClipsEvenly(), {
           hint: "uniform gaps",
         }),
-        multi && menuItem(`Stagger ${n} clips…`, asHandler(async () => {
-          const songId = workspace.activeSongId(), ids = new Set(selectedClipIds());
-          const step = await enterNumber({ title: `Stagger ${n} clips`, label: "Interval in bars", value: 2, min: 0.01, step: 0.01, submitLabel: "Stagger" });
-          const liveIds = selectedClipIds();
-          if (workspace.activeSongId() !== songId || !step || liveIds.size !== ids.size || ![...ids].every((id) => liveIds.has(id))) return;
-          handleStaggerSelectedClips(step);
-        }), { hint: "fixed step" }),
+        multi && menuItem(`Stagger ${n} clips…`, asHandler(staggerClips), { hint: "fixed step" }),
         menuItem(multi ? `Snap ${n} clips to whole bars` : "Snap to whole bars", () => handleSnapSelectedClipsToBars(), {
           hint: "round start + length",
         }),
@@ -4961,21 +4983,22 @@ export default function App() {
         // List up to 8 most-recent user patterns inline; the full library is
         // available via "Manage patterns…" below.
         ...(userPatterns().length > 0
-          ? userPatterns().slice(0, 8).map((p) =>
-              menuItem(
+          ? userPatterns().slice(0, 8).map((p) => {
+              async function applySavedPhrase() {
+                const targetIds = new Set(selectedClipIds());
+                const targetSongId = workspace.activeSongId();
+                const sizing = await choose({ title: `Apply ${p.name}`, message: "Choose how the saved phrase fits the selected clips.", options: [
+                  { value: "resize", label: "Resize clips to phrase", primary: true },
+                  { value: "keep", label: "Keep clip lengths", description: "Notes past each clip's end won't sound." },
+                ] });
+                if (sizing != null) handleApplyPatternToSelectedClips(p, sizing === "resize", targetIds, targetSongId);
+              }
+              return menuItem(
                 `Use saved phrase: ${p.name}`,
-                asHandler(async () => {
-                  const targetIds = new Set(selectedClipIds());
-                  const targetSongId = workspace.activeSongId();
-                  const sizing = await choose({ title: `Apply ${p.name}`, message: "Choose how the saved phrase fits the selected clips.", options: [
-                    { value: "resize", label: "Resize clips to phrase", primary: true },
-                    { value: "keep", label: "Keep clip lengths", description: "Notes past each clip's end won't sound." },
-                  ] });
-                  if (sizing != null) handleApplyPatternToSelectedClips(p, sizing === "resize", targetIds, targetSongId);
-                }),
+                asHandler(applySavedPhrase),
                 { hint: `${formatBars(p.length_bars)} · ${p.notes.length} notes` },
-              ),
-            )
+              );
+            })
           : []),
         userPatterns().length > 0 && menuItem(
           userPatterns().length > 8
@@ -5051,15 +5074,7 @@ export default function App() {
       menuSubmenu("More clip options", [
         !multi && menuItem(
           clip.comment && clip.comment.length > 0 ? "Comment… (edit)" : "Comment…",
-          asHandler(async () => {
-            const songId = workspace.activeSongId(), ids = new Set(selectedClipIds());
-            const next = await enterText({ title: "Clip comment", label: "Comment", value: clip.comment ?? "", multiline: true, submitLabel: "Save" });
-            if (next == null) return;
-            const liveIds = selectedClipIds();
-            if (workspace.activeSongId() !== songId || liveIds.size !== ids.size || ![...ids].every((id) => liveIds.has(id))) return;
-            const trimmed = next.trim();
-            patchSelectedClips(() => ({ comment: trimmed.length === 0 ? undefined : trimmed }));
-          }),
+          asHandler(commentOnClip),
           { hint: clip.comment && clip.comment.length > 0 ? `📝 ${clip.comment.slice(0, 24)}${clip.comment.length > 24 ? "…" : ""}` : undefined },
         ),
         menuItem(
@@ -8650,6 +8665,49 @@ export default function App() {
     return items;
   }
 
+  /** What the master volume / pan curve panel draws while one of those two
+   *  curves is open, or `null`. Worked out here, not in the JSX, so that "no
+   *  panel" is a value the `<Show>` reads rather than an early return. */
+  const masterCurvePanel = createMemo(() => {
+    const s = session();
+    const view = s?.master_automation_view;
+    if (!s || (view !== "volume" && view !== "pan")) return null;
+    const isPan = view === "pan";
+    const points = isPan
+      ? (s.master_automation?.pan ?? [])
+      : (s.master_automation?.volume ?? []);
+    const songLen = Math.max(beatsPerBar(), sessionLengthBeats(s));
+    const pp = pixelsPerBeat();
+    const w = Math.min(800, Math.max(360, songLen * pp + 24));
+    const fmt = (v: number) => v.toFixed(2);
+    return { isPan, points, staticValue: isPan ? (s.master_pan ?? 0) : (s.master_volume ?? 1.0), songLen, w, fmt };
+  });
+
+  /** The same for a master FX parameter's curve (`fx:<effect>:<param>`), or
+   *  `null` when none is open or the effect or parameter no longer exists. */
+  const masterEffectCurvePanel = createMemo(() => {
+    const s = session();
+    if (!s?.master_automation_view) return null;
+    const m = /^fx:(\d+):(\d+)$/.exec(s.master_automation_view);
+    if (!m) return null;
+    const effectIdx = Number(m[1]);
+    const paramIdx = Number(m[2]);
+    const fx = s.master_effects?.[effectIdx];
+    if (!fx) return null;
+    const def = effectDef(fx.kind);
+    const pdef = def?.params[paramIdx];
+    if (!pdef) return null;
+    const fmt = (v: number) =>
+      `${pdef.step >= 1 ? v.toFixed(0) : v.toFixed(2)}${pdef.unit ? ` ${pdef.unit}` : ""}`;
+    const points = fx.param_automation?.[paramIdx] ?? [];
+    const songLen = Math.max(beatsPerBar(), sessionLengthBeats(s));
+    const pp = pixelsPerBeat();
+    // Panel width hugs the song span up to 800px; height fixed at 96px
+    // for the curve area plus a slim header.
+    const w = Math.min(800, Math.max(360, songLen * pp + 24));
+    return { def, fx, pdef, paramIdx, points, songLen, w, fmt };
+  });
+
   return (
     <SendBusActions.Provider value={sendBusActions}>
     <main class="h-screen w-screen flex flex-col bg-(--color-bg) text-(--color-text) overflow-hidden">
@@ -10076,18 +10134,9 @@ export default function App() {
           already runs master FX `param_automation` (sprint 315 / β.0) so the
           curve is audible the moment it has two points. The panel sits above
           the status footer; the close X clears `master_automation_view`. */}
-<Show when={session()?.master_automation_view === "volume" || session()?.master_automation_view === "pan"}>
-        {(() => {
-          const s = session();
-          if (!s) return null;
-          const isPan = s.master_automation_view === "pan";
-          const points = isPan
-            ? (s.master_automation?.pan ?? [])
-            : (s.master_automation?.volume ?? []);
-          const songLen = Math.max(beatsPerBar(), sessionLengthBeats(s));
-          const pp = pixelsPerBeat();
-          const w = Math.min(800, Math.max(360, songLen * pp + 24));
-          const fmt = (v: number) => v.toFixed(2);
+      <Show when={masterCurvePanel()} keyed>
+        {(panel) => {
+          const { isPan, points, staticValue, songLen, w, fmt } = panel;
           return (
             <div class="fixed left-1/2 -translate-x-1/2 bottom-8 z-40 bg-(--color-surface) border border-(--color-border-strong) rounded shadow-2xl p-2 flex flex-col gap-1" style={{ width: `${w}px` }}>
               <div class="flex items-center gap-2 px-1">
@@ -10109,7 +10158,7 @@ export default function App() {
                 <AutomationOverlay
                   range={isPan ? { lo: -1, hi: 1, label: "pan", fmt } : { lo: 0, hi: 1.5, label: "volume", fmt }}
                   points={points}
-                  staticValue={isPan ? (s.master_pan ?? 0) : (s.master_volume ?? 1.0)}
+                  staticValue={staticValue}
                   songBeats={songLen}
                   pixelsPerBeat={Math.max(8, (w - 16) / Math.max(1, songLen))}
                   height={96}
@@ -10120,29 +10169,11 @@ export default function App() {
               </div>
             </div>
           );
-        })()}
+        }}
       </Show>
-      <Show when={session()?.master_automation_view && session()?.master_automation_view?.startsWith("fx:") && (session()?.master_effects?.length ?? 0) > 0}>
-        {(() => {
-          const s = session();
-          if (!s?.master_automation_view) return null;
-          const m = /^fx:(\d+):(\d+)$/.exec(s.master_automation_view);
-          if (!m) return null;
-          const effectIdx = Number(m[1]);
-          const paramIdx = Number(m[2]);
-          const fx = s.master_effects?.[effectIdx];
-          if (!fx) return null;
-          const def = effectDef(fx.kind);
-          const pdef = def?.params[paramIdx];
-          if (!pdef) return null;
-          const fmt = (v: number) =>
-            `${pdef.step >= 1 ? v.toFixed(0) : v.toFixed(2)}${pdef.unit ? ` ${pdef.unit}` : ""}`;
-          const points = fx.param_automation?.[paramIdx] ?? [];
-          const songLen = Math.max(beatsPerBar(), sessionLengthBeats(s));
-          const pp = pixelsPerBeat();
-          // Panel width hugs the song span up to 800px; height fixed at 96px
-          // for the curve area plus a slim header.
-          const w = Math.min(800, Math.max(360, songLen * pp + 24));
+      <Show when={masterEffectCurvePanel()} keyed>
+        {(panel) => {
+          const { def, fx, pdef, paramIdx, points, songLen, w, fmt } = panel;
           return (
             <div class="fixed left-1/2 -translate-x-1/2 bottom-8 z-40 bg-(--color-surface) border border-(--color-border-strong) rounded shadow-2xl p-2 flex flex-col gap-1" style={{ width: `${w}px` }}>
               <div class="flex items-center gap-2 px-1">
@@ -10175,7 +10206,7 @@ export default function App() {
               </div>
             </div>
           );
-        })()}
+        }}
       </Show>
       <Show when={pendingRecovery()}>
         {(draft) => (

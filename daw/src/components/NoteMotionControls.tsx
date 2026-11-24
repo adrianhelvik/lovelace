@@ -63,8 +63,9 @@ export default function NoteMotionControls(props: Props): JSX.Element {
   }
 
   function setEdge(edge: "from" | "to", next: number) {
-    const clamped = Math.max(kind() === "bend" ? -depthMax() : 0, Math.min(depthMax(), next));
-    transform((current) => kind() === "bend"
+    const active = kind();
+    const clamped = Math.max(active === "bend" ? -depthMax() : 0, Math.min(depthMax(), next));
+    transform((current) => active === "bend"
       ? { ...(current as NoteExpressionRange), [edge]: clamped }
       : { ...(current as PeriodicNoteExpression), depth: { ...(current as PeriodicNoteExpression).depth, [edge]: clamped } }, false);
   }
@@ -86,7 +87,7 @@ export default function NoteMotionControls(props: Props): JSX.Element {
     const rate = isPeriodic() ? (value() as PeriodicNoteExpression).rate : null;
     const beats = representative()?.length_beats ?? 1;
     const cycles = rate ? Math.max(0.5, Math.min(12, rate.kind === "beats" ? beats / Math.max(0.125, rate.value) : beats * 60 / Math.max(1, props.bpm ?? 120) * rate.value)) : 1;
-    return Array.from({ length: 101 }, (_, index) => {
+    return Array.from({ length: 101 }).map((_, index) => {
       const t = index / 100;
       const raw = current.from + (current.to - current.from) * curveAt(current.curve, t);
       const normalized = kind() === "bend" ? raw / 12 : raw / Math.max(0.0001, depthMax());
@@ -197,7 +198,7 @@ export default function NoteMotionControls(props: Props): JSX.Element {
               <option value="4">1/1</option><option value="2">1/2</option><option value="1">1/4</option><option value="0.5">1/8</option><option value="0.25">1/16</option>
             </select>
           </Show>
-          <CurveSelect value={range().curve} onChange={(curve) => transform((current) => kind() === "bend" ? { ...(current as NoteExpressionRange), curve } : { ...(current as PeriodicNoteExpression), depth: { ...(current as PeriodicNoteExpression).depth, curve } })} />
+          <CurveSelect value={range().curve} onChange={(curve) => { const active = kind(); transform((current) => active === "bend" ? { ...(current as NoteExpressionRange), curve } : { ...(current as PeriodicNoteExpression), depth: { ...(current as PeriodicNoteExpression).depth, curve } }); }} />
         </div>
       </Show>
       <Show when={!isPeriodic()}><div class="flex justify-end"><CurveSelect value={range().curve} onChange={(curve) => transform((current) => ({ ...(current as NoteExpressionRange), curve }))} /></div></Show>

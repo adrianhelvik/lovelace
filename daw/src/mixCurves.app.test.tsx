@@ -26,9 +26,9 @@ function freshStorage() {
 beforeEach(() => { tauri.reset(); freshStorage(); });
 afterEach(() => { closeContextMenu(); cleanup(); });
 
-async function startWithSong() {
+async function startWithSong(sessionExtras: Record<string, unknown> = {}) {
   const project = migrateSessionToProject({
-    bpm: 120, time_signature: [4, 4], instruments: [], patterns: [],
+    bpm: 120, time_signature: [4, 4], instruments: [], patterns: [], ...sessionExtras,
     tracks: [{ id: 1, name: "Keys", instrument: "saw(@pitch)", volume: 1,
       clips: [{ id: 1, start_bars: 0, length_bars: 4, notes: [{ pitch: 60, start_beats: 0, length_beats: 1, velocity: 100 }] }] }],
   } as unknown as Session);
@@ -69,4 +69,15 @@ it("leaves the master pan as it was after its curve is only looked at", async ()
   await screen.findByText("Master automation");
   fireEvent.click(screen.getByTitle("close the master automation panel (curve data stays)"));
   expect(within(mixer).getByRole("button", { name: "Automate master pan" })).toBeTruthy();
+}, 30000);
+
+it("shows the master effect curve that is open, and closes it", async () => {
+  await startWithSong({
+    master_effects: [{ kind: "lpf", params: [1200, 0.7] }],
+    master_automation_view: "fx:0:0",
+  });
+  const panel = (await screen.findByText("Master automation")).closest("div.fixed") as HTMLElement;
+  expect(within(panel).getByText("Low-pass filter · cutoff")).toBeTruthy();
+  fireEvent.click(within(panel).getByTitle("close the master automation panel (curve data stays)"));
+  await waitFor(() => expect(screen.queryByText("Master automation")).toBeNull());
 }, 30000);

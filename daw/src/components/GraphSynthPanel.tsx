@@ -113,30 +113,30 @@ export default function GraphSynthPanel(props: Props): JSX.Element {
               <Show when={sel()} fallback={<div class="text-[11px] text-(--color-text-muted)">Select a graph synth.</div>}>
                 {(() => {
                   const g = sel()!;
-                  const render = (kind: "node" | "mod", item: GraphNode, i: number) => {
-                    const uses = () => referencedSiblings(item.value, siblingNames(g).filter((n) => n !== item.name));
+                  const Row = (p: { kind: "node" | "mod"; item: GraphNode; index: number }) => {
+                    const uses = () => referencedSiblings(p.item.value, siblingNames(g).filter((n) => n !== p.item.name));
                     return (
                       <div class="flex items-start gap-2 mb-1.5">
-                        <span class="text-[10px] font-mono text-(--color-text-muted) w-7 pt-1.5 shrink-0">{kind}</span>
+                        <span class="text-[10px] font-mono text-(--color-text-muted) w-7 pt-1.5 shrink-0">{p.kind}</span>
                         <input
                           class="w-28 shrink-0 bg-(--color-panel) border border-(--color-border) rounded px-2 py-1 text-xs font-mono text-(--color-accent-bright) outline-none focus:border-(--color-accent)"
-                          value={item.name}
+                          value={p.item.name}
                           title="node name (referenced by sibling nodes / out)"
-                          onChange={(e) => kind === "node" ? updateNode(g, i, { name: e.currentTarget.value.trim() }) : updateMod(g, i, { name: e.currentTarget.value.trim() })}
+                          onChange={(e) => p.kind === "node" ? updateNode(g, p.index, { name: e.currentTarget.value.trim() }) : updateMod(g, p.index, { name: e.currentTarget.value.trim() })}
                         />
                         <span class="pt-1.5 text-(--color-text-muted)">=</span>
                         <div class="flex-1 min-w-0">
                           <input
                             class="w-full bg-(--color-panel) border border-(--color-border) rounded px-2 py-1 text-xs font-mono text-(--color-text) outline-none focus:border-(--color-accent)"
-                            value={item.value}
+                            value={p.item.value}
                             title="the node's expression (Lovelace source)"
-                            onChange={(e) => kind === "node" ? updateNode(g, i, { value: e.currentTarget.value }) : updateMod(g, i, { value: e.currentTarget.value })}
+                            onChange={(e) => p.kind === "node" ? updateNode(g, p.index, { value: e.currentTarget.value }) : updateMod(g, p.index, { value: e.currentTarget.value })}
                           />
                           <Show when={uses().length > 0}>
                             <div class="text-[10px] text-(--color-text-muted) mt-0.5 pl-1">↳ wires from: {uses().join(", ")}</div>
                           </Show>
                         </div>
-                        <button class="text-(--color-text-muted) hover:text-(--color-danger) pt-1.5" title={`remove ${kind}`} onClick={() => kind === "node" ? removeNode(g, i) : removeMod(g, i)}>×</button>
+                        <button class="text-(--color-text-muted) hover:text-(--color-danger) pt-1.5" title={`remove ${p.kind}`} onClick={() => p.kind === "node" ? removeNode(g, p.index) : removeMod(g, p.index)}>×</button>
                       </div>
                     );
                   };
@@ -149,8 +149,8 @@ export default function GraphSynthPanel(props: Props): JSX.Element {
                         <span class="text-xs font-semibold text-(--color-text) ml-3">Mods</span>
                         <button class="chip-button hover:chip-button-hover px-1.5 text-[11px]" onClick={() => addMod(g)}>+ mod</button>
                       </div>
-                      <For each={g.nodes ?? []}>{(n, i) => render("node", n, i())}</For>
-                      <For each={g.mods ?? []}>{(m, i) => render("mod", m, i())}</For>
+                      <For each={g.nodes ?? []}>{(n, i) => <Row kind="node" item={n} index={i()} />}</For>
+                      <For each={g.mods ?? []}>{(m, i) => <Row kind="mod" item={m} index={i()} />}</For>
                       <div class="flex items-start gap-2 mt-3 pt-3 border-t border-(--color-border)">
                         <span class="text-[10px] font-mono text-(--color-text) w-7 pt-1.5 shrink-0 font-semibold">out</span>
                         <span class="pt-1.5 text-(--color-text-muted) pl-[7.5rem]">=</span>

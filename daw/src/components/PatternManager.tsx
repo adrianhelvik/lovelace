@@ -3,7 +3,6 @@ import { For, Show, type JSX } from "solid-js";
 import { closeOnEscape } from "../escapeDismiss";
 import { patternNameTaken, type UserPattern } from "../patterns";
 import { confirmAction, enterText } from "../choiceDialog";
-import { asHandler } from "../asHandler";
 
 interface Props {
   patterns: UserPattern[];
@@ -31,6 +30,17 @@ function timeAgo(ts: number): string {
  *  actions. Backed by the same store the inline clip-menu items use. */
 export default function PatternManager(props: Props): JSX.Element {
   closeOnEscape(() => props.onClose());
+
+  async function renamePhrase(name: string) {
+    const next = await enterText({ title: "Rename saved phrase", label: "Name", value: name, submitLabel: "Rename", validate: (value) => value.trim() ? patternNameTaken(props.patterns, value, name) : "Enter a name." });
+    if (next != null && next.trim() !== "" && next.trim() !== name) {
+      props.onRename(name, next.trim());
+    }
+  }
+
+  async function removePhrase(name: string) {
+    if (await confirmAction({ title: `Delete the saved phrase "${name}"?`, message: "You can't undo this.", confirmLabel: "Delete" })) props.onRemove(name);
+  }
 
   return (
     <div
@@ -89,20 +99,13 @@ export default function PatternManager(props: Props): JSX.Element {
                   </button>
                   <button
                     class="chip-button hover:chip-button-hover text-[10px]"
-                    onClick={asHandler(async () => {
-                      const next = await enterText({ title: "Rename saved phrase", label: "Name", value: p.name, submitLabel: "Rename", validate: (value) => value.trim() ? patternNameTaken(props.patterns, value, p.name) : "Enter a name." });
-                      if (next != null && next.trim() !== "" && next.trim() !== p.name) {
-                        props.onRename(p.name, next.trim());
-                      }
-                    })}
+                    onClick={() => void renamePhrase(p.name)}
                   >
                     Rename
                   </button>
                   <button
                     class="chip-button hover:chip-button-hover text-[10px] hover:bg-(--color-danger-tint) hover:text-(--color-danger)"
-                    onClick={asHandler(async () => {
-                      if (await confirmAction({ title: `Delete the saved phrase "${p.name}"?`, message: "You can't undo this.", confirmLabel: "Delete" })) props.onRemove(p.name);
-                    })}
+                    onClick={() => void removePhrase(p.name)}
                   >
                     Delete
                   </button>

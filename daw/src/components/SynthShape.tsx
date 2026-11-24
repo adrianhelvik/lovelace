@@ -366,8 +366,8 @@ export default function SynthShape(props: Props): JSX.Element {
                   {/* frame tick marks: sine · tri · saw · square */}
                   <For each={MORPH_FRAMES}>
                     {(_f, i) => {
-                      const fx = 2 + (i() / (MORPH_FRAMES.length - 1)) * (W - 4);
-                      return <line x1={fx} y1={H - 4} x2={fx} y2={H - 2} stroke="var(--color-border-strong)" stroke-width="1" />;
+                      const fx = () => 2 + (i() / (MORPH_FRAMES.length - 1)) * (W - 4);
+                      return <line x1={fx()} y1={H - 4} x2={fx()} y2={H - 2} stroke="var(--color-border-strong)" stroke-width="1" />;
                     }}
                   </For>
                   <path d={morphWaveformPath(m().morph, W, H, 3)} fill="none" stroke="var(--color-accent-bright)" stroke-width="1.5" />

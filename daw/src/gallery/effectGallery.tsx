@@ -87,7 +87,10 @@ function Gallery() {
   const timer = setInterval(() => setTime((t) => t + 0.05), 50);
   onCleanup(() => clearInterval(timer));
   // A fake reduction that swells and falls, with a peak that holds.
-  const fake = (seed: number) => (band = 0) => Math.max(0, 6 * Math.sin(time() * 1.7 + seed + band) + 2 + band);
+  const fake = (seed: number) => {
+    const reduction = (band = 0) => Math.max(0, 6 * Math.sin(time() * 1.7 + seed + band) + 2 + band);
+    return reduction;
+  };
   const peak = (seed: number) => (band = 0) => 8 + band + seed % 3;
   return (
     <main class="grid gap-4 p-4" style={{ "grid-template-columns": `repeat(auto-fill, ${WIDTH}px)` }}>

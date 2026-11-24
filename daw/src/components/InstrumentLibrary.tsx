@@ -444,6 +444,7 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
                     <For each={group.presets}>
                       {(preset) => {
                         const isActive = preset.expression === expression();
+                        const icon = presetTileIcon(preset.expression);
                         const family = synthesisType(preset.expression);
                         return (
                           <li class="flex min-w-0 rounded-md border border-(--color-border) bg-(--color-bg) transition-colors hover:border-(--color-border-strong) hover:bg-(--color-panel)/55 focus-within:border-(--color-accent)">
@@ -465,12 +466,11 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
                               onDragEnd={endPresetDrag}
                             >
                               <span class="grid h-9 w-9 shrink-0 place-items-center rounded-md border border-(--color-accent)/20 bg-(--color-accent)/10 font-mono text-[11px] font-semibold text-(--color-accent-bright)" aria-hidden="true">
-                                {(() => {
-                                  const icon = presetTileIcon(preset.expression);
-                                  if (icon.kind === "wave") return <svg width="28" height="20" viewBox="0 0 28 20" fill="none"><path d={waveformPath(icon.wave, 28, 20, 2)} stroke="currentColor" stroke-width="1.5" /></svg>;
-                                  if (icon.kind === "drum") return <UiIcon name="drums" size={20} />;
-                                  return icon.text;
-                                })()}
+                                {icon.kind === "wave"
+                                  ? <svg width="28" height="20" viewBox="0 0 28 20" fill="none"><path d={waveformPath(icon.wave, 28, 20, 2)} stroke="currentColor" stroke-width="1.5" /></svg>
+                                  : icon.kind === "drum"
+                                    ? <UiIcon name="drums" size={20} />
+                                    : icon.text}
                               </span>
                               <span class="flex min-w-0 flex-1 flex-col gap-1">
                                 <span class="truncate text-xs font-semibold text-(--color-text)">{preset.name}</span>

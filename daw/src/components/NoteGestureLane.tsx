@@ -56,7 +56,7 @@ export default function NoteGestureLane(props: Props): JSX.Element {
   const envelopePath = createMemo(() => {
     const range = depthRange();
     if (!range) return "";
-    return Array.from({ length: SAMPLES + 1 }, (_, i) => {
+    return Array.from({ length: SAMPLES + 1 }).map((_, i) => {
       const t = i / SAMPLES;
       const value = range.from + (range.to - range.from) * curveAt(range.curve, t);
       return `${i === 0 ? "M" : "L"} ${left() + t * width()} ${yFor(value)}`;
@@ -71,7 +71,7 @@ export default function NoteGestureLane(props: Props): JSX.Element {
       ? clamp(props.note.length_beats / Math.max(1 / 64, expression.rate.value), 1, 24)
       : clamp(expression.rate.value * Math.max(0.25, props.note.length_beats / 2), 1, 24);
     const middle = TOP + chartHeight() / 2;
-    return Array.from({ length: SAMPLES + 1 }, (_, i) => {
+    return Array.from({ length: SAMPLES + 1 }).map((_, i) => {
       const t = i / SAMPLES;
       const depth = expression.depth.from
         + (expression.depth.to - expression.depth.from) * curveAt(expression.depth.curve, t);

@@ -165,21 +165,23 @@ export default function Ruler(props: Props): JSX.Element {
     const from = r ? Math.max(0, Math.round(r[0] / bpb)) : 0;
     const to = r ? Math.round(r[1] / bpb) : 0;
     const labels = r && to > from ? timeRangeLabels(from, to) : null;
+    async function addRepeatingMarkers() {
+      const value = await enterNumber({ title: "Add repeating markers", label: `Bars between markers (starting at bar ${bar + 1})`, value: 4, min: 1, step: 1, submitLabel: "Add markers" });
+      if (value == null) return;
+      const n = Math.floor(value);
+      for (let b = bar; b < props.totalBars; b += n) props.onAddMarker(b);
+    }
+    async function addTempoChange() {
+      const bpm = await enterNumber({ title: `Tempo from bar ${bar + 1}`, label: "BPM", value: Math.round(props.baseBpm), min: 20, max: 300, step: .1, submitLabel: "Continue" });
+      if (bpm == null) return;
+      const tsRaw = await enterText({ title: `Meter from bar ${bar + 1}`, label: "Time signature (empty keeps current)", value: "", placeholder: "3/4", submitLabel: "Add tempo change" });
+      if (tsRaw == null) return;
+      props.onAddTempoChange(bar, bpm, parseTimeSig(tsRaw));
+    }
     openContextMenu(e, [
       menuItem(`Add marker at bar ${bar + 1}`, () => props.onAddMarker(bar)),
-      menuItem(`Add markers every N bars from bar ${bar + 1}…`, asHandler(async () => {
-        const value = await enterNumber({ title: "Add repeating markers", label: `Bars between markers (starting at bar ${bar + 1})`, value: 4, min: 1, step: 1, submitLabel: "Add markers" });
-        if (value == null) return;
-        const n = Math.floor(value);
-        for (let b = bar; b < props.totalBars; b += n) props.onAddMarker(b);
-      }), { hint: "section grid" }),
-      bar > 0 && menuItem(`Add tempo change at bar ${bar + 1}…`, asHandler(async () => {
-        const bpm = await enterNumber({ title: `Tempo from bar ${bar + 1}`, label: "BPM", value: Math.round(props.baseBpm), min: 20, max: 300, step: .1, submitLabel: "Continue" });
-        if (bpm == null) return;
-        const tsRaw = await enterText({ title: `Meter from bar ${bar + 1}`, label: "Time signature (empty keeps current)", value: "", placeholder: "3/4", submitLabel: "Add tempo change" });
-        if (tsRaw == null) return;
-        props.onAddTempoChange(bar, bpm, parseTimeSig(tsRaw));
-      }), { hint: "♩ tempo map" }),
+      menuItem(`Add markers every N bars from bar ${bar + 1}…`, asHandler(addRepeatingMarkers), { hint: "section grid" }),
+      bar > 0 && menuItem(`Add tempo change at bar ${bar + 1}…`, asHandler(addTempoChange), { hint: "♩ tempo map" }),
       menuSeparator,
       menuButtons(
         `Loop from bar ${bar + 1}`,
@@ -238,6 +240,13 @@ export default function Ruler(props: Props): JSX.Element {
     return Math.max(m.bar + 1, end);
   }
 
+  /** Ask for a new name and apply it. A rejection is not swallowed: it
+   *  surfaces as an unhandled rejection, as with `asHandler`. */
+  async function renameMarker(m: Marker) {
+    const next = await enterText({ title: "Rename marker", label: "Marker name", value: m.name, submitLabel: "Rename", validate: (value) => value.trim() ? null : "Enter a name" });
+    if (next != null && next.trim() !== "") props.onRenameMarker(m.id, next.trim());
+  }
+
   function onMarkerContextMenu(e: MouseEvent, m: Marker) {
     e.preventDefault();
     e.stopPropagation();
@@ -246,10 +255,7 @@ export default function Ruler(props: Props): JSX.Element {
       menuItem("Loop this section", () =>
         props.onSetLoop(m.bar * props.beatsPerBar, sectionEndBar(m) * props.beatsPerBar),
       ),
-      menuItem("Rename marker…", asHandler(async () => {
-        const next = await enterText({ title: "Rename marker", label: "Marker name", value: m.name, submitLabel: "Rename", validate: (value) => value.trim() ? null : "Enter a name" });
-        if (next != null && next.trim() !== "") props.onRenameMarker(m.id, next.trim());
-      })),
+      menuItem("Rename marker…", () => void renameMarker(m)),
       menuItem(
         "Move marker to playhead",
         () => props.onMoveMarker(m.id, Math.max(0, Math.round(props.playheadBeats / props.beatsPerBar))),
@@ -271,21 +277,24 @@ export default function Ruler(props: Props): JSX.Element {
     e.preventDefault();
     e.stopPropagation();
     const playheadBar = Math.max(1, Math.round(props.playheadBeats / props.beatsPerBar));
+    async function editBpm() {
+      const bpm = await enterNumber({ title: `Tempo from bar ${t.bar + 1}`, label: "BPM", value: t.bpm, min: 20, max: 300, step: .1, submitLabel: "Update tempo" });
+      if (bpm != null) props.onEditTempoChange(t.bar, bpm, t.time_signature);
+    }
+    async function editTimeSignature() {
+      const raw = await enterText({ title: `Meter from bar ${t.bar + 1}`, label: "Time signature (empty inherits current)", value: t.time_signature ? `${t.time_signature[0]}/${t.time_signature[1]}` : "", placeholder: "3/4", submitLabel: "Update meter" });
+      if (raw == null) return;
+      props.onEditTempoChange(t.bar, t.bpm, parseTimeSig(raw));
+    }
+    async function moveTempoChange() {
+      const value = await enterNumber({ title: "Move tempo change", label: "Bar (1-based, after bar 1)", value: t.bar + 1, min: 2, step: 1, submitLabel: "Move" });
+      if (value != null) props.onMoveTempoChange(t.bar, Math.floor(value) - 1);
+    }
     openContextMenu(e, [
       menuItem(`Tempo change at bar ${t.bar + 1}`, () => {}, { disabled: true }),
-      menuItem("Edit BPM…", asHandler(async () => {
-        const bpm = await enterNumber({ title: `Tempo from bar ${t.bar + 1}`, label: "BPM", value: t.bpm, min: 20, max: 300, step: .1, submitLabel: "Update tempo" });
-        if (bpm != null) props.onEditTempoChange(t.bar, bpm, t.time_signature);
-      })),
-      menuItem(t.time_signature ? "Edit / clear time signature…" : "Set time signature…", asHandler(async () => {
-        const raw = await enterText({ title: `Meter from bar ${t.bar + 1}`, label: "Time signature (empty inherits current)", value: t.time_signature ? `${t.time_signature[0]}/${t.time_signature[1]}` : "", placeholder: "3/4", submitLabel: "Update meter" });
-        if (raw == null) return;
-        props.onEditTempoChange(t.bar, t.bpm, parseTimeSig(raw));
-      })),
-      menuItem("Move to bar…", asHandler(async () => {
-        const value = await enterNumber({ title: "Move tempo change", label: "Bar (1-based, after bar 1)", value: t.bar + 1, min: 2, step: 1, submitLabel: "Move" });
-        if (value != null) props.onMoveTempoChange(t.bar, Math.floor(value) - 1);
-      })),
+      menuItem("Edit BPM…", asHandler(editBpm)),
+      menuItem(t.time_signature ? "Edit / clear time signature…" : "Set time signature…", asHandler(editTimeSignature)),
+      menuItem("Move to bar…", asHandler(moveTempoChange)),
       menuItem("Move to playhead", () => props.onMoveTempoChange(t.bar, playheadBar), { hint: `bar ${playheadBar + 1}` }),
       menuSeparator,
       menuItem("Delete tempo change", () => props.onDeleteTempoChange(t.bar), { danger: true }),
@@ -435,11 +444,10 @@ export default function Ruler(props: Props): JSX.Element {
               onMouseDown={(e) => e.stopPropagation()}
               onPointerDown={(e) => startMarkerDrag(e, m)}
               onContextMenu={(e) => onMarkerContextMenu(e, m)}
-              onDblClick={asHandler(async (e) => {
+              onDblClick={(e) => {
                 e.stopPropagation();
-                const next = await enterText({ title: "Rename marker", label: "Marker name", value: m.name, submitLabel: "Rename", validate: (value) => value.trim() ? null : "Enter a name" });
-                if (next != null && next.trim() !== "") props.onRenameMarker(m.id, next.trim());
-              })}
+                void renameMarker(m);
+              }}
             >
               <span class="truncate">{m.name}</span>
             </div>

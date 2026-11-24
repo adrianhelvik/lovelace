@@ -459,8 +459,7 @@ const whitesBefore = (key: number) => Array.from({ length: key }, (_, i) => i).f
 function NoteShape(props: { expression: string; width: number; height: number; filled?: boolean }): JSX.Element {
   const path = () => {
     const envelope = extractEnvelope(props.expression);
-    const { width: w, height: h } = props;
-    return envelope ? envelopePath(envelope, w, h, 2) : `M 2 ${h - 2} L 4 2 L ${Math.round(w * 0.4)} ${h - 2}`;
+    return envelope ? envelopePath(envelope, props.width, props.height, 2) : `M 2 ${props.height - 2} L 4 2 L ${Math.round(props.width * 0.4)} ${props.height - 2}`;
   };
   return (
     <svg width={props.width} height={props.height} viewBox={`0 0 ${props.width} ${props.height}`} aria-hidden="true" class="shrink-0 text-(--color-accent-bright)">

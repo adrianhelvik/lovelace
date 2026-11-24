@@ -91,5 +91,6 @@ export function useMasterLoudness(playing: () => boolean): () => LoudnessReading
   createEffect(() => {
     if (!playing()) setReading(NO_READING);
   });
-  return () => (playing() ? reading() : NO_READING);
+  const current = () => (playing() ? reading() : NO_READING);
+  return current;
 }

@@ -237,9 +237,9 @@ export default function BrowserFiles(props: Props): JSX.Element {
   }
 
   function FolderBody(bodyProps: { folder: number; relative: string; depth: number }): JSX.Element {
-    const k = key(bodyProps.folder, bodyProps.relative);
-    const listing = () => listings().get(k);
-    const limit = () => shown().get(k) ?? FILES_PER_PAGE;
+    const k = () => key(bodyProps.folder, bodyProps.relative);
+    const listing = () => listings().get(k());
+    const limit = () => shown().get(k()) ?? FILES_PER_PAGE;
     return (
       <Show when={listing()} keyed>
         {(current) => current === "loading"
@@ -257,7 +257,7 @@ export default function BrowserFiles(props: Props): JSX.Element {
               <Show when={current.files.length > limit()}>
                 <li>
                   <button class="h-7 w-full text-left text-[11px] text-(--color-accent-bright) hover:underline" style={{ "padding-left": `${12 + bodyProps.depth * 14}px` }}
-                    onClick={() => setShown((current) => new Map(current).set(k, limit() + FILES_PER_PAGE))}>
+                    onClick={() => setShown((current) => new Map(current).set(k(), limit() + FILES_PER_PAGE))}>
                     Show {Math.min(FILES_PER_PAGE, current.files.length - limit())} more of {current.files.length - limit()}
                   </button>
                 </li>

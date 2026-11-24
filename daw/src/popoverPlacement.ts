@@ -61,5 +61,6 @@ export function createPopoverPlacement(
     for (const child of Array.from(el.children)) observer.observe(child);
     onCleanup(() => observer.disconnect());
   });
-  return createMemo(() => placePopover(anchor(), size(), viewport()));
+  const placement = createMemo(() => placePopover(anchor(), size(), viewport()));
+  return placement;
 }

@@ -176,7 +176,7 @@ export default function NoteExpressionSurface(props: NoteExpressionSurfaceProps)
   }
 
   function path(): string {
-    return Array.from({ length: 101 }, (_, index) => {
+    return Array.from({ length: 101 }).map((_, index) => {
       const position = index / 100;
       return `${index === 0 ? "M" : "L"}${x(position)},${y(expressionValueAt(selectedRange(), position))}`;
     }).join(" ");
@@ -185,7 +185,7 @@ export default function NoteExpressionSurface(props: NoteExpressionSurfaceProps)
   const tremoloVolume = createMemo(() => {
     if (kind() !== "tremolo") return "";
     const count = Math.min(800, Math.max(100, Math.ceil(cycles() * 24)));
-    const points = Array.from({ length: count + 1 }, (_, index) => {
+    const points = Array.from({ length: count + 1 }).map((_, index) => {
       const t = index / count;
       const depth = Math.max(0, Math.min(1, expressionValueAt(selectedRange(), t)));
       const gain = 1 - depth * (0.5 - 0.5 * Math.sin(t * cycles() * Math.PI * 2));

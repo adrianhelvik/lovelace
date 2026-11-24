@@ -967,8 +967,9 @@ export default function PianoRoll(props: Props): JSX.Element {
       const w = r.write;
       const cell = cellIdxAt(w.startBeats);
       let newIdx: number | null = null;
+      const denom = gridDenom();
       commitNotes((prev) => {
-        if (noteIndicesAtCell(prev, w.pitch, cell, gridDenom()).length > 0) return prev;
+        if (noteIndicesAtCell(prev, w.pitch, cell, denom).length > 0) return prev;
         newIdx = prev.length;
         return [
           ...prev,
@@ -3029,7 +3030,8 @@ export default function PianoRoll(props: Props): JSX.Element {
    *  4 px, where they would read as a grey wash instead of lines. */
   const minorSnaps = createMemo(() => {
     if (props.pixelsPerBeat / gridDenom() < 4) return [];
-    return Array.from({ length: totalSubBeats() }, (_, i) => i / gridDenom()).filter(
+    const denom = gridDenom();
+    return Array.from({ length: totalSubBeats() }, (_, i) => i / denom).filter(
       (b) => b % 1 !== 0,
     );
   });
@@ -3756,10 +3758,15 @@ export default function PianoRoll(props: Props): JSX.Element {
           color={clipColor()}
           playheadBeats={props.playheadBeats}
           isPlaying={props.isPlaying}
-          onToggle={(pitch, index) =>
-            commitNotes((notes) => toggleStep(notes, pitch, index, gridDenom(), inheritedNoteVelocity(lastVelocity())))}
-          onVelocity={(pitch, index, velocity) =>
-            commitNotes((notes) => setStepVelocity(notes, pitch, index, gridDenom(), velocity))}
+          onToggle={(pitch, index) => {
+            const denom = gridDenom();
+            const velocity = inheritedNoteVelocity(lastVelocity());
+            commitNotes((notes) => toggleStep(notes, pitch, index, denom, velocity));
+          }}
+          onVelocity={(pitch, index, velocity) => {
+            const denom = gridDenom();
+            commitNotes((notes) => setStepVelocity(notes, pitch, index, denom, velocity));
+          }}
           onGestureStart={openPointerUndoStep}
           onGestureEnd={closePointerUndoStep}
           onPlayRow={onKeyPress}
@@ -4371,7 +4378,7 @@ function PianoNote(props: PianoNoteProps): JSX.Element {
     const expressions = readNoteExpressions(props.note);
     if (!expressions.bend && !expressions.vibrato && !expressions.tremolo) return null;
     const samples = 48;
-    const pitchPath = Array.from({ length: samples + 1 }, (_, i) => {
+    const pitchPath = Array.from({ length: samples + 1 }).map((_, i) => {
       const t = i / samples;
       const bend = expressions.bend
         ? expressionValueAt(expressions.bend, t)
