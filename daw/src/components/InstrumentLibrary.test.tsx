@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
+import { createSignal } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
 import { addUserPreset, removeUserPreset } from "../presets";
 import InstrumentLibrary from "./InstrumentLibrary";
@@ -232,4 +233,32 @@ it("hears each result the arrow keys reach, and adds the one Enter picks", async
   expect(onAdd).toHaveBeenCalledTimes(1);
   expect(onAdd.mock.calls[0]![1]).toBe(second.getAttribute("aria-label"));
   expect(onAudition).toHaveBeenCalledTimes(2);
+});
+
+it("moves out of the window-covering overlay when it becomes a panel, and keeps a click from closing it", () => {
+  const onClose = vi.fn();
+  const [embedded, setEmbedded] = createSignal<"browser" | undefined>(undefined);
+  const { container } = render(() => <InstrumentLibrary {...{ get embedded() { return embedded(); }, currentExpression: "", trackName: "Lead", trackColor: "#fff", onSelect: () => {}, onClose, onTweakInstrument: () => {} }} />);
+  expect(container.querySelector("[role=dialog]")).toBeNull();
+  expect(screen.getByRole("dialog")).toBeTruthy();
+  setEmbedded("browser");
+  const panel = screen.getByRole("group");
+  expect(container.contains(panel)).toBe(true);
+  fireEvent.click(panel);
+  expect(onClose).not.toHaveBeenCalled();
+  setEmbedded(undefined);
+  expect(container.contains(screen.getByRole("dialog"))).toBe(false);
+  fireEvent.click(screen.getByRole("dialog"));
+  expect(onClose).toHaveBeenCalledOnce();
+});
+
+it("closes through the onClose the parent passes now, not the one it passed first", () => {
+  const first = vi.fn();
+  const second = vi.fn();
+  const [close, setClose] = createSignal<() => void>(first);
+  render(() => <InstrumentLibrary {...{ currentExpression: "", trackName: "Lead", trackColor: "#fff", onSelect: () => {}, onTweakInstrument: () => {}, get onClose() { return close(); } }} />);
+  setClose(() => second);
+  fireEvent.click(screen.getByRole("button", { name: "Close the sounds (Esc)" }));
+  expect(first).not.toHaveBeenCalled();
+  expect(second).toHaveBeenCalledOnce();
 });

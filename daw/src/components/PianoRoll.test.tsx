@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { createSignal } from "solid-js";
+import { createSignal, type ComponentProps } from "solid-js";
 import { cleanup, fireEvent, render, screen, within } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -83,6 +83,8 @@ function renderRoll(initial: Clip, options: {
   instrument?: string | (() => string);
   soundName?: string;
   soundUsageCount?: number;
+  /** Props set last, so a test can hand the roll a getter that changes. */
+  extra?: Partial<ComponentProps<typeof PianoRoll>>;
 } = {}) {
   const [clip, setClip] = createSignal(initial);
   const rendered = render(() => (
@@ -123,6 +125,7 @@ function renderRoll(initial: Clip, options: {
       instrument={typeof options.instrument === "function" ? options.instrument() : options.instrument}
       soundName={options.soundName}
       soundUsageCount={options.soundUsageCount}
+      {...options.extra}
     />
   ));
   return { ...rendered, clip, setClip };
@@ -230,6 +233,37 @@ describe("PianoRoll pointer gestures", () => {
     fireEvent.keyDown(window, { key: "Escape" });
     window.dispatchEvent(pointerEvent("pointerup", { clientX: 20, clientY: 125 }));
     expect(begin).toHaveBeenCalledOnce();
+  });
+
+  it("closes through the onClose the parent passes now, not the one it passed first", () => {
+    const first = vi.fn();
+    const second = vi.fn();
+    const [close, setClose] = createSignal<() => void>(first);
+    renderRoll({ id: 1, start_bars: 0, length_bars: 1, notes: [] }, { extra: { get onClose() { return close(); } } });
+    setClose(() => second);
+    fireEvent.click(screen.getByRole("button", { name: "Close piano roll" }));
+    expect(first).not.toHaveBeenCalled();
+    expect(second).toHaveBeenCalledOnce();
+  });
+
+  it("opens the undo step of a motion drag through the onBeginNoteEdit the parent passes now", () => {
+    const first = vi.fn();
+    const second = vi.fn();
+    const [begin, setBegin] = createSignal<() => void>(first);
+    const vibrato = { rate: { kind: "hz" as const, value: 5.7 }, depth: { from: 3, to: 42, curve: "linear" as const } };
+    const { container } = renderRoll({ id: 1, start_bars: 0, length_bars: 4, notes: [
+      { pitch: 72, start_beats: 0, length_beats: 4, velocity: .8, expression: { vibrato } },
+      { pitch: 67, start_beats: 0, length_beats: 2, velocity: .6 },
+    ] }, { extra: { get onBeginNoteEdit() { return begin(); } } });
+    setBegin(() => second);
+    container.querySelectorAll<HTMLElement>("[data-note-index]").forEach((note, index) => {
+      note.getBoundingClientRect = () => ({ left: 10, right: 210, top: 40 + index * 40, bottom: 50 + index * 40, width: 200, height: 10, x: 10, y: 40 + index * 40, toJSON() {} });
+    });
+    screen.getByRole("button", { name: "Carry vibrato from C5" }).dispatchEvent(pointerEvent("pointerdown", { clientX: 20, clientY: 35 }));
+    window.dispatchEvent(pointerEvent("pointermove", { clientX: 20, clientY: 85 }));
+    window.dispatchEvent(pointerEvent("pointerup", { clientX: 20, clientY: 85 }));
+    expect(first).not.toHaveBeenCalled();
+    expect(second).toHaveBeenCalledOnce();
   });
 
   it("offers playback and a canvas return in phrase detail", () => {

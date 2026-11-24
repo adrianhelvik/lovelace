@@ -309,11 +309,12 @@ export default function SoundPicker(props: SoundPickerProps): JSX.Element {
             <nav class="min-h-0 overflow-y-auto border-r border-(--color-border) p-2" aria-label="Filter sounds">
               {railHeading("Sounds")}
               {railButton("All", library().length, showsEverything, () => setFilter(NO_FILTER))}
-              <For each={kinds()}>{(kind) => railButton(kindLabel(kind), count((sound) => sound.category === kind),
-                () => filter().kind === kind, () => setFilter({ ...filter(), own: null, kind: filter().kind === kind ? null : kind }))}</For>
+              {/* Each row is built in JSX, as the rows above are, so its count follows the library. */}
+              <For each={kinds()}>{(kind) => <>{railButton(kindLabel(kind), count((sound) => sound.category === kind),
+                () => filter().kind === kind, () => setFilter({ ...filter(), own: null, kind: filter().kind === kind ? null : kind }))}</>}</For>
               {railHeading("Instruments")}
-              <For each={engines()}>{(engine) => railButton(engine, count((sound) => engineOf(sound.expression) === engine),
-                () => filter().engine === engine, () => setFilter({ ...filter(), own: null, engine: filter().engine === engine ? null : engine }))}</For>
+              <For each={engines()}>{(engine) => <>{railButton(engine, count((sound) => engineOf(sound.expression) === engine),
+                () => filter().engine === engine, () => setFilter({ ...filter(), own: null, engine: filter().engine === engine ? null : engine }))}</>}</For>
               {railHeading("Yours")}
               {railButton(<><UiIcon name="star" size={12} />Favourites</>, props.favourites?.size ?? 0, () => filter().own === "favourites", () => setOnly({ own: "favourites" }))}
               {railButton("Recently used", recent().length, () => filter().own === "recent", () => setOnly({ own: "recent" }))}

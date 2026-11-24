@@ -2,8 +2,9 @@
 import { cleanup, fireEvent, render, screen, within } from "@solidjs/testing-library";
 import { createSignal, Show } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { INSTRUMENT_PRESETS } from "../presets";
+import { INSTRUMENT_PRESETS, addUserPreset, removeUserPreset } from "../presets";
 import SoundPicker, { type SoundPickerProps } from "./SoundPicker";
+import { engineOf } from "../soundPicker";
 
 Element.prototype.scrollIntoView = vi.fn();
 // The picker keeps its recently used sounds in the browser's storage.
@@ -294,4 +295,17 @@ describe("focus after the picker closes", () => {
     fireEvent.keyDown(search(), { key: "Escape" });
     expect(document.activeElement).toBe(elsewhere);
   });
+});
+
+it("counts an engine's sounds again when the library grows while it is open", () => {
+  setup();
+  const engine = engineOf("sine(@pitch)");
+  const row = () => within(screen.getByRole("navigation", { name: "Filter sounds" })).getByRole("button", { name: new RegExp(`^${engine}`) });
+  const before = Number(row().textContent!.match(/\d+$/)![0]);
+  addUserPreset("Counted Sine", "sine(@pitch)", "");
+  try {
+    expect(row().textContent).toMatch(new RegExp(`${before + 1}$`));
+  } finally {
+    removeUserPreset("Counted Sine");
+  }
 });

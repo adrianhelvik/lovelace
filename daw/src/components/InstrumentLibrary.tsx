@@ -259,11 +259,11 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
     <div
       class={props.embedded ? "flex h-full min-h-0 flex-col" : "fixed inset-0 z-[100] flex items-start justify-center bg-(--color-scrim) backdrop-blur-sm px-4 pb-4 pt-[min(8vh,72px)]"}
       classList={{ "pointer-events-none opacity-0": dragging() }}
-      onClick={props.embedded ? undefined : props.onClose}
+      onClick={() => { if (!props.embedded) props.onClose(); }}
       role={props.embedded ? "group" : "dialog"}
       aria-modal={props.embedded ? undefined : "true"}
       aria-labelledby="instrument-library-title"
-      onKeyDown={props.embedded ? undefined : onKeyDown}
+      onKeyDown={(event) => { if (!props.embedded) onKeyDown(event); }}
     >
       <div
         class={props.embedded ? "flex min-h-0 flex-1 flex-col" : "w-full max-w-[720px] max-h-[calc(100vh-min(8vh,72px)-1rem)] flex flex-col bg-(--color-surface) rounded-lg border border-(--color-border-strong) shadow-2xl overflow-hidden"}
@@ -508,5 +508,5 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
   );
   // As a dialog, the picker covers the window. Inside a pane it would be cut
   // off when the piano roll or another panel shrinks that pane.
-  return props.embedded ? picker : <Portal>{picker}</Portal>;
+  return <Show when={props.embedded} fallback={<Portal>{picker}</Portal>}>{picker}</Show>;
 }

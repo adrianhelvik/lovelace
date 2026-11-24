@@ -351,23 +351,16 @@ export default function SynthShape(props: Props): JSX.Element {
                   classList={{ "cursor-ew-resize touch-none": !!props.onChange }}
                   role="img"
                   aria-label={`wavetable morph: ${morphLabel(m().morph)} (${m().morph.toFixed(2)})${m().modulated ? ", swept by a modulator" : ""}`}
-                  on:pointerdown={
-                    props.onChange
-                      ? (e: PointerEvent & { currentTarget: SVGSVGElement }) => {
-                          e.preventDefault();
-                          e.currentTarget.setPointerCapture(e.pointerId);
-                          dragMorph(e, e.currentTarget);
-                        }
-                      : undefined
-                  }
-                  on:pointermove={
-                    props.onChange
-                      ? (e: PointerEvent & { currentTarget: SVGSVGElement }) => {
-                          if (e.currentTarget.hasPointerCapture(e.pointerId)) dragMorph(e, e.currentTarget);
-                        }
-                      : undefined
-                  }
-                  on:dblclick={props.onChange ? () => props.onChange?.(withMorph(props.expression, 0)) : undefined}
+                  on:pointerdown={(e: PointerEvent & { currentTarget: SVGSVGElement }) => {
+                    if (!props.onChange) return;
+                    e.preventDefault();
+                    e.currentTarget.setPointerCapture(e.pointerId);
+                    dragMorph(e, e.currentTarget);
+                  }}
+                  on:pointermove={(e: PointerEvent & { currentTarget: SVGSVGElement }) => {
+                    if (props.onChange && e.currentTarget.hasPointerCapture(e.pointerId)) dragMorph(e, e.currentTarget);
+                  }}
+                  on:dblclick={() => props.onChange?.(withMorph(props.expression, 0))}
                 >
                   <line x1="2" y1={H / 2} x2={W - 2} y2={H / 2} stroke="var(--color-border)" stroke-width="0.5" />
                   {/* frame tick marks: sine · tri · saw · square */}
@@ -555,7 +548,7 @@ export default function SynthShape(props: Props): JSX.Element {
                   on:pointermove={props.onChange ? filterDrag.onPointerMove : undefined}
                   on:pointerup={props.onChange ? filterDrag.onPointerUp : undefined}
                   on:pointercancel={props.onChange ? filterDrag.onPointerUp : undefined}
-                  on:dblclick={props.onChange ? () => setFilter(1000, 0.3) : undefined}
+                  on:dblclick={() => setFilter(1000, 0.3)}
                 >
                   {/* 0 dB reference line (dbMin -36, dbMax 18 → 0 dB at this y) */}
                   <line

@@ -488,7 +488,7 @@ export default function PianoRoll(props: Props): JSX.Element {
     getSelection: () => selection(),
     getNoteElements: () => gridContentRef?.querySelectorAll<HTMLElement>("[data-note-index]") ?? [],
     onPreview: setMotionBrush,
-    onBeginEdit: props.onBeginNoteEdit,
+    onBeginEdit: () => props.onBeginNoteEdit?.(),
     onCommit: (update) => commitNotes(update),
   });
   onCleanup(motionBrushController.cancel);
@@ -3734,7 +3734,7 @@ export default function PianoRoll(props: Props): JSX.Element {
         <button class="icon-button toggle" aria-label="Velocity lane" title="Velocity overview" aria-pressed={showVelocityLane()} onClick={() => setShowVelocityLane(!showVelocityLane())}><UiIcon name="velocity" size={16}/></button>
         <button
           class="icon-button"
-          onClick={props.onClose}
+          onClick={() => props.onClose()}
           aria-label={props.phraseMode ? "Back to phrase canvas" : "Close piano roll"}
           title={props.phraseMode ? "Zoom out to canvas · Esc" : "Close piano roll"}
         >

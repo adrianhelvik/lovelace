@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
 import { afterEach, expect, it, vi } from "vitest";
+import { createSignal } from "solid-js";
 import SynthShape from "./SynthShape";
 
 afterEach(cleanup);
@@ -227,4 +228,15 @@ it("lets you type an FM ratio and depth, held to the sliders' ranges", () => {
   fireEvent.input(depth, { target: { value: "loud" } });
   fireEvent.blur(depth);
   expect(change).not.toHaveBeenCalled();
+});
+
+it("resets the filter on a double click once the parent starts listening for changes", () => {
+  const change = vi.fn();
+  const [onChange, setOnChange] = createSignal<((expression: string) => void) | undefined>(undefined);
+  render(() => <SynthShape {...{ expression: "saw(@pitch) -> lpf(700, 0.45)", get onChange() { return onChange(); } }} />);
+  setOnChange(() => change);
+  const picture = screen.getByRole("img", { name: /lpf response/ });
+  fireEvent.dblClick(picture);
+  expect(change).toHaveBeenCalledOnce();
+  expect(change.mock.lastCall![0]).toMatch(/lpf\(1000, 0\.3\)/);
 });
