@@ -16,7 +16,11 @@ import { migrateSessionToProject } from "./projectDocument";
 Element.prototype.scrollIntoView = vi.fn();
 Element.prototype.setPointerCapture = vi.fn();
 Element.prototype.releasePointerCapture = vi.fn();
-beforeEach(() => tauri.reset());
+beforeEach(() => {
+  tauri.reset();
+  // The app keeps which panels are open here; the Mixer a test left open would still be open in the next.
+  window.localStorage.clear();
+});
 afterEach(() => { cleanup(); for (const toast of toastList()) dismissToast(toast.id); });
 
 const notes = [{ pitch: 60, start_beats: 0, length_beats: 1, velocity: 100 }];
