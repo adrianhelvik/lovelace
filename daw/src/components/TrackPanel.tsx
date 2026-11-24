@@ -560,7 +560,7 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
         </Show>
         <button ref={changeSoundButton} class="toggle rounded border border-(--color-border) px-2 py-0.5 text-[11px]" aria-pressed={browsing()}
           title={props.onTrySounds ? "Try other sounds in the playing song" : undefined}
-          onClick={() => (props.onTrySounds ? props.onTrySounds() : setBrowsing((value) => !value))}>Change…</button>
+          onClick={() => { if (props.onTrySounds) { changeSoundButton?.focus(); props.onTrySounds(); } else setBrowsing((value) => !value); }}>Change…</button>
         <button class="icon-button h-6 w-6" aria-label="More for the sound" aria-haspopup="menu" onClick={soundMenu}><UiIcon name="more" size={13} /></button>
       </Show>}
       subtitle={<Show when={props.sound}>

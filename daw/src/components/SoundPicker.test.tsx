@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, within } from "@solidjs/testing-library";
+import { createSignal, Show } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { INSTRUMENT_PRESETS } from "../presets";
 import SoundPicker, { type SoundPickerProps } from "./SoundPicker";
@@ -236,5 +237,61 @@ describe("try mode, for changing a track's sound while the song plays", () => {
   it("names what else a change changes", () => {
     setupTry({ scope: "Changes 3 phrases" });
     expect(within(screen.getByRole("dialog", { name: "Change sound" })).getByText("Changes 3 phrases")).toBeTruthy();
+  });
+});
+
+describe("focus after the picker closes", () => {
+  const reese = INSTRUMENT_PRESETS.find((sound) => sound.name === "Reese Bass")!;
+  /** A Change… button that opens the picker in try mode, as the Track panel does,
+   *  and a picker that unmounts on keep and on close, as the app's does. */
+  function mountWithOpener() {
+    const [open, setOpen] = createSignal(false);
+    render(() => (
+      <>
+        <button onClick={() => setOpen(true)}>Change…</button>
+        <button>Elsewhere</button>
+        <Show when={open()}>
+          <SoundPicker title="Change sound" chooseLabel="Keep" onTry={() => {}} current={{ expression: reese.expression, name: "Bass 1" }}
+            onChoose={() => setOpen(false)} onClose={() => setOpen(false)} />
+        </Show>
+      </>
+    ));
+    const change = screen.getByRole("button", { name: "Change…" });
+    change.focus();
+    fireEvent.click(change);
+    return { change, search: () => screen.getByRole("searchbox", { name: "Search sounds" }) };
+  }
+
+  it("moves the focus into the picker, and back to Change… on a keep with Enter", async () => {
+    const { change, search } = mountWithOpener();
+    await Promise.resolve();
+    expect(document.activeElement).toBe(search());
+    fireEvent.keyDown(search(), { key: "Enter" });
+    expect(screen.queryByRole("dialog", { name: "Change sound" })).toBeNull();
+    expect(document.activeElement).toBe(change);
+  });
+
+  it("gives the focus back to Change… on Escape, ✕ and a press outside", async () => {
+    for (const close of [
+      (search: HTMLElement) => fireEvent.keyDown(search, { key: "Escape" }),
+      () => fireEvent.click(screen.getByRole("button", { name: "Back to Bass 1 (Esc)" })),
+      () => fireEvent.pointerDown(document.body),
+    ]) {
+      const { change, search } = mountWithOpener();
+      await Promise.resolve();
+      close(search());
+      expect(screen.queryByRole("dialog", { name: "Change sound" })).toBeNull();
+      expect(document.activeElement).toBe(change);
+      cleanup();
+    }
+  });
+
+  it("leaves the focus where it went when something else took it", async () => {
+    const { search } = mountWithOpener();
+    await Promise.resolve();
+    const elsewhere = screen.getByRole("button", { name: "Elsewhere" });
+    elsewhere.focus();
+    fireEvent.keyDown(search(), { key: "Escape" });
+    expect(document.activeElement).toBe(elsewhere);
   });
 });

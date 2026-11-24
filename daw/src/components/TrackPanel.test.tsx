@@ -426,6 +426,19 @@ describe("the Track panel of a bus fed by sends", () => {
   });
 });
 
+describe("Change… in the Track panel", () => {
+  it("takes the focus when it opens the sound picker, so closing the picker can return to it", () => {
+    // A click does not focus a button in every browser, such as Safari.
+    let focusedWhenOpened: Element | null = null;
+    const onTrySounds = vi.fn(() => { focusedWhenOpened = document.activeElement; });
+    mount(song(), { kind: "track", trackId: 1 }, { onTrySounds });
+    const change = screen.getByRole("button", { name: "Change…" });
+    fireEvent.click(change);
+    expect(onTrySounds).toHaveBeenCalledOnce();
+    expect(focusedWhenOpened).toBe(change);
+  });
+});
+
 describe("Escape in the Track panel", () => {
   it("leaves a text field and keeps the panel open", () => {
     const onClose = vi.fn();

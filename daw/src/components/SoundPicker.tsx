@@ -146,6 +146,13 @@ export default function SoundPicker(props: SoundPickerProps): JSX.Element {
   closeOnEscape(close);
 
   let panel: HTMLDivElement | undefined;
+  // Closing the picker gives the focus back to what opened it, such as the
+  // Change… button, unless the focus has already gone somewhere else.
+  const opener = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null;
+  onCleanup(() => {
+    const active = document.activeElement;
+    if (opener?.isConnected && (active == null || active === document.body || panel?.contains(active))) opener.focus({ preventScroll: true });
+  });
   // In try mode nothing covers the page. A press outside the picker goes
   // back, as Escape does, before the press does anything there.
   const pressOutside = (event: PointerEvent) => {
