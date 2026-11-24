@@ -43,7 +43,7 @@ export instrument dark_pad(
 
   node mixed = mix [osc1: 0.4, osc2: 0.4, osc_noise: menace * 0.2]
 
-  mod filter_drift = lfo(shape: sine, rate: 1/8) -> range(300, 800)
+  mod filter_drift = lfo(shape: sine, rate: 0.125) -> range(300, 800)
 
   node filtered = mixed -> lpf(freq: ~filter_drift, res: 0.3 + menace * 0.3)
 

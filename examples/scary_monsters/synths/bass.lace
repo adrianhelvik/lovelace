@@ -120,7 +120,7 @@ export instrument reese_bass(
 
   node mixed = mix(oscs)
 
-  mod filt_lfo = lfo(shape: tri, rate: 1/4) -> range(400, 2000)
+  mod filt_lfo = lfo(shape: tri, rate: 0.25) -> range(400, 2000)
 
   node filtered = mixed -> lpf(freq: ~filt_lfo, res: 0.4)
   node amp_env = adsr(a: 0.02, d: 0.3, s: 0.8, r: 0.3)
@@ -144,7 +144,7 @@ export instrument sub_bass {
 // -----------------------------------------------------------------------------
 
 export instrument wobble_bass(
-  wobble_rate: 1/8..2 = 1/4,
+  wobble_rate: 0.125..2 = 0.25,
   wobble_depth: 0.0..1.0 = 0.8,
 ) {
   node osc = saw(freq: @pitch)
@@ -162,7 +162,7 @@ export instrument wobble_bass(
 
   out = driven * amp_env
 
-  macro rate(options: [1/8, 1/4, 1/2, 1]) {
+  macro rate(options: [0.125, 0.25, 0.5, 1]) {
     wobble_rate: rate
   }
 }

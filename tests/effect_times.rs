@@ -446,3 +446,139 @@ fn seq_step_as_a_note_value_is_that_note() {
     assert_same("seq step 1/8 against 0.5", &sweep("1/8"), &sweep("0.5"));
     assert_differ("seq step 1/8 against 0.125 beats", &sweep("1/8"), &sweep("0.125"));
 }
+
+// ── A duration given as a rate is one cycle ─────────────────────────────────
+
+/// How many times a second the level of `samples` rises and falls between
+/// `from` and `to` seconds: the zero crossings of its 5 ms RMS envelope about
+/// its mean, which are two for each cycle.
+fn pulse_hz(samples: &[f32], from: f64, to: f64) -> f64 {
+    let block = (0.005 * SAMPLE_RATE) as usize;
+    let first = (from * SAMPLE_RATE) as usize / block;
+    let last = ((to * SAMPLE_RATE) as usize / block).min(samples.len() / 2 / block);
+    let envelope: Vec<f64> = (first..last)
+        .map(|b| {
+            let frames = &samples[b * block * 2..(b + 1) * block * 2];
+            (frames.iter().map(|s| (*s as f64).powi(2)).sum::<f64>() / frames.len() as f64).sqrt()
+        })
+        .collect();
+    let mean = envelope.iter().sum::<f64>() / envelope.len() as f64;
+    let crossings = envelope.windows(2).filter(|w| (w[0] - mean) * (w[1] - mean) < 0.0).count();
+    crossings as f64 / 2.0 / (to - from)
+}
+
+#[test]
+fn tremolo_rate_as_a_note_value_is_one_cycle_of_that_note() {
+    // An eighth note is 0.25 s at 120 BPM: one cycle in 0.25 s pulses at 4 Hz.
+    let pulses = |chain: &str| pulse_hz(&render_chain(chain, 2.0), 0.25, 1.75);
+    for chain in ["tremolo(rate: 1/8, depth: 1.0)", "tremolo(1/8, 1.0)"] {
+        let hz = pulses(chain);
+        assert!((hz - 4.0).abs() < 0.4, "{chain} must pulse at 4 Hz at 120 BPM, it pulses at {hz} Hz");
+    }
+    // The same note at twice the length is half the rate.
+    let hz = pulses("tremolo(rate: 1/4, depth: 1.0)");
+    assert!((hz - 2.0).abs() < 0.4, "tremolo(rate: 1/4) must pulse at 2 Hz at 120 BPM, it pulses at {hz} Hz");
+    // A plain number is still a number of Hz.
+    let hz = pulses("tremolo(rate: 4, depth: 1.0)");
+    assert!((hz - 4.0).abs() < 0.4, "tremolo(rate: 4) must pulse at 4 Hz, it pulses at {hz} Hz");
+}
+
+#[test]
+fn tremolo_rate_as_a_duration_is_one_cycle_of_that_length() {
+    let pulses = |chain: &str| pulse_hz(&render_chain(chain, 2.0), 0.25, 1.75);
+    let hz = pulses("tremolo(rate: 250ms, depth: 1.0)");
+    assert!((hz - 4.0).abs() < 0.4, "tremolo(rate: 250ms) must pulse at 4 Hz, it pulses at {hz} Hz");
+    // A beat is 0.5 s at 120 BPM.
+    let hz = pulses("tremolo(rate: 1beat, depth: 1.0)");
+    assert!((hz - 2.0).abs() < 0.4, "tremolo(rate: 1beat) must pulse at 2 Hz at 120 BPM, it pulses at {hz} Hz");
+}
+
+/// A rate written as a duration or as a note value renders what the same rate
+/// written as a number of Hz renders, at 120 BPM (a beat is 0.5 s, an eighth
+/// note 0.25 s, so one cycle per eighth note is 4 Hz).
+macro_rules! rates_agree {
+    ($name:ident, $hz:expr, $others:expr) => {
+        #[test]
+        fn $name() {
+            let in_hz = render_chain($hz, 1.0);
+            for other in $others {
+                assert_same(&format!("{other} against {}", $hz), &render_chain(other, 1.0), &in_hz);
+            }
+        }
+    };
+}
+
+rates_agree!(
+    tremolo_rate_forms_agree,
+    "tremolo(rate: 4, depth: 0.8)",
+    ["tremolo(rate: 1/8, depth: 0.8)", "tremolo(rate: 250ms, depth: 0.8)", "tremolo(1/8, 0.8)", "tremolo({ speed: 1/8, depth: 0.8 })"]
+);
+rates_agree!(
+    vibrato_rate_forms_agree,
+    "vibrato(rate: 4, depth: 0.004)",
+    ["vibrato(rate: 1/8, depth: 0.004)", "vibrato(rate: 250ms, depth: 0.004)", "vibrato({ rate: 1/8, depth: 0.004 })"]
+);
+rates_agree!(
+    chorus_rate_forms_agree,
+    "chorus(4, 8, 0.5)",
+    ["chorus(1/8, 8, 0.5)", "chorus(250ms, 8, 0.5)", "chorus(rate: 1/8, depth: 8, mix: 0.5)"]
+);
+rates_agree!(
+    flanger_rate_forms_agree,
+    "flanger(4, 0.7, 0.5)",
+    ["flanger(1/8, 0.7, 0.5)", "flanger(250ms, 0.7, 0.5)", "flanger(rate: 1/8, depth: 0.7, feedback: 0.5)"]
+);
+rates_agree!(
+    phaser_rate_forms_agree,
+    "phaser(4, 0.7, 4)",
+    ["phaser(1/8, 0.7, 4)", "phaser(250ms, 0.7, 4)", "phaser(rate: 1/8, depth: 0.7, stages: 4)"]
+);
+rates_agree!(
+    doubler_rate_forms_agree,
+    "doubler(0.03, 0.01, 4, 0.5)",
+    ["doubler(0.03, 0.01, 1/8, 0.5)", "doubler(0.03, 0.01, 250ms, 0.5)", "doubler({ time: 0.03, depth: 0.01, speed: 1/8, mix: 0.5 })"]
+);
+rates_agree!(
+    lfo_rate_forms_agree,
+    "lpf_mod(300hz, lfo(4), 4000.0)",
+    ["lpf_mod(300hz, lfo(1/8), 4000.0)", "lpf_mod(300hz, lfo(250ms), 4000.0)", "lpf_mod(300hz, lfo(rate: 1/8), 4000.0)"]
+);
+
+#[test]
+fn a_rate_follows_the_tempo_when_it_is_a_note_value_and_not_when_it_is_a_number() {
+    let at = |tempo: u32, chain: &str| {
+        let source = format!(
+            "pattern p = {{ A4:1 }}\n\
+             synth s = sine(@pitch) -> adsr(0.001, 0.0, 1.0, 0.05) -> {chain}\n\
+             track t {{ s plays p }}\n\
+             section sec {{ t }}\n\
+             song sng {{ ctx tempo = {tempo}\n sec }}\n\
+             play(sng)\n"
+        );
+        let config = RenderConfig { sample_rate: SAMPLE_RATE, duration_seconds: 2.0, channels: 2, rng_seed: Some(7) };
+        pulse_hz(&render_to_samples(&source, &config).expect("should render"), 0.25, 1.75)
+    };
+    // An eighth note at 60 BPM is 0.5 s.
+    let slow = at(60, "tremolo(rate: 1/8, depth: 1.0)");
+    assert!((slow - 2.0).abs() < 0.4, "1/8 at 60 BPM must pulse at 2 Hz, it pulses at {slow} Hz");
+    // 250 ms is 250 ms at any tempo.
+    let fixed = at(60, "tremolo(rate: 250ms, depth: 1.0)");
+    assert!((fixed - 4.0).abs() < 0.4, "250ms at 60 BPM must pulse at 4 Hz, it pulses at {fixed} Hz");
+}
+
+#[test]
+fn a_rate_that_is_not_a_rate_is_an_error_that_names_the_effect_and_the_parameter() {
+    for (chain, effect) in [
+        ("tremolo(rate: \"fast\")", "tremolo"),
+        ("tremolo(rate: 0ms)", "tremolo"),
+        ("vibrato(rate: \"fast\")", "vibrato"),
+        ("chorus(\"fast\", 5, 0.5)", "chorus"),
+        ("flanger(\"fast\")", "flanger"),
+        ("phaser(0ms)", "phaser"),
+        ("doubler(0.03, 0.01, \"fast\")", "doubler"),
+    ] {
+        let synth = format!("sine(@pitch) -> adsr(0.001, 0.0, 1.0, 0.05) -> {chain}");
+        let error = try_render_song(&synth, "C4:1", 0.2).expect_err(&format!("{chain} must not render"));
+        assert!(error.contains(&format!("rate of {effect}()")), "{chain}: the error must name the rate of {effect}(), got: {error}");
+    }
+}

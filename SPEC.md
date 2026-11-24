@@ -603,14 +603,26 @@ of `limit`; the `time` of `delay`, `comb`, `doubler` and `delay_mod`; the
 `length` and `retrigger` of `stutter`; the `decay` of `hat`; the `glide` and the
 duration of `seq` and `ramp`.
 
-A plain number is seconds, with these exceptions, each as its table says:
+A plain number is read in the unit its parameter has:
 
-- `chorus` counts its `depth` in milliseconds, and a key that ends in `_ms`
-  (`predelay_ms`, `depth_ms`) counts milliseconds.
-- `seq` counts its step, `quantize` its grid and `humanize` its time in beats.
-  `250ms` there is the beats that fill 250 ms at the tempo, and a note value is
-  that note, as it is in a pattern: `quantize(1/16)` snaps to sixteenth notes
-  (a quarter of a beat in 4/4), the same as `quantize(0.25)`.
+- **Seconds** for a time: the `attack`, `release`, `decay`, `window`, `time`,
+  `predelay`, `length`, `retrigger`, `depth` (`vibrato`, `doubler`) and `glide`
+  of the effects above, and the duration of `ramp`.
+- **Milliseconds** for the `depth` of `chorus`, and for a key that ends in
+  `_ms` (`predelay_ms`, `depth_ms`) wherever it is written.
+- **Beats** for the step of `seq`, the grid of `quantize` and the time of
+  `humanize`. `250ms` there is the beats that fill 250 ms at the tempo, and a
+  note value is that note, as it is in a pattern: `quantize(1/16)` snaps to
+  sixteenth notes (a quarter of a beat in 4/4), the same as `quantize(0.25)`.
+- **Hz** for a rate: the `rate` of `lfo`, `tremolo`, `vibrato`, `chorus`,
+  `flanger`, `phaser` and `doubler`. `5hz` is the same as `5`.
+
+A rate also takes the length of one cycle, as the rate of an LFO after a `~`
+does (4.6.2a). A duration is that length, and a note value is that note, read at
+the tempo of the declaration: `tremolo(rate: 250ms)` and `tremolo(rate: 1/8)`
+both pulse four times a second at 120 BPM, as `tremolo(rate: 4)` does. A note
+value follows the tempo and a time in `ms` or `s` does not, so `1/8` at 60 BPM
+is 2 Hz and `250ms` is 4 Hz at any tempo. A duration of zero is an error.
 
 A time that is written but is not a time (a string, a level in `db`, a
 frequency, or a negative time) is an error that names the effect and the

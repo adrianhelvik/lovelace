@@ -89,12 +89,12 @@ export effect wide_chorus {
 }
 
 export effect dark_flanger {
-  flanger(rate: 1/4, depth: 0.6, feedback: 0.5, mix: 0.3)
+  flanger(rate: 0.25, depth: 0.6, feedback: 0.5, mix: 0.3)
   -> lpf(freq: 3000)
 }
 
 export effect swirl_phaser {
-  phaser(rate: 1/2, depth: 0.7, stages: 6, mix: 0.4)
+  phaser(rate: 0.5, depth: 0.7, stages: 6, mix: 0.4)
 }
 
 // -----------------------------------------------------------------------------

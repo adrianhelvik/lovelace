@@ -71,19 +71,34 @@ struct TimeArg {
     name: &'static str,
     slot: usize,
     keys: &'static [&'static str],
-    /// A plain number in the positional slot counts milliseconds.
-    ms: bool,
+    /// What a plain number in the slot counts.
+    unit: TimeUnit,
+}
+
+/// What a plain number counts in a [`TimeArg`].
+#[derive(Clone, Copy, PartialEq)]
+enum TimeUnit {
+    Seconds,
+    Milliseconds,
+    /// Cycles per second. A duration or a note value written there is the
+    /// length of one cycle (see `VM::rate_hz`).
+    Hertz,
 }
 
 impl TimeArg {
     /// A time in seconds, positional or by key.
     const fn new(name: &'static str, slot: usize, keys: &'static [&'static str]) -> Self {
-        Self { name, slot, keys, ms: false }
+        Self { name, slot, keys, unit: TimeUnit::Seconds }
     }
 
     /// A positional time whose plain number counts milliseconds.
     const fn in_ms(name: &'static str, slot: usize) -> Self {
-        Self { name, slot, keys: &[], ms: true }
+        Self { name, slot, keys: &[], unit: TimeUnit::Milliseconds }
+    }
+
+    /// A rate in Hz, positional or by key. A duration is one cycle.
+    const fn rate(name: &'static str, slot: usize, keys: &'static [&'static str]) -> Self {
+        Self { name, slot, keys, unit: TimeUnit::Hertz }
     }
 }
 
@@ -1507,23 +1522,62 @@ impl VM {
         }
     }
 
-    /// The time parameters of the effect `effect`, read by `time_seconds`.
-    /// Every one that was written (a parameter left out, or `none`, is not
-    /// touched) comes back as a number: seconds, or milliseconds for a
-    /// parameter in `_ms`, so the effect's own parser, clamps and defaults
-    /// stay as they are. A curve or a modulator on a time is left for the
-    /// code that reads curves.
+    /// A rate in Hz, from a plain number of Hz (`5`, `5hz`), a duration such
+    /// as `250ms` or `1beat`, or a note value such as `1/8`. A duration or a
+    /// note value is the length of ONE CYCLE, so `rate: 250ms` is 4 Hz and
+    /// `rate: 1/8` is one cycle per eighth note, which is 4 Hz at 120 BPM.
+    /// Beats and note values are read at the declaration's tempo. Anything
+    /// else, or a duration of zero, is an error that starts with `subject`,
+    /// such as "The rate of tremolo()": a rate that was written is never
+    /// replaced by a default. This is `mod_lfo`'s reading of a rate, so
+    /// `~ lfo(1/8)` and `tremolo(rate: 1/8)` have the same period.
+    pub(super) fn rate_hz(&self, value: &Value, subject: &str) -> Result<f64, RuntimeError> {
+        let tempo = self.envelope_timing_context().0;
+        let period = match value {
+            Value::Float(hz) => return Ok(*hz),
+            Value::Int(hz) => return Ok(*hz as f64),
+            Value::Frequency(hz) => return Ok(*hz),
+            // A note value: 1/4 is one beat, 1/8 half of one.
+            Value::Ratio { num, denom } if *denom != 0 && *num > 0 => {
+                Some(4.0 * *num as f64 / *denom as f64 * 60.0 / tempo)
+            }
+            Value::Ratio { .. } => Some(0.0),
+            Value::Duration(_) | Value::Time { .. } => Some(self.time_seconds(value, subject)?),
+            _ => None,
+        };
+        match period {
+            Some(seconds) if seconds.is_finite() && seconds > 0.0 => Ok(1.0 / seconds),
+            Some(_) => Err(RuntimeError::new(format!(
+                "{subject} is written as the length of one cycle, which must be longer than zero, such as 250ms or 1/8."
+            ))),
+            None => Err(RuntimeError::new(format!(
+                "{subject} must be a rate such as 5hz, or the length of one cycle such as 250ms or 1/8, not a {}.",
+                value.type_name()
+            ))),
+        }
+    }
+
+    /// The time and rate parameters of the effect `effect`, read by
+    /// `time_seconds` and `rate_hz`. Every one that was written (a parameter
+    /// left out, or `none`, is not touched) comes back as a number: seconds,
+    /// milliseconds for a parameter in `_ms`, or Hz for a rate, so the
+    /// effect's own parser, clamps and defaults stay as they are. A curve or a
+    /// modulator on a parameter is left for the code that reads curves.
     fn time_args(&self, args: &[Value], effect: &str, times: &[TimeArg]) -> Result<Vec<Value>, RuntimeError> {
-        let read = |value: &Value, name: &str, in_ms: bool| -> Result<Option<Value>, RuntimeError> {
+        let read = |value: &Value, time: &TimeArg, unit: TimeUnit| -> Result<Option<Value>, RuntimeError> {
             if matches!(
                 value,
                 Value::None | Value::Signal(_) | Value::Modulated(_) | Value::ModulatedParam { .. } | Value::NoteParam { .. }
             ) {
                 return Ok(None);
             }
-            let seconds = self.time_seconds(value, &format!("The {name} of {effect}()"))?;
+            let subject = format!("The {} of {effect}()", time.name);
+            if unit == TimeUnit::Hertz {
+                return Ok(Some(Value::Float(self.rate_hz(value, &subject)?)));
+            }
+            let seconds = self.time_seconds(value, &subject)?;
             let is_duration = matches!(value, Value::Duration(_) | Value::Time { .. });
-            Ok(Some(match (in_ms, is_duration) {
+            Ok(Some(match (unit == TimeUnit::Milliseconds, is_duration) {
                 (false, _) => Value::Float(seconds),
                 (true, true) => Value::Float(seconds * 1000.0),
                 // A plain number in a field that counts milliseconds is
@@ -1537,7 +1591,8 @@ impl VM {
             for time in times {
                 for key in time.keys {
                     if let Some(value) = obj.get(*key) {
-                        if let Some(number) = read(value, time.name, key.ends_with("_ms"))? {
+                        let unit = if key.ends_with("_ms") { TimeUnit::Milliseconds } else { time.unit };
+                        if let Some(number) = read(value, time, unit)? {
                             fields.insert((*key).to_string(), number);
                         }
                     }
@@ -1546,7 +1601,7 @@ impl VM {
             resolved[0] = Value::Object(self.heap.alloc(fields));
         } else {
             for time in times {
-                if let Some(number) = args.get(time.slot).map(|value| read(value, time.name, time.ms)).transpose()?.flatten() {
+                if let Some(number) = args.get(time.slot).map(|value| read(value, time, time.unit)).transpose()?.flatten() {
                     resolved[time.slot] = number;
                 }
             }
@@ -3865,6 +3920,7 @@ impl VM {
         // LFO - Low Frequency Oscillator for modulation
         // Usage: lfo(rate: 2, shape: "sine") or lfo(2) or lfo(rate: 2)
         self.define_native_variadic("lfo", 1, 2, |vm, args| {
+            let args = &vm.time_args(args, "lfo", &[TimeArg::rate("rate", 0, &[])])?[..];
             let rate = args[0].as_float().unwrap_or(1.0);
             let shape = match &args[1] {
                 Value::String(s) => LfoShape::from_str(s),
@@ -4504,7 +4560,10 @@ impl VM {
         self.define_native_variadic("chorus", 1, 3, |vm, args| {
             use crate::stdlib::Chorus;
             // The depth is in milliseconds.
-            let args = &vm.time_args(args, "chorus", &[TimeArg::in_ms("depth", 1)])?[..];
+            let args = &vm.time_args(args, "chorus", &[
+                TimeArg::rate("rate", 0, &[]),
+                TimeArg::in_ms("depth", 1),
+            ])?[..];
             let rate = args[0].as_float().unwrap_or(1.0);
             let depth = args[1].as_float().unwrap_or(5.0);
             let mix = args[2].as_float().unwrap_or(0.5);
@@ -4519,6 +4578,9 @@ impl VM {
 
         self.define_native_variadic("tremolo", 1, 4, |vm, args| {
             use crate::stdlib::Tremolo;
+            let args = &vm.time_args(args, "tremolo", &[
+                TimeArg::rate("rate", 0, &["rate", "speed", "freq"]),
+            ])?[..];
             let (rate, depth, mix, shape) = Self::parse_tremolo_params(args);
             let processor = Box::new(Tremolo::new(rate, depth, mix).with_shape(shape));
             let processor = vm.with_timeline_envelopes(processor, args, &[
@@ -4537,6 +4599,7 @@ impl VM {
         self.define_native_variadic("vibrato", 1, 3, |vm, args| {
             use crate::stdlib::Vibrato;
             let args = &vm.time_args(args, "vibrato", &[
+                TimeArg::rate("rate", 0, &["rate", "speed", "freq"]),
                 TimeArg::new("depth", 1, &["depth", "detune", "mod", "depth_ms"]),
             ])?[..];
             let (rate, depth, mix) = Self::parse_vibrato_params(args);
@@ -4560,6 +4623,7 @@ impl VM {
             let args = &vm.time_args(args, "doubler", &[
                 TimeArg::new("time", 0, &["time", "delay"]),
                 TimeArg::new("depth", 1, &["depth", "detune", "mod"]),
+                TimeArg::rate("rate", 2, &["rate", "speed"]),
             ])?[..];
             let (time, depth, rate, mix) = Self::parse_doubler_params(args);
             let processor = Box::new(Doubler::new(time, depth, rate, mix));
@@ -4728,6 +4792,7 @@ impl VM {
 
         self.define_native_variadic("flanger", 1, 3, |vm, args| {
             use crate::stdlib::Flanger;
+            let args = &vm.time_args(args, "flanger", &[TimeArg::rate("rate", 0, &[])])?[..];
             let rate = args[0].as_float().unwrap_or(0.5);
             let depth = args[1].as_float().unwrap_or(0.7);
             let feedback = args[2].as_float().unwrap_or(0.5);
@@ -4742,6 +4807,7 @@ impl VM {
 
         self.define_native_variadic("phaser", 1, 3, |vm, args| {
             use crate::stdlib::Phaser;
+            let args = &vm.time_args(args, "phaser", &[TimeArg::rate("rate", 0, &[])])?[..];
             let rate = args[0].as_float().unwrap_or(0.5);
             let depth = args[1].as_float().unwrap_or(0.7);
             let stages = args[2].as_float().unwrap_or(4.0) as usize;

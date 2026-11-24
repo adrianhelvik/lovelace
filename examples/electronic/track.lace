@@ -188,7 +188,7 @@ instrument pad_synth {
 
   node mixed = mix [osc1: 0.4, osc2: 0.4, osc3: 0.2]
 
-  mod filter_lfo = lfo(shape: sine, rate: 1/4) -> range(600, 2400)
+  mod filter_lfo = lfo(shape: sine, rate: 0.25) -> range(600, 2400)
 
   node filtered = mixed -> lpf(freq: ~filter_lfo, res: 0.3)
   node amp = filtered * adsr(a: 0.8, d: 0.3, s: 0.7, r: 1.5)
