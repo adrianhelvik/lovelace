@@ -75,6 +75,7 @@ export default function TrackMixControls(props: Props): JSX.Element {
     owner.addEventListener("pointercancel", end, true);
   }
 
+  /* eslint-disable solid/reactivity -- these run from pointer and menu events: the drag and each menu item read the props as they are when they fire, not when the control was drawn */
   function pressPan(event: PointerEvent) {
     if (event.button !== 0) return;
     if (props.panAutomated) { event.stopPropagation(); props.onAutomate?.("pan"); return; }
@@ -116,6 +117,7 @@ export default function TrackMixControls(props: Props): JSX.Element {
         named: true, onChange: change(props.onChangePan), onAutomate: props.onAutomate ? () => props.onAutomate!("pan") : undefined }),
     ]);
   }
+  /* eslint-enable solid/reactivity */
 
   /** A readout that shows the value, or says that a curve sets it. A click
    *  shows or hides the curve on the track. */
