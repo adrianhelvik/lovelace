@@ -41,7 +41,7 @@ describe("sound audition context", () => {
     expect(result.lengthBeats).toBe(2.5);
     expect(result.session.tracks).toHaveLength(1);
     expect(result.session.tracks[0]?.instrument).toBe("sine(@pitch) |> lpf(900)");
-    expect(result.session.tracks[0]?.clips[0]?.notes[0]).toMatchObject({ pitch: 72, expression: { vibrato: expect.any(Object) } });
+    expect(result.session.tracks[0]?.clips[0]?.notes[0]).toMatchObject({ pitch: 72, expression: { vibrato: expect.any(Object) as object } });
   });
 
   it("falls back from a stale phrase id and rejects a stale sound id", () => {

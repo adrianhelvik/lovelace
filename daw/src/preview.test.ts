@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { createTrackPreview, previewErrorMessage } from "./preview";
+import { rejectedWith } from "./testing/rejectedWith";
 import { dismissToast, toastList } from "./toasts";
 import type { Session } from "./types";
 
@@ -192,7 +193,7 @@ describe("native note preview command client", () => {
     const report = vi.spyOn(console, "error").mockImplementation(() => {});
     const raw = "preview compile: Parser error: expected '}', found ->";
     const preview = createTrackPreview(<T>(command: string): Promise<T> =>
-      (command === "preview_prepare" ? Promise.reject(raw) : Promise.resolve(undefined)) as Promise<T>);
+      (command === "preview_prepare" ? rejectedWith(raw)() : Promise.resolve(undefined)) as Promise<T>);
     const named = { ...session, tracks: [{ id: 4, name: "Bass", instrument: "saw(@pitch)", clips: [] }] } as unknown as Session;
 
     await expect(preview.setTrack(named, 4)).resolves.toBe(false);

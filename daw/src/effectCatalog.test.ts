@@ -18,7 +18,7 @@ describe("effectCatalog.json", () => {
     if (env.UPDATE_EFFECT_CATALOG) {
       // Typed as a plain string, so tsc does not look for Node's types, which this project does not install.
       const nodeFs: string = "node:fs";
-      const fs = await import(/* @vite-ignore */ nodeFs);
+      const fs = await import(/* @vite-ignore */ nodeFs) as { writeFileSync: (path: URL, data: string) => void };
       fs.writeFileSync(new URL("./effectCatalog.json", import.meta.url), exported());
       return;
     }

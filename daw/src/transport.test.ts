@@ -138,7 +138,7 @@ describe("retime keeps playing from the same bar and beat", () => {
     expect(await transport.retime(faster)).toBe(6);
 
     expect(calls().map(([name]) => name)).not.toContain("transport_stop");
-    expect(calls()).toContainEqual(["transport_play", { session: faster, metronome: false, onlyIfPlaying: true, serial: expect.any(Number) }]);
+    expect(calls()).toContainEqual(["transport_play", { session: faster, metronome: false, onlyIfPlaying: true, serial: expect.any(Number) as number }]);
     // Whether to seek is the owner's decision, made from what is wished then.
     expect(calls().map(([name]) => name)).not.toContain("transport_seek");
   });

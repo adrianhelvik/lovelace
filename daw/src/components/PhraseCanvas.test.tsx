@@ -212,7 +212,7 @@ describe("PhraseCanvas occurrences and regions", () => {
   });
 
   it("selects a song from its title without changing the active song, and opens it explicitly", () => {
-    const { canvas, getByLabelText, calls } = setup();
+    const { canvas, calls } = setup();
     const song = canvas.querySelector<HTMLElement>("[data-song-drop]")!;
     fireEvent.click(song.querySelector("[data-song-title]")!);
     expect(song.dataset.selected).toBe("true");
@@ -224,7 +224,7 @@ describe("PhraseCanvas occurrences and regions", () => {
     expect(calls.openSong).toHaveBeenCalledTimes(1);
     fireEvent.keyDown(song, { key: "Enter" });
     expect(calls.openSong).toHaveBeenCalledTimes(2);
-    fireEvent.click(getByLabelText("Open advanced editor for First Light"));
+    fireEvent.click(screen.getByLabelText("Open advanced editor for First Light"));
     expect(calls.openSong).toHaveBeenCalledWith(1, expect.any(Object));
   });
 
@@ -249,10 +249,10 @@ describe("PhraseCanvas occurrences and regions", () => {
   });
 
   it("renames a loose melody from F2 and leaves spaces to the input", async () => {
-    const { canvas, getByLabelText, calls } = setup();
+    const { canvas, calls } = setup();
     const loose = canvas.querySelector<HTMLElement>("[data-loose-placement]")!;
     fireEvent.keyDown(loose, { key: "F2" });
-    const input = getByLabelText<HTMLInputElement>("Rename Night Figure", { selector: "input" });
+    const input = screen.getByLabelText<HTMLInputElement>("Rename Night Figure", { selector: "input" });
     await Promise.resolve();
     expect(document.activeElement).toBe(input);
     fireEvent.input(input, { target: { value: "Night Figure II" } });
@@ -337,9 +337,9 @@ describe("PhraseCanvas occurrences and regions", () => {
   });
 
   it("searches placed melodies by name and focuses their actual region", () => {
-    const { canvas, getByLabelText, calls } = setup({ project: { ...fixture().project, loose_placements: [] } });
-    fireEvent.click(getByLabelText("Find a phrase or song"));
-    const input = getByLabelText("Search phrases and songs");
+    const { canvas, calls } = setup({ project: { ...fixture().project, loose_placements: [] } });
+    fireEvent.click(screen.getByLabelText("Find a phrase or song"));
+    const input = screen.getByLabelText("Search phrases and songs");
     fireEvent.input(input, { target: { value: "Night Figure" } });
     fireEvent.keyDown(input, { key: "Enter" });
     expect(document.activeElement).toBe(canvas.querySelector("[data-song-placement]"));
@@ -347,16 +347,16 @@ describe("PhraseCanvas occurrences and regions", () => {
   });
 
   it("fits all content with its own button and shows the zoom separately", () => {
-    const { getByLabelText, getByText } = setup();
-    expect(getByLabelText("Fit all phrases").textContent).toBe("");
-    expect(getByText("100%")).toBeTruthy();
+    setup();
+    expect(screen.getByLabelText("Fit all phrases").textContent).toBe("");
+    expect(screen.getByText("100%")).toBeTruthy();
   });
 
   it("fits a distant region while keeping negative positions visible", () => {
     const project = fixture().project;
     project.songs[0]!.canvas_position = { x: 2000, y: -300 };
-    const { canvas, getByLabelText } = setup({ project });
-    fireEvent.click(getByLabelText("Fit all phrases"));
+    const { canvas } = setup({ project });
+    fireEvent.click(screen.getByLabelText("Fit all phrases"));
     const transform = canvas.querySelector<HTMLElement>(".canvas-world")!.style.transform;
     expect(transform).toContain("scale(");
     expect(transform).not.toBe("translate(0px, 0px) scale(1)");
@@ -376,8 +376,8 @@ describe("PhraseCanvas occurrences and regions", () => {
   });
 
   it("repeats a placed occurrence from its nested button without dragging or editing", () => {
-    const { getByLabelText, calls } = setup();
-    const repeat = getByLabelText("Repeat Night Figure");
+    const { calls } = setup();
+    const repeat = screen.getByLabelText("Repeat Night Figure");
     repeat.dispatchEvent(pointer("pointerdown", 600, 110));
     window.dispatchEvent(pointer("pointerup", 600, 110));
     fireEvent.click(repeat);
@@ -404,10 +404,10 @@ describe("PhraseCanvas occurrences and regions", () => {
   });
 
   it("assigns a shelf sound to a melody under a pointer drop", () => {
-    const { canvas, calls, getByLabelText } = setup();
+    const { canvas, calls } = setup();
     const loose = canvas.querySelector<HTMLElement>("[data-loose-placement]")!;
     Object.defineProperty(document, "elementFromPoint", { configurable: true, value: () => loose });
-    getByLabelText("Project instruments").querySelector<HTMLElement>("[data-instrument-id]")!.dispatchEvent(pointer("pointerdown", 100, 50));
+    screen.getByLabelText("Project instruments").querySelector<HTMLElement>("[data-instrument-id]")!.dispatchEvent(pointer("pointerdown", 100, 50));
     window.dispatchEvent(pointer("pointermove", 300, 100));
     window.dispatchEvent(pointer("pointerup", 300, 100));
     expect(calls.assign).toHaveBeenCalledWith(7, 2);
@@ -426,12 +426,12 @@ describe("PhraseCanvas occurrences and regions", () => {
 
   it("offers New phrase and New song at empty canvas context, using the clicked position", () => {
     const createSong = vi.fn();
-    const { canvas, calls, getByLabelText } = setup({ onCreateSong: createSong });
+    const { canvas, calls } = setup({ onCreateSong: createSong });
     fireEvent.contextMenu(canvas, { clientX: 296, clientY: 80 });
     const items = contextMenu()!.items.filter(item => item.type === "item");
     expect(items.map(item => item.label)).toEqual(["New phrase…", "New song"]);
     items.find(item => item.label === "New phrase…")!.onSelect();
-    fireEvent.click(getByLabelText("Create phrase with Soft Pulse here"));
+    fireEvent.click(screen.getByLabelText("Create phrase with Soft Pulse here"));
     expect(calls.create).toHaveBeenCalledWith(2, { x: 100, y: 80 });
     fireEvent.contextMenu(canvas, { clientX: 396, clientY: 180 });
     const newSong = contextMenu()!.items.find(item => item.type === "item" && item.label === "New song");
@@ -441,14 +441,14 @@ describe("PhraseCanvas occurrences and regions", () => {
   });
 
   it("moves a song from its blank header but leaves explicit controls independent", () => {
-    const { canvas, getByLabelText, calls } = setup();
+    const { canvas, calls } = setup();
     const header = canvas.querySelector<HTMLElement>("[data-song-drop] header")!;
     header.dispatchEvent(pointer("pointerdown", 500, 60));
     window.dispatchEvent(pointer("pointermove", 550, 90));
     window.dispatchEvent(pointer("pointerup", 550, 90));
     expect(calls.moveSong).toHaveBeenCalledWith(1, { x: 350, y: 70 });
     expect(calls.openSong).not.toHaveBeenCalled();
-    const advanced = getByLabelText("Open advanced editor for First Light");
+    const advanced = screen.getByLabelText("Open advanced editor for First Light");
     advanced.dispatchEvent(pointer("pointerdown", 500, 60));
     window.dispatchEvent(pointer("pointerup", 500, 60));
     fireEvent.click(advanced);
@@ -499,10 +499,10 @@ describe("PhraseCanvas menus and deleting", () => {
   });
 
   it("renames a card from its menu", () => {
-    const { canvas, getByLabelText, calls } = setup();
+    const { canvas, calls } = setup();
     fireEvent.contextMenu(canvas.querySelector("[data-loose-placement]")!);
     menuEntry("Rename").onSelect();
-    const input = getByLabelText<HTMLInputElement>("Rename Night Figure", { selector: "input" });
+    const input = screen.getByLabelText<HTMLInputElement>("Rename Night Figure", { selector: "input" });
     fireEvent.input(input, { target: { value: "Dawn" } });
     fireEvent.keyDown(input, { key: "Enter" });
     expect(calls.rename).toHaveBeenCalledWith(7, "Dawn");
@@ -587,8 +587,8 @@ describe("PhraseCanvas menus and deleting", () => {
     session.instruments = [...session.instruments!,
       { id: 3, name: "Spare", expression: "square(@pitch)", kind: "melodic", library: true },
       { id: 4, name: "A track's sound", expression: "saw(@pitch)", kind: "melodic" }];
-    const { getByLabelText, calls } = setup({ session, project });
-    const rows = getByLabelText("Project instruments").querySelectorAll<HTMLElement>("[data-instrument-id]");
+    const { calls } = setup({ session, project });
+    const rows = screen.getByLabelText("Project instruments").querySelectorAll<HTMLElement>("[data-instrument-id]");
     expect([...rows].map((row) => row.getAttribute("data-instrument-id"))).toEqual(["2", "3"]);
     fireEvent.contextMenu(rows[0]!);
     expect(menuLabels()).toEqual(["Edit sound", "Rename", "Duplicate", "Delete"]);
@@ -600,10 +600,10 @@ describe("PhraseCanvas menus and deleting", () => {
   });
 
   it("renames an instrument from its menu", () => {
-    const { getByLabelText, calls } = setup();
-    fireEvent.contextMenu(getByLabelText("Project instruments").querySelector("[data-instrument-id]")!);
+    const { calls } = setup();
+    fireEvent.contextMenu(screen.getByLabelText("Project instruments").querySelector("[data-instrument-id]")!);
     menuEntry("Rename").onSelect();
-    const input = getByLabelText<HTMLInputElement>("Rename Soft Pulse", { selector: "input" });
+    const input = screen.getByLabelText<HTMLInputElement>("Rename Soft Pulse", { selector: "input" });
     fireEvent.input(input, { target: { value: "Glass" } });
     fireEvent.keyDown(input, { key: "Enter" });
     expect(calls.renameInstrument).toHaveBeenCalledWith(2, "Glass");
@@ -614,10 +614,10 @@ describe("PhraseCanvas menus and deleting", () => {
     session.patterns = [{ ...session.patterns![0]!, notes: [], audio: "sample(\"take.wav\")", instrument_id: undefined }];
     project.patterns = session.patterns;
     project.loose_placements![0]!.clip = { ...project.loose_placements![0]!.clip, notes: [], audio: "sample(\"take.wav\")" };
-    const { canvas, queryByLabelText } = setup({ session, project });
+    const { canvas } = setup({ session, project });
     const card = canvas.querySelector<HTMLElement>("[data-loose-placement]")!;
     expect(card.querySelector("footer")!.textContent).toContain("Audio");
-    expect(queryByLabelText("Choose sound for Night Figure")).toBeNull();
+    expect(screen.queryByLabelText("Choose sound for Night Figure")).toBeNull();
   });
 
   it("gives new cards a place that no song covers", () => {

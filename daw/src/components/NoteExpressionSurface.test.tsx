@@ -35,11 +35,12 @@ function renderSurface(initial = [makeNote()], initialKind: "bend" | "vibrato" |
   render(() => <NoteExpressionSurface note={notes()[0]!} notes={notes()} bpm={120} color="#5b9dff" initialKind={initialKind}
     onBeginEdit={onBeginEdit} onClose={onClose} onTransform={(edit) => setNotes((current) => current.map(edit))} />);
   const svg = screen.getByLabelText(`${initialKind === "bend" ? "Pitch" : initialKind[0]!.toUpperCase() + initialKind.slice(1)} expression canvas`) as unknown as SVGSVGElement;
+  const setPointerCapture = vi.fn();
   Object.assign(svg, {
     getBoundingClientRect: () => ({ left: 0, top: 0, width: 400, height: 84 }),
-    setPointerCapture: vi.fn(), hasPointerCapture: () => true, releasePointerCapture: vi.fn(),
+    setPointerCapture, hasPointerCapture: () => true, releasePointerCapture: vi.fn(),
   });
-  return { notes, onBeginEdit, onClose, svg };
+  return { notes, onBeginEdit, onClose, svg, setPointerCapture };
 }
 
 describe("NoteExpressionSurface", () => {
@@ -75,7 +76,7 @@ describe("NoteExpressionSurface", () => {
   });
 
   it("tracks a point through owner-window capture and ignores other pointers", () => {
-    const { notes, onBeginEdit, svg } = renderSurface();
+    const { notes, onBeginEdit, setPointerCapture } = renderSurface();
     const middle = screen.getByRole("slider", { name: "Pitch point 2" });
 
     middle.dispatchEvent(pointer("pointerdown", 200, 36.3333333333));
@@ -93,7 +94,7 @@ describe("NoteExpressionSurface", () => {
     window.dispatchEvent(pointer("pointermove", 100, 60));
     expect(notes()[0]!.expression!.bend!.points![1]!.position).toBeCloseTo(0.75);
     expect(onBeginEdit).toHaveBeenCalledOnce();
-    expect((svg.setPointerCapture as unknown as ReturnType<typeof vi.fn>)).toHaveBeenCalledWith(7);
+    expect(setPointerCapture).toHaveBeenCalledWith(7);
   });
 
   it("pins envelope endpoints while dragging", () => {

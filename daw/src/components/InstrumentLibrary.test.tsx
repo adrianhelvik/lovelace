@@ -30,7 +30,7 @@ it("hands off a pointer drop while the overlay yields hit testing and suppresses
   card.dispatchEvent(pointer("pointerdown", 10, 10));
   window.dispatchEvent(pointer("pointermove", 30, 40));
   window.dispatchEvent(pointer("pointerup", 30, 40));
-  expect(drop).toHaveBeenCalledWith({ expression: expect.any(String), name: expect.any(String) }, 30, 40);
+  expect(drop).toHaveBeenCalledWith({ expression: expect.any(String) as string, name: expect.any(String) as string }, 30, 40);
   // The drop carries the name on the card, so the new sound keeps it.
   expect(card.textContent).toContain((drop.mock.calls[0] as unknown as [{ name: string }])[0].name);
   expect(close).toHaveBeenCalledOnce();

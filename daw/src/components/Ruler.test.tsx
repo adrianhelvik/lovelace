@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { closeContextMenu, contextMenu } from "../contextMenu";
@@ -92,9 +92,9 @@ describe("Ruler right-click", () => {
 
 describe("Ruler hover position", () => {
   it("shows the bar and beat below the ruler, inside the scrolled view", () => {
-    const { ruler, getByText } = renderRuler();
+    const { ruler } = renderRuler();
     fireEvent.mouseMove(ruler, { clientX: 130 });
-    const label = getByText("2.1");
+    const label = screen.getByText("2.1");
     expect(label.classList.contains("-translate-y-full")).toBe(false);
     expect(label.classList.contains("top-full")).toBe(true);
   });

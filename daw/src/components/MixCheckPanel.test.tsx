@@ -226,7 +226,7 @@ describe("MixCheckPanel", () => {
   });
 
   it("copies the report as JSON", async () => {
-    const writeText = vi.fn(async (_text: string) => {});
+    const writeText = vi.fn<(text: string) => Promise<void>>(() => Promise.resolve());
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
     setup();
     const copy = screen.getByRole<HTMLButtonElement>("button", { name: "Copy report as JSON" });

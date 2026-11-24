@@ -752,7 +752,7 @@ describe("VocalEditor Curve tool", () => {
     expect(onBeginEdit).toHaveBeenCalledTimes(1);
     expect(onChange.mock.calls.length).toBeGreaterThanOrEqual(2);
     await waitFor(() => expect(invoke).toHaveBeenLastCalledWith("vocal_view", expect.objectContaining({
-      edit: expect.objectContaining({ bend: [[1.12, 0], [1.24, 0.35], [1.36, 0]] }),
+      edit: expect.objectContaining({ bend: [[1.12, 0], [1.24, 0.35], [1.36, 0]] }) as unknown,
     })));
     fireEvent.pointerUp(window, { pointerId: 5, clientX: 1.24 * PPS, clientY: 300 - 0.35 * ROW });
     expect(onBeginEdit).toHaveBeenCalledTimes(1);

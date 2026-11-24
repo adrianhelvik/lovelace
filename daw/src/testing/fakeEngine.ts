@@ -107,7 +107,10 @@ export function createFakeEngine() {
   function spawn<T>(body: () => Promise<T>): Promise<T> {
     return new Promise<T>((resolve, reject) => {
       const task = { orphan: false, start: () => {
-        body().then((value) => { if (!task.orphan) resolve(value); }, (error) => { if (!task.orphan) reject(error); });
+        body().then((value) => { if (!task.orphan) resolve(value); },
+          // The task's own rejection reason, passed on unchanged; it is a string when the backend refuses a command.
+          // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors
+          (error) => { if (!task.orphan) reject(error); });
       } };
       if (prompt) task.start();
       else spawned.push(task);

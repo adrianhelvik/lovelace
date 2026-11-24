@@ -8,7 +8,7 @@ describe("soundUseLabel", () => {
   });
 
   it("says shared, and what that means, when more phrases play it", () => {
-    expect(soundUseLabel(3)).toEqual({ text: "Shared by 3 phrases", title: expect.stringContaining("changes all 3 phrases") });
+    expect(soundUseLabel(3)).toEqual({ text: "Shared by 3 phrases", title: expect.stringContaining("changes all 3 phrases") as string });
   });
 
   it("names a sound that belongs to the track alone", () => {

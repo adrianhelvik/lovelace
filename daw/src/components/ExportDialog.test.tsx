@@ -202,7 +202,7 @@ describe("ExportDialog", () => {
     fireEvent.input(screen.getByRole("spinbutton", { name: "True-peak ceiling in dBTP" }), { target: { value: "-0.5" } });
     fireEvent.click(screen.getByRole("button", { name: "Export…" }));
     await screen.findByRole("status", { name: "Export result" });
-    expect(calls("bounce_session")[0]![1].options).toEqual({ format: "wav24", normalize: { target_lufs: -16.5, ceiling_dbtp: -0.5 }, sample_rate: 44100 });
+    expect((calls("bounce_session")[0]![1] as { options: unknown }).options).toEqual({ format: "wav24", normalize: { target_lufs: -16.5, ceiling_dbtp: -0.5 }, sample_rate: 44100 });
   });
 
   it("measures the chosen range and shows its loudness and true peak", async () => {

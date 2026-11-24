@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createStatusLabel, reportExportFailure, saveOrReport } from "./fileFeedback";
+import { rejectedWith } from "./testing/rejectedWith";
 import { dismissToast, toastList } from "./toasts";
 
 describe("save feedback", () => {
-  let log: ReturnType<typeof vi.spyOn>;
+  let log: { mockRestore: () => void };
   beforeEach(() => { log = vi.spyOn(console, "error").mockImplementation(() => {}); });
   afterEach(() => {
     for (const toast of toastList()) dismissToast(toast.id);
@@ -18,7 +19,7 @@ describe("save feedback", () => {
 
   it("shows an error toast with the file name when the write fails", async () => {
     const raw = "io: Permission denied (os error 13)";
-    await expect(saveOrReport("/songs/demo.lvld", () => Promise.reject(raw))).resolves.toBeNull();
+    await expect(saveOrReport("/songs/demo.lvld", rejectedWith(raw))).resolves.toBeNull();
     expect(toastList()).toMatchObject([{ kind: "error", message: "Couldn't save demo.lvld. You don't have permission to write there." }]);
     expect(log).toHaveBeenCalledWith("save failed", raw);
   });

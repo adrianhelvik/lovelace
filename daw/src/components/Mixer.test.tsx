@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import type { ComponentProps } from "solid-js";
 import { cleanup, fireEvent, render, screen, within } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { closeContextMenu, contextMenu } from "../contextMenu";
@@ -45,7 +46,7 @@ function setup(options: { volume?: number; masterVolume?: number; level?: { l: n
     },
   });
    
-  render(() => <Mixer {...(props as any)} />);
+  render(() => <Mixer {...(props as unknown as ComponentProps<typeof Mixer>)} />);
   const handler = (name: string) => {
     if (!handlers.has(name)) handlers.set(name, vi.fn());
     return handlers.get(name)!;

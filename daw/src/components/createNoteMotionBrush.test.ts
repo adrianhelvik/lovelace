@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from "vitest";
 import type { Note } from "../types";
-import { createNoteMotionBrush } from "./createNoteMotionBrush";
+import { createNoteMotionBrush, type NoteMotionBrushPreview } from "./createNoteMotionBrush";
 
 function pointer(type: string, x: number, y: number) {
   const event = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, clientX: x, clientY: y });
@@ -21,7 +21,7 @@ const vibrato = { rate: { kind: "hz" as const, value: 5 }, depth: { from: -.2, t
 describe("createNoteMotionBrush", () => {
   it("cancels preview without beginning or committing an edit", () => {
     const notes: Note[] = [{ pitch: 60, start_beats: 0, length_beats: 1, velocity: .8, expression: { vibrato } }];
-    const preview = vi.fn();
+    const preview = vi.fn<(preview: NoteMotionBrushPreview | null) => void>();
     const begin = vi.fn();
     const commit = vi.fn();
     const source = document.body.appendChild(document.createElement("button"));
@@ -45,7 +45,7 @@ describe("createNoteMotionBrush", () => {
     ];
     const original = structuredClone(notes);
     const elements = [noteElement(1, 40, 40, 70, 46), noteElement(2, 80, 80, 110, 86)];
-    const preview = vi.fn();
+    const preview = vi.fn<(preview: NoteMotionBrushPreview | null) => void>();
     const begin = vi.fn();
     let committed: Note[] | undefined;
     const commit = vi.fn((update: (value: Note[]) => Note[]) => { committed = update(notes); });
@@ -71,7 +71,7 @@ describe("createNoteMotionBrush", () => {
       { pitch: 62, start_beats: 0, length_beats: 1, velocity: .8 },
       { pitch: 64, start_beats: 0, length_beats: 1, velocity: .8 },
     ];
-    const preview = vi.fn();
+    const preview = vi.fn<(preview: NoteMotionBrushPreview | null) => void>();
     const commit = vi.fn((update: (notes: Note[]) => Note[]) => update(notes));
     const source = document.body.appendChild(document.createElement("button"));
     const brush = createNoteMotionBrush({ getNotes: () => notes, getSelection: () => new Set(),
@@ -80,9 +80,9 @@ describe("createNoteMotionBrush", () => {
     source.addEventListener("pointerdown", (event) => brush.start(event, 0, "vibrato"));
     source.dispatchEvent(pointer("pointerdown", 20, 20));
     window.dispatchEvent(pointer("pointermove", 55, 43));
-    expect(preview.mock.lastCall?.[0].targets).toEqual(new Set([1]));
+    expect(preview.mock.lastCall?.[0]?.targets).toEqual(new Set([1]));
     window.dispatchEvent(pointer("pointermove", 95, 83));
-    expect(preview.mock.lastCall?.[0].targets).toEqual(new Set([2]));
+    expect(preview.mock.lastCall?.[0]?.targets).toEqual(new Set([2]));
     expect(commit).not.toHaveBeenCalled();
     window.dispatchEvent(pointer("pointerup", emptyDrop ? 120 : 95, emptyDrop ? 120 : 83));
     if (emptyDrop) expect(commit).not.toHaveBeenCalled();

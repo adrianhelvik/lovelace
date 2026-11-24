@@ -1,12 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { TrackPreview } from "./preview";
 import { createSoundAudition, type SoundAuditionRequest } from "./soundAudition";
 import type { Session } from "./types";
 
 function setup() {
   const preparations: Array<(ready: boolean) => void> = [];
-  const preview: TrackPreview = {
+  const preview = {
     setTrack: vi.fn(() => new Promise<boolean>((resolve) => preparations.push(resolve))),
     setSounding: vi.fn(),
     setBend: vi.fn(),

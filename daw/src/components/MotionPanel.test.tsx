@@ -2,7 +2,7 @@
 import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDefaultEffect, effectDef } from "../effects";
-import type { AutoPoint, Note, Track } from "../types";
+import type { AutoPoint, EffectSpec, Note, Track } from "../types";
 import MotionPanel, { type MotionPanelProps } from "./MotionPanel";
 
 afterEach(cleanup);
@@ -16,7 +16,7 @@ function makeTrack(effects: Track["effects"] = []): Track {
 function renderPanel(overrides: Partial<MotionPanelProps> = {}) {
   const callbacks = {
     onChangeEffects: vi.fn(),
-    onTransformNotes: vi.fn(),
+    onTransformNotes: vi.fn<(transform: (note: Note) => Note) => void>(),
     onBeginEdit: vi.fn(),
     onClose: vi.fn(),
     onShowAutomation: vi.fn(),
@@ -49,7 +49,7 @@ const devices = [
 describe("MotionPanel", () => {
   it("opens on existing automation without mutating it", () => {
     const points: AutoPoint[] = [{ beat: 0, value: 0 }, { beat: 8, value: 0.4 }, { beat: 16, value: 0.2 }];
-    const onChangeEffects = vi.fn();
+    const onChangeEffects = vi.fn<(effects: EffectSpec[]) => void>();
     renderPanel({
       track: makeTrack([{ kind: "tremolo", params: [4, 0.5, 1], enabled: true, param_automation: { 1: points } }]),
       onChangeEffects,
@@ -79,7 +79,7 @@ describe("MotionPanel", () => {
   });
 
   it("applies a shape to the selected parameter and phrase", () => {
-    const onChangeEffects = vi.fn();
+    const onChangeEffects = vi.fn<(effects: EffectSpec[]) => void>();
     renderPanel({ track: makeTrack([createDefaultEffect("lpf")]), onChangeEffects });
 
     fireEvent.click(screen.getByRole("button", { name: "Apply Rise to Tone" }));
@@ -102,7 +102,7 @@ describe("MotionPanel", () => {
       { beat: 7, value: 1200, curve: "exponential" },
       { beat: 14, value: 3200, curve: "exponential" },
     ];
-    const onChangeEffects = vi.fn();
+    const onChangeEffects = vi.fn<(effects: EffectSpec[]) => void>();
     renderPanel({
       track: makeTrack([{ ...createDefaultEffect("lpf"), param_automation: { 0: existing } }]),
       onChangeEffects,
@@ -110,7 +110,7 @@ describe("MotionPanel", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Apply Swell to Tone" }));
 
-    const points = onChangeEffects.mock.calls[0]![0][0].param_automation[0] as AutoPoint[];
+    const points = onChangeEffects.mock.calls[0]![0][0]!.param_automation![0] as AutoPoint[];
     expect(points.find((point) => point.beat === 1)?.value).toBe(400);
     expect(points.find((point) => point.beat === 14)?.value).toBe(3200);
     expect(points.some((point) => point.beat === 7)).toBe(false);
@@ -119,12 +119,12 @@ describe("MotionPanel", () => {
   });
 
   it("locks Pulse points to whole beats", () => {
-    const onChangeEffects = vi.fn();
+    const onChangeEffects = vi.fn<(effects: EffectSpec[]) => void>();
     renderPanel({ track: makeTrack([createDefaultEffect("delay")]), onChangeEffects });
 
     fireEvent.click(screen.getByRole("button", { name: "Apply Pulse to Time" }));
 
-    const points = onChangeEffects.mock.calls[0]![0][0].param_automation[0] as AutoPoint[];
+    const points = onChangeEffects.mock.calls[0]![0][0]!.param_automation![0] as AutoPoint[];
     expect(points.map((point) => point.beat)).toEqual([0, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
     expect(points.slice(1).map((point) => point.value)).toEqual([0.25, 0.02, 0.25, 0.02, 0.25, 0.02, 0.25, 0.02, 0.25]);
     expect(points.every((point) => point.curve === "step")).toBe(true);
@@ -136,7 +136,7 @@ describe("MotionPanel", () => {
       { beat: 7, value: 0.4, curve: "exponential" },
       { beat: 14, value: 0.2, curve: "exponential" },
     ];
-    const onChangeEffects = vi.fn();
+    const onChangeEffects = vi.fn<(effects: EffectSpec[]) => void>();
     renderPanel({
       track: makeTrack([{ ...createDefaultEffect("delay"), param_automation: { 0: existing } }]),
       onChangeEffects,
@@ -144,7 +144,7 @@ describe("MotionPanel", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Apply Pulse to Time" }));
 
-    const points = onChangeEffects.mock.calls[0]![0][0].param_automation[0] as AutoPoint[];
+    const points = onChangeEffects.mock.calls[0]![0][0]!.param_automation![0] as AutoPoint[];
     expect(points.find((point) => point.beat === 1)?.value).toBe(0.1);
     expect(points.find((point) => point.beat === 14)?.value).toBe(0.2);
     expect(points.every((point) => point.curve === "exponential")).toBe(true);
@@ -154,7 +154,7 @@ describe("MotionPanel", () => {
   });
 
   it("shifts an automated timing curve while preserving curve metadata", () => {
-    const onChangeEffects = vi.fn();
+    const onChangeEffects = vi.fn<(effects: EffectSpec[]) => void>();
     renderPanel({
       track: makeTrack([{
         kind: "delay",
@@ -166,15 +166,15 @@ describe("MotionPanel", () => {
 
     fireEvent.input(screen.getByRole("slider", { name: "Delay Time curve" }), { target: { value: "0.4" } });
 
-    const changed = onChangeEffects.mock.calls[0]![0][0];
+    const changed = onChangeEffects.mock.calls[0]![0][0]!;
     expect(changed.params).toEqual([0.25, 0.35, 0.3]);
-    expect(changed.param_automation[0][0]).toMatchObject({ beat: 0, value: 0.3, curve: "exponential" });
-    expect(changed.param_automation[0][1]).toMatchObject({ beat: 16, curve: "exponential" });
-    expect(changed.param_automation[0][1].value).toBeCloseTo(0.5);
+    expect(changed.param_automation![0]![0]).toMatchObject({ beat: 0, value: 0.3, curve: "exponential" });
+    expect(changed.param_automation![0]![1]).toMatchObject({ beat: 16, curve: "exponential" });
+    expect(changed.param_automation![0]![1]!.value).toBeCloseTo(0.5);
   });
 
   it("scales an automated intensity curve from its audible peak", () => {
-    const onChangeEffects = vi.fn();
+    const onChangeEffects = vi.fn<(effects: EffectSpec[]) => void>();
     renderPanel({
       track: makeTrack([{
         kind: "tremolo",
@@ -186,7 +186,7 @@ describe("MotionPanel", () => {
 
     fireEvent.input(screen.getByRole("slider", { name: "Tremolo Depth curve" }), { target: { value: "0.8" } });
 
-    expect(onChangeEffects.mock.calls[0]![0][0].param_automation[1]).toEqual([
+    expect(onChangeEffects.mock.calls[0]![0][0]!.param_automation![1]).toEqual([
       { beat: 0, value: 0 },
       { beat: 16, value: 0.8 },
     ]);
@@ -200,7 +200,7 @@ describe("MotionPanel", () => {
     ["delay", [0.2], "Delay Mix", "0.6", [0.2, 0.4, 0.6]],
   ] as const)("fills native defaults for imported %s shorthand", (kind, params, slider, value, expected) => {
     const untouched: AutoPoint[] = [{ beat: 0, value: 0.1 }, { beat: 16, value: 0.2 }];
-    const onChangeEffects = vi.fn();
+    const onChangeEffects = vi.fn<(effects: EffectSpec[]) => void>();
     renderPanel({
       track: makeTrack([{ kind, params: [...params], param_automation: { 8: untouched } }]),
       onChangeEffects,
@@ -228,7 +228,7 @@ describe("MotionPanel", () => {
   });
 
   it("chooses among multiple instances without changing either", () => {
-    const onChangeEffects = vi.fn();
+    const onChangeEffects = vi.fn<(effects: EffectSpec[]) => void>();
     const onShowAutomation = vi.fn();
     renderPanel({
       track: makeTrack([createDefaultEffect("delay"), createDefaultEffect("delay")]),

@@ -52,10 +52,10 @@ describe("optional semantic sound search", () => {
     expect(invoke).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole("button", { name: "Find sounds that match a description" }));
     await screen.findByText("Suggested sounds");
-    const call = invoke.mock.calls.find(([command]) => command === "search_sounds")!;
+    const call = invoke.mock.calls.find(([command]) => command === "search_sounds")! as [string, { query: string; candidates: Array<{ name: string }> }];
     expect(call[1].query).toBe("soft cinematic pluck");
     expect(call[1].candidates).toHaveLength(INSTRUMENT_PRESETS.length);
-    expect(call[1].candidates.some((candidate: { name: string }) => candidate.name === "Secret")).toBe(false);
+    expect(call[1].candidates.some((candidate) => candidate.name === "Secret")).toBe(false);
     const suggestions = view.container.querySelector("section")!;
     const names = [...suggestions.querySelectorAll<HTMLButtonElement>("[data-browser-audition]")].map((button) => button.textContent?.trim());
     expect(names).toEqual([INSTRUMENT_PRESETS[1]!.name, INSTRUMENT_PRESETS[0]!.name]);

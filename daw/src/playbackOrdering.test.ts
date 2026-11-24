@@ -656,7 +656,6 @@ async function runSequence(seed: number): Promise<{ steps: string[]; broken: str
   const silencers = () => fake.engine.commands.filter((name) => name === "transport_stop" || name === "transport_pause").length;
   let target: "song" | "phrase" = "song";
   let take: "none" | "waiting" | "started" = "none";
-  let takeStarts = 0;
   // The last ruler click, while nothing was pressed after it and the playhead
   // did not move.
   let ruler: { beat: number } | null = null;
@@ -746,7 +745,6 @@ async function runSequence(seed: number): Promise<{ steps: string[]; broken: str
         if (take === "waiting") {
           take = "started";
           ask("song", index);
-          takeStarts++;
         }
         pending.track(h.app.countInEnds());
         break;
@@ -787,11 +785,10 @@ async function runSequence(seed: number): Promise<{ steps: string[]; broken: str
         wantSentAt = fake.engine.commands.length;
         target = "song";
         take = "none";
-        takeStarts = 0;
         continuedAt = null;
         endedSincePress = false;
         break;
-      case "songEnds":
+      case "songEnds": {
         // The song that the engine started after the last press ends that
         // press's wish. A song from before it does not.
         // A start that a press asked for and the engine has not run yet plays
@@ -803,6 +800,7 @@ async function runSequence(seed: number): Promise<{ steps: string[]; broken: str
           if (h.capturing()) take = "none";
         }
         break;
+      }
       default: {
         if (step.startsWith("fail ")) {
           if (fake.fail(step.slice("fail ".length) as (typeof FAILURES)[number])) failedSincePress = true;
