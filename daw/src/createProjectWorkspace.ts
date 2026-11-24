@@ -74,7 +74,8 @@ export function createProjectWorkspace() {
   return {
     project, session, activeSongId, history, editProject, resetProject, restoreProject,
     markSaved: documents.markSaved,
-    selectSong(id: number) {
+    // An arrow property, not a method: App passes it on as a bare callback.
+    selectSong: (id: number) => {
       if (!project()?.songs.some((song) => song.id === id)) return false;
       if (id === activeSongId()) return true;
       setSelectedSong(id);

@@ -72,7 +72,7 @@ export function createGainReduction(opts: { playing: () => boolean }): GainReduc
 
 /** The owner of an effect chain, as the Track panel and the patch canvas
  *  name it. */
-type ChainOwner = { kind: "track"; trackId: number } | { kind: "bus"; busId: number } | { kind: "master" } | { kind: "sound" | string };
+type ChainOwner = { kind: "track"; trackId: number } | { kind: "bus"; busId: number } | { kind: "master" } | { kind: string };
 
 /** The live reduction of effect `effect` of `owner`, by band. Undefined for
  *  an effect inside a sound, which the engine does not meter. */

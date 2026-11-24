@@ -274,7 +274,7 @@ export default function BrowserSidebar(props: Props): JSX.Element {
   function toggleCat(cat: string) {
     setOpenCats((s) => {
       const n = new Set(s);
-      n.has(cat) ? n.delete(cat) : n.add(cat);
+      if (!n.delete(cat)) n.add(cat);
       return n;
     });
   }

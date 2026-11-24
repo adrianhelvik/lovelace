@@ -8,6 +8,7 @@
 import { EFFECT_CATALOG, type EffectParam } from "./effects";
 import { NOTE_LENGTHS } from "./timeEffects";
 import type { EffectSpec, LfoShape, ModRate, ModSource, ModTarget, Modulator, Session } from "./types";
+import { omit } from "./omit";
 
 /** The unit of an amount: octaves, dB, or percent of the value's range. */
 export type ModUnit = "oct" | "db" | "%";
@@ -180,7 +181,7 @@ export function followChoices(session: Session, owner: { kind: string; trackId?:
 // ── Edits ───────────────────────────────────────────────────────────────
 
 function withModulators(effect: EffectSpec, modulators: Modulator[]): EffectSpec {
-  const { modulators: _old, ...rest } = effect;
+  const rest = omit(effect, "modulators");
   return modulators.length > 0 ? { ...rest, modulators } : rest;
 }
 

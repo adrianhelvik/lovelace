@@ -16,7 +16,8 @@ function mapStrings<T>(value: T, change: (text: string) => string): T {
   if (typeof value === "string") return change(value) as T;
   if (Array.isArray(value)) {
     let changed = false;
-    const next = value.map((item) => {
+    const items: unknown[] = value;
+    const next = items.map((item) => {
       const mapped = mapStrings(item, change);
       if (mapped !== item) changed = true;
       return mapped;
@@ -26,7 +27,7 @@ function mapStrings<T>(value: T, change: (text: string) => string): T {
   if (value && typeof value === "object") {
     let changed = false;
     const next: Record<string, unknown> = {};
-    for (const [key, item] of Object.entries(value)) {
+    for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
       const mapped = mapStrings(item, change);
       if (mapped !== item) changed = true;
       next[key] = mapped;

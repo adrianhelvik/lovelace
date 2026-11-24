@@ -16,6 +16,7 @@
 import type { AutoPoint, EffectSpec, Macro, MacroMapping, SynthMacroParam, Track } from "./types";
 import { readSoundExpressionEffects, writeSoundExpressionEffects } from "./soundExpressionEffects";
 import { effectDef } from "./effects";
+import { omit } from "./omit";
 import {
   extractEnvelope,
   extractFilter,
@@ -287,8 +288,7 @@ export function bindMacroCc(macros: Macro[], macroIndex: number, cc: number): Ma
     if (i === macroIndex) return { ...m, cc };
     // Steal: any *other* macro holding this CC loses it.
     if (m.cc === cc) {
-      const { cc: _drop, ...rest } = m;
-      return rest;
+      return omit(m, "cc");
     }
     return m;
   });
@@ -335,8 +335,7 @@ export function unbindMacroCc(macros: Macro[], macroIndex: number): Macro[] {
   if (macroIndex < 0 || macroIndex >= macros.length) return macros;
   return macros.map((m, i) => {
     if (i !== macroIndex || m.cc === undefined) return m;
-    const { cc: _drop, ...rest } = m;
-    return rest;
+    return omit(m, "cc");
   });
 }
 

@@ -7,6 +7,7 @@ import type {
 } from "./types";
 import { normalizePhraseWorkspace } from "./phraseWorkspace";
 import { songRegionSize } from "./components/songRegionGeometry";
+import { omit } from "./omit";
 
 export interface CanvasPosition { x: number; y: number }
 
@@ -24,16 +25,7 @@ const songName = (session: Session): string =>
   session.preserved?.song_name ?? session.title ?? "Song 1";
 
 function songFromSession(session: Session, id: number, name: string, canvasPosition: CanvasPosition): SongDocument {
-  const {
-    patterns: _patterns,
-    instruments: _instruments,
-    imports: _imports,
-    graph_synths: _graphs,
-    title: _title,
-    author: _author,
-    notes: _notes,
-    ...local
-  } = session;
+  const local = omit(session, "patterns", "instruments", "imports", "graph_synths", "title", "author", "notes");
   return { ...local, id, name, canvas_position: canvasPosition };
 }
 
@@ -124,7 +116,8 @@ export function normalizeProjectDocument(project: ProjectDocument, previous?: Pr
     const songs = normalized.songs.map((song) => {
       const width = Math.max(800, ...song.tracks.flatMap((track) => track.clips.map((clip) => 240 + (clip.start_bars + clip.length_bars) * 48)));
       const height = Math.max(304, 64 + song.tracks.length * 64, ...song.tracks.flatMap((track) => track.clips.map((clip) => (clip.canvas_y ?? 0) + 96)));
-      let { x, y } = song.canvas_position;
+      const { x } = song.canvas_position;
+      let { y } = song.canvas_position;
       while (occupied.some((other) => x < other.x + other.width && x + width > other.x && y < other.y + other.height && y + height > other.y)) {
         y = Math.max(...occupied.filter((other) => x < other.x + other.width && x + width > other.x && y < other.y + other.height && y + height > other.y)
           .map((other) => other.y + other.height + 28));
@@ -150,7 +143,7 @@ export function normalizeProjectDocument(project: ProjectDocument, previous?: Pr
 }
 
 function sessionFromSong(project: ProjectDocument, song: SongDocument): Session {
-  const { id: _id, name: _name, canvas_position: _position, ...local } = song;
+  const local = omit(song, "id", "name", "canvas_position");
   return {
     ...local,
     title: project.title,

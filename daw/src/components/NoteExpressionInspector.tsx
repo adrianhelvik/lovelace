@@ -1,6 +1,6 @@
 import { createPopoverPlacement } from "../popoverPlacement";
 import { formatBeats, formatDecimal } from "../units";
-import { Show, createMemo, onCleanup, onMount, type JSX } from "solid-js";
+import { For, Show, createMemo, onCleanup, onMount, type JSX } from "solid-js";
 import { Portal } from "solid-js/web";
 import type { Note } from "../types";
 import {
@@ -58,7 +58,7 @@ function CurveSelect(props: { value: NoteExpressionCurve; onChange: (value: Note
         value={props.value}
         onChange={(e) => props.onChange(e.currentTarget.value as NoteExpressionCurve)}
       >
-        {CURVES.map((curve) => <option value={curve.value}>{curve.label}</option>)}
+        <For each={CURVES}>{(curve) => <option value={curve.value}>{curve.label}</option>}</For>
       </select>
     </label>
   );
@@ -91,7 +91,7 @@ function RateControl(props: { rate: NoteExpressionRate; onChange: (rate: NoteExp
             value={props.rate.value}
             onChange={(e) => props.onChange({ kind: "beats", value: Number(e.currentTarget.value) })}
           >
-            {SYNC_RATES.map((rate) => <option value={rate.value}>{rate.label}</option>)}
+            <For each={SYNC_RATES}>{(rate) => <option value={rate.value}>{rate.label}</option>}</For>
           </select>
         </Show>
       </label>
@@ -167,7 +167,7 @@ export default function NoteExpressionInspector(props: Props): JSX.Element {
 
         <div class="max-h-[calc(100vh-92px)] overflow-y-auto p-3">
           <div class="mb-3 grid grid-cols-3 gap-1 rounded-lg bg-(--color-surface) p-1">
-            {(["bend", "vibrato", "tremolo"] as const).map((kind) => {
+            <For each={(["bend", "vibrato", "tremolo"] as const)}>{(kind) => {
               const present = () => !!expressions()[kind];
               return (
                 <button
@@ -184,7 +184,7 @@ export default function NoteExpressionInspector(props: Props): JSX.Element {
                   {present() ? "● " : "+ "}{kind}
                 </button>
               );
-            })}
+            }}</For>
           </div>
 
           <Show when={props.activeGesture === "bend" ? expressions().bend : undefined} keyed>
@@ -198,7 +198,7 @@ export default function NoteExpressionInspector(props: Props): JSX.Element {
                   }}>Remove</button>
                 </div>
                 <div class="grid grid-cols-2 gap-2">
-                  {(["from", "to"] as const).map((edge) => (
+                  <For each={(["from", "to"] as const)}>{(edge) => (
                     <label class="text-[10px] text-(--color-text-dim)">
                       {edge === "from" ? "Start" : "End"}
                       <span class="mt-1 flex items-center gap-1">
@@ -209,14 +209,14 @@ export default function NoteExpressionInspector(props: Props): JSX.Element {
                         <span>st</span>
                       </span>
                     </label>
-                  ))}
+                  )}</For>
                 </div>
                 <CurveSelect value={bend.curve} onChange={(curve) => props.onChange(withBend(props.note, { ...bend, curve }))} />
               </section>
             )}
           </Show>
 
-          {(["vibrato", "tremolo"] as const).map((kind) => (
+          <For each={(["vibrato", "tremolo"] as const)}>{(kind) => (
             <Show when={props.activeGesture === kind ? expressions()[kind] : undefined} keyed>
               {(expression) => {
                 const max = kind === "vibrato" ? 200 : 1;
@@ -234,7 +234,7 @@ export default function NoteExpressionInspector(props: Props): JSX.Element {
                     </div>
                     <RateControl rate={expression.rate} onChange={(rate) => updatePeriodic(kind, expression, { rate })} />
                     <div class="grid grid-cols-2 gap-2">
-                      {(["from", "to"] as const).map((edge) => (
+                      <For each={(["from", "to"] as const)}>{(edge) => (
                         <label class="text-[10px] text-(--color-text-dim)">
                           {edge === "from" ? "Start depth" : "End depth"}
                           <span class="mt-1 flex items-center gap-1">
@@ -250,14 +250,14 @@ export default function NoteExpressionInspector(props: Props): JSX.Element {
                             <span>{unit}</span>
                           </span>
                         </label>
-                      ))}
+                      )}</For>
                     </div>
                     <CurveSelect value={expression.depth.curve} onChange={(curve) => updatePeriodic(kind, expression, { depth: { ...expression.depth, curve } })} />
                   </section>
                 );
               }}
             </Show>
-          ))}
+          )}</For>
 
           <Show when={!props.activeGesture}>
             <div class="px-2 py-8 text-center text-xs text-(--color-text-muted)">

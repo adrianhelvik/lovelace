@@ -61,7 +61,7 @@ export function normalizePhraseWorkspace(session: Session): Session {
         || currentInstruments.some((instrument) => instrument.id === phrase.instrument_id)));
   if (alreadyNormalized) return session;
 
-  let instruments = [...(session.instruments ?? [])];
+  const instruments = [...(session.instruments ?? [])];
   const instrumentForTrack = new Map<number, number>();
   const needsLegacySound = (track: Track): boolean => (session.instruments == null && !track.is_group && track.clips.length === 0) || track.clips.some((clip) => {
     const phrase = currentPatterns.find(({ id }) => id === clip.pattern_id);

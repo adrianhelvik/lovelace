@@ -183,7 +183,7 @@ export function importAudio(project: ProjectDocument, path: string, durationSeco
   const audio = follow ? `warp(${recordedAudioExpr(path)}, ${formatFollowArgs(follow)})` : recordedAudioExpr(path);
   const phrase: Pattern = { id, name, notes: [], audio, length_beats: lengthBeats,
     canvas_position: destination.kind === "canvas" ? destination.position : freeCanvasPosition(base) };
-  let result = { ...base, patterns: [...base.patterns, phrase] };
+  const result = { ...base, patterns: [...base.patterns, phrase] };
   if (destination.kind === "canvas") return valid(addLoosePhrase(result, id, destination.position));
   const target = projectSongSession(result, destination.songId)!;
   const bars = lengthBeats / Math.max(1, target.time_signature[0]);

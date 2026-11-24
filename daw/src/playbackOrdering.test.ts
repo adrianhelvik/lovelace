@@ -128,12 +128,12 @@ function createHarness() {
       /** A tempo change, and the re-render that App asks for once it settles. */
       setTempo(bpm: number) {
         setProject((current) => ({ ...current, songs: current.songs.map((song) => ({ ...song, bpm })) }));
-        void playback.retimeSong(session()!);
+        void playback.retimeSong();
       },
       /** A tempo-change edit, and the re-render that App asks for once it settles. */
       setTempoChanges(tempoChanges: TempoChange[]) {
         setProject((current) => ({ ...current, songs: current.songs.map((song) => ({ ...song, tempo_changes: tempoChanges })) }));
-        void playback.retimeSong(session()!);
+        void playback.retimeSong();
       },
       /** A note edit, and the swap that App asks for while the song plays. */
       editNotes() {

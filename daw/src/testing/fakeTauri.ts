@@ -95,7 +95,7 @@ export function createFakeTauri() {
   }));
 
   /** The app window, for its title. */
-  const appWindow = { setTitle: vi.fn(async (_title: string) => {}) };
+  const appWindow = { setTitle: vi.fn<(title: string) => Promise<void>>(() => Promise.resolve()) };
 
   return {
     invoke, listen, emit, listening, appWindow,

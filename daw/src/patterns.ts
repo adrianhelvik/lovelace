@@ -22,13 +22,16 @@ function readAll(): UserPattern[] {
   try {
     const raw = window.localStorage?.getItem(KEY);
     if (!raw) return [];
-    const arr = JSON.parse(raw);
+    const arr: unknown = JSON.parse(raw);
     if (!Array.isArray(arr)) return [];
     // Light sanity check — drop anything that isn't a recognisable pattern.
     return arr.filter(
-      (p) =>
-        p && typeof p.name === "string" && Array.isArray(p.notes) &&
-        typeof p.length_bars === "number" && typeof p.saved_at === "number",
+      (item: unknown): item is UserPattern => {
+        if (!item || typeof item !== "object") return false;
+        const p = item as Partial<UserPattern>;
+        return typeof p.name === "string" && Array.isArray(p.notes) &&
+          typeof p.length_bars === "number" && typeof p.saved_at === "number";
+      },
     );
   } catch {
     return [];

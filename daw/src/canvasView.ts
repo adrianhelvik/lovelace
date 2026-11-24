@@ -17,8 +17,9 @@ export function loadCanvasView(path: string): CanvasView | null {
   try {
     const saved = JSON.parse(window.localStorage.getItem(STORAGE_KEY) ?? "[]") as unknown;
     if (!Array.isArray(saved)) return null;
-    const entry = saved.find((item) => Array.isArray(item) && item[0] === path);
-    return entry && validView(entry[1]) ? entry[1] : null;
+    const entry: unknown = saved.find((item) => Array.isArray(item) && item[0] === path);
+    const view: unknown = Array.isArray(entry) ? entry[1] : undefined;
+    return validView(view) ? view : null;
   } catch {
     return null;
   }

@@ -259,6 +259,7 @@ import {
 } from "./recovery";
 import RecoveryPrompt from "./components/RecoveryPrompt";
 import { asHandler } from "./asHandler";
+import { omit } from "./omit";
 
 const DEFAULT_PIXELS_PER_BEAT = 64;
 const MIN_PIXELS_PER_BEAT = 16;
@@ -661,7 +662,7 @@ export default function App() {
       if (!current || pendingRecovery() != null) return;
       recoveryWriter.schedule(
         recoveryDraft(
-          projectSnapshot(current),
+          projectSnapshot(),
           projectPath(),
           sourceDraftState(),
           Date.now(),
@@ -1268,7 +1269,7 @@ export default function App() {
       setRecordingRecovery(null);
       const current = session();
       if (current) {
-        await publishCurrentRecovery(current, null, true);
+        await publishCurrentRecovery(null, true);
       }
       await deleteRecordingCheckpoints(abandonedSegments);
     } catch (error) {
@@ -1433,7 +1434,7 @@ export default function App() {
         // Occupy both rotating slots before deleting the segment prefix. A
         // corrupt newest slot must still fall back to a Session that references
         // the normal final WAV, never to now-deleted recovery audio.
-        await publishCurrentRecovery(nextSession, null, true);
+        await publishCurrentRecovery(null, true);
         await deleteRecordingCheckpoints(segments);
       } catch (error) {
         showToast(
@@ -1900,17 +1901,16 @@ export default function App() {
     setSession((current) => current ? { ...current, loop_region: undefined } : current);
     transport.clearLoop();
   }
-  function projectSnapshot(_current: Session): ProjectDocument { return workspace.project()!; }
-  function captureProjectForSave(_current: Session): ProjectDocument { return workspace.project()!; }
+  function projectSnapshot(): ProjectDocument { return workspace.project()!; }
+  function captureProjectForSave(): ProjectDocument { return workspace.project()!; }
 
   async function publishRecoverySnapshot(
-    current: Session,
     recordingDraft: RecoverableRecordingDraft | null,
     occupyBothSlots = false,
   ) {
     recoveryWriter.schedule(
       recoveryDraft(
-        projectSnapshot(current),
+        projectSnapshot(),
         projectPath(),
         sourceDraftState(),
         Date.now(),
@@ -1923,7 +1923,6 @@ export default function App() {
   }
 
   async function publishCurrentRecovery(
-    current: Session,
     recordingDraft: RecoverableRecordingDraft | null,
     occupyBothSlots = false,
   ) {
@@ -1931,7 +1930,7 @@ export default function App() {
       await recoveryWriter.clear();
       return;
     }
-    await publishRecoverySnapshot(current, recordingDraft, occupyBothSlots);
+    await publishRecoverySnapshot(recordingDraft, occupyBothSlots);
   }
 
   createEffect(() => {
@@ -1946,7 +1945,7 @@ export default function App() {
     }
     recoveryWriter.schedule(
       recoveryDraft(
-        projectSnapshot(current),
+        projectSnapshot(),
         projectPath(),
         sourceDraft,
         Date.now(),
@@ -2049,7 +2048,7 @@ export default function App() {
                 showToast("Imported audio phrase.", "info");
               }
             } catch (error) {
-              showToast(`File import failed: ${error}`, "error");
+              showToast(`File import failed: ${String(error)}`, "error");
               return;
             }
           }
@@ -2419,7 +2418,7 @@ export default function App() {
       const cur = session();
       const path = projectPath();
       if (!cur || !path) return;
-      const s = captureProjectForSave(cur);
+      const s = captureProjectForSave();
       try {
         await saveProjectTo(s, path);
         await markSavedAndReconcileRecovery(s, path);
@@ -2995,7 +2994,7 @@ export default function App() {
         // K — toggle metronome (matches Logic Pro's "Click" shortcut).
         e.preventDefault();
         const s = session();
-        if (s) void playback.toggleMetronome(s);
+        if (s) void playback.toggleMetronome();
       } else if (!mod && (e.key === "n" || e.key === "N") && editorTarget() == null) {
         // N — toggle follow-playhead (auto-scroll the arrangement during
         // playback). 'N' for 'follow' is a stretch; using N to leave M / F /
@@ -3283,7 +3282,7 @@ export default function App() {
         return;
       }
       recoveryWriter.schedule(
-        recoveryDraft(projectSnapshot(session()!), path, sourceDraft, Date.now(), recordingDraft, workspace.activeSongId()!),
+        recoveryDraft(projectSnapshot(), path, sourceDraft, Date.now(), recordingDraft, workspace.activeSongId()!),
       );
       await recoveryWriter.flush();
     } catch (error) {
@@ -3455,7 +3454,7 @@ export default function App() {
     // Fold the transport's current loop bracket into the snapshot we write
     // to disk (sprint 319 — was previously a transport-only signal that
     // got dropped on save).
-    const s = captureProjectForSave(cur);
+    const s = captureProjectForSave();
     const known = projectPath();
     const path = await saveOrReport(known, async () => {
       if (!known) return (await saveProjectAs(s, projectName()))?.path ?? null;
@@ -3468,7 +3467,7 @@ export default function App() {
   async function handleSaveAs() {
     const cur = session();
     if (!cur) return;
-    const s = captureProjectForSave(cur);
+    const s = captureProjectForSave();
     const path = await saveOrReport(null, async () => (await saveProjectAs(s, projectName()))?.path ?? null);
     if (path) await finishSave(s, path);
   }
@@ -3599,7 +3598,7 @@ export default function App() {
     clipDragOrigins = null;
     if (additive) {
       const next = new Set<number>(selectedClipIds());
-      next.has(clipId) ? next.delete(clipId) : next.add(clipId);
+      if (!next.delete(clipId)) next.add(clipId);
       selectClips(next);
     } else if (!selectedClipIds().has(clipId)) {
       selectClips([clipId]);
@@ -4826,7 +4825,7 @@ export default function App() {
           { label: "×2", title: "double the clip tempo: the loop was heard at half time", onSelect: () => changeClipFollow(clipId, (f) => scaleFollowTempo(f, 2)) },
         ]),
         !!audioEdit?.follow && menuButtons("Stretch", [
-          { label: "Auto", title: "keep the hits when the audio has clear hits", onSelect: () => changeClipFollow(clipId, ({ mode: _mode, ...f }) => f) },
+          { label: "Auto", title: "keep the hits when the audio has clear hits", onSelect: () => changeClipFollow(clipId, (f) => omit(f, "mode")) },
           { label: "Hits", title: "keep each hit's attack, stretch between hits", onSelect: () => changeClipFollow(clipId, (f) => ({ ...f, mode: "hits" })) },
           { label: "Smooth", title: "stretch everywhere alike, for pads and voices", onSelect: () => changeClipFollow(clipId, (f) => ({ ...f, mode: "smooth" })) },
         ], { hint: audioEdit?.follow?.mode ?? "auto" }),
@@ -5879,7 +5878,7 @@ export default function App() {
     if (toggle) {
       setSelectedTrackIds((sel) => {
         const n = new Set<number>(sel);
-        n.has(trackId) ? n.delete(trackId) : n.add(trackId);
+        if (!n.delete(trackId)) n.add(trackId);
         return n;
       });
       trackSelectAnchor = trackId;
@@ -7076,7 +7075,10 @@ export default function App() {
     if (!info) return;
     if (info.clip.pattern_id == null) {
       const track = session()?.tracks[info.trackIdx];
-      if (track) discrete ? handleChangeInstrument(track.id, expression) : handleTweakInstrument(track.id, expression);
+      if (track) {
+        if (discrete) handleChangeInstrument(track.id, expression);
+        else handleTweakInstrument(track.id, expression);
+      }
       return;
     }
     mutateWorkspace((current) => {
@@ -8737,7 +8739,7 @@ export default function App() {
         onSetLoop={(a, b) => setSongLoop(a, b)}
         onToggleMetronome={() => {
           const s = session();
-          if (s) void playback.toggleMetronome(s);
+          if (s) void playback.toggleMetronome();
         }}
         onChangeMasterVolume={handleChangeMasterVolume}
         masterVolumeAutomated={(session()?.master_automation?.volume?.length ?? 0) >= 2}
@@ -9354,8 +9356,8 @@ export default function App() {
                       const expression = editingSharedSound()?.expression;
                       if (!expression) return;
                       try {
-                        const effects = JSON.parse(json);
-                        if (Array.isArray(effects)) changeEditingSound(appendSoundExpressionEffects(expression, effects), true);
+                        const effects: unknown = JSON.parse(json);
+                        if (Array.isArray(effects)) changeEditingSound(appendSoundExpressionEffects(expression, effects as EffectSpec[]), true);
                       } catch { /* Malformed asset payload has no effect. */ }
                     }}
                     onDropPattern={(json) => {

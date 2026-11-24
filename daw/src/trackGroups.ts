@@ -1,4 +1,5 @@
 import type { Track } from "./types";
+import { omit } from "./omit";
 
 /** The drag data type of a track dragged in the arrangement's track list. */
 export const TRACK_MIME = "application/x-lovelace-track";
@@ -23,8 +24,7 @@ function placeTracks(tracks: readonly Track[], ids: ReadonlySet<number>, at: (re
 
 function withoutGroup(track: Track): Track {
   if (track.group_id == null) return track;
-  const { group_id: _dropped, ...rest } = track;
-  return rest;
+  return omit(track, "group_id");
 }
 
 function isGroup(tracks: readonly Track[], id: number | undefined): boolean {

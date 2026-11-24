@@ -940,7 +940,7 @@ export default function TrackHeader(props: Props): JSX.Element {
           <button class="flex h-6 min-w-0 flex-1 items-center gap-1 rounded-md px-1.5 text-[10px] text-(--color-text-muted) transition-colors hover:bg-(--color-hover) hover:text-(--color-text)"
             aria-label={props.soundLabel ? `Edit sound for ${props.track.name}: ${instrumentName()}` : `Edit fallback sound for ${props.track.name}: ${instrumentName()}`}
             title={props.soundLabel ? `Edit sound · ${instrumentName()}` : `Fallback sound · ${instrumentName()}`}
-            onClick={(event) => { event.stopPropagation(); props.soundLabel && props.onOpenPhraseSounds ? props.onOpenPhraseSounds() : props.onOpenLibrary(); }}>
+            onClick={(event) => { event.stopPropagation(); if (props.soundLabel && props.onOpenPhraseSounds) props.onOpenPhraseSounds(); else props.onOpenLibrary(); }}>
             <UiIcon name="sound" size={12} />
             <span class="truncate">{instrumentName()}</span>
             <Show when={props.soundLabel}><span class="shrink-0 text-(--color-accent)" title="Shared by phrases"><UiIcon name="link" size={10} /></span></Show>

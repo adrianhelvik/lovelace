@@ -570,7 +570,7 @@ export default function PianoRoll(props: Props): JSX.Element {
   const toggleInSelection = (i: number) =>
     setSelection((s) => {
       const n = new Set<number>(s);
-      n.has(i) ? n.delete(i) : n.add(i);
+      if (!n.delete(i)) n.add(i);
       return n;
     });
   const selectAll = () =>
@@ -3080,7 +3080,7 @@ export default function PianoRoll(props: Props): JSX.Element {
             <Show when={!props.phraseMode && colorOpen()}>
               <div class="absolute top-full left-0 mt-1 z-20 bg-(--color-surface) border border-(--color-border-strong) rounded shadow-lg p-2 flex flex-col gap-2">
                 <div class="grid grid-cols-4 gap-1">
-                  {CLIP_COLORS.map((c) => (
+                  <For each={CLIP_COLORS}>{(c) => (
                     <button
                       class="w-5 h-5 rounded-sm border border-black/30"
                       classList={{ "ring-2 ring-(--color-text)": props.clip.color === c }}
@@ -3088,7 +3088,7 @@ export default function PianoRoll(props: Props): JSX.Element {
                       onClick={() => setClipColor(c)}
                       title={c}
                     />
-                  ))}
+                  )}</For>
                 </div>
                 <button
                   class="text-[10px] font-mono px-1 py-0.5 rounded bg-(--color-panel) hover:bg-(--color-panel-hi) text-(--color-text-muted) hover:text-(--color-text)"
@@ -3319,9 +3319,9 @@ export default function PianoRoll(props: Props): JSX.Element {
               aria-label="Note grid" title="Note grid. Notes snap to it. A click draws a note one grid step long, or as long as the last note you drew or resized. Drag right to draw a longer note."
               onChange={(e) => props.onChangeGrid(Number(e.currentTarget.value))}
             >
-              {GRID_OPTIONS.map((o) => (
+              <For each={GRID_OPTIONS}>{(o) => (
                 <option value={o.value}>{o.label}</option>
-              ))}
+              )}</For>
             </select>
           </label>
           <Show when={stepRowsOf(range()) && (!props.drumView || range().kind === "kit") && !stepRowDrum()}>
@@ -3403,9 +3403,9 @@ export default function PianoRoll(props: Props): JSX.Element {
                     onChange={(e) => props.onChangeScale(Number(e.currentTarget.value), props.scaleName)}
                     title="scale root note"
                   >
-                    {PITCH_CLASS_NAMES.map((n, i) => (
-                      <option value={i}>{n}</option>
-                    ))}
+                    <For each={PITCH_CLASS_NAMES}>{(n, i) => (
+                      <option value={i()}>{n}</option>
+                    )}</For>
                   </select>
                   <select
                     class="flex-[2] bg-(--color-bg) border border-(--color-border) rounded px-1 py-0.5 text-(--color-text) outline-none focus:border-(--color-accent)"
@@ -3413,9 +3413,9 @@ export default function PianoRoll(props: Props): JSX.Element {
                     onChange={(e) => props.onChangeScale(props.scaleRootPc, e.currentTarget.value)}
                     title="scale — highlights in-scale rows and snaps notes"
                   >
-                    {SCALES.map((s) => (
+                    <For each={SCALES}>{(s) => (
                       <option value={s.name}>{s.name}</option>
-                    ))}
+                    )}</For>
                   </select>
                 </div>
                 <div class="text-[10px] uppercase tracking-wider text-(--color-text-muted) pt-1">Chord stamp</div>
@@ -3426,9 +3426,9 @@ export default function PianoRoll(props: Props): JSX.Element {
                   onChange={(e) => props.onChangeChord(e.currentTarget.value)}
                   title="chord stamp — a click drops the whole chord rooted on that row"
                 >
-                  {CHORDS.map((c) => (
+                  <For each={CHORDS}>{(c) => (
                     <option value={c.name}>{c.name}</option>
-                  ))}
+                  )}</For>
                 </select>
               </div>
             </Show>
@@ -3552,9 +3552,9 @@ export default function PianoRoll(props: Props): JSX.Element {
                   onChange={(e) => setQuantizeStrength(Number(e.currentTarget.value))}
                   title="quantize strength — how far notes move toward the grid"
                 >
-                  {[1, 0.75, 0.5, 0.25].map((v) => (
+                  <For each={[1, 0.75, 0.5, 0.25]}>{(v) => (
                     <option value={v}>{Math.round(v * 100)}%</option>
-                  ))}
+                  )}</For>
                 </select>
               </div>
               <div class="grid grid-cols-2 gap-1">
@@ -3580,9 +3580,9 @@ export default function PianoRoll(props: Props): JSX.Element {
                   onChange={(e) => setChopCount(Number(e.currentTarget.value))}
                   title="how many pieces to chop each note into"
                 >
-                  {[2, 3, 4, 6, 8, 12, 16].map((v) => (
+                  <For each={[2, 3, 4, 6, 8, 12, 16]}>{(v) => (
                     <option value={v}>×{v}</option>
-                  ))}
+                  )}</For>
                 </select>
               </div>
               <div class="flex items-center gap-1">
@@ -3645,9 +3645,9 @@ export default function PianoRoll(props: Props): JSX.Element {
                     value={arpDir()}
                     onChange={(e) => setArpDir(e.currentTarget.value as ArpDirection)}
                   >
-                    {ARP_DIRECTIONS.map((d) => (
+                    <For each={ARP_DIRECTIONS}>{(d) => (
                       <option value={d.value}>{d.label}</option>
-                    ))}
+                    )}</For>
                   </select>
                 </label>
                 <label class="flex items-center justify-between gap-2 font-mono">
@@ -3657,9 +3657,9 @@ export default function PianoRoll(props: Props): JSX.Element {
                     value={arpRateIdx()}
                     onChange={(e) => setArpRateIdx(Number(e.currentTarget.value))}
                   >
-                    {ARP_RATES.map((r, i) => (
-                      <option value={i}>{r.label}</option>
-                    ))}
+                    <For each={ARP_RATES}>{(r, i) => (
+                      <option value={i()}>{r.label}</option>
+                    )}</For>
                   </select>
                 </label>
                 <label class="flex items-center justify-between gap-2 font-mono">
@@ -3669,9 +3669,9 @@ export default function PianoRoll(props: Props): JSX.Element {
                     value={arpOctaves()}
                     onChange={(e) => setArpOctaves(Number(e.currentTarget.value))}
                   >
-                    {[1, 2, 3].map((n) => (
+                    <For each={[1, 2, 3]}>{(n) => (
                       <option value={n}>{n}</option>
-                    ))}
+                    )}</For>
                   </select>
                 </label>
                 <label class="flex items-center justify-between gap-2 font-mono">
@@ -3681,9 +3681,9 @@ export default function PianoRoll(props: Props): JSX.Element {
                     value={arpGate()}
                     onChange={(e) => setArpGate(Number(e.currentTarget.value))}
                   >
-                    {ARP_GATES.map((g) => (
+                    <For each={ARP_GATES}>{(g) => (
                       <option value={g.value}>{g.label}</option>
-                    ))}
+                    )}</For>
                   </select>
                 </label>
                 <button class="chip-button hover:chip-button-hover mt-0.5" onClick={applyArp}>
@@ -4012,7 +4012,7 @@ export default function PianoRoll(props: Props): JSX.Element {
             </For>
 
             <Show when={detailNoteIndex() != null && detailNote()}>
-              {(_focused) => {
+              {(() => {
                 const width = () => Math.max(220, Math.min(Math.max(300, detailNote()!.length_beats * props.pixelsPerBeat), viewportWidth() - 20));
                 const left = () => Math.max(viewportLeft(), Math.min(detailNote()!.start_beats * props.pixelsPerBeat, viewportLeft() + viewportWidth() - width() - 8));
                 return <div data-note-detail class="absolute z-30 overflow-hidden rounded-b-xl border border-t-0 bg-(--color-bg) shadow-xl"
@@ -4027,7 +4027,7 @@ export default function PianoRoll(props: Props): JSX.Element {
                     onTransform={(edit) => commitNotes(props.clip.notes.map((note, index) => noteEditTarget().indices.has(index) ? edit(note) : note))}
                     onClose={() => animateDetailZoom(0)} />
                 </div>;
-              }}
+              })()}
             </Show>
 
             {/* Marquee rectangle */}

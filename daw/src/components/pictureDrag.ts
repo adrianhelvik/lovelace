@@ -19,8 +19,9 @@ export function pointInPicture(event: { clientX: number; clientY: number }, svg:
  */
 export function pictureDrag<Grab>(frame: PictureFrame, grab: (x: number, y: number) => Grab | null, move: (grabbed: Grab, dx: number, dy: number, event: PointerEvent) => void) {
   let held: { grabbed: Grab; x: number; y: number; clientX: number; clientY: number; axis: DragAxis; pointer: number } | null = null;
+  // Arrow properties, not methods: the handlers are passed on as bare callbacks and use no `this`.
   return {
-    onPointerDown(event: PointerEvent & { currentTarget: SVGSVGElement }) {
+    onPointerDown: (event: PointerEvent & { currentTarget: SVGSVGElement }) => {
       if (event.button !== 0) return;
       const at = pointInPicture(event, event.currentTarget, frame);
       const grabbed = grab(at.x, at.y);
@@ -29,7 +30,7 @@ export function pictureDrag<Grab>(frame: PictureFrame, grab: (x: number, y: numb
       event.currentTarget.setPointerCapture?.(event.pointerId);
       held = { grabbed, x: at.x, y: at.y, clientX: event.clientX, clientY: event.clientY, axis: null, pointer: event.pointerId };
     },
-    onPointerMove(event: PointerEvent & { currentTarget: SVGSVGElement }) {
+    onPointerMove: (event: PointerEvent & { currentTarget: SVGSVGElement }) => {
       if (!held || event.pointerId !== held.pointer) return;
       held.axis = nextDragAxis(held.axis, event.clientX - held.clientX, event.clientY - held.clientY);
       if (held.axis == null) return;
@@ -37,7 +38,7 @@ export function pictureDrag<Grab>(frame: PictureFrame, grab: (x: number, y: numb
       const { dx, dy } = lockedMove(held.axis, at.x - held.x, at.y - held.y);
       move(held.grabbed, dx, dy, event);
     },
-    onPointerUp(event: PointerEvent & { currentTarget: SVGSVGElement }) {
+    onPointerUp: (event: PointerEvent & { currentTarget: SVGSVGElement }) => {
       if (held && event.pointerId === held.pointer) held = null;
     },
   };

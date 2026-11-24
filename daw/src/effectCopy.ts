@@ -9,6 +9,7 @@ import type { EffectOwner } from "./patchGraph";
 import { ownerEffects } from "./patchGraph";
 import { insertEffects } from "./patchEdits";
 import type { EffectSpec, Session } from "./types";
+import { omit } from "./omit";
 
 const COPIED_KEY = "lovelace-daw:clipboard:effects:v1";
 
@@ -27,8 +28,7 @@ let copied: EffectSpec[] | null = typeof window === "undefined" ? null : readCop
 
 /** One effect as a copy: the same kind, values and switch, without curves. */
 export function effectCopy(effect: EffectSpec): EffectSpec {
-  const { param_automation: _curves, ...rest } = structuredClone(effect);
-  return rest;
+  return omit(structuredClone(effect), "param_automation");
 }
 
 /** Keep `effects` to paste later. The copy outlives the panel and a reload. */

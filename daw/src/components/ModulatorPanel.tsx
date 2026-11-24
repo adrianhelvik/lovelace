@@ -9,6 +9,7 @@ import type { EffectSpec, LfoShape, ModRate, ModSource } from "../types";
 import { VALUE_GAP, valueColumnsTemplate } from "../valueRowLayout";
 import ParameterControl from "./ParameterControl";
 import UiIcon from "./UiIcon";
+import { omit } from "../omit";
 
 export type { FollowChoices };
 
@@ -116,7 +117,7 @@ export default function ModulatorPanel(props: {
                 <ChoiceRow label="Follows" value={follow().track != null ? `track:${follow().track}` : follow().bus != null ? `bus:${follow().bus}` : ""}
                   onChange={(value) => {
                     const [kind, rest] = [value.slice(0, value.indexOf(":")), value.slice(value.indexOf(":") + 1)];
-                    const { track: _t, bus: _b, ...settings } = follow();
+                    const settings = omit(follow(), "track", "bus");
                     change(kind === "track" ? { ...settings, track: Number(rest) } : { ...settings, bus: rest });
                   }}>
                   <Show when={follow().track == null && follow().bus == null}><option value="" selected>Pick a track</option></Show>

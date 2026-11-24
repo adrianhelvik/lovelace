@@ -13,6 +13,7 @@ import { writeSoundExpressionEffects } from "./soundExpressionEffects";
 import { withTrackDuck } from "./trackDucks";
 import { newTrackName } from "./trackNames";
 import type { EffectSpec, Modulator, Session } from "./types";
+import { omit } from "./omit";
 
 export { renameBus, routeTrackToBus, routeTrackToMaster };
 
@@ -127,7 +128,7 @@ export function setEffectModulators(session: Session, owner: EffectOwner, index:
   if (!chain[index] || owner.kind === "sound") return session;
   const next = chain.map((fx, i) => {
     if (i !== index) return fx;
-    const { modulators: _old, ...rest } = fx;
+    const rest = omit(fx, "modulators");
     return modulators.length > 0 ? { ...rest, modulators } : rest;
   });
   // As for a value: a track keeps its macros and its automation view.

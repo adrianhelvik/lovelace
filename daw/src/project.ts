@@ -119,7 +119,7 @@ export function suggestedFileName(name: string, ext: string): string {
   const stem = name
     .trim()
     .replace(/\.(lvld|json|lace)$/i, "")
-    .replace(/[\/\\:*?"<>|]/g, "-")
+    .replace(/[/\\:*?"<>|]/g, "-")
     .trim();
   return `${stem || "Untitled"}.${ext}`;
 }
@@ -268,7 +268,7 @@ export function pickWavetableFile(): Promise<string | null> {
 export async function readAudioDuration(path: string): Promise<number | null> {
   try {
     return await invoke<number>("read_audio_duration", { path });
-  } catch (_) {
+  } catch {
     return null;
   }
 }
@@ -284,7 +284,7 @@ export async function readAudioPeaks(
 ): Promise<AudioPeaks | null> {
   try {
     return await invoke<AudioPeaks>("read_audio_peaks", { path, buckets });
-  } catch (_) {
+  } catch {
     return null;
   }
 }

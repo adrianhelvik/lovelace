@@ -9,6 +9,7 @@ import type { Hit } from "./clipTempo";
 import { printKit, type Pad } from "./kit";
 import type { Clip, Note } from "./types";
 import { buildSampleEdit, clipTimeMap, followBeatAt, parseSampleEdit, type FollowEdit, type SampleEdit } from "./warp";
+import { omit } from "./omit";
 
 /** The fade at each cut, in seconds. A cut sits where a hit starts to rise,
  *  so the fade in is short enough to keep the attack. */
@@ -129,7 +130,7 @@ export function sliceAudioClip(clip: Clip, cuts: readonly number[], place: ClipA
     };
     const startBeat = place.beatAt(from);
     const lengthBeats = place.beatAt(to) - startBeat;
-    const { pattern_id: _pattern, loop_unit_beats: _unit, ...rest } = clip;
+    const rest = omit(clip, "pattern_id", "loop_unit_beats");
     pieces.push({
       ...rest,
       notes: [],

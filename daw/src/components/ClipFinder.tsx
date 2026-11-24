@@ -31,7 +31,7 @@ export default function ClipFinder(props: Props): JSX.Element {
    *  finder matches what you see on the arrangement. */
   const rows = createMemo<Row[]>(() => {
     const bpb = props.session.time_signature[0];
-    const out: Row[] = [];
+    const out: Array<Row & { _sort: number }> = [];
     for (const t of props.session.tracks) {
       if (t.is_group) continue;
       for (const c of t.clips) {
@@ -51,11 +51,11 @@ export default function ClipFinder(props: Props): JSX.Element {
           bar: Math.floor(c.start_bars) + 1,
           comment: c.comment ?? "",
           // (bpb only used for sort tie-break below)
-          ...{ _sort: c.start_bars * bpb },
+          _sort: c.start_bars * bpb,
         });
       }
     }
-    return out.sort((a, b) => (a as any)._sort - (b as any)._sort);
+    return out.sort((a, b) => a._sort - b._sort);
   });
 
   const filtered = createMemo<Row[]>(() => {

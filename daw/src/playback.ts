@@ -730,7 +730,7 @@ export function createPlayback(deps: PlaybackDependencies) {
     const counting = { cancelled };
     countingTake = counting;
     return {
-      start(_session) {
+      start() {
         if (countingTake !== counting) return Promise.resolve(false);
         countingTake = null;
         const songId = deps.activeSongId();
@@ -750,7 +750,7 @@ export function createPlayback(deps: PlaybackDependencies) {
   /** Renders the playing song again after a tempo, time-signature or swing
    *  change, and keeps its bar and beat. A song that is not playing is left
    *  alone, because the next Play renders it. */
-  function retimeSong(_session?: Session) {
+  function retimeSong() {
     retimeWanted = true;
     pump();
   }
@@ -768,7 +768,7 @@ export function createPlayback(deps: PlaybackDependencies) {
   }
 
   /** Turns the metronome on or off. A playing song is rendered again with it. */
-  function toggleMetronome(_session?: Session) {
+  function toggleMetronome() {
     metronomeToggles++;
     pump();
   }

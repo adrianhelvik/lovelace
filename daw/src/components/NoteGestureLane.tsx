@@ -1,4 +1,4 @@
-import { Show, createMemo, onCleanup, type JSX } from "solid-js";
+import { For, Show, createMemo, onCleanup, type JSX } from "solid-js";
 
 import type { Note } from "../types";
 import {
@@ -181,7 +181,7 @@ export default function NoteGestureLane(props: Props): JSX.Element {
             <Show when={modulationPath()}>
               <path d={modulationPath()} fill="none" stroke="var(--color-text)" stroke-width="1.25" />
             </Show>
-            {(["from", "to"] as const).map((edge) => {
+            <For each={(["from", "to"] as const)}>{(edge) => {
               const x = () => left() + (edge === "from" ? 0 : width());
               const y = () => yFor(range()[edge]);
               return (
@@ -193,7 +193,7 @@ export default function NoteGestureLane(props: Props): JSX.Element {
                   <circle cx={x()} cy={y()} r="3.5" fill={props.color} stroke="white" stroke-width="1" />
                 </g>
               );
-            })}
+            }}</For>
           </svg>
         )}
       </Show>

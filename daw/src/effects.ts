@@ -765,11 +765,12 @@ export function effectsFromDrag(data: { getData: (type: string) => string } | nu
   try {
     const parsed = JSON.parse(chain) as unknown;
     if (!Array.isArray(parsed)) return null;
-    const valid = parsed.filter((effect): effect is EffectSpec => {
+    const valid = parsed.filter((candidate: unknown): candidate is EffectSpec => {
+      const effect = candidate as EffectSpec | null | undefined;
       const def = effectDef((effect as EffectSpec)?.kind);
       // An effect saved before a setting was added has fewer numbers, which
       // still play as they did.
-      return !!def && Array.isArray(effect.params) && fitsParamCount(def, effect.params.length)
+      return !!def && !!effect && Array.isArray(effect.params) && fitsParamCount(def, effect.params.length)
         && effect.params.every((p: unknown) => typeof p === "number" && Number.isFinite(p));
     });
     return valid.length > 0 ? structuredClone(valid) : null;

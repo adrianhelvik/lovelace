@@ -175,11 +175,11 @@ export default function NoteMotionControls(props: Props): JSX.Element {
         </svg>
       </div>
       <div class="grid grid-cols-[1fr_1fr_auto] gap-2">
-        {(["from", "to"] as const).map((edge) => <label class="min-w-0 text-[10px] text-(--color-text-muted)">{edge === "from" ? "Start" : "End"}
+        <For each={(["from", "to"] as const)}>{(edge) => <label class="min-w-0 text-[10px] text-(--color-text-muted)">{edge === "from" ? "Start" : "End"}
           <input aria-label={`Motion ${edge}`} class="mt-1 w-full accent-(--color-accent)" type="range" min={kind() === "bend" ? -24 : 0} max={depthMax()} step={kind() === "tremolo" ? 0.01 : 1} value={range()[edge]}
             onPointerDown={() => props.onBeginEdit?.()} onKeyDown={() => props.onBeginEdit?.()} onInput={(event) => setEdge(edge, Number(event.currentTarget.value))} />
           <output class="font-mono text-(--color-text)">{display(range()[edge])}</output>
-        </label>)}
+        </label>}</For>
         <button class={`${control} self-end`} disabled={props.notes.length === 0} onClick={toggle}>{present() === props.notes.length ? "Remove" : "Enable"}</button>
       </div>
       <Show when={isPeriodic()}>

@@ -7,8 +7,8 @@ type Props = Omit<JSX.InputHTMLAttributes<HTMLInputElement>, "type" | "value"> &
 
 /** Calls a Solid event prop, which is a function or a `[handler, data]` pair. */
 function call(handler: unknown, event: Event) {
-  if (typeof handler === "function") handler(event);
-  else if (Array.isArray(handler)) handler[0](handler[1], event);
+  if (typeof handler === "function") (handler as (event: Event) => void)(event);
+  else if (Array.isArray(handler)) (handler as [(data: unknown, event: Event) => void, unknown])[0](handler[1], event);
 }
 
 /** A number field that always writes decimals with a point.

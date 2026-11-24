@@ -1,4 +1,4 @@
-import { Show, type JSX } from "solid-js";
+import { For, Show, type JSX } from "solid-js";
 
 /** The most reduction a meter shows, in dB. */
 const FULL_DB = 24;
@@ -22,7 +22,7 @@ export default function ReductionMeter(props: {
       <Show when={props.label}><span class="text-[9px] leading-none text-(--color-text-muted)">{props.label}</span></Show>
       <svg width="14" height={height()} viewBox={`0 0 14 ${height()}`} class="block" aria-hidden="true">
         <rect x="0" y="0" width="14" height={height()} rx="2" fill="var(--color-meter-track)" />
-        {[6, 12, 18].map((db) => <line x1="0" x2="3" y1={y(db)} y2={y(db)} stroke="var(--color-border-strong)" />)}
+        <For each={[6, 12, 18]}>{(db) => <line x1="0" x2="3" y1={y(db)} y2={y(db)} stroke="var(--color-border-strong)" />}</For>
         <rect x="2" y="0" width="10" height={y(props.reduction)} rx="1" fill="var(--color-accent-bright)" />
         <Show when={props.peak > 0.05}>
           <line x1="1" x2="13" y1={y(props.peak)} y2={y(props.peak)} stroke="var(--color-text)" stroke-width="1.5" />
