@@ -4923,8 +4923,8 @@ impl VM {
                 Value::Int(i) => *i as f64,
                 _ => -6.0,
             };
-            let attack = args[3].as_float().unwrap_or(0.001);
-            let release = args[4].as_float().unwrap_or(0.2);
+            let attack = vm.duck_time_seconds(&args[3], "attack")?;
+            let release = vm.duck_time_seconds(&args[4], "release")?;
 
             let audio = vm
                 .audio
@@ -8642,8 +8642,10 @@ impl VM {
 
                 OpCode::MakeDuck => {
                     // Pop release, attack, amount, target, trigger from stack
-                    let release = self.stack.pop().as_float().unwrap_or(0.1);
-                    let attack = self.stack.pop().as_float().unwrap_or(0.01);
+                    let release = self.stack.pop();
+                    let attack = self.stack.pop();
+                    let release = self.duck_time_seconds(&release, "release")?;
+                    let attack = self.duck_time_seconds(&attack, "attack")?;
                     let amount = self.stack.pop();
                     let target = self.stack.pop();
                     let trigger = self.stack.pop();
@@ -9406,6 +9408,29 @@ impl VM {
             }
         }
         points.last().unwrap().1
+    }
+
+    /// A duck's attack or release in seconds. A plain number is seconds, as
+    /// for `delay`. A duration such as `5ms` or `1beat` is read at the
+    /// declaration's tempo. Anything else is an error: a duck never falls
+    /// back to a time it was not given.
+    fn duck_time_seconds(&self, value: &Value, what: &str) -> Result<f64, RuntimeError> {
+        let (tempo, time_sig, sample_rate) = self.envelope_timing_context();
+        let seconds = match value {
+            Value::Float(seconds) => Some(*seconds),
+            Value::Int(seconds) => Some(*seconds as f64),
+            duration => duration.duration_to_seconds(tempo, time_sig, sample_rate),
+        };
+        match seconds {
+            Some(seconds) if seconds.is_finite() && seconds >= 0.0 => Ok(seconds),
+            Some(seconds) => Err(RuntimeError::new(format!(
+                "A duck's {what} must be a time of zero or more, not {seconds} seconds."
+            ))),
+            None => Err(RuntimeError::new(format!(
+                "A duck's {what} must be a time such as 5ms or 0.2s, not a {}.",
+                value.type_name()
+            ))),
+        }
     }
 
     /// Resolve duration literals in the declaration's musical context. `ctx`
