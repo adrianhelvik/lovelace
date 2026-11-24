@@ -1,4 +1,4 @@
-import { For, Match, Show, Switch, createEffect, createMemo, createSignal, on, onCleanup, onMount, type JSX } from "solid-js";
+import { For, Match, Show, Switch, createEffect, createMemo, createSignal, on, onCleanup, onMount, untrack, type JSX } from "solid-js";
 import { Portal } from "solid-js/web";
 import { fitCanvasView } from "../canvasView";
 import { menuItem, menuSeparator, openContextMenuAt } from "../contextMenu";
@@ -392,6 +392,7 @@ export default function PatchCanvas(props: PatchCanvasProps): JSX.Element {
     const offset = { x: grab.x - rect.x, y: grab.y - rect.y };
     const from = { owner: box.owner, index: box.index };
     let moved = false;
+    // eslint-disable-next-line solid/reactivity -- runs on a later pointer event, outside any tracking scope; it must read the live session then
     track(event, (move) => {
       moved ||= Math.hypot(move.clientX - start.x, move.clientY - start.y) > DRAG_THRESHOLD;
       if (!moved) return;
@@ -399,7 +400,9 @@ export default function PatchCanvas(props: PatchCanvasProps): JSX.Element {
       const slot = slotAt(at);
       const refusal = slot && moveRefusal(props.session, from, slot);
       setDrag({ kind: "effect", from, boxId: box.id, at, offset, copy: move.altKey, target: refusal ? null : slot, refusal });
-    }, (end) => {
+    },
+    // eslint-disable-next-line solid/reactivity -- runs on a later pointer event, outside any tracking scope; it must read the live session then
+    (end) => {
       const d = drag();
       setDrag(null);
       if (!moved) return;
@@ -419,12 +422,15 @@ export default function PatchCanvas(props: PatchCanvasProps): JSX.Element {
     event.stopPropagation();
     const start = { x: event.clientX, y: event.clientY };
     let moved = false;
+    // eslint-disable-next-line solid/reactivity -- runs on a later pointer event, outside any tracking scope; it must read the live session then
     track(event, (move) => {
       moved ||= Math.hypot(move.clientX - start.x, move.clientY - start.y) > DRAG_THRESHOLD;
       if (!moved) return;
       const at = toWorld(move.clientX, move.clientY);
       setDrag(kind === "route" ? { kind, trackId, at, target: routeTargetAt(at) } : { kind, trackId, at, target: duckTargetAt(trackId, at) });
-    }, (end) => {
+    },
+    // eslint-disable-next-line solid/reactivity -- runs on a later pointer event, outside any tracking scope; it must read the live session then
+    (end) => {
       const d = drag();
       setDrag(null);
       if (!moved) return;
@@ -450,16 +456,18 @@ export default function PatchCanvas(props: PatchCanvasProps): JSX.Element {
     const t = trackById(trackId);
     if (!t) return;
     const buses = props.session.buses ?? [];
+    // The menu stays open a moment. Its rows act on the handler it opened with.
+    const edit = props.onEdit;
     const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
     openContextMenuAt(rect.right + 4, rect.top, [
       menuItem(`${t.name} plays through…`, () => {}, { disabled: true }),
       menuSeparator,
-      ...buses.map((bus) => menuItem(bus.name, () => props.onEdit((s) => routeTrackToBus(s, trackId, bus.id)),
+      ...buses.map((bus) => menuItem(bus.name, () => edit((s) => routeTrackToBus(s, trackId, bus.id)),
         (bus.inputs ?? []).includes(trackId) ? { disabled: true, hint: "Already" } : undefined)),
-      menuItem("Master", () => props.onEdit((s) => routeTrackToMaster(s, trackId)),
+      menuItem("Master", () => edit((s) => routeTrackToMaster(s, trackId)),
         buses.some((bus) => (bus.inputs ?? []).includes(trackId)) ? undefined : { disabled: true, hint: "Already" }),
       menuSeparator,
-      menuItem("New bus", () => props.onEdit((s) => {
+      menuItem("New bus", () => edit((s) => {
         const next = addBus(s);
         const buses = next.buses ?? [];
         const added = buses[buses.length - 1];
@@ -473,11 +481,12 @@ export default function PatchCanvas(props: PatchCanvasProps): JSX.Element {
     if (!t) return;
     const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
     const others = tracks().filter((o) => !o.is_group && o.id !== trackId);
+    const edit = props.onEdit;
     openContextMenuAt(rect.left, rect.bottom + 4, [
       menuItem(`While ${t.name} plays, lower…`, () => {}, { disabled: true }),
       menuSeparator,
       ...(others.length === 0 ? [menuItem("No other tracks", () => {}, { disabled: true })] : others.map((o) => canDuck(trackId, o.id)
-        ? menuItem(o.name, () => props.onEdit((s) => addTrackDuck(s, trackId, o.id)))
+        ? menuItem(o.name, () => edit((s) => addTrackDuck(s, trackId, o.id)))
         : menuItem(o.name, () => {}, { disabled: true, hint: "Already" }))),
     ]);
   }
@@ -535,12 +544,14 @@ export default function PatchCanvas(props: PatchCanvasProps): JSX.Element {
     const t = trackById(trackId);
     if (!t) return;
     const uses = otherUses(trackId);
+    const edit = props.onEdit;
+    const openSound = props.onOpenSound;
     openContextMenuAt(x, y, [
       menuItem("Change…", () => setPopover({ kind: "sound-picker", trackId }),
         takesSound(props.session, trackId) ? undefined : { disabled: true, hint: t.locked ? "Locked" : "Audio" }),
-      menuItem("Open in the Track panel", () => props.onOpenSound(trackId)),
+      menuItem("Open in the Track panel", () => openSound(trackId)),
       menuSeparator,
-      menuItem("Make a private copy", () => props.onEdit((s) => makeTrackSoundPrivate(s, trackId)),
+      menuItem("Make a private copy", () => edit((s) => makeTrackSoundPrivate(s, trackId)),
         uses > 0 ? { hint: `${uses} more` } : { disabled: true, hint: "Not shared" }),
     ]);
   }
@@ -550,11 +561,13 @@ export default function PatchCanvas(props: PatchCanvasProps): JSX.Element {
   /** The bus box's menu: rename, open its effects, or remove it. */
   function busMenu(x: number, y: number, busId: number, rename: () => void) {
     setSelected(busBoxId(busId));
+    const openBusEffects = props.onOpenBusEffects;
+    const removeBus = props.onRemoveBus;
     openContextMenuAt(x, y, [
       menuItem("Rename…", rename),
-      menuItem("Open effects", () => props.onOpenBusEffects?.(busId), props.onOpenBusEffects ? undefined : { disabled: true }),
+      menuItem("Open effects", () => openBusEffects?.(busId), openBusEffects ? undefined : { disabled: true }),
       menuSeparator,
-      menuItem("Remove bus", () => props.onRemoveBus?.(busId), { danger: true, disabled: !props.onRemoveBus, hint: "Delete" }),
+      menuItem("Remove bus", () => removeBus?.(busId), { danger: true, disabled: !removeBus, hint: "Delete" }),
     ]);
   }
 
@@ -566,6 +579,7 @@ export default function PatchCanvas(props: PatchCanvasProps): JSX.Element {
   }
 
   // ── Keys ──────────────────────────────────────────────────────────────
+  // eslint-disable-next-line solid/reactivity -- the Escape press calls this later, outside any tracking scope, and reads props.onClose then
   closeOnEscape(() => props.onClose());
   function onKeyDown(event: KeyboardEvent) {
     const target = event.target as HTMLElement;
@@ -629,7 +643,7 @@ export default function PatchCanvas(props: PatchCanvasProps): JSX.Element {
         <span class="w-10 text-center font-mono text-[11px] tabular text-(--color-text-muted)" aria-label="Zoom">{Math.round(view().zoom * 100)}%</span>
         <button class="icon-button !h-7 !w-7" aria-label="Zoom in" title="Zoom in" onClick={() => zoomAt(viewport.getBoundingClientRect().left + viewport.clientWidth / 2, viewport.getBoundingClientRect().top + viewport.clientHeight / 2, view().zoom * 1.25)}><UiIcon name="zoomIn" size={15} /></button>
         <button class="icon-button !h-7 !w-7" aria-label="Fit to the window" title="Fit to the window" onClick={fit}><UiIcon name="fit" size={15} /></button>
-        <button class="chip-button hover:chip-button-hover" onClick={props.onClose} title="Close (Esc)">Close</button>
+        <button class="chip-button hover:chip-button-hover" onClick={() => props.onClose()} title="Close (Esc)">Close</button>
       </header>
 
       <div
@@ -1168,12 +1182,12 @@ export default function PatchCanvas(props: PatchCanvasProps): JSX.Element {
 
 /** One undo step from a press on a slider until the pointer lifts, also
  *  when the value never changed. */
-function holdGesture(props: Pick<PatchCanvasProps, "onGestureStart" | "onGestureEnd">) {
-  props.onGestureStart?.();
+function holdGesture(gesture: Pick<PatchCanvasProps, "onGestureStart" | "onGestureEnd">) {
+  gesture.onGestureStart?.();
   const end = () => {
     window.removeEventListener("pointerup", end, true);
     window.removeEventListener("pointercancel", end, true);
-    props.onGestureEnd?.();
+    gesture.onGestureEnd?.();
   };
   window.addEventListener("pointerup", end, true);
   window.addEventListener("pointercancel", end, true);
@@ -1235,8 +1249,8 @@ function FaderBox(p: {
         style={{ "border-color": p.color }}
         aria-label={`Route ${p.track.name}: drag to a bus or the master, or click to choose`}
         title="Drag to a bus or the master"
-        onPointerDown={p.onRoutePointerDown}
-        onClick={p.onRouteClick}
+        onPointerDown={(event) => p.onRoutePointerDown(event)}
+        onClick={(event) => p.onRouteClick(event)}
       />
       {/* Sidechain port: drag to another track's fader to duck it. */}
       <button
@@ -1244,8 +1258,8 @@ function FaderBox(p: {
         style={{ left: `${SIDECHAIN_PORT_X * 100}%` }}
         aria-label={`Duck another track while ${p.track.name} plays: drag to its fader, or click to choose`}
         title="Drag to another track's fader to lower it while this track plays"
-        onPointerDown={p.onDuckPointerDown}
-        onClick={p.onDuckClick}
+        onPointerDown={(event) => p.onDuckPointerDown(event)}
+        onClick={(event) => p.onDuckClick(event)}
       />
     </div>
   );
@@ -1254,7 +1268,8 @@ function FaderBox(p: {
 /** A small floating panel that closes on Escape or a press outside it. */
 function FloatingPanel(p: { at: Anchor; width: number; label: string; onClose: () => void; children: JSX.Element }): JSX.Element {
   let panel: HTMLDivElement | undefined;
-  const place = createPopoverPlacement(() => p.at, () => panel, { width: p.width, height: 320 });
+  // The size to assume until the panel is measured. The style below follows `width`.
+  const place = createPopoverPlacement(() => p.at, () => panel, { width: untrack(() => p.width), height: 320 });
   closeOnEscape(() => p.onClose());
   const outside = (event: PointerEvent) => {
     if (event.target instanceof Node && panel?.contains(event.target)) return;
