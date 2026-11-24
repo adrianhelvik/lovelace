@@ -307,7 +307,10 @@ type Drag =
       pitchShift: number;
     }
   | { kind: "resize"; origins: { index: number; length: number }[]; originLength: number; pointerStartX: number }
-  | { kind: "velocity"; noteIndex: number; stripTop: number; alsoSelected: number[] }
+  // Bar drag in the expression lane: relative, like a fader. Each grabbed note
+  // keeps its own value and moves by the same amount, so pressing a bar never
+  // makes its value jump, however the strip is laid out or clipped.
+  | { kind: "velocity"; noteIndex: number; pointerStartY: number; origins: { index: number; value: number }[] }
   // Shift-drag in the velocity strip: a linear velocity ramp from the press
   // point to the cursor, applied to every note whose bar falls between them.
   | { kind: "velRamp"; stripTop: number; stripLeft: number; anchorX: number; anchorVel: number }
@@ -449,7 +452,7 @@ export default function PianoRoll(props: Props): JSX.Element {
   const [detailNoteIndex, setDetailNoteIndex] = createSignal<number | null>(null);
   const [detailZoom, setDetailZoom] = createSignal(0);
   const [detailKind, setDetailKind] = createSignal<"bend" | "vibrato" | "tremolo" | "velocity">("bend");
-  const [showVelocityLane, setShowVelocityLane] = createSignal(false);
+  const [showVelocityLane, setShowVelocityLane] = createSignal(true);
   const [viewportLeft, setViewportLeft] = createSignal(0);
   const [viewportWidth, setViewportWidth] = createSignal(600);
   const detailNote = () => props.clip.notes[detailNoteIndex() ?? -1];
@@ -1564,34 +1567,33 @@ export default function PianoRoll(props: Props): JSX.Element {
     e.stopPropagation();
     e.preventDefault();
     openPointerUndoStep();
-    // If you grab a velocity bar that's part of a multi-selection, every
-    // selected note gets the same velocity (handy for "flatten to X").
+    // Grab a bar that's part of a multi-selection and every selected note
+    // moves by the same amount, keeping their differences.
     const grp = isSelected(idx) && selection().size > 1 ? [...selection()] : [idx];
     if (!isSelected(idx)) selectOnly(idx);
-    const stripEl = (e.currentTarget as HTMLElement).closest<HTMLElement>(
-      "[data-velocity-strip]",
-    );
-    const stripRect = stripEl?.getBoundingClientRect();
-    setDrag({
-      kind: "velocity",
-      noteIndex: idx,
-      stripTop: stripRect?.top ?? 0,
-      alsoSelected: grp,
+    const lane = expressionLane();
+    const origins = grp.flatMap((index) => {
+      const note = props.clip.notes[index];
+      return note ? [{ index, value: laneDisplay(note, lane) }] : [];
     });
+    setDrag({ kind: "velocity", noteIndex: idx, pointerStartY: e.clientY, origins });
     startWindowPointerTracking(e);
-    applyVelocity(e.clientY, grp, stripRect?.top ?? 0);
   }
 
-  function applyVelocity(clientY: number, indices: number[], stripTop: number) {
+  /** Move every grabbed note's lane value by the pointer's vertical travel
+   *  since the press: the strip's full height is the whole 0..1 range. */
+  function applyVelocityDrag(clientY: number, d: { noteIndex: number; pointerStartY: number; origins: { index: number; value: number }[] }) {
     const lane = expressionLane();
-    const y = clientY - stripTop;
-    const v = Math.max(0, Math.min(1, 1 - y / VELOCITY_STRIP_HEIGHT));
-    const want = new Set<number>(indices);
-    const notes = props.clip.notes.map((n, i) => (want.has(i) ? laneWrite(n, lane, v) : n));
-    commitNotes(notes);
+    const delta = (d.pointerStartY - clientY) / VELOCITY_STRIP_HEIGHT;
+    const next = new Map(d.origins.map((o) => [o.index, Math.max(0, Math.min(1, o.value + delta))]));
+    commitNotes(props.clip.notes.map((n, i) => {
+      const v = next.get(i);
+      return v === undefined ? n : laneWrite(n, lane, v);
+    }));
     // On the velocity lane, the value you just set is what the next placed note
     // inherits (FL). Other lanes don't feed note inheritance.
-    if (lane.kind === "velocity") setLastVelocity(v);
+    const grabbed = next.get(d.noteIndex);
+    if (lane.kind === "velocity" && grabbed !== undefined) setLastVelocity(grabbed);
   }
 
   function onNotePointerDown(e: PointerEvent, idx: number, mode: "move" | "resize") {
@@ -1825,7 +1827,7 @@ export default function PianoRoll(props: Props): JSX.Element {
       // Resizing a note sets the length the *next* note inherits (FL).
       setLastLength(newLength);
     } else if (d.kind === "velocity") {
-      applyVelocity(e.clientY, d.alsoSelected, d.stripTop);
+      applyVelocityDrag(e.clientY, d);
     } else if (d.kind === "velRamp") {
       applyVelRamp(e.clientX, e.clientY, d.anchorX, d.anchorVel, d.stripLeft, d.stripTop);
     } else if (d.kind === "marquee") {
@@ -4080,7 +4082,7 @@ export default function PianoRoll(props: Props): JSX.Element {
             </Show>
           </div>
 
-          {/* Legacy overview lane is optional; expression lives within notes. */}
+          {/* Velocity lane: shown by default; the toolbar toggle hides it. */}
           <Show when={showVelocityLane() || activeNoteGesture()}>
           <div
             class="sticky bottom-0 z-20 bg-(--color-surface) border-t border-(--color-border-strong)"
@@ -4241,8 +4243,19 @@ export default function PianoRoll(props: Props): JSX.Element {
         />
       </Show>
 
-      <Show when={showVelocityLane() && soleSelectedNote()}>{(note) => (
-        <footer class="px-5 py-1.5 bg-(--color-surface) border-t border-(--color-border) text-xs font-mono text-(--color-text-dim) shrink-0 flex gap-4 items-center flex-wrap">
+      {/* One fixed-height row while the lane shows. Its height must not depend
+          on the selection: a row that appears on select shrinks the grid
+          mid-gesture and pushes the lane's floor out of view. */}
+      <Show when={showVelocityLane()}>
+      <footer data-note-footer class="h-8 px-5 bg-(--color-surface) border-t border-(--color-border) text-xs font-mono text-(--color-text-dim) shrink-0 flex gap-4 items-center overflow-hidden whitespace-nowrap">
+      <Show when={soleSelectedNote()} fallback={
+        <Show when={selection().size > 1} fallback={
+          <span class="text-(--color-text-muted)">Drag a bar in the lane to set its value · Shift-drag draws a ramp</span>
+        }>
+          <span>{selection().size} notes selected — ←/→ nudge · ↑/↓ {scaleOn() ? "scale degree" : "semitone"} · ⇧↑/↓ ±octave · ⌥↑/↓ semitone · ⌥←/→ next note · backspace deletes</span>
+        </Show>
+      }>{(note) => (
+        <>
           <span>
             pitch <span class="text-(--color-text)">{midiToName(note().pitch)}</span>
           </span>
@@ -4301,12 +4314,9 @@ export default function PianoRoll(props: Props): JSX.Element {
           <Show when={note().muted}>
             <span class="text-(--color-text-muted)">· muted</span>
           </Show>
-        </footer>
+        </>
       )}</Show>
-      <Show when={showVelocityLane() && selection().size > 1}>
-        <footer class="px-5 py-1.5 bg-(--color-surface) border-t border-(--color-border) text-xs font-mono text-(--color-text-dim) shrink-0">
-          {selection().size} notes selected — ←/→ nudge · ↑/↓ {scaleOn() ? "scale degree" : "semitone"} · ⇧↑/↓ ±octave · ⌥↑/↓ semitone · ⌥←/→ next note · backspace deletes
-        </footer>
+      </footer>
       </Show>
     </div>
   );

@@ -699,14 +699,53 @@ describe("PianoRoll pointer gestures", () => {
     expect(screen.queryByRole("region", { name: "Note expression" })).toBeNull();
   });
 
-  it("keeps the legacy velocity lane hidden until its toolbar toggle is used", async () => {
+  it("shows the velocity lane by default and hides it with its toolbar toggle", async () => {
     const { container } = renderRoll({
       id: 1, start_bars: 0, length_bars: 1,
       notes: [{ pitch: 60, start_beats: 0, length_beats: 1, velocity: 0.8 }],
     });
-    expect(container.querySelector("[data-velocity-strip]")).toBeNull();
-    await fireEvent.click(screen.getByRole("button", { name: "Velocity lane" }));
+    const toggle = screen.getByRole("button", { name: "Velocity lane" });
     expect(container.querySelector("[data-velocity-strip]")).not.toBeNull();
+    expect(toggle.getAttribute("aria-pressed")).toBe("true");
+    await fireEvent.click(toggle);
+    expect(container.querySelector("[data-velocity-strip]")).toBeNull();
+    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+  });
+
+  it("moves a velocity bar by the drag distance and never jumps on press", async () => {
+    const { container, clip } = renderRoll({
+      id: 1, start_bars: 0, length_bars: 1,
+      notes: [
+        { pitch: 60, start_beats: 0, length_beats: 1, velocity: 0.6 },
+        { pitch: 62, start_beats: 1, length_beats: 1, velocity: 0.3 },
+      ],
+    });
+    const bars = container.querySelectorAll<HTMLElement>("[data-velocity-strip] > div.absolute.bottom-0");
+    expect(bars.length).toBe(2);
+    // Pressed far below the strip's top: an absolute mapping would read 0 here.
+    await fireEvent.pointerDown(bars[0]!, { button: 0, clientY: 500, pointerId: 1 });
+    expect(clip().notes[0]!.velocity).toBeCloseTo(0.6);
+    // The strip is 96px tall, so 24px up is +0.25.
+    window.dispatchEvent(new PointerEvent("pointermove", { clientY: 476, pointerId: 1 }));
+    expect(clip().notes[0]!.velocity).toBeCloseTo(0.85);
+    expect(clip().notes[1]!.velocity).toBeCloseTo(0.3);
+    window.dispatchEvent(new PointerEvent("pointermove", { clientY: 900, pointerId: 1 }));
+    expect(clip().notes[0]!.velocity).toBe(0);
+    window.dispatchEvent(new PointerEvent("pointerup", { clientY: 900, pointerId: 1 }));
+  });
+
+  it("keeps the note footer in place whether or not a note is selected", async () => {
+    const { container } = renderRoll({
+      id: 1, start_bars: 0, length_bars: 1,
+      notes: [{ pitch: 60, start_beats: 0, length_beats: 1, velocity: 0.8 }],
+    });
+    const footer = container.querySelector("[data-note-footer]");
+    expect(footer).not.toBeNull();
+    const bar = container.querySelector<HTMLElement>("[data-velocity-strip] > div.absolute.bottom-0")!;
+    await fireEvent.pointerDown(bar, { button: 0, clientY: 50, pointerId: 1 });
+    window.dispatchEvent(new PointerEvent("pointerup", { clientY: 50, pointerId: 1 }));
+    expect(container.querySelector("[data-note-footer]")).toBe(footer);
+    expect(footer!.textContent).toContain("pitch");
   });
 
   it("lights the ghost-notes toggle only while ghost notes are shown", async () => {
