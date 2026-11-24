@@ -242,6 +242,7 @@ export default function NoteExpressionSurface(props: NoteExpressionSurfaceProps)
     const end = (next: PointerEvent) => {
       if (next.pointerId === pointerId) stopDrag?.();
     };
+    // eslint-disable-next-line solid/reactivity -- it only removes the drag's listeners; it reads nothing reactive
     stopDrag = () => {
       ownerWindow.removeEventListener("pointermove", move, true);
       ownerWindow.removeEventListener("pointerup", end, true);
@@ -279,6 +280,7 @@ export default function NoteExpressionSurface(props: NoteExpressionSurfaceProps)
     try { bar.setPointerCapture?.(pointerId); } catch { /* window tracking remains active */ }
     const move = (next: PointerEvent) => { if (next.pointerId === pointerId) applyVelocity(levelAt(next.clientY)); };
     const end = (next: PointerEvent) => { if (next.pointerId === pointerId) stopDrag?.(); };
+    // eslint-disable-next-line solid/reactivity -- it only removes the drag's listeners; it reads nothing reactive
     stopDrag = () => {
       ownerWindow.removeEventListener("pointermove", move, true);
       ownerWindow.removeEventListener("pointerup", end, true);

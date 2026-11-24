@@ -130,6 +130,7 @@ export default function NoteMotionControls(props: Props): JSX.Element {
     const end = (next: PointerEvent) => {
       if (next.pointerId === pointerId) stopDrag?.();
     };
+    // eslint-disable-next-line solid/reactivity -- it only removes the drag's listeners; it reads nothing reactive
     stopDrag = () => {
       ownerWindow.removeEventListener("pointermove", move);
       ownerWindow.removeEventListener("pointerup", end);

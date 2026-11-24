@@ -354,7 +354,6 @@ export default function TrackHeader(props: Props): JSX.Element {
     }
   }
 
-  /* eslint-disable solid/reactivity -- the menu is built when it opens, from an event handler, and each item runs on click, so it reads the props as they are then. Nothing here is tracked on purpose */
   function onContextMenu(e: MouseEvent) {
     // Leave the text fields' native copy/paste menu alone.
     if ((e.target as HTMLElement).closest('input:not([type="range"]), textarea')) return;
@@ -694,7 +693,6 @@ export default function TrackHeader(props: Props): JSX.Element {
           ),
     ]);
   }
-  /* eslint-enable solid/reactivity */
 
   const instrumentName = () => props.soundLabel ?? (isSampleInstrument()
     ? sampleFilename() ?? "Sample"
@@ -808,7 +806,6 @@ export default function TrackHeader(props: Props): JSX.Element {
           <Show when={props.track.icon && props.track.icon.length > 0}>
             <button
               class="grid h-5 w-5 shrink-0 place-items-center rounded text-[12px] leading-none hover:bg-(--color-hover)"
-              // eslint-disable-next-line solid/reactivity -- a click handler: it reads the track as it is when the icon is clicked
               onClick={asHandler(async (e) => {
                 e.stopPropagation();
                 const next = await enterText({ title: `Track icon for ${props.track.name}`, label: "Emoji or 1–2 characters (empty clears)", value: props.track.icon ?? "", submitLabel: "Set icon", validate: (value) => [...value.trim()].length <= 2 ? null : "Use one emoji or up to two characters" });
@@ -860,7 +857,6 @@ export default function TrackHeader(props: Props): JSX.Element {
               onClick={(event) => {
                 event.stopPropagation();
                 openContextMenu(event, routedBuses().slice(1).map((bus) =>
-                  // eslint-disable-next-line solid/reactivity -- a menu item runs on click, so it calls the handler the prop holds then
                   menuItem(`${bus.name} effects…`, () => props.onOpenBusEffects?.(bus.id))));
               }}
             >

@@ -54,6 +54,7 @@ function setup() {
       : (setState("stopped"), Promise.resolve(true))),
     seek: vi.fn(async () => {}),
     /** Renders the playing song again at a new tempo, as the engine does. */
+    // eslint-disable-next-line solid/reactivity -- a fake engine call: playback calls it from send(), outside any tracked scope
     retime: vi.fn(() => Promise.resolve(state() === "playing" ? (setState("playing"), 0) : null)),
     toggleMetronome: vi.fn(async () => {}),
   };

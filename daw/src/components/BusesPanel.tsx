@@ -37,7 +37,6 @@ export default function BusesPanel(props: Props): JSX.Element {
   const masterMix = () => props.session.master_mix ?? [];
   const tracks = () => props.session.tracks.filter((t) => !t.is_group);
 
-  // eslint-disable-next-line solid/reactivity -- the Escape press calls this later, outside any tracking scope, and reads props.onClose then
   closeOnEscape(() => props.onClose());
 
   /** Replace bus `id`, flagging it modified so emit synthesizes from fields. */

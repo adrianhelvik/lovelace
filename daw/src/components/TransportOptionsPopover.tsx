@@ -46,7 +46,6 @@ export default function TransportOptionsPopover(props: Props): JSX.Element {
     setOpen(false);
   }
 
-  // eslint-disable-next-line solid/reactivity -- closeOnEscape calls this accessor inside its own createEffect
   closeOnEscape(() => setOpen(false), open);
 
   window.addEventListener("pointerdown", dismissOnOutsideClick, true);

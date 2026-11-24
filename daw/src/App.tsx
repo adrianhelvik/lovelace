@@ -574,6 +574,7 @@ export default function App() {
     setSource: setEmitted,
     loading: sourceLoading,
     error: sourceLoadError,
+  // eslint-disable-next-line solid/reactivity -- createLaceSourceDocument reads the accessor inside its own effect
   } = createLaceSourceDocument(session, showSource);
   const [selectedClipIds, setSelectedClipIds] = createSignal<ReadonlySet<number>>(new Set<number>());
   const [selectedTrackIds, setSelectedTrackIds] = createSignal<ReadonlySet<number>>(new Set<number>());
@@ -6191,6 +6192,7 @@ export default function App() {
     }
     const removedNames = (session()?.tracks ?? []).filter((t) => idSet.has(t.id)).map((t) => t.name);
     history.beginTransaction();
+    // eslint-disable-next-line solid/reactivity -- setSession runs this updater at once, inside the handler that removes the tracks
     setSession((s) => {
       if (!s) return s;
       const removedClipIds = new Set<number>();
@@ -7068,6 +7070,7 @@ export default function App() {
     if (target?.kind !== "shared") return undefined;
     if (target.phraseId != null) {
       const phraseId = target.phraseId;
+      // eslint-disable-next-line solid/reactivity -- the returned function is the panel's click handler; it runs on the click
       return () => {
         mutateWorkspace((current) => createPrivateInstrumentVariation(current, phraseId).session);
         const instrument = session() && getPhraseInstrument(session()!, phraseId);
@@ -7076,6 +7079,7 @@ export default function App() {
     }
     const trackId = target.trackId;
     if (trackId == null || target.songId !== workspace.activeSongId()) return undefined;
+    // eslint-disable-next-line solid/reactivity -- the returned function is the panel's click handler; it runs on the click
     return () => {
       mutateWorkspace((current) => makeTrackSoundPrivate(current, trackId));
       const current = session(), track = current?.tracks.find((t) => t.id === trackId);
@@ -7137,6 +7141,7 @@ export default function App() {
     const take = clipDurationFor(info.clip.id);
     const bars = take != null ? clipLengthBars(audio, take, bpm(), beatsPerBar()) : null;
     if (info.clip.pattern_id != null) {
+      // eslint-disable-next-line solid/reactivity -- mutateWorkspace runs this updater at once, inside this handler
       mutateWorkspace((current) => updatePhraseContent(current, info.clip.pattern_id!, { audio, ...(bars ? { lengthBeats: bars * beatsPerBar() } : {}) }), false);
       return;
     }
@@ -9403,6 +9408,7 @@ export default function App() {
                     soundUsageCount={editingSharedSound() ? workspace.project()?.patterns.filter((phrase) => phrase.instrument_id === editingSharedSound()!.id).length : 0}
                     phraseMode={info().target.kind === "phrase"}
                     onChangePhraseLength={info().target.kind === "phrase" || info().clip.pattern_id == null ? undefined
+                      // eslint-disable-next-line solid/reactivity -- mutateWorkspace runs this updater at once, inside the length handler
                       : (bars) => mutateWorkspace((current) => updatePhraseContent(current, info().clip.pattern_id!, {
                         lengthBeats: bars * Math.max(1, current.time_signature[0]),
                       }), false)}

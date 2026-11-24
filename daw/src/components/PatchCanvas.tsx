@@ -392,7 +392,6 @@ export default function PatchCanvas(props: PatchCanvasProps): JSX.Element {
     const offset = { x: grab.x - rect.x, y: grab.y - rect.y };
     const from = { owner: box.owner, index: box.index };
     let moved = false;
-    // eslint-disable-next-line solid/reactivity -- runs on a later pointer event, outside any tracking scope; it must read the live session then
     track(event, (move) => {
       moved ||= Math.hypot(move.clientX - start.x, move.clientY - start.y) > DRAG_THRESHOLD;
       if (!moved) return;
@@ -401,7 +400,6 @@ export default function PatchCanvas(props: PatchCanvasProps): JSX.Element {
       const refusal = slot && moveRefusal(props.session, from, slot);
       setDrag({ kind: "effect", from, boxId: box.id, at, offset, copy: move.altKey, target: refusal ? null : slot, refusal });
     },
-    // eslint-disable-next-line solid/reactivity -- runs on a later pointer event, outside any tracking scope; it must read the live session then
     (end) => {
       const d = drag();
       setDrag(null);
@@ -422,14 +420,12 @@ export default function PatchCanvas(props: PatchCanvasProps): JSX.Element {
     event.stopPropagation();
     const start = { x: event.clientX, y: event.clientY };
     let moved = false;
-    // eslint-disable-next-line solid/reactivity -- runs on a later pointer event, outside any tracking scope; it must read the live session then
     track(event, (move) => {
       moved ||= Math.hypot(move.clientX - start.x, move.clientY - start.y) > DRAG_THRESHOLD;
       if (!moved) return;
       const at = toWorld(move.clientX, move.clientY);
       setDrag(kind === "route" ? { kind, trackId, at, target: routeTargetAt(at) } : { kind, trackId, at, target: duckTargetAt(trackId, at) });
     },
-    // eslint-disable-next-line solid/reactivity -- runs on a later pointer event, outside any tracking scope; it must read the live session then
     (end) => {
       const d = drag();
       setDrag(null);
@@ -579,7 +575,6 @@ export default function PatchCanvas(props: PatchCanvasProps): JSX.Element {
   }
 
   // ── Keys ──────────────────────────────────────────────────────────────
-  // eslint-disable-next-line solid/reactivity -- the Escape press calls this later, outside any tracking scope, and reads props.onClose then
   closeOnEscape(() => props.onClose());
   function onKeyDown(event: KeyboardEvent) {
     const target = event.target as HTMLElement;

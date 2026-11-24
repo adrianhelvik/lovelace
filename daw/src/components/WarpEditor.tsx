@@ -39,7 +39,9 @@ const GRID = 0.25;
  *  marker there. Drag a marker to pull its audio onto another beat. */
 export default function WarpEditor(props: WarpEditorProps) {
   const path = createMemo(() => samplePath(props.audio));
+  // eslint-disable-next-line solid/reactivity -- createResource calls the fetcher untracked, each time the path changes
   const [analysis] = createResource(path, (p) => (props.analyze ?? analyzeBeats)(p));
+  // eslint-disable-next-line solid/reactivity -- createResource calls the fetcher untracked, each time the path changes
   const [peaks] = createResource(path, (p) => (props.peaksOf ?? readAudioPeaks)(p, PEAK_BUCKETS));
   const edit = createMemo(() => parseSampleEdit(props.audio));
   const follow = createMemo(() => edit()?.follow ?? null);

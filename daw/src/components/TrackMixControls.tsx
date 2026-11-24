@@ -75,7 +75,6 @@ export default function TrackMixControls(props: Props): JSX.Element {
     owner.addEventListener("pointercancel", end, true);
   }
 
-  /* eslint-disable solid/reactivity -- these run from pointer and menu events: the drag and each menu item read the props as they are when they fire, not when the control was drawn */
   function pressPan(event: PointerEvent) {
     if (event.button !== 0) return;
     if (props.panAutomated) { event.stopPropagation(); props.onAutomate?.("pan"); return; }
@@ -108,6 +107,7 @@ export default function TrackMixControls(props: Props): JSX.Element {
 
   /** Right-click: reset, type, or open the curve of the volume and the pan. */
   function openMenu(event: MouseEvent) {
+    // eslint-disable-next-line solid/reactivity -- the returned function is a menu row's onChange; it runs when the row is used
     const change = (apply: (value: number) => void) => (value: number) => { props.onBeginEdit?.(); apply(value); };
     openContextMenu(event, [
       ...mixControlMenu({ kind: "volume", owner: props.trackName, value: props.volume, max: MAX_VOLUME, automated: props.volumeAutomated,
@@ -117,7 +117,6 @@ export default function TrackMixControls(props: Props): JSX.Element {
         named: true, onChange: change(props.onChangePan), onAutomate: props.onAutomate ? () => props.onAutomate!("pan") : undefined }),
     ]);
   }
-  /* eslint-enable solid/reactivity */
 
   /** A readout that shows the value, or says that a curve sets it. A click
    *  shows or hides the curve on the track. */

@@ -223,7 +223,6 @@ export default function TransportBar(props: Props): JSX.Element {
     if (markersPopRef && e.target instanceof Node && markersPopRef.contains(e.target)) return;
     setMarkersOpen(false);
   }
-  // eslint-disable-next-line solid/reactivity -- closeOnEscape calls this accessor inside its own createEffect
   closeOnEscape(() => setMarkersOpen(false), markersOpen);
   window.addEventListener("pointerdown", onDocPointerDown, true);
   onCleanup(() => window.removeEventListener("pointerdown", onDocPointerDown, true));

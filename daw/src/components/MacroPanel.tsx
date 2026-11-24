@@ -46,7 +46,6 @@ interface Props {
 export default function MacroPanel(props: Props): JSX.Element {
   const macros = () => props.track.macros ?? [];
 
-  // eslint-disable-next-line solid/reactivity -- the Escape press calls this later, outside any tracking scope, and reads props.onClose then
   closeOnEscape(() => props.onClose());
 
   function addMacro() {
