@@ -1,4 +1,5 @@
 import { pictureDrag } from "./pictureDrag";
+import MixValueField from "./MixValueField";
 import { For, Show, createMemo, createSignal, type JSX } from "solid-js";
 import {
   parseChain,
@@ -89,6 +90,22 @@ interface Props {
  *  envelope and the filter's frequency response — read straight from its source
  *  expression. Renders nothing it can't parse, so it never shows a wrong curve.
  *  Reactive: as the knobs rewrite the expression, these redraw. */
+
+/** The FM sliders' ranges. They widen to hold a value already past them, so a
+ *  loaded sound is never clamped by opening its panel. */
+const ratioMin = (ratio: number) => Math.min(0.25, ratio);
+const ratioMax = (ratio: number) => Math.max(16, Math.ceil(ratio));
+const depthMax = (depth: number) => Math.max(2000, Math.ceil(depth / 500) * 500);
+
+/** A typed number, such as "3.5" or "800 Hz", held to [min, max]. Text with
+ *  no number in it is refused and the old value stays. */
+export function typedInRange(text: string, min: number, max: number): number | null {
+  const match = /-?\d+(?:[.,]\d+)?/.exec(text);
+  if (!match) return null;
+  const value = Number(match[0].replace(",", "."));
+  return Number.isFinite(value) ? Math.max(min, Math.min(max, value)) : null;
+}
+
 export default function SynthShape(props: Props): JSX.Element {
   // The pictures' size in view box units. A wide picture also scales to the
   // width of its column.
@@ -296,19 +313,28 @@ export default function SynthShape(props: Props): JSX.Element {
             <figcaption class="mb-2 text-center uppercase tracking-wider">FM modulation</figcaption>
             <label class="mb-2 flex items-center gap-2">
               <span class="w-12">Ratio</span>
-              <input type="range" min={Math.min(0.25, shape().ratio)} max={Math.max(16, Math.ceil(shape().ratio))} step="0.01" value={shape().ratio}
+              <input type="range" min={ratioMin(shape().ratio)} max={ratioMax(shape().ratio)} step="0.01" value={shape().ratio}
                 class="min-w-0 flex-1 accent-(--color-accent-bright)" aria-label="FM ratio"
                 disabled={!props.onChange}
                 onInput={(event) => props.onChange?.(withFmShape(props.expression, { ratio: event.currentTarget.valueAsNumber }))} />
-              <span class="w-8 text-right tabular">{shape().ratio.toFixed(2)}</span>
+              {/* Click the number to type one. It is held to the slider's range. */}
+              <MixValueField label="FM ratio value" class="w-14 text-[10px]" value={shape().ratio}
+                disabled={!props.onChange}
+                format={(value) => value.toFixed(2)}
+                parse={(text) => typedInRange(text, ratioMin(shape().ratio), ratioMax(shape().ratio))}
+                onCommit={(ratio) => props.onChange?.(withFmShape(props.expression, { ratio }))} />
             </label>
             <label class="flex items-center gap-2">
               <span class="w-12">Depth</span>
-              <input type="range" min="0" max={Math.max(2000, Math.ceil(shape().depth / 500) * 500)} step="1" value={shape().depth}
+              <input type="range" min="0" max={depthMax(shape().depth)} step="1" value={shape().depth}
                 class="min-w-0 flex-1 accent-(--color-accent-bright)" aria-label="FM depth in Hz"
                 disabled={!props.onChange}
                 onInput={(event) => props.onChange?.(withFmShape(props.expression, { depth: event.currentTarget.valueAsNumber }))} />
-              <span class="w-13 text-right tabular">{Math.round(shape().depth)} Hz</span>
+              <MixValueField label="FM depth value" class="w-14 text-[10px]" value={shape().depth}
+                disabled={!props.onChange}
+                format={(value) => `${Math.round(value)} Hz`}
+                parse={(text) => typedInRange(text, 0, depthMax(shape().depth))}
+                onCommit={(depth) => props.onChange?.(withFmShape(props.expression, { depth }))} />
             </label>
           </figure>}
         </Show>

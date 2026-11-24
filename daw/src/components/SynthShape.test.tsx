@@ -201,3 +201,30 @@ it("shows the second oscillator's wave, pitch and levels, each typed into text, 
   await fireEvent.click(screen.getByRole("button", { name: "Remove the second oscillator" }));
   expect(change).toHaveBeenLastCalledWith("saw(@pitch) -> lpf(900, 0.3) -> adsr(0.01, 0.2, 0.7, 0.3)");
 });
+
+it("lets you type an FM ratio and depth, held to the sliders' ranges", async () => {
+  const change = vi.fn();
+  render(() => <SynthShape expression="fm(saw(@pitch), sine(@pitch * 0.5), 529)" onChange={change} />);
+  const ratio = screen.getByRole<HTMLInputElement>("textbox", { name: "FM ratio value" });
+  const depth = screen.getByRole<HTMLInputElement>("textbox", { name: "FM depth value" });
+  expect(ratio.value).toBe("0.50");
+  expect(depth.value).toBe("529 Hz");
+
+  await fireEvent.focus(ratio);
+  await fireEvent.input(ratio, { target: { value: "3.5" } });
+  await fireEvent.keyDown(ratio, { key: "Enter" });
+  expect(change).toHaveBeenLastCalledWith("fm(saw(@pitch), sine(@pitch * 3.5), 529)");
+
+  // Far past the top of the slider: held to its maximum, never passed through.
+  await fireEvent.focus(depth);
+  await fireEvent.input(depth, { target: { value: "90000 Hz" } });
+  await fireEvent.blur(depth);
+  expect(change).toHaveBeenLastCalledWith("fm(saw(@pitch), sine(@pitch * 0.5), 2000)");
+
+  // Text with no number keeps the old value.
+  change.mockClear();
+  await fireEvent.focus(depth);
+  await fireEvent.input(depth, { target: { value: "loud" } });
+  await fireEvent.blur(depth);
+  expect(change).not.toHaveBeenCalled();
+});
