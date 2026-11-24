@@ -171,7 +171,7 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
   const [adding, setAdding] = createSignal(false);
   const [notice, setNotice] = createSignal<{ text: string; tone: "warning" | "done" } | null>(null);
   const [collapsed, setCollapsed] = createSignal<ReadonlySet<PanelPart>>(new Set());
-  const [current, setCurrent] = createSignal<PanelPart>(props.focus.part);
+  const [current, setCurrent] = createSignal<PanelPart>(untrack(() => props.focus.part)); // the effect below follows later focus changes
   const [browsing, setBrowsing] = createSignal(false);
   const [coding, setCoding] = createSignal(false);
   const [codeDraft, setCodeDraft] = createSignal("");
@@ -265,6 +265,7 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
   const placeOf = (row: PanelRow): RowPlace => ({ group: row.group, index: row.index });
   const rowsOf = (group: RowGroup) => (group === "sound" ? view().soundRows : view().ownRows);
 
+  /* eslint-disable solid/reactivity -- the menu is built when it opens, from an event handler, and each item runs on click, so it reads the props as they are then. Nothing here is tracked on purpose */
   function rowMenu(event: MouseEvent, row: PanelRow) {
     const rows = rowsOf(row.group);
     const items: MenuItem[] = [];
@@ -284,6 +285,7 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
     );
     openContextMenu(event, items);
   }
+  /* eslint-enable solid/reactivity */
 
   function removeRow(row: PanelRow) {
     if (openKey() === row.key) setOpenKey(null);
@@ -310,6 +312,7 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
     if (owner && effects) addCopies(owner, effects);
   }
 
+  /* eslint-disable solid/reactivity -- the menu is built when it opens, from an event handler, and each item runs on click, so it reads the props as they are then. Nothing here is tracked on purpose */
   function copyToMenu(at: { x: number; y: number }) {
     const own = ownEffects(props.session, props.subject);
     openContextMenuAt(at.x, at.y, effectDestinations(props.session, ownOwner(props.subject))
@@ -343,6 +346,7 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
       own.length > 0 && props.onSaveChain && menuItem("Save as chain…", () => props.onSaveChain!(structuredClone(own), `${title()} effects`)),
     ]);
   }
+  /* eslint-enable solid/reactivity */
 
   // ── Dragging a row ──────────────────────────────────────────────────────
   //
@@ -499,6 +503,7 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
   const shared = () => (props.sound?.usageCount ?? 0) > 0;
   const scopeLabel = () => soundUseLabel(props.sound?.usageCount);
 
+  /* eslint-disable solid/reactivity -- the menu is built when it opens, from an event handler, and each item runs on click, so it reads the props as they are then. Nothing here is tracked on purpose */
   function soundMenu(event: MouseEvent) {
     const sound = props.sound;
     if (!sound) return;
@@ -514,6 +519,7 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
       menuItem(coding() ? "Hide the code" : "Edit as code", () => { setCodeDraft(sourceExpression()); setCoding((value) => !value); }),
     ]);
   }
+  /* eslint-enable solid/reactivity */
 
   /** On a pad of the track's kit: the tracks the pad ducks, and a button that
    *  makes another track duck while the pad plays, such as the bass on the
@@ -647,7 +653,7 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
   // Index, not For: each edit makes new row objects, and a For would then
   // rebuild the slider under the pointer and end the drag.
   const Row = (p: { row: () => PanelRow }) => {
-    const row = p.row;
+    const row = () => p.row();
     const effect = () => row().effect;
     return (
       <EffectRow rowKey={row().key} label={row().label} summary={row().summary} on={row().on && !view().bypassed}
@@ -781,6 +787,7 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
           {(t) => {
             const ducks = () => ducksOnTrack(t(), props.session.ducks ?? []);
             const throughBuses = () => (props.session.buses ?? []).filter((b) => (b.inputs ?? []).includes(t().id));
+            /* eslint-disable solid/reactivity -- the menu is built when it opens, from an event handler, and each item runs on click, so it reads the props as they are then. Nothing here is tracked on purpose */
             const routeMenu = (event: MouseEvent) => openContextMenu(event, [
               menuItem("Master", () => { const id = t().id; props.onEdit((s) => routeTrackToMaster(s, id)); }, { hint: throughBuses().length === 0 ? "Now" : undefined }),
               ...(props.session.buses ?? []).map((b) => menuItem(`Bus ${b.name}`, () => { const id = t().id; props.onEdit((s) => routeTrackToBus(s, id, b.id)); },
@@ -788,6 +795,7 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
             ]);
             const duckMenu = (event: MouseEvent) => openContextMenu(event, duckTriggerItems(t(), props.session.tracks, props.session.ducks ?? [],
               padsOf(), (...pick) => props.onAddDuck(t().id, ...pick)));
+            /* eslint-enable solid/reactivity */
             return (
               <>
                 <OutputSlider label="Volume" value={t().volume ?? 1} min={0} max={1.5} step={0.01} reset={1} text={formatGainDb(t().volume ?? 1)} parse={parseVolumeText}
