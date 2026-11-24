@@ -40,6 +40,8 @@ function draggedKick() {
 beforeEach(() => {
   window.matchMedia = ((query: string) => ({ matches: true, media: query, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, onchange: null, dispatchEvent: () => false }));
   tauri.reset();
+  // The app keeps which sidebar is open here; a sidebar left open by one test would be closed by the next test's Shift-B.
+  window.localStorage.clear();
   for (const toast of toastList()) dismissToast(toast.id);
 });
 afterEach(() => {
