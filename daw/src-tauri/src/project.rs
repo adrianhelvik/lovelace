@@ -552,9 +552,12 @@ pub fn default_session() -> Session {
     // The kick ducks the pad and the sub, the way a sidechain compressor
     // does on a house record. Both dip by about 6 dB at each hit, the depth
     // at which a duck is heard as pumping. The pad comes back within the
-    // beat. The sub comes back faster, so the kick has the low end to
-    // itself at each hit and the sub fills the gap after it. These are the
-    // ducks the track menu creates, between two tracks with no bus.
+    // beat, in 100 ms. A longer release keeps the wide pad down for longer
+    // and takes the mix over its crest factor check and under the width
+    // the demo must reach. The sub comes back faster, so the kick has the
+    // low end to itself at each hit and the sub fills the gap after it.
+    // These are the ducks the track menu creates, between two tracks with
+    // no bus.
     let duck = |target: u32, amount_db: f64, attack_ms: f64, release_ms: f64| Duck {
         trigger: "t_1".into(), trigger_pad: None,
         target: format!("t_{target}"),
@@ -596,7 +599,7 @@ pub fn default_session() -> Session {
         sections: Vec::new(),
         buses: Vec::new(),
         master_mix: Vec::new(),
-        ducks: vec![duck(3, -6.5, 4.0, 190.0), duck(8, -8.0, 2.0, 120.0)],
+        ducks: vec![duck(3, -6.5, 4.0, 100.0), duck(8, -8.0, 2.0, 80.0)],
         graph_synths: Vec::new(),
         master_automation: std::collections::HashMap::new(),
         tracks: vec![kick, bass, sub, pad, lead, arp, hats],

@@ -870,7 +870,10 @@ pub(crate) mod round_trip {
             // The text does not carry track ids, so the song read back gives
             // its buses other names. The engine sums buses in an order that
             // follows their names, which can move the last bit of a sample.
-            assert!(worst <= 2e-7, "the {name} song read back differs by up to {worst}");
+            // The ducks' envelopes carry that few-bit difference on, so the
+            // demo's worst sample can differ by a few steps of f32 (it was
+            // 4 at a value of 0.65), still over 120 dB under the signal.
+            assert!(worst <= 5e-7, "the {name} song read back differs by up to {worst}");
         }
     }
 

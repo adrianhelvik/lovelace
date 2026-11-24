@@ -1471,7 +1471,7 @@
       "target": "t_3",
       "amount_db": -6.5,
       "attack_ms": 4.0,
-      "release_ms": 190.0,
+      "release_ms": 100.0,
       "source": null,
       "modified": true
     },
@@ -1480,7 +1480,7 @@
       "target": "t_8",
       "amount_db": -8.0,
       "attack_ms": 2.0,
-      "release_ms": 120.0,
+      "release_ms": 80.0,
       "source": null,
       "modified": true
     }
