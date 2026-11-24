@@ -187,7 +187,7 @@ export default function DrumStepRow(props: Props): JSX.Element {
                       aria-label={`Step ${step().index + 1}`}
                       aria-pressed={step().on}
                       title={step().on
-                        ? `Velocity ${Math.round(step().velocity * 100)}%. Drag up or down to change it. Click to remove the hit.`
+                        ? `Velocity ${Math.round(step().velocity * 100)}%. Drag up or down to change it. Click or right-click to remove the hit.`
                         : "Click to add a hit"}
                       class="h-full shrink-0 p-[2px] touch-none"
                       classList={{
@@ -202,16 +202,23 @@ export default function DrumStepRow(props: Props): JSX.Element {
                         if (dragged) { dragged = false; return; }
                         props.onToggle(row.pitch, step().index);
                       }}
+                      onContextMenu={(e) => {
+                        // Right-click erases a hit, as it erases a note in the
+                        // piano roll. Never the webview's own menu.
+                        e.preventDefault();
+                        if (step().on) props.onToggle(row.pitch, step().index);
+                      }}
                     >
                       <span
                         class="relative block h-full w-full overflow-hidden rounded-sm bg-(--color-surface) transition-colors"
                         classList={{ "hover:bg-(--color-hover)": !step().on, "brightness-150": step().on && lit(step().startBeats) }}
                       >
                         <Show when={step().on}>
-                          {/* The hit fills the step up to its velocity. */}
+                          {/* The hit fills the step up to its velocity. A quiet hit
+                              stays a sliver, not a floor that looks like 18%. */}
                           <span
                             class="absolute inset-x-0 bottom-0 rounded-sm"
-                            style={{ height: `${Math.max(18, step().velocity * 100)}%`, "background-color": props.color }}
+                            style={{ height: `max(2px, ${step().velocity * 100}%)`, "background-color": props.color }}
                           />
                         </Show>
                       </span>

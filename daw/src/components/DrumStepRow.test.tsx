@@ -28,3 +28,19 @@ it("puts a file dropped on a pad's row on that pad", async () => {
   await fireEvent.drop(row, { dataTransfer });
   expect(onDropFile).toHaveBeenCalledWith(38, "/Samples/Snares/Rim.wav");
 });
+
+it("erases a hit on right-click and never opens the webview's menu", async () => {
+  const { fireEvent } = await import("@solidjs/testing-library");
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  const onToggle = vi.fn();
+  render(() => <DrumStepRow rows={[{ pitch: 36, name: "Kick" }]}
+    notes={[{ pitch: 36, start_beats: 0, length_beats: 0.25, velocity: 0.8 }]} totalBeats={4} beatsPerBar={4} gridDenom={4}
+    pixelsPerBeat={64} color="red" playheadBeats={0} isPlaying={false} onToggle={onToggle} onVelocity={() => {}} onShowKeys={() => {}} />);
+  const hit = screen.getByRole("button", { name: /^Step 1\b/ });
+  const empty = screen.getByRole("button", { name: /^Step 2\b/ });
+  expect(await fireEvent.contextMenu(hit)).toBe(false);
+  expect(onToggle).toHaveBeenCalledWith(36, 0);
+  onToggle.mockClear();
+  expect(await fireEvent.contextMenu(empty)).toBe(false);
+  expect(onToggle).not.toHaveBeenCalled();
+});
