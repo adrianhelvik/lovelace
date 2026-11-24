@@ -46,6 +46,7 @@ interface Props {
 export default function MacroPanel(props: Props): JSX.Element {
   const macros = () => props.track.macros ?? [];
 
+  // eslint-disable-next-line solid/reactivity -- the Escape press calls this later, outside any tracking scope, and reads props.onClose then
   closeOnEscape(() => props.onClose());
 
   function addMacro() {
@@ -119,7 +120,7 @@ export default function MacroPanel(props: Props): JSX.Element {
   return (
     <div
       class="absolute inset-0 z-40 flex items-start justify-center bg-(--color-scrim) backdrop-blur-sm px-4 pb-4 pt-[min(8vh,72px)]"
-      onClick={props.onClose}
+      onClick={() => props.onClose()}
       role="dialog"
       aria-modal="true"
       aria-labelledby="macro-panel-title"
@@ -142,7 +143,7 @@ export default function MacroPanel(props: Props): JSX.Element {
           >
             + Macro
           </button>
-          <button class="chip-button hover:chip-button-hover" onClick={props.onClose} aria-label="close (Esc)">
+          <button class="chip-button hover:chip-button-hover" onClick={() => props.onClose()} aria-label="close (Esc)">
             Close
           </button>
         </header>
