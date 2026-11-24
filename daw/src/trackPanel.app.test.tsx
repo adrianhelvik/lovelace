@@ -15,7 +15,11 @@ import { freqToX, plotWidth } from "./pictureFrame";
 import { migrateSessionToProject } from "./projectDocument";
 
 Element.prototype.scrollIntoView = vi.fn();
-beforeEach(() => tauri.reset());
+beforeEach(() => {
+  tauri.reset();
+  // The app keeps its open panels here; a panel left open by one test would still be open for the next.
+  window.localStorage.clear();
+});
 afterEach(cleanup);
 
 /** A song with one synth track that plays through a bus, and effects on the
