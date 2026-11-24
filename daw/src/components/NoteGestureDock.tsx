@@ -107,7 +107,7 @@ export default function NoteGestureDock(props: NoteGestureDockProps): JSX.Elemen
         class="icon-button h-8 w-8 hover:bg-(--color-panel-hi) text-(--color-text-muted) hover:text-(--color-text)"
         aria-label="Open motion controls"
         title="Shape the motion of these notes"
-        onClick={props.onOpenControls}
+        onClick={() => props.onOpenControls()}
       >
         <UiIcon name="curve" size={16} />
       </button>

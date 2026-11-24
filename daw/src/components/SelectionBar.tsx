@@ -126,7 +126,7 @@ export default function SelectionBar(props: Props): JSX.Element {
               {clipParent()?.name ?? `${clipTrackCount()} tracks`}
             </span>
           </div>
-          <button class={buttonClass} onClick={props.onDuplicateClips} aria-label="Duplicate" title="Duplicate"><UiIcon name="duplicate" /></button>
+          <button class={buttonClass} onClick={() => props.onDuplicateClips()} aria-label="Duplicate" title="Duplicate"><UiIcon name="duplicate" /></button>
           <Show when={clipParent()}>
             {(track) => (
               <>
@@ -141,8 +141,8 @@ export default function SelectionBar(props: Props): JSX.Element {
         </Show>
 
         <span class="h-5 w-px shrink-0 bg-(--color-border)" />
-        <button class={buttonClass} onClick={props.onAddInstrument} aria-label="+ Instrument" title="+ Instrument"><UiIcon name="plus" /></button>
-        <button class={buttonClass} onClick={props.onAddSample} aria-label="+ Sample" title="+ Sample"><UiIcon name="audio" /></button>
+        <button class={buttonClass} onClick={() => props.onAddInstrument()} aria-label="+ Instrument" title="+ Instrument"><UiIcon name="plus" /></button>
+        <button class={buttonClass} onClick={() => props.onAddSample()} aria-label="+ Sample" title="+ Sample"><UiIcon name="audio" /></button>
         <AddIntentMenu
           onAddDrums={props.onAddDrums}
           onAddAudio={props.onAddAudio}

@@ -45,7 +45,7 @@ export default function AudioSettingsDialog(props: Props): JSX.Element {
   return (
     <div
       class="absolute inset-0 z-50 flex items-start justify-center bg-(--color-scrim) backdrop-blur-sm px-4 pb-4 pt-[min(8vh,72px)]"
-      onClick={props.onClose}
+      onClick={() => props.onClose()}
       role="dialog"
       aria-modal="true"
       aria-labelledby="audio-dialog-title"
@@ -56,7 +56,7 @@ export default function AudioSettingsDialog(props: Props): JSX.Element {
       >
         <header class="flex shrink-0 items-center border-b border-(--color-border) px-5 py-3">
           <h2 id="audio-dialog-title" class="text-sm font-semibold">Audio</h2>
-          <button class="icon-button ml-auto grid h-6 w-6 place-items-center rounded" onClick={props.onClose} aria-label="Close Audio settings (Esc)">
+          <button class="icon-button ml-auto grid h-6 w-6 place-items-center rounded" onClick={() => props.onClose()} aria-label="Close Audio settings (Esc)">
             <UiIcon name="close" size={14} />
           </button>
         </header>
@@ -149,7 +149,7 @@ export default function AudioSettingsDialog(props: Props): JSX.Element {
         </div>
 
         <footer class="flex shrink-0 items-center justify-end gap-2 border-t border-(--color-border) px-5 py-3">
-          <button class="rounded-md bg-(--color-accent)/20 px-3 py-1.5 text-xs font-medium text-(--color-accent-bright)" onClick={props.onClose}>
+          <button class="rounded-md bg-(--color-accent)/20 px-3 py-1.5 text-xs font-medium text-(--color-accent-bright)" onClick={() => props.onClose()}>
             Done
           </button>
         </footer>

@@ -146,7 +146,7 @@ export default function NoteGestureLane(props: Props): JSX.Element {
         <button
           class="rounded px-1 text-(--color-text-dim) hover:bg-(--color-hover) hover:text-(--color-text)"
           title="return to velocity lane"
-          onClick={props.onClose}
+          onClick={() => props.onClose()}
         >
           ×
         </button>

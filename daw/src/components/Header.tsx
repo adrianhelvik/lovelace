@@ -72,7 +72,7 @@ export default function Header(props: Props): JSX.Element {
         menuItem("Export MIDI…", props.onExportMidi),
       ])}><UiIcon name="folder" size={16} /></button>
       <span class="mx-1 h-3.5 w-px bg-(--color-border)" aria-hidden="true" />
-      <button class="flex min-w-0 items-center gap-1.5 rounded px-1.5 py-1 text-left hover:bg-(--color-panel)/45" onClick={props.onShowProjectInfo} aria-label={`Project details · ${props.projectName}`} title="Project details">
+      <button class="flex min-w-0 items-center gap-1.5 rounded px-1.5 py-1 text-left hover:bg-(--color-panel)/45" onClick={() => props.onShowProjectInfo()} aria-label={`Project details · ${props.projectName}`} title="Project details">
         <span class="min-w-0 truncate text-[11px] font-medium text-(--color-text-dim)">{props.projectName}</span>
         <Show when={props.isDirty}><span class="h-1.5 w-1.5 shrink-0 rounded-full bg-(--color-accent-bright)" aria-label="Unsaved changes" /></Show>
       </button>
@@ -83,8 +83,8 @@ export default function Header(props: Props): JSX.Element {
       </Show>
       <Show when={props.bounceStatus}><span class="ml-1 max-w-48 truncate text-[10px] text-(--color-text-muted)" role="status">{props.bounceStatus}</span></Show>
       <span class="ml-auto" />
-      <button class={toggleButton} aria-label="Sounds" aria-pressed={props.browserOpen} onClick={props.onToggleBrowser} title="Sounds · ⇧B"><UiIcon name="sound" size={16} /></button>
-      <button class={toggleButton} aria-label="Mixer" aria-pressed={props.mixerOpen} onClick={props.onToggleMixer} title="Mixer · ⇧M"><UiIcon name="mixer" size={16} /></button>
+      <button class={toggleButton} aria-label="Sounds" aria-pressed={props.browserOpen} onClick={() => props.onToggleBrowser()} title="Sounds · ⇧B"><UiIcon name="sound" size={16} /></button>
+      <button class={toggleButton} aria-label="Mixer" aria-pressed={props.mixerOpen} onClick={() => props.onToggleMixer()} title="Mixer · ⇧M"><UiIcon name="mixer" size={16} /></button>
       <Show when={props.onTogglePatch}>
         <button class={toggleButton} aria-label="Patch canvas" aria-pressed={!!props.patchOpen} onClick={() => props.onTogglePatch!()} title="Patch canvas · ⇧P"><UiIcon name="patch" size={16} /></button>
       </Show>
@@ -98,7 +98,7 @@ export default function Header(props: Props): JSX.Element {
         menuItem("Keyboard shortcuts", props.onShowShortcuts, { hint: "?" }),
       ])}><UiIcon name="more" size={17} /></button>
       <Show when={props.onShowCommands}>
-        <button class={iconButton} onClick={props.onShowCommands} aria-label="Find a command" title="Find a command · ⌘K"><UiIcon name="search" size={16} /></button>
+        <button class={iconButton} onClick={() => props.onShowCommands?.()} aria-label="Find a command" title="Find a command · ⌘K"><UiIcon name="search" size={16} /></button>
       </Show>
     </header>
   );

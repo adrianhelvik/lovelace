@@ -703,3 +703,16 @@ describe("PhraseCanvas first view", () => {
     expect(onViewChange).toHaveBeenLastCalledWith({ x: 0, y: 0, zoom: 1 });
   });
 });
+
+describe("PhraseCanvas props that change", () => {
+  it("adds a sound through the onAddInstrument the parent passes now, not the one it passed first", () => {
+    const first = vi.fn();
+    const second = vi.fn();
+    const [add, setAdd] = createSignal<() => void>(first);
+    setup({ get onAddInstrument() { return add(); } });
+    setAdd(() => second);
+    fireEvent.click(screen.getByRole("button", { name: "Add sound" }));
+    expect(first).not.toHaveBeenCalled();
+    expect(second).toHaveBeenCalledOnce();
+  });
+});

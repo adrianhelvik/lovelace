@@ -241,7 +241,7 @@ export default function ShortcutsOverlay(props: Props): JSX.Element {
           </div>
           <button
             class="ml-auto chip-button hover:chip-button-hover"
-            onClick={props.onClose}
+            onClick={() => props.onClose()}
             aria-label="Close shortcuts"
           >
             Close <kbd class="ml-2 text-[10px] text-(--color-text-muted)">Esc</kbd>

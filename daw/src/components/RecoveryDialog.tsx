@@ -94,7 +94,7 @@ export default function RecoveryDialog(props: Props): JSX.Element {
           <div class="mt-6 flex items-center justify-end gap-3">
             <button
               class="h-9 rounded px-3 text-xs text-(--color-text-muted) hover:bg-(--color-panel-hi) hover:text-(--color-danger) disabled:opacity-40"
-              onClick={props.onDiscard}
+              onClick={() => props.onDiscard()}
               disabled={props.busy}
             >
               Discard recovery
@@ -102,7 +102,7 @@ export default function RecoveryDialog(props: Props): JSX.Element {
             <button
               ref={recoverButton}
               class="h-9 rounded bg-(--color-accent) px-4 text-xs font-semibold text-(--color-bg) hover:brightness-110 disabled:opacity-40"
-              onClick={props.onRecover}
+              onClick={() => props.onRecover()}
               disabled={props.busy}
             >
               {props.busy

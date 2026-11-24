@@ -28,7 +28,7 @@ export default function PreservedPanel(props: Props): JSX.Element {
   return (
     <div
       class="absolute inset-0 z-50 flex items-start justify-center bg-(--color-scrim) backdrop-blur-sm px-4 pb-4 pt-[min(8vh,72px)]"
-      onClick={props.onClose}
+      onClick={() => props.onClose()}
       role="dialog"
       aria-modal="true"
       aria-label="Preserved regions"
@@ -40,7 +40,7 @@ export default function PreservedPanel(props: Props): JSX.Element {
         <header class="flex items-center gap-3 px-5 py-3 border-b border-(--color-border)">
           <h2 class="text-sm font-semibold text-(--color-text)">Preserved .lace regions</h2>
           <span class="text-[11px] text-(--color-text-muted)">verbatim source that round-trips byte-for-byte — the non-destructive guarantee</span>
-          <button class="ml-auto text-(--color-text-muted) hover:text-(--color-text) w-6 h-6 rounded hover:bg-(--color-panel-hi)" onClick={props.onClose} title="close (Esc)">✕</button>
+          <button class="ml-auto text-(--color-text-muted) hover:text-(--color-text) w-6 h-6 rounded hover:bg-(--color-panel-hi)" onClick={() => props.onClose()} title="close (Esc)">✕</button>
         </header>
         <div class="flex-1 min-h-0 overflow-auto p-4 flex flex-col gap-3 text-xs">
           <Show when={songName()}>

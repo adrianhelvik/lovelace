@@ -159,7 +159,7 @@ export default function NoteExpressionInspector(props: Props): JSX.Element {
             autofocus
             aria-label="Close note editor"
             class="grid h-7 w-7 place-items-center rounded-md text-(--color-text-dim) hover:bg-(--color-hover) hover:text-(--color-text) focus-visible:outline focus-visible:outline-1 focus-visible:outline-(--color-accent)"
-            onClick={props.onClose}
+            onClick={() => props.onClose()}
           >
             ×
           </button>

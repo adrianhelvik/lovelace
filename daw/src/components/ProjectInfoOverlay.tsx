@@ -21,7 +21,7 @@ export default function ProjectInfoOverlay(props: Props): JSX.Element {
   return (
     <div
       class="absolute inset-0 z-50 flex items-start justify-center bg-(--color-scrim) backdrop-blur-sm px-4 pb-4 pt-[min(8vh,72px)]"
-      onClick={props.onClose}
+      onClick={() => props.onClose()}
       role="dialog"
       aria-modal="true"
       aria-labelledby="project-info-title"
@@ -34,7 +34,7 @@ export default function ProjectInfoOverlay(props: Props): JSX.Element {
           <h2 id="project-info-title" class="text-sm font-semibold">Project info</h2>
           <button
             class="ml-auto chip-button hover:chip-button-hover"
-            onClick={props.onClose}
+            onClick={() => props.onClose()}
             aria-label="close project info (Esc)"
           >
             Close

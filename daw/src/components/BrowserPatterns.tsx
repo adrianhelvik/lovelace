@@ -115,7 +115,7 @@ export default function BrowserPatterns(props: Props): JSX.Element {
       <div class="px-3 py-2 border-t border-(--color-border)">
         <button
           class="h-7 w-7 flex items-center justify-center rounded text-(--color-text-muted) hover:bg-(--color-panel-hi) hover:text-(--color-text)"
-          onClick={props.onManage}
+          onClick={() => props.onManage()}
           title="Manage saved phrases" aria-label="Manage saved phrases"
         >
           <UiIcon name="settings" size={15} />

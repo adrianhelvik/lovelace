@@ -31,7 +31,7 @@ export default function BrowserAuditionBar(props: Props): JSX.Element {
       <div class="flex gap-1">
         <button
           class="h-7 w-7 flex items-center justify-center rounded text-(--color-text-dim) hover:bg-(--color-panel-hi) hover:text-(--color-text)"
-          onClick={props.onCancel}
+          onClick={() => props.onCancel()}
           title="cancel preview (Escape)"
           aria-label="Cancel preview"
         >
@@ -39,7 +39,7 @@ export default function BrowserAuditionBar(props: Props): JSX.Element {
         </button>
         <button
           class="h-7 w-7 flex items-center justify-center rounded bg-(--color-accent) text-(--color-bg) hover:brightness-110"
-          onClick={props.onAccept}
+          onClick={() => props.onAccept()}
           title={`${props.acceptLabel} · Enter`}
           aria-label={props.acceptLabel}
         >

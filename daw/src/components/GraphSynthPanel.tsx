@@ -69,7 +69,7 @@ export default function GraphSynthPanel(props: Props): JSX.Element {
   return (
     <div
       class="absolute inset-0 z-50 flex items-start justify-center bg-(--color-scrim) backdrop-blur-sm px-4 pb-4 pt-[min(8vh,72px)]"
-      onClick={props.onClose}
+      onClick={() => props.onClose()}
       role="dialog"
       aria-modal="true"
       aria-label="Graph synths"
@@ -81,7 +81,7 @@ export default function GraphSynthPanel(props: Props): JSX.Element {
         <header class="flex items-center gap-3 px-5 py-3 border-b border-(--color-border)">
           <h2 class="text-sm font-semibold text-(--color-text)">Graph synths</h2>
           <span class="text-[11px] text-(--color-text-muted)">node-graph synth bodies — edit each node's expression; references to sibling nodes wire them together</span>
-          <button class="ml-auto text-(--color-text-muted) hover:text-(--color-text) w-6 h-6 rounded hover:bg-(--color-panel-hi)" onClick={props.onClose} title="close (Esc)">✕</button>
+          <button class="ml-auto text-(--color-text-muted) hover:text-(--color-text) w-6 h-6 rounded hover:bg-(--color-panel-hi)" onClick={() => props.onClose()} title="close (Esc)">✕</button>
         </header>
 
         <Show

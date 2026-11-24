@@ -45,17 +45,17 @@ export default function AddIntentMenu(props: Props): JSX.Element {
     {
       label: "Drums",
       detail: "One-bar kit grid",
-      action: props.onAddDrums,
+      action: () => props.onAddDrums(),
     },
     {
       label: "Audio / mic",
       detail: "Armed capture track",
-      action: props.onAddAudio,
+      action: () => props.onAddAudio(),
     },
     {
       label: "Lovelace DSL",
       detail: "Focused source workspace",
-      action: props.onOpenDsl,
+      action: () => props.onOpenDsl(),
     },
   ] as const;
 

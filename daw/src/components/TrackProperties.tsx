@@ -98,7 +98,7 @@ export default function TrackProperties(props: Props): JSX.Element {
           onKeyDown={(event) =>
             beginKeyboardRangeEdit(event, props.onBeginEdit)
           }
-          onPointerDown={props.onBeginEdit}
+          onPointerDown={() => props.onBeginEdit()}
           onInput={(event) => {
             const id = targetId();
             if (id != null) {
@@ -144,7 +144,7 @@ export default function TrackProperties(props: Props): JSX.Element {
           onKeyDown={(event) =>
             beginKeyboardRangeEdit(event, props.onBeginEdit)
           }
-          onPointerDown={props.onBeginEdit}
+          onPointerDown={() => props.onBeginEdit()}
           onInput={(event) => {
             const id = targetId();
             if (id != null) props.onChangePan(id, Number(event.currentTarget.value));

@@ -93,7 +93,7 @@ export default function PhraseUsagePanel(props: Props): JSX.Element {
     <header class="flex items-center gap-2 border-b border-(--color-border) px-3 py-2">
       <UiIcon name="pattern" size={16} class="text-(--color-accent-bright)" />
       <span class="min-w-0 flex-1 truncate text-xs font-medium">{phraseName()}</span>
-      <button type="button" class={iconButton} aria-label="Close phrase uses" onClick={props.onClose}>
+      <button type="button" class={iconButton} aria-label="Close phrase uses" onClick={() => props.onClose()}>
         <UiIcon name="close" size={14} />
       </button>
     </header>

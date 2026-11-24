@@ -289,4 +289,16 @@ describe("NoteExpressionSurface", () => {
     await Promise.resolve();
     expect(screen.getByRole("tab", { name: "Vibrato" }).getAttribute("aria-selected")).toBe("true");
   });
+
+  it("zooms out through the onClose the parent passes now, not the one it passed first", () => {
+    const first = vi.fn();
+    const second = vi.fn();
+    const [close, setClose] = createSignal<() => void>(first);
+    const note = makeNote();
+    render(() => <NoteExpressionSurface {...{ note, notes: [note], bpm: 120, color: "#5b9dff", onBeginEdit: () => {}, onTransform: () => {}, get onClose() { return close(); } }} />);
+    setClose(() => second);
+    fireEvent.click(screen.getByLabelText("Zoom out of note"));
+    expect(first).not.toHaveBeenCalled();
+    expect(second).toHaveBeenCalledOnce();
+  });
 });

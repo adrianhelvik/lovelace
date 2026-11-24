@@ -35,7 +35,7 @@ export default function PatternManager(props: Props): JSX.Element {
   return (
     <div
       class="absolute inset-0 z-50 flex items-start justify-center bg-(--color-scrim) backdrop-blur-sm px-4 pb-4 pt-[min(8vh,72px)]"
-      onClick={props.onClose}
+      onClick={() => props.onClose()}
       role="dialog"
       aria-modal="true"
       aria-labelledby="pattern-manager-title"
@@ -51,7 +51,7 @@ export default function PatternManager(props: Props): JSX.Element {
           </span>
           <button
             class="ml-auto chip-button hover:chip-button-hover"
-            onClick={props.onClose}
+            onClick={() => props.onClose()}
             aria-label="Close saved phrases (Esc)"
           >
             Close

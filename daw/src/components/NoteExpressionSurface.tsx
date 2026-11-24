@@ -409,7 +409,7 @@ export default function NoteExpressionSurface(props: NoteExpressionSurfaceProps)
         )}</For>
         <Show when={kind() !== "velocity"}>{amountScrub()}</Show>
         <Show when={props.notes.length > 1}><span class="ml-auto text-[10px] text-(--color-text-muted)" title="edit selected notes">{props.notes.length} notes</span></Show>
-        <button class={`${iconButton} ${props.notes.length > 1 ? "" : "ml-auto"}`} aria-label="Zoom out of note" title="Zoom out" onClick={props.onClose}><UiIcon name="close" size={13} /></button>
+        <button class={`${iconButton} ${props.notes.length > 1 ? "" : "ml-auto"}`} aria-label="Zoom out of note" title="Zoom out" onClick={() => props.onClose()}><UiIcon name="close" size={13} /></button>
       </div>
 
       <Show when={kind() !== "velocity"} fallback={

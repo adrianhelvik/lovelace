@@ -912,7 +912,7 @@ export default function Arrangement(props: Props): JSX.Element {
           <button
             class="shrink-0 sticky left-0 z-10 bg-(--color-surface) border-r border-(--color-border) flex items-center justify-center text-xs text-(--color-text-muted) hover:text-(--color-text) hover:bg-(--color-panel-hi) cursor-pointer transition-colors"
             style={{ width: `${TRACK_HEADER_WIDTH}px`, height: `${TRACK_HEIGHT}px` }}
-            onClick={props.onAddTrack}
+            onClick={() => props.onAddTrack()}
             onContextMenu={(e) => {
               e.preventDefault();
               openContextMenu(e, [

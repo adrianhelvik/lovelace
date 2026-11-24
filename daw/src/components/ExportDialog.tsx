@@ -131,7 +131,7 @@ export default function ExportDialog(props: Props): JSX.Element {
   return (
     <div
       class="absolute inset-0 z-50 flex items-start justify-center bg-(--color-scrim) backdrop-blur-sm px-4 pb-4 pt-[min(8vh,72px)]"
-      onClick={props.onClose}
+      onClick={() => props.onClose()}
       role="dialog"
       aria-modal="true"
       aria-labelledby="export-dialog-title"
@@ -142,7 +142,7 @@ export default function ExportDialog(props: Props): JSX.Element {
       >
         <header class="flex shrink-0 items-center border-b border-(--color-border) px-5 py-3">
           <h2 id="export-dialog-title" class="text-sm font-semibold">Export audio</h2>
-          <button class="icon-button ml-auto grid h-6 w-6 place-items-center rounded" onClick={props.onClose} aria-label="Close export (Esc)">
+          <button class="icon-button ml-auto grid h-6 w-6 place-items-center rounded" onClick={() => props.onClose()} aria-label="Close export (Esc)">
             <UiIcon name="close" size={14} />
           </button>
         </header>
@@ -281,7 +281,7 @@ export default function ExportDialog(props: Props): JSX.Element {
           <Show when={busy() === "exporting"}>
             <span class="mr-auto text-(--color-text-muted) text-xs" role="status">Exporting…</span>
           </Show>
-          <button class="rounded-md px-3 py-1.5 text-xs text-(--color-text-muted) hover:bg-(--color-hover)" onClick={props.onClose}>
+          <button class="rounded-md px-3 py-1.5 text-xs text-(--color-text-muted) hover:bg-(--color-hover)" onClick={() => props.onClose()}>
             {result() ? "Done" : "Cancel"}
           </button>
           <button ref={exportButton}

@@ -295,7 +295,7 @@ export default function InstrumentLibrary(props: Props): JSX.Element {
           </Show>
           <button
             class="h-7 w-7 flex items-center justify-center rounded text-(--color-text-muted) hover:bg-(--color-panel-hi) hover:text-(--color-text)"
-            onClick={props.onClose}
+            onClick={() => props.onClose()}
             aria-label="Close the sounds (Esc)"
             title="Close · Esc"
           >

@@ -411,7 +411,7 @@ export default function MotionPanel(props: MotionPanelProps): JSX.Element {
               <UiIcon name={props.isPlaying ? "stop" : "play"}/>
             </button>
           </Show>
-          <button class={props.onPlay ? "icon-button" : "icon-button ml-auto"} onClick={props.onClose} aria-label="Close motion panel" title="Close"><UiIcon name="close"/></button>
+          <button class={props.onPlay ? "icon-button" : "icon-button ml-auto"} onClick={() => props.onClose()} aria-label="Close motion panel" title="Close"><UiIcon name="close"/></button>
         </div>
         <div class="grid grid-cols-2 px-3" role="tablist" aria-label="Motion scope">
           <button role="tab" aria-selected={mode() === "phrase"} class={`border-b-2 py-2 text-[11px] font-medium ${focusRing}`} classList={{ "border-(--color-accent)": mode() === "phrase", "border-transparent text-(--color-text-muted)": mode() !== "phrase" }} onClick={() => setMode("phrase")} aria-label="Phrase" title="Timeline motion"><span class="flex justify-center"><UiIcon name="automation"/></span></button>

@@ -65,7 +65,7 @@ export default function SoundAssignmentPanel(props: Props): JSX.Element {
     <header class="flex items-center gap-2 border-b border-(--color-border) px-3 py-2">
       <UiIcon name="sound" size={16} class="text-(--color-accent-bright)" />
       <span class="min-w-0 flex-1 truncate text-xs font-medium">{phrases().length > 1 ? "Phrase sounds" : title()}</span>
-      <button type="button" class={iconButton} aria-label="Close sound assignment" onClick={props.onClose}><UiIcon name="close" size={14} /></button>
+      <button type="button" class={iconButton} aria-label="Close sound assignment" onClick={() => props.onClose()}><UiIcon name="close" size={14} /></button>
     </header>
     <Show when={phrases().length > 1}>
       <div class="flex max-h-28 flex-wrap gap-1 overflow-y-auto border-b border-(--color-border) p-2" aria-label="Choose phrase">

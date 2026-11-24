@@ -74,7 +74,7 @@ export default function MasterOutputPopover(props: Props): JSX.Element {
             <h2 class="text-[10px] uppercase tracking-wider text-(--color-text-muted)">Master output</h2>
             <button
               class="toggle inline-flex min-h-8 items-center gap-1.5 px-2.5 rounded border border-(--color-border) font-mono text-[10px] uppercase tracking-wider"
-              onClick={props.onToggleMute}
+              onClick={() => props.onToggleMute()}
               aria-pressed={props.muted}
             >
               <UiIcon name={props.muted ? "mute" : "volume"} size={13} />

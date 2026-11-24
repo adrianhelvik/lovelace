@@ -84,7 +84,7 @@ export default function CommandPalette(props: { commands: Command[]; onClose: ()
             <input ref={input} role="combobox" aria-label="Find a command" aria-expanded="true" aria-controls="command-results" aria-activedescendant={matches().length ? `command-${matches()[active()]?.id}` : undefined}
               class="min-w-0 flex-1 bg-transparent text-sm text-(--color-text) outline-none placeholder:text-(--color-text-muted)" placeholder="What do you want to do?" value={query()}
               onInput={(e) => { setQuery(e.currentTarget.value); setActive(0); }} />
-            <button class="rounded border border-(--color-border) px-1.5 py-0.5 text-[10px] text-(--color-text-muted)" onClick={props.onClose} aria-label="Close commands">esc</button>
+            <button class="rounded border border-(--color-border) px-1.5 py-0.5 text-[10px] text-(--color-text-muted)" onClick={() => props.onClose()} aria-label="Close commands">esc</button>
           </div>
           <div ref={list} id="command-results" role="listbox" aria-label="Matching commands" class="max-h-[min(55vh,440px)] overflow-y-auto p-1.5">
             <For each={matches()}>{(command, index) => (
