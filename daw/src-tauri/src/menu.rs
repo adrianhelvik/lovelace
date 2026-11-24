@@ -491,8 +491,10 @@ mod tests {
             "Export stems…",
             "Export MIDI…",
         ];
+        // Only macOS has an app menu. Elsewhere the Audio settings and Quit
+        // close the File menu.
         if !cfg!(target_os = "macos") {
-            expected.extend(["-", "Quit"]);
+            expected.extend(["-", "Audio Settings…", "-", "Quit"]);
         }
         assert_eq!(labels(&file), expected);
     }
