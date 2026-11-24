@@ -136,3 +136,45 @@ describe("putting back a gesture", () => {
     expect(h.canUndo()).toBe(false);
   });
 });
+
+describe("hearing about a change before it happens", () => {
+  it("says what is about to change, and only when something changes", () => {
+    const h = createDocumentHistory<{ v: number }>({ v: 0 });
+    const causes: string[] = [];
+    const stop = h.onWillChange((cause) => causes.push(cause));
+    h.setSession((doc) => doc);
+    h.undo();
+    h.redo();
+    expect(causes).toEqual([]);
+    h.setSession({ v: 1 });
+    h.undo();
+    h.redo();
+    h.resetSession({ v: 5 });
+    expect(causes).toEqual(["edit", "undo", "redo", "reset"]);
+    stop();
+    h.setSession({ v: 6 });
+    expect(causes).toHaveLength(4);
+  });
+
+  it("lets a listener close an open step, so the change becomes a step of its own", () => {
+    const h = createDocumentHistory<{ v: number }>({ v: 0 });
+    h.openStep();
+    h.setSession({ v: 1 });
+    h.onWillChange(() => h.closeStep());
+    h.setSession({ v: 2 });
+    h.undo();
+    expect(h.session()).toEqual({ v: 1 });
+  });
+
+  it("applies an edit on top of the document a listener put back", () => {
+    const h = createDocumentHistory<{ v: number; w: number }>({ v: 0, w: 0 });
+    const mark = h.mark();
+    h.openStep();
+    h.setSession({ v: 1, w: 0 });
+    const stop = h.onWillChange(() => { stop(); h.revert(mark); });
+    h.setSession((doc) => doc && { ...doc, w: 1 });
+    expect(h.session()).toEqual({ v: 0, w: 1 });
+    h.undo();
+    expect(h.session()).toEqual({ v: 0, w: 0 });
+  });
+});

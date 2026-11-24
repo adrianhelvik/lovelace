@@ -56,7 +56,17 @@ export interface DocumentHistory<T> {
   /** Put the document and its lists back to `mark`, as if nothing happened
    *  since. A drag cancelled with Escape uses it. */
   revert: (mark: HistoryMark) => void;
+  /**
+   * Calls `listener` just before the document changes: an edit that changes
+   * it, an undo or redo that has a step to take, or a reset. The listener may
+   * close an open step or revert to a mark, and the change then applies on
+   * top of that. Returns the function that stops listening.
+   */
+  onWillChange: (listener: (cause: HistoryChange) => void) => () => void;
 }
+
+/** What is about to change the document, for {@link DocumentHistory.onWillChange}. */
+export type HistoryChange = "edit" | "undo" | "redo" | "reset";
 
 /** A moment in a history, from {@link DocumentHistory.mark}. */
 export interface HistoryMark { readonly kind: "history-mark" }
@@ -76,15 +86,29 @@ export function createDocumentHistory<T>(
   let lastPushAt = Number.NEGATIVE_INFINITY;
   let forceNextPush = false;
   let stepOpen = false;
+  const listeners = new Set<(cause: HistoryChange) => void>();
+  function willChange(cause: HistoryChange) {
+    for (const listener of [...listeners]) listener(cause);
+  }
 
   function setSession(
     next: T | null | ((prev: T | null) => T | null),
   ) {
-    const cur = present();
-    const computed = typeof next === "function"
-      ? (next as (prev: T | null) => T | null)(cur)
+    const apply = (prev: T | null) => typeof next === "function"
+      ? (next as (prev: T | null) => T | null)(prev)
       : next;
+    let cur = present();
+    let computed = apply(cur);
     if (computed === cur) return;
+    if (listeners.size > 0) {
+      willChange("edit");
+      // A listener that put the document back gets the edit on top of that.
+      if (present() !== cur) {
+        cur = present();
+        computed = apply(cur);
+        if (computed === cur) return;
+      }
+    }
 
     const now = performance.now();
     const shouldPush =
@@ -105,6 +129,7 @@ export function createDocumentHistory<T>(
   }
 
   function resetSession(next: T | null) {
+    willChange("reset");
     setPast([]);
     setFuture([]);
     setPresent(() => next);
@@ -115,6 +140,7 @@ export function createDocumentHistory<T>(
   }
 
   function restoreSession(next: T) {
+    willChange("reset");
     setPast([]);
     setFuture([]);
     setPresent(() => next);
@@ -128,6 +154,8 @@ export function createDocumentHistory<T>(
     cur != null && restored != null && keepView ? keepView(cur, restored) : restored ?? null;
 
   function undo() {
+    if (past().length === 0) return;
+    willChange("undo");
     const p = past();
     if (p.length === 0) return;
     const cur = present();
@@ -139,6 +167,8 @@ export function createDocumentHistory<T>(
   }
 
   function redo() {
+    if (future().length === 0) return;
+    willChange("redo");
     const f = future();
     if (f.length === 0) return;
     const cur = present();
@@ -172,6 +202,10 @@ export function createDocumentHistory<T>(
   return {
     mark,
     revert,
+    onWillChange: (listener) => {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
     session: present,
     setSession,
     resetSession,
