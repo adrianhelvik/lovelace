@@ -43,6 +43,7 @@ import { ducksOnTrack, type PadsOf } from "../trackDucks";
 import { duckWhenPlaysItem } from "../trackDuckMenu";
 import { formatDb, formatMs, formatPercent, formatSemitones } from "../units";
 import { AUDIO_FORMATS } from "../audioFiles";
+import { asHandler } from "../asHandler";
 
 interface Props {
   track: Track;
@@ -364,11 +365,11 @@ export default function TrackHeader(props: Props): JSX.Element {
     const clipCount = props.track.clips.length;
     const addClipBlocked = clipAddBlockedReason(props.track);
     openContextMenu(e, [
-      !multi && menuItem("Rename…", async () => {
+      !multi && menuItem("Rename…", asHandler(async () => {
         const next = await enterText({ title: `Rename ${props.track.name}`, label: "Track name", value: props.track.name, submitLabel: "Rename", validate: (value) => value.trim() ? null : "Enter a name" });
         if (next == null || !next.trim()) return;
         props.onRename(next.trim());
-      }),
+      })),
       multi
         ? menuItem(`Duplicate ${n} tracks`, () => props.onBulkDuplicate())
         : menuItem("Duplicate track", () => props.onDuplicate()),
@@ -399,7 +400,7 @@ export default function TrackHeader(props: Props): JSX.Element {
       }),
       menuSubmenu("More colours", [
         menuItem("🎲 Random colour", () => props.onChangeColor(CLIP_COLORS[Math.floor(Math.random() * CLIP_COLORS.length)] ?? CLIP_COLORS[0])),
-        menuItem("Custom colour…", async () => {
+        menuItem("Custom colour…", asHandler(async () => {
           const next = await enterText({ title: "Custom track colour", label: "Hex colour (empty uses automatic colour)", value: props.track.color ?? "", placeholder: "#2a6fdc", submitLabel: "Set colour", validate: (value) => !value.trim() || /^#[0-9a-fA-F]{3,8}$/.test(value.trim()) ? null : "Use a hex colour such as #2a6fdc" });
           if (next == null) return;
           const trimmed = next.trim();
@@ -412,7 +413,7 @@ export default function TrackHeader(props: Props): JSX.Element {
             return;
           }
           props.onChangeColor(trimmed);
-        }),
+        })),
       ]),
       menuSeparator,
       menuSubmenu("Sound", [
@@ -503,13 +504,13 @@ export default function TrackHeader(props: Props): JSX.Element {
         !multi && menuItem("Save sound as preset…", () => props.onSaveAsPreset()),
         !multi && menuItem(
           "Copy sound as code",
-          async () => {
+          asHandler(async () => {
             try {
               await navigator.clipboard.writeText(props.track.instrument);
             } catch {
               await enterText({ title: "Instrument expression", label: "Copy this Lovelace expression", value: props.track.instrument, multiline: true, readOnly: true, submitLabel: "Close" });
             }
-          },
+          }),
           { hint: "→ system clipboard" },
         ),
       ]),
@@ -564,7 +565,7 @@ export default function TrackHeader(props: Props): JSX.Element {
           const label = Math.abs(beats) < 1e-6
             ? "Set track delay…"
             : `Set track delay… (${ms >= 0 ? "+" : ""}${ms.toFixed(0)} ms)`;
-          return menuItem(multi ? `${label.replace("…", "")} (${n})…` : label, async () => {
+          return menuItem(multi ? `${label.replace("…", "")} (${n})…` : label, asHandler(async () => {
             const cur = (beats / props.bpm) * 60_000;
             const next = await enterText({ title: "Set track delay", label: "Milliseconds (negative earlier, positive later, empty resets)", value: cur.toFixed(1), submitLabel: "Set delay", validate: (value) => !value.trim() || Number.isFinite(Number(value)) ? null : "Enter a number of milliseconds" });
             if (next == null) return;
@@ -578,7 +579,7 @@ export default function TrackHeader(props: Props): JSX.Element {
             // Cap the entry at ±1 second — anything bigger is almost certainly a typo.
             const clamped = Math.max(-1000, Math.min(1000, val));
             props.onChangeDelay((clamped / 60_000) * props.bpm);
-          });
+          }));
         })(),
         ...(Math.abs(props.track.delay_beats ?? 0) > 1e-6
           ? [menuItem(multi ? `Reset delay (${n})` : "Reset delay", () => props.onChangeDelay(0))]
@@ -590,7 +591,7 @@ export default function TrackHeader(props: Props): JSX.Element {
           const label = cur == null
             ? "Set track swing…"
             : `Set track swing… (${Math.round(cur * 100)}%)`;
-          return menuItem(multi ? `${label.replace("…", "")} (${n})…` : label, async () => {
+          return menuItem(multi ? `${label.replace("…", "")} (${n})…` : label, asHandler(async () => {
             const next = await enterText({ title: "Set track swing", label: `Percent 0–100 (empty inherits global ${Math.round(props.sessionSwing * 100)}%)`, value: cur == null ? "" : Math.round(cur * 100).toString(), submitLabel: "Set swing", validate: (value) => !value.trim() || (Number.isFinite(Number(value)) && Number(value) >= 0 && Number(value) <= 100) ? null : "Enter a percentage from 0 to 100" });
             if (next == null) return;
             const trimmed = next.trim();
@@ -601,7 +602,7 @@ export default function TrackHeader(props: Props): JSX.Element {
             const val = Number(trimmed);
             if (!Number.isFinite(val)) return;
             props.onChangeSwing(Math.max(0, Math.min(1, val / 100)));
-          });
+          }));
         })(),
         ...(props.track.swing != null
           ? [menuItem(
@@ -646,12 +647,12 @@ export default function TrackHeader(props: Props): JSX.Element {
         ),
         !multi && menuItem(
           props.track.notes && props.track.notes.length > 0 ? "Notes… (edit)" : "Notes…",
-          async () => {
+          asHandler(async () => {
             const next = await enterText({ title: `Notes for ${props.track.name}`, label: "Track notes", value: props.track.notes ?? "", multiline: true, submitLabel: "Save notes" });
             if (next == null) return;
             const trimmed = next.trim();
             props.onChangeNotes(trimmed.length === 0 ? undefined : trimmed);
-          },
+          }),
           { hint: props.track.notes && props.track.notes.length > 0 ? `${props.track.notes.slice(0, 24)}${props.track.notes.length > 24 ? "…" : ""}` : undefined },
         ),
         // Icon picker: a quick-pick row of common production icons + a custom
@@ -667,11 +668,11 @@ export default function TrackHeader(props: Props): JSX.Element {
             {
               label: "Other…",
               title: "Type an emoji or up to two letters",
-              onSelect: async () => {
+              onSelect: asHandler(async () => {
                 const next = await enterText({ title: `Track icon for ${props.track.name}`, label: "Emoji or 1–2 characters (empty clears)", value: props.track.icon ?? "", submitLabel: "Set icon", validate: (value) => [...value.trim()].length <= 2 ? null : "Use one emoji or up to two characters" });
                 if (next == null) return;
                 props.onChangeIcon(next.trim() || undefined);
-              },
+              }),
             },
           ],
           { hint: props.track.icon && props.track.icon.length > 0 ? props.track.icon : undefined },
@@ -805,12 +806,12 @@ export default function TrackHeader(props: Props): JSX.Element {
           <Show when={props.track.icon && props.track.icon.length > 0}>
             <button
               class="grid h-5 w-5 shrink-0 place-items-center rounded text-[12px] leading-none hover:bg-(--color-hover)"
-              onClick={async (e) => {
+              onClick={asHandler(async (e) => {
                 e.stopPropagation();
                 const next = await enterText({ title: `Track icon for ${props.track.name}`, label: "Emoji or 1–2 characters (empty clears)", value: props.track.icon ?? "", submitLabel: "Set icon", validate: (value) => [...value.trim()].length <= 2 ? null : "Use one emoji or up to two characters" });
                 if (next == null) return;
                 props.onChangeIcon(next.trim() || undefined);
-              }}
+              })}
               title={`track icon — click to change\n${props.track.icon}`}
             >
               {props.track.icon}

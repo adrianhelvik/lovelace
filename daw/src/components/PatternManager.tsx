@@ -3,6 +3,7 @@ import { For, Show, type JSX } from "solid-js";
 import { closeOnEscape } from "../escapeDismiss";
 import { patternNameTaken, type UserPattern } from "../patterns";
 import { confirmAction, enterText } from "../choiceDialog";
+import { asHandler } from "../asHandler";
 
 interface Props {
   patterns: UserPattern[];
@@ -88,20 +89,20 @@ export default function PatternManager(props: Props): JSX.Element {
                   </button>
                   <button
                     class="chip-button hover:chip-button-hover text-[10px]"
-                    onClick={async () => {
+                    onClick={asHandler(async () => {
                       const next = await enterText({ title: "Rename saved phrase", label: "Name", value: p.name, submitLabel: "Rename", validate: (value) => value.trim() ? patternNameTaken(props.patterns, value, p.name) : "Enter a name." });
                       if (next != null && next.trim() !== "" && next.trim() !== p.name) {
                         props.onRename(p.name, next.trim());
                       }
-                    }}
+                    })}
                   >
                     Rename
                   </button>
                   <button
                     class="chip-button hover:chip-button-hover text-[10px] hover:bg-(--color-danger-tint) hover:text-(--color-danger)"
-                    onClick={async () => {
+                    onClick={asHandler(async () => {
                       if (await confirmAction({ title: `Delete the saved phrase "${p.name}"?`, message: "You can't undo this.", confirmLabel: "Delete" })) props.onRemove(p.name);
-                    }}
+                    })}
                   >
                     Delete
                   </button>

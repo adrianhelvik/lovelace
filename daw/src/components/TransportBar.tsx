@@ -17,6 +17,7 @@ import UiIcon from "./UiIcon";
 import { enterNumber } from "../choiceDialog";
 import DecimalInput from "./DecimalInput";
 import { createWindowWidth, transportItems } from "../windowLayout";
+import { asHandler } from "../asHandler";
 
 const DEFAULT_MARKER_COLOR = "var(--color-marker)";
 
@@ -260,10 +261,10 @@ export default function TransportBar(props: Props): JSX.Element {
         hint: isInt ? "(already integer)" : `→ ${Math.round(props.bpm)}`,
       }),
       menuSeparator,
-      menuItem("Type a precise BPM…", async () => {
+      menuItem("Type a precise BPM…", asHandler(async () => {
         const bpm = await enterNumber({ title: "Set tempo", label: "BPM", value: props.bpm, min: 20, max: 300, step: .1, submitLabel: "Set BPM" });
         if (bpm != null) setBpmClamped(bpm);
-      }),
+      })),
     ]);
   }
   function cancelBpm() {

@@ -780,7 +780,8 @@ export default function PianoRoll(props: Props): JSX.Element {
   onCleanup(() => preview.dispose());
   createEffect(() => {
     if (props.session && props.trackId != null) {
-      preview.setTrack(props.session, props.trackId);
+      // Resolves false when superseded or failed; it never rejects.
+      void preview.setTrack(props.session, props.trackId);
     }
   });
   /** Sound `active` at the pitch playback gives each note: the clip transpose

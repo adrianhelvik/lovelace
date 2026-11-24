@@ -5,6 +5,7 @@ import { confirmAction } from "../choiceDialog";
 import { menuItem, openContextMenu } from "../contextMenu";
 import type { EffectSpec } from "../types";
 import UiIcon from "./UiIcon";
+import { asHandler } from "../asHandler";
 
 interface Props {
   targetTrackId: number | null;
@@ -81,7 +82,7 @@ export default function BrowserEffects(props: Props): JSX.Element {
                   <li
                     class="relative group/chain"
                     onContextMenu={(event) => openContextMenu(event, [
-                      menuItem("Remove", removeChain, { danger: true }),
+                      menuItem("Remove", asHandler(removeChain), { danger: true }),
                     ])}
                   >
                     <button

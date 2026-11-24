@@ -23,6 +23,7 @@ import type { AudioFileInfo, FileBrowserApi } from "../fileBrowser";
 import UiIcon from "./UiIcon";
 import { invoke } from "@tauri-apps/api/core";
 import { matchesLocalSoundSearch } from "../soundSearch";
+import { asHandler } from "../asHandler";
 
 type Tab = "instruments" | "effects" | "patterns" | "files";
 
@@ -782,7 +783,7 @@ export default function BrowserSidebar(props: Props): JSX.Element {
                                 onContextMenu={(e) => openContextMenu(e, [
                                   menuItem(isFavourite() ? "Unfavourite" : "Favourite", toggleFavourite),
                                   menuSeparator,
-                                  p.category === USER_CATEGORY && menuItem("Remove", removePreset, { danger: true }),
+                                  p.category === USER_CATEGORY && menuItem("Remove", asHandler(removePreset), { danger: true }),
                                 ])}
                               >
                                 <button

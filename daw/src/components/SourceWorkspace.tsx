@@ -11,6 +11,7 @@ import {
 
 import { confirmAction } from "../choiceDialog";
 import type { RecoverableSourceDraft } from "../recovery";
+import { asHandler } from "../asHandler";
 
 interface Props {
   source: string;
@@ -174,7 +175,7 @@ export default function SourceWorkspace(props: Props): JSX.Element {
         </div>
         <button
           class="ml-auto chip-button hover:chip-button-hover h-8"
-          onClick={resetFromGui}
+          onClick={asHandler(resetFromGui)}
           disabled={props.loading || (!dirty() && !guiChanged())}
           title="discard the draft and emit the current GUI state"
         >

@@ -258,6 +258,7 @@ import {
   type RecoveryDraft,
 } from "./recovery";
 import RecoveryPrompt from "./components/RecoveryPrompt";
+import { asHandler } from "./asHandler";
 
 const DEFAULT_PIXELS_PER_BEAT = 64;
 const MIN_PIXELS_PER_BEAT = 16;
@@ -1028,7 +1029,8 @@ export default function App() {
     const s = session();
     const id = armedTrackId();
     const tr = id != null ? s?.tracks.find((t) => t.id === id) : undefined;
-    if (s && tr) midiPreview.setTrack(s, tr.id);
+    // Resolves false when superseded or failed; it never rejects.
+    if (s && tr) void midiPreview.setTrack(s, tr.id);
   });
 
   /** Open the MIDI port while a track is armed OR the piano roll is open
@@ -2056,14 +2058,14 @@ export default function App() {
   onMount(() => {
     removeOnCleanup(listen<{ paths: string[]; position: { x: number; y: number } }>(
         "tauri://drag-drop",
-        async (event) => {
+        asHandler(async (event) => {
           if (choiceDialog()) return;
           const drop = dropPointInPage(event.payload.position, {
             windows: /Windows/i.test(navigator.userAgent), devicePixelRatio: window.devicePixelRatio || 1,
           });
           const hit = document.elementFromPoint(drop.x, drop.y) as HTMLElement | null;
           await importFilesAt(event.payload.paths, fileDropTargetAt(hit, drop.x, drop.y));
-        },
+        }),
       ));
   });
 
@@ -2266,7 +2268,7 @@ export default function App() {
     }
   }
 
-  onMount(async () => {
+  onMount(asHandler(async () => {
     // Solid's owner is gone after the first await. Effects and cleanups made
     // after the awaits run under the owner kept here, so an unmount removes
     // them. An app that unmounted during an await stops there.
@@ -2455,7 +2457,7 @@ export default function App() {
     window.addEventListener("beforeunload", beforeUnload);
     onUnmount(() => window.removeEventListener("beforeunload", beforeUnload));
 
-    const handler = async (e: KeyboardEvent) => {
+    const handler = asHandler(async (e: KeyboardEvent) => {
       if (choiceDialog() || showExport()) return;
       // A modal dialog keeps its keys to itself.
       if (modalDialogOpen()) return;
@@ -2580,14 +2582,16 @@ export default function App() {
       }
       if (mod && (e.key === "s" || e.key === "S")) {
         e.preventDefault();
-        if (e.shiftKey) handleSaveAs();
-        else handleSave();
+        // These shortcuts start work the key press cannot wait for. A rejection
+        // surfaces as an unhandled rejection (see asHandler).
+        if (e.shiftKey) void handleSaveAs();
+        else void handleSave();
       } else if (mod && (e.key === "o" || e.key === "O")) {
         e.preventDefault();
-        handleOpen();
+        void handleOpen();
       } else if (mod && (e.key === "n" || e.key === "N")) {
         e.preventDefault();
-        handleNew();
+        void handleNew();
       } else if (mod && e.shiftKey && (e.key === "T" || e.key === "t")) {
         e.preventDefault();
         if ((session()?.tracks.length ?? 0) === 0) handleStartInstrument();
@@ -2742,7 +2746,7 @@ export default function App() {
         // sole selected track. (Piano roll owns clip name editing inline.)
         if (editorTarget() == null && soleSelectedClipId() != null) {
           e.preventDefault();
-          handleRenameClip(soleSelectedClipId()!);
+          void handleRenameClip(soleSelectedClipId()!);
         } else if (editorTarget() == null && selectedTrackIds().size === 1) {
           e.preventDefault();
           const [id] = selectedTrackIds();
@@ -3053,10 +3057,10 @@ export default function App() {
         e.preventDefault();
         setShowShortcuts((v) => !v);
       }
-    };
+    });
     window.addEventListener("keydown", handler);
     onUnmount(() => window.removeEventListener("keydown", handler));
-  });
+  }));
 
   /** Select the next (1) or previous (-1) phrase on the selected phrase's
    *  track, or the first / last phrase of the one selected track. Returns
@@ -4647,7 +4651,7 @@ export default function App() {
     openContextMenu(e, [
       menuItem(clip.audio ? "Edit vocal" : "Edit notes", () => handleOpenClip(clipId, "vocal")),
       !!audioEdit?.follow && menuItem("Warp markers", () => handleOpenClip(clipId, "warp")),
-      !multi && menuItem("Rename clip…", () => handleRenameClip(clipId), { hint: "F2" }),
+      !multi && menuItem("Rename clip…", asHandler(() => handleRenameClip(clipId)), { hint: "F2" }),
       menuSeparator,
       // Tier 1.1 — shared patterns (edit-once-update-all). A linked clip shows
       // its instance count + a detach ("make unique"); an unlinked selection can
@@ -4701,7 +4705,7 @@ export default function App() {
       }),
       menuSubmenu("More colours", [
         menuItem("🎲 Random colour", () => handleColorSelectedClips(CLIP_COLORS[Math.floor(Math.random() * CLIP_COLORS.length)] ?? CLIP_COLORS[0])),
-        menuItem("Custom colour…", async () => {
+        menuItem("Custom colour…", asHandler(async () => {
           const songId = workspace.activeSongId();
           const next = await enterText({ title: "Custom clip colour", label: "Hex colour", value: clip.color ?? "", placeholder: "#2a6fdc", submitLabel: "Set colour",
             validate: (value) => !value.trim() || /^#[0-9a-fA-F]{3,8}$/.test(value.trim()) ? null : "Use a hex colour such as #2a6fdc." });
@@ -4717,7 +4721,7 @@ export default function App() {
             return;
           }
           handleColorSelectedClips(trimmed);
-        }),
+        })),
       ]),
       menuSeparator,
       !multi && menuItem(clip.muted ? "Unmute clip" : "Mute clip", () => handleToggleClipMute(clipId)),
@@ -4862,13 +4866,13 @@ export default function App() {
         multi && menuItem(`Distribute ${n} clips evenly`, () => handleDistributeSelectedClipsEvenly(), {
           hint: "uniform gaps",
         }),
-        multi && menuItem(`Stagger ${n} clips…`, async () => {
+        multi && menuItem(`Stagger ${n} clips…`, asHandler(async () => {
           const songId = workspace.activeSongId(), ids = new Set(selectedClipIds());
           const step = await enterNumber({ title: `Stagger ${n} clips`, label: "Interval in bars", value: 2, min: 0.01, step: 0.01, submitLabel: "Stagger" });
           const liveIds = selectedClipIds();
           if (workspace.activeSongId() !== songId || !step || liveIds.size !== ids.size || ![...ids].every((id) => liveIds.has(id))) return;
           handleStaggerSelectedClips(step);
-        }, { hint: "fixed step" }),
+        }), { hint: "fixed step" }),
         menuItem(multi ? `Snap ${n} clips to whole bars` : "Snap to whole bars", () => handleSnapSelectedClipsToBars(), {
           hint: "round start + length",
         }),
@@ -4935,7 +4939,7 @@ export default function App() {
       menuSubmenu("Saved phrases", [
         menuItem(
           multi ? `Save first clip as phrase…` : "Save as phrase…",
-          () => handleSaveSelectedClipAsPattern(),
+          asHandler(() => handleSaveSelectedClipAsPattern()),
           { hint: "to the library" },
         ),
         // List up to 8 most-recent user patterns inline; the full library is
@@ -4944,7 +4948,7 @@ export default function App() {
           ? userPatterns().slice(0, 8).map((p) =>
               menuItem(
                 `Use saved phrase: ${p.name}`,
-                async () => {
+                asHandler(async () => {
                   const targetIds = new Set(selectedClipIds());
                   const targetSongId = workspace.activeSongId();
                   const sizing = await choose({ title: `Apply ${p.name}`, message: "Choose how the saved phrase fits the selected clips.", options: [
@@ -4952,7 +4956,7 @@ export default function App() {
                     { value: "keep", label: "Keep clip lengths", description: "Notes past each clip's end won't sound." },
                   ] });
                   if (sizing != null) handleApplyPatternToSelectedClips(p, sizing === "resize", targetIds, targetSongId);
-                },
+                }),
                 { hint: `${formatBars(p.length_bars)} · ${p.notes.length} notes` },
               ),
             )
@@ -5031,7 +5035,7 @@ export default function App() {
       menuSubmenu("More clip options", [
         !multi && menuItem(
           clip.comment && clip.comment.length > 0 ? "Comment… (edit)" : "Comment…",
-          async () => {
+          asHandler(async () => {
             const songId = workspace.activeSongId(), ids = new Set(selectedClipIds());
             const next = await enterText({ title: "Clip comment", label: "Comment", value: clip.comment ?? "", multiline: true, submitLabel: "Save" });
             if (next == null) return;
@@ -5039,7 +5043,7 @@ export default function App() {
             if (workspace.activeSongId() !== songId || liveIds.size !== ids.size || ![...ids].every((id) => liveIds.has(id))) return;
             const trimmed = next.trim();
             patchSelectedClips(() => ({ comment: trimmed.length === 0 ? undefined : trimmed }));
-          },
+          }),
           { hint: clip.comment && clip.comment.length > 0 ? `📝 ${clip.comment.slice(0, 24)}${clip.comment.length > 24 ? "…" : ""}` : undefined },
         ),
         menuItem(
@@ -5049,7 +5053,7 @@ export default function App() {
         ),
         !multi && menuItem(
           "Export clip to MIDI…",
-          () => handleExportClipMidi(clipId),
+          asHandler(() => handleExportClipMidi(clipId)),
           { hint: "→ .mid" },
         ),
         menuItem(multi ? `Reset ${n} clips` : "Reset clip", () => handleResetSelectedClips(), {
@@ -6851,7 +6855,7 @@ export default function App() {
       setSelectedPhraseId(phrase.phraseId);
       return placement.session;
     });
-    if (clipId != null) { selectClips([clipId]); openSong(); }
+    if (clipId != null) { selectClips([clipId]); void openSong(); }
   }
 
   /** Drop a shared sound (by id) or a library preset (by expression, with its
@@ -8387,7 +8391,7 @@ export default function App() {
         menuItem("Paste clip(s) here", () => handlePasteClipsAt(trackId, snapped),
           blocked ? { disabled: true, hint: blocked } : { hint: "⌘V" }),
       menuSeparator,
-      menuItem(`Insert N empty bars at bar ${bar + 1}…`, () => handleInsertEmptyBarsAt(bar), {
+      menuItem(`Insert N empty bars at bar ${bar + 1}…`, asHandler(() => handleInsertEmptyBarsAt(bar)), {
         hint: "ripples right",
       }),
       labels && menuSeparator,
@@ -8637,14 +8641,14 @@ export default function App() {
         projectName={projectName()}
         isDirty={hasUnsavedWork()}
         bounceStatus={bounceStatus()}
-        onNew={handleNew}
-        onOpen={handleOpen}
+        onNew={asHandler(handleNew)}
+        onOpen={asHandler(handleOpen)}
         onOpenDemo={() => void handleOpenDemo()}
-        onSave={handleSave}
-        onSaveAs={handleSaveAs}
+        onSave={asHandler(handleSave)}
+        onSaveAs={asHandler(handleSaveAs)}
         onBounce={handleBounce}
-        onExportStems={handleExportStems}
-        onExportMidi={handleExportMidi}
+        onExportStems={asHandler(handleExportStems)}
+        onExportMidi={asHandler(handleExportMidi)}
         onShowShortcuts={() => setShowShortcuts(true)}
         onShowProjectInfo={() => setShowProjectInfo(true)}
         onShowSections={() => setShowSections(true)}
@@ -8654,7 +8658,7 @@ export default function App() {
         hasPreserved={(session()?.preserved?.regions?.length ?? 0) > 0}
         onShowPreserved={() => setShowPreserved(true)}
         recents={recents()}
-        onOpenRecent={handleOpenRecent}
+        onOpenRecent={asHandler(handleOpenRecent)}
         mixerOpen={showMixer()}
         onToggleMixer={() => setShowMixer((v) => !v)}
         patchOpen={showPatch()}
@@ -8753,7 +8757,7 @@ export default function App() {
         onChangeSwing={handleChangeSwing}
         onChangeBpm={handleChangeBpm}
         onChangeTimeSignature={handleChangeTimeSignature}
-        onSeekBeat={handleSeek}
+        onSeekBeat={asHandler(handleSeek)}
         markers={markers()}
         onSelectMarkerBar={(bar) => void transport.seek(bar * beatsPerBar(), songTiming())}
         onClearAllMarkers={() => {
@@ -8822,14 +8826,14 @@ export default function App() {
                 onBeginEdit={() => history.beginTransaction()}
                 onClose={() => setMotionTarget(null)}
                 onShowAutomation={(ei, pi) => { handleAutomateParam(target.trackId, ei, pi); setMotionTarget(null); }}
-                onPlay={async () => {
+                onPlay={asHandler(async () => {
                   if (playback.isPlaying()) {
                     await playback.stop();
                     return;
                   }
                   setSongLoop(start(), end());
                   await playActiveSong(start());
-                }}
+                })}
                 isPlaying={playback.sounding()?.kind === "song"}
               />
             </Show>
@@ -8908,7 +8912,7 @@ export default function App() {
                 favorites={favorites()}
                 onToggleFavorite={(name) => setFavorites((cur) => toggleFavorite(cur, name))}
                 userPatterns={userPatterns()}
-                onApplyPattern={async (p) => {
+                onApplyPattern={asHandler(async (p) => {
                   if (selectedClipIds().size === 0) {
                     showToast("Select one or more clips first, then apply", "warn");
                     return;
@@ -8920,7 +8924,7 @@ export default function App() {
                     { value: "keep", label: "Keep clip lengths", description: "Notes past each clip's end won't sound." },
                   ] });
                   if (sizing != null) handleApplyPatternToSelectedClips(p, sizing === "resize", targetIds, targetSongId);
-                }}
+                })}
                 onRemoveUserPattern={(name) => setUserPatterns(removeUserPattern(name))}
                 onOpenPatternManager={() => setShowPatternManager(true)}
                 userEffectChains={userEffectChains()}
@@ -9080,7 +9084,7 @@ export default function App() {
                 onToggleClipLoop={handleToggleClipLoop}
                 onClipContextMenu={handleClipContextMenu}
                 onLaneContextMenu={handleLaneContextMenu}
-                onSeekBeat={handleSeek}
+                onSeekBeat={asHandler(handleSeek)}
                 onSetLoop={(a, b) => setSongLoop(a, b)}
                 onClearLoop={() => clearSongLoop()}
                 onInsertTime={handleInsertTime}
@@ -9102,14 +9106,14 @@ export default function App() {
                 sections={session()?.sections ?? []}
                 onOpenSections={() => setShowSections(true)}
                 onAddTrack={handleAddTrack}
-                onAddSampleTrack={handleAddSampleTrack}
+                onAddSampleTrack={asHandler(handleAddSampleTrack)}
                 onRenameTrack={handleRenameTrack}
                 onChangeInstrument={handleChangeInstrument}
                 onToggleMute={handleToggleMute}
                 onToggleSolo={handleToggleSolo}
                 onOpenLibrary={(trackId) => openTrackPanel(trackId, "sound")}
-                onLoadSample={handleLoadSampleAsInstrument}
-                onAddAudioClip={handleAddAudioClip}
+                onLoadSample={asHandler(handleLoadSampleAsInstrument)}
+                onAddAudioClip={asHandler(handleAddAudioClip)}
                 armedTrackId={armedTrackId()}
                 onToggleRecordArm={handleToggleRecordArm}
                 onOpenEffectRack={(trackId) => openTrackPanel(trackId, "effects")}
@@ -9131,7 +9135,7 @@ export default function App() {
                 onDuplicateTrack={handleDuplicateTrack}
                 onInsertTrack={handleInsertTrack}
                 onIsolateTrack={handleIsolateTrack}
-                onBounceTrack={handleBounceTrack}
+                onBounceTrack={asHandler(handleBounceTrack)}
                 onDuplicateTrackAsTemplate={handleDuplicateTrackAsTemplate}
                 onDropPattern={dropPatternOnClip}
                 onChangeTrackNotes={(trackId, notes) => {
@@ -9180,8 +9184,8 @@ export default function App() {
                 onDropInstrument={handleChangeInstrument}
                 onDropInstrumentAt={(sound, trackId, startBars) => placeInstrumentInSong(sound.expression, trackId, startBars, sound.name)}
                 onDropInstrumentOnClip={(sound, clipId) => void assignInstrumentToPlacement(sound.expression, clipId, sound.name)}
-                onSaveTrackInstrumentAsPreset={handleSaveTrackInstrumentAsPreset}
-                onSaveTrackChainAsPreset={handleSaveTrackChainAsPreset}
+                onSaveTrackInstrumentAsPreset={asHandler(handleSaveTrackInstrumentAsPreset)}
+                onSaveTrackChainAsPreset={asHandler(handleSaveTrackChainAsPreset)}
                 userEffectChains={userEffectChains()}
                 onAppendEffectChain={(trackId, chain) => {
                   const t = session()?.tracks.find((tt) => tt.id === trackId);
@@ -9326,7 +9330,7 @@ export default function App() {
                         lengthBeats: bars * Math.max(1, current.time_signature[0]),
                       }), false)}
                     onAudition={info().target.kind === "phrase"
-                      ? () => auditionCanvasPhrase(phraseIdForEditor(info().target)!)
+                      ? asHandler(() => auditionCanvasPhrase(phraseIdForEditor(info().target)!))
                       : undefined}
                     onRegisterCommands={(commands) => setNoteCommands(commands ?? [])}
                     onDropInstrument={(expression) => changeEditingSound(expression, true)}
@@ -9409,7 +9413,7 @@ export default function App() {
                     onMakeUnique={info().target.kind === "clip" && info().clip.pattern_id != null
                       ? () => handleMakeClipUnique(clipIdForEditor(info().target)!)
                       : undefined}
-                    onSeekBeat={playFromEditorRuler}
+                    onSeekBeat={asHandler(playFromEditorRuler)}
                     onRegisterMidi={(fn) => (rollMidiHandler = fn)}
                     onClose={handlePianoRollClose}
                     onStepClip={(dir) => {
@@ -9489,7 +9493,7 @@ export default function App() {
                   onSetTrackAutomationView={handleSetAutomationView}
                   onOpenTrackCurve={handleOpenTrackCurve}
                   userEffectChains={userEffectChains()}
-                  onSaveMasterChainAsPreset={async () => {
+                  onSaveMasterChainAsPreset={asHandler(async () => {
                     const fx = session()?.master_effects ?? [];
                     if (fx.length === 0) return;
                     const songId = workspace.activeSongId(), snapshot = structuredClone(fx);
@@ -9498,7 +9502,7 @@ export default function App() {
                     if (workspace.activeSongId() !== songId) return;
                     if (name == null || name.trim() === "") return;
                     setUserEffectChains(addUserEffectChain(name, snapshot, ""));
-                  }}
+                  })}
                   onAppendMasterEffectChain={(chain) => {
                     setSession((cur) =>
                       cur
@@ -9530,7 +9534,7 @@ export default function App() {
                   onAutomateMasterVolume={handleAutomateMasterVolume}
                   masterPanAutomated={(s().master_automation?.pan?.length ?? 0) >= 2}
                   onAutomateMasterPan={handleAutomateMasterPan}
-                  onSaveTrackChainAsPreset={handleSaveTrackChainAsPreset}
+                  onSaveTrackChainAsPreset={asHandler(handleSaveTrackChainAsPreset)}
                   onAppendEffectChainToTrack={(trackId, chain) => {
                     const t = session()?.tracks.find((tt) => tt.id === trackId);
                     if (!t) return;
@@ -9973,7 +9977,7 @@ export default function App() {
             else setUserPatterns(result.patterns);
           }}
           onRemove={(name) => setUserPatterns(removeUserPattern(name))}
-          onApply={async (p) => {
+          onApply={asHandler(async (p) => {
             if (selectedClipIds().size === 0) {
               showToast("Select one or more clips first, then apply", "warn");
               return;
@@ -9987,7 +9991,7 @@ export default function App() {
             if (sizing == null) return;
             handleApplyPatternToSelectedClips(p, sizing === "resize", targetIds, targetSongId);
             setShowPatternManager(false);
-          }}
+          })}
         />
       </Show>
       <Show when={showClipFinder() && session()}>
@@ -10018,7 +10022,7 @@ export default function App() {
         <SectionsPanel
           session={session()!}
           onChange={handleChangeSections}
-          onSeekBar={(bar) => handleSeek(bar * beatsPerBar())}
+          onSeekBar={asHandler((bar) => handleSeek(bar * beatsPerBar()))}
           onClose={() => setShowSections(false)}
         />
       </Show>

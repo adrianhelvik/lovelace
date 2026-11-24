@@ -1,6 +1,7 @@
 import { Show, type JSX } from "solid-js";
 import type { Session } from "../types";
 import { emitLaceSource } from "../laceSource";
+import { asHandler } from "../asHandler";
 
 interface Props {
   session: Session;
@@ -42,7 +43,7 @@ export default function SessionDetails(props: Props): JSX.Element {
             emitted .lace
             <button
               class="ml-auto chip-button hover:chip-button-hover text-[10px] py-0.5 px-2"
-              onClick={refresh}
+              onClick={asHandler(refresh)}
             >
               refresh
             </button>

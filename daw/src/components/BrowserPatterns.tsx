@@ -5,6 +5,7 @@ import type { UserPattern } from "../patterns";
 import { confirmAction } from "../choiceDialog";
 import { menuItem, openContextMenu } from "../contextMenu";
 import UiIcon from "./UiIcon";
+import { asHandler } from "../asHandler";
 
 interface Props {
   targetTrackId: number | null;
@@ -74,7 +75,7 @@ export default function BrowserPatterns(props: Props): JSX.Element {
                 <li
                   class="relative group/pattern"
                   onContextMenu={(event) => openContextMenu(event, [
-                    menuItem("Remove", removePattern, { danger: true }),
+                    menuItem("Remove", asHandler(removePattern), { danger: true }),
                   ])}
                 >
                   <button

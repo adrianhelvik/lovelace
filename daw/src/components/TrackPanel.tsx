@@ -58,6 +58,7 @@ import CurveButton from "./CurveButton";
 import { curveRangeText, mixControlMenu } from "../mixControlMenu";
 import { isTextEntry } from "../keyTarget";
 import { drumKitAsPads, isBuiltInDrumKit, padLabel, parseKit, type Pad } from "../kit";
+import { asHandler } from "../asHandler";
 
 /** A row dragged with the pointer. `hit` is what the pointer is over, and
  *  `zone` the outline of a track or bus outside the panel it is over. */
@@ -319,9 +320,9 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
     const trackId = props.subject.kind === "track" ? props.subject.trackId : null;
     const from = track();
     if (trackId == null || !from) return;
-    openContextMenuAt(at.x, at.y, props.session.tracks.filter((t) => t.id !== trackId).map((other) => menuItem(other.name, async () => {
+    openContextMenuAt(at.x, at.y, props.session.tracks.filter((t) => t.id !== trackId).map((other) => menuItem(other.name, asHandler(async () => {
       if (await confirmAction(linkEffectsQuestion(from.name, other.name))) props.onShareChain!(other.id);
-    })));
+    }))));
   }
 
   function effectsMenu(event: MouseEvent) {
