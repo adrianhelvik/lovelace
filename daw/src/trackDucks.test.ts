@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   NEW_DUCK, alreadyDucks, duckChipLabel, duckChipTrigger, duckEndLabel, duckTriggerChoiceLabel, duckTriggerChoices, duckTriggerLabel, ducksOnTrack,
-  ducksWithoutPads, ducksWithoutTracks, suggestedDuckTrigger, trackOfDuckEnd, withDuckChanged, withTrackDuck, type PadsOf,
+  duckTargetChipLabel, duckTargetChoices, ducksFromPad, ducksWithoutPads, ducksWithoutTracks, suggestedDuckTarget, suggestedDuckTrigger, trackOfDuckEnd, withDuckChanged, withTrackDuck, type PadsOf,
 } from "./trackDucks";
 import { parseKit } from "./kit";
 import type { Bus, Duck, Track } from "./types";
@@ -166,5 +166,35 @@ describe("a duck on one pad of a kit", () => {
     const ducks = withTrackDuck([], pad, drums, 36);
     const typing = track(4, "Drums", { instrument: "kit {\n  C2: pad(\"Kick\"" });
     expect(ducksWithoutPads(ducks, [typing, pad], padsOf, () => true)).toEqual(ducks);
+  });
+});
+
+describe("ducks seen from a kit's pad", () => {
+  const drums = track(4, "Drums");
+  const ducks: Duck[] = [
+    { trigger: "t_4", trigger_pad: 36, target: "t_2", amount_db: -8 },
+    { trigger: "t_4", target: "t_3", amount_db: -4 },
+    { trigger: "Drums", trigger_pad: 36, target: "t_3", amount_db: -3 },
+    { trigger: "t_4", trigger_pad: 42, target: "t_2", amount_db: -2 },
+  ];
+
+  it("finds the ducks that listen to one pad, by the track's id or name", () => {
+    expect(ducksFromPad(drums, 36, ducks).map(({ index }) => index)).toEqual([0, 2]);
+    expect(ducksFromPad(drums, 38, ducks)).toEqual([]);
+  });
+
+  it("names the target on the trigger's side", () => {
+    expect(duckTargetChipLabel(ducks[0]!, [drums, bass, pad])).toBe("ducks Bass −8 dB");
+  });
+
+  it("offers every other track but a folder as a target", () => {
+    expect(duckTargetChoices(kick, tracks).map((t) => t.name)).toEqual(["Bass", "Pad"]);
+  });
+
+  it("suggests a track whose name reads as a bass", () => {
+    const named = (name: string) => track(7, name);
+    for (const name of ["Bass", "Sub bass", "Bassline", "808", "Sub"]) expect(suggestedDuckTarget(drums, [drums, pad, named(name)])?.name).toBe(name);
+    for (const name of ["Subtle pad", "Lead", "Keys"]) expect(suggestedDuckTarget(drums, [drums, pad, named(name)])).toBeUndefined();
+    expect(suggestedDuckTarget(bass, [bass, drums])).toBeUndefined();
   });
 });

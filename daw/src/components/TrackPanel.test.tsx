@@ -8,6 +8,7 @@ import { clearCopiedEffects } from "../effectCopy";
 import { createDefaultEffect } from "../effects";
 import { readSoundExpressionEffects, writeSoundExpressionEffects } from "../soundExpressionEffects";
 import { SOUND_CAPTION, type PanelPart, type PanelSubject } from "../trackPanel";
+import { withDuckChanged, withTrackDuck } from "../trackDucks";
 import type { EffectSpec, Session, Track } from "../types";
 import TrackPanel, { type TrackPanelProps } from "./TrackPanel";
 
@@ -540,5 +541,70 @@ describe("what the panel shows", () => {
   it("says the sound's effects are in the sound", () => {
     mount(song(), { kind: "sound" }, { sound: { name: "Saw Lead", expression: writeSoundExpressionEffects(SOURCE, [fx("lpf")]), usageCount: 2 } });
     expect(captionOf("sound").textContent).toBe(SOUND_CAPTION);
+  });
+});
+
+describe("a kit pad ducks another track", () => {
+  const KIT = 'kit {\n  C2: pad("Kick", kick(0.72)),\n  F#2: pad("Closed hat", hat(0.035)),\n}';
+  const drumsSong = (): Session => ({
+    bpm: 120, time_signature: [4, 4],
+    tracks: [
+      { id: 1, name: "Drums", instrument: KIT, clips: [] },
+      { id: 2, name: "Keys", instrument: SOURCE, clips: [] },
+      { id: 3, name: "Sub bass", instrument: SOURCE, clips: [] },
+      { id: 4, name: "Folder", instrument: "", clips: [], is_group: true },
+    ],
+  });
+
+  /** The drums' panel, with ducks that land in the song as the app adds,
+   *  changes and removes them. */
+  function mountDrums(initial = drumsSong()) {
+    const [session, setSession] = createSignal(initial);
+    const onAddDuck = vi.fn((targetId: number, triggerId: number, pad?: number) => setSession((s) => {
+      const target = s.tracks.find((t) => t.id === targetId)!, trigger = s.tracks.find((t) => t.id === triggerId)!;
+      return { ...s, ducks: withTrackDuck(s.ducks ?? [], target, trigger, pad) };
+    }));
+    const drums = () => session().tracks[0]!;
+    render(() => (
+      <TrackPanel session={session()} subject={{ kind: "track", trackId: 1 }} focus={{ part: "sound", seq: 0 }}
+        sound={{ name: drums().name, expression: drums().instrument }}
+        onSoundChange={() => {}} onEdit={() => {}}
+        onOpenBus={() => {}} onBeginEdit={() => {}} onChangeVolume={() => {}} onChangePan={() => {}}
+        onChangeTrackSends={() => {}} onSendToNewBus={() => {}} onAddDuck={onAddDuck}
+        onChangeDuck={(index, patch) => setSession((s) => ({ ...s, ducks: withDuckChanged(s.ducks ?? [], index, patch) }))}
+        onRemoveDuck={(index) => setSession((s) => ({ ...s, ducks: (s.ducks ?? []).filter((_, at) => at !== index) }))}
+        onChangeBusLevel={() => {}} onChangeMasterVolume={() => {}} onClose={() => {}} />
+    ));
+    return { session, onAddDuck };
+  }
+  const padRow = (pitch: number) => document.querySelector(`[data-pad-pitch="${pitch}"]`) as HTMLElement;
+
+  it("offers on each pad to duck another track, the bass first", () => {
+    mountDrums();
+    fireEvent.click(within(padRow(36)).getByRole("button", { name: "Duck another track while Kick plays" }));
+    expect(menuLabels()).toEqual(["While Kick plays, make quieter:", "Sub bass", "Keys"]);
+    expect(contextMenu()!.items.find((item) => item.type === "item" && item.label === "Sub bass")).toMatchObject({ hint: "Suggested" });
+  });
+
+  it("ducks the picked track on that pad alone, and shows the duck on the pad", async () => {
+    const { session, onAddDuck } = mountDrums();
+    fireEvent.click(within(padRow(36)).getByRole("button", { name: "Duck another track while Kick plays" }));
+    chooseMenu("Sub bass");
+    expect(onAddDuck).toHaveBeenCalledWith(3, 1, 36);
+    expect(session().ducks).toEqual([expect.objectContaining({ trigger: "t_1", trigger_pad: 36, target: "t_3" })]);
+
+    const chip = await within(padRow(36)).findByRole("button", { name: /^ducks Sub bass −8 dB\./ });
+    expect(chip.textContent).toContain("Sub bass");
+    expect(within(padRow(42)).queryByRole("button", { name: /^ducks / })).toBeNull();
+    // The duck's own settings open from the pad.
+    fireEvent.click(chip);
+    expect(screen.getByRole("dialog", { name: "Duck from Drums · Kick" })).toBeTruthy();
+  });
+
+  it("does not offer a track the pad already ducks", () => {
+    mountDrums({ ...drumsSong(), ducks: [{ trigger: "t_1", trigger_pad: 36, target: "t_3", amount_db: -8 }] });
+    fireEvent.click(within(padRow(36)).getByRole("button", { name: "Duck another track while Kick plays" }));
+    expect(contextMenu()!.items.find((item) => item.type === "item" && item.label === "Sub bass")).toMatchObject({ disabled: true, hint: "Already" });
+    expect(contextMenu()!.items.find((item) => item.type === "item" && item.label === "Keys")).not.toMatchObject({ disabled: true });
   });
 });

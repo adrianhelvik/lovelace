@@ -108,6 +108,31 @@ export function suggestedDuckTrigger(target: Track, tracks: readonly Track[], pa
   return duckTriggerChoices(target, tracks, padsOf).find((choice) => choice.pad === KICK_PITCH);
 }
 
+/** The ducks that listen to the pad on `pitch` of the kit `track` plays. */
+export function ducksFromPad(track: Pick<Track, "id" | "name">, pitch: number, ducks: readonly Duck[]): IndexedDuck[] {
+  return ducks.flatMap((duck, index) => (duck.trigger_pad === pitch && duckEndIsTrack(duck.trigger, track) ? [{ duck, index }] : []));
+}
+
+/** "ducks Bass −8 dB": what a duck lowers, from its trigger's side. */
+export function duckTargetChipLabel(duck: Duck, tracks: readonly Track[]): string {
+  return `ducks ${duckEndLabel(duck.target, tracks)} ${formatDb(duck.amount_db)}`;
+}
+
+/** The tracks that `trigger` can make quieter: every other track that is not
+ *  a folder. */
+export function duckTargetChoices(trigger: Pick<Track, "id">, tracks: readonly Track[]): Track[] {
+  return tracks.filter((track) => !track.is_group && track.id !== trigger.id);
+}
+
+/** A track name that reads as a bass line: "Bass", "Sub bass", "808". */
+const BASS_NAME = /bass|\bsub\b|808/i;
+
+/** The track to offer first when the kick of `trigger` is to duck another
+ *  track: the first other track whose name reads as a bass. */
+export function suggestedDuckTarget(trigger: Pick<Track, "id">, tracks: readonly Track[]): Track | undefined {
+  return duckTargetChoices(trigger, tracks).find((track) => BASS_NAME.test(track.name));
+}
+
 /** True when `trigger` already ducks `target`. `pad` is the pitch of the pad
  *  of `trigger` the duck listens to, absent for the whole track. */
 export function alreadyDucks(trigger: Track, target: Track, ducks: readonly Duck[], pad?: number): boolean {
@@ -130,9 +155,6 @@ export function withDuckChanged(ducks: readonly Duck[], index: number, patch: Pa
   return ducks.map((duck, at) => (at === index ? { ...duck, ...patch, modified: true } : duck));
 }
 
-/** The duck list without the ducks that name a removed track. Such a duck
- *  would name nothing, and the render refuses a name it cannot find. A name
- *  that a bus or a kept track still answers to stays. */
 /** The duck list without the ducks on a pad that the trigger track's kit no
  *  longer has, as after the pad is removed or the kit replaced by another
  *  sound. Such a duck would listen to nothing. A duck stays while its track
@@ -148,6 +170,9 @@ export function ducksWithoutPads(ducks: readonly Duck[], tracks: readonly Track[
   return kept.length === ducks.length ? [...ducks] : kept;
 }
 
+/** The duck list without the ducks that name a removed track. Such a duck
+ *  would name nothing, and the render refuses a name it cannot find. A name
+ *  that a bus or a kept track still answers to stays. */
 export function ducksWithoutTracks(ducks: readonly Duck[], tracks: readonly Track[], removedIds: ReadonlySet<number>, buses: readonly Bus[]): Duck[] {
   const removed = tracks.filter((track) => removedIds.has(track.id));
   const kept = tracks.filter((track) => !removedIds.has(track.id));

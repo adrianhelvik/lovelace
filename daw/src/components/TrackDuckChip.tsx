@@ -1,14 +1,16 @@
 import { Show, createSignal, type JSX } from "solid-js";
 import { anchorOf, type AnchorRect } from "../popoverPlacement";
-import { duckChipLabel, duckChipTrigger, duckEndLabel, duckTriggerLabel, type PadsOf } from "../trackDucks";
+import { duckChipLabel, duckChipTrigger, duckEndLabel, duckTargetChipLabel, duckTriggerLabel, type PadsOf } from "../trackDucks";
 import type { Duck, Track } from "../types";
 import { formatDb, formatDbNumber } from "../units";
 import DuckPopover from "./DuckPopover";
 import UiIcon from "./UiIcon";
 
 /** A chip on a track that another track ducks: "ducked by Kick −8 dB", or
- *  "ducked by Drums · Kick −6 dB" for one pad of a kit. A click opens a small
- *  popover to set the amount, attack and release, and to remove the duck. */
+ *  "ducked by Drums · Kick −6 dB" for one pad of a kit. On the trigger's side,
+ *  such as a kit's pad, it names the target instead: "ducks Bass −8 dB". A
+ *  click opens a small popover to set the amount, attack and release, and to
+ *  remove the duck. */
 export default function TrackDuckChip(props: {
   duck: Duck;
   tracks: readonly Track[];
@@ -24,12 +26,14 @@ export default function TrackDuckChip(props: {
    *  header with little room. The accessible name and the tooltip keep the
    *  words. */
   compact?: boolean;
+  /** Show the duck from its trigger's side: "ducks Bass −8 dB". */
+  fromTrigger?: boolean;
 }): JSX.Element {
   const [anchor, setAnchor] = createSignal<AnchorRect | null>(null);
   let chipRef: HTMLButtonElement | undefined;
   const trigger = () => duckTriggerLabel(props.duck, props.tracks, props.padsOf);
   const target = () => duckEndLabel(props.duck.target, props.tracks);
-  const label = () => duckChipLabel(props.duck, props.tracks, props.padsOf);
+  const label = () => (props.fromTrigger ? duckTargetChipLabel(props.duck, props.tracks) : duckChipLabel(props.duck, props.tracks, props.padsOf));
 
   const close = () => setAnchor(null);
 
@@ -58,9 +62,9 @@ export default function TrackDuckChip(props: {
         {/* The trigger name truncates before "ducked by" and the amount do. */}
         <span class="flex shrink-0 items-center gap-0.5" aria-hidden="true">
           <UiIcon name="duck" size={11} />
-          <Show when={!props.compact}>ducked by</Show>
+          <Show when={!props.compact}>{props.fromTrigger ? "ducks" : "ducked by"}</Show>
         </span>
-        <span class="min-w-0 truncate leading-[14px] text-(--color-text-dim)" aria-hidden="true">{duckChipTrigger(props.duck, props.tracks, props.padsOf)}</span>
+        <span class="min-w-0 truncate leading-[14px] text-(--color-text-dim)" aria-hidden="true">{props.fromTrigger ? target() : duckChipTrigger(props.duck, props.tracks, props.padsOf)}</span>
         <span class="shrink-0 tabular" aria-hidden="true">{props.compact ? formatDbNumber(props.duck.amount_db) : formatDb(props.duck.amount_db)}</span>
       </button>
       <Show when={anchor()}>

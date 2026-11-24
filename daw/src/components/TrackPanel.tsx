@@ -37,8 +37,8 @@ import {
   type RowGroup,
   type RowPlace,
 } from "../trackPanel";
-import { duckTriggerChoices, ducksOnTrack } from "../trackDucks";
-import { duckTriggerItems } from "../trackDuckMenu";
+import { duckTargetChoices, duckTriggerChoices, ducksFromPad, ducksOnTrack } from "../trackDucks";
+import { duckTargetItems, duckTriggerItems } from "../trackDuckMenu";
 import { padsOfSession } from "../duckPads";
 import type { Duck, EffectSpec, Send, Session } from "../types";
 import { formatDb, formatGainDb, formatPan, parseDbText, parsePanText, parseVolumeText } from "../units";
@@ -57,7 +57,7 @@ import UiIcon from "./UiIcon";
 import CurveButton from "./CurveButton";
 import { curveRangeText, mixControlMenu } from "../mixControlMenu";
 import { isTextEntry } from "../keyTarget";
-import { drumKitAsPads, isBuiltInDrumKit, parseKit } from "../kit";
+import { drumKitAsPads, isBuiltInDrumKit, padLabel, parseKit, type Pad } from "../kit";
 
 /** A row dragged with the pointer. `hit` is what the pointer is over, and
  *  `zone` the outline of a track or bus outside the panel it is over. */
@@ -511,6 +511,37 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
     ]);
   }
 
+  /** On a pad of the track's kit: the tracks the pad ducks, and a button that
+   *  makes another track duck while the pad plays, such as the bass on the
+   *  kick. */
+  const PadDucks = (p: { pad: Pad }) => (
+    <Show when={track()}>
+      {(t) => {
+        const ducks = () => ducksFromPad(t(), p.pad.pitch, props.session.ducks ?? []);
+        const menu = (event: MouseEvent) => {
+          const trigger = t(), pitch = p.pad.pitch, add = props.onAddDuck;
+          openContextMenu(event, duckTargetItems(trigger, pitch, padLabel(p.pad), props.session.tracks, props.session.ducks ?? [],
+            (targetId) => add(targetId, trigger.id, pitch)));
+        };
+        return (
+          <>
+            <For each={ducks()}>
+              {(entry) => <TrackDuckChip duck={entry.duck} tracks={props.session.tracks} padsOf={padsOf()} fromTrigger class="max-w-40"
+                onChange={(patch) => props.onChangeDuck(entry.index, patch)} onRemove={() => props.onRemoveDuck(entry.index)} />}
+            </For>
+            <Show when={duckTargetChoices(t(), props.session.tracks).length > 0}>
+              <button class="chip-button hover:chip-button-hover flex items-center gap-1 text-[11px]" aria-haspopup="menu"
+                aria-label={`Duck another track while ${padLabel(p.pad)} plays`}
+                title={`Make another track, such as the bass, quieter each time ${padLabel(p.pad)} plays`} onClick={menu}>
+                <UiIcon name="duck" size={11} />{ducks().length > 0 ? "+" : "Duck…"}
+              </button>
+            </Show>
+          </>
+        );
+      }}
+    </Show>
+  );
+
   const SoundPart = () => (
     <Part part="sound"
       actions={<Show when={props.sound}>
@@ -578,6 +609,7 @@ export default function TrackPanel(props: TrackPanelProps): JSX.Element {
             }>
               {(kit) => (
                 <KitPads kit={kit()} onAudition={props.onAuditionPreset} auditionSource={props.presetAuditionSource}
+                  padControls={track() && !track()!.is_group ? (pad) => <PadDucks pad={pad} /> : undefined}
                   onChange={(next, discrete) => props.onSoundChange(replaceSoundExpressionSource(sound().expression, next), discrete)} />
               )}
             </Show>

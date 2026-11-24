@@ -18,6 +18,9 @@ interface Props {
   /** Ask for an audio file for a pad. The system's file dialog when not
    *  given. */
   onPickFile?: () => Promise<string | null>;
+  /** Extra controls for a pad, at the end of its sound's row, such as what
+   *  the pad ducks. */
+  padControls?: (pad: Pad) => JSX.Element;
 }
 
 /** The library category of single drum sounds, where a pad's picker opens. */
@@ -147,11 +150,14 @@ export default function KitPads(props: Props): JSX.Element {
                   <UiIcon name="close" size={12} />
                 </button>
               </div>
-              <div class="flex min-w-0 items-center gap-1.5 pl-9.5">
+              <div class="flex min-w-0 flex-wrap items-center gap-1.5 pl-9.5">
                 <button class="chip-button hover:chip-button-hover min-w-0 max-w-full truncate text-[11px]" data-pad-sound aria-label={`Change the sound of ${padLabel(pad)}`}
                   aria-pressed={picking() === pad.pitch} title={pad.sound} onClick={() => setPicking((p) => (p === pad.pitch ? null : pad.pitch))}>
                   {soundName(pad.sound)}
                 </button>
+                <Show when={props.padControls}>
+                  {(controls) => <div class="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-1">{controls()(pad)}</div>}
+                </Show>
               </div>
               <div class="grid grid-cols-[2.5rem_1fr_3rem] items-center gap-x-1.5 gap-y-0.5 pl-9.5 text-[10px] text-(--color-text-muted)">
                 <span>Level</span>

@@ -1,5 +1,5 @@
 import { menuItem, menuSeparator, openContextMenuAt, type MenuItem } from "./contextMenu";
-import { alreadyDucks, duckTriggerChoiceLabel, duckTriggerChoices, suggestedDuckTrigger, type DuckTrigger, type PadsOf } from "./trackDucks";
+import { alreadyDucks, duckTargetChoices, duckTriggerChoiceLabel, duckTriggerChoices, suggestedDuckTarget, suggestedDuckTrigger, type DuckTrigger, type PadsOf } from "./trackDucks";
 import type { Duck, Track } from "./types";
 
 /** The rows that pick what makes `target` quieter: each other track, and
@@ -48,4 +48,31 @@ export function duckWhenPlaysItem(
     menuSeparator,
     ...duckTriggerItems(target, tracks, ducks, padsOf, onPick),
   ]));
+}
+
+/** The rows that pick what the pad `pad` of `trigger`'s kit makes quieter:
+ *  each other track that is not a folder. A track whose name reads as a bass
+ *  comes first, marked "Suggested". A track the pad already ducks is shown
+ *  but cannot be picked. `onPick` receives the target track's id. */
+export function duckTargetItems(
+  trigger: Track,
+  pad: number,
+  padName: string,
+  tracks: readonly Track[],
+  ducks: readonly Duck[],
+  onPick: (targetId: number) => void,
+): MenuItem[] {
+  const row = (target: Track, hint?: string) => (alreadyDucks(trigger, target, ducks, pad)
+    ? menuItem(target.name, () => {}, { disabled: true, hint: "Already" })
+    : menuItem(target.name, () => onPick(target.id), hint ? { hint } : undefined));
+  const choices = duckTargetChoices(trigger, tracks);
+  if (choices.length === 0) return [menuItem("No other tracks to duck", () => {}, { disabled: true })];
+  const suggested = suggestedDuckTarget(trigger, tracks);
+  const offered = suggested && !alreadyDucks(trigger, suggested, ducks, pad) ? suggested : undefined;
+  return [
+    menuItem(`While ${padName} plays, make quieter:`, () => {}, { disabled: true }),
+    menuSeparator,
+    ...(offered ? [row(offered, "Suggested"), menuSeparator] : []),
+    ...choices.filter((target) => target.id !== offered?.id).map((target) => row(target)),
+  ];
 }
