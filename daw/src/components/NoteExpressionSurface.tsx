@@ -87,6 +87,7 @@ function formatValue(kind: ExpressionKind, value: number): string {
 export default function NoteExpressionSurface(props: NoteExpressionSurfaceProps): JSX.Element {
   const [kind, setKind] = createSignal<ExpressionKind>(props.initialKind ?? "bend");
   let svgRef: SVGSVGElement | undefined;
+  let levelRef: HTMLDivElement | undefined;
   let stopDrag: (() => void) | undefined;
 
   createEffect(() => setKind(props.initialKind ?? "bend"));
@@ -152,7 +153,8 @@ export default function NoteExpressionSurface(props: NoteExpressionSurfaceProps)
   }
 
   function applyVelocity(value: number) {
-    const clamped = Math.max(0, Math.min(1, value));
+    // Whole percents, as the readout shows them.
+    const clamped = Math.round(Math.max(0, Math.min(1, value)) * 100) / 100;
     props.onTransform((note) => ({ ...note, velocity: clamped }));
   }
 
@@ -174,10 +176,6 @@ export default function NoteExpressionSurface(props: NoteExpressionSurfaceProps)
   }
 
   function path(): string {
-    if (kind() === "velocity") {
-      const at = x(props.note.velocity);
-      return `M8,42 H${at}`;
-    }
     return Array.from({ length: 101 }, (_, index) => {
       const position = index / 100;
       return `${index === 0 ? "M" : "L"}${x(position)},${y(expressionValueAt(selectedRange(), position))}`;
@@ -258,33 +256,42 @@ export default function NoteExpressionSurface(props: NoteExpressionSurfaceProps)
     ownerWindow.addEventListener("blur", stopDrag);
   }
 
+  /** The level a press at `clientY` on the bar stands for: the bottom is 0%
+   *  and the top 100%. */
+  function levelAt(clientY: number): number {
+    const rect = levelRef?.getBoundingClientRect();
+    if (!rect) return props.note.velocity;
+    return 1 - (clientY - rect.top) / Math.max(1, rect.height);
+  }
+
+  /** A press on the bar sets the level where it lands, and dragging up or
+   *  down follows the pointer. */
   function beginVelocityDrag(event: PointerEvent) {
-    if (event.button !== 0 || !svgRef) return;
+    if (event.button !== 0 || !levelRef) return;
     event.preventDefault();
     event.stopPropagation();
-    const ownerWindow = svgRef.ownerDocument.defaultView;
+    const bar = levelRef;
+    const ownerWindow = bar.ownerDocument.defaultView;
     if (!ownerWindow) return;
     stopDrag?.();
     props.onBeginEdit();
     const pointerId = event.pointerId;
-    try { svgRef.setPointerCapture?.(pointerId); } catch { /* window tracking remains active */ }
-    const grabOffset = coordinates(event.clientX, event.clientY).position - props.note.velocity;
-    const write = (clientX: number) => applyVelocity(coordinates(clientX, event.clientY).position - grabOffset);
-    const move = (next: PointerEvent) => { if (next.pointerId === pointerId) write(next.clientX); };
+    try { bar.setPointerCapture?.(pointerId); } catch { /* window tracking remains active */ }
+    const move = (next: PointerEvent) => { if (next.pointerId === pointerId) applyVelocity(levelAt(next.clientY)); };
     const end = (next: PointerEvent) => { if (next.pointerId === pointerId) stopDrag?.(); };
     stopDrag = () => {
       ownerWindow.removeEventListener("pointermove", move, true);
       ownerWindow.removeEventListener("pointerup", end, true);
       ownerWindow.removeEventListener("pointercancel", end, true);
       ownerWindow.removeEventListener("blur", stopDrag!);
-      try { if (svgRef?.hasPointerCapture?.(pointerId)) svgRef.releasePointerCapture?.(pointerId); } catch { /* detached SVG */ }
+      try { if (bar.hasPointerCapture?.(pointerId)) bar.releasePointerCapture?.(pointerId); } catch { /* detached bar */ }
       stopDrag = undefined;
     };
     ownerWindow.addEventListener("pointermove", move, true);
     ownerWindow.addEventListener("pointerup", end, true);
     ownerWindow.addEventListener("pointercancel", end, true);
     ownerWindow.addEventListener("blur", stopDrag);
-    write(event.clientX);
+    applyVelocity(levelAt(event.clientY));
   }
 
   function pointKey(event: KeyboardEvent, index: number) {
@@ -366,6 +373,14 @@ export default function NoteExpressionSurface(props: NoteExpressionSurfaceProps)
 
   onCleanup(() => stopDrag?.());
 
+  /** The amount as a number to drag, type or nudge with the arrow keys. */
+  const amountScrub = () => (
+    <ScrubValue value={amount() * amountScale()} min={0} max={limits(kind()).max * amountScale()} step={kind() === "bend" ? .1 : 1}
+      label={kind() === "velocity" ? "Velocity amount" : kind() === "bend" ? "Pitch range" : `${kind() === "vibrato" ? "Vibrato" : "Tremolo"} depth`}
+      format={(value) => formatValue(kind(), value / amountScale())} onBegin={beginAmount} onChange={changeAmount}
+      onCancel={() => { let index = 0; props.onTransform((note) => amountNotes[index++] ?? note); }} />
+  );
+
   return (
     <section
       class="h-[154px] min-w-[220px] w-full overflow-hidden text-(--color-text)"
@@ -392,27 +407,45 @@ export default function NoteExpressionSurface(props: NoteExpressionSurfaceProps)
             </Show>
           </button>
         )}</For>
-        <ScrubValue value={amount() * amountScale()} min={0} max={limits(kind()).max * amountScale()} step={kind() === "bend" ? .1 : 1}
-          label={kind() === "velocity" ? "Velocity amount" : kind() === "bend" ? "Pitch range" : `${kind() === "vibrato" ? "Vibrato" : "Tremolo"} depth`}
-          format={(value) => formatValue(kind(), value / amountScale())} onBegin={beginAmount} onChange={changeAmount}
-          onCancel={() => { let index = 0; props.onTransform((note) => amountNotes[index++] ?? note); }} />
+        <Show when={kind() !== "velocity"}>{amountScrub()}</Show>
         <Show when={props.notes.length > 1}><span class="ml-auto text-[10px] text-(--color-text-muted)" title="edit selected notes">{props.notes.length} notes</span></Show>
         <button class={`${iconButton} ${props.notes.length > 1 ? "" : "ml-auto"}`} aria-label="Zoom out of note" title="Zoom out" onClick={props.onClose}><UiIcon name="close" size={13} /></button>
       </div>
 
-      <svg
-        ref={(element) => { svgRef = element; }}
-        viewBox="0 0 400 84"
-        preserveAspectRatio="none"
-        class="block h-[68px] w-full touch-none select-none"
-        aria-label={`${KINDS.find((item) => item.kind === kind())!.label} expression canvas`}
-        onClick={addPoint}
-        onDblClick={(event) => { event.preventDefault(); event.stopPropagation(); }}
-      >
-        <Show when={kind() === "tremolo"}><path data-tremolo-volume d={tremoloVolume()} fill={props.color} opacity="0.14" pointer-events="none" /></Show>
-        <path d={`M8,${y(limits(kind()).neutral)} H392`} stroke="currentColor" opacity="0.09" stroke-dasharray="2 4" />
-        <path d={path()} fill="none" stroke={props.color} stroke-width="2" opacity={kind() !== "velocity" && !activeExpression() ? 0.5 : 0.95} stroke-dasharray={kind() !== "velocity" && !activeExpression() ? "4 4" : undefined} />
-        <Show when={kind() === "velocity"} fallback={
+      <Show when={kind() !== "velocity"} fallback={
+        <div class="flex h-[68px] w-full items-center justify-center gap-4 px-3" aria-label="Velocity expression canvas">
+          {/* A level, as the velocity lane draws a note: a bar that fills from
+              the bottom. Press or drag up and down to set it. */}
+          <div
+            ref={(element) => { levelRef = element; }}
+            class="relative h-14 w-10 shrink-0 cursor-ns-resize touch-none select-none overflow-hidden rounded-sm border border-(--color-border-strong) focus-visible:outline focus-visible:outline-1 focus-visible:outline-(--color-accent)"
+            style={{ background: `color-mix(in srgb, ${props.color} 10%, var(--color-bg))` }}
+            tabIndex={0} role="slider" aria-label="Velocity" aria-orientation="vertical"
+            aria-valuemin="0" aria-valuemax="1" aria-valuenow={props.note.velocity} aria-valuetext={formatValue("velocity", props.note.velocity)}
+            onPointerDown={beginVelocityDrag} onKeyDown={velocityKey}
+          >
+            <div data-velocity-level class="absolute inset-x-0 bottom-0"
+              style={{ height: `${props.note.velocity * 100}%`, "background-color": props.color, "box-shadow": "inset 0 1px 0 rgba(255,255,255,0.15)" }} />
+            <div class="pointer-events-none absolute inset-x-0 border-t border-dashed border-(--color-border-strong)" style={{ bottom: `${limits("velocity").neutral * 100}%` }} title="Default level" />
+          </div>
+          <div class="flex flex-col items-center gap-0.5">
+            {amountScrub()}
+            <span class="text-[10px] text-(--color-text-muted)">Drag the bar up or down</span>
+          </div>
+        </div>
+      }>
+        <svg
+          ref={(element) => { svgRef = element; }}
+          viewBox="0 0 400 84"
+          preserveAspectRatio="none"
+          class="block h-[68px] w-full touch-none select-none"
+          aria-label={`${KINDS.find((item) => item.kind === kind())!.label} expression canvas`}
+          onClick={addPoint}
+          onDblClick={(event) => { event.preventDefault(); event.stopPropagation(); }}
+        >
+          <Show when={kind() === "tremolo"}><path data-tremolo-volume d={tremoloVolume()} fill={props.color} opacity="0.14" pointer-events="none" /></Show>
+          <path d={`M8,${y(limits(kind()).neutral)} H392`} stroke="currentColor" opacity="0.09" stroke-dasharray="2 4" />
+          <path d={path()} fill="none" stroke={props.color} stroke-width="2" opacity={activeExpression() ? 0.95 : 0.5} stroke-dasharray={activeExpression() ? undefined : "4 4"} />
           <For each={selectedPoints()}>{(point, index) => (
             <circle
               cx={x(point.position)} cy={y(point.value)} r="5"
@@ -423,12 +456,8 @@ export default function NoteExpressionSurface(props: NoteExpressionSurfaceProps)
               onKeyDown={(event) => pointKey(event, index())}
             />
           )}</For>
-        }>
-          <circle cx={x(props.note.velocity)} cy="42" r="7" fill="var(--color-bg)" stroke={props.color} stroke-width="2"
-            tabIndex={0} role="slider" aria-label="Velocity" aria-valuemin="0" aria-valuemax="1" aria-valuenow={props.note.velocity}
-            onPointerDown={beginVelocityDrag} onKeyDown={velocityKey} />
-        </Show>
-      </svg>
+        </svg>
+      </Show>
 
       <div class="h-[58px] border-t border-(--color-border) px-1.5">
         <div class="flex h-[29px] items-center gap-1">

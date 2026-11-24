@@ -199,16 +199,84 @@ describe("NoteExpressionSurface", () => {
     expect(notes()[0]!.expression?.vibrato?.depth).toEqual(source.expression.vibrato.depth);
   });
 
-  it("edits velocity with a horizontal captured handle", () => {
-    const { notes, svg } = renderSurface([makeNote(), makeNote(64)], "velocity");
-    screen.getByRole("slider", { name: "Velocity" }).dispatchEvent(pointer("pointerdown", 315.2, 42));
-    window.dispatchEvent(pointer("pointermove", 296, 42));
-    window.dispatchEvent(pointer("pointerup", 296, 42));
+  describe("the Velocity tab", () => {
+    /** The bar spans 100px, from the top at y=20 to the bottom at y=120. */
+    function renderLevel(initial = [makeNote(), makeNote(64)]) {
+      const rendered = renderSurface(initial, "velocity");
+      const bar = screen.getByRole("slider", { name: "Velocity" });
+      Object.assign(bar, {
+        getBoundingClientRect: () => ({ left: 0, top: 20, width: 40, height: 100 }),
+        setPointerCapture: vi.fn(), hasPointerCapture: () => true, releasePointerCapture: vi.fn(),
+      });
+      return { ...rendered, bar };
+    }
+    const fill = () => document.querySelector<HTMLElement>("[data-velocity-level]")!;
 
-    expect(notes()[0]!.velocity).toBeCloseTo(0.75);
-    expect(notes()[1]!.velocity).toBeCloseTo(0.75);
-    expect(notes().every((note) => note.expression?.bend?.points?.length === 3)).toBe(true);
-    expect(svg).not.toBeNull();
+    it("shows the level as a bar that fills from the bottom, not as a line with a handle", () => {
+      renderLevel();
+      expect(fill().style.height).toBe("80%");
+      expect(fill().style.bottom).toBe("");
+      expect(fill().className).toContain("bottom-0");
+      expect(screen.getByRole("slider", { name: "Velocity" }).getAttribute("aria-orientation")).toBe("vertical");
+      expect(screen.getByRole("button", { name: "Velocity amount" }).textContent).toBe("80%");
+    });
+
+    it("sets the level where the press lands and follows the drag up and down", () => {
+      const { notes, bar, onBeginEdit } = renderLevel();
+      bar.dispatchEvent(pointer("pointerdown", 20, 70));
+      expect(notes().map((note) => note.velocity)).toEqual([0.5, 0.5]);
+      window.dispatchEvent(pointer("pointermove", 20, 40));
+      expect(notes().map((note) => note.velocity)).toEqual([0.8, 0.8]);
+      expect(fill().style.height).toBe("80%");
+      window.dispatchEvent(pointer("pointermove", 20, 110));
+      expect(notes()[0]!.velocity).toBe(0.1);
+      window.dispatchEvent(pointer("pointerup", 20, 110));
+      window.dispatchEvent(pointer("pointermove", 20, 20));
+      expect(notes()[0]!.velocity).toBe(0.1);
+      expect(onBeginEdit).toHaveBeenCalledTimes(1);
+      expect(notes().every((note) => note.expression?.bend?.points?.length === 3)).toBe(true);
+    });
+
+    it("stops at 0% and 100% when the pointer leaves the bar", () => {
+      const { notes, bar } = renderLevel();
+      bar.dispatchEvent(pointer("pointerdown", 20, 70));
+      window.dispatchEvent(pointer("pointermove", 20, -300));
+      expect(notes()[0]!.velocity).toBe(1);
+      window.dispatchEvent(pointer("pointermove", 20, 900));
+      expect(notes()[0]!.velocity).toBe(0);
+      window.dispatchEvent(pointer("pointerup", 20, 900));
+    });
+
+    it("nudges with the up and down arrows, ten times as far with Shift", () => {
+      const { notes, bar } = renderLevel();
+      fireEvent.keyDown(bar, { key: "ArrowUp" });
+      expect(notes()[0]!.velocity).toBeCloseTo(0.81);
+      fireEvent.keyDown(bar, { key: "ArrowDown", shiftKey: true });
+      expect(notes()[0]!.velocity).toBeCloseTo(0.71);
+      fireEvent.keyDown(bar, { key: "ArrowUp", shiftKey: true });
+      fireEvent.keyDown(bar, { key: "ArrowUp", shiftKey: true });
+      expect(notes()[0]!.velocity).toBeCloseTo(0.91);
+      fireEvent.keyDown(bar, { key: "ArrowUp", shiftKey: true });
+      expect(notes()[0]!.velocity).toBe(1);
+      expect(notes()[1]!.velocity).toBe(1);
+    });
+
+    it("takes a typed percentage for every selected note", () => {
+      const { notes } = renderLevel();
+      fireEvent.click(screen.getByRole("button", { name: "Velocity amount" }));
+      const input = screen.getByRole<HTMLInputElement>("spinbutton", { name: "Velocity amount" });
+      fireEvent.input(input, { target: { value: "35" } });
+      fireEvent.keyDown(input, { key: "Enter" });
+      expect(notes().map((note) => note.velocity)).toEqual([0.35, 0.35]);
+      expect(fill().style.height).toBe("35%");
+    });
+
+    it("resets to the default level", () => {
+      const { notes, bar } = renderLevel();
+      fireEvent.keyDown(bar, { key: "ArrowDown", shiftKey: true });
+      fireEvent.click(screen.getByRole("button", { name: "Reset velocity" }));
+      expect(notes().map((note) => note.velocity)).toEqual([0.8, 0.8]);
+    });
   });
 
   it("reacts to a new semantic zoom target", async () => {
