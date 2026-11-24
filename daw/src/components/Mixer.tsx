@@ -8,7 +8,7 @@ import Meter, { MeterBarV } from "./Meter";
 import LoudnessReadout from "./LoudnessReadout";
 import { formatGainDb, parsePanText, parseVolumeText } from "../units";
 import MixValueField from "./MixValueField";
-import { menuItem, menuSeparator, menuSwatches, openContextMenu } from "../contextMenu";
+import { menuItem, menuSeparator, menuSwatches, openContextMenu, type MenuItem } from "../contextMenu";
 import type { UserEffectChain } from "../effects";
 import { buildFxChipMenu } from "../fxChipMenu";
 import { CLIP_COLORS } from "./PianoRoll";
@@ -269,6 +269,102 @@ function StripButton(props: {
  *  row and its mute and solo buttons fit in it without being cut. */
 const STRIP_WIDTH = 108;
 
+/** The right-click menu of one mixer strip. A module function: its callbacks
+ *  run when a row is chosen, long after the handler that opened the menu. */
+function stripMenu(p: Props, t: Track, i: number, at: { x: number; y: number }): Array<MenuItem | false | null | undefined> {
+  return t.is_group
+    ? [
+        menuItem(t.muted ? "Unmute group" : "Mute group", () => p.onToggleMute(t.id)),
+        menuItem(t.solo ? "Unsolo group" : "Solo group", () => p.onToggleSolo(t.id)),
+        menuSeparator,
+        menuSwatches("Colour", CLIP_COLORS, t.color, (c) => p.onChangeColor(t.id, c), { clearLabel: "Auto colour" }),
+        menuSeparator,
+        menuItem("Move left", () => p.onMoveTrack(t.id, -1), { disabled: i === 0 }),
+        menuItem("Move right", () => p.onMoveTrack(t.id, 1), { disabled: i === p.tracks.length - 1 }),
+        menuSeparator,
+        menuItem("Ungroup", () => p.onUngroup(t.id)),
+      ]
+    : [
+        menuItem("Edit sound…", () => p.onOpenLibrary(t.id)),
+        menuItem(
+          (t.effects?.length ?? 0) > 0
+            ? `Effects (${t.effects!.length})…`
+            : "Effects…",
+          () => p.onOpenEffectRack(t.id),
+        ),
+        menuSeparator,
+        menuItem(t.muted ? "Unmute" : "Mute", () => p.onToggleMute(t.id)),
+        menuItem(t.solo ? "Unsolo" : "Solo", () => p.onToggleSolo(t.id)),
+        p.onAddDuck && duckWhenPlaysItem(t, p.tracks, p.ducks ?? [],
+          at, (...pick) => p.onAddDuck!(t.id, ...pick), p.padsOf),
+        menuSeparator,
+        menuSwatches("Colour", CLIP_COLORS, t.color, (c) => p.onChangeColor(t.id, c), { clearLabel: "Auto colour" }),
+        menuSeparator,
+        menuItem("Move left", () => p.onMoveTrack(t.id, -1), { disabled: i === 0 }),
+        menuItem("Move right", () => p.onMoveTrack(t.id, 1), { disabled: i === p.tracks.length - 1 }),
+    ];
+}
+
+/** The master strip's bulk-actions menu. */
+function bulkActionsMenu(p: Props): MenuItem[] {
+  return [
+      menuItem("Mute all tracks", () => p.onBulkMuteAll(true), {
+        hint: "M ×N",
+      }),
+      menuItem("Unmute all tracks", () => p.onBulkMuteAll(false)),
+      menuItem("Clear every solo", () => p.onClearAllSolos()),
+      menuSeparator,
+      menuItem("Reset all volumes (0 dB)", () => {
+        p.onResetAllVolumes();
+        showToast("All track volumes reset to 0 dB", "info");
+      }),
+      menuItem("Reset all pans (centre)", () => {
+        p.onResetAllPans();
+        showToast("All track pans centred", "info");
+      }),
+      menuItem("Reset all transposes (0 st)", () => {
+        p.onResetAllTransposes();
+        showToast("All track transposes cleared", "info");
+      }),
+      menuItem(p.allFxBypassed ? "Re-enable every FX chain" : "Bypass every FX chain", () => p.onBulkFxBypass(!p.allFxBypassed), {
+        hint: p.allFxBypassed ? "all bypassed" : undefined,
+      }),
+      menuSeparator,
+      menuItem("Auto-colour by sound category", () => {
+        p.onAutoColorByCategory();
+        showToast("Tracks coloured by category", "info");
+      }),
+      menuItem("Clear every colour override", () => p.onClearAllColors(), {
+        danger: true,
+      }),
+      menuItem("Auto-name generic tracks", () => {
+        const n = p.onAutoNameTracks();
+        showToast(
+          n === 0
+            ? "No generic track names left to update"
+            : `Renamed ${n} track${n === 1 ? "" : "s"}`,
+          n === 0 ? "warn" : "success",
+        );
+      }),
+      menuItem("Sort tracks A → Z", () => p.onSortTracksAlpha()),
+      menuSeparator,
+      menuItem(p.allCollapsed ? "Expand every track" : "Collapse every track", () => p.onBulkCollapse(!p.allCollapsed)),
+      menuItem(p.allLocked ? "Unlock every track" : "Lock every track", () => p.onBulkLock(!p.allLocked)),
+      menuItem("Reset every track row height", () => p.onResetTrackHeights()),
+      menuSeparator,
+      menuItem("Delete every empty clip…", () => {
+        const n = p.onRemoveEmptyClips();
+        showToast(
+          n === 0
+            ? "No empty clips to remove"
+            : `Removed ${n} empty clip${n === 1 ? "" : "s"}`,
+          n === 0 ? "warn" : "success",
+        );
+      }, { danger: true }),
+  ];
+}
+
+
 export default function Mixer(props: Props): JSX.Element {
   // Drag-and-drop reorder state. `dragSourceId` is the track id of the strip
   // being dragged; `dropIndex` is the slot it'd drop into (using pre-removal
@@ -332,7 +428,7 @@ export default function Mixer(props: Props): JSX.Element {
             </>
           );
         })()}
-        <button class="chip-button hover:chip-button-hover ml-auto" onClick={props.onClose}>
+        <button class="chip-button hover:chip-button-hover ml-auto" onClick={() => props.onClose()}>
           Close
         </button>
       </header>
@@ -444,42 +540,7 @@ export default function Mixer(props: Props): JSX.Element {
                     const leftHalf = e.clientX - rect.left < rect.width / 2;
                     setDropIndex(leftHalf ? i : i + 1);
                   }}
-                  onContextMenu={(e) =>
-                    openContextMenu(
-                      e,
-                      isGroup()
-                        ? [
-                            menuItem(track().muted ? "Unmute group" : "Mute group", () => props.onToggleMute(track().id)),
-                            menuItem(track().solo ? "Unsolo group" : "Solo group", () => props.onToggleSolo(track().id)),
-                            menuSeparator,
-                            menuSwatches("Colour", CLIP_COLORS, track().color, (c) => props.onChangeColor(track().id, c), { clearLabel: "Auto colour" }),
-                            menuSeparator,
-                            menuItem("Move left", () => props.onMoveTrack(track().id, -1), { disabled: i === 0 }),
-                            menuItem("Move right", () => props.onMoveTrack(track().id, 1), { disabled: i === props.tracks.length - 1 }),
-                            menuSeparator,
-                            menuItem("Ungroup", () => props.onUngroup(track().id)),
-                          ]
-                        : [
-                            menuItem("Edit sound…", () => props.onOpenLibrary(track().id)),
-                            menuItem(
-                              (track().effects?.length ?? 0) > 0
-                                ? `Effects (${track().effects!.length})…`
-                                : "Effects…",
-                              () => props.onOpenEffectRack(track().id),
-                            ),
-                            menuSeparator,
-                            menuItem(track().muted ? "Unmute" : "Mute", () => props.onToggleMute(track().id)),
-                            menuItem(track().solo ? "Unsolo" : "Solo", () => props.onToggleSolo(track().id)),
-                            props.onAddDuck && duckWhenPlaysItem(track(), props.tracks, props.ducks ?? [],
-                              { x: e.clientX, y: e.clientY }, (...pick) => props.onAddDuck!(track().id, ...pick), props.padsOf),
-                            menuSeparator,
-                            menuSwatches("Colour", CLIP_COLORS, track().color, (c) => props.onChangeColor(track().id, c), { clearLabel: "Auto colour" }),
-                            menuSeparator,
-                            menuItem("Move left", () => props.onMoveTrack(track().id, -1), { disabled: i === 0 }),
-                            menuItem("Move right", () => props.onMoveTrack(track().id, 1), { disabled: i === props.tracks.length - 1 }),
-                          ],
-                    )
-                  }
+                  onContextMenu={(e) => openContextMenu(e, stripMenu(props, track(), i, { x: e.clientX, y: e.clientY }))}
                 >
                   <div
                     class="flex items-center gap-1 cursor-pointer"
@@ -938,61 +999,7 @@ export default function Mixer(props: Props): JSX.Element {
                     clientY: r.bottom + 2,
                     bubbles: true,
                   });
-                  openContextMenu(synth, [
-                    menuItem("Mute all tracks", () => props.onBulkMuteAll(true), {
-                      hint: "M ×N",
-                    }),
-                    menuItem("Unmute all tracks", () => props.onBulkMuteAll(false)),
-                    menuItem("Clear every solo", () => props.onClearAllSolos()),
-                    menuSeparator,
-                    menuItem("Reset all volumes (0 dB)", () => {
-                      props.onResetAllVolumes();
-                      showToast("All track volumes reset to 0 dB", "info");
-                    }),
-                    menuItem("Reset all pans (centre)", () => {
-                      props.onResetAllPans();
-                      showToast("All track pans centred", "info");
-                    }),
-                    menuItem("Reset all transposes (0 st)", () => {
-                      props.onResetAllTransposes();
-                      showToast("All track transposes cleared", "info");
-                    }),
-                    menuItem(props.allFxBypassed ? "Re-enable every FX chain" : "Bypass every FX chain", () => props.onBulkFxBypass(!props.allFxBypassed), {
-                      hint: props.allFxBypassed ? "all bypassed" : undefined,
-                    }),
-                    menuSeparator,
-                    menuItem("Auto-colour by sound category", () => {
-                      props.onAutoColorByCategory();
-                      showToast("Tracks coloured by category", "info");
-                    }),
-                    menuItem("Clear every colour override", () => props.onClearAllColors(), {
-                      danger: true,
-                    }),
-                    menuItem("Auto-name generic tracks", () => {
-                      const n = props.onAutoNameTracks();
-                      showToast(
-                        n === 0
-                          ? "No generic track names left to update"
-                          : `Renamed ${n} track${n === 1 ? "" : "s"}`,
-                        n === 0 ? "warn" : "success",
-                      );
-                    }),
-                    menuItem("Sort tracks A → Z", () => props.onSortTracksAlpha()),
-                    menuSeparator,
-                    menuItem(props.allCollapsed ? "Expand every track" : "Collapse every track", () => props.onBulkCollapse(!props.allCollapsed)),
-                    menuItem(props.allLocked ? "Unlock every track" : "Lock every track", () => props.onBulkLock(!props.allLocked)),
-                    menuItem("Reset every track row height", () => props.onResetTrackHeights()),
-                    menuSeparator,
-                    menuItem("Delete every empty clip…", () => {
-                      const n = props.onRemoveEmptyClips();
-                      showToast(
-                        n === 0
-                          ? "No empty clips to remove"
-                          : `Removed ${n} empty clip${n === 1 ? "" : "s"}`,
-                        n === 0 ? "warn" : "success",
-                      );
-                    }, { danger: true }),
-                  ]);
+                  openContextMenu(synth, bulkActionsMenu(props));
                 }}
                 title="bulk actions for every track (mute, reset, recolour, …)"
               >
