@@ -7008,8 +7008,6 @@ export default function App() {
       expression: back ? trying.full : replaceSoundExpressionSource(trying.full, sound.expression),
       name: trying.shared ? (back ? trying.name : sound.name) : undefined,
     });
-
-
     if (hear && !playback.isPlaying() && !soundAudition.playing() && !soundAudition.busy()) void toggleSoundListening();
   }
   // A try belongs to the sound it began on. Another sound in the panel, or

@@ -1392,6 +1392,9 @@ fn metronome_session(session: &crate::session::Session) -> crate::session::Sessi
 pub(crate) mod drag_bench;
 
 #[cfg(test)]
+mod swap_bench;
+
+#[cfg(test)]
 pub(crate) mod tests {
     use super::*;
 
