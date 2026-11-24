@@ -407,6 +407,7 @@ bus pad_bus {{
   inputs: [padtrk]
 }}
 {duck_block}
+master {{ mix [kick_bus: -120db, pad_bus: 0db] }}
 play(sng)
 "#
         );
@@ -422,10 +423,11 @@ play(sng)
     let ducked = render(true);
     let dry = render(false);
 
-    // A window inside the duck's release tail after the kick onset at beat 1
-    // (t = 0.5 s at 120 BPM). Placed ~80-160 ms in so the mono kick transient
-    // has decayed (it would otherwise dominate the width reading) while the pad
-    // is still audibly ducked (190 ms release).
+    // A window inside the duck after the kick onset at beat 1 (t = 0.5 s at
+    // 120 BPM), ~80-160 ms in, while the pad is still audibly ducked. The kick
+    // bus is turned down at the master, so the mono kick, which the duck does
+    // not turn down, does not weigh in the width reading; the duck still hears
+    // it.
     let frame = |t: f64| (t * 44100.0) as usize * 2;
     let w = |s: &[f32]| s[frame(0.58)..frame(0.66)].to_vec();
     let ducked_w = w(&ducked);
@@ -446,7 +448,7 @@ play(sng)
     let sm_dry = side_mid_db(&dry_w);
     assert!(
         sm_ducked > -12.0,
-        "pad must stay wide through the bus while ducked: side/mid {sm_ducked:.2} dB"
+        "pad must stay wide through the bus while ducked: side/mid {sm_ducked:.2} dB, dry {sm_dry:.2} dB"
     );
     assert!(
         (sm_ducked - sm_dry).abs() < 1.0,

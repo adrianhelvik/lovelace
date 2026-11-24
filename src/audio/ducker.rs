@@ -7,8 +7,15 @@ use super::graph::{Processor, ProcessContext, ProcessingRate};
 
 /// Sidechain ducker processor.
 ///
-/// Reduces the gain of the target signal when the trigger signal exceeds a
-/// threshold. Used for pumping bass effects where the bass ducks on each kick.
+/// Reduces the gain of the target signal while the trigger is loud. Used for
+/// pumping bass effects where the bass ducks on each kick.
+///
+/// "Loud" is relative to the trigger itself: the ducker ducks while the
+/// trigger is within [`DEFAULT_THRESHOLD`] of its recent peak, which falls
+/// away over [`PEAK_DECAY_SECONDS`]. A kick mixed 24 dB quieter therefore
+/// ducks as deep and as long as one at full level, since the trigger's shape,
+/// not its level, opens and closes the duck. A trigger quieter than
+/// [`SILENCE`] never ducks, so a muted or empty trigger leaves the target be.
 ///
 /// The node's first inputs are the trigger, the inputs after them the target.
 /// A trigger bus gives two inputs, its left and right outputs, and the
@@ -22,8 +29,11 @@ pub struct Ducker {
     attack_time: f64,
     /// Release time in seconds (how fast to recover).
     release_time: f64,
-    /// Trigger threshold (level above which ducking occurs).
+    /// The share of the trigger's recent peak above which it ducks.
     threshold: f64,
+    /// The trigger's recent peak: it follows each louder frame at once and
+    /// falls away over [`PEAK_DECAY_SECONDS`].
+    peak: f64,
     /// Current envelope value (0.0 = no duck, 1.0 = full duck).
     envelope: f64,
     /// How many of the node's first inputs are the trigger.
@@ -31,6 +41,20 @@ pub struct Ducker {
     /// How many lanes the node writes: one target, or a left and a right.
     lanes: usize,
 }
+
+/// The ducker ducks while the trigger is within 12 dB of its recent peak.
+pub const DEFAULT_THRESHOLD: f64 = 0.25;
+
+/// How fast the recent peak forgets a loud trigger: the time constant of its
+/// fall, about 8.7 dB a second. Slow enough that one hit's own decay is
+/// measured against that hit's peak, fast enough that a trigger turned down
+/// ducks fully again within a bar or two.
+pub const PEAK_DECAY_SECONDS: f64 = 1.0;
+
+/// A trigger below this level (−60 dBFS) is silence and never ducks: a kit
+/// pad turned all the way down, a muted track, a fading tail. A kick
+/// mixed 30 dB down still peaks well above it.
+pub const SILENCE: f64 = 1e-3;
 
 impl Ducker {
     /// Create a new ducker with default settings: one trigger input and one
@@ -44,7 +68,8 @@ impl Ducker {
             amount,
             attack_time: 0.001,   // 1ms attack (fast)
             release_time: 0.2,    // 200ms release
-            threshold: 0.1,       // Trigger threshold
+            threshold: DEFAULT_THRESHOLD,
+            peak: 0.0,
             envelope: 0.0,
             trigger_inputs: 1,
             lanes: 1,
@@ -63,7 +88,7 @@ impl Ducker {
         self
     }
 
-    /// Set trigger threshold.
+    /// Set the share of the trigger's recent peak above which it ducks.
     pub fn with_threshold(mut self, threshold: f64) -> Self {
         self.threshold = threshold.clamp(0.0, 1.0);
         self
@@ -80,8 +105,9 @@ impl Ducker {
     /// Advance the envelope by one frame with trigger level `level` and
     /// return the gain for that frame.
     #[inline]
-    fn step(&mut self, level: f64, attack_coeff: f64, release_coeff: f64) -> f32 {
-        if level > self.threshold {
+    fn step(&mut self, level: f64, attack_coeff: f64, release_coeff: f64, peak_coeff: f64) -> f32 {
+        self.peak = (self.peak * peak_coeff).max(level);
+        if level > (self.peak * self.threshold).max(SILENCE) {
             self.envelope = self.envelope * attack_coeff + (1.0 - attack_coeff);
         } else {
             self.envelope *= release_coeff;
@@ -96,6 +122,7 @@ impl Processor for Ducker {
     fn copy_state_from(&mut self, other: &dyn Processor) -> bool {
         let Some(other) = super::graph::state_source::<Self>(other) else { return false };
         self.envelope = other.envelope;
+        self.peak = other.peak;
         true
     }
 
@@ -112,6 +139,7 @@ impl Processor for Ducker {
     fn process(&mut self, ctx: &ProcessContext, inputs: &[&[f32]], output: &mut [f32]) {
         let attack_coeff = (-1.0 / (self.attack_time * ctx.sample_rate)).exp();
         let release_coeff = (-1.0 / (self.release_time * ctx.sample_rate)).exp();
+        let peak_coeff = (-1.0 / (PEAK_DECAY_SECONDS * ctx.sample_rate)).exp();
         let channels = ctx.channels.max(1);
         let triggers = &inputs[..self.trigger_inputs.min(inputs.len())];
         let targets = &inputs[triggers.len()..];
@@ -140,7 +168,7 @@ impl Processor for Ducker {
             let right = targets.get(1).copied().unwrap_or(left);
             let (out_l, out_r) = output.split_at_mut(frames * channels);
             for frame in 0..frames {
-                let gain = self.step(level(frame), attack_coeff, release_coeff);
+                let gain = self.step(level(frame), attack_coeff, release_coeff, peak_coeff);
                 for ch in 0..channels {
                     let i = frame * channels + ch;
                     out_l[i] = left.get(i).copied().unwrap_or(0.0) * gain;
@@ -150,7 +178,7 @@ impl Processor for Ducker {
         } else {
             let target = targets.first().copied().unwrap_or(&[]);
             for frame in 0..frames {
-                let gain = self.step(level(frame), attack_coeff, release_coeff);
+                let gain = self.step(level(frame), attack_coeff, release_coeff, peak_coeff);
                 for ch in 0..channels {
                     let i = frame * channels + ch;
                     output[i] = target.get(i).copied().unwrap_or(0.0) * gain;
@@ -174,6 +202,7 @@ impl Processor for Ducker {
 
     fn reset(&mut self) {
         self.envelope = 0.0;
+        self.peak = 0.0;
     }
 
     fn rate(&self) -> ProcessingRate {
@@ -291,5 +320,51 @@ mod tests {
 
         // Output should gradually rise back toward 1.0.
         assert!(output2[0] < output2[1023], "Expected rising output during release");
+    }
+
+    /// A kick-like trigger: a 60 Hz tone that decays by 30 dB a tenth of a
+    /// second, hit every half second, scaled by `gain_db`.
+    fn kick_train(gain_db: f64, frames: usize, sample_rate: f64) -> Vec<f32> {
+        let gain = 10f64.powf(gain_db / 20.0);
+        (0..frames)
+            .map(|i| {
+                let t = (i as f64 / sample_rate) % 0.5;
+                (gain * (-t * 30.0 / 0.1 * std::f64::consts::LN_10 / 20.0).exp() * (std::f64::consts::TAU * 60.0 * t).sin()) as f32
+            })
+            .collect()
+    }
+
+    /// How far a −12 dB duck dips a steady target, in dB, at its deepest
+    /// after the second hit of `trigger`.
+    fn deepest_dip(trigger: &[f32], sample_rate: f64) -> f64 {
+        let block = 256;
+        let mut tc = TestCtx::new(sample_rate, block);
+        let mut ducker = Ducker::new(-12.0).with_attack(0.001).with_release(0.04);
+        let target = vec![1.0f32; block];
+        let mut out = vec![0.0f32; block];
+        let mut gains = Vec::new();
+        for chunk in trigger.chunks_exact(block) {
+            ducker.process(&tc.ctx(), &[chunk, &target], &mut out);
+            gains.extend_from_slice(&out);
+        }
+        let second = (0.5 * sample_rate) as usize;
+        let least = gains[second..second + (0.1 * sample_rate) as usize].iter().copied().fold(1.0f32, f32::min);
+        -20.0 * (least as f64).log10()
+    }
+
+    #[test]
+    fn the_dip_does_not_depend_on_the_trigger_level() {
+        let sr = 44100.0;
+        let frames = 256 * 400;
+        let reference = deepest_dip(&kick_train(0.0, frames, sr), sr);
+        assert!(reference > 10.0, "a full-level kick dips the target by {reference:.1} dB, want about 12 dB");
+        for db in [6.0, -6.0, -12.0, -24.0, -30.0, -40.0] {
+            let dip = deepest_dip(&kick_train(db, frames, sr), sr);
+            assert!((dip - reference).abs() < 0.5, "a kick at {db} dB dips the target by {dip:.2} dB, one at 0 dB by {reference:.2} dB");
+        }
+        let silent = deepest_dip(&vec![0.0; frames], sr);
+        assert!(silent < 0.01, "a silent trigger dips the target by {silent:.3} dB");
+        let hiss = deepest_dip(&kick_train(-90.0, frames, sr), sr);
+        assert!(hiss < 0.01, "a trigger at -90 dB dips the target by {hiss:.3} dB");
     }
 }

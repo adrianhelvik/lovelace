@@ -516,7 +516,7 @@
       ],
       "muted": false,
       "solo": false,
-      "volume": 0.825,
+      "volume": 0.875,
       "pan": 0.0,
       "transpose": 0,
       "effects": [
@@ -606,7 +606,7 @@
           },
           {
             "beat": 16.0,
-            "value": 0.825,
+            "value": 0.875,
             "curve": "linear"
           }
         ]

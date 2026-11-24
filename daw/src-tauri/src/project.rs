@@ -488,7 +488,7 @@ pub fn default_session() -> Session {
     // ducks the whole track, reverb included, so the pad pumps in time.
     //
     // Over the first four bars the low-pass opens from 600 Hz to 2 kHz and
-    // the fader rises from 0.55 to 0.825. The intro starts dark and quiet
+    // the fader rises from 0.55 to 0.875. The intro starts dark and quiet
     // and grows into the drop.
     let mut pad = base_track(3, "Pad", "supersaw(@pitch, 7, 18, 0.8) -> adsr(0.45, 0.8, 0.85, 1.4)");
     let mut pad_filter = fx("lpf", &[2000.0, 0.2]);
@@ -504,10 +504,10 @@ pub fn default_session() -> Session {
         fx("reverb", &[0.62, 0.45, 0.3]),
         fx("width", &[1.3]),
     ];
-    pad.volume = 0.825;
+    pad.volume = 0.875;
     pad.automation.insert("volume".into(), vec![
         AutoPoint { beat: 0.0, value: 0.55, curve: Default::default() },
-        AutoPoint { beat: 16.0, value: 0.825, curve: Default::default() },
+        AutoPoint { beat: 16.0, value: 0.875, curve: Default::default() },
     ]);
     pad.color = Some("#6a8cc7".into());
     pad.clips = vec![clip(30, 0.0, 16.0, true, pad_notes)];

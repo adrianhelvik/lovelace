@@ -355,6 +355,94 @@ pub(crate) mod tests {
         assert!(least(&kicks) > 6.0 && most(&hats) < 0.5, "kicks {kicks:.1?} dB, hats {hats:.2?} dB");
     }
 
+    /// The kit song with the kick pad mixed at `kick_db` inside the kit.
+    fn kick_at(kick_db: f64, pad: Option<u8>) -> Session {
+        let mut s = kit_duck_song(pad);
+        let kit = KIT.replace("kick(0.72))", &format!("kick(0.72), level: {kick_db}db)"));
+        assert_ne!(kit, KIT, "the kick pad takes a level");
+        s.tracks[0].instrument = kit;
+        s
+    }
+
+    /// The deepest and the shallowest kick dip across `songs`, which differ
+    /// only in how loud the trigger is.
+    fn kick_dips_across(songs: &[(String, Session)]) -> Vec<(String, f64)> {
+        let dry = tone_alone(&no_duck());
+        songs
+            .iter()
+            .map(|(label, s)| {
+                let (kicks, _) = kick_and_hat_dips(&dry, &tone_alone(s));
+                (label.clone(), least(&kicks))
+            })
+            .collect()
+    }
+
+    /// The −12 dB duck dips the tone by about as much whatever the level of
+    /// the kick pad it listens to.
+    #[test]
+    fn the_pad_duck_dips_as_deep_at_any_pad_level() {
+        let levels = [6.0, 0.0, -6.0, -12.0, -18.0, -24.0, -30.0];
+        let songs: Vec<_> = levels.iter().map(|&db| (format!("kick pad at {db} dB"), kick_at(db, Some(36)))).collect();
+        let dips = kick_dips_across(&songs);
+        let reference = dips[1].1;
+        assert!(reference > 8.0, "at 0 dB the tone dips by {reference:.1} dB, want more than 8 dB");
+        for (label, dip) in &dips {
+            assert!((dip - reference).abs() < 1.5, "{label}: the tone dips by {dip:.1} dB, at 0 dB by {reference:.1} dB\n{dips:.1?}");
+        }
+    }
+
+    /// A trigger that plays nothing ducks nothing, however loud its pad.
+    #[test]
+    fn a_silent_trigger_ducks_nothing_at_any_level() {
+        for db in [6.0, -24.0] {
+            let mut muted = kick_at(db, Some(36));
+            muted.tracks[0].muted = true;
+            let mut empty = kick_at(db, Some(36));
+            for clip in &mut empty.tracks[0].clips {
+                clip.notes.clear();
+            }
+            for (label, s) in [("muted", muted), ("no notes", empty)] {
+                let (kicks, _) = kick_and_hat_dips(&tone_alone(&no_duck()), &tone_alone(&s));
+                assert!(most(&kicks) < 0.5, "{label} at {db} dB: the tone dips by {kicks:.2?} dB");
+            }
+        }
+    }
+
+    /// A duck on the whole kit track dips as deep whether the track's fader
+    /// is up or down.
+    #[test]
+    fn the_track_duck_dips_as_deep_at_any_track_volume() {
+        let mut songs = Vec::new();
+        for db in [6.0, 0.0, -12.0, -24.0, -30.0] {
+            let mut s = kit_duck_song(None);
+            s.tracks[0].volume = 10f64.powf(db / 20.0) as _;
+            songs.push((format!("track at {db} dB"), s));
+        }
+        let dips = kick_dips_across(&songs);
+        let reference = dips[1].1;
+        assert!(reference > 8.0, "at 0 dB the tone dips by {reference:.1} dB, want more than 8 dB");
+        for (label, dip) in &dips {
+            assert!((dip - reference).abs() < 1.5, "{label}: the tone dips by {dip:.1} dB, at 0 dB by {reference:.1} dB\n{dips:.1?}");
+        }
+    }
+
+    #[test]
+    fn the_song_text_dips_as_deep_with_a_quiet_kick_pad() {
+        let tone_only = |s: &Session| {
+            let lace = s.to_lace().expect("emit");
+            let lace = lace.replace("play(daw_session)", "master { mix [phrase_lane_1: -120db, phrase_lane_2: 0db] }\nplay(daw_session)");
+            let config = lovelace::RenderConfig { sample_rate: SR, duration_seconds: 2.2, channels: 2, rng_seed: Some(1) };
+            mono(&lovelace::render_to_samples_capped(&lace, &config).unwrap_or_else(|e| panic!("{e}\n{lace}")))
+        };
+        let dips = |db: f64| {
+            let mut flat = kick_at(db, Some(36));
+            flat.ducks[0].amount_db = 0.0;
+            least(&kick_and_hat_dips(&tone_only(&flat), &tone_only(&kick_at(db, Some(36)))).0)
+        };
+        let (loud, quiet) = (dips(0.0), dips(-24.0));
+        assert!(loud > 8.0 && (loud - quiet).abs() < 1.5, "the tone dips by {loud:.1} dB at 0 dB and {quiet:.1} dB at -24 dB");
+    }
+
     #[test]
     fn the_song_text_keeps_the_pad_through_an_import() {
         let lace = kit_duck_song(Some(36)).to_lace().expect("emit");
