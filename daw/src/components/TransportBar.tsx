@@ -29,6 +29,14 @@ function formatElapsed(ms: number): string {
   return `${m}:${String(s).padStart(2, "0")}`;
 }
 
+/** Clamp a tempo change to the same 20..300 BPM window the +/- buttons
+ *  use, and round to one decimal so we don't accumulate floating-point
+ *  drift after repeated halve/double cycles. */
+function clampTempo(next: number): number {
+  const v = Math.max(20, Math.min(300, next));
+  return Math.round(v * 10) / 10;
+}
+
 const TIME_SIGS: Array<[number, number]> = [
   [2, 4],
   [3, 4],
@@ -215,6 +223,7 @@ export default function TransportBar(props: Props): JSX.Element {
     if (markersPopRef && e.target instanceof Node && markersPopRef.contains(e.target)) return;
     setMarkersOpen(false);
   }
+  // eslint-disable-next-line solid/reactivity -- closeOnEscape calls this accessor inside its own createEffect
   closeOnEscape(() => setMarkersOpen(false), markersOpen);
   window.addEventListener("pointerdown", onDocPointerDown, true);
   onCleanup(() => window.removeEventListener("pointerdown", onDocPointerDown, true));
@@ -234,18 +243,15 @@ export default function TransportBar(props: Props): JSX.Element {
     else if (!leaving) return;
     setBpmEditing(false);
   }
-  /** Clamp a tempo change to the same 20..300 BPM window the +/- buttons
-   *  use, and round to one decimal so we don't accumulate floating-point
-   *  drift after repeated halve/double cycles. */
-  function setBpmClamped(next: number) {
-    const v = Math.max(20, Math.min(300, next));
-    props.onChangeBpm(Math.round(v * 10) / 10);
-  }
   function onBpmContextMenu(e: MouseEvent) {
     e.preventDefault();
-    const isInt = Math.abs(props.bpm - Math.round(props.bpm)) < 1e-6;
-    const half = props.bpm / 2;
-    const double = props.bpm * 2;
+    // The menu stays open a moment. Its rows act on the handler and tempo it opened with.
+    const changeBpm = props.onChangeBpm;
+    const bpmNow = props.bpm;
+    const setBpmClamped = (next: number) => changeBpm(clampTempo(next));
+    const isInt = Math.abs(bpmNow - Math.round(bpmNow)) < 1e-6;
+    const half = bpmNow / 2;
+    const double = bpmNow * 2;
     openContextMenu(e, [
       menuItem(`Halve (${half.toFixed(half % 1 === 0 ? 0 : 1)} BPM)`, () => setBpmClamped(half), {
         disabled: half < 20,
@@ -256,13 +262,13 @@ export default function TransportBar(props: Props): JSX.Element {
         hint: "×2",
       }),
       menuSeparator,
-      menuItem("Round to integer", () => setBpmClamped(Math.round(props.bpm)), {
+      menuItem("Round to integer", () => setBpmClamped(Math.round(bpmNow)), {
         disabled: isInt,
-        hint: isInt ? "(already integer)" : `→ ${Math.round(props.bpm)}`,
+        hint: isInt ? "(already integer)" : `→ ${Math.round(bpmNow)}`,
       }),
       menuSeparator,
       menuItem("Type a precise BPM…", asHandler(async () => {
-        const bpm = await enterNumber({ title: "Set tempo", label: "BPM", value: props.bpm, min: 20, max: 300, step: .1, submitLabel: "Set BPM" });
+        const bpm = await enterNumber({ title: "Set tempo", label: "BPM", value: bpmNow, min: 20, max: 300, step: .1, submitLabel: "Set BPM" });
         if (bpm != null) setBpmClamped(bpm);
       })),
     ]);
@@ -283,19 +289,23 @@ export default function TransportBar(props: Props): JSX.Element {
     event.preventDefault();
     props.onRefreshInputDevices();
     props.onRefreshMidiInputs();
+    // The menu stays open a moment. Its rows act on the handlers it opened with.
+    const changeCountIn = props.onChangeCountInBars;
+    const selectInputDevice = props.onSelectInputDevice;
+    const selectMidiInput = props.onSelectMidiInput;
     const countIn = (bars: 0 | 1 | 2, label: string) =>
-      menuItem(label, () => props.onChangeCountInBars(bars), {
+      menuItem(label, () => changeCountIn(bars), {
         hint: props.countInBars === bars ? "✓" : undefined,
       });
     const deviceItems = props.inputDevices.length > 0
       ? props.inputDevices.map((device) => menuItem(
           device.is_default ? `${device.name}  (default)` : device.name,
-          () => props.onSelectInputDevice(device.name),
+          () => selectInputDevice(device.name),
           { hint: props.activeInputDevice === device.name ? "✓" : undefined },
         ))
       : [menuItem("No input devices found", () => {}, { disabled: true })];
     const midiItems = props.midiInputs.length > 0
-      ? props.midiInputs.map((name) => menuItem(name, () => props.onSelectMidiInput(name), {
+      ? props.midiInputs.map((name) => menuItem(name, () => selectMidiInput(name), {
           hint: props.activeMidiInput === name ? "✓" : undefined,
         }))
       : [menuItem("No MIDI inputs found", () => {}, { disabled: true })];
@@ -331,7 +341,7 @@ export default function TransportBar(props: Props): JSX.Element {
         <button
           class="grid h-7 w-7 place-items-center rounded-md text-(--color-text-dim) transition-colors hover:bg-(--color-panel)/70 hover:text-(--color-text) focus-visible:outline focus-visible:outline-2 focus-visible:outline-(--color-accent)"
           classList={{ "bg-(--color-play)/10 text-(--color-play)": isPlaying() }}
-          onClick={props.onPlayStop}
+          onClick={() => props.onPlayStop()}
           aria-label={isPlaying() ? "Stop" : "Play"}
           title={isPlaying() ? "Stop (Space) — rewinds to the start" : "Play (Space)"}
         >
@@ -343,7 +353,7 @@ export default function TransportBar(props: Props): JSX.Element {
             "bg-(--color-accent)/12 text-(--color-accent-bright)": props.state === "paused",
           }}
           disabled={props.state === "stopped"}
-          onClick={props.onPauseResume}
+          onClick={() => props.onPauseResume()}
           aria-label={props.state === "paused" ? "Resume" : "Pause"}
           title={
             props.state === "playing"
@@ -365,7 +375,7 @@ export default function TransportBar(props: Props): JSX.Element {
           }}
           data-tone={props.countingIn ? undefined : "record"}
           aria-pressed={!!props.recording || !!props.countingIn}
-          onClick={props.onToggleRecord}
+          onClick={() => props.onToggleRecord()}
           onContextMenu={openRecordMenu}
           title={
             props.countingIn
@@ -436,7 +446,7 @@ export default function TransportBar(props: Props): JSX.Element {
           <button
             class="toggle grid h-7 w-7 place-items-center rounded-md"
             classList={{ "animate-pulse": props.monitorActive }}
-            onClick={props.onToggleMonitor}
+            onClick={() => props.onToggleMonitor()}
             title={
               props.monitorEnabled
                 ? "Input monitoring ON — you hear your input through the output. Use headphones to avoid feedback. Click to mute monitoring."
@@ -451,7 +461,7 @@ export default function TransportBar(props: Props): JSX.Element {
         <button
           class="toggle grid h-7 w-7 place-items-center rounded-md"
           classList={{ "animate-pulse": props.reRendering === true }}
-          onClick={props.onToggleLoop}
+          onClick={() => props.onToggleLoop()}
           disabled={props.loopRegion == null}
           aria-label={loopLabel()}
           aria-pressed={props.loopEnabled}
@@ -467,7 +477,7 @@ export default function TransportBar(props: Props): JSX.Element {
         </button>
         <button
           class="toggle grid h-7 w-7 place-items-center rounded-md"
-          onClick={props.onToggleMetronome}
+          onClick={() => props.onToggleMetronome()}
           aria-label="Metronome"
           aria-pressed={props.metronomeEnabled}
           title={props.metronomeEnabled ? "Metronome on — click to disable" : "Metronome off — click to enable"}
@@ -537,7 +547,7 @@ export default function TransportBar(props: Props): JSX.Element {
             data-tone="record"
             aria-pressed="true"
             aria-label="Automation write"
-            onClick={props.onToggleAutomationWrite}
+            onClick={() => props.onToggleAutomationWrite()}
             title="Fader and pan moves during playback are recorded as automation. Click to stop recording them."
           >
             Auto
@@ -696,9 +706,10 @@ export default function TransportBar(props: Props): JSX.Element {
             class="rounded px-1.5 py-1 font-mono text-[11px] text-(--color-text-dim) tabular hover:bg-(--color-panel)/70 hover:text-(--color-text)"
             onClick={(event) => {
               const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
+              const changeTimeSignature = props.onChangeTimeSignature;
               openContextMenuAt(rect.left, rect.bottom + 4, TIME_SIGS.map(([n, d]) => {
                 const current = n === props.timeSignature[0] && d === props.timeSignature[1];
-                return menuItem(`${n}/${d}`, () => props.onChangeTimeSignature([n, d]), current ? { hint: "✓" } : undefined);
+                return menuItem(`${n}/${d}`, () => changeTimeSignature([n, d]), current ? { hint: "✓" } : undefined);
               }));
             }}
             aria-haspopup="menu"
@@ -715,7 +726,7 @@ export default function TransportBar(props: Props): JSX.Element {
             class="toggle h-6 rounded-md px-1.5 text-[10px] font-semibold uppercase tracking-wider"
             aria-pressed="true"
             aria-label="Master muted"
-            onClick={props.onToggleMasterMute}
+            onClick={() => props.onToggleMasterMute()}
             title="The master output is muted. Click to unmute."
           >
             Master muted
