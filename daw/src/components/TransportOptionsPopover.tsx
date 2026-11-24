@@ -46,6 +46,7 @@ export default function TransportOptionsPopover(props: Props): JSX.Element {
     setOpen(false);
   }
 
+  // eslint-disable-next-line solid/reactivity -- closeOnEscape calls this accessor inside its own createEffect
   closeOnEscape(() => setOpen(false), open);
 
   window.addEventListener("pointerdown", dismissOnOutsideClick, true);
@@ -193,7 +194,7 @@ export default function TransportOptionsPopover(props: Props): JSX.Element {
               <button class={actionButton} onClick={() => resizeLoop(0.5)} disabled={!props.loopRegion}>Half</button>
               <button class={actionButton} onClick={() => resizeLoop(2)} disabled={!props.loopRegion}>Double</button>
               <button class={actionButton} onClick={snapLoop} disabled={!props.loopRegion}>Snap</button>
-              <button class={actionButton} onClick={props.onClearLoop} disabled={!props.loopRegion}>Clear</button>
+              <button class={actionButton} onClick={() => props.onClearLoop()} disabled={!props.loopRegion}>Clear</button>
             </div>
           </section>
 
@@ -247,7 +248,7 @@ export default function TransportOptionsPopover(props: Props): JSX.Element {
             <div class="mt-1.5 grid grid-cols-2 gap-2">
               <button
                 class={`${toggleButton} justify-between flex items-center`}
-                onClick={props.onToggleFollowPlayhead}
+                onClick={() => props.onToggleFollowPlayhead()}
                 aria-pressed={props.followPlayhead}
               >
                 Follow playhead <span aria-hidden="true">{props.followPlayhead ? "On" : "Off"}</span>
@@ -255,7 +256,7 @@ export default function TransportOptionsPopover(props: Props): JSX.Element {
               <button
                 class={`${toggleButton} justify-between flex items-center`}
                 data-tone="record"
-                onClick={props.onToggleAutomationWrite}
+                onClick={() => props.onToggleAutomationWrite()}
                 aria-pressed={props.automationWrite}
               >
                 Write automation <span aria-hidden="true">{props.automationWrite ? "Armed" : "Off"}</span>
