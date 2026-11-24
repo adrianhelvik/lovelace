@@ -37,6 +37,7 @@ export default function BusesPanel(props: Props): JSX.Element {
   const masterMix = () => props.session.master_mix ?? [];
   const tracks = () => props.session.tracks.filter((t) => !t.is_group);
 
+  // eslint-disable-next-line solid/reactivity -- the Escape press calls this later, outside any tracking scope, and reads props.onClose then
   closeOnEscape(() => props.onClose());
 
   /** Replace bus `id`, flagging it modified so emit synthesizes from fields. */
@@ -125,7 +126,7 @@ export default function BusesPanel(props: Props): JSX.Element {
   return (
     <div
       class="absolute inset-0 z-40 flex items-start justify-center bg-(--color-scrim) backdrop-blur-sm px-4 pb-4 pt-[min(8vh,72px)]"
-      onClick={props.onClose}
+      onClick={() => props.onClose()}
       role="dialog"
       aria-modal="true"
       aria-label="Buses"
@@ -138,7 +139,7 @@ export default function BusesPanel(props: Props): JSX.Element {
           <h2 class="text-sm font-semibold text-(--color-text)">Buses & master mix</h2>
           <span class="text-[11px] text-(--color-text-muted)">summing groups with their own FX; the master sums the buses at per-bus gains</span>
           <button class="ml-auto chip-button hover:chip-button-hover px-2" onClick={addBus}>+ Add bus</button>
-          <button class="text-(--color-text-muted) hover:text-(--color-text) w-6 h-6 rounded hover:bg-(--color-panel-hi)" onClick={props.onClose} title="close (Esc)">✕</button>
+          <button class="text-(--color-text-muted) hover:text-(--color-text) w-6 h-6 rounded hover:bg-(--color-panel-hi)" onClick={() => props.onClose()} title="close (Esc)">✕</button>
         </header>
 
         <div class="flex-1 min-h-0 overflow-auto p-4 flex flex-col gap-3">

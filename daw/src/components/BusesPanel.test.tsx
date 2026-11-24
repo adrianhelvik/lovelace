@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
+import { createSignal } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Session } from "../types";
 import BusesPanel from "./BusesPanel";
@@ -39,5 +40,21 @@ describe("renaming a bus in the buses panel", () => {
     fireEvent.change(field, { target: { value: "drums" } });
     expect(onRenameBus).not.toHaveBeenCalled();
     expect(field.value).toBe("verb");
+  });
+});
+
+describe("closing the buses panel", () => {
+  it("calls the close handler it has now, not the one it was mounted with", () => {
+    const first = vi.fn();
+    const second = vi.fn();
+    const [onClose, setOnClose] = createSignal<() => void>(first);
+    render(() => (
+      <BusesPanel session={session} onRenameBus={vi.fn()} onRemoveBus={vi.fn()} onChangeBuses={vi.fn()} onChangeMasterMix={vi.fn()}
+        onEditBusFx={() => {}} onChangeTrackSends={() => {}} onChangeDucks={() => {}} onClose={onClose()} />
+    ));
+    setOnClose(() => second);
+    fireEvent.click(screen.getByTitle("close (Esc)"));
+    expect(second).toHaveBeenCalledTimes(1);
+    expect(first).not.toHaveBeenCalled();
   });
 });
