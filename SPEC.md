@@ -608,7 +608,9 @@ A plain number is seconds, with these exceptions, each as its table says:
 - `chorus` counts its `depth` in milliseconds, and a key that ends in `_ms`
   (`predelay_ms`, `depth_ms`) counts milliseconds.
 - `seq` counts its step, `quantize` its grid and `humanize` its time in beats.
-  `250ms` there is the beats that fill 250 ms at the tempo.
+  `250ms` there is the beats that fill 250 ms at the tempo, and a note value is
+  that note, as it is in a pattern: `quantize(1/16)` snaps to sixteenth notes
+  (a quarter of a beat in 4/4), the same as `quantize(0.25)`.
 
 A time that is written but is not a time (a string, a level in `db`, a
 frequency, or a negative time) is an error that names the effect and the

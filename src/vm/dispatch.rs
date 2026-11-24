@@ -1556,9 +1556,11 @@ impl VM {
 
     /// A length in beats, for a parameter whose plain number counts beats
     /// (`seq`'s step, `quantize`'s grid, `humanize`'s jitter). A duration such
-    /// as `250ms` is read at the declaration's tempo. `None` for a parameter
-    /// left out. Anything else that is not a number is an error that starts
-    /// with `subject`.
+    /// as `250ms` is read at the declaration's tempo, and a note value such as
+    /// `1/16` is that note: a sixteenth note, a quarter of a beat, as it is
+    /// in a pattern (`duration_value_to_beats`). `None` for a parameter left
+    /// out. Anything else that is not a number is an error that starts with
+    /// `subject`.
     fn beats_arg(&self, value: &Value, subject: &str) -> Result<Option<f64>, RuntimeError> {
         match value {
             Value::None => Ok(None),
@@ -1566,9 +1568,10 @@ impl VM {
                 let seconds = self.time_seconds(value, subject)?;
                 Ok(Some(seconds * self.envelope_timing_context().0 / 60.0))
             }
+            Value::Ratio { num, denom } if *denom != 0 => Ok(Some(4.0 * *num as f64 / *denom as f64)),
             other => other.as_float().filter(|beats| beats.is_finite()).map(Some).ok_or_else(|| {
                 RuntimeError::new(format!(
-                    "{subject} must be a length such as 1beat or 250ms, or a number of beats, not a {}.",
+                    "{subject} must be a length such as 1beat, 250ms or 1/16, or a number of beats, not a {}.",
                     other.type_name()
                 ))
             }),

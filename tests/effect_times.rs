@@ -402,3 +402,47 @@ fn a_time_left_out_keeps_the_effects_default() {
     let written = render_chain("comb(0.012, 0.4, 0.25, 1.0)", 0.5);
     assert_same("comb defaults", &left_out, &written);
 }
+
+// ── A note value in beats ───────────────────────────────────────────────────
+
+/// `1/16` is a sixteenth note everywhere in the language: a pattern's `:16`
+/// and `1/16` both fill 0.25 beats. A grid or a step written as a fraction is
+/// that note, not the 0.0625 that the fraction divides to.
+#[test]
+fn quantize_grid_as_a_note_value_is_that_note() {
+    let sixteenth = render_transformed("quantize(1/16)");
+    assert_same("quantize(1/16) against quantize(0.25)", &sixteenth, &render_transformed("quantize(0.25)"));
+    assert_differ(
+        "quantize(1/16) against a grid of 0.0625 beats",
+        &sixteenth,
+        &render_transformed("quantize(0.0625)"),
+    );
+    // A quarter note is a beat.
+    assert_same("quantize(1/4) against quantize(1.0)", &render_transformed("quantize(1/4)"), &render_transformed("quantize(1.0)"));
+}
+
+#[test]
+fn humanize_time_as_a_note_value_is_that_note() {
+    // A 1/64 note is 0.0625 beats.
+    assert_same(
+        "humanize(1/64) against humanize(0.0625)",
+        &render_transformed("humanize(1/64)"),
+        &render_transformed("humanize(0.0625)"),
+    );
+    assert_differ(
+        "humanize(1/64) against a jitter of 1/64 of a beat",
+        &render_transformed("humanize(1/64)"),
+        &render_transformed("humanize(0.015625)"),
+    );
+}
+
+#[test]
+fn seq_step_as_a_note_value_is_that_note() {
+    let sweep = |step: &str| {
+        let synth = format!("saw(110hz) -> adsr(0.001, 0.0, 1.0, 0.05) -> lpf_mod(300hz, seq([0, 1], {step}), 4000.0)");
+        try_render_song(&synth, "C4:1", 1.5).unwrap_or_else(|error| panic!("seq({step}) should render: {error}"))
+    };
+    // 1/8 is half a beat, which is 0.25 s at 120 BPM.
+    assert_same("seq step 1/8 against 0.5", &sweep("1/8"), &sweep("0.5"));
+    assert_differ("seq step 1/8 against 0.125 beats", &sweep("1/8"), &sweep("0.125"));
+}
