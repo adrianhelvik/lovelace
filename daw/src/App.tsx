@@ -268,6 +268,9 @@ const ZOOM_FACTOR = 1.4;
 /** How long after an editor opens a click still belongs to the gesture that
  *  opened it, in milliseconds. */
 const OPENING_DOUBLE_CLICK_MS = 500;
+/** How far the rest of a double-click may land from its first click, in CSS
+ *  pixels: about what operating systems allow between the two clicks. */
+const OPENING_CLICK_SLOP_PX = 6;
 const TRACK_COLORS = [
   "var(--color-track-1)",
   "var(--color-track-2)",
@@ -343,16 +346,30 @@ export default function App() {
     }
     return cardPeaks()[path];
   }
-  /** When the last editor opened, so the rest of the double-click that opened
-   *  it does not land in it. */
-  let editorOpenedAt = -Infinity;
-  /** A canvas card opens on its first click. The second click and the
-   *  double-click of the same gesture then arrive over the new editor, where a
-   *  click on the piano roll grid adds a note. Pointer events within a
-   *  double-click of opening are stopped before they reach the editor. */
+  /** The last press, click or double-click anywhere, and where it was. */
+  let lastPress: { x: number; y: number; at: number } | null = null;
+  const notePress = (event: MouseEvent) => { lastPress = { x: event.clientX, y: event.clientY, at: performance.now() }; };
+  for (const type of ["pointerdown", "mousedown", "click", "dblclick"] as const) window.addEventListener(type, notePress, true);
+  onCleanup(() => { for (const type of ["pointerdown", "mousedown", "click", "dblclick"] as const) window.removeEventListener(type, notePress, true); });
+  /** The click that opened the last editor, while the rest of its double-click
+   *  may still arrive. Null when the editor opened some other way. */
+  let openingPress: { x: number; y: number; at: number } | null = null;
+  /** Call as an editor opens. An editor opened by a click (a canvas card
+   *  opens on its first click) guards against the rest of that double-click. */
+  function noteEditorOpened() {
+    const press = lastPress;
+    openingPress = press && performance.now() - press.at <= OPENING_DOUBLE_CLICK_MS ? press : null;
+  }
+  /** The second click and the double-click of the gesture that opened an
+   *  editor arrive over the new editor, where a click on the piano roll grid
+   *  adds a note. Only those are stopped: a press at the opening click's spot
+   *  within a double-click's time. Any other press reaches the editor at once,
+   *  so the first deliberate click on a fresh grid draws. */
   function swallowOpeningClicks(element: HTMLElement) {
     const swallow = (event: Event) => {
-      if (performance.now() - editorOpenedAt > OPENING_DOUBLE_CLICK_MS) return;
+      const press = openingPress;
+      if (!press || performance.now() - press.at > OPENING_DOUBLE_CLICK_MS) return;
+      if (event instanceof MouseEvent && Math.hypot(event.clientX - press.x, event.clientY - press.y) > OPENING_CLICK_SLOP_PX) return;
       event.stopPropagation();
       event.preventDefault();
     };
@@ -6511,7 +6528,7 @@ export default function App() {
     rollZoomChosen = true;
     setSelectedPhraseId(phraseId);
     playback.chooseTarget({ kind: "phrase", id: phraseId });
-    editorOpenedAt = performance.now();
+    noteEditorOpened();
     setEditorTarget(phraseEditorTarget(phraseId));
     requestAnimationFrame(() => {
       if (!phraseEditorEl || phraseIdForEditor(editorTarget()) !== phraseId) return;
@@ -7127,7 +7144,7 @@ export default function App() {
     setAudioEditor(editor ?? (opened?.audio && parseSampleEdit(opened.audio)?.follow ? "warp" : "vocal"));
     const song = songTarget();
     if (song) playback.chooseTarget(song);
-    editorOpenedAt = performance.now();
+    noteEditorOpened();
     selectClips([clipId]);
     setSelectedPhraseId(session()?.tracks.flatMap((track) => track.clips).find((clip) => clip.id === clipId)?.pattern_id ?? null);
     setEditorTarget(clipEditorTarget(clipId));

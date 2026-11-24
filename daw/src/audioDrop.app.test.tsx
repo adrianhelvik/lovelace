@@ -117,6 +117,19 @@ describe("an audio file dropped from the OS", () => {
     expect(block.getAttribute("aria-pressed")).toBe("true");
   }, 30000);
 
+  it("lets a deliberate press away from the opening double-click into the editor at once", async () => {
+    await openVocalEditor((card) => fireEvent.dblClick(card, { clientX: 10, clientY: 10 }));
+    const block = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>("[data-vocal-note]");
+      expect(found).not.toBeNull();
+      return found!;
+    });
+    // Within the double-click's time, but well away from where it landed.
+    fireEvent.pointerDown(block, { button: 0, pointerId: 1, clientX: 200, clientY: 120 });
+    fireEvent.pointerUp(window, { button: 0, pointerId: 1, clientX: 200, clientY: 120 });
+    expect(block.getAttribute("aria-pressed")).toBe("true");
+  }, 30000);
+
   it("shows a waveform and the file name on its canvas card", async () => {
     await startApp();
     await dropOnCanvas();
