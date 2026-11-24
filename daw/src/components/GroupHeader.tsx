@@ -51,6 +51,7 @@ export default function GroupHeader(props: Props): JSX.Element {
     props.onSelect(e.shiftKey, e.metaKey || e.ctrlKey);
   }
 
+  /* eslint-disable solid/reactivity -- the menu is built when it opens, from an event handler, and each item runs on click, so it reads the props as they are then. Nothing here is tracked on purpose */
   function onContextMenu(e: MouseEvent) {
     if ((e.target as HTMLElement).closest('input:not([type="range"]), textarea')) return;
     if (!props.selected) props.onSelect(false, false);
@@ -70,6 +71,7 @@ export default function GroupHeader(props: Props): JSX.Element {
       ),
     ]);
   }
+  /* eslint-enable solid/reactivity */
 
   return (
     <div
