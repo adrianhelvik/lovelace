@@ -582,3 +582,54 @@ fn a_rate_that_is_not_a_rate_is_an_error_that_names_the_effect_and_the_parameter
         assert!(error.contains(&format!("rate of {effect}()")), "{chain}: the error must name the rate of {effect}(), got: {error}");
     }
 }
+
+// ── humanize ────────────────────────────────────────────────────────────────
+
+/// `humanize(time: 10ms, velocity: 0.15)` is how the spec and the examples
+/// write it. The jitter is a length, so a plain number is beats like every
+/// other length of a pattern, and a duration is read at the tempo: 10 ms is
+/// 0.02 beats at 120 BPM.
+#[test]
+fn humanize_by_name_reads_the_time_and_the_velocity() {
+    let named = render_transformed("humanize(time: 10ms, velocity: 0.15)");
+    assert_same("humanize(time: 10ms, velocity: 0.15) against humanize(0.02, 0.15)", &named, &render_transformed("humanize(0.02, 0.15)"));
+    assert_differ("humanize(time: 10ms, velocity: 0.15) against no jitter", &named, &render_transformed("humanize(0.0, 0.0)"));
+    // The time and the velocity are not swapped or dropped.
+    assert_differ("a time of 10ms against a time of 40ms", &named, &render_transformed("humanize(time: 40ms, velocity: 0.15)"));
+    assert_differ("a velocity of 0.15 against a velocity of 0.6", &named, &render_transformed("humanize(time: 10ms, velocity: 0.6)"));
+}
+
+#[test]
+fn humanize_plain_time_is_beats_not_milliseconds() {
+    // 5 ms is 0.01 beats at 120 BPM, and 0.01 ms is a millionth of a beat.
+    assert_same(
+        "humanize(0.01) against humanize(5ms)",
+        &render_transformed("humanize(0.01)"),
+        &render_transformed("humanize(5ms)"),
+    );
+    assert_differ(
+        "humanize(0.01) against a jitter of 0.01 ms",
+        &render_transformed("humanize(0.01)"),
+        &render_transformed("humanize(0.01ms)"),
+    );
+}
+
+/// The spec names the unit of `humanize`'s time, and it is the unit the code
+/// reads. SPEC.md once wrote `humanize(time: ms, …)` while every song, test and
+/// the VM counted beats.
+#[test]
+fn the_spec_names_beats_as_the_unit_of_humanize_time() {
+    let spec = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/SPEC.md")).expect("SPEC.md should be readable");
+    let signature = spec
+        .lines()
+        .find(|line| line.starts_with("pattern |> humanize("))
+        .expect("SPEC.md lists the humanize transform in 7.6");
+    assert!(signature.contains("time: beats"), "7.6 must name the unit of humanize's time, got: {signature}");
+    assert!(!signature.contains("time: ms"), "humanize's time is not in milliseconds, got: {signature}");
+    let beats = spec
+        .split("- **Beats** for")
+        .nth(1)
+        .and_then(|rest| rest.split("- **Hz**").next())
+        .expect("4.6.2b lists the parameters whose plain number is beats");
+    assert!(beats.contains("humanize"), "4.6.2b must list humanize among them, got: {beats}");
+}

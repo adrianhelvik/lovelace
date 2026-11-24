@@ -2144,11 +2144,18 @@ pattern |> transpose(semitones)
 pattern |> reverse
 pattern |> invert
 pattern |> stretch(factor)
-pattern |> humanize(time: ms, velocity: amount)
+pattern |> humanize(time: beats, velocity: amount)
 pattern |> swing(amount)
 pattern |> stutter(rate, times)
 pattern |> every(n, transform)
 ```
+
+`humanize` moves each note by a random time of up to `time` earlier or later, and
+scales its velocity by up to `velocity` (a fraction, 0.1 is 10%). `time` is a
+length like every other length of a pattern: a plain number is beats, so
+`humanize(0.01)` is a hundredth of a beat, 5 ms at 120 BPM, and a duration such
+as `10ms` is read at the tempo of the declaration (4.6.2b). It is not a number
+of milliseconds: `humanize(10)` is ten beats.
 
 ---
 
