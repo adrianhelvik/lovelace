@@ -191,7 +191,7 @@ fn modulation_does_not_clip() {
 fn step_sequencer_steps_the_filter() {
     let samples = render_to_samples(
         &song(
-            r#"node steps = seq([0, 0.5, 1.0, 0.5], "1/4")
+            r#"node steps = seq([0, 0.5, 1.0, 0.5], 0.25)
               node my_osc = saw(49hz)
               out = my_osc -> lpf_mod(340, steps, 2500, 0.7)"#,
         ),

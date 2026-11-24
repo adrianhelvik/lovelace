@@ -592,6 +592,31 @@ The sources:
 `lfo`, `random`, `steps` and `follow` have this meaning after a `~`. Elsewhere
 `lfo(…)` is a signal and `random(…)` a number, as before.
 
+#### 4.6.2b Times in Effect Parameters
+
+A parameter that is a time reads a duration as written: `5ms`, `0.2s`, `1beat`.
+A duration is read at the tempo of the declaration. Every effect and built-in
+reads its times this way, among them the `attack` and `release` of `compress`,
+`multiband`, `gate`, `deess`, `ar`, `adsr` and `duck`; the `release`
+of `limit`; the `time` of `delay`, `comb`, `doubler` and `delay_mod`; the
+`predelay` of `reverb`; the `depth` of `vibrato`, `chorus` and `doubler`; the
+`length` and `retrigger` of `stutter`; the `decay` of `hat`; the `glide` and the
+duration of `seq` and `ramp`.
+
+A plain number is seconds, with these exceptions, each as its table says:
+
+- `chorus` counts its `depth` in milliseconds, and a key that ends in `_ms`
+  (`predelay_ms`, `depth_ms`) counts milliseconds.
+- `seq` counts its step, `quantize` its grid and `humanize` its time in beats.
+  `250ms` there is the beats that fill 250 ms at the tempo.
+
+A time that is written but is not a time (a string, a level in `db`, a
+frequency, or a negative time) is an error that names the effect and the
+parameter, such as "The release of gate() must be a time such as 5ms or 0.2s,
+not a string." A time that is left out keeps the effect's default, and a time
+outside the range of the effect is clamped to it, as before. A curve or a
+modulator on a time is read where the effect reads its curves.
+
 #### 4.6.3 Built-in Effects
 
 `reverb(size, damping, mix)` is a feedback delay network: input diffusion, eight

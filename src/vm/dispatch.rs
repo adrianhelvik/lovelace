@@ -63,6 +63,30 @@ enum VoiceRecipe {
     Kit { pads: Vec<crate::audio::kit::KitPad>, effects: Vec<Box<dyn crate::audio::Processor>> },
 }
 
+/// Where one time parameter of an effect sits in its arguments, for
+/// [`VM::time_args`]: its name in error messages, its position, and the keys
+/// it goes by in the object form (`gate({ release: 80ms })`). A key that ends
+/// in `_ms` counts milliseconds.
+struct TimeArg {
+    name: &'static str,
+    slot: usize,
+    keys: &'static [&'static str],
+    /// A plain number in the positional slot counts milliseconds.
+    ms: bool,
+}
+
+impl TimeArg {
+    /// A time in seconds, positional or by key.
+    const fn new(name: &'static str, slot: usize, keys: &'static [&'static str]) -> Self {
+        Self { name, slot, keys, ms: false }
+    }
+
+    /// A positional time whose plain number counts milliseconds.
+    const fn in_ms(name: &'static str, slot: usize) -> Self {
+        Self { name, slot, keys: &[], ms: true }
+    }
+}
+
 /// How a track plays the notes of its pattern: through its drums when it
 /// has any, otherwise as synth notes with this waveform and these envelopes.
 struct TrackVoice {
@@ -1458,50 +1482,97 @@ impl VM {
             .unwrap_or(0)
     }
 
-    /// Read an envelope time in seconds from a number or a duration.
-    fn envelope_seconds(vm: &VM, value: &Value, call: &str, stage: &str) -> Result<f64, RuntimeError> {
+    /// A time in seconds, from a plain number of seconds or a duration such as
+    /// `5ms`, `0.2s` or `1beat`. A duration is read at the declaration's
+    /// tempo. Anything else, or a negative time, is an error that starts with
+    /// `subject`, such as "The release of gate()": a time that was written is
+    /// never replaced by a default. Every parameter that is a time reads it
+    /// through this, so `120ms` means the same everywhere.
+    pub(super) fn time_seconds(&self, value: &Value, subject: &str) -> Result<f64, RuntimeError> {
+        let (tempo, time_sig, sample_rate) = self.envelope_timing_context();
         let seconds = match value {
-            Value::Duration(d) => {
-                let (tempo, time_sig, rate) = vm
-                    .audio
-                    .as_ref()
-                    .map(|a| (a.tempo, a.time_sig, a.config.sample_rate))
-                    .unwrap_or((120.0, (4, 4), 44100.0));
-                Some(d.to_seconds(tempo, time_sig, rate))
-            }
-            Value::Time { seconds } => Some(*seconds),
-            other => other.as_float(),
+            Value::Float(seconds) => Some(*seconds),
+            Value::Int(seconds) => Some(*seconds as f64),
+            duration => duration.duration_to_seconds(tempo, time_sig, sample_rate),
         };
         match seconds {
-            Some(s) if s.is_finite() && s >= 0.0 => Ok(s),
-            _ => Err(RuntimeError::new(format!(
-                "The {stage} time of {call}() must be a number of seconds or a duration such as 10ms. It got {}.",
+            Some(seconds) if seconds.is_finite() && seconds >= 0.0 => Ok(seconds),
+            Some(seconds) => Err(RuntimeError::new(format!(
+                "{subject} must be a time of zero or more, not {seconds} seconds."
+            ))),
+            None => Err(RuntimeError::new(format!(
+                "{subject} must be a time such as 5ms or 0.2s, not a {}.",
                 value.type_name()
             ))),
         }
     }
 
-    /// The arguments of an effect whose times are numbers of seconds, with
-    /// every duration such as `30ms` or `1beats` turned into that number. A
-    /// named argument whose name ends in `_ms` gets milliseconds instead.
-    /// Beats and bars are read at the declaration's tempo.
-    fn times_in_seconds(vm: &VM, args: &[Value]) -> Vec<Value> {
-        let (tempo, time_sig, rate) = vm.envelope_timing_context();
-        let number = |value: &Value, scale: f64| match value {
-            Value::Duration(d) => Value::Float(d.to_seconds(tempo, time_sig, rate) * scale),
-            Value::Time { seconds } => Value::Float(seconds * scale),
-            other => other.clone(),
+    /// The time parameters of the effect `effect`, read by `time_seconds`.
+    /// Every one that was written (a parameter left out, or `none`, is not
+    /// touched) comes back as a number: seconds, or milliseconds for a
+    /// parameter in `_ms`, so the effect's own parser, clamps and defaults
+    /// stay as they are. A curve or a modulator on a time is left for the
+    /// code that reads curves.
+    fn time_args(&self, args: &[Value], effect: &str, times: &[TimeArg]) -> Result<Vec<Value>, RuntimeError> {
+        let read = |value: &Value, name: &str, in_ms: bool| -> Result<Option<Value>, RuntimeError> {
+            if matches!(
+                value,
+                Value::None | Value::Signal(_) | Value::Modulated(_) | Value::ModulatedParam { .. } | Value::NoteParam { .. }
+            ) {
+                return Ok(None);
+            }
+            let seconds = self.time_seconds(value, &format!("The {name} of {effect}()"))?;
+            let is_duration = matches!(value, Value::Duration(_) | Value::Time { .. });
+            Ok(Some(match (in_ms, is_duration) {
+                (false, _) => Value::Float(seconds),
+                (true, true) => Value::Float(seconds * 1000.0),
+                // A plain number in a field that counts milliseconds is
+                // already in them.
+                (true, false) => value.clone(),
+            }))
         };
-        args.iter()
-            .map(|arg| match arg {
-                Value::Object(obj) => Value::Object(vm.heap.alloc(
-                    obj.iter()
-                        .map(|(key, value)| (key.clone(), number(value, if key.ends_with("_ms") { 1000.0 } else { 1.0 })))
-                        .collect::<HashMap<_, _>>(),
-                )),
-                other => number(other, 1.0),
-            })
-            .collect()
+        let mut resolved = args.to_vec();
+        if let Some(Value::Object(obj)) = args.first() {
+            let mut fields: HashMap<String, Value> = obj.iter().map(|(key, value)| (key.clone(), value.clone())).collect();
+            for time in times {
+                for key in time.keys {
+                    if let Some(value) = obj.get(*key) {
+                        if let Some(number) = read(value, time.name, key.ends_with("_ms"))? {
+                            fields.insert((*key).to_string(), number);
+                        }
+                    }
+                }
+            }
+            resolved[0] = Value::Object(self.heap.alloc(fields));
+        } else {
+            for time in times {
+                if let Some(number) = args.get(time.slot).map(|value| read(value, time.name, time.ms)).transpose()?.flatten() {
+                    resolved[time.slot] = number;
+                }
+            }
+        }
+        Ok(resolved)
+    }
+
+    /// A length in beats, for a parameter whose plain number counts beats
+    /// (`seq`'s step, `quantize`'s grid, `humanize`'s jitter). A duration such
+    /// as `250ms` is read at the declaration's tempo. `None` for a parameter
+    /// left out. Anything else that is not a number is an error that starts
+    /// with `subject`.
+    fn beats_arg(&self, value: &Value, subject: &str) -> Result<Option<f64>, RuntimeError> {
+        match value {
+            Value::None => Ok(None),
+            Value::Duration(_) | Value::Time { .. } => {
+                let seconds = self.time_seconds(value, subject)?;
+                Ok(Some(seconds * self.envelope_timing_context().0 / 60.0))
+            }
+            other => other.as_float().filter(|beats| beats.is_finite()).map(Some).ok_or_else(|| {
+                RuntimeError::new(format!(
+                    "{subject} must be a length such as 1beat or 250ms, or a number of beats, not a {}.",
+                    other.type_name()
+                ))
+            }),
+        }
     }
 
     /// Read the sustain level of `adsr`, a number from 0 to 1.
@@ -2003,7 +2074,7 @@ impl VM {
     ) -> Result<Vec<f64>, RuntimeError> {
         let read = |v: &Value| -> Result<f64, RuntimeError> {
             if seconds {
-                Self::envelope_seconds(vm, v, "multiband", name)
+                vm.time_seconds(v, &format!("The {name} of multiband()"))
             } else {
                 v.as_float().ok_or_else(|| {
                     RuntimeError::new(format!("The {name} of multiband() must be a number. It got {}.", v.type_name()))
@@ -2165,7 +2236,10 @@ impl VM {
     /// `auto_makeup` (true or false). The object form takes the same keys.
     fn build_compressor(vm: &mut VM, args: &[Value]) -> Result<Value, RuntimeError> {
         use crate::stdlib::{Compressor, Detector};
-        let args = &Self::times_in_seconds(vm, args)[..];
+        let args = &vm.time_args(args, "compress", &[
+            TimeArg::new("attack", 2, &["attack"]),
+            TimeArg::new("release", 3, &["release"]),
+        ])?[..];
         let (threshold, ratio, attack, release, makeup) = Self::parse_compressor_params(args);
         let named = |key: &str, slot: usize| -> Option<&Value> {
             match args.first() {
@@ -2186,7 +2260,7 @@ impl VM {
             }
         };
         let window = match named("window", 7) {
-            Some(value) => Self::envelope_seconds(vm, value, "compress", "window")?,
+            Some(value) => vm.time_seconds(value, "The window of compress()")?,
             None => 0.05,
         };
         let detector_hpf = named("detector_hpf", 8).and_then(Value::as_float).unwrap_or(0.0);
@@ -3761,9 +3835,9 @@ impl VM {
                     DurationRepr::Milliseconds(ms) => RampDuration::Seconds(ms / 1000.0),
                     DurationRepr::Beats(b) => RampDuration::Beats(*b),
                     DurationRepr::Bars(b) => RampDuration::Bars(*b),
-                    DurationRepr::Samples(n) => RampDuration::Seconds(*n as f64 / 44100.0),
+                    DurationRepr::Samples(n) => RampDuration::Seconds(*n as f64 / vm.envelope_timing_context().2),
                 },
-                _ => RampDuration::Seconds(args[2].as_float().unwrap_or(1.0)),
+                other => RampDuration::Seconds(vm.time_seconds(other, "The duration of ramp()")?),
             };
             let ease = match args.get(3) {
                 Some(Value::String(s)) => EaseCurve::from_str(s),
@@ -3993,10 +4067,10 @@ impl VM {
         // compile time instead (see `extract_synth_metadata`).
         self.define_native("adsr", 4, |vm, args| {
             let envelope = (
-                Self::envelope_seconds(vm, &args[0], "adsr", "attack")?,
-                Self::envelope_seconds(vm, &args[1], "adsr", "decay")?,
+                vm.time_seconds(&args[0], "The attack of adsr()")?,
+                vm.time_seconds(&args[1], "The decay of adsr()")?,
                 Self::envelope_level(&args[2])? as f32,
-                Self::envelope_seconds(vm, &args[3], "adsr", "release")?,
+                vm.time_seconds(&args[3], "The release of adsr()")?,
             );
             vm.amp_envelope_stage(envelope)
         });
@@ -4005,10 +4079,10 @@ impl VM {
         // full level while the note is held, and falls over `release`.
         self.define_native("ar", 2, |vm, args| {
             let envelope = (
-                Self::envelope_seconds(vm, &args[0], "ar", "attack")?,
+                vm.time_seconds(&args[0], "The attack of ar()")?,
                 0.0,
                 1.0,
-                Self::envelope_seconds(vm, &args[1], "ar", "release")?,
+                vm.time_seconds(&args[1], "The release of ar()")?,
             );
             vm.amp_envelope_stage(envelope)
         });
@@ -4224,6 +4298,7 @@ impl VM {
         self.define_native("delay_mod", 5, |vm, args| {
             use crate::audio::modulation::GraphParamModulator;
             use crate::stdlib::Delay;
+            let args = &vm.time_args(args, "delay_mod", &[TimeArg::new("time", 0, &[])])?[..];
             let time = args[0].as_float().unwrap_or(0.3);
             let mod_signal = &args[1];
             let mod_depth = args[2].as_float().unwrap_or(0.5);
@@ -4312,6 +4387,7 @@ impl VM {
         });
 
         self.define_native_variadic("comb", 1, 4, |vm, args| {
+            let args = &vm.time_args(args, "comb", &[TimeArg::new("time", 0, &["time", "delay"])])?[..];
             let (time, feedback, damping, mix) = Self::parse_comb_params(args);
             let processor = Box::new(CombFilter::new(time, feedback, damping, mix));
 
@@ -4341,7 +4417,11 @@ impl VM {
                     let seconds = duration.duration_to_seconds(tempo, time_sig, sample_rate).unwrap_or(0.3);
                     Delay::new(seconds, feedback, mix)
                 }
-                value => Delay::new(value.as_float().unwrap_or(0.3), feedback, mix),
+                // A curve or a modulator on the time is applied below.
+                value @ (Value::Signal(_) | Value::Modulated(_) | Value::ModulatedParam { .. }) => {
+                    Delay::new(value.as_float().unwrap_or(0.3), feedback, mix)
+                }
+                value => Delay::new(vm.time_seconds(value, "The time of delay()")?, feedback, mix),
             };
             let processor = Box::new(delay);
             let processor = vm.with_timeline_envelopes(processor, args, &[
@@ -4360,7 +4440,9 @@ impl VM {
 
         self.define_native_variadic("reverb", 1, 5, |vm, args| {
             use crate::stdlib::Reverb;
-            let args = &Self::times_in_seconds(vm, args)[..];
+            let args = &vm.time_args(args, "reverb", &[
+                TimeArg::new("predelay", 4, &["predelay", "pre_delay", "pre", "predelay_ms", "pre_ms"]),
+            ])?[..];
             let (size, damping, mix, diffusion, predelay) = Self::parse_reverb_params(args);
             let mut reverb = Reverb::new(size, damping, mix).with_diffusion(diffusion);
             if let Some(predelay_sec) = predelay {
@@ -4386,7 +4468,10 @@ impl VM {
 
         self.define_native_variadic("gate", 1, 5, |vm, args| {
             use crate::stdlib::Gate;
-            let args = &Self::times_in_seconds(vm, args)[..];
+            let args = &vm.time_args(args, "gate", &[
+                TimeArg::new("attack", 1, &["attack"]),
+                TimeArg::new("release", 2, &["release"]),
+            ])?[..];
             let (threshold, attack, release, range, mix) = Self::parse_gate_params(args);
             let processor = Box::new(Gate::new(threshold, attack, release, range, mix));
 
@@ -4415,13 +4500,10 @@ impl VM {
 
         self.define_native_variadic("chorus", 1, 3, |vm, args| {
             use crate::stdlib::Chorus;
-            let rate = args[0].as_float().unwrap_or(1.0);
             // The depth is in milliseconds.
-            let depth = match &args[1] {
-                Value::Duration(_) | Value::Time { .. } => Self::times_in_seconds(vm, &args[1..2])[0].as_float().map(|s| s * 1000.0),
-                other => other.as_float(),
-            }
-            .unwrap_or(5.0);
+            let args = &vm.time_args(args, "chorus", &[TimeArg::in_ms("depth", 1)])?[..];
+            let rate = args[0].as_float().unwrap_or(1.0);
+            let depth = args[1].as_float().unwrap_or(5.0);
             let mix = args[2].as_float().unwrap_or(0.5);
             let processor = Box::new(Chorus::new(rate, depth, mix));
 
@@ -4451,7 +4533,9 @@ impl VM {
 
         self.define_native_variadic("vibrato", 1, 3, |vm, args| {
             use crate::stdlib::Vibrato;
-            let args = &Self::times_in_seconds(vm, args)[..];
+            let args = &vm.time_args(args, "vibrato", &[
+                TimeArg::new("depth", 1, &["depth", "detune", "mod", "depth_ms"]),
+            ])?[..];
             let (rate, depth, mix) = Self::parse_vibrato_params(args);
             let processor = vm.with_timeline_envelopes(Box::new(Vibrato::new(rate, depth, mix)), args, &[
                 ("rate", &["rate", "speed", "freq"]),
@@ -4470,7 +4554,10 @@ impl VM {
         // shorthand `doubler()` is valid in both synth and track-effect chains.
         self.define_native_variadic("doubler", 0, 4, |vm, args| {
             use crate::stdlib::Doubler;
-            let args = &Self::times_in_seconds(vm, args)[..];
+            let args = &vm.time_args(args, "doubler", &[
+                TimeArg::new("time", 0, &["time", "delay"]),
+                TimeArg::new("depth", 1, &["depth", "detune", "mod"]),
+            ])?[..];
             let (time, depth, rate, mix) = Self::parse_doubler_params(args);
             let processor = Box::new(Doubler::new(time, depth, rate, mix));
 
@@ -4521,6 +4608,10 @@ impl VM {
 
         self.define_native_variadic("deess", 1, 6, |vm, args| {
             use crate::stdlib::DeEsser;
+            let args = &vm.time_args(args, "deess", &[
+                TimeArg::new("attack", 3, &["attack"]),
+                TimeArg::new("release", 4, &["release"]),
+            ])?[..];
             let (cutoff, threshold, ratio, attack, release, mix) = Self::parse_deess_params(args);
             let processor = Box::new(DeEsser::new(cutoff, threshold, ratio, attack, release, mix));
 
@@ -4586,7 +4677,9 @@ impl VM {
 
         self.define_native_variadic("limit", 1, 2, |vm, args| {
             use crate::stdlib::Limiter;
-            let args = &Self::times_in_seconds(vm, args)[..];
+            let args = &vm.time_args(args, "limit", &[
+                TimeArg::new("release", 1, &["release"]),
+            ])?[..];
             let (ceiling, release) = Self::parse_limiter_params(args);
             let processor = Box::new(Limiter::new(ceiling, release));
 
@@ -4685,6 +4778,10 @@ impl VM {
         self.define_native_variadic("stutter", 2, 4, |vm, args| {
             use crate::stdlib::{Stutter, StutterDirection};
 
+            let args = &vm.time_args(args, "stutter", &[
+                TimeArg::new("length", 0, &[]),
+                TimeArg::new("retrigger", 1, &[]),
+            ])?[..];
             let length = args[0].as_float().unwrap_or(0.0625); // Default 1/16 at 120bpm
             let retrigger = args[1].as_float().unwrap_or(0.125); // Default 1/8
             let direction = match &args[2] {
@@ -4885,8 +4982,13 @@ impl VM {
                 _ => vec![0.0, 1.0], // Default
             };
 
-            let step_duration = args[1].as_float().unwrap_or(0.25); // Default 1/16 note
-            let glide = args[2].as_float().unwrap_or(0.0);
+            // A plain step is a number of beats. A duration is read at the
+            // declaration's tempo.
+            let step_duration = vm.beats_arg(&args[1], "The step of seq()")?.unwrap_or(0.25); // Default 1/16 note
+            let glide = match &args[2] {
+                Value::None => 0.0,
+                value => vm.time_seconds(value, "The glide of seq()")?,
+            };
             let mode = match &args[3] {
                 Value::String(s) => SeqMode::from_str(s),
                 Value::Int(i) => match *i {
@@ -4923,8 +5025,8 @@ impl VM {
                 Value::Int(i) => *i as f64,
                 _ => -6.0,
             };
-            let attack = vm.duck_time_seconds(&args[3], "attack")?;
-            let release = vm.duck_time_seconds(&args[4], "release")?;
+            let attack = vm.time_seconds(&args[3], "A duck's attack")?;
+            let release = vm.time_seconds(&args[4], "A duck's release")?;
 
             let audio = vm
                 .audio
@@ -5495,7 +5597,8 @@ impl VM {
         });
 
         self.define_native_variadic("humanize", 1, 2, |vm, args| {
-            let time_jitter = args[0].as_float().unwrap_or(0.0).max(0.0);
+            // A plain jitter is a number of beats, as an offset is.
+            let time_jitter = vm.beats_arg(&args[0], "The time of humanize()")?.unwrap_or(0.0).max(0.0);
             let velocity_jitter = args[1].as_float().unwrap_or(0.0).max(0.0);
             let mut obj = HashMap::new();
             obj.insert("__transform__".to_string(), Value::String(Rc::from("humanize")));
@@ -5533,7 +5636,7 @@ impl VM {
             // Sprint 373: `quantize(grid, line { … })` / `quantize(grid,
             // curve { … })` extracts the strength curve via the shared
             // helper. Grid stays static (curve-modulated grid is rare).
-            let grid = args[0].as_float().unwrap_or(0.25).max(0.0001);
+            let grid = vm.beats_arg(&args[0], "The grid of quantize()")?.unwrap_or(0.25).max(0.0001);
             let mut obj = HashMap::new();
             obj.insert("__transform__".to_string(), Value::String(Rc::from("quantize")));
             obj.insert("grid".to_string(), Value::Float(grid));
@@ -5666,8 +5769,11 @@ impl VM {
             Ok(Value::DrumSynth { model: crate::audio::DrumModel::snare(tone) })
         });
 
-        self.define_native_variadic("hat", 0, 1, |_vm, args| {
-            let decay = args.first().and_then(|a| a.as_float()).unwrap_or(0.05);
+        self.define_native_variadic("hat", 0, 1, |vm, args| {
+            let decay = match args.first() {
+                None | Some(Value::None) => 0.05,
+                Some(value) => vm.time_seconds(value, "The decay of hat()")?,
+            };
             Ok(Value::DrumSynth { model: crate::audio::DrumModel::hat(decay) })
         });
 
@@ -8644,8 +8750,8 @@ impl VM {
                     // Pop release, attack, amount, target, trigger from stack
                     let release = self.stack.pop();
                     let attack = self.stack.pop();
-                    let release = self.duck_time_seconds(&release, "release")?;
-                    let attack = self.duck_time_seconds(&attack, "attack")?;
+                    let release = self.time_seconds(&release, "A duck's release")?;
+                    let attack = self.time_seconds(&attack, "A duck's attack")?;
                     let amount = self.stack.pop();
                     let target = self.stack.pop();
                     let trigger = self.stack.pop();
@@ -9408,29 +9514,6 @@ impl VM {
             }
         }
         points.last().unwrap().1
-    }
-
-    /// A duck's attack or release in seconds. A plain number is seconds, as
-    /// for `delay`. A duration such as `5ms` or `1beat` is read at the
-    /// declaration's tempo. Anything else is an error: a duck never falls
-    /// back to a time it was not given.
-    fn duck_time_seconds(&self, value: &Value, what: &str) -> Result<f64, RuntimeError> {
-        let (tempo, time_sig, sample_rate) = self.envelope_timing_context();
-        let seconds = match value {
-            Value::Float(seconds) => Some(*seconds),
-            Value::Int(seconds) => Some(*seconds as f64),
-            duration => duration.duration_to_seconds(tempo, time_sig, sample_rate),
-        };
-        match seconds {
-            Some(seconds) if seconds.is_finite() && seconds >= 0.0 => Ok(seconds),
-            Some(seconds) => Err(RuntimeError::new(format!(
-                "A duck's {what} must be a time of zero or more, not {seconds} seconds."
-            ))),
-            None => Err(RuntimeError::new(format!(
-                "A duck's {what} must be a time such as 5ms or 0.2s, not a {}.",
-                value.type_name()
-            ))),
-        }
     }
 
     /// Resolve duration literals in the declaration's musical context. `ctx`
