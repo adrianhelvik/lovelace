@@ -42,14 +42,14 @@ export interface AudioFileInfo {
 }
 
 export interface FileBrowserApi {
-  folders(): Promise<FileFolder[]>;
+  folders: () => Promise<FileFolder[]>;
   /** Open the system's folder dialog. Null when the person cancels. */
-  addFolder(): Promise<FileFolder | null>;
+  addFolder: () => Promise<FileFolder | null>;
   /** The folders that are left. */
-  removeFolder(id: number): Promise<FileFolder[]>;
-  list(folder: number, relative: string): Promise<FolderListing>;
-  search(query: string): Promise<FileSearchResult>;
-  info(folder: number, relative: string, buckets: number): Promise<AudioFileInfo>;
+  removeFolder: (id: number) => Promise<FileFolder[]>;
+  list: (folder: number, relative: string) => Promise<FolderListing>;
+  search: (query: string) => Promise<FileSearchResult>;
+  info: (folder: number, relative: string, buckets: number) => Promise<AudioFileInfo>;
 }
 
 /** The drag type of an audio file dragged out of the Files tab. Its data is
