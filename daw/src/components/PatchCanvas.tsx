@@ -63,6 +63,7 @@ import { modulationOf, type ModulationValues } from "../modulationValues";
 import { followChoices } from "../modulators";
 import { withBusLevel } from "../busRouting";
 import { PRESET_NAME_MIME } from "../presets";
+import { padsOfSession } from "../duckPads";
 import { alreadyDucks, withDuckChanged } from "../trackDucks";
 import type { Duck, Session, Track } from "../types";
 import { formatDb, formatGainDb, formatPan, parseDecimal } from "../units";
@@ -149,6 +150,7 @@ const COMPACT_BELOW = 0.95;
 export default function PatchCanvas(props: PatchCanvasProps): JSX.Element {
   let viewport!: HTMLDivElement;
   let root!: HTMLDivElement;
+  const padsOf = createMemo(() => padsOfSession(props.session));
   const graph = createMemo(() => buildPatchGraph(props.session));
   const layout = createMemo(() => layoutPatchGraph(graph()));
   const [view, setView] = createSignal({ x: 0, y: 0, zoom: 1 });
@@ -1150,7 +1152,7 @@ export default function PatchCanvas(props: PatchCanvasProps): JSX.Element {
             <Match when={pop().kind === "duck" && (pop() as Extract<Popover, { kind: "duck" }>)}>
               {(p) => (
                 <Show when={props.session.ducks?.[p().duckIndex]}>
-                  {(duck) => <DuckPopover duck={duck()} tracks={props.session.tracks} anchor={p().at}
+                  {(duck) => <DuckPopover duck={duck()} tracks={props.session.tracks} padsOf={padsOf()} anchor={p().at}
                     onChange={(patch) => { const index = p().duckIndex; props.onEdit((s) => ({ ...s, ducks: withDuckChanged(s.ducks ?? [], index, patch) })); }}
                     onRemove={() => { const index = p().duckIndex; props.onEdit((s) => ({ ...s, ducks: (s.ducks ?? []).filter((_: Duck, at: number) => at !== index) })); }}
                     onClose={() => setPopover(null)} />}

@@ -320,6 +320,15 @@ describe("PatchCanvas editing in place", () => {
     expect(t.history.session()!.ducks![0]).toMatchObject({ amount_db: -4, modified: true });
   });
 
+  it("names the pad a duck listens to in the popover its cable opens", () => {
+    const s = demo();
+    s.tracks.push(track(5, "Drums", { instrument: 'kit {\n  C2: pad("Kick", kick(0.72)),\n}' }));
+    s.ducks = [{ trigger: "t_5", target: "t_3", trigger_pad: 36, amount_db: -6 }];
+    mount(s);
+    fireEvent.click(screen.getByRole("button", { name: /^Duck: Drums fader lowers/ }));
+    expect(screen.getByRole("dialog", { name: "Duck from Drums · Kick" })).toBeTruthy();
+  });
+
   it("changes and removes a send from the popover its cable opens", () => {
     const s = demo();
     s.tracks[3]!.sends = [{ bus: "pad_bus", gain_db: -6 }];
