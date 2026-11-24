@@ -49,6 +49,8 @@ beforeEach(() => {
   now = 10_000;
   vi.spyOn(performance, "now").mockImplementation(() => now);
   tauri.reset();
+  // The app keeps its open panels here; an editor left open by one test would still be open for the next.
+  window.localStorage.clear();
   for (const toast of toastList()) dismissToast(toast.id);
 });
 afterEach(() => {
