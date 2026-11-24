@@ -633,3 +633,80 @@ fn the_spec_names_beats_as_the_unit_of_humanize_time() {
         .expect("4.6.2b lists the parameters whose plain number is beats");
     assert!(beats.contains("humanize"), "4.6.2b must list humanize among them, got: {beats}");
 }
+
+// ── A curve or a modulator on a time ────────────────────────────────────────
+
+const LINE: &str = "line { 0: 0.002, 1bars: 0.012 }";
+
+/// An effect whose timeline moves a time parameter keeps doing so: the curve
+/// renders and changes the sound against the curve's start held still.
+#[test]
+fn a_curve_on_a_time_that_the_timeline_moves_still_works() {
+    for (moving, held) in [
+        // The time of delay.
+        ("delay(line { 0: 0.05, 1bars: 0.4 }, 0.5, 0.5)", "delay(0.05, 0.5, 0.5)"),
+        // The depth of vibrato, and its rate.
+        ("vibrato(5, line { 0: 0.0005, 1bars: 0.01 }, 1.0)", "vibrato(5, 0.0005, 1.0)"),
+        ("vibrato(line { 0: 1, 1bars: 12 }, 0.006, 1.0)", "vibrato(1, 0.006, 1.0)"),
+        // The rate of tremolo.
+        ("tremolo(line { 0: 1, 1bars: 12 }, 1.0)", "tremolo(1, 1.0)"),
+    ] {
+        let moving_render = render_chain(moving, 2.0);
+        let held_render = render_chain(held, 2.0);
+        assert_differ(&format!("{moving} against {held}"), &moving_render, &held_render);
+    }
+}
+
+/// An effect that has no timeline for a time parameter refuses a curve on it.
+/// It used to drop the curve and play the parameter's default.
+#[test]
+fn a_curve_on_a_time_the_effect_cannot_move_is_an_error_that_names_the_effect_and_the_parameter() {
+    for (chain, effect, parameter) in [
+        (format!("comb({LINE}, 0.5)"), "comb", "time"),
+        (format!("gate(-30, {LINE}, 0.05)"), "gate", "attack"),
+        (format!("gate({{ release: {LINE} }})"), "gate", "release"),
+        (format!("deess(6500hz, -30, 4, {LINE}, 0.05)"), "deess", "attack"),
+        (format!("limit(-1db, {LINE})"), "limit", "release"),
+        (format!("compress(-20, 4, 0.01, {LINE})"), "compress", "release"),
+        (format!("doubler({LINE})"), "doubler", "time"),
+        (format!("reverb(0.8, 0.5, 0.3, 0.5, {LINE})"), "reverb", "predelay"),
+        (format!("delay_mod({LINE}, lfo(1), 0.0, 0.3, 0.5)"), "delay_mod", "time"),
+        (format!("stutter({LINE}, 0.25)"), "stutter", "length"),
+        (format!("stutter(0.1, {LINE})"), "stutter", "retrigger"),
+        (format!("chorus(1, {LINE}, 0.5)"), "chorus", "depth"),
+        // A rate is read the same way.
+        ("flanger(line { 0: 1, 1bars: 4 })".to_string(), "flanger", "rate"),
+        ("phaser(line { 0: 1, 1bars: 4 })".to_string(), "phaser", "rate"),
+        ("chorus(line { 0: 1, 1bars: 4 }, 5, 0.5)".to_string(), "chorus", "rate"),
+        ("doubler(0.03, 0.01, line { 0: 1, 1bars: 4 })".to_string(), "doubler", "rate"),
+    ] {
+        let synth = format!("sine(@pitch) -> adsr(0.001, 0.0, 1.0, 0.05) -> {chain}");
+        let error = try_render_song(&synth, "C4:1", 0.2).expect_err(&format!("{chain} must not render"));
+        assert!(
+            error.contains(&format!("{parameter} of {effect}()")),
+            "{chain}: the error must name the {parameter} of {effect}(), got: {error}"
+        );
+    }
+}
+
+/// A modulator or a per-note value on such a time is refused as well, and so
+/// is one on a parameter the timeline moves (it moves with a curve only).
+#[test]
+fn a_modulator_or_a_per_note_value_on_a_time_is_an_error_that_names_the_effect_and_the_parameter() {
+    for (synth, effect, parameter) in [
+        // A modulator, after the `adsr`.
+        ("sine(@pitch) -> adsr(0.001, 0.0, 1.0, 0.05) -> comb(0.01 ~ lfo(1/4) * 20%, 0.5)", "comb", "time"),
+        // A value that follows the note, which is moved before the `adsr`.
+        ("sine(@pitch) -> comb(0.002 + @velocity * 0.01, 0.5) -> adsr(0.001, 0.0, 1.0, 0.05)", "comb", "time"),
+        ("sine(@pitch) -> gate(-30, 0.002 + @velocity * 0.01, 0.05) -> adsr(0.001, 0.0, 1.0, 0.05)", "gate", "attack"),
+        ("sine(@pitch) -> delay(0.2 + @velocity * 0.1, 0.5, 0.5) -> adsr(0.001, 0.0, 1.0, 0.05)", "delay", "time"),
+        ("sine(@pitch) -> vibrato(5, 0.002 + @velocity * 0.004, 1.0) -> adsr(0.001, 0.0, 1.0, 0.05)", "vibrato", "depth"),
+        ("sine(@pitch) -> tremolo(2 + @velocity * 4, 1.0) -> adsr(0.001, 0.0, 1.0, 0.05)", "tremolo", "rate"),
+    ] {
+        let error = try_render_song(synth, "C4:1", 0.2).expect_err(&format!("{synth} must not render"));
+        assert!(
+            error.contains(parameter) && error.contains(&format!("{effect}()")),
+            "{synth}: the error must name the {parameter} of {effect}(), got: {error}"
+        );
+    }
+}

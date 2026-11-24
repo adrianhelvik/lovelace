@@ -73,6 +73,10 @@ struct TimeArg {
     keys: &'static [&'static str],
     /// What a plain number in the slot counts.
     unit: TimeUnit,
+    /// The effect's timeline can move this parameter: it takes a `line { … }`
+    /// or `curve { … }`. Every other parameter reads one value, when the
+    /// effect is built, and a curve or a modulator on it is an error.
+    curve: bool,
 }
 
 /// What a plain number counts in a [`TimeArg`].
@@ -88,17 +92,23 @@ enum TimeUnit {
 impl TimeArg {
     /// A time in seconds, positional or by key.
     const fn new(name: &'static str, slot: usize, keys: &'static [&'static str]) -> Self {
-        Self { name, slot, keys, unit: TimeUnit::Seconds }
+        Self { name, slot, keys, unit: TimeUnit::Seconds, curve: false }
     }
 
     /// A positional time whose plain number counts milliseconds.
     const fn in_ms(name: &'static str, slot: usize) -> Self {
-        Self { name, slot, keys: &[], unit: TimeUnit::Milliseconds }
+        Self { name, slot, keys: &[], unit: TimeUnit::Milliseconds, curve: false }
     }
 
     /// A rate in Hz, positional or by key. A duration is one cycle.
     const fn rate(name: &'static str, slot: usize, keys: &'static [&'static str]) -> Self {
-        Self { name, slot, keys, unit: TimeUnit::Hertz }
+        Self { name, slot, keys, unit: TimeUnit::Hertz, curve: false }
+    }
+
+    /// The same parameter, which the effect's timeline can move.
+    const fn with_curve(mut self) -> Self {
+        self.curve = true;
+        self
     }
 }
 
@@ -1557,21 +1567,50 @@ impl VM {
         }
     }
 
+    /// A curve or a modulator written for a time or a rate. `supported` is
+    /// whether the effect's timeline moves this parameter, which it does for
+    /// a `line { … }` or a `curve { … }` and nothing else. Every other case is
+    /// an error that starts with `subject`: the value would otherwise be
+    /// dropped and the parameter would play its default.
+    fn refuse_moving_value(&self, value: &Value, subject: &str, supported: bool) -> Result<(), RuntimeError> {
+        if supported && matches!(value, Value::Signal(_)) && self.extract_envelope_points(value).is_some() {
+            return Ok(());
+        }
+        let what = match value {
+            Value::Signal(_) => "a signal",
+            Value::Modulated(_) | Value::ModulatedParam { .. } => "a modulator",
+            _ => "a per-note value",
+        };
+        Err(RuntimeError::new(if supported {
+            format!("{subject} can move with a line {{ … }} or a curve {{ … }}, not with {what}.")
+        } else {
+            format!(
+                "{subject} cannot move: it cannot take a curve, a modulator or a per-note value ({what} was given), \
+                 so the value would be ignored. It is read once, when the effect is built."
+            )
+        }))
+    }
+
     /// The time and rate parameters of the effect `effect`, read by
     /// `time_seconds` and `rate_hz`. Every one that was written (a parameter
     /// left out, or `none`, is not touched) comes back as a number: seconds,
     /// milliseconds for a parameter in `_ms`, or Hz for a rate, so the
     /// effect's own parser, clamps and defaults stay as they are. A curve or a
-    /// modulator on a parameter is left for the code that reads curves.
+    /// modulator on a parameter that the effect's timeline does not move is an
+    /// error (`refuse_moving_value`), never a default.
     fn time_args(&self, args: &[Value], effect: &str, times: &[TimeArg]) -> Result<Vec<Value>, RuntimeError> {
         let read = |value: &Value, time: &TimeArg, unit: TimeUnit| -> Result<Option<Value>, RuntimeError> {
-            if matches!(
-                value,
-                Value::None | Value::Signal(_) | Value::Modulated(_) | Value::ModulatedParam { .. } | Value::NoteParam { .. }
-            ) {
+            let subject = format!("The {} of {effect}()", time.name);
+            if matches!(value, Value::None) {
                 return Ok(None);
             }
-            let subject = format!("The {} of {effect}()", time.name);
+            if matches!(
+                value,
+                Value::Signal(_) | Value::Modulated(_) | Value::ModulatedParam { .. } | Value::NoteParam { .. }
+            ) {
+                self.refuse_moving_value(value, &subject, time.curve)?;
+                return Ok(None);
+            }
             if unit == TimeUnit::Hertz {
                 return Ok(Some(Value::Float(self.rate_hz(value, &subject)?)));
             }
@@ -1624,6 +1663,9 @@ impl VM {
                 Ok(Some(seconds * self.envelope_timing_context().0 / 60.0))
             }
             Value::Ratio { num, denom } if *denom != 0 => Ok(Some(4.0 * *num as f64 / *denom as f64)),
+            Value::Signal(_) | Value::Modulated(_) | Value::ModulatedParam { .. } | Value::NoteParam { .. } => {
+                self.refuse_moving_value(value, subject, false).map(|()| None)
+            }
             other => other.as_float().filter(|beats| beats.is_finite()).map(Some).ok_or_else(|| {
                 RuntimeError::new(format!(
                     "{subject} must be a length such as 1beat, 250ms or 1/16, or a number of beats, not a {}.",
@@ -4476,9 +4518,10 @@ impl VM {
                     let seconds = duration.duration_to_seconds(tempo, time_sig, sample_rate).unwrap_or(0.3);
                     Delay::new(seconds, feedback, mix)
                 }
-                // A curve or a modulator on the time is applied below.
-                value @ (Value::Signal(_) | Value::Modulated(_) | Value::ModulatedParam { .. }) => {
-                    Delay::new(value.as_float().unwrap_or(0.3), feedback, mix)
+                // A curve on the time is applied below. Nothing else moves it.
+                value @ (Value::Signal(_) | Value::Modulated(_) | Value::ModulatedParam { .. } | Value::NoteParam { .. }) => {
+                    vm.refuse_moving_value(value, "The time of delay()", true)?;
+                    Delay::new(0.3, feedback, mix)
                 }
                 value => Delay::new(vm.time_seconds(value, "The time of delay()")?, feedback, mix),
             };
@@ -4579,7 +4622,7 @@ impl VM {
         self.define_native_variadic("tremolo", 1, 4, |vm, args| {
             use crate::stdlib::Tremolo;
             let args = &vm.time_args(args, "tremolo", &[
-                TimeArg::rate("rate", 0, &["rate", "speed", "freq"]),
+                TimeArg::rate("rate", 0, &["rate", "speed", "freq"]).with_curve(),
             ])?[..];
             let (rate, depth, mix, shape) = Self::parse_tremolo_params(args);
             let processor = Box::new(Tremolo::new(rate, depth, mix).with_shape(shape));
@@ -4599,8 +4642,8 @@ impl VM {
         self.define_native_variadic("vibrato", 1, 3, |vm, args| {
             use crate::stdlib::Vibrato;
             let args = &vm.time_args(args, "vibrato", &[
-                TimeArg::rate("rate", 0, &["rate", "speed", "freq"]),
-                TimeArg::new("depth", 1, &["depth", "detune", "mod", "depth_ms"]),
+                TimeArg::rate("rate", 0, &["rate", "speed", "freq"]).with_curve(),
+                TimeArg::new("depth", 1, &["depth", "detune", "mod", "depth_ms"]).with_curve(),
             ])?[..];
             let (rate, depth, mix) = Self::parse_vibrato_params(args);
             let processor = vm.with_timeline_envelopes(Box::new(Vibrato::new(rate, depth, mix)), args, &[

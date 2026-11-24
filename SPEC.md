@@ -628,8 +628,14 @@ A time that is written but is not a time (a string, a level in `db`, a
 frequency, or a negative time) is an error that names the effect and the
 parameter, such as "The release of gate() must be a time such as 5ms or 0.2s,
 not a string." A time that is left out keeps the effect's default, and a time
-outside the range of the effect is clamped to it, as before. A curve or a
-modulator on a time is read where the effect reads its curves.
+outside the range of the effect is clamped to it, as before.
+
+A time or a rate that an effect's timeline moves takes a `line { … }` or a
+`curve { … }`: the `time` of `delay`, the `rate` and `depth` of `vibrato`, and
+the `rate` of `tremolo`. Every other time or rate is read once, when the effect
+is built, and a curve, a modulator or a value that follows the note written for
+it is an error that names the effect and the parameter, such as "The attack of
+gate() cannot move". It is never dropped for the effect's default.
 
 #### 4.6.3 Built-in Effects
 
