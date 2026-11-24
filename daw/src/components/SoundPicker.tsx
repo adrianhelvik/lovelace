@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createMemo, createSignal, on, onCleanup, type JSX } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, on, onCleanup, untrack, type JSX } from "solid-js";
 import { Portal } from "solid-js/web";
 import { closeOnEscape } from "../escapeDismiss";
 import { pitchForTypingKey } from "../midiTyping";
@@ -47,6 +47,19 @@ export type SoundPickerProps = {
    *  at once through `onShapeCurrent`. */
   current?: PickedSound;
   onShapeCurrent?: (expression: string) => void;
+  /**
+   * Try mode, for changing a track's sound while the song plays. The picker
+   * sits at the top of the window with no scrim, so the song stays in view.
+   * It opens on `current` and its kind of sound. Each selection, and each
+   * change to its shape, goes to `onTry`, which puts it on the track. Enter
+   * or the main button keeps it through `onChoose`. Escape, ✕ and a click
+   * outside go back to `current` through `onClose`.
+   */
+  onTry?: (sound: PickedSound) => void;
+  /** Space plays or stops the song, in try mode. */
+  onTogglePlay?: () => void;
+  /** What else a change changes, such as "Changes 3 phrases". */
+  scope?: string;
 };
 
 const KEYBOARD_KEYS = 24;
@@ -58,6 +71,7 @@ const CURRENT = "__current__";
  *  selected sound on the right with what it plays and a keyboard. A click
  *  selects a sound and plays it. A double-click or Enter picks it. */
 export default function SoundPicker(props: SoundPickerProps): JSX.Element {
+  const trying = () => props.onTry != null;
   const [query, setQuery] = createSignal("");
   const [filter, setFilter] = createSignal<PickerFilter>(NO_FILTER);
   const [recent, setRecent] = createSignal(loadRecentSounds());
@@ -89,7 +103,17 @@ export default function SoundPicker(props: SoundPickerProps): JSX.Element {
     return mine && showsEverything() && query() === "" ? [mine, ...found] : found;
   });
   const groups = createMemo(() => groupByKind(results()));
-  const [selectedName, setSelectedName] = createSignal<string>(props.current ? CURRENT : "");
+  /** In try mode, the library's own row for the sound being replaced. The
+   *  picker opens on it, among the sounds of its kind. */
+  const originalPreset = untrack(() => {
+    const current = props.current;
+    if (!current || !props.onTry) return undefined;
+    return library().find((sound) => sound.expression.trim() === current.expression.trim() && !SOURCE_CATEGORIES.has(sound.category));
+  });
+  if (originalPreset) setFilter({ ...NO_FILTER, kind: originalPreset.category });
+  const [selectedName, setSelectedName] = createSignal<string>(originalPreset?.name ?? (props.current ? CURRENT : ""));
+  /** The row of the sound a try goes back to. */
+  const isOriginal = (sound: InstrumentPreset) => trying() && (sound === originalPreset || sound.category === CURRENT);
   const selected = createMemo(() => {
     const name = selectedName();
     return results().find((sound) => keyOf(sound) === name) ?? results()[0] ?? null;
@@ -105,7 +129,8 @@ export default function SoundPicker(props: SoundPickerProps): JSX.Element {
 
   function select(sound: InstrumentPreset, hear: boolean) {
     setSelectedName(keyOf(sound));
-    if (hear && hearOnSelect()) props.onAudition?.(pickedOf(sound));
+    if (props.onTry) props.onTry(pickedOf(sound));
+    else if (hear && hearOnSelect()) props.onAudition?.(pickedOf(sound));
     queueMicrotask(() => document.getElementById(rowId(sound))?.scrollIntoView({ block: "nearest" }));
   }
   function choose(sound: InstrumentPreset | null) {
@@ -119,6 +144,29 @@ export default function SoundPicker(props: SoundPickerProps): JSX.Element {
     props.onClose();
   }
   closeOnEscape(close);
+
+  let panel: HTMLDivElement | undefined;
+  // In try mode nothing covers the page. A press outside the picker goes
+  // back, as Escape does, before the press does anything there.
+  if (props.onTry) {
+    const pressOutside = (event: PointerEvent) => {
+      if (dragging() || !panel || (event.target instanceof Node && panel.contains(event.target))) return;
+      close();
+    };
+    window.addEventListener("pointerdown", pressOutside, true);
+    onCleanup(() => window.removeEventListener("pointerdown", pressOutside, true));
+  }
+  /** In try mode the picker keeps its keys from the app's shortcuts, except
+   *  Escape, which closes it, and the keys with Cmd or Ctrl, such as undo.
+   *  Space plays or stops the song, unless it types into a search. */
+  function onTryKeyDown(event: KeyboardEvent) {
+    if (!trying() || event.key === "Escape" || event.metaKey || event.ctrlKey) return;
+    if (event.key === " " && !(event.target === searchInput && query() !== "")) {
+      event.preventDefault();
+      props.onTogglePlay?.();
+    }
+    event.stopPropagation();
+  }
 
   /** The arrow keys move the selection from the search field or the list. */
   function step(by: number) {
@@ -145,6 +193,7 @@ export default function SoundPicker(props: SoundPickerProps): JSX.Element {
     if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
     const key = event.key.toLowerCase();
     if (key === " ") {
+      if (trying()) return;
       event.preventDefault();
       const sound = selected();
       if (sound) props.onAudition?.(pickedOf(sound));
@@ -213,15 +262,28 @@ export default function SoundPicker(props: SoundPickerProps): JSX.Element {
 
   return (
     <Portal>
-      <div class="fixed inset-0 z-[100] flex items-start justify-center bg-(--color-scrim) px-4 pb-4 pt-[min(6vh,56px)] backdrop-blur-sm"
-        classList={{ "pointer-events-none opacity-0": dragging() }}
-        role="dialog" aria-modal="true" aria-labelledby="sound-picker-title" onClick={close}>
-        <div class="flex max-h-[calc(100dvh-min(6vh,56px)-1rem)] w-full max-w-[1100px] flex-col overflow-hidden rounded-lg border border-(--color-border-strong) bg-(--color-surface) shadow-2xl"
-          onClick={(event) => event.stopPropagation()}>
+      <div class={`fixed z-[100] flex items-start justify-center px-4 ${trying()
+          ? "pointer-events-none inset-x-0 top-0 pt-2"
+          : "inset-0 bg-(--color-scrim) pb-4 pt-[min(6vh,56px)] backdrop-blur-sm"}`}
+        classList={{ "pointer-events-none opacity-0": dragging() && !trying() }}
+        role="dialog" aria-modal={trying() ? "false" : "true"} aria-labelledby="sound-picker-title" onClick={() => { if (!trying()) close(); }}>
+        <div ref={panel} class="flex w-full max-w-[1100px] flex-col overflow-hidden rounded-lg border border-(--color-border-strong) bg-(--color-surface) shadow-2xl"
+          classList={{
+            "max-h-[calc(100dvh-min(6vh,56px)-1rem)]": !trying(),
+            "pointer-events-auto h-[min(460px,52dvh)]": trying(),
+          }}
+          onClick={(event) => event.stopPropagation()} onKeyDown={onTryKeyDown}>
           <header class="flex shrink-0 items-center gap-3 border-b border-(--color-border) px-4 py-2.5">
             <h2 id="sound-picker-title" class="text-sm font-semibold">{props.title}</h2>
-            <span class="text-[11px] text-(--color-text-muted)">Click a sound to hear it. Double-click or Enter picks it.</span>
-            <button class="icon-button ml-auto" onClick={close} aria-label="Close the sound picker (Esc)" title="Close · Esc"><UiIcon name="close" size={16} /></button>
+            <Show when={trying()} fallback={<span class="text-[11px] text-(--color-text-muted)">Click a sound to hear it. Double-click or Enter picks it.</span>}>
+              <span class="min-w-0 truncate text-[11px] text-(--color-text-muted)">
+                Each sound you move to plays in the song. It was {props.current?.name}.
+              </span>
+              <Show when={props.scope}>{(scope) => <span class="shrink-0 rounded-full border border-(--color-sound)/60 px-2 py-0.5 text-[10px] text-(--color-sound)">{scope()}</span>}</Show>
+            </Show>
+            <button class="icon-button ml-auto" onClick={close}
+              aria-label={trying() ? `Back to ${props.current?.name ?? "the sound"} (Esc)` : "Close the sound picker (Esc)"}
+              title={trying() ? `Back to ${props.current?.name ?? "the sound"} · Esc` : "Close · Esc"}><UiIcon name="close" size={16} /></button>
           </header>
 
           <div class="flex shrink-0 items-center gap-3 border-b border-(--color-border) px-4 py-2">
@@ -230,7 +292,7 @@ export default function SoundPicker(props: SoundPickerProps): JSX.Element {
               type="search" aria-label="Search sounds" placeholder="Search by name or character: warm, squelchy, airy…"
               class="h-8 flex-1 rounded border border-(--color-border) bg-(--color-bg) px-2 text-sm outline-none focus:border-(--color-accent)"
               value={query()} onInput={(event) => setQuery(event.currentTarget.value)} onKeyDown={onKeyDown} />
-            <Show when={props.onAudition}>
+            <Show when={props.onAudition && !trying()}>
               <label class="flex shrink-0 cursor-pointer items-center gap-1.5 text-[11px] text-(--color-text-dim)">
                 <input type="checkbox" checked={hearOnSelect()} onChange={toggleHear} class="accent-(--color-accent)" />
                 Hear on click
@@ -278,6 +340,7 @@ export default function SoundPicker(props: SoundPickerProps): JSX.Element {
                         <NoteShape expression={sound.expression} width={44} height={22} />
                         <span class="min-w-0 truncate text-xs">
                           <span class="font-semibold text-(--color-text)">{sound.name}</span>
+                          <Show when={isOriginal(sound)}><span class="ml-1 text-(--color-text-muted)">· was</span></Show>
                           <Show when={(sound.tags?.length ?? 0) > 0}><span class="ml-2 text-(--color-text-muted)">{sound.tags!.join(" · ")}</span></Show>
                         </span>
                         <span class="flex items-center gap-2 text-[10px] text-(--color-text-muted)">
@@ -309,7 +372,7 @@ export default function SoundPicker(props: SoundPickerProps): JSX.Element {
                         )}</For>
                       </p>
                     </Show>
-                    <Show when={props.onAudition}>
+                    <Show when={props.onAudition && !trying()}>
                       <button class="flex items-center gap-2 rounded-md border border-(--color-border) bg-(--color-bg) px-2.5 py-2 text-left text-xs text-(--color-text-dim) hover:border-(--color-accent)"
                         onClick={() => props.onAudition?.(pickedOf(sound()))} aria-label={`Hear ${sound().name}`}>
                         <span class="grid size-6 place-items-center rounded-full bg-(--color-accent) text-(--color-bg)"><UiIcon name="play" size={11} /></span>
@@ -335,7 +398,8 @@ export default function SoundPicker(props: SoundPickerProps): JSX.Element {
                       <div class="rounded-md border border-(--color-border) bg-(--color-bg)/70 p-2">
                         <SynthShape expression={draft() ?? sound().expression} onChange={(next) => {
                           setDraft(next);
-                          if (sound().category === CURRENT) props.onShapeCurrent?.(next);
+                          if (props.onTry) props.onTry({ ...pickedOf(sound()), expression: next });
+                          else if (sound().category === CURRENT) props.onShapeCurrent?.(next);
                         }} />
                       </div>
                     </Show>
@@ -351,7 +415,7 @@ export default function SoundPicker(props: SoundPickerProps): JSX.Element {
                         {shaping() ? "Hide the shape" : "Shape it"}
                       </button>
                       <button class="flex-1 rounded-md bg-(--color-accent) px-3 py-1.5 text-xs font-semibold text-(--color-bg) hover:brightness-110"
-                        onClick={() => choose(sound())}>{props.chooseLabel} ⏎</button>
+                        onClick={() => choose(sound())}>{trying() ? `Keep ${sound().name}` : props.chooseLabel} ⏎</button>
                     </div>
                   </>
                 )}
@@ -360,7 +424,12 @@ export default function SoundPicker(props: SoundPickerProps): JSX.Element {
           </div>
 
           <footer class="flex shrink-0 flex-wrap gap-x-5 gap-y-1 border-t border-(--color-border) px-4 py-1.5 text-[11px] text-(--color-text-muted)">
-            <span>↑ ↓ hear the next</span><span>⏎ pick</span><span>Tab, then A–K play the keys</span><span>Space plays it again</span><span>Esc closes</span>
+            <Show when={trying()} fallback={<>
+              <span>↑ ↓ hear the next</span><span>⏎ pick</span><span>Tab, then A–K play the keys</span><span>Space plays it again</span><span>Esc closes</span>
+            </>}>
+              <span>↑ ↓ try the next</span><span>⏎ keep it</span><span>Space plays or stops the song</span>
+              <span class="text-(--color-text-dim)">Esc, ✕ or a click outside: back to {props.current?.name}</span>
+            </Show>
           </footer>
         </div>
       </div>
