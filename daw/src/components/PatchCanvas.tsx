@@ -255,12 +255,12 @@ export default function PatchCanvas(props: PatchCanvasProps): JSX.Element {
     setSelected(null);
     const start = { x: event.clientX, y: event.clientY };
     const origin = view();
-    track(event, (move) => setView({ ...origin, x: origin.x + move.clientX - start.x, y: origin.y + move.clientY - start.y }));
+    trackPointerDrag(event, (move) => setView({ ...origin, x: origin.x + move.clientX - start.x, y: origin.y + move.clientY - start.y }));
   }
 
   /** Follow one pointer until it lifts. Escape ends the gesture with
    *  `done(null)`, so a cancelled drag changes nothing. */
-  function track(event: PointerEvent, move: (e: PointerEvent) => void, done?: (e: PointerEvent | null) => void) {
+  function trackPointerDrag(event: PointerEvent, move: (e: PointerEvent) => void, done?: (e: PointerEvent | null) => void) {
     const owner = window;
     const onMove = (e: PointerEvent) => { if (e.pointerId === event.pointerId) move(e); };
     const onUp = (e: PointerEvent) => { if (e.pointerId !== event.pointerId) return; cleanup(); done?.(e); };
@@ -392,7 +392,7 @@ export default function PatchCanvas(props: PatchCanvasProps): JSX.Element {
     const offset = { x: grab.x - rect.x, y: grab.y - rect.y };
     const from = { owner: box.owner, index: box.index };
     let moved = false;
-    track(event, (move) => {
+    trackPointerDrag(event, (move) => {
       moved ||= Math.hypot(move.clientX - start.x, move.clientY - start.y) > DRAG_THRESHOLD;
       if (!moved) return;
       const at = toWorld(move.clientX, move.clientY);
@@ -420,7 +420,7 @@ export default function PatchCanvas(props: PatchCanvasProps): JSX.Element {
     event.stopPropagation();
     const start = { x: event.clientX, y: event.clientY };
     let moved = false;
-    track(event, (move) => {
+    trackPointerDrag(event, (move) => {
       moved ||= Math.hypot(move.clientX - start.x, move.clientY - start.y) > DRAG_THRESHOLD;
       if (!moved) return;
       const at = toWorld(move.clientX, move.clientY);

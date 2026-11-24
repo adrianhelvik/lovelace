@@ -47,7 +47,7 @@ export default function TrackMixControls(props: Props): JSX.Element {
 
   /** Follows a drag from `event` on the whole window, so it keeps going
    *  outside the control. `apply` receives the distance moved. */
-  function follow(event: PointerEvent, apply: (dx: number, dy: number, fine: boolean) => void) {
+  function followPointerDrag(event: PointerEvent, apply: (dx: number, dy: number, fine: boolean) => void) {
     const element = event.currentTarget as HTMLElement;
     const owner = element.ownerDocument.defaultView;
     if (!owner) return;
@@ -80,7 +80,7 @@ export default function TrackMixControls(props: Props): JSX.Element {
     if (props.panAutomated) { event.stopPropagation(); props.onAutomate?.("pan"); return; }
     const start = props.pan;
     // Up or right turns the knob right.
-    follow(event, (dx, dy, fine) => props.onChangePan(panAfterDrag(start, dx - dy, fine)));
+    followPointerDrag(event, (dx, dy, fine) => props.onChangePan(panAfterDrag(start, dx - dy, fine)));
   }
 
   function pressVolume(event: PointerEvent) {
@@ -88,7 +88,7 @@ export default function TrackMixControls(props: Props): JSX.Element {
     if (props.volumeAutomated) { event.stopPropagation(); props.onAutomate?.("volume"); return; }
     const start = props.volume;
     const width = Math.max(48, (event.currentTarget as HTMLElement).getBoundingClientRect().width);
-    follow(event, (dx, _dy, fine) => props.onChangeVolume(clamp(start + (dx / width) * MAX_VOLUME / (fine ? 5 : 1), 0, MAX_VOLUME)));
+    followPointerDrag(event, (dx, _dy, fine) => props.onChangeVolume(clamp(start + (dx / width) * MAX_VOLUME / (fine ? 5 : 1), 0, MAX_VOLUME)));
   }
 
   function resetPan(event: MouseEvent) {

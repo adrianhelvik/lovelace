@@ -47,11 +47,11 @@ export default tseslint.config(
           // App.tsx startUp: registers the function with onCleanup, so it runs when App unmounts.
           "onUnmount",
           // Pointer drags: the callbacks run on pointermove and pointerup. These are local
-          // helpers in VocalEditor.tsx, PatchCanvas.tsx and TrackMixControls.tsx. Elsewhere
-          // `track` and `follow` name accessors and test fixtures, which take no callbacks.
+          // helpers in VocalEditor.tsx, PatchCanvas.tsx and TrackMixControls.tsx, named for
+          // what they do so that no unrelated function shares the name.
           "followBlockPointer",
-          "track",
-          "follow",
+          "trackPointerDrag",
+          "followPointerDrag",
           // PhraseCanvas props: App keeps the function and calls it from its own drop handlers.
           "onRegisterCanvasPointResolver",
           "onRegisterInstrumentDrop",
