@@ -68,7 +68,7 @@ describe("right-click menus on browser rows", () => {
     await waitFor(() => expect(remove).toHaveBeenCalledWith("Warm pad"));
   });
 
-  it("offers only Unfavourite on a built-in preset that is a favourite", async () => {
+  it("offers only Unfavourite on a built-in preset that is a favourite", () => {
     const favourite = vi.fn();
     renderShelf({ favorites: new Set(["Sub Sine"]), onToggleFavorite: favourite });
 
@@ -99,7 +99,7 @@ describe("row buttons that show on hover", () => {
     expect(button.className).toContain("focus-visible:outline-2");
   }
 
-  it("show while they have keyboard focus and carry a plain label", async () => {
+  it("show while they have keyboard focus and carry a plain label", () => {
     renderShelf();
     expectRevealedOnFocus(screen.getByRole("button", { name: "Favourite Warm pad" }));
     expectRevealedOnFocus(screen.getByRole("button", { name: "Remove preset Warm pad" }));

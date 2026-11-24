@@ -242,7 +242,7 @@ describe("cancelling a preparation", () => {
     preview.dispose();
   });
 
-  it("prepares the same phrase again after cancel", async () => {
+  it("prepares the same phrase again after cancel", () => {
     vi.useFakeTimers();
     const fake = deferredInvoker();
     const preview = createTrackPreview(fake.invoke);

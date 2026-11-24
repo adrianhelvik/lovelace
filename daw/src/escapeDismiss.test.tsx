@@ -65,7 +65,7 @@ const overlays: Array<[string, (onClose: () => void) => JSX.Element]> = [
 ];
 
 describe("Escape that closes an overlay", () => {
-  it.each(overlays)("closes %s and does not reach the workspace shortcuts", async (_name, overlay) => {
+  it.each(overlays)("closes %s and does not reach the workspace shortcuts", (_name, overlay) => {
     const onClose = vi.fn();
     render(() => overlay(onClose));
 
@@ -75,7 +75,7 @@ describe("Escape that closes an overlay", () => {
     expect(workspaceActed).toEqual([false]);
   });
 
-  it("closes the transport options popover and does not reach the workspace shortcuts", async () => {
+  it("closes the transport options popover and does not reach the workspace shortcuts", () => {
     render(() => (
       <TransportOptionsPopover state="playing" positionBeats={5} totalBeats={32} beatsPerBar={4} bpm={120}
         loopRegion={null} metronomeVolume={0.5} followPlayhead automationWrite={false} swing={0}
@@ -90,7 +90,7 @@ describe("Escape that closes an overlay", () => {
     expect(workspaceActed).toEqual([false]);
   });
 
-  it("closes the master output popover and does not reach the workspace shortcuts", async () => {
+  it("closes the master output popover and does not reach the workspace shortcuts", () => {
     render(() => (
       <MasterOutputPopover volume={0.8} volumeAutomated={false} pan={0} panAutomated={false} muted={false}
         onChangeVolume={() => {}} onChangePan={() => {}} onToggleMute={() => {}} />
@@ -105,7 +105,7 @@ describe("Escape that closes an overlay", () => {
     expect(workspaceActed).toEqual([false]);
   });
 
-  it("leaves Escape to the workspace when a popover is closed", async () => {
+  it("leaves Escape to the workspace when a popover is closed", () => {
     render(() => (
       <MasterOutputPopover volume={0.8} volumeAutomated={false} pan={0} panAutomated={false} muted={false}
         onChangeVolume={() => {}} onChangePan={() => {}} onToggleMute={() => {}} />
@@ -116,7 +116,7 @@ describe("Escape that closes an overlay", () => {
     expect(workspaceActed).toEqual([true]);
   });
 
-  it("closes only the newest of two open overlays", async () => {
+  it("closes only the newest of two open overlays", () => {
     const outer = vi.fn();
     const inner = vi.fn();
     const removeOuter = pushEscapeLayer(outer);

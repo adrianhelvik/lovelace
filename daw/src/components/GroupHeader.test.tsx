@@ -5,7 +5,7 @@ import GroupHeader from "./GroupHeader";
 
 afterEach(cleanup);
 
-it("sets the group's volume, mute and solo, each control named after the group", async () => {
+it("sets the group's volume, mute and solo, each control named after the group", () => {
   const onChangeVolume = vi.fn(), onToggleMute = vi.fn(), onToggleSolo = vi.fn();
   render(() => (
     <GroupHeader track={{ id: 9, name: "Drums", instrument: "", clips: [], volume: 1, is_group: true }} color="#fff" width={240} height={32}

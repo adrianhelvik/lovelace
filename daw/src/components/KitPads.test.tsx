@@ -29,7 +29,7 @@ it("lists each pad with its row, name and library sound", () => {
   expect(pads[1]!.textContent).toContain("D2");
 });
 
-it("renames a pad and removes a pad, each as its own undo step", async () => {
+it("renames a pad and removes a pad, each as its own undo step", () => {
   const { onChange, last } = renderPads();
   fireEvent.change(screen.getByRole("textbox", { name: "Name of the pad on D2" }), { target: { value: " Rim " } });
   expect(last().pads[1]!.name).toBe("Rim");
@@ -38,7 +38,7 @@ it("renames a pad and removes a pad, each as its own undo step", async () => {
   expect(last().pads.map((p) => p.name)).toEqual(["Snare"]);
 });
 
-it("sets a pad's level and pan while the slider moves", async () => {
+it("sets a pad's level and pan while the slider moves", () => {
   const { onChange, last } = renderPads();
   fireEvent.input(screen.getByRole("slider", { name: "Level of Snare" }), { target: { value: "-6" } });
   expect(last().pads[1]!.levelDb).toBe(-6);
@@ -47,7 +47,7 @@ it("sets a pad's level and pan while the slider moves", async () => {
   expect(last().pads[0]!.pan).toBe(-0.5);
 });
 
-it("changes a pad's sound and adds a pad from the sound picker", async () => {
+it("changes a pad's sound and adds a pad from the sound picker", () => {
   const { last } = renderPads();
   fireEvent.click(screen.getByRole("button", { name: "Change the sound of Snare" }));
   fireEvent.click(screen.getByRole("button", { name: /^Clap\b/ }));
@@ -60,13 +60,13 @@ it("changes a pad's sound and adds a pad from the sound picker", async () => {
   ]);
 });
 
-it("plays one pad's hit", async () => {
+it("plays one pad's hit", () => {
   const { onAudition } = renderPads();
   fireEvent.click(screen.getByRole("button", { name: "Play Snare" }));
   expect(parseKit(onAudition.mock.lastCall![0])).toEqual({ pads: [{ pitch: 60, name: "Snare", sound: "snare(0.58)", levelDb: 0, pan: 0, note: 38 }] });
 });
 
-it.each([["Change the sound of Kick"], ["+ Add pad"]])("opens the pad picker from %s on drum sounds, without whole kits", async (button) => {
+it.each([["Change the sound of Kick"], ["+ Add pad"]])("opens the pad picker from %s on drum sounds, without whole kits", (button) => {
   renderPads();
   fireEvent.click(screen.getByRole("button", { name: button }));
   expect(screen.getByRole("button", { name: "Synth Drums" }).getAttribute("aria-pressed")).toBe("true");
@@ -79,7 +79,7 @@ it.each([["Change the sound of Kick"], ["+ Add pad"]])("opens the pad picker fro
   expect(all.some((text) => /^(GM )?drum kit/i.test(text.trim()))).toBe(false);
 });
 
-it("keeps the mouse wheel inside the pad picker's list", async () => {
+it("keeps the mouse wheel inside the pad picker's list", () => {
   renderPads();
   fireEvent.click(screen.getByRole("button", { name: "Change the sound of Kick" }));
   const scroller = document.querySelector("[data-preset-choice]")!.closest<HTMLElement>(".overflow-y-auto")!;
@@ -92,7 +92,7 @@ function draggedFile(path: string) {
   return { types: Object.keys(data), getData: (type: string) => data[type] ?? "", dropEffect: "none" };
 }
 
-it("puts a file dropped on a pad on that pad, and keeps the drop from reaching the page", async () => {
+it("puts a file dropped on a pad on that pad, and keeps the drop from reaching the page", () => {
   const { last } = renderPads();
   const snare = document.querySelector('[data-pad-pitch="38"]')!;
   const pageDrop = vi.fn();
@@ -112,7 +112,7 @@ it("shows the name of a pad's file as its sound", () => {
 
 it("puts a file picked with From a file… on a pad and on a new pad", async () => {
   const onChange = vi.fn<(expression: string, discrete: boolean) => void>();
-  const pickFile = vi.fn(async () => "/Samples/Kicks/Deep.wav");
+  const pickFile = vi.fn(() => Promise.resolve("/Samples/Kicks/Deep.wav"));
   render(() => <KitPads kit={KIT} onChange={onChange} onPickFile={pickFile} />);
   fireEvent.click(screen.getByRole("button", { name: "Change the sound of Kick" }));
   fireEvent.click(screen.getByRole("button", { name: "From a file…" }));

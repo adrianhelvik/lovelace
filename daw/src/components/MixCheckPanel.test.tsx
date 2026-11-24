@@ -43,7 +43,7 @@ async function runCheck() {
 }
 
 beforeEach(() => {
-  answer = async () => mixCheckReport();
+  answer = () => Promise.resolve(mixCheckReport());
   core.invoke.mockImplementation(async (command: string) => {
     if (command === "analysis_profiles") return mixCheckProfiles;
     if (command === "analyze_session") return answer();
@@ -92,7 +92,7 @@ describe("MixCheckPanel", () => {
   });
 
   it("shows a failed check with the reason it received", async () => {
-    answer = async () => { throw new Error("render failed: no tracks"); };
+    answer = () => Promise.reject(new Error("render failed: no tracks"));
     vi.spyOn(console, "error").mockImplementation(() => {});
     setup();
     fireEvent.click(checkButton());
@@ -205,7 +205,7 @@ describe("MixCheckPanel", () => {
   });
 
   it("leaves out the parts a mono song without stems has no data for", async () => {
-    answer = async () => mixCheckReport({ stereo: null, stems: null, reference: null, gain_reduction: [] });
+    answer = () => Promise.resolve(mixCheckReport({ stereo: null, stems: null, reference: null, gain_reduction: [] }));
     setup();
     await runCheck();
     expect(screen.queryByRole("heading", { name: "Stereo" })).toBeNull();
@@ -216,9 +216,9 @@ describe("MixCheckPanel", () => {
   });
 
   it("shows one row per gain-reduction series", async () => {
-    answer = async () => mixCheckReport({
+    answer = () => Promise.resolve(mixCheckReport({
       gain_reduction: [{ name: "master limiter", stage: "master", processor: "limiter", max_db: 6, mean_db: 1.5, p95_db: 4.2, median_active_db: 3, active_pct: 40 }],
-    });
+    }));
     setup();
     await runCheck();
     expect(screen.getByRole("heading", { name: "Gain reduction" })).toBeTruthy();
@@ -240,7 +240,7 @@ describe("MixCheckPanel", () => {
 
   it("says why the report could not be copied", async () => {
     const refused = Object.assign(new Error("Document is not focused."), { name: "NotAllowedError" });
-    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: vi.fn(async () => { throw refused; }) } });
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: vi.fn(() => Promise.reject(refused)) } });
     vi.spyOn(console, "error").mockImplementation(() => {});
     setup();
     await runCheck();

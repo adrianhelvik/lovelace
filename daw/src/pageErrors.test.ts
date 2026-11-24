@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
 
-const invoke = vi.fn(async () => undefined);
+const invoke = vi.fn(() => Promise.resolve(undefined));
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 const { logUncaughtPageErrors } = await import("./pageErrors");
 const { toastList } = await import("./toasts");

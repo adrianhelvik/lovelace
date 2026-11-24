@@ -7,7 +7,7 @@ const tauri = await vi.hoisted(async () => (await import("./testing/fakeTauri"))
 vi.mock("@tauri-apps/api/core", () => ({ invoke: tauri.invoke, isTauri: () => true }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: tauri.listen }));
 vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => tauri.appWindow }));
-vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn(async () => null), save: vi.fn(async () => null), ask: vi.fn(async () => true), confirm: vi.fn(async () => true), message: vi.fn() }));
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn(() => Promise.resolve(null)), save: vi.fn(() => Promise.resolve(null)), ask: vi.fn(() => Promise.resolve(true)), confirm: vi.fn(() => Promise.resolve(true)), message: vi.fn() }));
 
 import App from "./App";
 import { contextMenu } from "./contextMenu";
@@ -44,7 +44,7 @@ const panel = () => screen.getByRole("region", { name: /^Track panel · / });
 const cutoffRow = () => panel().querySelector<HTMLElement>("[data-value-row=cutoff]")!;
 const band = () => cutoffRow().querySelector<HTMLElement>("[data-mod-range]");
 const choose = (name: string, value: string) => fireEvent.change(within(panel()).getByRole("combobox", { name }), { target: { value } });
-async function typeInto(name: string, value: string) {
+function typeInto(name: string, value: string) {
   const field = within(panel()).getByRole("spinbutton", { name });
   fireEvent.focus(field);
   fireEvent.input(field, { target: { value } });
@@ -89,7 +89,7 @@ it("changes the source and the amount, and each change is one undo step", async 
   await startWithFilter();
   fireEvent.click(within(panel()).getByRole("button", { name: "Add modulator to cutoff" }));
 
-  await typeInto("Amount value", "2");
+  typeInto("Amount value", "2");
   expect(band()!.getAttribute("title")).toBe("Moves from 500 Hz to 8000 Hz");
 
   choose("Source", "steps");

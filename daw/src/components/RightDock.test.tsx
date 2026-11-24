@@ -17,7 +17,7 @@ function mount(start: DockTab = "track", windowWidth = 1400) {
 
 const panel = (name: string) => document.getElementById(`right-dock-${name}`)!;
 
-it("shows only the chosen tab's panel and keeps the other one mounted", async () => {
+it("shows only the chosen tab's panel and keeps the other one mounted", () => {
   const { tab } = mount();
   expect(screen.getByRole("tab", { name: "Track" }).getAttribute("aria-selected")).toBe("true");
   expect(panel("track").classList.contains("hidden")).toBe(false);
@@ -29,7 +29,7 @@ it("shows only the chosen tab's panel and keeps the other one mounted", async ()
   expect(panel("mix").classList.contains("hidden")).toBe(false);
 });
 
-it("closes the whole dock from its close button", async () => {
+it("closes the whole dock from its close button", () => {
   const { close } = mount("mix");
   fireEvent.click(screen.getByRole("button", { name: "Close the right dock" }));
   expect(close).toHaveBeenCalledOnce();

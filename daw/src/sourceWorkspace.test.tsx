@@ -40,9 +40,7 @@ describe("Lovelace source workspace", () => {
   });
 
   it("keeps an invalid draft and the last valid project in place", async () => {
-    const apply = vi.fn(async () => {
-      throw new Error("parse errors: expected `}` at line 3");
-    });
+    const apply = vi.fn(() => Promise.reject(new Error("parse errors: expected `}` at line 3")));
     const view = render(() => (
       <SourceWorkspace
         source={"song valid { }\nplay(valid)"}
@@ -73,7 +71,7 @@ describe("Lovelace source workspace", () => {
     const nativeConfirm = vi.fn(() => true);
     vi.stubGlobal("confirm", nativeConfirm);
     const [source, setSource] = createSignal("song first { }\nplay(first)");
-    const apply = vi.fn(async () => "song normalized { }\nplay(normalized)");
+    const apply = vi.fn(() => Promise.resolve("song normalized { }\nplay(normalized)"));
     const view = render(() => (<>
       <SourceWorkspace
         source={source()}
@@ -133,7 +131,7 @@ describe("Lovelace source workspace", () => {
             onDraftChange(draft);
             if (draft) setRetained(draft);
           }}
-          onApplyAndPlay={async (source) => source}
+          onApplyAndPlay={(source) => Promise.resolve(source)}
           onClose={() => {
             close();
             setOpen(false);

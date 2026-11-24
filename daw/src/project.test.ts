@@ -12,7 +12,7 @@ const session = { bpm: 120, time_signature: [4, 4], tracks: [] } as Session;
 
 beforeEach(() => {
   vi.mocked(save).mockReset().mockResolvedValue(null);
-  vi.mocked(invoke).mockReset().mockImplementation(async (name) => (name === "project_extension" ? "lvld" : undefined));
+  vi.mocked(invoke).mockReset().mockImplementation((name) => Promise.resolve(name === "project_extension" ? "lvld" : undefined));
 });
 
 const suggested = () => vi.mocked(save).mock.calls[0]![0]!.defaultPath;

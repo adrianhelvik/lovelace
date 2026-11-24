@@ -87,7 +87,7 @@ describe("startup recovery prompt", () => {
     expect(view.getByRole("dialog").textContent).toContain("2 songs·2 tracks·2 clips·2 notes");
   });
 
-  it("discards only through the explicit secondary action", async () => {
+  it("discards only through the explicit secondary action", () => {
     const recover = vi.fn();
     const discard = vi.fn();
     const view = render(() => (

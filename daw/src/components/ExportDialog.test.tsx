@@ -56,11 +56,11 @@ beforeEach(() => {
     getItem: (key: string) => items.get(key) ?? null,
     setItem: (key: string, value: string) => void items.set(key, value),
   } });
-  core.invoke.mockImplementation(async (command: string, args: { path?: string; dir?: string }) => {
-    if (command === "bounce_session") return report({ path: args.path! });
-    if (command === "export_stems_report") return [report({ path: `${args.dir}/Bass.wav` }), report({ path: `${args.dir}/Drums.wav` })];
-    if (command === "measure_session_loudness") return measured;
-    return undefined;
+  core.invoke.mockImplementation((command: string, args: { path?: string; dir?: string }) => {
+    if (command === "bounce_session") return Promise.resolve(report({ path: args.path! }));
+    if (command === "export_stems_report") return Promise.resolve([report({ path: `${args.dir}/Bass.wav` }), report({ path: `${args.dir}/Drums.wav` })]);
+    if (command === "measure_session_loudness") return Promise.resolve(measured);
+    return Promise.resolve(undefined);
   });
 });
 
@@ -116,8 +116,8 @@ describe("ExportDialog", () => {
 
   it("says when the true-peak ceiling kept the file below the target", async () => {
     dialog.save.mockResolvedValue("/out/Night Drive.wav");
-    core.invoke.mockImplementation(async (command: string) =>
-      command === "bounce_session" ? report({ integrated_lufs: -10.6, ceiling_limited: true }) : undefined);
+    core.invoke.mockImplementation((command: string) =>
+      Promise.resolve(command === "bounce_session" ? report({ integrated_lufs: -10.6, ceiling_limited: true }) : undefined));
     renderDialog();
     fireEvent.click(screen.getByRole("button", { name: /Loud/ }));
     fireEvent.click(screen.getByRole("button", { name: "Export…" }));
@@ -220,9 +220,9 @@ describe("ExportDialog", () => {
   });
 
   it("says why the song could not be measured", async () => {
-    core.invoke.mockImplementation(async (command: string) => {
-      if (command === "measure_session_loudness") throw new Error("the song has no sound in this range");
-      return undefined;
+    core.invoke.mockImplementation((command: string) => {
+      if (command === "measure_session_loudness") return Promise.reject(new Error("the song has no sound in this range"));
+      return Promise.resolve(undefined);
     });
     vi.spyOn(console, "error").mockImplementation(() => {});
     renderDialog();

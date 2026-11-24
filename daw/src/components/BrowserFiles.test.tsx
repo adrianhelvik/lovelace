@@ -35,18 +35,18 @@ function fakeApi(extra: Partial<FileBrowserApi> = {}): FileBrowserApi {
   };
   let folders = [KICKS, LOOPS];
   return {
-    folders: vi.fn(async () => folders),
-    addFolder: vi.fn(async () => null),
-    removeFolder: vi.fn(async (id: number) => (folders = folders.filter((folder) => folder.id !== id))),
-    list: vi.fn(async (folder: number, relative: string) => listings[`${folder}:${relative}`] ?? { folders: [], files: [] }),
-    search: vi.fn(async (query: string) => ({
+    folders: vi.fn(() => Promise.resolve(folders)),
+    addFolder: vi.fn(() => Promise.resolve(null)),
+    removeFolder: vi.fn((id: number) => Promise.resolve(folders = folders.filter((folder) => folder.id !== id))),
+    list: vi.fn((folder: number, relative: string) => Promise.resolve(listings[`${folder}:${relative}`] ?? { folders: [], files: [] })),
+    search: vi.fn((query: string) => Promise.resolve({
       files: [{ ...file("/Samples/Kicks", "Deep/Sub Kick.flac"), folder: 1 }, { ...file("/Samples/Loops", "Kick Loop.aif"), folder: 2 }]
         .filter((found) => found.name.toLowerCase().includes(query.toLowerCase())),
       more: false,
     })),
-    info: vi.fn(async (_folder: number, relative: string) => {
-      if (relative.endsWith("Broken.wav")) throw new Error("cannot be played");
-      return { seconds: relative.includes("2") ? 0.5 : 1.25, channels: 1, peaks: [0.2, 0.9, 0.4, 0.1] };
+    info: vi.fn((_folder: number, relative: string) => {
+      if (relative.endsWith("Broken.wav")) return Promise.reject(new Error("cannot be played"));
+      return Promise.resolve({ seconds: relative.includes("2") ? 0.5 : 1.25, channels: 1, peaks: [0.2, 0.9, 0.4, 0.1] });
     }),
     ...extra,
   };
@@ -173,7 +173,7 @@ describe("the Files tab of the browser", () => {
   });
 
   it("adds a folder through the folder dialog and removes one", async () => {
-    const view = renderFiles(fakeApi({ addFolder: vi.fn(async () => ({ id: 3, name: "Snares", path: "/Samples/Snares", found: true })) }));
+    const view = renderFiles(fakeApi({ addFolder: vi.fn(() => Promise.resolve({ id: 3, name: "Snares", path: "/Samples/Snares", found: true })) }));
     await openFilesTab();
     fireEvent.click(screen.getByRole("button", { name: "Add folder…" }));
     expect(await screen.findByRole("button", { name: /^Snares/ })).toBeTruthy();
@@ -185,8 +185,8 @@ describe("the Files tab of the browser", () => {
   it("shows the first files of a large folder and more on request", async () => {
     const many = Array.from({ length: 10_000 }, (_, i) => file("/Samples/Kicks", `Hit ${i}.wav`));
     renderFiles(fakeApi({
-      folders: vi.fn(async () => [KICKS]),
-      list: vi.fn(async () => ({ folders: [], files: many })),
+      folders: vi.fn(() => Promise.resolve([KICKS])),
+      list: vi.fn(() => Promise.resolve({ folders: [], files: many })),
     }));
     await openFilesTab();
     await fileRow("Hit 0.wav");

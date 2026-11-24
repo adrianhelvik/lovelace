@@ -110,10 +110,10 @@ describe("isTextEntry", () => {
 describe("connectMenuBar", () => {
   function connect(h = handlers()) {
     const listeners = new Map<string, (event: { payload: string }) => void>();
-    const invoke = vi.fn(async () => undefined);
-    const listen = vi.fn(async (name: string, fn: (event: { payload: string }) => void) => {
+    const invoke = vi.fn(() => Promise.resolve(undefined));
+    const listen = vi.fn((name: string, fn: (event: { payload: string }) => void) => {
       listeners.set(name, fn);
-      return () => listeners.delete(name);
+      return Promise.resolve(() => listeners.delete(name));
     });
     const ready = connectMenuBar(h, { invoke, listen });
     return { h, invoke, listeners, ready };
@@ -121,11 +121,11 @@ describe("connectMenuBar", () => {
 
   it("leaves no listener behind when the backend refuses one of its menu events", async () => {
     const listeners = new Map<string, (event: { payload: string }) => void>();
-    const invoke = vi.fn(async () => undefined);
-    const listen = vi.fn(async (name: string, fn: (event: { payload: string }) => void) => {
-      if (name === "menu://open-recent") throw new Error("no such event");
+    const invoke = vi.fn(() => Promise.resolve(undefined));
+    const listen = vi.fn((name: string, fn: (event: { payload: string }) => void) => {
+      if (name === "menu://open-recent") return Promise.reject(new Error("no such event"));
       listeners.set(name, fn);
-      return () => listeners.delete(name);
+      return Promise.resolve(() => listeners.delete(name));
     });
     await expect(connectMenuBar(handlers(), { invoke, listen })).rejects.toThrow("no such event");
     expect([...listeners.keys()]).toEqual([]);

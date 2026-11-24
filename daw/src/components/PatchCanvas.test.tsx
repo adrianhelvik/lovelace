@@ -85,7 +85,7 @@ function mount(initial: Session, busLevel?: (busId: number) => number) {
 }
 
 /** Press at `from`, move past the drag threshold to `to`, and release. */
-async function dragTo(element: Element, from: { clientX: number; clientY: number }, to: { clientX: number; clientY: number }, extra: Record<string, unknown> = {}) {
+function dragTo(element: Element, from: { clientX: number; clientY: number }, to: { clientX: number; clientY: number }, extra: Record<string, unknown> = {}) {
   fireEvent.pointerDown(element, { button: 0, pointerId: 1, ...from });
   fireEvent.pointerMove(window, { pointerId: 1, clientX: from.clientX + 10, clientY: from.clientY + 10, ...extra });
   fireEvent.pointerMove(window, { pointerId: 1, ...to, ...extra });
@@ -123,13 +123,13 @@ describe("PatchCanvas shows the demo song", () => {
     expect(screen.getByRole("button", { name: "Duck: kick_bus lowers pad_bus by −8 dB. Change or remove it." })).toBeTruthy();
   });
 
-  it("opens the sound editor from the sound box", async () => {
+  it("opens the sound editor from the sound box", () => {
     const { openSound } = mount(demo());
     fireEvent.click(screen.getByRole("button", { name: /^Pad sound:/ }));
     expect(openSound).toHaveBeenCalledWith(3);
   });
 
-  it("closes from its Close button and on Escape", async () => {
+  it("closes from its Close button and on Escape", () => {
     const { close } = mount(demo());
     fireEvent.click(screen.getByRole("button", { name: "Close" }));
     fireEvent.keyDown(document.body, { key: "Escape" });
@@ -138,7 +138,7 @@ describe("PatchCanvas shows the demo song", () => {
 });
 
 describe("PatchCanvas plugging", () => {
-  it("inserts a picked effect where the cable's + sits, as one undo step", async () => {
+  it("inserts a picked effect where the cable's + sits, as one undo step", () => {
     const t = mount(demo());
     fireEvent.click(screen.getByRole("button", { name: "Add an effect between Low-pass filter on Lead and Delay on Lead" }));
     fireEvent.click(within(screen.getByRole("dialog", { name: "Add an effect" })).getByText("Overdrive"));
@@ -150,7 +150,7 @@ describe("PatchCanvas plugging", () => {
     const t = mount(demo());
     const lpf = screen.getByRole("button", { name: /^Low-pass filter on Lead\./ });
     const reverb = t.rect(effectBoxId(LEAD, 2));
-    await dragTo(lpf, t.centre(effectBoxId(LEAD, 0)), { clientX: reverb.x + reverb.width + 4, clientY: reverb.y + reverb.height / 2 });
+    dragTo(lpf, t.centre(effectBoxId(LEAD, 0)), { clientX: reverb.x + reverb.width + 4, clientY: reverb.y + reverb.height / 2 });
     expect(kinds(t.history.session()!.tracks[3]!.effects)).toEqual(["delay", "reverb", "lpf"]);
     expect(t.isOneStep()).toBe(true);
   });
@@ -159,14 +159,14 @@ describe("PatchCanvas plugging", () => {
     const t = mount(demo());
     const verbChorus = t.rect(effectBoxId({ kind: "bus", busId: 2 }, 0));
     const onPadBusStart = { clientX: verbChorus.x - 2, clientY: verbChorus.y + verbChorus.height / 2 };
-    await dragTo(screen.getByRole("button", { name: /^Delay on Lead\./ }), t.centre(effectBoxId(LEAD, 1)), onPadBusStart);
+    dragTo(screen.getByRole("button", { name: /^Delay on Lead\./ }), t.centre(effectBoxId(LEAD, 1)), onPadBusStart);
     let s = t.history.session()!;
     expect(kinds(s.tracks[3]!.effects)).toEqual(["lpf", "reverb"]);
     expect(kinds(s.buses![1]!.effects)).toEqual(["delay", "chorus", "reverb"]);
     expect(t.isOneStep()).toBe(true);
 
     const firstOnBus = t.rect(effectBoxId({ kind: "bus", busId: 2 }, 0));
-    await dragTo(screen.getByRole("button", { name: /^Low-pass filter on Lead\./ }), t.centre(effectBoxId(LEAD, 0)),
+    dragTo(screen.getByRole("button", { name: /^Low-pass filter on Lead\./ }), t.centre(effectBoxId(LEAD, 0)),
       { clientX: firstOnBus.x - 2, clientY: firstOnBus.y + firstOnBus.height / 2 }, { altKey: true });
     s = t.history.session()!;
     expect(kinds(s.tracks[3]!.effects)).toEqual(["lpf", "reverb"]);
@@ -177,7 +177,7 @@ describe("PatchCanvas plugging", () => {
     const t = mount(demo());
     const before = t.history.session();
     const button = screen.getByRole("button", { name: /^Delay on Lead\./ });
-    await dragTo(button, t.centre(effectBoxId(LEAD, 1)), { clientX: 5000, clientY: 5000 });
+    dragTo(button, t.centre(effectBoxId(LEAD, 1)), { clientX: 5000, clientY: 5000 });
     expect(t.history.session()).toBe(before);
     const from = t.centre(effectBoxId(LEAD, 1));
     fireEvent.pointerDown(button, { button: 0, pointerId: 1, ...from });
@@ -191,17 +191,17 @@ describe("PatchCanvas plugging", () => {
     const t = mount(demo());
     const fader = t.rect(faderBoxId(4));
     const port = { clientX: fader.x + fader.width, clientY: fader.y + fader.height / 2 };
-    await dragTo(screen.getByRole("button", { name: /^Route Lead:/ }), port, t.centre(busBoxId(1)));
+    dragTo(screen.getByRole("button", { name: /^Route Lead:/ }), port, t.centre(busBoxId(1)));
     expect(t.history.session()!.buses![0]!.inputs).toEqual([1, 4]);
     expect(t.isOneStep()).toBe(true);
-    await dragTo(screen.getByRole("button", { name: /^Route Lead:/ }), port, t.centre("master:out"));
+    dragTo(screen.getByRole("button", { name: /^Route Lead:/ }), port, t.centre("master:out"));
     expect(t.history.session()!.buses![0]!.inputs).toEqual([1]);
     expect(t.isOneStep()).toBe(false);
     t.history.undo();
     expect(t.history.session()!.buses![0]!.inputs).toEqual([1, 4]);
   });
 
-  it("offers the same routes from a click on the output port", async () => {
+  it("offers the same routes from a click on the output port", () => {
     const t = mount(demo());
     fireEvent.click(screen.getByRole("button", { name: /^Route Lead:/ }));
     const items = contextMenu()!.items.flatMap((item) => (item.type === "item" ? [item] : []));
@@ -213,12 +213,12 @@ describe("PatchCanvas plugging", () => {
     const t = mount(demo());
     const fader = t.rect(faderBoxId(2));
     const port = { clientX: fader.x + fader.width * SIDECHAIN_PORT_X, clientY: fader.y + fader.height };
-    await dragTo(screen.getByRole("button", { name: /^Duck another track while Bass plays/ }), port, t.centre(faderBoxId(4)));
+    dragTo(screen.getByRole("button", { name: /^Duck another track while Bass plays/ }), port, t.centre(faderBoxId(4)));
     expect(t.history.session()!.ducks![1]).toMatchObject({ trigger: "t_2", target: "t_4", amount_db: -8 });
     expect(t.isOneStep()).toBe(true);
   });
 
-  it("lights the faders a duck can go to and dims the rest while the drag runs", async () => {
+  it("lights the faders a duck can go to and dims the rest while the drag runs", () => {
     const t = mount(demo());
     const fader = t.rect(faderBoxId(2));
     const port = { clientX: fader.x + fader.width * SIDECHAIN_PORT_X, clientY: fader.y + fader.height };
@@ -231,7 +231,7 @@ describe("PatchCanvas plugging", () => {
     expect(state(faderBoxId(4))).toBe(null);
   });
 
-  it("removes the selected effect with Delete, as one undo step", async () => {
+  it("removes the selected effect with Delete, as one undo step", () => {
     const t = mount(demo());
     fireEvent.click(screen.getByRole("button", { name: /^Delay on Lead\./ }));
     fireEvent.keyDown(screen.getByRole("dialog", { name: "Patch canvas" }), { key: "Delete" });
@@ -239,7 +239,7 @@ describe("PatchCanvas plugging", () => {
     expect(t.isOneStep()).toBe(true);
   });
 
-  it("starts a reverb picked for a bus that sends feed fully wet, as the Track panel does", async () => {
+  it("starts a reverb picked for a bus that sends feed fully wet, as the Track panel does", () => {
     const s = demo();
     s.tracks[3]!.sends = [{ bus: "kick_bus", gain_db: -12 }];
     const t = mount(s);
@@ -250,14 +250,14 @@ describe("PatchCanvas plugging", () => {
     expect(reverb.params[2]).toBe(1);
   });
 
-  it("starts a reverb picked for a bus without sends at its usual mix", async () => {
+  it("starts a reverb picked for a bus without sends at its usual mix", () => {
     const t = mount(demo());
     fireEvent.click(screen.getByRole("button", { name: "Add an effect between kick_bus and the master mix" }));
     fireEvent.click(within(screen.getByRole("dialog", { name: "Add an effect" })).getByText("Reverb"));
     expect(t.history.session()!.buses![0]!.effects![0]!.params[2]).toBe(0.3);
   });
 
-  it("inserts an effect dropped from the Sounds browser onto a row", async () => {
+  it("inserts an effect dropped from the Sounds browser onto a row", () => {
     const t = mount(demo());
     const viewport = t.container.querySelector("[data-patch-background]")!.parentElement!;
     const sound = t.rect("track:2:sound");
@@ -273,13 +273,13 @@ describe("PatchCanvas plugging", () => {
 });
 
 describe("PatchCanvas editing in place", () => {
-  it("switches an effect off from its dot", async () => {
+  it("switches an effect off from its dot", () => {
     const t = mount(demo());
     fireEvent.click(screen.getByRole("button", { name: "Turn Delay on Lead on" }));
     expect(t.history.session()!.tracks[3]!.effects![1]!.enabled).toBe(false);
   });
 
-  it("sets an effect's value in its popover and replaces the effect", async () => {
+  it("sets an effect's value in its popover and replaces the effect", () => {
     const t = mount(demo());
     fireEvent.click(screen.getByRole("button", { name: /^Low-pass filter on Lead\./ }));
     const field = screen.getByRole("spinbutton", { name: "cutoff value" });
@@ -292,13 +292,13 @@ describe("PatchCanvas editing in place", () => {
     expect(kinds(t.history.session()!.tracks[3]!.effects)).toEqual(["hpf", "delay", "reverb"]);
   });
 
-  it("mutes a track from its fader box", async () => {
+  it("mutes a track from its fader box", () => {
     const t = mount(demo());
     fireEvent.click(screen.getByRole("button", { name: "Mute Lead" }));
     expect(t.history.session()!.tracks[3]!.muted).toBe(true);
   });
 
-  it("makes a fader drag one undo step", async () => {
+  it("makes a fader drag one undo step", () => {
     const t = mount(demo());
     const slider = screen.getByRole("slider", { name: "Lead volume" });
     fireEvent.pointerDown(slider, { button: 0, pointerId: 1 });
@@ -312,7 +312,7 @@ describe("PatchCanvas editing in place", () => {
     expect(t.history.session()!.tracks[3]!.volume).toBe(0.7);
   });
 
-  it("changes a duck from the popover its cable opens", async () => {
+  it("changes a duck from the popover its cable opens", () => {
     const t = mount(demo());
     fireEvent.click(screen.getByRole("button", { name: /^Duck: kick_bus lowers pad_bus/ }));
     const amount = screen.getByRole("spinbutton", { name: "Amount of the duck from kick_bus, in dB" });
@@ -320,7 +320,7 @@ describe("PatchCanvas editing in place", () => {
     expect(t.history.session()!.ducks![0]).toMatchObject({ amount_db: -4, modified: true });
   });
 
-  it("changes and removes a send from the popover its cable opens", async () => {
+  it("changes and removes a send from the popover its cable opens", () => {
     const s = demo();
     s.tracks[3]!.sends = [{ bus: "pad_bus", gain_db: -6 }];
     const t = mount(s);
@@ -332,13 +332,13 @@ describe("PatchCanvas editing in place", () => {
     expect(t.history.session()!.tracks[3]!.sends).toEqual([]);
   });
 
-  it("adds a bus from the + Bus control", async () => {
+  it("adds a bus from the + Bus control", () => {
     const t = mount(demo());
     fireEvent.click(screen.getByRole("button", { name: "+ Bus" }));
     expect(t.history.session()!.buses!.map((b) => b.name)).toEqual(["kick_bus", "pad_bus", "Bus3"]);
   });
 
-  it("sets a bus level in the master mix", async () => {
+  it("sets a bus level in the master mix", () => {
     const t = mount(demo());
     fireEvent.change(screen.getByRole("spinbutton", { name: "pad_bus level in dB" }), { target: { value: "-3" } });
     expect(t.history.session()!.master_mix).toEqual([{ bus: "pad_bus", gain_db: -3 }]);
@@ -368,7 +368,7 @@ function sounds(): Session {
 }
 
 /** A drag from the Sounds browser over `point`, then a drop there. */
-async function dropFromBrowser(container: HTMLElement, point: { clientX: number; clientY: number }, data: Record<string, string>, drop = true) {
+function dropFromBrowser(container: HTMLElement, point: { clientX: number; clientY: number }, data: Record<string, string>, drop = true) {
   const viewport = container.querySelector("[data-patch-background]")!.parentElement!;
   const dataTransfer = { types: Object.keys(data), getData: (type: string) => data[type] ?? "", dropEffect: "" };
   // jsdom leaves the pointer position out of a drag event, so it is set here.
@@ -381,7 +381,7 @@ const SUB = { [INSTRUMENT_MIME]: "sine(@pitch)", [PRESET_NAME_MIME]: "Sub Sine" 
 describe("PatchCanvas plugging sounds", () => {
   it("lights the sound boxes that take a dropped sound, and dims a locked track's", async () => {
     const t = mount(sounds());
-    await dropFromBrowser(t.container, t.centre(soundBoxId(1)), SUB, false);
+    dropFromBrowser(t.container, t.centre(soundBoxId(1)), SUB, false);
     const state = (id: string) => t.container.querySelector(`[data-box="${id}"]`)!.getAttribute("data-drop");
     expect(state(soundBoxId(1))).toBe("valid");
     expect(state(soundBoxId(3))).toBe("valid");
@@ -390,7 +390,7 @@ describe("PatchCanvas plugging sounds", () => {
 
   it("swaps a track's sound when a sound from the browser is dropped on its sound box, as one undo step", async () => {
     const t = mount(sounds());
-    await dropFromBrowser(t.container, t.centre(soundBoxId(1)), SUB);
+    dropFromBrowser(t.container, t.centre(soundBoxId(1)), SUB);
     const s = t.history.session()!;
     expect(s.instruments!.map((i) => [i.id, i.name, i.expression])).toEqual([[1, "Pad", PAD], [2, "Sub Sine", "sine(@pitch)"]]);
     expect(s.patterns!.map((p) => p.instrument_id)).toEqual([2, 1]);
@@ -401,23 +401,23 @@ describe("PatchCanvas plugging sounds", () => {
   it("leaves a locked track's sound as it is", async () => {
     const t = mount(sounds());
     const before = t.history.session();
-    await dropFromBrowser(t.container, t.centre(soundBoxId(4)), SUB);
+    dropFromBrowser(t.container, t.centre(soundBoxId(4)), SUB);
     expect(t.history.session()).toBe(before);
   });
 
   it("adds a track with the dropped sound when it lands below the rows", async () => {
     const t = mount(sounds());
     const below = { clientX: 60, clientY: 4 * 104 + 40 };
-    await dropFromBrowser(t.container, below, SUB, false);
+    dropFromBrowser(t.container, below, SUB, false);
     expect(t.container.querySelector("[data-new-track-target]")!.textContent).toContain("new track");
-    await dropFromBrowser(t.container, below, SUB);
+    dropFromBrowser(t.container, below, SUB);
     const added = t.history.session()!.tracks[4]!;
     expect(added).toMatchObject({ name: "Sub Sine 1", instrument: "sine(@pitch)" });
     expect(t.container.querySelector(`[data-box="${soundBoxId(added.id)}"]`)).not.toBeNull();
     expect(t.isOneStep()).toBe(true);
   });
 
-  it("replaces a sound from the sound picker the box's menu opens", async () => {
+  it("replaces a sound from the sound picker the box's menu opens", () => {
     const t = mount(sounds());
     fireEvent.click(screen.getByRole("button", { name: "Lead sound options" }));
     contextMenu()!.items.flatMap((item) => (item.type === "item" ? [item] : [])).find((item) => item.label === "Change…")!.onSelect();
@@ -432,7 +432,7 @@ describe("PatchCanvas plugging sounds", () => {
 });
 
 describe("PatchCanvas editing a sound's own effects", () => {
-  it("sets a value of a sound's own effect and writes it into the sound, as one undo step", async () => {
+  it("sets a value of a sound's own effect and writes it into the sound, as one undo step", () => {
     const t = mount(sounds());
     fireEvent.click(screen.getByRole("button", { name: /^Chorus on the Pad sound\./ }));
     expect(screen.queryByRole("button", { name: "Turn Chorus on" })).toBeNull();
@@ -444,7 +444,7 @@ describe("PatchCanvas editing a sound's own effects", () => {
     expect(t.isOneStep()).toBe(true);
   });
 
-  it("inserts an effect into the sound from the + on a cable inside its outline and from the + at its end", async () => {
+  it("inserts an effect into the sound from the + on a cable inside its outline and from the + at its end", () => {
     const t = mount(sounds());
     fireEvent.click(screen.getByRole("button", { name: "Add an effect between Chorus on the Pad sound and Delay on the Pad sound" }));
     fireEvent.click(within(screen.getByRole("dialog", { name: "Add an effect" })).getByText("Saturation"));
@@ -458,13 +458,13 @@ describe("PatchCanvas editing a sound's own effects", () => {
   it("reorders a sound's own effects by dragging, as one undo step", async () => {
     const t = mount(sounds());
     const delay = t.rect(effectBoxId(PAD_SOUND, 1));
-    await dragTo(screen.getByRole("button", { name: /^Chorus on the Pad sound\./ }), t.centre(effectBoxId(PAD_SOUND, 0)),
+    dragTo(screen.getByRole("button", { name: /^Chorus on the Pad sound\./ }), t.centre(effectBoxId(PAD_SOUND, 0)),
       { clientX: delay.x + delay.width - 4, clientY: delay.y + delay.height / 2 });
     expect(t.history.session()!.instruments![0]!.expression).toBe(`${SOUND_FX} delay(0.25, 0.3, 0.2) -> chorus(0.3, 5, 0.3)`);
     expect(t.isOneStep()).toBe(true);
   });
 
-  it("removes a sound's own effect with Delete, as one undo step", async () => {
+  it("removes a sound's own effect with Delete, as one undo step", () => {
     const t = mount(sounds());
     fireEvent.click(screen.getByRole("button", { name: /^Delay on the Pad sound\./ }));
     fireEvent.keyDown(screen.getByRole("dialog", { name: "Patch canvas" }), { key: "Delete" });
@@ -475,7 +475,7 @@ describe("PatchCanvas editing a sound's own effects", () => {
   it("moves a track effect into the sound, as one undo step", async () => {
     const t = mount(sounds());
     const chorus = t.rect(effectBoxId(PAD_SOUND, 0));
-    await dragTo(screen.getByRole("button", { name: /^Overdrive on Pad\./ }), t.centre(effectBoxId(PAD_TRACK, 0)),
+    dragTo(screen.getByRole("button", { name: /^Overdrive on Pad\./ }), t.centre(effectBoxId(PAD_TRACK, 0)),
       { clientX: chorus.x - 4, clientY: chorus.y + chorus.height / 2 });
     const s = t.history.session()!;
     expect(s.instruments![0]!.expression).toBe(`${SOUND_FX} drive(0.3, 1) -> chorus(0.3, 5, 0.3) -> delay(0.25, 0.3, 0.2)`);
@@ -486,7 +486,7 @@ describe("PatchCanvas editing a sound's own effects", () => {
   it("moves a sound's own effect out onto the track", async () => {
     const t = mount(sounds());
     const fader = t.rect(faderBoxId(1));
-    await dragTo(screen.getByRole("button", { name: /^Delay on the Pad sound\./ }), t.centre(effectBoxId(PAD_SOUND, 1)),
+    dragTo(screen.getByRole("button", { name: /^Delay on the Pad sound\./ }), t.centre(effectBoxId(PAD_SOUND, 1)),
       { clientX: fader.x - 6, clientY: fader.y + fader.height / 2 });
     const s = t.history.session()!;
     expect(s.instruments![0]!.expression).toBe(`${SOUND_FX} chorus(0.3, 5, 0.3)`);
@@ -494,7 +494,7 @@ describe("PatchCanvas editing a sound's own effects", () => {
     expect(t.isOneStep()).toBe(true);
   });
 
-  it("refuses to move an effect a curve moves into a sound, and says why during the drag", async () => {
+  it("refuses to move an effect a curve moves into a sound, and says why during the drag", () => {
     const t = mount(sounds());
     const before = t.history.session();
     const lpf = screen.getByRole("button", { name: /^Low-pass filter on Lead\./ });
@@ -507,7 +507,7 @@ describe("PatchCanvas editing a sound's own effects", () => {
     expect(t.history.session()).toBe(before);
   });
 
-  it("shows how many other phrases share the sound, and makes it private to the track from the menu", async () => {
+  it("shows how many other phrases share the sound, and makes it private to the track from the menu", () => {
     const t = mount(sounds());
     expect(t.container.querySelector('[data-shared-sound="1"]')!.textContent).toBe("Shared · 1 more");
     fireEvent.click(screen.getByRole("button", { name: /^Chorus on the Pad sound\./ }));

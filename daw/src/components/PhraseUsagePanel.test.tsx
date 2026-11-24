@@ -45,7 +45,7 @@ function renderPanel(value = project) {
 }
 
 describe("PhraseUsagePanel", () => {
-  it("lists linked placements across songs and opens their exact identities", async () => {
+  it("lists linked placements across songs and opens their exact identities", () => {
     const view = renderPanel();
     expect(screen.getByText("Used in 2 clips")).toBeTruthy();
     expect(screen.getByText("Every clip shares the notes. The sound is set separately.")).toBeTruthy();
@@ -56,7 +56,7 @@ describe("PhraseUsagePanel", () => {
     expect(view.open).toHaveBeenCalledWith(9, 15, 34);
   });
 
-  it("shows an honest empty state and creates a note-only variation explicitly", async () => {
+  it("shows an honest empty state and creates a note-only variation explicitly", () => {
     const empty = { ...project, songs: project.songs.map((song) => ({ ...song, tracks: [] })) };
     const view = renderPanel(empty);
     expect(screen.getByText("Used in 0 clips")).toBeTruthy();

@@ -5,7 +5,7 @@ import SynthShape from "./SynthShape";
 
 afterEach(cleanup);
 
-it("shows a kick's drive as a plain control and offers no envelope or filter", async () => {
+it("shows a kick's drive as a plain control and offers no envelope or filter", () => {
   const change = vi.fn();
   render(() => <SynthShape expression="kick(0.5)" onChange={change} />);
   expect(screen.getByRole("figure", { name: "Kick drum" })).toBeTruthy();
@@ -50,7 +50,7 @@ it("changes only the cutoff on a mostly sideways drag of the filter picture", ()
   expect(Number(res)).toBe(0.45);
 });
 
-it("shows the envelope as fields to type into, in milliseconds", async () => {
+it("shows the envelope as fields to type into, in milliseconds", () => {
   const change = vi.fn();
   render(() => <SynthShape expression="saw(@pitch) -> adsr(0.01, 0.2, 0.7, 0.3)" onChange={change} />);
   expect(screen.getByRole<HTMLInputElement>("spinbutton", { name: "attack value" }).value).toBe("10");
@@ -64,7 +64,7 @@ it("shows the envelope as fields to type into, in milliseconds", async () => {
   expect(change).toHaveBeenLastCalledWith("saw(@pitch) -> adsr(0.025, 0.2, 0.7, 0.3)");
 });
 
-it("shows the filter's cutoff and resonance as fields to type into", async () => {
+it("shows the filter's cutoff and resonance as fields to type into", () => {
   const change = vi.fn();
   render(() => <SynthShape expression="saw(@pitch) -> lpf(700, 0.45)" onChange={change} />);
   const cutoff = screen.getByRole("spinbutton", { name: "cutoff value" });
@@ -77,7 +77,7 @@ it("shows the filter's cutoff and resonance as fields to type into", async () =>
   expect(change).toHaveBeenLastCalledWith("saw(@pitch) -> lpf(700, 0.6)");
 });
 
-it("labels an envelope handle while the pointer is over it", async () => {
+it("labels an envelope handle while the pointer is over it", () => {
   render(() => <SynthShape expression="saw(@pitch) -> adsr(0.01, 0.2, 0.7, 0.3)" onChange={() => {}} />);
   const handle = document.querySelector("[data-envelope-handle=a]")!;
   fireEvent.pointerEnter(handle);
@@ -92,7 +92,7 @@ it("draws larger pictures when it has the room", () => {
   expect(Number(envelope.getAttribute("viewBox")!.split(" ")[2])).toBeGreaterThanOrEqual(260);
 });
 
-it("shows how far the envelope opens the filter, as a typed amount and as a shaded range", async () => {
+it("shows how far the envelope opens the filter, as a typed amount and as a shaded range", () => {
   const change = vi.fn();
   render(() => <SynthShape expression="saw(@pitch) -> lpf_env(400, 4000, 0.3)" onChange={change} />);
   const amount = screen.getByRole<HTMLInputElement>("spinbutton", { name: "env amount value" });
@@ -115,14 +115,14 @@ it("shows no amount and no range for a filter that does not move", () => {
 
 const LFO_SOUND = "saw(@pitch) -> lpf(900, 0.3) -> modulate(5hz, \"sine\", cutoff: 1) -> adsr(0.01, 0.2, 0.7, 0.3)";
 
-async function typeInto(name: string, value: string) {
+function typeInto(name: string, value: string) {
   const field = screen.getByRole("spinbutton", { name });
   fireEvent.focus(field);
   fireEvent.input(field, { target: { value } });
   fireEvent.keyDown(field, { key: "Enter" });
 }
 
-it("offers an LFO for a sound without one", async () => {
+it("offers an LFO for a sound without one", () => {
   const change = vi.fn();
   render(() => <SynthShape expression="saw(@pitch) -> adsr(0.01, 0.2, 0.7, 0.3)" onChange={change} />);
   fireEvent.click(screen.getByRole("button", { name: "Add LFO" }));
@@ -137,9 +137,9 @@ it("shows the LFO's rate, shape and targets, each typed into text", async () => 
   expect(screen.getByRole<HTMLInputElement>("spinbutton", { name: "Rate value" }).value).toBe("5");
   expect(screen.getByRole<HTMLInputElement>("spinbutton", { name: "Wobble value" }).value).toBe("1");
   expect(screen.getByRole<HTMLInputElement>("spinbutton", { name: "Vibrato value" }).value).toBe("0");
-  await typeInto("Rate value", "2.5");
+  typeInto("Rate value", "2.5");
   expect(change).toHaveBeenLastCalledWith(LFO_SOUND.replace("5hz", "2.5hz"));
-  await typeInto("Tremolo value", "50");
+  typeInto("Tremolo value", "50");
   expect(change).toHaveBeenLastCalledWith(LFO_SOUND.replace("cutoff: 1", "cutoff: 1, level: 0.5"));
   fireEvent.click(screen.getByRole("button", { name: "Triangle LFO" }));
   expect(change).toHaveBeenLastCalledWith(LFO_SOUND.replace("\"sine\"", "\"triangle\""));
@@ -151,7 +151,7 @@ it("shows the LFO's rate, shape and targets, each typed into text", async () => 
   expect(change).toHaveBeenLastCalledWith("saw(@pitch) -> lpf(900, 0.3) -> adsr(0.01, 0.2, 0.7, 0.3)");
 });
 
-it("shows a synced rate as a note length to pick", async () => {
+it("shows a synced rate as a note length to pick", () => {
   const change = vi.fn();
   const sound = LFO_SOUND.replace("5hz", "1/16");
   render(() => <SynthShape expression={sound} onChange={change} />);
@@ -173,7 +173,7 @@ it("shows the parts it cannot edit as text, and leaves them alone", () => {
 
 const BLEND_SOUND = "saw(@pitch) -> blend(\"square\", semitones: 7, mix: 0.3) -> lpf(900, 0.3) -> adsr(0.01, 0.2, 0.7, 0.3)";
 
-it("offers a second oscillator for an oscillator, and none for a drum", async () => {
+it("offers a second oscillator for an oscillator, and none for a drum", () => {
   const change = vi.fn();
   render(() => <SynthShape expression="saw(@pitch) -> adsr(0.01, 0.2, 0.7, 0.3)" onChange={change} />);
   fireEvent.click(screen.getByRole("button", { name: "Add second oscillator" }));
@@ -190,11 +190,11 @@ it("shows the second oscillator's wave, pitch and levels, each typed into text, 
   expect(screen.getByRole("img", { name: /summed wave: saw and square 7 semitones up/ })).toBeTruthy();
   expect(screen.getByRole<HTMLInputElement>("spinbutton", { name: "Pitch value" }).value).toBe("7");
   expect(screen.getByRole<HTMLInputElement>("spinbutton", { name: "Mix value" }).value).toBe("30");
-  await typeInto("Fine value", "-12");
+  typeInto("Fine value", "-12");
   expect(change).toHaveBeenLastCalledWith(BLEND_SOUND.replace("semitones: 7,", "semitones: 7, cents: -12,"));
-  await typeInto("Sub value", "40");
+  typeInto("Sub value", "40");
   expect(change).toHaveBeenLastCalledWith(BLEND_SOUND.replace("mix: 0.3", "mix: 0.3, sub: 0.4"));
-  await typeInto("Noise value", "5");
+  typeInto("Noise value", "5");
   expect(change).toHaveBeenLastCalledWith(BLEND_SOUND.replace("mix: 0.3", "mix: 0.3, noise: 0.05"));
   fireEvent.click(screen.getByRole("button", { name: "Second oscillator: sine" }));
   expect(change).toHaveBeenLastCalledWith(BLEND_SOUND.replace("\"square\"", "\"sine\""));
@@ -202,7 +202,7 @@ it("shows the second oscillator's wave, pitch and levels, each typed into text, 
   expect(change).toHaveBeenLastCalledWith("saw(@pitch) -> lpf(900, 0.3) -> adsr(0.01, 0.2, 0.7, 0.3)");
 });
 
-it("lets you type an FM ratio and depth, held to the sliders' ranges", async () => {
+it("lets you type an FM ratio and depth, held to the sliders' ranges", () => {
   const change = vi.fn();
   render(() => <SynthShape expression="fm(saw(@pitch), sine(@pitch * 0.5), 529)" onChange={change} />);
   const ratio = screen.getByRole<HTMLInputElement>("textbox", { name: "FM ratio value" });

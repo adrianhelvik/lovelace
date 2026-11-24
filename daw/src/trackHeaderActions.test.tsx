@@ -32,7 +32,7 @@ function renderHeader(track: Partial<Parameters<typeof TrackHeader>[0]["track"]>
 }
 
 describe("a collapsed track", () => {
-  it("shows mute and solo in its single row", async () => {
+  it("shows mute and solo in its single row", () => {
     const calls = renderHeader({ collapsed: true }, { height: 28 });
     const row = screen.getByRole("button", { name: "track actions for Lead" }).parentElement!;
     const mute = screen.getByRole("button", { name: "mute track Lead" });
@@ -61,7 +61,7 @@ describe("a collapsed track", () => {
 });
 
 describe("track audibility controls", () => {
-  it("preserves Alt-click as the exclusive-solo gesture", async () => {
+  it("preserves Alt-click as the exclusive-solo gesture", () => {
     const onToggleSolo = vi.fn();
     const noop = () => {};
 

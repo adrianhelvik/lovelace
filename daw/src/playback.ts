@@ -657,9 +657,11 @@ export function createPlayback(deps: PlaybackDependencies) {
 
   /** Plays `candidate` for a press of Play, a key or a ruler click. While a
    *  take waits for its count-in, the press cancels the take instead. */
-  async function play(candidate: PlaybackTarget, fromBeat?: number) {
-    if (cancelCountingTake(true)) return false;
-    return start(candidate, fromBeat, true);
+  function play(candidate: PlaybackTarget, fromBeat?: number): Promise<boolean> {
+    // A promise executor, so a throw rejects the promise as it did when this was `async`.
+    return new Promise((resolve) => {
+      resolve(cancelCountingTake(true) ? false : start(candidate, fromBeat, true));
+    });
   }
 
   async function togglePlay() {

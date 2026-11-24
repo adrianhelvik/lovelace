@@ -28,7 +28,7 @@ function pointer(type: "pointerdown" | "pointermove" | "pointerup" | "pointercan
 describe("NoteMotionControls", () => {
   afterEach(cleanup);
 
-  it("shapes pitch, vibrato, and tremolo independently across a group", async () => {
+  it("shapes pitch, vibrato, and tremolo independently across a group", () => {
     const notes = renderControls([note(60), note(64)]);
 
     fireEvent.input(screen.getByLabelText("Motion from"), { target: { value: "-5" } });
@@ -55,7 +55,7 @@ describe("NoteMotionControls", () => {
     expect(notes().every((note) => note.attributes?.pan === -0.2 && note.expression?.bend && note.expression?.vibrato)).toBe(true);
   });
 
-  it("removes only the active gesture and exposes mixed settings compactly", async () => {
+  it("removes only the active gesture and exposes mixed settings compactly", () => {
     const notes = renderControls([
       { ...note(60), expression: { ...note(60).expression, vibrato: { rate: { kind: "beats", value: 0.5 }, depth: { from: 0, to: 30, curve: "ease_in" } } } },
       { ...note(64), expression: { ...note(64).expression, vibrato: { rate: { kind: "hz", value: 7 }, depth: { from: 5, to: 40, curve: "ease_out" } } } },

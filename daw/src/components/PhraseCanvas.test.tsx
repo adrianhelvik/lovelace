@@ -336,7 +336,7 @@ describe("PhraseCanvas occurrences and regions", () => {
     expect(calls.dropExpression).toHaveBeenCalledWith("saw(@pitch)", { x: 100, y: 80 }, "Saw Lead");
   });
 
-  it("searches placed melodies by name and focuses their actual region", async () => {
+  it("searches placed melodies by name and focuses their actual region", () => {
     const { canvas, getByLabelText, calls } = setup({ project: { ...fixture().project, loose_placements: [] } });
     fireEvent.click(getByLabelText("Find a phrase or song"));
     const input = getByLabelText("Search phrases and songs");
@@ -498,7 +498,7 @@ describe("PhraseCanvas menus and deleting", () => {
     expect(calls.audition).toHaveBeenCalledWith({ kind: "loose", id: 9 });
   });
 
-  it("renames a card from its menu", async () => {
+  it("renames a card from its menu", () => {
     const { canvas, getByLabelText, calls } = setup();
     fireEvent.contextMenu(canvas.querySelector("[data-loose-placement]")!);
     menuEntry("Rename").onSelect();

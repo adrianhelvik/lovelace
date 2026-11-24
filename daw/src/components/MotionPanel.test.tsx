@@ -67,7 +67,7 @@ describe("MotionPanel", () => {
     expect(screen.getByRole("button", { name: "Edit Depth automation" }).getAttribute("aria-pressed")).toBe("true");
   });
 
-  it.each(devices)("adds the real %s device only on the Add action", async (kind, label) => {
+  it.each(devices)("adds the real %s device only on the Add action", (kind, label) => {
     const { onChangeEffects, onBeginEdit } = renderPanel();
     fireEvent.click(screen.getByRole("tab", { name: label }));
     expect(onChangeEffects).not.toHaveBeenCalled();
@@ -78,7 +78,7 @@ describe("MotionPanel", () => {
     expect(onChangeEffects).toHaveBeenCalledWith([createDefaultEffect(kind)]);
   });
 
-  it("applies a shape to the selected parameter and phrase", async () => {
+  it("applies a shape to the selected parameter and phrase", () => {
     const onChangeEffects = vi.fn();
     renderPanel({ track: makeTrack([createDefaultEffect("lpf")]), onChangeEffects });
 
@@ -96,7 +96,7 @@ describe("MotionPanel", () => {
     }]);
   });
 
-  it("splices shapes into the phrase and preserves automation outside it", async () => {
+  it("splices shapes into the phrase and preserves automation outside it", () => {
     const existing: AutoPoint[] = [
       { beat: 1, value: 400, curve: "exponential" },
       { beat: 7, value: 1200, curve: "exponential" },
@@ -118,7 +118,7 @@ describe("MotionPanel", () => {
     expect(points.every((point) => point.curve === "exponential")).toBe(true);
   });
 
-  it("locks Pulse points to whole beats", async () => {
+  it("locks Pulse points to whole beats", () => {
     const onChangeEffects = vi.fn();
     renderPanel({ track: makeTrack([createDefaultEffect("delay")]), onChangeEffects });
 
@@ -130,7 +130,7 @@ describe("MotionPanel", () => {
     expect(points.every((point) => point.curve === "step")).toBe(true);
   });
 
-  it("keeps outside easing when Pulse replaces only the selected phrase", async () => {
+  it("keeps outside easing when Pulse replaces only the selected phrase", () => {
     const existing: AutoPoint[] = [
       { beat: 1, value: 0.1, curve: "exponential" },
       { beat: 7, value: 0.4, curve: "exponential" },
@@ -153,7 +153,7 @@ describe("MotionPanel", () => {
     expect(points.length).toBeLessThanOrEqual(65);
   });
 
-  it("shifts an automated timing curve while preserving curve metadata", async () => {
+  it("shifts an automated timing curve while preserving curve metadata", () => {
     const onChangeEffects = vi.fn();
     renderPanel({
       track: makeTrack([{
@@ -173,7 +173,7 @@ describe("MotionPanel", () => {
     expect(changed.param_automation[0][1].value).toBeCloseTo(0.5);
   });
 
-  it("scales an automated intensity curve from its audible peak", async () => {
+  it("scales an automated intensity curve from its audible peak", () => {
     const onChangeEffects = vi.fn();
     renderPanel({
       track: makeTrack([{
@@ -198,7 +198,7 @@ describe("MotionPanel", () => {
     ["lpf", [1200], "Low-pass filter Tone", "1600", [1600, 0.5]],
     ["drive", [0.2], "Overdrive Amount", "0.4", [0.4, 1]],
     ["delay", [0.2], "Delay Mix", "0.6", [0.2, 0.4, 0.6]],
-  ] as const)("fills native defaults for imported %s shorthand", async (kind, params, slider, value, expected) => {
+  ] as const)("fills native defaults for imported %s shorthand", (kind, params, slider, value, expected) => {
     const untouched: AutoPoint[] = [{ beat: 0, value: 0.1 }, { beat: 16, value: 0.2 }];
     const onChangeEffects = vi.fn();
     renderPanel({
@@ -213,9 +213,10 @@ describe("MotionPanel", () => {
       params: [...expected],
       param_automation: { 8: untouched },
     }]);
+    return Promise.resolve();
   });
 
-  it("switches every parameter into the canvas and track lane", async () => {
+  it("switches every parameter into the canvas and track lane", () => {
     const onShowAutomation = vi.fn();
     renderPanel({ track: makeTrack([createDefaultEffect("delay")]), onShowAutomation });
 
@@ -226,7 +227,7 @@ describe("MotionPanel", () => {
     expect(screen.getByLabelText("Feedback motion canvas")).not.toBeNull();
   });
 
-  it("chooses among multiple instances without changing either", async () => {
+  it("chooses among multiple instances without changing either", () => {
     const onChangeEffects = vi.fn();
     const onShowAutomation = vi.fn();
     renderPanel({
@@ -242,7 +243,7 @@ describe("MotionPanel", () => {
     expect(onShowAutomation).toHaveBeenCalledWith(1, 0);
   });
 
-  it("routes Notes transformations through the panel contract", async () => {
+  it("routes Notes transformations through the panel contract", () => {
     const { onTransformNotes, onBeginEdit } = renderPanel();
     fireEvent.click(screen.getByRole("tab", { name: "Notes" }));
     fireEvent.click(screen.getByRole("button", { name: "Enable" }));

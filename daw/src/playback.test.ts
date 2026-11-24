@@ -27,7 +27,7 @@ function setup() {
   const control = { holdStops: false, holdPlays: false, loopRegion: null as [number, number] | null };
   const phrasePlayback = {
     active, positionBeats: position, dispose: vi.fn(),
-    play: vi.fn(async ({ sound }: { sound: PhraseSound }) => { setActive(sound); return true; }),
+    play: vi.fn(({ sound }: { sound: PhraseSound }) => { setActive(sound); return Promise.resolve(true); }),
     stop: vi.fn(() => setActive(null)),
   } as unknown as PhrasePlayback & { play: ReturnType<typeof vi.fn> };
   const [ended] = createSignal(0);
@@ -38,23 +38,23 @@ function setup() {
     loopFor: (timing: SongTiming): EngineLoop => ({ enabled: false, startBeat: 0, endBeat: 0, bpm: timing.bpm,
       tempoChanges: timing.tempo_changes ?? [], timeSignature: timing.time_signature }),
     engineLoop: () => loopTold,
-    sendLoop: vi.fn(async (loop: EngineLoop) => { loopTold = loop; return true; }),
+    sendLoop: vi.fn((loop: EngineLoop) => { loopTold = loop; return Promise.resolve(true); }),
     // A held Play renders in the background, as `transport_play` does, and
     // starts the song when it is released, whatever came in between.
     play: vi.fn(() => control.holdPlays
       ? new Promise<boolean>((resolve) => heldPlays.push(() => { setState("playing"); resolve(true); }))
       : (setState("playing"), Promise.resolve(true))),
-    resume: vi.fn(async () => { setState("playing"); return true; }),
+    resume: vi.fn(() => { setState("playing"); return Promise.resolve(true); }),
     needsRetime: vi.fn(() => false),
     liveSwap: vi.fn(async () => {}),
     setMix: vi.fn(async () => {}),
-    pause: vi.fn(async () => { setState("paused"); }),
+    pause: vi.fn(() => { setState("paused");  return Promise.resolve(); }),
     stop: vi.fn(() => control.holdStops
       ? new Promise<boolean>((resolve) => heldStops.push(() => { setState("stopped"); resolve(true); }))
       : (setState("stopped"), Promise.resolve(true))),
     seek: vi.fn(async () => {}),
     /** Renders the playing song again at a new tempo, as the engine does. */
-    retime: vi.fn(async () => state() === "playing" ? (setState("playing"), 0) : null),
+    retime: vi.fn(() => Promise.resolve(state() === "playing" ? (setState("playing"), 0) : null)),
     toggleMetronome: vi.fn(async () => {}),
   };
   const tell = vi.fn();
@@ -537,7 +537,7 @@ describe("the playback owner", () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
       expect(state()).toBe("playing");
       // The engine refuses: the transport reports an error and keeps playing.
-      transport.stop.mockImplementation(async () => false);
+      transport.stop.mockImplementation(() => Promise.resolve(false));
       void playback.stop();
       for (let turn = 0; turn < 20; turn++) await Promise.resolve();
       await new Promise((resolve) => setTimeout(resolve, 0));

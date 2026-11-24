@@ -188,14 +188,15 @@ it("shows the sound picker over the whole window, outside a pane that clips its 
 it.each([
   ["hi-hat", "Noise Hat"], ["hihat", "Noise Hat"], ["hh", "Noise Hat"], ["hi hat", "Click Hat"],
   ["bass drum", "Synth Kick"], ["808", "Synth Kick"], ["strings", "String Pad"], ["kick drum", "Synth Kick"],
-])("finds a sound by the everyday word %s", async (query, sound) => {
+])("finds a sound by the everyday word %s", (query, sound) => {
   render(() => <InstrumentLibrary currentExpression="" trackName="Library" trackColor="#fff"
     onSelect={() => {}} onClose={() => {}} onTweakInstrument={() => {}} />);
   fireEvent.input(screen.getByRole("searchbox"), { target: { value: query } });
   expect(screen.getByRole("button", { name: sound })).toBeTruthy();
+  return Promise.resolve();
 });
 
-it("lists a saved sound under Your sounds, and finds it by its name", async () => {
+it("lists a saved sound under Your sounds, and finds it by its name", () => {
   addUserPreset("Bright Bell", "sine(@pitch) -> adsr(0.01, 0.4, 0.2, 0.5)", "");
   render(() => <InstrumentLibrary currentExpression="" trackName="Library" trackColor="#fff"
     onSelect={() => {}} onClose={() => {}} onTweakInstrument={() => {}} />);

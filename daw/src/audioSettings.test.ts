@@ -32,14 +32,14 @@ function fakeBridge(devices: OutputDevice[] = [speakers, scarlett]) {
   const listeners = new Map<string, (payload: unknown) => void>();
   const sent: unknown[] = [];
   const bridge: AudioBridge = {
-    invoke: vi.fn(async (command: string, args?: Record<string, unknown>) => {
-      if (command === "audio_status") return playing;
-      if (command === "list_output_devices") return devices;
-      if (command === "set_audio_settings") { sent.push(args?.settings); return null; }
-      if (command === "input_latency_ms") return 7.25;
-      throw new Error(`unexpected ${command}`);
+    invoke: vi.fn((command: string, args?: Record<string, unknown>) => {
+      if (command === "audio_status") return Promise.resolve(playing);
+      if (command === "list_output_devices") return Promise.resolve(devices);
+      if (command === "set_audio_settings") { sent.push(args?.settings); return Promise.resolve(null); }
+      if (command === "input_latency_ms") return Promise.resolve(7.25);
+      return Promise.reject(new Error(`unexpected ${command}`));
     }) as AudioBridge["invoke"],
-    listen: async (event, handler) => { listeners.set(event, handler); return () => listeners.delete(event); },
+    listen: (event, handler) => { listeners.set(event, handler); return Promise.resolve(() => listeners.delete(event)); },
     notify: vi.fn(),
   };
   const emit = (event: string, payload: unknown) => listeners.get(event)?.(payload);

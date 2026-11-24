@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import ShortcutsOverlay from "./ShortcutsOverlay";
 
 describe("keyboard shortcut guide", () => {
-  it("finds shortcuts by action or key and filters by workspace", async () => {
+  it("finds shortcuts by action or key and filters by workspace", () => {
     const view = render(() => <ShortcutsOverlay onClose={() => {}} />);
     const search = screen.getByRole("searchbox", { name: "Search shortcuts" });
 
@@ -27,7 +27,7 @@ describe("keyboard shortcut guide", () => {
     view.unmount();
   });
 
-  it("keeps DAW shortcuts out of the guide and restores focus on close", async () => {
+  it("keeps DAW shortcuts out of the guide and restores focus on close", () => {
     const globalKey = vi.fn();
     window.addEventListener("keydown", globalKey);
     const [open, setOpen] = createSignal(false);

@@ -8,7 +8,7 @@ import TransportOptionsPopover from "./components/TransportOptionsPopover";
 afterEach(cleanup);
 
 describe("progressively disclosed transport controls", () => {
-  it("keeps every loop and playback action reachable from transport options", async () => {
+  it("keeps every loop and playback action reachable from transport options", () => {
     const onSetLoop = vi.fn();
     const onChangeMetronomeVolume = vi.fn();
     const onToggleFollowPlayhead = vi.fn();
@@ -58,7 +58,7 @@ describe("progressively disclosed transport controls", () => {
     expect(screen.queryByRole("heading", { name: "Loop region" })).toBeNull();
   });
 
-  it("keeps master safety and balance controls one popover away", async () => {
+  it("keeps master safety and balance controls one popover away", () => {
     const onChangeVolume = vi.fn();
     const onChangePan = vi.fn();
     const onToggleMute = vi.fn();
@@ -92,7 +92,7 @@ describe("progressively disclosed transport controls", () => {
     expect(onToggleMute).toHaveBeenCalledOnce();
   });
 
-  it("uses the strips' pan slider for the master pan, and opens its curve", async () => {
+  it("uses the strips' pan slider for the master pan, and opens its curve", () => {
     const onChangePan = vi.fn();
     const onAutomatePan = vi.fn();
     render(() => (
@@ -110,7 +110,7 @@ describe("progressively disclosed transport controls", () => {
     expect(onAutomatePan).toHaveBeenCalledOnce();
   });
 
-  it("opens the master's effects from a button that shows how many there are", async () => {
+  it("opens the master's effects from a button that shows how many there are", () => {
     const onOpenEffects = vi.fn();
     render(() => (
       <MasterOutputPopover

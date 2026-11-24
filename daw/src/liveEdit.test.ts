@@ -56,8 +56,9 @@ describe("createDebouncer", () => {
 describe("createSwapScheduler", () => {
   it("runs a single scheduled render", async () => {
     const runs: number[] = [];
-    const s = createSwapScheduler(async (gen) => {
+    const s = createSwapScheduler((gen) => {
       runs.push(gen);
+      return Promise.resolve();
     });
     s.schedule();
     await vi.waitFor(() => expect(s.isRunning()).toBe(false));

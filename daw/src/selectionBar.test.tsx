@@ -97,7 +97,7 @@ describe("selection action bar", () => {
     expect(screen.getByText("2 tracks")).not.toBeNull();
   });
 
-  it("offers clip actions for several clips on one track", async () => {
+  it("offers clip actions for several clips on one track", () => {
     const actions = callbacks();
     const oneTrack: Track[] = [{ ...tracks[0]!, clips: [...tracks[0]!.clips, { id: 11, start_bars: 1, length_bars: 1, notes: [] }] }];
     render(() => (
@@ -119,7 +119,7 @@ describe("selection action bar", () => {
     expect(actions.onBrowseSound).toHaveBeenCalledWith(1);
   });
 
-  it("mutes every selected track unless all of them are muted, as the button shows", async () => {
+  it("mutes every selected track unless all of them are muted, as the button shows", () => {
     const actions = callbacks();
     const [selection, setSelection] = createSignal<Track[]>([
       { ...tracks[0]!, muted: true, solo: false },
@@ -148,7 +148,7 @@ describe("selection action bar", () => {
     expect(actions.onSetTracksMuted).toHaveBeenLastCalledWith(false);
   });
 
-  it("discloses mixed track properties and applies absolute selection values", async () => {
+  it("discloses mixed track properties and applies absolute selection values", () => {
     const actions = callbacks();
     const mixedTracks: Track[] = [
       { ...tracks[0]!, volume: 1, pan: 0, transpose: 0 },

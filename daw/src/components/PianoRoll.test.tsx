@@ -298,7 +298,7 @@ describe("PianoRoll pointer gestures", () => {
     window.dispatchEvent(pointerEvent("pointerup", { clientX: 400, clientY: 200 }));
   });
 
-  it("opens an inline semantic zoom for the selected group and edits only that group", async () => {
+  it("opens an inline semantic zoom for the selected group and edits only that group", () => {
     const { container, clip } = renderRoll({
       id: 1,
       start_bars: 0,
@@ -369,7 +369,7 @@ describe("PianoRoll pointer gestures", () => {
     expect(clip().notes[0]?.expression?.vibrato?.depth.to).toBe(30);
   });
 
-  it("uses the dock click for the selected notes and keeps unrelated notes untouched", async () => {
+  it("uses the dock click for the selected notes and keeps unrelated notes untouched", () => {
     const { container, clip } = renderRoll({
       id: 1, start_bars: 0, length_bars: 2,
       notes: [
@@ -387,7 +387,7 @@ describe("PianoRoll pointer gestures", () => {
     expect(clip().notes[2]?.expression).toBeUndefined();
   });
 
-  it("uses the whole phrase for a dock click when no note is selected and says so", async () => {
+  it("uses the whole phrase for a dock click when no note is selected and says so", () => {
     const { clip } = renderRoll({
       id: 1, start_bars: 0, length_bars: 1,
       notes: [
@@ -430,7 +430,7 @@ describe("PianoRoll pointer gestures", () => {
     expect(onDropInstrument).toHaveBeenCalledWith('saw(0.4)');
   });
 
-  it("opens the Track panel at the sound from the sound's button, and at the effects from the effects button", async () => {
+  it("opens the Track panel at the sound from the sound's button, and at the effects from the effects button", () => {
     const onOpenSound = vi.fn(), onOpenEffects = vi.fn();
     renderRoll({ id: 1, start_bars: 0, length_bars: 1, notes: [] }, { soundName: "Warm Saw", soundUsageCount: 3, onOpenSound, onOpenEffects });
     expect(screen.getByText("Shared · 3")).toBeTruthy();
@@ -441,7 +441,7 @@ describe("PianoRoll pointer gestures", () => {
     expect(onOpenEffects).toHaveBeenCalledOnce();
   });
 
-  it("keeps no copy of the sound controls in the roll", async () => {
+  it("keeps no copy of the sound controls in the roll", () => {
     renderRoll({ id: 1, start_bars: 0, length_bars: 1, notes: [] }, { instrument: "saw(@pitch)", soundName: "Bass", onOpenSound: vi.fn() });
     fireEvent.click(screen.getByRole("button", { name: "Open sound Bass" }));
     expect(screen.queryByRole("dialog", { name: /Bass/ })).toBeNull();
@@ -464,7 +464,7 @@ describe("PianoRoll pointer gestures", () => {
     expect(grid.contains(effects)).toBe(false);
   });
 
-  it("opens track motion from the header, apart from the note effects", async () => {
+  it("opens track motion from the header, apart from the note effects", () => {
     const onOpenMotion = vi.fn();
     renderRoll({ id: 1, start_bars: 0, length_bars: 1, notes: [
       { pitch: 60, start_beats: 0, length_beats: 1, velocity: 0.8 },
@@ -594,7 +594,7 @@ describe("PianoRoll pointer gestures", () => {
     expect(clip().notes[0]?.length_beats).toBe(0.75);
   });
 
-  it("double-click expands the note's row, keeps its note body, and collapses cleanly", async () => {
+  it("double-click expands the note's row, keeps its note body, and collapses cleanly", () => {
     const { container, clip } = renderRoll({
       id: 1,
       start_bars: 0,
@@ -627,7 +627,7 @@ describe("PianoRoll pointer gestures", () => {
     expect(lower?.style.top).toBe("883px");
   });
 
-  it("moves a focused note through several rows without the expanded row changing its drag delta", async () => {
+  it("moves a focused note through several rows without the expanded row changing its drag delta", () => {
     const { container, clip } = renderRoll({
       id: 1,
       start_bars: 0,
@@ -699,7 +699,7 @@ describe("PianoRoll pointer gestures", () => {
     expect(screen.queryByRole("region", { name: "Note expression" })).toBeNull();
   });
 
-  it("shows the velocity lane by default and hides it with its toolbar toggle", async () => {
+  it("shows the velocity lane by default and hides it with its toolbar toggle", () => {
     const { container } = renderRoll({
       id: 1, start_bars: 0, length_bars: 1,
       notes: [{ pitch: 60, start_beats: 0, length_beats: 1, velocity: 0.8 }],
@@ -712,7 +712,7 @@ describe("PianoRoll pointer gestures", () => {
     expect(toggle.getAttribute("aria-pressed")).toBe("false");
   });
 
-  it("moves a velocity bar by the drag distance and never jumps on press", async () => {
+  it("moves a velocity bar by the drag distance and never jumps on press", () => {
     const { container, clip } = renderRoll({
       id: 1, start_bars: 0, length_bars: 1,
       notes: [
@@ -734,7 +734,7 @@ describe("PianoRoll pointer gestures", () => {
     window.dispatchEvent(new PointerEvent("pointerup", { clientY: 900, pointerId: 1 }));
   });
 
-  it("keeps the note footer in place whether or not a note is selected", async () => {
+  it("keeps the note footer in place whether or not a note is selected", () => {
     const { container } = renderRoll({
       id: 1, start_bars: 0, length_bars: 1,
       notes: [{ pitch: 60, start_beats: 0, length_beats: 1, velocity: 0.8 }],
@@ -748,7 +748,7 @@ describe("PianoRoll pointer gestures", () => {
     expect(footer!.textContent).toContain("pitch");
   });
 
-  it("lights the ghost-notes toggle only while ghost notes are shown", async () => {
+  it("lights the ghost-notes toggle only while ghost notes are shown", () => {
     renderRoll({ id: 1, start_bars: 0, length_bars: 1, notes: [] });
     fireEvent.click(screen.getByRole("button", { name: "Piano roll settings" }));
     fireEvent.click(screen.getByRole("button", { name: "View" }));
@@ -1198,7 +1198,7 @@ describe("PianoRoll undo steps", () => {
     expect(history.session()!.notes).toHaveLength(2);
   });
 
-  it("undoes each quick click of a note tool as its own step", async () => {
+  it("undoes each quick click of a note tool as its own step", () => {
     const { history } = renderWithHistory({ id: 1, start_bars: 0, length_bars: 2, notes: [
       { pitch: 48, start_beats: 0, length_beats: 1, velocity: 0.8 },
     ] });
@@ -1249,7 +1249,7 @@ describe("PianoRoll shows the modes that change a click", () => {
     expect(within(modes()).queryAllByRole("button")).toHaveLength(0);
   });
 
-  it("shows step mode that drum view turned on and turns it off in one click", async () => {
+  it("shows step mode that drum view turned on and turns it off in one click", () => {
     const { container, clip } = renderRoll(twoNotes(), { drumView: true });
     fireEvent.click(chip("Step mode"));
 
@@ -1259,21 +1259,21 @@ describe("PianoRoll shows the modes that change a click", () => {
     expect(clip().notes).toHaveLength(2);
   });
 
-  it("shows the chord stamp and turns it off", async () => {
+  it("shows the chord stamp and turns it off", () => {
     const onChangeChord = vi.fn();
     renderRoll(twoNotes(), { chordName: "Major", onChangeChord });
     fireEvent.click(chip("Chord: Major"));
     expect(onChangeChord).toHaveBeenCalledWith("—");
   });
 
-  it("shows the scale that snaps clicks and turns it off", async () => {
+  it("shows the scale that snaps clicks and turns it off", () => {
     const onChangeScale = vi.fn();
     renderRoll(twoNotes(), { scaleName: "Major (Ionian)", onChangeScale });
     fireEvent.click(chip("Scale: C Major (Ionian)"));
     expect(onChangeScale).toHaveBeenCalledWith(0, "Chromatic");
   });
 
-  it("shows musical typing while it is on and turns it off", async () => {
+  it("shows musical typing while it is on and turns it off", () => {
     renderRoll(twoNotes());
     fireEvent.click(screen.getByRole("button", { name: "Piano roll settings" }));
     fireEvent.click(screen.getByRole("button", { name: "Entry" }));
@@ -1282,7 +1282,7 @@ describe("PianoRoll shows the modes that change a click", () => {
     expect(within(modes()).queryByRole("button", { name: "Typing" })).toBeNull();
   });
 
-  it("shows step input while it is on and turns it off", async () => {
+  it("shows step input while it is on and turns it off", () => {
     renderRoll(twoNotes());
     fireEvent.click(screen.getByRole("button", { name: "Piano roll settings" }));
     fireEvent.click(screen.getByRole("button", { name: "Entry" }));
@@ -1298,7 +1298,7 @@ describe("PianoRoll note effects dock", () => {
     Reflect.deleteProperty(document, "elementFromPoint");
   });
 
-  it("says what the effect buttons count", async () => {
+  it("says what the effect buttons count", () => {
     const { container } = renderRoll({ id: 1, start_bars: 0, length_bars: 1, notes: [
       { pitch: 60, start_beats: 0, length_beats: 1, velocity: 0.8 },
       { pitch: 64, start_beats: 1, length_beats: 1, velocity: 0.8 },
@@ -1319,7 +1319,7 @@ describe("PianoRoll note effects dock", () => {
     expect(screen.getByRole("button", { name: "Tremolo" }).title).toContain("65%");
   });
 
-  it("adds an effect only where it is missing, keeps tuned values and opens nothing", async () => {
+  it("adds an effect only where it is missing, keeps tuned values and opens nothing", () => {
     const tuned = { rate: { kind: "hz" as const, value: 5.7 }, depth: { from: 3, to: 42, curve: "linear" as const } };
     const { clip } = renderRoll({ id: 1, start_bars: 0, length_bars: 1, notes: [
       { pitch: 60, start_beats: 0, length_beats: 1, velocity: 0.8, expression: { vibrato: tuned } },
@@ -1393,7 +1393,7 @@ describe("PianoRoll pitch range", () => {
     expect(toastList().map((t) => t.message)).toEqual(["2 notes did not fit between C0 and C8."]);
   });
 
-  it("does not write a played note above C8 in step input and says so", async () => {
+  it("does not write a played note above C8 in step input and says so", () => {
     let midi: ((ev: MidiEvent) => void) | null = null;
     const { clip } = renderRoll({ id: 1, start_bars: 0, length_bars: 1, notes: [] }, {
       onRegisterMidi: (handler) => { midi = handler; },
@@ -1408,7 +1408,7 @@ describe("PianoRoll pitch range", () => {
     expect(toastList().map((t) => t.message)).toEqual(["1 note did not fit between C0 and C8."]);
   });
 
-  it("selects the originals and their octave copies so doubling can be repeated", async () => {
+  it("selects the originals and their octave copies so doubling can be repeated", () => {
     const { clip } = renderRoll({ id: 1, start_bars: 0, length_bars: 1, notes: [
       { pitch: 60, start_beats: 0, length_beats: 1, velocity: 0.8 },
     ] });
@@ -1419,7 +1419,7 @@ describe("PianoRoll pitch range", () => {
     expect(screen.getByText("2 notes selected")).toBeTruthy();
   });
 
-  it("does not add octave copies above C8 and says so", async () => {
+  it("does not add octave copies above C8 and says so", () => {
     const { clip } = renderRoll({ id: 1, start_bars: 0, length_bars: 1, notes: [
       { pitch: 100, start_beats: 0, length_beats: 1, velocity: 0.8 },
       { pitch: 60, start_beats: 1, length_beats: 1, velocity: 0.8 },
@@ -1499,7 +1499,7 @@ describe("PianoRoll opens at the rows that suit the sound", () => {
     expect(middlePitch(container)).toBe(72);
   });
 
-  it("shows a kick as one row of steps that toggle hits on C2", async () => {
+  it("shows a kick as one row of steps that toggle hits on C2", () => {
     const { clip } = renderRoll(empty(), { soundName: "Synth Kick", instrument: SYNTH_KICK });
     const row = screen.getByRole("group", { name: "Synth Kick steps" });
     const steps = within(row).getAllByRole("button", { name: /^Step / });
@@ -1513,7 +1513,7 @@ describe("PianoRoll opens at the rows that suit the sound", () => {
     expect(clip().notes).toEqual([]);
   });
 
-  it("switches a kick phrase from steps to keys and back", async () => {
+  it("switches a kick phrase from steps to keys and back", () => {
     const { container } = renderRoll(empty(), { soundName: "Synth Kick", instrument: SYNTH_KICK });
     fireEvent.click(screen.getByRole("button", { name: "Show keys" }));
     expect(screen.queryByRole("group", { name: "Synth Kick steps" })).toBeNull();
@@ -1536,7 +1536,7 @@ describe("PianoRoll opens at the rows that suit the sound", () => {
     }
   });
 
-  it("writes a click on a kit row as a hit on that pad's pitch", async () => {
+  it("writes a click on a kit row as a hit on that pad's pitch", () => {
     const { clip } = renderRoll(empty(), { soundName: "Drum kit", instrument: KIT, drumView: true });
     const step = (pad: string, index: number) =>
       within(screen.getByRole("group", { name: `${pad} steps` })).getAllByRole("button", { name: /^Step / })[index]!;
@@ -1548,7 +1548,7 @@ describe("PianoRoll opens at the rows that suit the sound", () => {
     expect(clip().notes.map((n) => n.pitch)).toEqual([36, 38]);
   });
 
-  it("sets a hit's velocity by dragging it up or down, as one undo step", async () => {
+  it("sets a hit's velocity by dragging it up or down, as one undo step", () => {
     const opened = vi.fn();
     const closed = vi.fn();
     const { clip } = renderRoll(
@@ -1615,7 +1615,7 @@ describe("the piano roll's width", () => {
     expect(onSetZoom.mock.calls.length).toBe(calls);
   });
 
-  it("gives the grid the keyboard after a press in it", async () => {
+  it("gives the grid the keyboard after a press in it", () => {
     const { container } = renderRoll({ id: 1, start_bars: 0, length_bars: 1, notes: [] }, { phraseMode: true, onChangePhraseLength: vi.fn() });
     const bars = screen.getByLabelText("Phrase length in bars");
     bars.focus();

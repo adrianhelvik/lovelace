@@ -26,7 +26,7 @@ function renderHeader(overrides: Partial<ComponentProps<typeof Header>> = {}) {
 }
 
 describe("Header", () => {
-  it("keeps the project name visible and actions icon-only", async () => {
+  it("keeps the project name visible and actions icon-only", () => {
     const callbacks = renderHeader({ isDirty: true });
 
     expect(screen.getByRole("banner").className).toContain("h-9");
@@ -46,7 +46,7 @@ describe("Header", () => {
     expect(callbacks.onShowProjectInfo).toHaveBeenCalledOnce();
   });
 
-  it("offers the demo song in the Project menu", async () => {
+  it("offers the demo song in the Project menu", () => {
     const callbacks = renderHeader();
     fireEvent.click(screen.getByRole("button", { name: "Project menu" }));
     const demo = contextMenu()!.items.find((item) => item.type === "item" && item.label === "Open demo song");

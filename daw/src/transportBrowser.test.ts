@@ -6,7 +6,7 @@ import type { Session } from "./types";
 
 // A plain browser has no engine.
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(), isTauri: () => false }));
-vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(() => Promise.resolve(() => {})) }));
 
 const session: Session = { bpm: 120, time_signature: [4, 4], tracks: [] };
 

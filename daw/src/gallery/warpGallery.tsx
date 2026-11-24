@@ -32,12 +32,12 @@ function Page() {
         onChange={setAudio}
         onEditVocal={() => {}}
         onClose={() => {}}
-        analyze={async () => ({
+        analyze={() => Promise.resolve({
           duration_seconds: duration,
           hits: hitSeconds.map((seconds) => ({ seconds, strength: 0.9, rise_seconds: 0.001, bass: 0.7 })),
           tempo: { bpm: BPM, confidence: 0.8, bar_seconds: 4 * beat, first_downbeat_seconds: 0 },
         })}
-        peaksOf={async () => ({ left: peaks, right: null })}
+        peaksOf={() => Promise.resolve({ left: peaks, right: null })}
       />
     </div>
   );

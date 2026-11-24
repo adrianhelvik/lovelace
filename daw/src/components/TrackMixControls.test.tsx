@@ -62,7 +62,7 @@ describe("TrackMixControls dragging", () => {
     expect(onAutomate).toHaveBeenCalledWith("volume");
   });
 
-  it("resets each control on a double-click, and keeps separate keyboard controls", async () => {
+  it("resets each control on a double-click, and keeps separate keyboard controls", () => {
     const { fader, knob, onChangeVolume, onChangePan } = setup(false, false, { pan: 0.4 });
     fireEvent.dblClick(fader);
     expect(onChangeVolume).toHaveBeenLastCalledWith(1);
@@ -119,7 +119,7 @@ describe("TrackMixControls curves", () => {
 });
 
 describe("TrackMixControls automation button", () => {
-  it("opens the list of every value of the track a curve can set", async () => {
+  it("opens the list of every value of the track a curve can set", () => {
     const open = vi.fn();
     render(() => <TrackMixControls trackName="Keys" volume={1} pan={0} volumeAutomated={false} panAutomated={false}
       onChangeVolume={vi.fn()} onChangePan={vi.fn()} onOpenCurves={open} hasCurves />);

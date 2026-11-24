@@ -29,22 +29,22 @@ function report(state: PlayState, positionSamples = 0) {
 beforeEach(() => {
   issued = 0;
   engineState = "stopped";
-  vi.mocked(invoke).mockReset().mockImplementation(async (name, args) => {
-    if (name === "transport_reserve") return ++issued;
+  vi.mocked(invoke).mockReset().mockImplementation((name, args) => {
+    if (name === "transport_reserve") return Promise.resolve(++issued);
     if (name === "transport_play") {
       report("playing");
-      return (args as { serial: number }).serial;
+      return Promise.resolve((args as { serial: number }).serial);
     }
-    if (!NUMBERED.includes(name)) return undefined;
+    if (!NUMBERED.includes(name)) return Promise.resolve(undefined);
     issued++;
     if (name === "transport_resume") engineState = "playing";
     if (name === "transport_stop") engineState = "stopped";
     report(engineState);
-    return issued;
+    return Promise.resolve(issued);
   });
-  vi.mocked(listen).mockReset().mockImplementation(async (name, handler) => {
+  vi.mocked(listen).mockReset().mockImplementation((name, handler) => {
     if (name === "transport://state") stateHandler = handler as typeof stateHandler;
-    return () => {};
+    return Promise.resolve(() => {});
   });
 });
 
@@ -231,7 +231,7 @@ describe("the engine's state", () => {
     await transport.play(played);
     await transport.stop();
     // The engine holds no song: the Resume runs and nothing plays.
-    vi.mocked(invoke).mockImplementationOnce(async () => { issued++; report("stopped"); return issued; });
+    vi.mocked(invoke).mockImplementationOnce(() => { issued++; report("stopped"); return Promise.resolve(issued); });
     vi.mocked(invoke).mockClear();
 
     expect(await transport.play(played)).toBe(true);
@@ -244,7 +244,7 @@ describe("the engine's state", () => {
   it("takes the waiting event as the state when a Play that owed its reply fails", async () => {
     const transport = await playingAt(session(120), 0);
     let failPlay: (error: Error) => void = () => {};
-    vi.mocked(invoke).mockImplementationOnce(async () => ++issued);
+    vi.mocked(invoke).mockImplementationOnce(() => Promise.resolve(++issued));
     vi.mocked(invoke).mockImplementationOnce(() => new Promise((_resolve, reject) => { failPlay = reject; }));
     const played = transport.play(session(130));
     await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("transport_play", expect.anything()));

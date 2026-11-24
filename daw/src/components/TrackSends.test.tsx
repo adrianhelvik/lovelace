@@ -26,7 +26,7 @@ describe("a track's sends", () => {
     expect(screen.getByRole("button", { name: "Send level from Bass to verb, in dB" }).textContent).toBe("−12.0");
   });
 
-  it("sets the level with the slider, and sets −12 dB on a double-click", async () => {
+  it("sets the level with the slider, and sets −12 dB on a double-click", () => {
     const { onChangeSends } = mount({ id: 7, name: "Bass", instrument: "sine", clips: [], sends: [{ bus: "verb", gain_db: 0 }] });
     const slider = screen.getByRole("slider", { name: "Send level from Bass to verb" });
     fireEvent.input(slider, { target: { value: "-6" } });
@@ -45,14 +45,14 @@ describe("a track's sends", () => {
     expect(onChangeSends).toHaveBeenLastCalledWith([{ bus: "verb", gain_db: -9, modified: true }]);
   });
 
-  it("starts a send to an existing bus at −12 dB", async () => {
+  it("starts a send to an existing bus at −12 dB", () => {
     const { onChangeSends } = mount({ id: 7, name: "Bass", instrument: "sine", clips: [] });
     fireEvent.click(screen.getByRole("button", { name: "Add a send from Bass" }));
     items().find((item) => item.label === "verb")!.onSelect();
     expect(onChangeSends).toHaveBeenCalledWith([{ bus: "verb", gain_db: -12, modified: true }]);
   });
 
-  it("offers a new reverb send, a new delay send and a new empty bus", async () => {
+  it("offers a new reverb send, a new delay send and a new empty bus", () => {
     const sendToNewBus = vi.fn();
     mount({ id: 7, name: "Bass", instrument: "sine", clips: [] }, { sendToNewBus, beginGesture: () => {}, endGesture: () => {} });
     fireEvent.click(screen.getByRole("button", { name: "Add a send from Bass" }));

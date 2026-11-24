@@ -47,7 +47,7 @@ function pointAt(beat: number) {
 describe("AutomationOverlay keyboard point editing", () => {
   afterEach(cleanup);
 
-  it("moves a point in time with Shift and the side arrows, and its value with up and down, Alt for fine steps", async () => {
+  it("moves a point in time with Shift and the side arrows, and its value with up and down, Alt for fine steps", () => {
     const { points, onBeginEdit } = renderOverlay([
       { beat: 0, value: 0, curve: "exponential" },
       { beat: 8, value: 10, curve: "exponential" },
@@ -98,7 +98,7 @@ describe("AutomationOverlay keyboard point editing", () => {
     expect(screen.getByText("Double-click a point to type its value")).toBeTruthy();
   });
 
-  it("takes a typed value after two quick presses on a point, as a real double-click makes", async () => {
+  it("takes a typed value after two quick presses on a point, as a real double-click makes", () => {
     renderOverlay([{ beat: 4, value: 5 }, { beat: 6, value: 8 }]);
     const svg = document.querySelector("svg")!;
     Object.assign(svg, { setPointerCapture: vi.fn(), getBoundingClientRect: () => ({ left: 0, top: 0, width: 320, height: 128 }) });
@@ -110,7 +110,7 @@ describe("AutomationOverlay keyboard point editing", () => {
     expect(screen.getByRole("textbox", { name: "Amount at bar 2" })).toBeTruthy();
   });
 
-  it("deletes the focused point and keeps the whole curve's chosen shape on remaining points", async () => {
+  it("deletes the focused point and keeps the whole curve's chosen shape on remaining points", () => {
     const { points } = renderOverlay([
       { beat: 1, value: 2 },
       { beat: 5, value: 8 },
@@ -131,7 +131,7 @@ describe("AutomationOverlay keyboard point editing", () => {
     expect(screen.getAllByRole("button", { name: /Amount:/ })).toHaveLength(1);
   });
 
-  it("stores only the points the person makes, and draws flat lines before the first and after the last", async () => {
+  it("stores only the points the person makes, and draws flat lines before the first and after the last", () => {
     const { points } = renderOverlay([]);
     const svg = document.querySelector("svg")!;
     Object.assign(svg, {
@@ -148,7 +148,7 @@ describe("AutomationOverlay keyboard point editing", () => {
     expect(document.querySelector("polyline")?.getAttribute("points")).toBe("0,64 40,64 160,7 320,7");
   });
 
-  it("snaps a new point to the grid, and Alt places it freely", async () => {
+  it("snaps a new point to the grid, and Alt places it freely", () => {
     const { points } = renderOverlay([], { snapBeats: 1 });
     const svg = document.querySelector("svg")!;
     Object.assign(svg, {
@@ -163,7 +163,7 @@ describe("AutomationOverlay keyboard point editing", () => {
     expect(points().map((p) => p.beat)).toEqual([4, 5.075]);
   });
 
-  it("shows a point's value and bar while the pointer is over it", async () => {
+  it("shows a point's value and bar while the pointer is over it", () => {
     renderOverlay([{ beat: 4, value: 5 }, { beat: 6, value: 8 }]);
     fireEvent.pointerEnter(pointAt(4));
     expect(screen.getByText("5.00 · bar 2")).toBeTruthy();
@@ -172,7 +172,7 @@ describe("AutomationOverlay keyboard point editing", () => {
     expect(screen.getByText("8.00 · bar 2.3")).toBeTruthy();
   });
 
-  it("takes a typed value after a double-click on a point", async () => {
+  it("takes a typed value after a double-click on a point", () => {
     const { points } = renderOverlay([{ beat: 4, value: 5 }, { beat: 6, value: 8 }]);
     fireEvent.dblClick(pointAt(4));
     const field = screen.getByRole<HTMLInputElement>("textbox", { name: "Amount at bar 2" });
@@ -192,7 +192,7 @@ describe("AutomationOverlay pointer lifecycle", () => {
     return svg;
   }
 
-  it("tracks the owning window across redraws, ignores other pointers, and preserves grab offset when crossing points", async () => {
+  it("tracks the owning window across redraws, ignores other pointers, and preserves grab offset when crossing points", () => {
     const { points, onBeginEdit } = renderOverlay([{ beat: 1, value: 5 }, { beat: 5, value: 8 }]);
     geometry();
     fireEvent.pointerDown(pointAt(1), { button: 0, pointerId: 7, clientX: 144, clientY: 267 });
@@ -209,7 +209,7 @@ describe("AutomationOverlay pointer lifecycle", () => {
     expect(points()[1]!.beat).toBe(7);
   });
 
-  it("uses SVG coordinates under CSS scaling and cancels on blur without leaving handlers active", async () => {
+  it("uses SVG coordinates under CSS scaling and cancels on blur without leaving handlers active", () => {
     const { points } = renderOverlay([{ beat: 1, value: 5 }, { beat: 8, value: 8 }]);
     geometry(640, 256);
     fireEvent.pointerDown(pointAt(1), { button: 0, pointerId: 3, clientX: 184, clientY: 332 });
@@ -225,7 +225,7 @@ describe("AutomationOverlay pointer lifecycle", () => {
 describe("AutomationOverlay value labels", () => {
   afterEach(cleanup);
 
-  it("keeps the label of the first and the last point inside the lane", async () => {
+  it("keeps the label of the first and the last point inside the lane", () => {
     renderOverlay([{ beat: 0, value: 2 }, { beat: 8, value: 4 }]);
     fireEvent.pointerEnter(pointAt(0));
     const first = screen.getByText("2.00 · bar 1");

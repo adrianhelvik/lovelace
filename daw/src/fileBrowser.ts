@@ -96,33 +96,33 @@ export function demoFileBrowser(): FileBrowserApi {
   const all = Object.entries(tree).flatMap(([dir, names]) =>
     names.filter((name) => !name.endsWith("/")).map((name) => file(dir ? `${dir}/${name}` : name)));
   return {
-    folders: async () => folders,
-    addFolder: async () => null,
-    removeFolder: async (id) => (folders = folders.filter((folder) => folder.id !== id)),
-    list: async (_folder, relative) => {
+    folders: () => Promise.resolve(folders),
+    addFolder: () => Promise.resolve(null),
+    removeFolder: (id) => Promise.resolve(folders = folders.filter((folder) => folder.id !== id)),
+    list: (_folder, relative) => {
       const names = tree[relative] ?? [];
       const join = (name: string) => (relative ? `${relative}/${name}` : name);
-      return {
+      return Promise.resolve({
         folders: names.filter((name) => name.endsWith("/")).map((name) => ({ name: name.slice(0, -1), relative: join(name.slice(0, -1)) })),
         files: names.filter((name) => !name.endsWith("/")).map((name) => file(join(name))),
-      };
+      });
     },
-    search: async (query) => {
+    search: (query) => {
       const words = query.toLowerCase().split(/\s+/).filter(Boolean);
-      return { files: all.filter((f) => words.every((word) => f.name.toLowerCase().includes(word))).map((f) => ({ ...f, folder: 1 })), more: false };
+      return Promise.resolve({ files: all.filter((f) => words.every((word) => f.name.toLowerCase().includes(word))).map((f) => ({ ...f, folder: 1 })), more: false });
     },
-    info: async (_folder, relative, buckets) => {
+    info: (_folder, relative, buckets) => {
       const seed = [...relative].reduce((sum, c) => sum + c.charCodeAt(0), 0);
       const seconds = relative.startsWith("Loops/") ? 4 + (seed % 5) : 0.2 + (seed % 9) / 10;
       const decay = relative.startsWith("Loops/") ? 0 : 6;
-      return {
+      return Promise.resolve({
         seconds, channels: 1,
         peaks: Array.from({ length: buckets }, (_, i) => {
           const t = i / buckets;
           const body = 0.55 + 0.4 * Math.abs(Math.sin((i + seed) * 1.7));
           return Math.min(1, body * Math.exp(-decay * t));
         }),
-      };
+      });
     },
   };
 }

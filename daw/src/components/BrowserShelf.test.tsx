@@ -35,7 +35,7 @@ function renderShelf(overrides: Partial<ComponentProps<typeof BrowserSidebar>> =
 }
 
 describe("compact sound shelf", () => {
-  it("keeps all four drag payloads available before selecting a destination", async () => {
+  it("keeps all four drag payloads available before selecting a destination", () => {
     const view = renderShelf();
     const transfer = { setData: vi.fn(), effectAllowed: "none" };
     const sound = view.getByRole<HTMLButtonElement>("button", { name: "Sub Sine" });
@@ -64,7 +64,7 @@ describe("compact sound shelf", () => {
     expect(view.apply).not.toHaveBeenCalled();
   });
 
-  it("uses keyboard-accessible icon tabs and keeps descriptions out of rows", async () => {
+  it("uses keyboard-accessible icon tabs and keeps descriptions out of rows", () => {
     const view = renderShelf();
     const tab = view.getByRole("tab", { name: "Sounds" });
     expect(tab.textContent).toBe("");
@@ -78,7 +78,7 @@ describe("compact sound shelf", () => {
     expect(view.queryByText("Rolls off high frequencies above the cutoff.")).toBeNull();
   });
 
-  it("lets instrument-library drags pass through the sheet to the canvas", async () => {
+  it("lets instrument-library drags pass through the sheet to the canvas", () => {
     let frame: FrameRequestCallback | undefined;
     vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => { frame = callback; return 1; });
     const close = vi.fn();
@@ -134,14 +134,14 @@ describe("removing a saved library item", () => {
   it("asks in the app before it removes a saved effect chain", async () => {
     const remove = vi.fn();
     const view = renderShelf({ onRemoveUserEffectChain: remove });
-    await removeThroughDialog(async () => { fireEvent.click(view.getByRole("tab", { name: "Effects" })); },
+    await removeThroughDialog(() => { fireEvent.click(view.getByRole("tab", { name: "Effects" }));  return Promise.resolve(); },
       "remove user chain", 'Remove the effect chain "Wide Space"?', remove, "Wide Space");
   });
 
   it("asks in the app before it removes a saved phrase", async () => {
     const remove = vi.fn();
     const view = renderShelf({ onRemoveUserPattern: remove });
-    await removeThroughDialog(async () => { fireEvent.click(view.getByRole("tab", { name: "Saved phrases" })); },
+    await removeThroughDialog(() => { fireEvent.click(view.getByRole("tab", { name: "Saved phrases" }));  return Promise.resolve(); },
       "Remove saved phrase", 'Remove the saved phrase "Hook"?', remove, "Hook");
   });
 

@@ -58,7 +58,7 @@ describe("blank project to first instrument", () => {
     });
   });
 
-  it("never applies a browser choice to the first track without a target", async () => {
+  it("never applies a browser choice to the first track without a target", () => {
     const session = appendInstrumentTrack(
       blank(),
       "sine(@pitch) -> adsr(0.01, 0.1, 0.7, 0.2)",
@@ -133,7 +133,7 @@ describe("blank project to first instrument", () => {
     expect(apply).toHaveBeenCalledTimes(2);
   });
 
-  it("auditions effects before one commit and keeps patterns on the selected destination", async () => {
+  it("auditions effects before one commit and keeps patterns on the selected destination", () => {
     const session = appendInstrumentTrack(blank(), "sine(@pitch)").session;
     const auditionEffects = vi.fn();
     const auditionPattern = vi.fn();
@@ -237,7 +237,7 @@ describe("blank project to first instrument", () => {
     expect(managePatterns).toHaveBeenCalledOnce();
   });
 
-  it("auditions effects through the first real audio region", async () => {
+  it("auditions effects through the first real audio region", () => {
     const audioSession: Session = {
       ...blank(),
       tracks: [

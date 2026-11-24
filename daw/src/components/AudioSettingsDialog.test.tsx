@@ -4,7 +4,7 @@ import { createRoot } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(), isTauri: () => false }));
-vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(() => Promise.resolve(() => {})) }));
 
 import { BROWSER_OUTPUTS, createAudioSettings, type AudioSettingsApi } from "../audioSettings";
 import AudioSettingsDialog from "./AudioSettingsDialog";
@@ -53,7 +53,7 @@ describe("Audio settings dialog", () => {
     await waitFor(() => expect(audio.status().settings.recordOffsetMs).toBe(200));
   });
 
-  it("picks the input recording uses", async () => {
+  it("picks the input recording uses", () => {
     const chosen = vi.fn();
     const audio = standIn();
     render(() => <AudioSettingsDialog audio={audio} inputDevices={inputs} inputDevice={null} onSelectInputDevice={chosen} onClose={() => {}} />);

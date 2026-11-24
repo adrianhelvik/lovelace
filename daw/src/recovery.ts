@@ -129,25 +129,29 @@ export function createRecoveryStore(
     };
   }
 
+  // Each method runs inside a promise executor, so a storage failure (a full
+  // quota, blocked storage) rejects the returned promise like the native store does.
   return {
-    async get() {
+    get: () => new Promise<RecoveryDraft | null>((resolve) => {
       try {
         const raw = storage?.getItem(BROWSER_RECOVERY_KEY) ?? storage?.getItem(LEGACY_BROWSER_RECOVERY_KEY);
-        if (!raw) return null;
+        if (!raw) return resolve(null);
         const parsed: unknown = JSON.parse(raw);
-        return canonicalDraft(parsed);
+        resolve(canonicalDraft(parsed));
       } catch {
-        return null;
+        resolve(null);
       }
-    },
-    async put(draft) {
+    }),
+    put: (draft) => new Promise<void>((resolve) => {
       storage?.setItem(BROWSER_RECOVERY_KEY, JSON.stringify(draft));
       storage?.removeItem(LEGACY_BROWSER_RECOVERY_KEY);
-    },
-    async clear() {
+      resolve();
+    }),
+    clear: () => new Promise<void>((resolve) => {
       storage?.removeItem(BROWSER_RECOVERY_KEY);
       storage?.removeItem(LEGACY_BROWSER_RECOVERY_KEY);
-    },
+      resolve();
+    }),
   };
 }
 

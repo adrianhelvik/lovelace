@@ -27,7 +27,7 @@ describe("workspace commands", () => {
     expect(filterCommands(commands, "space").map((command) => command.id)).toEqual(["exact"]);
   });
 
-  it("searches, navigates and executes exactly one command without reaching DAW shortcuts", async () => {
+  it("searches, navigates and executes exactly one command without reaching DAW shortcuts", () => {
     const first = vi.fn();
     const second = vi.fn();
     const close = vi.fn();
@@ -49,7 +49,7 @@ describe("workspace commands", () => {
     view.unmount();
   });
 
-  it("restores focus on Escape and supports an empty result without executing", async () => {
+  it("restores focus on Escape and supports an empty result without executing", () => {
     const action = vi.fn();
     const [open, setOpen] = createSignal(false);
     render(() => <><button onClick={() => setOpen(true)}>Commands</button><Show when={open()}><CommandPalette commands={[

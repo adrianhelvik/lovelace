@@ -2,16 +2,16 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-const invoke = vi.hoisted(() => vi.fn(async (command: string) => {
+const invoke = vi.hoisted(() => vi.fn((command: string) => {
   if (command === "analyze_beats") {
-    return {
+    return Promise.resolve({
       duration_seconds: 2,
       hits: [0, 0.5, 1.03, 1.5].map((seconds) => ({ seconds, strength: 0.9, rise_seconds: 0.001, bass: 0.8 })),
       tempo: { bpm: 120, confidence: 0.8, bar_seconds: 2, first_downbeat_seconds: 0 },
-    };
+    });
   }
-  if (command === "read_audio_peaks") return { left: Array.from({ length: 200 }, () => 0.5), right: null };
-  throw new Error(command);
+  if (command === "read_audio_peaks") return Promise.resolve({ left: Array.from({ length: 200 }, () => 0.5), right: null });
+  return Promise.reject(new Error(command));
 }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke, isTauri: () => true }));
 

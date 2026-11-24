@@ -10,9 +10,9 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
 let emit: (readings: ModulationReading[]) => void = () => {};
 
 beforeEach(() => {
-  vi.mocked(listen).mockReset().mockImplementation(async (name, handler) => {
+  vi.mocked(listen).mockReset().mockImplementation((name, handler) => {
     if (name === "transport://modulation") emit = (payload) => (handler as (e: { payload: ModulationReading[] }) => void)({ payload });
-    return () => {};
+    return Promise.resolve(() => {});
   });
 });
 

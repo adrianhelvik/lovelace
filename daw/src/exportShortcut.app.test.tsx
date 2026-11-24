@@ -6,7 +6,7 @@ const tauri = await vi.hoisted(async () => (await import("./testing/fakeTauri"))
 vi.mock("@tauri-apps/api/core", () => ({ invoke: tauri.invoke, isTauri: () => true }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: tauri.listen }));
 vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => tauri.appWindow }));
-vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn(async () => null), save: vi.fn(async () => null), ask: vi.fn(async () => true), confirm: vi.fn(async () => true), message: vi.fn() }));
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn(() => Promise.resolve(null)), save: vi.fn(() => Promise.resolve(null)), ask: vi.fn(() => Promise.resolve(true)), confirm: vi.fn(() => Promise.resolve(true)), message: vi.fn() }));
 
 import App from "./App";
 
@@ -20,7 +20,7 @@ async function startApp() {
 
 const exportDialog = () => screen.queryByRole("dialog", { name: "Export audio" });
 
-async function closeExport() {
+function closeExport() {
   fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
   expect(exportDialog()).toBeNull();
 }
@@ -29,11 +29,11 @@ it("opens the export dialog from the phrase canvas with Command-B, the File menu
   await startApp();
   fireEvent.keyDown(document.body, { key: "b", metaKey: true });
   await waitFor(() => expect(exportDialog()).not.toBeNull());
-  await closeExport();
+  closeExport();
 
   await tauri.emit("menu://action", "export-audio");
   await waitFor(() => expect(exportDialog()).not.toBeNull());
-  await closeExport();
+  closeExport();
 
   fireEvent.keyDown(window, { key: "k", metaKey: true });
   const search = await screen.findByRole("combobox", { name: "Find a command" });

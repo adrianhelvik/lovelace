@@ -60,7 +60,7 @@ describe("TransportBar", () => {
     expect(await screen.findByRole("dialog", { name: "Set tempo" })).toBeTruthy();
     expect(screen.getByRole("spinbutton", { name: "BPM" })).toBeTruthy();
   });
-  it("uses a single quiet icon row while preserving transport actions", async () => {
+  it("uses a single quiet icon row while preserving transport actions", () => {
     const callbacks = renderTransport();
     const bar = screen.getByTestId("transport-bar");
 
@@ -79,7 +79,7 @@ describe("TransportBar", () => {
     expect(callbacks.onToggleMetronome).toHaveBeenCalledOnce();
   });
 
-  it("clears all markers at once without asking, because undo restores them", async () => {
+  it("clears all markers at once without asking, because undo restores them", () => {
     const nativeConfirm = vi.fn(() => false);
     vi.stubGlobal("confirm", nativeConfirm);
     const callbacks = renderTransport({ markers: [{ id: 1, bar: 0, name: "Intro" }, { id: 2, bar: 8, name: "Drop" }] });
@@ -96,7 +96,7 @@ describe("TransportBar", () => {
     expect(screen.getByRole("button", { name: "stop recording" }).textContent).toContain("1:05");
   });
 
-  it("refreshes recording inputs from the icon context menu", async () => {
+  it("refreshes recording inputs from the icon context menu", () => {
     const callbacks = renderTransport();
     fireEvent.contextMenu(screen.getByRole("button", { name: "start recording" }));
     expect(callbacks.onRefreshInputDevices).toHaveBeenCalledOnce();
@@ -104,7 +104,7 @@ describe("TransportBar", () => {
   });
 });
 
-it("exposes the playback target without starting playback when it changes", async () => {
+it("exposes the playback target without starting playback when it changes", () => {
   const choose = vi.fn();
   const callbacks = renderTransport({ playbackTargetKind: "phrase", playbackTargetName: "Bass idea", phraseTargetAvailable: true, onChoosePlaybackTarget: choose });
   expect(screen.getByRole("group", { name: "Playback target: Bass idea" })).toBeTruthy();
@@ -116,7 +116,7 @@ it("exposes the playback target without starting playback when it changes", asyn
 });
 
 describe("transport state that changes what you hear", () => {
-  it("shows an Auto chip while automation write is armed, and a click turns it off", async () => {
+  it("shows an Auto chip while automation write is armed, and a click turns it off", () => {
     const callbacks = renderTransport({ automationWrite: true });
     const chip = screen.getByRole("button", { name: "Automation write" });
     expect(chip.textContent).toBe("Auto");
@@ -136,7 +136,7 @@ describe("transport state that changes what you hear", () => {
     expect(screen.getByRole("button", { name: "transport options" }).innerHTML).not.toContain("color-record");
   });
 
-  it("shows a Master muted pill that unmutes on click", async () => {
+  it("shows a Master muted pill that unmutes on click", () => {
     const callbacks = renderTransport({ masterMuted: true });
     const pill = screen.getByRole("button", { name: "Master muted" });
     expect(pill.textContent).toMatch(/master muted/i);
@@ -204,7 +204,7 @@ describe("TransportBar at a narrow window", () => {
   const setWidth = (width: number) => Object.defineProperty(window, "innerWidth", { configurable: true, value: width });
   const hidden = (element: Element) => element.closest(".hidden") != null;
 
-  it("hides the loudness number first and keeps the song length, the tempo and Check when the window narrows", async () => {
+  it("hides the loudness number first and keeps the song length, the tempo and Check when the window narrows", () => {
     setWidth(1200);
     renderTransport({ onToggleMixCheck: () => {} });
     const loudness = () => screen.getByRole("meter", { name: "Momentary loudness" });

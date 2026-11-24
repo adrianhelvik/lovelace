@@ -11,9 +11,9 @@ type Levels = { track_id: number; l: number; r: number }[];
 let emit: (levels: Levels) => void = () => {};
 
 beforeEach(() => {
-  vi.mocked(listen).mockReset().mockImplementation(async (name, handler) => {
+  vi.mocked(listen).mockReset().mockImplementation((name, handler) => {
     if (name === "transport://track-levels") emit = (payload) => (handler as (e: { payload: Levels }) => void)({ payload });
-    return () => {};
+    return Promise.resolve(() => {});
   });
 });
 
@@ -38,9 +38,9 @@ describe("track meters", () => {
 describe("bus meters", () => {
   it("show each bus's live level while playing and 0 when the song is not playing", async () => {
     let emitBus: (levels: { bus_id: number; l: number; r: number }[]) => void = () => {};
-    vi.mocked(listen).mockImplementation(async (name, handler) => {
+    vi.mocked(listen).mockImplementation((name, handler) => {
       if (name === "transport://bus-levels") emitBus = (payload) => (handler as (e: { payload: typeof payload }) => void)({ payload });
-      return () => {};
+      return Promise.resolve(() => {});
     });
     const [playing, setPlaying] = createSignal(true);
     const meters = createRoot(() => createBusMeters({ playing }));

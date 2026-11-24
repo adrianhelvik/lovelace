@@ -62,7 +62,7 @@ const lineOf = (label: string) => within(rowOf(label)).getByRole("button", { nam
 
 /** Press on the row `from`, move over `onto`, and let go there. `half` is the
  *  half of `onto` under the pointer: jsdom puts every element at height 0. */
-async function pointerDrag(from: string, onto: Element, half: "upper" | "lower" = "upper", release = true) {
+function pointerDrag(from: string, onto: Element, half: "upper" | "lower" = "upper", release = true) {
   const y = half === "upper" ? -1 : 1;
   document.elementFromPoint = () => onto;
   fireEvent.pointerDown(lineOf(from), { button: 0, clientX: 0, clientY: 50, pointerId: 1 });
@@ -97,7 +97,7 @@ describe("the Track panel of a track", () => {
     expect(within(rowOf("Low-pass filter")).getByRole("button", { name: "Turn Low-pass filter off" }).getAttribute("aria-pressed")).toBe("true");
   });
 
-  it("shows each closed row's telling values, and opens one row at a time", async () => {
+  it("shows each closed row's telling values, and opens one row at a time", () => {
     mount(song(), { kind: "track", trackId: 1 }, { onAutomate: () => {} });
     expect(within(rowOf("Low-pass filter")).getByRole("button", { name: "Low-pass filter, 2 kHz · resonance 0.4" })).toBeTruthy();
     expect(screen.queryByRole("slider", { name: "cutoff slider" })).toBeNull();
@@ -109,7 +109,7 @@ describe("the Track panel of a track", () => {
     expect(screen.getByRole("slider", { name: "threshold slider" })).toBeTruthy();
   });
 
-  it("dims the picture of an effect that is off, and of a bypassed list", async () => {
+  it("dims the picture of an effect that is off, and of a bypassed list", () => {
     const { session } = mount(song());
     fireEvent.click(lineOf("Low-pass filter"));
     const picture = () => rowOf("Low-pass filter").querySelector("[data-picture-frame]")!;
@@ -120,14 +120,14 @@ describe("the Track panel of a track", () => {
     expect(within(rowOf("Low-pass filter")).getByText("Off. This effect does not play.")).toBeTruthy();
   });
 
-  it("saves the sound as a preset from a button in the Sound part", async () => {
+  it("saves the sound as a preset from a button in the Sound part", () => {
     const save = vi.fn();
     mount(song(), { kind: "track", trackId: 1 }, { onSaveSoundPreset: save });
     fireEvent.click(screen.getByRole("button", { name: "Save as preset" }));
     expect(save).toHaveBeenCalledWith(SOURCE, "Lead");
   });
 
-  it("switches an effect off from its row", async () => {
+  it("switches an effect off from its row", () => {
     const { session } = mount(song());
     fireEvent.click(within(rowOf("Low-pass filter")).getByRole("button", { name: "Turn Low-pass filter off" }));
     expect(session().tracks[0]!.effects![0]!.enabled).toBe(false);
@@ -143,7 +143,7 @@ describe("the Track panel of a track", () => {
 
   it("keeps the rows in place when a drag starts, and offers the sound as a drop box below them", async () => {
     mount(song());
-    await pointerDrag("Compressor", rowOf("Low-pass filter"), "upper", false);
+    pointerDrag("Compressor", rowOf("Low-pass filter"), "upper", false);
     expect(screen.queryByText(SOUND_CAPTION)).toBeNull();
     expect(list().firstElementChild?.getAttribute("data-effect-row")).toBe("Low-pass filter");
     expect(screen.getByText("Drop here to put it in the sound")).toBeTruthy();
@@ -160,7 +160,7 @@ describe("the Track panel of a track", () => {
 
   it("draws a line where the row will land", async () => {
     mount(song({ effects: [fx("lpf"), fx("compress"), fx("chorus")] }));
-    await pointerDrag("Chorus", rowOf("Compressor"), "upper", false);
+    pointerDrag("Chorus", rowOf("Compressor"), "upper", false);
     expect(rowOf("Compressor").querySelector("[data-drop-line=before]")).toBeTruthy();
     document.elementFromPoint = () => rowOf("Low-pass filter");
     fireEvent.pointerMove(window, { clientX: 0, clientY: -1, pointerId: 1 });
@@ -171,7 +171,7 @@ describe("the Track panel of a track", () => {
 
   it("moves a row into the sound when it is dropped on the sound's drop box, which lights up", async () => {
     const { session } = mount(song());
-    await pointerDrag("Compressor", document.body, "upper", false);
+    pointerDrag("Compressor", document.body, "upper", false);
     const box = screen.getByText("Drop here to put it in the sound");
     document.elementFromPoint = () => box;
     fireEvent.pointerMove(window, { clientX: 0, clientY: -1, pointerId: 1 });
@@ -202,7 +202,7 @@ describe("the Track panel of a track", () => {
     strip.remove();
   });
 
-  it("opens a row on a click that does not move", async () => {
+  it("opens a row on a click that does not move", () => {
     mount(song());
     fireEvent.pointerDown(lineOf("Compressor"), { button: 0, clientX: 0, clientY: 50, pointerId: 1 });
     fireEvent.pointerUp(window, { clientX: 1, clientY: 50, pointerId: 1 });
@@ -220,7 +220,7 @@ describe("the Track panel of a track", () => {
   it("says why a switched-off effect cannot go into the sound, and changes nothing", async () => {
     const { session } = mount(song({ effects: [fx("lpf", { enabled: false })] }));
     const before = session();
-    await pointerDrag("Low-pass filter", document.body, "upper", false);
+    pointerDrag("Low-pass filter", document.body, "upper", false);
     document.elementFromPoint = () => screen.getByText("Drop here to put it in the sound");
     fireEvent.pointerMove(window, { clientX: 0, clientY: -1, pointerId: 1 });
     fireEvent.pointerUp(window, { clientX: 0, clientY: -1, pointerId: 1 });
@@ -228,7 +228,7 @@ describe("the Track panel of a track", () => {
     expect(session()).toBe(before);
   });
 
-  it("moves an effect into the sound from its row's menu", async () => {
+  it("moves an effect into the sound from its row's menu", () => {
     const { session } = mount(song());
     fireEvent.click(within(rowOf("Compressor")).getByRole("button", { name: "More for Compressor" }));
     expect(menuLabels()).toContain("Move into the sound");
@@ -237,7 +237,7 @@ describe("the Track panel of a track", () => {
     expect(kinds(readSoundExpressionEffects(session().tracks[0]!.instrument).effects)).toEqual(["compress"]);
   });
 
-  it("adds an effect to the end of the track's list and opens it", async () => {
+  it("adds an effect to the end of the track's list and opens it", () => {
     const { session } = mount(song({ instrument: writeSoundExpressionEffects(SOURCE, [fx("reverb")]) }));
     fireEvent.click(screen.getByRole("button", { name: "+ Add effect" }));
     fireEvent.click(screen.getByText("Chorus"));
@@ -246,7 +246,7 @@ describe("the Track panel of a track", () => {
     expect(within(rowOf("Chorus")).getByRole("button", { name: /^Chorus,/ }).getAttribute("aria-expanded")).toBe("true");
   });
 
-  it("joins the undo step of a slider drag, and makes a typed value its own step", async () => {
+  it("joins the undo step of a slider drag, and makes a typed value its own step", () => {
     const start = vi.fn(), end = vi.fn();
     const { edits } = mount(song(), { kind: "track", trackId: 1 }, { onGestureStart: start, onGestureEnd: end });
     fireEvent.click(within(rowOf("Low-pass filter")).getByRole("button", { name: /^Low-pass filter,/ }));
@@ -264,7 +264,7 @@ describe("the Track panel of a track", () => {
     expect(edits).toHaveBeenLastCalledWith({ live: false });
   });
 
-  it("shows a shared chain at the top of the track's effects, with Make unique", async () => {
+  it("shows a shared chain at the top of the track's effects, with Make unique", () => {
     const unique = vi.fn();
     const shared = [fx("lpf")];
     const s: Session = { ...song({ effect_chain_id: 3, effects: shared }), effect_chains: [{ id: 3, effects: shared }] };
@@ -275,7 +275,7 @@ describe("the Track panel of a track", () => {
     expect(unique).toHaveBeenCalledOnce();
   });
 
-  it("offers Share chain, Bypass all and Save as chain in the effects menu", async () => {
+  it("offers Share chain, Bypass all and Save as chain in the effects menu", () => {
     const save = vi.fn();
     const { session } = mount(song(), { kind: "track", trackId: 1 }, { onShareChain: () => {}, onSaveChain: save });
     fireEvent.click(screen.getByRole("button", { name: "More for the effects" }));
@@ -319,7 +319,7 @@ describe("the Track panel of a track", () => {
 });
 
 describe("copying effects from the Track panel", () => {
-  it("copies one effect from its row's menu and pastes it on a bus", async () => {
+  it("copies one effect from its row's menu and pastes it on a bus", () => {
     mount(song());
     fireEvent.click(within(rowOf("Compressor")).getByRole("button", { name: "More for Compressor" }));
     chooseMenu("Copy");
@@ -331,7 +331,7 @@ describe("copying effects from the Track panel", () => {
     expect(screen.getByRole("status").textContent).toBe("Added 1 effect to Bus verb.");
   });
 
-  it("copies all effects and pastes them on the master with ⌘V", async () => {
+  it("copies all effects and pastes them on the master with ⌘V", () => {
     mount(song());
     fireEvent.click(screen.getByRole("button", { name: "More for the effects" }));
     chooseMenu("Copy all effects");
@@ -341,7 +341,7 @@ describe("copying effects from the Track panel", () => {
     expect(kinds(session().master_effects)).toEqual(["limit", "lpf", "compress"]);
   });
 
-  it("copies the focused effect row with ⌘C", async () => {
+  it("copies the focused effect row with ⌘C", () => {
     mount(song());
     const name = within(rowOf("Low-pass filter")).getByRole("button", { name: /^Low-pass filter,/ });
     name.focus();
@@ -352,14 +352,14 @@ describe("copying effects from the Track panel", () => {
     expect(kinds(session().tracks[1]!.effects)).toEqual(["lpf"]);
   });
 
-  it("has no paste before anything is copied", async () => {
+  it("has no paste before anything is copied", () => {
     mount(song());
     fireEvent.click(screen.getByRole("button", { name: "More for the effects" }));
     const paste = contextMenu()!.items.find((item) => item.type === "item" && item.label === "Paste effects");
     expect(paste && paste.type === "item" && paste.disabled).toBe(true);
   });
 
-  it("copies the track's effects to another track it is given", async () => {
+  it("copies the track's effects to another track it is given", () => {
     const { session } = mount(song());
     fireEvent.click(screen.getByRole("button", { name: "More for the effects" }));
     chooseMenu("Copy effects to…");
@@ -384,7 +384,7 @@ describe("copying effects from the Track panel", () => {
     expect(share).toHaveBeenCalledWith(2);
   });
 
-  it("lists saved chains in the Add effect picker and adds a chain's effects", async () => {
+  it("lists saved chains in the Add effect picker and adds a chain's effects", () => {
     const { session } = mount(song(), { kind: "track", trackId: 1 }, {
       savedChains: [{ name: "Warm vocal", description: "EQ → Reverb", chain: [fx("eq"), fx("reverb")] }],
     });
@@ -394,7 +394,7 @@ describe("copying effects from the Track panel", () => {
     expect(kinds(session().tracks[0]!.effects)).toEqual(["lpf", "compress", "eq", "reverb"]);
   });
 
-  it("finds a saved chain by its name in the picker's filter", async () => {
+  it("finds a saved chain by its name in the picker's filter", () => {
     mount(song(), { kind: "track", trackId: 1 }, {
       savedChains: [{ name: "Warm vocal", description: "EQ → Reverb", chain: [fx("eq")] }],
     });
@@ -405,7 +405,7 @@ describe("copying effects from the Track panel", () => {
 });
 
 describe("the Track panel of a bus fed by sends", () => {
-  it("adds a reverb fully wet, and says why", async () => {
+  it("adds a reverb fully wet, and says why", () => {
     const s = song();
     s.tracks[0] = { ...s.tracks[0]!, sends: [{ bus: "verb", gain_db: -12 }] };
     s.buses = [{ id: 1, name: "verb", inputs: [], effects: [] }];
@@ -416,7 +416,7 @@ describe("the Track panel of a bus fed by sends", () => {
     expect(screen.getByRole("status").textContent).toMatch(/fully wet/);
   });
 
-  it("keeps a reverb's own mix on a bus nothing sends to", async () => {
+  it("keeps a reverb's own mix on a bus nothing sends to", () => {
     const s = song();
     s.buses = [{ id: 1, name: "verb", inputs: [1], effects: [] }];
     const { session } = mount(s, { kind: "bus", busId: 1 });
@@ -427,7 +427,7 @@ describe("the Track panel of a bus fed by sends", () => {
 });
 
 describe("Escape in the Track panel", () => {
-  it("leaves a text field and keeps the panel open", async () => {
+  it("leaves a text field and keeps the panel open", () => {
     const onClose = vi.fn();
     mount(song(), { kind: "track", trackId: 1 }, { onClose });
     const field = document.querySelector<HTMLInputElement>("[role=region] input[type=text], [role=region] input:not([type])")!;
@@ -438,7 +438,7 @@ describe("Escape in the Track panel", () => {
     expect(document.activeElement).not.toBe(field);
   });
 
-  it("closes the panel when nothing inside it is open", async () => {
+  it("closes the panel when nothing inside it is open", () => {
     const onClose = vi.fn();
     mount(song(), { kind: "track", trackId: 1 }, { onClose });
     fireEvent.keyDown(document.querySelector("[role=region]")!, { key: "Escape" });
@@ -447,7 +447,7 @@ describe("Escape in the Track panel", () => {
 });
 
 describe("the Track panel of a bus and of the master", () => {
-  it("shows a bus's effects and output, without a sound or curves", async () => {
+  it("shows a bus's effects and output, without a sound or curves", () => {
     mount(song(), { kind: "bus", busId: 1 });
     const parts = [...document.querySelectorAll("[data-part]")].map((part) => part.getAttribute("data-part"));
     expect(parts).toEqual(["effects", "output"]);
@@ -461,7 +461,7 @@ describe("the Track panel of a bus and of the master", () => {
     expect(menuLabels()).not.toContain("Share chain");
   });
 
-  it("shows the master's effects with curves and a bypass, and its volume", async () => {
+  it("shows the master's effects with curves and a bypass, and its volume", () => {
     const automate = vi.fn();
     const { session } = mount(song(), { kind: "master" }, { onAutomate: automate });
     expect([...document.querySelectorAll("[data-part]")].map((part) => part.getAttribute("data-part"))).toEqual(["effects", "output"]);
@@ -529,7 +529,7 @@ describe("what the panel shows", () => {
     expect(screen.getByRole("heading", { level: 2 }).textContent).toBe("SoundSaw Lead");
   });
 
-  it("names the tracks that play a sound, each a way to that track's panel", async () => {
+  it("names the tracks that play a sound, each a way to that track's panel", () => {
     const onOpenTrack = vi.fn();
     mount(song(), { kind: "sound" }, { sound: { name: "Saw Lead", expression: SOURCE, usageCount: 2 }, playedBy: [{ id: 1, name: "Lead" }, { id: 2, name: "Kick" }], onOpenTrack });
     const line = screen.getByRole("group", { name: "Tracks that play this sound" });

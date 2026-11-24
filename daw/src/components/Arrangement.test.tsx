@@ -328,7 +328,7 @@ describe("Arrangement track removal", () => {
     return nativeConfirm;
   }
 
-  it("removes a track at once, because undo restores it", async () => {
+  it("removes a track at once, because undo restores it", () => {
     const nativeConfirm = stubNativeConfirm();
     const view = renderArrangement();
     fireEvent.click(view.getByRole("button", { name: "track actions for Lead" }));
@@ -337,7 +337,7 @@ describe("Arrangement track removal", () => {
     expect(view.props.onRemoveTrack).toHaveBeenCalledWith(1);
   });
 
-  it("clears a track's clips at once, because undo restores them", async () => {
+  it("clears a track's clips at once, because undo restores them", () => {
     const nativeConfirm = stubNativeConfirm();
     const view = renderArrangement();
     fireEvent.click(view.getByRole("button", { name: "track actions for Lead" }));
@@ -346,7 +346,7 @@ describe("Arrangement track removal", () => {
     expect(view.props.onClearAllClipsOnTrack).toHaveBeenCalledWith(1);
   });
 
-  it("deletes a group at once, because undo restores it", async () => {
+  it("deletes a group at once, because undo restores it", () => {
     const nativeConfirm = stubNativeConfirm();
     const view = renderArrangement(64, { bpm: 120, time_signature: [4, 4], tracks: [
       { id: 1, name: "Drums", is_group: true, instrument: "", clips: [] },
@@ -382,7 +382,7 @@ describe("Arrangement track rows", () => {
     expect(view.container.querySelector("[data-track-id='1']")).toBeNull();
   });
 
-  it("solos a group alone on Alt-click, like a track", async () => {
+  it("solos a group alone on Alt-click, like a track", () => {
     const view = renderArrangement(64, { bpm: 120, time_signature: [4, 4], tracks: [
       { id: 1, name: "Drums", is_group: true, instrument: "", clips: [] },
       { id: 2, name: "Kick", group_id: 1, instrument: "sine(@pitch)", clips: [] },
@@ -479,7 +479,7 @@ describe("Arrangement track groups", () => {
     return { types: [...data.keys()], getData: (type: string) => data.get(type) ?? "", setData: () => {}, dropEffect: "none", effectAllowed: "all" };
   }
 
-  it("drops a dragged track into a group on the lower half of a member's row", async () => {
+  it("drops a dragged track into a group on the lower half of a member's row", () => {
     const onDropTracks = vi.fn();
     const view = renderArrangement(64, grouped(), undefined, { onDropTracks });
     const kickRow = view.container.querySelector<HTMLElement>('[data-track-row="1"]')!;
@@ -492,7 +492,7 @@ describe("Arrangement track groups", () => {
     expect(view.container.querySelector("[data-track-drop-line]")).toBeNull();
   });
 
-  it("drops a dragged track below every row, outside any group", async () => {
+  it("drops a dragged track below every row, outside any group", () => {
     const onDropTracks = vi.fn();
     const view = renderArrangement(64, grouped(), undefined, { onDropTracks });
     const below = view.getByRole("button", { name: "Add track" }).parentElement!;

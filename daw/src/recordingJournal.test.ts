@@ -21,8 +21,9 @@ describe("recording checkpoint journal", () => {
     let maxActive = 0;
     let calls = 0;
     const persistedTargets: number[] = [];
-    const persist = vi.fn(async (draft: { target_track_id: number }) => {
+    const persist = vi.fn((draft: { target_track_id: number }) => {
       persistedTargets.push(draft.target_track_id);
+      return Promise.resolve();
     });
     const journal = createRecordingJournal({
       intervalMs: 20,
@@ -62,9 +63,7 @@ describe("recording checkpoint journal", () => {
   it("reports a repeating disk failure once per take and retries", async () => {
     vi.useFakeTimers();
     const reportError = vi.fn();
-    const capture = vi.fn(async () => {
-      throw new Error("disk full");
-    });
+    const capture = vi.fn(() => Promise.reject(new Error("disk full")));
     const journal = createRecordingJournal({
       intervalMs: 10,
       checkpoint: capture,

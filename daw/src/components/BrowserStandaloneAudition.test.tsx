@@ -33,7 +33,7 @@ function renderBrowser(options: { tracks?: Track[]; target?: number | null } = {
 }
 
 describe("standalone Browser sound audition", () => {
-  it("previews without changing canonical state and creates only on accept", async () => {
+  it("previews without changing canonical state and creates only on accept", () => {
     const view = renderBrowser();
     const preset = INSTRUMENT_PRESETS.find((item) => item.name === "Sub Sine")!;
     expect(screen.getByRole<HTMLSelectElement>("combobox", { name: "Apply to track" }).value).toBe("");
@@ -51,7 +51,7 @@ describe("standalone Browser sound audition", () => {
     expect(view.apply).not.toHaveBeenCalled();
   });
 
-  it("supports keyboard preview and acceptance", async () => {
+  it("supports keyboard preview and acceptance", () => {
     const view = renderBrowser();
     const sound = screen.getByRole("button", { name: "Sub Sine" });
     fireEvent.keyDown(sound, { key: "Enter" });
@@ -60,7 +60,7 @@ describe("standalone Browser sound audition", () => {
     expect(view.createPhrase).toHaveBeenCalledOnce();
   });
 
-  it("stops a standalone preview before changing to a track target", async () => {
+  it("stops a standalone preview before changing to a track target", () => {
     const view = renderBrowser({ tracks: [lead] });
     fireEvent.click(screen.getByRole("button", { name: "Sub Sine" }));
     expect(view.standalone).toHaveBeenCalledOnce();

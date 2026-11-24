@@ -16,11 +16,11 @@ let removed = 0;
 beforeEach(() => {
   handler = undefined;
   removed = 0;
-  vi.mocked(listen).mockReset().mockImplementation(async (name, h) => {
+  vi.mocked(listen).mockReset().mockImplementation((name, h) => {
     if (name === "transport://loudness") handler = h as Handler;
-    return () => {
+    return Promise.resolve(() => {
       removed += 1;
-    };
+    });
   });
 });
 

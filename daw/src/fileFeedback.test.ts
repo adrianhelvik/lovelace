@@ -12,7 +12,7 @@ describe("save feedback", () => {
   });
 
   it("returns the saved path and shows no error", async () => {
-    await expect(saveOrReport("/songs/demo.lvld", async () => "/songs/demo.lvld")).resolves.toBe("/songs/demo.lvld");
+    await expect(saveOrReport("/songs/demo.lvld", () => Promise.resolve("/songs/demo.lvld"))).resolves.toBe("/songs/demo.lvld");
     expect(toastList()).toEqual([]);
   });
 
@@ -34,7 +34,7 @@ describe("save feedback", () => {
   });
 
   it("returns null without a toast when the save dialog is cancelled", async () => {
-    await expect(saveOrReport(null, async () => null)).resolves.toBeNull();
+    await expect(saveOrReport(null, () => Promise.resolve(null))).resolves.toBeNull();
     expect(toastList()).toEqual([]);
   });
 });

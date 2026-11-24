@@ -27,7 +27,7 @@ function setup(extra: Partial<SoundPickerProps> = {}) {
   return { calls, option, selectedName };
 }
 
-it("plays a sound on a click and adds it only on a double-click", async () => {
+it("plays a sound on a click and adds it only on a double-click", () => {
   const { calls, option, selectedName } = setup();
   fireEvent.click(option("Reese Bass"));
   expect(selectedName()).toBe("Reese Bass");
@@ -38,7 +38,7 @@ it("plays a sound on a click and adds it only on a double-click", async () => {
   expect(calls.choose).toHaveBeenCalledWith(expect.objectContaining({ name: "Reese Bass" }));
 });
 
-it("walks the sounds with the arrow keys from the search field, playing each, and adds with Enter", async () => {
+it("walks the sounds with the arrow keys from the search field, playing each, and adds with Enter", () => {
   const { calls, selectedName } = setup();
   const search = screen.getByRole("searchbox", { name: "Search sounds" });
   const first = selectedName();
@@ -50,7 +50,7 @@ it("walks the sounds with the arrow keys from the search field, playing each, an
   expect(calls.choose).toHaveBeenCalledWith(expect.objectContaining({ name: second }));
 });
 
-it("narrows to one kind of sound on one instrument", async () => {
+it("narrows to one kind of sound on one instrument", () => {
   setup();
   const rail = screen.getByRole("navigation", { name: "Filter sounds" });
   fireEvent.click(within(rail).getByRole("button", { name: /^Bass/ }));
@@ -59,7 +59,7 @@ it("narrows to one kind of sound on one instrument", async () => {
   expect(names).toEqual(["FM Bass", "FM Growl"]);
 });
 
-it("finds the sounds that share a character word from the selected sound", async () => {
+it("finds the sounds that share a character word from the selected sound", () => {
   const { option } = setup();
   fireEvent.click(option("Reese Bass"));
   fireEvent.click(within(screen.getByRole("complementary", { name: "Selected sound" })).getByRole("button", { name: "dark" }));
@@ -67,7 +67,7 @@ it("finds the sounds that share a character word from the selected sound", async
   expect(option("Reese Bass")).toBeTruthy();
 });
 
-it("says what a sound plays, and holds the keyboard's keys in that sound's register", async () => {
+it("says what a sound plays, and holds the keyboard's keys in that sound's register", () => {
   const { calls, option } = setup();
   fireEvent.click(option("Sub Sine"));
   const panel = screen.getByRole("complementary", { name: "Selected sound" });
@@ -79,7 +79,7 @@ it("says what a sound plays, and holds the keyboard's keys in that sound's regis
   expect(calls.keys).toHaveBeenLastCalledWith(expect.objectContaining({ name: "Sub Sine" }), new Map());
 });
 
-it("plays the selected sound from the letter keys while the list has the focus", async () => {
+it("plays the selected sound from the letter keys while the list has the focus", () => {
   const { calls, option } = setup();
   fireEvent.click(option("Glass Pad"));
   const list = screen.getByRole("listbox", { name: "Sounds" });
@@ -90,7 +90,7 @@ it("plays the selected sound from the letter keys while the list has the focus",
   expect(calls.keys).toHaveBeenLastCalledWith(expect.objectContaining({ name: "Glass Pad" }), new Map());
 });
 
-it("lists a picked sound under Recently used the next time", async () => {
+it("lists a picked sound under Recently used the next time", () => {
   const first = setup();
   fireEvent.dblClick(first.option("Acid Bass"));
   cleanup();
@@ -100,7 +100,7 @@ it("lists a picked sound under Recently used the next time", async () => {
   expect(names).toEqual(["Acid Bass"]);
 });
 
-it("lists the sound being replaced first, and shapes it in place", async () => {
+it("lists the sound being replaced first, and shapes it in place", () => {
   const shape = vi.fn();
   const { selectedName } = setup({ current: { expression: "saw(@pitch) -> lpf(800, 0.5) -> adsr(0.01, 0.2, 0.6, 0.3)", name: "Lead 1" }, onShapeCurrent: shape });
   expect(selectedName()).toBe("Lead 1");
@@ -131,7 +131,7 @@ it("hands a dragged sound to the place it is dropped and closes when it is taken
   expect(calls.choose).not.toHaveBeenCalled();
 });
 
-it("offers the audio tracks next to the sounds when adding a track", async () => {
+it("offers the audio tracks next to the sounds when adding a track", () => {
   const audio = vi.fn();
   setup({ onAddAudioTrack: audio });
   fireEvent.click(within(screen.getByRole("navigation", { name: "Filter sounds" })).getByRole("button", { name: /Audio track/ }));

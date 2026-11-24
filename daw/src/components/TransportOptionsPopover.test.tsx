@@ -17,7 +17,7 @@ function open(loopRegion: [number, number] | null, beatsPerBar = 4) {
   return { onSetLoop };
 }
 
-it("shows the loop as bars and loops the bars typed into its start and end fields", async () => {
+it("shows the loop as bars and loops the bars typed into its start and end fields", () => {
   const { onSetLoop } = open([16, 36]);
   expect(screen.getByText("bars 5–9")).toBeTruthy();
   expect(screen.queryByText(/beats/)).toBeNull();
@@ -29,7 +29,7 @@ it("shows the loop as bars and loops the bars typed into its start and end field
   expect(onSetLoop).toHaveBeenLastCalledWith(16, 32);
 });
 
-it("says why a typed end bar before the start bar is not taken", async () => {
+it("says why a typed end bar before the start bar is not taken", () => {
   const { onSetLoop } = open([16, 32]);
   const end = screen.getByRole("textbox", { name: "Loop end bar" });
   fireEvent.input(end, { target: { value: "3" } });
