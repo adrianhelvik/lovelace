@@ -371,7 +371,7 @@ describe("an idea whose preview is still being prepared", () => {
 describe("messages from the audio engine", () => {
   it("shows a sentence for a failed song render, and keeps the engine's words in the title", async () => {
     await startApp();
-    tauri.emit("transport://error", "render: unknown function `wobble`");
+    await tauri.emit("transport://error", "render: unknown function `wobble`");
     const banner = await screen.findByRole("alert");
     expect(banner.textContent).not.toContain("render:");
     expect(banner.querySelector("[data-message]")!.textContent).toBe("One sound in this song could not be built, so its track is silent. Undo the last sound change, or open the sound to fix it.");
@@ -380,7 +380,7 @@ describe("messages from the audio engine", () => {
 
   it("lays the message over the screen without moving it, and closes it until the next problem", async () => {
     await startApp();
-    tauri.emit("transport://error", "stream: device lost");
+    await tauri.emit("transport://error", "stream: device lost");
     const banner = await screen.findByRole("alert");
     // The message sits in a layer over the work area. The layer's place in
     // the layout has no height, so the screen does not move.
@@ -389,7 +389,7 @@ describe("messages from the audio engine", () => {
     expect(layer.parentElement!.className).toContain("h-0");
     fireEvent.click(screen.getByRole("button", { name: "Close the message" }));
     expect(screen.queryByRole("alert")).toBeNull();
-    tauri.emit("transport://error", "stream: device lost again");
+    await tauri.emit("transport://error", "stream: device lost again");
     expect(await screen.findByRole("alert")).toBeTruthy();
   }, 30000);
 

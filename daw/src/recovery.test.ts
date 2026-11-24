@@ -111,8 +111,8 @@ describe("crash recovery", () => {
     vi.useFakeTimers();
     const writes: RecoveryDraft[] = [];
     const store: RecoveryStore = {
-      get: async () => null,
-      put: async (draft) => void writes.push(draft),
+      get: () => Promise.resolve(null),
+      put: (draft) => Promise.resolve(void writes.push(draft)),
       clear: async () => {},
     };
     const writer = createRecoveryWriter(store, 750);
@@ -132,7 +132,7 @@ describe("crash recovery", () => {
     let finishPut!: () => void;
     const events: string[] = [];
     const store: RecoveryStore = {
-      get: async () => null,
+      get: () => Promise.resolve(null),
       put: async () => {
         events.push("put:start");
         await new Promise<void>((resolve) => {
@@ -140,7 +140,7 @@ describe("crash recovery", () => {
         });
         events.push("put:end");
       },
-      clear: async () => void events.push("clear"),
+      clear: () => Promise.resolve(void events.push("clear")),
     };
     const writer = createRecoveryWriter(store, 0);
     writer.schedule(recoveryDraft(session, null, null, 1));

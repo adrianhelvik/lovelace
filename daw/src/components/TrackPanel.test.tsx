@@ -133,15 +133,15 @@ describe("the Track panel of a track", () => {
     expect(session().tracks[0]!.effects![0]!.enabled).toBe(false);
   });
 
-  it("moves a track effect into the sound when it is dropped on the sound's caption", async () => {
+  it("moves a track effect into the sound when it is dropped on the sound's caption", () => {
     const { session } = mount(song({ instrument: writeSoundExpressionEffects(SOURCE, [fx("reverb")]) }));
-    await drag("Compressor", captionOf("sound"));
+    drag("Compressor", captionOf("sound"));
     expect(kinds(session().tracks[0]!.effects)).toEqual(["lpf"]);
     expect(kinds(readSoundExpressionEffects(session().tracks[0]!.instrument).effects)).toEqual(["compress", "reverb"]);
     expect(rowNames()).toEqual(["Compressor", "Reverb", "Low-pass filter"]);
   });
 
-  it("keeps the rows in place when a drag starts, and offers the sound as a drop box below them", async () => {
+  it("keeps the rows in place when a drag starts, and offers the sound as a drop box below them", () => {
     mount(song());
     pointerDrag("Compressor", rowOf("Low-pass filter"), "upper", false);
     expect(screen.queryByText(SOUND_CAPTION)).toBeNull();
@@ -151,14 +151,14 @@ describe("the Track panel of a track", () => {
     expect(screen.queryByText("Drop here to put it in the sound")).toBeNull();
   });
 
-  it("keeps a row on the track when it is dragged to the top of the list", async () => {
+  it("keeps a row on the track when it is dragged to the top of the list", () => {
     const { session } = mount(song());
-    await drag("Compressor", rowOf("Low-pass filter"));
+    drag("Compressor", rowOf("Low-pass filter"));
     expect(kinds(session().tracks[0]!.effects)).toEqual(["compress", "lpf"]);
     expect(readSoundExpressionEffects(session().tracks[0]!.instrument).effects).toEqual([]);
   });
 
-  it("draws a line where the row will land", async () => {
+  it("draws a line where the row will land", () => {
     mount(song({ effects: [fx("lpf"), fx("compress"), fx("chorus")] }));
     pointerDrag("Chorus", rowOf("Compressor"), "upper", false);
     expect(rowOf("Compressor").querySelector("[data-drop-line=before]")).toBeTruthy();
@@ -169,7 +169,7 @@ describe("the Track panel of a track", () => {
     fireEvent.pointerUp(window, { clientX: 0, clientY: -1, pointerId: 1 });
   });
 
-  it("moves a row into the sound when it is dropped on the sound's drop box, which lights up", async () => {
+  it("moves a row into the sound when it is dropped on the sound's drop box, which lights up", () => {
     const { session } = mount(song());
     pointerDrag("Compressor", document.body, "upper", false);
     const box = screen.getByText("Drop here to put it in the sound");
@@ -180,23 +180,23 @@ describe("the Track panel of a track", () => {
     expect(kinds(readSoundExpressionEffects(session().tracks[0]!.instrument).effects)).toEqual(["compress"]);
   });
 
-  it("copies a row dropped on another track's header", async () => {
+  it("copies a row dropped on another track's header", () => {
     const header = document.createElement("div");
     header.setAttribute("data-track-id", "2");
     document.body.append(header);
     const { session } = mount(song());
-    await drag("Compressor", header);
+    drag("Compressor", header);
     expect(kinds(session().tracks[1]!.effects)).toEqual(["compress"]);
     expect(kinds(session().tracks[0]!.effects)).toEqual(["lpf", "compress"]);
     header.remove();
   });
 
-  it("copies a row dropped on the master strip to the master", async () => {
+  it("copies a row dropped on the master strip to the master", () => {
     const strip = document.createElement("div");
     strip.setAttribute("data-master-strip", "");
     document.body.append(strip);
     const { session } = mount(song());
-    await drag("Compressor", strip);
+    drag("Compressor", strip);
     expect(kinds(session().master_effects)).toEqual(["limit", "compress"]);
     expect(kinds(session().tracks[0]!.effects)).toEqual(["lpf", "compress"]);
     strip.remove();
@@ -210,14 +210,14 @@ describe("the Track panel of a track", () => {
     expect(lineOf("Compressor").getAttribute("aria-expanded")).toBe("true");
   });
 
-  it("moves a sound effect onto the track when it is dropped on the track's caption", async () => {
+  it("moves a sound effect onto the track when it is dropped on the track's caption", () => {
     const { session } = mount(song({ instrument: writeSoundExpressionEffects(SOURCE, [fx("reverb")]) }));
-    await drag("Reverb", captionOf("own"));
+    drag("Reverb", captionOf("own"));
     expect(kinds(session().tracks[0]!.effects)).toEqual(["reverb", "lpf", "compress"]);
     expect(readSoundExpressionEffects(session().tracks[0]!.instrument).effects).toEqual([]);
   });
 
-  it("says why a switched-off effect cannot go into the sound, and changes nothing", async () => {
+  it("says why a switched-off effect cannot go into the sound, and changes nothing", () => {
     const { session } = mount(song({ effects: [fx("lpf", { enabled: false })] }));
     const before = session();
     pointerDrag("Low-pass filter", document.body, "upper", false);

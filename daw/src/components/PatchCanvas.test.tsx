@@ -146,7 +146,7 @@ describe("PatchCanvas plugging", () => {
     expect(t.isOneStep()).toBe(true);
   });
 
-  it("reorders an effect dragged along its row, as one undo step", async () => {
+  it("reorders an effect dragged along its row, as one undo step", () => {
     const t = mount(demo());
     const lpf = screen.getByRole("button", { name: /^Low-pass filter on Lead\./ });
     const reverb = t.rect(effectBoxId(LEAD, 2));
@@ -155,7 +155,7 @@ describe("PatchCanvas plugging", () => {
     expect(t.isOneStep()).toBe(true);
   });
 
-  it("moves an effect onto a bus chain, and Alt copies it instead", async () => {
+  it("moves an effect onto a bus chain, and Alt copies it instead", () => {
     const t = mount(demo());
     const verbChorus = t.rect(effectBoxId({ kind: "bus", busId: 2 }, 0));
     const onPadBusStart = { clientX: verbChorus.x - 2, clientY: verbChorus.y + verbChorus.height / 2 };
@@ -173,7 +173,7 @@ describe("PatchCanvas plugging", () => {
     expect(kinds(s.buses![1]!.effects)).toEqual(["lpf", "delay", "chorus", "reverb"]);
   });
 
-  it("changes nothing when an effect is dropped on empty space or the drag is cancelled", async () => {
+  it("changes nothing when an effect is dropped on empty space or the drag is cancelled", () => {
     const t = mount(demo());
     const before = t.history.session();
     const button = screen.getByRole("button", { name: /^Delay on Lead\./ });
@@ -187,7 +187,7 @@ describe("PatchCanvas plugging", () => {
     expect(t.history.session()).toBe(before);
   });
 
-  it("routes a track through a bus by dragging its output port, and back to the master", async () => {
+  it("routes a track through a bus by dragging its output port, and back to the master", () => {
     const t = mount(demo());
     const fader = t.rect(faderBoxId(4));
     const port = { clientX: fader.x + fader.width, clientY: fader.y + fader.height / 2 };
@@ -209,7 +209,7 @@ describe("PatchCanvas plugging", () => {
     expect(t.history.session()!.buses![1]!.inputs).toEqual([3, 4]);
   });
 
-  it("makes a duck by dragging the sidechain port to another fader", async () => {
+  it("makes a duck by dragging the sidechain port to another fader", () => {
     const t = mount(demo());
     const fader = t.rect(faderBoxId(2));
     const port = { clientX: fader.x + fader.width * SIDECHAIN_PORT_X, clientY: fader.y + fader.height };
@@ -379,7 +379,7 @@ function dropFromBrowser(container: HTMLElement, point: { clientX: number; clien
 const SUB = { [INSTRUMENT_MIME]: "sine(@pitch)", [PRESET_NAME_MIME]: "Sub Sine" };
 
 describe("PatchCanvas plugging sounds", () => {
-  it("lights the sound boxes that take a dropped sound, and dims a locked track's", async () => {
+  it("lights the sound boxes that take a dropped sound, and dims a locked track's", () => {
     const t = mount(sounds());
     dropFromBrowser(t.container, t.centre(soundBoxId(1)), SUB, false);
     const state = (id: string) => t.container.querySelector(`[data-box="${id}"]`)!.getAttribute("data-drop");
@@ -388,7 +388,7 @@ describe("PatchCanvas plugging sounds", () => {
     expect(state(soundBoxId(4))).toBe("invalid");
   });
 
-  it("swaps a track's sound when a sound from the browser is dropped on its sound box, as one undo step", async () => {
+  it("swaps a track's sound when a sound from the browser is dropped on its sound box, as one undo step", () => {
     const t = mount(sounds());
     dropFromBrowser(t.container, t.centre(soundBoxId(1)), SUB);
     const s = t.history.session()!;
@@ -398,14 +398,14 @@ describe("PatchCanvas plugging sounds", () => {
     expect(t.isOneStep()).toBe(true);
   });
 
-  it("leaves a locked track's sound as it is", async () => {
+  it("leaves a locked track's sound as it is", () => {
     const t = mount(sounds());
     const before = t.history.session();
     dropFromBrowser(t.container, t.centre(soundBoxId(4)), SUB);
     expect(t.history.session()).toBe(before);
   });
 
-  it("adds a track with the dropped sound when it lands below the rows", async () => {
+  it("adds a track with the dropped sound when it lands below the rows", () => {
     const t = mount(sounds());
     const below = { clientX: 60, clientY: 4 * 104 + 40 };
     dropFromBrowser(t.container, below, SUB, false);
@@ -455,7 +455,7 @@ describe("PatchCanvas editing a sound's own effects", () => {
     expect(t.history.session()!.instruments![0]!.expression).toBe(`${SOUND_FX} chorus(0.3, 5, 0.3) -> saturate(0.4) -> delay(0.25, 0.3, 0.2) -> saturate(0.4)`);
   });
 
-  it("reorders a sound's own effects by dragging, as one undo step", async () => {
+  it("reorders a sound's own effects by dragging, as one undo step", () => {
     const t = mount(sounds());
     const delay = t.rect(effectBoxId(PAD_SOUND, 1));
     dragTo(screen.getByRole("button", { name: /^Chorus on the Pad sound\./ }), t.centre(effectBoxId(PAD_SOUND, 0)),
@@ -472,7 +472,7 @@ describe("PatchCanvas editing a sound's own effects", () => {
     expect(t.isOneStep()).toBe(true);
   });
 
-  it("moves a track effect into the sound, as one undo step", async () => {
+  it("moves a track effect into the sound, as one undo step", () => {
     const t = mount(sounds());
     const chorus = t.rect(effectBoxId(PAD_SOUND, 0));
     dragTo(screen.getByRole("button", { name: /^Overdrive on Pad\./ }), t.centre(effectBoxId(PAD_TRACK, 0)),
@@ -483,7 +483,7 @@ describe("PatchCanvas editing a sound's own effects", () => {
     expect(t.isOneStep()).toBe(true);
   });
 
-  it("moves a sound's own effect out onto the track", async () => {
+  it("moves a sound's own effect out onto the track", () => {
     const t = mount(sounds());
     const fader = t.rect(faderBoxId(1));
     dragTo(screen.getByRole("button", { name: /^Delay on the Pad sound\./ }), t.centre(effectBoxId(PAD_SOUND, 1)),

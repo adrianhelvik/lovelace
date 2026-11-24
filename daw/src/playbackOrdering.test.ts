@@ -99,7 +99,7 @@ function createHarness() {
     const takes = { cancelled: 0, kept: 0 };
     const playback = createPlayback({
       project, activeSongId: () => songId, session, transport, phrasePlayback,
-      enterSong: async () => true, changingSong: () => false,
+      enterSong: () => Promise.resolve(true), changingSong: () => false,
       stopPreviews: () => {}, previewing: () => false,
       recording: () => countingIn() || capturing(), capturing,
       endTake: () => { setCapturing(false); takes.kept++; },

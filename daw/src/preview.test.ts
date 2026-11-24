@@ -104,7 +104,7 @@ describe("native note preview command client", () => {
   it("forwards live diffs, bend, stop, and disposal with one client generation", async () => {
     const fake = deferredInvoker();
     const preview = createTrackPreview(fake.invoke);
-    preview.setTrack(session, 3);
+    void preview.setTrack(session, 3);
     fake.prepareResolvers[0]!();
     await flushPromises();
     fake.calls.length = 0;
@@ -130,8 +130,8 @@ describe("native note preview command client", () => {
   it("does not recompile an identical track snapshot", () => {
     const fake = deferredInvoker();
     const preview = createTrackPreview(fake.invoke);
-    preview.setTrack(session, 9);
-    preview.setTrack(session, 9);
+    void preview.setTrack(session, 9);
+    void preview.setTrack(session, 9);
     expect(fake.calls.map((call) => call.command)).toEqual([
       "preview_prepare_requested",
       "preview_prepare",
@@ -143,8 +143,8 @@ describe("native note preview command client", () => {
     vi.useFakeTimers();
     const fake = deferredInvoker();
     const preview = createTrackPreview(fake.invoke);
-    preview.setTrack(session, 9, "audio");
-    preview.setTrack(session, 9, "audio");
+    void preview.setTrack(session, 9, "audio");
+    void preview.setTrack(session, 9, "audio");
     vi.advanceTimersByTime(50);
 
     expect(fake.calls.map((call) => call.command)).toEqual([

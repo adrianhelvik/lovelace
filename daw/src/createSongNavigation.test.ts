@@ -27,7 +27,7 @@ function harness() {
     stopTransport,
     invalidateRender: invalidate,
     clearScopedUi: clear,
-    restoreLoop: async (session) => { restored.push(session.loop_region!.start_beats); },
+    restoreLoop: (session) => { restored.push(session.loop_region!.start_beats); return Promise.resolve(); },
   });
   return { navigation, songs, active: () => active, setActive: (id: number) => { active = id; }, restored, clear, invalidate, stopPreview, stopTransport };
 }

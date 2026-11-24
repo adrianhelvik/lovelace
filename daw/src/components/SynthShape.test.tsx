@@ -129,7 +129,7 @@ it("offers an LFO for a sound without one", () => {
   expect(change).toHaveBeenLastCalledWith("saw(@pitch) -> modulate(5hz, \"sine\", pitch: 0.2) -> adsr(0.01, 0.2, 0.7, 0.3)");
 });
 
-it("shows the LFO's rate, shape and targets, each typed into text", async () => {
+it("shows the LFO's rate, shape and targets, each typed into text", () => {
   const change = vi.fn();
   render(() => <SynthShape expression={LFO_SOUND} onChange={change} />);
   expect(screen.getByRole("figure", { name: "LFO" })).toBeTruthy();
@@ -183,7 +183,7 @@ it("offers a second oscillator for an oscillator, and none for a drum", () => {
   expect(screen.queryByRole("button", { name: "Add second oscillator" })).toBeNull();
 });
 
-it("shows the second oscillator's wave, pitch and levels, each typed into text, over a picture of the sum", async () => {
+it("shows the second oscillator's wave, pitch and levels, each typed into text, over a picture of the sum", () => {
   const change = vi.fn();
   render(() => <SynthShape expression={BLEND_SOUND} onChange={change} />);
   expect(screen.getByRole("figure", { name: "Second oscillator" })).toBeTruthy();

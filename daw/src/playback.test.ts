@@ -61,7 +61,7 @@ function setup() {
   const [activeSong, setActiveSong] = createSignal<number | null>(null);
   const activeSongId = () => activeSong() ?? project().songs[0]!.id;
   /** Song navigation. A test replaces it to make it stop what plays first. */
-  const navigation = { enterSong: async (songId: number) => { setActiveSong(songId); return true; } };
+  const navigation = { enterSong: (songId: number) => { setActiveSong(songId); return Promise.resolve(true); } };
   const playback = createPlayback({
     project, activeSongId,
     session: () => projectSongSession(project(), activeSongId()) ?? null,
