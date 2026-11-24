@@ -49,7 +49,7 @@ it("points every use of a missing file at the place the person picks, and finds 
   await openMovedProject();
   const missing = await screen.findByRole("region", { name: "Missing files" });
   dialog.open.mockResolvedValueOnce("/New/Takes/vox.wav");
-  await fireEvent.click(within(missing).getByRole("button", { name: "Locate vox.wav" }));
+  fireEvent.click(within(missing).getByRole("button", { name: "Locate vox.wav" }));
   await waitFor(() => expect(screen.queryByRole("region", { name: "Missing files" })).toBeNull());
   expect(checkedPaths().sort()).toEqual(["/New/Takes/drums.wav", "/New/Takes/vox.wav"]);
 }, 30000);

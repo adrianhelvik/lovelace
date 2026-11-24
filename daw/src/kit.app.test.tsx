@@ -34,31 +34,31 @@ const undo = () => fireEvent.keyDown(document.activeElement ?? document.body, { 
 
 it("makes a kit from the picker, writes a beat on its rows and edits its pads, each step undoable", async () => {
   await startEmpty();
-  await fireEvent.click(await screen.findByRole("button", { name: "Choose a sound" }));
-  await fireEvent.dblClick(await screen.findByRole("option", { name: "Drum kit" }));
-  await fireEvent.click(await screen.findByRole("button", { name: "Start a phrase with Drum kit" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Choose a sound" }));
+  fireEvent.dblClick(await screen.findByRole("option", { name: "Drum kit" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Start a phrase with Drum kit" }));
   await waitFor(() => expect(rowNames()).toEqual(["Kick steps", "Snare steps", "Clap steps", "Closed hat steps", "Open hat steps"]));
   // The editor takes clicks once it has opened.
   await new Promise((r) => setTimeout(r, 1000));
 
-  await fireEvent.click(step("Kick", 0));
+  fireEvent.click(step("Kick", 0));
   await waitFor(() => expect(step("Kick", 0).getAttribute("aria-pressed")).toBe("true"));
-  await fireEvent.click(step("Closed hat", 2));
+  fireEvent.click(step("Closed hat", 2));
   await waitFor(() => expect(step("Closed hat", 2).getAttribute("aria-pressed")).toBe("true"));
   expect(step("Kick", 0).getAttribute("aria-pressed")).toBe("true");
 
-  await fireEvent.click(screen.getByRole("button", { name: "Open sound Drum kit" }));
+  fireEvent.click(screen.getByRole("button", { name: "Open sound Drum kit" }));
   const pads = await screen.findByRole("list", { name: "Pads" });
-  await fireEvent.click(within(pads).getByRole("button", { name: "Remove Open hat" }));
+  fireEvent.click(within(pads).getByRole("button", { name: "Remove Open hat" }));
   await waitFor(() => expect(rowNames()).not.toContain("Open hat steps"));
   expect(screen.getByRole("region", { name: /^Track panel/ }).contains(document.activeElement)).toBe(true);
 
-  await undo();
+  undo();
   await waitFor(() => expect(rowNames()).toContain("Open hat steps"));
   expect(step("Closed hat", 2).getAttribute("aria-pressed")).toBe("true");
 
-  await fireEvent.change(within(pads).getByRole("textbox", { name: "Name of the pad on D#2" }), { target: { value: "Rim" } });
+  fireEvent.change(within(pads).getByRole("textbox", { name: "Name of the pad on D#2" }), { target: { value: "Rim" } });
   await waitFor(() => expect(rowNames()).toContain("Rim steps"));
-  await undo();
+  undo();
   await waitFor(() => expect(rowNames()).toContain("Clap steps"));
 }, 30000);

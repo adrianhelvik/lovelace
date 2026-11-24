@@ -78,7 +78,7 @@ it("applies an agent's change as one undo step, shows a notice and marks the pro
   await waitFor(() => expect(lastTitle()).toContain("(edited)"));
   expect(screen.getByRole("group", { name: "Agent: 2 changes" })).toBeTruthy();
 
-  await fireEvent.keyDown(document.body, { key: "z", metaKey: true });
+  fireEvent.keyDown(document.body, { key: "z", metaKey: true });
   await waitFor(async () => expect((await read()).song).toEqual(before.song));
   expect((await read()).unsaved).toBe(false);
 }, 30000);
@@ -88,7 +88,7 @@ it("undoes the agent's change from the notice's Undo button", async () => {
   const before = await read();
   await ask({ call: "apply", base: before.base, song: withVolume(before.song, 0.25), changes: 1 });
   const notice = screen.getByRole("group", { name: "Agent: 1 change" });
-  await fireEvent.click(within(notice).getByRole("button", { name: "Undo" }));
+  fireEvent.click(within(notice).getByRole("button", { name: "Undo" }));
   await waitFor(async () => expect((await read()).song.tracks[0]!.volume).toBe(1));
   expect(screen.queryByRole("group", { name: "Agent: 1 change" })).toBeNull();
 }, 30000);
@@ -106,20 +106,20 @@ it("refuses a change made against a song the person changed since the read", asy
 it("waits for the person to let go of a drag before it applies a change", async () => {
   await startWithSong();
   const before = await read();
-  await fireEvent.pointerDown(document.body, { button: 0 });
+  fireEvent.pointerDown(document.body, { button: 0 });
   const id = ++nextId;
   void tauri.emit(AGENT_REQUEST_EVENT, { id, call: "apply", base: before.base, song: withVolume(before.song, 0.5), changes: 1 });
   await new Promise((resolve) => setTimeout(resolve, 300));
   expect(tauri.calls("agent_reply").some(([, args]) => (args as { id: number }).id === id)).toBe(false);
-  await fireEvent.pointerUp(document.body, { button: 0 });
+  fireEvent.pointerUp(document.body, { button: 0 });
   expect(await waitForReply(id)).toEqual({ ok: { notice: "Agent: 1 change" } });
   expect((await read()).song.tracks[0]!.volume).toBe(0.5);
 }, 30000);
 
 it("tells the agent what the person is looking at", async () => {
   await startWithSong();
-  await fireEvent.click(await screen.findByRole("button", { name: "Show arrangement" }));
-  await fireEvent.click(await screen.findByRole("button", { name: /^Open effects for Keys/ }));
+  fireEvent.click(await screen.findByRole("button", { name: "Show arrangement" }));
+  fireEvent.click(await screen.findByRole("button", { name: /^Open effects for Keys/ }));
   const reply = await ask({ call: "state" });
   expect(reply).toMatchObject({ ok: {
     project_path: "/projects/keys.lvld",

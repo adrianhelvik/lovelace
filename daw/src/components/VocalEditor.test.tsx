@@ -81,17 +81,17 @@ async function waitForBlocks(count = 2) {
 }
 
 async function dragBlock(block: HTMLElement, rows: number, options: { altKey?: boolean } = {}) {
-  await fireEvent.pointerDown(block, { button: 0, pointerId: 1, clientX: 200, clientY: 300 });
-  await fireEvent.pointerMove(window, { pointerId: 1, clientX: 200, clientY: 300 - rows * ROW, ...options });
-  await fireEvent.pointerUp(window, { pointerId: 1, clientX: 200, clientY: 300 - rows * ROW });
+  fireEvent.pointerDown(block, { button: 0, pointerId: 1, clientX: 200, clientY: 300 });
+  fireEvent.pointerMove(window, { pointerId: 1, clientX: 200, clientY: 300 - rows * ROW, ...options });
+  fireEvent.pointerUp(window, { pointerId: 1, clientX: 200, clientY: 300 - rows * ROW });
 }
 
 /** Drag the start or end of a block from one time to another, in seconds. */
 async function dragEdge(block: HTMLElement, edge: "start" | "end", from: number, to: number) {
   const handle = block.querySelector<HTMLElement>(`[data-note-edge="${edge}"]`)!;
-  await fireEvent.pointerDown(handle, { button: 0, pointerId: 3, clientX: from * PPS, clientY: 300 });
-  await fireEvent.pointerMove(window, { pointerId: 3, clientX: to * PPS, clientY: 300 });
-  await fireEvent.pointerUp(window, { pointerId: 3, clientX: to * PPS, clientY: 300 });
+  fireEvent.pointerDown(handle, { button: 0, pointerId: 3, clientX: from * PPS, clientY: 300 });
+  fireEvent.pointerMove(window, { pointerId: 3, clientX: to * PPS, clientY: 300 });
+  fireEvent.pointerUp(window, { pointerId: 3, clientX: to * PPS, clientY: 300 });
 }
 
 /** Rest the pointer over a block at a time, in seconds. */
@@ -169,11 +169,11 @@ describe("VocalEditor", () => {
     await waitForBlocks();
     const block = blocks()[0]!;
     const before = block.style.top;
-    await fireEvent.pointerDown(block, { button: 0, pointerId: 1, clientY: 300 });
-    await fireEvent.pointerMove(window, { pointerId: 1, clientY: 300 - 2 * ROW });
+    fireEvent.pointerDown(block, { button: 0, pointerId: 1, clientY: 300 });
+    fireEvent.pointerMove(window, { pointerId: 1, clientY: 300 - 2 * ROW });
     expect(block.style.top).not.toBe(before);
     expect(document.querySelector("[data-drag-label]")!.textContent).toBe("D4 0 ct");
-    await fireEvent.pointerUp(window, { pointerId: 1, clientY: 300 - 2 * ROW });
+    fireEvent.pointerUp(window, { pointerId: 1, clientY: 300 - 2 * ROW });
     expect(document.querySelector("[data-drag-label]")).toBeNull();
   });
 
@@ -200,7 +200,7 @@ describe("VocalEditor", () => {
     expect(screen.queryByText("C#5")).toBeNull();
     await dragBlock(blocks()[0]!, 0);
     // Ten semitones up from 60.2 is 70.2, above the top row (A4). No reply has come back yet.
-    for (let press = 0; press < 10; press++) await fireEvent.keyDown(window, { key: "ArrowUp" });
+    for (let press = 0; press < 10; press++) fireEvent.keyDown(window, { key: "ArrowUp" });
     expect(blocks()[0]!.getAttribute("aria-label")).toMatch(/^A#4 \+20 ct at/);
     expect(screen.getByText("C#5")).toBeTruthy();
   });
@@ -304,11 +304,11 @@ describe("VocalEditor", () => {
     const { onChange } = renderEditor('file("take.wav")');
     await waitForBlocks();
     await dragBlock(blocks()[0]!, 0);
-    await fireEvent.keyDown(window, { key: "ArrowUp" });
+    fireEvent.keyDown(window, { key: "ArrowUp" });
     expect(lastEdit(onChange).notes[0]!.pitch).toBe(61.2);
-    await fireEvent.keyDown(window, { key: "ArrowDown", altKey: true });
+    fireEvent.keyDown(window, { key: "ArrowDown", altKey: true });
     expect(lastEdit(onChange).notes[0]!.pitch).toBe(61.1);
-    await fireEvent.keyDown(window, { key: "ArrowUp", altKey: true, shiftKey: true });
+    fireEvent.keyDown(window, { key: "ArrowUp", altKey: true, shiftKey: true });
     expect(lastEdit(onChange).notes[0]!.pitch).toBe(61.11);
     expect(onChange).toHaveBeenCalledTimes(3);
   });
@@ -318,17 +318,17 @@ describe("VocalEditor", () => {
     await waitForBlocks();
     await dragBlock(blocks()[0]!, 0);
     expect(document.querySelector("[data-drag-label]")).toBeNull();
-    await fireEvent.keyDown(window, { key: "ArrowUp" });
+    fireEvent.keyDown(window, { key: "ArrowUp" });
     expect(document.querySelector("[data-drag-label]")!.textContent).toBe("C#4 +20 ct");
-    await fireEvent.keyDown(window, { key: "ArrowUp", altKey: true, shiftKey: true });
+    fireEvent.keyDown(window, { key: "ArrowUp", altKey: true, shiftKey: true });
     expect(document.querySelector("[data-drag-label]")!.textContent).toBe("C#4 +21 ct");
   });
 
   it("splits the note under the pointer at the pointer's time when S is pressed", async () => {
     const { onChange, onBeginEdit } = renderEditor('file("take.wav")');
     await waitForBlocks();
-    await hoverBlock(blocks()[0]!, 1);
-    await fireEvent.keyDown(window, { key: "s" });
+    hoverBlock(blocks()[0]!, 1);
+    fireEvent.keyDown(window, { key: "s" });
     expect(lastEdit(onChange).notes).toEqual([
       { at: 0.5, length: 0.5, pitch: null, vibrato: null, drift: null },
       { at: 1, length: 0.75, pitch: null, vibrato: null, drift: null },
@@ -340,23 +340,23 @@ describe("VocalEditor", () => {
   it("splits at the pointer on a Cmd-click or Ctrl-click of a block", async () => {
     const { onChange } = renderEditor('file("take.wav")');
     await waitForBlocks();
-    await fireEvent.pointerDown(blocks()[0]!, { button: 0, pointerId: 1, clientX: 1.2 * PPS, clientY: 300, metaKey: true });
+    fireEvent.pointerDown(blocks()[0]!, { button: 0, pointerId: 1, clientX: 1.2 * PPS, clientY: 300, metaKey: true });
     expect(lastEdit(onChange).notes.map((note) => [note.at, note.length])).toEqual([[0.5, 0.7], [1.2, 0.55]]);
-    await fireEvent.pointerDown(blocks()[1]!, { button: 0, pointerId: 1, clientX: 3 * PPS, clientY: 300, ctrlKey: true });
+    fireEvent.pointerDown(blocks()[1]!, { button: 0, pointerId: 1, clientX: 3 * PPS, clientY: 300, ctrlKey: true });
     expect(lastEdit(onChange).notes.map((note) => [note.at, note.length])).toEqual([[0.5, 0.7], [1.2, 0.55], [2.5, 0.5], [3, 0.75]]);
   });
 
   it("does not split closer than 30 ms to an end, away from a block, or on Cmd-S", async () => {
     const { onChange, onBeginEdit } = renderEditor('file("take.wav")');
     await waitForBlocks();
-    await hoverBlock(blocks()[0]!, 1.73);
-    await fireEvent.keyDown(window, { key: "s" });
-    await hoverBlock(blocks()[0]!, 0.52);
-    await fireEvent.keyDown(window, { key: "s" });
-    await hoverBlock(blocks()[0]!, 1);
-    await fireEvent.keyDown(window, { key: "s", metaKey: true });
-    await fireEvent.pointerLeave(blocks()[0]!);
-    await fireEvent.keyDown(window, { key: "s" });
+    hoverBlock(blocks()[0]!, 1.73);
+    fireEvent.keyDown(window, { key: "s" });
+    hoverBlock(blocks()[0]!, 0.52);
+    fireEvent.keyDown(window, { key: "s" });
+    hoverBlock(blocks()[0]!, 1);
+    fireEvent.keyDown(window, { key: "s", metaKey: true });
+    fireEvent.pointerLeave(blocks()[0]!);
+    fireEvent.keyDown(window, { key: "s" });
     expect(onChange).not.toHaveBeenCalled();
     expect(onBeginEdit).not.toHaveBeenCalled();
   });
@@ -412,11 +412,11 @@ describe("VocalEditor", () => {
     const block = blocks()[0]!;
     const handle = block.querySelector<HTMLElement>('[data-note-edge="end"]')!;
     expect(handle.className).toContain("cursor-ew-resize");
-    await fireEvent.pointerDown(handle, { button: 0, pointerId: 3, clientX: 1.75 * PPS, clientY: 300 });
-    await fireEvent.pointerMove(window, { pointerId: 3, clientX: 2 * PPS, clientY: 300 });
+    fireEvent.pointerDown(handle, { button: 0, pointerId: 3, clientX: 1.75 * PPS, clientY: 300 });
+    fireEvent.pointerMove(window, { pointerId: 3, clientX: 2 * PPS, clientY: 300 });
     expect(block.style.width).toBe(`${1.5 * PPS}px`);
     expect(document.querySelector("[data-drag-label]")!.textContent).toBe("2 s");
-    await fireEvent.pointerUp(window, { pointerId: 3, clientX: 2 * PPS, clientY: 300 });
+    fireEvent.pointerUp(window, { pointerId: 3, clientX: 2 * PPS, clientY: 300 });
     expect(document.querySelector("[data-drag-label]")).toBeNull();
   });
 
@@ -427,11 +427,11 @@ describe("VocalEditor", () => {
     await waitForBlocks();
     const ruler = document.querySelector<HTMLElement>("[data-vocal-ruler]")!;
     // 2.5 s into the file is 1.5 s into a clip trimmed to start at 1 s.
-    await fireEvent.pointerDown(ruler, { button: 0, pointerId: 4, clientX: 2.5 * PPS });
-    await fireEvent.pointerUp(window, { button: 0, pointerId: 4, clientX: 2.5 * PPS });
+    fireEvent.pointerDown(ruler, { button: 0, pointerId: 4, clientX: 2.5 * PPS });
+    fireEvent.pointerUp(window, { button: 0, pointerId: 4, clientX: 2.5 * PPS });
     expect(onSeekSeconds).toHaveBeenCalledWith(1.5);
     // A click before the trim plays from the start of the clip.
-    await fireEvent.pointerDown(ruler, { button: 0, pointerId: 4, clientX: 0.5 * PPS });
+    fireEvent.pointerDown(ruler, { button: 0, pointerId: 4, clientX: 0.5 * PPS });
     expect(onSeekSeconds).toHaveBeenLastCalledWith(0);
   });
 
@@ -443,10 +443,10 @@ describe("VocalEditor", () => {
     const ruler = document.querySelector<HTMLElement>("[data-vocal-ruler]")!;
     const line = () => document.querySelector<HTMLElement>("[data-vocal-playhead]")!;
     expect(line().style.left).toBe("0px");
-    await fireEvent.pointerDown(ruler, { button: 0, pointerId: 4, clientX: 1 * PPS });
-    await fireEvent.pointerMove(window, { pointerId: 4, clientX: 3 * PPS });
+    fireEvent.pointerDown(ruler, { button: 0, pointerId: 4, clientX: 1 * PPS });
+    fireEvent.pointerMove(window, { pointerId: 4, clientX: 3 * PPS });
     expect(line().style.left).toBe(`${3 * PPS}px`);
-    await fireEvent.pointerUp(window, { pointerId: 4, clientX: 3 * PPS });
+    fireEvent.pointerUp(window, { pointerId: 4, clientX: 3 * PPS });
     expect(onSeekSeconds.mock.calls).toEqual([[1], [3]]);
   });
 
@@ -456,9 +456,9 @@ describe("VocalEditor", () => {
     const hint = () => document.querySelector("[data-hint]")!.textContent;
     expect(hint()).toBe("Click the ruler to play from there · drag a note to set its pitch, Alt for cents · drag an edge to move it"
       + " · S or ⌘/Ctrl-click to split at the pointer · double-click to reset · arrows move a semitone, Alt 10 cents, Shift-Alt 1 cent");
-    await fireEvent.pointerEnter(document.querySelector("svg[data-lane]")!.parentElement!);
+    fireEvent.pointerEnter(document.querySelector("svg[data-lane]")!.parentElement!);
     expect(hint()).toBe("Click to add a point · double-click or Delete to remove");
-    await fireEvent.pointerEnter(document.querySelector("[data-vocal-grid]")!);
+    fireEvent.pointerEnter(document.querySelector("[data-vocal-grid]")!);
     expect(hint()).toContain("S or ⌘/Ctrl-click to split at the pointer");
   });
 
@@ -479,7 +479,7 @@ describe("VocalEditor", () => {
     const { onChange } = renderEditor('file("take.wav")');
     await waitForBlocks();
     await dragBlock(blocks()[0]!, 0);
-    await fireEvent.keyDown(screen.getByLabelText("Tune value"), { key: "ArrowUp" });
+    fireEvent.keyDown(screen.getByLabelText("Tune value"), { key: "ArrowUp" });
     expect(onChange).not.toHaveBeenCalled();
   });
 
@@ -491,7 +491,7 @@ describe("VocalEditor", () => {
       ],
     })));
     await waitForBlocks();
-    await fireEvent.dblClick(blocks()[0]!);
+    fireEvent.dblClick(blocks()[0]!);
     expect(onChange).toHaveBeenLastCalledWith('trim(file("take.wav"), 0, 4)');
   });
 
@@ -499,7 +499,7 @@ describe("VocalEditor", () => {
     const { onChange } = renderEditor('file("take.wav")');
     await waitForBlocks();
     await dragBlock(blocks()[0]!, 0);
-    await fireEvent.click(screen.getByRole("button", { name: "Split in half" }));
+    fireEvent.click(screen.getByRole("button", { name: "Split in half" }));
     expect(lastEdit(onChange).notes).toEqual([
       { at: 0.5, length: 0.625, pitch: null, vibrato: null, drift: null },
       { at: 1.125, length: 0.625, pitch: null, vibrato: null, drift: null },
@@ -510,40 +510,40 @@ describe("VocalEditor", () => {
     const { onChange, onBeginEdit } = renderEditor('file("take.wav")');
     await waitForBlocks();
     const tune = screen.getByLabelText("Tune slider");
-    await fireEvent.pointerDown(tune);
+    fireEvent.pointerDown(tune);
     expect(onBeginEdit).toHaveBeenCalled();
-    await fireEvent.input(tune, { target: { value: "0.5" } });
+    fireEvent.input(tune, { target: { value: "0.5" } });
     expect(onChange).toHaveBeenLastCalledWith('vocal(file("take.wav"), tune: 0.5)');
-    await fireEvent.input(screen.getByLabelText("Glide slider"), { target: { value: "100" } });
+    fireEvent.input(screen.getByLabelText("Glide slider"), { target: { value: "100" } });
     expect(onChange).toHaveBeenLastCalledWith('vocal(file("take.wav"), tune: 0.5, glide: 0.1)');
-    await fireEvent.input(screen.getByLabelText("Gender slider"), { target: { value: "-0.4" } });
+    fireEvent.input(screen.getByLabelText("Gender slider"), { target: { value: "-0.4" } });
     expect(onChange).toHaveBeenLastCalledWith('vocal(file("take.wav"), tune: 0.5, glide: 0.1, gender: -0.4)');
   });
 
   it("writes the key from the pickers and from the detected key", async () => {
     const { onChange } = renderEditor('file("take.wav")');
     await waitForBlocks();
-    await fireEvent.change(screen.getByLabelText("Key root"), { target: { value: "9" } });
+    fireEvent.change(screen.getByLabelText("Key root"), { target: { value: "9" } });
     expect(onChange).toHaveBeenLastCalledWith('vocal(file("take.wav"), key: "A major")');
-    await fireEvent.change(screen.getByLabelText("Scale"), { target: { value: "minor" } });
+    fireEvent.change(screen.getByLabelText("Scale"), { target: { value: "minor" } });
     expect(onChange).toHaveBeenLastCalledWith('vocal(file("take.wav"), key: "A minor")');
-    await fireEvent.click(screen.getByRole("button", { name: "Use C major" }));
+    fireEvent.click(screen.getByRole("button", { name: "Use C major" }));
     expect(onChange).toHaveBeenLastCalledWith('vocal(file("take.wav"), key: "C major")');
     expect(screen.queryByRole("button", { name: "Use C major" })).toBeNull();
-    await fireEvent.change(screen.getByLabelText("Key root"), { target: { value: "any" } });
+    fireEvent.change(screen.getByLabelText("Key root"), { target: { value: "any" } });
     expect(onChange).toHaveBeenLastCalledWith('file("take.wav")');
   });
 
   it("applies a starting point in one click", async () => {
     const { onChange } = renderEditor('file("take.wav")');
     await waitForBlocks();
-    await fireEvent.click(screen.getByRole("button", { name: "Natural" }));
+    fireEvent.click(screen.getByRole("button", { name: "Natural" }));
     expect(onChange).toHaveBeenLastCalledWith('vocal(file("take.wav"), key: "C major", tune: 0.8)');
-    await fireEvent.click(screen.getByRole("button", { name: "Hard tune" }));
+    fireEvent.click(screen.getByRole("button", { name: "Hard tune" }));
     expect(onChange).toHaveBeenLastCalledWith('vocal(file("take.wav"), key: "C major", tune: 1, glide: 0, vibrato: 0, drift: 0)');
-    await fireEvent.click(screen.getByRole("button", { name: "Deeper voice" }));
+    fireEvent.click(screen.getByRole("button", { name: "Deeper voice" }));
     expect(lastEdit(onChange).gender).toEqual([[0, -0.5]]);
-    await fireEvent.click(screen.getByRole("button", { name: "Reset" }));
+    fireEvent.click(screen.getByRole("button", { name: "Reset" }));
     expect(onChange).toHaveBeenLastCalledWith('file("take.wav")');
   });
 
@@ -556,14 +556,14 @@ describe("VocalEditor", () => {
     const steps = onBeginEdit.mock.calls.length;
     const changes = onChange.mock.calls.length;
 
-    await fireEvent.click(screen.getByRole("button", { name: "Female lead" }));
+    fireEvent.click(screen.getByRole("button", { name: "Female lead" }));
     // The take was not tuned and had no key, so it is tuned fully to the detected key.
     expect(onChange).toHaveBeenLastCalledWith(`vocal(file("take.wav"), key: "C major", tune: 1, ${rest}, `
       + `transpose: 12, formant: 2, gender: 0.9, breath: 0.12, tension: line { 0: 0, 1: 0.5 }, ${notes})`);
     expect(onBeginEdit.mock.calls.length - steps).toBe(1);
     expect(onChange.mock.calls.length - changes).toBe(1);
 
-    await fireEvent.click(screen.getByRole("button", { name: "Male lead" }));
+    fireEvent.click(screen.getByRole("button", { name: "Male lead" }));
     // Male lead leaves breath alone, so the breath from Female lead stays.
     expect(onChange).toHaveBeenLastCalledWith(`vocal(file("take.wav"), key: "C major", tune: 1, ${rest}, `
       + `transpose: -12, formant: 2, gender: -0.9, breath: 0.12, tension: line { 0: 0, 1: 0.5 }, ${notes})`);
@@ -574,21 +574,21 @@ describe("VocalEditor", () => {
   it("keeps the key the user chose when a lead starting point tunes the take", async () => {
     const { onChange } = renderEditor('vocal(file("take.wav"), key: "A minor")');
     await waitForBlocks();
-    await fireEvent.click(screen.getByRole("button", { name: "Male lead" }));
+    fireEvent.click(screen.getByRole("button", { name: "Male lead" }));
     expect(onChange).toHaveBeenLastCalledWith('vocal(file("take.wav"), key: "A minor", tune: 1, transpose: -12, gender: -0.9)');
   });
 
   it("leaves tune and key alone when a lead starting point finds the take already tuned", async () => {
     const { onChange } = renderEditor('vocal(file("take.wav"), tune: 0.5)');
     await waitForBlocks();
-    await fireEvent.click(screen.getByRole("button", { name: "Female lead" }));
+    fireEvent.click(screen.getByRole("button", { name: "Female lead" }));
     expect(onChange).toHaveBeenLastCalledWith('vocal(file("take.wav"), tune: 0.5, transpose: 12, gender: 0.9, breath: 0.12)');
   });
 
   it("tunes the take with no key when the view offers no detected key", async () => {
     const { onChange } = renderEditor('file("take.wav")', vi.fn(async () => takeView({ key: null })));
     await waitForBlocks();
-    await fireEvent.click(screen.getByRole("button", { name: "Female lead" }));
+    fireEvent.click(screen.getByRole("button", { name: "Female lead" }));
     expect(onChange).toHaveBeenLastCalledWith('vocal(file("take.wav"), tune: 1, transpose: 12, gender: 0.9, breath: 0.12)');
   });
 
@@ -597,22 +597,22 @@ describe("VocalEditor", () => {
     await waitForBlocks();
     const lane = document.querySelector<SVGSVGElement>("svg[data-lane='formant']")!;
     // One second in, at the top of the lane, which is +12 semitones.
-    await fireEvent.pointerDown(lane, { button: 0, pointerId: 2, clientX: 240, clientY: 8 });
-    await fireEvent.pointerUp(window, { pointerId: 2, clientX: 240, clientY: 8 });
+    fireEvent.pointerDown(lane, { button: 0, pointerId: 2, clientX: 240, clientY: 8 });
+    fireEvent.pointerUp(window, { pointerId: 2, clientX: 240, clientY: 8 });
     expect(onChange).toHaveBeenLastCalledWith('vocal(file("take.wav"), formant: line { 0: 0, 1: 12 })');
   });
 
   it("removes a lane point on double-click", async () => {
     const { onChange } = renderEditor('vocal(file("take.wav"), formant: line { 0: 0, 1: 3, 2: 0 })');
     await waitForBlocks();
-    await fireEvent.dblClick(document.querySelector("[data-lane-point='1']")!);
+    fireEvent.dblClick(document.querySelector("[data-lane-point='1']")!);
     expect(onChange).toHaveBeenLastCalledWith('vocal(file("take.wav"), formant: line { 0: 0, 2: 0 })');
   });
 
   it("asks again after an edit, with the new edit", async () => {
     const { invoke } = renderEditor('file("take.wav")');
     await waitForBlocks();
-    await fireEvent.click(screen.getByRole("button", { name: "Hard tune" }));
+    fireEvent.click(screen.getByRole("button", { name: "Hard tune" }));
     await waitFor(() => expect(invoke).toHaveBeenCalledTimes(2));
     expect(invoke).toHaveBeenLastCalledWith("vocal_view", {
       path: "take.wav",
@@ -653,8 +653,8 @@ describe("VocalEditor", () => {
     expect(screen.getByText("This vocal edit was written in source. Change it in the source editor.")).toBeTruthy();
     expect(screen.queryByLabelText("Tune slider")).toBeNull();
     await dragBlock(blocks()[0]!, 2);
-    await fireEvent.keyDown(window, { key: "ArrowUp" });
-    await fireEvent.dblClick(blocks()[0]!);
+    fireEvent.keyDown(window, { key: "ArrowUp" });
+    fireEvent.dblClick(blocks()[0]!);
     expect(onChange).not.toHaveBeenCalled();
   });
 
@@ -665,7 +665,7 @@ describe("VocalEditor", () => {
       .mockImplementationOnce(() => first.promise)
       .mockImplementationOnce(() => second.promise);
     renderEditor('file("take.wav")', invoke);
-    await fireEvent.click(screen.getByRole("button", { name: "Hard tune" }));
+    fireEvent.click(screen.getByRole("button", { name: "Hard tune" }));
     await waitFor(() => expect(invoke).toHaveBeenCalledTimes(2));
     second.resolve(takeView());
     await waitForBlocks(2);
@@ -679,9 +679,9 @@ describe("VocalEditor", () => {
     const { onClose } = renderEditor('file("take.wav")');
     await waitForBlocks();
     await dragBlock(blocks()[0]!, 0);
-    await fireEvent.keyDown(window, { key: "Escape" });
+    fireEvent.keyDown(window, { key: "Escape" });
     expect(onClose).not.toHaveBeenCalled();
-    await fireEvent.keyDown(window, { key: "Escape" });
+    fireEvent.keyDown(window, { key: "Escape" });
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 });
@@ -698,11 +698,11 @@ describe("VocalEditor Curve tool", () => {
 
   /** Press the grid at `seconds`, then drag up by `rows` semitone rows in steps. */
   async function bendAt(seconds: number, rows: number, options: { shiftKey?: boolean; release?: boolean } = {}) {
-    await fireEvent.pointerDown(grid(), { button: 0, pointerId: 5, clientX: seconds * PPS, clientY: 300 });
+    fireEvent.pointerDown(grid(), { button: 0, pointerId: 5, clientX: seconds * PPS, clientY: 300 });
     for (const part of [0.75, 1]) {
-      await fireEvent.pointerMove(window, { pointerId: 5, clientX: seconds * PPS, clientY: 300 - rows * part * ROW, shiftKey: options.shiftKey });
+      fireEvent.pointerMove(window, { pointerId: 5, clientX: seconds * PPS, clientY: 300 - rows * part * ROW, shiftKey: options.shiftKey });
     }
-    if (options.release !== false) await fireEvent.pointerUp(window, { pointerId: 5, clientX: seconds * PPS, clientY: 300 - rows * ROW });
+    if (options.release !== false) fireEvent.pointerUp(window, { pointerId: 5, clientX: seconds * PPS, clientY: 300 - rows * ROW });
   }
 
   it("switches between Notes and Curve with the buttons and with N and C", async () => {
@@ -713,18 +713,18 @@ describe("VocalEditor Curve tool", () => {
     expect(notes.getAttribute("aria-pressed")).toBe("true");
     expect(notes.title).toContain("· N");
     expect(curve.title).toContain("· C");
-    await fireEvent.keyDown(window, { key: "c" });
+    fireEvent.keyDown(window, { key: "c" });
     expect(curve.getAttribute("aria-pressed")).toBe("true");
-    await fireEvent.keyDown(window, { key: "n" });
+    fireEvent.keyDown(window, { key: "n" });
     expect(notes.getAttribute("aria-pressed")).toBe("true");
-    await fireEvent.click(curve);
+    fireEvent.click(curve);
     expect(curve.getAttribute("aria-pressed")).toBe("true");
   });
 
   it("dims the blocks in Curve so they do not take the pointer", async () => {
     renderEditor('file("take.wav")');
     await waitForBlocks();
-    await fireEvent.keyDown(window, { key: "c" });
+    fireEvent.keyDown(window, { key: "c" });
     expect(blocks()[0]!.className).toContain("pointer-events-none");
     expect(blocks()[0]!.className).toContain("opacity-35");
   });
@@ -732,7 +732,7 @@ describe("VocalEditor Curve tool", () => {
   it("bends the line near a press anywhere in the grid, in cents, with an anchor on each side", async () => {
     const { onChange } = renderEditor('file("take.wav")');
     await waitForBlocks();
-    await fireEvent.keyDown(window, { key: "c" });
+    fireEvent.keyDown(window, { key: "c" });
     await bendAt(1.24, 0.35);
     expect(onChange).toHaveBeenLastCalledWith(`vocal(file("take.wav"), ${freshBend})`);
     expect(lastEdit(onChange).notes).toEqual([]);
@@ -741,7 +741,7 @@ describe("VocalEditor Curve tool", () => {
   it("snaps the bend to whole semitones while Shift is held", async () => {
     const { onChange } = renderEditor('file("take.wav")');
     await waitForBlocks();
-    await fireEvent.keyDown(window, { key: "c" });
+    fireEvent.keyDown(window, { key: "c" });
     await bendAt(1.24, 1.4, { shiftKey: true });
     expect(lastEdit(onChange).bend).toEqual([[1.12, 0], [1.24, 1], [1.36, 0]]);
   });
@@ -749,24 +749,24 @@ describe("VocalEditor Curve tool", () => {
   it("makes a bend drag one undo step and sends the edit while it moves, so the line follows", async () => {
     const { onChange, onBeginEdit, invoke } = renderEditor('file("take.wav")');
     await waitForBlocks();
-    await fireEvent.keyDown(window, { key: "c" });
+    fireEvent.keyDown(window, { key: "c" });
     await bendAt(1.24, 0.35, { release: false });
     expect(onBeginEdit).toHaveBeenCalledTimes(1);
     expect(onChange.mock.calls.length).toBeGreaterThanOrEqual(2);
     await waitFor(() => expect(invoke).toHaveBeenLastCalledWith("vocal_view", expect.objectContaining({
       edit: expect.objectContaining({ bend: [[1.12, 0], [1.24, 0.35], [1.36, 0]] }),
     })));
-    await fireEvent.pointerUp(window, { pointerId: 5, clientX: 1.24 * PPS, clientY: 300 - 0.35 * ROW });
+    fireEvent.pointerUp(window, { pointerId: 5, clientX: 1.24 * PPS, clientY: 300 - 0.35 * ROW });
     expect(onBeginEdit).toHaveBeenCalledTimes(1);
   });
 
   it("shows the bend and the time next to the point while it is dragged", async () => {
     renderEditor('file("take.wav")');
     await waitForBlocks();
-    await fireEvent.keyDown(window, { key: "c" });
+    fireEvent.keyDown(window, { key: "c" });
     await bendAt(1.24, 0.35, { release: false });
     expect(document.querySelector("[data-bend-readout]")!.textContent).toBe("+35 ct at 1.24 s");
-    await fireEvent.pointerUp(window, { pointerId: 5 });
+    fireEvent.pointerUp(window, { pointerId: 5 });
     expect(document.querySelector("[data-bend-readout]")).toBeNull();
   });
 
@@ -785,36 +785,36 @@ describe("VocalEditor Curve tool", () => {
   it("moves a dot in time and value, but not past its neighbours", async () => {
     const { onChange } = renderEditor(`vocal(file("take.wav"), ${freshBend})`);
     await waitForBlocks();
-    await fireEvent.keyDown(window, { key: "c" });
+    fireEvent.keyDown(window, { key: "c" });
     const middle = dots()[1]!;
-    await fireEvent.pointerDown(middle, { button: 0, pointerId: 6, clientX: 1.24 * PPS, clientY: 300 });
-    await fireEvent.pointerMove(window, { pointerId: 6, clientX: 2 * PPS, clientY: 300 - 0.15 * ROW });
-    await fireEvent.pointerUp(window, { pointerId: 6, clientX: 2 * PPS, clientY: 300 - 0.15 * ROW });
+    fireEvent.pointerDown(middle, { button: 0, pointerId: 6, clientX: 1.24 * PPS, clientY: 300 });
+    fireEvent.pointerMove(window, { pointerId: 6, clientX: 2 * PPS, clientY: 300 - 0.15 * ROW });
+    fireEvent.pointerUp(window, { pointerId: 6, clientX: 2 * PPS, clientY: 300 - 0.15 * ROW });
     expect(lastEdit(onChange).bend).toEqual([[1.12, 0], [1.359, 0.5], [1.36, 0]]);
   });
 
   it("removes a dot on double-click or Delete, and drops the points that then change nothing", async () => {
     const { onChange } = renderEditor(`vocal(file("take.wav"), ${freshBend})`);
     await waitForBlocks();
-    await fireEvent.keyDown(window, { key: "c" });
-    await fireEvent.dblClick(dots()[1]!);
+    fireEvent.keyDown(window, { key: "c" });
+    fireEvent.dblClick(dots()[1]!);
     expect(onChange).toHaveBeenLastCalledWith('file("take.wav")');
     cleanup();
     const second = renderEditor(`vocal(file("take.wav"), ${freshBend})`);
     await waitForBlocks();
-    await fireEvent.keyDown(window, { key: "c" });
-    await fireEvent.keyDown(dots()[1]!, { key: "Delete" });
+    fireEvent.keyDown(window, { key: "c" });
+    fireEvent.keyDown(dots()[1]!, { key: "Delete" });
     expect(second.onChange).toHaveBeenLastCalledWith('file("take.wav")');
   });
 
   it("clears the bend on Reset and keeps it for the other starting points", async () => {
     const { onChange } = renderEditor(`vocal(file("take.wav"), ${freshBend})`);
     await waitForBlocks();
-    await fireEvent.click(screen.getByRole("button", { name: "Hard tune" }));
+    fireEvent.click(screen.getByRole("button", { name: "Hard tune" }));
     expect(lastEdit(onChange).bend).toEqual([[1.12, 0], [1.24, 0.35], [1.36, 0]]);
-    await fireEvent.click(screen.getByRole("button", { name: "Male lead" }));
+    fireEvent.click(screen.getByRole("button", { name: "Male lead" }));
     expect(lastEdit(onChange).bend).toEqual([[1.12, 0], [1.24, 0.35], [1.36, 0]]);
-    await fireEvent.click(screen.getByRole("button", { name: "Reset" }));
+    fireEvent.click(screen.getByRole("button", { name: "Reset" }));
     expect(onChange).toHaveBeenLastCalledWith('file("take.wav")');
   });
 
@@ -822,10 +822,10 @@ describe("VocalEditor Curve tool", () => {
     renderEditor('file("take.wav")');
     await waitForBlocks();
     const hint = () => document.querySelector("[data-hint]")!.textContent;
-    await fireEvent.keyDown(window, { key: "c" });
+    fireEvent.keyDown(window, { key: "c" });
     expect(hint()).toBe("Drag the pitch line up or down to bend it there, Shift for whole semitones · drag a dot to move it"
       + " · double-click or Delete removes a dot · N for notes");
-    await fireEvent.keyDown(window, { key: "n" });
+    fireEvent.keyDown(window, { key: "n" });
     expect(hint()).toContain("drag a note to set its pitch");
   });
 });
@@ -854,7 +854,7 @@ describe("VocalEditor timing and read-only clips", () => {
     render(() => <VocalEditor audio={'reverse(file("take.wav"))'} onChange={() => {}} onSeekSeconds={onSeekSeconds}
       invoke={vi.fn(async () => takeView()) as never} requestDelayMs={0} />);
     await waitForBlocks();
-    await fireEvent.pointerDown(document.querySelector("[data-vocal-ruler]")!, { button: 0, pointerId: 4, clientX: 1 * PPS });
+    fireEvent.pointerDown(document.querySelector("[data-vocal-ruler]")!, { button: 0, pointerId: 4, clientX: 1 * PPS });
     expect(onSeekSeconds).toHaveBeenCalledWith(3);
   });
 
@@ -865,7 +865,7 @@ describe("VocalEditor timing and read-only clips", () => {
     await waitForBlocks();
     const ruler = document.querySelector<HTMLElement>("[data-vocal-ruler]")!;
     expect(ruler.title).toBe("The editor cannot follow the timing of this clip, so a click here does not play from a spot.");
-    await fireEvent.pointerDown(ruler, { button: 0, pointerId: 4, clientX: PPS });
+    fireEvent.pointerDown(ruler, { button: 0, pointerId: 4, clientX: PPS });
     expect(onSeekSeconds).not.toHaveBeenCalled();
     expect(line()).toBeNull();
   });
@@ -875,14 +875,14 @@ describe("VocalEditor timing and read-only clips", () => {
     await waitForBlocks();
     expect(document.querySelector("[data-read-only-reason]")!.textContent)
       .toBe("This clip uses more than one file, so the editor cannot tell which take to change.");
-    await fireEvent.keyDown(window, { key: "c" });
+    fireEvent.keyDown(window, { key: "c" });
     expect(onChange).not.toHaveBeenCalled();
   });
 
   it("keeps the gain of a clip when the tune changes", async () => {
     const { onChange } = renderEditor('gain(file("take.wav"), -3 - 3)');
     await waitForBlocks();
-    await fireEvent.input(screen.getByLabelText("Tune slider"), { target: { value: "1" } });
+    fireEvent.input(screen.getByLabelText("Tune slider"), { target: { value: "1" } });
     expect(onChange).toHaveBeenLastCalledWith('gain(vocal(file("take.wav"), tune: 1), -3 - 3)');
   });
 });
@@ -897,7 +897,7 @@ describe("VocalEditor and the shift the engine allows", () => {
     const { onChange } = renderEditor('file("take.wav")');
     await waitForBlocks();
     await dragBlock(blocks()[0]!, 0);
-    for (let press = 0; press < 30; press++) await fireEvent.keyDown(window, { key: "ArrowUp" });
+    for (let press = 0; press < 30; press++) fireEvent.keyDown(window, { key: "ArrowUp" });
     // The note was sung at 60.2, so it can sound at most at 84.2.
     expect(lastEdit(onChange).notes[0]!.pitch).toBe(84.2);
     expect(document.querySelector("[data-drag-label]")!.textContent).toBe("C6 +20 ct");
@@ -931,7 +931,7 @@ describe("VocalEditor and the reply for an edit", () => {
     replies[0]!.resolve(takeView());
     await waitForBlocks();
     await dragBlock(blocks()[0]!, 0);
-    await fireEvent.keyDown(window, { key: "ArrowUp" });
+    fireEvent.keyDown(window, { key: "ArrowUp" });
     // Before the reply, the block shows where the edit should sound: 61.2.
     expect(blocks()[0]!.getAttribute("aria-label")).toMatch(/^C#4 \+20 ct at/);
     await waitFor(() => expect(replies).toHaveLength(2));
@@ -978,11 +978,11 @@ describe("VocalEditor undo steps", () => {
   it("makes a block drag with a pause one undo step", async () => {
     const { steps } = renderWithHistory('file("take.wav")');
     await waitForBlocks();
-    await fireEvent.pointerDown(blocks()[0]!, { button: 0, pointerId: 1, clientY: 300 });
-    await fireEvent.pointerMove(window, { pointerId: 1, clientY: 300 - ROW });
+    fireEvent.pointerDown(blocks()[0]!, { button: 0, pointerId: 1, clientY: 300 });
+    fireEvent.pointerMove(window, { pointerId: 1, clientY: 300 - ROW });
     pause();
-    await fireEvent.pointerMove(window, { pointerId: 1, clientY: 300 - 2 * ROW });
-    await fireEvent.pointerUp(window, { pointerId: 1, clientY: 300 - 2 * ROW });
+    fireEvent.pointerMove(window, { pointerId: 1, clientY: 300 - 2 * ROW });
+    fireEvent.pointerUp(window, { pointerId: 1, clientY: 300 - 2 * ROW });
     expect(steps()).toBe(1);
   });
 
@@ -990,24 +990,24 @@ describe("VocalEditor undo steps", () => {
     const { steps } = renderWithHistory('file("take.wav")');
     await waitForBlocks();
     const handle = blocks()[0]!.querySelector<HTMLElement>('[data-note-edge="end"]')!;
-    await fireEvent.pointerDown(handle, { button: 0, pointerId: 3, clientX: 1.75 * PPS, clientY: 300 });
-    await fireEvent.pointerMove(window, { pointerId: 3, clientX: 1.85 * PPS, clientY: 300 });
+    fireEvent.pointerDown(handle, { button: 0, pointerId: 3, clientX: 1.75 * PPS, clientY: 300 });
+    fireEvent.pointerMove(window, { pointerId: 3, clientX: 1.85 * PPS, clientY: 300 });
     pause();
-    await fireEvent.pointerMove(window, { pointerId: 3, clientX: 2 * PPS, clientY: 300 });
-    await fireEvent.pointerUp(window, { pointerId: 3, clientX: 2 * PPS, clientY: 300 });
+    fireEvent.pointerMove(window, { pointerId: 3, clientX: 2 * PPS, clientY: 300 });
+    fireEvent.pointerUp(window, { pointerId: 3, clientX: 2 * PPS, clientY: 300 });
     expect(steps()).toBe(1);
   });
 
   it("makes a curve drag with a pause one undo step", async () => {
     const { steps } = renderWithHistory('file("take.wav")');
     await waitForBlocks();
-    await fireEvent.keyDown(window, { key: "c" });
+    fireEvent.keyDown(window, { key: "c" });
     const grid = document.querySelector<HTMLElement>("[data-vocal-grid]")!;
-    await fireEvent.pointerDown(grid, { button: 0, pointerId: 5, clientX: 1.24 * PPS, clientY: 300 });
-    await fireEvent.pointerMove(window, { pointerId: 5, clientX: 1.24 * PPS, clientY: 300 - 0.3 * ROW });
+    fireEvent.pointerDown(grid, { button: 0, pointerId: 5, clientX: 1.24 * PPS, clientY: 300 });
+    fireEvent.pointerMove(window, { pointerId: 5, clientX: 1.24 * PPS, clientY: 300 - 0.3 * ROW });
     pause();
-    await fireEvent.pointerMove(window, { pointerId: 5, clientX: 1.24 * PPS, clientY: 300 - 0.6 * ROW });
-    await fireEvent.pointerUp(window, { pointerId: 5, clientX: 1.24 * PPS, clientY: 300 - 0.6 * ROW });
+    fireEvent.pointerMove(window, { pointerId: 5, clientX: 1.24 * PPS, clientY: 300 - 0.6 * ROW });
+    fireEvent.pointerUp(window, { pointerId: 5, clientX: 1.24 * PPS, clientY: 300 - 0.6 * ROW });
     expect(steps()).toBe(1);
   });
 
@@ -1015,10 +1015,10 @@ describe("VocalEditor undo steps", () => {
     const { steps } = renderWithHistory('file("take.wav")');
     await waitForBlocks();
     const lane = document.querySelector<SVGSVGElement>("svg[data-lane='formant']")!;
-    await fireEvent.pointerDown(lane, { button: 0, pointerId: 2, clientX: 240, clientY: 40 });
+    fireEvent.pointerDown(lane, { button: 0, pointerId: 2, clientX: 240, clientY: 40 });
     pause();
-    await fireEvent.pointerMove(window, { pointerId: 2, clientX: 300, clientY: 20 });
-    await fireEvent.pointerUp(window, { pointerId: 2, clientX: 300, clientY: 20 });
+    fireEvent.pointerMove(window, { pointerId: 2, clientX: 300, clientY: 20 });
+    fireEvent.pointerUp(window, { pointerId: 2, clientX: 300, clientY: 20 });
     expect(steps()).toBe(1);
   });
 
@@ -1026,25 +1026,25 @@ describe("VocalEditor undo steps", () => {
     const { steps } = renderWithHistory('file("take.wav")');
     await waitForBlocks();
     const tune = screen.getByLabelText("Tune slider");
-    await fireEvent.pointerDown(tune, { button: 0, pointerId: 7 });
-    await fireEvent.input(tune, { target: { value: "0.3" } });
+    fireEvent.pointerDown(tune, { button: 0, pointerId: 7 });
+    fireEvent.input(tune, { target: { value: "0.3" } });
     pause();
-    await fireEvent.input(tune, { target: { value: "0.6" } });
-    await fireEvent.pointerUp(window, { button: 0, pointerId: 7 });
+    fireEvent.input(tune, { target: { value: "0.6" } });
+    fireEvent.pointerUp(window, { button: 0, pointerId: 7 });
     expect(steps()).toBe(1);
   });
 
   it("makes a drag of the note pitch value with a pause one undo step", async () => {
     const { steps } = renderWithHistory('file("take.wav")');
     await waitForBlocks();
-    await fireEvent.keyDown(blocks()[0]!, { key: "Enter" });
+    fireEvent.keyDown(blocks()[0]!, { key: "Enter" });
     blocks()[0]!.focus();
     const scrub = screen.getByRole("button", { name: "Note pitch" });
-    await fireEvent.pointerDown(scrub, { button: 0, pointerId: 8, clientY: 300 });
-    await fireEvent.pointerMove(window, { pointerId: 8, clientY: 280 });
+    fireEvent.pointerDown(scrub, { button: 0, pointerId: 8, clientY: 300 });
+    fireEvent.pointerMove(window, { pointerId: 8, clientY: 280 });
     pause();
-    await fireEvent.pointerMove(window, { pointerId: 8, clientY: 260 });
-    await fireEvent.pointerUp(window, { pointerId: 8, clientY: 260 });
+    fireEvent.pointerMove(window, { pointerId: 8, clientY: 260 });
+    fireEvent.pointerUp(window, { pointerId: 8, clientY: 260 });
     expect(steps()).toBe(1);
   });
 
@@ -1052,9 +1052,9 @@ describe("VocalEditor undo steps", () => {
     const { steps } = renderWithHistory('file("take.wav")');
     await waitForBlocks();
     blocks()[0]!.focus();
-    await fireEvent.keyDown(window, { key: "ArrowUp" });
+    fireEvent.keyDown(window, { key: "ArrowUp" });
     now += 50;
-    await fireEvent.keyDown(window, { key: "ArrowUp" });
+    fireEvent.keyDown(window, { key: "ArrowUp" });
     expect(steps()).toBe(2);
   });
 });
@@ -1070,22 +1070,22 @@ describe("VocalEditor and Escape", () => {
     await waitForBlocks();
     const closeOverlay = vi.fn();
     const removeLayer = pushEscapeLayer(closeOverlay);
-    await fireEvent.keyDown(document.body, { key: "Escape" });
+    fireEvent.keyDown(document.body, { key: "Escape" });
     removeLayer();
     expect(closeOverlay).toHaveBeenCalledTimes(1);
     expect(onClose).not.toHaveBeenCalled();
-    await fireEvent.keyDown(window, { key: "Escape" });
+    fireEvent.keyDown(window, { key: "Escape" });
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
   it("cancels a curve drag and keeps the editor open", async () => {
     const { onChange, onClose } = renderEditor('file("take.wav")');
     await waitForBlocks();
-    await fireEvent.keyDown(window, { key: "c" });
+    fireEvent.keyDown(window, { key: "c" });
     const grid = document.querySelector<HTMLElement>("[data-vocal-grid]")!;
-    await fireEvent.pointerDown(grid, { button: 0, pointerId: 5, clientX: 1.24 * PPS, clientY: 300 });
-    await fireEvent.pointerMove(window, { pointerId: 5, clientX: 1.24 * PPS, clientY: 300 - 0.4 * ROW });
-    await fireEvent.keyDown(window, { key: "Escape" });
+    fireEvent.pointerDown(grid, { button: 0, pointerId: 5, clientX: 1.24 * PPS, clientY: 300 });
+    fireEvent.pointerMove(window, { pointerId: 5, clientX: 1.24 * PPS, clientY: 300 - 0.4 * ROW });
+    fireEvent.keyDown(window, { key: "Escape" });
     expect(onClose).not.toHaveBeenCalled();
     expect(lastEdit(onChange).bend).toEqual([]);
     expect(document.querySelector("[data-bend-readout]")).toBeNull();
@@ -1095,9 +1095,9 @@ describe("VocalEditor and Escape", () => {
     const { onClose } = renderEditor('vocal(file("take.wav"), formant: line { 0: 0, 1: 3, 2: 0 })');
     await waitForBlocks();
     const point = document.querySelector<SVGElement>("[data-lane-point='1']")!;
-    await fireEvent.pointerDown(point, { button: 0, pointerId: 2, clientX: 240, clientY: 40 });
-    await fireEvent.pointerMove(window, { pointerId: 2, clientX: 300, clientY: 20 });
-    await fireEvent.keyDown(window, { key: "Escape" });
+    fireEvent.pointerDown(point, { button: 0, pointerId: 2, clientX: 240, clientY: 40 });
+    fireEvent.pointerMove(window, { pointerId: 2, clientX: 300, clientY: 20 });
+    fireEvent.keyDown(window, { key: "Escape" });
     expect(onClose).not.toHaveBeenCalled();
     // The point is back where it was, at one second.
     expect(document.querySelector<SVGElement>("[data-lane-point='1']")!.getAttribute("cx")).toBe(String(PPS));
@@ -1146,7 +1146,7 @@ describe("VocalEditor colours and sizes", () => {
         { start: 2.5, end: 3.75, sung: 64.4, tuned: 64.4, target: 64.4, edited: false },
       ] })));
     await waitForBlocks();
-    await fireEvent.keyDown(window, { key: "c" });
+    fireEvent.keyDown(window, { key: "c" });
     const editor = screen.getByRole("dialog", { name: "Vocal editor" });
     const html = editor.outerHTML;
     expect(html).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
@@ -1188,7 +1188,7 @@ describe("VocalEditor words", () => {
   it("never calls a phrase a melody, idea, region, occurrence or placement", async () => {
     renderEditor('vocal(file("take.wav"), formant: line { 0: 0, 1: 3 })');
     await waitForBlocks();
-    await fireEvent.keyDown(blocks()[0]!, { key: "Enter" });
+    fireEvent.keyDown(blocks()[0]!, { key: "Enter" });
     blocks()[0]!.focus();
     const words = /\b(melod(y|ies)|ideas?|regions?|occurrences?|placements?)\b/i;
     const editor = screen.getByRole("dialog", { name: "Vocal editor" });

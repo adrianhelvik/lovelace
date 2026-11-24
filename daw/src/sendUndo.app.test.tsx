@@ -29,7 +29,7 @@ async function startWithSend() {
   render(() => <App />);
   await waitFor(() => expect(tauri.calls("open_project")).toHaveLength(1));
   await waitFor(() => expect(tauri.listening("transport://state")).toBe(1), { timeout: 10000 });
-  await fireEvent.click(screen.getByRole("button", { name: "Mixer" }));
+  fireEvent.click(screen.getByRole("button", { name: "Mixer" }));
   return screen.findByRole("dialog", { name: "Mixer" });
 }
 
@@ -47,17 +47,17 @@ it("undoes a drag on a send's number in one step", async () => {
   for (const y of [90, 80, 70, 60]) window.dispatchEvent(pointer("pointermove", y));
   window.dispatchEvent(pointer("pointerup", 60));
   await waitFor(() => expect(level(mixer)).not.toBe("−12.0"));
-  await fireEvent.keyDown(window, { key: "z", metaKey: true });
+  fireEvent.keyDown(window, { key: "z", metaKey: true });
   await waitFor(() => expect(level(mixer)).toBe("−12.0"));
 }, 30000);
 
 it("undoes a drag on a send's slider in one step", async () => {
   const mixer = await startWithSend();
   const slider = within(mixer).getByRole("slider", { name: "Send level from Keys to verb" });
-  await fireEvent.pointerDown(slider);
-  for (const value of ["-10", "-8", "-6"]) await fireEvent.input(slider, { target: { value } });
-  await fireEvent.pointerUp(slider);
+  fireEvent.pointerDown(slider);
+  for (const value of ["-10", "-8", "-6"]) fireEvent.input(slider, { target: { value } });
+  fireEvent.pointerUp(slider);
   expect(level(mixer)).toBe("−6.0");
-  await fireEvent.keyDown(window, { key: "z", metaKey: true });
+  fireEvent.keyDown(window, { key: "z", metaKey: true });
   await waitFor(() => expect(level(mixer)).toBe("−12.0"));
 }, 30000);

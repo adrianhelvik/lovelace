@@ -21,13 +21,13 @@ async function startApp() {
 const exportDialog = () => screen.queryByRole("dialog", { name: "Export audio" });
 
 async function closeExport() {
-  await fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
   expect(exportDialog()).toBeNull();
 }
 
 it("opens the export dialog from the phrase canvas with Command-B, the File menu and the command palette", async () => {
   await startApp();
-  await fireEvent.keyDown(document.body, { key: "b", metaKey: true });
+  fireEvent.keyDown(document.body, { key: "b", metaKey: true });
   await waitFor(() => expect(exportDialog()).not.toBeNull());
   await closeExport();
 
@@ -35,9 +35,9 @@ it("opens the export dialog from the phrase canvas with Command-B, the File menu
   await waitFor(() => expect(exportDialog()).not.toBeNull());
   await closeExport();
 
-  await fireEvent.keyDown(window, { key: "k", metaKey: true });
+  fireEvent.keyDown(window, { key: "k", metaKey: true });
   const search = await screen.findByRole("combobox", { name: "Find a command" });
-  await fireEvent.input(search, { target: { value: "Export audio" } });
-  await fireEvent.keyDown(search, { key: "Enter" });
+  fireEvent.input(search, { target: { value: "Export audio" } });
+  fireEvent.keyDown(search, { key: "Enter" });
   await waitFor(() => expect(exportDialog()).not.toBeNull());
 });

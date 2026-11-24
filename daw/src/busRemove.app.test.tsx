@@ -47,12 +47,12 @@ const notice = () => toastList().map((toast) => toast.message).join("\n");
 
 it("removes a bus from its mixer strip's right-click menu, as one undo step with a notice", async () => {
   await startWithBus();
-  await fireEvent.click(screen.getByRole("button", { name: "Mixer" }));
+  fireEvent.click(screen.getByRole("button", { name: "Mixer" }));
   const mixer = await screen.findByRole("dialog", { name: "Mixer" });
-  await fireEvent.contextMenu(within(mixer).getByRole("group", { name: "Bus Space" }));
+  fireEvent.contextMenu(within(mixer).getByRole("group", { name: "Bus Space" }));
   const menu = await screen.findByRole("menu");
   expect(within(menu).getByRole("menuitem", { name: /Rename/ })).toBeTruthy();
-  await fireEvent.click(within(menu).getByRole("menuitem", { name: /Remove bus/ }));
+  fireEvent.click(within(menu).getByRole("menuitem", { name: /Remove bus/ }));
   await waitFor(() => expect(within(mixer).queryByRole("group", { name: "Bus Space" })).toBeNull());
   expect(notice()).toContain("Removed bus Space.");
   expect(notice()).toContain("Keys plays into the master.");
@@ -67,31 +67,31 @@ it("removes a bus from its mixer strip's right-click menu, as one undo step with
 
 it("removes the selected bus box in the patch canvas with Delete, and from its right-click menu", async () => {
   await startWithBus();
-  await fireEvent.click(screen.getByRole("button", { name: "Patch canvas" }));
+  fireEvent.click(screen.getByRole("button", { name: "Patch canvas" }));
   const canvas = await screen.findByRole("dialog", { name: "Patch canvas" });
   const box = within(canvas).getByRole("group", { name: "Bus Space" });
-  await fireEvent.pointerDown(box, { button: 0, clientX: 10, clientY: 10 });
-  await fireEvent.pointerUp(box, { button: 0, clientX: 10, clientY: 10 });
-  await fireEvent.click(box);
-  await fireEvent.keyDown(box, { key: "Delete" });
+  fireEvent.pointerDown(box, { button: 0, clientX: 10, clientY: 10 });
+  fireEvent.pointerUp(box, { button: 0, clientX: 10, clientY: 10 });
+  fireEvent.click(box);
+  fireEvent.keyDown(box, { key: "Delete" });
   await waitFor(() => expect(within(canvas).queryByRole("group", { name: "Bus Space" })).toBeNull());
   expect(notice()).toContain("Removed bus Space.");
 
-  await fireEvent.keyDown(window, { key: "z", metaKey: true });
+  fireEvent.keyDown(window, { key: "z", metaKey: true });
   const back = await within(canvas).findByRole("group", { name: "Bus Space" });
-  await fireEvent.contextMenu(back);
+  fireEvent.contextMenu(back);
   const menu = await screen.findByRole("menu");
-  await fireEvent.click(within(menu).getByRole("menuitem", { name: /Remove bus/ }));
+  fireEvent.click(within(menu).getByRole("menuitem", { name: /Remove bus/ }));
   await waitFor(() => expect(within(canvas).queryByRole("group", { name: "Bus Space" })).toBeNull());
 }, 30000);
 
 it("labels the remove button in the buses panel", async () => {
   await startWithBus();
-  await fireEvent.keyDown(window, { key: "k", metaKey: true });
+  fireEvent.keyDown(window, { key: "k", metaKey: true });
   const search = await screen.findByRole("combobox", { name: "Find a command" });
-  await fireEvent.input(search, { target: { value: "buses" } });
-  await fireEvent.keyDown(search, { key: "Enter" });
+  fireEvent.input(search, { target: { value: "buses" } });
+  fireEvent.keyDown(search, { key: "Enter" });
   const panel = await screen.findByRole("dialog", { name: "Buses" });
-  await fireEvent.click(within(panel).getByRole("button", { name: "Remove bus Space" }));
+  fireEvent.click(within(panel).getByRole("button", { name: "Remove bus Space" }));
   await waitFor(() => expect(notice()).toContain("Removed bus Space."));
 }, 30000);

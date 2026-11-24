@@ -64,11 +64,11 @@ describe("TrackMixControls dragging", () => {
 
   it("resets each control on a double-click, and keeps separate keyboard controls", async () => {
     const { fader, knob, onChangeVolume, onChangePan } = setup(false, false, { pan: 0.4 });
-    await fireEvent.dblClick(fader);
+    fireEvent.dblClick(fader);
     expect(onChangeVolume).toHaveBeenLastCalledWith(1);
-    await fireEvent.dblClick(knob);
+    fireEvent.dblClick(knob);
     expect(onChangePan).toHaveBeenLastCalledWith(0);
-    await fireEvent.input(screen.getByRole("slider", { name: "Lead volume" }), { target: { value: "0.5" } });
+    fireEvent.input(screen.getByRole("slider", { name: "Lead volume" }), { target: { value: "0.5" } });
     expect(onChangeVolume).toHaveBeenLastCalledWith(0.5);
   });
 });
@@ -123,7 +123,7 @@ describe("TrackMixControls automation button", () => {
     const open = vi.fn();
     render(() => <TrackMixControls trackName="Keys" volume={1} pan={0} volumeAutomated={false} panAutomated={false}
       onChangeVolume={vi.fn()} onChangePan={vi.fn()} onOpenCurves={open} hasCurves />);
-    await fireEvent.click(screen.getByRole("button", { name: "Automation for Keys" }));
+    fireEvent.click(screen.getByRole("button", { name: "Automation for Keys" }));
     expect(open).toHaveBeenCalledOnce();
   });
 });

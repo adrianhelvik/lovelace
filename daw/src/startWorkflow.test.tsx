@@ -98,38 +98,38 @@ describe("blank project to first instrument", () => {
     const preset = screen.getByRole("button", { name: /^sub sine$/i });
     expect((preset as HTMLButtonElement).disabled).toBe(false);
     expect(preset.draggable).toBe(true);
-    await fireEvent.click(preset);
+    fireEvent.click(preset);
     expect(audition).not.toHaveBeenCalled();
     expect(apply).not.toHaveBeenCalled();
 
-    await fireEvent.change(screen.getByRole("combobox", { name: /apply to/i }), {
+    fireEvent.change(screen.getByRole("combobox", { name: /apply to/i }), {
       target: { value: "1" },
     });
     expect(target()).toBe(1);
 
-    await fireEvent.click(preset);
+    fireEvent.click(preset);
     expect(audition).toHaveBeenCalledTimes(1);
     expect(apply).not.toHaveBeenCalled();
     expect(screen.getByRole("status").textContent).toContain(
       "Previewing Sub Sine on Sine 1",
     );
 
-    await fireEvent.click(screen.getByRole("button", { name: /use sound/i }));
+    fireEvent.click(screen.getByRole("button", { name: /use sound/i }));
     expect(apply).toHaveBeenCalledTimes(1);
     expect(stopAudition).toHaveBeenCalledTimes(1);
 
-    await fireEvent.click(preset);
-    await fireEvent.keyDown(preset, { key: "Escape" });
+    fireEvent.click(preset);
+    fireEvent.keyDown(preset, { key: "Escape" });
     expect(apply).toHaveBeenCalledTimes(1);
     expect(stopAudition).toHaveBeenCalledTimes(2);
     expect(screen.queryByRole("status")).toBeNull();
 
     const search = screen.getByRole("searchbox", { name: "Search instruments" });
-    await fireEvent.input(search, { target: { value: "sub sine" } });
-    await fireEvent.keyDown(search, { key: "ArrowDown" });
+    fireEvent.input(search, { target: { value: "sub sine" } });
+    fireEvent.keyDown(search, { key: "ArrowDown" });
     expect(document.activeElement).toBe(preset);
     expect(audition).toHaveBeenCalledTimes(3);
-    await fireEvent.keyDown(preset, { key: "Enter" });
+    fireEvent.keyDown(preset, { key: "Enter" });
     expect(apply).toHaveBeenCalledTimes(2);
   });
 
@@ -187,10 +187,10 @@ describe("blank project to first instrument", () => {
       />
     ));
 
-    await fireEvent.click(view.getByRole("tab", { name: "Effects" }));
+    fireEvent.click(view.getByRole("tab", { name: "Effects" }));
     const effectSearch = view.getByRole("searchbox", { name: "Search effects" });
-    await fireEvent.input(effectSearch, { target: { value: "wide" } });
-    await fireEvent.keyDown(effectSearch, { key: "ArrowDown" });
+    fireEvent.input(effectSearch, { target: { value: "wide" } });
+    fireEvent.keyDown(effectSearch, { key: "ArrowDown" });
     expect(document.activeElement).toBe(
       view.getByRole("button", { name: /^wide space$/i }),
     );
@@ -198,40 +198,40 @@ describe("blank project to first instrument", () => {
       { kind: "reverb", params: [0.4] },
     ]);
     expect(applyEffects).not.toHaveBeenCalled();
-    await fireEvent.click(view.getByRole("button", { name: "Add chain" }));
+    fireEvent.click(view.getByRole("button", { name: "Add chain" }));
     expect(applyEffects).toHaveBeenCalledWith(1, [
       { kind: "reverb", params: [0.4] },
     ]);
-    await fireEvent.input(effectSearch, { target: { value: "" } });
+    fireEvent.input(effectSearch, { target: { value: "" } });
 
     const lowPass = view.getByRole("button", { name: /low-pass filter/i });
-    await fireEvent.click(lowPass);
+    fireEvent.click(lowPass);
     expect(auditionEffects).toHaveBeenCalledWith(1, [
       { kind: "lpf", params: [2000, 0.4, 12] },
     ]);
     expect(applyEffects).toHaveBeenCalledTimes(1);
-    await fireEvent.keyDown(lowPass, { key: "Enter" });
+    fireEvent.keyDown(lowPass, { key: "Enter" });
     expect(applyEffects).toHaveBeenLastCalledWith(1, [
       { kind: "lpf", params: [2000, 0.4, 12] },
     ]);
 
     const highPass = view.getByRole("button", { name: /high-pass filter/i });
-    await fireEvent.click(highPass);
-    await fireEvent.keyDown(highPass, { key: "Escape" });
+    fireEvent.click(highPass);
+    fireEvent.keyDown(highPass, { key: "Escape" });
     expect(applyEffects).toHaveBeenCalledTimes(2);
     expect(view.queryByRole("button", { name: "Add effect" })).toBeNull();
 
-    await fireEvent.click(view.getByRole("tab", { name: "Saved phrases" }));
+    fireEvent.click(view.getByRole("tab", { name: "Saved phrases" }));
     expect(view.getByRole("searchbox", { name: "Search patterns" })).not.toBeNull();
-    await fireEvent.click(view.getByRole("button", { name: /^hook$/i }));
+    fireEvent.click(view.getByRole("button", { name: /^hook$/i }));
     expect(auditionPattern).toHaveBeenCalledWith(1, pattern);
     expect(applyPattern).not.toHaveBeenCalled();
     expect(view.getByRole("status").textContent).toContain(
       "Previewing Hook on Sine 1",
     );
-    await fireEvent.click(view.getByRole("button", { name: "Use phrase" }));
+    fireEvent.click(view.getByRole("button", { name: "Use phrase" }));
     expect(applyPattern).toHaveBeenCalledWith(pattern);
-    await fireEvent.click(
+    fireEvent.click(
       view.getByRole("button", { name: /manage saved phrases/i }),
     );
     expect(managePatterns).toHaveBeenCalledOnce();
@@ -290,15 +290,15 @@ describe("blank project to first instrument", () => {
 
     const sound = view.getByRole("button", { name: /^sub sine$/i });
     expect(sound.draggable).toBe(true);
-    await fireEvent.click(sound);
+    fireEvent.click(sound);
     expect(auditionPreset).not.toHaveBeenCalled();
 
-    await fireEvent.click(view.getByRole("tab", { name: "Saved phrases" }));
+    fireEvent.click(view.getByRole("tab", { name: "Saved phrases" }));
     expect(view.getByText("No saved phrases")).not.toBeNull();
     expect(auditionPattern).not.toHaveBeenCalled();
 
-    await fireEvent.click(view.getByRole("tab", { name: "Effects" }));
-    await fireEvent.click(
+    fireEvent.click(view.getByRole("tab", { name: "Effects" }));
+    fireEvent.click(
       view.getByRole("button", { name: /low-pass filter/i }),
     );
     expect(auditionEffects).toHaveBeenCalledWith(1, [
@@ -308,7 +308,7 @@ describe("blank project to first instrument", () => {
       "Previewing first audio clip with Low-pass filter on Vocal take",
     );
     expect(applyEffects).not.toHaveBeenCalled();
-    await fireEvent.click(view.getByRole("button", { name: "Add effect" }));
+    fireEvent.click(view.getByRole("button", { name: "Add effect" }));
     expect(applyEffects).toHaveBeenCalledOnce();
   });
 });

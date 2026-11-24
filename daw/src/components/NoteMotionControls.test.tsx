@@ -31,16 +31,16 @@ describe("NoteMotionControls", () => {
   it("shapes pitch, vibrato, and tremolo independently across a group", async () => {
     const notes = renderControls([note(60), note(64)]);
 
-    await fireEvent.input(screen.getByLabelText("Motion from"), { target: { value: "-5" } });
+    fireEvent.input(screen.getByLabelText("Motion from"), { target: { value: "-5" } });
     expect(notes().map((note) => note.expression?.bend?.from)).toEqual([-5, -5]);
-    await fireEvent.keyDown(screen.getByRole("slider", { name: "Motion start" }), { key: "ArrowRight" });
+    fireEvent.keyDown(screen.getByRole("slider", { name: "Motion start" }), { key: "ArrowRight" });
     expect(notes().map((note) => note.expression?.bend?.from)).toEqual([-4, -4]);
 
-    await fireEvent.click(screen.getByRole("tab", { name: "Vibrato" }));
-    await fireEvent.click(screen.getByRole("button", { name: "Enable" }));
-    await fireEvent.input(screen.getByLabelText("Motion to"), { target: { value: "72" } });
-    await fireEvent.change(screen.getByLabelText("Motion rate mode"), { target: { value: "hz" } });
-    await fireEvent.change(screen.getByLabelText("Motion rate Hz"), { target: { value: "8" } });
+    fireEvent.click(screen.getByRole("tab", { name: "Vibrato" }));
+    fireEvent.click(screen.getByRole("button", { name: "Enable" }));
+    fireEvent.input(screen.getByLabelText("Motion to"), { target: { value: "72" } });
+    fireEvent.change(screen.getByLabelText("Motion rate mode"), { target: { value: "hz" } });
+    fireEvent.change(screen.getByLabelText("Motion rate Hz"), { target: { value: "8" } });
 
     expect(notes().map((note) => note.expression?.bend?.from)).toEqual([-4, -4]);
     expect(notes().map((note) => note.expression?.vibrato)).toEqual([
@@ -48,9 +48,9 @@ describe("NoteMotionControls", () => {
       { rate: { kind: "hz", value: 8 }, depth: { from: 0, to: 72, curve: "ease_in" } },
     ]);
 
-    await fireEvent.click(screen.getByRole("tab", { name: "Tremolo" }));
-    await fireEvent.click(screen.getByRole("button", { name: "Enable" }));
-    await fireEvent.input(screen.getByLabelText("Motion from"), { target: { value: "0.25" } });
+    fireEvent.click(screen.getByRole("tab", { name: "Tremolo" }));
+    fireEvent.click(screen.getByRole("button", { name: "Enable" }));
+    fireEvent.input(screen.getByLabelText("Motion from"), { target: { value: "0.25" } });
     expect(notes().map((note) => note.expression?.tremolo?.depth.from)).toEqual([0.25, 0.25]);
     expect(notes().every((note) => note.attributes?.pan === -0.2 && note.expression?.bend && note.expression?.vibrato)).toBe(true);
   });
@@ -61,9 +61,9 @@ describe("NoteMotionControls", () => {
       { ...note(64), expression: { ...note(64).expression, vibrato: { rate: { kind: "hz", value: 7 }, depth: { from: 5, to: 40, curve: "ease_out" } } } },
     ]);
 
-    await fireEvent.click(screen.getByRole("tab", { name: "Vibrato" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Vibrato" }));
     expect(screen.getByText(/mixed/)).toBeTruthy();
-    await fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
     expect(notes().map((note) => note.expression?.vibrato)).toEqual([undefined, undefined]);
     expect(notes().map((note) => note.expression?.bend)).toEqual([
       { from: -2, to: 3, curve: "ease_out" },

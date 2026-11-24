@@ -65,10 +65,10 @@ const lineOf = (label: string) => within(rowOf(label)).getByRole("button", { nam
 async function pointerDrag(from: string, onto: Element, half: "upper" | "lower" = "upper", release = true) {
   const y = half === "upper" ? -1 : 1;
   document.elementFromPoint = () => onto;
-  await fireEvent.pointerDown(lineOf(from), { button: 0, clientX: 0, clientY: 50, pointerId: 1 });
-  await fireEvent.pointerMove(window, { clientX: 0, clientY: 30, pointerId: 1 });
-  await fireEvent.pointerMove(window, { clientX: 0, clientY: y, pointerId: 1 });
-  if (release) await fireEvent.pointerUp(window, { clientX: 0, clientY: y, pointerId: 1 });
+  fireEvent.pointerDown(lineOf(from), { button: 0, clientX: 0, clientY: 50, pointerId: 1 });
+  fireEvent.pointerMove(window, { clientX: 0, clientY: 30, pointerId: 1 });
+  fireEvent.pointerMove(window, { clientX: 0, clientY: y, pointerId: 1 });
+  if (release) fireEvent.pointerUp(window, { clientX: 0, clientY: y, pointerId: 1 });
 }
 const drag = (from: string, onto: Element) => pointerDrag(from, onto);
 
@@ -101,20 +101,20 @@ describe("the Track panel of a track", () => {
     mount(song(), { kind: "track", trackId: 1 }, { onAutomate: () => {} });
     expect(within(rowOf("Low-pass filter")).getByRole("button", { name: "Low-pass filter, 2 kHz · resonance 0.4" })).toBeTruthy();
     expect(screen.queryByRole("slider", { name: "cutoff slider" })).toBeNull();
-    await fireEvent.click(within(rowOf("Low-pass filter")).getByRole("button", { name: /^Low-pass filter,/ }));
+    fireEvent.click(within(rowOf("Low-pass filter")).getByRole("button", { name: /^Low-pass filter,/ }));
     expect(screen.getByRole("slider", { name: "cutoff slider" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Automate cutoff" })).toBeTruthy();
-    await fireEvent.click(within(rowOf("Compressor")).getByRole("button", { name: /^Compressor,/ }));
+    fireEvent.click(within(rowOf("Compressor")).getByRole("button", { name: /^Compressor,/ }));
     expect(screen.queryByRole("slider", { name: "cutoff slider" })).toBeNull();
     expect(screen.getByRole("slider", { name: "threshold slider" })).toBeTruthy();
   });
 
   it("dims the picture of an effect that is off, and of a bypassed list", async () => {
     const { session } = mount(song());
-    await fireEvent.click(lineOf("Low-pass filter"));
+    fireEvent.click(lineOf("Low-pass filter"));
     const picture = () => rowOf("Low-pass filter").querySelector("[data-picture-frame]")!;
     expect(picture().getAttribute("data-off")).toBeNull();
-    await fireEvent.click(within(rowOf("Low-pass filter")).getByRole("button", { name: "Turn Low-pass filter off" }));
+    fireEvent.click(within(rowOf("Low-pass filter")).getByRole("button", { name: "Turn Low-pass filter off" }));
     expect(session().tracks[0]!.effects![0]!.enabled).toBe(false);
     expect(picture().getAttribute("data-off")).toBe("true");
     expect(within(rowOf("Low-pass filter")).getByText("Off. This effect does not play.")).toBeTruthy();
@@ -123,13 +123,13 @@ describe("the Track panel of a track", () => {
   it("saves the sound as a preset from a button in the Sound part", async () => {
     const save = vi.fn();
     mount(song(), { kind: "track", trackId: 1 }, { onSaveSoundPreset: save });
-    await fireEvent.click(screen.getByRole("button", { name: "Save as preset" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save as preset" }));
     expect(save).toHaveBeenCalledWith(SOURCE, "Lead");
   });
 
   it("switches an effect off from its row", async () => {
     const { session } = mount(song());
-    await fireEvent.click(within(rowOf("Low-pass filter")).getByRole("button", { name: "Turn Low-pass filter off" }));
+    fireEvent.click(within(rowOf("Low-pass filter")).getByRole("button", { name: "Turn Low-pass filter off" }));
     expect(session().tracks[0]!.effects![0]!.enabled).toBe(false);
   });
 
@@ -147,7 +147,7 @@ describe("the Track panel of a track", () => {
     expect(screen.queryByText(SOUND_CAPTION)).toBeNull();
     expect(list().firstElementChild?.getAttribute("data-effect-row")).toBe("Low-pass filter");
     expect(screen.getByText("Drop here to put it in the sound")).toBeTruthy();
-    await fireEvent.pointerUp(window, { clientX: 0, clientY: -1, pointerId: 1 });
+    fireEvent.pointerUp(window, { clientX: 0, clientY: -1, pointerId: 1 });
     expect(screen.queryByText("Drop here to put it in the sound")).toBeNull();
   });
 
@@ -163,10 +163,10 @@ describe("the Track panel of a track", () => {
     await pointerDrag("Chorus", rowOf("Compressor"), "upper", false);
     expect(rowOf("Compressor").querySelector("[data-drop-line=before]")).toBeTruthy();
     document.elementFromPoint = () => rowOf("Low-pass filter");
-    await fireEvent.pointerMove(window, { clientX: 0, clientY: -1, pointerId: 1 });
+    fireEvent.pointerMove(window, { clientX: 0, clientY: -1, pointerId: 1 });
     expect(rowOf("Low-pass filter").querySelector("[data-drop-line=before]")).toBeTruthy();
     expect(rowOf("Compressor").querySelector("[data-drop-line]")).toBeNull();
-    await fireEvent.pointerUp(window, { clientX: 0, clientY: -1, pointerId: 1 });
+    fireEvent.pointerUp(window, { clientX: 0, clientY: -1, pointerId: 1 });
   });
 
   it("moves a row into the sound when it is dropped on the sound's drop box, which lights up", async () => {
@@ -174,9 +174,9 @@ describe("the Track panel of a track", () => {
     await pointerDrag("Compressor", document.body, "upper", false);
     const box = screen.getByText("Drop here to put it in the sound");
     document.elementFromPoint = () => box;
-    await fireEvent.pointerMove(window, { clientX: 0, clientY: -1, pointerId: 1 });
+    fireEvent.pointerMove(window, { clientX: 0, clientY: -1, pointerId: 1 });
     expect(box.closest("[data-drop-into-sound]")!.getAttribute("data-lit")).toBe("true");
-    await fireEvent.pointerUp(window, { clientX: 0, clientY: -1, pointerId: 1 });
+    fireEvent.pointerUp(window, { clientX: 0, clientY: -1, pointerId: 1 });
     expect(kinds(readSoundExpressionEffects(session().tracks[0]!.instrument).effects)).toEqual(["compress"]);
   });
 
@@ -204,9 +204,9 @@ describe("the Track panel of a track", () => {
 
   it("opens a row on a click that does not move", async () => {
     mount(song());
-    await fireEvent.pointerDown(lineOf("Compressor"), { button: 0, clientX: 0, clientY: 50, pointerId: 1 });
-    await fireEvent.pointerUp(window, { clientX: 1, clientY: 50, pointerId: 1 });
-    await fireEvent.click(lineOf("Compressor"));
+    fireEvent.pointerDown(lineOf("Compressor"), { button: 0, clientX: 0, clientY: 50, pointerId: 1 });
+    fireEvent.pointerUp(window, { clientX: 1, clientY: 50, pointerId: 1 });
+    fireEvent.click(lineOf("Compressor"));
     expect(lineOf("Compressor").getAttribute("aria-expanded")).toBe("true");
   });
 
@@ -222,15 +222,15 @@ describe("the Track panel of a track", () => {
     const before = session();
     await pointerDrag("Low-pass filter", document.body, "upper", false);
     document.elementFromPoint = () => screen.getByText("Drop here to put it in the sound");
-    await fireEvent.pointerMove(window, { clientX: 0, clientY: -1, pointerId: 1 });
-    await fireEvent.pointerUp(window, { clientX: 0, clientY: -1, pointerId: 1 });
+    fireEvent.pointerMove(window, { clientX: 0, clientY: -1, pointerId: 1 });
+    fireEvent.pointerUp(window, { clientX: 0, clientY: -1, pointerId: 1 });
     expect(screen.getByRole("status").textContent).toBe("It is switched off. Every effect in a sound plays.");
     expect(session()).toBe(before);
   });
 
   it("moves an effect into the sound from its row's menu", async () => {
     const { session } = mount(song());
-    await fireEvent.click(within(rowOf("Compressor")).getByRole("button", { name: "More for Compressor" }));
+    fireEvent.click(within(rowOf("Compressor")).getByRole("button", { name: "More for Compressor" }));
     expect(menuLabels()).toContain("Move into the sound");
     chooseMenu("Move into the sound");
     expect(kinds(session().tracks[0]!.effects)).toEqual(["lpf"]);
@@ -239,8 +239,8 @@ describe("the Track panel of a track", () => {
 
   it("adds an effect to the end of the track's list and opens it", async () => {
     const { session } = mount(song({ instrument: writeSoundExpressionEffects(SOURCE, [fx("reverb")]) }));
-    await fireEvent.click(screen.getByRole("button", { name: "+ Add effect" }));
-    await fireEvent.click(screen.getByText("Chorus"));
+    fireEvent.click(screen.getByRole("button", { name: "+ Add effect" }));
+    fireEvent.click(screen.getByText("Chorus"));
     expect(kinds(session().tracks[0]!.effects)).toEqual(["lpf", "compress", "chorus"]);
     expect(kinds(readSoundExpressionEffects(session().tracks[0]!.instrument).effects)).toEqual(["reverb"]);
     expect(within(rowOf("Chorus")).getByRole("button", { name: /^Chorus,/ }).getAttribute("aria-expanded")).toBe("true");
@@ -249,18 +249,18 @@ describe("the Track panel of a track", () => {
   it("joins the undo step of a slider drag, and makes a typed value its own step", async () => {
     const start = vi.fn(), end = vi.fn();
     const { edits } = mount(song(), { kind: "track", trackId: 1 }, { onGestureStart: start, onGestureEnd: end });
-    await fireEvent.click(within(rowOf("Low-pass filter")).getByRole("button", { name: /^Low-pass filter,/ }));
+    fireEvent.click(within(rowOf("Low-pass filter")).getByRole("button", { name: /^Low-pass filter,/ }));
     const slider = screen.getByRole("slider", { name: "cutoff slider" });
-    await fireEvent.pointerDown(slider);
-    await fireEvent.input(slider, { target: { value: "0.5" } });
+    fireEvent.pointerDown(slider);
+    fireEvent.input(slider, { target: { value: "0.5" } });
     expect(start).toHaveBeenCalledOnce();
     expect(edits).toHaveBeenLastCalledWith({ live: true });
-    await fireEvent.pointerUp(window);
+    fireEvent.pointerUp(window);
     expect(end).toHaveBeenCalledOnce();
     const field = screen.getByRole("spinbutton", { name: "cutoff value" });
-    await fireEvent.focus(field);
-    await fireEvent.input(field, { target: { value: "440" } });
-    await fireEvent.keyDown(field, { key: "Enter" });
+    fireEvent.focus(field);
+    fireEvent.input(field, { target: { value: "440" } });
+    fireEvent.keyDown(field, { key: "Enter" });
     expect(edits).toHaveBeenLastCalledWith({ live: false });
   });
 
@@ -271,19 +271,19 @@ describe("the Track panel of a track", () => {
     s.tracks[1] = { ...s.tracks[1]!, effect_chain_id: 3, effects: shared };
     mount(s, { kind: "track", trackId: 1 }, { onMakeChainUnique: unique });
     expect(screen.getByText("Shared chain · 2 tracks")).toBeTruthy();
-    await fireEvent.click(screen.getByRole("button", { name: "Make unique" }));
+    fireEvent.click(screen.getByRole("button", { name: "Make unique" }));
     expect(unique).toHaveBeenCalledOnce();
   });
 
   it("offers Share chain, Bypass all and Save as chain in the effects menu", async () => {
     const save = vi.fn();
     const { session } = mount(song(), { kind: "track", trackId: 1 }, { onShareChain: () => {}, onSaveChain: save });
-    await fireEvent.click(screen.getByRole("button", { name: "More for the effects" }));
+    fireEvent.click(screen.getByRole("button", { name: "More for the effects" }));
     expect(menuLabels()).toEqual(["Copy all effects", "Paste effects", "Copy effects to…", "Link effects with…", "Bypass all", "Turn all off", "Save as chain…"]);
     chooseMenu("Bypass all");
     expect(session().tracks[0]!.fx_bypass).toBe(true);
     expect(screen.getByText("Bypassed. These effects do not play.")).toBeTruthy();
-    await fireEvent.click(screen.getByRole("button", { name: "More for the effects" }));
+    fireEvent.click(screen.getByRole("button", { name: "More for the effects" }));
     chooseMenu("Save as chain…");
     expect(save).toHaveBeenCalledWith(session().tracks[0]!.effects, "Lead effects");
   });
@@ -306,7 +306,7 @@ describe("the Track panel of a track", () => {
 
   it("opens the part a request asks for, also when it was closed", async () => {
     const { ask } = mount(song());
-    await fireEvent.click(screen.getByRole("button", { name: "Effects part" }));
+    fireEvent.click(screen.getByRole("button", { name: "Effects part" }));
     expect(screen.queryByRole("list", { name: /^Effects of / })).toBeNull();
     ask("effects");
     await Promise.resolve();
@@ -321,11 +321,11 @@ describe("the Track panel of a track", () => {
 describe("copying effects from the Track panel", () => {
   it("copies one effect from its row's menu and pastes it on a bus", async () => {
     mount(song());
-    await fireEvent.click(within(rowOf("Compressor")).getByRole("button", { name: "More for Compressor" }));
+    fireEvent.click(within(rowOf("Compressor")).getByRole("button", { name: "More for Compressor" }));
     chooseMenu("Copy");
     cleanup();
     const { session } = mount(song(), { kind: "bus", busId: 1 });
-    await fireEvent.click(screen.getByRole("button", { name: "More for the effects" }));
+    fireEvent.click(screen.getByRole("button", { name: "More for the effects" }));
     chooseMenu("Paste effects");
     expect(kinds(session().buses![0]!.effects)).toEqual(["reverb", "compress"]);
     expect(screen.getByRole("status").textContent).toBe("Added 1 effect to Bus verb.");
@@ -333,11 +333,11 @@ describe("copying effects from the Track panel", () => {
 
   it("copies all effects and pastes them on the master with ⌘V", async () => {
     mount(song());
-    await fireEvent.click(screen.getByRole("button", { name: "More for the effects" }));
+    fireEvent.click(screen.getByRole("button", { name: "More for the effects" }));
     chooseMenu("Copy all effects");
     cleanup();
     const { session } = mount(song(), { kind: "master" });
-    await fireEvent.keyDown(screen.getByRole("region", { name: /^Track panel/ }), { key: "v", metaKey: true });
+    fireEvent.keyDown(screen.getByRole("region", { name: /^Track panel/ }), { key: "v", metaKey: true });
     expect(kinds(session().master_effects)).toEqual(["limit", "lpf", "compress"]);
   });
 
@@ -345,23 +345,23 @@ describe("copying effects from the Track panel", () => {
     mount(song());
     const name = within(rowOf("Low-pass filter")).getByRole("button", { name: /^Low-pass filter,/ });
     name.focus();
-    await fireEvent.keyDown(name, { key: "c", metaKey: true });
+    fireEvent.keyDown(name, { key: "c", metaKey: true });
     cleanup();
     const { session } = mount(song(), { kind: "track", trackId: 2 });
-    await fireEvent.keyDown(screen.getByRole("region", { name: /^Track panel/ }), { key: "v", metaKey: true });
+    fireEvent.keyDown(screen.getByRole("region", { name: /^Track panel/ }), { key: "v", metaKey: true });
     expect(kinds(session().tracks[1]!.effects)).toEqual(["lpf"]);
   });
 
   it("has no paste before anything is copied", async () => {
     mount(song());
-    await fireEvent.click(screen.getByRole("button", { name: "More for the effects" }));
+    fireEvent.click(screen.getByRole("button", { name: "More for the effects" }));
     const paste = contextMenu()!.items.find((item) => item.type === "item" && item.label === "Paste effects");
     expect(paste && paste.type === "item" && paste.disabled).toBe(true);
   });
 
   it("copies the track's effects to another track it is given", async () => {
     const { session } = mount(song());
-    await fireEvent.click(screen.getByRole("button", { name: "More for the effects" }));
+    fireEvent.click(screen.getByRole("button", { name: "More for the effects" }));
     chooseMenu("Copy effects to…");
     expect(menuLabels()).toEqual(["Kick", "Bus verb", "Master"]);
     chooseMenu("Kick");
@@ -372,7 +372,7 @@ describe("copying effects from the Track panel", () => {
   it("asks before it links two tracks' effects, and says what linking does", async () => {
     const share = vi.fn();
     mount(song(), { kind: "track", trackId: 1 }, { onShareChain: share });
-    await fireEvent.click(screen.getByRole("button", { name: "More for the effects" }));
+    fireEvent.click(screen.getByRole("button", { name: "More for the effects" }));
     chooseMenu("Link effects with…");
     chooseMenu("Kick");
     const dialog = choiceDialog()!.request;
@@ -388,9 +388,9 @@ describe("copying effects from the Track panel", () => {
     const { session } = mount(song(), { kind: "track", trackId: 1 }, {
       savedChains: [{ name: "Warm vocal", description: "EQ → Reverb", chain: [fx("eq"), fx("reverb")] }],
     });
-    await fireEvent.click(screen.getByRole("button", { name: "+ Add effect" }));
+    fireEvent.click(screen.getByRole("button", { name: "+ Add effect" }));
     expect(screen.getByText("Saved chains")).toBeTruthy();
-    await fireEvent.click(screen.getByText("Warm vocal"));
+    fireEvent.click(screen.getByText("Warm vocal"));
     expect(kinds(session().tracks[0]!.effects)).toEqual(["lpf", "compress", "eq", "reverb"]);
   });
 
@@ -398,8 +398,8 @@ describe("copying effects from the Track panel", () => {
     mount(song(), { kind: "track", trackId: 1 }, {
       savedChains: [{ name: "Warm vocal", description: "EQ → Reverb", chain: [fx("eq")] }],
     });
-    await fireEvent.click(screen.getByRole("button", { name: "+ Add effect" }));
-    await fireEvent.input(screen.getByRole("textbox", { name: "Filter effects" }), { target: { value: "warm" } });
+    fireEvent.click(screen.getByRole("button", { name: "+ Add effect" }));
+    fireEvent.input(screen.getByRole("textbox", { name: "Filter effects" }), { target: { value: "warm" } });
     expect(screen.getByText("Warm vocal")).toBeTruthy();
   });
 });
@@ -410,8 +410,8 @@ describe("the Track panel of a bus fed by sends", () => {
     s.tracks[0] = { ...s.tracks[0]!, sends: [{ bus: "verb", gain_db: -12 }] };
     s.buses = [{ id: 1, name: "verb", inputs: [], effects: [] }];
     const { session } = mount(s, { kind: "bus", busId: 1 });
-    await fireEvent.click(screen.getByRole("button", { name: "+ Add effect" }));
-    await fireEvent.click(screen.getByText("Reverb"));
+    fireEvent.click(screen.getByRole("button", { name: "+ Add effect" }));
+    fireEvent.click(screen.getByText("Reverb"));
     expect(session().buses![0]!.effects![0]!.params[2]).toBe(1);
     expect(screen.getByRole("status").textContent).toMatch(/fully wet/);
   });
@@ -420,8 +420,8 @@ describe("the Track panel of a bus fed by sends", () => {
     const s = song();
     s.buses = [{ id: 1, name: "verb", inputs: [1], effects: [] }];
     const { session } = mount(s, { kind: "bus", busId: 1 });
-    await fireEvent.click(screen.getByRole("button", { name: "+ Add effect" }));
-    await fireEvent.click(screen.getByText("Reverb"));
+    fireEvent.click(screen.getByRole("button", { name: "+ Add effect" }));
+    fireEvent.click(screen.getByText("Reverb"));
     expect(session().buses![0]!.effects![0]!.params[2]).toBe(0.3);
   });
 });
@@ -433,7 +433,7 @@ describe("Escape in the Track panel", () => {
     const field = document.querySelector<HTMLInputElement>("[role=region] input[type=text], [role=region] input:not([type])")!;
     expect(field).toBeTruthy();
     field.focus();
-    await fireEvent.keyDown(field, { key: "Escape" });
+    fireEvent.keyDown(field, { key: "Escape" });
     expect(onClose).not.toHaveBeenCalled();
     expect(document.activeElement).not.toBe(field);
   });
@@ -441,7 +441,7 @@ describe("Escape in the Track panel", () => {
   it("closes the panel when nothing inside it is open", async () => {
     const onClose = vi.fn();
     mount(song(), { kind: "track", trackId: 1 }, { onClose });
-    await fireEvent.keyDown(document.querySelector("[role=region]")!, { key: "Escape" });
+    fireEvent.keyDown(document.querySelector("[role=region]")!, { key: "Escape" });
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 });
@@ -453,10 +453,10 @@ describe("the Track panel of a bus and of the master", () => {
     expect(parts).toEqual(["effects", "output"]);
     expect(screen.getByRole("heading", { name: "Bus verb" })).toBeTruthy();
     expect(rowNames()).toEqual(["Reverb"]);
-    await fireEvent.click(within(rowOf("Reverb")).getByRole("button", { name: /^Reverb,/ }));
+    fireEvent.click(within(rowOf("Reverb")).getByRole("button", { name: /^Reverb,/ }));
     expect(screen.queryByRole("button", { name: /^Automate / })).toBeNull();
     expect(within(screen.getByRole("region", { name: "Output" })).getByRole("slider", { name: "Level" })).toBeTruthy();
-    await fireEvent.click(screen.getByRole("button", { name: "More for the effects" }));
+    fireEvent.click(screen.getByRole("button", { name: "More for the effects" }));
     expect(menuLabels()).not.toContain("Bypass all");
     expect(menuLabels()).not.toContain("Share chain");
   });
@@ -466,10 +466,10 @@ describe("the Track panel of a bus and of the master", () => {
     const { session } = mount(song(), { kind: "master" }, { onAutomate: automate });
     expect([...document.querySelectorAll("[data-part]")].map((part) => part.getAttribute("data-part"))).toEqual(["effects", "output"]);
     expect(rowNames()).toEqual(["Limiter"]);
-    await fireEvent.click(within(rowOf("Limiter")).getByRole("button", { name: /^Limiter,/ }));
-    await fireEvent.click(screen.getAllByRole("button", { name: /^Automate / })[0]!);
+    fireEvent.click(within(rowOf("Limiter")).getByRole("button", { name: /^Limiter,/ }));
+    fireEvent.click(screen.getAllByRole("button", { name: /^Automate / })[0]!);
     expect(automate).toHaveBeenCalledWith(0, 0);
-    await fireEvent.click(screen.getByRole("button", { name: "More for the effects" }));
+    fireEvent.click(screen.getByRole("button", { name: "More for the effects" }));
     chooseMenu("Bypass all");
     expect(session().master_fx_bypass).toBe(true);
     expect(within(screen.getByRole("region", { name: "Output" })).getByText("The output")).toBeTruthy();
@@ -534,7 +534,7 @@ describe("what the panel shows", () => {
     mount(song(), { kind: "sound" }, { sound: { name: "Saw Lead", expression: SOURCE, usageCount: 2 }, playedBy: [{ id: 1, name: "Lead" }, { id: 2, name: "Kick" }], onOpenTrack });
     const line = screen.getByRole("group", { name: "Tracks that play this sound" });
     expect(line.textContent).toContain("Played by");
-    await fireEvent.click(within(line).getByRole("button", { name: "Open the track Kick" }));
+    fireEvent.click(within(line).getByRole("button", { name: "Open the track Kick" }));
     expect(onOpenTrack).toHaveBeenCalledWith(2);
   });
 

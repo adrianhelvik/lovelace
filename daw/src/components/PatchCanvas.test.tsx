@@ -86,10 +86,10 @@ function mount(initial: Session, busLevel?: (busId: number) => number) {
 
 /** Press at `from`, move past the drag threshold to `to`, and release. */
 async function dragTo(element: Element, from: { clientX: number; clientY: number }, to: { clientX: number; clientY: number }, extra: Record<string, unknown> = {}) {
-  await fireEvent.pointerDown(element, { button: 0, pointerId: 1, ...from });
-  await fireEvent.pointerMove(window, { pointerId: 1, clientX: from.clientX + 10, clientY: from.clientY + 10, ...extra });
-  await fireEvent.pointerMove(window, { pointerId: 1, ...to, ...extra });
-  await fireEvent.pointerUp(window, { pointerId: 1, ...to, ...extra });
+  fireEvent.pointerDown(element, { button: 0, pointerId: 1, ...from });
+  fireEvent.pointerMove(window, { pointerId: 1, clientX: from.clientX + 10, clientY: from.clientY + 10, ...extra });
+  fireEvent.pointerMove(window, { pointerId: 1, ...to, ...extra });
+  fireEvent.pointerUp(window, { pointerId: 1, ...to, ...extra });
 }
 
 const kinds = (effects: EffectSpec[] | undefined) => (effects ?? []).map((e) => e.kind);
@@ -125,14 +125,14 @@ describe("PatchCanvas shows the demo song", () => {
 
   it("opens the sound editor from the sound box", async () => {
     const { openSound } = mount(demo());
-    await fireEvent.click(screen.getByRole("button", { name: /^Pad sound:/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Pad sound:/ }));
     expect(openSound).toHaveBeenCalledWith(3);
   });
 
   it("closes from its Close button and on Escape", async () => {
     const { close } = mount(demo());
-    await fireEvent.click(screen.getByRole("button", { name: "Close" }));
-    await fireEvent.keyDown(document.body, { key: "Escape" });
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    fireEvent.keyDown(document.body, { key: "Escape" });
     expect(close).toHaveBeenCalledTimes(2);
   });
 });
@@ -140,8 +140,8 @@ describe("PatchCanvas shows the demo song", () => {
 describe("PatchCanvas plugging", () => {
   it("inserts a picked effect where the cable's + sits, as one undo step", async () => {
     const t = mount(demo());
-    await fireEvent.click(screen.getByRole("button", { name: "Add an effect between Low-pass filter on Lead and Delay on Lead" }));
-    await fireEvent.click(within(screen.getByRole("dialog", { name: "Add an effect" })).getByText("Overdrive"));
+    fireEvent.click(screen.getByRole("button", { name: "Add an effect between Low-pass filter on Lead and Delay on Lead" }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Add an effect" })).getByText("Overdrive"));
     expect(kinds(t.history.session()!.tracks[3]!.effects)).toEqual(["lpf", "drive", "delay", "reverb"]);
     expect(t.isOneStep()).toBe(true);
   });
@@ -180,10 +180,10 @@ describe("PatchCanvas plugging", () => {
     await dragTo(button, t.centre(effectBoxId(LEAD, 1)), { clientX: 5000, clientY: 5000 });
     expect(t.history.session()).toBe(before);
     const from = t.centre(effectBoxId(LEAD, 1));
-    await fireEvent.pointerDown(button, { button: 0, pointerId: 1, ...from });
-    await fireEvent.pointerMove(window, { pointerId: 1, ...t.centre(effectBoxId({ kind: "master" }, 0)) });
-    await fireEvent.keyDown(window, { key: "Escape" });
-    await fireEvent.pointerUp(window, { pointerId: 1, ...t.centre(effectBoxId({ kind: "master" }, 0)) });
+    fireEvent.pointerDown(button, { button: 0, pointerId: 1, ...from });
+    fireEvent.pointerMove(window, { pointerId: 1, ...t.centre(effectBoxId({ kind: "master" }, 0)) });
+    fireEvent.keyDown(window, { key: "Escape" });
+    fireEvent.pointerUp(window, { pointerId: 1, ...t.centre(effectBoxId({ kind: "master" }, 0)) });
     expect(t.history.session()).toBe(before);
   });
 
@@ -203,7 +203,7 @@ describe("PatchCanvas plugging", () => {
 
   it("offers the same routes from a click on the output port", async () => {
     const t = mount(demo());
-    await fireEvent.click(screen.getByRole("button", { name: /^Route Lead:/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Route Lead:/ }));
     const items = contextMenu()!.items.flatMap((item) => (item.type === "item" ? [item] : []));
     items.find((item) => item.label === "pad_bus")!.onSelect();
     expect(t.history.session()!.buses![1]!.inputs).toEqual([3, 4]);
@@ -222,19 +222,19 @@ describe("PatchCanvas plugging", () => {
     const t = mount(demo());
     const fader = t.rect(faderBoxId(2));
     const port = { clientX: fader.x + fader.width * SIDECHAIN_PORT_X, clientY: fader.y + fader.height };
-    await fireEvent.pointerDown(screen.getByRole("button", { name: /^Duck another track while Bass plays/ }), { button: 0, pointerId: 1, ...port });
-    await fireEvent.pointerMove(window, { pointerId: 1, clientX: port.clientX + 30, clientY: port.clientY + 30 });
+    fireEvent.pointerDown(screen.getByRole("button", { name: /^Duck another track while Bass plays/ }), { button: 0, pointerId: 1, ...port });
+    fireEvent.pointerMove(window, { pointerId: 1, clientX: port.clientX + 30, clientY: port.clientY + 30 });
     const state = (id: string) => t.container.querySelector(`[data-box="${id}"]`)!.getAttribute("data-drop");
     expect(state(faderBoxId(4))).toBe("valid");
     expect(state(effectBoxId(LEAD, 0))).toBe("invalid");
-    await fireEvent.pointerUp(window, { pointerId: 1, clientX: 9999, clientY: 9999 });
+    fireEvent.pointerUp(window, { pointerId: 1, clientX: 9999, clientY: 9999 });
     expect(state(faderBoxId(4))).toBe(null);
   });
 
   it("removes the selected effect with Delete, as one undo step", async () => {
     const t = mount(demo());
-    await fireEvent.click(screen.getByRole("button", { name: /^Delay on Lead\./ }));
-    await fireEvent.keyDown(screen.getByRole("dialog", { name: "Patch canvas" }), { key: "Delete" });
+    fireEvent.click(screen.getByRole("button", { name: /^Delay on Lead\./ }));
+    fireEvent.keyDown(screen.getByRole("dialog", { name: "Patch canvas" }), { key: "Delete" });
     expect(kinds(t.history.session()!.tracks[3]!.effects)).toEqual(["lpf", "reverb"]);
     expect(t.isOneStep()).toBe(true);
   });
@@ -243,8 +243,8 @@ describe("PatchCanvas plugging", () => {
     const s = demo();
     s.tracks[3]!.sends = [{ bus: "kick_bus", gain_db: -12 }];
     const t = mount(s);
-    await fireEvent.click(screen.getByRole("button", { name: "Add an effect between kick_bus and the master mix" }));
-    await fireEvent.click(within(screen.getByRole("dialog", { name: "Add an effect" })).getByText("Reverb"));
+    fireEvent.click(screen.getByRole("button", { name: "Add an effect between kick_bus and the master mix" }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Add an effect" })).getByText("Reverb"));
     const reverb = t.history.session()!.buses![0]!.effects![0]!;
     expect(reverb.kind).toBe("reverb");
     expect(reverb.params[2]).toBe(1);
@@ -252,8 +252,8 @@ describe("PatchCanvas plugging", () => {
 
   it("starts a reverb picked for a bus without sends at its usual mix", async () => {
     const t = mount(demo());
-    await fireEvent.click(screen.getByRole("button", { name: "Add an effect between kick_bus and the master mix" }));
-    await fireEvent.click(within(screen.getByRole("dialog", { name: "Add an effect" })).getByText("Reverb"));
+    fireEvent.click(screen.getByRole("button", { name: "Add an effect between kick_bus and the master mix" }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Add an effect" })).getByText("Reverb"));
     expect(t.history.session()!.buses![0]!.effects![0]!.params[2]).toBe(0.3);
   });
 
@@ -265,8 +265,8 @@ describe("PatchCanvas plugging", () => {
     const dataTransfer = { types: [EFFECT_MIME], getData: (type: string) => (type === EFFECT_MIME ? "reverb" : ""), dropEffect: "" };
     // jsdom leaves the pointer position out of a drag event, so it is set here.
     const at = (event: Event) => { Object.defineProperties(event, { clientX: { value: point.clientX }, clientY: { value: point.clientY } }); return event; };
-    await fireEvent(viewport, at(createEvent.dragOver(viewport, { dataTransfer })));
-    await fireEvent(viewport, at(createEvent.drop(viewport, { dataTransfer })));
+    fireEvent(viewport, at(createEvent.dragOver(viewport, { dataTransfer })));
+    fireEvent(viewport, at(createEvent.drop(viewport, { dataTransfer })));
     expect(kinds(t.history.session()!.tracks[1]!.effects)).toEqual(["reverb", "drive"]);
     expect(t.isOneStep()).toBe(true);
   });
@@ -275,48 +275,48 @@ describe("PatchCanvas plugging", () => {
 describe("PatchCanvas editing in place", () => {
   it("switches an effect off from its dot", async () => {
     const t = mount(demo());
-    await fireEvent.click(screen.getByRole("button", { name: "Turn Delay on Lead on" }));
+    fireEvent.click(screen.getByRole("button", { name: "Turn Delay on Lead on" }));
     expect(t.history.session()!.tracks[3]!.effects![1]!.enabled).toBe(false);
   });
 
   it("sets an effect's value in its popover and replaces the effect", async () => {
     const t = mount(demo());
-    await fireEvent.click(screen.getByRole("button", { name: /^Low-pass filter on Lead\./ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Low-pass filter on Lead\./ }));
     const field = screen.getByRole("spinbutton", { name: "cutoff value" });
-    await fireEvent.focus(field);
-    await fireEvent.input(field, { target: { value: "800" } });
-    await fireEvent.keyDown(field, { key: "Enter" });
+    fireEvent.focus(field);
+    fireEvent.input(field, { target: { value: "800" } });
+    fireEvent.keyDown(field, { key: "Enter" });
     expect(t.history.session()!.tracks[3]!.effects![0]!.params[0]).toBe(800);
-    await fireEvent.click(screen.getByRole("button", { name: "Replace Low-pass filter" }));
-    await fireEvent.click(within(screen.getByRole("dialog", { name: "Replace the effect" })).getByText("High-pass filter"));
+    fireEvent.click(screen.getByRole("button", { name: "Replace Low-pass filter" }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Replace the effect" })).getByText("High-pass filter"));
     expect(kinds(t.history.session()!.tracks[3]!.effects)).toEqual(["hpf", "delay", "reverb"]);
   });
 
   it("mutes a track from its fader box", async () => {
     const t = mount(demo());
-    await fireEvent.click(screen.getByRole("button", { name: "Mute Lead" }));
+    fireEvent.click(screen.getByRole("button", { name: "Mute Lead" }));
     expect(t.history.session()!.tracks[3]!.muted).toBe(true);
   });
 
   it("makes a fader drag one undo step", async () => {
     const t = mount(demo());
     const slider = screen.getByRole("slider", { name: "Lead volume" });
-    await fireEvent.pointerDown(slider, { button: 0, pointerId: 1 });
-    for (const value of ["0.9", "0.8", "0.7"]) await fireEvent.input(slider, { target: { value } });
-    await fireEvent.pointerUp(window, { pointerId: 1 });
+    fireEvent.pointerDown(slider, { button: 0, pointerId: 1 });
+    for (const value of ["0.9", "0.8", "0.7"]) fireEvent.input(slider, { target: { value } });
+    fireEvent.pointerUp(window, { pointerId: 1 });
     expect(t.history.session()!.tracks[3]!.volume).toBe(0.7);
     expect(t.isOneStep()).toBe(true);
     // The step is closed: the next edit is a step of its own.
-    await fireEvent.click(screen.getByRole("button", { name: "Mute Lead" }));
+    fireEvent.click(screen.getByRole("button", { name: "Mute Lead" }));
     t.history.undo();
     expect(t.history.session()!.tracks[3]!.volume).toBe(0.7);
   });
 
   it("changes a duck from the popover its cable opens", async () => {
     const t = mount(demo());
-    await fireEvent.click(screen.getByRole("button", { name: /^Duck: kick_bus lowers pad_bus/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Duck: kick_bus lowers pad_bus/ }));
     const amount = screen.getByRole("spinbutton", { name: "Amount of the duck from kick_bus, in dB" });
-    await fireEvent.change(amount, { target: { value: "-4" } });
+    fireEvent.change(amount, { target: { value: "-4" } });
     expect(t.history.session()!.ducks![0]).toMatchObject({ amount_db: -4, modified: true });
   });
 
@@ -324,23 +324,23 @@ describe("PatchCanvas editing in place", () => {
     const s = demo();
     s.tracks[3]!.sends = [{ bus: "pad_bus", gain_db: -6 }];
     const t = mount(s);
-    await fireEvent.click(screen.getByRole("button", { name: /^Send from Lead to pad_bus, −6 dB/ }));
-    await fireEvent.change(screen.getByRole("spinbutton", { name: "Send level from Lead to pad_bus, in dB" }), { target: { value: "-12" } });
+    fireEvent.click(screen.getByRole("button", { name: /^Send from Lead to pad_bus, −6 dB/ }));
+    fireEvent.change(screen.getByRole("spinbutton", { name: "Send level from Lead to pad_bus, in dB" }), { target: { value: "-12" } });
     expect(t.history.session()!.tracks[3]!.sends![0]).toMatchObject({ gain_db: -12, modified: true });
-    await fireEvent.click(screen.getByRole("button", { name: /^Send from Lead to pad_bus, −12 dB/ }));
-    await fireEvent.click(screen.getByRole("button", { name: "Remove send" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Send from Lead to pad_bus, −12 dB/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Remove send" }));
     expect(t.history.session()!.tracks[3]!.sends).toEqual([]);
   });
 
   it("adds a bus from the + Bus control", async () => {
     const t = mount(demo());
-    await fireEvent.click(screen.getByRole("button", { name: "+ Bus" }));
+    fireEvent.click(screen.getByRole("button", { name: "+ Bus" }));
     expect(t.history.session()!.buses!.map((b) => b.name)).toEqual(["kick_bus", "pad_bus", "Bus3"]);
   });
 
   it("sets a bus level in the master mix", async () => {
     const t = mount(demo());
-    await fireEvent.change(screen.getByRole("spinbutton", { name: "pad_bus level in dB" }), { target: { value: "-3" } });
+    fireEvent.change(screen.getByRole("spinbutton", { name: "pad_bus level in dB" }), { target: { value: "-3" } });
     expect(t.history.session()!.master_mix).toEqual([{ bus: "pad_bus", gain_db: -3 }]);
   });
 });
@@ -373,8 +373,8 @@ async function dropFromBrowser(container: HTMLElement, point: { clientX: number;
   const dataTransfer = { types: Object.keys(data), getData: (type: string) => data[type] ?? "", dropEffect: "" };
   // jsdom leaves the pointer position out of a drag event, so it is set here.
   const at = (event: Event) => { Object.defineProperties(event, { clientX: { value: point.clientX }, clientY: { value: point.clientY } }); return event; };
-  await fireEvent(viewport, at(createEvent.dragOver(viewport, { dataTransfer })));
-  if (drop) await fireEvent(viewport, at(createEvent.drop(viewport, { dataTransfer })));
+  fireEvent(viewport, at(createEvent.dragOver(viewport, { dataTransfer })));
+  if (drop) fireEvent(viewport, at(createEvent.drop(viewport, { dataTransfer })));
 }
 const SUB = { [INSTRUMENT_MIME]: "sine(@pitch)", [PRESET_NAME_MIME]: "Sub Sine" };
 
@@ -419,11 +419,11 @@ describe("PatchCanvas plugging sounds", () => {
 
   it("replaces a sound from the sound picker the box's menu opens", async () => {
     const t = mount(sounds());
-    await fireEvent.click(screen.getByRole("button", { name: "Lead sound options" }));
+    fireEvent.click(screen.getByRole("button", { name: "Lead sound options" }));
     contextMenu()!.items.flatMap((item) => (item.type === "item" ? [item] : [])).find((item) => item.label === "Change…")!.onSelect();
     const preset = INSTRUMENT_PRESETS.find((p) => p.name === "Sub Sine")!;
     const picker = screen.getByRole("dialog", { name: "The sound of Lead" });
-    await fireEvent.dblClick(within(picker).getByRole("option", { name: "Sub Sine" }));
+    fireEvent.dblClick(within(picker).getByRole("option", { name: "Sub Sine" }));
     const s = t.history.session()!;
     expect(s.tracks[2]!.instrument).toBe(preset.expression);
     expect(s.instruments!.find((i) => i.expression === preset.expression)?.name).toBe("Sub Sine");
@@ -434,24 +434,24 @@ describe("PatchCanvas plugging sounds", () => {
 describe("PatchCanvas editing a sound's own effects", () => {
   it("sets a value of a sound's own effect and writes it into the sound, as one undo step", async () => {
     const t = mount(sounds());
-    await fireEvent.click(screen.getByRole("button", { name: /^Chorus on the Pad sound\./ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Chorus on the Pad sound\./ }));
     expect(screen.queryByRole("button", { name: "Turn Chorus on" })).toBeNull();
     const field = screen.getByRole("spinbutton", { name: "rate value" });
-    await fireEvent.focus(field);
-    await fireEvent.input(field, { target: { value: "0.5" } });
-    await fireEvent.keyDown(field, { key: "Enter" });
+    fireEvent.focus(field);
+    fireEvent.input(field, { target: { value: "0.5" } });
+    fireEvent.keyDown(field, { key: "Enter" });
     expect(t.history.session()!.instruments![0]!.expression).toBe(`${SOUND_FX} chorus(0.5, 5, 0.3) -> delay(0.25, 0.3, 0.2)`);
     expect(t.isOneStep()).toBe(true);
   });
 
   it("inserts an effect into the sound from the + on a cable inside its outline and from the + at its end", async () => {
     const t = mount(sounds());
-    await fireEvent.click(screen.getByRole("button", { name: "Add an effect between Chorus on the Pad sound and Delay on the Pad sound" }));
-    await fireEvent.click(within(screen.getByRole("dialog", { name: "Add an effect" })).getByText("Saturation"));
+    fireEvent.click(screen.getByRole("button", { name: "Add an effect between Chorus on the Pad sound and Delay on the Pad sound" }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Add an effect" })).getByText("Saturation"));
     expect(t.history.session()!.instruments![0]!.expression).toBe(`${SOUND_FX} chorus(0.3, 5, 0.3) -> saturate(0.4) -> delay(0.25, 0.3, 0.2)`);
     expect(t.isOneStep()).toBe(true);
-    await fireEvent.click(screen.getByRole("button", { name: "Add an effect to the end of the Pad sound" }));
-    await fireEvent.click(within(screen.getByRole("dialog", { name: "Add an effect" })).getByText("Saturation"));
+    fireEvent.click(screen.getByRole("button", { name: "Add an effect to the end of the Pad sound" }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Add an effect" })).getByText("Saturation"));
     expect(t.history.session()!.instruments![0]!.expression).toBe(`${SOUND_FX} chorus(0.3, 5, 0.3) -> saturate(0.4) -> delay(0.25, 0.3, 0.2) -> saturate(0.4)`);
   });
 
@@ -466,8 +466,8 @@ describe("PatchCanvas editing a sound's own effects", () => {
 
   it("removes a sound's own effect with Delete, as one undo step", async () => {
     const t = mount(sounds());
-    await fireEvent.click(screen.getByRole("button", { name: /^Delay on the Pad sound\./ }));
-    await fireEvent.keyDown(screen.getByRole("dialog", { name: "Patch canvas" }), { key: "Delete" });
+    fireEvent.click(screen.getByRole("button", { name: /^Delay on the Pad sound\./ }));
+    fireEvent.keyDown(screen.getByRole("dialog", { name: "Patch canvas" }), { key: "Delete" });
     expect(t.history.session()!.instruments![0]!.expression).toBe(`${SOUND_FX} chorus(0.3, 5, 0.3)`);
     expect(t.isOneStep()).toBe(true);
   });
@@ -500,28 +500,28 @@ describe("PatchCanvas editing a sound's own effects", () => {
     const lpf = screen.getByRole("button", { name: /^Low-pass filter on Lead\./ });
     const from = t.centre(effectBoxId({ kind: "track", trackId: 3 }, 0));
     const into = t.centre(soundBoxId(3));
-    await fireEvent.pointerDown(lpf, { button: 0, pointerId: 1, ...from });
-    await fireEvent.pointerMove(window, { pointerId: 1, ...into });
+    fireEvent.pointerDown(lpf, { button: 0, pointerId: 1, ...from });
+    fireEvent.pointerMove(window, { pointerId: 1, ...into });
     expect(screen.getByRole("status").textContent).toBe("A curve moves its cutoff. A sound cannot hold a curve.");
-    await fireEvent.pointerUp(window, { pointerId: 1, ...into });
+    fireEvent.pointerUp(window, { pointerId: 1, ...into });
     expect(t.history.session()).toBe(before);
   });
 
   it("shows how many other phrases share the sound, and makes it private to the track from the menu", async () => {
     const t = mount(sounds());
     expect(t.container.querySelector('[data-shared-sound="1"]')!.textContent).toBe("Shared · 1 more");
-    await fireEvent.click(screen.getByRole("button", { name: /^Chorus on the Pad sound\./ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Chorus on the Pad sound\./ }));
     expect(screen.getByText(/also plays in 1 other phrase/)).toBeTruthy();
-    await fireEvent.keyDown(document.body, { key: "Escape" });
-    await fireEvent.click(screen.getByRole("button", { name: "Pad sound options" }));
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    fireEvent.click(screen.getByRole("button", { name: "Pad sound options" }));
     contextMenu()!.items.flatMap((item) => (item.type === "item" ? [item] : [])).find((item) => item.label === "Make a private copy")!.onSelect();
     const s = t.history.session()!;
     expect(s.patterns!.map((p) => p.instrument_id)).toEqual([2, 1]);
     expect(t.isOneStep()).toBe(true);
     expect(t.container.querySelector('[data-shared-sound="1"]')).toBeNull();
     // An edit now changes the private copy only.
-    await fireEvent.click(screen.getByRole("button", { name: /^Delay on the Pad sound\./ }));
-    await fireEvent.keyDown(screen.getByRole("dialog", { name: "Patch canvas" }), { key: "Delete" });
+    fireEvent.click(screen.getByRole("button", { name: /^Delay on the Pad sound\./ }));
+    fireEvent.keyDown(screen.getByRole("dialog", { name: "Patch canvas" }), { key: "Delete" });
     expect(t.history.session()!.instruments!.map((i) => i.expression)).toEqual([PAD, `${SOUND_FX} chorus(0.3, 5, 0.3)`]);
   });
 });

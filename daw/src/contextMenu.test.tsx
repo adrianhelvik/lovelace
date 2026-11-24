@@ -24,10 +24,10 @@ describe("context menu reachability", () => {
     const actions = screen.getAllByRole("menuitem");
     await waitFor(() => expect(document.activeElement).toBe(actions[0]));
 
-    await fireEvent.keyDown(window, { key: "End" });
+    fireEvent.keyDown(window, { key: "End" });
     expect(document.activeElement).toBe(actions[actions.length - 1]);
 
-    await fireEvent.click(actions[actions.length - 1]!);
+    fireEvent.click(actions[actions.length - 1]!);
     expect(lastAction).toHaveBeenCalledOnce();
     expect(screen.queryByRole("menu")).toBeNull();
   });
@@ -38,10 +38,10 @@ describe("focus after a menu", () => {
     render(() => <><button onClick={(event) => openContextMenu(event, [menuItem("One", () => {}), menuItem("Two", () => {})])}>Open</button><ContextMenuHost /></>);
     const opener = screen.getByRole("button", { name: "Open" });
     opener.focus();
-    await fireEvent.click(opener);
+    fireEvent.click(opener);
     const first = await screen.findByRole("menuitem", { name: "One" });
     await waitFor(() => expect(document.activeElement).toBe(first));
-    await fireEvent.keyDown(window, { key: "Escape" });
+    fireEvent.keyDown(window, { key: "Escape" });
     expect(screen.queryByRole("menu")).toBeNull();
     expect(document.activeElement).toBe(opener);
   });

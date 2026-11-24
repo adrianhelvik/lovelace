@@ -50,9 +50,9 @@ describe("PhraseUsagePanel", () => {
     expect(screen.getByText("Used in 2 clips")).toBeTruthy();
     expect(screen.getByText("Every clip shares the notes. The sound is set separately.")).toBeTruthy();
 
-    await fireEvent.click(screen.getByRole("button", { name: "Open Dawn, Lead, bar 1" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open Dawn, Lead, bar 1" }));
     expect(view.open).toHaveBeenCalledWith(3, 8, 21);
-    await fireEvent.click(screen.getByRole("button", { name: "Open Night, Counterline, bar 4.5" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open Night, Counterline, bar 4.5" }));
     expect(view.open).toHaveBeenCalledWith(9, 15, 34);
   });
 
@@ -63,12 +63,12 @@ describe("PhraseUsagePanel", () => {
     expect(screen.getByText("Not arranged yet")).toBeTruthy();
     const variation = screen.getByRole("button", { name: "Make variation" });
     expect(variation.title).toBe("Copy the notes into a new phrase. The sound stays shared.");
-    await fireEvent.click(variation);
+    fireEvent.click(variation);
     expect(view.variation).toHaveBeenCalledWith(41);
     expect(view.open).not.toHaveBeenCalled();
     const sound = screen.getByRole("button", { name: "Make a private copy of the sound" });
     expect(sound.title).toBe("Copy the sound for this phrase. Every clip of the phrase keeps sharing it.");
-    await fireEvent.click(sound);
+    fireEvent.click(sound);
     expect(view.privateSound).toHaveBeenCalledWith(41);
   });
 

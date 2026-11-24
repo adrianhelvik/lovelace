@@ -314,11 +314,11 @@ describe("PianoRoll pointer gestures", () => {
         .dispatchEvent(pointerEvent("pointerdown", { clientX: 200, clientY: 200, shiftKey: true }));
     }
 
-    await fireEvent.click(screen.getByRole("button", { name: "Open motion controls" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open motion controls" }));
     expect(screen.getByRole("region", { name: "Note expression" })).toBeTruthy();
     const drawer = screen.getByRole("region", { name: "Note expression" });
-    await fireEvent.click(within(drawer).getByRole("tab", { name: "Pitch" }));
-    await fireEvent.click(within(drawer).getByRole("button", { name: "Rise" }));
+    fireEvent.click(within(drawer).getByRole("tab", { name: "Pitch" }));
+    fireEvent.click(within(drawer).getByRole("button", { name: "Rise" }));
 
     expect(clip().notes.slice(0, 2).map((note) => note.expression?.bend?.to)).toEqual([7, 7]);
     expect(clip().notes[2]).toEqual({ pitch: 64, start_beats: 3, length_beats: 1, velocity: 0.6 });
@@ -382,7 +382,7 @@ describe("PianoRoll pointer gestures", () => {
       container.querySelector<HTMLElement>(`div[title^="${pitch} · vel"]`)!
         .dispatchEvent(pointerEvent("pointerdown", { clientX: 200, clientY: 200, shiftKey: true }));
     }
-    await fireEvent.click(screen.getByRole("button", { name: "Vibrato" }));
+    fireEvent.click(screen.getByRole("button", { name: "Vibrato" }));
     expect(clip().notes.slice(0, 2).map((note) => note.expression?.vibrato?.depth.to)).toEqual([30, 30]);
     expect(clip().notes[2]?.expression).toBeUndefined();
   });
@@ -396,7 +396,7 @@ describe("PianoRoll pointer gestures", () => {
       ],
     });
     expect(screen.getByText("All 2 notes")).toBeTruthy();
-    await fireEvent.click(screen.getByRole("button", { name: "Tremolo" }));
+    fireEvent.click(screen.getByRole("button", { name: "Tremolo" }));
     expect(clip().notes.map((note) => note.expression?.tremolo?.depth.to)).toEqual([0.65, 0.65]);
   });
 
@@ -434,16 +434,16 @@ describe("PianoRoll pointer gestures", () => {
     const onOpenSound = vi.fn(), onOpenEffects = vi.fn();
     renderRoll({ id: 1, start_bars: 0, length_bars: 1, notes: [] }, { soundName: "Warm Saw", soundUsageCount: 3, onOpenSound, onOpenEffects });
     expect(screen.getByText("Shared · 3")).toBeTruthy();
-    await fireEvent.click(screen.getByRole("button", { name: "Open sound Warm Saw" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open sound Warm Saw" }));
     expect(onOpenSound).toHaveBeenCalledOnce();
     expect(onOpenEffects).not.toHaveBeenCalled();
-    await fireEvent.click(screen.getByRole("button", { name: "Open effects" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open effects" }));
     expect(onOpenEffects).toHaveBeenCalledOnce();
   });
 
   it("keeps no copy of the sound controls in the roll", async () => {
     renderRoll({ id: 1, start_bars: 0, length_bars: 1, notes: [] }, { instrument: "saw(@pitch)", soundName: "Bass", onOpenSound: vi.fn() });
-    await fireEvent.click(screen.getByRole("button", { name: "Open sound Bass" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open sound Bass" }));
     expect(screen.queryByRole("dialog", { name: /Bass/ })).toBeNull();
     expect(screen.queryByRole("button", { name: "Add envelope" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Use sine waveform" })).toBeNull();
@@ -471,7 +471,7 @@ describe("PianoRoll pointer gestures", () => {
     ] }, { onOpenMotion });
     const effects = screen.getByRole("navigation", { name: "Note effects" });
     expect(within(effects).queryByRole("button", { name: "Track motion" })).toBeNull();
-    await fireEvent.click(screen.getByRole("button", { name: "Track motion" }));
+    fireEvent.click(screen.getByRole("button", { name: "Track motion" }));
     expect(onOpenMotion).toHaveBeenCalledTimes(1);
   });
 
@@ -609,7 +609,7 @@ describe("PianoRoll pointer gestures", () => {
     expect(note).not.toBeNull();
     expect(lower?.style.top).toBe("883px");
 
-    await fireEvent.dblClick(note!, { clientX: 220, clientY: 180 });
+    fireEvent.dblClick(note!, { clientX: 220, clientY: 180 });
 
     expect(clip().notes).toHaveLength(2);
     expect(screen.getByRole("region", { name: "Note expression" })).toBeTruthy();
@@ -619,10 +619,10 @@ describe("PianoRoll pointer gestures", () => {
     expect(lower?.style.top).toBe("1045px");
 
     const drawer = screen.getByRole("region", { name: "Note expression" });
-    await fireEvent.click(within(drawer).getByRole("tab", { name: "Pitch" }));
-    await fireEvent.click(within(drawer).getByRole("button", { name: "Rise" }));
+    fireEvent.click(within(drawer).getByRole("tab", { name: "Pitch" }));
+    fireEvent.click(within(drawer).getByRole("button", { name: "Rise" }));
     expect(clip().notes[0]?.expression?.bend?.to).toBe(7);
-    await fireEvent.click(screen.getByRole("button", { name: "Zoom out of note" }));
+    fireEvent.click(screen.getByRole("button", { name: "Zoom out of note" }));
     expect(container.querySelector("[data-note-detail]")).toBeNull();
     expect(lower?.style.top).toBe("883px");
   });
@@ -636,7 +636,7 @@ describe("PianoRoll pointer gestures", () => {
     });
     const note = container.querySelector<HTMLElement>('div[title^="C4 · vel"]')!;
 
-    await fireEvent.dblClick(note, { clientX: 200, clientY: 198 });
+    fireEvent.dblClick(note, { clientX: 200, clientY: 198 });
     expect(container.querySelector("[data-note-detail]")).not.toBeNull();
 
     // The expanded row moves with the note after each commit. A drag must keep
@@ -707,7 +707,7 @@ describe("PianoRoll pointer gestures", () => {
     const toggle = screen.getByRole("button", { name: "Velocity lane" });
     expect(container.querySelector("[data-velocity-strip]")).not.toBeNull();
     expect(toggle.getAttribute("aria-pressed")).toBe("true");
-    await fireEvent.click(toggle);
+    fireEvent.click(toggle);
     expect(container.querySelector("[data-velocity-strip]")).toBeNull();
     expect(toggle.getAttribute("aria-pressed")).toBe("false");
   });
@@ -723,7 +723,7 @@ describe("PianoRoll pointer gestures", () => {
     const bars = container.querySelectorAll<HTMLElement>("[data-velocity-strip] > div.absolute.bottom-0");
     expect(bars.length).toBe(2);
     // Pressed far below the strip's top: an absolute mapping would read 0 here.
-    await fireEvent.pointerDown(bars[0]!, { button: 0, clientY: 500, pointerId: 1 });
+    fireEvent.pointerDown(bars[0]!, { button: 0, clientY: 500, pointerId: 1 });
     expect(clip().notes[0]!.velocity).toBeCloseTo(0.6);
     // The strip is 96px tall, so 24px up is +0.25.
     window.dispatchEvent(new PointerEvent("pointermove", { clientY: 476, pointerId: 1 }));
@@ -742,7 +742,7 @@ describe("PianoRoll pointer gestures", () => {
     const footer = container.querySelector("[data-note-footer]");
     expect(footer).not.toBeNull();
     const bar = container.querySelector<HTMLElement>("[data-velocity-strip] > div.absolute.bottom-0")!;
-    await fireEvent.pointerDown(bar, { button: 0, clientY: 50, pointerId: 1 });
+    fireEvent.pointerDown(bar, { button: 0, clientY: 50, pointerId: 1 });
     window.dispatchEvent(new PointerEvent("pointerup", { clientY: 50, pointerId: 1 }));
     expect(container.querySelector("[data-note-footer]")).toBe(footer);
     expect(footer!.textContent).toContain("pitch");
@@ -750,11 +750,11 @@ describe("PianoRoll pointer gestures", () => {
 
   it("lights the ghost-notes toggle only while ghost notes are shown", async () => {
     renderRoll({ id: 1, start_bars: 0, length_bars: 1, notes: [] });
-    await fireEvent.click(screen.getByRole("button", { name: "Piano roll settings" }));
-    await fireEvent.click(screen.getByRole("button", { name: "View" }));
+    fireEvent.click(screen.getByRole("button", { name: "Piano roll settings" }));
+    fireEvent.click(screen.getByRole("button", { name: "View" }));
     const ghosts = screen.getByRole("button", { name: "Ghost notes" });
     expect(ghosts.getAttribute("aria-pressed")).toBe("false");
-    await fireEvent.click(ghosts);
+    fireEvent.click(ghosts);
     expect(ghosts.getAttribute("aria-pressed")).toBe("true");
   });
 });
@@ -1202,11 +1202,11 @@ describe("PianoRoll undo steps", () => {
     const { history } = renderWithHistory({ id: 1, start_bars: 0, length_bars: 2, notes: [
       { pitch: 48, start_beats: 0, length_beats: 1, velocity: 0.8 },
     ] });
-    await fireEvent.click(screen.getByRole("button", { name: "Piano roll settings" }));
-    await fireEvent.click(screen.getByRole("button", { name: "Note tools" }));
-    await fireEvent.click(screen.getByRole("button", { name: "−10%" }));
+    fireEvent.click(screen.getByRole("button", { name: "Piano roll settings" }));
+    fireEvent.click(screen.getByRole("button", { name: "Note tools" }));
+    fireEvent.click(screen.getByRole("button", { name: "−10%" }));
     now += 50;
-    await fireEvent.click(screen.getByRole("button", { name: "−10%" }));
+    fireEvent.click(screen.getByRole("button", { name: "−10%" }));
     expect(history.session()!.notes[0]?.velocity).toBeCloseTo(0.648);
 
     history.undo();
@@ -1251,7 +1251,7 @@ describe("PianoRoll shows the modes that change a click", () => {
 
   it("shows step mode that drum view turned on and turns it off in one click", async () => {
     const { container, clip } = renderRoll(twoNotes(), { drumView: true });
-    await fireEvent.click(chip("Step mode"));
+    fireEvent.click(chip("Step mode"));
 
     expect(within(modes()).queryByRole("button", { name: "Step mode" })).toBeNull();
     press(noteAt(container, 0), 50, 200);
@@ -1262,32 +1262,32 @@ describe("PianoRoll shows the modes that change a click", () => {
   it("shows the chord stamp and turns it off", async () => {
     const onChangeChord = vi.fn();
     renderRoll(twoNotes(), { chordName: "Major", onChangeChord });
-    await fireEvent.click(chip("Chord: Major"));
+    fireEvent.click(chip("Chord: Major"));
     expect(onChangeChord).toHaveBeenCalledWith("—");
   });
 
   it("shows the scale that snaps clicks and turns it off", async () => {
     const onChangeScale = vi.fn();
     renderRoll(twoNotes(), { scaleName: "Major (Ionian)", onChangeScale });
-    await fireEvent.click(chip("Scale: C Major (Ionian)"));
+    fireEvent.click(chip("Scale: C Major (Ionian)"));
     expect(onChangeScale).toHaveBeenCalledWith(0, "Chromatic");
   });
 
   it("shows musical typing while it is on and turns it off", async () => {
     renderRoll(twoNotes());
-    await fireEvent.click(screen.getByRole("button", { name: "Piano roll settings" }));
-    await fireEvent.click(screen.getByRole("button", { name: "Entry" }));
-    await fireEvent.click(screen.getByRole("button", { name: /Typing/ }));
-    await fireEvent.click(chip("Typing"));
+    fireEvent.click(screen.getByRole("button", { name: "Piano roll settings" }));
+    fireEvent.click(screen.getByRole("button", { name: "Entry" }));
+    fireEvent.click(screen.getByRole("button", { name: /Typing/ }));
+    fireEvent.click(chip("Typing"));
     expect(within(modes()).queryByRole("button", { name: "Typing" })).toBeNull();
   });
 
   it("shows step input while it is on and turns it off", async () => {
     renderRoll(twoNotes());
-    await fireEvent.click(screen.getByRole("button", { name: "Piano roll settings" }));
-    await fireEvent.click(screen.getByRole("button", { name: "Entry" }));
-    await fireEvent.click(screen.getByRole("button", { name: "Step In" }));
-    await fireEvent.click(chip("Step input"));
+    fireEvent.click(screen.getByRole("button", { name: "Piano roll settings" }));
+    fireEvent.click(screen.getByRole("button", { name: "Entry" }));
+    fireEvent.click(screen.getByRole("button", { name: "Step In" }));
+    fireEvent.click(chip("Step input"));
     expect(within(modes()).queryByRole("button", { name: "Step input" })).toBeNull();
   });
 });
@@ -1328,14 +1328,14 @@ describe("PianoRoll note effects dock", () => {
     const vibrato = screen.getByRole("button", { name: "Vibrato" });
     expect(vibrato.getAttribute("aria-pressed")).toBe("false");
 
-    await fireEvent.click(vibrato);
+    fireEvent.click(vibrato);
     expect(clip().notes[0]?.expression?.vibrato).toEqual(tuned);
     expect(clip().notes[1]?.expression?.vibrato?.depth.to).toBe(30);
     expect(vibrato.getAttribute("aria-pressed")).toBe("true");
     expect(screen.queryByRole("region", { name: "Note expression" })).toBeNull();
     expect(screen.getByText("All 2 notes")).toBeTruthy();
 
-    await fireEvent.click(vibrato);
+    fireEvent.click(vibrato);
     expect(clip().notes.map((note) => note.expression)).toEqual([undefined, undefined]);
     expect(vibrato.getAttribute("aria-pressed")).toBe("false");
   });
@@ -1398,9 +1398,9 @@ describe("PianoRoll pitch range", () => {
     const { clip } = renderRoll({ id: 1, start_bars: 0, length_bars: 1, notes: [] }, {
       onRegisterMidi: (handler) => { midi = handler; },
     });
-    await fireEvent.click(screen.getByRole("button", { name: "Piano roll settings" }));
-    await fireEvent.click(screen.getByRole("button", { name: "Entry" }));
-    await fireEvent.click(screen.getByRole("button", { name: "Step In" }));
+    fireEvent.click(screen.getByRole("button", { name: "Piano roll settings" }));
+    fireEvent.click(screen.getByRole("button", { name: "Entry" }));
+    fireEvent.click(screen.getByRole("button", { name: "Step In" }));
     const noteOn = (note: number): MidiEvent => ({ kind: "on", note, velocity: 100, channel: 0, controller: 0, value: 0, bend: 8192 });
     midi!(noteOn(120));
     midi!(noteOn(60));
@@ -1412,9 +1412,9 @@ describe("PianoRoll pitch range", () => {
     const { clip } = renderRoll({ id: 1, start_bars: 0, length_bars: 1, notes: [
       { pitch: 60, start_beats: 0, length_beats: 1, velocity: 0.8 },
     ] });
-    await fireEvent.click(screen.getByRole("button", { name: "Piano roll settings" }));
-    await fireEvent.click(screen.getByRole("button", { name: "Note tools" }));
-    await fireEvent.click(screen.getByRole("button", { name: "Double ↑oct" }));
+    fireEvent.click(screen.getByRole("button", { name: "Piano roll settings" }));
+    fireEvent.click(screen.getByRole("button", { name: "Note tools" }));
+    fireEvent.click(screen.getByRole("button", { name: "Double ↑oct" }));
     expect(clip().notes.map((n) => n.pitch)).toEqual([60, 72]);
     expect(screen.getByText("2 notes selected")).toBeTruthy();
   });
@@ -1424,9 +1424,9 @@ describe("PianoRoll pitch range", () => {
       { pitch: 100, start_beats: 0, length_beats: 1, velocity: 0.8 },
       { pitch: 60, start_beats: 1, length_beats: 1, velocity: 0.8 },
     ] });
-    await fireEvent.click(screen.getByRole("button", { name: "Piano roll settings" }));
-    await fireEvent.click(screen.getByRole("button", { name: "Note tools" }));
-    await fireEvent.click(screen.getByRole("button", { name: "Double ↑oct" }));
+    fireEvent.click(screen.getByRole("button", { name: "Piano roll settings" }));
+    fireEvent.click(screen.getByRole("button", { name: "Note tools" }));
+    fireEvent.click(screen.getByRole("button", { name: "Double ↑oct" }));
     expect(clip().notes.map((n) => n.pitch)).toEqual([100, 60, 72]);
     expect(toastList().map((t) => t.message)).toEqual(["1 note did not fit between C0 and C8."]);
   });
@@ -1505,21 +1505,21 @@ describe("PianoRoll opens at the rows that suit the sound", () => {
     const steps = within(row).getAllByRole("button", { name: /^Step / });
     expect(steps).toHaveLength(16);
 
-    await fireEvent.click(steps[4]!);
+    fireEvent.click(steps[4]!);
     expect(clip().notes).toEqual([{ pitch: 36, start_beats: 1, length_beats: 0.25, velocity: 0.8 }]);
     expect(steps[4]!.getAttribute("aria-pressed")).toBe("true");
 
-    await fireEvent.click(steps[4]!);
+    fireEvent.click(steps[4]!);
     expect(clip().notes).toEqual([]);
   });
 
   it("switches a kick phrase from steps to keys and back", async () => {
     const { container } = renderRoll(empty(), { soundName: "Synth Kick", instrument: SYNTH_KICK });
-    await fireEvent.click(screen.getByRole("button", { name: "Show keys" }));
+    fireEvent.click(screen.getByRole("button", { name: "Show keys" }));
     expect(screen.queryByRole("group", { name: "Synth Kick steps" })).toBeNull();
     expect(middlePitch(container)).toBe(36);
 
-    await fireEvent.click(screen.getByRole("button", { name: "Show steps" }));
+    fireEvent.click(screen.getByRole("button", { name: "Show steps" }));
     expect(screen.getByRole("group", { name: "Synth Kick steps" })).not.toBeNull();
   });
 
@@ -1540,11 +1540,11 @@ describe("PianoRoll opens at the rows that suit the sound", () => {
     const { clip } = renderRoll(empty(), { soundName: "Drum kit", instrument: KIT, drumView: true });
     const step = (pad: string, index: number) =>
       within(screen.getByRole("group", { name: `${pad} steps` })).getAllByRole("button", { name: /^Step / })[index]!;
-    await fireEvent.click(step("Kick", 0));
-    await fireEvent.click(step("Closed hat", 2));
-    await fireEvent.click(step("Snare", 4));
+    fireEvent.click(step("Kick", 0));
+    fireEvent.click(step("Closed hat", 2));
+    fireEvent.click(step("Snare", 4));
     expect(clip().notes.map((n) => [n.pitch, n.start_beats])).toEqual([[36, 0], [42, 0.5], [38, 1]]);
-    await fireEvent.click(step("Closed hat", 2));
+    fireEvent.click(step("Closed hat", 2));
     expect(clip().notes.map((n) => n.pitch)).toEqual([36, 38]);
   });
 
@@ -1556,15 +1556,15 @@ describe("PianoRoll opens at the rows that suit the sound", () => {
       { soundName: "Drum kit", instrument: KIT, onOpenUndoStep: opened, onCloseUndoStep: closed },
     );
     const hit = within(screen.getByRole("group", { name: "Kick steps" })).getAllByRole("button", { name: /^Step / })[0]!;
-    await fireEvent.pointerDown(hit, { button: 0, clientY: 100, pointerId: 1 });
-    await fireEvent.pointerMove(hit, { clientY: 70, pointerId: 1 });
-    await fireEvent.pointerUp(hit, { clientY: 70, pointerId: 1 });
-    await fireEvent.click(hit);
+    fireEvent.pointerDown(hit, { button: 0, clientY: 100, pointerId: 1 });
+    fireEvent.pointerMove(hit, { clientY: 70, pointerId: 1 });
+    fireEvent.pointerUp(hit, { clientY: 70, pointerId: 1 });
+    fireEvent.click(hit);
     expect(clip().notes).toHaveLength(1);
     expect(clip().notes[0]!.velocity).toBeCloseTo(0.75);
     expect(opened).toHaveBeenCalledTimes(1);
     expect(closed).toHaveBeenCalledTimes(1);
-    await fireEvent.keyDown(hit, { key: "ArrowDown" });
+    fireEvent.keyDown(hit, { key: "ArrowDown" });
     expect(clip().notes[0]!.velocity).toBeCloseTo(0.7);
   });
 

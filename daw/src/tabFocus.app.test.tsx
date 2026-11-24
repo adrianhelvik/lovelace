@@ -42,7 +42,7 @@ async function startInArrangement() {
   render(() => <App />);
   await waitFor(() => expect(tauri.calls("open_project")).toHaveLength(1));
   await waitFor(() => expect(tauri.listening("transport://state")).toBe(1), { timeout: 10000 });
-  await fireEvent.click(await screen.findByLabelText(/^Open advanced editor for /));
+  fireEvent.click(await screen.findByLabelText(/^Open advanced editor for /));
   await waitFor(() => expect(arrangementClip(1)).not.toBeNull());
 }
 
@@ -55,37 +55,37 @@ async function selectClip(id: number) {
   const clip = arrangementClip(id)!;
   clip.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0 }));
   window.dispatchEvent(new MouseEvent("pointerup", { bubbles: true, button: 0 }));
-  await fireEvent.click(clip);
+  fireEvent.click(clip);
   await waitFor(() => expect(isSelected(id)).toBe(true));
 }
 
 it("leaves Tab and Shift-Tab to move focus while a phrase is selected in the arrangement", async () => {
   await startInArrangement();
   await selectClip(1);
-  expect(await pressTab()).toBe(true);
-  expect(await pressTab(true)).toBe(true);
+  expect(pressTab()).toBe(true);
+  expect(pressTab(true)).toBe(true);
   expect(isSelected(1)).toBe(true);
 }, 30000);
 
 it("steps to the next and previous phrase on the track with Command-arrow keys", async () => {
   await startInArrangement();
   await selectClip(1);
-  await fireEvent.keyDown(window, { key: "ArrowRight", metaKey: true });
+  fireEvent.keyDown(window, { key: "ArrowRight", metaKey: true });
   await waitFor(() => expect(isSelected(2)).toBe(true));
   expect(isSelected(1)).toBe(false);
-  await fireEvent.keyDown(window, { key: "ArrowLeft", metaKey: true });
+  fireEvent.keyDown(window, { key: "ArrowLeft", metaKey: true });
   await waitFor(() => expect(isSelected(1)).toBe(true));
 }, 30000);
 
 it("leaves Tab to move focus in the piano roll, and steps phrases and notes with other keys", async () => {
   await startInArrangement();
-  await fireEvent.dblClick(arrangementClip(1)!);
+  fireEvent.dblClick(arrangementClip(1)!);
   await waitFor(() => expect(document.querySelector('[aria-label="Piano roll"]')).not.toBeNull());
-  expect(await pressTab()).toBe(true);
-  expect(await pressTab(true)).toBe(true);
+  expect(pressTab()).toBe(true);
+  expect(pressTab(true)).toBe(true);
 
-  await fireEvent.keyDown(window, { key: "ArrowRight", altKey: true });
+  fireEvent.keyDown(window, { key: "ArrowRight", altKey: true });
   await waitFor(() => expect(screen.getByText(/^1 note selected/)).toBeTruthy());
-  await fireEvent.keyDown(window, { key: "ArrowRight", metaKey: true });
+  fireEvent.keyDown(window, { key: "ArrowRight", metaKey: true });
   await waitFor(() => expect(isSelected(2)).toBe(true));
 }, 30000);

@@ -28,8 +28,8 @@ it("keeps the loop on its bars when the time signature changes", async () => {
   render(() => <App />);
   await waitFor(() => expect(tauri.calls("open_project")).toHaveLength(1));
   await waitFor(() => expect(tauri.listening("transport://state")).toBe(1), { timeout: 10000 });
-  await fireEvent.click(screen.getByTitle("time signature"));
-  await fireEvent.click(await screen.findByRole("menuitem", { name: /^3\/4/ }));
-  await fireEvent.click(screen.getAllByRole("button", { name: "transport options" })[0]!);
+  fireEvent.click(screen.getByTitle("time signature"));
+  fireEvent.click(await screen.findByRole("menuitem", { name: /^3\/4/ }));
+  fireEvent.click(screen.getAllByRole("button", { name: "transport options" })[0]!);
   await waitFor(() => expect(screen.getByText("bars 5–8")).toBeTruthy());
 }, 30000);

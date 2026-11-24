@@ -26,9 +26,9 @@ describe("Lovelace source workspace", () => {
     const submitted = "song first_edit { }\nplay(first_edit)";
     const continued = "song next_idea { }\nplay(next_idea)";
     const canonical = "song first_edit {\n}\nplay(first_edit)";
-    await fireEvent.input(editor, { target: { value: submitted } });
-    await fireEvent.click(view.getByRole("button", { name: "Apply & play" }));
-    await fireEvent.input(editor, { target: { value: continued } });
+    fireEvent.input(editor, { target: { value: submitted } });
+    fireEvent.click(view.getByRole("button", { name: "Apply & play" }));
+    fireEvent.input(editor, { target: { value: continued } });
     setSource(canonical);
     finishApply(canonical);
 
@@ -57,8 +57,8 @@ describe("Lovelace source workspace", () => {
     });
     await waitFor(() => expect(document.activeElement).toBe(editor));
 
-    await fireEvent.input(editor, { target: { value: "song broken {" } });
-    await fireEvent.keyDown(editor, { key: "Enter", ctrlKey: true });
+    fireEvent.input(editor, { target: { value: "song broken {" } });
+    fireEvent.keyDown(editor, { key: "Enter", ctrlKey: true });
 
     await waitFor(() => expect(apply).toHaveBeenCalledWith("song broken {"));
     await waitFor(() =>
@@ -88,14 +88,14 @@ describe("Lovelace source workspace", () => {
       name: "Lovelace source editor",
     });
 
-    await fireEvent.input(editor, { target: { value: "song draft { }" } });
-    await fireEvent.keyDown(editor, { key: "Enter", metaKey: true });
+    fireEvent.input(editor, { target: { value: "song draft { }" } });
+    fireEvent.keyDown(editor, { key: "Enter", metaKey: true });
     await waitFor(() =>
       expect(editor.value).toBe("song normalized { }\nplay(normalized)"),
     );
     expect(view.getByRole("status").textContent).toContain("Applied and playing");
 
-    await fireEvent.input(editor, { target: { value: "song local_draft { }" } });
+    fireEvent.input(editor, { target: { value: "song local_draft { }" } });
     setSource("song changed_in_gui { }\nplay(changed_in_gui)");
     await waitFor(() =>
       expect(view.getByRole("status").textContent).toContain(
@@ -104,11 +104,11 @@ describe("Lovelace source workspace", () => {
     );
     expect(editor.value).toBe("song local_draft { }");
 
-    await fireEvent.click(view.getByRole("button", { name: "Reset from GUI" }));
+    fireEvent.click(view.getByRole("button", { name: "Reset from GUI" }));
     await screen.findByRole("dialog", { name: "Discard your source edits?" });
     expect(editor.value).toBe("song local_draft { }");
-    await fireEvent.click(screen.getByRole("button", { name: "Discard" }));
-    expect(editor.value).toBe("song changed_in_gui { }\nplay(changed_in_gui)");
+    fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+    await waitFor(() => expect(editor.value).toBe("song changed_in_gui { }\nplay(changed_in_gui)"));
     expect(nativeConfirm).not.toHaveBeenCalled();
     vi.unstubAllGlobals();
   });
@@ -148,7 +148,7 @@ describe("Lovelace source workspace", () => {
       }).value,
     ).toBe(recovered.text);
     expect(onDraftChange).toHaveBeenLastCalledWith(recovered);
-    await fireEvent.click(
+    fireEvent.click(
       view.getByRole("button", { name: /close source workspace/i }),
     );
     expect(close).toHaveBeenCalledOnce();

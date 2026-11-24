@@ -21,7 +21,7 @@ describe("ChoiceDialogHost", () => {
     void enterText({ title: "Go to bar", label: "Bar", submitLabel: "Go", validate: (value) => (/^\d+$/.test(value) ? null : "Enter a bar like 5.") });
     const go = await screen.findByRole("button", { name: "Go" });
     expect(screen.queryByRole("alert")).toBeNull();
-    await fireEvent.click(go);
+    fireEvent.click(go);
     expect(screen.getByRole("alert").textContent).toBe("Enter a bar like 5.");
   });
 
@@ -38,7 +38,7 @@ describe("ChoiceDialogHost", () => {
     async (label, expected) => {
       renderHost();
       const result = request();
-      await fireEvent.click(await screen.findByRole("button", { name: label }));
+      fireEvent.click(await screen.findByRole("button", { name: label }));
       await expect(result).resolves.toBe(expected);
     },
   );
@@ -46,7 +46,7 @@ describe("ChoiceDialogHost", () => {
   it("returns null from Cancel", async () => {
     renderHost();
     const result = request();
-    await fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
     await expect(result).resolves.toBeNull();
   });
 
@@ -150,7 +150,7 @@ describe("ChoiceDialogHost", () => {
     it("resolves true from the action button", async () => {
       renderHost();
       const result = ask();
-      await fireEvent.click(await screen.findByRole("button", { name: "Remove" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Remove" }));
       await expect(result).resolves.toBe(true);
       expect(screen.queryByRole("dialog")).toBeNull();
     });
@@ -158,7 +158,7 @@ describe("ChoiceDialogHost", () => {
     it("resolves false from Cancel and from Escape", async () => {
       renderHost();
       const cancelled = ask();
-      await fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
       await expect(cancelled).resolves.toBe(false);
       const escaped = ask();
       await screen.findByRole("dialog");

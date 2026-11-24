@@ -22,7 +22,7 @@ function chipAt(top: number) {
 
 it("opens the duck settings whole inside the window when the chip sits at the bottom", async () => {
   const chip = chipAt(window.innerHeight - 30);
-  await fireEvent.click(chip);
+  fireEvent.click(chip);
   const popover = screen.getByRole("dialog", { name: /^Duck from/ });
   const top = parseFloat(popover.style.top);
   const maxHeight = parseFloat(popover.style.maxHeight);

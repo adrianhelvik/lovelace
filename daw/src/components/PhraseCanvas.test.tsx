@@ -340,7 +340,7 @@ describe("PhraseCanvas occurrences and regions", () => {
     const { canvas, getByLabelText, calls } = setup({ project: { ...fixture().project, loose_placements: [] } });
     fireEvent.click(getByLabelText("Find a phrase or song"));
     const input = getByLabelText("Search phrases and songs");
-    await fireEvent.input(input, { target: { value: "Night Figure" } });
+    fireEvent.input(input, { target: { value: "Night Figure" } });
     fireEvent.keyDown(input, { key: "Enter" });
     expect(document.activeElement).toBe(canvas.querySelector("[data-song-placement]"));
     expect(calls.edit).not.toHaveBeenCalled();

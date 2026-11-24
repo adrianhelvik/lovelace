@@ -69,7 +69,7 @@ describe("Escape that closes an overlay", () => {
     const onClose = vi.fn();
     render(() => overlay(onClose));
 
-    await pressEscape();
+    pressEscape();
 
     expect(onClose).toHaveBeenCalledOnce();
     expect(workspaceActed).toEqual([false]);
@@ -82,9 +82,9 @@ describe("Escape that closes an overlay", () => {
         onSetLoop={() => {}} onClearLoop={() => {}} onChangeMetronomeVolume={() => {}}
         onToggleFollowPlayhead={() => {}} onToggleAutomationWrite={() => {}} onChangeSwing={() => {}} onChangeBpm={() => {}} />
     ));
-    await fireEvent.click(screen.getByRole("button", { name: "transport options" }));
+    fireEvent.click(screen.getByRole("button", { name: "transport options" }));
 
-    await pressEscape();
+    pressEscape();
 
     expect(screen.queryByRole("heading", { name: "Loop region" })).toBeNull();
     expect(workspaceActed).toEqual([false]);
@@ -96,10 +96,10 @@ describe("Escape that closes an overlay", () => {
         onChangeVolume={() => {}} onChangePan={() => {}} onToggleMute={() => {}} />
     ));
     const button = screen.getByRole("button", { name: "master output controls" });
-    await fireEvent.click(button);
+    fireEvent.click(button);
     expect(button.getAttribute("aria-expanded")).toBe("true");
 
-    await pressEscape();
+    pressEscape();
 
     expect(button.getAttribute("aria-expanded")).toBe("false");
     expect(workspaceActed).toEqual([false]);
@@ -111,7 +111,7 @@ describe("Escape that closes an overlay", () => {
         onChangeVolume={() => {}} onChangePan={() => {}} onToggleMute={() => {}} />
     ));
 
-    await pressEscape();
+    pressEscape();
 
     expect(workspaceActed).toEqual([true]);
   });
@@ -122,7 +122,7 @@ describe("Escape that closes an overlay", () => {
     const removeOuter = pushEscapeLayer(outer);
     const removeInner = pushEscapeLayer(inner);
 
-    await pressEscape();
+    pressEscape();
 
     expect(inner).toHaveBeenCalledOnce();
     expect(outer).not.toHaveBeenCalled();

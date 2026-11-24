@@ -37,8 +37,8 @@ async function startWithEq() {
   render(() => <App />);
   await waitFor(() => expect(tauri.calls("open_project")).toHaveLength(1));
   await waitFor(() => expect(tauri.listening("transport://state")).toBe(1), { timeout: 10000 });
-  await fireEvent.click(await screen.findByRole("button", { name: "Show arrangement" }));
-  await fireEvent.click(await screen.findByRole("button", { name: /^Open effects for Bass/ }));
+  fireEvent.click(await screen.findByRole("button", { name: "Show arrangement" }));
+  fireEvent.click(await screen.findByRole("button", { name: /^Open effects for Bass/ }));
 }
 
 const trackPanel = () => screen.getByRole("region", { name: /^Track panel · / });
@@ -52,38 +52,38 @@ function playedEq(): EffectSpec {
 
 it("stores a bell's new frequency and gain from a drag of its point, and plays them", async () => {
   await startWithEq();
-  await fireEvent.click(within(trackPanel()).getByRole("button", { name: /^EQ,/ }));
+  fireEvent.click(within(trackPanel()).getByRole("button", { name: /^EQ,/ }));
   const picture = trackPanel().querySelector<SVGSVGElement>("[data-effect-picture=equalizer]")!;
   // The picture fills its view box one to one, so client units are view box units.
   picture.getBoundingClientRect = () => ({ left: 0, top: 0, width: F.width, height: F.height }) as DOMRect;
   const x = freqToX(F, 1000);
   const y = dbToY(F, 0, -18, 18);
   const quarter = plotHeight(F) / 4;
-  await fireEvent.pointerDown(picture, { clientX: x, clientY: y, button: 0, pointerId: 1 });
+  fireEvent.pointerDown(picture, { clientX: x, clientY: y, button: 0, pointerId: 1 });
   // A quarter of the picture's height down is 9 dB down.
-  await fireEvent.pointerMove(picture, { clientX: x, clientY: y + quarter, pointerId: 1 });
-  await fireEvent.pointerUp(picture, { clientX: x, clientY: y + quarter, pointerId: 1 });
+  fireEvent.pointerMove(picture, { clientX: x, clientY: y + quarter, pointerId: 1 });
+  fireEvent.pointerUp(picture, { clientX: x, clientY: y + quarter, pointerId: 1 });
 
   const editor = trackPanel().querySelector<HTMLElement>("[data-band-editor]")!;
   expect(editor.getAttribute("data-band-editor")).toBe("Bell 2");
   expect(within(editor).getByLabelText<HTMLInputElement>("Gain value").value).toBe("-9");
   expect(within(trackPanel()).getByRole("button", { name: /^EQ, Bell 2 −9 dB/ })).toBeTruthy();
 
-  await fireEvent.click(screen.getByRole("button", { name: /^(Play|Stop)$/ }));
+  fireEvent.click(screen.getByRole("button", { name: /^(Play|Stop)$/ }));
   await waitFor(() => expect(tauri.calls("transport_play").length).toBeGreaterThan(0));
   expect(playedEq().params[bandParams(BELL2).level]).toBe(-9);
 }, 30000);
 
 it("switches a band on with a double-click on its point", async () => {
   await startWithEq();
-  await fireEvent.click(within(trackPanel()).getByRole("button", { name: /^EQ,/ }));
+  fireEvent.click(within(trackPanel()).getByRole("button", { name: /^EQ,/ }));
   const picture = trackPanel().querySelector<SVGSVGElement>("[data-effect-picture=equalizer]")!;
   picture.getBoundingClientRect = () => ({ left: 0, top: 0, width: F.width, height: F.height }) as DOMRect;
   const lowCut = picture.querySelector("[data-band-handle='1'] circle:last-of-type")!;
   const x = Number(lowCut.getAttribute("cx"));
   const y = Number(lowCut.getAttribute("cy"));
   expect(picture.querySelector("[data-band-handle='1']")!.getAttribute("data-on")).toBe("false");
-  await fireEvent.dblClick(picture, { clientX: x, clientY: y });
+  fireEvent.dblClick(picture, { clientX: x, clientY: y });
   expect(picture.querySelector("[data-band-handle='1']")!.getAttribute("data-on")).toBe("true");
   expect(within(trackPanel()).getByRole("button", { name: /^EQ, Low cut 40 Hz/ })).toBeTruthy();
 }, 30000);

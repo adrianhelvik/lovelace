@@ -69,10 +69,10 @@ describe("MotionPanel", () => {
 
   it.each(devices)("adds the real %s device only on the Add action", async (kind, label) => {
     const { onChangeEffects, onBeginEdit } = renderPanel();
-    await fireEvent.click(screen.getByRole("tab", { name: label }));
+    fireEvent.click(screen.getByRole("tab", { name: label }));
     expect(onChangeEffects).not.toHaveBeenCalled();
 
-    await fireEvent.click(screen.getByRole("button", { name: `Add ${effectDef(kind)!.label}` }));
+    fireEvent.click(screen.getByRole("button", { name: `Add ${effectDef(kind)!.label}` }));
 
     expect(onBeginEdit).toHaveBeenCalledOnce();
     expect(onChangeEffects).toHaveBeenCalledWith([createDefaultEffect(kind)]);
@@ -82,7 +82,7 @@ describe("MotionPanel", () => {
     const onChangeEffects = vi.fn();
     renderPanel({ track: makeTrack([createDefaultEffect("lpf")]), onChangeEffects });
 
-    await fireEvent.click(screen.getByRole("button", { name: "Apply Rise to Tone" }));
+    fireEvent.click(screen.getByRole("button", { name: "Apply Rise to Tone" }));
 
     expect(onChangeEffects).toHaveBeenCalledWith([{
       ...createDefaultEffect("lpf"),
@@ -108,7 +108,7 @@ describe("MotionPanel", () => {
       onChangeEffects,
     });
 
-    await fireEvent.click(screen.getByRole("button", { name: "Apply Swell to Tone" }));
+    fireEvent.click(screen.getByRole("button", { name: "Apply Swell to Tone" }));
 
     const points = onChangeEffects.mock.calls[0]![0][0].param_automation[0] as AutoPoint[];
     expect(points.find((point) => point.beat === 1)?.value).toBe(400);
@@ -122,7 +122,7 @@ describe("MotionPanel", () => {
     const onChangeEffects = vi.fn();
     renderPanel({ track: makeTrack([createDefaultEffect("delay")]), onChangeEffects });
 
-    await fireEvent.click(screen.getByRole("button", { name: "Apply Pulse to Time" }));
+    fireEvent.click(screen.getByRole("button", { name: "Apply Pulse to Time" }));
 
     const points = onChangeEffects.mock.calls[0]![0][0].param_automation[0] as AutoPoint[];
     expect(points.map((point) => point.beat)).toEqual([0, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
@@ -142,7 +142,7 @@ describe("MotionPanel", () => {
       onChangeEffects,
     });
 
-    await fireEvent.click(screen.getByRole("button", { name: "Apply Pulse to Time" }));
+    fireEvent.click(screen.getByRole("button", { name: "Apply Pulse to Time" }));
 
     const points = onChangeEffects.mock.calls[0]![0][0].param_automation[0] as AutoPoint[];
     expect(points.find((point) => point.beat === 1)?.value).toBe(0.1);
@@ -164,7 +164,7 @@ describe("MotionPanel", () => {
       onChangeEffects,
     });
 
-    await fireEvent.input(screen.getByRole("slider", { name: "Delay Time curve" }), { target: { value: "0.4" } });
+    fireEvent.input(screen.getByRole("slider", { name: "Delay Time curve" }), { target: { value: "0.4" } });
 
     const changed = onChangeEffects.mock.calls[0]![0][0];
     expect(changed.params).toEqual([0.25, 0.35, 0.3]);
@@ -184,7 +184,7 @@ describe("MotionPanel", () => {
       onChangeEffects,
     });
 
-    await fireEvent.input(screen.getByRole("slider", { name: "Tremolo Depth curve" }), { target: { value: "0.8" } });
+    fireEvent.input(screen.getByRole("slider", { name: "Tremolo Depth curve" }), { target: { value: "0.8" } });
 
     expect(onChangeEffects.mock.calls[0]![0][0].param_automation[1]).toEqual([
       { beat: 0, value: 0 },
@@ -206,7 +206,7 @@ describe("MotionPanel", () => {
       onChangeEffects,
     });
 
-    await fireEvent.input(screen.getByRole("slider", { name: slider }), { target: { value } });
+    fireEvent.input(screen.getByRole("slider", { name: slider }), { target: { value } });
 
     expect(onChangeEffects).toHaveBeenCalledWith([{
       kind,
@@ -219,8 +219,8 @@ describe("MotionPanel", () => {
     const onShowAutomation = vi.fn();
     renderPanel({ track: makeTrack([createDefaultEffect("delay")]), onShowAutomation });
 
-    await fireEvent.click(screen.getByRole("button", { name: "Edit Feedback automation" }));
-    await fireEvent.click(screen.getByRole("button", { name: "Track lane" }));
+    fireEvent.click(screen.getByRole("button", { name: "Edit Feedback automation" }));
+    fireEvent.click(screen.getByRole("button", { name: "Track lane" }));
 
     expect(onShowAutomation).toHaveBeenCalledWith(0, 1);
     expect(screen.getByLabelText("Feedback motion canvas")).not.toBeNull();
@@ -235,8 +235,8 @@ describe("MotionPanel", () => {
       onShowAutomation,
     });
 
-    await fireEvent.change(screen.getByRole("combobox", { name: "Delay instance" }), { target: { value: "1" } });
-    await fireEvent.click(screen.getByRole("button", { name: "Track lane" }));
+    fireEvent.change(screen.getByRole("combobox", { name: "Delay instance" }), { target: { value: "1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Track lane" }));
 
     expect(onChangeEffects).not.toHaveBeenCalled();
     expect(onShowAutomation).toHaveBeenCalledWith(1, 0);
@@ -244,8 +244,8 @@ describe("MotionPanel", () => {
 
   it("routes Notes transformations through the panel contract", async () => {
     const { onTransformNotes, onBeginEdit } = renderPanel();
-    await fireEvent.click(screen.getByRole("tab", { name: "Notes" }));
-    await fireEvent.click(screen.getByRole("button", { name: "Enable" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Notes" }));
+    fireEvent.click(screen.getByRole("button", { name: "Enable" }));
 
     expect(onBeginEdit).toHaveBeenCalledOnce();
     expect(onTransformNotes).toHaveBeenCalledOnce();

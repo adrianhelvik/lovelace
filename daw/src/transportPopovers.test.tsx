@@ -36,25 +36,25 @@ describe("progressively disclosed transport controls", () => {
       />
     ));
 
-    await fireEvent.click(screen.getByRole("button", { name: "transport options" }));
+    fireEvent.click(screen.getByRole("button", { name: "transport options" }));
 
-    await fireEvent.click(screen.getByRole("button", { name: "This bar" }));
+    fireEvent.click(screen.getByRole("button", { name: "This bar" }));
     expect(onSetLoop).toHaveBeenLastCalledWith(4, 8);
 
-    await fireEvent.click(screen.getByRole("button", { name: "Double" }));
+    fireEvent.click(screen.getByRole("button", { name: "Double" }));
     expect(onSetLoop).toHaveBeenLastCalledWith(4, 20);
 
-    await fireEvent.input(screen.getByRole("slider", { name: "metronome level" }), {
+    fireEvent.input(screen.getByRole("slider", { name: "metronome level" }), {
       target: { value: "0.75" },
     });
     expect(onChangeMetronomeVolume).toHaveBeenCalledWith(0.75);
 
-    await fireEvent.click(screen.getByRole("button", { name: /follow playhead/i }));
-    await fireEvent.click(screen.getByRole("button", { name: /write automation/i }));
+    fireEvent.click(screen.getByRole("button", { name: /follow playhead/i }));
+    fireEvent.click(screen.getByRole("button", { name: /write automation/i }));
     expect(onToggleFollowPlayhead).toHaveBeenCalledOnce();
     expect(onToggleAutomationWrite).toHaveBeenCalledOnce();
 
-    await fireEvent.keyDown(document.body, { key: "Escape" });
+    fireEvent.keyDown(document.body, { key: "Escape" });
     expect(screen.queryByRole("heading", { name: "Loop region" })).toBeNull();
   });
 
@@ -79,13 +79,13 @@ describe("progressively disclosed transport controls", () => {
     expect(screen.getByRole("button", { name: "master output controls" }).textContent).toContain(
       "Master −1.9 dB · L25",
     );
-    await fireEvent.click(screen.getByRole("button", { name: "master output controls" }));
+    fireEvent.click(screen.getByRole("button", { name: "master output controls" }));
 
-    await fireEvent.input(screen.getByRole("slider", { name: "master volume" }), {
+    fireEvent.input(screen.getByRole("slider", { name: "master volume" }), {
       target: { value: "0.9" },
     });
-    await fireEvent.dblClick(screen.getByRole("slider", { name: "master pan" }));
-    await fireEvent.click(screen.getByRole("button", { name: "Mute" }));
+    fireEvent.dblClick(screen.getByRole("slider", { name: "master pan" }));
+    fireEvent.click(screen.getByRole("button", { name: "Mute" }));
 
     expect(onChangeVolume).toHaveBeenCalledWith(0.9);
     expect(onChangePan).toHaveBeenCalledWith(0);
@@ -101,12 +101,12 @@ describe("progressively disclosed transport controls", () => {
         onChangeVolume={() => {}} onChangePan={onChangePan} onToggleMute={() => {}} onAutomatePan={onAutomatePan}
       />
     ));
-    await fireEvent.click(screen.getByRole("button", { name: "master output controls" }));
+    fireEvent.click(screen.getByRole("button", { name: "master output controls" }));
     const pan = screen.getByRole("slider", { name: "master pan" });
     expect(pan.tagName).not.toBe("INPUT");
-    await fireEvent.contextMenu(pan);
+    fireEvent.contextMenu(pan);
     expect(onChangePan).not.toHaveBeenCalled();
-    await fireEvent.click(screen.getByRole("button", { name: "Automate master pan" }));
+    fireEvent.click(screen.getByRole("button", { name: "Automate master pan" }));
     expect(onAutomatePan).toHaveBeenCalledOnce();
   });
 
@@ -119,9 +119,9 @@ describe("progressively disclosed transport controls", () => {
         effectCount={2} onOpenEffects={onOpenEffects}
       />
     ));
-    await fireEvent.click(screen.getByRole("button", { name: "master output controls" }));
+    fireEvent.click(screen.getByRole("button", { name: "master output controls" }));
     expect(screen.queryByText(/continuous balancing/)).toBeNull();
-    await fireEvent.click(screen.getByRole("button", { name: "Effects (2)" }));
+    fireEvent.click(screen.getByRole("button", { name: "Effects (2)" }));
     expect(onOpenEffects).toHaveBeenCalledOnce();
     expect(screen.queryByRole("slider", { name: "master volume" })).toBeNull();
   });

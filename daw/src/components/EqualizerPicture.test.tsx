@@ -34,7 +34,7 @@ it("shows the picked band's values, and a chip picks another band", async () => 
   show(flat());
   expect(editor().getAttribute("data-band-editor")).toBe("Low cut");
   expect(within(editor()).getByLabelText("Slope")).toBeTruthy();
-  await fireEvent.click(screen.getByRole("tab", { name: /^Bell 2:/ }));
+  fireEvent.click(screen.getByRole("tab", { name: /^Bell 2:/ }));
   expect(editor().getAttribute("data-band-editor")).toBe("Bell 2");
   expect(within(editor()).getByLabelText("Gain value")).toBeTruthy();
   expect(screen.getByRole("tab", { name: /^Bell 2:/ }).getAttribute("aria-selected")).toBe("true");
@@ -45,26 +45,26 @@ it("shows the picked band's values, and a chip picks another band", async () => 
 
 it("sets a value from the picked band's control", async () => {
   const { effect } = show(flat());
-  await fireEvent.click(screen.getByRole("tab", { name: /^Bell 2:/ }));
+  fireEvent.click(screen.getByRole("tab", { name: /^Bell 2:/ }));
   const input = within(editor()).getByLabelText<HTMLInputElement>("Gain value");
-  await fireEvent.focus(input);
-  await fireEvent.input(input, { target: { value: "-4.5" } });
-  await fireEvent.keyDown(input, { key: "Enter" });
+  fireEvent.focus(input);
+  fireEvent.input(input, { target: { value: "-4.5" } });
+  fireEvent.keyDown(input, { key: "Enter" });
   expect(effect().params[bandParams(BELL2).level]).toBe(-4.5);
 });
 
 it("shows the band under the pointer as a faint curve of its own", async () => {
   const { svg, point } = show(flat());
   expect(svg.querySelector("[data-band-curve]")).toBeNull();
-  await fireEvent.pointerMove(svg, { ...point(BELL2), pointerId: 1 });
+  fireEvent.pointerMove(svg, { ...point(BELL2), pointerId: 1 });
   expect(svg.querySelector("[data-band-curve]")!.getAttribute("data-band-curve")).toBe("4");
-  await fireEvent.pointerLeave(svg);
+  fireEvent.pointerLeave(svg);
   expect(svg.querySelector("[data-band-curve]")).toBeNull();
 });
 
 it("sets a bell's Q with the wheel over its point", async () => {
   const { svg, point, effect } = show(flat());
-  await fireEvent.wheel(svg, { ...point(BELL2), deltaY: -300 });
+  fireEvent.wheel(svg, { ...point(BELL2), deltaY: -300 });
   expect(effect().params[bandParams(BELL2).shape]).toBe(2);
   expect(editor().getAttribute("data-band-editor")).toBe("Bell 2");
 });
@@ -72,17 +72,17 @@ it("sets a bell's Q with the wheel over its point", async () => {
 it("sets a bell's Q with an Alt drag, and picks the band it grabs", async () => {
   const { svg, point, effect } = show(flat());
   const at = point(BELL2);
-  await fireEvent.pointerDown(svg, { ...at, button: 0, pointerId: 1 });
-  await fireEvent.pointerMove(svg, { clientX: at.clientX, clientY: at.clientY - 30, altKey: true, pointerId: 1 });
-  await fireEvent.pointerUp(svg, { pointerId: 1 });
+  fireEvent.pointerDown(svg, { ...at, button: 0, pointerId: 1 });
+  fireEvent.pointerMove(svg, { clientX: at.clientX, clientY: at.clientY - 30, altKey: true, pointerId: 1 });
+  fireEvent.pointerUp(svg, { pointerId: 1 });
   expect(effect().params[bandParams(BELL2).shape]).toBe(2);
   expect(effect().params[bandParams(BELL2).freq]).toBe(1000);
 });
 
 it("turns the picked band off from its switch, and the point goes hollow", async () => {
   const { svg, effect } = show(flat());
-  await fireEvent.click(screen.getByRole("tab", { name: /^Bell 2:/ }));
-  await fireEvent.click(within(editor()).getByRole("button", { name: "Turn Bell 2 off" }));
+  fireEvent.click(screen.getByRole("tab", { name: /^Bell 2:/ }));
+  fireEvent.click(within(editor()).getByRole("button", { name: "Turn Bell 2 off" }));
   expect(effect().params[bandParams(BELL2).on]).toBe(0);
   expect(svg.querySelector("[data-band-handle='4']")!.getAttribute("data-on")).toBe("false");
 });
@@ -92,12 +92,12 @@ it("locks a value a curve sets, in the picture and in its control", async () => 
   start.param_automation = { [bandParams(BELL2).level]: [{ beat: 0, value: 0 }, { beat: 4, value: -6 }] };
   const { svg, point, effect, automated } = show(start);
   const at = point(BELL2);
-  await fireEvent.pointerDown(svg, { ...at, button: 0, pointerId: 1 });
-  await fireEvent.pointerMove(svg, { clientX: at.clientX, clientY: at.clientY + 30, pointerId: 1 });
-  await fireEvent.pointerUp(svg, { pointerId: 1 });
+  fireEvent.pointerDown(svg, { ...at, button: 0, pointerId: 1 });
+  fireEvent.pointerMove(svg, { clientX: at.clientX, clientY: at.clientY + 30, pointerId: 1 });
+  fireEvent.pointerUp(svg, { pointerId: 1 });
   expect(effect().params[bandParams(BELL2).level]).toBe(0);
   const gain = within(editor()).getByLabelText("Gain value").closest("[title]")!;
   expect(gain.getAttribute("title")).toBe("A curve sets this value");
-  await fireEvent.click(within(editor()).getByRole("button", { name: "Show Bell 2 gain curve" }));
+  fireEvent.click(within(editor()).getByRole("button", { name: "Show Bell 2 gain curve" }));
   expect(automated).toEqual([bandParams(BELL2).level]);
 });

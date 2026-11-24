@@ -37,13 +37,13 @@ async function startWithSong() {
   render(() => <App />);
   await waitFor(() => expect(tauri.calls("open_project")).toHaveLength(1));
   await waitFor(() => expect(tauri.listening("transport://state")).toBe(1), { timeout: 10000 });
-  await fireEvent.click(await screen.findByRole("button", { name: "Show arrangement" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Show arrangement" }));
 }
 
 it("keeps the clip menu short and puts the rest in submenus", async () => {
   await startWithSong();
   const clip = (await screen.findAllByRole("group", { name: /clip$/ }))[0]!;
-  await fireEvent.contextMenu(clip, { clientX: 300, clientY: 200 });
+  fireEvent.contextMenu(clip, { clientX: 300, clientY: 200 });
   const items = contextMenu()?.items ?? [];
   const rows = items.filter((entry) => entry.type === "item" || entry.type === "submenu" || entry.type === "buttons");
   expect(rows.length).toBeLessThanOrEqual(22);
@@ -55,16 +55,16 @@ it("keeps the clip menu short and puts the rest in submenus", async () => {
 it("leaves a text field on Escape and keeps the Mixer open, then closes only the Mixer", async () => {
   await startWithSong();
   await waitFor(() => expect(screen.queryByRole("button", { name: "Back to canvas" })).not.toBeNull());
-  await fireEvent.click(screen.getByRole("button", { name: "Mixer" }));
+  fireEvent.click(screen.getByRole("button", { name: "Mixer" }));
   const mixer = await screen.findByRole("dialog", { name: "Mixer" });
   const field = document.createElement("input");
   field.setAttribute("aria-label", "Send level");
   mixer.append(field);
   field.focus();
-  await fireEvent.keyDown(field, { key: "Escape" });
+  fireEvent.keyDown(field, { key: "Escape" });
   expect(document.activeElement).not.toBe(field);
   expect(screen.queryByRole("dialog", { name: "Mixer" })).not.toBeNull();
-  await fireEvent.keyDown(document.body, { key: "Escape" });
+  fireEvent.keyDown(document.body, { key: "Escape" });
   expect(screen.queryByRole("dialog", { name: "Mixer" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Back to canvas" })).not.toBeNull();
 }, 30000);
@@ -81,8 +81,8 @@ it("gives a phrase made from a library sound its own track and its own copy of t
   tauri.respond("open_project", project);
   render(() => <App />);
   await waitFor(() => expect(tauri.calls("open_project")).toHaveLength(1));
-  await fireEvent.click(await screen.findByRole("button", { name: "Create phrase with Arp" }));
-  await fireEvent.click(await screen.findByRole("button", { name: "Show arrangement" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Create phrase with Arp" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Show arrangement" }));
   await waitFor(() => expect(document.querySelectorAll("[data-track-row]")).toHaveLength(2));
   expect([...document.querySelectorAll('[data-track-row="6"] [data-clip-id]')]).toHaveLength(1);
   // The library sound stays on the shelf, unplayed.
@@ -92,7 +92,7 @@ it("gives a phrase made from a library sound its own track and its own copy of t
 it("says a phrase's length in words, and takes a typed length", async () => {
   await startWithSong();
   const clip = (await screen.findAllByRole("group", { name: /clip$/ }))[0]!;
-  await fireEvent.contextMenu(clip, { clientX: 300, clientY: 200 });
+  fireEvent.contextMenu(clip, { clientX: 300, clientY: 200 });
   const position = (contextMenu()?.items ?? []).find((entry) => entry.type === "submenu" && entry.label === "Length and position");
   const length = position?.type === "submenu" ? position.items.find((entry) => entry.type === "buttons") : undefined;
   expect(length?.hint).toBe("4 bars");
@@ -100,11 +100,11 @@ it("says a phrase's length in words, and takes a typed length", async () => {
   expect(set).toBeDefined();
   set!.onSelect();
   const field = await screen.findByRole("spinbutton", { name: "Length in bars" });
-  await fireEvent.input(field, { target: { value: "1" } });
-  await fireEvent.click(screen.getByRole("button", { name: "Set length" }));
+  fireEvent.input(field, { target: { value: "1" } });
+  fireEvent.click(screen.getByRole("button", { name: "Set length" }));
   await waitFor(() => expect(screen.getByRole("group", { name: /clip$/ }).style.width).toBe(`${parseFloat(clip.style.width) / 4}px`));
   closeContextMenu();
-  await fireEvent.contextMenu(screen.getByRole("group", { name: /clip$/ }), { clientX: 300, clientY: 200 });
+  fireEvent.contextMenu(screen.getByRole("group", { name: /clip$/ }), { clientX: 300, clientY: 200 });
   const again = (contextMenu()?.items ?? []).find((entry) => entry.type === "submenu" && entry.label === "Length and position");
   expect(again?.type === "submenu" ? again.items.find((entry) => entry.type === "buttons")?.hint : undefined).toBe("1 bar");
 }, 30000);

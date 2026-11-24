@@ -69,7 +69,7 @@ describe("startup recovery prompt", () => {
     );
     const recoverButton = view.getByRole("button", { name: "Recover work" });
     await waitFor(() => expect(document.activeElement).toBe(recoverButton));
-    await fireEvent.click(recoverButton);
+    fireEvent.click(recoverButton);
     expect(recover).toHaveBeenCalledOnce();
     expect(discard).not.toHaveBeenCalled();
   });
@@ -99,10 +99,10 @@ describe("startup recovery prompt", () => {
       />
     ));
 
-    await fireEvent.keyDown(view.getByRole("dialog"), { key: "Escape" });
+    fireEvent.keyDown(view.getByRole("dialog"), { key: "Escape" });
     expect(recover).not.toHaveBeenCalled();
     expect(discard).not.toHaveBeenCalled();
-    await fireEvent.click(
+    fireEvent.click(
       view.getByRole("button", { name: "Discard recovery" }),
     );
     expect(discard).toHaveBeenCalledOnce();

@@ -24,24 +24,24 @@ const mixer = () => screen.queryByRole("dialog", { name: "Mixer" });
 it("opens the patch canvas from the top bar and Shift-P, and closes it with Escape", async () => {
   await startApp();
   const button = screen.getByRole("button", { name: "Patch canvas" });
-  await fireEvent.click(button);
+  fireEvent.click(button);
   expect(patch()).not.toBeNull();
   expect(button.getAttribute("aria-pressed")).toBe("true");
-  await fireEvent.keyDown(document.body, { key: "Escape" });
+  fireEvent.keyDown(document.body, { key: "Escape" });
   expect(patch()).toBeNull();
-  await fireEvent.keyDown(window, { key: "P", shiftKey: true });
+  fireEvent.keyDown(window, { key: "P", shiftKey: true });
   expect(patch()).not.toBeNull();
-  await fireEvent.keyDown(window, { key: "P", shiftKey: true });
+  fireEvent.keyDown(window, { key: "P", shiftKey: true });
   expect(patch()).toBeNull();
 });
 
 it("shows either the mixer or the patch canvas, never both", async () => {
   await startApp();
-  await fireEvent.click(screen.getByRole("button", { name: "Patch canvas" }));
-  await fireEvent.click(screen.getByRole("button", { name: "Mixer" }));
+  fireEvent.click(screen.getByRole("button", { name: "Patch canvas" }));
+  fireEvent.click(screen.getByRole("button", { name: "Mixer" }));
   expect(mixer()).not.toBeNull();
   expect(patch()).toBeNull();
-  await fireEvent.click(screen.getByRole("button", { name: "Patch canvas" }));
+  fireEvent.click(screen.getByRole("button", { name: "Patch canvas" }));
   expect(patch()).not.toBeNull();
   expect(mixer()).toBeNull();
 });

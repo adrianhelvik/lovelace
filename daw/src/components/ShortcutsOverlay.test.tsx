@@ -10,17 +10,17 @@ describe("keyboard shortcut guide", () => {
     const search = screen.getByRole("searchbox", { name: "Search shortcuts" });
 
     expect(document.activeElement).toBe(search);
-    await fireEvent.input(search, { target: { value: "quantize" } });
+    fireEvent.input(search, { target: { value: "quantize" } });
     expect(screen.getByText(/Quantize the selected clips/)).toBeTruthy();
     expect(screen.getByText(/Quantize the selection/)).toBeTruthy();
 
-    await fireEvent.click(screen.getByRole("button", { name: "Piano roll" }));
+    fireEvent.click(screen.getByRole("button", { name: "Piano roll" }));
     expect(screen.queryByText(/Quantize the selected clips/)).toBeNull();
     expect(screen.getByText(/Quantize the selection/)).toBeTruthy();
 
-    await fireEvent.input(search, { target: { value: "Shift-Space" } });
+    fireEvent.input(search, { target: { value: "Shift-Space" } });
     expect(screen.getByText("No shortcuts match. Try a different action or key.")).toBeTruthy();
-    await fireEvent.click(screen.getByRole("button", { name: "Clear search and filter" }));
+    fireEvent.click(screen.getByRole("button", { name: "Clear search and filter" }));
     expect((search as HTMLInputElement).value).toBe("");
     expect(screen.getByRole("button", { name: "All" }).getAttribute("aria-pressed")).toBe("true");
     expect(within(screen.getByRole("dialog")).getByText("Shift-Space")).toBeTruthy();
@@ -37,11 +37,11 @@ describe("keyboard shortcut guide", () => {
     </>);
     const trigger = screen.getByRole("button", { name: "Help" });
     trigger.focus();
-    await fireEvent.click(trigger);
+    fireEvent.click(trigger);
     const search = screen.getByRole("searchbox", { name: "Search shortcuts" });
-    await fireEvent.keyDown(search, { key: " " });
+    fireEvent.keyDown(search, { key: " " });
     expect(globalKey).not.toHaveBeenCalled();
-    await fireEvent.keyDown(search, { key: "Escape" });
+    fireEvent.keyDown(search, { key: "Escape" });
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(document.activeElement).toBe(trigger);
     window.removeEventListener("keydown", globalKey);

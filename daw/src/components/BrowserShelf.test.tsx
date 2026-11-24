@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import BrowserSidebar from "./BrowserSidebar";
 import ChoiceDialogHost from "./ChoiceDialogHost";
@@ -40,25 +40,25 @@ describe("compact sound shelf", () => {
     const transfer = { setData: vi.fn(), effectAllowed: "none" };
     const sound = view.getByRole<HTMLButtonElement>("button", { name: "Sub Sine" });
     expect(sound.disabled).toBe(false);
-    await fireEvent.click(sound);
-    await fireEvent.dragStart(sound, { dataTransfer: transfer });
+    fireEvent.click(sound);
+    fireEvent.dragStart(sound, { dataTransfer: transfer });
     expect(transfer.setData).toHaveBeenCalledWith("application/x-lovelace-instrument",
       INSTRUMENT_PRESETS.find((preset) => preset.name === "Sub Sine")!.expression);
     expect(transfer.effectAllowed).toBe("copy");
 
-    await fireEvent.click(view.getByRole("tab", { name: "Effects" }));
+    fireEvent.click(view.getByRole("tab", { name: "Effects" }));
     const effect = view.getByRole("button", { name: "Low-pass filter" });
-    await fireEvent.click(effect);
-    await fireEvent.dragStart(effect, { dataTransfer: transfer });
+    fireEvent.click(effect);
+    fireEvent.dragStart(effect, { dataTransfer: transfer });
     expect(transfer.setData).toHaveBeenCalledWith("application/x-lovelace-effect", "lpf");
     const savedChain = view.getByRole("button", { name: "Wide Space" });
-    await fireEvent.dragStart(savedChain, { dataTransfer: transfer });
+    fireEvent.dragStart(savedChain, { dataTransfer: transfer });
     expect(transfer.setData).toHaveBeenCalledWith("application/x-lovelace-effect-chain", JSON.stringify(chain.chain));
 
-    await fireEvent.click(view.getByRole("tab", { name: "Saved phrases" }));
+    fireEvent.click(view.getByRole("tab", { name: "Saved phrases" }));
     const savedPattern = view.getByRole("button", { name: "Hook" });
-    await fireEvent.click(savedPattern);
-    await fireEvent.dragStart(savedPattern, { dataTransfer: transfer });
+    fireEvent.click(savedPattern);
+    fireEvent.dragStart(savedPattern, { dataTransfer: transfer });
     expect(transfer.setData).toHaveBeenCalledWith("application/x-lovelace-pattern", JSON.stringify(pattern));
     expect(view.audition).not.toHaveBeenCalled();
     expect(view.apply).not.toHaveBeenCalled();
@@ -72,7 +72,7 @@ describe("compact sound shelf", () => {
     const description = INSTRUMENT_PRESETS.find((preset) => preset.name === "Sub Sine")!.description;
     expect(sound.title).toBe(description);
     expect(view.queryByText(description)).toBeNull();
-    await fireEvent.keyDown(tab, { key: "ArrowRight" });
+    fireEvent.keyDown(tab, { key: "ArrowRight" });
     expect(document.activeElement).toBe(view.getByRole("tab", { name: "Effects" }));
     expect(view.getByRole("searchbox", { name: "Search effects" })).not.toBeNull();
     expect(view.queryByText("Rolls off high frequencies above the cutoff.")).toBeNull();
@@ -89,13 +89,13 @@ describe("compact sound shelf", () => {
     />);
     const sound = screen.getByRole("button", { name: "Sub Sine" });
     const transfer = { setData: vi.fn(), effectAllowed: "none", dropEffect: "copy" };
-    await fireEvent.dragStart(sound, { dataTransfer: transfer });
+    fireEvent.dragStart(sound, { dataTransfer: transfer });
     frame?.(0);
     expect(screen.getByRole("dialog").classList.contains("pointer-events-none")).toBe(true);
     expect(select).not.toHaveBeenCalled();
     expect(transfer.setData).toHaveBeenCalledWith("application/x-lovelace-instrument",
       INSTRUMENT_PRESETS.find((preset) => preset.name === "Sub Sine")!.expression);
-    await fireEvent.dragEnd(sound, { dataTransfer: transfer });
+    fireEvent.dragEnd(sound, { dataTransfer: transfer });
     expect(close).toHaveBeenCalledOnce();
   });
 });
@@ -109,16 +109,16 @@ describe("removing a saved library item", () => {
     try {
       render(() => <ChoiceDialogHost />);
       await open();
-      await fireEvent.click(screen.getAllByTitle(removeTitle)[0]!);
+      fireEvent.click(screen.getAllByTitle(removeTitle)[0]!);
       const dialog = await screen.findByRole("dialog", { name: title });
       expect(remove).not.toHaveBeenCalled();
-      await fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
       expect(remove).not.toHaveBeenCalled();
       expect(dialog.isConnected).toBe(false);
 
-      await fireEvent.click(screen.getAllByTitle(removeTitle)[0]!);
-      await fireEvent.click(await screen.findByRole("button", { name: "Remove" }));
-      expect(remove).toHaveBeenCalledWith(name);
+      fireEvent.click(screen.getAllByTitle(removeTitle)[0]!);
+      fireEvent.click(await screen.findByRole("button", { name: "Remove" }));
+      await waitFor(() => expect(remove).toHaveBeenCalledWith(name));
       expect(nativeConfirm).not.toHaveBeenCalled();
     } finally {
       vi.unstubAllGlobals();
@@ -134,14 +134,14 @@ describe("removing a saved library item", () => {
   it("asks in the app before it removes a saved effect chain", async () => {
     const remove = vi.fn();
     const view = renderShelf({ onRemoveUserEffectChain: remove });
-    await removeThroughDialog(async () => { await fireEvent.click(view.getByRole("tab", { name: "Effects" })); },
+    await removeThroughDialog(async () => { fireEvent.click(view.getByRole("tab", { name: "Effects" })); },
       "remove user chain", 'Remove the effect chain "Wide Space"?', remove, "Wide Space");
   });
 
   it("asks in the app before it removes a saved phrase", async () => {
     const remove = vi.fn();
     const view = renderShelf({ onRemoveUserPattern: remove });
-    await removeThroughDialog(async () => { await fireEvent.click(view.getByRole("tab", { name: "Saved phrases" })); },
+    await removeThroughDialog(async () => { fireEvent.click(view.getByRole("tab", { name: "Saved phrases" })); },
       "Remove saved phrase", 'Remove the saved phrase "Hook"?', remove, "Hook");
   });
 
@@ -155,13 +155,13 @@ describe("removing a saved library item", () => {
         <PatternManager patterns={[pattern]} onClose={close} onRename={() => {}} onRemove={remove} onApply={() => {}} />
         <ChoiceDialogHost />
       </>);
-      await fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+      fireEvent.click(screen.getByRole("button", { name: "Delete" }));
       await screen.findByRole("dialog", { name: 'Delete the saved phrase "Hook"?' });
       const deleteButtons = screen.getAllByRole("button", { name: "Delete" });
       const confirmButton = deleteButtons[deleteButtons.length - 1]!;
       expect(remove).not.toHaveBeenCalled();
-      await fireEvent.click(confirmButton);
-      expect(remove).toHaveBeenCalledWith("Hook");
+      fireEvent.click(confirmButton);
+      await waitFor(() => expect(remove).toHaveBeenCalledWith("Hook"));
       expect(close).not.toHaveBeenCalled();
       expect(nativeConfirm).not.toHaveBeenCalled();
     } finally {

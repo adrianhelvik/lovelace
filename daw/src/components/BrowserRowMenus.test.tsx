@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ComponentProps } from "solid-js";
 import BrowserSidebar from "./BrowserSidebar";
@@ -41,13 +41,13 @@ function menuLabels() {
 }
 
 async function removeThroughMenu(rowName: string, remove: ReturnType<typeof vi.fn>, dialogTitle: string) {
-  await fireEvent.contextMenu(screen.getByRole("button", { name: rowName }));
+  fireEvent.contextMenu(screen.getByRole("button", { name: rowName }));
   expect(menuLabels()).toEqual(["Remove"]);
-  await fireEvent.click(screen.getByRole("menuitem", { name: "Remove" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "Remove" }));
   await screen.findByRole("dialog", { name: dialogTitle });
   expect(remove).not.toHaveBeenCalled();
-  await fireEvent.click(screen.getByRole("button", { name: "Remove" }));
-  expect(remove).toHaveBeenCalledWith(rowName);
+  fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+  await waitFor(() => expect(remove).toHaveBeenCalledWith(rowName));
 }
 
 describe("right-click menus on browser rows", () => {
@@ -56,39 +56,39 @@ describe("right-click menus on browser rows", () => {
     const remove = vi.fn();
     renderShelf({ onToggleFavorite: favourite, onRemoveUserPreset: remove });
 
-    await fireEvent.contextMenu(screen.getAllByRole("button", { name: "Warm pad" })[0]!);
+    fireEvent.contextMenu(screen.getAllByRole("button", { name: "Warm pad" })[0]!);
     expect(menuLabels()).toEqual(["Favourite", "Remove"]);
-    await fireEvent.click(screen.getByRole("menuitem", { name: "Favourite" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Favourite" }));
     expect(favourite).toHaveBeenCalledWith("Warm pad");
 
-    await fireEvent.contextMenu(screen.getAllByRole("button", { name: "Warm pad" })[0]!);
-    await fireEvent.click(screen.getByRole("menuitem", { name: "Remove" }));
+    fireEvent.contextMenu(screen.getAllByRole("button", { name: "Warm pad" })[0]!);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Remove" }));
     await screen.findByRole("dialog", { name: 'Remove the preset "Warm pad"?' });
-    await fireEvent.click(screen.getByRole("button", { name: "Remove" }));
-    expect(remove).toHaveBeenCalledWith("Warm pad");
+    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+    await waitFor(() => expect(remove).toHaveBeenCalledWith("Warm pad"));
   });
 
   it("offers only Unfavourite on a built-in preset that is a favourite", async () => {
     const favourite = vi.fn();
     renderShelf({ favorites: new Set(["Sub Sine"]), onToggleFavorite: favourite });
 
-    await fireEvent.contextMenu(screen.getAllByRole("button", { name: "Sub Sine" })[0]!);
+    fireEvent.contextMenu(screen.getAllByRole("button", { name: "Sub Sine" })[0]!);
     expect(menuLabels()).toEqual(["Unfavourite"]);
-    await fireEvent.click(screen.getByRole("menuitem", { name: "Unfavourite" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Unfavourite" }));
     expect(favourite).toHaveBeenCalledWith("Sub Sine");
   });
 
   it("offers Remove on a saved effect chain", async () => {
     const remove = vi.fn();
     renderShelf({ onRemoveUserEffectChain: remove });
-    await fireEvent.click(screen.getByRole("tab", { name: "Effects" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Effects" }));
     await removeThroughMenu("Wide Space", remove, 'Remove the effect chain "Wide Space"?');
   });
 
   it("offers Remove on a saved phrase", async () => {
     const remove = vi.fn();
     renderShelf({ onRemoveUserPattern: remove });
-    await fireEvent.click(screen.getByRole("tab", { name: "Saved phrases" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Saved phrases" }));
     await removeThroughMenu("Hook", remove, 'Remove the saved phrase "Hook"?');
   });
 });
@@ -104,10 +104,10 @@ describe("row buttons that show on hover", () => {
     expectRevealedOnFocus(screen.getByRole("button", { name: "Favourite Warm pad" }));
     expectRevealedOnFocus(screen.getByRole("button", { name: "Remove preset Warm pad" }));
 
-    await fireEvent.click(screen.getByRole("tab", { name: "Effects" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Effects" }));
     expectRevealedOnFocus(screen.getByRole("button", { name: "Remove effect chain Wide Space" }));
 
-    await fireEvent.click(screen.getByRole("tab", { name: "Saved phrases" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Saved phrases" }));
     expectRevealedOnFocus(screen.getByRole("button", { name: "Remove saved phrase Hook" }));
   });
 });

@@ -13,10 +13,10 @@ it("sets the group's volume, mute and solo, each control named after the group",
       onToggleMute={onToggleMute} onToggleSolo={onToggleSolo} onChangeVolume={onChangeVolume}
       onChangeColor={() => {}} onUngroup={() => {}} onAddTrack={() => {}} onRemove={() => {}} />
   ));
-  await fireEvent.input(screen.getByRole("slider", { name: "Drums volume" }), { target: { value: "0.5" } });
+  fireEvent.input(screen.getByRole("slider", { name: "Drums volume" }), { target: { value: "0.5" } });
   expect(onChangeVolume).toHaveBeenCalledWith(0.5);
-  await fireEvent.click(screen.getByRole("button", { name: "Mute group Drums" }));
+  fireEvent.click(screen.getByRole("button", { name: "Mute group Drums" }));
   expect(onToggleMute).toHaveBeenCalled();
-  await fireEvent.click(screen.getByRole("button", { name: "Solo group Drums" }));
+  fireEvent.click(screen.getByRole("button", { name: "Solo group Drums" }));
   expect(onToggleSolo).toHaveBeenCalled();
 });

@@ -78,8 +78,8 @@ function trackWindowKeyHandlers() {
 
 /** Plays Song 1, which has a clip. */
 async function playSong() {
-  await fireEvent.click(screen.getByLabelText("Target song playback"));
-  await fireEvent.click(playButton());
+  fireEvent.click(screen.getByLabelText("Target song playback"));
+  fireEvent.click(playButton());
   await waitFor(() => expect(songPlays()).toBe(1));
   // The transport counts as playing once the Play has replied.
   await drain();
@@ -87,7 +87,7 @@ async function playSong() {
 }
 
 async function openIdeaEditor() {
-  await fireEvent.keyDown(await ideaCard(), { key: "Enter" });
+  fireEvent.keyDown(await ideaCard(), { key: "Enter" });
   await waitFor(() => expect(vocalEditor()).not.toBeNull());
   now += 1000;
 }
@@ -98,8 +98,8 @@ async function clickRuler(clientX: number) {
     expect(found).not.toBeNull();
     return found!;
   });
-  await fireEvent.pointerDown(ruler, { button: 0, pointerId: 2, clientX });
-  await fireEvent.pointerUp(window, { button: 0, pointerId: 2, clientX });
+  fireEvent.pointerDown(ruler, { button: 0, pointerId: 2, clientX });
+  fireEvent.pointerUp(window, { button: 0, pointerId: 2, clientX });
 }
 
 let now = 0;
@@ -149,11 +149,11 @@ describe("Play plays the target, whichever key or button starts it", () => {
   it("plays the idea from its start on Shift+Space and Alt+Space, and keeps the idea as the target", async () => {
     await songWithClipAndIdea();
     await openIdeaEditor();
-    await space({ shiftKey: true });
+    space({ shiftKey: true });
     await waitFor(() => expect(prepared()).toHaveLength(1));
     expect(prepared()[0]!.startBeat).toBe(0);
-    await space();
-    await space({ altKey: true });
+    space();
+    space({ altKey: true });
     await waitFor(() => expect(prepared()).toHaveLength(2));
     expect(prepared()[1]!.startBeat).toBe(0);
     // An idea's start never reaches the transport, so a song that played would
@@ -167,7 +167,7 @@ describe("Play plays the target, whichever key or button starts it", () => {
     await dropFile("/takes/voice.wav", screen.getByLabelText("Open phrase workspace"));
     await waitFor(() => expect(playTarget()).toBe("Playback target: voice"));
     await openIdeaEditor();
-    await space({ shiftKey: true });
+    space({ shiftKey: true });
     await waitFor(() => expect(prepared()).toHaveLength(1));
     // The sentence about the song comes only from a start of the song, and
     // this press started the idea.
@@ -177,12 +177,12 @@ describe("Play plays the target, whichever key or button starts it", () => {
 
   it("plays the idea on P, the same as the pause button, while a song has a clip", async () => {
     await songWithClipAndIdea();
-    await fireEvent.keyDown(window, { key: "p" });
+    fireEvent.keyDown(window, { key: "p" });
     await waitFor(() => expect(prepared()).toHaveLength(1));
     await waitFor(() => expect(playButton().getAttribute("aria-label")).toBe("Stop"));
-    await fireEvent.click(screen.getByRole("button", { name: "Pause" }));
+    fireEvent.click(screen.getByRole("button", { name: "Pause" }));
     await waitFor(() => expect(screen.getByRole("button", { name: "Resume" })).toBeTruthy());
-    await fireEvent.keyDown(window, { key: "p" });
+    fireEvent.keyDown(window, { key: "p" });
     await waitFor(() => expect(prepared()).toHaveLength(2));
     expect(playTarget()).toBe("Playback target: voice");
     expect(songPlays()).toBe(0);
@@ -191,7 +191,7 @@ describe("Play plays the target, whichever key or button starts it", () => {
   it("runs Play once per Space after the app was mounted again, as a reload in development does", async () => {
     const keyHandlers = trackWindowKeyHandlers();
     await startApp();
-    await space();
+    space();
     await waitFor(() => expect(emptySongToasts()).toHaveLength(1));
     const perApp = keyHandlers.size;
     cleanup();
@@ -199,7 +199,7 @@ describe("Play plays the target, whichever key or button starts it", () => {
     await waitFor(() => expect(keyHandlers.size).toBe(0));
     for (const toast of toastList()) dismissToast(toast.id);
     await startApp();
-    await space();
+    space();
     await waitFor(() => expect(emptySongToasts()).toHaveLength(1));
     expect(keyHandlers.size).toBe(perApp);
     expect(emptySongToasts()[0]!.count).toBe(1);
@@ -207,9 +207,9 @@ describe("Play plays the target, whichever key or button starts it", () => {
 
   it("runs Play once per press on an empty song, and a test can count the presses", async () => {
     await startApp();
-    await fireEvent.click(playButton());
+    fireEvent.click(playButton());
     await waitFor(() => expect(emptySongToasts()[0]?.count).toBe(1));
-    await fireEvent.click(playButton());
+    fireEvent.click(playButton());
     await waitFor(() => expect(emptySongToasts()[0]?.count).toBe(2));
     expect(emptySongToasts()).toHaveLength(1);
     expect(songPlays()).toBe(0);
@@ -219,9 +219,9 @@ describe("Play plays the target, whichever key or button starts it", () => {
 describe("choosing a target", () => {
   it("stops the song when an idea is opened", async () => {
     await songWithClipAndIdea();
-    await fireEvent.click(screen.getByLabelText("Target song playback"));
+    fireEvent.click(screen.getByLabelText("Target song playback"));
     expect(playTarget()).toBe("Playback target: Song 1");
-    await fireEvent.click(playButton());
+    fireEvent.click(playButton());
     await waitFor(() => expect(playButton().getAttribute("aria-label")).toBe("Stop"));
     await openIdeaEditor();
     expect(playTarget()).toBe("Playback target: voice");
@@ -230,21 +230,21 @@ describe("choosing a target", () => {
 
   it("makes the song the target when the editor of one of its clips opens, so Space and the ruler play the song", async () => {
     await songWithClipAndIdea();
-    await fireEvent.click(screen.getByLabelText("Open advanced editor for Song 1"));
-    await fireEvent.click(screen.getByLabelText("Target phrase playback"));
+    fireEvent.click(screen.getByLabelText("Open advanced editor for Song 1"));
+    fireEvent.click(screen.getByLabelText("Target phrase playback"));
     await waitFor(() => expect(playTarget()).toBe("Playback target: voice"));
     const clip = await waitFor(() => {
       const found = document.querySelector<HTMLElement>("[data-clip-id]:not([data-song-placement])");
       expect(found).not.toBeNull();
       return found!;
     });
-    await fireEvent.dblClick(clip);
+    fireEvent.dblClick(clip);
     await waitFor(() => expect(vocalEditor()).not.toBeNull());
     expect(playTarget()).toBe("Playback target: Song 1");
     now += 1000;
-    await space();
+    space();
     await waitFor(() => expect(songPlays()).toBe(1));
-    await space();
+    space();
     await clickRuler(120);
     await waitFor(() => expect(songPlays()).toBe(2));
     expect(prepared()).toHaveLength(0);
@@ -253,7 +253,7 @@ describe("choosing a target", () => {
   it("plays the idea from the spot clicked on the ruler of its editor, and makes it the target, after the Song chip was chosen", async () => {
     await songWithClipAndIdea();
     await openIdeaEditor();
-    await fireEvent.click(screen.getByLabelText("Target song playback"));
+    fireEvent.click(screen.getByLabelText("Target song playback"));
     expect(playTarget()).toBe("Playback target: Song 1");
     await clickRuler(360);
     await waitFor(() => expect(playTarget()).toBe("Playback target: voice"));
@@ -266,9 +266,9 @@ describe("choosing a target", () => {
     await startApp();
     await dropFile("/takes/voice.wav", screen.getByLabelText("Open phrase workspace"));
     await waitFor(() => expect(playTarget()).toBe("Playback target: voice"));
-    await fireEvent.click(playButton());
+    fireEvent.click(playButton());
     await waitFor(() => expect(playButton().getAttribute("aria-label")).toBe("Stop"));
-    await fireEvent.keyDown(window, { key: "z", metaKey: true });
+    fireEvent.keyDown(window, { key: "z", metaKey: true });
     await waitFor(() => expect(playTarget()).toBe("Playback target: Song 1"));
     expect(playButton().getAttribute("aria-label")).toBe("Play");
     expect(toastList().map((toast) => toast.message)).toContain('Since "voice" is gone, Play now plays "Song 1".');
@@ -278,16 +278,16 @@ describe("choosing a target", () => {
 describe("the playback target follows the last thing clicked", () => {
   it("makes a phrase the target when its card is clicked while nothing plays", async () => {
     await songWithClipAndIdea();
-    await fireEvent.click(screen.getByLabelText("Target song playback"));
+    fireEvent.click(screen.getByLabelText("Target song playback"));
     expect(playTarget()).toBe("Playback target: Song 1");
-    await fireEvent.click(await ideaCard());
+    fireEvent.click(await ideaCard());
     await waitFor(() => expect(playTarget()).toBe("Playback target: voice"));
   }, 30000);
 
   it("keeps the song as the target while it plays, when a phrase card is clicked", async () => {
     await songWithClipAndIdea();
     await playSong();
-    await fireEvent.click(await ideaCard());
+    fireEvent.click(await ideaCard());
     await drain();
     expect(playTarget()).toBe("Playback target: Song 1");
     expect(playButton().getAttribute("aria-label")).toBe("Stop");
@@ -299,9 +299,9 @@ describe("undo while the song plays", () => {
     await songWithClipAndIdea();
     await playSong();
     const stopsBefore = calls("transport_stop").length;
-    await fireEvent.keyDown(window, { key: "z", metaKey: true });
+    fireEvent.keyDown(window, { key: "z", metaKey: true });
     await drain();
-    await fireEvent.keyDown(window, { key: "z", metaKey: true, shiftKey: true });
+    fireEvent.keyDown(window, { key: "z", metaKey: true, shiftKey: true });
     await drain();
     expect(calls("transport_stop").length).toBe(stopsBefore);
     expect(playButton().getAttribute("aria-label")).toBe("Stop");
@@ -315,13 +315,13 @@ describe("Space on a focused idea card", () => {
     const reachedWindow = vi.fn();
     window.addEventListener("keydown", reachedWindow);
     card.focus();
-    await space({}, card);
+    space({}, card);
     // The preview reports its first voices once it is ready. A second start
     // would have asked for a second preview before that.
     await waitFor(() => expect(calls("preview_set_sounding").length).toBeGreaterThan(0));
     expect(prepared()).toHaveLength(1);
     expect(playButton().getAttribute("aria-label")).toBe("Stop");
-    await space({}, card);
+    space({}, card);
     await waitFor(() => expect(playButton().getAttribute("aria-label")).toBe("Play"));
     expect(reachedWindow).not.toHaveBeenCalled();
     expect(prepared()).toHaveLength(1);
@@ -333,10 +333,10 @@ describe("an idea whose preview is still being prepared", () => {
   it("shows Stop, and Stop keeps the late preview silent", async () => {
     await songWithClipAndIdea();
     tauri.hold("preview_prepare");
-    await fireEvent.click(playButton());
+    fireEvent.click(playButton());
     await waitFor(() => expect(tauri.waiting("preview_prepare")).toBe(1));
     expect(playButton().getAttribute("aria-label")).toBe("Stop");
-    await space();
+    space();
     await waitFor(() => expect(playButton().getAttribute("aria-label")).toBe("Play"));
     const pending = prepared()[0]!;
     // The engine plays a prepared preview only while no newer preparation was
@@ -356,10 +356,10 @@ describe("an idea whose preview is still being prepared", () => {
     await songWithClipAndIdea();
     await openIdeaEditor();
     tauri.hold("preview_prepare");
-    await space();
+    space();
     await waitFor(() => expect(tauri.waiting("preview_prepare")).toBe(1));
     tauri.stopHolding("preview_prepare");
-    await fireEvent.input(screen.getByLabelText("Tune slider"), { target: { value: "0.5" } });
+    fireEvent.input(screen.getByLabelText("Tune slider"), { target: { value: "0.5" } });
     await waitFor(() => expect(prepared().length).toBeGreaterThanOrEqual(2), { timeout: 3000 });
     tauri.release("preview_prepare");
     const { session, trackId } = prepared()[prepared().length - 1]!;
@@ -387,7 +387,7 @@ describe("messages from the audio engine", () => {
     const layer = banner.parentElement!;
     expect(layer.className).toContain("absolute");
     expect(layer.parentElement!.className).toContain("h-0");
-    await fireEvent.click(screen.getByRole("button", { name: "Close the message" }));
+    fireEvent.click(screen.getByRole("button", { name: "Close the message" }));
     expect(screen.queryByRole("alert")).toBeNull();
     tauri.emit("transport://error", "stream: device lost again");
     expect(await screen.findByRole("alert")).toBeTruthy();
@@ -399,7 +399,7 @@ describe("messages from the audio engine", () => {
     await waitFor(() => expect(playTarget()).toBe("Playback target: voice"));
     vi.spyOn(console, "error").mockImplementation(() => {});
     tauri.fail("preview_prepare", "preview compile: unknown function `wobble`");
-    await fireEvent.click(playButton());
+    fireEvent.click(playButton());
     await waitFor(() => expect(toastList().map((toast) => toast.message)).toContain(previewErrorMessage("preview compile: unknown function `wobble`", "voice")));
     const messages = toastList().map((toast) => toast.message).join("\n");
     expect(messages).not.toContain("Preview unavailable");
@@ -424,7 +424,7 @@ describe("a Stop that the transport answers late", () => {
     await playSong();
     tauri.hold("transport_stop");
     await openIdeaEditor();
-    await space();
+    space();
     await releaseStops();
     await waitFor(() => expect(prepared()).toHaveLength(1));
     expect(playButton().getAttribute("aria-label")).toBe("Stop");
@@ -436,9 +436,9 @@ describe("a Stop that the transport answers late", () => {
     await songWithClipAndIdea();
     await playSong();
     tauri.hold("transport_stop");
-    await fireEvent.click(screen.getByLabelText("Play voice"));
+    fireEvent.click(screen.getByLabelText("Play voice"));
     expect(playButton().getAttribute("aria-label")).toBe("Stop");
-    await fireEvent.click(playButton());
+    fireEvent.click(playButton());
     await releaseStops();
     expect(prepared()).toHaveLength(0);
     expect(playButton().getAttribute("aria-label")).toBe("Play");
@@ -454,15 +454,15 @@ describe("regions of a card", () => {
     await dropFile("/takes/drums.wav", songCard());
     await dropFile("/takes/bass.wav", songCard());
     await waitFor(() => expect(document.querySelectorAll("[data-song-placement]")).toHaveLength(2));
-    await fireEvent.click(screen.getByLabelText("Play drums"));
+    fireEvent.click(screen.getByLabelText("Play drums"));
     await waitFor(() => expect(prepared()).toHaveLength(1));
     expect(screen.getByLabelText("Stop drums")).toBeTruthy();
-    await fireEvent.click(screen.getByLabelText("Play bass"));
+    fireEvent.click(screen.getByLabelText("Play bass"));
     await waitFor(() => expect(prepared()).toHaveLength(2));
     expect(screen.getByLabelText("Stop bass")).toBeTruthy();
     expect(screen.getByLabelText("Play drums")).toBeTruthy();
     expect(playButton().getAttribute("aria-label")).toBe("Stop");
-    await fireEvent.click(screen.getByLabelText("Stop bass"));
+    fireEvent.click(screen.getByLabelText("Stop bass"));
     await waitFor(() => expect(screen.getByLabelText("Play bass")).toBeTruthy());
     expect(playButton().getAttribute("aria-label")).toBe("Play");
   }, 30000);
@@ -471,12 +471,12 @@ describe("regions of a card", () => {
 describe("a Play that the transport answers late", () => {
   it("leaves the song stopped when Stop comes before the song's Play has replied", async () => {
     await songWithClipAndIdea();
-    await fireEvent.click(screen.getByLabelText("Target song playback"));
+    fireEvent.click(screen.getByLabelText("Target song playback"));
     tauri.hold("transport_play");
-    await fireEvent.click(playButton());
+    fireEvent.click(playButton());
     await waitFor(() => expect(tauri.waiting("transport_play")).toBe(1));
     expect(playButton().getAttribute("aria-label")).toBe("Stop");
-    await fireEvent.click(playButton());
+    fireEvent.click(playButton());
     tauri.release("transport_play");
     await drain();
     expect(playButton().getAttribute("aria-label")).toBe("Play");
@@ -518,9 +518,9 @@ describe("a take", () => {
 
   it("is cancelled by Space during its count-in, and Space does nothing else", async () => {
     await songWithClipAndIdea();
-    await fireEvent.click(recordButton());
+    fireEvent.click(recordButton());
     await waitFor(() => expect(calls("start_recording")).toHaveLength(1));
-    await space();
+    space();
     await waitFor(() => expect(calls("cancel_recording")).toHaveLength(1));
     expect(takeCancelled()).toHaveLength(1);
     expect(recordButton().getAttribute("aria-label")).toBe("start recording");
@@ -532,9 +532,9 @@ describe("a take", () => {
   it("is cancelled by Space before its recording has opened", async () => {
     await songWithClipAndIdea();
     tauri.hold("start_recording");
-    await fireEvent.click(recordButton());
+    fireEvent.click(recordButton());
     await waitFor(() => expect(tauri.waiting("start_recording")).toBe(1));
-    await space();
+    space();
     tauri.release("start_recording");
     await waitFor(() => expect(calls("cancel_recording")).toHaveLength(1));
     expect(takeCancelled()).toHaveLength(1);
@@ -545,9 +545,9 @@ describe("a take", () => {
   it("ends and is kept when Stop is pressed while it records", async () => {
     await songWithClipAndIdea();
     await playSong();
-    await fireEvent.click(recordButton());
+    fireEvent.click(recordButton());
     await waitFor(() => expect(recordButton().getAttribute("aria-label")).toBe("stop recording"));
-    await space();
+    space();
     await waitFor(() => expect(calls("stop_recording")).toHaveLength(1));
     await waitFor(() => expect(recordButton().getAttribute("aria-label")).toBe("start recording"));
     expect(playButton().getAttribute("aria-label")).toBe("Play");

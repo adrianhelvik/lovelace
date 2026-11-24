@@ -35,10 +35,10 @@ describe("Header", () => {
     expect(screen.queryByText("Sounds")).toBeNull();
     expect(screen.queryByText("Mixer")).toBeNull();
 
-    await fireEvent.click(screen.getByRole("button", { name: "Sounds" }));
-    await fireEvent.click(screen.getByRole("button", { name: "Mixer" }));
-    await fireEvent.click(screen.getByRole("button", { name: "Find a command" }));
-    await fireEvent.click(screen.getByRole("button", { name: /Project details/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Sounds" }));
+    fireEvent.click(screen.getByRole("button", { name: "Mixer" }));
+    fireEvent.click(screen.getByRole("button", { name: "Find a command" }));
+    fireEvent.click(screen.getByRole("button", { name: /Project details/ }));
 
     expect(callbacks.onToggleBrowser).toHaveBeenCalledOnce();
     expect(callbacks.onToggleMixer).toHaveBeenCalledOnce();
@@ -48,7 +48,7 @@ describe("Header", () => {
 
   it("offers the demo song in the Project menu", async () => {
     const callbacks = renderHeader();
-    await fireEvent.click(screen.getByRole("button", { name: "Project menu" }));
+    fireEvent.click(screen.getByRole("button", { name: "Project menu" }));
     const demo = contextMenu()!.items.find((item) => item.type === "item" && item.label === "Open demo song");
     if (demo?.type !== "item") throw new Error("Open demo song is missing from the Project menu");
     demo.onSelect();

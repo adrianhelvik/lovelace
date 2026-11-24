@@ -26,7 +26,7 @@ async function dropOnCanvas(path: string) {
 /** The audio of the clip that Play prepares for the dropped file. */
 async function playedAudio(name: string) {
   await waitFor(() => expect(document.querySelector('[aria-label^="Playback target:"]')!.getAttribute("aria-label")).toBe(`Playback target: ${name}`));
-  await fireEvent.click(screen.getByRole("button", { name: "Play" }));
+  fireEvent.click(screen.getByRole("button", { name: "Play" }));
   await waitFor(() => expect(tauri.calls("preview_prepare")).toHaveLength(1));
   const { session, trackId } = tauri.calls("preview_prepare")[0]![1] as { session: Session; trackId: number };
   const clip = session.tracks.find((t) => t.id === trackId)!.clips[0]!;

@@ -49,32 +49,32 @@ describe("selection action bar", () => {
       />
     ));
 
-    await fireEvent.click(screen.getByRole("button", { name: "+ Instrument" }));
-    await fireEvent.click(screen.getByRole("button", { name: "+ Sample" }));
+    fireEvent.click(screen.getByRole("button", { name: "+ Instrument" }));
+    fireEvent.click(screen.getByRole("button", { name: "+ Sample" }));
     expect(actions.onAddInstrument).toHaveBeenCalledOnce();
     expect(actions.onAddSample).toHaveBeenCalledOnce();
 
-    await fireEvent.click(screen.getByRole("button", { name: "More" }));
-    await fireEvent.click(screen.getByRole("menuitem", { name: /Drums/i }));
+    fireEvent.click(screen.getByRole("button", { name: "More" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /Drums/i }));
     expect(actions.onAddDrums).toHaveBeenCalledOnce();
 
-    await fireEvent.click(screen.getByRole("button", { name: "More" }));
-    await fireEvent.click(screen.getByRole("menuitem", { name: /Audio \/ mic/i }));
+    fireEvent.click(screen.getByRole("button", { name: "More" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /Audio \/ mic/i }));
     expect(actions.onAddAudio).toHaveBeenCalledOnce();
 
     const more = screen.getByRole("button", { name: "More" });
     more.focus();
-    await fireEvent.keyDown(more, { key: "ArrowDown" });
+    fireEvent.keyDown(more, { key: "ArrowDown" });
     await Promise.resolve();
     expect(document.activeElement).toBe(
       screen.getByRole("menuitem", { name: /Drums/i }),
     );
-    await fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
     await Promise.resolve();
     expect(document.activeElement).toBe(more);
 
-    await fireEvent.click(more);
-    await fireEvent.click(screen.getByRole("menuitem", { name: /Lovelace DSL/i }));
+    fireEvent.click(more);
+    fireEvent.click(screen.getByRole("menuitem", { name: /Lovelace DSL/i }));
     expect(actions.onOpenDsl).toHaveBeenCalledOnce();
   });
 
@@ -110,9 +110,9 @@ describe("selection action bar", () => {
     ));
 
     expect(screen.getByText("Bass")).not.toBeNull();
-    await fireEvent.click(screen.getByRole("button", { name: "Duplicate" }));
-    await fireEvent.click(screen.getByRole("button", { name: "Motion" }));
-    await fireEvent.click(screen.getByRole("button", { name: "Sound" }));
+    fireEvent.click(screen.getByRole("button", { name: "Duplicate" }));
+    fireEvent.click(screen.getByRole("button", { name: "Motion" }));
+    fireEvent.click(screen.getByRole("button", { name: "Sound" }));
 
     expect(actions.onDuplicateClips).toHaveBeenCalledOnce();
     expect(actions.onOpenMotion).toHaveBeenCalledWith(1);
@@ -137,14 +137,14 @@ describe("selection action bar", () => {
     const mute = screen.getByRole("button", { name: "Mute" });
     const solo = screen.getByRole("button", { name: "Solo" });
     expect(mute.getAttribute("aria-pressed")).toBe("false");
-    await fireEvent.click(mute);
+    fireEvent.click(mute);
     expect(actions.onSetTracksMuted).toHaveBeenLastCalledWith(true);
-    await fireEvent.click(solo);
+    fireEvent.click(solo);
     expect(actions.onSetTracksSoloed).toHaveBeenLastCalledWith(true);
 
     setSelection((current) => current.map((track) => ({ ...track, muted: true })));
     expect(mute.getAttribute("aria-pressed")).toBe("true");
-    await fireEvent.click(mute);
+    fireEvent.click(mute);
     expect(actions.onSetTracksMuted).toHaveBeenLastCalledWith(false);
   });
 
@@ -177,22 +177,22 @@ describe("selection action bar", () => {
       />
     ));
 
-    await fireEvent.click(screen.getByRole("button", { name: /properties/i }));
+    fireEvent.click(screen.getByRole("button", { name: /properties/i }));
     expect(screen.getByRole("region", { name: "track properties" })).not.toBeNull();
     expect(screen.getByText("Absolute values")).not.toBeNull();
     expect(screen.getByText("Level · auto")).not.toBeNull();
 
     const level = screen.getByRole("slider", { name: "Selected track level" });
     expect(level.getAttribute("aria-valuetext")).toContain("Mixed");
-    await fireEvent.pointerDown(level);
-    await fireEvent.input(level, { target: { value: "0.75" } });
+    fireEvent.pointerDown(level);
+    fireEvent.input(level, { target: { value: "0.75" } });
     expect(actions.onBeginTrackPropertyEdit).toHaveBeenCalledOnce();
     expect(actions.onChangeTrackVolume).toHaveBeenCalledWith(1, 0.75);
 
     const pan = screen.getByRole("slider", { name: "Selected track pan" });
     expect(pan.getAttribute("aria-valuetext")).toBe("C");
-    await fireEvent.keyDown(pan, { key: "ArrowLeft" });
-    await fireEvent.input(pan, { target: { value: "-0.4" } });
+    fireEvent.keyDown(pan, { key: "ArrowLeft" });
+    fireEvent.input(pan, { target: { value: "-0.4" } });
     expect(actions.onBeginTrackPropertyEdit).toHaveBeenCalledTimes(2);
     expect(actions.onChangeTrackPan).toHaveBeenCalledWith(1, -0.4);
 
@@ -200,10 +200,10 @@ describe("selection action bar", () => {
       name: "Selected track transpose",
     });
     expect(transpose.getAttribute("placeholder")).toBe("Mixed");
-    await fireEvent.change(transpose, { target: { value: "7" } });
+    fireEvent.change(transpose, { target: { value: "7" } });
     expect(actions.onChangeTrackTranspose).toHaveBeenCalledWith(1, 7);
 
-    await fireEvent.click(screen.getByRole("button", { name: "Reset" }));
+    fireEvent.click(screen.getByRole("button", { name: "Reset" }));
     expect(actions.onResetTrackProperties).toHaveBeenCalledWith(1);
   });
 });

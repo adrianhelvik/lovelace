@@ -24,16 +24,16 @@ it("shows the loop as bars and loops the bars typed into its start and end field
   const start = screen.getByRole<HTMLInputElement>("textbox", { name: "Loop start bar" });
   const end = screen.getByRole<HTMLInputElement>("textbox", { name: "Loop end bar" });
   expect([start.value, end.value]).toEqual(["5", "9"]);
-  await fireEvent.input(end, { target: { value: "8" } });
-  await fireEvent.keyDown(end, { key: "Enter" });
+  fireEvent.input(end, { target: { value: "8" } });
+  fireEvent.keyDown(end, { key: "Enter" });
   expect(onSetLoop).toHaveBeenLastCalledWith(16, 32);
 });
 
 it("says why a typed end bar before the start bar is not taken", async () => {
   const { onSetLoop } = open([16, 32]);
   const end = screen.getByRole("textbox", { name: "Loop end bar" });
-  await fireEvent.input(end, { target: { value: "3" } });
-  await fireEvent.keyDown(end, { key: "Enter" });
+  fireEvent.input(end, { target: { value: "3" } });
+  fireEvent.keyDown(end, { key: "Enter" });
   expect(onSetLoop).not.toHaveBeenCalled();
   expect(screen.getByText("The end bar comes before the start bar.")).toBeTruthy();
 });

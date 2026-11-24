@@ -39,8 +39,8 @@ describe("a collapsed track", () => {
     const solo = screen.getByRole("button", { name: "solo track Lead" });
     expect(row.contains(mute)).toBe(true);
     expect(row.contains(solo)).toBe(true);
-    await fireEvent.click(mute);
-    await fireEvent.click(solo, { altKey: true });
+    fireEvent.click(mute);
+    fireEvent.click(solo, { altKey: true });
     expect(calls.mute).toHaveBeenCalledOnce();
     expect(calls.solo).toHaveBeenCalledWith(true);
   });
@@ -84,7 +84,7 @@ describe("track audibility controls", () => {
       />
     ));
 
-    await fireEvent.click(screen.getByRole("button", { name: "solo track Lead" }), {
+    fireEvent.click(screen.getByRole("button", { name: "solo track Lead" }), {
       altKey: true,
     });
 

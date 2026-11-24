@@ -2112,7 +2112,7 @@ export default function App() {
       setProjectPath(result.path);
       restoreCanvasView(result.path);
       void checkMissingFiles();
-      await restoreLoopFromSession(session()!);
+      restoreLoopFromSession(session()!);
     } catch (error) {
       // Leave the blank project and let the user pick another.
       if (requestedPath != null) showToast(`Couldn't open ${requestedPath}.${failureReason(error)}`, "error", 6000);
@@ -2211,7 +2211,7 @@ export default function App() {
         );
       }
       await playback.stopAll();
-      await restoreLoopFromSession(recoveredSession);
+      restoreLoopFromSession(recoveredSession);
       setSelectedPhraseId(null);
       setEditorTarget(null);
       playback.stopAuditions();
@@ -3323,7 +3323,7 @@ export default function App() {
     setMotionTarget(null);
     setMacroPanelTrackId(null);
     setEditorTarget(null);
-    await restoreLoopFromSession(session()!);
+    restoreLoopFromSession(session()!);
     await playActiveSong();
     return canonical;
     } finally { sourceApplyBusy = false; }
@@ -3351,7 +3351,7 @@ export default function App() {
     setShowMixer(false); setShowPatch(false);
     setShowSource(false);
     await playback.stopAll();
-    await restoreLoopFromSession(fresh);
+    restoreLoopFromSession(fresh);
   }
 
   async function handleOpenDemo() {
@@ -3376,7 +3376,7 @@ export default function App() {
     setShowMixer(false); setShowPatch(false);
     setShowSource(false);
     await playback.stopAll();
-    await restoreLoopFromSession(demo);
+    restoreLoopFromSession(demo);
   }
 
   async function handleOpen() {
@@ -3404,7 +3404,7 @@ export default function App() {
     setMotionTarget(null);
     setShowSource(false);
     await playback.stopAll();
-    await restoreLoopFromSession(session()!);
+    restoreLoopFromSession(session()!);
     if (result.path) {
       const next = await pushRecent(result.path);
       if (next) setRecents(next);
@@ -3437,7 +3437,7 @@ export default function App() {
       setMotionTarget(null);
       setShowSource(false);
       await playback.stopAll();
-      await restoreLoopFromSession(session()!);
+      restoreLoopFromSession(session()!);
       const next = await pushRecent(result.path);
       if (next) setRecents(next);
     } catch (e) {
@@ -8827,7 +8827,7 @@ export default function App() {
                     await playback.stop();
                     return;
                   }
-                  await setSongLoop(start(), end());
+                  setSongLoop(start(), end());
                   await playActiveSong(start());
                 }}
                 isPlaying={playback.sounding()?.kind === "song"}

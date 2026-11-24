@@ -35,9 +35,9 @@ async function startWithFilter() {
   render(() => <App />);
   await waitFor(() => expect(tauri.calls("open_project")).toHaveLength(1));
   await waitFor(() => expect(tauri.listening("transport://state")).toBe(1), { timeout: 10000 });
-  await fireEvent.click(await screen.findByRole("button", { name: "Show arrangement" }));
-  await fireEvent.click(await screen.findByRole("button", { name: /^Open effects for Keys/ }));
-  await fireEvent.click(within(panel()).getByRole("button", { name: /^Low-pass filter,/ }));
+  fireEvent.click(await screen.findByRole("button", { name: "Show arrangement" }));
+  fireEvent.click(await screen.findByRole("button", { name: /^Open effects for Keys/ }));
+  fireEvent.click(within(panel()).getByRole("button", { name: /^Low-pass filter,/ }));
 }
 
 const panel = () => screen.getByRole("region", { name: /^Track panel · / });
@@ -46,9 +46,9 @@ const band = () => cutoffRow().querySelector<HTMLElement>("[data-mod-range]");
 const choose = (name: string, value: string) => fireEvent.change(within(panel()).getByRole("combobox", { name }), { target: { value } });
 async function typeInto(name: string, value: string) {
   const field = within(panel()).getByRole("spinbutton", { name });
-  await fireEvent.focus(field);
-  await fireEvent.input(field, { target: { value } });
-  await fireEvent.keyDown(field, { key: "Enter" });
+  fireEvent.focus(field);
+  fireEvent.input(field, { target: { value } });
+  fireEvent.keyDown(field, { key: "Enter" });
 }
 
 /** The filter the app plays, from its latest `transport_play`. */
@@ -61,7 +61,7 @@ function playedFilter(): EffectSpec {
 it("adds an LFO to a cutoff from its button, shows the range it moves over, and plays it", async () => {
   await startWithFilter();
   expect(band()).toBeNull();
-  await fireEvent.click(within(panel()).getByRole("button", { name: "Add modulator to cutoff" }));
+  fireEvent.click(within(panel()).getByRole("button", { name: "Add modulator to cutoff" }));
 
   // A quarter note, sine, one octave each way from 2000 Hz.
   expect(within(panel()).getByRole("group", { name: "LFO on cutoff" })).toBeTruthy();
@@ -71,7 +71,7 @@ it("adds an LFO to a cutoff from its button, shows the range it moves over, and 
   expect(panel().querySelector("[data-effect-picture=frequency] [data-mod-swing]")).not.toBeNull();
   expect(within(panel()).getByRole("button", { name: "Hide modulators of cutoff" }).getAttribute("aria-expanded")).toBe("true");
 
-  await fireEvent.click(screen.getByRole("button", { name: /^(Play|Stop)$/ }));
+  fireEvent.click(screen.getByRole("button", { name: /^(Play|Stop)$/ }));
   await waitFor(() => expect(tauri.calls("transport_play").length).toBeGreaterThan(0));
   expect(playedFilter().modulators).toEqual([
     { source: { kind: "lfo", rate: { beats: 1 }, shape: "sine", phase: 0, free: false }, targets: [{ param: 0, amount: 1 }] },
@@ -87,44 +87,44 @@ it("adds an LFO to a cutoff from its button, shows the range it moves over, and 
 
 it("changes the source and the amount, and each change is one undo step", async () => {
   await startWithFilter();
-  await fireEvent.click(within(panel()).getByRole("button", { name: "Add modulator to cutoff" }));
+  fireEvent.click(within(panel()).getByRole("button", { name: "Add modulator to cutoff" }));
 
   await typeInto("Amount value", "2");
   expect(band()!.getAttribute("title")).toBe("Moves from 500 Hz to 8000 Hz");
 
-  await choose("Source", "steps");
+  choose("Source", "steps");
   expect(within(panel()).getByRole("group", { name: "Steps on cutoff" })).toBeTruthy();
   expect(within(panel()).getAllByRole("slider", { name: /^Step \d+$/ })).toHaveLength(4);
   const values = within(panel()).getByRole("textbox", { name: "Step values" });
-  await fireEvent.focus(values);
-  await fireEvent.input(values, { target: { value: "1 0.5 0 -0.5 -1 0" } });
-  await fireEvent.keyDown(values, { key: "Enter" });
+  fireEvent.focus(values);
+  fireEvent.input(values, { target: { value: "1 0.5 0 -0.5 -1 0" } });
+  fireEvent.keyDown(values, { key: "Enter" });
   expect(within(panel()).getAllByRole("slider", { name: /^Step \d+$/ })).toHaveLength(6);
 
-  await choose("Source", "follow");
+  choose("Source", "follow");
   expect(within(panel()).getByRole<HTMLSelectElement>("combobox", { name: "Follows" }).selectedOptions[0]!.textContent).toBe("Kick");
   // A follower moves the cutoff one way: up to two octaves with the kick's level.
   expect(band()!.getAttribute("title")).toBe("Moves from 2000 Hz to 8000 Hz");
-  await choose("Follows", "bus:Drums");
+  choose("Follows", "bus:Drums");
   expect(within(panel()).getByRole<HTMLSelectElement>("combobox", { name: "Follows" }).selectedOptions[0]!.textContent).toBe("Bus Drums");
 
-  await fireEvent.keyDown(document.body, { key: "z", metaKey: true });
+  fireEvent.keyDown(document.body, { key: "z", metaKey: true });
   await waitFor(() => expect(within(panel()).getByRole<HTMLSelectElement>("combobox", { name: "Follows" }).selectedOptions[0]!.textContent).toBe("Kick"));
-  await fireEvent.keyDown(document.body, { key: "z", metaKey: true });
+  fireEvent.keyDown(document.body, { key: "z", metaKey: true });
   await waitFor(() => expect(within(panel()).getByRole("group", { name: "Steps on cutoff" })).toBeTruthy());
   expect(within(panel()).getAllByRole("slider", { name: /^Step \d+$/ })).toHaveLength(6);
 }, 30000);
 
 it("points one modulator at the resonance too, and removes it", async () => {
   await startWithFilter();
-  await fireEvent.click(within(panel()).getByRole("button", { name: "Add modulator to cutoff" }));
-  await choose("Also move", "1");
+  fireEvent.click(within(panel()).getByRole("button", { name: "Add modulator to cutoff" }));
+  choose("Also move", "1");
   expect(within(panel()).getByRole("group", { name: "LFO on cutoff and resonance" })).toBeTruthy();
   expect(within(panel()).getByRole("spinbutton", { name: "Amount on resonance value" })).toBeTruthy();
   const resonance = panel().querySelector<HTMLElement>("[data-value-row=resonance] [data-mod-range]")!;
   expect(resonance.getAttribute("title")).toBe("Moves from 0.15 to 0.65");
 
-  await fireEvent.click(within(panel()).getByRole("button", { name: "Remove modulator" }));
+  fireEvent.click(within(panel()).getByRole("button", { name: "Remove modulator" }));
   expect(band()).toBeNull();
   expect(panel().querySelector("[data-mod-range]")).toBeNull();
   expect(within(panel()).getByRole("button", { name: "Add modulator to cutoff" })).toBeTruthy();
@@ -132,7 +132,7 @@ it("points one modulator at the resonance too, and removes it", async () => {
 
 it("offers Add modulator in a value's right-click menu, and no modulator for a choice", async () => {
   await startWithFilter();
-  await fireEvent.contextMenu(within(cutoffRow()).getByRole("slider", { name: "cutoff slider" }));
+  fireEvent.contextMenu(within(cutoffRow()).getByRole("slider", { name: "cutoff slider" }));
   const items = contextMenu()!.items;
   const add = items.find((item) => item.type === "item" && item.label === "Add modulator");
   expect(add).toBeTruthy();

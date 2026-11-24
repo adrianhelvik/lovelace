@@ -27,7 +27,7 @@ async function startInArrangement() {
   render(() => <App />);
   await waitFor(() => expect(tauri.calls("open_project")).toHaveLength(1));
   await waitFor(() => expect(tauri.listening("transport://state")).toBe(1), { timeout: 10000 });
-  await fireEvent.click(await screen.findByRole("button", { name: "Show arrangement" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Show arrangement" }));
 }
 
 const trackNames = () => screen.queryAllByRole("button", { name: /^Select track / }).map((b) => b.getAttribute("aria-label")!.replace("Select track ", ""));
@@ -38,15 +38,15 @@ async function pickFirstSound() {
   const choice = picker.querySelector<HTMLElement>("[data-preset-choice]")!;
   const text = choice.getAttribute("aria-label") ?? "";
   // A click only plays the sound.
-  await fireEvent.click(choice);
+  fireEvent.click(choice);
   expect(trackNames()).toEqual(["Keys"]);
-  await fireEvent.dblClick(choice);
+  fireEvent.dblClick(choice);
   return text;
 }
 
 it("asks for the sound when the + under the tracks adds a track, and adds no empty phrase", async () => {
   await startInArrangement();
-  await fireEvent.click(screen.getByRole("button", { name: "Add track" }));
+  fireEvent.click(screen.getByRole("button", { name: "Add track" }));
   const choice = await pickFirstSound();
   await waitFor(() => expect(trackNames()).toHaveLength(2));
   // The track is named after the picked sound.
@@ -57,10 +57,10 @@ it("asks for the sound when the + under the tracks adds a track, and adds no emp
 
 it("asks for the sound when the command palette adds one", async () => {
   await startInArrangement();
-  await fireEvent.keyDown(window, { key: "k", metaKey: true });
+  fireEvent.keyDown(window, { key: "k", metaKey: true });
   const search = await screen.findByRole("combobox", { name: "Find a command" });
-  await fireEvent.input(search, { target: { value: "Add sound" } });
-  await fireEvent.keyDown(search, { key: "Enter" });
+  fireEvent.input(search, { target: { value: "Add sound" } });
+  fireEvent.keyDown(search, { key: "Enter" });
   await pickFirstSound();
   await waitFor(() => expect(trackNames()).toHaveLength(2));
   expect(document.querySelectorAll("[data-clip-id]:not([data-song-placement])")).toHaveLength(1);

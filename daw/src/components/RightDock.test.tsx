@@ -23,7 +23,7 @@ it("shows only the chosen tab's panel and keeps the other one mounted", async ()
   expect(panel("track").classList.contains("hidden")).toBe(false);
   expect(panel("mix").classList.contains("hidden")).toBe(true);
   expect(screen.getByText("Mix part")).toBeTruthy();
-  await fireEvent.click(screen.getByRole("tab", { name: "Mix check" }));
+  fireEvent.click(screen.getByRole("tab", { name: "Mix check" }));
   expect(tab()).toBe("mix");
   expect(panel("track").classList.contains("hidden")).toBe(true);
   expect(panel("mix").classList.contains("hidden")).toBe(false);
@@ -31,7 +31,7 @@ it("shows only the chosen tab's panel and keeps the other one mounted", async ()
 
 it("closes the whole dock from its close button", async () => {
   const { close } = mount("mix");
-  await fireEvent.click(screen.getByRole("button", { name: "Close the right dock" }));
+  fireEvent.click(screen.getByRole("button", { name: "Close the right dock" }));
   expect(close).toHaveBeenCalledOnce();
 });
 

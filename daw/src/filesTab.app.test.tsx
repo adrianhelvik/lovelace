@@ -26,8 +26,8 @@ async function startApp() {
 }
 
 async function openFiles() {
-  await fireEvent.keyDown(window, { key: "B", shiftKey: true });
-  await fireEvent.click(await screen.findByRole("tab", { name: "Files" }));
+  fireEvent.keyDown(window, { key: "B", shiftKey: true });
+  fireEvent.click(await screen.findByRole("tab", { name: "Files" }));
   return await screen.findByRole("button", { name: /^Kick 1\.wav/ });
 }
 
@@ -54,7 +54,7 @@ describe("audio files from the Files tab", () => {
   it("plays a file through the browser preview, once and at its own length, without changing the song", async () => {
     await startApp();
     const kick = await openFiles();
-    await fireEvent.click(kick);
+    fireEvent.click(kick);
     await waitFor(() => expect(tauri.calls("preview_prepare").length).toBeGreaterThan(0));
     const [, args] = tauri.calls("preview_prepare").slice(-1)[0]!;
     const { session, content } = args as { session: Session; content: string };
@@ -88,8 +88,8 @@ describe("audio files from the Files tab", () => {
   it("adds the picked file at the playhead with Enter", async () => {
     await startApp();
     const kick = await openFiles();
-    await fireEvent.click(kick);
-    await fireEvent.keyDown(kick, { key: "Enter" });
+    fireEvent.click(kick);
+    fireEvent.keyDown(kick, { key: "Enter" });
     const placement = await waitFor(() => {
       const found = document.querySelector<HTMLElement>("[data-song-placement]");
       expect(found).not.toBeNull();

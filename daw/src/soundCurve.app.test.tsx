@@ -29,21 +29,21 @@ it("draws a curve for an effect inside the sound, on the track's lane", async ()
   render(() => <App />);
   await waitFor(() => expect(tauri.calls("open_project")).toHaveLength(1));
   await waitFor(() => expect(tauri.listening("transport://state")).toBe(1), { timeout: 10000 });
-  await fireEvent.click(await screen.findByRole("button", { name: "Show arrangement" }));
-  await fireEvent.click(screen.getByRole("button", { name: /^Open effects for Keys/ }));
+  fireEvent.click(await screen.findByRole("button", { name: "Show arrangement" }));
+  fireEvent.click(screen.getByRole("button", { name: /^Open effects for Keys/ }));
   const panel = screen.getByRole("region", { name: /^Track panel · / });
-  await fireEvent.click(within(panel).getAllByRole("button", { name: /^Low-pass filter,/ })[0]!);
-  await fireEvent.click(within(panel).getByRole("button", { name: /^Automate .*cutoff/i }));
+  fireEvent.click(within(panel).getAllByRole("button", { name: /^Low-pass filter,/ })[0]!);
+  fireEvent.click(within(panel).getByRole("button", { name: /^Automate .*cutoff/i }));
   const lane = await waitFor(() => {
     const svg = document.querySelector<SVGSVGElement>('[data-track-lane="1"] svg');
     if (!svg) throw new Error("no lane");
     return svg;
   });
   Object.assign(lane, { getBoundingClientRect: () => ({ left: 0, top: 0, width: Number(lane.getAttribute("width")), height: Number(lane.getAttribute("height")) }) });
-  await fireEvent.pointerDown(lane, { button: 0, clientX: 10, clientY: 10, pointerId: 1 });
-  await fireEvent.pointerUp(window, { button: 0, clientX: 10, clientY: 10, pointerId: 1 });
-  await fireEvent.pointerDown(lane, { button: 0, clientX: 200, clientY: 60, pointerId: 2 });
-  await fireEvent.pointerUp(window, { button: 0, clientX: 200, clientY: 60, pointerId: 2 });
+  fireEvent.pointerDown(lane, { button: 0, clientX: 10, clientY: 10, pointerId: 1 });
+  fireEvent.pointerUp(window, { button: 0, clientX: 10, clientY: 10, pointerId: 1 });
+  fireEvent.pointerDown(lane, { button: 0, clientX: 200, clientY: 60, pointerId: 2 });
+  fireEvent.pointerUp(window, { button: 0, clientX: 200, clientY: 60, pointerId: 2 });
   // The curve lives in the sound, so it comes back from the sound's text.
   await waitFor(() => expect(document.querySelectorAll('[data-track-lane="1"] circle[data-pt]')).toHaveLength(2));
   expect(within(panel).getAllByRole("button", { name: /Show .*cutoff curve/i }).length).toBeGreaterThan(0);

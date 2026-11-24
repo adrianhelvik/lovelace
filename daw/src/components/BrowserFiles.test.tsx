@@ -72,7 +72,7 @@ function renderFiles(api = fakeApi()) {
 }
 
 async function openFilesTab() {
-  await fireEvent.click(screen.getByRole("tab", { name: "Files" }));
+  fireEvent.click(screen.getByRole("tab", { name: "Files" }));
   await screen.findByRole("button", { name: /^Kicks/ });
 }
 
@@ -82,20 +82,20 @@ describe("the Files tab of the browser", () => {
   it("shows the added folders, their sub-folders and the audio files with their length", async () => {
     renderFiles();
     await openFilesTab();
-    await fireEvent.click(screen.getByRole("button", { name: /^Kicks/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Kicks/ }));
     const kick = await fileRow("Kick 1.wav");
     await waitFor(() => expect(kick.textContent).toContain("1.25 s"));
     expect(kick.querySelector("svg path")).toBeTruthy();
     expect(screen.queryByRole("button", { name: /^Sub Kick/ })).toBeNull();
 
-    await fireEvent.click(screen.getByRole("button", { name: /^Deep/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Deep/ }));
     expect(await fileRow("Sub Kick.flac")).toBeTruthy();
   });
 
   it("does not list a file it cannot play", async () => {
     renderFiles();
     await openFilesTab();
-    await fireEvent.click(screen.getByRole("button", { name: /^Kicks/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Kicks/ }));
     await fileRow("Kick 2.wav");
     await waitFor(() => expect(screen.queryByRole("button", { name: /^Broken\.wav/ })).toBeNull());
   });
@@ -103,20 +103,20 @@ describe("the Files tab of the browser", () => {
   it("plays a file on a click and stops it on a second click or Escape, without touching the song", async () => {
     const view = renderFiles();
     await openFilesTab();
-    await fireEvent.click(screen.getByRole("button", { name: /^Kicks/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Kicks/ }));
     const kick = await fileRow("Kick 1.wav");
     await waitFor(() => expect(kick.textContent).toContain("1.25 s"));
 
-    await fireEvent.click(kick);
+    fireEvent.click(kick);
     await waitFor(() => expect(view.audition).toHaveBeenCalledWith("/Samples/Kicks/Kick 1.wav", 1.25, 0));
     expect(kick.getAttribute("aria-pressed")).toBe("true");
-    await fireEvent.click(kick);
+    fireEvent.click(kick);
     expect(view.stop).toHaveBeenCalledTimes(1);
     expect(kick.getAttribute("aria-pressed")).toBe("false");
 
-    await fireEvent.click(kick);
+    fireEvent.click(kick);
     await waitFor(() => expect(view.audition).toHaveBeenCalledTimes(2));
-    await fireEvent.keyDown(kick, { key: "Escape" });
+    fireEvent.keyDown(kick, { key: "Escape" });
     expect(view.stop).toHaveBeenCalledTimes(2);
     expect(view.place).not.toHaveBeenCalled();
   });
@@ -124,22 +124,22 @@ describe("the Files tab of the browser", () => {
   it("plays the next file with the down arrow and adds the picked file with Enter", async () => {
     const view = renderFiles();
     await openFilesTab();
-    await fireEvent.click(screen.getByRole("button", { name: /^Kicks/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Kicks/ }));
     const first = await fileRow("Kick 1.wav");
-    await fireEvent.click(first);
+    fireEvent.click(first);
     await waitFor(() => expect(view.audition).toHaveBeenCalledTimes(1));
-    await fireEvent.keyDown(first, { key: "ArrowDown" });
+    fireEvent.keyDown(first, { key: "ArrowDown" });
     await waitFor(() => expect(view.audition).toHaveBeenLastCalledWith("/Samples/Kicks/Kick 2.wav", 0.5, 0));
     const second = await fileRow("Kick 2.wav");
     expect(document.activeElement).toBe(second);
-    await fireEvent.keyDown(second, { key: "Enter" });
+    fireEvent.keyDown(second, { key: "Enter" });
     expect(view.place).toHaveBeenCalledWith("/Samples/Kicks/Kick 2.wav");
   });
 
   it("finds files by name across every added folder", async () => {
     const view = renderFiles();
     await openFilesTab();
-    await fireEvent.input(screen.getByRole("searchbox"), { target: { value: "kick" } });
+    fireEvent.input(screen.getByRole("searchbox"), { target: { value: "kick" } });
     const found = await screen.findByRole("list", { name: "Files found" });
     await waitFor(() => expect(within(found).getAllByRole("button").map((row) => row.textContent)).toEqual([
       expect.stringContaining("Sub Kick.flac"), expect.stringContaining("Kick Loop.aif"),
@@ -151,20 +151,20 @@ describe("the Files tab of the browser", () => {
   it("drags a file as an audio file with its whole path", async () => {
     renderFiles();
     await openFilesTab();
-    await fireEvent.click(screen.getByRole("button", { name: /^Kicks/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Kicks/ }));
     const kick = await fileRow("Kick 1.wav");
     const data = new Map<string, string>();
     const dataTransfer = { setData: (type: string, value: string) => data.set(type, value), effectAllowed: "" };
-    await fireEvent.dragStart(kick, { dataTransfer });
+    fireEvent.dragStart(kick, { dataTransfer });
     expect(data.get(AUDIO_FILE_MIME)).toBe("/Samples/Kicks/Kick 1.wav");
   });
 
   it("plays at the preview level and remembers it", async () => {
     const view = renderFiles();
     await openFilesTab();
-    await fireEvent.input(screen.getByRole("slider", { name: "Preview level" }), { target: { value: "-12" } });
-    await fireEvent.click(screen.getByRole("button", { name: /^Kicks/ }));
-    await fireEvent.click(await fileRow("Kick 1.wav"));
+    fireEvent.input(screen.getByRole("slider", { name: "Preview level" }), { target: { value: "-12" } });
+    fireEvent.click(screen.getByRole("button", { name: /^Kicks/ }));
+    fireEvent.click(await fileRow("Kick 1.wav"));
     await waitFor(() => expect(view.audition).toHaveBeenCalledWith("/Samples/Kicks/Kick 1.wav", 1.25, -12));
     cleanup();
     renderFiles();
@@ -175,9 +175,9 @@ describe("the Files tab of the browser", () => {
   it("adds a folder through the folder dialog and removes one", async () => {
     const view = renderFiles(fakeApi({ addFolder: vi.fn(async () => ({ id: 3, name: "Snares", path: "/Samples/Snares", found: true })) }));
     await openFilesTab();
-    await fireEvent.click(screen.getByRole("button", { name: "Add folder…" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add folder…" }));
     expect(await screen.findByRole("button", { name: /^Snares/ })).toBeTruthy();
-    await fireEvent.click(screen.getByRole("button", { name: "Remove Loops from Files" }));
+    fireEvent.click(screen.getByRole("button", { name: "Remove Loops from Files" }));
     await waitFor(() => expect(screen.queryByRole("button", { name: /^Loops/ })).toBeNull());
     expect(view.api.removeFolder).toHaveBeenCalledWith(2);
   });
@@ -191,7 +191,7 @@ describe("the Files tab of the browser", () => {
     await openFilesTab();
     await fileRow("Hit 0.wav");
     expect(document.querySelectorAll("button[data-kind=file]")).toHaveLength(FILES_PER_PAGE);
-    await fireEvent.click(screen.getByRole("button", { name: `Show ${FILES_PER_PAGE} more of ${10_000 - FILES_PER_PAGE}` }));
+    fireEvent.click(screen.getByRole("button", { name: `Show ${FILES_PER_PAGE} more of ${10_000 - FILES_PER_PAGE}` }));
     expect(document.querySelectorAll("button[data-kind=file]")).toHaveLength(2 * FILES_PER_PAGE);
   });
 });

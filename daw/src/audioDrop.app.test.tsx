@@ -79,7 +79,7 @@ describe("an audio file dropped from the OS", () => {
       expect(found).not.toBeNull();
       return found!;
     });
-    await fireEvent.dblClick(placement);
+    fireEvent.dblClick(placement);
     await waitFor(() => expect(vocalEditor() ?? pianoRoll()).not.toBeNull());
     expect(pianoRoll()).toBeNull();
   }, 30000);
@@ -88,13 +88,13 @@ describe("an audio file dropped from the OS", () => {
     await startApp();
     await dropFile("/takes/voice.wav", document.querySelector("[data-song-drop]")!);
     await waitFor(() => expect(document.querySelector("[data-song-placement]")).not.toBeNull());
-    await fireEvent.click(screen.getByLabelText("Open advanced editor for Song 1"));
+    fireEvent.click(screen.getByLabelText("Open advanced editor for Song 1"));
     const clip = await waitFor(() => {
       const found = document.querySelector<HTMLElement>("[data-clip-id]:not([data-song-placement])");
       expect(found).not.toBeNull();
       return found!;
     });
-    await fireEvent.dblClick(clip);
+    fireEvent.dblClick(clip);
     await waitFor(() => expect(vocalEditor() ?? pianoRoll()).not.toBeNull());
     expect(pianoRoll()).toBeNull();
   }, 30000);
@@ -107,13 +107,13 @@ describe("an audio file dropped from the OS", () => {
       return found!;
     });
     // The second click of the double-click arrives at once and is kept out.
-    await fireEvent.pointerDown(block, { button: 0, pointerId: 1 });
-    await fireEvent.pointerUp(window, { button: 0, pointerId: 1 });
+    fireEvent.pointerDown(block, { button: 0, pointerId: 1 });
+    fireEvent.pointerUp(window, { button: 0, pointerId: 1 });
     expect(block.getAttribute("aria-pressed")).toBe("false");
     // A click after the double-click has passed reaches the editor.
     now += 600;
-    await fireEvent.pointerDown(block, { button: 0, pointerId: 1 });
-    await fireEvent.pointerUp(window, { button: 0, pointerId: 1 });
+    fireEvent.pointerDown(block, { button: 0, pointerId: 1 });
+    fireEvent.pointerUp(window, { button: 0, pointerId: 1 });
     expect(block.getAttribute("aria-pressed")).toBe("true");
   }, 30000);
 
@@ -132,7 +132,7 @@ describe("playing a dropped audio file", () => {
     await startApp();
     await dropOnCanvas();
     await waitFor(() => expect(playTarget()).toBe("Playback target: voice"));
-    await fireEvent.click(screen.getByRole("button", { name: "Play" }));
+    fireEvent.click(screen.getByRole("button", { name: "Play" }));
     await waitFor(() => expect(preparedSessions()).toHaveLength(1));
     const { session, trackId } = preparedSessions()[0]!;
     const track = session.tracks.find((item) => item.id === trackId)!;
@@ -144,7 +144,7 @@ describe("playing a dropped audio file", () => {
   it("says in a sentence that an empty song has nothing to play", async () => {
     await startApp();
     expect(playTarget()).toBe("Playback target: Song 1");
-    await fireEvent.click(screen.getByRole("button", { name: "Play" }));
+    fireEvent.click(screen.getByRole("button", { name: "Play" }));
     expect(await screen.findByText('"Song 1" has nothing to play yet. Drop an audio file or a phrase on it, then press Play.')).toBeTruthy();
     expect(tauri.calls("transport_play")).toHaveLength(0);
   }, 30000);
@@ -161,12 +161,12 @@ describe("playing a dropped audio file", () => {
     // The editor shows the 2 s take at 240 px per second. 360 px is 1.5 s,
     // which is beat 3 at 120 BPM.
     now += 600;
-    await fireEvent.pointerDown(ruler, { button: 0, pointerId: 2, clientX: 360 });
-    await fireEvent.pointerUp(window, { button: 0, pointerId: 2, clientX: 360 });
+    fireEvent.pointerDown(ruler, { button: 0, pointerId: 2, clientX: 360 });
+    fireEvent.pointerUp(window, { button: 0, pointerId: 2, clientX: 360 });
     await waitFor(() => expect(lastPrepared()?.startBeat).toBe(3));
     // Space after a stop starts from the same spot.
-    await fireEvent.keyDown(window, { key: " ", code: "Space" });
-    await fireEvent.keyDown(window, { key: " ", code: "Space" });
+    fireEvent.keyDown(window, { key: " ", code: "Space" });
+    fireEvent.keyDown(window, { key: " ", code: "Space" });
     await waitFor(() => expect(preparedSessions().length).toBeGreaterThanOrEqual(2));
     expect(lastPrepared()?.startBeat).toBe(3);
   }, 30000);
@@ -178,9 +178,9 @@ describe("the message for a song with nothing to play", () => {
 
   it("shows once when Play is pressed again while it is on screen", async () => {
     await startApp();
-    await fireEvent.click(screen.getByRole("button", { name: "Play" }));
+    fireEvent.click(screen.getByRole("button", { name: "Play" }));
     await waitFor(() => expect(toastList().find((toast) => toast.message === emptySong)?.count).toBe(1));
-    await fireEvent.click(screen.getByRole("button", { name: "Play" }));
+    fireEvent.click(screen.getByRole("button", { name: "Play" }));
     await waitFor(() => expect(toastList().find((toast) => toast.message === emptySong)?.count).toBe(2));
     expect(shownTimes()).toBe(1);
   }, 30000);
@@ -189,19 +189,19 @@ describe("the message for a song with nothing to play", () => {
     await openVocalEditor((card) => fireEvent.keyDown(card, { key: "Enter" }));
     now += 1000;
     expect(playTarget()).toBe("Playback target: voice");
-    await fireEvent.keyDown(window, { key: " ", code: "Space" });
+    fireEvent.keyDown(window, { key: " ", code: "Space" });
     await waitFor(() => expect(preparedSessions()).toHaveLength(1));
-    await fireEvent.input(screen.getByLabelText("Tune slider"), { target: { value: "0.5" } });
+    fireEvent.input(screen.getByLabelText("Tune slider"), { target: { value: "0.5" } });
     await waitFor(() => expect(preparedSessions().length).toBeGreaterThanOrEqual(2), { timeout: 3000 });
     const { session, trackId } = lastPrepared()!;
     expect(session.tracks.find((track) => track.id === trackId)!.clips[0]!.audio).toBe('vocal(file("/takes/voice.wav"), tune: 0.5)');
     expect(shownTimes(), "after the edit").toBe(0);
     const ruler = document.querySelector<HTMLElement>("[data-vocal-ruler]")!;
-    await fireEvent.pointerDown(ruler, { button: 0, pointerId: 2, clientX: 120 });
-    await fireEvent.pointerUp(window, { button: 0, pointerId: 2, clientX: 120 });
+    fireEvent.pointerDown(ruler, { button: 0, pointerId: 2, clientX: 120 });
+    fireEvent.pointerUp(window, { button: 0, pointerId: 2, clientX: 120 });
     expect(shownTimes(), "after the ruler").toBe(0);
     const before = preparedSessions().length;
-    await fireEvent.keyDown(window, { key: " ", code: "Space", shiftKey: true });
+    fireEvent.keyDown(window, { key: " ", code: "Space", shiftKey: true });
     // Shift+Space started the idea from its start. An idea's start never
     // reaches the song, so the song's sentence and the song's Play cannot follow.
     await waitFor(() => expect(preparedSessions().length).toBeGreaterThan(before));

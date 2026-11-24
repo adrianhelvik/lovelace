@@ -39,8 +39,8 @@ describe("workspace commands", () => {
     ]} onClose={close} />);
     const input = screen.getByRole("combobox", { name: "Find a command" });
     expect(document.activeElement).toBe(input);
-    await fireEvent.keyDown(input, { key: "ArrowDown" });
-    await fireEvent.keyDown(input, { key: "Enter" });
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    fireEvent.keyDown(input, { key: "Enter" });
     expect(second).toHaveBeenCalledOnce();
     expect(first).not.toHaveBeenCalled();
     expect(close).toHaveBeenCalledOnce();
@@ -57,13 +57,13 @@ describe("workspace commands", () => {
     ]} onClose={() => setOpen(false)} /></Show></>);
     const trigger = screen.getByRole("button", { name: "Commands" });
     trigger.focus();
-    await fireEvent.click(trigger);
+    fireEvent.click(trigger);
     const input = screen.getByRole("combobox");
-    await fireEvent.input(input, { target: { value: "no such action" } });
+    fireEvent.input(input, { target: { value: "no such action" } });
     expect(screen.getByText("No matching commands")).toBeTruthy();
-    await fireEvent.keyDown(input, { key: "Enter" });
+    fireEvent.keyDown(input, { key: "Enter" });
     expect(action).not.toHaveBeenCalled();
-    await fireEvent.keyDown(input, { key: "Escape" });
+    fireEvent.keyDown(input, { key: "Escape" });
     expect(screen.queryByRole("dialog", { name: "Commands" })).toBeNull();
     expect(document.activeElement).toBe(trigger);
   });

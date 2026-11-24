@@ -39,13 +39,13 @@ describe("standalone Browser sound audition", () => {
     expect(screen.getByRole<HTMLSelectElement>("combobox", { name: "Apply to track" }).value).toBe("");
     expect(screen.getByRole("option", { name: "New phrase" })).toBeTruthy();
 
-    await fireEvent.click(screen.getByRole("button", { name: preset.name }));
+    fireEvent.click(screen.getByRole("button", { name: preset.name }));
     expect(view.standalone).toHaveBeenCalledWith(preset.expression, preset.name);
     expect(view.trackAudition).not.toHaveBeenCalled();
     expect(view.apply).not.toHaveBeenCalled();
     expect(screen.getByText("New phrase")).toBeTruthy();
 
-    await fireEvent.click(screen.getByRole("button", { name: "Create phrase" }));
+    fireEvent.click(screen.getByRole("button", { name: "Create phrase" }));
     expect(view.stop).toHaveBeenCalledOnce();
     expect(view.createPhrase).toHaveBeenCalledWith(preset.expression, preset.name);
     expect(view.apply).not.toHaveBeenCalled();
@@ -54,25 +54,25 @@ describe("standalone Browser sound audition", () => {
   it("supports keyboard preview and acceptance", async () => {
     const view = renderBrowser();
     const sound = screen.getByRole("button", { name: "Sub Sine" });
-    await fireEvent.keyDown(sound, { key: "Enter" });
+    fireEvent.keyDown(sound, { key: "Enter" });
     expect(view.standalone).toHaveBeenCalledOnce();
-    await fireEvent.keyDown(sound, { key: "Enter" });
+    fireEvent.keyDown(sound, { key: "Enter" });
     expect(view.createPhrase).toHaveBeenCalledOnce();
   });
 
   it("stops a standalone preview before changing to a track target", async () => {
     const view = renderBrowser({ tracks: [lead] });
-    await fireEvent.click(screen.getByRole("button", { name: "Sub Sine" }));
+    fireEvent.click(screen.getByRole("button", { name: "Sub Sine" }));
     expect(view.standalone).toHaveBeenCalledOnce();
 
-    await fireEvent.change(screen.getByRole("combobox", { name: "Apply to track" }), {
+    fireEvent.change(screen.getByRole("combobox", { name: "Apply to track" }), {
       target: { value: String(lead.id) },
     });
     expect(view.target()).toBe(lead.id);
     expect(view.stop).toHaveBeenCalledOnce();
     expect(screen.queryByRole("button", { name: "Create phrase" })).toBeNull();
 
-    await fireEvent.click(screen.getByRole("button", { name: "Sub Sine" }));
+    fireEvent.click(screen.getByRole("button", { name: "Sub Sine" }));
     expect(view.trackAudition).toHaveBeenCalledWith(lead.id, expect.any(String));
   });
 });

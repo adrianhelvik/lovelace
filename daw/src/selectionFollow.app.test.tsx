@@ -38,11 +38,11 @@ const trackPanel = () => screen.queryByRole("region", { name: /^Track panel · /
 
 it("moves the open Track panel to the sound of the phrase the user selects next", async () => {
   await startOnCanvas();
-  await fireEvent.click(await screen.findByTitle("Edit Bass"));
+  fireEvent.click(await screen.findByTitle("Edit Bass"));
   await waitFor(() => expect(trackPanel()?.getAttribute("aria-label")).toBe("Track panel · Bass"));
   const hats = document.querySelector<HTMLElement>('[data-song-placement="2"]')!;
   hats.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0 }));
   window.dispatchEvent(new MouseEvent("pointerup", { bubbles: true, button: 0 }));
-  await fireEvent.click(hats);
+  fireEvent.click(hats);
   await waitFor(() => expect(trackPanel()?.getAttribute("aria-label")).toBe("Track panel · Hat"));
 }, 30000);

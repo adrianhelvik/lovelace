@@ -62,7 +62,7 @@ describe("NoteExpressionSurface", () => {
     const b = { ...makeNote(64), expression: { tremolo: makeNote().expression!.tremolo }, velocity: 0.6 };
     const { notes, onBeginEdit, svg } = renderSurface([a, b]);
 
-    await fireEvent.click(svg, { clientX: 200, clientY: 25 });
+    fireEvent.click(svg, { clientX: 200, clientY: 25 });
 
     for (const note of notes()) {
       expect(note.expression?.bend?.points).toEqual([
@@ -106,7 +106,7 @@ describe("NoteExpressionSurface", () => {
 
   it("deletes a focused breakpoint while preserving other expressions", async () => {
     const { notes } = renderSurface();
-    await fireEvent.keyDown(screen.getByRole("slider", { name: "Pitch point 2" }), { key: "Delete" });
+    fireEvent.keyDown(screen.getByRole("slider", { name: "Pitch point 2" }), { key: "Delete" });
 
     expect(notes()[0]!.expression?.bend?.points).toEqual([
       { position: 0, value: 0 }, { position: 1, value: 7 },
@@ -116,9 +116,9 @@ describe("NoteExpressionSurface", () => {
 
   it("shapes periodic depth, edits rate, and clears only the active expression", async () => {
     const { notes } = renderSurface([makeNote()], "vibrato");
-    await fireEvent.click(screen.getByRole("button", { name: "Swell" }));
-    await fireEvent.click(screen.getByRole("button", { name: "Free rate" }));
-    await fireEvent.change(screen.getByLabelText("Rate Hz"), { target: { value: "7.5" } });
+    fireEvent.click(screen.getByRole("button", { name: "Swell" }));
+    fireEvent.click(screen.getByRole("button", { name: "Free rate" }));
+    fireEvent.change(screen.getByLabelText("Rate Hz"), { target: { value: "7.5" } });
 
     expect(notes()[0]!.expression?.vibrato).toEqual({
       rate: { kind: "hz", value: 7.5 },
@@ -127,7 +127,7 @@ describe("NoteExpressionSurface", () => {
         points: [{ position: 0, value: 0 }, { position: 0.5, value: 30 }, { position: 1, value: 0 }],
       },
     });
-    await fireEvent.click(screen.getByRole("button", { name: "Clear vibrato" }));
+    fireEvent.click(screen.getByRole("button", { name: "Clear vibrato" }));
     expect(notes()[0]!.expression?.vibrato).toBeUndefined();
     expect(notes()[0]!.expression?.bend).toBeDefined();
   });
@@ -135,8 +135,8 @@ describe("NoteExpressionSurface", () => {
   it("uses direct curve and synced-rate controls without native selects", async () => {
     const { notes } = renderSurface([makeNote()], "vibrato");
     expect(document.querySelector("select")).toBeNull();
-    await fireEvent.click(screen.getByRole("button", { name: "Curve Ease out" }));
-    await fireEvent.click(screen.getByRole("button", { name: "Rate 1/16" }));
+    fireEvent.click(screen.getByRole("button", { name: "Curve Ease out" }));
+    fireEvent.click(screen.getByRole("button", { name: "Rate 1/16" }));
     expect(notes()[0]!.expression?.vibrato?.depth.curve).toBe("ease_out");
     expect(notes()[0]!.expression?.vibrato?.rate).toEqual({ kind: "beats", value: 0.25 });
   });
@@ -144,13 +144,13 @@ describe("NoteExpressionSurface", () => {
   it("edits tremolo depth without changing pitch and displays volume pulses", async () => {
     const source = makeNote();
     const { notes } = renderSurface([source]);
-    await fireEvent.click(screen.getByRole("tab", { name: "Tremolo" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Tremolo" }));
     const before = document.querySelector("[data-tremolo-volume]")!.getAttribute("d");
-    await fireEvent.keyDown(screen.getByRole("slider", { name: "Tremolo point 2" }), { key: "ArrowUp" });
+    fireEvent.keyDown(screen.getByRole("slider", { name: "Tremolo point 2" }), { key: "ArrowUp" });
     expect(notes()[0]?.expression?.tremolo?.depth.to).toBeCloseTo(.51);
     expect(notes()[0]!.expression?.bend).toEqual(source.expression!.bend);
     expect(notes()[0]!.pitch).toBe(source.pitch);
-    await fireEvent.click(screen.getByRole("button", { name: "Rate 1/16" }));
+    fireEvent.click(screen.getByRole("button", { name: "Rate 1/16" }));
     expect(document.querySelector("[data-tremolo-volume]")!.getAttribute("d")).not.toBe(before);
   });
 
@@ -181,19 +181,19 @@ describe("NoteExpressionSurface", () => {
   it("makes motion constant without silently increasing its depth", async () => {
     const source = { ...makeNote(), expression: { vibrato: { rate: { kind: "hz" as const, value: 5 }, depth: { from: 0, to: 8, curve: "linear" as const } } } };
     const { notes } = renderSurface([source], "vibrato");
-    await fireEvent.click(screen.getByRole("button", { name: "Constant" }));
+    fireEvent.click(screen.getByRole("button", { name: "Constant" }));
     expect(notes()[0]?.expression?.vibrato?.depth.from).toBe(8);
     expect(notes()[0]?.expression?.vibrato?.depth.to).toBe(8);
-    await fireEvent.click(screen.getByRole("button", { name: "Swell" }));
+    fireEvent.click(screen.getByRole("button", { name: "Swell" }));
     expect(notes()[0]?.expression?.vibrato?.depth.points?.[1]?.value).toBe(8);
   });
 
   it("preserves the audible rate when switching between beat and Hz units", async () => {
     const source = { ...makeNote(), expression: { vibrato: { rate: { kind: "beats" as const, value: .5 }, depth: { from: 8, to: 8, curve: "linear" as const } } } };
     const { notes } = renderSurface([source], "vibrato");
-    await fireEvent.click(screen.getByRole("button", { name: "Free rate" }));
+    fireEvent.click(screen.getByRole("button", { name: "Free rate" }));
     expect(notes()[0]?.expression?.vibrato?.rate).toEqual({ kind: "hz", value: 4 });
-    await fireEvent.click(screen.getByRole("button", { name: "Sync rate" }));
+    fireEvent.click(screen.getByRole("button", { name: "Sync rate" }));
     expect(notes()[0]?.expression?.vibrato?.rate).toEqual({ kind: "beats", value: .5 });
     expect(notes()[0]!.expression?.vibrato?.depth).toEqual(source.expression.vibrato.depth);
   });
