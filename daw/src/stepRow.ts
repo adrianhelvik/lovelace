@@ -53,7 +53,8 @@ export function toggleStep(
   const denom = Math.max(1, gridDenom);
   const hits = new Set(noteIndicesAtCell(notes, pitch, index, denom));
   if (hits.size > 0) return notes.filter((_, i) => !hits.has(i));
-  return [...notes, { pitch, start_beats: index / denom, length_beats: 1 / denom, velocity }];
+  // The same floor as a velocity drag: no path stores a silent hit.
+  return [...notes, { pitch, start_beats: index / denom, length_beats: 1 / denom, velocity: Math.max(0.01, Math.min(1, velocity)) }];
 }
 
 /** The rows a sound shows as steps: its own row for one drum, one row per pad

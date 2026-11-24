@@ -51,8 +51,12 @@ describe("inheritedNoteLength", () => {
 describe("inheritedNoteVelocity", () => {
   it("prefers the last velocity", () => {
     expect(inheritedNoteVelocity(0.3)).toBe(0.3);
-    expect(inheritedNoteVelocity(0)).toBe(0);
+    expect(inheritedNoteVelocity(0.05)).toBe(0.05);
     expect(inheritedNoteVelocity(1)).toBe(1);
+  });
+  it("does not hand a silent velocity on to new notes", () => {
+    expect(inheritedNoteVelocity(0)).toBe(DEFAULT_VELOCITY);
+    expect(inheritedNoteVelocity(0.01)).toBe(DEFAULT_VELOCITY);
   });
   it("defaults when nothing set or out of range", () => {
     expect(inheritedNoteVelocity(null)).toBe(DEFAULT_VELOCITY);

@@ -13,6 +13,10 @@ describe("stepsOf", () => {
 });
 
 describe("toggleStep", () => {
+  it("never adds a silent hit", () => {
+    expect(toggleStep([], 36, 0, 4, 0)[0]!.velocity).toBe(0.01);
+    expect(toggleStep([], 36, 0, 4, 1.5)[0]!.velocity).toBe(1);
+  });
   it("adds a one-step hit to an empty step and removes it again", () => {
     const on = toggleStep([], 36, 6, 4, 0.7);
     expect(on).toEqual([{ pitch: 36, start_beats: 1.5, length_beats: 0.25, velocity: 0.7 }]);

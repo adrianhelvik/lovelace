@@ -25,10 +25,16 @@ export function inheritedNoteLength(last: number | null, gridDenom: number): num
   return last != null && last > 0 ? last : fallbackNoteLength(gridDenom);
 }
 
+/** Below this, a velocity is too quiet to hand on: a new note that inherits it
+ *  is (near-)silent, and nothing on screen says why. */
+export const MIN_INHERITED_VELOCITY = 0.05;
+
 /** Velocity a freshly-placed note should take: the last velocity the user set
- *  this session, else {@link DEFAULT_VELOCITY}. */
+ *  this session, else {@link DEFAULT_VELOCITY}. A last velocity under
+ *  {@link MIN_INHERITED_VELOCITY} is not inherited, so turning one note down to
+ *  nothing never makes every later note silent. */
 export function inheritedNoteVelocity(last: number | null): number {
-  return last != null && last >= 0 && last <= 1 ? last : DEFAULT_VELOCITY;
+  return last != null && last >= MIN_INHERITED_VELOCITY && last <= 1 ? last : DEFAULT_VELOCITY;
 }
 
 /** Which grid cell (integer index) a beat falls in, at `gridDenom` cells/beat. */
