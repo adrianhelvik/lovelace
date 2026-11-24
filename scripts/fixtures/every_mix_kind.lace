@@ -60,7 +60,7 @@ bus moving {
   inputs: [t_3]
   -> lpf_mod(300, lfo(2), 1500, 0.7)
   -> hpf_mod(40hz, lfo(0.5), 80, 0.2)
-  -> bpf_mod(800hz, seq([0, 0.5, 1.0, 0.5], "1/4"), 400, 0.2)
+  -> bpf_mod(800hz, seq([0, 0.5, 1.0, 0.5], 0.25), 400, 0.2)
   -> drive_mod(2, lfo(3), 1)
   -> reverb_mod(0.5, lfo(0.25), 0.3, 0.5, 0.3)
   -> delay_mod(0.2, lfo(0.7), 0.002, 0.3, 0.3)
