@@ -167,39 +167,39 @@ describe("try mode, for changing a track's sound while the song plays", () => {
     expect(selectedName()).toBe("Odd 1");
   });
 
-  it("puts each sound the arrows move to on the track, and plays no preview of its own", async () => {
+  it("puts each sound the arrows move to on the track, and plays no preview of its own", () => {
     const { tried, calls, selectedName } = setupTry();
     const search = screen.getByRole("searchbox", { name: "Search sounds" });
-    await fireEvent.keyDown(search, { key: "ArrowDown" });
+    fireEvent.keyDown(search, { key: "ArrowDown" });
     const next = selectedName();
     expect(next).not.toBe("Reese Bass");
     expect(tried).toHaveBeenLastCalledWith(expect.objectContaining({ name: next }));
-    await fireEvent.keyDown(search, { key: "ArrowUp" });
+    fireEvent.keyDown(search, { key: "ArrowUp" });
     expect(tried).toHaveBeenLastCalledWith(expect.objectContaining({ name: "Reese Bass", expression: reese.expression }));
     expect(calls.audition).not.toHaveBeenCalled();
   });
 
-  it("tries a sound on a click", async () => {
+  it("tries a sound on a click", () => {
     const { tried, option } = setupTry();
-    await fireEvent.click(option("FM Bass"));
+    fireEvent.click(option("FM Bass"));
     expect(tried).toHaveBeenLastCalledWith(expect.objectContaining({ name: "FM Bass" }));
   });
 
-  it("keeps with Enter and goes back with Escape, ✕ or a press outside", async () => {
+  it("keeps with Enter and goes back with Escape, ✕ or a press outside", () => {
     const { calls, selectedName } = setupTry();
     const search = screen.getByRole("searchbox", { name: "Search sounds" });
-    await fireEvent.keyDown(search, { key: "ArrowDown" });
-    await fireEvent.keyDown(search, { key: "Enter" });
+    fireEvent.keyDown(search, { key: "ArrowDown" });
+    fireEvent.keyDown(search, { key: "Enter" });
     expect(calls.choose).toHaveBeenCalledWith(expect.objectContaining({ name: selectedName() }));
     expect(calls.close).not.toHaveBeenCalled();
 
-    await fireEvent.keyDown(search, { key: "Escape" });
+    fireEvent.keyDown(search, { key: "Escape" });
     expect(calls.close).toHaveBeenCalledTimes(1);
-    await fireEvent.click(screen.getByRole("button", { name: "Back to Bass 1 (Esc)" }));
+    fireEvent.click(screen.getByRole("button", { name: "Back to Bass 1 (Esc)" }));
     expect(calls.close).toHaveBeenCalledTimes(2);
-    await fireEvent.pointerDown(document.body);
+    fireEvent.pointerDown(document.body);
     expect(calls.close).toHaveBeenCalledTimes(3);
-    await fireEvent.pointerDown(search);
+    fireEvent.pointerDown(search);
     expect(calls.close).toHaveBeenCalledTimes(3);
   });
 
@@ -208,28 +208,28 @@ describe("try mode, for changing a track's sound while the song plays", () => {
     expect(screen.getByText(/Esc, ✕ or a click outside: back to Bass 1/)).toBeTruthy();
   });
 
-  it("plays or stops the song with Space, and keeps the picker's keys from the app", async () => {
+  it("plays or stops the song with Space, and keeps the picker's keys from the app", () => {
     const { play } = setupTry();
     const onWindow = vi.fn();
     window.addEventListener("keydown", onWindow);
     const search = screen.getByRole("searchbox", { name: "Search sounds" });
-    await fireEvent.keyDown(search, { key: " " });
+    fireEvent.keyDown(search, { key: " " });
     expect(play).toHaveBeenCalledTimes(1);
-    await fireEvent.keyDown(screen.getByRole("listbox", { name: "Sounds" }), { key: " " });
+    fireEvent.keyDown(screen.getByRole("listbox", { name: "Sounds" }), { key: " " });
     expect(play).toHaveBeenCalledTimes(2);
-    await fireEvent.keyDown(search, { key: "ArrowDown" });
+    fireEvent.keyDown(search, { key: "ArrowDown" });
     expect(onWindow).not.toHaveBeenCalled();
     // Undo and the other keys with Cmd still reach the app.
-    await fireEvent.keyDown(search, { key: "z", metaKey: true });
+    fireEvent.keyDown(search, { key: "z", metaKey: true });
     expect(onWindow).toHaveBeenCalledTimes(1);
     window.removeEventListener("keydown", onWindow);
   });
 
-  it("types a space into a search that has text", async () => {
+  it("types a space into a search that has text", () => {
     const { play } = setupTry();
     const search = screen.getByRole("searchbox", { name: "Search sounds" });
-    await fireEvent.input(search, { target: { value: "warm" } });
-    await fireEvent.keyDown(search, { key: " " });
+    fireEvent.input(search, { target: { value: "warm" } });
+    fireEvent.keyDown(search, { key: " " });
     expect(play).not.toHaveBeenCalled();
   });
 

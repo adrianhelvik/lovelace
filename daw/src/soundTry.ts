@@ -57,6 +57,9 @@ export function createSoundTry(options: {
   let stopListening: (() => void) | null = null;
   /** True while the try's own step changes the document. */
   let stepping = false;
+  /** The sounds of the open try, as the history listener reads them. */
+  let from: TrySound | null = null;
+  let to: TrySound | null = null;
 
   const same = (a: TrySound, b: TrySound) => a.expression === b.expression && (a.name ?? "") === (b.name ?? "");
 
@@ -71,12 +74,12 @@ export function createSoundTry(options: {
   /** Closes the step, or reverts when the track is back where it started,
    *  so a try that changed nothing leaves no undo step. */
   function settle(at: ReturnType<TryHistory["mark"]>) {
-    const from = original(), to = tried();
     if (from && to && same(from, to)) history.revert(at);
     else history.closeStep();
   }
 
   function end(how: SoundTryEnd) {
+    from = to = null;
     setOriginal(null);
     setTried(null);
     options.onEnd?.(how);
@@ -93,12 +96,13 @@ export function createSoundTry(options: {
     active: () => original() != null,
     original,
     tried,
-    begin(from) {
+    begin(sound) {
       if (mark) keep();
       mark = history.mark();
       history.openStep();
-      setOriginal(from);
-      setTried(from);
+      from = to = sound;
+      setOriginal(sound);
+      setTried(sound);
       stopListening = history.onWillChange((cause) => {
         if (stepping || !mark) return;
         const at = finish()!;
@@ -108,14 +112,14 @@ export function createSoundTry(options: {
       });
     },
     step(sound) {
-      const last = tried();
-      if (!mark || !last || same(last, sound)) return;
+      if (!mark || !to || same(to, sound)) return;
       stepping = true;
       try {
         options.apply(sound);
       } finally {
         stepping = false;
       }
+      to = sound;
       setTried(sound);
     },
     keep,

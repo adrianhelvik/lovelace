@@ -148,14 +148,12 @@ export default function SoundPicker(props: SoundPickerProps): JSX.Element {
   let panel: HTMLDivElement | undefined;
   // In try mode nothing covers the page. A press outside the picker goes
   // back, as Escape does, before the press does anything there.
-  if (props.onTry) {
-    const pressOutside = (event: PointerEvent) => {
-      if (dragging() || !panel || (event.target instanceof Node && panel.contains(event.target))) return;
-      close();
-    };
-    window.addEventListener("pointerdown", pressOutside, true);
-    onCleanup(() => window.removeEventListener("pointerdown", pressOutside, true));
-  }
+  const pressOutside = (event: PointerEvent) => {
+    if (!trying() || dragging() || !panel || (event.target instanceof Node && panel.contains(event.target))) return;
+    close();
+  };
+  window.addEventListener("pointerdown", pressOutside, true);
+  onCleanup(() => window.removeEventListener("pointerdown", pressOutside, true));
   /** In try mode the picker keeps its keys from the app's shortcuts, except
    *  Escape, which closes it, and the keys with Cmd or Ctrl, such as undo.
    *  Space plays or stops the song, unless it types into a search. */

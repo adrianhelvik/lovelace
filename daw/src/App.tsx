@@ -187,7 +187,7 @@ import SessionDetails from "./components/SessionDetails";
 import PianoRoll from "./components/PianoRoll";
 import VocalEditor from "./components/VocalEditor";
 import WarpEditor from "./components/WarpEditor";
-import SoundPicker, { type SoundPickerProps } from "./components/SoundPicker";
+import SoundPicker, { type PickedSound, type SoundPickerProps } from "./components/SoundPicker";
 import MotionPanel from "./components/MotionPanel";
 import CommandPalette, { type Command } from "./components/CommandPalette";
 import { transformTrackNotes } from "./noteMotion";
@@ -230,7 +230,8 @@ import ChoiceDialogHost from "./components/ChoiceDialogHost";
 import BrowserSidebar from "./components/BrowserSidebar";
 import { trackSounds } from "./patchGraph";
 import { makeTrackSoundPrivate } from "./patchEdits";
-import { appendSoundExpressionEffect, appendSoundExpressionEffects, readSoundExpressionEffects, writeSoundExpressionEffects } from "./soundExpressionEffects";
+import { appendSoundExpressionEffect, appendSoundExpressionEffects, readSoundExpressionEffects, replaceSoundExpressionSource, writeSoundExpressionEffects } from "./soundExpressionEffects";
+import { createSoundTry } from "./soundTry";
 import ToastHost from "./components/ToastHost";
 import SourceWorkspace from "./components/SourceWorkspace";
 import { CLIP_COLORS } from "./components/PianoRoll";
@@ -6979,6 +6980,46 @@ export default function App() {
     }
   }
 
+  /** Trying sounds on the Track panel's sound while the song plays: the
+   *  sound picker in try mode. `source` is the sound without its effects,
+   *  `full` with them, as it was when the try began. */
+  const [tryingSound, setTryingSound] = createSignal<{ target: SoundTarget; full: string; source: string; name: string; shared: boolean; usageCount?: number } | null>(null);
+  const soundTry = createSoundTry({
+    history,
+    apply: (sound) => changePanelSound(sound.expression, false, sound.name),
+    onEnd: () => { setTryingSound(null); stopSoundListening(); },
+  });
+  function openSoundTry() {
+    const target = soundTarget(), sound = soundTargetInfo();
+    if (!target || !sound) return;
+    const shared = target.kind === "shared";
+    setTryingSound({ target, full: sound.expression, source: readSoundExpressionEffects(sound.expression).sourceExpression,
+      name: sound.name, shared, usageCount: sound.usageCount });
+    soundTry.begin(shared ? { expression: sound.expression, name: sound.name } : { expression: sound.expression });
+  }
+  /** Puts `sound` on the panel's sound with the effects it had. While the
+   *  song is stopped it also plays the track's phrase in it. While the song
+   *  plays, the song plays it, and nothing else does. */
+  function trySound(sound: PickedSound, hear = true) {
+    const trying = tryingSound();
+    if (!trying) return;
+    const back = sound.expression.trim() === trying.source.trim();
+    soundTry.step({
+      expression: back ? trying.full : replaceSoundExpressionSource(trying.full, sound.expression),
+      name: trying.shared ? (back ? trying.name : sound.name) : undefined,
+    });
+
+
+    if (hear && !playback.isPlaying() && !soundAudition.playing() && !soundAudition.busy()) void toggleSoundListening();
+  }
+  // A try belongs to the sound it began on. Another sound in the panel, or
+  // none, keeps it.
+  createEffect(() => {
+    const trying = tryingSound();
+    if (trying && (soundTarget() !== trying.target || !soundTargetInfo())) untrack(() => soundTry.keep());
+  });
+  onCleanup(() => soundTry.keep());
+
   /** The sound the Track panel edits, with its usage when it is shared. */
   function panelSound() {
     const sound = soundTargetInfo();
@@ -9733,6 +9774,17 @@ export default function App() {
                   onChoose={(sound) => { setAddingTrackSound(false); addTrackWithSound(sound.expression, sound.name); }}
                   onClose={() => setAddingTrackSound(false)} />
               </Show>
+              <Show when={tryingSound()}>
+                {(trying) => (
+                  <SoundPicker title="Change sound" chooseLabel="Keep" onPlayKeys={pickerPlayback.onPlayKeys} onStopAudition={pickerPlayback.onStopAudition}
+                    current={{ expression: trying().source, name: trying().name }}
+                    scope={trying().shared && (trying().usageCount ?? 0) > 1 ? `Changes ${trying().usageCount} phrases` : undefined}
+                    favourites={favorites()} onToggleFavourite={(name) => setFavorites((cur) => toggleFavorite(cur, name))}
+                    onTry={trySound} onTogglePlay={() => void playback.togglePlay()}
+                    onChoose={(sound) => { trySound(sound, false); soundTry.keep(); }}
+                    onClose={() => soundTry.revert()} />
+                )}
+              </Show>
               <Show when={addingSharedSound()}>
                 <SoundPicker title="Add a sound to the shelf" chooseLabel="Add to shelf" {...pickerPlayback}
                   favourites={favorites()} onToggleFavourite={(name) => setFavorites((cur) => toggleFavorite(cur, name))}
@@ -9796,6 +9848,7 @@ export default function App() {
                       }}
                       onSoundChange={changePanelSound}
                       onMakePrivateCopy={panelMakePrivateCopy()}
+                      onTrySounds={openSoundTry}
                       onChooseSound={soundTarget()?.kind === "shared" && (soundTarget() as { phraseId?: number }).phraseId != null ? () => {
                         const target = soundTarget(); clearPanelSound();
                         if (target?.kind === "shared" && target.phraseId != null) setSoundAssignmentPhraseIds([target.phraseId]);
