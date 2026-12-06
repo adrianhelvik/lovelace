@@ -688,6 +688,7 @@ pub struct GroupSettings {
 /// Section runtime value.
 #[derive(Debug, Clone)]
 pub struct SectionValue {
+    pub name: Option<String>,
     pub duration: Option<Value>,
     pub tempo: Option<Value>,
     /// Optional per-section time signature override from `ctx time = N/M`.

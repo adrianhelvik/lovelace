@@ -127,6 +127,8 @@ pub struct TrackState {
     /// track's VoiceManager drums and writes them here so the graph can route
     /// the audio through bus effects.  `None` for all other track types.
     pub injectable_node: Option<graph::NodeId>,
+    /// Post-FX RMS level of this track in the latest processed audio block.
+    pub last_block_rms: f32,
 }
 
 /// Audio engine state.
@@ -148,6 +150,8 @@ pub struct AudioEngine {
     /// Where each tempo of the song starts, as `(start sample, BPM)` in time
     /// order. Empty for a program without sections, whose tempo is constant.
     tempo_map: Vec<(u64, f64)>,
+    /// Resolved named sections recorded by `play_song`.
+    pub named_sections: Vec<NamedSection>,
     /// Where each beat of a song with `tempo … at bar(n)` lines sounds. Notes
     /// are placed through it. `None` for a song without such lines, whose
     /// sections each keep one tempo.
@@ -332,6 +336,17 @@ pub struct SectionTiming {
     pub tempo: f64,
 }
 
+/// Named song section with its resolved sample & beat span on the song timeline.
+#[derive(Debug, Clone)]
+pub struct NamedSection {
+    pub name: String,
+    pub start_beat: f64,
+    pub end_beat: f64,
+    pub start_sample: u64,
+    pub end_sample: u64,
+    pub tempo: f64,
+}
+
 /// A track or bus that an effect follows, such as the kick a ducking
 /// compressor listens to.
 struct Followed {
@@ -416,6 +431,7 @@ impl AudioEngine {
             time_samples: 0,
             tempo: 120.0,
             tempo_map: Vec::new(),
+            named_sections: Vec::new(),
             beat_map: None,
             time_sig: (4, 4),
             config,
@@ -1175,6 +1191,7 @@ impl AudioEngine {
         };
 
         for track_idx in 0..self.tracks.len() {
+            self.tracks[track_idx].last_block_rms = 0.0;
             let track_id = self.tracks[track_idx].track_id;
             let voice_node = self.tracks[track_idx].voice_node;
             let has_track_effects = !self.tracks[track_idx].effects.is_empty();
@@ -1183,7 +1200,21 @@ impl AudioEngine {
                 // This track is an input of a bus. graph.process() above has
                 // already carried its audio through the bus, and the post-track
                 // loop below reads the bus output, so the track is not added
-                // to the mix here.
+                // to the mix here. Still capture its post-FX RMS for stems/video.
+                let bus_src = self.tracks[track_idx]
+                    .track_output_node
+                    .or(voice_node)
+                    .or(self.tracks[track_idx].synth_output_node);
+                if let Some(nid) = bus_src {
+                    if let Some(out) = self.graph.get_node_output(nid) {
+                        let vol = self.tracks[track_idx].volume;
+                        let n = out.len().min(2 * block_size);
+                        if n > 0 {
+                            let sum_sq: f32 = out[..n].iter().map(|&x| (x * vol) * (x * vol)).sum();
+                            self.tracks[track_idx].last_block_rms = (sum_sq / n as f32).sqrt();
+                        }
+                    }
+                }
                 continue;
             }
 
@@ -1254,6 +1285,28 @@ impl AudioEngine {
             // Accumulate into the track mix with volume and pan. A stereo track
             // keeps its own width around the pan position.
             let vol = self.tracks[track_idx].volume;
+            if block_size > 0 {
+                let sum_sq: f32 = if is_stereo {
+                    self.track_buffer[..block_size]
+                        .iter()
+                        .zip(self.track_buffer_right[..block_size].iter())
+                        .map(|(&l, &r)| {
+                            let lv = l * vol;
+                            let rv = r * vol;
+                            0.5 * (lv * lv + rv * rv)
+                        })
+                        .sum()
+                } else {
+                    self.track_buffer[..block_size]
+                        .iter()
+                        .map(|&x| {
+                            let v = x * vol;
+                            v * v
+                        })
+                        .sum()
+                };
+                self.tracks[track_idx].last_block_rms = (sum_sq / block_size as f32).sqrt();
+            }
             let (pan_left, pan_right) = Self::constant_power_pan_gains(self.tracks[track_idx].pan);
             if is_stereo {
                 if stereo_output {
@@ -2034,6 +2087,7 @@ impl AudioEngine {
             bus_send_gain_nodes_r: Vec::new(),
             injectable_node: None,
             source_was_active: false,
+            last_block_rms: 0.0,
         });
         self.track_indices.insert(track_id, idx);
         self.active_track_flags.resize(self.tracks.len(), false);
@@ -2404,6 +2458,11 @@ impl AudioEngine {
 
     /// Set where each tempo of the song starts. While the engine processes,
     /// every effect, LFO and voice reads the tempo at the playhead from it.
+    /// Read the recorded `(start_sample, bpm)` tempo segments.
+    pub fn tempo_map(&self) -> &[(u64, f64)] {
+        &self.tempo_map
+    }
+
     pub fn set_tempo_map(&mut self, timeline: &[SectionTiming]) {
         self.tempo_map = timeline.iter().map(|s| (s.start_sample, s.tempo)).collect();
     }

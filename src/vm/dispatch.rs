@@ -6072,7 +6072,8 @@ impl VM {
             self.audio.as_mut().unwrap().set_beat_map(map);
         }
 
-        for section_val in &song.sections {
+        let mut named_sections: Vec<crate::audio::NamedSection> = Vec::new();
+        for (sec_idx, section_val) in song.sections.iter().enumerate() {
             let section = match section_val {
                 Value::Section(s) => *s,
                 _ => continue,
@@ -6086,8 +6087,9 @@ impl VM {
                 .and_then(|t| t.as_float())
                 .unwrap_or(song.tempo);
             let seg_start_sample = current_sample;
+            let seg_start_beat = cur_beat;
             timeline.push(crate::audio::SectionTiming {
-                start_beat: cur_beat,
+                start_beat: seg_start_beat,
                 start_sample: seg_start_sample,
                 tempo: seg_tempo,
             });
@@ -6095,6 +6097,18 @@ impl VM {
             let dur_samples = current_sample.saturating_sub(seg_start_sample);
             let spb = sample_rate * 60.0 / seg_tempo.max(1e-9);
             cur_beat += dur_samples as f64 / spb.max(1e-9);
+            let sec_name = section
+                .name
+                .clone()
+                .unwrap_or_else(|| format!("section_{}", sec_idx + 1));
+            named_sections.push(crate::audio::NamedSection {
+                name: sec_name,
+                start_beat: seg_start_beat,
+                end_beat: cur_beat,
+                start_sample: seg_start_sample,
+                end_sample: current_sample,
+                tempo: seg_tempo,
+            });
         }
 
         // Compute song duration from scheduled events + release tail.
@@ -6115,6 +6129,7 @@ impl VM {
         // the right wall-clock sample (sprint 568). With no tempo map the
         // timeline is linear at the song tempo, reproducing the old behaviour.
         audio.set_tempo_map(&timeline);
+        audio.named_sections = named_sections;
         let oneshot_end = audio.prepare_scheduled_oneshots_mapped(&timeline, song.tempo);
         let last_event = audio.scheduler.last_event_time().max(oneshot_end);
         let release_tail = (audio.config.sample_rate * 0.4) as u64;
@@ -7386,6 +7401,12 @@ impl VM {
                             cloned.name = Some(name.clone());
                             value = Value::Track(self.heap.alloc(cloned));
                         }
+                    } else if let Value::Section(sec) = &value {
+                        if sec.name.as_deref() != Some(name.as_str()) {
+                            let mut cloned = (**sec).clone();
+                            cloned.name = Some(name.clone());
+                            value = Value::Section(self.heap.alloc(cloned));
+                        }
                     }
                     self.globals.define(name, value);
                 }
@@ -8315,6 +8336,7 @@ impl VM {
                             _ => None,
                         });
                     let section = SectionValue {
+                        name: None,
                         duration: None,
                         tempo,
                         time_sig,

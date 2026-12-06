@@ -6,7 +6,9 @@ pub mod debug;
 pub mod hir;pub mod lexer;
 pub mod module;
 pub mod parser;
+#[cfg(feature = "playback")]
 pub mod playback;
+pub mod video;
 pub mod plugin;
 pub mod runtime;
 pub mod stdlib;

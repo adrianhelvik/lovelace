@@ -22,9 +22,13 @@ edition = "2021"
 license = "AGPL-3.0-only"
 default-run = "lovelace"
 
+[features]
+default = ["playback"]
+playback = ["dep:cpal"]
+
 [dependencies]
 rustfft = "6.2"
-cpal = "0.15"
+cpal = { version = "0.15", optional = true }
 lovelace-vocal = { path = "crates/vocal" }
 symphonia = { version = "0.5", default-features = false, features = ["mp3", "flac", "aiff", "pcm"] }
 serde = { version = "1", features = ["derive"] }
