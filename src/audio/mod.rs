@@ -75,6 +75,8 @@ pub struct TrackState {
     /// it had one. A track played in several sections has one state per section,
     /// each carrying the same name.
     pub name: Option<String>,
+    /// The `.lace` `group` identifier this track belongs to, if any.
+    pub group: Option<String>,
     /// A fader curve from `|> fader(line { … })` and the level it multiplies
     /// (the master mix level of this track). The engine sets `volume` from it
     /// at the start of every block.
@@ -162,6 +164,8 @@ pub struct AudioEngine {
     active_effects: Vec<graph::NodeId>,
     /// Per-track rendering state.
     pub tracks: Vec<TrackState>,
+    /// Post-FX stereo RMS level per named mixing bus in the latest audio block.
+    pub last_bus_rms: std::collections::BTreeMap<String, f32>,
     /// Temporary buffer for effect processing.
     effect_buffer: Vec<f32>,
     /// Reusable graph-output buffer for block rendering.
@@ -437,6 +441,7 @@ impl AudioEngine {
             config,
             active_effects: Vec::new(),
             tracks: Vec::new(),
+            last_bus_rms: std::collections::BTreeMap::new(),
             effect_buffer: vec![0.0; block_size],
             graph_output_buffer: vec![0.0; block_size],
             track_mix_buffer: vec![0.0; block_size],
@@ -530,6 +535,13 @@ impl AudioEngine {
     pub fn name_track(&mut self, track_id: u32, name: &str) {
         if let Some(&idx) = self.track_indices.get(&track_id) {
             self.tracks[idx].name = Some(name.to_string());
+        }
+    }
+
+    /// Record the `.lace` group identifier of a registered track.
+    pub fn set_track_group(&mut self, track_id: u32, group: &str) {
+        if let Some(&idx) = self.track_indices.get(&track_id) {
+            self.tracks[idx].group = Some(group.to_string());
         }
     }
 
@@ -1349,16 +1361,56 @@ impl AudioEngine {
         // their audio flowed through the bus summing nodes inside graph.process().
         // Each bus has a left and a right output node, see `BusNode::outputs`.
         {
+            self.last_bus_rms.clear();
             let levels = self.graph.master_levels();
             for (name, bus_node) in self.graph.bus_entries() {
-                // A bus that feeds another bus exclusively, and a bus with no
-                // input, add nothing here.
-                if self.graph.bus_is_exclusive_input(name) || bus_node.inputs.is_empty() {
+                if bus_node.inputs.is_empty() {
                     continue;
                 }
                 let (l_output_id, r_output_id) = bus_node.outputs();
+                let is_exclusive = self.graph.bus_is_exclusive_input(name);
                 let level_db = levels.get(name).copied().unwrap_or(0.0);
-                let master_gain = Self::db_to_linear(level_db) as f32;
+                let master_gain = if is_exclusive { 1.0 } else { Self::db_to_linear(level_db) as f32 };
+
+                // Meter every active bus for video/stem reactivity (even buses
+                // routed exclusively into a downstream submix bus).
+                let l_out = self.graph.get_node_output(l_output_id);
+                let r_out = self.graph.get_node_output(r_output_id);
+                let meter_len = match (l_out, r_out) {
+                    (Some(l), Some(r)) => l.len().min(r.len()).min(block_size),
+                    (Some(l), None) => l.len().min(block_size),
+                    (None, Some(r)) => r.len().min(block_size),
+                    (None, None) => 0,
+                };
+                if meter_len > 0 {
+                    let sum_sq: f32 = match (l_out, r_out) {
+                        (Some(l), Some(r)) => l[..meter_len]
+                            .iter()
+                            .zip(r[..meter_len].iter())
+                            .map(|(&lv, &rv)| {
+                                let ls = lv * master_gain;
+                                let rs = rv * master_gain;
+                                0.5 * (ls * ls + rs * rs)
+                            })
+                            .sum(),
+                        (Some(s), None) | (None, Some(s)) => s[..meter_len]
+                            .iter()
+                            .map(|&v| {
+                                let vs = v * master_gain;
+                                vs * vs
+                            })
+                            .sum(),
+                        (None, None) => 0.0,
+                    };
+                    self.last_bus_rms.insert(name.to_string(), (sum_sq / meter_len as f32).sqrt());
+                } else {
+                    self.last_bus_rms.insert(name.to_string(), 0.0);
+                }
+
+                // A bus that feeds another bus exclusively adds nothing dry here.
+                if is_exclusive {
+                    continue;
+                }
                 for (node_id, right) in [(l_output_id, false), (r_output_id, true)] {
                     let Some(out) = self.graph.get_node_output(node_id) else { continue };
                     let len = out.len().min(block_size);
@@ -2074,6 +2126,7 @@ impl AudioEngine {
         self.tracks.push(TrackState {
             track_id,
             name: None,
+            group: None,
             fader: None,
             effects,
             effect_nodes: Vec::new(),

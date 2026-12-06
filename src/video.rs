@@ -178,15 +178,31 @@ pub fn render_source_for_video(
         let block_t = engine.time_samples as f64 / sample_rate;
         block_times_s.push(block_t);
 
-        // Merge tracks that share the same `.lace` name across sections by peak RMS.
+        // Collect per-track stems, cross-section `group` stems, and post-FX
+        // `bus` stems so visuals can react to a single `$stem_<group>` or
+        // `$stem_<bus>` across the entire song.
         let mut frame_stems: BTreeMap<String, f32> = BTreeMap::new();
+        let mut group_power: BTreeMap<String, f32> = BTreeMap::new();
         for track in &engine.tracks {
+            let rms = track.last_block_rms;
             if let Some(ref name) = track.name {
                 let entry = frame_stems.entry(name.clone()).or_insert(0.0);
-                if track.last_block_rms > *entry {
-                    *entry = track.last_block_rms;
-                }
+                *entry = (*entry * *entry + rms * rms).sqrt();
             }
+            if let Some(ref group) = track.group {
+                let entry = group_power.entry(group.clone()).or_insert(0.0);
+                *entry += rms * rms;
+            }
+        }
+        for (group_name, power) in group_power {
+            let rms = power.sqrt();
+            frame_stems
+                .entry(group_name)
+                .and_modify(|v| *v = v.max(rms))
+                .or_insert(rms);
+        }
+        for (bus_name, &rms) in &engine.last_bus_rms {
+            frame_stems.insert(bus_name.clone(), rms);
         }
         for name in frame_stems.keys() {
             stem_blocks
@@ -572,6 +588,87 @@ play(main)
             mid_sparkle.stems.get("chime").copied().unwrap_or(0.0) > 0.05,
             "expected chime stem active in sparkle section: {:?}",
             mid_sparkle.stems
+        );
+    }
+
+    #[test]
+    fn group_and_bus_stems_aggregate_across_sections() {
+        let src = r#"
+pattern notes_a = {
+  C4:1/4 >> E4:1/4 >> G4:1/4 >> C5:1/4
+}
+
+pattern notes_b = {
+  D4:1/4 >> F#4:1/4 >> A4:1/4 >> D5:1/4
+}
+
+pattern pad_a_pat = { [C3 E3 G3]:1 }
+pattern pad_b_pat = { [D3 F#3 A3]:1 }
+
+synth Lead = sine(@pitch)
+synth Pad = triangle(@pitch)
+
+group pulse {
+  volume: 1.0
+}
+
+track pulse_a { Lead plays notes_a  group: pulse }
+track pulse_b { Lead plays notes_b  group: pulse }
+
+track pad_a { Pad plays pad_a_pat }
+track pad_b { Pad plays pad_b_pat }
+
+bus harmony {
+  inputs: [pad_a, pad_b]
+}
+
+section part_one {
+  pulse_a
+  pad_a
+}
+
+section part_two {
+  pulse_b
+  pad_b
+}
+
+song main {
+  ctx tempo = 120
+  ctx time = 4/4
+  part_one
+  part_two
+}
+
+play(main)
+"#;
+        let bundle = render_source_for_video(src, None, 30.0, None).expect("render group+bus stems");
+        assert_eq!(bundle.sections.len(), 2);
+
+        let s1 = bundle.sample_at(0.6).expect("part_one sample");
+        let s2 = bundle.sample_at(2.6).expect("part_two sample");
+
+        // Group stem `pulse` is active across BOTH sections even though
+        // `pulse_a` only plays in part_one and `pulse_b` only in part_two.
+        assert!(
+            s1.stems.get("pulse").copied().unwrap_or(0.0) > 0.05,
+            "expected group stem `pulse` active in part_one: {:?}",
+            s1.stems
+        );
+        assert!(
+            s2.stems.get("pulse").copied().unwrap_or(0.0) > 0.05,
+            "expected group stem `pulse` active in part_two: {:?}",
+            s2.stems
+        );
+        // Bus stem `harmony` is active across BOTH sections too.
+        assert!(
+            s1.stems.get("harmony").copied().unwrap_or(0.0) > 0.05,
+            "expected bus stem `harmony` active in part_one: {:?}",
+            s1.stems
+        );
+        assert!(
+            s2.stems.get("harmony").copied().unwrap_or(0.0) > 0.05,
+            "expected bus stem `harmony` active in part_two: {:?}",
+            s2.stems
         );
     }
 }

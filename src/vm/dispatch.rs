@@ -6256,6 +6256,9 @@ impl VM {
         if let Some(name) = track.name.as_deref() {
             self.audio.as_mut().unwrap().name_track(track_id, name);
         }
+        if let Some(group) = track.settings.group.as_deref() {
+            self.audio.as_mut().unwrap().set_track_group(track_id, group);
+        }
         let gain = self.master_gain_for_track(track.name.as_deref());
         // A group's level scales the track's fader.
         let group_volume = track.settings.group.as_ref().and_then(|name| self.groups.get(name)).map(|group| group.volume);
