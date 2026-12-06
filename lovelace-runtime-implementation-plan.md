@@ -427,4 +427,4 @@ cargo run -- watch examples/simple.lace
 5. **Week 9-10**: Full stdlib + effects
 6. **Week 11-12**: Integration + live coding support
 
-full transcript at: /Users/adrian/.claude/projects/-Users-adrian-Projects-lovelace/7a191b2a-a9f4-4e55-95be-e88f6ff60377.jsonl
+full transcript archived locally
