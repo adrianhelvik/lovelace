@@ -4,7 +4,7 @@
 //! model (buses, sidechain ducking, multiple synths per track, pattern-level
 //! transforms like `|> swing(…)`). What it preserves:
 //!
-//! - Tempo + time signature (`ctx tempo`, `ctx time`)
+//! - Opening tempo and meter from file or song context, plus changes between sections
 //! - Every `track foo { Synth plays pattern -> fx }` becomes one DAW track
 //! - The synth's body becomes the track's `instrument` string, with the first
 //!   generator's frequency arg rewritten to `@pitch`
@@ -14,7 +14,6 @@
 //! What it drops (logged but ignored):
 //! - `bus`, `master`, `duck`, `send` blocks
 //! - Section-level `|> pan(…)` / `|> volume(…)` transforms (pattern-level too)
-//! - Mid-song `ctx tempo = …` changes — only the initial tempo is honoured
 //! - `random(…)` and other VM-evaluated constants — substituted with the
 //!   midpoint of the range (or 0.0 if not a range)
 //! - Track-level effects after the first `-> fx(…)` chain on the track decl
@@ -763,75 +762,10 @@ impl<'a> Importer<'a> {
         // regenerate `daw_session`.
         self.preserved.song_name = Some(song.name.node.clone());
 
-        // Tempo / time signature can appear either in `song.body.ctx`
-        // (top-of-block) or interspersed with the section refs in
-        // `song.body.sections` (e.g. `ctx tempo = BPM` at the top of a song).
-        // We honour the first occurrence we see for each, scanning sections
-        // up to (but not past) the first actual section ref — anything later
-        // is a mid-song change, which the Session can't represent.
-        let mut bpm: f64 = 120.0;
-        let mut time_sig: (u8, u8) = (4, 4);
-        // Gather every ctx decl that applies before the first real section.
-        let mut leading_ctx: Vec<&lovelace::ast::CtxDecl> = song.body.ctx.iter().collect();
-        for item in &song.body.sections {
-            match &item.node {
-                Item::Ctx(c) => leading_ctx.push(c),
-                _ => break,
-            }
-        }
-        // First occurrence per key wins — `body.ctx` accumulates every
-        // `ctx tempo = …` in the song body in source order, including
-        // mid-song changes that we can't represent. The leading entries are
-        // the song's effective initial tempo / time.
-        let mut bpm_set = false;
-        let mut time_set = false;
-        for ctx in leading_ctx {
-            match ctx.name.node.as_str() {
-                "tempo" if !bpm_set => {
-                    if let Some(v) = self.eval_numeric(&ctx.value.node) {
-                        bpm = v;
-                        bpm_set = true;
-                    }
-                }
-                "time" if !time_set => {
-                    if let Some((num, denom)) = self.eval_time_signature(&ctx.value.node) {
-                        time_sig = (num, denom);
-                        time_set = true;
-                    }
-                }
-                _ => {}
-            }
-        }
-
-        let beats_per_bar = time_sig.0 as f64;
-        // Latch both for the automation-envelope time conversion, which happens
-        // deeper in `build_track` / `build_buses` where the locals aren't in scope.
-        self.beats_per_bar = beats_per_bar;
-        self.bpm = bpm;
-
-        // The song's playback order can live in either of two places:
-        // - `body.sections`: a Vec<Item> of inline Section decls + Ctx
-        //   (rarely populated; appears when sections are defined inside the
-        //   song block).
-        // - `body.structure`: an Expr (typically an Array of Idents) when the
-        //   song references named sections by ident. This is the common case
-        //   in our sketches and in neon_heartbeat.
-        //
-        // Both ultimately resolve to an ordered list of section references
-        // plus tempo / time changes — `flatten_song_order` does that.
-        // Build an order of (source_offset, entry) so section refs and mid-song
-        // `ctx` changes can be interleaved by their position in the *source*.
-        //
-        // This span-based merge is the key to Tier 2.1: the parser hoists EVERY
-        // `ctx` decl in a song body into a single flat `song.body.ctx` list,
-        // discarding where each one sat relative to the section refs (which live
-        // separately in `body.structure` as an Array of idents, or in
-        // `body.sections` as inline Items). The structured AST therefore can't
-        // tell us a mid-song tempo change's position — but the source spans can.
-        // We collect section refs and ctx changes each tagged with their source
-        // offset, then sort, reconstructing the original interleaving. (That is
-        // also why Phase 0's top-level passthrough couldn't capture this: the
-        // change isn't a top-level item, it's buried inside the song block.)
+        // File-level context applies until the song overrides it. The parser
+        // stores song context separately from section references, including
+        // changes halfway through the song. Merge by offset before deciding
+        // which declarations set the opening tempo and meter.
         let mut tagged: Vec<(usize, SongOrderEntry<'a>)> = Vec::new();
         // Inline-section / bare-ident path (`body.sections`).
         for item in &song.body.sections {
@@ -855,34 +789,33 @@ impl<'a> Importer<'a> {
         if let Some(structure) = &song.body.structure {
             self.flatten_song_expr_tagged(structure, &mut tagged);
         }
-        // Mid-song ctx changes: every `ctx tempo`/`ctx time` in the song body,
-        // tagged with its source offset. Leading ones (before the first section
-        // ref) are dropped here — they already seeded the bar-0 `bpm`/`time_sig`.
-        for c in &song.body.ctx {
-            if let Some(entry) = self.ctx_to_order_entry(c) {
-                tagged.push((c.name.span.start.offset, entry));
+        let globals = program.items.iter()
+            .take_while(|item| !matches!(item.node, Item::Song(_)))
+            .filter_map(|item| match &item.node {
+                Item::Ctx(ctx) => Some(ctx),
+                _ => None,
+            });
+        for ctx in globals.chain(&song.body.ctx) {
+            if let Some(entry) = self.ctx_to_order_entry(ctx) {
+                tagged.push((ctx.name.span.start.offset, entry));
             }
         }
-        // Reconstruct source order. A stable sort keeps a section and a ctx that
-        // share a start offset in their insertion order (sections first), which
-        // is the right tie-break: a `ctx` at a section's offset applies to that
-        // section onward.
-        tagged.sort_by_key(|(off, _)| *off);
-        // Drop any ctx changes that precede the first section ref — those are
-        // the leading tempo/time already folded into the bar-0 values.
-        let first_section = tagged
-            .iter()
-            .position(|(_, e)| matches!(e, SongOrderEntry::SectionByName(_)));
-        let order: Vec<SongOrderEntry<'a>> = match first_section {
-            Some(i) => tagged
-                .into_iter()
-                .enumerate()
-                .filter(|(j, (_, e))|
-                    *j >= i || matches!(e, SongOrderEntry::SectionByName(_)))
-                .map(|(_, (_, e))| e)
-                .collect(),
-            None => tagged.into_iter().map(|(_, e)| e).collect(),
-        };
+        tagged.sort_by_key(|(offset, _)| *offset);
+        let first = tagged.iter()
+            .position(|(_, entry)| matches!(entry, SongOrderEntry::SectionByName(_)))
+            .unwrap_or(tagged.len());
+        let mut bpm = 120.0;
+        let mut time_sig = (4, 4);
+        for (_, entry) in &tagged[..first] {
+            if let SongOrderEntry::TempoChange { bpm: tempo, time_sig: meter } = entry {
+                bpm = tempo.unwrap_or(bpm);
+                time_sig = meter.unwrap_or(time_sig);
+            }
+        }
+        let beats_per_bar = time_sig.0 as f64;
+        self.beats_per_bar = beats_per_bar;
+        self.bpm = bpm;
+        let order: Vec<_> = tagged.into_iter().skip(first).map(|(_, entry)| entry).collect();
 
         // Pass 3: walk the resolved order, computing each section's start
         // position in bars. For each track referenced inside a section,
@@ -4480,6 +4413,28 @@ fn note_events_equal(a: &[NoteEvent], b: &[NoteEvent]) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn file_clock_precedes_song_overrides_and_later_tempo_changes() {
+        let score = r#"
+            ctx tempo = 96
+            ctx time = 3/4
+            synth keys = sine(@pitch)
+            pattern phrase = { A4:4 >> C5:4 >> E5:4 }
+            track lead { keys plays phrase }
+            section verse { lead }
+            song sketch { verse; ctx tempo = 132; verse }
+            play(sketch)
+        "#;
+        let song = import_lace_source(score, None).unwrap();
+        assert_eq!(song.bpm, 96.);
+        assert_eq!(song.time_signature, (3, 4));
+        assert_eq!(song.tempo_changes.len(), 1);
+        assert_eq!(song.tempo_changes[0].bar, 1.);
+        assert_eq!(song.tempo_changes[0].bpm, 132.);
+        let local = score.replace("song sketch {", "song sketch { ctx tempo = 84;");
+        assert_eq!(import_lace_source(&local, None).unwrap().bpm, 84.);
+    }
+
     #[test]
     fn a_fader_stage_imports_as_the_track_fader() {
         let mut session = crate::mixdown::tests::session(vec![crate::mixdown::tests::track(1, "sine(@pitch)", crate::mixdown::tests::one_note(0.8))]);
