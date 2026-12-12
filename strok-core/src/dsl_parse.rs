@@ -840,7 +840,13 @@ fn parse_shape_line(line: &Line, body: &[Line], env: &Env) -> Result<Shape> {
             "speed" => shape.operations.push(parse_media_speed(body_line, env)?),
             "loop" => shape.operations.push(parse_media_loop(body_line)?),
             "crop" => shape.operations.push(parse_media_crop(body_line, env)?),
-            "applyeffect" => shape.effects.push(parse_effect(body_line)?),
+            "applyeffect" => {
+                let effect = parse_effect(body_line, env)?;
+                if matches!(effect, Effect::Wave(_)) && (shape.is_text() || shape.is_media()) {
+                    return Err(parse_err(body_line, "wave requires a vector shape"));
+                }
+                shape.effects.push(effect);
+            }
             _ => {
                 let mut d =
                     body_line.diag(0, format!("unknown operation '{}' in shape block", keyword));
@@ -1569,12 +1575,15 @@ fn parse_font_style(line: &Line) -> Result<Operation> {
     Ok(Operation::FontStyle(line.tokens[1].clone()))
 }
 
-fn parse_effect(line: &Line) -> Result<Effect> {
+fn parse_effect(line: &Line, env: &Env) -> Result<Effect> {
     // applyeffect <type> <amount> [key=value...]
     if line.tokens.len() < 3 {
         return Err(parse_err(line, "applyeffect requires type and amount"));
     }
     let effect_type = &line.tokens[1];
+    if effect_type == "wave" {
+        return parse_wave(line, env).map(Effect::Wave);
+    }
     let attrs = parse_kv_attrs(&line.tokens[2..]);
 
     match effect_type.as_str() {
@@ -1619,6 +1628,78 @@ fn parse_effect(line: &Line) -> Result<Effect> {
             &format!("unknown effect type '{}'", effect_type),
         )),
     }
+}
+
+fn parse_wave(line: &Line, env: &Env) -> Result<Wave> {
+    let amplitude = eval_scalar_l(line, &line.tokens[2], env)?;
+    let mut span = None;
+    let mut phase = 0.0;
+    let mut direction = 0.0;
+    let mut origin = None;
+    let mut falloff = WaveFalloff::default();
+    let mut seen = HashSet::new();
+
+    for token in &line.tokens[3..] {
+        let (key, value) = token.split_once('=').ok_or_else(|| {
+            parse_err(
+                line,
+                &format!("expected a wave option key=value, got '{token}'"),
+            )
+        })?;
+        if !seen.insert(key) {
+            return Err(parse_err(line, &format!("duplicate wave option '{key}'")));
+        }
+        match key {
+            "span" => span = Some(eval_scalar_l(line, value, env)?),
+            "phase" => {
+                phase = eval_scalar_l(line, value.strip_suffix("deg").unwrap_or(value), env)?
+            }
+            "direction" => {
+                direction = eval_scalar_l(line, value.strip_suffix("deg").unwrap_or(value), env)?
+            }
+            "origin" => origin = Some(eval_coord(line, value, env)?),
+            "falloff" => {
+                falloff = match value {
+                    "smooth" => WaveFalloff::Smooth,
+                    "linear" => WaveFalloff::Linear,
+                    "none" => WaveFalloff::None,
+                    _ => {
+                        return Err(parse_err(
+                            line,
+                            "wave falloff must be smooth, linear, or none",
+                        ))
+                    }
+                };
+            }
+            _ => return Err(parse_err(line, &format!("unknown wave option '{key}'"))),
+        }
+    }
+
+    let span = span.ok_or_else(|| parse_err(line, "wave requires span=<positive length>"))?;
+    if span <= 0.0 {
+        return Err(parse_err(line, "wave span must be positive"));
+    }
+    for (name, value) in [
+        ("amplitude", amplitude),
+        ("span", span),
+        ("phase", phase),
+        ("direction", direction),
+    ] {
+        if !value.is_finite() {
+            return Err(parse_err(line, &format!("wave {name} must be finite")));
+        }
+    }
+    if origin.is_some_and(|(x, y)| !x.is_finite() || !y.is_finite()) {
+        return Err(parse_err(line, "wave origin coordinates must be finite"));
+    }
+    Ok(Wave {
+        amplitude,
+        span,
+        phase,
+        direction,
+        origin,
+        falloff,
+    })
 }
 
 /// Parse a `skew=` value: `deg` (x only) or `degx,degy`. Degrees, no unit suffix.
@@ -1834,7 +1915,7 @@ fn parse_link_line(line: &Line, body: &[Line], env: &Env) -> Result<(Link, Shape
             "opacity" => operations.push(parse_opacity(body_line, env)?),
             "blur" => operations.push(parse_blur(body_line, env)?),
             "text-anchor" => operations.push(parse_text_anchor(body_line)?),
-            "applyeffect" => effects.push(parse_effect(body_line)?),
+            "applyeffect" => effects.push(parse_effect(body_line, env)?),
             _ => {
                 return Err(StrokError::ParseError(format!(
                     "unexpected override '{}' in createlink (line {})\n\n\

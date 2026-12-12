@@ -578,6 +578,19 @@ fn emit_effect(effect: &Effect, out: &mut String) {
                 out.push_str(&format!(" seed={}", s));
             }
         }
+        Effect::Wave(wave) => {
+            out.push_str(&format!(
+                "applyeffect wave {} span={} phase={} direction={} falloff={}",
+                wave.amplitude,
+                wave.span,
+                wave.phase,
+                wave.direction,
+                wave.falloff.as_str()
+            ));
+            if let Some((x, y)) = wave.origin {
+                out.push_str(&format!(" origin={x},{y}"));
+            }
+        }
     }
 }
 

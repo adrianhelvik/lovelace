@@ -346,7 +346,30 @@ applyeffect droop 0.2 [direction=down]
 applyeffect curl 0.3 [from=<point>]
 applyeffect jitter 0.1 [seed=42]
 applyeffect taper start=100% end=0%
+applyeffect wave <amplitude> span=<length> [phase=<degrees>] [direction=<degrees>]
+                 [origin=<x,y>] [falloff=smooth|linear|none]
 ```
+
+Write the wave command on one line. It bends a vector path sideways as the
+wave travels along its local axis. `direction=0` (the default) runs to the
+right and `direction=-90` runs up. The origin marks the pinned cross-section
+perpendicular to that axis. It defaults to the rearmost anchor along the axis.
+Amplitude and span use authored coordinate units. Span must be positive and
+sets the wavelength and the distance needed to reach full amplitude.
+
+The default `smooth` falloff eases from zero displacement at the origin to
+full amplitude one span away. `linear` uses a straight ramp. Both keep the
+points behind the origin fixed. Use `none` for full amplitude everywhere.
+Numeric values and both origin coordinates accept scalar expressions. Phase defaults to zero. Increase it to send the
+wave forward, such as `phase=($p * 360)` for one cycle per timeline. A static
+render evaluates the same wave at time zero.
+
+Waves run after the other effects and deform explicit Bézier controls along
+with anchors. Splines are rebuilt from their displaced anchors. Straight and
+arc segments retain their segment types, so add intermediate points where
+the outline needs to bend. Placement fits and flips the rest shape, so the
+pinned end stays put as the silhouette moves. See
+[`examples/animation/kelp.strok`](examples/animation/kelp.strok) for a loop.
 
 ---
 

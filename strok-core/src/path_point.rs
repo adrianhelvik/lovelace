@@ -88,7 +88,16 @@ pub fn placement_transform_matrix(
     data: &PathData,
     placement: &Placement,
 ) -> crate::attrs::Transform {
-    let (sx, sy, bx, by, ox, oy, flip_x, flip_y) = placement_transform(data, Some(placement));
+    placement_transform_matrix_with_rest(data, placement, false)
+}
+
+pub(crate) fn placement_transform_matrix_with_rest(
+    data: &PathData,
+    placement: &Placement,
+    preserve_flat_axes: bool,
+) -> crate::attrs::Transform {
+    let (sx, sy, bx, by, ox, oy, flip_x, flip_y) =
+        placement_transform(data, Some(placement), preserve_flat_axes);
     let (flip_w, flip_h) = if let Some((w, h)) = placement.size {
         (w, h)
     } else {
@@ -133,6 +142,14 @@ pub enum Flip {
 ///   incoming control point = P[i] - (P[i+1] - P[i-1]) * (1 - tension) / 6
 /// tension=0 → Catmull-Rom (smooth), tension=1 → linear.
 pub fn path_data_to_svg_d(data: &PathData, placement: Option<&Placement>) -> String {
+    path_data_to_svg_d_with_rest(data, placement, None)
+}
+
+pub(crate) fn path_data_to_svg_d_with_rest(
+    data: &PathData,
+    placement: Option<&Placement>,
+    rest: Option<&PathData>,
+) -> String {
     if data.points.is_empty() {
         return String::new();
     }
@@ -142,7 +159,9 @@ pub fn path_data_to_svg_d(data: &PathData, placement: Option<&Placement>) -> Str
     //   the placed region. This matches rectangle/ellipse intuition.
     // When size is omitted: translate-only — points render at their authored coords,
     //   offset by `at`.
-    let (sx, sy, bx, by, ox, oy, flip_x, flip_y) = placement_transform(data, placement);
+    let reference = rest.unwrap_or(data);
+    let (sx, sy, bx, by, ox, oy, flip_x, flip_y) =
+        placement_transform(reference, placement, rest.is_some());
 
     let pts = &data.points;
     let n = pts.len();
@@ -158,8 +177,16 @@ pub fn path_data_to_svg_d(data: &PathData, placement: Option<&Placement>) -> Str
     let (flip_w, flip_h) = if let Some((w, h)) = placement.and_then(|p| p.size) {
         (w, h)
     } else {
-        let max_x = pts.iter().map(|p| p.x).fold(f64::NEG_INFINITY, f64::max);
-        let max_y = pts.iter().map(|p| p.y).fold(f64::NEG_INFINITY, f64::max);
+        let max_x = reference
+            .points
+            .iter()
+            .map(|p| p.x)
+            .fold(f64::NEG_INFINITY, f64::max);
+        let max_y = reference
+            .points
+            .iter()
+            .map(|p| p.y)
+            .fold(f64::NEG_INFINITY, f64::max);
         ((max_x - bx) * sx, (max_y - by) * sy)
     };
 
@@ -641,6 +668,7 @@ fn incoming_control(
 fn placement_transform(
     data: &PathData,
     placement: Option<&Placement>,
+    preserve_flat_axes: bool,
 ) -> (f64, f64, f64, f64, f64, f64, bool, bool) {
     match placement {
         None => (1.0, 1.0, 0.0, 0.0, 0.0, 0.0, false, false),
@@ -651,9 +679,21 @@ fn placement_transform(
                     // just the anchor points — otherwise a horizontal-chord arc
                     // reports zero height and the fit scale blows up.
                     let (min_x, min_y, max_x, max_y) = geometry_bbox(&data.points, data.closed);
-                    let span_x = (max_x - min_x).max(1e-9);
-                    let span_y = (max_y - min_y).max(1e-9);
-                    (w / span_x, h / span_y, min_x, min_y)
+                    let fit_axis = |target: f64, span: f64| {
+                        // A flat rest axis has no scale to infer. Keep its authored
+                        // units so a wave can bend a straight line without blowing up.
+                        if preserve_flat_axes && span <= 1e-9 {
+                            1.0
+                        } else {
+                            target / span.max(1e-9)
+                        }
+                    };
+                    (
+                        fit_axis(w, max_x - min_x),
+                        fit_axis(h, max_y - min_y),
+                        min_x,
+                        min_y,
+                    )
                 }
                 None => (1.0, 1.0, 0.0, 0.0),
             };
@@ -1161,7 +1201,7 @@ mod tests {
         // the local cubics and transforming, then comparing the SVG's last point.
         // End point check: (80,70) → ((80-20)*sx+10, (70-70)*sy+10) where bbox min
         // is (20,40) after bulge. Simpler: the endpoint must equal tx(80,70).
-        let (sx, sy, bx, by, ox, oy, _, _) = placement_transform(&data, Some(&p));
+        let (sx, sy, bx, by, ox, oy, _, _) = placement_transform(&data, Some(&p), false);
         let ex = (80.0 - bx) * sx + ox;
         let ey = (70.0 - by) * sy + oy;
         let last = format!("{} {}", fmt_num(ex), fmt_num(ey));

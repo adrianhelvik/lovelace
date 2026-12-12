@@ -559,6 +559,37 @@ pub enum Effect {
         amount: NormalizedAmount,
         seed: Option<u32>,
     },
+    Wave(Wave),
+}
+
+/// A transverse traveling wave in the shape's local coordinate space.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Wave {
+    pub amplitude: f64,
+    pub span: f64,
+    pub phase: f64,
+    pub direction: f64,
+    pub origin: Option<(f64, f64)>,
+    pub falloff: WaveFalloff,
+}
+
+/// How quickly a wave reaches its full amplitude along its axis.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum WaveFalloff {
+    #[default]
+    Smooth,
+    Linear,
+    None,
+}
+
+impl WaveFalloff {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Smooth => "smooth",
+            Self::Linear => "linear",
+            Self::None => "none",
+        }
+    }
 }
 
 // ── Shape ─────────────────────────────────────────────────────────────

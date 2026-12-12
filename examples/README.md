@@ -10,3 +10,12 @@ The SimpleChess pieces are editable `.strok` files with generated SVG previews.
   <a href="chess-pieces/queen.strok"><img src="chess-pieces/queen.svg" alt="Queen" width="72"></a>
   <a href="chess-pieces/king.strok"><img src="chess-pieces/king.svg" alt="King" width="72"></a>
 </p>
+
+## Animation
+
+[Kelp](animation/kelp.strok) uses a pinned wave to bend each blade in the current.
+Render its four-second loop as a sequence of PNG frames.
+
+```sh
+strok -f examples/animation/kelp.strok animate --frames-dir /tmp/kelp
+```

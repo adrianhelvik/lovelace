@@ -4,7 +4,8 @@
 /// that can be rendered by strok-render.
 use crate::error::{Result, StrokError};
 use crate::path_point::{
-    path_data_to_svg_d, placement_transform_matrix, Flip, PathData, Placement,
+    path_data_to_svg_d, path_data_to_svg_d_with_rest, placement_transform_matrix,
+    placement_transform_matrix_with_rest, CurveMode, Flip, PathData, Placement,
 };
 use crate::scene::*;
 use crate::shape::*;
@@ -471,19 +472,21 @@ pub fn placed_document_d_with_bboxes(
     if shape.is_text() {
         return None;
     }
-    let (geometry_shape, _attr_shape) = find_link_source_shape(scene, shape);
+    let (geometry_shape, attr_shape) = find_link_source_shape(scene, shape);
     let coord_space = (scene.document_size.w, scene.document_size.h);
     let eff_size = effective_vector_size(geometry_shape, coord_space, place);
     let mut pd = resolve_place_geometry(geometry_shape, coord_space, eff_size);
     apply_effects(&mut pd, &geometry_shape.effects);
 
-    let (pos_x, pos_y) = resolve_position_with_size(scene, place, &pd, bboxes, eff_size);
+    let rest = apply_waves(&mut pd, geometry_shape, attr_shape);
+    let reference = rest.as_ref().unwrap_or(&pd);
+    let (pos_x, pos_y) = resolve_position_with_size(scene, place, reference, bboxes, eff_size);
     let placement = Placement {
         at: (pos_x, pos_y),
         size: eff_size.map(|d| (d.w, d.h)),
         flip: place.flip.map(convert_flip),
     };
-    let mut d = path_data_to_svg_d(&pd, Some(&placement));
+    let mut d = path_data_to_svg_d_with_rest(&pd, Some(&placement), rest.as_ref());
     if let Some(transform) = place_post_transform(place, Some(&placement)) {
         d = crate::bool_ops::transform_svg_d(&d, &transform)?;
     }
@@ -884,6 +887,7 @@ fn resolve_place(
     let mut pd = resolve_place_geometry(geometry_shape, coord_space, eff_size);
     apply_effects(&mut pd, &geometry_shape.effects);
     apply_effects(&mut pd, &attr_shape.effects);
+    let rest = apply_waves(&mut pd, geometry_shape, attr_shape);
 
     let fill = resolve_fill(&place.overrides, attr_shape, &scene.defaults);
     let stroke = resolve_stroke(&place.overrides, attr_shape, &scene.defaults);
@@ -903,8 +907,9 @@ fn resolve_place(
     let opacity = resolve_opacity(&place.overrides, attr_shape, &scene.defaults);
     let blur = resolve_blur(&place.overrides, attr_shape, &scene.defaults);
 
-    // Resolve position (with anchor support)
-    let (pos_x, pos_y) = resolve_position_with_size(scene, place, &pd, bboxes, eff_size);
+    // Align the rest shape so the pin stays in place during the deformation.
+    let reference = rest.as_ref().unwrap_or(&pd);
+    let (pos_x, pos_y) = resolve_position_with_size(scene, place, reference, bboxes, eff_size);
 
     let placement = Some(Placement {
         at: (pos_x, pos_y),
@@ -912,7 +917,7 @@ fn resolve_place(
         flip: place.flip.map(convert_flip),
     });
 
-    let d = path_data_to_svg_d(&pd, placement.as_ref());
+    let d = path_data_to_svg_d_with_rest(&pd, placement.as_ref(), rest.as_ref());
     if d.is_empty() {
         return;
     }
@@ -924,7 +929,13 @@ fn resolve_place(
     // is the AABB of the transformed corners (E2.3 correct-bbox-under-transform),
     // so anchors / RelativeTo land correctly on a rotated element.
     if let Some(ref pl) = placement {
-        let mut bbox = placed_bbox(&pd, pl);
+        let mut bbox = if let Some(rest) = &rest {
+            let matrix = placement_transform_matrix_with_rest(rest, pl, true);
+            let (min_x, min_y, max_x, max_y) = natural_bbox(&pd);
+            crate::attrs::transform_bbox(&matrix, min_x, min_y, max_x, max_y)
+        } else {
+            placed_bbox(&pd, pl)
+        };
         if let Some(ref t) = post_transform {
             bbox = crate::attrs::transform_bbox(t, bbox.0, bbox.1, bbox.2, bbox.3);
         }
@@ -1059,7 +1070,8 @@ fn register_clip_def(
     let mut paths = String::new();
     for name in shape_names {
         if let Some(shape) = scene.find_shape(name) {
-            let pd = shape.resolve(coord_space);
+            let mut pd = shape.resolve(coord_space);
+            apply_waves(&mut pd, shape, shape);
             let d = path_data_to_svg_d(&pd, None);
             if !d.is_empty() {
                 paths.push_str(&format!("<path d=\"{}\"/>", d));
@@ -1085,7 +1097,8 @@ fn register_mask_def(
 ) -> Option<String> {
     let coord_space = (scene.document_size.w, scene.document_size.h);
     let shape = scene.find_shape(shape_name)?;
-    let pd = shape.resolve(coord_space);
+    let mut pd = shape.resolve(coord_space);
+    apply_waves(&mut pd, shape, shape);
     let d = path_data_to_svg_d(&pd, None);
     if d.is_empty() {
         return None;
@@ -1925,12 +1938,101 @@ fn apply_effects(pd: &mut PathData, effects: &[Effect]) {
             Effect::Jitter { amount, seed } => {
                 apply_jitter(pd, amount.0, seed.unwrap_or(42));
             }
+            Effect::Wave(_) => {}
             Effect::Taper { .. } => {
                 // Taper affects stroke-width along path, not geometry.
                 // Would need per-segment stroke-width, which SVG doesn't support natively.
                 // Skip for now.
             }
         }
+    }
+}
+
+/// Apply source waves and then link waves, retaining the rest geometry for placement.
+fn apply_waves(pd: &mut PathData, source: &Shape, attributes: &Shape) -> Option<PathData> {
+    let overrides = if std::ptr::eq(source, attributes) {
+        &[][..]
+    } else {
+        attributes.effects.as_slice()
+    };
+    let mut waves = source
+        .effects
+        .iter()
+        .chain(overrides)
+        .filter_map(|effect| match effect {
+            Effect::Wave(wave) => Some(wave),
+            _ => None,
+        });
+    let first = waves.next()?;
+    let rest = pd.clone();
+    for wave in std::iter::once(first).chain(waves) {
+        apply_wave(pd, wave);
+    }
+    Some(rest)
+}
+
+fn apply_wave(pd: &mut PathData, wave: &Wave) {
+    if wave.amplitude == 0.0 || pd.points.is_empty() {
+        return;
+    }
+
+    let (axis_y, axis_x) = wave.direction.rem_euclid(360.0).to_radians().sin_cos();
+    let phase = wave.phase.rem_euclid(360.0).to_radians();
+    let project = |(x, y): (f64, f64)| x * axis_x + y * axis_y;
+    let root = wave.origin.map(project).unwrap_or_else(|| {
+        pd.points
+            .iter()
+            .map(|point| project((point.x, point.y)))
+            .fold(f64::INFINITY, f64::min)
+    });
+
+    let deform = |(x, y): (f64, f64)| {
+        let distance = project((x, y)) - root;
+        let progress = (distance / wave.span).clamp(0.0, 1.0);
+        let envelope = match wave.falloff {
+            WaveFalloff::Smooth => progress * progress * (3.0 - 2.0 * progress),
+            WaveFalloff::Linear => progress,
+            WaveFalloff::None => 1.0,
+        };
+        let angle = distance % wave.span / wave.span * std::f64::consts::TAU - phase;
+        let offset = wave.amplitude * envelope * angle.sin();
+        let displaced = (x - axis_y * offset, y + axis_x * offset);
+        if displaced.0.is_finite() && displaced.1.is_finite() {
+            displaced
+        } else {
+            (x, y)
+        }
+    };
+
+    // Relative controls use the preceding and arriving anchors, respectively.
+    // Read their original positions before moving any anchors.
+    let mut contours = pd.subpath_starts.iter().copied().peekable();
+    let mut start = 0;
+    for index in 0..pd.points.len() {
+        if contours.peek() == Some(&index) {
+            start = index;
+            contours.next();
+        }
+        let end = contours.peek().copied().unwrap_or(pd.points.len());
+        let current = &pd.points[index];
+        let mode = match current.mode {
+            CurveMode::Controls { c1, c2 } => CurveMode::Controls {
+                c1: deform(c1),
+                c2: deform(c2),
+            },
+            CurveMode::ControlsRelative { c1, c2 } => {
+                let previous = &pd.points[if index == start { end - 1 } else { index - 1 }];
+                CurveMode::Controls {
+                    c1: deform((previous.x + c1.0, previous.y + c1.1)),
+                    c2: deform((current.x + c2.0, current.y + c2.1)),
+                }
+            }
+            _ => continue,
+        };
+        pd.points[index].mode = mode;
+    }
+    for point in &mut pd.points {
+        (point.x, point.y) = deform((point.x, point.y));
     }
 }
 
