@@ -1,0 +1,450 @@
+// Paper Sun
+// 96 bpm · 36 bars · F# minor / A major
+
+ctx tempo = 96
+ctx time = 4/4
+
+// The tine and the plucked string share a melody. A dotted eighth
+// separates the hammer from the first echo of the string.
+synth Tine = fm(sine(@pitch), sine(@pitch * 2.002), 385)
+  -> lpf_env(790, 4800, 0.12)
+  -> adsr(0.004, 0.85, 0.14, 0.58)
+  -> chorus(0.26, 2.8, 0.23)
+  -> reverb(0.81, 0.34, 0.28, predelay: 0.023)
+
+synth String = pluck(@pitch, decay: 0.994, damping: 0.28, excite: 0.9)
+  -> hpf(220, 0.2)
+  -> lpf(6200, 0.18)
+  -> adsr(0.001, 0.74, 0.1, 0.42)
+  -> delay(0.75beats, 0.36, 0.32)
+  -> reverb(0.87, 0.26, 0.32)
+
+synth Felt = triangle(@pitch)
+  -> blend("sine", semitones: 12, mix: 0.19)
+  -> lpf_env(360, 1600, 0.17)
+  -> adsr(0.009, 1.45, 0.2, 0.72)
+  -> chorus(0.37, 3.8, 0.32)
+  -> reverb(0.78, 0.36, 0.26)
+
+synth Air = supersaw(@pitch, 5, 12, 0.74)
+  -> lpf_env(310, 1250, 0.24)
+  -> adsr(0.48, 1.3, 0.62, 1.26)
+  -> hpf(185, 0.12)
+  -> reverb(0.92, 0.38, 0.42)
+
+synth Low = triangle(@pitch)
+  -> blend("saw", semitones: 12, mix: 0.24)
+  -> lpf_env(130, 370, 0.15)
+  -> voices("mono", glide: 0.035)
+  -> adsr(0.012, 0.62, 0.62, 0.15)
+  -> saturate(0.18)
+
+// The high C# hangs over D. The same four notes return below the
+// refrain, then slow down in the last four bars.
+pattern question = {
+  r:8 >> C#5:4 >> A4:8 >> G#4:8(velocity: 0.68) >> E4:4 >> F#4:8 >>
+  r:4 >> E4:8 >> G#4:8 >> B4:4 >> G#4:8(velocity: 0.7) >> E4:8 >>
+  F#4:3/8 >> A4:8 >> C#5:4 >> B4:8 >> A4:8(velocity: 0.55) >>
+  G#4:4 >> E4:8 >> B3:4 >> r:8 >> E4:8 >> G#4:8
+}
+
+pattern answer = {
+  A4:8 >> C#5:4 >> A4:8 >> G#4:8(velocity: 0.6) >> E4:4 >> F#4:8 >>
+  r:8 >> B4:4 >> A4:8 >> F#4:4 >> E4:8 >> D4:8(velocity: 0.68) >>
+  C#4:4 >> F#4:8 >> G#4:4 >> F4:8 >> C#4:8 >> B3:8 >>
+  A3:4 >> C#4:8 >> E4:8 >> F#4:4 >> r:4
+}
+
+pattern bed = {
+  [D3 A3 C#4 E4]:1 >> [C#3 G#3 B3 E4]:1 >>
+  [F#3 A3 C#4 E4]:1 >> [E3 B3 C#4 G#4]:1
+}
+
+pattern turn = {
+  [D3 A3 C#4 E4]:1 >> [B2 F#3 A3 D4 E4]:1 >>
+  [C#3 G#3 B3 F#4]:2 >> [C#3 G#3 B3 F4]:2 >> [F#3 A3 C#4 E4]:1
+}
+
+pattern undertow = {
+  D2:4 >> r:8 >> A2:8 >> D2:3/8 >> E2:8 >>
+  C#2:3/8 >> G#2:8 >> C#2:4 >> E2:4 >>
+  F#1:3/8 >> C#2:4 >> F#2:8 >> E2:8 >> C#2:8 >>
+  E2:4 >> B1:8 >> E2:4 >> G#2:8 >> B1:4 >>
+  D2:3/8 >> A2:8 >> D2:4 >> C#2:4 >>
+  B1:4 >> r:8 >> F#2:8 >> B1:4 >> D2:4 >>
+  C#2:3/8 >> G#1:8 >> C#2:4 >> F1:4 >>
+  F#1:4 >> C#2:8 >> F#2:4 >> E2:8 >> r:4
+}
+
+// The refrain moves into A major. Let the reed speak across the bar
+// while the original descending figure falls into the left hand.
+synth Reed = triangle(@pitch)
+  -> blend("saw", cents: 4, mix: 0.26)
+  -> lpf_env(930, 2250, 0.16)
+  -> modulate(5.25hz, "sine", pitch: 0.08, level: 0.035)
+  -> adsr(0.058, 0.42, 0.57, 0.32)
+  -> chorus(0.29, 4.2, 0.28)
+  -> delay(0.75beats, 0.32, 0.19)
+  -> reverb(0.84, 0.32, 0.3, predelay: 0.029)
+
+synth Beads = fm(sine(@pitch), sine(@pitch * 3.01), 1150)
+  -> lpf_env(1800, 4900, 0.14)
+  -> adsr(0.003, 0.24, 0.03, 0.28)
+  -> delay(0.75beats, 0.34, 0.32)
+  -> reverb(0.83, 0.27, 0.35)
+
+// A pair of soft, band-limited swells passes from left to right.
+synth Shore = noise()
+  -> hpf(440, 0.17)
+  -> lpf_env(510, 3300, 0.14)
+  -> adsr(2.2, 1.9, 0.1, 2.15)
+  -> chorus(0.2, 4, 0.35)
+  -> reverb(0.9, 0.32, 0.5)
+
+synth Bow = saw(@pitch)
+  -> voices(unison: 3, detune: 9, spread: 0.78)
+  -> lpf_env(660, 1520, 0.13)
+  -> modulate(4.95hz, "sine", pitch: 0.10)
+  -> adsr(0.32, 0.84, 0.58, 0.56)
+  -> hpf(280, 0.11)
+  -> reverb(0.88, 0.37, 0.41)
+
+synth Wind = noise()
+  -> hpf(3200, 0.17)
+  -> lpf_env(900, 9400, 0.08)
+  -> adsr(1.2, 0.45, 0.25, 1.4)
+  -> chorus(0.53, 5, 0.43)
+  -> reverb(0.86, 0.38, 0.49)
+
+pattern lift = {
+  [A2 E3 B3 C#4]:1 >> [G#2 E3 B3 F#4]:1 >>
+  [F#3 A3 C#4 E4]:1 >> [C#3 G#3 B3 E4]:1 >>
+  [D3 A3 C#4 F#4]:1 >> [C#3 A3 B3 E4]:1 >>
+  [B2 F#3 A3 D4]:1 >> [E3 A3 B3 D4]:2 >> [E3 G#3 B3 D4]:2
+}
+
+pattern flight = {
+  E5:3/8 >> C#5:8 >> B4:8 >> A4:4 >> E4:8 >>
+  G#4:4 >> B4:8 >> E5:4 >> F#5:8 >> E5:8 >> B4:8(velocity: 0.56) >>
+  C#5:2 >> r:8 >> A4:8 >> B4:8 >> C#5:8 >>
+  G#4:3/8 >> E4:4 >> r:8 >> E4:8 >> G#4:8 >>
+  A4:4 >> C#5:8 >> E5:4 >> F#5:8 >> E5:8 >> C#5:8 >>
+  B4:8 >> A4:4 >> E4:8 >> C#4:4 >> r:8 >> E4:8(velocity: 0.68) >>
+  F#4:4 >> A4:8 >> C#5:4 >> B4:8 >> A4:4 >>
+  G#4:3/8 >> F#4:8 >> E4:4 >> r:4
+}
+
+pattern crest = {
+  E5:3/8 >> C#5:8 >> B4:8 >> A4:4 >> E4:8 >>
+  G#4:4 >> B4:8 >> E5:4 >> F#5:8 >> G#5:8 >> E5:8 >>
+  F#5:3/8 >> E5:8 >> C#5:4 >> A4:8 >> C#5:8 >>
+  B4:4 >> G#4:8 >> E4:4 >> r:8 >> E4:8 >> G#4:8 >>
+  A4:4 >> C#5:8 >> E5:4 >> F#5:8 >> E5:8 >> C#5:8 >>
+  B4:8 >> A4:4 >> E4:8 >> C#4:4 >> r:8 >> E4:8 >>
+  F#4:8 >> A4:8 >> B4:8 >> C#5:4 >> E5:8 >> F#5:8 >> E5:8 >>
+  B4:4 >> A4:8 >> G#4:4 >> E4:8 >> r:4
+}
+
+pattern current = {
+  A1:4 >> r:8 >> E2:8 >> A2:4 >> B1:8 >> A1:8 >>
+  G#1:3/8 >> B1:8 >> E2:4 >> G#1:4 >>
+  F#1:4 >> C#2:8 >> F#2:4 >> E2:8 >> C#2:4 >>
+  C#2:3/8 >> G#1:8 >> C#2:8 >> E2:8 >> C#2:8 >> B1:8 >>
+  D2:4 >> A1:8 >> D2:4 >> A2:8 >> E2:4 >>
+  C#2:3/8 >> E2:8 >> A1:4 >> C#2:4 >>
+  B1:3/8 >> F#2:8 >> B1:4 >> C#2:8 >> D2:8 >>
+  E2:4 >> B1:8 >> E2:8 >> G#1:4 >> r:4
+}
+
+// Sparse answers in the gaps between the sustained notes.
+pattern spray = {
+  r:4 >> E5:8 >> F#5:16 >> C#5:16 >> r:4 >> A5:8 >> E5:8 >>
+  r:8 >> B4:8 >> E5:8 >> G#5:8 >> r:4 >> B5:8 >> G#5:8 >>
+  r:4 >> C#5:8 >> E5:16 >> A5:16 >> r:8 >> C#6:8 >> A5:8 >> E5:8 >>
+  r:8 >> G#4:8 >> B4:8 >> E5:8 >> r:2 >>
+  r:4 >> F#5:8 >> A5:16 >> E5:16 >> r:4 >> C#6:8 >> A5:8 >>
+  r:8 >> E5:8 >> C#5:8 >> B4:8 >> r:8 >> A4:8 >> E5:8 >> C#5:8 >>
+  r:4 >> D5:8 >> F#5:16 >> A5:16 >> r:4 >> F#5:8 >> D5:8 >>
+  r:8 >> B4:8 >> E5:8 >> B5:8 >> G#5:8 >> E5:8 >> r:4
+}
+
+pattern pool = {
+  [B2 F#3 A3 C#4 D4]:1 >> [D3 A3 C#4 E4]:1 >>
+  [A2 E3 G#3 B3 C#4]:1 >> [C#3 G#3 B3 F#4]:2 >> [C#3 G#3 B3 F4]:4 >> r:4
+}
+
+pattern suspended = {
+  D5:4 >> C#5:8 >> A4:4 >> F#4:8 >> r:4 >>
+  r:8 >> E4:8 >> A4:4 >> C#5:4 >> E5:4 >>
+  B4:8 >> C#5:8 >> G#4:4 >> E4:4 >> B3:4 >>
+  C#4:4 >> F#4:8 >> G#4:8 >> F4:8 >> G#4:8 >> B4:8 >> C#5:8
+}
+
+pattern landing = {
+  [D3 A3 C#4 E4]:1 >> [C#3 G#3 B3 E4]:1 >>
+  [A2 E3 B3 C#4 F#4]:1 >> r:1
+}
+
+pattern fall = {
+  r:8 >> C#5:4 >> A4:8 >> G#4:8 >> E4:4 >> F#4:8 >>
+  G#4:4 >> E4:4 >> C#4:4 >> B3:4(velocity: 0.7) >>
+  A3:4 >> E4:8(velocity: 0.6) >> A4:8(velocity: 0.5) >>
+  B4:8(velocity: 0.42) >> C#5:4(velocity: 0.54) >> r:8 >> r:1
+}
+
+pattern swell = { C4:2 }
+
+pattern wash = { C4:1 >> r:1 }
+
+// Held notes run against the reed in the final refrain. The high A
+// arrives just as the melody drops to its lowest note.
+pattern counter = {
+  r:4 >> C#4:2 >> E4:4 >>
+  F#4:3/4 >> E4:4 >>
+  A4:2 >> G#4:4 >> F#4:4 >>
+  E4:2 >> B4:2 >>
+  C#5:2 >> A4:4 >> F#4:4 >>
+  E5:2 >> A5:2 >>
+  D5:3/4 >> C#5:4 >>
+  B4:2 >> G#4:4 >> r:4
+}
+
+// The kick leaves room for the moving bass. Ghost notes and the
+// slightly late claps pull against the grid.
+drums steps [16] {
+  kick:  X . . .  . . x .  . . X .  . . . .
+  snare: . . . .  x . . .  . . . .  X . . o
+}
+
+drums skip [16] {
+  kick:  X . . x  . . . .  x . . x  . . . .
+  snare: . . . .  X . . o  . . . .  x . . .
+}
+
+drums breakbeat [16] {
+  kick:  X . . .  . . x .  . x . .  . . . .
+  snare: . . . .  x . . .  . . . o  X . x .
+}
+
+drums reeds [16] {
+  hat:      o . X .  . o x o  o . X .  . . . o
+  open_hat: . . . .  . . . .  . . . .  . . x .
+}
+
+synth Skin = kit {
+  C2: pad("Kick", kick(0.53)),
+  D2: pad("Brush", snare(0.34), level: -2db)
+}
+
+synth Metal = kit {
+  F#2: pad("Tick", hat(0.044), pan: 0.28),
+  A#2: pad("Hiss", hat(0.24), pan: -0.33, level: -3db)
+}
+
+drums run [16] {
+  kick:  X . . .  . . x .  X . . x  . . x .
+  snare: . . . .  X . . o  . . . .  x . . .
+}
+
+drums stop [16] {
+  kick:  X . . x  . . x .  X . . .  . . . .
+  snare: . . . .  X . . .  . . x o  . . . .
+}
+
+drums palms [16] {
+  clap:  . . . .  x . . .  . . . .  X . . .
+}
+
+drums shuffle [16] {
+  hat:      x . X o  . o X .  x o x .  . o . o
+  open_hat: . . . .  . . . .  . . . .  . . x .
+}
+
+drums glints [16] {
+  ride:     . . x .  . . o .  . . x .  . . o .
+  low_tom:  . . . .  . o . .  . . . o  . . . .
+  high_tom: . . . o  . . . .  . . . .  . . . o
+}
+
+drums splash [16] {
+  crash: X . . .  . . . .  . . . .  . . . .
+}
+
+drums fill [16] {
+  snare:    . . . .  . . . .  o . x x  X . . .
+  high_tom: . . . .  . . . .  . . . .  x x . .
+  low_tom:  . . . .  . . . .  . . . .  . . X .
+}
+
+pattern groove = steps >> skip >> steps >> breakbeat
+pattern rush = run >> skip >> run >> breakbeat >> steps >> run >> skip >> stop
+pattern sway = (reeds >> shuffle) |> swing(0.1) |> humanize(0.009, 0.16)
+
+// Phrases start at zero-based bar numbers. A half-bar breath of
+// filtered noise leads into each entrance and exit of the drums.
+track chime {
+  Tine plays [
+    question at bar(0) for 4bars,
+    question at bar(4) for 4bars { gain: 0.85 },
+    answer at bar(8) for 4bars,
+    question at bar(12) for 4bars { transpose: -12  gain: 0.56 },
+    suspended at bar(20) for 4bars,
+    crest at bar(24) for 8bars { gain: 0.64 },
+    fall at bar(32) for 4bars,
+  ]
+}
+
+track silk {
+  String plays [
+    question at bar(0) for 4bars { gain: 0.67 },
+    question at bar(4) for 4bars,
+    answer at bar(8) for 4bars,
+    spray at bar(12) for 8bars { transpose: -12 },
+    suspended at bar(20) for 4bars { gain: 0.6 },
+    crest at bar(24) for 8bars,
+    fall at bar(32) for 4bars { gain: 0.62 },
+  ]
+}
+
+track keys {
+  Felt plays [
+    bed at bar(0) for 8bars { loop: true },
+    turn at bar(8) for 4bars,
+    lift at bar(12) for 8bars,
+    pool at bar(20) for 4bars,
+    lift at bar(24) for 8bars,
+    landing at bar(32) for 4bars,
+  ]
+}
+
+track strings {
+  Air plays [
+    bed at bar(0) for 4bars { fade_in: 4bars },
+    bed at bar(4) for 4bars,
+    turn at bar(8) for 4bars,
+    lift at bar(12) for 8bars,
+    pool at bar(20) for 4bars { gain: 0.66 },
+    lift at bar(24) for 8bars,
+    landing at bar(32) for 4bars { gain: 0.64 },
+  ]
+}
+
+track bass {
+  Low plays [
+    undertow at bar(4) for 8bars,
+    current at bar(12) for 8bars,
+    current at bar(24) for 8bars,
+  ]
+}
+
+track reed {
+  Reed plays [
+    flight at bar(12) for 8bars,
+    crest at bar(24) for 8bars,
+  ]
+}
+
+track drops {
+  Beads plays [
+    spray at bar(12) for 8bars { gain: 0.72 },
+    spray at bar(24) for 8bars,
+  ]
+}
+
+track shore {
+  Shore plays [
+    wash at bar(0) for 4bars { loop: true },
+    wash at bar(19) for 4bars { loop: true  gain: 0.68 },
+    wash at bar(31) for 4bars { loop: true  fade_out: 4bars },
+  ]
+}
+
+track foam {
+  Shore plays [
+    wash at bar(1) for 2bars,
+    wash at bar(20) for 2bars,
+    wash at bar(32) for 2bars,
+  ]
+}
+
+track bow {
+  Bow plays [ counter at bar(24) for 8bars ]
+}
+
+track wind {
+  Wind plays [
+    swell at beat(14) for 2beats,
+    swell at beat(46) for 2beats,
+    swell at beat(78) for 2beats,
+    swell at beat(94) for 2beats,
+    swell at beat(126) for 2beats,
+  ]
+}
+
+track drumskin {
+  Skin plays [
+    groove at bar(4) for 4bars,
+    steps at bar(8) for 1bar,
+    skip at bar(9) for 1bar,
+    steps at bar(10) for 1bar,
+    stop at bar(11) for 1bar,
+    rush at bar(12) for 8bars,
+    rush at bar(24) for 8bars,
+  ] -> reverb(0.35, 0.46, 0.085)
+}
+
+track dust {
+  Metal plays [
+    sway at bar(4) for 7.5bars { loop: true  gain: 0.78 },
+    sway at bar(12) for 8bars { loop: true },
+    sway at bar(24) for 8bars { loop: true },
+  ] -> reverb(0.54, 0.5, 0.14)
+}
+
+track shells {
+  drum_kit() plays [
+    splash at bar(12) for 1bar,
+    splash at bar(24) for 1bar,
+    glints at bar(24) for 7bars { loop: true },
+  ] -> hpf(180, 0.17) -> delay(0.75beats, 0.23, 0.16) -> reverb(0.72, 0.3, 0.31)
+}
+
+track hands {
+  drum_kit() plays [
+    palms at bar(12) for 7bars { loop: true },
+    fill at bar(23) for 1bar,
+    palms at bar(24) for 7bars { loop: true },
+  ] -> hpf(150, 0.14) -> reverb(0.63, 0.39, 0.22)
+  delay: 0.022beats
+}
+
+// One continuous mixer so the tails ring freely across the cuts.
+section pond {
+  chime:36bars |> fader(1.18) |> pan(-0.12)
+  + silk:36bars |> fader(1.45) |> pan(0.33)
+  + keys:36bars |> fader(0.84) |> pan(-0.23)
+  + strings:36bars |> fader(0.28) |> pan(0.16)
+  + bass:36bars |> fader(0.55)
+  + reed:36bars |> fader(1.51)
+  + drops:36bars |> fader(0.91) |> pan(0.46)
+  + shore:36bars |> fader(0.16) |> pan(-0.62)
+  + foam:36bars |> fader(0.14) |> pan(0.68)
+  + shells:36bars |> fader(0.44) |> pan(-0.43)
+  + bow:36bars |> fader(0.39) |> pan(-0.23)
+  + wind:36bars |> fader(0.36)
+  + drumskin:36bars |> fader(1.35)
+  + dust:36bars |> fader(0.87)
+  + hands:36bars |> fader(0.79) |> pan(-0.17)
+}
+
+song paper_sun "Paper Sun" {
+  structure { pond }
+}
+
+master {
+  mix -> hpf(27, 0.15) -> eq_peak(280, -1.6, 0.77) -> mono_below(115)
+    -> compress(-17, 1.8, 0.028, 0.19, 7.3, detector_hpf: 95)
+    -> limit(-1.2, 0.09)
+}
+
+play(paper_sun)

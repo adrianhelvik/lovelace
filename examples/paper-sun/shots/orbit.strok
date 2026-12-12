@@ -1,0 +1,47 @@
+documentsize 1280x720
+use "../art/koi.strok"
+use "../art/lotus.strok"
+
+# The gold centre of the flower becomes the sun. The fish swim
+# clockwise on opposite sides of it while the camera pulls away.
+let spin 37*$t+17*sin(0.57*$t)
+let turn 14+7*cos($t*0.81)
+let orbit 215+25*sin($t*0.98)
+let size 0.69+0.1*cos(0.84*$t)
+let kick $stem_drumskin
+
+instance deep from=water
+group whirl at=640,360
+  group pinwheel rotation=-$spin*0.34
+    repeat j 9
+      group axis rotation=40*$j
+        group reed at=0,514+98*sin(30*$j) rotation=26*$j scale=0.8+0.49*wave($j*0.41)
+          instance leaf from=pad
+  group radiance rotation=-$spin*0.65
+    repeat n 52
+      group sunbeam rotation=6.923*$n
+        place bright shape=spark center=0,256+49*sin(1.7*$t+0.21*$n) radius=0.69,89+92*$stem_reed
+          opacity 0.12+0.15*$kick
+  repeat i 13
+    place beat shape=ring center=0,0 radius=93+465*pow(fract($beat/8+$i/13),1.6)
+      opacity (0.25+0.37*$kick)*(1-fract($beat/8+$i/13))
+  place glow shape=haze center=0,0 radius=298+52*$stem_chime
+  place core shape=ember center=0,0 radius=93+8*$kick
+  place trim shape=ring center=0,0 radius=102+8*$kick
+  group dance rotation=$spin
+    group yang at=0,-$orbit rotation=$turn scale=$size
+      instance light from=koi
+    group yin at=0,$orbit rotation=180+$turn scale=$size
+      instance shade from=indigo
+  group shower rotation=-$spin*0.37
+    repeat m 89
+      group orbit rotation=137.51*$m
+        place bead shape=spark center=0,138+532*fract($t/7+0.713*$m) radius=1+3.1*wave($m*0.61)
+          opacity wave($t/7+0.713*$m)
+instance pollen from=pollen
+instance rain from=drift
+
+timeline duration=10s fps=24
+  0s..1.25s whirl scale 2.48 -> 1.07 ease=out-cubic
+  1.25s..7.5s whirl scale 1.07 -> 0.89 ease=in-out-sine
+  7.5s..10s whirl scale 0.89 -> 1.46 ease=in-out

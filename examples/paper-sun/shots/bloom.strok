@@ -1,0 +1,31 @@
+documentsize 1280x720
+use "../art/lotus.strok"
+
+# The downbeat leaves a small flower in the footprint of the eclipse.
+let spread smoothstep(0.06,0.9,$p)
+let turn 44*$p+6*sin(0.63*$t)
+place bed shape=film at=0,0 size=1280x720
+place pond shape=light center=640,360 radius=840,625
+  opacity 0.21+0.22*$spread
+
+group pool at=640,360 rotation=$turn
+  repeat i 8
+    place ring shape=ring center=0,0 radius=192+317*fract($i/8+$beat/12)
+      opacity 0.39*wave($i/8+$beat/12)
+  group surround rotation=21*$p
+    repeat j 9
+      group spread rotation=40*$j
+        group blade at=0,358+74*sin(54*$j)-37*$spread scale=0.76+0.62*wave(0.7*$j) rotation=-62+15*sin(0.8*$t+19*$j)
+          instance leaf from=pad
+  group wheel rotation=-5*$t
+    repeat n 52
+      group ray rotation=6.923*$n
+        place bead shape=spark center=0,175+40*wave($n*0.27+$t*0.38)+39*$stem_chime radius=1.2+2.6*wave(0.236*$n)
+          opacity 0.23+0.7*$stem_chime
+  group petals
+    instance lotus from=bloom
+instance flurry from=drift
+instance drops from=pollen
+timeline duration=10s fps=24
+  0s..9.25s petals scale 0.52 -> 2.2 ease=out-sine
+  9.25s..10s petals scale 2.2 -> 4.8 ease=in-cubic

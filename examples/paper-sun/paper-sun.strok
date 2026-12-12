@@ -1,0 +1,13 @@
+documentsize 1280x720
+
+# Cut on four-bar phrases. The final shot holds through the sound's decay.
+sequence fps=48 audio="./paper-sun.lace"
+  shot "./shots/pond.strok" duration=4bars
+  shot "./shots/current.strok" duration=4bars
+  shot "./shots/dive.strok" duration=4bars
+  shot "./shots/sky.strok" duration=4bars
+  shot "./shots/eclipse.strok" duration=4bars
+  shot "./shots/bloom.strok" duration=4bars
+  shot "./shots/orbit.strok" duration=4bars
+  shot "./shots/rise.strok" duration=4bars
+  shot "./shots/afterglow.strok"

@@ -1,0 +1,262 @@
+documentsize 1280x720
+
+# Looking down. The shoulder is the origin. The wave grows and lags
+# at each joint, right out to the long tips of the butterfly tail.
+let phase $beat*pi*0.75 + 0.27*sin($t*1.35)
+let rib 11*sin($phase)
+let hip 29*sin($phase-0.94)
+let root 45*sin($phase-1.66)
+let fork 74*sin($phase-2.56)
+let tip 95*sin($phase-3.4)
+let fan 12*cos($phase-0.7)
+
+palette
+  pearl #fff6d9
+  gold #f6c371
+  fire #f44924
+  cinnabar #c42b2b
+  sumi #111b2a
+
+shape membrane template=path
+  addpoint back at=-164,$root-9
+  addpoint upper at=-444,$tip-102 mode=controls c1=-266,$root-26 c2=-276,$fork-128
+  addpoint crescent at=-362,$tip-43 mode=controls c1=-397,$tip-91 c2=-412,$tip-51
+  addpoint notch at=-299,$fork-1 mode=controls c1=-328,$tip-33 c2=-345,$fork-22
+  addpoint fold at=-356,$tip+38 mode=controls c1=-337,$fork+16 c2=-319,$tip+26
+  addpoint lower at=-429,$tip+96 mode=controls c1=-402,$tip+52 c2=-386,$tip+81
+  addpoint front at=-164,$root+10 mode=controls c1=-292,$tip+92 c2=-254,$root+25
+  close
+  fill linear(left, right, #ffc58c6b, #ffd39ec4, #fff5d4)
+  stroke #fff0ce
+  stroke-width 1.25
+
+shape streamer template=path
+  addpoint back at=-172,$root-8
+  addpoint edge at=-445,$tip-98 mode=controls c1=-248,$root-19 c2=-298,$fork-126
+  addpoint fold at=-327,$fork-57 mode=controls c1=-374,$tip-104 c2=-374,$fork-61
+  addpoint core at=-172,$root+2 mode=controls c1=-269,$fork-49 c2=-241,$root+4
+  close
+  fill linear(left, right, #e1492955, #f96031, #ffbd69)
+
+shape filament template=path
+  addpoint stem at=-180,$root
+  addpoint end at=-427,$tip-94 mode=controls c1=-253,$root-24 c2=-288,$fork-110
+  stroke #fff3c5
+  stroke-width 1.2
+
+shape tassel template=path
+  addpoint stem at=-177,$root
+  addpoint end at=-424,$tip+92 mode=controls c1=-245,$root+20 c2=-298,$tip+79
+  stroke #fff3c5
+  stroke-width 1.2
+
+shape paddle template=path
+  addpoint joint at=7,2
+  addpoint crest at=-53,-74 mode=controls c1=1,-24 c2=-13,-62
+  addpoint tip at=-120,-86 mode=controls c1=-78,-81 c2=-100,-75
+  addpoint edge at=-73,-32 mode=controls c1=-114,-57 c2=-92,-33
+  addpoint base at=-21,12 mode=controls c1=-38,-23 c2=-50,7
+  close
+  fill linear(top, bottom, #ffe9bba8, #fff1ccee, #e99066)
+  stroke #fff0cc
+  stroke-width 1.25
+
+shape ray template=path
+  addpoint start at=-4,0
+  addpoint end at=-112,-83 mode=controls c1=-29,-51 c2=-56,-60
+  stroke #eb9556
+  stroke-width 1.1
+
+component fin
+  place web shape=paddle at=0,0
+  group finRays clip=paddle
+    repeat i 8
+      group vane rotation=-4*$i
+        place bone shape=ray at=0,0
+          opacity 0.78
+
+shape koiBody template=path
+  addpoint nose at=203,0
+  addpoint cheek at=121,-56 mode=controls c1=202,-25 c2=164,-48
+  addpoint flank at=-65,$rib-55 mode=controls c1=62,-68 c2=12,$rib-76
+  addpoint tail at=-187,$root-12 mode=controls c1=-112,$hip-41 c2=-159,$root-15
+  addpoint base at=-187,$root+12
+  addpoint belly at=-65,$rib+55 mode=controls c1=-151,$root+16 c2=-108,$hip+42
+  addpoint gill at=121,56 mode=controls c1=14,$rib+75 c2=76,69
+  addpoint mouth at=203,0 mode=controls c1=161,50 c2=203,23
+  close
+  fill linear(top, bottom, #ffd59f, #fff6d7 23%, #fffbdf 48%, #ffe7b9 73%, #efa579)
+  stroke $pearl
+  stroke-width 2
+
+shape crown template=path
+  addpoint left at=63,-65
+  addpoint edge at=181,-32 mode=controls c1=129,-69 c2=158,-41
+  addpoint spot at=170,6 mode=controls c1=155,-16 c2=175,-15
+  addpoint brow at=148,24 mode=controls c1=161,33 c2=160,8
+  addpoint neck at=70,42 mode=controls c1=122,51 c2=79,29
+  addpoint shoulder at=39,-10 mode=controls c1=41,56 c2=17,3
+  addpoint back at=63,-65 mode=controls c1=70,-22 c2=42,-50
+  close
+  fill linear(top, bottom, #db3522, #ff6326 37%, #ef391d 73%, #c42322)
+
+shape saddle template=path
+  addpoint cap at=-55,$rib-74
+  addpoint barb at=16,$rib-32 mode=controls c1=-28,$rib-46 c2=24,$rib-67
+  addpoint top at=-7,$rib+21 mode=controls c1=11,$rib-10 c2=-11,$rib-8
+  addpoint tip at=-69,$rib+58 mode=controls c1=1,$rib+48 c2=-42,$rib+33
+  addpoint back at=-121,$hip+3 mode=controls c1=-128,$hip+97 c2=-129,$hip+27
+  addpoint break at=-81,$rib-18 mode=controls c1=-91,$hip-6 c2=-108,$rib-35
+  addpoint outer at=-55,$rib-74 mode=controls c1=-58,$rib-14 c2=-76,$rib-68
+  close
+  fill linear(top, bottom, #ff962e, #fa4521 50%, #d62322)
+
+shape inkspot template=path
+  addpoint a at=0,0
+  addpoint b at=18,-11 mode=controls c1=3,-12 c2=9,-8
+  addpoint c at=46,7 mode=controls c1=23,-4 c2=49,-6
+  addpoint d at=19,22 mode=controls c1=39,13 c2=36,28
+  addpoint e at=0,0 mode=controls c1=-4,22 c2=11,4
+  close
+  fill $sumi
+
+shape scaleEdge template=path
+  addpoint top at=0,-7
+  addpoint lower at=0,7 mode=controls c1=-10,-5 c2=-10,5
+  stroke #ffdf99
+  stroke-width 1.25
+
+shape dorsal template=path
+  addpoint start at=50,0
+  addpoint sail at=-72,$rib-12 mode=controls c1=4,-5 c2=-24,$rib-21
+  addpoint end at=-167,$root mode=controls c1=-116,$hip-12 c2=-122,$root-2
+  addpoint fold at=-74,$rib+3 mode=controls c1=-115,$root-2 c2=-88,$hip+2
+  addpoint base at=50,0 mode=controls c1=-5,$rib+6 c2=8,3
+  close
+  fill linear(top, bottom, #fff5d5, #f99a52ba, #da341f)
+
+shape operculum template=path
+  addpoint top at=123,-53
+  addpoint edge at=79,-8 mode=controls c1=91,-48 c2=71,-31
+  stroke #c15435
+  stroke-width 1.8
+  stroke-linecap round
+
+shape feeler template=path
+  addpoint lip at=197,-12
+  addpoint tip at=116,-84+$fan mode=controls c1=252,-87 c2=159,-52+$fan
+  stroke $pearl
+  stroke-width 2.3
+  stroke-linecap round
+
+shape fleck template=ellipse
+  fill $pearl
+
+component face
+  place gill shape=operculum at=0,0
+    opacity 0.65
+  place socket shape=fleck center=162,-41 size=29x14 rotation=27
+    fill $gold
+  place iris shape=fleck center=164,-42 size=20x12 rotation=27
+    fill $sumi
+  place catchlight shape=fleck center=168,-43 radius=2.6
+  place nostril shape=fleck center=186,-14 size=7x4 rotation=36
+    fill #974632
+  place barb shape=feeler at=0,0
+  place lip shape=fleck center=201,-4 size=5x12 rotation=-12
+    fill #faa572
+
+component fins
+  group paddles
+    group north at=88,-44 rotation=$fan
+      instance port from=fin
+    group south at=88,44 rotation=-$fan flip=y
+      instance starboard from=fin
+    group rearTop at=-69,$rib-36 scale=0.53 rotation=$fan-8
+      instance rearPort from=fin
+    group rearBottom at=-69,$rib+36 scale=0.53 rotation=-$fan+8 flip=y
+      instance rearStarboard from=fin
+
+component koi
+  group tailFin
+    place split shape=membrane at=0,0
+    group silk clip=membrane
+      place ribbon shape=streamer at=0,0
+      repeat i 6
+        place upper shape=filament at=0,5*$i
+          opacity 0.88-0.1*$i
+        place lower shape=tassel at=0,-6*$i
+          opacity 0.88-0.1*$i
+  instance wings from=fins
+
+  place carp shape=koiBody at=0,0
+  group markings clip=koiBody
+    place band shape=saddle at=0,0
+    place hood shape=crown at=0,0
+    place ear shape=inkspot at=23,-59 size=59x31 rotation=14
+    place ruff shape=inkspot at=72,24 size=53x36 rotation=-31
+    place notch shape=inkspot at=-88,$rib-33 size=49x33 rotation=42
+    place cap shape=inkspot at=-169,$root-21 size=47x33
+      fill $fire
+    place cuff shape=inkspot at=-143,$hip-2 size=41x24 rotation=-12
+    place freckle shape=fleck center=128,36 size=12x9
+      fill $cinnabar
+    place mark shape=inkspot at=-3,$rib+34 size=38x29
+      fill $fire
+    repeat row 7
+      repeat col 14
+        place flake shape=scaleEdge at=68-13*$col-6*($row%2),($row-3)*14+$rib*$col/11
+          opacity 0.23+0.45*wave($col*0.064-$t*0.22+$row*0.04)
+    place sail shape=dorsal at=0,0
+    repeat j 13
+      place seed shape=fleck center=60-13*$j,$rib*$j/11-7+5*sin(83*$j) radius=0.9+1.35*wave(0.38*$j)
+        fill #fff6ca
+    repeat n 34
+      place dust shape=fleck center=12+122*sin($n*43),$rib+43*sin($n*192) radius=0.7+1.45*wave(0.66*$n)
+        fill #ffda86
+    place brow shape=fleck center=114,-20 size=40x8 rotation=12
+      opacity 0.32
+  instance eye from=face
+  group mirror flip=y
+    instance otherEye from=face
+
+# A companion in midnight blue and beaten gold.
+component indigo
+  group tail
+    place fan shape=membrane at=0,0
+      fill linear(left, right, #55d9c194, #114d60df, #0b243b)
+      stroke #efc272
+    group lobe clip=membrane
+      place stripe shape=streamer at=0,0
+        fill linear(left, right, #ffbb5066, #ffc548, #c5671c)
+      repeat i 5
+        place hook shape=filament at=0,5*$i
+          stroke #ffda72
+        place line shape=tassel at=0,-6*$i
+          stroke #ffda72
+  instance wings from=fins
+  place back shape=koiBody at=0,0
+    fill linear(top, bottom, #296274, #102e48 25%, #122136 52%, #091326 86%, #1f4259)
+    stroke #ffda80
+  group spots clip=koiBody
+    place mask shape=crown at=0,0
+      fill linear(top, bottom, #c37728, #ffd764 34%, #f39a34 62%, #b05417)
+    place patch shape=saddle at=0,0
+      fill linear(top, bottom, #006b76, #148783, #133952)
+    place band shape=inkspot at=36,-39 size=57x43 rotation=-21
+    place spot shape=inkspot at=87,29 size=37x17 rotation=16
+      fill $gold
+    place edge shape=inkspot at=-117,$hip-28 size=49x29 rotation=31
+      fill #e4902c
+    repeat r 7
+      repeat c 14
+        place edgeShape shape=scaleEdge at=74-13*$c-6*($r%2),($r-3)*14+$rib*$c/11
+          opacity 0.19+0.72*wave($c*0.066-$t*0.17+$r*0.08)
+    place spine shape=dorsal at=0,0
+      fill linear(top, bottom, #fff9ce, #e5ab37, #ae521a)
+    repeat j 39
+      place fleck shape=fleck center=8+101*sin($j*53),$rib+42*sin($j*165) radius=0.8+1.63*wave($j*0.557)
+        fill #ffd178
+  instance eye from=face
+  group cheeks flip=y
+    instance otherEye from=face

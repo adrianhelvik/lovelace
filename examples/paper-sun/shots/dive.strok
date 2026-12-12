@@ -1,0 +1,34 @@
+documentsize 1280x720
+use "../art/koi.strok"
+use "../art/pond.strok"
+
+# Follow the sun down. The surface becomes the mouth of a deep well.
+let radius 1.44-0.99*smoothstep(0,0.88,$p)
+let whirl -52+85*$p
+place void shape=film at=0,0 size=1280x720
+place glow shape=light center=640,360 radius=852,650
+  opacity 0.43-0.3*$p
+group heart at=640,360 rotation=$whirl
+  repeat r 20
+    group paths rotation=18*$r+$t*5
+      place ray shape=light center=0,470 radius=78,610
+        opacity 0.13+0.12*wave($r/5+$t/6)
+  repeat j 24
+    place wheel shape=drop center=0,0 radius=84+728*pow(fract($j/24+$beat/13),2)
+      opacity (0.24+0.26*$stem_drumskin)*wave($j/24+$beat/13)
+  group mirror scale=$radius rotation=-$whirl
+    instance disc from=sun
+  repeat n 56
+    group arc rotation=137.5*$n-14*$t
+      place froth shape=ring center=0,154+600*fract($n*0.219+$beat/12) radius=1+8*wave(0.618*$n)
+        opacity 0.78*wave($n*0.219+$beat/12)
+group descent at=640+140*sin(0.63*$t),752-691*$p rotation=-90+32*cos(0.63*$t)+4*sin($beat*pi*0.75) scale=1.36-0.78*$p
+  instance trail from=wake
+  instance fish from=koi
+instance particles from=pollen
+place flare shape=haze center=640,360 radius=1700
+  opacity smoothstep(0.83,1,$p)
+place flash shape=film at=0,0 size=1280x720
+  fill #ffe8b5
+  opacity smoothstep(0.974,1,$p)
+timeline duration=10s fps=24

@@ -1,0 +1,114 @@
+documentsize 1280x720
+
+shape film template=rectangle
+  fill #061326
+shape pool template=rectangle
+  fill linear(top, bottom, #0b535c, #0c3647 46%, #081a32 82%, #061427)
+shape light template=ellipse
+  fill radial(center, 50%, #2abba4, transparent)
+shape haze template=ellipse
+  fill radial(center, 50%, #ff993d7a, transparent)
+shape penumbra template=ellipse
+  fill radial(center, 50%, #010a1e, transparent)
+shape spark template=ellipse
+  fill #ffe199
+shape ring template=ellipse
+  fill none
+  stroke #ffdb81
+  stroke-width 1.15
+shape drop template=ellipse
+  fill none
+  stroke #92f8dc
+  stroke-width 1.35
+shape star template=star points=4 inner=0.18
+  fill #fff4c3
+
+# Reflected sunlight splits into little drifting bars at the waterline.
+shape ember template=ellipse
+  fill linear(top, bottom, #ffe095, #ff9148 34%, #ff5331 67%, #d42b38)
+shape slit template=path
+  addpoint l at=-80,0
+  addpoint crest at=-5,-2 mode=controls c1=-40,-1 c2=-32,-2
+  addpoint r at=80,0 mode=controls c1=45,-2 c2=55,0
+  addpoint b at=12,2 mode=controls c1=49,1 c2=30,2
+  addpoint a at=-80,0 mode=controls c1=-8,2 c2=-39,1
+  close
+  fill #10263a
+
+component sun
+  place glow shape=haze center=0,0 radius=450
+    opacity 0.66+0.28*$stem_chime
+  group goldLeaf
+    place rim shape=ring center=0,0 radius=216
+      opacity 0.68
+    place plate shape=ember center=0,0 radius=200
+    repeat i 3
+      place echo shape=ring center=0,0 radius=226+170*fract($beat/8+$i/3)
+        opacity 0.44*(1-fract($beat/8+$i/3))
+  group surface
+    repeat j 22
+      place stripe shape=slit center=158*sin(23*$j+0.24*$t),15+8.7*$j+3*sin(1.3*$t+$j) size=(80+154*wave(0.38*$j+0.14*$t))x(1+0.32*$j)
+        opacity 0.21+0.03*$j
+    repeat n 30
+      place reflection shape=spark center=150*sin(81*$n+0.26*$t),39+7.1*$n+5*sin(0.49*$t+5*$n) size=(7+97*wave(0.41*$n+0.15*$t))x(0.8+2.6*wave($n*0.61))
+        opacity 0.26+0.7*wave(0.2*$t+$n*0.53)
+
+shape stream template=path
+  addpoint source at=-460,80
+  addpoint bend at=610,8 mode=controls c1=230,174+37*sin($t*0.56) c2=300,-135
+  addpoint sea at=1810,20 mode=controls c1=1180,230 c2=1240,-180+60*sin($t*0.53)
+  stroke #5bbfbe
+  stroke-width 1.15
+
+component water
+  place bed shape=pool at=0,0 size=1280x720
+  place dapple shape=light center=750+140*cos(0.24*$t),51 radius=890,580
+    opacity 0.41
+  group flows at=-120+120*cos(0.21*$t),520 rotation=-14
+    repeat j 13
+      place thread shape=stream at=0,$j*14+10*sin(0.6*$j+$t*0.47)
+        opacity 0.05+0.13*wave(0.08*$j+0.06*$t)
+  group eddy at=130,5 rotation=21 opacity=0.67
+    repeat k 8
+      place ribbon shape=stream at=0,9*$k+15*sin(0.23*$k-$t*0.7)
+        opacity 0.09+0.1*wave(0.13*$k+0.05*$t)
+
+# Two speeds of suspended pollen and a few sharp surface highlights.
+component pollen
+  group deep
+    repeat i 117
+      place mote shape=spark center=1400*fract(0.618*$i-0.011*$t)-60,820*fract(0.314*$i-0.019*$t+sin($i*37))-50 radius=0.5+1.85*wave(0.221*$i)
+        opacity 0.12+0.78*wave(0.136*$t+0.375*$i)
+  group near
+    repeat n 17
+      place glint shape=star center=1380*fract(0.428*$n-0.026*$t)-50,820*fract(0.217*$n-0.032*$t)-50 size=(7+9*$stem_drops)x(10+15*$stem_drops) rotation=16
+        opacity pow(wave(0.29*$t+$n*0.346),7)
+    repeat n 19
+      place bubble shape=drop center=1400*fract(0.586*$n-0.018*$t)-60,820*fract(0.247*$n-0.04*$t)-50 radius=1.4+4*wave($n*0.16)
+        opacity 0.08+0.42*wave(0.08*$t+0.425*$n)
+
+component wake
+  group bubbles
+    repeat i 19
+      place pearl shape=drop center=-225-410*fract($t*0.64+$i/19),76*sin($i*79)+43*sin($i*33+$t) radius=1+6*wave($i*0.36)
+        opacity 0.76*wave($t*0.64+$i/19)
+    repeat i 6
+      place ripple shape=drop center=-90-490*fract($beat/4+$i/6),0 radius=31+164*fract($beat/4+$i/6),55+183*fract($beat/4+$i/6)
+        opacity (0.18+0.19*$stem_drumskin)*wave($beat/4+$i/6)
+
+# The falling petals turn edge-on as they drift across the lens.
+shape petalBoat template=path
+  addpoint stern at=-26,0
+  addpoint edge at=22,-4 mode=controls c1=-13,-2 c2=3,-19
+  addpoint notch at=17,-1
+  addpoint bow at=24,1
+  addpoint keel at=-26,0 mode=controls c1=7,16 c2=-7,1
+  close
+  fill linear(top, bottom, #fff7cd, #ffa492 65%, #ff704f)
+
+component drift
+  group current
+    repeat i 21
+      group tumble at=1500*fract(0.639*$i-0.046*$t)-110,910*fract(0.413*$i+0.019*$t)-95 rotation=89*$i-17*$t+28*sin($t*0.63+$i) scale=0.22+0.66*wave($i*0.718)
+        group flutter scale=1,0.16+0.84*wave($i*0.14+0.23*$t)
+          place petal shape=petalBoat at=0,0

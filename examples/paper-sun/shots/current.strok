@@ -1,0 +1,41 @@
+documentsize 1280x720
+use "../art/lotus.strok"
+use "../art/koi.strok"
+
+let path 356+108*cos(0.68*$t)
+let heading -13*sin(0.68*$t)+3*sin($beat*pi*0.75)
+let width 1.49+0.26*cos($t*0.58)
+let focus 638+192*$p
+
+instance river from=water
+group bottom at=-347*$t,454 rotation=-8 opacity=0.35
+  repeat i 7
+    group run at=687*$i,260*cos(37*$i) rotation=170*$i scale=1.67
+      instance shadow from=pad
+
+# The current runs faster past the near leaves than across the riverbed.
+group backlight at=1280-108*$t,40
+  place spill shape=light center=0,0 radius=860,680
+    opacity 0.36+0.14*$stem_strings
+  repeat i 9
+    group glimmer at=93*$i,0 rotation=32
+      place shaft shape=light center=0,300 radius=35+53*wave($i*0.31),910
+        opacity 0.13+0.11*wave($i*0.27+0.16*$t)
+
+group gloom at=$focus-28,$path+49 rotation=$heading scale=$width
+  place shadow shape=penumbra center=-55,0 radius=459,127
+    opacity 0.84
+group swimmer at=$focus,$path rotation=$heading scale=$width
+  instance track from=wake
+  instance carp from=koi
+instance flecks from=pollen
+instance blossom from=drift
+
+group foreground at=1470-458*$t,608
+  group lower at=0,128 rotation=195 scale=1.64
+    instance may from=lilies
+  group left at=1380,-656 rotation=34 scale=2.2
+    instance pass from=lilies
+  group right at=2820,59 rotation=-48 scale=2.62
+    instance final from=pad
+timeline duration=10s fps=24

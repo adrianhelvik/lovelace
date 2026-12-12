@@ -1,0 +1,93 @@
+documentsize 1280x720
+use "./pond.strok"
+
+shape leaf template=path
+  addpoint navel at=8,8
+  addpoint near at=112,38
+  addpoint east at=109,-51 mode=controls c1=124,10 c2=121,-28
+  addpoint north at=-16,-105 mode=controls c1=88,-87 c2=33,-127
+  addpoint west at=-118,19 mode=controls c1=-101,-104 c2=-135,-30
+  addpoint south at=-6,112 mode=controls c1=-115,80 c2=-63,125
+  addpoint far at=85,78 mode=controls c1=27,117 c2=66,97
+  close
+  fill linear(top, bottom, #56b39a, #127a74 37%, #064558 93%)
+  stroke #b3ce8c
+  stroke-width 1.5
+shape vein template=path
+  addpoint a at=0,0
+  addpoint b at=134,8 mode=controls c1=29,-4 c2=94,18
+  stroke #d5e693
+  stroke-width 1.05
+shape dew template=ellipse
+  fill radial(center, 65%, #29686d, #93d7b3)
+  stroke #e2f8c8
+  stroke-width 0.9
+component pad
+  place shade shape=penumbra center=-6,15 radius=161,137
+  place velvet shape=leaf at=0,0
+  group leafVeins clip=leaf
+    repeat i 23
+      group spine at=8,8 rotation=$i*15.65
+        place line shape=vein at=0,0
+          opacity 0.22+0.16*wave($i/4)
+    place dimple shape=spark center=8,8 radius=8,5
+      fill #9dc584
+    place droplet shape=dew center=-33,57 radius=8,6
+    place speck shape=spark center=-30,55 radius=2.6,1.7
+      fill #ffffe5
+    place dropletSmall shape=dew center=-17,63 radius=3.6,2.9
+    place dropletTiny shape=dew center=64,-54 radius=4.8,4
+
+shape petal template=path
+  addpoint root at=0,5
+  addpoint tip at=1,-108 mode=controls c1=-25,-32 c2=-30,-66
+  addpoint base at=0,5 mode=controls c1=28,-62 c2=31,-29
+  close
+  fill linear(top, bottom, #fff8d5, #ffedd4 40%, #ffab91 75%, #b53344)
+  stroke #fff6d7
+  stroke-width 1
+shape fold template=path
+  addpoint root at=0,4
+  addpoint tip at=1,-106 mode=controls c1=-25,-32 c2=-29,-65
+  addpoint base at=0,4 mode=controls c1=-6,-65 c2=18,-31
+  close
+  fill linear(top, bottom, #ff9b8d22, #fa544f7a)
+component lilyPetal
+  place silk shape=petal at=0,0
+  place crease shape=fold at=0,0
+
+let unfurl smoothstep(0.04,0.8,$p)
+component bloom
+  place shadow shape=penumbra center=0,10 radius=124
+    opacity 0.75
+  group guard rotation=7*sin(0.32*$t)
+    repeat i 12
+      group spoke rotation=30*$i scale=0.94,0.61+0.37*$unfurl+0.07*sin(83*$i)
+        instance outer from=lilyPetal
+  group petals rotation=15+5*cos(0.57*$t)
+    repeat j 11
+      group spiral rotation=32.727*$j scale=0.76,0.42+0.31*$unfurl
+        instance inner from=lilyPetal
+  group heart rotation=11*$t
+    repeat k 8
+      group cup rotation=45*$k scale=0.52,0.35+0.13*$unfurl+0.03*$stem_chime
+        instance bud from=lilyPetal
+    place pollenBall shape=spark center=0,0 radius=18
+      fill radial(center, 56%, #ffef9b, #fb8529)
+    repeat p 17
+      group pistil rotation=21.176*$p
+        place stamen shape=spark center=0,-18-4*wave($p/3) radius=2.2,4.7
+          fill #ffdc56
+    repeat n 8
+      place seed shape=spark center=10*cos($n*pi/4),10*sin($n*pi/4) radius=1.8
+        fill #bf5c2d
+
+component lilies
+  group bank at=-54,75 rotation=210 scale=1.1
+    instance shadowLeaf from=pad
+  group back at=128,37 rotation=7+$t*0.64 scale=0.77
+    instance budLeaf from=pad
+  group broad at=12,-53 rotation=-34-2*sin($t)
+    instance green from=pad
+  group open at=48,20 rotation=4*cos($t*0.61) scale=0.83
+    instance blossom from=bloom

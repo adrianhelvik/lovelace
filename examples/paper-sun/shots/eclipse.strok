@@ -1,0 +1,37 @@
+documentsize 1280x720
+use "../art/koi.strok"
+use "../art/sky.strok"
+
+# The solar disk slides behind the smaller, darker moon.
+let tilt 19-34*$p
+let orbit 205+28*sin($t*0.77)
+let advance 1340*$p
+
+place upper shape=vermilion at=0,0 size=1280x720
+place night shape=film at=0,0 size=1280x720
+  fill linear(top, bottom, #070f28, #34223f 64%, #9b3a49)
+  opacity smoothstep(0.03,0.92,$p)
+
+group sky at=640,360 rotation=$tilt
+  place haze shape=haze center=0,0 radius=700
+    opacity 0.68+0.31*$stem_reed
+  repeat j 35
+    group ray rotation=10.286*$j+2*$t
+      place needle shape=spark center=0,-401 radius=0.67,43+69*wave(0.36*$j+$t/5)
+        opacity 0.33+0.38*$stem_drops
+  place coin shape=porcelain center=0,0 radius=268
+  place edge shape=ring center=0,0 radius=286
+  group eclipse at=131*(1-smoothstep(0,0.9,$p)),0 scale=0.015+0.985*smoothstep(0,0.9,$p)
+    place moon shape=spark center=0,0 radius=241
+      fill #0d2036
+  repeat k 7
+    place ripple shape=ring center=0,0 radius=302+138*fract($k/7+$beat/8)
+      opacity 0.49*wave($k/7+$beat/8)
+
+group meeting at=640,360 rotation=$tilt
+  group swoop at=660-$advance,-$orbit+60 rotation=183+9*cos($t) scale=0.86+0.19*$p
+    instance shadow from=indigo
+  group swoopBack at=-660+$advance,$orbit-60 rotation=3+9*cos($t) scale=0.86+0.19*$p
+    instance flame from=koi
+instance pollen from=pollen
+timeline duration=10s fps=24

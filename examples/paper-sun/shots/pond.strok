@@ -1,0 +1,25 @@
+documentsize 1280x720
+use "../art/koi.strok"
+use "../art/lotus.strok"
+
+instance lake from=water
+group sky at=827,277+9*cos($t*0.75) scale=0.88+0.09*$p
+  instance light from=sun
+
+group shadow at=90+750*$p,617-365*$p rotation=-24 scale=0.84 opacity=0.58
+  place shade shape=penumbra center=-51,0 radius=400,103
+group journey at=130+750*$p,570-365*$p+23*sin($t*1.02) rotation=-26+13*cos($t*1.02)+3*sin($beat*pi*0.75) scale=0.74+0.2*$p
+  instance trace from=wake
+  instance butterfly from=koi
+
+group upper at=120-55*$p,86-18*$p rotation=18 scale=1.27
+  instance cluster from=lilies
+group lower at=1186+30*$p,660+23*$p rotation=202 scale=1.48
+  instance landing from=lilies
+group corner at=1250,45 rotation=73 scale=0.85
+  instance lastLeaf from=pad
+group bank at=-76-170*$p,666+50*$p rotation=-43 scale=1.33
+  instance hidden from=lilies
+instance dust from=pollen
+
+timeline duration=10s fps=24

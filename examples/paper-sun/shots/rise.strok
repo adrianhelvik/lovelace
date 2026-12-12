@@ -1,0 +1,53 @@
+documentsize 1280x720
+use "../art/sky.strok"
+use "../art/koi.strok"
+
+# Two currents meet in the bright sky. A last wave passes the lens
+# as the drums drop away.
+let rise smoothstep(0,0.56,$p)
+let fall smoothstep(0.86,1,$p)
+let turn 0.87*$t
+let flock 99*sin($t*0.63)
+let drift 102*cos($turn)
+let path 972-767*$p-348*smoothstep(0.65,1,$p)
+let pace 0.68+0.23*sin(pi*$p)
+
+place base shape=film at=0,0 size=1280x720
+place radiance shape=light center=640,450 radius=960,960
+  opacity 0.51
+group dawn opacity=$rise
+  place day shape=vermilion at=0,0 size=1280x720
+  group clouds at=-104*$t,417
+    repeat c 5
+      group layer at=512*$c,228*sin(6.7*$c) scale=0.92+0.42*wave($c/3) opacity=0.48
+        instance wind from=cloud
+group sky at=640,458-213*$rise
+  place orange shape=ember center=0,0 radius=249
+  place daylight shape=porcelain center=0,0 radius=249
+    opacity $rise
+  place fire shape=haze center=0,0 radius=496
+  repeat j 10
+    place halo shape=ring center=0,0 radius=272+36*$j+17*$stem_strings
+      opacity 0.65-0.053*$j
+  repeat i 53
+    group ray rotation=6.7925*$i+$t*3
+      place bright shape=spark center=0,-425 radius=1.1,92+87*$stem_reed
+        opacity 0.34+0.2*wave(0.237*$i+$t*0.24)
+
+group school at=160+150*$p+$flock,628-743*$p rotation=-70 scale=0.83
+  instance shoal from=school
+group migration at=1190-120*$p-$flock,542-801*$p rotation=-116 scale=0.69
+  instance shoal from=school
+
+group port at=469+$drift,$path-295 rotation=-90-34*sin($turn) scale=$pace
+  instance gold from=koi
+group starboard at=811-$drift,$path-166 rotation=-90+34*sin($turn) scale=$pace
+  instance black from=indigo
+
+group surf at=0,84-788*$fall
+  instance wave from=breakers
+place wash shape=pool at=0,0 size=1280x720
+  opacity smoothstep(0.946,1,$p)
+instance flecks from=pollen
+instance drift from=drift
+timeline duration=10s fps=24

@@ -1,0 +1,15 @@
+documentsize 1280x720
+use "../art/koi.strok"
+use "../art/sky.strok"
+
+instance mountains from=sky
+group flight at=-65+1550*$p,365-96*sin(pi*$p)+54*cos($t*0.92) rotation=-7-18*sin($t*0.92)+4*sin($beat*pi*0.75) scale=1.09+0.26*sin($t*0.57)
+  instance fish from=koi
+  group stream at=-410,18 scale=0.8
+    instance chase from=school
+instance tides from=breakers
+instance light from=pollen
+place fade shape=film at=0,0 size=1280x720
+  fill #ffe8b5
+  opacity 1-smoothstep(0,0.052,$p)
+timeline duration=10s fps=24

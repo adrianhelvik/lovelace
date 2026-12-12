@@ -1,0 +1,121 @@
+documentsize 1280x720
+use "./pond.strok"
+
+shape vermilion template=rectangle
+  fill linear(top, bottom, #b62e43, #f65131 34%, #ff9353 64%, #ffe597)
+shape porcelain template=ellipse
+  fill linear(top, bottom, #fffcdb, #ffe89e)
+shape vapor template=rectangle
+  round-corners 20
+  fill #ffdf9e
+shape foldHill template=path
+  addpoint root at=-200,260
+  addpoint ridge at=8,76 mode=controls c1=-97,230 c2=-73,124
+  addpoint peak at=218,-7 mode=controls c1=97,26 c2=117,-54
+  addpoint second at=449,37 mode=controls c1=335,63 c2=334,-31
+  addpoint end at=735,244 mode=controls c1=584,101 c2=613,184
+  addpoint closure at=735,700
+  addpoint left at=-200,700
+  close
+  fill linear(top, bottom, #16626d, #0e394f 36%, #091e38 70%)
+  stroke #f8c578
+  stroke-width 1.35
+
+# Long bands of cloud break the disk as the camera tracks to the right.
+component cloud
+  place high shape=vapor center=-18,-20 size=181x18
+  place lead shape=vapor center=9,-10 size=71x20
+  place main shape=vapor center=25,0 size=408x15
+  place neck shape=vapor center=53,11 size=119x12
+  place beneath shape=vapor center=115,19 size=270x10
+  place stray shape=vapor center=-40,19 size=22x10
+  place dust shape=vapor center=-144,-20 size=37x18
+  place wisp shape=vapor center=14,-46 size=111x3
+
+component sky
+  place sunset shape=vermilion at=0,0 size=1280x720
+  group halo at=834-129*$p,355-102*$p
+    repeat j 5
+      place ray shape=ring center=0,0 radius=275+49*$j+28*$p
+        opacity 0.48-0.071*$j
+    place corona shape=haze center=0,0 radius=555
+      opacity 0.9
+    group disc scale=1+0.021*$stem_reed
+      place sun shape=porcelain center=0,0 radius=255
+      place trim shape=ring center=0,0 radius=246
+  group cloudbank at=0-35*$t,190
+    group high at=150,-35 scale=1.61 opacity=0.51
+      instance left from=cloud
+    group middle at=712,86 scale=0.68 opacity=0.77
+      instance crossing from=cloud
+    group last at=1261,-77 scale=1.12 opacity=0.6
+      instance right from=cloud
+    group small at=348,112 scale=0.66 opacity=0.45
+      instance middleCloud from=cloud
+  group distance at=-45*$t,479 opacity=0.64
+    repeat k 5
+      place ridge shape=foldHill at=-170+470*$k,74*sin(61*$k)
+        fill linear(top, bottom, #962e48, #f87c4b 28%, #ffcb7b)
+  group foreground at=-76*$t,536
+    repeat k 5
+      place headland shape=foldHill at=-165+517*$k,61*cos(61*$k)
+  group fog at=0,610 opacity=0.57
+    place vapour shape=haze center=600,0 radius=921,126
+
+# The waves have a shared outline. The two bands travel at different speeds.
+# The drum hits lift a spray of foam just above each crest.
+shape billow template=path
+  addpoint foot at=-100,315
+  addpoint curl at=176,0 mode=controls c1=13,169 c2=14,0
+  addpoint trough at=405,107 mode=controls c1=311,0 c2=286,105
+  addpoint end at=630,246 mode=controls c1=509,113 c2=554,194
+  addpoint water at=630,1180
+  addpoint bottom at=-100,1180
+  close
+  fill linear(top, bottom, #187481, #0b4658 14%, #091c34 25%)
+
+shape comb template=path
+  addpoint foot at=-100,315
+  addpoint curl at=176,0 mode=controls c1=13,169 c2=14,0
+  addpoint trough at=405,107 mode=controls c1=311,0 c2=286,105
+  addpoint end at=630,246 mode=controls c1=509,113 c2=554,194
+  stroke #9cdbbd
+  stroke-width 1.15
+
+component swell
+  place wave shape=billow at=0,0
+  group crest
+    repeat j 9
+      place brush shape=comb at=0,7*$j+0.79*$j*$j
+        opacity 0.59-$j*0.058
+    repeat n 16
+      place foam shape=spark center=171+82*sin(45*$n),2-(62+36*$stem_drumskin)*wave(0.317*$n+0.31*$t)*wave(0.31*$t+0.02*$n) radius=1.1+3*wave($n*0.273)
+        fill #dcf4d9
+        opacity wave(0.31*$t+0.02*$n)
+component breakers
+  group rear at=-160*$t,502
+    repeat i 6
+      group crest at=-130+523*$i,40*sin($i*3+$t*1.2) scale=1.04
+        instance wave from=swell
+  group front at=-221*$t,607
+    repeat j 9
+      group breaker at=-105+417*$j,32*cos($j+$t*1.5) scale=0.84
+        instance top from=swell
+
+# Each small fish has a forked tail. The long axis follows the tangent
+# of the school, with a faster little kick unique to that swimmer.
+shape minnow template=path
+  addpoint face at=24,0
+  addpoint waist at=-15,0 mode=controls c1=13,-10 c2=0,-6
+  addpoint north at=-28,-8
+  addpoint notch at=-24,0
+  addpoint south at=-28,8
+  addpoint base at=-15,0
+  addpoint nose at=24,0 mode=controls c1=4,9 c2=16,5
+  close
+  fill #ffdb85
+component school
+  group shoal
+    repeat i 29
+      group dart at=84*sin($i*79)-29*$i,64*sin($i*43)+110*sin($i*0.29+$t*1.38) rotation=25*cos($i*0.29+$t*1.38)+6*sin(8*$t+$i) scale=0.51+0.57*wave($i*0.35)
+        place fry shape=minnow at=0,0
