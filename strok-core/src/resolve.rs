@@ -570,8 +570,6 @@ fn resolve_node(
                 register_mask_def(scene, &format!("mask-{}", group.name), name, svg_defs)
             });
 
-            // Build the compound transform via the unified affine (E2.3):
-            // translate · rotate · skew · flip, composed in that order.
             let t = group_transform(group);
 
             svg.push_str(&format!("{}  <g id=\"{}\"", prefix, group.name));
@@ -1021,8 +1019,8 @@ fn place_post_transform(
     Some(t)
 }
 
-/// The compound group transform (E2.3): translate · rotate · skew · flip,
-/// composed about the origin (group children are authored in document space).
+/// Compose the group transform as translate · rotate · skew · flip · scale
+/// so scaling and the other linear transforms act about the local origin.
 fn group_transform(group: &Group) -> crate::attrs::Transform {
     let mut t = crate::attrs::IDENTITY;
     if let Some((tx, ty)) = group.position {
@@ -1041,6 +1039,9 @@ fn group_transform(group: &Group) -> crate::attrs::Transform {
             types::Flip::XY => (-1.0, -1.0),
         };
         t = crate::attrs::mul(&t, &crate::attrs::scale(fx, fy));
+    }
+    if let Some((sx, sy)) = group.scale {
+        t = crate::attrs::mul(&t, &crate::attrs::scale(sx, sy));
     }
     t
 }
@@ -3834,6 +3835,43 @@ group compass at=790,130 rotation=15deg flip=x
             "g should have compound matrix transform '{}', got: {}",
             want,
             svg
+        );
+    }
+
+    #[test]
+    fn group_scale_transforms_children_and_relative_placement() {
+        let scene = dsl_parse::parse_file(
+            "documentsize 200x200
+let zoom 1.5
+shape block template=rectangle
+
+group panel at=100,50 scale=($zoom*2,-2)
+  group content at=5,10 scale=max(1,2)
+    place child shape=block at=10,5 size=10x10
+
+place sibling shape=block at=child.br size=4x4
+",
+        )
+        .unwrap();
+
+        let emitted = crate::dsl_emit::emit_scene(&scene);
+        assert!(emitted.contains("group panel at=100,50 scale=3,-2"));
+        assert!(emitted.contains("group content at=5,10 scale=2"));
+        assert_eq!(dsl_parse::parse_file(&emitted).unwrap(), scene);
+
+        let svg = resolve_scene(&scene);
+        assert!(svg.contains(r#"<g id="panel" transform="matrix(3, 0, 0, -2, 100, 50)">"#));
+        assert!(svg.contains(r#"<g id="content" transform="matrix(2, 0, 0, 2, 5, 10)">"#));
+
+        let child_transform = placed_shape_transform(&scene, "child").unwrap();
+        assert_eq!(
+            crate::attrs::apply(&child_transform, 0.0, 0.0),
+            (175.0, 10.0)
+        );
+        let sibling_transform = placed_shape_transform(&scene, "sibling").unwrap();
+        assert_eq!(
+            crate::attrs::apply(&sibling_transform, 0.0, 0.0),
+            (235.0, 10.0)
         );
     }
 

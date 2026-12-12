@@ -358,11 +358,13 @@ strok -f <file> group <id1> <id2> [<id3>...] [--id <group-id>]
 In the DSL, groups support transform attributes:
 
 ```
-group <name> [at=x,y] [rotation=Ndeg] [flip=x|y|xy] [clip=<shape>] [opacity=0.8]
+group <name> [at=x,y] [scale=s|sx,sy] [rotation=Ndeg] [flip=x|y|xy] [clip=<shape>] [opacity=0.8]
   place ...
+  instance ...
 ```
 
 - `at=` translates the entire group (children use local coordinates)
+- `scale=` scales both axes together or independently about the local origin
 - `rotation=` rotates the group around its origin
 - `flip=` mirrors the group (x, y, or xy)
 

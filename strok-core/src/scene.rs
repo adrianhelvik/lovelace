@@ -599,6 +599,8 @@ pub struct Group {
     pub children: Vec<SceneNode>,
     /// Group-level position offset (translate).
     pub position: Option<(f64, f64)>,
+    /// Scale factors along the group's local axes.
+    pub scale: Option<(f64, f64)>,
     /// Group-level rotation in degrees.
     pub rotation: Option<Rotation>,
     /// Group-level flip (mirror).
@@ -676,6 +678,7 @@ mod tests {
                     text_path: None,
                 })],
                 position: None,
+                scale: None,
                 rotation: None,
                 flip: None,
                 skew: None,

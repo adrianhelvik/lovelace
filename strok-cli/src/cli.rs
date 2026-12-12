@@ -162,8 +162,9 @@ DSL REFERENCE — everything you can write inside a .strok file:
   createlink <name> from=<shape>   # linked copy, own fill/stroke/opacity
     fill #variant
 
-  group <name> [at=x,y] [rotation=Ndeg] [flip=x|y|xy] [skew=deg|degx,degy] [clip=<shape>[,…]] [mask=<shape>] [opacity=0.8]
+  group <name> [at=x,y] [scale=s|sx,sy] [rotation=Ndeg] [flip=x|y|xy] [skew=deg|degx,degy] [clip=<shape>[,…]] [mask=<shape>] [opacity=0.8]
     place ...
+    instance ...
 
   boolean <name> op=union|subtract|intersect|exclude
     place first shape=<ref> ...
@@ -174,15 +175,15 @@ DSL REFERENCE — everything you can write inside a .strok file:
     # every render/watch refresh. Rotation and skew are included in geometry.
 
   Computation (C13) — scalar expressions, let bindings, repeat blocks:
-    Expressions: any scalar (coords, size, radius, rotation, gap, round-corners,
-      addpoint at=) may be a SPACE-FREE arithmetic expression: number | $name |
-      + - * / % | ( ). e.g.  at=40+$i*60,190   round-corners $r*2
+    Arithmetic works in coords, size, radius, rotation, group scale, gap,
+      round-corners and addpoint at=, c1=, c2=. Use parentheses to group terms.
+      at=40+$i*60,190   round-corners $r*2   scale=(1 + 0.2*sin($t))
     let <name> <expr>                    a named f64, referenced as $name
       let col 310
       let inner $col+20                  later lets may use earlier ones
     repeat <var> <count>                 expand the body <count> times (count is
       place dot shape=dot center=40+$var*60,40 radius=6   an expression; ≤10000)
-      For i in 0..count, $<var>=i; every place/group/createlink NAME in the body
+      For i in 0..count, $<var>=i. Each place/instance/group/createlink name
       gets -<i> appended (dot-0, dot-1, …) and sibling refs are rewritten to match.
       Nested repeats append after the outer (dot-0-1). Expansion is parse-time —
       re-emitting the file flattens repeats to their concrete nodes.

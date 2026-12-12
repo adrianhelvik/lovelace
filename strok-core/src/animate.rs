@@ -1335,6 +1335,12 @@ fn apply_node_prop(nodes: &mut [SceneNode], target: &str, prop: AnimProp, val: &
                             let (ox, oy) = g.position.unwrap_or((0.0, 0.0));
                             g.position = Some((ox + *dx, oy + *dy));
                         }
+                        (AnimProp::Scale, AnimValue::Scalar(s)) => {
+                            g.scale = Some((*s, *s));
+                        }
+                        (AnimProp::Scale, AnimValue::Pair(sx, sy)) => {
+                            g.scale = Some((*sx, *sy));
+                        }
                         (AnimProp::Rotation, AnimValue::Scalar(deg)) => {
                             g.rotation = Some(Rotation(*deg));
                         }
@@ -1651,6 +1657,32 @@ timeline duration=6s fps=30
         let emitted = crate::dsl_emit::emit_scene(&scene);
         let reparsed = crate::dsl_parse::parse_file(&emitted).unwrap();
         assert_eq!(scene, reparsed);
+    }
+
+    #[test]
+    fn group_scale_tracks_replace_authored_scale() {
+        let scene = crate::dsl_parse::parse_file(
+            "documentsize 200x100
+shape box template=rectangle
+
+group card at=40,20 scale=4
+  place face shape=box at=0,0 size=10x10
+
+timeline duration=4s
+  1s..2s card scale 0.5 -> 1.5
+  2s..4s card scale 1.5 -> 2.5,-0.5
+",
+        )
+        .unwrap();
+
+        for (time, expected) in [(0.0, (0.5, 0.5)), (1.5, (1.0, 1.0)), (3.0, (2.0, 0.5))] {
+            let frame = apply_timeline_and_scheme(&scene, time, None).unwrap();
+            let Some(SceneNode::Group(group)) = frame.find_node("card") else {
+                panic!("missing group card");
+            };
+            assert_eq!(group.scale, Some(expected), "time {time}");
+            assert_eq!(group.position, Some((40.0, 20.0)));
+        }
     }
 
     #[test]

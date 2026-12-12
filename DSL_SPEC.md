@@ -123,6 +123,9 @@ addpoint <name> at=x,y [after=<point>] [mode=controls-relative c1=dx,dy c2=dx,dy
 - `mode=controls` — explicit cubic Bézier handles in document coordinates
 - `mode=controls-relative` — explicit cubic Bézier handles as offsets from the point itself
 
+Both handle modes accept the same expressions as `at=`. For example,
+`c1=20,10+8*sin($t) c2=40,10-8*sin($t)` bends a segment between fixed anchors.
+
 Example:
 
 ```
@@ -488,15 +491,19 @@ place bar2-pct shape=pct at=620,260
 Groups establish scope and can carry transforms:
 
 ```
-group <name> [at=x,y] [rotation=Ndeg] [flip=x|y|xy] [skew=deg|degx,degy] [clip=<shape>[,<shape>…]] [mask=<shape>] [opacity=0.8]
+group <name> [at=x,y] [scale=s|sx,sy] [rotation=Ndeg] [flip=x|y|xy] [skew=deg|degx,degy] [clip=<shape>[,<shape>…]] [mask=<shape>] [opacity=0.8]
   place ...
+  instance ...
   group ...
 ```
 
-Children are indented under the group line. Group transforms compose with the
-child transforms (nested groups multiply through the unified affine), and a
-group's `clip`/`mask` apply to all its children as a unit. Multi-shape `clip=a,b`
-clips to the union; `mask=` is the soft alpha/luminance counterpart to `clip`.
+Children are indented under the group line. Use a single scale factor for both
+axes or a pair for independent axes. Each factor can be a scalar expression.
+Scaling acts about the group's local origin before flip, skew, rotation, and
+translation. Nested groups compose their transforms with their children's
+transforms. A group's `clip` and `mask` apply to all its children as a unit.
+Multi-shape `clip=a,b` clips to the union. The `mask=` option applies a soft
+alpha or luminance mask.
 
 ### Boolean
 
@@ -629,20 +636,19 @@ term   := factor (('*' | '/' | '%') factor)*
 factor := '-' factor | '(' expr ')' | number | '$' name
 ```
 
-Standard precedence (`* / %` bind tighter than `+ -`), left-associative, with
-parentheses and unary minus. Expressions are accepted for **coordinates** (`at=`,
-`from=`, `to=`, `center=`, `offset=`), **dimensions** (`size=`, `radius=`),
-`rotation=`, `gap=`, `round-corners`, and `addpoint … at=`.
+The operators `* / %` bind more tightly than `+ -`. Use parentheses to group
+terms. Coordinates, dimensions, rotations, gaps, corner radii and group scales
+accept expressions. On a path, both anchors (`at=`) and Bézier handles (`c1=`,
+`c2=`) can move over time.
 
-> **Expressions are SPACE-FREE.** The line tokenizer splits on spaces, so an
-> expression must be a single token: write `40+$i*60`, not `40 + $i * 60`. A
-> `deg` suffix is only valid after a *plain* number (`rotation=45deg`);
-> expressions are unitless. A `size=` dimension expression must not reference a
-> `$name` containing a literal `x` (the dimension separator) — use `$w*2` rather
-> than a var spelled with an `x`.
+Spaces inside parentheses are fine. A rotation expression can end in `deg`.
+For `radius=` and group `scale=`, a comma outside a function call separates the
+two axes. For instance, `scale=max(0.1,$p),1` stretches only the horizontal axis.
 
 ```
 place bar shape=bar at=310,190+$i*60 size=20x20
+group turn at=120,80 scale=(1 + 0.2*sin($t)) rotation=(30 * $t)deg
+  place hub shape=dot center=0,0 radius=max(5,8*$p)
 shape card template=rectangle
   round-corners $radius*2
 ```
@@ -679,7 +685,7 @@ repeat i 4
 - `<count>` is an expression (evaluated with the `let` environment); it must be a
   non-negative integer ≤ 10000, else a positioned error.
 - For `i` in `0..count`, the body is expanded with `$<var>` bound to `i`.
-- Every `place` / `group` / `createlink` **name** defined directly or nested in
+- Every `place` / `instance` / `group` / `createlink` **name** defined directly or nested in
   the body gets `-<i>` appended (`dot` → `dot-0`, `dot-1`, …) so names stay
   unique. References inside the same iteration to a sibling name defined in the
   same repeat body (`at=dot.center`, `clip=`, `mask=`, `textpath=`,
@@ -958,7 +964,7 @@ Any numeric expression (`at=`, `size=`, `rotation=`, `offset=`, `opacity`,
 - `$duration` — total duration in seconds
 
 And built-in math / easing functions: `sin`, `cos`, `tan`, `atan2`, `deg`, `rad`, `abs`, `sqrt`,
-`floor`, `ceil`, `round`, `min`, `max`, `pow`, `exp`, `fract`, `mod`, `lerp`,
+`floor`, `ceil`, `round`, `min`, `max`, `pow`, `fract`, `lerp`,
 `mix`, `clamp`, `smoothstep`, `wave` (`0..1` smooth oscillation), `pingpong`,
 `ease_in`, `ease_out`, `ease_in_out`, `ease_in_quad`, `ease_out_quad`,
 `ease_in_out_quad`, `ease_in_cubic`, `ease_out_cubic`, `ease_in_out_cubic`,
@@ -986,6 +992,10 @@ Track kinds:
 - `<start>..<end> <target> <prop> <from> -> <to> [ease=<curve>]` — animates a
   named `place`, `group`, or `frame`. Supported properties: `at`, `offset`,
   `size`, `scale`, `rotation`, `opacity`, `blur`, `fill`, `stroke`.
+
+A group `scale` track replaces the group's authored scale at each frame.
+Endpoints can be uniform or per-axis, for example
+`0s..2s emblem scale 0.5 -> 1,1.25 ease=in-out`.
 
 Easing curves: `linear`, `in`, `out`, `in-out`, `in-quad`, `out-quad`,
 `in-out-quad`, `in-cubic`, `out-cubic`, `in-out-cubic`, `in-sine`, `out-sine`,

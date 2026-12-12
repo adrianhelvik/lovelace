@@ -1024,8 +1024,9 @@ fn parse_addpoint(line: &Line, env: &Env) -> Result<Operation> {
         .transpose()?;
     // `bulge=left|right` is the order-independent way to choose the arc side.
     let arc_bulge = attrs.get("bulge").map(|v| ArcBulge::parse(v)).transpose()?;
-    let control_c1 = attrs.get("c1").map(|v| parse_point_coord(v)).transpose()?;
-    let control_c2 = attrs.get("c2").map(|v| parse_point_coord(v)).transpose()?;
+    let control = |key| attrs.get(key).map(|v| eval_coord(line, v, env)).transpose();
+    let control_c1 = control("c1")?;
+    let control_c2 = control("c2")?;
 
     if matches!(
         mode,
@@ -1648,13 +1649,16 @@ fn parse_group_header(line: &Line, env: &Env) -> Result<Group> {
     validate_ident(&name).map_err(|e| parse_err(line, &format!("invalid group name: {e}")))?;
     let attrs = parse_kv_attrs(&line.tokens[2..]);
 
-    // Parse transform attributes (same as Place). Coordinates/rotation may be
-    // scalar expressions (C13).
+    // Coordinates, scale factors, and rotation may be scalar expressions.
     let position = if let Some(at_val) = attrs.get("at") {
         Some(eval_coord(line, at_val, env)?)
     } else {
         None
     };
+    let scale = attrs
+        .get("scale")
+        .map(|v| eval_axis_pair(line, v, env))
+        .transpose()?;
     let rotation = attrs
         .get("rotation")
         .map(|v| eval_rotation(line, v, env))
@@ -1678,6 +1682,7 @@ fn parse_group_header(line: &Line, env: &Env) -> Result<Group> {
         name,
         children: Vec::new(),
         position,
+        scale,
         rotation,
         flip,
         skew,
@@ -2769,6 +2774,15 @@ fn strip_enclosing_parens(s: &str) -> &str {
     trimmed
 }
 
+/// Radius and group scale take either one value for both axes or a pair.
+/// Commas within function calls belong to the expression on that axis.
+fn eval_axis_pair(line: &Line, raw: &str, env: &Env) -> Result<(f64, f64)> {
+    match split_top_level_comma(strip_enclosing_parens(raw)) {
+        Some((x, y)) => Ok((eval_scalar_l(line, x, env)?, eval_scalar_l(line, y, env)?)),
+        None => eval_scalar_l(line, raw, env).map(|v| (v, v)),
+    }
+}
+
 /// Evaluate an `x,y` coordinate pair where each component may be an expression.
 /// Accepts optional outer parentheses like `at=(640, 360)`.
 fn eval_coord(line: &Line, s: &str, env: &Env) -> Result<(f64, f64)> {
@@ -3403,7 +3417,7 @@ fn next_block(body: &[Line], index: usize) -> (&Line, &[Line], usize) {
     (line, &body[index + 1..next], next)
 }
 
-/// Collect the names defined by `place`/`group`/`createlink` at this repeat
+/// Collect the names defined by scene nodes at this repeat
 /// scope: direct children plus those nested in groups. Nested `repeat` blocks
 /// manage their own naming, so they are opaque here.
 fn collect_defined_names(body: &[Line]) -> HashSet<String> {
@@ -3412,7 +3426,7 @@ fn collect_defined_names(body: &[Line]) -> HashSet<String> {
     while i < body.len() {
         let (line, child_body, next) = next_block(body, i);
         match line.tokens[0].as_str() {
-            "place" | "createlink" => {
+            "place" | "createlink" | "instance" => {
                 if let Some(name) = line.tokens.get(1) {
                     names.insert(name.clone());
                 }
@@ -3463,6 +3477,14 @@ fn expand_node(line: &Line, body: &[Line], context: &mut ExpansionContext<'_>) -
             }
             context.out_nodes.push(SceneNode::Place(place));
         }
+        "instance" => {
+            let mut instance = parse_instance_line(line, context.env)?;
+            instance.name.push_str(context.suffix);
+            if context.in_repeat {
+                context.repeat_expanded.insert(instance.name.clone());
+            }
+            context.out_nodes.push(SceneNode::Instance(instance));
+        }
         "group" => {
             let mut group = parse_group_header(line, context.env)?;
             let mut children = Vec::new();
@@ -3509,7 +3531,7 @@ fn expand_node(line: &Line, body: &[Line], context: &mut ExpansionContext<'_>) -
             return Err(parse_err(
                 line,
                 &format!(
-                    "unexpected '{}' in repeat body (allowed: place, group, createlink, repeat)",
+                    "unexpected '{}' in group or repeat body (allowed: place, instance, group, createlink, repeat)",
                     keyword
                 ),
             ));

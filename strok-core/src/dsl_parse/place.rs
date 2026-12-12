@@ -1,12 +1,12 @@
 //! Parsing for `place` declarations and their inline overrides.
 
 use super::{
-    eval_coord, eval_place_size, eval_rotation, eval_scalar_l, parse_blur, parse_content,
-    parse_err, parse_fill, parse_fill_rule, parse_fit, parse_kv_attrs, parse_media_crop,
-    parse_media_from, parse_media_loop, parse_media_speed, parse_opacity, parse_round_corners,
-    parse_skew_value, parse_src, parse_stroke, parse_stroke_dasharray, parse_stroke_linecap,
-    parse_stroke_linejoin, parse_stroke_miterlimit, parse_stroke_width, parse_text_anchor,
-    validate_shape_ref, Line, ParsedPlaceSize,
+    eval_axis_pair, eval_coord, eval_place_size, eval_rotation, eval_scalar_l, parse_blur,
+    parse_content, parse_err, parse_fill, parse_fill_rule, parse_fit, parse_kv_attrs,
+    parse_media_crop, parse_media_from, parse_media_loop, parse_media_speed, parse_opacity,
+    parse_round_corners, parse_skew_value, parse_src, parse_stroke, parse_stroke_dasharray,
+    parse_stroke_linecap, parse_stroke_linejoin, parse_stroke_miterlimit, parse_stroke_width,
+    parse_text_anchor, validate_shape_ref, Line, ParsedPlaceSize,
 };
 use crate::diagnostics::suggest;
 use crate::error::{Result, StrokError};
@@ -117,18 +117,7 @@ pub(super) fn parse_place_line(line: &Line, body: &[Line], env: &Env) -> Result<
     };
     let radius = attrs
         .get("radius")
-        .map(|v| -> Result<(f64, f64)> {
-            let parts: Vec<&str> = v.split(',').collect();
-            let parse = |s: &str| -> Result<f64> { eval_scalar_l(line, s, env) };
-            match parts.len() {
-                1 => {
-                    let r = parse(parts[0])?;
-                    Ok((r, r))
-                }
-                2 => Ok((parse(parts[0])?, parse(parts[1])?)),
-                _ => Err(parse_err(line, "radius takes r or rx,ry")),
-            }
-        })
+        .map(|v| eval_axis_pair(line, v, env))
         .transpose()?;
     if radius.is_some() {
         conflict(&["size"], "radius=")?;

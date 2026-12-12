@@ -20,6 +20,22 @@ place d shape=dot at=40+2*10,100-5 size=10x10
 }
 
 #[test]
+fn bezier_handles_follow_the_same_clock_as_the_anchor() {
+    let source = "documentsize 160x90
+let rise 8*$t
+shape fin template=path
+  addpoint root at=10,10
+  addpoint tip at=40,10+$rise mode=controls c1=20,10+$rise c2=max(22,30),10-$rise
+  addpoint edge at=60,10 mode=controls-relative c1=-8,$rise c2=-4,-$rise
+";
+    let frame = parse_file_at(source, TimeContext::at_seconds(0.5, 1.0, 24.0)).unwrap();
+    let emitted = crate::dsl_emit::emit_scene(&frame);
+    assert!(emitted.contains("c1=20,14 c2=30,6"), "{emitted}");
+    assert!(emitted.contains("c1=-8,4 c2=-4,-4"), "{emitted}");
+    assert_eq!(parse_file(&emitted).unwrap().shapes, frame.shapes);
+}
+
+#[test]
 fn let_binding_and_reference() {
     let input = "\
 documentsize 400x400
@@ -222,6 +238,29 @@ repeat i 2
     } else {
         panic!("expected group");
     }
+}
+
+#[test]
+fn repeated_group_instances_share_the_component_and_keep_distinct_positions() {
+    let scene = parse_file(
+        "documentsize 160x90
+shape dot template=ellipse
+component bead
+  place pearl shape=dot center=0,0 radius=4
+group chain at=40,30 scale=2
+  repeat i 2
+    instance link from=bead at=20*$i,0
+",
+    )
+    .unwrap();
+
+    let svg = crate::resolve::resolve_scene(&scene);
+    assert!(svg.contains(r#"<g id="link-0" transform="translate(0 0)">"#));
+    assert!(svg.contains(r#"<g id="link-1" transform="translate(20 0)">"#));
+    assert_eq!(svg.matches("<path ").count(), 2);
+    let emitted = crate::dsl_emit::emit_scene(&scene);
+    let reparsed = parse_file(&emitted).unwrap();
+    assert_eq!(reparsed.nodes, scene.nodes);
 }
 
 #[test]
@@ -565,6 +604,25 @@ place hub shape=c center=12,12 radius=5
     assert_eq!(p.position, PlacePosition::At(7.0, 7.0));
     let s = p.size.unwrap();
     assert_eq!((s.w, s.h), (10.0, 10.0));
+}
+
+#[test]
+fn radius_respects_commas_inside_function_calls() {
+    let scene = parse_file(
+        "documentsize 100x100
+shape dot template=ellipse
+place round shape=dot center=50,50 radius=pow(3,2)
+place oval shape=dot center=50,50 radius=min(5,8),max(10,15)
+",
+    )
+    .unwrap();
+    for (node, expected) in scene.nodes.iter().zip([(18.0, 18.0), (10.0, 30.0)]) {
+        let SceneNode::Place(place) = node else {
+            panic!("expected place");
+        };
+        let size = place.size.unwrap();
+        assert_eq!((size.w, size.h), expected);
+    }
 }
 
 #[test]

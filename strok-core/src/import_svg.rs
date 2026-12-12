@@ -768,6 +768,7 @@ fn convert_node(
                 name,
                 children,
                 position: None,
+                scale: None,
                 rotation: None,
                 flip: None,
                 skew: None,

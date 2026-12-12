@@ -650,6 +650,12 @@ fn emit_node(node: &SceneNode, indent: usize, out: &mut String) {
             if let Some((x, y)) = g.position {
                 group_line.push_str(&format!(" at={},{}", fmt(x), fmt(y)));
             }
+            if let Some((sx, sy)) = g.scale {
+                group_line.push_str(&format!(" scale={}", fmt(sx)));
+                if sx != sy {
+                    group_line.push_str(&format!(",{}", fmt(sy)));
+                }
+            }
             if let Some(rot) = &g.rotation {
                 group_line.push_str(&format!(" rotation={}", rot));
             }
