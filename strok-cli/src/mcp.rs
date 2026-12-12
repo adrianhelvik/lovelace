@@ -323,7 +323,7 @@ pub fn tool_catalog() -> Vec<Json> {
                     ),
                     (
                         "at",
-                        str_prop("Optional timestamp (e.g. '2.5s', '500ms') to evaluate an animated document at."),
+                        str_prop("Optional timestamp (e.g. '2.5s', '500ms', '4bars', '3beats') to evaluate an animated document at."),
                     ),
                 ],
                 &[],
@@ -342,6 +342,8 @@ pub fn tool_catalog() -> Vec<Json> {
                     ("columns", int_prop("Grid columns (default min(frames, 4)).")),
                     ("width", int_prop("Per-tile width in pixels (default capped at 420).")),
                     ("height", int_prop("Per-tile height in pixels.")),
+                    ("range", str_prop("Export START..END at original score time (e.g. '4bars..8bars').")),
+                    ("section", str_prop("Export the first occurrence of a named Lovelace section.")),
                     ("duration", str_prop("Override duration (e.g. '6s', '500ms'); defaults to timeline duration.")),
                     ("fps", num_prop("Override fps (defaults to timeline fps or 30).")),
                     ("bg", str_prop("Background color (e.g. #0d1117).")),
@@ -361,6 +363,8 @@ pub fn tool_catalog() -> Vec<Json> {
                     file_prop(),
                     source_prop(),
                     ("out", str_prop("Output video path (.mp4, .mov, .webm, or .gif).")),
+                    ("range", str_prop("Export START..END at original score time (e.g. '4bars..8bars').")),
+                    ("section", str_prop("Export the first occurrence of a named Lovelace section.")),
                     ("duration", str_prop("Override duration (e.g. '6s'); defaults to timeline duration.")),
                     ("fps", num_prop("Override fps (defaults to timeline fps or 30).")),
                     ("width", int_prop("Output width in pixels.")),
@@ -369,7 +373,7 @@ pub fn tool_catalog() -> Vec<Json> {
                     ("color", str_prop("Concrete color substituted for currentColor.")),
                     ("scheme", str_prop("Override colorscheme (disables timeline scheme morph tracks when set).")),
                     ("crf", int_prop("Video quality factor (lower = higher quality; default 18 for mp4, 28 for webm).")),
-                    ("audio", str_prop("Optional audio track path (.wav, .mp3, .m4a, .aac) to mux into the video.")),
+                    ("audio", str_prop("Optional audio track path (.lace, .wav, .mp3, .m4a, .aac) to mux into the video.")),
                 ],
                 &["out"],
             ),
@@ -573,7 +577,8 @@ fn dispatch_tool(name: &str, args: &Json) -> Result<Vec<Json>, String> {
         "render" => {
             let input = doc_input(args)?;
             let png = if let Some(at_str) = arg_str(args, "at") {
-                let t = strok_core::animate::parse_time_secs(&at_str)
+                let position = at_str
+                    .parse::<lovelace::audition::Position>()
                     .map_err(|e| format!("invalid 'at' timestamp '{}': {e}", at_str))?;
                 let (source, file_path) = load_source_input(&input)?;
                 let parsed_check = match file_path.as_deref() {
@@ -586,12 +591,17 @@ fn dispatch_tool(name: &str, args: &Json) -> Result<Vec<Json>, String> {
                     crate::animate::render_sequence_frame_at(
                         &source,
                         file_path.as_deref(),
-                        t,
+                        position,
                         &anim_opts,
                     )
                     .map_err(|e| format!("{:#}", e))?
                 } else {
-                    let tc = strok_core::animate::TimeContext::at_seconds(t, 0.0, 30.0);
+                    let tc = crate::animate::frame_time(
+                        parsed_check.timeline.as_ref(),
+                        file_path.as_deref(),
+                        position,
+                    )
+                    .map_err(|e| format!("{e:#}"))?;
                     let scene = strok_core::animate::evaluate_source_at(
                         &source,
                         file_path.as_deref(),
@@ -809,8 +819,15 @@ fn animate_options_from_args(args: &Json) -> Result<crate::animate::AnimateOptio
                 .map_err(|e| format!("invalid duration '{}': {e}", d))
         })
         .transpose()?;
+    let passage = crate::animate::parse_passage(
+        arg_str(args, "range").as_deref(),
+        arg_str(args, "section").as_deref(),
+        duration,
+    )
+    .map_err(|e| e.to_string())?;
     Ok(crate::animate::AnimateOptions {
         duration,
+        passage,
         fps: arg_f64(args, "fps"),
         width: arg_int(args, "width"),
         height: arg_int(args, "height"),
@@ -820,6 +837,7 @@ fn animate_options_from_args(args: &Json) -> Result<crate::animate::AnimateOptio
         crf: arg_int(args, "crf").map(|c| c.min(63) as u8),
         workers: None,
         audio: arg_str(args, "audio").map(PathBuf::from),
+        audio_cache: None,
     })
 }
 

@@ -2433,6 +2433,184 @@ sequence fps=10
 }
 
 #[test]
+fn passage_exports_preserve_program_time_across_a_tempo_change() {
+    let dir = temp_path("passage");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("score.lace"),
+        r#"
+ctx tempo = 120
+ctx time = 6/8
+tempo 60 at bar(1)
+synth bell = sine(@pitch)
+pattern notes = { C4:4 >> E4:4 >> G4:4 }
+track lead { bell plays notes }
+section first { lead:1bars }
+section second { lead:1bars }
+song music { ctx tempo = 120  ctx time = 6/8  structure { first >> second } }
+play(music)
+"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("shot.strok"),
+        r#"documentsize 100x40
+shape dot template=rectangle
+  fill #ffcc00
+place marker shape=dot at=10*$beat,20*$p size=5x5
+"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("film.strok"),
+        r#"documentsize 100x40
+sequence fps=4 audio="score.lace"
+  shot "shot.strok" duration=1bar
+  shot "shot.strok" duration=1bar
+"#,
+    )
+    .unwrap();
+
+    let run = |args: &[&str]| {
+        let result = Command::new(env!("CARGO_BIN_EXE_strok"))
+            .current_dir(&dir)
+            .args(["-f", "film.strok"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        result.stdout
+    };
+    // At 120 then 60 BPM in 6/8, shot two occupies 1.5s..4.5s.
+    run(&["animate", "--section", "second", "--frames-dir", "section"]);
+    run(&["animate", "--range", "1bar..2bars", "--frames-dir", "range"]);
+    assert_eq!(fs::read_dir(dir.join("section")).unwrap().count(), 12);
+    for (frame, seconds) in [(0, "1.5s"), (4, "2.5s"), (11, "4.25s")] {
+        let at_time = run(&["render", "--at", seconds]);
+        for folder in ["section", "range"] {
+            let name = format!("{folder}/frame_{frame:04}.png");
+            assert_eq!(fs::read(dir.join(name)).unwrap(), at_time);
+        }
+    }
+    assert_eq!(
+        run(&["render", "--at", "4beats"]),
+        run(&["render", "--at", "2.5s"])
+    );
+    assert_ne!(
+        run(&["render", "--at", "1bar"]),
+        run(&["render", "--at", "4beats"])
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn movie_passage_seeks_the_soundtrack_and_keeps_the_silent_tail() {
+    if Command::new("ffmpeg").arg("-version").output().is_err() {
+        return;
+    }
+    let dir = temp_path("soundtrack");
+    fs::create_dir_all(&dir).unwrap();
+    // Start with a second of silence. Only the half-second after the cut
+    // contains a tone. The picture continues after the audio file ends.
+    const RATE: usize = 44_100;
+    let mut samples = vec![0.0; RATE];
+    samples.extend(
+        (0..RATE / 2).map(|i| 0.4 * (std::f32::consts::TAU * 440.0 * i as f32 / RATE as f32).sin()),
+    );
+    lovelace::write_wav(dir.join("tone.wav"), &samples, RATE as u32, 1).unwrap();
+    fs::write(
+        dir.join("hold.strok"),
+        "documentsize 32x32\nshape card template=rectangle\n  fill #aabbcc\nplace bg shape=card at=0,0 size=32x32\ntimeline duration=3s fps=10 audio=\"tone.wav\"\n",
+    ).unwrap();
+    let render = Command::new(env!("CARGO_BIN_EXE_strok"))
+        .current_dir(&dir)
+        .args([
+            "-f",
+            "hold.strok",
+            "animate",
+            "--range",
+            "1s..3s",
+            "--out",
+            "clip.mp4",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        render.status.success(),
+        "{}",
+        String::from_utf8_lossy(&render.stderr)
+    );
+    let decoded = Command::new("ffmpeg")
+        .current_dir(&dir)
+        .args([
+            "-loglevel",
+            "error",
+            "-i",
+            "clip.mp4",
+            "-f",
+            "f32le",
+            "-ac",
+            "1",
+            "-",
+        ])
+        .output()
+        .unwrap();
+    assert!(decoded.status.success());
+    let audio: Vec<f32> = decoded
+        .stdout
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|&bytes| f32::from_le_bytes(bytes))
+        .collect();
+    // Decoders can expose up to one extra AAC block of padding.
+    assert!((2 * RATE..2 * RATE + 1024).contains(&audio.len()));
+    assert!(audio[100..RATE / 4].iter().any(|v| v.abs() > 0.2));
+    assert!(audio[RATE..].iter().all(|v| v.abs() < 0.001));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_silent_timeline_uses_its_authored_bpm_and_rejects_invalid_spans() {
+    let doc = write_temp_strok(
+        "documentsize 64x32\nshape dot template=rectangle\n  fill #2288ff\nplace dot shape=dot at=5*$beat,2*$t size=8x8\ntimeline duration=6s bpm=60 fps=4\n",
+    );
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_strok"))
+            .arg("-f")
+            .arg(&doc)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let at_bar = run(&["render", "--at", "1bar"]);
+    assert!(
+        at_bar.status.success(),
+        "{}",
+        String::from_utf8_lossy(&at_bar.stderr)
+    );
+    assert_eq!(at_bar.stdout, run(&["render", "--at", "4s"]).stdout);
+    let inspect = |time| run(&["inspect", "--svg", "--at", time]).stdout;
+    assert_eq!(inspect("1bar"), inspect("4s"));
+    assert_ne!(inspect("1bar"), inspect("3s"));
+    for range in ["4s..4s", "2bars..9s", "4beats..2s", "0..inf"] {
+        assert!(!run(&["animate", "--filmstrip", "2", "--range", range])
+            .status
+            .success());
+    }
+    assert!(
+        !run(&["animate", "--filmstrip", "2", "--section", "absent"])
+            .status
+            .success()
+    );
+    fs::remove_file(doc).unwrap();
+}
+
+#[test]
 fn lovelace_score_drives_sequence_sections_and_stem_reactive_visuals() {
     let dir = std::env::temp_dir().join(format!(
         "strok_lovelace_seq_{}_{}",

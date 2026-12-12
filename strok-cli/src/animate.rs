@@ -2,17 +2,25 @@
 //! timestamped filmstrips, and video encoding (`mp4`, `webm`, `gif`, `mov`, or
 //! PNG sequence) for Strøk Motion.
 
+mod soundtrack;
+mod watch;
+
+pub use watch::{watch_animation, AudioCache};
+
+pub use soundtrack::frame_time;
+use soundtrack::Soundtrack;
+
 use std::io::{BufWriter, Read, Write};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{bail, Context, Result};
+use lovelace::audition::{Passage, Position};
 use lovelace::video::{analyze_wav_for_video, render_file_for_video, VideoAudioBundle};
-use strok_core::animate::{
-    evaluate_source_at, AudioFrameSignals, Sequence, TimeContext, Transition,
-};
+use strok_core::animate::{evaluate_source_at, Sequence, TimeContext, TimeValue, Transition};
 use strok_core::{dsl_parse, resolve};
 use strok_render::{
     contact_sheet, encode_rgba_png, stamp_timestamp_badge, target_dimensions, RenderContext,
@@ -21,9 +29,26 @@ use strok_render::{
 
 use crate::media::VideoMediaCache;
 
+pub fn parse_passage(
+    range: Option<&str>,
+    section: Option<&str>,
+    duration: Option<f64>,
+) -> Result<Option<Passage>> {
+    match (range, section, duration) {
+        (None, None, _) => Ok(None),
+        (Some(raw), None, None) => raw
+            .parse()
+            .map(Some)
+            .map_err(|e: String| anyhow::anyhow!("invalid range: {e}")),
+        (None, Some(name), None) => Ok(Some(Passage::Section(name.to_owned()))),
+        _ => bail!("choose only one of range, section and duration"),
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct AnimateOptions {
     pub duration: Option<f64>,
+    pub passage: Option<Passage>,
     pub fps: Option<f64>,
     pub width: Option<u32>,
     pub height: Option<u32>,
@@ -33,6 +58,7 @@ pub struct AnimateOptions {
     pub crf: Option<u8>,
     pub workers: Option<usize>,
     pub audio: Option<PathBuf>,
+    pub audio_cache: Option<AudioCache>,
 }
 
 #[derive(Debug, Clone)]
@@ -123,35 +149,6 @@ fn load_audio_bundle(
     Ok(None)
 }
 
-/// Sample a single frame's audio-reactive signals for `strok-core`.
-fn signals_at(bundle: Option<&VideoAudioBundle>, t: f64) -> Option<Arc<AudioFrameSignals>> {
-    let f = bundle?.sample_at(t)?;
-    Some(Arc::new(AudioFrameSignals {
-        bpm: f.bpm,
-        beat: f.beat,
-        bar: f.bar,
-        beat_phase: f.beat_phase,
-        rms: f.rms,
-        peak: f.peak,
-        bass: f.bass,
-        mid: f.mid,
-        high: f.high,
-        onset: f.onset,
-        stems: f.stems,
-    }))
-}
-
-/// Sample audio-reactive signals for a single standalone `strok render --at` call.
-pub fn sample_audio_signals_at(
-    audio_path: &Path,
-    fps: f64,
-    bpm_hint: Option<f64>,
-    t: f64,
-) -> Result<Option<Arc<AudioFrameSignals>>> {
-    let bundle = load_audio_bundle(audio_path, fps, bpm_hint)?;
-    Ok(signals_at(bundle.as_deref(), t))
-}
-
 /// Removes temporary materialized `.wav` files (rendered from `.lace`) on drop.
 struct TempFileGuard(PathBuf);
 
@@ -190,15 +187,6 @@ fn prepare_ffmpeg_audio_input(
     Ok((audio_path.to_path_buf(), None))
 }
 
-/// Format a concise musical bar.beat tag (1-indexed, e.g. `B2.3`) when audio is active.
-fn musical_tag(bundle: Option<&VideoAudioBundle>, t: f64) -> Option<String> {
-    let f = bundle?.sample_at(t)?;
-    let bpb = bundle?.beats_per_bar.max(1.0);
-    let bar_num = f.bar.floor().max(0.0) as u32 + 1;
-    let beat_in_bar = (f.beat.rem_euclid(bpb)).floor().max(0.0) as u32 + 1;
-    Some(format!("B{bar_num}.{beat_in_bar}"))
-}
-
 /// Preloaded shot inside a compiled [`SequencePlan`].
 struct LoadedShot {
     index: usize,
@@ -221,19 +209,15 @@ enum RenderPlan<'a> {
         fps: f64,
         doc_w: f64,
         doc_h: f64,
-        audio: Option<PathBuf>,
-        audio_bundle: Option<Arc<VideoAudioBundle>>,
+        track: Soundtrack,
     },
     Sequence {
         shots: Vec<LoadedShot>,
         duration: f64,
         fps: f64,
-        bpm: f64,
-        beats_per_bar: f64,
         doc_w: f64,
         doc_h: f64,
-        audio: Option<PathBuf>,
-        audio_bundle: Option<Arc<VideoAudioBundle>>,
+        track: Soundtrack,
     },
 }
 
@@ -265,19 +249,14 @@ impl<'a> RenderPlan<'a> {
             bail!("animation fps must be greater than 0");
         }
 
-        let audio = opts
-            .audio
-            .clone()
-            .or_else(|| tl.and_then(|t| t.audio.as_ref().map(|rel| base_dir.join(rel))));
-        let audio_bundle = match audio.as_deref() {
-            Some(ap) => load_audio_bundle(ap, fps, tl.and_then(|t| t.bpm))?,
-            None => None,
-        };
-
+        let audio = tl
+            .and_then(|t| t.audio.as_ref())
+            .map(|rel| base_dir.join(rel));
+        let track = Soundtrack::load(audio, fps, tl.and_then(|t| t.bpm), opts)?;
         let duration = opts
             .duration
             .or_else(|| tl.map(|t| t.duration))
-            .or_else(|| audio_bundle.as_ref().map(|b| b.duration_s))
+            .or_else(|| track.bundle.as_ref().map(|b| b.duration_s))
             .ok_or_else(|| {
                 anyhow::anyhow!(
                     "animation duration is not set — add a `timeline duration=6s fps=30` block \
@@ -295,8 +274,7 @@ impl<'a> RenderPlan<'a> {
             fps,
             doc_w: base_scene.document_size.w,
             doc_h: base_scene.document_size.h,
-            audio,
-            audio_bundle,
+            track,
         })
     }
 
@@ -316,28 +294,9 @@ impl<'a> RenderPlan<'a> {
             bail!("sequence fps must be greater than 0");
         }
 
-        let audio = opts
-            .audio
-            .clone()
-            .or_else(|| seq.audio.as_ref().map(|rel| base_dir.join(rel)));
-        let audio_bundle = match audio.as_deref() {
-            Some(ap) => load_audio_bundle(ap, fps, seq.bpm)?,
-            None => None,
-        };
-
-        let bpm = seq
-            .bpm
-            .or_else(|| audio_bundle.as_ref().map(|b| b.base_bpm))
-            .unwrap_or(120.0);
-        let beats_per_bar = audio_bundle
-            .as_ref()
-            .map(|b| b.beats_per_bar)
-            .unwrap_or(4.0);
-
-        let sections = audio_bundle
-            .as_ref()
-            .map(|b| b.sections.as_slice())
-            .unwrap_or(&[]);
+        let audio = seq.audio.as_ref().map(|rel| base_dir.join(rel));
+        let track = Soundtrack::load(audio, fps, seq.bpm, opts)?;
+        let sections = track.sections();
         let mut used_sections = vec![false; sections.len()];
 
         let mut shots: Vec<LoadedShot> = Vec::with_capacity(seq.shots.len());
@@ -399,7 +358,7 @@ impl<'a> RenderPlan<'a> {
 
                 // Center overlapping transitions across the exact musical barline
                 // so subsequent sections never drift out of sync with the score.
-                let overlap = shot.transition.overlap_secs_at(bpm, beats_per_bar);
+                let overlap = track.overlap(raw_start, &shot.transition);
                 let mut start = raw_start;
                 if idx > 0 && overlap > 0.0 {
                     let prev_dur = shots[idx - 1].duration;
@@ -414,8 +373,7 @@ impl<'a> RenderPlan<'a> {
             } else {
                 let duration = shot
                     .duration
-                    .map(|d| d.to_seconds(bpm, beats_per_bar))
-                    .or_else(|| parsed_shot.timeline.as_ref().map(|tl| tl.duration))
+                    .or_else(|| parsed_shot.timeline.as_ref().map(|tl| TimeValue::Seconds(tl.duration)))
                     .ok_or_else(|| {
                         anyhow::anyhow!(
                             "shot {} ('{}') has no duration — set `duration=...`, `section=...`, or add a `timeline` block inside it",
@@ -428,16 +386,15 @@ impl<'a> RenderPlan<'a> {
                     0.0
                 } else {
                     let prev_dur = shots[idx - 1].duration;
-                    let overlap = shot
-                        .transition
-                        .overlap_secs_at(bpm, beats_per_bar)
+                    let overlap = track
+                        .overlap(cursor, &shot.transition)
                         .min(prev_dur * 0.5)
-                        .min(duration * 0.5);
+                        .min((track.end(cursor, duration) - cursor) * 0.5);
                     (cursor - overlap).max(0.0)
                 };
-                let end = start + duration;
+                let end = track.end(start, duration);
                 cursor = end;
-                (start, end, duration)
+                (start, end, end - start)
             };
 
             shots.push(LoadedShot {
@@ -462,12 +419,9 @@ impl<'a> RenderPlan<'a> {
             shots,
             duration: total_duration,
             fps,
-            bpm,
-            beats_per_bar,
             doc_w,
             doc_h,
-            audio,
-            audio_bundle,
+            track,
         })
     }
 
@@ -491,23 +445,27 @@ impl<'a> RenderPlan<'a> {
         }
     }
 
-    fn audio(&self) -> Option<&Path> {
+    fn track(&self) -> &Soundtrack {
         match self {
-            Self::Single { audio, .. } | Self::Sequence { audio, .. } => audio.as_deref(),
+            Self::Single { track, .. } | Self::Sequence { track, .. } => track,
         }
     }
 
-    fn audio_bundle(&self) -> Option<&VideoAudioBundle> {
-        match self {
-            Self::Single { audio_bundle, .. } | Self::Sequence { audio_bundle, .. } => {
-                audio_bundle.as_deref()
-            }
+    fn span(&self, opts: &AnimateOptions) -> Result<Range<f64>> {
+        match opts.passage.as_ref() {
+            Some(passage) => self.track().selection(passage, self.duration()),
+            None => Ok(0.0..self.duration()),
         }
     }
 
-    /// Sample start/mid/end SVGs across this plan and pre-decode any referenced
+    /// Sample start/mid/end SVGs in this passage and pre-decode any referenced
     /// `template=video` clips into RAM in one streaming `ffmpeg` pass per clip.
-    fn prewarm_media(&self, cache: &VideoMediaCache, scheme_override: Option<&str>) {
+    fn prewarm_media(
+        &self,
+        cache: &VideoMediaCache,
+        scheme_override: Option<&str>,
+        span: &Range<f64>,
+    ) {
         let mut svgs = Vec::new();
         match self {
             Self::Single {
@@ -515,13 +473,13 @@ impl<'a> RenderPlan<'a> {
                 file_path,
                 duration,
                 fps,
-                audio_bundle,
+                track,
                 ..
             } => {
                 for frac in [0.0_f64, 0.5, 1.0] {
-                    let t = duration * frac;
-                    let tc = TimeContext::at_seconds(t, *duration, *fps)
-                        .with_audio(signals_at(audio_bundle.as_deref(), t));
+                    let t = span.start + (span.end - span.start) * frac;
+                    let tc =
+                        TimeContext::at_seconds(t, *duration, *fps).with_audio(track.signals_at(t));
                     if let Ok((svg, _, _)) =
                         render_frame_svg(source, *file_path, tc, scheme_override)
                     {
@@ -530,18 +488,20 @@ impl<'a> RenderPlan<'a> {
                 }
             }
             Self::Sequence {
-                shots,
-                fps,
-                audio_bundle,
-                ..
+                shots, fps, track, ..
             } => {
                 for shot in shots {
+                    let start = span.start.max(shot.start);
+                    let end = span.end.min(shot.end);
+                    if end <= start {
+                        continue;
+                    }
                     let sc = scheme_override.or(shot.scheme.as_deref());
                     for frac in [0.0_f64, 0.5, 1.0] {
-                        let local_t = shot.duration * frac;
-                        let global_t = shot.start + local_t;
+                        let global_t = start + (end - start) * frac;
+                        let local_t = global_t - shot.start;
                         let tc = TimeContext::at_seconds(local_t, shot.duration, *fps)
-                            .with_audio(signals_at(audio_bundle.as_deref(), global_t));
+                            .with_audio(track.signals_at(global_t));
                         if let Ok((svg, _, _)) =
                             render_frame_svg(&shot.source, Some(&shot.path), tc, sc)
                         {
@@ -573,34 +533,27 @@ impl<'a> RenderPlan<'a> {
                 file_path,
                 duration,
                 fps,
-                audio_bundle,
+                track,
                 ..
             } => {
-                let tc = TimeContext::at_seconds(t, *duration, *fps)
-                    .with_audio(signals_at(audio_bundle.as_deref(), t));
+                let tc =
+                    TimeContext::at_seconds(t, *duration, *fps).with_audio(track.signals_at(t));
                 let (svg, dw, dh) = render_frame_svg(source, *file_path, tc, scheme_override)?;
                 let rgba = ctx.render_svg_to_rgba(&svg, w, h, dw, dh, render_opts)?;
-                let label = match musical_tag(audio_bundle.as_deref(), t) {
+                let label = match track.musical_tag(t) {
                     Some(tag) => format!("{tag} {t:.2}s"),
                     None => format!("t={t:.2}s"),
                 };
                 Ok((rgba, label))
             }
             Self::Sequence {
-                shots,
-                fps,
-                bpm,
-                beats_per_bar,
-                audio_bundle,
-                ..
+                shots, fps, track, ..
             } => render_sequence_rgba(
                 ctx,
                 shots,
                 t,
                 *fps,
-                *bpm,
-                *beats_per_bar,
-                audio_bundle.as_deref(),
+                track,
                 w,
                 h,
                 render_opts,
@@ -628,13 +581,13 @@ impl<'a> RenderPlan<'a> {
                 file_path,
                 duration,
                 fps,
-                audio_bundle,
+                track,
                 ..
             } => {
-                let tc = TimeContext::at_seconds(t, *duration, *fps)
-                    .with_audio(signals_at(audio_bundle.as_deref(), t));
+                let tc =
+                    TimeContext::at_seconds(t, *duration, *fps).with_audio(track.signals_at(t));
                 let (svg, dw, dh) = render_frame_svg(source, *file_path, tc, scheme_override)?;
-                let label = match musical_tag(audio_bundle.as_deref(), t) {
+                let label = match track.musical_tag(t) {
                     Some(tag) => format!("{tag} {t:.2}s"),
                     None => format!("t={t:.2}s"),
                 };
@@ -665,9 +618,7 @@ fn render_sequence_rgba(
     shots: &[LoadedShot],
     t: f64,
     fps: f64,
-    bpm: f64,
-    beats_per_bar: f64,
-    audio_bundle: Option<&VideoAudioBundle>,
+    track: &Soundtrack,
     w: u32,
     h: u32,
     render_opts: &RenderOptions,
@@ -687,7 +638,7 @@ fn render_sequence_rgba(
         }
     }
 
-    let audio_frame = signals_at(audio_bundle, clamped_t);
+    let audio_frame = track.signals_at(clamped_t);
     let render_shot = |shot: &LoadedShot| -> Result<Vec<u8>> {
         let local_t = (clamped_t - shot.start).clamp(0.0, shot.duration);
         let tc =
@@ -714,7 +665,7 @@ fn render_sequence_rgba(
             Transition::WipeRight { .. } => blend_wipe(&rgba_a, &rgba_b, w, u, false),
             _ => rgba_b,
         };
-        let label = match musical_tag(audio_bundle, clamped_t) {
+        let label = match track.musical_tag(clamped_t) {
             Some(tag) => format!("S{}/S{} {tag}", a.index + 1, b.index + 1),
             None => format!("S{}/S{} {:.2}s", a.index + 1, b.index + 1, clamped_t),
         };
@@ -726,7 +677,7 @@ fn render_sequence_rgba(
 
     // Apply Fade-in on head of this shot if it enters with `Transition::Fade`.
     if let Transition::Fade { duration, color } = &shot.transition_in {
-        let dur_s = duration.to_seconds(bpm, beats_per_bar);
+        let dur_s = track.end(shot.start, *duration) - shot.start;
         let half = if shot.index == 0 { dur_s } else { dur_s * 0.5 };
         let into = clamped_t - shot.start;
         if half > 0.0 && into < half {
@@ -740,7 +691,7 @@ fn render_sequence_rgba(
     // Apply Fade-out on tail of this shot if the NEXT shot enters with `Transition::Fade`.
     if let Some(next_shot) = shots.get(shot.index + 1) {
         if let Transition::Fade { duration, color } = &next_shot.transition_in {
-            let half = duration.to_seconds(bpm, beats_per_bar) * 0.5;
+            let half = (track.end(next_shot.start, *duration) - next_shot.start) * 0.5;
             let remaining = shot.end - clamped_t;
             if half > 0.0 && remaining < half {
                 let u = (1.0 - remaining / half).clamp(0.0, 1.0);
@@ -751,10 +702,7 @@ fn render_sequence_rgba(
         }
     }
 
-    let label = match (
-        shot.section.as_deref(),
-        musical_tag(audio_bundle, clamped_t),
-    ) {
+    let label = match (shot.section.as_deref(), track.musical_tag(clamped_t)) {
         (Some(sec), Some(tag)) => format!("S{}·{sec} {tag}", shot.index + 1),
         (Some(sec), None) => format!("S{}·{sec} {:.2}s", shot.index + 1, clamped_t),
         (None, Some(tag)) => format!("S{} {tag}", shot.index + 1),
@@ -894,14 +842,15 @@ fn render_frame_svg(
     Ok((svg, w, h))
 }
 
-/// Render a single frame of a `sequence` movie at timestamp `t` seconds to PNG.
+/// Render a single frame of a `sequence` movie at an absolute score position.
 pub fn render_sequence_frame_at(
     source: &str,
     file_path: Option<&Path>,
-    t: f64,
+    position: Position,
     opts: &AnimateOptions,
 ) -> Result<Vec<u8>> {
     let plan = RenderPlan::build(source, file_path, opts)?;
+    let t = plan.track().seconds(position);
     let (doc_w, doc_h) = plan.doc_size();
     let (w, h) = target_dimensions(doc_w, doc_h, opts.width, opts.height);
     let media_cache = VideoMediaCache::new();
@@ -920,7 +869,7 @@ pub fn render_sequence_frame_at(
     Ok(png)
 }
 
-/// Render `frame_count` evenly-spaced timestamps across `0..=duration` with
+/// Render `frame_count` evenly spaced timestamps across the chosen passage with
 /// top-left timestamp badges and composite them into a single contact-sheet PNG.
 pub fn render_filmstrip_png(
     source: &str,
@@ -930,7 +879,8 @@ pub fn render_filmstrip_png(
     columns: Option<u32>,
 ) -> Result<(Vec<u8>, f64, u32, u32)> {
     let plan = RenderPlan::build(source, file_path, opts)?;
-    let duration = plan.duration();
+    let span = plan.span(opts)?;
+    let duration = span.end - span.start;
     let (doc_w, doc_h) = plan.doc_size();
     let n = frame_count.max(1);
 
@@ -944,10 +894,17 @@ pub fn render_filmstrip_png(
     let (tile_w, tile_h) = target_dimensions(doc_w, doc_h, default_w, opts.height);
 
     let timestamps: Vec<f64> = if n == 1 {
-        vec![0.0]
+        vec![span.start]
     } else {
+        // Selections are half-open. Keep the final tile inside this shot
+        // even if the next one starts on the selected end bar.
+        let last = if opts.passage.is_some() {
+            (duration - 1.0 / plan.fps()).max(0.0)
+        } else {
+            duration
+        };
         (0..n)
-            .map(|i| duration * (i as f64) / ((n - 1) as f64))
+            .map(|i| span.start + last * (i as f64) / ((n - 1) as f64))
             .collect()
     };
 
@@ -1024,7 +981,8 @@ pub fn render_frames_dir(
 ) -> Result<VideoReport> {
     let started = Instant::now();
     let plan = RenderPlan::build(source, file_path, opts)?;
-    let duration = plan.duration();
+    let span = plan.span(opts)?;
+    let duration = span.end - span.start;
     let fps = plan.fps();
     let (doc_w, doc_h) = plan.doc_size();
     let (w, h) = target_dimensions(doc_w, doc_h, opts.width, opts.height);
@@ -1034,7 +992,7 @@ pub fn render_frames_dir(
         .with_context(|| format!("failed to create frames directory '{}'", out_dir.display()))?;
 
     let media_cache = VideoMediaCache::new();
-    plan.prewarm_media(&media_cache, opts.scheme.as_deref());
+    plan.prewarm_media(&media_cache, opts.scheme.as_deref(), &span);
     let render_opts = RenderOptions {
         width: Some(w),
         height: Some(h),
@@ -1059,7 +1017,7 @@ pub fn render_frames_dir(
             let plan_ref = &plan;
             handles.push(scope.spawn(move || -> Result<()> {
                 for &frame_idx in chunk {
-                    let t = frame_idx as f64 / fps;
+                    let t = span.start + frame_idx as f64 / fps;
                     let (png, _) =
                         plan_ref.render_png_at(ctx_ref, t, w, h, opts_ref, scheme, false)?;
                     let frame_path = out_dir.join(format!("frame_{:04}.png", frame_idx));
@@ -1099,7 +1057,8 @@ pub fn render_video(
     let started = Instant::now();
     let format = VideoFormat::from_path(out_path)?;
     let plan = RenderPlan::build(source, file_path, opts)?;
-    let duration = plan.duration();
+    let span = plan.span(opts)?;
+    let duration = span.end - span.start;
     let fps = plan.fps();
     let (doc_w, doc_h) = plan.doc_size();
     let (mut w, mut h) = target_dimensions(doc_w, doc_h, opts.width, opts.height);
@@ -1124,8 +1083,16 @@ pub fn render_video(
         }
     }
 
-    let audio_input = match plan.audio().filter(|_| !matches!(format, VideoFormat::Gif)) {
-        Some(ap) => Some(prepare_ffmpeg_audio_input(ap, plan.audio_bundle())?),
+    let audio_input = match plan
+        .track()
+        .path
+        .as_deref()
+        .filter(|_| !matches!(format, VideoFormat::Gif))
+    {
+        Some(ap) => Some(prepare_ffmpeg_audio_input(
+            ap,
+            plan.track().bundle.as_deref(),
+        )?),
         None => None,
     };
     let audio_path = audio_input.as_ref().map(|(p, _)| p.as_path());
@@ -1150,7 +1117,19 @@ pub fn render_video(
     ]);
 
     if let Some(ap) = audio_path {
+        if opts.passage.is_some() {
+            // These are input options for the soundtrack only. The picture
+            // was already evaluated at its original global timestamps.
+            cmd.args(["-ss", &span.start.to_string(), "-t", &duration.to_string()]);
+        }
         cmd.arg("-i").arg(ap);
+        if opts.passage.is_some() {
+            // A selected shot can hold past the sound's decay. Keep all of
+            // its frames when -shortest would otherwise cut the picture off.
+            cmd.args(["-af", &format!("apad=whole_dur={duration}")]);
+        } else {
+            cmd.arg("-shortest");
+        }
     }
 
     match format {
@@ -1169,7 +1148,7 @@ pub fn render_video(
                 "+faststart",
             ]);
             if audio_path.is_some() {
-                cmd.args(["-c:a", "aac", "-b:a", "192k", "-shortest"]);
+                cmd.args(["-c:a", "aac", "-b:a", "192k"]);
             } else {
                 cmd.arg("-an");
             }
@@ -1187,7 +1166,7 @@ pub fn render_video(
                 "0",
             ]);
             if audio_path.is_some() {
-                cmd.args(["-c:a", "libopus", "-b:a", "160k", "-shortest"]);
+                cmd.args(["-c:a", "libopus", "-b:a", "160k"]);
             } else {
                 cmd.arg("-an");
             }
@@ -1226,7 +1205,7 @@ pub fn render_video(
     );
 
     let media_cache = VideoMediaCache::new();
-    plan.prewarm_media(&media_cache, opts.scheme.as_deref());
+    plan.prewarm_media(&media_cache, opts.scheme.as_deref(), &span);
     let render_opts = RenderOptions {
         width: Some(w),
         height: Some(h),
@@ -1259,7 +1238,7 @@ pub fn render_video(
                 handles.push(scope.spawn(move || -> Result<Vec<(u32, Vec<u8>)>> {
                     let mut local = Vec::with_capacity(chunk.len());
                     for &frame_idx in chunk {
-                        let t = frame_idx as f64 / fps;
+                        let t = span.start + frame_idx as f64 / fps;
                         let (rgba, _) =
                             plan_ref.render_rgba_at(ctx_ref, t, w, h, opts_ref, scheme)?;
                         local.push((frame_idx, rgba));

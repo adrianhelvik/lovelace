@@ -25,6 +25,20 @@ strok agent-intro
 strok guide illustration
 ```
 
+## Animate
+
+Watch the [kelp](examples/animation/kelp.strok) bend with a travelling wave.
+Edit the phase or amplitude, then save to rebuild the preview.
+
+```sh
+strok -f examples/animation/kelp.strok animate --watch --filmstrip 6 --out kelp.png
+```
+
+With a [Lovelace](https://github.com/adrianhelvik/lovelace) score, use
+`animate --range 4bars..8bars --out clip.mp4` to review the sound and
+picture together. See [reviewing a passage](CLI_SPEC.md#review-a-passage-while-editing)
+for musical timing and live updates.
+
 ## MCP
 
 Agents with a shell use the CLI directly. For MCP-only runtimes, register the

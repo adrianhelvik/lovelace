@@ -1306,9 +1306,46 @@ strok -f scene.strok animate --out clip.webm --crf 24      # VP9 with alpha (yuv
 strok -f scene.strok animate --frames-dir ./frames
 ```
 
-MCP exposes the same loop directly: `render` accepts optional `at` (e.g.
-`"2.5s"`), `filmstrip` returns an inline timestamped contact-sheet PNG, and
-`animate` renders `.mp4`/`.webm`/`.gif`/`.mov` to `out` and returns metadata.
+### Review a passage while editing
+
+Choose a passage by its original position in the score. These commands
+run inside the [Paper Sun](https://github.com/adrianhelvik/lovelace/tree/main/examples/paper-sun)
+example directory in the Lovelace repository.
+
+```sh
+strok -f paper-sun.strok render --at 12bars --out downbeat.png
+strok -f paper-sun.strok animate --range 12bars..16bars --filmstrip 6 --out refrain.png
+strok -f paper-sun.strok animate --range 12bars..16bars --width 640 --fps 12 --out refrain.mp4 --watch
+```
+
+The four bars start at 30 seconds in this score. Compare them with the same
+`--range 12bars..16bars` in Lovelace. The exported clip starts at zero on
+the player. Within the drawing, the shot's `$t` and `$p`, global `$beat`,
+stem levels and transitions keep their original positions. A filmstrip
+stops inside the selected passage so its last tile stays before the next cut.
+PNG sequences begin at `frame_0000.png`.
+
+- Count positions from zero. Each end of `--range START..END` can use
+  bars, beats, seconds or milliseconds. The end is exclusive. Bare numbers
+  mean seconds. The range must fit within the animation. For a named
+  song section, use `--section verse` to select its first occurrence.
+  Choose only one of `--range`, `--section` and `--duration`.
+- An attached `.lace` score supplies the tempo map and opening meter. With
+  a WAV or silent timeline, Strøk uses the declared BPM or 120 and assumes
+  4/4. Single frames accept the same units in `render --at`, as does
+  `inspect --svg --at` for a single timeline.
+- With `--watch`, save the root document, a shot, a nested `use` file or
+  the soundtrack to regenerate the movie or filmstrip. Strøk reuses the
+  rendered audio and its analysis across drawing edits. A failed render
+  leaves the previous output in place. Save the soundtrack itself after
+  changing a sample or imported music module. Stop with Ctrl+C.
+- Watch mode needs an output filename. A small filmstrip is the fastest
+  way to check poses. For motion and sound, use a small MP4 with a low
+  frame rate. Changing FPS also changes the envelope analysis grid.
+
+MCP `render` accepts a timestamp in `at`. Both `filmstrip` and `animate`
+accept `range` or `section`. The former returns an inline timestamped PNG
+and the latter writes a video and returns its metadata.
 
 Multi-shot `sequence` files work with `animate`, `animate --filmstrip`, and
 `render --at` identically to single-shot timelines. Optional audio tracks

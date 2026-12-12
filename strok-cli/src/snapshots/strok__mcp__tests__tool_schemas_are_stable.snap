@@ -155,7 +155,7 @@ expression: catalog.to_string_pretty()
         },
         "at": {
           "type": "string",
-          "description": "Optional timestamp (e.g. '2.5s', '500ms') to evaluate an animated document at."
+          "description": "Optional timestamp (e.g. '2.5s', '500ms', '4bars', '3beats') to evaluate an animated document at."
         }
       },
       "required": []
@@ -190,6 +190,14 @@ expression: catalog.to_string_pretty()
         "height": {
           "type": "integer",
           "description": "Per-tile height in pixels."
+        },
+        "range": {
+          "type": "string",
+          "description": "Export START..END at original score time (e.g. '4bars..8bars')."
+        },
+        "section": {
+          "type": "string",
+          "description": "Export the first occurrence of a named Lovelace section."
         },
         "duration": {
           "type": "string",
@@ -233,6 +241,14 @@ expression: catalog.to_string_pretty()
           "type": "string",
           "description": "Output video path (.mp4, .mov, .webm, or .gif)."
         },
+        "range": {
+          "type": "string",
+          "description": "Export START..END at original score time (e.g. '4bars..8bars')."
+        },
+        "section": {
+          "type": "string",
+          "description": "Export the first occurrence of a named Lovelace section."
+        },
         "duration": {
           "type": "string",
           "description": "Override duration (e.g. '6s'); defaults to timeline duration."
@@ -267,7 +283,7 @@ expression: catalog.to_string_pretty()
         },
         "audio": {
           "type": "string",
-          "description": "Optional audio track path (.wav, .mp3, .m4a, .aac) to mux into the video."
+          "description": "Optional audio track path (.lace, .wav, .mp3, .m4a, .aac) to mux into the video."
         }
       },
       "required": [

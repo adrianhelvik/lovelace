@@ -20,7 +20,7 @@ strok-targets = { version = "0.2.0", path = "../strok-targets" }
 anyhow = "1.0.103"
 clap = { version = "4", features = ["derive"] }
 resvg = { workspace = true }
-lovelace = { git = "https://github.com/adrianhelvik/lovelace", rev = "10bfc057ba0794fdbaae2690ccd7136263ba175e", default-features = false }
+lovelace = { git = "https://github.com/adrianhelvik/lovelace", rev = "70f1e26186c204dbe8ff18ea9abc56c4a1de06f0", default-features = false }
 
 [dev-dependencies]
 assert_cmd = { workspace = true }

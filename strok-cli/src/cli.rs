@@ -567,7 +567,7 @@ Examples:
         /// Resolve palette tokens with this colorscheme (only affects --svg)
         #[arg(long)]
         scheme: Option<String>,
-        /// Evaluate an animated document at this timestamp (e.g. 2.5s, 500ms)
+        /// Evaluate the timeline at this timestamp (e.g. 2.5s, 500ms, 4bars, 3beats)
         #[arg(long)]
         at: Option<String>,
     },
@@ -631,7 +631,7 @@ document aspect ratio. Supply both to stretch intentionally.")]
         /// Colorscheme to resolve tokens with. Omit to render base + every scheme (suffixed).
         #[arg(long)]
         scheme: Option<String>,
-        /// Evaluate an animated document at this timestamp (e.g. 2.5s, 500ms)
+        /// Evaluate an animated document at this timestamp (e.g. 2.5s, 500ms, 4bars, 3beats)
         #[arg(long)]
         at: Option<String>,
     },
@@ -648,6 +648,7 @@ tracks and Oklab colorscheme morphing.
 
 Examples:
   strok -f scene.strok animate --filmstrip 8 --out strip.png
+  strok -f film.strok animate --range 4bars..8bars --width 640 --out clip.mp4
   strok -f scene.strok animate --out video.mp4
   strok -f scene.strok animate --out loop.gif --fps 24 --width 640
   strok -f scene.strok animate --out clip.webm --crf 24
@@ -660,6 +661,15 @@ Examples:
         /// Override animation duration (e.g. 6s, 500ms); defaults to `timeline duration=`
         #[arg(long)]
         duration: Option<String>,
+        /// Rebuild the video or filmstrip on save and reuse unchanged soundtrack analysis
+        #[arg(long, requires = "out", conflicts_with = "frames_dir")]
+        watch: bool,
+        /// Export only START..END, preserving shot and soundtrack time (e.g. 4bars..8bars)
+        #[arg(long, value_name = "START..END", conflicts_with_all = ["duration", "section"])]
+        range: Option<String>,
+        /// Export the first occurrence of a named Lovelace section
+        #[arg(long, value_name = "NAME", conflicts_with = "duration")]
+        section: Option<String>,
         /// Override frames per second (defaults to `timeline fps=` or 30)
         #[arg(long)]
         fps: Option<f64>,
@@ -693,7 +703,7 @@ Examples:
         /// Parallel render worker threads (default: available CPU cores)
         #[arg(long)]
         workers: Option<usize>,
-        /// Audio file (.wav, .mp3, .m4a, .ogg) to mux into the video (overrides sequence audio=)
+        /// Soundtrack (.lace, .wav, .mp3, .m4a, .ogg) to mux into the video (overrides sequence audio=)
         #[arg(long, value_name = "FILE")]
         audio: Option<String>,
     },

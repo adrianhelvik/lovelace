@@ -336,9 +336,15 @@ fn run() -> Result<()> {
 
                     let eval_scene = |scheme_opt: Option<&str>| -> Result<Scene> {
                         if let Some(at_str) = at.as_deref() {
-                            let t = strok_core::animate::parse_time_secs(at_str)
-                                .with_context(|| format!("invalid --at timestamp '{}'", at_str))?;
-                            let tc = strok_core::animate::TimeContext::at_seconds(t, 0.0, 30.0);
+                            let position = at_str
+                                .parse()
+                                .map_err(|e: String| anyhow::anyhow!("invalid --at: {e}"))?;
+                            let parsed = dsl_parse::parse_file(&text)?;
+                            let tc = animate::frame_time(
+                                parsed.timeline.as_ref(),
+                                Some(path),
+                                position,
+                            )?;
                             Ok(strok_core::animate::evaluate_source_at(
                                 &text,
                                 Some(path),
@@ -572,8 +578,9 @@ fn run() -> Result<()> {
                     };
 
                     if let Some(at_str) = at.as_deref() {
-                        let t = strok_core::animate::parse_time_secs(at_str)
-                            .with_context(|| format!("invalid --at timestamp '{}'", at_str))?;
+                        let position = at_str
+                            .parse()
+                            .map_err(|e: String| anyhow::anyhow!("invalid --at: {e}"))?;
                         let text = std::fs::read_to_string(path)
                             .with_context(|| format!("failed to read '{}'", file))?;
                         let parsed_check = dsl_parse::parse_file_with_path(&text, path)?;
@@ -586,25 +593,18 @@ fn run() -> Result<()> {
                                 scheme: scheme.clone(),
                                 ..Default::default()
                             };
-                            animate::render_sequence_frame_at(&text, Some(path), t, &anim_opts)?
+                            animate::render_sequence_frame_at(
+                                &text,
+                                Some(path),
+                                position,
+                                &anim_opts,
+                            )?
                         } else {
-                            let tl = parsed_check.timeline.as_ref();
-                            let fps = tl.map(|x| x.fps).unwrap_or(30.0);
-                            let dur = tl.map(|x| x.duration).unwrap_or(0.0);
-                            let audio_signals =
-                                if let Some(rel) = tl.and_then(|x| x.audio.as_deref()) {
-                                    let ap = path.parent().unwrap_or(Path::new(".")).join(rel);
-                                    animate::sample_audio_signals_at(
-                                        &ap,
-                                        fps,
-                                        tl.and_then(|x| x.bpm),
-                                        t,
-                                    )?
-                                } else {
-                                    None
-                                };
-                            let tc = strok_core::animate::TimeContext::at_seconds(t, dur, fps)
-                                .with_audio(audio_signals);
+                            let tc = animate::frame_time(
+                                parsed_check.timeline.as_ref(),
+                                Some(path),
+                                position,
+                            )?;
                             let scene = strok_core::animate::evaluate_source_at(
                                 &text,
                                 Some(path),
@@ -709,6 +709,9 @@ fn run() -> Result<()> {
 
                 Command::Animate {
                     out,
+                    watch,
+                    range,
+                    section,
                     duration,
                     fps,
                     width,
@@ -723,8 +726,6 @@ fn run() -> Result<()> {
                     workers,
                     audio,
                 } => {
-                    let text = std::fs::read_to_string(path)
-                        .with_context(|| format!("failed to read '{}'", file))?;
                     let parsed_duration = duration
                         .as_deref()
                         .map(|d| {
@@ -734,6 +735,11 @@ fn run() -> Result<()> {
                         .transpose()?;
                     let anim_opts = animate::AnimateOptions {
                         duration: parsed_duration,
+                        passage: animate::parse_passage(
+                            range.as_deref(),
+                            section.as_deref(),
+                            parsed_duration,
+                        )?,
                         fps: *fps,
                         width: *width,
                         height: *height,
@@ -743,8 +749,21 @@ fn run() -> Result<()> {
                         crf: *crf,
                         workers: *workers,
                         audio: audio.as_ref().map(std::path::PathBuf::from),
+                        audio_cache: None,
                     };
 
+                    if *watch {
+                        let output = out.as_deref().context("--watch requires --out")?;
+                        return animate::watch_animation(
+                            path,
+                            Path::new(output),
+                            anim_opts,
+                            *filmstrip,
+                            *columns,
+                        );
+                    }
+                    let text = std::fs::read_to_string(path)
+                        .with_context(|| format!("failed to read '{}'", file))?;
                     if let Some(frame_count) = filmstrip {
                         let (png, dur, tw, th) = animate::render_filmstrip_png(
                             &text,
