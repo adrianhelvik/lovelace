@@ -1,7 +1,8 @@
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Result};
+use lovelace::audition::{Passage, Position};
 use serde::Serialize;
 use strok_core::animate::TimelineClock;
 use strok_core::resolve::element_bboxes;
@@ -76,6 +77,10 @@ impl Preview {
     pub fn new(source: &str, path: Option<&Path>, options: &AnimateOptions) -> Result<Self> {
         let fallback = options.fallback_duration.or(Some(STATIC_PREVIEW_DURATION));
         let plan = RenderPlan::build_with_fallback(source, path, options, fallback)?;
+        let (w, h) = plan.doc_size();
+        if !(w.is_finite() && w > 0. && h.is_finite() && h > 0.) {
+            bail!("the document needs a finite positive width and height");
+        }
         Ok(Self {
             plan,
             context: RenderContext::new(),
@@ -130,6 +135,44 @@ impl Preview {
             clock,
             shots,
         }
+    }
+
+    /// Resolve a review position with the same musical clock as an export range.
+    pub fn seconds_at(&self, position: Position) -> f64 {
+        self.plan.track().seconds_at(position)
+    }
+
+    /// Resolve export limits before the host spends time rendering a mix.
+    pub fn export_range(&self, passage: Option<&Passage>) -> Result<std::ops::Range<f64>> {
+        self.plan.span(passage)
+    }
+
+    /// Encode the reviewed timeline without rebuilding its clock, reloading the
+    /// sequence, or synthesizing a second copy of the score.
+    pub fn export(
+        &self,
+        out: &Path,
+        width: Option<u32>,
+        passage: Option<Passage>,
+        fallback_audio: Option<PathBuf>,
+    ) -> Result<crate::VideoReport> {
+        let options = AnimateOptions {
+            width,
+            passage,
+            fallback_audio,
+            background: self.render_options.background.clone(),
+            color: self.render_options.color.clone(),
+            scheme: self.scheme.clone(),
+            ..Default::default()
+        };
+        crate::encode_plan(
+            &self.plan,
+            self.render_options.resources_dir.as_deref(),
+            &options,
+            out,
+            crate::VideoFormat::from_path(out)?,
+            std::time::Instant::now(),
+        )
     }
 
     /// Render an absolute document timestamp to PNG, preserving its aspect ratio.

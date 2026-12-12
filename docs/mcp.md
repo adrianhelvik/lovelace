@@ -1,15 +1,23 @@
-# The MCP server: Lovelace for AI agents
+# Compose music and pictures with Lovelace MCP
 
-`lovelace-daw mcp` runs an MCP server (Model Context Protocol) over stdin and stdout. With it, an AI agent can make and improve a song. The agent can read a song, change it, measure the mix, render it to a file, and leave a project that a person opens in the app and carries on with. It can also work on the song a person has open in the app's window, and the person sees each change as it happens.
+`lovelace-daw mcp` runs locally over standard input and output. An agent can
+write music, animate a picture, listen to passages, inspect frames and leave a
+project someone can continue editing in Lovelace. File tools work with the
+app closed. Use `song: "open"` to work alongside someone in the editor.
 
-The server plays songs the way the app plays them, through the same mixer, but it never opens an audio device. Nothing is heard. Everything is measured.
+The server uses the app's mixer without opening an audio device. It returns
+WAV and PNG content directly to clients that support those media types.
+Use this server with a trusted local client. It can access files as the
+current user and does not provide a remote endpoint.
 
 ## Add it to Claude Code
 
 Build the DAW binary once:
 
 ```bash
-cargo build -p lovelace-daw --release
+pnpm --dir daw install --frozen-lockfile
+pnpm --dir daw build
+cargo build --locked -p lovelace-daw --release
 ```
 
 Then add the server, in the folder you want the agent to work in:
@@ -38,6 +46,96 @@ Any client that starts a stdio server takes the same command. In the common JSON
 
 Set `LOVELACE_PLUGINS_DIR` in the server's environment to use a plugins folder other than the repo's `plugins/`.
 
+## Make a first cut
+
+Call `composition_guide` with `{}` for a complete two-bar score, matching
+animation and an example of placing a logo. The same sources are in
+[first-cut](../examples/first-cut/). From the repository root an agent can
+try the example with these calls. Each JSON object below is the tool's
+arguments.
+
+1. **Listen** with `preview_song`.
+
+   ```json
+   {"song":"examples/first-cut/first-cut.lace","start_s":0.6,"duration_s":2}
+   ```
+
+2. **Check the motion against the music** with `preview_video`. At 100 BPM the second image lands at 2.4 seconds.
+
+   ```json
+   {"song":"examples/first-cut/first-cut.lace","file":"examples/first-cut/first-cut.strok","at":[0,"1bar","7beats"],"audio_duration_s":4,"layers":true}
+   ```
+
+3. **Try a change** with `read_video` and the same `file`. Change the returned text, then call `preview_video` with `source` and its reference `path` in place of `file`. The draft stays in memory. To revise the music, use `edit_song` or `write_song_text` and give the preview the revised song.
+4. **Save the editable composition** with `write_video`. This example uses the original drawing. Substitute the reviewed `source` and `path` to save your revision.
+
+   ```json
+   {"song":"examples/first-cut/first-cut.lace","file":"examples/first-cut/first-cut.strok","save_to":"first-cut.lvld"}
+   ```
+
+5. **Reopen and export** by passing `{"song":"first-cut.lvld"}` to `preview_video`, then calling `render_video`. Omit `range` for the whole movie.
+
+   ```json
+   {"song":"first-cut.lvld","range":"0bars..1bar","width":640,"save_to":"first-bar.mp4"}
+   ```
+
+## Preview and export tools
+
+### `preview_song`
+
+`start_s` defaults to zero. `duration_s` defaults to four seconds and can be
+up to ten. The first text block gives the actual start, duration, sample rate
+and channel count. An MCP `audio` block contains the 16-bit WAV. A late
+excerpt processes the earlier audio so delays and releases sound right.
+The mixer stops after the requested passage and only retains that excerpt.
+
+### `preview_video`
+
+Give a project `song`, `song: "open"`, a standalone Strøk `file`, or inline
+`source`. Combine a file or source with a song to try them together. For a
+project with several songs, choose one with `project_song`. Set `path` beside
+the assets to resolve imports, logos, shots and audio for an inline draft.
+
+- `at` accepts up to eight positions in any order. Numbers are seconds. Strings can use `ms`, `s`, `beats` or `bars`. Positions count from zero. The default is `[0]`. Use `[]` for the timeline and shot boundaries without rendering any frames.
+- The first text block holds `timeline`, `times_s` and `soundtrack`. PNG image blocks follow in the requested order. The default width is 480 pixels, with a maximum width of 1280 and a combined limit of four megapixels per call.
+- `layers: true` returns names and bounds at the first position in a single scene. For a sequence, use the timeline to find the shot and inspect that file on its own.
+- `audio_duration_s` adds a WAV starting at the first requested position, up to ten seconds or the end of the movie. An excerpt is limited to 960,000 interleaved samples. Request fewer seconds for higher sample rates or channel counts.
+- A Strøk soundtrack takes priority over the song mix. Inline listening supports a linked Lovelace score or WAV. Other soundtrack formats can be muxed during export. With no soundtrack, the song supplies the mix and its tempo map unless the drawing sets its own tempo.
+
+Keep the same MCP process running between revisions. It retains one prepared
+soundtrack. Self-contained scores are compared by their exact text. Scores
+that import other modules or call `file()` are synthesized again so edits
+to external files are heard. The server rereads picture files on each call.
+
+### `read_video` and `write_video`
+
+Read a `.strok` with `file`, or a project's embedded drawing with `song`.
+The result includes the source and its resource path. A project song with no
+drawing has null source. `song_summary` reports `has_video` for a project.
+
+To save a standalone `.strok`, supply `source` and `save_to`. For a `.lvld`
+destination, give a song plus either `file` or `source`. The server checks
+the drawing, imports and shot references before saving. It preserves the
+other songs. The project embeds the root drawing and editable song data.
+Keep any linked scores, images, shots and audio assets available at their
+reference paths. A project imported from `.lace` contains the DAW's editable
+interpretation. Keep the original text for constructs the editor cannot
+represent.
+
+For unsaved work in the app, `read_open_video` returns the active picture's
+source, path and a `base` token. Pass the token and the revised `source` to
+`write_open_video` for one undoable edit. Read again if the token is stale.
+Save in the app to keep the edit.
+
+### `render_video`
+
+The input is the same composition as `preview_video`. Choose a `.mp4`
+`save_to` and optionally a `range` and `width`. A range uses the original
+timeline, including tempo changes. The output keeps the aspect ratio and
+uses even dimensions for H.264. Install FFmpeg on the server's PATH. Video
+assets also use ffprobe. A failed encode leaves the destination untouched.
+Both file-writing video tools require `overwrite: true` to replace a file.
+
 ## Songs
 
 Every tool that reads a song takes `song`:
@@ -63,7 +161,7 @@ An audio clip's `audio` is song text. `warp(file("loop.wav"), tempo: 128)` makes
 3. **`edit_song`** (or **`write_song_text`**): change the song, and save it to a new file. For the open song, change it in the window. To try a variation next to the song, **`add_song`** with `copy_of` adds a copy to the project.
 4. **`analyze_song`** on the saved file, or on `open`: check that the change did what you meant.
 5. Repeat 3 and 4.
-6. **`render_song`**: write a WAV or FLAC for a person to hear.
+6. **`preview_song`** returns a short listen. **`render_song`** writes a WAV or FLAC for a person to hear.
 7. Save as `.lvld` when a person should carry on in the app.
 
 ## The open song
@@ -89,7 +187,7 @@ An agent's change is an ordinary edit, made through the same path as a person's 
 ### Safety
 
 - **Same user only.** The running app listens on a Unix domain socket, `agent.sock` in its profile folder. Only the owner can read or write the socket file. When the profile folder's path is too long for a socket address (about 100 bytes), the socket lives in `/tmp/lovelace-agent-<user id>/`, a folder only the owner can enter.
-- **Three calls only.** The socket takes `read` (the song), `state` (what the person is looking at) and `apply` (a changed song). It never runs code.
+- **Editor operations.** The socket takes `read`, `state`, `apply`, `read_video` and `write_video`. Rendering runs in the MCP process.
 - **Checked before the window sees it.** `edit_song` checks the changes as it does for a file: all apply or none do, and the song must still read and compile. The error sentences are the same, and end with "Nothing changed in the window." The app checks again that the song reads as a song before it hands it to the page.
 - **A drag is never broken.** While the person holds the mouse button down, or a control holds an undo step open, a change waits. It applies when they let go. If they still hold on after 10 seconds, the change is refused with "The person is dragging in the window. Try again in a moment."
 - **The person's newer edits win.** The page refuses a change made against a song that changed after the agent read it. `edit_song` then reads the song again and applies the same changes to the newest song, up to three times. A `test` operation in the changes makes sure a path still points at the track you mean.

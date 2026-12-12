@@ -13,6 +13,7 @@
 //! their stem instead, see [`effects_in_mix`].
 
 use std::collections::HashMap;
+use std::ops::Range;
 
 use lovelace::audio::mixer::{Automation, MasterParams, Mixer, StripParams};
 use lovelace::stdlib::env::EnvCurve;
@@ -472,6 +473,13 @@ pub fn render_mix(session: &Session, base: &std::path::Path, solo_track: Option<
     render_mix_keeping_tracks(session, base, solo_track, false, false).map(|r| r.mix)
 }
 
+/// Keep only the requested frames of the offline mix. The mixer still runs from
+/// frame zero so a note, echo or automation that began earlier sounds the same
+/// here as it does in an export. Stop after the last block we need.
+pub fn render_mix_range(session: &Session, base: &std::path::Path, range: Range<u64>) -> Result<Vec<f32>, String> {
+    render_mix_blocks(session, base, None, false, false, SAMPLE_RATE, range).map(|r| r.mix)
+}
+
 /// Which engine a gain-reduction series was read from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GainSource {
@@ -601,6 +609,18 @@ pub fn render_mix_at(
     record_gain: bool,
     rate: u32,
 ) -> Result<MixRender, String> {
+    render_mix_blocks(session, base, solo_track, keep_tracks, record_gain, rate, 0..u64::MAX)
+}
+
+fn render_mix_blocks(
+    session: &Session,
+    base: &std::path::Path,
+    solo_track: Option<u32>,
+    keep_tracks: bool,
+    record_gain: bool,
+    rate: u32,
+    range: Range<u64>,
+) -> Result<MixRender, String> {
     let plan = MixPlan::at_rate(session, rate)?;
     let mut mixer = plan.compile_mixer(base)?;
     let mut params = plan.strip_params(&plan.view);
@@ -631,6 +651,9 @@ pub fn render_mix_at(
     let channels = mixer.channels();
     let block_seconds = frames as f64 / rate as f64;
     let tail_max_frames = TAIL_MAX_SECONDS * rate as u64;
+    if range.is_empty() || range.start >= (total + tail_max_frames).next_multiple_of(frames as u64) {
+        return Ok(MixRender { mix: Vec::new(), tracks: Vec::new(), plan, gain: Vec::new() });
+    }
     use lovelace::audio::meter::GainReductionRecorder;
     let mut recorders: Vec<(GainSource, GainReductionRecorder)> = Vec::new();
     if record_gain {
@@ -643,18 +666,20 @@ pub fn render_mix_at(
     }
     let mut stem_blocks: Vec<Vec<f32>> = vec![vec![0.0; frames * 2]; stems.len()];
     let mut block = vec![0.0; frames * channels];
-    // The render keeps whole blocks, so the song's length is rounded up to one.
-    let mut out = Vec::with_capacity((total as usize).div_ceil(frames) * frames * channels);
+    let reserved = total.min(range.end).saturating_sub(range.start) as usize;
+    let mut out = Vec::with_capacity(reserved.div_ceil(frames) * frames * channels);
     let mut tracks: Vec<Vec<f32>> = if keep_tracks { vec![Vec::with_capacity(out.capacity()); stems.len()] } else { Vec::new() };
     // One pass from the first block until the song has ended and every track
     // and the mix are silent. Releases, reverbs and echoes ring out, for at
-    // most `TAIL_MAX_SECONDS` past the song's end. Every block is kept whole,
-    // so the tail follows the song without a gap.
+    // most `TAIL_MAX_SECONDS` past the song's end. A full render keeps the
+    // final block whole, even if the song ends in the middle of it.
     let silent = |stems: &[Option<StemEngine>], mixer: &Mixer| {
         mixer.is_silent() && stems.iter().flatten().all(|s| s.engine.is_silent())
     };
     let mut at = 0u64;
-    while at < total || (at < total + tail_max_frames && !silent(&stems, &mixer)) {
+    while at < range.end && (at < total || (at < total + tail_max_frames && !silent(&stems, &mixer))) {
+        let first = range.start.saturating_sub(at).min(frames as u64) as usize;
+        let end = (range.end - at).min(frames as u64) as usize;
         for (stem, buf) in stems.iter_mut().zip(stem_blocks.iter_mut()) {
             match stem {
                 Some(s) => s.engine.process(buf),
@@ -662,13 +687,13 @@ pub fn render_mix_at(
             }
         }
         for (kept, buf) in tracks.iter_mut().zip(&stem_blocks) {
-            kept.extend_from_slice(buf);
+            kept.extend_from_slice(&buf[first * 2..end * 2]);
         }
         mixer.process(&stem_blocks, &mut block);
         for (_, recorder) in &mut recorders {
             recorder.record();
         }
-        out.extend_from_slice(&block);
+        out.extend_from_slice(&block[first * channels..end * channels]);
         at += frames as u64;
         // An engine hands back what it has stopped using, to be freed
         // outside its audio processing. Here that is between blocks.
@@ -985,6 +1010,19 @@ pub(crate) mod tests {
 
     fn seconds(samples: &[f32]) -> f64 {
         samples.len() as f64 / 2.0 / super::SAMPLE_RATE as f64
+    }
+
+    #[test]
+    fn a_short_excerpt_keeps_only_its_own_frames() {
+        let lead = track(1, "sine(@pitch) -> adsr(0.01, 0.1, 0.8, 0.1)", one_note(0.8));
+        let song = session(vec![lead]);
+        let base = crate::plugins::plugins_dir();
+        let full = super::render_mix(&song, &base, None).unwrap();
+        let clip = super::render_mix_range(&song, &base, 11_013..11_037).unwrap();
+        assert_eq!(clip, &full[11_013 * 2..11_037 * 2]);
+        assert!(clip.capacity() < 11_013 * 2, "allocated space for the lead-in");
+        let end = (full.len() / 2) as u64;
+        assert!(super::render_mix_range(&song, &base, end..end + 1).unwrap().is_empty());
     }
 
     #[test]

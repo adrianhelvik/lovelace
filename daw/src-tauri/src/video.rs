@@ -6,8 +6,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use lovelace::audio::beat_map::BeatMap;
+use lovelace::audition::Passage;
 use serde::{Deserialize, Serialize};
-use strok_motion::{render_video, AnimateOptions, AudioCache, Layer, Preview, PreviewInfo};
+use strok_motion::{AnimateOptions, AudioCache, Layer, Preview, PreviewInfo, VideoReport};
 use tauri::{async_runtime::spawn_blocking, ipc::Response, State};
 
 use crate::session::Session;
@@ -34,9 +35,42 @@ impl Drawing {
     }
 }
 
+/// Use the same bar grid and fallback duration as VideoWorkspace.
+pub(crate) fn song_options(session: &Session) -> AnimateOptions {
+    let beats_per_bar = f64::from(session.time_signature.0);
+    let changes: Vec<_> = session
+        .tempo_changes
+        .iter()
+        .map(|c| (c.bar.round().max(0.) * beats_per_bar, c.bpm))
+        .collect();
+    let map = BeatMap::new(44_100., session.bpm, &changes);
+    let bars = session
+        .tracks
+        .iter()
+        .flat_map(|t| &t.clips)
+        .map(|c| (c.start_bars + c.length_bars).ceil())
+        .fold(1., f64::max);
+    AnimateOptions {
+        fallback_duration: Some(map.seconds_at(bars * beats_per_bar)),
+        host_clock: Some((map, beats_per_bar)),
+        ..Default::default()
+    }
+}
+
+pub(crate) fn prepare_preview(
+    source: &str,
+    path: Option<&Path>,
+    mut options: AnimateOptions,
+    cache: &mut AudioCache,
+) -> Result<Preview, String> {
+    options.audio_cache = Some(std::mem::take(cache));
+    let result = Preview::new(source, path, &options);
+    *cache = options.audio_cache.take().unwrap_or_default();
+    result.map_err(|e| format!("{e:#}"))
+}
+
 struct Prepared {
     id: u64,
-    drawing: Drawing,
     preview: Preview,
 }
 
@@ -87,21 +121,18 @@ impl Studio {
         if self.latest.load(Ordering::Acquire) != id {
             return Err(SUPERSEDED.into());
         }
-        let mut options = drawing.options();
-        options.audio_cache = Some(std::mem::take(&mut *cache));
-        let result = Preview::new(&drawing.source, drawing.path.as_deref(), &options);
-        *cache = options.audio_cache.take().unwrap_or_default();
-        let preview = result.map_err(|e| format!("{e:#}"))?;
+        let preview = prepare_preview(
+            &drawing.source,
+            drawing.path.as_deref(),
+            drawing.options(),
+            &mut cache,
+        )?;
         let info = preview.info();
         let mut current = self.current.lock().map_err(|e| e.to_string())?;
         if self.latest.load(Ordering::Acquire) != id {
             return Err(SUPERSEDED.into());
         }
-        *current = Some(Arc::new(Prepared {
-            id,
-            drawing,
-            preview,
-        }));
+        *current = Some(Arc::new(Prepared { id, preview }));
         Ok(Ready { id, info })
     }
 }
@@ -232,30 +263,56 @@ pub async fn video_still(
     .await
 }
 
-impl Prepared {
-    fn export(&self, session: Session, path: &Path, cache: AudioCache) -> Result<(), String> {
-        check_extension(path, "mp4")?;
-        // Encode on the destination volume. A failed export must leave any
-        // previous movie in place and clean up the temporary song bounce.
-        let parent = path.parent().ok_or("Choose a destination folder.")?;
-        let scratch = tempfile::tempdir_in(parent).map_err(|e| e.to_string())?;
-        let movie = scratch.path().join("movie.mp4");
-        let mut options = self.drawing.options();
-        options.audio_cache = Some(cache);
-        if !self.preview.info().has_audio && !session.tracks.is_empty() {
-            let wav = scratch.path().join("mix.wav");
-            crate::bounce_session(session, wav.to_string_lossy().into_owned(), 0.0, 0.0, None)?;
-            options.fallback_audio = Some(wav);
-        }
-        render_video(
-            &self.drawing.source,
-            self.drawing.path.as_deref(),
-            &options,
-            &movie,
-        )
+/// Stage both the mix and movie on the destination volume. Only publish a
+/// successful encode. MCP clients must explicitly opt in to replacing a file.
+pub(crate) fn export_movie(
+    preview: &Preview,
+    session: Option<Session>,
+    path: &Path,
+    width: Option<u32>,
+    passage: Option<Passage>,
+    overwrite: bool,
+) -> Result<VideoReport, String> {
+    check_extension(path, "mp4")?;
+    let range = preview
+        .export_range(passage.as_ref())
         .map_err(|e| format!("{e:#}"))?;
-        std::fs::rename(movie, path).map_err(|e| e.to_string())
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let scratch = tempfile::tempdir_in(parent).map_err(|e| e.to_string())?;
+    let movie = tempfile::Builder::new()
+        .suffix(".mp4")
+        .tempfile_in(scratch.path())
+        .map_err(|e| e.to_string())?
+        .into_temp_path();
+    let mut mix = None;
+    if let Some(mut session) = session.filter(|s| !s.tracks.is_empty() && !preview.info().has_audio)
+    {
+        let wav = scratch.path().join("mix.wav");
+        // ffmpeg seeks to the original soundtrack timestamp. Keep the
+        // lead-in for that seek and for stateful effects, then stop at the cut.
+        use crate::audio::{CHANNELS, SAMPLE_RATE};
+        crate::apply_plugin_imports(&mut session);
+        let end = (range.end * SAMPLE_RATE as f64).ceil() as u64;
+        let samples =
+            crate::mixdown::render_mix_range(&session, &crate::plugins::plugins_dir(), 0..end)?;
+        let pcm = crate::export::wav_pcm_bytes(&samples, 16, SAMPLE_RATE, CHANNELS)?;
+        std::fs::write(&wav, pcm).map_err(|e| e.to_string())?;
+        mix = Some(wav);
     }
+    let mut report = preview
+        .export(&movie, width, passage, mix)
+        .map_err(|e| format!("{e:#}"))?;
+    if overwrite {
+        movie.persist(path)
+    } else {
+        movie.persist_noclobber(path)
+    }
+    .map_err(|e| e.to_string())?;
+    report.out_path = path.to_owned();
+    Ok(report)
 }
 
 #[tauri::command]
@@ -267,11 +324,8 @@ pub async fn video_export(
 ) -> Result<(), String> {
     let studio = Arc::clone(&state.0);
     let plan = studio.get(id)?;
-    offline(move || {
-        let cache = studio.audio.lock().map_err(|e| e.to_string())?.clone();
-        plan.export(session, &path, cache)
-    })
-    .await
+    offline(move || export_movie(&plan.preview, Some(session), &path, None, None, true).map(|_| ()))
+        .await
 }
 
 #[cfg(test)]
@@ -351,11 +405,15 @@ mod tests {
             .unwrap();
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("demo.mp4");
-        studio
-            .get(0)
-            .unwrap()
-            .export(crate::demo_project_session(), &out, AudioCache::default())
-            .unwrap();
+        export_movie(
+            &studio.get(0).unwrap().preview,
+            Some(crate::demo_project_session()),
+            &out,
+            None,
+            None,
+            true,
+        )
+        .unwrap();
         let probe = std::process::Command::new("ffprobe")
             .args(["-v", "error", "-show_entries", "stream=codec_type"])
             .arg(&out)

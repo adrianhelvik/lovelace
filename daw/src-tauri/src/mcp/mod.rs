@@ -1,7 +1,7 @@
 //! `lovelace-daw mcp`: an MCP server (Model Context Protocol) over stdin and
-//! stdout. It lets an AI agent read a song, change it, measure the mix and
-//! render it. A song is a file, or the song open in the app's window, which
-//! the server reaches over the agent link (`crate::agent_link`).
+//! stdout. An agent can edit a composition, hear the mix, inspect frames
+//! and hand an editable project back to a person.
+//! The agent link (`crate::agent_link`) reaches unsaved work in the app.
 //! `docs/mcp.md` describes the tools.
 //!
 //! The protocol layer is written by hand over `serde_json`. The server needs
@@ -30,6 +30,7 @@
 //! descriptor 1 at stderr before it compiles anything.
 
 mod digest;
+mod listen;
 mod open;
 mod patch;
 mod song;
@@ -50,7 +51,15 @@ const META_SERVER_INFO: &str = "io.modelcontextprotocol/serverInfo";
 /// new build.
 const TOOL_LIST_TTL_MS: u64 = 24 * 60 * 60 * 1000;
 
-const INSTRUCTIONS: &str = "Lovelace is a DAW with its own song language. These tools read, change, measure and render songs. A song is a path to a .lvld project, a .lace song text or a .json song, the word demo, or the word open for the song the person has open in the app's window. edit_song with song: open and no save_to changes the song in the window, as one step the person can undo. open_song_state says what the person is looking at. The loop: song_summary to get your bearings, analyze_song to measure the mix, edit_song or write_song_text to change it, analyze_song again to check the change, render_song to listen. Changes are saved to the path you give, and a person can open a saved .lvld in the app. For the open song's picture, use read_open_video to read its Strøk source. Pass the returned base to write_open_video to apply new source as one undo step. The person can preview and save the change in Lovelace.";
+const INSTRUCTIONS: &str = "Compose music in Lovelace (.lace) and pictures in Strøk (.strok). \
+    A .lvld project holds both for a person to reopen. Use composition_guide for working examples. \
+    Inspect music with song_summary or get_song_text \
+    (song: demo, open, .lvld, .lace or .json). Use write_song_text or edit_song, preview_song to \
+    listen, and analyze_song to measure. Use preview_video with file, inline source or a project \
+    song to see timed frames and optionally hear the same passage. Read and revise with read_video \
+    and write_video. render_video exports an MP4. With song: open, edit_song without save_to is \
+    one undoable edit in the app. To change its picture, pass the base from read_open_video to \
+    write_open_video. Preview drafts before applying them.";
 
 /// Runs the server on stdin and stdout until stdin closes. Returns the exit code.
 pub fn serve() -> i32 {
@@ -91,23 +100,25 @@ fn protocol_output() -> std::io::Result<std::io::Stdout> {
 
 /// Reads one message per line from `input` and writes each reply as one line
 /// to `output`.
-pub fn run(input: impl BufRead, mut output: impl Write) -> std::io::Result<()> {
+pub fn run(input: impl BufRead, output: impl Write) -> std::io::Result<()> {
+    // Stream large base64 replies without allocating a second JSON string.
+    let mut output = std::io::BufWriter::new(output);
+    let mut tools = tools::Tools::default();
     for line in input.lines() {
         let line = line?;
         if line.trim().is_empty() {
             continue;
         }
-        if let Some(reply) = reply_to_line(&line) {
-            let mut text = serde_json::to_string(&reply).expect("a reply serialises");
-            text.push('\n');
-            output.write_all(text.as_bytes())?;
+        if let Some(reply) = reply_to_line(&line, &mut tools) {
+            serde_json::to_writer(&mut output, &reply)?;
+            output.write_all(b"\n")?;
             output.flush()?;
         }
     }
     Ok(())
 }
 
-fn reply_to_line(line: &str) -> Option<Value> {
+fn reply_to_line(line: &str, tools: &mut tools::Tools) -> Option<Value> {
     let message: Value = match serde_json::from_str(line) {
         Ok(v) => v,
         Err(e) => return Some(error(Value::Null, -32700, &format!("The message is not JSON: {e}"), None)),
@@ -124,8 +135,12 @@ fn reply_to_line(line: &str) -> Option<Value> {
     // cancellation always arrives after the reply.
     let id = message.get("id")?.clone();
     let params = message.get("params").cloned().unwrap_or(Value::Object(Map::new()));
-    Some(match handle(method, &params) {
-        Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
+    Some(match handle(method, &params, tools) {
+        Ok(result) => {
+            let mut reply = json!({"jsonrpc": "2.0", "id": id});
+            reply["result"] = result;
+            reply
+        }
         Err(Fault { code, message, data }) => error(id, code, &message, data),
     })
 }
@@ -179,7 +194,7 @@ fn server_info() -> Value {
         "name": "lovelace-daw",
         "title": "Lovelace",
         "version": env!("CARGO_PKG_VERSION"),
-        "description": "Read, change, measure and render Lovelace songs."
+        "description": "Compose, preview and edit music and animated pictures in Lovelace."
     })
 }
 
@@ -187,7 +202,7 @@ fn capabilities() -> Value {
     json!({"tools": {"listChanged": false}})
 }
 
-fn handle(method: &str, params: &Value) -> Result<Value, Fault> {
+fn handle(method: &str, params: &Value, tools: &mut tools::Tools) -> Result<Value, Fault> {
     let form = form_of(params)?;
     let mut result = match method {
         "initialize" => {
@@ -222,15 +237,18 @@ fn handle(method: &str, params: &Value) -> Result<Value, Fault> {
                 return Err(Fault::new(-32602, format!("There is no tool `{name}`. tools/list shows the tools.")));
             }
             let arguments = params.get("arguments").cloned().unwrap_or(Value::Object(Map::new()));
-            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tools::call(name, &arguments)))
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tools.call(name, &arguments)))
                 .unwrap_or_else(|_| Err("The tool stopped on an internal error. The log on stderr has the details. Try again with a simpler change, or report it.".into()));
             match outcome {
-                Ok(tools::Output { text, about }) => {
+                Ok(tools::Output { text, about, media }) => {
                     let mut content = vec![json!({"type": "text", "text": text})];
                     if let Some(about) = about {
                         content.push(json!({"type": "text", "text": about}));
                     }
-                    json!({"content": content, "isError": false})
+                    content.extend(media);
+                    let mut reply = json!({"isError": false});
+                    reply["content"] = Value::Array(content);
+                    reply
                 }
                 Err(message) => json!({"content": [{"type": "text", "text": message}], "isError": true}),
             }

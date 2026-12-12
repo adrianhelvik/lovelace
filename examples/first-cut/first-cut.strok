@@ -1,0 +1,18 @@
+documentsize 960x540
+timeline duration=2bars fps=24
+
+shape paper template=rectangle
+  fill #142934
+place background shape=paper at=0,0 size=960x540
+
+shape disc template=ellipse
+  fill #ffb16b
+place sun shape=disc center=128+88*$beat,220-32*wave($beat/2) radius=78,78
+
+shape title template=text
+  content "First light"
+  font-size 66
+  font-family "Georgia"
+  text-anchor middle
+  fill #fff5dd
+place caption shape=title at=480,402

@@ -61,7 +61,7 @@ async function read(): Promise<Read> {
   return reply.ok as Read;
 }
 
-type VideoRead = { source: string | null; path: string | null; base: string; unsaved: boolean };
+type VideoRead = { song_base: string; source: string | null; path: string | null; base: string; unsaved: boolean };
 async function readVideo(): Promise<VideoRead> {
   const reply = await ask({ call: "read_video" });
   if (!("ok" in reply)) throw new Error(`read_video failed: ${JSON.stringify(reply)}`);
@@ -144,12 +144,15 @@ it("reports missing video and lets the agent add one against its snapshot", asyn
   await startWithSong();
   const before = await readVideo();
   expect(before).toMatchObject({ source: null, path: null, unsaved: false });
+  expect(before.song_base).toBe((await read()).base);
   const source = "documentsize 800x600";
   const reply = await ask({ call: "write_video", base: before.base, source });
   const after = await readVideo();
   expect(reply).toEqual({ ok: { changed: true, base: after.base, notice: "Agent: Updated video source" } });
   expect(after).toMatchObject({ source, path: null, unsaved: true });
   expect(after.base).not.toBe(before.base);
+  expect(after.song_base).toBe((await read()).base);
+  expect(after.song_base).not.toBe(before.song_base);
   expect((await read()).song).not.toHaveProperty("video");
 }, 30000);
 

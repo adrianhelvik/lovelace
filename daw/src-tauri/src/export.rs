@@ -269,12 +269,13 @@ pub fn write_samples(
     let bytes = match format {
         ExportFormat::Wav16 | ExportFormat::Wav24 => {
             let bits = format.integer_bits().unwrap_or(16);
-            wav_bytes(&quantize(samples, bits), bits, sample_rate, channels)?
+            wav_pcm_bytes(samples, bits, sample_rate, channels)?
         }
         ExportFormat::Wav32Float => wav_float_bytes(samples, sample_rate, channels)?,
         ExportFormat::Flac16 | ExportFormat::Flac24 => {
             let bits = format.integer_bits().unwrap_or(16);
-            flac_bytes(&quantize(samples, bits), bits, sample_rate, channels)?
+            let pcm: Vec<_> = quantize(samples, bits).collect();
+            flac_bytes(&pcm, bits, sample_rate, channels)?
         }
         ExportFormat::Mp3_320 | ExportFormat::Mp3_256 | ExportFormat::Mp3_192 => {
             mp3_bytes(samples, sample_rate, channels, format.mp3_kbps().unwrap_or(320))?
@@ -312,14 +313,13 @@ impl DitherNoise {
 /// Converts float samples to integers of `bits` bits with TPDF dither of
 /// one step peak, rounding to the nearest step. Full scale 1.0 maps to
 /// 2^(bits-1), and the result is held inside the integer range.
-pub fn quantize(samples: &[f32], bits: u32) -> Vec<i32> {
+fn quantize(samples: &[f32], bits: u32) -> impl Iterator<Item = i32> + '_ {
     let scale = (1i64 << (bits - 1)) as f64;
     let max = scale - 1.0;
     let mut noise = DitherNoise(DITHER_SEED);
     samples
         .iter()
-        .map(|&s| (s as f64 * scale + noise.triangular()).round().clamp(-scale, max) as i32)
-        .collect()
+        .map(move |&s| (s as f64 * scale + noise.triangular()).round().clamp(-scale, max) as i32)
 }
 
 /// Constant-bitrate MP3 with a gapless Info tag, so a player trims the
@@ -342,7 +342,8 @@ fn riff_size(data_bytes: usize, header_bytes: usize) -> Result<u32, String> {
         .map_err(|_| "The export is too long for a WAV file, which holds at most 4 GB.".to_string())
 }
 
-fn wav_bytes(samples: &[i32], bits: u32, sample_rate: u32, channels: u16) -> Result<Vec<u8>, String> {
+/// Integer PCM with the same deterministic dither for file and inline exports.
+pub(crate) fn wav_pcm_bytes(samples: &[f32], bits: u32, sample_rate: u32, channels: u16) -> Result<Vec<u8>, String> {
     let bytes_per_sample = (bits / 8) as usize;
     let data_bytes = samples.len() * bytes_per_sample;
     // "WAVE" + fmt chunk (8 + 16) + data chunk header (8).
@@ -357,7 +358,7 @@ fn wav_bytes(samples: &[i32], bits: u32, sample_rate: u32, channels: u16) -> Res
     push_format_fields(&mut out, sample_rate, channels, bits);
     out.extend_from_slice(b"data");
     out.extend_from_slice(&(data_bytes as u32).to_le_bytes());
-    for &s in samples {
+    for s in quantize(samples, bits) {
         out.extend_from_slice(&s.to_le_bytes()[..bytes_per_sample]);
     }
     if data_bytes % 2 == 1 {
@@ -551,7 +552,7 @@ mod tests {
         // zeros. With TPDF dither the mean of the output follows the input.
         let quarter_step = 0.25 / 32768.0;
         let samples = vec![quarter_step as f32; 200_000];
-        let quantized = quantize(&samples, 16);
+        let quantized: Vec<_> = quantize(&samples, 16).collect();
         assert!(quantized.iter().any(|&q| q != 0), "no dither in the output");
         assert!(quantized.iter().all(|&q| (-1..=2).contains(&q)), "dither larger than one step");
         let mean = quantized.iter().map(|&q| q as f64).sum::<f64>() / quantized.len() as f64;

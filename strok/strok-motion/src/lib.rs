@@ -473,8 +473,8 @@ impl RenderPlan {
         }
     }
 
-    fn span(&self, opts: &AnimateOptions) -> Result<Range<f64>> {
-        match opts.passage.as_ref() {
+    fn span(&self, passage: Option<&Passage>) -> Result<Range<f64>> {
+        match passage {
             Some(passage) => self.track().selection(passage, self.duration()),
             None => Ok(0.0..self.duration()),
         }
@@ -930,7 +930,7 @@ pub fn render_filmstrip_png(
     columns: Option<u32>,
 ) -> Result<(Vec<u8>, f64, u32, u32)> {
     let plan = RenderPlan::build(source, file_path, opts)?;
-    let span = plan.span(opts)?;
+    let span = plan.span(opts.passage.as_ref())?;
     let duration = span.end - span.start;
     let (doc_w, doc_h) = plan.doc_size();
     let n = frame_count.max(1);
@@ -1032,7 +1032,7 @@ pub fn render_frames_dir(
 ) -> Result<VideoReport> {
     let started = Instant::now();
     let plan = RenderPlan::build(source, file_path, opts)?;
-    let span = plan.span(opts)?;
+    let span = plan.span(opts.passage.as_ref())?;
     let duration = span.end - span.start;
     let fps = plan.fps();
     let (doc_w, doc_h) = plan.doc_size();
@@ -1108,7 +1108,25 @@ pub fn render_video(
     let started = Instant::now();
     let format = VideoFormat::from_path(out_path)?;
     let plan = RenderPlan::build(source, file_path, opts)?;
-    let span = plan.span(opts)?;
+    encode_plan(
+        &plan,
+        file_path.and_then(Path::parent),
+        opts,
+        out_path,
+        format,
+        started,
+    )
+}
+
+fn encode_plan(
+    plan: &RenderPlan,
+    resources_dir: Option<&Path>,
+    opts: &AnimateOptions,
+    out_path: &Path,
+    format: VideoFormat,
+    started: Instant,
+) -> Result<VideoReport> {
+    let span = plan.span(opts.passage.as_ref())?;
     let duration = span.end - span.start;
     let fps = plan.fps();
     let (doc_w, doc_h) = plan.doc_size();
@@ -1265,7 +1283,7 @@ pub fn render_video(
         background: opts.background.clone(),
         color: opts.color.clone(),
         region: None,
-        resources_dir: file_path.and_then(|p| p.parent().map(|d| d.to_path_buf())),
+        resources_dir: resources_dir.map(Path::to_owned),
         media_resolver: Some(media_cache.resolver()),
     };
     let ctx = RenderContext::new();
@@ -1287,13 +1305,11 @@ pub fn render_video(
             for chunk in frame_indices.chunks(chunk_size) {
                 let ctx_ref = &ctx;
                 let opts_ref = &render_opts;
-                let plan_ref = &plan;
                 handles.push(scope.spawn(move || -> Result<Vec<(u32, Vec<u8>)>> {
                     let mut local = Vec::with_capacity(chunk.len());
                     for &frame_idx in chunk {
                         let t = span.start + frame_idx as f64 / fps;
-                        let (rgba, _) =
-                            plan_ref.render_rgba_at(ctx_ref, t, w, h, opts_ref, scheme)?;
+                        let (rgba, _) = plan.render_rgba_at(ctx_ref, t, w, h, opts_ref, scheme)?;
                         local.push((frame_idx, rgba));
                     }
                     Ok(local)

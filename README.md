@@ -37,6 +37,14 @@ export and video clips.
 See the [Video workspace guide](daw/VIDEO.md) for editing, file references,
 export and agent access.
 
+## Compose with an agent
+
+Start the [local MCP server](docs/mcp.md) with `lovelace-daw mcp`. Ask the
+agent for `composition_guide` to get a working [two-bar example](examples/first-cut/).
+It can listen to WAV excerpts, inspect frames on particular beats, try a
+revision in memory, and save music and picture together in a `.lvld` project.
+Open that project in Lovelace to keep editing, or export an MP4 with `render_video`.
+
 ## Audition a passage
 
 Loop the four bars where the reed enters *Paper Sun*. Save the score to hear

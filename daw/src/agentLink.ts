@@ -176,7 +176,7 @@ export function createAgentLink(deps: AgentLinkDeps) {
         if (!await gestureEnded()) return dragging();
         if (!deps.session()) return noSong();
         const video = deps.video();
-        return { ok: { ...about(), source: video?.source ?? null, path: video?.path ?? null, base: videoBase() } };
+        return { ok: { ...about(), source: video?.source ?? null, path: video?.path ?? null, song_base: base(), base: videoBase() } };
       }
       case "write_video": {
         if (!await gestureEnded()) return dragging();

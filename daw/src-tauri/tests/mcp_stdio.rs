@@ -115,7 +115,8 @@ fn the_tool_list_describes_every_tool_with_an_object_schema() {
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     assert_eq!(
         names,
-        ["song_summary", "get_song", "get_song_text", "edit_song", "write_song_text", "list_songs", "add_song", "analyze_song", "render_song", "list_effects", "list_profiles", "open_song_state", "read_open_video", "write_open_video"]
+        ["song_summary", "get_song", "get_song_text", "edit_song", "write_song_text", "list_songs", "add_song", "analyze_song", "render_song", "list_effects", "list_profiles", "open_song_state", "read_open_video", "write_open_video",
+         "read_video", "write_video", "composition_guide", "preview_song", "preview_video", "render_video"]
     );
     for tool in tools {
         assert!(tool["description"].as_str().unwrap().len() > 40, "{tool}");
@@ -390,6 +391,7 @@ impl agent_link::Page for FakeWindow {
             "read_video" => Ok(json!({"ok": {
                 "source": *self.video_source.lock().unwrap(),
                 "path": null,
+                "song_base": revision.to_string(),
                 "base": revision.to_string(),
                 "song_name": "Night",
                 "project_path": "/songs/night.lvld",
@@ -568,3 +570,6 @@ fn list_effects_says_how_the_eq_numbers_are_laid_out() {
     println!("{}", layout.join("\n"));
     assert!(layout.iter().any(|l| l.contains("bell 2: params 12 to 15")), "{layout:?}");
 }
+
+#[path = "mcp_stdio/review.rs"]
+mod review;

@@ -110,6 +110,10 @@ impl Soundtrack {
         position.seconds(&self.map, self.beats_per_bar)
     }
 
+    pub fn seconds_at(&self, position: Position) -> f64 {
+        position.seconds(&self.map, self.beats_per_bar)
+    }
+
     pub fn selection(&self, passage: &Passage, duration: f64) -> Result<Range<f64>> {
         let mut span = passage
             .resolve(&self.map, self.beats_per_bar, self.sections())

@@ -9,7 +9,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{bail, Context, Result};
-use lovelace::video::VideoAudioBundle;
+use lovelace::lexer::{Lexer, TokenKind};
+use lovelace::video::{render_source_for_video, VideoAudioBundle};
 use strok_core::{dsl_parse, stdlib};
 
 use super::{
@@ -27,13 +28,33 @@ fn stamp(path: &Path) -> Stamp {
 #[derive(Debug, Clone, PartialEq)]
 struct AudioKey {
     path: PathBuf,
-    stamp: Stamp,
+    revision: Revision,
     fps: f64,
     bpm: Option<f64>,
 }
 
-/// A watch session retains at most one score. Recheck the timestamp on every
-/// load so a score saved during an expensive render triggers a fresh pass.
+#[derive(Debug, Clone, PartialEq)]
+enum Revision {
+    Score(String),
+    Wave(SystemTime, u64),
+}
+
+// Imported modules and audio files can change independently of the root
+// score. Until their resolved inputs are tracked, re-evaluate those scores.
+fn self_contained(source: &str) -> bool {
+    let mut lexer = Lexer::new(source);
+    loop {
+        match lexer.next_token().kind {
+            TokenKind::Eof => return true,
+            TokenKind::Import => return false,
+            TokenKind::Ident(name) if name == "file" => return false,
+            _ => {}
+        }
+    }
+}
+
+/// One score per watch, editor or MCP session. Compare the actual text, so a
+/// rapid same-size rewrite is visible even on a coarse filesystem clock.
 #[derive(Debug, Clone, Default)]
 pub struct AudioCache(RefCell<Option<(AudioKey, Arc<VideoAudioBundle>)>>);
 
@@ -44,18 +65,43 @@ impl AudioCache {
         fps: f64,
         bpm: Option<f64>,
     ) -> Result<Option<Arc<VideoAudioBundle>>> {
+        let revision = if super::is_lovelace_path(file) {
+            let source = fs::read_to_string(file)
+                .with_context(|| format!("failed to read Lovelace score '{}'", file.display()))?;
+            Revision::Score(source)
+        } else if let Some((modified, length)) = stamp(file).filter(|_| super::is_wav_path(file)) {
+            Revision::Wave(modified, length)
+        } else {
+            return load_audio_bundle(file, fps, bpm);
+        };
         let key = AudioKey {
             path: file.to_owned(),
-            stamp: stamp(file),
+            revision,
             fps,
             bpm,
         };
         if let Some((cached, bundle)) = self.0.borrow().as_ref() {
-            if key.stamp.is_some() && cached == &key {
+            if cached == &key {
                 return Ok(Some(Arc::clone(bundle)));
             }
         }
-        let bundle = load_audio_bundle(file, fps, bpm)?;
+        let bundle = match &key.revision {
+            Revision::Score(source) => {
+                // Render the exact bytes used for the comparison, even when
+                // the file is saved again while synthesis is running.
+                let base = file.parent().map(Path::to_owned);
+                let audio =
+                    render_source_for_video(source, base, fps, None).with_context(|| {
+                        format!("failed to render Lovelace score '{}'", file.display())
+                    })?;
+                let audio = Arc::new(audio);
+                if !self_contained(source) {
+                    return Ok(Some(audio));
+                }
+                Some(audio)
+            }
+            Revision::Wave(..) => load_audio_bundle(file, fps, bpm)?,
+        };
         self.0
             .replace(bundle.as_ref().map(|b| (key, Arc::clone(b))));
         Ok(bundle)
@@ -176,6 +222,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_reuse_scores_that_do_not_read_other_files() {
+        assert!(self_contained(
+            "synth bell = sine(440hz) // file and import"
+        ));
+        assert!(!self_contained(r#"from "./synth" import { bell }"#));
+        assert!(!self_contained(r#"sample voice = file("voice.wav")"#));
+    }
+
+    #[test]
     fn watch_tracks_nested_drawings_and_reuses_only_matching_scores() {
         let dir =
             std::env::temp_dir().join(format!("strok-watch-animation-{}", std::process::id()));
@@ -200,7 +255,14 @@ mod tests {
         assert!(Arc::ptr_eq(&original, &load(8.0)));
         let faster = load(12.0);
         assert!(!Arc::ptr_eq(&original, &faster));
-        fs::write(&score, "synth note = sine(880hz)\n// edited\n").unwrap();
+        let stamp = fs::metadata(&score).unwrap().modified().unwrap();
+        fs::write(&score, "synth note = sine(880hz)\n").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&score)
+            .unwrap()
+            .set_modified(stamp)
+            .unwrap();
         assert!(!Arc::ptr_eq(&faster, &load(12.0)));
         fs::remove_dir_all(dir).unwrap();
     }

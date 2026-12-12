@@ -79,8 +79,13 @@ development page can edit source but has no native renderer.
 
 ## Working with an agent
 
-The DAW's MCP server (`lovelace-daw mcp`) exposes `read_open_video` and
-`write_open_video`. Read first. The result includes the active song, the
+The [Lovelace MCP server](../docs/mcp.md) can inspect the film without
+changing the window. Call `preview_video` with `{"song":"open","at":[0,"1bar"],"audio_duration_s":2}`
+to see two frames and hear the first two seconds. Add `source` to audition a
+replacement. Use `write_video` for a project on disk, or `render_video` to
+export a movie.
+
+For an edit in the window, use `read_open_video` then `write_open_video`. The result includes the active song, the
 root source and its path if present, and a `base` token. Pass that token
 and the complete revised `source` to the write tool. A concurrent edit,
 song switch or busy window can prevent a write. Read again and reconcile

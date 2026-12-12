@@ -1,5 +1,10 @@
 //! The tools: their descriptions, their input schemas and what each does.
 
+mod picture;
+mod review;
+
+use std::sync::OnceLock;
+
 use serde_json::{json, Map, Value};
 
 use super::open::{self, OPEN};
@@ -35,16 +40,21 @@ fn with(mut base: Value, extra: Value) -> Value {
     base
 }
 
-const NAMES: &[&str] = &[
-    "song_summary", "get_song", "get_song_text", "edit_song", "write_song_text", "list_songs", "add_song", "analyze_song", "render_song", "list_effects", "list_profiles", "open_song_state",
-    "read_open_video", "write_open_video",
-];
-
 pub fn exists(name: &str) -> bool {
-    NAMES.contains(&name)
+    definitions().iter().any(|d| d["name"] == name)
 }
 
-pub fn definitions() -> Vec<Value> {
+pub fn definitions() -> &'static [Value] {
+    static DEFINITIONS: OnceLock<Vec<Value>> = OnceLock::new();
+    DEFINITIONS.get_or_init(|| {
+        let mut all = song_tools();
+        all.extend(picture::definitions());
+        all.extend(review::definitions());
+        all
+    })
+}
+
+fn song_tools() -> Vec<Value> {
     vec![
         json!({
             "name": "song_summary",
@@ -190,8 +200,8 @@ struct Args<'a>(&'a Map<String, Value>);
 impl<'a> Args<'a> {
     fn of(tool: &str, value: &'a Value) -> Result<Self, String> {
         let map = value.as_object().ok_or("The arguments must be an object.")?;
-        let def = definitions().into_iter().find(|d| d["name"] == tool).expect("a known tool");
-        let known = def["inputSchema"]["properties"].as_object().cloned().unwrap_or_default();
+        let def = definitions().iter().find(|d| d["name"] == tool).expect("a known tool");
+        let known = def["inputSchema"]["properties"].as_object().expect("a tool schema has properties");
         if let Some(bad) = map.keys().find(|k| !known.contains_key(*k)) {
             let names: Vec<&String> = known.keys().collect();
             return Err(format!("{tool} has no argument `{bad}`. Its arguments: {}.", names.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")));
@@ -240,24 +250,50 @@ fn compact(value: &Value) -> String {
 
 /// What a tool returns: its text, and for the song open in the app, a
 /// sentence about which app, project and song it was.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct Output {
     pub text: String,
     pub about: Option<String>,
+    pub media: Vec<Value>,
 }
 
 impl From<String> for Output {
     fn from(text: String) -> Self {
-        Self { text, about: None }
+        Self { text, ..Self::default() }
     }
 }
 
-pub fn call(name: &str, arguments: &Value) -> Result<Output, String> {
-    let args = Args::of(name, arguments)?;
+/// A client can revise a drawing many times without resynthesizing the score.
+/// The cache is dropped when the connection closes.
+#[derive(Default)]
+pub(super) struct Tools {
+    audio: strok_motion::AudioCache,
+}
+
+impl Tools {
+    pub(super) fn call(&mut self, name: &str, arguments: &Value) -> Result<Output, String> {
+        let args = Args::of(name, arguments)?;
+        match name {
+            "composition_guide" => Ok(review::guide()),
+            "preview_song" => review::preview_song(&args),
+            "read_video" => picture::read(&args),
+            "write_video" => picture::write(&args),
+            "preview_video" => review::preview_video(&args, &mut self.audio),
+            "render_video" => review::render_video(&args, &mut self.audio),
+            _ => song_call(name, args),
+        }
+    }
+}
+
+fn song_call(name: &str, args: Args) -> Result<Output, String> {
     match name {
         "song_summary" => {
             let (loaded, open) = load(&args)?;
-            Ok(about(compact(&digest::summary(&loaded.session, &loaded.title)), &open))
+            let mut summary = digest::summary(&loaded.session, &loaded.title);
+            if loaded.project.is_some() {
+                summary["has_video"] = json!(picture::from_song(&loaded).is_some());
+            }
+            Ok(about(compact(&summary), &open))
         }
         "get_song" => get_song(&args),
         "get_song_text" => {
@@ -275,11 +311,11 @@ pub fn call(name: &str, arguments: &Value) -> Result<Output, String> {
         "list_profiles" => Ok(compact(&digest::profiles()).into()),
         "open_song_state" => {
             let (state, sentence) = open::state(args.maybe_text("app_profile")?)?;
-            Ok(Output { text: compact(&state), about: Some(sentence) })
+            Ok(Output { text: compact(&state), about: Some(sentence), ..Output::default() })
         }
         "read_open_video" => {
             let (video, sentence) = open::read_video(args.maybe_text("app_profile")?)?;
-            Ok(Output { text: compact(&video), about: Some(sentence) })
+            Ok(Output { text: compact(&video), about: Some(sentence), ..Output::default() })
         }
         "write_open_video" => {
             let answer = open::write_video(
@@ -292,7 +328,7 @@ pub fn call(name: &str, arguments: &Value) -> Result<Output, String> {
 }
 
 fn about(text: String, open: &Option<open::OpenSong>) -> Output {
-    Output { text, about: open.as_ref().map(|o| o.about.clone()) }
+    Output { text, about: open.as_ref().map(|o| o.about.clone()), ..Output::default() }
 }
 
 /// The song a call points at. For `open`, also the song as the window holds
@@ -401,7 +437,7 @@ fn edit_open(args: &Args, changes: &[Value]) -> Result<Output, String> {
                     out["notice"] = notice.clone();
                 }
                 edited.describe(&mut out);
-                return Ok(Output { text: compact(&out), about: Some(current.about) });
+                return Ok(Output { text: compact(&out), about: Some(current.about), ..Output::default() });
             }
             Err(open::Refused::Stale(_)) if attempt < OPEN_EDIT_ATTEMPTS => continue,
             Err(open::Refused::Stale(sentence) | open::Refused::Other(sentence)) => return Err(sentence),
@@ -629,7 +665,7 @@ mod tests {
     #[test]
     fn a_saved_project_opens_the_way_the_app_opens_a_project() {
         let out = temp("opens.lvld");
-        call("edit_song", &json!({"song": "demo", "save_to": out, "changes": [{"op": "replace", "path": "/tracks/1/volume", "value": 0.25}]})).unwrap();
+        Tools::default().call("edit_song", &json!({"song": "demo", "save_to": out, "changes": [{"op": "replace", "path": "/tracks/1/volume", "value": 0.25}]})).unwrap();
         let project = crate::open_project(out.clone()).expect("the app opens the project");
         let session = project.project_song_session(project.songs[0].id).unwrap();
         assert_eq!(session.tracks[1].volume, 0.25);
@@ -649,7 +685,7 @@ mod tests {
         let input = temp("two-songs.lvld");
         crate::project::ProjectFile::new(document).save(&input).unwrap();
         let out = temp("two-songs-edited.lvld");
-        call("edit_song", &json!({"song": input, "project_song": "Second", "save_to": out, "changes": [{"op": "replace", "path": "/bpm", "value": 90}]})).unwrap();
+        Tools::default().call("edit_song", &json!({"song": input, "project_song": "Second", "save_to": out, "changes": [{"op": "replace", "path": "/bpm", "value": 90}]})).unwrap();
         let project = crate::open_project(out).unwrap();
         assert_eq!(project.songs.len(), 2);
         assert_eq!(project.songs[0].bpm, 124.0);
@@ -670,7 +706,7 @@ mod tests {
 
     #[test]
     fn an_unknown_argument_is_named_with_the_arguments_the_tool_takes() {
-        let error = call("song_summary", &json!({"song": "demo", "file": "x"})).unwrap_err();
+        let error = Tools::default().call("song_summary", &json!({"song": "demo", "file": "x"})).unwrap_err();
         assert!(error.contains("`file`") && error.contains("project_song"), "{error}");
     }
 }
