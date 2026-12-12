@@ -1,7 +1,8 @@
 # Lovelace
 
-Lovelace is a music programming language, audio synthesis engine, and digital
-audio workstation (`.lace` source ↔ live DAW UI).
+Lovelace is a desktop studio for music and moving pictures. Write music in
+[`.lace`](SPEC.md), draw and animate in [Strøk](strok/DSL_SPEC.md), or edit
+both in the DAW. A project keeps the song and its picture together.
 
 ## Quick Start
 
@@ -15,6 +16,26 @@ cargo run --release -- analyze paper-sun.wav
 
 See [SPEC.md](SPEC.md) for the language specification and [PRODUCT.md](PRODUCT.md)
 for the DAW overview.
+
+## Edit a film
+
+With Rust, pnpm and the Tauri desktop prerequisites installed, run
+
+```sh
+cd daw
+pnpm install --frozen-lockfile
+pnpm tauri dev
+```
+
+Select **Video** in the header. Drag the sun in *Afterlight* and switch to
+**Source** to see its new coordinates. Choose **Open…** and select
+[paper-sun.strok](examples/paper-sun/paper-sun.strok) to try a nine-shot
+sequence with a score. The lower play button auditions the film. The main
+transport plays the active DAW song. Install FFmpeg and ffprobe for movie
+export and video clips.
+
+See the [Video workspace guide](daw/VIDEO.md) for editing, file references,
+export and agent access.
 
 ## Audition a passage
 
@@ -47,7 +68,7 @@ cargo run --release -- "$score" --range 12bars..16bars --render refrain.wav --an
   can take longer to prepare. Loops replay the rendered samples until you
   save the main score file. Edits to imported files alone do not reload it.
 
-[Strøk](https://github.com/adhvfed/strok) accepts the same `--range` and
+[Strøk](strok/) accepts the same `--range` and
 `--section` for a synchronized filmstrip or movie.
 
 ## License

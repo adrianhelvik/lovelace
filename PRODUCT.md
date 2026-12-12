@@ -4,32 +4,38 @@
 
 ## Platform
 
-web
+Desktop studio with a Tauri-hosted web interface
 
 ## Users
 
 - Seasoned electronic-music composers who can express an idea fastest in the Lovelace DSL, but still expect a complete direct-manipulation DAW when that is the better tool.
 - GUI-first composers, including non-experts, who need familiar musical objects, immediate audition, safe defaults, and progressive disclosure rather than knowledge of the language.
 - Hybrid users who move between code, MIDI or audio performance, and graphical editing during the same project.
+- Visual artists and composers who want to time a cut or change an animation while listening to the song.
 
 The primary situation is active composition: the user has a partial musical idea and wants to hear, judge, vary, arrange, and finish it without losing the idea to setup or navigation.
 
 ## Product Purpose
 
-Lovelace is both an extremely powerful music programming language and a full digital audio workstation. Neither surface is secondary. Success means minimizing the elapsed time and attention required to turn a musical intention into audible, editable sound, while preserving enough structure to keep developing it into a finished piece.
+Lovelace combines a music language, a visual language and a desktop editor. People and agents can work on the same song and picture from either the source or the graphical controls. Success means minimizing the elapsed time and attention required to turn a musical intention into audible, editable sound, while preserving enough structure to keep developing it into a finished piece.
 
 ## Positioning
 
-The DSL and GUI are two lossless views of one musical model. A user can use whichever representation is fastest for the operation at hand, cross between them without flattening or corrupting the work, and combine deterministic code, generative structures, recorded performance, and direct manipulation in one project.
+Each language has its own model. The DAW connects them through a project, a playhead and an undo history. A graphical change to a drawing edits its Strøk source in place. A user can use whichever representation is fastest for the operation at hand, cross between them without flattening or corrupting the work, and combine deterministic code, generative structures, recorded performance, and direct manipulation in one project.
 
 ## Operating Context
 
 - Desktop production through the Tauri-hosted web interface, normally with keyboard and mouse and optionally with MIDI controllers, microphones, audio files, and external plug-ins.
 - Projects may begin from typed Lovelace, a played performance, a sample, an imported MIDI file, a graphical pattern, or a reusable preset.
 - Work alternates rapidly between auditioning, editing, navigating, comparing, arranging, mixing, and recovering from experiments.
-- `.lace` is the textual music source; `.lvld` is the native DAW project format. WAV, stems, and MIDI are delivery/interchange formats.
+- Music uses `.lace` and drawings, animation and film sequences use `.strok`. Each song in an `.lvld` project can contain its own Strøk source. Delivery formats include WAV, stems, MIDI, PNG and MP4.
 
 ## Capabilities and Constraints
+
+The [Video workspace](daw/VIDEO.md) follows the song through tempo changes.
+It edits placements, groups, images, clips, keyframe spans and sequence
+shots. Expressions and imported components remain editable in the source.
+The CLI and desktop app share the Strøk parser, motion planner and renderer.
 
 Repository-observed capabilities include a linear arrangement, note and audio clips, piano-roll and drum editing, note expression, live MIDI and audio recording, instruments and effects, automation, macros and MIDI CC binding, buses, sends, ducking, sections, tempo changes, graph synths, sample editing, MIDI import/export, audio bounce/stems, and lossless preservation of source constructs the GUI cannot yet edit.
 

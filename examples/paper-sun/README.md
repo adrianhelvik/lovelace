@@ -19,13 +19,16 @@ is defined in this directory. The WAV and the movie render independently.
 cargo run --release -- examples/paper-sun/paper-sun.lace --render --full-song --output paper-sun.wav
 ```
 
-The movie uses [Strøk](https://github.com/adhvfed/strok/commit/83eb6f48c57b0945f9367676b0089dab88ead903)
-with musical passage previews, plus FFmpeg with H.264 and AAC support.
-To build that exact version in a local directory and render the film, run
+In the desktop app, choose **Video → Open…** and select
+[paper-sun.strok](paper-sun.strok). Press the play button below the picture
+to hear the score. Select a shot to change its duration or transition.
+
+The CLI uses the same [Strøk renderer](../../strok/strok-motion/) as the
+desktop app. To render the film from the repository root, install FFmpeg
+with H.264 and AAC support and run
 
 ```sh
-cargo install --locked --root target/paper-sun --git https://github.com/adhvfed/strok \
-  --rev 83eb6f48c57b0945f9367676b0089dab88ead903 strok-cli
+cargo install --locked --root target/paper-sun --path strok/strok-cli
 strok=target/paper-sun/bin/strok
 film=examples/paper-sun/paper-sun.strok
 "$strok" -f "$film" animate --width 1920 --crf 16 --out paper-sun.mp4
