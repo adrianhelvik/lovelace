@@ -24,11 +24,12 @@ default-run = "lovelace"
 
 [features]
 default = ["playback"]
-playback = ["dep:cpal"]
+playback = ["dep:cpal", "dep:rtrb"]
 
 [dependencies]
 rustfft = "6.2"
 cpal = { version = "0.15", optional = true }
+rtrb = { version = "0.3.6", optional = true }
 lovelace-vocal = { path = "crates/vocal" }
 symphonia = { version = "0.5", default-features = false, features = ["mp3", "flac", "aiff", "pcm"] }
 serde = { version = "1", features = ["derive"] }

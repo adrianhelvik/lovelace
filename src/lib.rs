@@ -1,4 +1,5 @@
 pub mod analysis;
+pub mod audition;
 pub mod audio;
 pub mod codegen;
 pub mod drums;
@@ -393,7 +394,15 @@ fn render_chunk_with_callback<F>(
 where
     F: FnMut(&[f32]) -> bool,
 {
-    render_chunk_observed(chunk, config, base_path, include_scheduled_tail, on_block, &mut |_| {})
+    render_chunk_observed(
+        chunk,
+        config,
+        base_path,
+        include_scheduled_tail,
+        &audition::Audition::default(),
+        on_block,
+        &mut |_| {},
+    )
 }
 
 /// Render the song in `source`, with imports anchored to `base_path`, and
@@ -415,6 +424,7 @@ pub fn render_with_gain_reduction<P: Into<PathBuf>>(
         config,
         Some(base),
         true,
+        &audition::Audition::default(),
         &mut |block| {
             output.extend_from_slice(block);
             true
@@ -438,6 +448,7 @@ fn render_chunk_observed<F>(
     config: &RenderConfig,
     base_path: Option<PathBuf>,
     include_scheduled_tail: bool,
+    audition: &audition::Audition,
     on_block: &mut F,
     observe: &mut dyn FnMut(&AudioEngine),
 ) -> Result<(), RenderError>
@@ -457,12 +468,20 @@ where
     if let Some(bp) = base_path {
         vm = vm.with_base_path(bp);
     }
+    vm.set_audition(&audition.solo, &audition.mute);
     vm.run(chunk)?;
 
     let block_len = block_size * config.channels;
     let requested_samples = (config.duration_seconds * config.sample_rate) as usize;
 
     if let Some(audio) = &mut vm.audio {
+        let range = audition.passage.as_ref()
+            .map(|passage| passage.frames(audio))
+            .transpose()
+            .map_err(RuntimeError::new)?;
+        let include_scheduled_tail = include_scheduled_tail && range.is_none();
+        let requested_samples = range.as_ref().map_or(requested_samples, |r| r.end);
+        let first_frame = range.map_or(0, |r| r.start);
         // Render for at least the requested duration.
         let total_samples = if include_scheduled_tail {
             let scheduled_samples = audio.song_duration_samples
@@ -516,10 +535,11 @@ where
             if frames == 0 {
                 continue;
             }
-            let out = &block[start * channels..(start + frames) * channels];
+            let discard = first_frame.saturating_sub(rendered).min(frames);
+            let out = &block[(start + discard) * channels..(start + frames) * channels];
             rendered += frames;
             audio.collect_retired();
-            if !on_block(out) {
+            if !out.is_empty() && !on_block(out) {
                 break;
             }
         }

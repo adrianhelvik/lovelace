@@ -1,7 +1,7 @@
 //! Instruction dispatch loop for the Lovelace VM.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -605,6 +605,9 @@ pub struct VM {
     groups: HashMap<String, super::value::GroupSettings>,
     /// Whether a track or a group of the song being played is soloed.
     song_has_solo: bool,
+    audition_solo: Vec<String>,
+    audition_mute: Vec<String>,
+    audition_found_song: bool,
     /// The `tempo 98 at bar(8)` lines, as `(beat, BPM)` in the order they
     /// were declared.
     tempo_changes: Vec<(f64, f64)>,
@@ -676,6 +679,9 @@ impl VM {
             bus_track_sends: HashMap::new(),
             groups: HashMap::new(),
             song_has_solo: false,
+            audition_solo: Vec::new(),
+            audition_mute: Vec::new(),
+            audition_found_song: false,
             tempo_changes: Vec::new(),
             random_state: Self::DEFAULT_RANDOM_SEED,
             base_path: None,
@@ -702,6 +708,14 @@ impl VM {
         self.audio = Some(AudioEngine::new(config));
         self.register_audio_natives();
         self
+    }
+
+    /// Filter the tracks rendered by `play()` by track or group identifier.
+    /// The song's own mute and solo settings still apply, and audition mute
+    /// takes precedence when both lists match a track.
+    pub fn set_audition(&mut self, solo: &[String], mute: &[String]) {
+        self.audition_solo = solo.to_vec();
+        self.audition_mute = mute.to_vec();
     }
 
     /// Set the base path for resolving relative file references.
@@ -5552,7 +5566,7 @@ impl VM {
                 .to_string();
 
             let node_id = if let Some(audio) = &mut vm.audio {
-                Some(audio.graph.create_bus(&name))
+                Some(audio.create_bus(&name))
             } else {
                 None
             };
@@ -6024,6 +6038,8 @@ impl VM {
     }
 
     fn play_song(&mut self, song: &SongValue) -> Result<Value, RuntimeError> {
+        self.validate_audition(song)?;
+        self.audition_found_song = true;
         {
             let audio = self.audio.as_mut()
                 .ok_or_else(|| RuntimeError::new("no audio engine for playback"))?;
@@ -6073,6 +6089,7 @@ impl VM {
         }
 
         let mut named_sections: Vec<crate::audio::NamedSection> = Vec::new();
+        let mut audition_last_event = 0;
         for (sec_idx, section_val) in song.sections.iter().enumerate() {
             let section = match section_val {
                 Value::Section(s) => *s,
@@ -6093,7 +6110,8 @@ impl VM {
                 start_sample: seg_start_sample,
                 tempo: seg_tempo,
             });
-            self.play_section(&section, &mut current_sample)?;
+            let skipped_note_end = self.play_section(&section, &mut current_sample)?;
+            audition_last_event = audition_last_event.max(skipped_note_end);
             let dur_samples = current_sample.saturating_sub(seg_start_sample);
             let spb = sample_rate * 60.0 / seg_tempo.max(1e-9);
             cur_beat += dur_samples as f64 / spb.max(1e-9);
@@ -6131,7 +6149,11 @@ impl VM {
         audio.set_tempo_map(&timeline);
         audio.named_sections = named_sections;
         let oneshot_end = audio.prepare_scheduled_oneshots_mapped(&timeline, song.tempo);
-        let last_event = audio.scheduler.last_event_time().max(oneshot_end);
+        let last_event = audio
+            .scheduler
+            .last_event_time()
+            .max(oneshot_end)
+            .max(audition_last_event);
         let release_tail = (audio.config.sample_rate * 0.4) as u64;
         audio.song_duration_samples = Some(last_event + release_tail);
         audio.song_last_event_samples = Some(last_event);
@@ -6141,7 +6163,64 @@ impl VM {
         Ok(Value::None)
     }
 
-    fn play_section(&mut self, section: &SectionValue, current_sample: &mut u64) -> Result<(), RuntimeError> {
+    fn audition_enabled(&self) -> bool {
+        !self.audition_solo.is_empty() || !self.audition_mute.is_empty()
+    }
+
+    fn validate_audition(&self, song: &SongValue) -> Result<(), RuntimeError> {
+        if !self.audition_enabled() {
+            return Ok(());
+        }
+        let mut names = BTreeSet::new();
+        for section in song.sections.iter() {
+            let Value::Section(section) = section else { continue };
+            for track in &section.tracks {
+                let Value::Track(track) = track else { continue };
+                names.extend(track.name.as_deref());
+                names.extend(track.settings.group.as_deref());
+            }
+        }
+        for (option, selectors) in [("--solo", &self.audition_solo), ("--mute", &self.audition_mute)] {
+            for name in selectors {
+                if !names.contains(name.as_str()) {
+                    let available = if names.is_empty() {
+                        "This song has no named tracks or groups.".to_owned()
+                    } else {
+                        format!(
+                            "Choose from {}.",
+                            names
+                                .iter()
+                                .map(|name| format!("`{name}`"))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        )
+                    };
+                    return Err(RuntimeError::new(format!(
+                        "{option} could not find a track or group named `{name}`. {available}"
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn audition_plays(&self, track: &TrackValue) -> bool {
+        let matches = |names: &[String]| {
+            names.iter().any(|name| {
+                track.name.as_ref() == Some(name) || track.settings.group.as_ref() == Some(name)
+            })
+        };
+        (self.audition_solo.is_empty() || matches(&self.audition_solo))
+            && !matches(&self.audition_mute)
+    }
+
+    /// Schedule the section and return the latest note end among the tracks
+    /// that audition filtering excluded.
+    fn play_section(
+        &mut self,
+        section: &SectionValue,
+        current_sample: &mut u64,
+    ) -> Result<u64, RuntimeError> {
         // Save previous tempo and time signature so we can restore them after
         // this section finishes (each section is isolated).
         let prev_tempo = self.audio.as_ref().map(|a| a.tempo);
@@ -6172,14 +6251,21 @@ impl VM {
         // section begins.  All tracks in this section use this as their base.
         let section_start_sample = *current_sample;
 
-        // Play all tracks; each returns the absolute sample of its last event's
-        // end.  We take the maximum to compute the section's actual duration.
+        // Keep the length of tracks excluded by audition so that changing
+        // the audition selection leaves later sections and clips in place.
         let mut max_sample_extent: u64 = 0;
+        let mut audition_last_event = 0;
         for track in &track_data {
-            let extent = self.play_track(track, section_start_sample)?;
-            if extent > max_sample_extent {
-                max_sample_extent = extent;
-            }
+            let extent = if self.audition_plays(track) {
+                self.play_track(track, section_start_sample)?
+            } else if let Value::Pattern(pattern) = &track.pattern {
+                let (extent, last_note) = self.schedule_pattern(pattern, section_start_sample, None)?;
+                audition_last_event = audition_last_event.max(last_note);
+                self.track_extent(track, section_start_sample, extent)
+            } else {
+                0
+            };
+            max_sample_extent = max_sample_extent.max(extent);
         }
 
         // Compute section duration in samples.  An explicit `section { duration:
@@ -6220,7 +6306,7 @@ impl VM {
             audio.set_time_signature(ts.0, ts.1);
         }
 
-        Ok(())
+        Ok(audition_last_event)
     }
 
     /// Whether a track with `settings` plays: it is not muted, and its group
@@ -6370,8 +6456,11 @@ impl VM {
             adsr: synth_adsr,
             pitch_env: synth_pitch_env,
         };
-        let mut max_sample_extent = self.schedule_pattern(&pattern, sample_offset, &voice)?;
+        let (extent, _) = self.schedule_pattern(&pattern, sample_offset, Some(&voice))?;
+        Ok(self.track_extent(track, sample_offset, extent))
+    }
 
+    fn track_extent(&self, track: &TrackValue, sample_offset: u64, mut extent: u64) -> u64 {
         if let Some(ref dur_val) = track.duration {
             let audio = self.audio.as_ref().unwrap();
             let mapped = audio
@@ -6383,12 +6472,12 @@ impl VM {
                     .duration_to_seconds(audio.tempo, audio.time_sig, audio.config.sample_rate)
                     .map(|dur_secs| sample_offset + (dur_secs * audio.config.sample_rate).round() as u64)
             });
-            if let Some(end_sample) = end_sample.filter(|end| *end > max_sample_extent) {
-                max_sample_extent = end_sample;
+            if let Some(end_sample) = end_sample {
+                extent = extent.max(end_sample);
             }
         }
 
-        Ok(max_sample_extent)
+        extent
     }
 
     /// Records `tempo <bpm> at <place>`. The place counts bars in the meter
@@ -7067,19 +7156,19 @@ impl VM {
     }
 
     /// Schedule all events in `pattern` starting at `sample_offset` (an
-    /// absolute sample position), played by `voice`. Returns the sample where
-    /// the last event ends. By operating in the sample domain, sections at
-    /// different tempos never corrupt each other's start offsets.
+    /// absolute sample position) when a voice is provided. Returns the
+    /// pattern extent (including rests) and the latest skipped note end.
     fn schedule_pattern(
         &mut self,
         pattern: &PatternValue,
         sample_offset: u64,
-        voice: &TrackVoice,
-    ) -> Result<u64, RuntimeError> {
+        voice: Option<&TrackVoice>,
+    ) -> Result<(u64, u64), RuntimeError> {
         let audio = self.audio.as_mut()
             .ok_or_else(|| RuntimeError::new("no audio engine"))?;
 
         let mut max_sample_extent: u64 = 0;
+        let mut last_note = 0;
         for event in &pattern.elements {
             // A rest plays nothing, but its end counts toward the length of
             // the section, so a section that ends in rests keeps its length.
@@ -7101,6 +7190,12 @@ impl VM {
             max_sample_extent = max_sample_extent.max(end);
 
             let Some((velocity, pan, expression)) = played else { continue };
+            let Some(voice) = voice else {
+                if !pitches.is_empty() {
+                    last_note = last_note.max(end);
+                }
+                continue;
+            };
             let pan = pan.map(|p| p as f32);
             for pitch in pitches {
                 let midi = midi_of(pitch);
@@ -7137,11 +7232,12 @@ impl VM {
             }
         }
 
-        Ok(max_sample_extent)
+        Ok((max_sample_extent, last_note))
     }
 
     /// Run a compiled chunk.
     pub fn run(&mut self, chunk: &Chunk) -> Result<Value, RuntimeError> {
+        self.audition_found_song = false;
         // Create a main function from the chunk
         let function = Function {
             chunk: chunk.clone(),
@@ -7163,6 +7259,9 @@ impl VM {
         self.frames.push(CallFrame::new(0, 0));
 
         match self.dispatch() {
+            Ok(_) if self.audition_enabled() && !self.audition_found_song => {
+                Err(RuntimeError::new("--solo and --mute require a song played with play()."))
+            }
             Ok(v) => Ok(v),
             Err(mut err) => {
                 // Enrich the error with line number and stack trace using the
@@ -8735,7 +8834,7 @@ impl VM {
 
                     // Create the bus in the audio graph
                     let node_id = if let Some(audio) = &mut self.audio {
-                        Some(audio.graph.create_bus(&name))
+                        Some(audio.create_bus(&name))
                     } else {
                         None
                     };

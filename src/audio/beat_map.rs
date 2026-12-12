@@ -70,6 +70,16 @@ impl BeatMap {
         stretch.seconds + (beat - stretch.beat) * 60.0 / stretch.bpm
     }
 
+    /// Tempo and continuous beat at a soundtrack timestamp. Keep the fractional
+    /// frame so a video renderer can sample between two audio samples.
+    pub fn at_seconds(&self, seconds: f64) -> (f64, f64) {
+        let seconds = seconds.max(0.0);
+        let index = self.stretches.partition_point(|s| s.seconds <= seconds);
+        let stretch = self.stretches[index.saturating_sub(1)];
+        let beat = stretch.beat + (seconds - stretch.seconds) * stretch.bpm / 60.0;
+        (stretch.bpm, beat)
+    }
+
     /// The frame where `beat` sounds.
     pub fn frame_at(&self, beat: f64) -> u64 {
         let beat = beat.max(0.0);

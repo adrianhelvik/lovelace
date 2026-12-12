@@ -13,21 +13,14 @@ use std::path::{Path, PathBuf};
 use rustfft::{num_complex::Complex, FftPlanner};
 use serde::{Deserialize, Serialize};
 
+use crate::audio::beat_map::BeatMap;
 use crate::{
-    audio::AudioEngine, render_chunk_observed, source_to_chunk, RenderConfig, RenderError,
-    DEFAULT_RNG_SEED,
+    audition::{self, Audition},
+    audio::AudioEngine,
+    render_chunk_observed, source_to_chunk, RenderConfig, RenderError, DEFAULT_RNG_SEED,
 };
 
-/// A named section resolved to wall-clock seconds and musical beats.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct VideoSection {
-    pub name: String,
-    pub start_s: f64,
-    pub end_s: f64,
-    pub start_beat: f64,
-    pub end_beat: f64,
-    pub tempo: f64,
-}
+pub use crate::audition::ScoreSection as VideoSection;
 
 /// Musical & audio-reactive signals evaluated for one video frame.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -65,12 +58,21 @@ pub struct VideoAudioBundle {
     pub duration_s: f64,
     pub base_bpm: f64,
     pub beats_per_bar: f64,
+    /// (beat, BPM) pairs, including the opening tempo. Older bundles only
+    /// contain the base BPM.
+    #[serde(default)]
+    pub tempo_changes: Vec<(f64, f64)>,
     pub sections: Vec<VideoSection>,
     pub fps: f64,
     pub frames: Vec<VideoFrameSignals>,
 }
 
 impl VideoAudioBundle {
+    /// Rebuild the score clock independently of the video frame rate.
+    pub fn beat_map(&self) -> BeatMap {
+        BeatMap::new(self.sample_rate as f64, self.base_bpm, &self.tempo_changes)
+    }
+
     /// Sample signals at an arbitrary timestamp `t` (linearly interpolated
     /// between adjacent video frames so `--at 2.345s` stays silky smooth).
     pub fn sample_at(&self, t: f64) -> Option<VideoFrameSignals> {
@@ -87,7 +89,13 @@ impl VideoAudioBundle {
         let a = &self.frames[idx];
         let b = &self.frames[next];
         let lerp = |x: f64, y: f64| x + (y - x) * frac;
-        let beat = lerp(a.beat, b.beat);
+        // A tempo step can fall between frames. Interpolate envelopes there,
+        // but take the musical position from the score to keep the cut exact.
+        let (bpm, beat) = if a.bpm == b.bpm {
+            (a.bpm, lerp(a.beat, b.beat))
+        } else {
+            self.beat_map().at_seconds(t)
+        };
         let mut stems = BTreeMap::new();
         for (k, &va) in &a.stems {
             let vb = b.stems.get(k).copied().unwrap_or(va);
@@ -95,9 +103,9 @@ impl VideoAudioBundle {
         }
         Some(VideoFrameSignals {
             time_s: t.max(0.0),
-            bpm: lerp(a.bpm, b.bpm),
+            bpm,
             beat,
-            bar: lerp(a.bar, b.bar),
+            bar: beat / self.beats_per_bar,
             beat_phase: beat.rem_euclid(1.0),
             rms: lerp(a.rms, b.rms),
             peak: lerp(a.peak, b.peak),
@@ -142,7 +150,7 @@ pub fn render_source_for_video(
     let mut samples: Vec<f32> = Vec::new();
     let mut base_bpm = 120.0_f64;
     let mut beats_per_bar = 4.0_f64;
-    let mut tempo_map: Vec<(u64, f64)> = Vec::new();
+    let mut map = BeatMap::new(sample_rate, base_bpm, &[]);
     let mut sections: Vec<VideoSection> = Vec::new();
     let mut captured_meta = false;
 
@@ -159,21 +167,10 @@ pub fn render_source_for_video(
     let mut observe = |engine: &AudioEngine| {
         if !captured_meta {
             captured_meta = true;
-            base_bpm = if engine.tempo > 0.0 { engine.tempo } else { 120.0 };
-            beats_per_bar = (engine.time_sig.0.max(1)) as f64;
-            tempo_map = engine.tempo_map().to_vec();
-            sections = engine
-                .named_sections
-                .iter()
-                .map(|s| VideoSection {
-                    name: s.name.clone(),
-                    start_s: s.start_sample as f64 / sample_rate,
-                    end_s: s.end_sample as f64 / sample_rate,
-                    start_beat: s.start_beat,
-                    end_beat: s.end_beat,
-                    tempo: s.tempo,
-                })
-                .collect();
+            map = audition::score_map(engine);
+            base_bpm = map.at_seconds(0.0).0;
+            beats_per_bar = audition::beats_per_bar(engine);
+            sections = audition::score_sections(engine, &map);
         }
         let block_t = engine.time_samples as f64 / sample_rate;
         block_times_s.push(block_t);
@@ -216,7 +213,15 @@ pub fn render_source_for_video(
         block_idx += 1;
     };
 
-    render_chunk_observed(&chunk, &config, base_path, include_tail, &mut on_block, &mut observe)?;
+    render_chunk_observed(
+        &chunk,
+        &config,
+        base_path,
+        include_tail,
+        &Audition::default(),
+        &mut on_block,
+        &mut observe,
+    )?;
 
     // Gently normalize output if peaks exceed 0.98 so exported video never clips.
     let max_abs = samples.iter().fold(0.0_f32, |acc, &x| acc.max(x.abs()));
@@ -235,9 +240,8 @@ pub fn render_source_for_video(
         sample_rate as u32,
         duration_s,
         fps,
-        base_bpm,
+        &map,
         beats_per_bar,
-        &tempo_map,
         &block_times_s,
         &stem_blocks,
     );
@@ -249,6 +253,7 @@ pub fn render_source_for_video(
         duration_s,
         base_bpm,
         beats_per_bar,
+        tempo_changes: map.starts().map(|(beat, _, bpm)| (beat, bpm)).collect(),
         sections,
         fps,
         frames,
@@ -275,9 +280,8 @@ pub fn analyze_wav_for_video(
         sample_rate,
         duration_s,
         fps,
-        base_bpm,
+        &BeatMap::new(sample_rate as f64, base_bpm, &[]),
         4.0,
-        &[],
         &[],
         &BTreeMap::new(),
     );
@@ -289,6 +293,7 @@ pub fn analyze_wav_for_video(
         duration_s,
         base_bpm,
         beats_per_bar: 4.0,
+        tempo_changes: Vec::new(),
         sections: Vec::new(),
         fps,
         frames,
@@ -304,9 +309,8 @@ fn analyze_frames(
     sample_rate: u32,
     duration_s: f64,
     fps: f64,
-    base_bpm: f64,
+    map: &BeatMap,
     beats_per_bar: f64,
-    tempo_map: &[(u64, f64)],
     block_times_s: &[f64],
     stem_blocks: &BTreeMap<String, Vec<f32>>,
 ) -> Vec<VideoFrameSignals> {
@@ -442,8 +446,8 @@ fn analyze_frames(
     let mut out = Vec::with_capacity(n_video_frames);
     for frame_idx in 0..n_video_frames {
         let t = frame_idx as f64 / fps;
-        let (bpm, beat) = beat_at_time(t, sr, base_bpm, tempo_map);
-        let bar = beat / beats_per_bar.max(1.0);
+        let (bpm, beat) = map.at_seconds(t);
+        let bar = beat / beats_per_bar;
         let mut stems = BTreeMap::new();
         for (name, vals) in &norm_stems {
             stems.insert(name.clone(), vals[frame_idx]);
@@ -492,35 +496,6 @@ fn normalize_envelope(raw: &[f64], percentile: f64, smooth_alpha: f64) -> Vec<f6
         out.push(prev.clamp(0.0, 1.0));
     }
     out
-}
-
-fn beat_at_time(t: f64, sample_rate: f64, base_bpm: f64, tempo_map: &[(u64, f64)]) -> (f64, f64) {
-    if tempo_map.is_empty() {
-        let bpm = if base_bpm > 0.0 { base_bpm } else { 120.0 };
-        return (bpm, t * bpm / 60.0);
-    }
-    let target_sample = (t.max(0.0) * sample_rate) as u64;
-    let mut beat = 0.0_f64;
-    let mut cur_bpm = tempo_map[0].1.max(1.0);
-    for i in 0..tempo_map.len() {
-        let (seg_start, seg_bpm) = tempo_map[i];
-        let seg_bpm = seg_bpm.max(1.0);
-        let seg_end = tempo_map
-            .get(i + 1)
-            .map(|(s, _)| *s)
-            .unwrap_or(u64::MAX);
-        if target_sample <= seg_start {
-            return (cur_bpm, beat);
-        }
-        cur_bpm = seg_bpm;
-        let clamped_end = target_sample.min(seg_end);
-        let dt = (clamped_end - seg_start) as f64 / sample_rate;
-        beat += dt * seg_bpm / 60.0;
-        if target_sample <= seg_end {
-            return (cur_bpm, beat);
-        }
-    }
-    (cur_bpm, beat)
 }
 
 #[cfg(test)]

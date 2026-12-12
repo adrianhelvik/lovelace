@@ -1361,7 +1361,8 @@ impl AudioEngine {
         // their audio flowed through the bus summing nodes inside graph.process().
         // Each bus has a left and a right output node, see `BusNode::outputs`.
         {
-            self.last_bus_rms.clear();
+            // The bus names are allocated with the graph, outside the audio callback.
+            self.last_bus_rms.values_mut().for_each(|level| *level = 0.0);
             let levels = self.graph.master_levels();
             for (name, bus_node) in self.graph.bus_entries() {
                 if bus_node.inputs.is_empty() {
@@ -1402,9 +1403,9 @@ impl AudioEngine {
                             .sum(),
                         (None, None) => 0.0,
                     };
-                    self.last_bus_rms.insert(name.to_string(), (sum_sq / meter_len as f32).sqrt());
-                } else {
-                    self.last_bus_rms.insert(name.to_string(), 0.0);
+                    if let Some(level) = self.last_bus_rms.get_mut(name) {
+                        *level = (sum_sq / meter_len as f32).sqrt();
+                    }
                 }
 
                 // A bus that feeds another bus exclusively adds nothing dry here.
@@ -2277,6 +2278,12 @@ impl AudioEngine {
                 node.processor.set_param(param, value);
             }
         }
+    }
+
+    /// Create a mixing bus and reserve its meter before playback begins.
+    pub fn create_bus(&mut self, name: &str) -> NodeId {
+        self.last_bus_rms.insert(name.to_owned(), 0.0);
+        self.graph.create_bus(name)
     }
 
     /// Make a track an input of the named bus. An input is exclusive: the

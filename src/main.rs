@@ -5,10 +5,11 @@ use std::path::{Path, PathBuf};
 use std::process;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+use lovelace::audition::{Audition, Passage};
 use lovelace::lexer::{Lexer, TokenKind};
 use lovelace::parser::Parser;
 use lovelace::playback;
-use lovelace::{render_file_to_blocks, render_file_to_samples, render_file_to_samples_capped, write_wav, RenderConfig, DEFAULT_RNG_SEED};
+use lovelace::{render_file_to_samples_capped, write_wav, RenderConfig, DEFAULT_RNG_SEED};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Mode {
@@ -28,6 +29,8 @@ struct CliOptions {
     output_path: String,
     config: RenderConfig,
     include_scheduled_tail: bool,
+    audition: Audition,
+    loop_playback: bool,
     seed_from_file: bool,
     randomize_seed: bool,
     print_seed: bool,
@@ -95,31 +98,12 @@ fn main() {
             let source = read_source(&opts.path);
             parse_file(&source);
         }
-        Mode::Render => render_to_wav(
-            &opts.path,
-            &opts.output_path,
-            &opts.config,
-            opts.include_scheduled_tail,
-            opts.seed_from_file,
-            opts.randomize_seed,
-            opts.print_seed,
-            opts.seed_out.as_deref(),
-            opts.analyze_output,
-            opts.analyze_json,
-            opts.analyze_json_out.as_deref(),
-        ),
-        Mode::Play => play_file(
-            &opts.path,
-            &opts.config,
-            opts.include_scheduled_tail,
-            opts.seed_from_file,
-            opts.randomize_seed,
-            opts.print_seed,
-            opts.seed_out.as_deref(),
-            opts.analyze_output,
-            opts.analyze_json,
-            opts.analyze_json_out.as_deref(),
-        ),
+        Mode::Render | Mode::Play => {
+            if let Err(error) = run_audio(opts) {
+                eprintln!("{error}");
+                process::exit(1);
+            }
+        }
         Mode::ListExamples => list_examples(opts.list_query.as_deref()),
         Mode::DescribeExample => {
             if let Some(path) = &opts.describe_path {
@@ -166,6 +150,11 @@ fn print_usage(binary: &str) {
          Options:\n\
          --output <path.wav>     Output path for --render (default: output.wav)\n\
          --duration <seconds>    Max render/play duration in seconds (default: 3.0)\n\
+         --range <start..end>    Zero-based passage, e.g. 12bars..16bars, 8beats..6s\n\
+         --section <name>        First occurrence of a named song section\n\
+         --solo <track|group>    Hear only these tracks or groups (repeatable)\n\
+         --mute <track|group>    Exclude a track or group (repeatable, wins over solo)\n\
+         --loop                  Repeat playback and reload the score on save (Ctrl+C to stop)\n\
          --full-song             Ignore --duration cap and include full scheduled song tail\n\
          --sample-rate <hz>      Sample rate (default: 44100)\n\
          --channels <n>          Channel count (default: 2)\n\
@@ -821,7 +810,7 @@ fn analyze_example_source(source: &str) -> ExampleMetadata {
 
 fn parse_f64_flag(flag: &str, value: &str) -> Result<f64, String> {
     let parsed = value.parse::<f64>().map_err(|_| format!("{flag} expects a number, got '{value}'"))?;
-    if parsed <= 0.0 {
+    if !parsed.is_finite() || parsed <= 0.0 {
         return Err(format!("{flag} must be > 0, got {parsed}"));
     }
     Ok(parsed)
@@ -871,6 +860,8 @@ fn parse_args(args: &[String]) -> Result<CliOptions, i32> {
             output_path: "output.wav".to_string(),
             config: default_config(),
             include_scheduled_tail: false,
+            audition: Audition::default(),
+            loop_playback: false,
             seed_from_file: false,
             randomize_seed: false,
             print_seed: false,
@@ -891,6 +882,8 @@ fn parse_args(args: &[String]) -> Result<CliOptions, i32> {
             output_path: "output.wav".to_string(),
             config: default_config(),
             include_scheduled_tail: false,
+            audition: Audition::default(),
+            loop_playback: false,
             seed_from_file: false,
             randomize_seed: false,
             print_seed: false,
@@ -956,6 +949,9 @@ fn parse_args(args: &[String]) -> Result<CliOptions, i32> {
     let mut output_path = "output.wav".to_string();
     let mut config = default_config();
     let mut include_scheduled_tail = false;
+    let mut explicit_duration = false;
+    let mut audition = Audition::default();
+    let mut loop_playback = false;
     let mut seed_from_file = false;
     let mut randomize_seed = false;
     let mut explicit_seed_flag = false;
@@ -1005,7 +1001,31 @@ fn parse_args(args: &[String]) -> Result<CliOptions, i32> {
                 }
                 output_path = args[i].clone();
             }
+            "--loop" => loop_playback = true,
+            option @ ("--range" | "--section" | "--solo" | "--mute") => {
+                i += 1;
+                let Some(value) = args.get(i).filter(|v| !v.is_empty() && !v.starts_with('-')) else {
+                    eprintln!("{option} expects a value");
+                    return Err(1);
+                };
+                match option {
+                    "--solo" => audition.solo.push(value.clone()),
+                    "--mute" => audition.mute.push(value.clone()),
+                    _ if audition.passage.is_some() => {
+                        eprintln!("Choose one passage with either --range or --section");
+                        return Err(1);
+                    }
+                    "--section" => audition.passage = Some(Passage::Section(value.clone())),
+                    _ => {
+                        audition.passage = Some(value.parse().map_err(|error: String| {
+                            eprintln!("Invalid --range: {error}");
+                            1
+                        })?);
+                    }
+                }
+            }
             "--duration" => {
+                explicit_duration = true;
                 if mode == Mode::ExampleSmoke {
                     eprintln!("--duration is not supported with --example-smoke");
                     return Err(1);
@@ -1191,6 +1211,18 @@ fn parse_args(args: &[String]) -> Result<CliOptions, i32> {
         i += 1;
     }
 
+    if audition != Audition::default() && !matches!(mode, Mode::Play | Mode::Render) {
+        eprintln!("--range, --section, --solo and --mute apply only to playback and --render");
+        return Err(1);
+    }
+    if audition.passage.is_some() && (include_scheduled_tail || explicit_duration) {
+        eprintln!("--range and --section already set the duration. Omit --duration and --full-song");
+        return Err(1);
+    }
+    if loop_playback && (mode != Mode::Play || analyze_output) {
+        eprintln!("--loop requires playback without analysis");
+        return Err(1);
+    }
     if randomize_seed && config.rng_seed.is_some() {
         eprintln!("--randomize-seed cannot be combined with --seed or --seed-in");
         return Err(1);
@@ -1202,6 +1234,8 @@ fn parse_args(args: &[String]) -> Result<CliOptions, i32> {
         output_path,
         config,
         include_scheduled_tail,
+        audition,
+        loop_playback,
         seed_from_file,
         randomize_seed,
         print_seed,
@@ -1300,155 +1334,91 @@ fn write_seed_out(path: Option<&str>, rng_seed: u64, rng_seed_source: &str) {
     }
 }
 
-fn play_file(
-    path: &str,
-    config: &RenderConfig,
-    include_scheduled_tail: bool,
-    seed_from_file: bool,
-    randomize_seed: bool,
-    print_seed: bool,
-    seed_out: Option<&str>,
-    analyze_output: bool,
-    analyze_json: bool,
-    analyze_json_out: Option<&str>,
-) {
+fn run_audio(opts: CliOptions) -> Result<(), String> {
+    let (seed, seed_source) =
+        effective_rng_seed(&opts.config, opts.seed_from_file, opts.randomize_seed);
+    let config = RenderConfig {
+        rng_seed: Some(seed),
+        ..opts.config
+    };
+    let path = Path::new(&opts.path);
     let sample_rate = config.sample_rate as u32;
     let channels = config.channels as u16;
-    let (rng_seed, rng_seed_source) = effective_rng_seed(config, seed_from_file, randomize_seed);
-    let config = RenderConfig {
-        sample_rate: config.sample_rate,
-        duration_seconds: config.duration_seconds,
-        channels: config.channels,
-        rng_seed: Some(rng_seed),
-    };
-    write_seed_out(seed_out, rng_seed, rng_seed_source);
-    if (print_seed || randomize_seed) && (!analyze_output || analyze_json) {
-        eprintln!("RNG seed: {} ({})", rng_seed, rng_seed_source);
+    let include_tail = opts.include_scheduled_tail;
+
+    if (opts.print_seed || opts.randomize_seed) && (!opts.analyze_output || opts.analyze_json) {
+        eprintln!("RNG seed: {seed} ({seed_source})");
     }
 
-    if analyze_output {
-        let samples = match if include_scheduled_tail {
-            render_file_to_samples(path, &config)
-        } else {
-            render_file_to_samples_capped(path, &config)
-        } {
-            Ok(s) => s,
-            Err(e) => {
-                eprintln!("Render error: {}", e);
-                process::exit(1);
-            }
-        };
+    if opts.mode == Mode::Play {
+        write_seed_out(opts.seed_out.as_deref(), seed, seed_source);
+        if opts.loop_playback {
+            eprintln!("Looping {}. Save to update on a loop boundary, Ctrl+C to stop.", path.display());
+            return playback::play_loop(path, sample_rate, channels, || {
+                opts.audition
+                    .render_file(path, &config, include_tail)
+                    .map_err(|e| e.to_string())
+            })
+            .map_err(|e| format!("Playback error: {e}"));
+        }
+        if !opts.analyze_output {
+            return stream_playback(path, &config, &opts.audition, include_tail);
+        }
+    }
+
+    let samples = opts.audition
+        .render_file(path, &config, include_tail)
+        .map_err(|e| format!("Render error: {e}"))?;
+    if opts.mode == Mode::Render {
+        write_seed_out(opts.seed_out.as_deref(), seed, seed_source);
+    }
+    if opts.analyze_output {
         print_audio_analysis(
             &samples,
             config.channels,
             config.sample_rate,
-            rng_seed,
-            rng_seed_source,
-            analyze_json,
-            analyze_json_out,
+            seed,
+            seed_source,
+            opts.analyze_json,
+            opts.analyze_json_out.as_deref(),
         );
-        if let Err(e) = playback::play_samples(&samples, sample_rate, channels) {
-            eprintln!("Playback error: {}", e);
-            process::exit(1);
-        }
-        return;
+    }
+    if opts.mode == Mode::Play {
+        return playback::play_samples(&samples, sample_rate, channels)
+            .map_err(|e| format!("Playback error: {e}"));
     }
 
-    // Stream render blocks to playback so output can start before full-song rendering completes.
-    let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<f32>>(32);
-    let path_owned = path.to_string();
-    let render_config = RenderConfig {
-        sample_rate: config.sample_rate,
-        duration_seconds: config.duration_seconds,
-        channels: config.channels,
-        rng_seed: config.rng_seed,
-    };
-    let producer = std::thread::spawn(move || {
-        render_file_to_blocks(&path_owned, &render_config, include_scheduled_tail, |block| {
-            tx.send(block.to_vec()).is_ok()
-        })
-        .map_err(|e| e.to_string())
-    });
-
-    if let Err(e) = playback::play_streamed_samples(rx, sample_rate, channels) {
-        let _ = producer.join();
-        eprintln!("Playback error: {}", e);
-        process::exit(1);
+    write_wav(&opts.output_path, &samples, sample_rate, channels)
+        .map_err(|e| format!("WAV write error: {e}"))?;
+    if opts.analyze_json && opts.analyze_json_out.is_none() {
+        eprintln!("Rendered to {}", opts.output_path);
+    } else {
+        println!("Rendered to {}", opts.output_path);
     }
-
-    match producer.join() {
-        Ok(Ok(())) => {}
-        Ok(Err(e)) => {
-            eprintln!("Render error: {}", e);
-            process::exit(1);
-        }
-        Err(_) => {
-            eprintln!("Render error: render worker panicked");
-            process::exit(1);
-        }
-    }
+    Ok(())
 }
 
-fn render_to_wav(
-    path: &str,
-    output_path: &str,
+/// Start playback as soon as the first selected block is ready.
+fn stream_playback(
+    path: &Path,
     config: &RenderConfig,
-    include_scheduled_tail: bool,
-    seed_from_file: bool,
-    randomize_seed: bool,
-    print_seed: bool,
-    seed_out: Option<&str>,
-    analyze_output: bool,
-    analyze_json: bool,
-    analyze_json_out: Option<&str>,
-) {
-    let (rng_seed, rng_seed_source) = effective_rng_seed(config, seed_from_file, randomize_seed);
-    let config = RenderConfig {
-        sample_rate: config.sample_rate,
-        duration_seconds: config.duration_seconds,
-        channels: config.channels,
-        rng_seed: Some(rng_seed),
-    };
-    let samples = match if include_scheduled_tail {
-        render_file_to_samples(path, &config)
-    } else {
-        render_file_to_samples_capped(path, &config)
-    } {
-        Ok(samples) => samples,
-        Err(e) => {
-            eprintln!("Render error: {}", e);
-            process::exit(1);
-        }
-    };
-    write_seed_out(seed_out, rng_seed, rng_seed_source);
-    if (print_seed || randomize_seed) && (!analyze_output || analyze_json) {
-        eprintln!("RNG seed: {} ({})", rng_seed, rng_seed_source);
-    }
-    if analyze_output {
-        print_audio_analysis(
-            &samples,
-            config.channels,
-            config.sample_rate,
-            rng_seed,
-            rng_seed_source,
-            analyze_json,
-            analyze_json_out,
-        );
-    }
-    match write_wav(output_path, &samples, config.sample_rate as u32, config.channels as u16) {
-        Ok(()) => {
-            // Keep stdout clean for machine-readable analysis mode.
-            if analyze_json && analyze_json_out.is_none() {
-                eprintln!("Rendered to {}", output_path);
-            } else {
-                println!("Rendered to {}", output_path);
-            }
-        }
-        Err(e) => {
-            eprintln!("WAV write error: {}", e);
-            process::exit(1);
-        }
-    }
+    audition: &Audition,
+    include_tail: bool,
+) -> Result<(), String> {
+    let (tx, rx) = std::sync::mpsc::sync_channel(32);
+    std::thread::scope(|scope| {
+        let producer = scope.spawn(move || {
+            audition
+                .render_file_to_blocks(path, config, include_tail, |block| {
+                    tx.send(block.to_vec()).is_ok()
+                })
+                .map_err(|e| format!("Render error: {e}"))
+        });
+        let playback =
+            playback::play_streamed_samples(rx, config.sample_rate as u32, config.channels as u16);
+        producer.join().map_err(|_| "Render worker panicked")??;
+        playback.map_err(|e| format!("Playback error: {e}"))
+    })
 }
 
 fn lex_file(source: &str) {
@@ -1579,6 +1549,34 @@ mod tests {
             "unexpected error: {}",
             err
         );
+    }
+
+    #[test]
+    fn audition_flags_combine_with_playback_and_rendering() {
+        let parse = |args: &str| {
+            let args = format!("lovelace song.lace {args}");
+            parse_args(&args.split_whitespace().map(str::to_string).collect::<Vec<_>>())
+        };
+        let opts = parse("--range 2bars..4bars --solo bell --solo bass --mute low --loop").unwrap();
+        assert!(opts.loop_playback);
+        assert_eq!(opts.audition.solo, ["bell", "bass"]);
+        assert_eq!(opts.audition.mute, ["low"]);
+        assert_eq!(opts.audition.passage, Some("2bars..4bars".parse().unwrap()));
+
+        let opts = parse("--section verse --render --analyze").unwrap();
+        assert_eq!(opts.audition.passage, Some(Passage::Section("verse".into())));
+        for flags in [
+            "--range 0..1 --duration 3",
+            "--full-song --section intro",
+            "--range 1..2 --section verse",
+            "--loop --render",
+            "--loop --analyze",
+            "--parse --mute bass",
+            "--solo --render",
+            "--range 1bars",
+        ] {
+            assert!(parse(flags).is_err(), "{flags}");
+        }
     }
 
     #[test]

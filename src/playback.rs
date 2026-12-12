@@ -4,12 +4,16 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
 const PLAYBACK_HEADROOM: f32 = 0.98;
 
+mod audition;
+pub use audition::play_loop;
+
 #[derive(Debug)]
 pub enum PlaybackError {
     NoDevice,
     NoConfig,
     Stream(String),
     Build(String),
+    Render(String),
 }
 
 impl std::fmt::Display for PlaybackError {
@@ -19,6 +23,7 @@ impl std::fmt::Display for PlaybackError {
             PlaybackError::NoConfig => write!(f, "no supported output config"),
             PlaybackError::Stream(e) => write!(f, "stream error: {e}"),
             PlaybackError::Build(e) => write!(f, "failed to build stream: {e}"),
+            PlaybackError::Render(e) => write!(f, "failed to render loop: {e}"),
         }
     }
 }
