@@ -534,6 +534,9 @@ fn emit_operation(op: &Operation, out: &mut String) {
         Operation::Fit(f) => {
             out.push_str(&format!("fit {}", f));
         }
+        Operation::PlaybackStart(v) => {
+            out.push_str(&format!("start {}", fmt(*v)));
+        }
         Operation::From(v) => {
             out.push_str(&format!("from {}", fmt(*v)));
         }

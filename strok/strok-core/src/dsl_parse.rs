@@ -81,6 +81,7 @@ const SHAPE_OPS: &[&str] = &[
     "letter-spacing",
     "src",
     "fit",
+    "start",
     "from",
     "speed",
     "loop",
@@ -836,7 +837,7 @@ fn parse_shape_line(line: &Line, body: &[Line], env: &Env) -> Result<Shape> {
             "letter-spacing" => shape.operations.push(parse_letter_spacing(body_line, env)?),
             "src" => shape.operations.push(parse_src(body_line)?),
             "fit" => shape.operations.push(parse_fit(body_line)?),
-            "from" => shape.operations.push(parse_media_from(body_line, env)?),
+            "start" | "from" => shape.operations.push(parse_media_time(body_line, env)?),
             "speed" => shape.operations.push(parse_media_speed(body_line, env)?),
             "loop" => shape.operations.push(parse_media_loop(body_line)?),
             "crop" => shape.operations.push(parse_media_crop(body_line, env)?),
@@ -1427,13 +1428,21 @@ fn parse_fit(line: &Line) -> Result<Operation> {
     Ok(Operation::Fit(fit))
 }
 
-fn parse_media_from(line: &Line, env: &Env) -> Result<Operation> {
+fn parse_media_time(line: &Line, env: &Env) -> Result<Operation> {
+    let keyword = line.tokens[0].as_str();
     if line.tokens.len() < 2 {
-        return Err(parse_err(line, "from requires a start offset in seconds"));
+        return Err(parse_err(
+            line,
+            &format!("{keyword} requires a start offset in seconds"),
+        ));
     }
     let expr = line.tokens[1..].join("");
-    let secs = eval_scalar_l(line, &expr, env)?;
-    Ok(Operation::From(secs.max(0.0)))
+    let seconds = eval_scalar_l(line, &expr, env)?.max(0.0);
+    Ok(match keyword {
+        "start" => Operation::PlaybackStart(seconds),
+        "from" => Operation::From(seconds),
+        _ => unreachable!("expected a video timing operation"),
+    })
 }
 
 fn parse_media_speed(line: &Line, env: &Env) -> Result<Operation> {

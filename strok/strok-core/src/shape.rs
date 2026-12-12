@@ -45,7 +45,7 @@ pub enum Template {
     },
     /// Raster image (`src`, `fit`, `crop`, `round-corners`, `stroke`).
     Image,
-    /// Video clip (`src`, `from`, `speed`, `loop`, `fit`, `crop`, `round-corners`).
+    /// Video clip (`src`, `start`, `from`, `speed`, `loop`, `fit`, `crop`, `round-corners`).
     Video,
 }
 
@@ -314,6 +314,8 @@ pub enum Operation {
     Speed(f64),
     Loop(bool),
     Crop(f64, f64, f64, f64),
+    /// Seconds on the scene clock before the clip starts advancing.
+    PlaybackStart(f64),
 }
 
 /// How an `image` or `video` shape fits inside its placed `size=WxH` box.
@@ -1318,6 +1320,7 @@ impl Shape {
                 | Operation::FontStyle(_)
                 | Operation::Src(_)
                 | Operation::Fit(_)
+                | Operation::PlaybackStart(_)
                 | Operation::From(_)
                 | Operation::Speed(_)
                 | Operation::Loop(_)

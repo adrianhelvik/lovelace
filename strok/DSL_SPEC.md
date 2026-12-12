@@ -70,7 +70,7 @@ shape <name> template=<template>
 | `spiral turns=T` | start, turn1, …, end | no | Geometric spiral: a 3/4 outer sweep then shrinking half-turns (T 0–12, default 2, rounded to a constructible sweep); its bounding box fills the authored box, so square placements keep the turns circular. Give it a stroke |
 | `arc from=A to=B` | start, mid1, …, end | no | Open arc segment; degrees, 0° at 12 o'clock, clockwise from A to B (default 0→270) |
 | `image` | tl, tr, br, bl | yes | Raster image (`src`, `fit`, `crop`, `round-corners`, `stroke`) — composites cleanly inside vector frames |
-| `video` | tl, tr, br, bl | yes | Video clip / screen recording (`src`, `from`, `speed`, `loop`, `fit`, `crop`, `round-corners`, `stroke`) — frame-accurate sync with `$t` |
+| `video` | tl, tr, br, bl | yes | Video clip / screen recording (`src`, `start`, `from`, `speed`, `loop`, `fit`, `crop`, `round-corners`, `stroke`) — frame-accurate sync with `$t` |
 
 The parametric templates (polygon/star/spiral/arc) carry their parameters on
 the `shape` line and round-trip verbatim. Geometry is inscribed in the
@@ -527,6 +527,24 @@ translation. Nested groups compose their transforms with their children's
 transforms. A group's `clip` and `mask` apply to all its children as a unit.
 Multi-shape `clip=a,b` clips to the union. The `mask=` option applies a soft
 alpha or luminance mask.
+
+### Timing a video placement
+
+```strok
+shape recording template=video
+  src "./vote.mp4"
+  from 1.25
+  speed 2
+place phone shape=recording at=30,40 size=360x640
+  start 3
+```
+
+`start` is a time in the scene, and `from` is a time in the recording. Both
+are seconds, default to zero, and can be set on the shape or overridden
+per placement. In a sequence, the scene clock starts at the shot boundary.
+This example holds the frame at 1.25 seconds until the scene reaches 3 seconds,
+then plays at double speed. At 4 seconds the viewer sees the frame at 3.25
+seconds. Animate opacity separately to hide the phone before it enters.
 
 ### Boolean
 

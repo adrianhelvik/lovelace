@@ -1315,7 +1315,19 @@ fn resolve_media_place(
     bboxes.insert(place.name.clone(), bbox);
 
     let href = if shape.is_video() {
-        let clip_t = (from_secs + scene.runtime.eval_time * speed).max(0.0);
+        let start = place
+            .overrides
+            .iter()
+            .rev()
+            .chain(shape.operations.iter().rev())
+            .find_map(|op| match op {
+                Operation::PlaybackStart(seconds) => Some(*seconds),
+                _ => None,
+            })
+            .unwrap_or(0.0);
+        // Hold the selected source frame until this placement starts.
+        let elapsed = (scene.runtime.eval_time - start).max(0.0);
+        let clip_t = from_secs + elapsed * speed;
         let t_ms = (clip_t * 1000.0).round() as u64;
         let mut uri = format!(
             "strok-video://{}?t={}",
@@ -4482,6 +4494,40 @@ place p shape=s at=0,0 size=100x100
         let explicit_scene = dsl_parse::parse_file(explicit).unwrap();
         let svg = resolve_scene(&apply_scheme(&explicit_scene, Some("default")).unwrap());
         assert!(svg.contains("#445566"), "{svg}");
+    }
+
+    #[test]
+    fn video_start_holds_the_trimmed_frame_then_advances_at_clip_speed() {
+        let source = r#"documentsize 320x180
+let entrance 2
+shape phone template=video
+  src "vote.mp4"
+  start $entrance
+  from 1.25
+  speed 2
+place first shape=phone at=0,0 size=90x160
+place second shape=phone at=100,0 size=90x160
+  start 3
+  from 4
+"#;
+        let scene = dsl_parse::parse_file(source).unwrap();
+        let saved = crate::dsl_emit::emit_scene(&scene);
+        assert_eq!(scene, dsl_parse::parse_file(&saved).unwrap());
+        for (time, first, second) in [
+            (1.0, 1250, 4000),
+            (2.0, 1250, 4000),
+            (2.5, 2250, 4000),
+            (3.5, 4250, 5000),
+        ] {
+            let clock = crate::animate::TimeContext::at_seconds(time, 5.0, 30.0);
+            let svg = resolve_scene(&dsl_parse::parse_file_at(&saved, clock).unwrap());
+            for ms in [first, second] {
+                assert!(
+                    svg.contains(&format!("vote.mp4?t={ms}\"")),
+                    "at {time}s: {svg}"
+                );
+            }
+        }
     }
 
     #[test]
