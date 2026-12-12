@@ -1,0 +1,516 @@
+use std::collections::HashMap;
+use std::path::Path;
+
+use anyhow::{bail, Result};
+use serde::Serialize;
+use strok_core::animate::TimelineClock;
+use strok_core::resolve::element_bboxes;
+use strok_core::scene::SceneNode;
+use strok_render::{target_dimensions, RenderContext, RenderOptions};
+
+use crate::{evaluate_frame, media::VideoMediaCache, AnimateOptions, RenderPlan};
+
+const STATIC_PREVIEW_DURATION: f64 = 1.0;
+
+/// An owned rendering plan and reusable rasterization caches for a document.
+pub struct Preview {
+    plan: RenderPlan,
+    context: RenderContext,
+    render_options: RenderOptions,
+    scheme: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PreviewInfo {
+    pub width: f64,
+    pub height: f64,
+    pub duration: f64,
+    pub fps: f64,
+    /// Whether the document or options specify a soundtrack.
+    pub has_audio: bool,
+    /// Clock used for musical spans in the timeline or sequence.
+    pub clock: PreviewClock,
+    pub shots: Vec<PreviewShot>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PreviewClock {
+    pub bpm: f64,
+    pub beats_per_bar: f64,
+    /// Tempo changes as pairs of absolute beat and BPM, excluding the opening tempo.
+    pub changes: Vec<(f64, f64)>,
+}
+
+impl From<&TimelineClock> for PreviewClock {
+    fn from(clock: &TimelineClock) -> Self {
+        Self {
+            bpm: clock.points.first().map_or(120.0, |point| point.bpm),
+            beats_per_bar: clock.beats_per_bar,
+            changes: clock
+                .points
+                .iter()
+                .skip(1)
+                .map(|point| (point.beat, point.bpm))
+                .collect(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PreviewShot {
+    pub name: String,
+    pub path: String,
+    pub start: f64,
+    pub end: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Layer {
+    pub name: String,
+    pub kind: String,
+    /// Bounds as [x, y, width, height] in document coordinates.
+    pub bbox: Option<[f64; 4]>,
+}
+
+impl Preview {
+    pub fn new(source: &str, path: Option<&Path>, options: &AnimateOptions) -> Result<Self> {
+        let fallback = options.fallback_duration.or(Some(STATIC_PREVIEW_DURATION));
+        let plan = RenderPlan::build_with_fallback(source, path, options, fallback)?;
+        Ok(Self {
+            plan,
+            context: RenderContext::new(),
+            render_options: RenderOptions {
+                background: options.background.clone(),
+                color: options.color.clone(),
+                resources_dir: path.and_then(Path::parent).map(Path::to_owned),
+                media_resolver: Some(VideoMediaCache::new().resolver()),
+                ..Default::default()
+            },
+            scheme: options.scheme.clone(),
+        })
+    }
+
+    /// Audio already decoded or synthesized when the score clock was prepared.
+    pub fn soundtrack(&self) -> Option<&lovelace::video::VideoAudioBundle> {
+        self.plan.track().bundle.as_deref()
+    }
+
+    pub fn info(&self) -> PreviewInfo {
+        let (width, height) = self.plan.doc_size();
+        let shots = match &self.plan {
+            RenderPlan::Single { .. } => Vec::new(),
+            RenderPlan::Sequence { shots, .. } => shots
+                .iter()
+                .map(|shot| PreviewShot {
+                    name: shot
+                        .section
+                        .clone()
+                        .or_else(|| {
+                            shot.path
+                                .file_stem()
+                                .map(|stem| stem.to_string_lossy().into_owned())
+                        })
+                        .unwrap_or_else(|| format!("Shot {}", shot.index + 1)),
+                    path: shot.authored_path.clone(),
+                    start: shot.start,
+                    end: shot.end,
+                })
+                .collect(),
+        };
+        let clock = match &self.plan {
+            RenderPlan::Single { track, .. } => PreviewClock::from(track.timeline_clock.as_ref()),
+            RenderPlan::Sequence { track, .. } => PreviewClock::from(&track.score_clock()),
+        };
+        PreviewInfo {
+            width,
+            height,
+            duration: self.plan.duration(),
+            fps: self.plan.fps(),
+            has_audio: self.plan.track().path.is_some(),
+            clock,
+            shots,
+        }
+    }
+
+    /// Render an absolute document timestamp to PNG, preserving its aspect ratio.
+    pub fn frame(&self, time: f64, width: u32) -> Result<Vec<u8>> {
+        self.frame_with_draft(time, width, None)
+    }
+
+    /// During direct manipulation only the single scene's geometry changes.
+    /// Reuse its score, resources and clock until the pointer is released.
+    pub fn frame_with_draft(&self, time: f64, width: u32, draft: Option<&str>) -> Result<Vec<u8>> {
+        let time = self.clamped_time(time)?;
+        if width == 0 {
+            bail!("preview width must be greater than 0");
+        }
+        let (doc_w, doc_h) = self.plan.doc_size();
+        let (width, height) = target_dimensions(doc_w, doc_h, Some(width), None);
+        let (png, _) = self.plan.render_png_at(
+            &self.context,
+            time,
+            width,
+            height,
+            &self.render_options,
+            self.scheme.as_deref(),
+            false,
+            draft,
+        )?;
+        Ok(png)
+    }
+
+    /// Return visible document nodes in paint order for single-scene previews.
+    pub fn layers(&self, time: f64) -> Result<Vec<Layer>> {
+        let time = self.clamped_time(time)?;
+        let RenderPlan::Single {
+            source,
+            file_path,
+            duration,
+            fps,
+            track,
+            ..
+        } = &self.plan
+        else {
+            return Ok(Vec::new());
+        };
+        let context = track.timeline_context(time, *duration, *fps);
+        let scene = evaluate_frame(
+            source,
+            file_path.as_deref(),
+            context,
+            self.scheme.as_deref(),
+        )?;
+        let boxes = element_bboxes(&scene);
+        Ok(scene
+            .nodes
+            .iter()
+            .filter_map(|node| {
+                let (name, kind) = match node {
+                    SceneNode::Place(node) => (
+                        &node.name,
+                        scene.find_shape(&node.shape_ref).map_or_else(
+                            || "unknown".to_owned(),
+                            |shape| shape.template.to_string(),
+                        ),
+                    ),
+                    SceneNode::Group(node) => (&node.name, "group".to_owned()),
+                    SceneNode::Boolean(node) => (&node.name, format!("boolean-{}", node.op.name())),
+                    SceneNode::Frame(node) => (&node.name, "frame".to_owned()),
+                    SceneNode::Instance(node) => (&node.name, "instance".to_owned()),
+                    SceneNode::Link(_) => return None,
+                };
+                Some(Layer {
+                    name: name.clone(),
+                    kind,
+                    bbox: node_bounds(node, &boxes)
+                        .map(|(x0, y0, x1, y1)| [x0, y0, x1 - x0, y1 - y0]),
+                })
+            })
+            .collect())
+    }
+
+    fn clamped_time(&self, time: f64) -> Result<f64> {
+        if !time.is_finite() {
+            bail!("preview time must be finite");
+        }
+        Ok(time.clamp(0.0, self.plan.duration()))
+    }
+}
+
+type Bounds = (f64, f64, f64, f64);
+
+fn node_bounds(node: &SceneNode, boxes: &HashMap<String, Bounds>) -> Option<Bounds> {
+    match node {
+        SceneNode::Place(node) => boxes.get(&node.name).copied(),
+        SceneNode::Group(node) => node
+            .children
+            .iter()
+            .filter_map(|child| node_bounds(child, boxes))
+            .reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3))),
+        SceneNode::Boolean(node) => boxes.get(&node.name).copied(),
+        SceneNode::Frame(node) => boxes.get(&node.name).copied(),
+        SceneNode::Instance(node) => boxes.get(&node.name).copied(),
+        SceneNode::Link(_) => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{render_frames_dir, render_video, TempFileGuard};
+    use lovelace::audio::beat_map::BeatMap;
+    use std::process::Command;
+
+    const CARD: &str = "documentsize 64x32
+shape card template=rectangle
+  fill #2288ff
+place moving shape=card at=5*$beat,2*$t size=8x8
+group fixed at=30,4
+  place child shape=card at=2,3 size=6x9
+";
+
+    #[test]
+    fn preview_owns_its_plan_and_renders_the_same_frames_as_export() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<Preview>();
+
+        let default_preview = Preview::new(CARD, None, &AnimateOptions::default()).unwrap();
+        assert_eq!(default_preview.info().duration, STATIC_PREVIEW_DURATION);
+
+        let options = AnimateOptions {
+            fps: Some(2.0),
+            fallback_duration: Some(2.0),
+            host_clock: Some((BeatMap::new(48_000.0, 60.0, &[(1.0, 120.0)]), 3.0)),
+            ..Default::default()
+        };
+        let preview = Preview::new(&CARD.to_owned(), None, &options).unwrap();
+        let info = preview.info();
+        assert_eq!(
+            (info.width, info.height, info.duration, info.fps),
+            (64.0, 32.0, 2.0, 2.0)
+        );
+        let moved = CARD.replace("30,4", "18,8");
+        let draft = preview.frame_with_draft(1.5, 64, Some(&moved)).unwrap();
+        assert_eq!(
+            draft,
+            Preview::new(&moved, None, &options)
+                .unwrap()
+                .frame(1.5, 64)
+                .unwrap()
+        );
+        assert_ne!(draft, preview.frame(1.5, 64).unwrap());
+        let layers = preview.layers(1.5).unwrap();
+        assert_eq!(layers.len(), 2);
+        assert_eq!(layers[0].name, "moving");
+        assert_eq!(layers[0].bbox, Some([10.0, 3.0, 8.0, 8.0]));
+        assert_eq!(layers[1].name, "fixed");
+        assert_eq!(layers[1].bbox, Some([32.0, 7.0, 6.0, 9.0]));
+        let preview_png = preview.frame(1.5, 64).unwrap();
+        assert_ne!(preview_png, preview.frame(0.0, 64).unwrap());
+        let smaller_png = preview.frame(0.0, 32).unwrap();
+        assert_eq!(&smaller_png[16..24], &[0, 0, 0, 32, 0, 0, 0, 16]);
+
+        let export_dir =
+            std::env::temp_dir().join(format!("strok-preview-export-{}", std::process::id()));
+        render_frames_dir(CARD, None, &options, &export_dir).unwrap();
+        let rendered = std::fs::read_dir(&export_dir)
+            .unwrap()
+            .map(|entry| std::fs::read(entry.unwrap().path()).unwrap())
+            .any(|png| png == preview_png);
+        std::fs::remove_dir_all(&export_dir).unwrap();
+        assert!(rendered);
+    }
+
+    #[test]
+    fn authored_tempo_and_duration_take_precedence_over_the_host() {
+        let source = format!("{CARD}timeline duration=4s bpm=180 fps=12\n");
+        let preview = Preview::new(
+            &source,
+            None,
+            &AnimateOptions {
+                fallback_duration: Some(2.0),
+                host_clock: Some((BeatMap::new(48_000.0, 60.0, &[]), 3.0)),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(preview.info().duration, 4.0);
+        assert_eq!(preview.info().fps, 12.0);
+        assert_eq!(
+            preview.layers(1.0).unwrap()[0].bbox,
+            Some([15.0, 2.0, 8.0, 8.0])
+        );
+    }
+
+    #[test]
+    fn sequence_preview_uses_host_meter_and_tempo_changes_for_shots() {
+        let root = std::env::temp_dir();
+        let shot_name = format!("strok-preview-shot-{}.strok", std::process::id());
+        let shot_path = root.join(&shot_name);
+        let _cleanup = TempFileGuard(shot_path.clone());
+        std::fs::write(&shot_path, CARD).unwrap();
+        let source = format!(
+            "documentsize 64x32\nsequence fps=10\n  shot \"{shot_name}\" duration=1bar\n  shot \"{shot_name}\" duration=1bar\n"
+        );
+        let preview = Preview::new(
+            &source,
+            Some(&root.join("sequence.strok")),
+            &AnimateOptions {
+                host_clock: Some((BeatMap::new(48_000.0, 60.0, &[(3.0, 120.0)]), 3.0)),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let info = preview.info();
+        assert_eq!(info.duration, 4.5);
+        assert_eq!(info.shots.len(), 2);
+        assert_eq!(info.shots[0].path, shot_name);
+        assert_eq!((info.shots[0].start, info.shots[0].end), (0.0, 3.0));
+        assert_eq!((info.shots[1].start, info.shots[1].end), (3.0, 4.5));
+        assert!(!preview.frame(3.5, 64).unwrap().is_empty());
+        assert!(preview.layers(3.5).unwrap().is_empty());
+    }
+    #[test]
+    fn timeline_spans_use_the_host_tempo_map_and_meter() {
+        let source =
+            format!("{CARD}timeline duration=2bars fps=4\n  1bar..2bars moving at 0,0 -> 30,0\n");
+        let options = AnimateOptions {
+            host_clock: Some((BeatMap::new(48_000.0, 60.0, &[(3.0, 120.0)]), 3.0)),
+            ..Default::default()
+        };
+        let preview = Preview::new(&source, None, &options).unwrap();
+        let info = preview.info();
+        assert_eq!(info.duration, 4.5);
+        assert_eq!(info.clock.bpm, 60.0);
+        assert_eq!(info.clock.beats_per_bar, 3.0);
+        assert_eq!(info.clock.changes, vec![(3.0, 120.0)]);
+        assert_eq!(
+            preview.layers(3.75).unwrap()[0].bbox,
+            Some([15.0, 0.0, 8.0, 8.0])
+        );
+        assert_eq!(
+            preview.layers(4.25).unwrap()[0].bbox,
+            Some([25.0, 0.0, 8.0, 8.0])
+        );
+
+        let seconds_source = source.replace("1bar..2bars", "3s..4.5s");
+        let seconds_preview = Preview::new(&seconds_source, None, &options).unwrap();
+        assert_eq!(
+            preview.frame(3.75, 64).unwrap(),
+            seconds_preview.frame(3.75, 64).unwrap()
+        );
+
+        // Under the default clock the end precedes the start. With the host's
+        // clock the span is valid, so preparation must use that clock too.
+        let source =
+            format!("{CARD}timeline duration=2bars\n  4.25s..2bars moving at 0,0 -> 30,0\n");
+        let preview = Preview::new(&source, None, &options).unwrap();
+        assert_eq!(
+            preview.layers(4.375).unwrap()[0].bbox,
+            Some([15.0, 0.0, 8.0, 8.0])
+        );
+    }
+
+    #[test]
+    fn timeline_span_clock_uses_authored_score_unless_bpm_is_explicit() {
+        let root = std::env::temp_dir();
+        let score_name = format!("strok-preview-clock-{}.lace", std::process::id());
+        let score_path = root.join(&score_name);
+        let _cleanup = TempFileGuard(score_path.clone());
+        std::fs::write(
+            &score_path,
+            r#"
+ctx tempo = 120
+ctx time = 6/8
+tempo 60 at bar(1)
+synth bell = sine(@pitch)
+pattern notes = { C4:4 >> E4:4 >> G4:4 }
+track lead { bell plays notes }
+section first { lead:1bars }
+section second { lead:1bars }
+song music { ctx tempo = 120  ctx time = 6/8  structure { first >> second } }
+play(music)
+"#,
+        )
+        .unwrap();
+
+        let source = |bpm| {
+            format!(
+            "{CARD}timeline duration=2bars {bpm} audio=\"{score_name}\"\n  1bar..2bars moving at 0,0 -> 30,0\n"
+        )
+        };
+        let path = root.join("timeline.strok");
+        let options = AnimateOptions {
+            host_clock: Some((BeatMap::new(48_000.0, 240.0, &[]), 5.0)),
+            ..Default::default()
+        };
+        let score = Preview::new(&source(""), Some(&path), &options).unwrap();
+        let info = score.info();
+        assert_eq!(info.duration, 4.5);
+        assert_eq!(info.clock.bpm, 120.0);
+        assert_eq!(info.clock.beats_per_bar, 3.0);
+        assert_eq!(info.clock.changes, vec![(3.0, 60.0)]);
+        assert_eq!(
+            score.layers(2.25).unwrap()[0].bbox,
+            Some([7.5, 0.0, 8.0, 8.0])
+        );
+
+        let explicit = Preview::new(&source("bpm=120"), Some(&path), &options).unwrap();
+        let info = explicit.info();
+        assert_eq!(info.duration, 4.0);
+        assert_eq!(info.clock.bpm, 120.0);
+        assert_eq!(info.clock.beats_per_bar, 4.0);
+        assert!(info.clock.changes.is_empty());
+        assert_eq!(
+            explicit.layers(3.0).unwrap()[0].bbox,
+            Some([15.0, 0.0, 8.0, 8.0])
+        );
+    }
+
+    #[test]
+    fn fallback_mix_only_affects_muxing_and_preserves_the_video_length() {
+        let root = std::env::temp_dir();
+        let stem = format!("strok-preview-mix-{}", std::process::id());
+        let wav = root.join(format!("{stem}.wav"));
+        let mp4 = root.join(format!("{stem}.mp4"));
+        let _cleanup = (TempFileGuard(wav.clone()), TempFileGuard(mp4.clone()));
+        lovelace::write_wav(&wav, &vec![0.1; 12_000], 48_000, 1).unwrap();
+
+        let options = AnimateOptions {
+            fps: Some(4.0),
+            fallback_duration: Some(2.0),
+            host_clock: Some((BeatMap::new(48_000.0, 60.0, &[]), 3.0)),
+            fallback_audio: Some(wav.clone()),
+            ..Default::default()
+        };
+        let preview = Preview::new(CARD, None, &options).unwrap();
+        assert_eq!(preview.info().duration, 2.0);
+        assert!(!preview.info().has_audio);
+        assert_eq!(
+            preview.layers(1.0).unwrap()[0].bbox,
+            Some([5.0, 2.0, 8.0, 8.0])
+        );
+
+        let authored = AnimateOptions {
+            audio: Some(wav),
+            ..options.clone()
+        };
+        assert!(
+            Preview::new(CARD, None, &authored)
+                .unwrap()
+                .info()
+                .has_audio
+        );
+
+        if ["ffmpeg", "ffprobe"]
+            .iter()
+            .any(|program| Command::new(program).arg("-version").output().is_err())
+        {
+            return;
+        }
+        render_video(CARD, None, &options, &mp4).unwrap();
+
+        let probe = Command::new("ffprobe")
+            .args([
+                "-v",
+                "error",
+                "-show_entries",
+                "stream=codec_type,duration",
+                "-of",
+                "csv=p=0",
+            ])
+            .arg(mp4)
+            .output()
+            .unwrap();
+        assert!(probe.status.success());
+        let streams = String::from_utf8(probe.stdout).unwrap();
+        assert!(
+            streams.lines().any(|line| line == "video,2.000000"),
+            "{streams}"
+        );
+        assert!(
+            streams.lines().any(|line| line.starts_with("audio,")),
+            "{streams}"
+        );
+    }
+}

@@ -1,7 +1,5 @@
-mod animate;
 mod cli;
 mod mcp;
-mod media;
 mod watch;
 
 use anyhow::{Context, Result};
@@ -20,6 +18,7 @@ use strok_core::resolve;
 use strok_core::scene::Scene;
 use strok_core::stdlib;
 use strok_core::token_sync;
+use strok_motion::{self as animate, media};
 use strok_render::{
     contact_sheet, render_to_png, target_dimensions, RenderOptions, RenderRegion, SheetOptions,
     SheetTile,
@@ -339,12 +338,7 @@ fn run() -> Result<()> {
                             let position = at_str
                                 .parse()
                                 .map_err(|e: String| anyhow::anyhow!("invalid --at: {e}"))?;
-                            let parsed = dsl_parse::parse_file(&text)?;
-                            let tc = animate::frame_time(
-                                parsed.timeline.as_ref(),
-                                Some(path),
-                                position,
-                            )?;
+                            let tc = animate::frame_time(&text, Some(path), position)?;
                             Ok(strok_core::animate::evaluate_source_at(
                                 &text,
                                 Some(path),
@@ -583,8 +577,7 @@ fn run() -> Result<()> {
                             .map_err(|e: String| anyhow::anyhow!("invalid --at: {e}"))?;
                         let text = std::fs::read_to_string(path)
                             .with_context(|| format!("failed to read '{}'", file))?;
-                        let parsed_check = dsl_parse::parse_file_with_path(&text, path)?;
-                        let png = if parsed_check.sequence.is_some() {
+                        let png = if dsl_parse::declares_sequence(&text) {
                             let anim_opts = animate::AnimateOptions {
                                 width: *width,
                                 height: *height,
@@ -600,11 +593,7 @@ fn run() -> Result<()> {
                                 &anim_opts,
                             )?
                         } else {
-                            let tc = animate::frame_time(
-                                parsed_check.timeline.as_ref(),
-                                Some(path),
-                                position,
-                            )?;
+                            let tc = animate::frame_time(&text, Some(path), position)?;
                             let scene = strok_core::animate::evaluate_source_at(
                                 &text,
                                 Some(path),
@@ -749,7 +738,7 @@ fn run() -> Result<()> {
                         crf: *crf,
                         workers: *workers,
                         audio: audio.as_ref().map(std::path::PathBuf::from),
-                        audio_cache: None,
+                        ..Default::default()
                     };
 
                     if *watch {

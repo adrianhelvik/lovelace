@@ -2,9 +2,12 @@
 //! timestamped filmstrips, and video encoding (`mp4`, `webm`, `gif`, `mov`, or
 //! PNG sequence) for Strøk Motion.
 
+pub mod media;
+mod preview;
 mod soundtrack;
 mod watch;
 
+pub use preview::{Layer, Preview, PreviewClock, PreviewInfo, PreviewShot};
 pub use watch::{watch_animation, AudioCache};
 
 pub use soundtrack::frame_time;
@@ -18,10 +21,11 @@ use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{bail, Context, Result};
+use lovelace::audio::beat_map::BeatMap;
 use lovelace::audition::{Passage, Position};
 use lovelace::video::{analyze_wav_for_video, render_file_for_video, VideoAudioBundle};
 use strok_core::animate::{evaluate_source_at, Sequence, TimeContext, TimeValue, Transition};
-use strok_core::{dsl_parse, resolve};
+use strok_core::{dsl_parse, resolve, scene::Scene};
 use strok_render::{
     contact_sheet, encode_rgba_png, stamp_timestamp_badge, target_dimensions, RenderContext,
     RenderOptions, SheetOptions, SheetTile,
@@ -59,6 +63,13 @@ pub struct AnimateOptions {
     pub workers: Option<usize>,
     pub audio: Option<PathBuf>,
     pub audio_cache: Option<AudioCache>,
+    /// Musical clock for silent scenes without an authored tempo.
+    pub host_clock: Option<(BeatMap, f64)>,
+    /// Duration for a static document when no other duration is available.
+    pub fallback_duration: Option<f64>,
+    /// Mix WAV to mux when the document and options specify no soundtrack.
+    /// Used only during video encoding, without affecting the clock or duration.
+    pub fallback_audio: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone)]
@@ -191,6 +202,7 @@ fn prepare_ffmpeg_audio_input(
 struct LoadedShot {
     index: usize,
     path: PathBuf,
+    authored_path: String,
     source: String,
     start: f64,
     end: f64,
@@ -201,10 +213,10 @@ struct LoadedShot {
 }
 
 /// Either a single animated `.strok` scene or a multi-shot `sequence` movie.
-enum RenderPlan<'a> {
+enum RenderPlan {
     Single {
-        source: &'a str,
-        file_path: Option<&'a Path>,
+        source: String,
+        file_path: Option<PathBuf>,
         duration: f64,
         fps: f64,
         doc_w: f64,
@@ -221,55 +233,64 @@ enum RenderPlan<'a> {
     },
 }
 
-impl<'a> RenderPlan<'a> {
-    fn build(source: &'a str, file_path: Option<&'a Path>, opts: &AnimateOptions) -> Result<Self> {
-        let base_scene = match file_path {
-            Some(p) => dsl_parse::parse_file_with_path(source, p),
-            None => dsl_parse::parse_file(source),
+impl RenderPlan {
+    fn build(source: &str, file_path: Option<&Path>, opts: &AnimateOptions) -> Result<Self> {
+        Self::build_with_fallback(source, file_path, opts, opts.fallback_duration)
+    }
+
+    fn build_with_fallback(
+        source: &str,
+        file_path: Option<&Path>,
+        opts: &AnimateOptions,
+        fallback_duration: Option<f64>,
+    ) -> Result<Self> {
+        if dsl_parse::declares_sequence(source) {
+            let base_scene = parse_scene(source, file_path, TimeContext::default())?;
+            if let Some(seq) = base_scene.sequence {
+                return Self::build_sequence(
+                    seq,
+                    file_path,
+                    base_scene.document_size.w,
+                    base_scene.document_size.h,
+                    opts,
+                );
+            }
         }
-        .context("failed to parse .strok document")?;
 
-        if let Some(seq) = base_scene.sequence {
-            return Self::build_sequence(
-                seq,
-                file_path,
-                base_scene.document_size.w,
-                base_scene.document_size.h,
-                opts,
-            );
-        }
-
-        let base_dir = file_path
-            .and_then(|p| p.parent())
-            .unwrap_or_else(|| Path::new("."));
-
-        let tl = base_scene.timeline.as_ref();
-        let fps = opts.fps.or_else(|| tl.map(|t| t.fps)).unwrap_or(30.0);
+        let header =
+            dsl_parse::parse_timeline_header(source).context("failed to parse .strok document")?;
+        let fps = opts
+            .fps
+            .or_else(|| header.as_ref().and_then(|header| header.fps))
+            .unwrap_or(30.0);
         if fps <= 0.0 || !fps.is_finite() {
             bail!("animation fps must be greater than 0");
         }
 
-        let audio = tl
-            .and_then(|t| t.audio.as_ref())
-            .map(|rel| base_dir.join(rel));
-        let track = Soundtrack::load(audio, fps, tl.and_then(|t| t.bpm), opts)?;
+        let track = Soundtrack::for_timeline(header.as_ref(), file_path, fps, opts)?;
         let duration = opts
             .duration
-            .or_else(|| tl.map(|t| t.duration))
+            .or_else(|| track.timeline_duration(header.as_ref()))
             .or_else(|| track.bundle.as_ref().map(|b| b.duration_s))
-            .ok_or_else(|| {
-                anyhow::anyhow!(
-                    "animation duration is not set — add a `timeline duration=6s fps=30` block \
-                     to the .strok file, attach a `.lace` soundtrack, or pass --duration"
-                )
-            })?;
+            .or(fallback_duration);
+        let base_scene = parse_scene(
+            source,
+            file_path,
+            track.timeline_context(0.0, duration.unwrap_or_default(), fps),
+        )?;
+        let duration = duration.ok_or_else(|| {
+            anyhow::anyhow!(
+                "animation duration is not set — add a `timeline duration=6s fps=30` block \
+                 to the .strok file, attach a `.lace` soundtrack, or pass --duration"
+            )
+        })?;
         if duration <= 0.0 || !duration.is_finite() {
             bail!("animation duration must be greater than 0");
         }
 
         Ok(Self::Single {
-            source,
-            file_path,
+            source: source.to_owned(),
+            file_path: file_path.map(Path::to_owned),
             duration,
             fps,
             doc_w: base_scene.document_size.w,
@@ -400,6 +421,7 @@ impl<'a> RenderPlan<'a> {
             shots.push(LoadedShot {
                 index: idx,
                 path: shot_path,
+                authored_path: shot.path,
                 source: shot_source,
                 start,
                 end,
@@ -478,10 +500,9 @@ impl<'a> RenderPlan<'a> {
             } => {
                 for frac in [0.0_f64, 0.5, 1.0] {
                     let t = span.start + (span.end - span.start) * frac;
-                    let tc =
-                        TimeContext::at_seconds(t, *duration, *fps).with_audio(track.signals_at(t));
+                    let tc = track.timeline_context(t, *duration, *fps);
                     if let Ok((svg, _, _)) =
-                        render_frame_svg(source, *file_path, tc, scheme_override)
+                        render_frame_svg(source, file_path.as_deref(), tc, scheme_override)
                     {
                         svgs.push(svg);
                     }
@@ -536,9 +557,9 @@ impl<'a> RenderPlan<'a> {
                 track,
                 ..
             } => {
-                let tc =
-                    TimeContext::at_seconds(t, *duration, *fps).with_audio(track.signals_at(t));
-                let (svg, dw, dh) = render_frame_svg(source, *file_path, tc, scheme_override)?;
+                let tc = track.timeline_context(t, *duration, *fps);
+                let (svg, dw, dh) =
+                    render_frame_svg(source, file_path.as_deref(), tc, scheme_override)?;
                 let rgba = ctx.render_svg_to_rgba(&svg, w, h, dw, dh, render_opts)?;
                 let label = match track.musical_tag(t) {
                     Some(tag) => format!("{tag} {t:.2}s"),
@@ -574,6 +595,7 @@ impl<'a> RenderPlan<'a> {
         render_opts: &RenderOptions,
         scheme_override: Option<&str>,
         with_badge: bool,
+        draft: Option<&str>,
     ) -> Result<(Vec<u8>, String)> {
         match self {
             Self::Single {
@@ -584,9 +606,13 @@ impl<'a> RenderPlan<'a> {
                 track,
                 ..
             } => {
-                let tc =
-                    TimeContext::at_seconds(t, *duration, *fps).with_audio(track.signals_at(t));
-                let (svg, dw, dh) = render_frame_svg(source, *file_path, tc, scheme_override)?;
+                let tc = track.timeline_context(t, *duration, *fps);
+                let (svg, dw, dh) = render_frame_svg(
+                    draft.unwrap_or(source),
+                    file_path.as_deref(),
+                    tc,
+                    scheme_override,
+                )?;
                 let label = match track.musical_tag(t) {
                     Some(tag) => format!("{tag} {t:.2}s"),
                     None => format!("t={t:.2}s"),
@@ -827,19 +853,36 @@ fn worker_count(requested: Option<usize>) -> usize {
         .max(1)
 }
 
+fn parse_scene(source: &str, path: Option<&Path>, time: TimeContext) -> Result<Scene> {
+    match path {
+        Some(path) => dsl_parse::parse_file_with_path_at(source, path, time),
+        None => dsl_parse::parse_file_at(source, time),
+    }
+    .context("failed to parse .strok document")
+}
+
 fn render_frame_svg(
     source: &str,
     file_path: Option<&Path>,
     time: TimeContext,
     scheme: Option<&str>,
 ) -> Result<(String, f64, f64)> {
-    let t = time.t;
-    let scene = evaluate_source_at(source, file_path, time, scheme)
-        .with_context(|| format!("failed to evaluate scene at t={:.3}s", t))?;
+    let scene = evaluate_frame(source, file_path, time, scheme)?;
     let w = scene.document_size.w;
     let h = scene.document_size.h;
     let svg = resolve::resolve_scene(&scene);
     Ok((svg, w, h))
+}
+
+fn evaluate_frame(
+    source: &str,
+    file_path: Option<&Path>,
+    time: TimeContext,
+    scheme: Option<&str>,
+) -> Result<Scene> {
+    let t = time.t;
+    evaluate_source_at(source, file_path, time, scheme)
+        .with_context(|| format!("failed to evaluate scene at t={t:.3}s"))
 }
 
 /// Render a single frame of a `sequence` movie at an absolute score position.
@@ -864,8 +907,16 @@ pub fn render_sequence_frame_at(
         media_resolver: Some(media_cache.resolver()),
     };
     let ctx = RenderContext::new();
-    let (png, _) =
-        plan.render_png_at(&ctx, t, w, h, &render_opts, opts.scheme.as_deref(), false)?;
+    let (png, _) = plan.render_png_at(
+        &ctx,
+        t,
+        w,
+        h,
+        &render_opts,
+        opts.scheme.as_deref(),
+        false,
+        None,
+    )?;
     Ok(png)
 }
 
@@ -937,7 +988,7 @@ pub fn render_filmstrip_png(
                 for (offset, &t) in chunk.iter().enumerate() {
                     let idx = base_idx + offset;
                     let (png, label) = plan_ref
-                        .render_png_at(ctx_ref, t, tile_w, tile_h, opts_ref, scheme, true)?;
+                        .render_png_at(ctx_ref, t, tile_w, tile_h, opts_ref, scheme, true, None)?;
                     local.push((idx, SheetTile { name: label, png }));
                 }
                 Ok(local)
@@ -1019,7 +1070,7 @@ pub fn render_frames_dir(
                 for &frame_idx in chunk {
                     let t = span.start + frame_idx as f64 / fps;
                     let (png, _) =
-                        plan_ref.render_png_at(ctx_ref, t, w, h, opts_ref, scheme, false)?;
+                        plan_ref.render_png_at(ctx_ref, t, w, h, opts_ref, scheme, false, None)?;
                     let frame_path = out_dir.join(format!("frame_{:04}.png", frame_idx));
                     std::fs::write(&frame_path, &png)
                         .with_context(|| format!("failed to write '{}'", frame_path.display()))?;
@@ -1083,16 +1134,14 @@ pub fn render_video(
         }
     }
 
-    let audio_input = match plan
-        .track()
+    let track = plan.track();
+    let audio_input = match track
         .path
         .as_deref()
+        .or(opts.fallback_audio.as_deref())
         .filter(|_| !matches!(format, VideoFormat::Gif))
     {
-        Some(ap) => Some(prepare_ffmpeg_audio_input(
-            ap,
-            plan.track().bundle.as_deref(),
-        )?),
+        Some(path) => Some(prepare_ffmpeg_audio_input(path, track.bundle.as_deref())?),
         None => None,
     };
     let audio_path = audio_input.as_ref().map(|(p, _)| p.as_path());
@@ -1128,6 +1177,10 @@ pub fn render_video(
             // its frames when -shortest would otherwise cut the picture off.
             cmd.args(["-af", &format!("apad=whole_dur={duration}")]);
         } else {
+            if track.path.is_none() {
+                // A short DAW mix must leave the planned video duration intact.
+                cmd.args(["-af", "apad"]);
+            }
             cmd.arg("-shortest");
         }
     }

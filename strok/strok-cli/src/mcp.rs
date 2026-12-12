@@ -581,14 +581,9 @@ fn dispatch_tool(name: &str, args: &Json) -> Result<Vec<Json>, String> {
                     .parse::<lovelace::audition::Position>()
                     .map_err(|e| format!("invalid 'at' timestamp '{}': {e}", at_str))?;
                 let (source, file_path) = load_source_input(&input)?;
-                let parsed_check = match file_path.as_deref() {
-                    Some(p) => strok_core::dsl_parse::parse_file_with_path(&source, p),
-                    None => strok_core::dsl_parse::parse_file(&source),
-                }
-                .map_err(|e| strok_error_text(&e))?;
-                if parsed_check.sequence.is_some() {
+                if strok_core::dsl_parse::declares_sequence(&source) {
                     let anim_opts = animate_options_from_args(args)?;
-                    crate::animate::render_sequence_frame_at(
+                    strok_motion::render_sequence_frame_at(
                         &source,
                         file_path.as_deref(),
                         position,
@@ -596,8 +591,8 @@ fn dispatch_tool(name: &str, args: &Json) -> Result<Vec<Json>, String> {
                     )
                     .map_err(|e| format!("{:#}", e))?
                 } else {
-                    let tc = crate::animate::frame_time(
-                        parsed_check.timeline.as_ref(),
+                    let tc = strok_motion::frame_time(
+                        &source,
                         file_path.as_deref(),
                         position,
                     )
@@ -623,7 +618,7 @@ fn dispatch_tool(name: &str, args: &Json) -> Result<Vec<Json>, String> {
             let anim_opts = animate_options_from_args(args)?;
             let frames = arg_int(args, "frames").unwrap_or(8) as usize;
             let columns = arg_int(args, "columns");
-            let (png, _dur, _w, _h) = crate::animate::render_filmstrip_png(
+            let (png, _dur, _w, _h) = strok_motion::render_filmstrip_png(
                 &source,
                 file_path.as_deref(),
                 &anim_opts,
@@ -638,7 +633,7 @@ fn dispatch_tool(name: &str, args: &Json) -> Result<Vec<Json>, String> {
             let (source, file_path) = load_source_input(&input)?;
             let out = require_str(args, "out")?;
             let anim_opts = animate_options_from_args(args)?;
-            let report = crate::animate::render_video(
+            let report = strok_motion::render_video(
                 &source,
                 file_path.as_deref(),
                 &anim_opts,
@@ -812,20 +807,20 @@ fn load_source_input(input: &DocInput) -> Result<(String, Option<PathBuf>), Stri
     }
 }
 
-fn animate_options_from_args(args: &Json) -> Result<crate::animate::AnimateOptions, String> {
+fn animate_options_from_args(args: &Json) -> Result<strok_motion::AnimateOptions, String> {
     let duration = arg_str(args, "duration")
         .map(|d| {
             strok_core::animate::parse_time_secs(&d)
                 .map_err(|e| format!("invalid duration '{}': {e}", d))
         })
         .transpose()?;
-    let passage = crate::animate::parse_passage(
+    let passage = strok_motion::parse_passage(
         arg_str(args, "range").as_deref(),
         arg_str(args, "section").as_deref(),
         duration,
     )
     .map_err(|e| e.to_string())?;
-    Ok(crate::animate::AnimateOptions {
+    Ok(strok_motion::AnimateOptions {
         duration,
         passage,
         fps: arg_f64(args, "fps"),
@@ -837,7 +832,7 @@ fn animate_options_from_args(args: &Json) -> Result<crate::animate::AnimateOptio
         crf: arg_int(args, "crf").map(|c| c.min(63) as u8),
         workers: None,
         audio: arg_str(args, "audio").map(PathBuf::from),
-        audio_cache: None,
+        ..Default::default()
     })
 }
 
@@ -885,7 +880,7 @@ fn render_evaluated_scene(args: &Json, scene: &Scene) -> Result<Vec<u8>, String>
             })
         })
         .transpose()?;
-    let media_cache = crate::media::VideoMediaCache::new();
+    let media_cache = strok_motion::media::VideoMediaCache::new();
     let opts = RenderOptions {
         width: arg_int(args, "width"),
         height: arg_int(args, "height"),

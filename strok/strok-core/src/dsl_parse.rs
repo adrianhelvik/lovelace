@@ -463,7 +463,7 @@ impl LineParser {
         // `$p` resolve accurately even when `timeline` appears near the end of
         // the file.
         if time.duration <= 0.0 {
-            if let Some((dur, fps)) = prescan_timeline_header(&lines) {
+            if let Some((dur, fps)) = prescan_timeline_header(&lines, &time) {
                 time.duration = dur;
                 if let Some(f) = fps {
                     time.fps = f;
@@ -2948,35 +2948,65 @@ fn eval_dimension(line: &Line, s: &str, env: &Env) -> Result<Dimension> {
 
 // ── Timeline parsing (Strøk Motion) ───────────────────────────────────
 
-/// Pre-scan top-level `timeline` header for `(duration, Option<fps>)` so
-/// `$duration`, `$fps`, and `$p` are available before the `timeline` block is
-/// reached.
-fn prescan_timeline_header(lines: &[Line]) -> Option<(f64, Option<f64>)> {
-    for line in lines {
-        if line.indent == 0 && line.tokens.first().map(String::as_str) == Some("timeline") {
-            let attrs = parse_kv_attrs(&line.tokens[1..]);
-            let bpm = attrs
-                .get("bpm")
-                .and_then(|v| v.parse::<f64>().ok())
-                .filter(|b| *b > 0.0 && b.is_finite())
-                .unwrap_or(120.0);
-            let dur = attrs
-                .get("duration")
-                .and_then(|v| TimeValue::parse(v).ok())
-                .map(|tv| tv.to_seconds(bpm, 4.0))
-                .filter(|d| *d > 0.0 && d.is_finite())?;
-            let fps = attrs
-                .get("fps")
-                .and_then(|v| v.parse::<f64>().ok())
-                .filter(|f| *f > 0.0 && f.is_finite());
-            return Some((dur, fps));
+/// Timing and soundtrack settings from a top-level `timeline` declaration.
+#[derive(Debug, Clone)]
+pub struct TimelineHeader {
+    pub duration: TimeValue,
+    pub fps: Option<f64>,
+    pub bpm: Option<f64>,
+    pub audio: Option<String>,
+}
+
+/// Read the timeline declaration before evaluating tracks or resolving imports.
+pub fn parse_timeline_header(source: &str) -> Result<Option<TimelineHeader>> {
+    find_top_level(&tokenize_lines(source), "timeline")
+        .map(read_timeline_header)
+        .transpose()
+}
+
+/// Whether the source contains a top-level sequence declaration.
+pub fn declares_sequence(source: &str) -> bool {
+    find_top_level(&tokenize_lines(source), "sequence").is_some()
+}
+
+fn find_top_level<'a>(lines: &'a [Line], keyword: &str) -> Option<&'a Line> {
+    let mut lines = lines.iter().peekable();
+    while let Some(line) = lines.next() {
+        let Some(head) = line.tokens.first().map(String::as_str) else {
+            continue;
+        };
+        if head == keyword {
+            return Some(line);
+        }
+        // Like the scene parser, these directives consume only their own line.
+        if !matches!(head, "documentsize" | "use") {
+            while lines.peek().is_some_and(|child| child.indent > line.indent) {
+                lines.next();
+            }
         }
     }
     None
 }
 
-/// Parse a top-level `timeline duration=6s [fps=30] [bpm=120] [audio="./score.lace"]` block.
-fn parse_timeline_block(line: &Line, body: &[Line], env: &Env) -> Result<Timeline> {
+/// Pre-scan the header so expressions can use `$duration`, `$fps` and `$p`
+/// before the timeline block is reached.
+fn prescan_timeline_header(lines: &[Line], time: &TimeContext) -> Option<(f64, Option<f64>)> {
+    let header = read_timeline_header(find_top_level(lines, "timeline")?).ok()?;
+    let duration = timeline_seconds(header.duration, header.bpm, time);
+    Some((duration, header.fps))
+}
+
+fn timeline_seconds(value: TimeValue, bpm: Option<f64>, time: &TimeContext) -> f64 {
+    if let Some(bpm) = bpm {
+        return value.to_seconds(bpm, 4.0);
+    }
+    if let Some(clock) = &time.timeline_clock {
+        return clock.seconds(value);
+    }
+    value.to_seconds(time.audio.as_ref().map_or(120.0, |audio| audio.bpm), 4.0)
+}
+
+fn read_timeline_header(line: &Line) -> Result<TimelineHeader> {
     let attrs = parse_kv_attrs(&line.tokens[1..]);
     let bpm = match attrs.get("bpm") {
         Some(raw) => {
@@ -2990,9 +3020,6 @@ fn parse_timeline_block(line: &Line, body: &[Line], env: &Env) -> Result<Timelin
         }
         None => None,
     };
-    let effective_bpm = bpm
-        .or_else(|| env.time().audio.as_ref().map(|a| a.bpm))
-        .unwrap_or(120.0);
     let audio = match attrs.get("audio") {
         Some(raw) => Some(unquote_string_value(line, raw)?),
         None => None,
@@ -3005,9 +3032,8 @@ fn parse_timeline_block(line: &Line, body: &[Line], env: &Env) -> Result<Timelin
         )
     })?;
     let duration = TimeValue::parse(duration_str)
-        .map_err(|e| parse_err(line, &format!("invalid timeline duration: {e}")))?
-        .to_seconds(effective_bpm, 4.0);
-    if duration <= 0.0 || !duration.is_finite() {
+        .map_err(|e| parse_err(line, &format!("invalid timeline duration: {e}")))?;
+    if !duration.is_positive() {
         return Err(parse_err(line, "timeline duration must be greater than 0"));
     }
 
@@ -3019,24 +3045,39 @@ fn parse_timeline_block(line: &Line, body: &[Line], env: &Env) -> Result<Timelin
             if f <= 0.0 || !f.is_finite() {
                 return Err(parse_err(line, "timeline fps must be greater than 0"));
             }
-            f
+            Some(f)
         }
-        None => 30.0,
+        None => None,
     };
-
-    let mut tracks = Vec::new();
-    for body_line in body {
-        if body_line.tokens.is_empty() {
-            continue;
-        }
-        tracks.push(parse_timeline_track(body_line, env, effective_bpm)?);
-    }
-
-    Ok(Timeline {
+    Ok(TimelineHeader {
         duration,
         fps,
         bpm,
         audio,
+    })
+}
+
+/// Parse a top-level `timeline` block.
+fn parse_timeline_block(line: &Line, body: &[Line], env: &Env) -> Result<Timeline> {
+    let header = read_timeline_header(line)?;
+    let seconds = |value| timeline_seconds(value, header.bpm, env.time());
+    let duration = seconds(header.duration);
+    if duration <= 0.0 || !duration.is_finite() {
+        return Err(parse_err(line, "timeline duration must be greater than 0"));
+    }
+
+    let mut tracks = Vec::new();
+    for body_line in body {
+        if !body_line.tokens.is_empty() {
+            tracks.push(parse_timeline_track(body_line, env, seconds)?);
+        }
+    }
+
+    Ok(Timeline {
+        duration,
+        fps: header.fps.unwrap_or(30.0),
+        bpm: header.bpm,
+        audio: header.audio,
         tracks,
     })
 }
@@ -3045,7 +3086,11 @@ fn parse_timeline_block(line: &Line, body: &[Line], env: &Env) -> Result<Timelin
 /// - `<start>..<end> scheme <from> -> <to> [ease=<curve>]`
 /// - `<start>..<end> token <name> <from_hex> -> <to_hex> [ease=<curve>]`
 /// - `<start>..<end> <target> <prop> <from> -> <to> [ease=<curve>]`
-fn parse_timeline_track(line: &Line, env: &Env, bpm: f64) -> Result<Track> {
+fn parse_timeline_track(
+    line: &Line,
+    env: &Env,
+    seconds: impl Fn(TimeValue) -> f64,
+) -> Result<Track> {
     if line.tokens.len() < 5 {
         return Err(parse_err(
             line,
@@ -3064,11 +3109,10 @@ fn parse_timeline_track(line: &Line, env: &Env, bpm: f64) -> Result<Track> {
         ));
     };
     let start = TimeValue::parse(start_raw)
-        .map_err(|e| parse_err(line, &format!("invalid track start time: {e}")))?
-        .to_seconds(bpm, 4.0);
+        .map_err(|e| parse_err(line, &format!("invalid track start time: {e}")))?;
     let end = TimeValue::parse(end_raw)
-        .map_err(|e| parse_err(line, &format!("invalid track end time: {e}")))?
-        .to_seconds(bpm, 4.0);
+        .map_err(|e| parse_err(line, &format!("invalid track end time: {e}")))?;
+    let (start, end) = (seconds(start), seconds(end));
     if end < start {
         return Err(parse_err(
             line,

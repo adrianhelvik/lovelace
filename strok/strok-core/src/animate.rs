@@ -82,6 +82,8 @@ pub struct TimeContext {
     pub frame: u32,
     /// Optional musical/audio-reactive signals for this frame (O(1) cloned via `Arc`).
     pub audio: Option<Arc<AudioFrameSignals>>,
+    /// Clock used to resolve musical timestamps in timeline declarations.
+    pub timeline_clock: Option<Arc<TimelineClock>>,
 }
 
 impl Default for TimeContext {
@@ -92,6 +94,7 @@ impl Default for TimeContext {
             fps: 30.0,
             frame: 0,
             audio: None,
+            timeline_clock: None,
         }
     }
 }
@@ -112,6 +115,7 @@ impl TimeContext {
             fps: safe_fps,
             frame,
             audio: None,
+            timeline_clock: None,
         }
     }
 
@@ -128,12 +132,18 @@ impl TimeContext {
             fps: safe_fps,
             frame,
             audio: None,
+            timeline_clock: None,
         }
     }
 
     /// Attach audio-reactive / musical signals for this frame.
     pub fn with_audio(mut self, audio: Option<Arc<AudioFrameSignals>>) -> Self {
         self.audio = audio;
+        self
+    }
+
+    pub fn with_timeline_clock(mut self, clock: Arc<TimelineClock>) -> Self {
+        self.timeline_clock = Some(clock);
         self
     }
 
@@ -144,6 +154,37 @@ impl TimeContext {
         } else {
             0.0
         }
+    }
+}
+
+/// One constant-tempo stretch of a timeline clock.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TempoPoint {
+    pub beat: f64,
+    pub seconds: f64,
+    pub bpm: f64,
+}
+
+/// The meter and tempo stretches used to resolve authored musical positions.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TimelineClock {
+    pub beats_per_bar: f64,
+    /// Stretches in ascending beat order, beginning at beat zero.
+    pub points: Vec<TempoPoint>,
+}
+
+impl TimelineClock {
+    pub fn seconds(&self, time: TimeValue) -> f64 {
+        let beat = match time {
+            TimeValue::Seconds(seconds) => return seconds,
+            TimeValue::Beats(beat) => beat,
+            TimeValue::Bars(bars) => bars * self.beats_per_bar,
+        };
+        let index = self.points.partition_point(|point| point.beat <= beat);
+        self.points.get(index.saturating_sub(1)).map_or_else(
+            || TimeValue::Beats(beat).to_seconds(120.0, self.beats_per_bar),
+            |point| point.seconds + (beat - point.beat) * 60.0 / point.bpm,
+        )
     }
 }
 

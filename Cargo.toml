@@ -1,5 +1,6 @@
 [workspace]
 members = ["daw/src-tauri", "crates/vocal"]
+exclude = ["strok"]
 resolver = "2"
 
 # Audio DSP is unusable in unoptimised builds — a debug-mode render of a
@@ -13,6 +14,21 @@ opt-level = 3
 [profile.dev.package.rustfft]
 opt-level = 3
 [profile.dev.package.cpal]
+opt-level = 3
+
+# The desktop preview rasterizes on each playhead update. Keep its parser,
+# rasterizer and PNG compression fast in development as well as in release.
+[profile.dev.package.strok-core]
+opt-level = 2
+[profile.dev.package.strok-render]
+opt-level = 2
+[profile.dev.package.tiny-skia]
+opt-level = 3
+[profile.dev.package.resvg]
+opt-level = 2
+[profile.dev.package.usvg]
+opt-level = 2
+[profile.dev.package.miniz_oxide]
 opt-level = 3
 
 [package]

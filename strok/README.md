@@ -1,7 +1,9 @@
 # Strøk
 
 Strøk is a scriptable vector-design toolkit. Its plain-text `.strok` files are
-editable by people and agents and render to SVG or PNG.
+editable by people and agents and render to stills and movies. The
+[Lovelace video workspace](../daw/VIDEO.md) uses the same motion engine and
+keeps the editable drawing in the song project.
 
 <p align="center">
   <a href="examples/chess-pieces/pawn.strok"><img src="examples/chess-pieces/pawn.svg" alt="Pawn" width="72"></a>
@@ -14,9 +16,15 @@ editable by people and agents and render to SVG or PNG.
 
 ## Install
 
+Build the CLI from this directory in the Lovelace checkout.
+
 ```sh
-brew install adhvfed/tap/strok
+cargo install --locked --path strok-cli
 ```
+
+The Strøk crates have their own Cargo workspace. Run `cargo test --workspace
+--locked` here to test the parser, renderer, motion engine, CLI and targets.
+The motion engine uses the Lovelace checkout one directory up.
 
 ## Start
 

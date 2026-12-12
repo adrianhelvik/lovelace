@@ -9,7 +9,10 @@ use anyhow::{anyhow, bail, Result};
 use lovelace::audio::beat_map::BeatMap;
 use lovelace::audition::{Passage, Position};
 use lovelace::video::{VideoAudioBundle, VideoSection};
-use strok_core::animate::{AudioFrameSignals, TimeContext, TimeValue, Timeline, Transition};
+use strok_core::animate::{
+    AudioFrameSignals, TempoPoint, TimeContext, TimeValue, TimelineClock, Transition,
+};
+use strok_core::dsl_parse::{parse_timeline_header, TimelineHeader};
 
 use super::{load_audio_bundle, AnimateOptions};
 
@@ -18,6 +21,7 @@ pub(super) struct Soundtrack {
     pub bundle: Option<Arc<VideoAudioBundle>>,
     map: BeatMap,
     beats_per_bar: f64,
+    pub timeline_clock: Arc<TimelineClock>,
 }
 
 impl Soundtrack {
@@ -35,16 +39,67 @@ impl Soundtrack {
             },
             None => None,
         };
-        let (map, beats_per_bar) = match &bundle {
-            Some(audio) => (audio.beat_map(), audio.beats_per_bar),
-            None => (BeatMap::new(44_100.0, bpm.unwrap_or(120.0), &[]), 4.0),
+        let (map, beats_per_bar) = if let Some(audio) = &bundle {
+            (audio.beat_map(), audio.beats_per_bar)
+        } else if let Some(bpm) = bpm {
+            (BeatMap::new(44_100.0, bpm, &[]), 4.0)
+        } else if let Some((map, beats_per_bar)) =
+            opts.host_clock.as_ref().filter(|_| path.is_none())
+        {
+            if !beats_per_bar.is_finite() || *beats_per_bar <= 0.0 {
+                bail!("host beats per bar must be greater than 0");
+            }
+            (map.clone(), *beats_per_bar)
+        } else {
+            (BeatMap::new(44_100.0, 120.0, &[]), 4.0)
         };
+        let timeline_clock = Arc::new(match bpm {
+            Some(bpm) => TimelineClock {
+                beats_per_bar: 4.0,
+                points: vec![TempoPoint {
+                    beat: 0.0,
+                    seconds: 0.0,
+                    bpm,
+                }],
+            },
+            None => clock_from_map(&map, beats_per_bar),
+        });
         Ok(Self {
             path,
             bundle,
             map,
             beats_per_bar,
+            timeline_clock,
         })
+    }
+
+    pub fn for_timeline(
+        header: Option<&TimelineHeader>,
+        file: Option<&Path>,
+        fps: f64,
+        opts: &AnimateOptions,
+    ) -> Result<Self> {
+        let base_dir = file
+            .and_then(Path::parent)
+            .unwrap_or_else(|| Path::new("."));
+        let audio = header
+            .and_then(|h| h.audio.as_ref())
+            .map(|rel| base_dir.join(rel));
+        Self::load(audio, fps, header.and_then(|h| h.bpm), opts)
+    }
+
+    pub fn score_clock(&self) -> TimelineClock {
+        clock_from_map(&self.map, self.beats_per_bar)
+    }
+
+    pub fn timeline_context(&self, t: f64, duration: f64, fps: f64) -> TimeContext {
+        TimeContext::at_seconds(t, duration, fps)
+            .with_audio(self.signals_at(t))
+            .with_timeline_clock(Arc::clone(&self.timeline_clock))
+    }
+
+    pub fn timeline_duration(&self, header: Option<&TimelineHeader>) -> Option<f64> {
+        header.map(|header| self.timeline_clock.seconds(header.duration))
     }
 
     pub fn sections(&self) -> &[VideoSection] {
@@ -126,28 +181,29 @@ impl Soundtrack {
     }
 }
 
+fn clock_from_map(map: &BeatMap, beats_per_bar: f64) -> TimelineClock {
+    TimelineClock {
+        beats_per_bar,
+        points: map
+            .starts()
+            .map(|(beat, _, bpm)| TempoPoint {
+                beat,
+                seconds: map.seconds_at(beat),
+                bpm,
+            })
+            .collect(),
+    }
+}
+
 /// Resolve a standalone frame using the same clock as an animation export.
-pub fn frame_time(
-    timeline: Option<&Timeline>,
-    file: Option<&Path>,
-    position: Position,
-) -> Result<TimeContext> {
-    let base_dir = file
-        .and_then(Path::parent)
-        .unwrap_or_else(|| Path::new("."));
-    let fps = timeline.map_or(30.0, |t| t.fps);
-    let audio = timeline
-        .and_then(|t| t.audio.as_ref())
-        .map(|rel| base_dir.join(rel));
-    let track = Soundtrack::load(
-        audio,
-        fps,
-        timeline.and_then(|t| t.bpm),
-        &AnimateOptions::default(),
-    )?;
+pub fn frame_time(source: &str, file: Option<&Path>, position: Position) -> Result<TimeContext> {
+    let header = parse_timeline_header(source)?;
+    let fps = header
+        .as_ref()
+        .and_then(|header| header.fps)
+        .unwrap_or(30.0);
+    let track = Soundtrack::for_timeline(header.as_ref(), file, fps, &AnimateOptions::default())?;
     let t = track.seconds(position);
-    Ok(
-        TimeContext::at_seconds(t, timeline.map_or(0.0, |tl| tl.duration), fps)
-            .with_audio(track.signals_at(t)),
-    )
+    let duration = track.timeline_duration(header.as_ref()).unwrap_or(0.0);
+    Ok(track.timeline_context(t, duration, fps))
 }

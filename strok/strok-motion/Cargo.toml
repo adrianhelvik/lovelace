@@ -1,0 +1,20 @@
+[package]
+name = "strok-motion"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme.workspace = true
+description = "Native preview and video rendering for Strøk Motion"
+
+[dependencies]
+anyhow = "1.0.103"
+lovelace = { path = "../..", default-features = false }
+serde = { version = "1", features = ["derive"] }
+strok-core = { version = "0.2.0", path = "../strok-core" }
+strok-render = { version = "0.2.0", path = "../strok-render" }
+
+[lints]
+workspace = true

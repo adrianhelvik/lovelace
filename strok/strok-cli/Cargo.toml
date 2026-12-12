@@ -15,12 +15,13 @@ path = "src/main.rs"
 
 [dependencies]
 strok-core = { version = "0.2.0", path = "../strok-core" }
+strok-motion = { version = "0.2.0", path = "../strok-motion" }
 strok-render = { version = "0.2.0", path = "../strok-render" }
 strok-targets = { version = "0.2.0", path = "../strok-targets" }
 anyhow = "1.0.103"
 clap = { version = "4", features = ["derive"] }
 resvg = { workspace = true }
-lovelace = { git = "https://github.com/adrianhelvik/lovelace", rev = "70f1e26186c204dbe8ff18ea9abc56c4a1de06f0", default-features = false }
+lovelace = { path = "../..", default-features = false }
 
 [dev-dependencies]
 assert_cmd = { workspace = true }

@@ -701,7 +701,6 @@ checksum = "5e5032e24019045c762d3c0f28f5b6b8bbf38563a65908389bf7978758920897"
 [[package]]
 name = "lovelace"
 version = "0.1.0"
-source = "git+https://github.com/adrianhelvik/lovelace?rev=70f1e26186c204dbe8ff18ea9abc56c4a1de06f0#70f1e26186c204dbe8ff18ea9abc56c4a1de06f0"
 dependencies = [
  "lovelace-vocal",
  "rustfft",
@@ -713,7 +712,6 @@ dependencies = [
 [[package]]
 name = "lovelace-vocal"
 version = "0.1.0"
-source = "git+https://github.com/adrianhelvik/lovelace?rev=70f1e26186c204dbe8ff18ea9abc56c4a1de06f0#70f1e26186c204dbe8ff18ea9abc56c4a1de06f0"
 dependencies = [
  "rustfft",
 ]
@@ -1278,6 +1276,7 @@ dependencies = [
  "predicates",
  "resvg",
  "strok-core",
+ "strok-motion",
  "strok-render",
  "strok-targets",
 ]
@@ -1296,6 +1295,17 @@ dependencies = [
  "roxmltree 0.21.1",
  "serde",
  "thiserror",
+]
+
+[[package]]
+name = "strok-motion"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "lovelace",
+ "serde",
+ "strok-core",
+ "strok-render",
 ]
 
 [[package]]
