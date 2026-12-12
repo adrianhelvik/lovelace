@@ -23,6 +23,9 @@ midir = "0.10"
 crossbeam-channel = "0.5"
 lovelace = { path = "../.." }
 lovelace-vocal = { path = "../../crates/vocal", features = ["serde"] }
+strok-core = { path = "../../strok/strok-core" }
+strok-motion = { path = "../../strok/strok-motion" }
+tempfile = "3"
 
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
 flacenc = { version = "0.5", default-features = false }

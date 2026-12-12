@@ -638,6 +638,11 @@ export interface Session {
   graph_synths?: GraphSynth[];
 }
 
+export interface VideoDocument {
+  source: string;
+  path?: string;
+}
+
 /** One song's local timeline, timing, and mixer state inside a project. */
 export interface SongDocument {
   id: number;
@@ -646,6 +651,7 @@ export interface SongDocument {
   bpm: number;
   time_signature: [number, number];
   tracks: Track[];
+  video?: VideoDocument;
   master_volume?: number;
   master_pan?: number;
   swing?: number;

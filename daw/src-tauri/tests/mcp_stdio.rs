@@ -115,7 +115,7 @@ fn the_tool_list_describes_every_tool_with_an_object_schema() {
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     assert_eq!(
         names,
-        ["song_summary", "get_song", "get_song_text", "edit_song", "write_song_text", "list_songs", "add_song", "analyze_song", "render_song", "list_effects", "list_profiles", "open_song_state"]
+        ["song_summary", "get_song", "get_song_text", "edit_song", "write_song_text", "list_songs", "add_song", "analyze_song", "render_song", "list_effects", "list_profiles", "open_song_state", "read_open_video", "write_open_video"]
     );
     for tool in tools {
         assert!(tool["description"].as_str().unwrap().len() > 40, "{tool}");
@@ -357,6 +357,7 @@ use std::sync::{Arc, Mutex};
 /// counts up `revision`, and an apply must carry the revision its read gave.
 struct FakeWindow {
     song: Mutex<Value>,
+    video_source: Mutex<Option<String>>,
     revision: Mutex<u64>,
     /// How many reads are followed by an edit of the person's.
     edits_after_read: Mutex<u32>,
@@ -386,6 +387,22 @@ impl agent_link::Page for FakeWindow {
                 self.applies.lock().unwrap().push(request.clone());
                 Ok(json!({"ok": {"notice": format!("Agent: {} changes", request["changes"])}}))
             }
+            "read_video" => Ok(json!({"ok": {
+                "source": *self.video_source.lock().unwrap(),
+                "path": null,
+                "base": revision.to_string(),
+                "song_name": "Night",
+                "project_path": "/songs/night.lvld",
+                "unsaved": true,
+            }})),
+            "write_video" => {
+                if request["base"] != revision.to_string() {
+                    return Ok(json!({"error": "The song changed in the window. Run read_open_video again.", "stale": true}));
+                }
+                *self.video_source.lock().unwrap() = request["source"].as_str().map(str::to_owned);
+                *revision += 1;
+                Ok(json!({"ok": {"changed": true, "base": revision.to_string()}}))
+            }
             other => panic!("the link passed on the call {other}"),
         }
     }
@@ -404,7 +421,13 @@ fn open_app(tag: &str, edits_after_read: u32) -> (Arc<FakeWindow>, PathBuf) {
     // A short folder, since a socket path holds about 100 bytes at most.
     let profile = PathBuf::from(format!("/tmp/lovelace-app-{}-{tag}", std::process::id()));
     let _ = std::fs::remove_dir_all(&profile);
-    let window = Arc::new(FakeWindow { song: Mutex::new(window_song()), revision: Mutex::new(1), edits_after_read: Mutex::new(edits_after_read), applies: Mutex::new(Vec::new()) });
+    let window = Arc::new(FakeWindow {
+        song: Mutex::new(window_song()),
+        video_source: Mutex::new(None),
+        revision: Mutex::new(1),
+        edits_after_read: Mutex::new(edits_after_read),
+        applies: Mutex::new(Vec::new()),
+    });
     agent_link::listen(&agent_link::socket_in(&profile), window.clone()).unwrap();
     (window, profile)
 }
@@ -511,6 +534,30 @@ fn open_song_state_says_what_the_person_is_looking_at() {
     let state = server.ok_json("open_song_state", json!({}));
     assert_eq!(state["playhead_bars"], 4.0);
     assert_eq!(state["playing"], false);
+}
+
+#[test]
+fn open_video_tools_read_write_and_refuse_a_stale_snapshot() {
+    let (_window, profile) = open_app("video", 0);
+    let mut server = Server::start_with_profile(&profile);
+    let before = server.ok_json("read_open_video", json!({}));
+    assert_eq!(before["source"], Value::Null);
+    assert_eq!(before["path"], Value::Null);
+    let source = "documentsize 1280x720\nshape title template=text\n  content \"Night\"";
+    let written = server.ok_json("write_open_video", json!({
+        "base": before["base"],
+        "source": source,
+    }));
+    assert_eq!(written["changed"], true);
+    let after = server.ok_json("read_open_video", json!({}));
+    assert_eq!(after["source"], source);
+    assert_eq!(after["base"], written["base"]);
+    let error = server.error("write_open_video", json!({
+        "base": before["base"],
+        "source": "documentsize 640x480",
+    }));
+    assert!(error.contains("Run read_open_video again"), "{error}");
+    assert_eq!(server.ok_json("read_open_video", json!({})), after);
 }
 
 #[test]

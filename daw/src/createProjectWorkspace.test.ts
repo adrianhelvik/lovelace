@@ -62,6 +62,38 @@ describe("createProjectWorkspace", () => {
     expect(workspace.session()?.bpm).toBe(90);
   });
 
+  it("keeps per-song video in history without changing the musical projection", () => {
+    const workspace = createProjectWorkspace();
+    const otherVideo = { source: "documentsize 640x480\n" };
+    const initial = twoSongs();
+    workspace.resetProject({
+      ...initial,
+      songs: initial.songs.map((song) => song.id === 2 ? { ...song, video: otherVideo } : song),
+    });
+    const musicalSession = workspace.session();
+    const video = { source: "documentsize 1280x720\ntimeline duration=4s fps=24\n", path: "/art/Opening.strok" };
+
+    workspace.editProject((project) => ({
+      ...project,
+      songs: project.songs.map((song) => song.id === 1 ? { ...song, video } : song),
+    }));
+    expect(workspace.project()?.songs.map((song) => song.video)).toEqual([video, otherVideo]);
+    expect(workspace.session()).toBe(musicalSession);
+    expect(workspace.session()).not.toHaveProperty("video");
+    expect(workspace.history.isDirty()).toBe(true);
+
+    workspace.history.undo();
+    expect(workspace.project()?.songs[0]).not.toHaveProperty("video");
+    expect(workspace.session()).toBe(musicalSession);
+    workspace.history.redo();
+    expect(workspace.project()?.songs[0]?.video).toBe(video);
+    expect(workspace.session()).toBe(musicalSession);
+
+    workspace.history.setSession((session) => session && { ...session, bpm: 104 });
+    expect(workspace.session()?.bpm).toBe(104);
+    expect(workspace.project()?.songs[0]?.video).toBe(video);
+  });
+
   it("undoes and redoes one cross-song occurrence move as a whole project transaction", () => {
     const workspace = createProjectWorkspace();
     workspace.resetProject(twoSongs(), 1);

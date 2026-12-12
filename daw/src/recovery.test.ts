@@ -48,17 +48,21 @@ describe("crash recovery", () => {
     await expect(store.get()).resolves.toBeNull();
   });
 
-  it("round-trips two songs and derives only the active song session", async () => {
+  it("round-trips two songs and their picture references while deriving the active song session", async () => {
     const first = migrateSessionToProject({ ...session, title: "Album", tracks: [{ id: 1, name: "One", instrument: "sine(1)", clips: [] }] });
     const second = createSong(first, { name: "Second" }).project;
+    second.songs[0]!.video = { source: "documentsize 1280x720\ntimeline duration=4s fps=24\n", path: "/art/Opening.strok" };
+    second.songs[1]!.video = { source: "documentsize 640x480\n" };
     second.songs[1]!.tracks = [{ id: 2, name: "Two", instrument: "saw(1)", clips: [] }];
     const draft = recoveryDraft(second, "/music/set.lovelace", null, 42, null, second.songs[1]!.id);
     const store = createRecoveryStore(false, vi.fn(), memoryStorage());
     await store.put(draft);
     const restored = await store.get();
     expect(restored?.project.songs.map(({ name }) => name)).toEqual(["Album", "Second"]);
+    expect(restored?.project.songs.map(({ video }) => video)).toEqual(second.songs.map(({ video }) => video));
     expect(restored?.active_song_id).toBe(2);
     expect(recoverySession(restored!).tracks[0]!.name).toBe("Two");
+    expect(recoverySession(restored!)).not.toHaveProperty("video");
   });
 
   it("migrates a strict legacy browser draft to canonical project recovery", async () => {

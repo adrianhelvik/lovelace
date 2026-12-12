@@ -36,6 +36,7 @@ mod session;
 mod song_text;
 mod sound_search;
 mod tempo_map;
+mod video;
 mod vocal;
 #[cfg(test)]
 mod voices_agree;
@@ -1131,12 +1132,23 @@ pub fn run() {
             app.manage(MidiListener::default());
             app.manage(monitor);
             app.manage(sound_search::SoundSearchState::default());
+            app.manage(video::VideoState::default());
             agent_link::start(app.handle());
             #[cfg(debug_assertions)]
             qa::watch(app.handle().clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            video::video_prepare,
+            video::video_release,
+            video::video_frame,
+            video::video_layers,
+            video::video_audio,
+            video::video_read,
+            video::video_write,
+            video::video_still,
+            video::video_media_size,
+            video::video_export,
             log_page_error,
             sound_search::sound_search_available,
             sound_search::search_sounds,

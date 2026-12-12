@@ -49,4 +49,16 @@ describe("source import into one song", () => {
     expect(result.songs[0]!.preserved).toEqual(imported.preserved);
     expect(before.imports[0]?.names).toEqual(["One"]);
   });
+
+  it("preserves picture when applying replacement song source", () => {
+    const video = { source: "documentsize 1280x720\ntimeline duration=4s fps=24\n", path: "/art/Opening.strok" };
+    const original = project();
+    const before = {
+      ...original,
+      songs: original.songs.map((song) => song.id === 1 ? { ...song, video } : song),
+    };
+    const result = importSongSession(before, 1, session(72));
+    expect(result.songs[0]?.video).toBe(video);
+    expect(result.songs[1]).not.toHaveProperty("video");
+  });
 });

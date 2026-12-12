@@ -76,6 +76,19 @@ pub fn state(app_profile: Option<&str>) -> Result<(Value, String), String> {
     Ok((answer, about))
 }
 
+/// Reads the open song's picture source and the snapshot to use for a write.
+pub fn read_video(app_profile: Option<&str>) -> Result<(Value, String), String> {
+    let (answer, dir) = call(app_profile, json!({"call": "read_video"}))?;
+    let about = describe(&answer, &dir);
+    Ok((answer, about))
+}
+
+/// Replaces the open song's picture source against the snapshot just read.
+pub fn write_video(app_profile: Option<&str>, base: &str, source: &str) -> Result<Value, String> {
+    call(app_profile, json!({"call": "write_video", "base": base, "source": source}))
+        .map(|(answer, _)| answer)
+}
+
 /// Why an apply did not happen.
 pub enum Refused {
     /// The song changed in the window after the read. Reading again and

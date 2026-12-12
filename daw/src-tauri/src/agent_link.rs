@@ -7,18 +7,21 @@
 //! own.
 //!
 //! A connection carries one request line and one answer line, both JSON.
-//! The link accepts three calls and nothing else:
+//! The link accepts these calls:
 //!
 //! - `read`: the song showing in the window, as the page holds it now.
 //! - `state`: what the person is looking at: the selected tracks, the
 //!   playhead, the loop.
 //! - `apply`: a changed song for the window. The page applies it as one
 //!   undo step.
+//! - `read_video`: the open song's video source and current snapshot.
+//! - `write_video`: replaces that source against the matching snapshot,
+//!   as one undo step.
 //!
 //! The backend does not hold the live song. The page does. So each call is
 //! handed to the page as an `agent://request` event, and the page answers
 //! with the `agent_reply` command. An answer is `{"ok": value}` or
-//! `{"error": sentence}`. An error from `apply` with `"stale": true` means
+//! `{"error": sentence}`. A write error with `"stale": true` means
 //! the song changed in the window after the `read`, and the caller may read
 //! again and retry.
 //!
@@ -35,7 +38,7 @@ use serde_json::{json, Value};
 /// The socket's file name inside the profile folder.
 pub const SOCKET_NAME: &str = "agent.sock";
 /// The calls the link accepts.
-pub const CALLS: &[&str] = &["read", "state", "apply"];
+pub const CALLS: &[&str] = &["read", "state", "apply", "read_video", "write_video"];
 /// The event the page receives each call as.
 pub const REQUEST_EVENT: &str = "agent://request";
 /// How long the backend waits for the page. The page itself waits up to 10
@@ -151,6 +154,15 @@ pub fn respond(line: &str, page: &dyn Page) -> Value {
         forwarded["base"] = base.clone();
         forwarded["song"] = song.clone();
         forwarded["changes"] = json!(changes);
+    } else if call == "write_video" {
+        let Some(base) = request.get("base").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+            return refusal("A video write needs the `base` that read_open_video gave.".into());
+        };
+        let Some(source) = request.get("source").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+            return refusal("A video write needs `source` with the Strøk document text.".into());
+        };
+        forwarded["base"] = json!(base);
+        forwarded["source"] = json!(source);
     }
     match page.ask(forwarded) {
         Ok(answer) if answer.get("ok").is_some() || answer.get("error").and_then(Value::as_str).is_some() => answer,
@@ -369,6 +381,39 @@ mod tests {
         let seen = fake.seen.lock().unwrap();
         let keys: Vec<&String> = seen[0].as_object().unwrap().keys().collect();
         assert_eq!(keys, vec!["base", "call", "changes", "song"]);
+    }
+
+    #[test]
+    fn video_calls_forward_only_source_and_snapshot_and_keep_stale_errors() {
+        let stale = json!({"error": "Read the picture again.", "stale": true});
+        let fake = page(stale.clone());
+        let read = json!({"call": "read_video", "path": "unrelated.strok"});
+        respond(&read.to_string(), &*fake);
+
+        let write = json!({
+            "call": "write_video",
+            "base": "video-snapshot",
+            "source": "documentsize 1280x720",
+            "path": "unrelated.strok",
+        });
+        assert_eq!(respond(&write.to_string(), &*fake), stale);
+        let seen = fake.seen.lock().unwrap();
+        assert_eq!(seen[0], json!({"call": "read_video"}));
+        assert_eq!(seen[1], json!({
+            "call": "write_video",
+            "base": "video-snapshot",
+            "source": "documentsize 1280x720",
+        }));
+    }
+
+    #[test]
+    fn video_write_requires_source_and_snapshot_before_reaching_the_page() {
+        let fake = page(json!({"ok": {}}));
+        let missing_base = r#"{"call":"write_video","source":"documentsize 1280x720"}"#;
+        let invalid_source = r#"{"call":"write_video","base":"snapshot","source":123}"#;
+        assert!(respond(missing_base, &*fake)["error"].as_str().unwrap().contains("`base`"));
+        assert!(respond(invalid_source, &*fake)["error"].as_str().unwrap().contains("`source`"));
+        assert!(fake.seen.lock().unwrap().is_empty());
     }
 
     #[test]

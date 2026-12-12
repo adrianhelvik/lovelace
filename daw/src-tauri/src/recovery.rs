@@ -410,6 +410,10 @@ mod tests {
         assert_eq!(recovered.version, 2);
         assert_eq!(recovered.active_song_id, 1);
         let mut second = recovered.project.songs[0].clone();
+        recovered.project.songs[0].video = Some(crate::project_document::VideoDocument {
+            source: "documentsize 640x480\n".into(),
+            path: None,
+        });
         second.id = 2;
         second.name = "Inactive arrangement".into();
         second.bpm = 93.0;
@@ -419,6 +423,9 @@ mod tests {
         save_to(&dir, recovered.clone()).unwrap();
         let loaded = load_from(&dir).unwrap();
         assert_eq!(loaded.active_song_id, 2);
+        let video = loaded.project.songs[0].video.as_ref().unwrap();
+        assert_eq!(video.source, "documentsize 640x480\n");
+        assert!(serde_json::to_value(video).unwrap().get("path").is_none());
         assert_eq!(serde_json::to_value(loaded.project).unwrap(), serde_json::to_value(recovered.project).unwrap());
         std::fs::remove_dir_all(dir).ok();
     }

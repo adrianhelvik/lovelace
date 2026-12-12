@@ -1,7 +1,7 @@
 import { showToast } from "./toasts";
 import { formatBBT } from "./transport";
 import type { PanelSubject } from "./trackPanel";
-import type { Session } from "./types";
+import type { Session, VideoDocument } from "./types";
 
 /** The event each agent call arrives as. The backend sends it when
  *  `lovelace-daw mcp` asks for the song open in this window. */
@@ -11,7 +11,9 @@ export const AGENT_REQUEST_EVENT = "agent://request";
 export type AgentRequest =
   | { id: number; call: "read" }
   | { id: number; call: "state" }
-  | { id: number; call: "apply"; base: string; song: Session; changes: number };
+  | { id: number; call: "apply"; base: string; song: Session; changes: number }
+  | { id: number; call: "read_video" }
+  | { id: number; call: "write_video"; base: string; source: string };
 
 /** The page's answer. `stale` says the song changed since the read. */
 export type AgentReply = { ok: unknown } | { error: string; stale?: boolean };
@@ -36,6 +38,10 @@ export interface AgentLinkDeps {
   busy: () => "recording" | "source" | null;
   /** Applies `next` as one ordinary edit: one undo step. */
   applyEdit: (next: Session) => void;
+  /** The active song's picture, when it has one. */
+  video: () => VideoDocument | undefined;
+  /** Applies the active song's picture as one undo step. */
+  applyVideoEdit: (next: VideoDocument) => void;
   /** The app's Undo. */
   undo: () => void;
   selectedTrackIds: () => ReadonlySet<number>;
@@ -68,6 +74,9 @@ const BUSY: Record<"recording" | "source", string> = {
 /** Answers the agent link's calls for this window. */
 export function createAgentLink(deps: AgentLinkDeps) {
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  // A video snapshot can outlive this page. Give each window its own token
+  // namespace so a closed or restarted app cannot accept another window's base.
+  const videoLinkId = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
 
   /** Waits for the person to let go. Resolves false when they still hold on
    *  after {@link GESTURE_WAIT_MS}. */
@@ -84,8 +93,18 @@ export function createAgentLink(deps: AgentLinkDeps) {
     const project = deps.project();
     return project ? `${revisionOf(project)}:${deps.songId()}` : "";
   };
+  const videoBase = () => `${videoLinkId}:${base()}`;
   const about = () => ({ song_name: deps.songName(), project_path: deps.projectPath(), unsaved: deps.unsaved() });
   const dragging = (): AgentReply => ({ error: "The person is dragging in the window. Try again in a moment. Nothing changed." });
+  const noSong = (): AgentReply => ({ error: "The window has no song open. Ask the person to open one." });
+  function writeRefusal(snapshot: string, expected: () => string, readAgain: string): AgentReply | undefined {
+    const busy = deps.busy();
+    if (busy) return { error: BUSY[busy] };
+    if (!deps.session() || snapshot !== expected()) {
+      return { error: `The song changed in the window since the agent read it. ${readAgain} and retry. Nothing changed.`, stale: true };
+    }
+    return undefined;
+  }
 
   function state() {
     const session = deps.session();
@@ -124,8 +143,7 @@ export function createAgentLink(deps: AgentLinkDeps) {
     };
   }
 
-  function notify(changes: number, applied: object | null): string {
-    const notice = `Agent: ${changes} change${changes === 1 ? "" : "s"}`;
+  function notify(notice: string, applied: object | null): string {
     showToast(notice, "info", NOTICE_MS, {
       label: "Undo",
       run: () => {
@@ -143,18 +161,31 @@ export function createAgentLink(deps: AgentLinkDeps) {
       case "read": {
         if (!await gestureEnded()) return dragging();
         const session = deps.session();
-        if (!session) return { error: "The window has no song open. Ask the person to open one." };
+        if (!session) return noSong();
         return { ok: { ...about(), song: session, base: base() } };
       }
       case "apply": {
         if (!await gestureEnded()) return dragging();
-        const busy = deps.busy();
-        if (busy) return { error: BUSY[busy] };
-        if (!deps.session() || request.base !== base()) {
-          return { error: "The song changed in the window since the agent read it. Read it again and retry. Nothing changed.", stale: true };
-        }
+        const refused = writeRefusal(request.base, base, "Read it again");
+        if (refused) return refused;
         deps.applyEdit(request.song);
-        return { ok: { notice: notify(request.changes, deps.project()) } };
+        const changes = request.changes;
+        return { ok: { notice: notify(`Agent: ${changes} change${changes === 1 ? "" : "s"}`, deps.project()) } };
+      }
+      case "read_video": {
+        if (!await gestureEnded()) return dragging();
+        if (!deps.session()) return noSong();
+        const video = deps.video();
+        return { ok: { ...about(), source: video?.source ?? null, path: video?.path ?? null, base: videoBase() } };
+      }
+      case "write_video": {
+        if (!await gestureEnded()) return dragging();
+        const refused = writeRefusal(request.base, videoBase, "Run read_open_video again");
+        if (refused) return refused;
+        const previous = deps.video();
+        if (previous?.source === request.source) return { ok: { changed: false, base: videoBase() } };
+        deps.applyVideoEdit({ ...previous, source: request.source });
+        return { ok: { changed: true, base: videoBase(), notice: notify("Agent: Updated video source", deps.project()) } };
       }
     }
     return { error: "The window does not take this call." };

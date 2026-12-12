@@ -50,7 +50,7 @@ const META_SERVER_INFO: &str = "io.modelcontextprotocol/serverInfo";
 /// new build.
 const TOOL_LIST_TTL_MS: u64 = 24 * 60 * 60 * 1000;
 
-const INSTRUCTIONS: &str = "Lovelace is a DAW with its own song language. These tools read, change, measure and render songs. A song is a path to a .lvld project, a .lace song text or a .json song, the word demo, or the word open for the song the person has open in the app's window. edit_song with song: open and no save_to changes the song in the window, as one step the person can undo. open_song_state says what the person is looking at. The loop: song_summary to get your bearings, analyze_song to measure the mix, edit_song or write_song_text to change it, analyze_song again to check the change, render_song to listen. Changes are saved to the path you give, and a person can open a saved .lvld in the app.";
+const INSTRUCTIONS: &str = "Lovelace is a DAW with its own song language. These tools read, change, measure and render songs. A song is a path to a .lvld project, a .lace song text or a .json song, the word demo, or the word open for the song the person has open in the app's window. edit_song with song: open and no save_to changes the song in the window, as one step the person can undo. open_song_state says what the person is looking at. The loop: song_summary to get your bearings, analyze_song to measure the mix, edit_song or write_song_text to change it, analyze_song again to check the change, render_song to listen. Changes are saved to the path you give, and a person can open a saved .lvld in the app. For the open song's picture, use read_open_video to read its Strøk source. Pass the returned base to write_open_video to apply new source as one undo step. The person can preview and save the change in Lovelace.";
 
 /// Runs the server on stdin and stdout until stdin closes. Returns the exit code.
 pub fn serve() -> i32 {
@@ -303,5 +303,23 @@ mod tests {
         run("not json\n[1]\n{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"nope\"}\n{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"nope\"}}\n".as_bytes(), &mut out).unwrap();
         let codes: Vec<i64> = String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str::<Value>(l).unwrap()["error"]["code"].as_i64().unwrap()).collect();
         assert_eq!(codes, vec![-32700, -32600, -32601, -32602]);
+    }
+
+    #[test]
+    fn video_tools_require_a_snapshot_and_full_source_to_write() {
+        let replies = exchange(&[
+            json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}),
+            json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
+                "name": "write_open_video", "arguments": {"source": "documentsize 1280x720"}
+            }}),
+        ]);
+        let tools = replies[0]["result"]["tools"].as_array().unwrap();
+        let read = tools.iter().find(|tool| tool["name"] == "read_open_video").unwrap();
+        let write = tools.iter().find(|tool| tool["name"] == "write_open_video").unwrap();
+        assert_eq!(read["annotations"]["readOnlyHint"], true);
+        assert_eq!(write["inputSchema"]["required"], json!(["base", "source"]));
+        assert_eq!(write["inputSchema"]["additionalProperties"], false);
+        assert_eq!(replies[1]["result"]["isError"], true);
+        assert!(replies[1]["result"]["content"][0]["text"].as_str().unwrap().contains("`base`"));
     }
 }

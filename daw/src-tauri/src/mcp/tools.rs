@@ -9,6 +9,7 @@ use crate::session::Session;
 
 const SONG: &str = "The song: a path to a .lvld project, a .lace song text or a .json song, the word demo for the demo song, or the word open for the song open in the Lovelace app's window, with its unsaved edits. Relative paths start from the server's working folder, so absolute paths are safer.";
 const APP_PROFILE: &str = "With song: open, the profile folder of the app to reach, for a copy started with LOVELACE_PROFILE_DIR. Without it, the default profile.";
+const OPEN_PROFILE: &str = "The profile folder of the app to reach, for a copy started with LOVELACE_PROFILE_DIR. Without it, the default profile.";
 const PROJECT_SONG: &str = "For a .lvld project with several songs: the song's name, or its number from 1. Without it, the first song.";
 const SAVE_TO: &str = "Where to save. The extension picks the form: .lvld is a project a person can open in the app, .json is a song for the other tools, .lace is song text.";
 const PROJECT: &str = "A path to a .lvld project. Relative paths start from the server's working folder, so absolute paths are safer.";
@@ -36,6 +37,7 @@ fn with(mut base: Value, extra: Value) -> Value {
 
 const NAMES: &[&str] = &[
     "song_summary", "get_song", "get_song_text", "edit_song", "write_song_text", "list_songs", "add_song", "analyze_song", "render_song", "list_effects", "list_profiles", "open_song_state",
+    "read_open_video", "write_open_video",
 ];
 
 pub fn exists(name: &str) -> bool {
@@ -161,6 +163,24 @@ pub fn definitions() -> Vec<Value> {
             "inputSchema": schema(json!({"app_profile": {"type": "string", "description": APP_PROFILE}}), &[]),
             "annotations": {"readOnlyHint": true},
         }),
+        json!({
+            "name": "read_open_video",
+            "title": "Read the open song's video source",
+            "description": "Reads the complete Strøk picture source for the song open in the Lovelace window, including unsaved edits. source is null if the song has no video. path is the source's existing resource reference path, or null. Save the base token and pass it to write_open_video with your replacement.",
+            "inputSchema": schema(json!({"app_profile": {"type": "string", "description": OPEN_PROFILE}}), &[]),
+            "annotations": {"readOnlyHint": true},
+        }),
+        json!({
+            "name": "write_open_video",
+            "title": "Replace the open song's video source",
+            "description": "Replaces the open song's Strøk picture source or adds a picture to a song without one. Pass the base from read_open_video. If the song or project changed, read again before retrying. The app preserves the existing path for relative resources and adds one undo step when the source changes. The result includes changed and the current base. Use the app to preview and save the project.",
+            "inputSchema": schema(json!({
+                "base": {"type": "string", "minLength": 1, "description": "Snapshot token from read_open_video for this app profile."},
+                "source": {"type": "string", "minLength": 1, "description": "Complete replacement document in the Strøk picture language."},
+                "app_profile": {"type": "string", "description": OPEN_PROFILE},
+            }), &["base", "source"]),
+            "annotations": {"readOnlyHint": false, "destructiveHint": false},
+        }),
     ]
 }
 
@@ -256,6 +276,16 @@ pub fn call(name: &str, arguments: &Value) -> Result<Output, String> {
         "open_song_state" => {
             let (state, sentence) = open::state(args.maybe_text("app_profile")?)?;
             Ok(Output { text: compact(&state), about: Some(sentence) })
+        }
+        "read_open_video" => {
+            let (video, sentence) = open::read_video(args.maybe_text("app_profile")?)?;
+            Ok(Output { text: compact(&video), about: Some(sentence) })
+        }
+        "write_open_video" => {
+            let answer = open::write_video(
+                args.maybe_text("app_profile")?, args.text("base")?, args.text("source")?,
+            )?;
+            Ok(compact(&answer).into())
         }
         _ => unreachable!("exists() is checked first"),
     }

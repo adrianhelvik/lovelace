@@ -1,6 +1,11 @@
 import { type JSX } from "solid-js";
 
 const paths: Record<string, string> = {
+  media: "M3 4h18v16H3ZM3 17l6-6 4 4 3-3 5 5M16 7a1 1 0 1 0 0 2 1 1 0 1 0 0-2",
+  video: "M3 4h18v16H3ZM3 9h18M8 4l3 5m3-5 3 5m-7 3 5 2.5-5 2.5Z",
+  rect: "M3 5h18v14H3Z", ellipse: "M3 12a9 8 0 1 0 18 0 9 8 0 1 0-18 0Z",
+  place: "M12 3 2 9l10 6 10-6ZM2 14l10 6 10-6", group: "M3 3h8v8H3Zm10 10h8v8h-8ZM3 15v6h6M15 3h6v6",
+  instance: "M12 2l9 10-9 10-9-10ZM3 12h18M12 2v20",
   play: "m8 5 10 7-10 7Z", stop: "M6 6h12v12H6Z", pause: "M8 5v14M16 5v14", record: "M12 5a7 7 0 1 0 0 14 7 7 0 0 0 0-14Z",
   loop: "m17 3 4 4-4 4M21 7H7a4 4 0 0 0-4 4m4 10-4-4 4-4M3 17h14a4 4 0 0 0 4-4",
   metronome: "m9 3-5 17h16L15 3ZM12 15l6-9M9 17h6", marker: "M6 21V3h13l-3 4 3 4H6",

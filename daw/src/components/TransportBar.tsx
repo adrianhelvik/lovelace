@@ -616,7 +616,7 @@ export default function TransportBar(props: Props): JSX.Element {
           >
             {formatBarsAndBeats(props.totalBeats, props.beatsPerBar)}
           </span>
-          <span class="ml-1 whitespace-nowrap text-(--color-text-muted)" classList={{ hidden: !items().songLength }} aria-hidden="true">
+          <span class="ml-1 whitespace-nowrap text-(--color-text-muted) max-[1040px]:hidden" classList={{ hidden: !items().songLength }} aria-hidden="true">
             · {props.playbackTargetKind === "phrase" ? "phrase" : props.playbackTargetKind === "clip" ? "clip" : "song"}
           </span>
         </div>

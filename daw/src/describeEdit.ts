@@ -25,6 +25,7 @@ function describeTrack(before: Track, after: Track): string | undefined {
 
 function describeSong(before: SongDocument, after: SongDocument): string | undefined {
   if (before.name !== after.name) return `Rename ${before.name} to ${after.name}`;
+  if (differs(before.video, after.video)) return after.video ? before.video ? "Edit video" : "Add video" : "Remove video";
   if (before.bpm !== after.bpm || differs(before.tempo_changes, after.tempo_changes)) return "Tempo";
   if (differs(before.time_signature, after.time_signature)) return "Time signature";
   const added = after.tracks.filter((track) => !before.tracks.some(({ id }) => id === track.id));

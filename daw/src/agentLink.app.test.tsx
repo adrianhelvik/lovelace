@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { Session } from "./types";
+import type { Session, VideoDocument } from "./types";
 
 const tauri = await vi.hoisted(async () => (await import("./testing/fakeTauri")).createFakeTauri());
 vi.mock("@tauri-apps/api/core", () => ({ invoke: tauri.invoke, isTauri: () => true }));
@@ -20,13 +20,14 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
-async function startWithSong() {
+async function startWithSong(video?: VideoDocument) {
   const notes = [{ pitch: 60, start_beats: 0, length_beats: 1, velocity: 100 }];
   const project = migrateSessionToProject({
     bpm: 120, time_signature: [4, 4], instruments: [], patterns: [],
     tracks: [{ id: 1, name: "Keys", instrument: "saw(@pitch)", volume: 1, effects: [],
       clips: [{ id: 1, start_bars: 0, length_bars: 4, notes }] }],
   } as unknown as Session);
+  if (video) project.songs[0]!.video = video;
   tauri.respond("recents_get", ["/projects/keys.lvld"]);
   tauri.respond("open_project", project);
   render(() => <App />);
@@ -58,6 +59,13 @@ async function read(): Promise<Read> {
   const reply = await ask({ call: "read" });
   if (!("ok" in reply)) throw new Error(`read failed: ${JSON.stringify(reply)}`);
   return reply.ok as Read;
+}
+
+type VideoRead = { source: string | null; path: string | null; base: string; unsaved: boolean };
+async function readVideo(): Promise<VideoRead> {
+  const reply = await ask({ call: "read_video" });
+  if (!("ok" in reply)) throw new Error(`read_video failed: ${JSON.stringify(reply)}`);
+  return reply.ok as VideoRead;
 }
 
 const lastTitle = () => tauri.appWindow.setTitle.mock.lastCall?.[0] ?? "";
@@ -130,4 +138,35 @@ it("tells the agent what the person is looking at", async () => {
     playhead_shown: "1.1.00",
     loop: null,
   } });
+}, 30000);
+
+it("reports missing video and lets the agent add one against its snapshot", async () => {
+  await startWithSong();
+  const before = await readVideo();
+  expect(before).toMatchObject({ source: null, path: null, unsaved: false });
+  const source = "documentsize 800x600";
+  const reply = await ask({ call: "write_video", base: before.base, source });
+  const after = await readVideo();
+  expect(reply).toEqual({ ok: { changed: true, base: after.base, notice: "Agent: Updated video source" } });
+  expect(after).toMatchObject({ source, path: null, unsaved: true });
+  expect(after.base).not.toBe(before.base);
+  expect((await read()).song).not.toHaveProperty("video");
+}, 30000);
+
+it("keeps the video path, refuses stale source, and undoes the agent's whole write", async () => {
+  const video = { source: "documentsize 640x480", path: "/pictures/opener.strok" };
+  await startWithSong(video);
+  const before = await readVideo();
+  expect(before).toMatchObject(video);
+  const source = "documentsize 1280x720";
+  await ask({ call: "write_video", base: before.base, source });
+  const after = await readVideo();
+  expect(after).toMatchObject({ source, path: video.path, unsaved: true });
+
+  const stale = await ask({ call: "write_video", base: before.base, source: "documentsize 1920x1080" });
+  expect(stale).toMatchObject({ stale: true });
+  expect(await ask({ call: "write_video", base: after.base, source })).toEqual({ ok: { changed: false, base: after.base } });
+
+  fireEvent.keyDown(document.body, { key: "z", metaKey: true });
+  await waitFor(async () => expect(await readVideo()).toEqual(before));
 }, 30000);

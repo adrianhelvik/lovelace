@@ -1,7 +1,16 @@
 import { createMemo, createSignal } from "solid-js";
 import { createDocumentHistory, type SessionHistory } from "./history";
 import { commitSongSession, migrateSessionToProject, normalizeProjectDocument, projectSongSession } from "./projectDocument";
-import type { ProjectDocument } from "./types";
+import type { ProjectDocument, Session } from "./types";
+
+/** Project-only edits leave the projected musical fields and their references intact. */
+function sameSession(before: Session | null, after: Session | null): boolean {
+  if (before === after) return true;
+  if (!before || !after) return false;
+  const keys = Object.keys(before) as (keyof Session)[];
+  return keys.length === Object.keys(after).length
+    && keys.every((key) => Object.prototype.hasOwnProperty.call(after, key) && Object.is(before[key], after[key]));
+}
 
 /** Own one project history. Session is an editing view, never stored authority. */
 export function createProjectWorkspace() {
@@ -16,7 +25,7 @@ export function createProjectWorkspace() {
     const current = project();
     const id = activeSongId();
     return current && id != null ? projectSongSession(current, id) ?? null : null;
-  });
+  }, undefined, { equals: sameSession });
   function editProject(edit: (current: ProjectDocument) => ProjectDocument, discrete = true) {
     if (discrete) documents.beginTransaction();
     documents.setSession((current) => {

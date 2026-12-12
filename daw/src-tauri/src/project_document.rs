@@ -34,6 +34,13 @@ pub struct LoosePlacement {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VideoDocument {
+    pub source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SongDocument {
     pub id: u32,
     pub name: String,
@@ -41,6 +48,8 @@ pub struct SongDocument {
     pub bpm: f64,
     pub time_signature: (u8, u8),
     pub tracks: Vec<Track>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video: Option<VideoDocument>,
     #[serde(default = "unity")]
     pub master_volume: f64,
     #[serde(default)]
@@ -342,6 +351,7 @@ fn song_of(session: Session) -> SongDocument {
         bpm: session.bpm,
         time_signature: session.time_signature,
         tracks: session.tracks,
+        video: None,
         master_volume: session.master_volume,
         master_pan: session.master_pan,
         swing: session.swing,
@@ -454,6 +464,30 @@ mod tests {
         let saved = serde_json::to_value(&positioned).unwrap();
         let loaded: ProjectDocument = serde_json::from_value(saved).unwrap();
         assert_eq!(loaded.songs[0].canvas_position.y, 554.0);
+    }
+
+    #[test]
+    fn video_roundtrips_per_song_and_survives_source_replacement() {
+        let mut document = one_song();
+        document
+            .add_song("Second", crate::project::blank_session())
+            .unwrap();
+        document.songs[0].video = Some(VideoDocument {
+            source: "documentsize 1280x720\ntimeline duration=4s fps=24\n".into(),
+            path: Some("/art/Opening.strok".into()),
+        });
+        let path = std::env::temp_dir().join(format!("lovelace_video_{}.lvld", std::process::id()));
+        crate::project::ProjectFile::new(document).save(&path).unwrap();
+        let mut reopened = crate::project::ProjectFile::load(&path).unwrap().project;
+        std::fs::remove_file(path).ok();
+        reopened.replace_song(1, crate::project::blank_session()).unwrap();
+
+        let video = reopened.songs[0].video.as_ref().unwrap();
+        assert_eq!(video.source, "documentsize 1280x720\ntimeline duration=4s fps=24\n");
+        assert_eq!(video.path.as_deref(), Some("/art/Opening.strok"));
+        assert!(reopened.songs[1].video.is_none());
+        assert!(serde_json::to_value(&reopened.songs[1]).unwrap().get("video").is_none());
+        assert!(serde_json::to_value(reopened.project_song_session(1).unwrap()).unwrap().get("video").is_none());
     }
 
     #[test]

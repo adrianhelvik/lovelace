@@ -1,0 +1,93 @@
+documentsize 1280x720
+
+# Afterlight · the water moves with the song
+shape twilight template=rectangle
+  fill linear(top, bottom, #171935, #593862 33%, #c3576d 60%, #ff9e69 83%, #ffdb94)
+place sky shape=twilight at=0,0 size=1280x458
+
+shape pin template=ellipse
+  fill #fff2cf
+group stars at=0,0
+  repeat i 66
+    place star shape=pin center=1280*fract(sin($i*12.7)*363),285*fract(cos($i*23.1)*522) radius=0.7+fract($i*0.37),0.7+fract($i*0.37)
+      opacity 0.3+0.36*wave($t*0.24+$i)
+
+shape halo template=ellipse
+  fill radial(center, 50%, #ffb54199, #ff955422, transparent)
+place glow shape=halo at=360,-100 size=800x800
+shape light template=ellipse
+  fill linear(top, bottom, #fffad2, #ffdc8a 60%, #ff9867)
+place sun shape=light at=614,151 size=286x286
+
+shape ridge template=path
+  addpoint a at=0,234
+  addpoint b at=136,274
+  addpoint c at=186,267
+  addpoint d at=339,346
+  addpoint e at=406,339
+  addpoint f at=521,384
+  addpoint g at=601,390
+  addpoint h at=745,444
+  addpoint i at=0,463
+  close
+  fill linear(top, bottom, #583567, #b95563)
+place mountains shape=ridge at=0,0
+group valley at=1280,0 scale=-0.72,1.04
+  place slope shape=ridge at=0,0
+    fill linear(top, bottom, #57335e, #e97667)
+
+shape water template=rectangle
+  fill linear(top, bottom, #e47767, #914361 26%, #3d3157 62%, #181f3e)
+place lake shape=water at=0,443 size=1280x277
+shape glint template=ellipse
+  fill #ffce88
+group reflection at=756,446
+  repeat i 52
+    place ripple shape=glint center=(14+2*$i)*sin(25*$i+0.48*$beat),4.9*$i radius=133/(1+0.11*$i)+12*wave($i),1+1.2*wave($i*0.3)
+      opacity 0.92-0.016*$i
+
+shape shore template=path
+  addpoint a at=0,0
+  addpoint b at=110,66
+  addpoint c at=184,73
+  addpoint d at=324,134
+  addpoint e at=356,134
+  addpoint f at=463,169
+  addpoint g at=522,192
+  addpoint h at=0,215
+  close
+  fill linear(top, bottom, #211c3d, #43274d)
+place west shape=shore at=0,287
+group east at=1280,235 scale=-0.68,1.2
+  place cliff shape=shore at=0,0
+
+shape sail template=path
+  addpoint top at=0,-98
+  addpoint foot at=0,0
+  addpoint tip at=-48,0
+  addpoint curve at=0,-98 mode=controls c1=-22,-24 c2=-13,-57
+  close
+  fill #ffe7b1
+shape jib template=path
+  addpoint top at=4,-84
+  addpoint foot at=4,0
+  addpoint tip at=33,0
+  close
+  fill #ffb16a
+shape hull template=path
+  addpoint a at=-56,4
+  addpoint b at=45,4
+  addpoint c at=34,14
+  addpoint d at=-43,14
+  close
+  fill #201932
+group boat at=459,550
+  place main shape=sail at=0,0
+  place front shape=jib at=0,0
+  place base shape=hull at=0,0
+  place wake shape=glint center=-18,17 radius=86,1
+    opacity 0.48
+
+timeline duration=12s fps=30
+  0s..12s boat at 459,550 -> 696,532 ease=in-out-sine
+  0s..12s stars opacity 1 -> 0.25 ease=in

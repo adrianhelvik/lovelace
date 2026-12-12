@@ -143,7 +143,7 @@ export function normalizeProjectDocument(project: ProjectDocument, previous?: Pr
 }
 
 function sessionFromSong(project: ProjectDocument, song: SongDocument): Session {
-  const local = omit(song, "id", "name", "canvas_position");
+  const local = omit(song, "id", "name", "canvas_position", "video");
   return {
     ...local,
     title: project.title,
@@ -166,6 +166,7 @@ export function commitSongSession(project: ProjectDocument, songId: number, sess
   if (!prior) return project;
   const canonical = refreshPlacementCaches(session);
   const song = songFromSession(canonical, songId, prior.name, prior.canvas_position);
+  if (prior.video !== undefined) song.video = prior.video;
   const oldNames = new Map((project.patterns ?? []).map((pattern) => [pattern.id, pattern.name]));
   const renamed = new Map((canonical.patterns ?? []).filter((pattern) => oldNames.has(pattern.id) && oldNames.get(pattern.id) !== pattern.name)
     .map((pattern) => [pattern.id, { before: oldNames.get(pattern.id), after: pattern.name }]));

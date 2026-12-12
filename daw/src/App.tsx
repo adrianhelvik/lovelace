@@ -1,6 +1,7 @@
 import { followSoundNames, newTrackName, soundName } from "./trackNames";
 import { formatBars, formatDb, formatSemitones } from "./units";
 import { songRegionDropAtPoint, songRegionSize } from "./components/songRegionGeometry";
+import VideoWorkspace from "./video/VideoWorkspace";
 import { describeEdit } from "./describeEdit";
 import { failureReason } from "./failureReason";
 import { trackEffectCount } from "./effectCount";
@@ -18,7 +19,7 @@ import { createEffect, createMemo, createSignal, getOwner, on, onCleanup, onMoun
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
-import type { AutoPoint, Bus, Clip, Duck, EffectChain, EffectSpec, GraphSynth, Macro, Marker, MasterMixEntry, Note, Pattern, Section, Send, ProjectDocument, Session, TempoChange, Track, AudioPeaks } from "./types";
+import type { AutoPoint, Bus, Clip, Duck, EffectChain, EffectSpec, GraphSynth, Macro, Marker, MasterMixEntry, Note, Pattern, Section, Send, ProjectDocument, Session, TempoChange, Track, AudioPeaks, VideoDocument } from "./types";
 import { effectiveClipNotes, sessionLengthBeats } from "./types";
 import { createTransport } from "./transport";
 import { sameTiming, tempoMapOf, type SongTiming } from "./tempoMap";
@@ -1658,6 +1659,26 @@ export default function App() {
   const [favorites, setFavorites] = createSignal<ReadonlySet<string>>(new Set());
   const windowWidth = createWindowWidth();
   const dockLayout = () => rightDockLayout(windowWidth());
+  const [showVideo, setShowVideo] = createSignal(false);
+  const activeVideo = createMemo(() => workspace.project()?.songs.find((song) => song.id === workspace.activeSongId())?.video);
+  function changeVideo(video: VideoDocument | undefined, discrete = true) {
+    const id = workspace.activeSongId();
+    workspace.editProject((project) => ({
+      ...project,
+      songs: project.songs.map((song) => song.id === id ? { ...song, video } : song),
+    }), discrete);
+    if (discrete) history.beginTransaction();
+  }
+  function toggleVideo() {
+    const id = workspace.activeSongId();
+    if (showVideo() || id == null) { setShowVideo(false); return; }
+    playback.chooseTarget({ kind: "song", id });
+    setShowVideo(true);
+    setShowBrowser(false);
+    setShowMixer(false);
+    setShowPatch(false);
+    setShowSource(false);
+  }
   const [showMixer, setShowMixer] = createSignal(false);
   /** The playback problem the user closed. A different one shows again. */
   const [dismissedError, setDismissedError] = createSignal<string | null>(null);
@@ -1671,10 +1692,15 @@ export default function App() {
   const [mixCheckMounted, setMixCheckMounted] = createSignal(false);
   createEffect(() => { if (showMixCheck()) setMixCheckMounted(true); });
   const toggleMixCheck = () => {
+    setShowVideo(false);
     if (showMixCheck()) { setDockOpen(false); return; }
     setDockTab("mix"); setDockOpen(true);
   };
   const [showBrowser, setShowBrowser] = createSignal(false);
+  // Opening another workspace also works from the application menu.
+  createEffect(() => {
+    if (showBrowser() || showMixer() || showPatch() || showSource()) setShowVideo(false);
+  });
   function openBrowserSidebar() {
     setShowSource(false);
     setShowBrowser(true);
@@ -2483,6 +2509,24 @@ export default function App() {
       // A modal dialog keeps its keys to itself.
       if (modalDialogOpen()) return;
       const target = e.target as HTMLElement | null;
+      if (showVideo()) {
+        if (e.defaultPrevented) return;
+        if (e.key === "Escape") {
+          if (isTextEntry(target)) target?.blur();
+          else setShowVideo(false);
+          return;
+        }
+        // Keep selection and note shortcuts away from the hidden song.
+        const command = e.metaKey || e.ctrlKey;
+        const key = e.key.toLowerCase();
+        if (command && key === "z" && target?.closest(".video-code")) {
+          e.preventDefault();
+          stepHistory(e.shiftKey ? "redo" : "undo");
+          return;
+        }
+        if (command && !["s", "o", "n", "z", "y", "l", "b"].includes(key)) return;
+        if (!command && e.code !== "Space" && !(e.shiftKey && ["b", "m", "p"].includes(key))) return;
+      }
       if (!workspaceHandlesKey(e.key, keyBelongsToField(e.key, target, { command: e.metaKey || e.ctrlKey }))) return;
       const mod = e.metaKey || e.ctrlKey;
 
@@ -6665,6 +6709,8 @@ export default function App() {
     session,
     project: workspace.project,
     songId: workspace.activeSongId,
+    video: activeVideo,
+    applyVideoEdit: changeVideo,
     songName: () => workspace.project()?.songs.find((song) => song.id === workspace.activeSongId())?.name ?? "Song",
     projectPath,
     unsaved: hasUnsavedWork,
@@ -8630,6 +8676,7 @@ export default function App() {
       { id: "redo", label: "Redo", group: "Edit", shortcut: "⌘⇧Z", disabled: !history.canRedo() || structuralEdit, run: () => stepHistory("redo") },
       { id: "find-clip", label: "Find a clip", group: "Navigate", shortcut: "⌘F", run: () => setShowClipFinder(true) },
       { id: "browser", label: "Sounds", group: "View", shortcut: "⇧B", keywords: "browser presets samples effects", run: toggleBrowserSidebar },
+      { id: "video", label: showVideo() ? "Return to music" : "Open video", group: "View", keywords: "strøk strok picture motion preview drawing film", run: toggleVideo },
       { id: "mixer", label: "Mixer", group: "View", shortcut: "⇧M", run: () => setShowMixer((open) => !open) },
       { id: "patch", label: "Patch canvas", group: "View", shortcut: "⇧P", keywords: "signal path routing cables effects buses sidechain duck", run: () => setShowPatch((open) => !open) },
       { id: "mix-check", label: "Mix check", group: "View", keywords: "loudness lufs true peak tone stereo analyze master reference", run: toggleMixCheck },
@@ -8741,6 +8788,7 @@ export default function App() {
         onShowPreserved={() => setShowPreserved(true)}
         recents={recents()}
         onOpenRecent={asHandler(handleOpenRecent)}
+        videoOpen={showVideo()} onToggleVideo={toggleVideo}
         mixerOpen={showMixer()}
         onToggleMixer={() => setShowMixer((v) => !v)}
         patchOpen={showPatch()}
@@ -8852,7 +8900,7 @@ export default function App() {
         onToggleAutomationWrite={toggleAutoWrite}
       />
       <Show when={
-        editorTarget() == null
+        !showVideo() && editorTarget() == null
           && (selectedTrackIds().size > 1 || selectedClipIds().size > 1)
           && session()?.tracks.length
           ? session()
@@ -8887,7 +8935,7 @@ export default function App() {
         )}
       </Show>
 
-      <Show when={motionTarget()} keyed>
+      <Show when={!showVideo() && motionTarget()} keyed>
         {(target) => {
           const track = () => session()?.tracks.find((t) => t.id === target.trackId);
           const clips = () => track()?.clips.filter((c) => target.clipIds.has(c.id)) ?? [];
@@ -8952,7 +9000,20 @@ export default function App() {
         }
       >
         {(s) => (
-          <>
+          <Show when={!showVideo()} fallback={
+            <Show when={workspace.activeSongId()} keyed>{(id) => (
+              <VideoWorkspace
+                video={activeVideo()}
+                session={s()} timing={songTiming()} projectPath={projectPath()}
+                beat={transport.positionBeats(songTiming())} playing={transport.state() === "playing"}
+                seek={(beat) => void handleSeek(beat)} stop={() => void playback.stop()}
+                change={(video, discrete) => {
+                  if (workspace.activeSongId() === id) changeVideo(video, discrete);
+                }}
+                notify={(message) => status.flash(message)}
+                close={() => setShowVideo(false)} />
+            )}</Show>
+          }>
             <div class="flex-1 min-h-0 flex">
             <Show when={showBrowser()}>
               <BrowserSidebar
@@ -10012,7 +10073,7 @@ export default function App() {
               emitted={emitted()}
               onEmit={setEmitted}
             /></Show>
-          </>
+          </Show>
         )}
       </Show>
       <Show when={showExport() && session()}>

@@ -366,7 +366,7 @@ fn wav_bytes(samples: &[i32], bits: u32, sample_rate: u32, channels: u16) -> Res
     Ok(out)
 }
 
-fn wav_float_bytes(samples: &[f32], sample_rate: u32, channels: u16) -> Result<Vec<u8>, String> {
+pub(crate) fn wav_float_bytes(samples: &[f32], sample_rate: u32, channels: u16) -> Result<Vec<u8>, String> {
     let data_bytes = samples.len() * 4;
     // "WAVE" + fmt chunk (8 + 18) + fact chunk (8 + 4) + data chunk header (8).
     let riff = riff_size(data_bytes, 4 + 26 + 12 + 8)?;
