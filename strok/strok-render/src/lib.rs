@@ -10,6 +10,7 @@
 )]
 
 mod diff;
+mod opacity;
 mod render;
 mod sheet;
 

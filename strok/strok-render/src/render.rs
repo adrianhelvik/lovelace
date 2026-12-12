@@ -156,7 +156,7 @@ impl RenderContext {
         opts: &RenderOptions,
     ) -> Result<Vec<u8>, RenderError> {
         let pixmap = self.render_svg_to_pixmap(svg, target_w, target_h, doc_w, doc_h, opts)?;
-        Ok(unpremultiply_rgba(pixmap.data()))
+        Ok(unpremultiply_rgba(pixmap.take()))
     }
 
     fn render_svg_to_pixmap(
@@ -227,27 +227,23 @@ impl RenderContext {
             -(source_y as f32) * sy,
         );
 
-        resvg::render(&tree, transform, &mut pixmap.as_mut());
+        crate::opacity::render(&tree, transform, &mut pixmap);
         Ok(pixmap)
     }
 }
 
-/// Convert premultiplied RGBA8 pixels (from `tiny_skia::Pixmap`) into straight-alpha RGBA8.
-fn unpremultiply_rgba(premul: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(premul.len());
-    for &[r, g, b, a] in premul.as_chunks::<4>().0 {
-        if a == 255 || a == 0 {
-            out.extend_from_slice(&[r, g, b, a]);
-        } else {
-            let a32 = a as u32;
-            let half = a32 / 2;
-            let ur = ((r as u32 * 255 + half) / a32).min(255) as u8;
-            let ug = ((g as u32 * 255 + half) / a32).min(255) as u8;
-            let ub = ((b as u32 * 255 + half) / a32).min(255) as u8;
-            out.extend_from_slice(&[ur, ug, ub, a]);
+/// Reuse the pixmap allocation for straight-alpha RGBA8 video frames.
+fn unpremultiply_rgba(mut pixels: Vec<u8>) -> Vec<u8> {
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        let alpha = u32::from(pixel[3]);
+        if alpha != 0 && alpha != 255 {
+            for channel in &mut pixel[..3] {
+                let value = (u32::from(*channel) * 255 + alpha / 2) / alpha;
+                *channel = value.min(255) as u8;
+            }
         }
     }
-    out
+    pixels
 }
 
 /// Inject a clean top-left timestamp badge into an SVG document string for
@@ -464,7 +460,7 @@ mod tests {
     #[test]
     fn unpremultiply_recovers_straight_alpha() {
         // 50% alpha pure red: premultiplied ~ (128, 0, 0, 128) -> straight ~ (255, 0, 0, 128)
-        let out = unpremultiply_rgba(&[128, 0, 0, 128, 10, 20, 30, 255, 0, 0, 0, 0]);
+        let out = unpremultiply_rgba(vec![128, 0, 0, 128, 10, 20, 30, 255, 0, 0, 0, 0]);
         assert_eq!(out, vec![255, 0, 0, 128, 10, 20, 30, 255, 0, 0, 0, 0]);
     }
 
