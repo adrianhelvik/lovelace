@@ -1,0 +1,31 @@
+[package]
+name = "strok-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme.workspace = true
+description = "Command-line interface and MCP server for the Strøk vector toolkit"
+
+[[bin]]
+name = "strok"
+path = "src/main.rs"
+
+[dependencies]
+strok-core = { version = "0.2.0", path = "../strok-core" }
+strok-render = { version = "0.2.0", path = "../strok-render" }
+strok-targets = { version = "0.2.0", path = "../strok-targets" }
+anyhow = "1.0.103"
+clap = { version = "4", features = ["derive"] }
+resvg = { workspace = true }
+lovelace = { git = "https://github.com/adrianhelvik/lovelace", rev = "70f1e26186c204dbe8ff18ea9abc56c4a1de06f0", default-features = false }
+
+[dev-dependencies]
+assert_cmd = { workspace = true }
+predicates = { workspace = true }
+insta = { workspace = true }
+
+[lints]
+workspace = true

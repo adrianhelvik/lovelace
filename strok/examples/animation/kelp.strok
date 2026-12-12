@@ -1,0 +1,71 @@
+# A four-second loop in the shallows.
+# strok -f examples/animation/kelp.strok animate --frames-dir /tmp/kelp
+documentsize 640x448
+
+let tide ($p * 360)
+
+shape sea template=rectangle
+  fill linear(top, bottom, #20485c, #102335)
+place sea shape=sea at=0,0 size=640x448
+
+shape light template=ellipse
+  fill radial(center, 50%, #7ec6b680, transparent)
+place light shape=light at=54,-194 size=508x544
+
+shape sand template=path
+  addpoint left at=0,385
+  addpoint rise at=114,365 mode=catmull-rom
+  addpoint basin at=362,400 mode=catmull-rom
+  addpoint right at=640,373 mode=catmull-rom
+  addpoint lower-right at=640,448
+  addpoint lower-left at=0,448
+  close
+  fill linear(top, bottom, #213d4b, #132636)
+place sand shape=sand at=0,0
+
+shape blade template=path
+  addpoint root-left at=-4,0
+  addpoint waist-left at=-13,-63
+  addpoint shoulder-left at=-17,-136
+  addpoint plume-left at=-11,-212
+  addpoint tip at=7,-272
+  addpoint plume-right at=15,-212
+  addpoint shoulder-right at=12,-136
+  addpoint waist-right at=5,-63
+  addpoint root-right at=4,0
+  close
+  smooth all tension=0.16
+
+createlink dark-blade from=blade
+  fill linear(top, bottom, #6caca3, #163840)
+  applyeffect wave 30 span=190 phase=($tide + 110) direction=-90 origin=0,0
+
+createlink coral-blade from=blade
+  fill linear(top, bottom, #f4c778, #9d5a56, #3d3a4c)
+  applyeffect wave 38 span=230 phase=$tide direction=-90 origin=0,0
+
+createlink green-blade from=blade
+  fill linear(top, bottom, #b2d7a2, #438e80, #1e494f)
+  applyeffect wave 42 span=240 phase=($tide + 45) direction=-90 origin=0,0
+
+place far-left shape=dark-blade at=215,394 rotation=-19deg
+place far-right shape=dark-blade at=350,405 rotation=24deg
+place amber shape=coral-blade at=297,402 rotation=-8deg
+place green shape=green-blade at=321,408 rotation=11deg
+
+shape stone template=ellipse
+  fill linear(top, bottom, #42616a, #243844)
+place stone-left shape=stone at=199,393 size=50x16 rotation=-7deg
+place stone-center shape=stone at=268,400 size=72x22
+place stone-right shape=stone at=337,403 size=83x16 rotation=6deg
+
+shape motes template=ellipse
+  fill #a5cbb387
+place mote-one shape=motes at=182,146 size=3x3
+place mote-two shape=motes at=203,133 size=2x2
+place mote-three shape=motes at=189,115 size=4x4
+place mote-four shape=motes at=492,218 size=4x4
+place mote-five shape=motes at=511,201 size=2x2
+place mote-six shape=motes at=503,178 size=3x3
+
+timeline duration=4s fps=30
