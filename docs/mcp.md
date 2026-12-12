@@ -60,7 +60,7 @@ arguments.
    {"song":"examples/first-cut/first-cut.lace","start_s":0.6,"duration_s":2}
    ```
 
-2. **Check the motion against the music** with `preview_video`. At 100 BPM the second image lands at 2.4 seconds.
+2. **Inspect individual frames** with `preview_video`. At 100 BPM the second image lands at 2.4 seconds.
 
    ```json
    {"song":"examples/first-cut/first-cut.lace","file":"examples/first-cut/first-cut.strok","at":[0,"1bar","7beats"],"audio_duration_s":4,"layers":true}
@@ -73,10 +73,16 @@ arguments.
    {"song":"examples/first-cut/first-cut.lace","file":"examples/first-cut/first-cut.strok","save_to":"first-cut.lvld"}
    ```
 
-5. **Reopen and export** by passing `{"song":"first-cut.lvld"}` to `preview_video`, then calling `render_video`. Omit `range` for the whole movie.
+5. **Watch the cut** with `preview_motion`. Play the temporary MP4 at the path returned in `saved` to judge the timing against the score.
 
    ```json
-   {"song":"first-cut.lvld","range":"0bars..1bar","width":640,"save_to":"first-bar.mp4"}
+   {"song":"first-cut.lvld","range":"0bars..1bar"}
+   ```
+
+6. **Export the movie** with `render_video`. Omit `range` for the whole movie.
+
+   ```json
+   {"song":"first-cut.lvld","save_to":"first-cut.mp4"}
    ```
 
 ## Preview and export tools
@@ -106,6 +112,26 @@ Keep the same MCP process running between revisions. It retains one prepared
 soundtrack. Self-contained scores are compared by their exact text. Scores
 that import other modules or call `file()` are synthesized again so edits
 to external files are heard. The server rereads picture files on each call.
+
+### `preview_motion`
+
+Use the same `song`, `project_song`, `file`, `source` and `path` inputs as
+`preview_video`. The result is a playable MP4 on the server's filesystem.
+Each call creates a new temporary file so you can compare two drafts.
+The file survives server shutdown. Remove it after review.
+
+- `range` selects a passage on the original timeline, for example
+  `"1.5s..3s"` or `"2beats..2bars"`. Omit it to see the first four seconds
+  or the full picture if shorter. The limit is ten seconds and 600 frames.
+- `width` sets the preview width up to 1280 pixels. A preview defaults to
+  the document width capped at 640 pixels and retains the source frame rate.
+- `saved` gives the local path. The reply includes `start_s`, `duration_s`,
+  `frames`, `fps`, `width`, `height` and the soundtrack source.
+
+The preview uses the MP4 exporter, including linked video and the project
+mix unless the drawing supplies a soundtrack. It needs FFmpeg and, for
+linked footage, ffprobe. For a longer cut or a specific destination,
+use `render_video`.
 
 ### `read_video` and `write_video`
 

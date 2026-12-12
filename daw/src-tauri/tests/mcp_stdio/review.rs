@@ -158,6 +158,93 @@ fn open_previews_use_one_revision_and_do_not_change_the_window() {
 }
 
 #[test]
+fn motion_previews_reject_unbounded_requests_and_caller_chosen_destinations() {
+    let mut server = Server::start();
+    for mut args in [
+        json!({"range": "0s..11s"}),
+        json!({"range": "0s..6s"}),
+        json!({"range": "12s..13s"}),
+        json!({"range": "4beats..3beats"}),
+        json!({"width": 1281}),
+        json!({"save_to": "film.mp4"}),
+        json!({"overwrite": true}),
+    ] {
+        args["source"] = json!("documentsize 160x90\ntimeline duration=12s fps=120\n");
+        server.error("preview_motion", args);
+    }
+    assert_eq!(server.request("ping", json!({}))["result"], json!({}));
+}
+
+#[test]
+#[ignore = "requires ffmpeg and ffprobe"]
+fn motion_previews_keep_linked_footage_on_the_project_clock_and_survive_disconnect() {
+    let mut server = Server::start();
+    let dir = tempfile::tempdir().unwrap();
+    let guide = server.ok_json("composition_guide", json!({}));
+    let score = dir.path().join("score.lace");
+    let project = dir.path().join("ad.lvld");
+    std::fs::write(&score, guide["music"].as_str().unwrap()).unwrap();
+
+    // Red slides in from the left. An export that restarts the recording at
+    // zero for the requested beat would start with a black frame.
+    let source = "documentsize 960x540\ntimeline duration=5s fps=10\n\
+                  shape card template=rectangle\n  fill #ff0000\n\
+                  place wipe shape=card at=-960+960*smoothstep(0,0.5,$t),0 size=960x540\n";
+    let draft = server.ok_json("preview_motion", json!({"source":source}));
+    let recording = tempfile::TempPath::from_path(draft["saved"].as_str().unwrap());
+    assert_eq!(draft["width"], 640);
+    assert_eq!(draft["frames"], 40);
+    assert_eq!(draft["soundtrack"], "silent");
+    std::fs::copy(&recording, dir.path().join("capture.mp4")).unwrap();
+
+    let source = "documentsize 160x90\ntimeline duration=2bars fps=10\n\
+                  shape recording template=video\n  src \"capture.mp4\"\n\
+                  place stage shape=recording at=0,0 size=160x90\n";
+    server.ok(
+        "write_video",
+        json!({"song":score, "source":source, "save_to":project}),
+    );
+    let clip = server.ok_json(
+        "preview_motion",
+        json!({"song":project, "range":"1beat..2beats"}),
+    );
+    let movie = tempfile::TempPath::from_path(clip["saved"].as_str().unwrap());
+    drop(server);
+    assert_ne!(clip["saved"], draft["saved"]);
+    assert_eq!(clip["width"], 160);
+    assert_eq!(clip["start_s"], 0.6);
+    assert_eq!(clip["frames"], 6);
+    assert_eq!(clip["soundtrack"], "song");
+    check_streams(&movie, 0.6);
+    let frame = std::process::Command::new("ffmpeg")
+        .args(["-v", "error", "-i"])
+        .arg(&movie)
+        .args([
+            "-frames:v",
+            "1",
+            "-vf",
+            "scale=1:1",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgb24",
+            "-",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        frame.status.success(),
+        "{}",
+        String::from_utf8_lossy(&frame.stderr)
+    );
+    assert!(
+        matches!(frame.stdout.as_slice(), [220..=255, 0..=30, 0..=30]),
+        "{:?}",
+        frame.stdout
+    );
+}
+
+#[test]
 #[ignore = "requires ffmpeg and ffprobe"]
 fn an_export_keeps_the_selected_frames_and_mix_and_protects_the_destination() {
     let mut server = Server::start();
@@ -174,6 +261,10 @@ fn an_export_keeps_the_selected_frames_and_mix_and_protects_the_destination() {
     assert!(server.error("render_video", args).contains("overwrite"));
     assert_eq!(std::fs::read(&out).unwrap(), before);
     assert_eq!(dir.path().read_dir().unwrap().count(), 1);
+    check_streams(&out, 0.5);
+}
+
+fn check_streams(out: &std::path::Path, expected: f64) {
     let probe = std::process::Command::new("ffprobe")
         .args([
             "-v",
@@ -195,7 +286,7 @@ fn an_export_keeps_the_selected_frames_and_mix_and_protects_the_destination() {
             .find(|s| s["codec_type"] == kind)
             .unwrap();
         let duration = stream["duration"].as_str().unwrap().parse::<f64>().unwrap();
-        assert!((duration - 0.5).abs() < 0.04, "{report}");
+        assert!((duration - expected).abs() < 0.04, "{report}");
     }
 }
 

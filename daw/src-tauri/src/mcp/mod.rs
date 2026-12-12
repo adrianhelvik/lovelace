@@ -56,7 +56,8 @@ const INSTRUCTIONS: &str = "Compose music in Lovelace (.lace) and pictures in St
     Inspect music with song_summary or get_song_text \
     (song: demo, open, .lvld, .lace or .json). Use write_song_text or edit_song, preview_song to \
     listen, and analyze_song to measure. Use preview_video with file, inline source or a project \
-    song to see timed frames and optionally hear the same passage. Read and revise with read_video \
+    song to see timed frames and optionally hear the same passage. Use preview_motion for a \
+    short playable MP4 with synchronized sound. Read and revise with read_video \
     and write_video. render_video exports an MP4. With song: open, edit_song without save_to is \
     one undoable edit in the app. To change its picture, pass the base from read_open_video to \
     write_open_video. Preview drafts before applying them.";

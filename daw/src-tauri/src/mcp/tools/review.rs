@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use base64::{engine::general_purpose::STANDARD, Engine};
-use lovelace::audition::Position;
+use lovelace::audition::{Passage, Position};
 use serde_json::{json, Value};
 use strok_motion::{AudioCache, Preview, PreviewInfo};
 
@@ -20,6 +20,10 @@ const MAX_FRAMES: usize = 8;
 const MAX_PIXELS: u64 = 4_000_000;
 const DEFAULT_WIDTH: u32 = 480;
 const MAX_WIDTH: u32 = 1280;
+const MOTION_WIDTH: u32 = 640;
+const MOTION_SECONDS: f64 = 4.;
+const MAX_MOTION_SECONDS: f64 = 10.;
+const MAX_MOTION_FRAMES: u32 = 600;
 
 pub(super) fn definitions() -> Vec<Value> {
     let drawing = with(
@@ -61,6 +65,16 @@ pub(super) fn definitions() -> Vec<Value> {
             "annotations": {"readOnlyHint": true}
         }),
         json!({
+            "name": "preview_motion",
+            "title": "Watch a passage with sound",
+            "description": "Render a short playable MP4 to a fresh temporary file and return its path in saved. Uses the same timeline, linked footage and soundtrack as render_video. Open the file locally to judge motion and music together, then remove it when done. Requires ffmpeg.",
+            "inputSchema": schema(with(drawing.clone(), json!({
+                "range": {"type": "string", "description": format!("Zero-based start..end, e.g. 1s..4s or 2beats..2bars. Defaults to the first {MOTION_SECONDS} seconds or less for shorter films. Up to {MAX_MOTION_SECONDS} seconds and {MAX_MOTION_FRAMES} frames.")},
+                "width": {"type": "integer", "minimum": 1, "maximum": MAX_WIDTH, "description": format!("Width in pixels. Defaults to the document width up to {MOTION_WIDTH} pixels.")}
+            })), &[]),
+            "annotations": {"readOnlyHint": false, "destructiveHint": false}
+        }),
+        json!({
             "name": "render_video",
             "title": "Export an MP4",
             "description": "Export the same composition as preview_video, with its soundtrack or the song's mix. Use a short range to check a passage first. Requires ffmpeg. Use write_video to keep the editable project.",
@@ -84,6 +98,7 @@ pub(super) fn guide() -> Output {
         "workflow": [
             "Adapt music and send it as text to write_song_text with save_to ending in .lace. Use preview_song to listen.",
             "Pass that path as song, picture as source, at [0, \"1bar\", \"7beats\"] and audio_duration_s 4 to preview_video. Revise and repeat.",
+            "Watch the cut with preview_motion using the same song and source. Play the temporary MP4 at saved.",
             "Use write_video with the same song and source and a new .lvld save_to. Pass the saved project as song to preview_video and render_video."
         ],
         "music_notes": "Note lengths are fractions of a whole note. D4:8 is an eighth, r:4 a quarter rest. Join notes with >> or stack pitches like [D3 A3 F#4]:2. @pitch follows each note.",
@@ -332,6 +347,42 @@ pub(super) fn preview_video(args: &Args, cache: &mut AudioCache) -> Result<Outpu
     })
 }
 
+pub(super) fn preview_motion(args: &Args, cache: &mut AudioCache) -> Result<Output, String> {
+    let width = width(args, MAX_WIDTH)?;
+    let passage = args.maybe_text("range")?.map(str::parse).transpose()?;
+    let composition = Composition::prepare(args, cache)?;
+    let info = composition.preview.info();
+    let width = width.unwrap_or_else(|| (info.width.round() as u32).clamp(1, MOTION_WIDTH));
+    let end = info.duration.min(MOTION_SECONDS);
+    let passage = passage.unwrap_or(Passage::Range(
+        Position::Seconds(0.)..Position::Seconds(end),
+    ));
+    let span = composition
+        .preview
+        .export_range(Some(&passage))
+        .map_err(|e| format!("{e:#}"))?;
+    let duration = span.end - span.start;
+    if duration > MAX_MOTION_SECONDS + 1e-6
+        || (duration * info.fps).round() > f64::from(MAX_MOTION_FRAMES)
+    {
+        return Err(format!(
+            "Choose a range of at most {MAX_MOTION_SECONDS} seconds and {MAX_MOTION_FRAMES} frames, or use render_video for a longer movie."
+        ));
+    }
+
+    // Reserve our own unique path. The exporter replaces only that empty file.
+    // Keep it past server shutdown on success, and unlink it on any error.
+    let path = tempfile::Builder::new()
+        .prefix("lovelace-preview-")
+        .suffix(".mp4")
+        .tempfile()
+        .map_err(|e| e.to_string())?
+        .into_temp_path();
+    let result = movie(composition, &path, Some(width), Some(passage), true)?;
+    path.keep().map_err(|e| e.to_string())?;
+    Ok(result)
+}
+
 pub(super) fn render_video(args: &Args, cache: &mut AudioCache) -> Result<Output, String> {
     let save_to = args.text("save_to")?;
     let overwrite = args.flag("overwrite", false)?;
@@ -342,6 +393,16 @@ pub(super) fn render_video(args: &Args, cache: &mut AudioCache) -> Result<Output
     let width = width(args, 4096)?;
     let passage = args.maybe_text("range")?.map(str::parse).transpose()?;
     let composition = Composition::prepare(args, cache)?;
+    movie(composition, Path::new(save_to), width, passage, overwrite)
+}
+
+fn movie(
+    composition: Composition,
+    path: &Path,
+    width: Option<u32>,
+    passage: Option<Passage>,
+    overwrite: bool,
+) -> Result<Output, String> {
     let info = composition.preview.info();
     let out_width = width.map_or(info.width.round().max(1.), f64::from);
     let out_height = (out_width * info.height / info.width).round().max(1.);
@@ -349,16 +410,21 @@ pub(super) fn render_video(args: &Args, cache: &mut AudioCache) -> Result<Output
         return Err("The movie dimensions are too large. Reduce `width` or adjust the document's aspect ratio.".into());
     }
     let soundtrack = composition.soundtrack(&info);
+    let span = composition
+        .preview
+        .export_range(passage.as_ref())
+        .map_err(|e| format!("{e:#}"))?;
     let report = video::export_movie(
         &composition.preview,
         composition.song,
-        Path::new(save_to),
+        path,
         width,
         passage,
         overwrite,
     )?;
     let meta = json!({
-        "saved": save_to,
+        "saved": path.to_str().ok_or("The movie path must be valid UTF-8.")?,
+        "start_s": span.start,
         "duration_s": report.duration,
         "frames": report.frames,
         "fps": report.fps,

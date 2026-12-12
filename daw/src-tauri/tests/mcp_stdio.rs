@@ -116,7 +116,7 @@ fn the_tool_list_describes_every_tool_with_an_object_schema() {
     assert_eq!(
         names,
         ["song_summary", "get_song", "get_song_text", "edit_song", "write_song_text", "list_songs", "add_song", "analyze_song", "render_song", "list_effects", "list_profiles", "open_song_state", "read_open_video", "write_open_video",
-         "read_video", "write_video", "composition_guide", "preview_song", "preview_video", "render_video"]
+         "read_video", "write_video", "composition_guide", "preview_song", "preview_video", "preview_motion", "render_video"]
     );
     for tool in tools {
         assert!(tool["description"].as_str().unwrap().len() > 40, "{tool}");

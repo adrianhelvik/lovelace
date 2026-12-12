@@ -279,6 +279,7 @@ impl Tools {
             "read_video" => picture::read(&args),
             "write_video" => picture::write(&args),
             "preview_video" => review::preview_video(&args, &mut self.audio),
+            "preview_motion" => review::preview_motion(&args, &mut self.audio),
             "render_video" => review::render_video(&args, &mut self.audio),
             _ => song_call(name, args),
         }
