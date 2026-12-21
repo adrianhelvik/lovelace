@@ -1008,13 +1008,22 @@ Any numeric expression (`at=`, `size=`, `rotation=`, `offset=`, `opacity`,
 - `$duration` — total duration in seconds
 
 And built-in math / easing functions: `sin`, `cos`, `tan`, `atan2`, `deg`, `rad`, `abs`, `sqrt`,
-`floor`, `ceil`, `round`, `min`, `max`, `pow`, `fract`, `lerp`,
+`floor`, `ceil`, `round`, `min`, `max`, `pow`, `exp`, `log`, `sign`, `mod`, `fract`, `step`, `lerp`,
 `mix`, `clamp`, `smoothstep`, `wave` (`0..1` smooth oscillation), `pingpong`,
 `ease_in`, `ease_out`, `ease_in_out`, `ease_in_quad`, `ease_out_quad`,
 `ease_in_out_quad`, `ease_in_cubic`, `ease_out_cubic`, `ease_in_out_cubic`,
 `ease_in_sine`, `ease_out_sine`, `ease_in_out_sine`, `ease_out_back`,
 `ease_in_out_back`, `ease_out_bounce`, `ease_out_elastic`, `spring`, plus
 constants `pi` and `tau`.
+
+Three more help motion look natural:
+
+- `noise(x)` drifts smoothly between -1 and 1. `at=noise($t*2)*6,noise($t*2+40)*6`
+  is a hand-held camera. Add a number to `x` to get another, unrelated drift.
+- `hash(x)` is a random number from 0 to 1, always the same for the same `x`.
+  Use it to scatter things in a `repeat`.
+- `remap(x, a, b, c, d)` moves the range `a` to `b` onto `c` to `d`, and stops at
+  the ends. `opacity remap($beat, 4, 8, 0, 1)` fades in from beat 4 to beat 8.
 
 ### 2. Declarative `timeline` blocks
 

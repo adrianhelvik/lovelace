@@ -41,6 +41,10 @@ shader fjord sun_x=0 sun_y=0.06 ahead=0 eye=1 peaks=1 snow=0.5 wind=0.4 haze=0.4
     return (sum * 15.0 + 0.6) * valley * peaks - 0.7;
   }
   fn sun() -> vec3f { return normalize(vec3f(sun_x, sun_y, 1.0)); }
+  fn dusk() -> vec3f {
+    // The sun lights the air for a while after it has set.
+    return linear(sunlight) * smoothstep(-0.22, 0.03, sun_y);
+  }
   fn starlight(d: vec3f) -> f32 {
     // Stars sit in a grid on the sky's dome, one per cell at most.
     let p = vec2f(atan2(d.x, d.z), asin(clamp(d.y, -1.0, 1.0))) * 90.0;
@@ -70,13 +74,13 @@ shader fjord sun_x=0 sun_y=0.06 ahead=0 eye=1 peaks=1 snow=0.5 wind=0.4 haze=0.4
     let h = max(d.y, 0.0);
     let toward = max(dot(d, sun()), 0.0);
     var c = mix(linear(sky_low), linear(sky_high), 1.0 - exp(-h * 5.0));
-    c += linear(sunlight) * (pow(toward, 6.0) * 0.35 + pow(toward, 60.0) * 0.8);
-    c += linear(sunlight) * smoothstep(0.99955, 0.9998, toward) * 14.0 * smoothstep(-0.03, 0.0, d.y);
+    c += dusk() * (pow(toward, 6.0) * 0.35 + pow(toward, 60.0) * 0.8);
+    c += dusk() * smoothstep(0.99955, 0.9998, toward) * 14.0 * smoothstep(-0.03, 0.0, d.y);
     c += vec3f(0.85, 0.92, 1.0) * starlight(d) * stars * 1.6 + curtain(d);
     // High, thin cloud lit from below.
     let plane = d.xz / (h + 0.12);
     let cloud = smoothstep(0.45 - clouds, 1.0 - clouds, fbm(plane * vec2f(0.55, 1.4) + vec2f(time * 0.012, 4.0), 6));
-    let glow = mix(linear(sky_low) * 0.9, linear(sunlight) * 1.8, pow(toward, 5.0));
+    let glow = mix(linear(sky_low) * 0.9, dusk() * 1.8, pow(toward, 5.0));
     return mix(c, glow, cloud * min(clouds * 1.2, 0.8) * smoothstep(0.0, 0.12, h));
   }
   fn march(o: vec3f, d: vec3f, detail: i32, steps: i32) -> f32 {
@@ -135,7 +139,7 @@ shader fjord sun_x=0 sun_y=0.06 ahead=0 eye=1 peaks=1 snow=0.5 wind=0.4 haze=0.4
   }
   fn air(c: vec3f, d: vec3f, t: f32) -> vec3f {
     let toward = pow(max(dot(d, sun()), 0.0), 5.0);
-    let fog = mix(mix(linear(sky_low), linear(sky_high), 0.45), linear(sunlight), toward * 0.7);
+    let fog = mix(mix(linear(sky_low), linear(sky_high), 0.45), dusk(), toward * 0.7 * smoothstep(-0.22, 0.03, sun_y));
     return mix(fog * 0.85, c, exp(-pow(t * 0.05 * haze, 1.8) * 1.5));
   }
   fn waves(p: vec2f, t: f32) -> vec3f {
