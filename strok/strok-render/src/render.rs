@@ -290,11 +290,16 @@ fn paint_shader(href: &str, scale: f64) -> Result<Vec<u8>, String> {
     let job = ShaderJob::from_href(href).ok_or("a shader paint in the SVG is damaged")?;
     let (width, height) = crate::shader::fit_size(job.area[2] * scale, job.area[3] * scale);
     let rgba = crate::shader::run(&job, width, height, None)?;
-    // The PNG only lives until resvg decodes it, so favor speed over size.
+    // resvg only reads encoded pictures, and decodes this one right away.
+    // Compressing it would cost more time than drawing the rest of the frame.
     let mut png = Vec::new();
-    PngEncoder::new_with_quality(&mut png, CompressionType::Fast, FilterType::NoFilter)
-        .write_image(&rgba, width, height, image::ExtendedColorType::Rgba8)
-        .map_err(|e| e.to_string())?;
+    PngEncoder::new_with_quality(
+        &mut png,
+        CompressionType::Uncompressed,
+        FilterType::NoFilter,
+    )
+    .write_image(&rgba, width, height, image::ExtendedColorType::Rgba8)
+    .map_err(|e| e.to_string())?;
     Ok(png)
 }
 

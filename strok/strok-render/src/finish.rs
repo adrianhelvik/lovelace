@@ -70,30 +70,35 @@ fn to_srgb(value: f32) -> f32 {
     }
 }
 
-/// `to_srgb` for a whole frame. Indexing by the square root spreads the table
-/// evenly over what the eye sees, so 1024 steps are exact to a tenth of a
-/// displayed level.
-struct Encoder(Vec<f32>);
+/// A function of brightness, worked out once and looked up for every pixel.
+/// Indexing by the square root spreads the table evenly over what the eye sees,
+/// so 1024 steps are exact to a tenth of a displayed level. Light brighter than
+/// white is rare and gets the exact answer.
+struct Curve<F> {
+    table: Vec<f32>,
+    exact: F,
+}
 
-impl Encoder {
+impl<F: Fn(f32) -> f32> Curve<F> {
     const STEPS: usize = 1024;
 
-    fn new() -> Self {
-        Self(
-            (0..=Self::STEPS + 1)
-                .map(|i| {
-                    let root = i as f32 / Self::STEPS as f32;
-                    to_srgb(root * root) * 255.0
-                })
-                .collect(),
-        )
+    fn new(exact: F) -> Self {
+        let table = (0..=Self::STEPS + 1)
+            .map(|i| {
+                let root = i as f32 / Self::STEPS as f32;
+                exact(root * root)
+            })
+            .collect();
+        Self { table, exact }
     }
 
-    /// The displayed level, 0 to 255, before rounding.
-    fn level(&self, value: f32) -> f32 {
-        let at = value.clamp(0.0, 1.0).sqrt() * Self::STEPS as f32;
+    fn at(&self, value: f32) -> f32 {
+        if value > 1.0 {
+            return (self.exact)(value);
+        }
+        let at = value.max(0.0).sqrt() * Self::STEPS as f32;
         let i = at as usize;
-        let (a, b) = (self.0[i], self.0[i + 1]);
+        let (a, b) = (self.table[i], self.table[i + 1]);
         a + (b - a) * (at - i as f32)
     }
 }
@@ -142,11 +147,12 @@ impl Light {
     /// Straight-alpha RGBA8, rounded with one level of noise so that smooth
     /// gradients do not turn into bands.
     fn encode(&self) -> Vec<u8> {
-        let encoder = Encoder::new();
+        // The displayed level, 0 to 255, before rounding.
+        let level = Curve::new(|v| to_srgb(v.min(1.0)) * 255.0);
         let mut out = Vec::with_capacity(self.pixels.len() * 4);
         for (i, (pixel, alpha)) in self.pixels.iter().zip(&self.alpha).enumerate() {
             let noise = random(i % self.width, i / self.width, 0);
-            out.extend(pixel.map(|c| (encoder.level(c) + noise) as u8));
+            out.extend(pixel.map(|c| (level.at(c) + noise) as u8));
             out.push(*alpha);
         }
         out
@@ -187,11 +193,12 @@ impl Light {
         if amount <= 0.0 || radius < 0.5 {
             return;
         }
+        let keep = Curve::new(|v| smoothstep(threshold, 1.0, to_srgb(v.min(1.0))));
         let bright: Vec<Rgb> = self
             .pixels
             .iter()
             .map(|c| {
-                let keep = smoothstep(threshold, 1.0, to_srgb(luma(*c).min(1.0)));
+                let keep = keep.at(luma(*c));
                 c.map(|v| v * keep)
             })
             .collect();
@@ -199,15 +206,7 @@ impl Light {
         // widths together look like that, where one looks like a blur.
         for (width, weight) in [(0.35, 0.5), (1.0, 0.3), (2.6, 0.2)] {
             let glow = Glow::spread(&bright, self.width, self.height, radius * width);
-            for y in 0..self.height {
-                for x in 0..self.width {
-                    let g = glow.at(x, y);
-                    let pixel = &mut self.pixels[y * self.width + x];
-                    for (c, v) in pixel.iter_mut().zip(g) {
-                        *c += v * weight * amount;
-                    }
-                }
-            }
+            glow.add_to(&mut self.pixels, self.width, weight * amount);
         }
     }
 
@@ -215,10 +214,11 @@ impl Light {
         // Contrast pivots around the middle grey of a photograph.
         const GREY: f32 = 0.18;
         let gain = exposure.exp2();
+        let curve = Curve::new(|v| GREY * (v / GREY).powf(contrast));
         for pixel in &mut self.pixels {
             let mut c = pixel.map(|v| v * gain);
             if contrast != 1.0 {
-                c = c.map(|v| GREY * (v / GREY).powf(contrast));
+                c = c.map(|v| curve.at(v));
             }
             let grey = luma(c);
             *pixel = c.map(|v| (grey + (v - grey) * saturation).max(0.0));
@@ -313,21 +313,31 @@ impl Glow {
         }
     }
 
-    fn at(&self, x: usize, y: usize) -> Rgb {
+    /// Add the glow to a full-size frame, smoothly enlarged.
+    fn add_to(&self, pixels: &mut [Rgb], width: usize, gain: f32) {
+        // The two nearest samples, and how far it is from the first to the
+        // second.
         let place = |v: usize, len: usize| {
             let p = ((v as f32 + 0.5) / self.step as f32 - 0.5).clamp(0.0, (len - 1) as f32);
             let i = (p as usize).min(len.saturating_sub(2));
             (i, (i + 1).min(len - 1), p - i as f32)
         };
-        let (x0, x1, fx) = place(x, self.width);
-        let (y0, y1, fy) = place(y, self.height);
-        let p = |x: usize, y: usize| self.pixels[y * self.width + x];
-        let (a, b, c, d) = (p(x0, y0), p(x1, y0), p(x0, y1), p(x1, y1));
-        std::array::from_fn(|i| {
-            let top = a[i] + (b[i] - a[i]) * fx;
-            let bottom = c[i] + (d[i] - c[i]) * fx;
-            top + (bottom - top) * fy
-        })
+        let columns: Vec<_> = (0..width).map(|x| place(x, self.width)).collect();
+        let mut line = vec![[0.0; 3]; self.width];
+        for (y, row) in pixels.chunks_mut(width).enumerate() {
+            let (y0, y1, fy) = place(y, self.height);
+            let above = &self.pixels[y0 * self.width..][..self.width];
+            let below = &self.pixels[y1 * self.width..][..self.width];
+            for ((out, a), b) in line.iter_mut().zip(above).zip(below) {
+                *out = std::array::from_fn(|i| (a[i] + (b[i] - a[i]) * fy) * gain);
+            }
+            for (pixel, &(x0, x1, fx)) in row.iter_mut().zip(&columns) {
+                let (a, b) = (line[x0], line[x1]);
+                for (i, c) in pixel.iter_mut().enumerate() {
+                    *c += a[i] + (b[i] - a[i]) * fx;
+                }
+            }
+        }
     }
 }
 
@@ -378,6 +388,16 @@ mod tests {
 
     fn level(pixmap: &Pixmap, x: u32, y: u32) -> u8 {
         pixmap.pixel(x, y).unwrap().green()
+    }
+
+    #[test]
+    fn a_curve_stays_within_a_tenth_of_a_displayed_level() {
+        let curve = Curve::new(|v| to_srgb(v) * 255.0);
+        for i in 0..=100_000 {
+            let v = (i as f32 / 80_000.0).powi(2);
+            let miss = (curve.at(v) - to_srgb(v) * 255.0).abs();
+            assert!(miss < 0.1, "off by {miss} at {v}");
+        }
     }
 
     #[test]

@@ -868,6 +868,54 @@ fn worker_count(requested: Option<usize>) -> usize {
         .max(1)
 }
 
+/// Make `count` frames on several threads and hand them to `write` in order.
+///
+/// Each worker makes every n-th frame and keeps at most one finished frame
+/// waiting, so a long film never piles up in memory. The first error stops all
+/// of them.
+fn in_order<T: Send>(
+    count: u32,
+    workers: usize,
+    make: impl Fn(u32) -> Result<T> + Sync,
+    mut write: impl FnMut(T) -> Result<()>,
+) -> Result<()> {
+    let workers = workers.max(1);
+    std::thread::scope(|scope| {
+        let (threads, queues): (Vec<_>, Vec<_>) = (0..count)
+            .take(workers)
+            .map(|first| {
+                let (done, queue) = std::sync::mpsc::sync_channel(1);
+                let make = &make;
+                let thread = scope.spawn(move || {
+                    for frame in (first..count).step_by(workers) {
+                        // Sending fails when the writer has given up.
+                        if done.send(make(frame)).is_err() {
+                            break;
+                        }
+                    }
+                });
+                (thread, queue)
+            })
+            .unzip();
+        // A worker that panics closes its queue.
+        let result = queues
+            .iter()
+            .cycle()
+            .take(count as usize)
+            .try_for_each(|q| {
+                let frame = q
+                    .recv()
+                    .map_err(|_| anyhow::anyhow!("video render worker panicked"))?;
+                write(frame?)
+            });
+        drop(queues);
+        for thread in threads {
+            let _ = thread.join();
+        }
+        result
+    })
+}
+
 fn parse_scene(source: &str, path: Option<&Path>, time: TimeContext) -> Result<Scene> {
     match path {
         Some(path) => dsl_parse::parse_file_with_path_at(source, path, time),
@@ -1412,63 +1460,22 @@ fn encode_plan(
     };
     let ctx = RenderContext::new();
     let workers = worker_count(opts.workers);
-    let batch_size = (workers * 2).max(4);
     let scheme = opts.scheme.as_deref();
-
-    let mut write_err: Option<anyhow::Error> = None;
-
-    for batch_start in (0..total_frames).step_by(batch_size) {
-        let batch_end = (batch_start + batch_size as u32).min(total_frames);
-        let batch_len = (batch_end - batch_start) as usize;
-        let frame_indices: Vec<u32> = (batch_start..batch_end).collect();
-        let active_workers = workers.min(batch_len);
-        let chunk_size = batch_len.div_ceil(active_workers);
-
-        let batch_frames: Result<Vec<(u32, Vec<u8>)>> = std::thread::scope(|scope| {
-            let mut handles = Vec::new();
-            for chunk in frame_indices.chunks(chunk_size) {
-                let ctx_ref = &ctx;
-                let opts_ref = &render_opts;
-                handles.push(scope.spawn(move || -> Result<Vec<(u32, Vec<u8>)>> {
-                    let mut local = Vec::with_capacity(chunk.len());
-                    for &frame_idx in chunk {
-                        let t = span.start + frame_idx as f64 / fps;
-                        let (rgba, _) = plan.render_rgba_at(ctx_ref, t, w, h, opts_ref, scheme)?;
-                        local.push((frame_idx, rgba));
-                    }
-                    Ok(local)
-                }));
-            }
-
-            let mut collected = Vec::with_capacity(batch_len);
-            for h in handles {
-                let part = h
-                    .join()
-                    .map_err(|_| anyhow::anyhow!("video render worker panicked"))??;
-                collected.extend(part);
-            }
-            collected.sort_by_key(|(idx, _)| *idx);
-            Ok(collected)
-        });
-
-        let frames = match batch_frames {
-            Ok(f) => f,
-            Err(e) => {
-                write_err = Some(e);
-                break;
-            }
-        };
-
-        for (_, rgba) in frames {
-            if let Err(e) = stdin.write_all(&rgba) {
-                write_err = Some(anyhow::anyhow!("failed writing frame to ffmpeg: {e}"));
-                break;
-            }
-        }
-        if write_err.is_some() {
-            break;
-        }
-    }
+    let write_err = in_order(
+        total_frames,
+        workers,
+        |frame| {
+            let t = span.start + f64::from(frame) / fps;
+            let (rgba, _) = plan.render_rgba_at(&ctx, t, w, h, &render_opts, scheme)?;
+            Ok(rgba)
+        },
+        |rgba| {
+            stdin
+                .write_all(&rgba)
+                .map_err(|e| anyhow::anyhow!("failed writing frame to ffmpeg: {e}"))
+        },
+    )
+    .err();
 
     let _ = stdin.flush();
     drop(stdin);
@@ -1504,4 +1511,59 @@ fn encode_plan(
         duration,
         elapsed_secs: started.elapsed().as_secs_f64(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frames_are_written_in_order_whichever_is_done_first() {
+        for (count, workers) in [(0, 4), (1, 4), (3, 8), (50, 4), (7, 1)] {
+            let mut written = Vec::new();
+            in_order(
+                count,
+                workers,
+                |frame| {
+                    std::thread::sleep(std::time::Duration::from_micros(
+                        u64::from(frame * 7 % 5) * 200,
+                    ));
+                    Ok(frame)
+                },
+                |frame| {
+                    written.push(frame);
+                    Ok(())
+                },
+            )
+            .unwrap();
+            assert_eq!(written, (0..count).collect::<Vec<_>>());
+        }
+    }
+
+    #[test]
+    fn a_failed_frame_a_failed_write_or_a_panic_ends_the_export_with_its_error() {
+        let make = |frame| match frame {
+            9 => bail!("frame 9 is broken"),
+            _ => Ok(frame),
+        };
+        let broken = in_order(1000, 4, make, |_| Ok(())).unwrap_err();
+        assert_eq!(broken.to_string(), "frame 9 is broken");
+
+        let full = in_order(1000, 4, Ok, |frame| match frame {
+            5 => bail!("disk full"),
+            _ => Ok(()),
+        });
+        assert_eq!(full.unwrap_err().to_string(), "disk full");
+
+        let panicked = in_order(
+            1000,
+            4,
+            |frame| {
+                assert_ne!(frame, 6, "a panic made for this test");
+                Ok(frame)
+            },
+            |_| Ok(()),
+        );
+        assert!(panicked.is_err());
+    }
 }
