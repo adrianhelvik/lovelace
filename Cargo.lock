@@ -2410,6 +2410,7 @@ dependencies = [
  "serde_json",
  "strok-core",
  "strok-motion",
+ "strok-render",
  "symphonia",
  "tauri",
  "tauri-build",

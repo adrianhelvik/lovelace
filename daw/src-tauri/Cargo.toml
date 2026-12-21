@@ -45,6 +45,7 @@ coreaudio-rs = { version = "0.11", default-features = false, features = ["audio_
 
 [dev-dependencies]
 tauri = { version = "2", features = ["test"] }
+strok-render = { path = "../../strok/strok-render" }
 symphonia = { version = "0.5", default-features = false, features = ["wav", "pcm", "flac", "mp3"] }
 
 [[test]]
