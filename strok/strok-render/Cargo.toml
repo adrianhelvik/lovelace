@@ -13,6 +13,12 @@ description = "Deterministic SVG and PNG rendering for Strøk documents"
 strok-core = { version = "0.2.0", path = "../strok-core" }
 resvg = { workspace = true }
 thiserror = "2"
+# Compile and run `shader` blocks. The device features cover Metal, Vulkan and
+# DirectX 12. `naga` is the WGSL front end wgpu itself uses; calling it directly
+# gives errors with source positions, also on machines without a GPU.
+wgpu = { version = "31.0.1", default-features = false, features = ["std", "wgsl", "metal", "vulkan", "dx12"] }
+naga = { version = "31.0.1", features = ["wgsl-in"] }
+pollster = "1"
 # Used by the perceptual diff comparator (E3.3), shared with the golden harness.
 image = { workspace = true }
 

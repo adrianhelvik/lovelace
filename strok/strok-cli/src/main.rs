@@ -449,21 +449,8 @@ fn run() -> Result<()> {
                                 }
                                 // Better approach: emit just that shape
                                 let single_scene = strok_core::scene::Scene {
-                                    document_size: scene.document_size,
-                                    imports: vec![],
-                                    palette: Default::default(),
-                                    design_tokens: vec![],
-                                    lets: vec![],
-                                    defaults: vec![],
                                     shapes: vec![shape.clone()],
-                                    components: vec![],
-                                    nodes: vec![],
-                                    imported_shape_names: Default::default(),
-                                    repeat_expanded_nodes: Default::default(),
-                                    timeline: None,
-                                    camera: None,
-                                    sequence: None,
-                                    runtime: Default::default(),
+                                    ..strok_core::scene::Scene::new(scene.document_size)
                                 };
                                 let out = dsl_emit::emit_scene(&single_scene);
                                 // Strip documentsize line
@@ -577,7 +564,7 @@ fn run() -> Result<()> {
                             .map_err(|e: String| anyhow::anyhow!("invalid --at: {e}"))?;
                         let text = std::fs::read_to_string(path)
                             .with_context(|| format!("failed to read '{}'", file))?;
-                        let png = if dsl_parse::declares_sequence(&text) {
+                        let film_frame = || {
                             let anim_opts = animate::AnimateOptions {
                                 width: *width,
                                 height: *height,
@@ -586,28 +573,36 @@ fn run() -> Result<()> {
                                 scheme: scheme.clone(),
                                 ..Default::default()
                             };
-                            animate::render_sequence_frame_at(
-                                &text,
-                                Some(path),
-                                position,
-                                &anim_opts,
-                            )?
+                            animate::render_film_frame_at(&text, Some(path), position, &anim_opts)
+                        };
+                        let png = if dsl_parse::declares_sequence(&text) {
+                            film_frame()?
                         } else {
                             let tc = animate::frame_time(&text, Some(path), position)?;
+                            let timed = tc.duration > 0.0;
                             let scene = strok_core::animate::evaluate_source_at(
                                 &text,
                                 Some(path),
                                 tc,
                                 scheme.as_deref(),
                             )?;
-                            render_one(
-                                &scene,
-                                None,
-                                node.as_deref(),
-                                &opts,
-                                *annotate,
-                                outline.as_ref(),
-                            )?
+                            // Inspection views show one sharp moment.
+                            let inspecting = node.is_some()
+                                || *annotate
+                                || outline.is_some()
+                                || region.is_some();
+                            if timed && scene.shutter().is_some() && !inspecting {
+                                film_frame()?
+                            } else {
+                                render_one(
+                                    &scene,
+                                    None,
+                                    node.as_deref(),
+                                    &opts,
+                                    *annotate,
+                                    outline.as_ref(),
+                                )?
+                            }
                         };
                         match out {
                             Some(p) => {

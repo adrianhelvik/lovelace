@@ -306,7 +306,7 @@ group fixed at=30,4
             host_clock: Some((BeatMap::new(48_000.0, 60.0, &[(1.0, 120.0)]), 3.0)),
             ..Default::default()
         };
-        let preview = Preview::new(&CARD.to_owned(), None, &options).unwrap();
+        let preview = Preview::new(CARD, None, &options).unwrap();
         let info = preview.info();
         assert_eq!(
             (info.width, info.height, info.duration, info.fps),

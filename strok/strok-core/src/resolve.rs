@@ -8,6 +8,7 @@ use crate::path_point::{
     placement_transform_matrix_with_rest, CurveMode, Flip, PathData, Placement,
 };
 use crate::scene::*;
+use crate::shader::{check_paint, FinishJob, FinishOp, FinishStep, Shader, ShaderArg, ShaderPaint};
 use crate::shape::*;
 use crate::types::{self, Color, Direction, GradientStop, LinearGradient, RadialGradient};
 
@@ -59,8 +60,57 @@ pub fn resolve_scene(scene: &Scene) -> String {
     }
 
     svg.push_str(&body);
+    if let Some(finish) = finish_job(scene, [vx, vy, vw, vh]) {
+        svg.push_str(&finish.to_svg());
+    }
     svg.push_str("</svg>\n");
     svg
+}
+
+/// The scene's `finish` passes with every shader argument in place.
+/// `shutter` is left out: it averages several evaluated frames, so the caller
+/// that schedules frames applies it.
+fn finish_job(scene: &Scene, view: [f64; 4]) -> Option<FinishJob> {
+    let steps: Vec<FinishStep> = scene
+        .finish
+        .iter()
+        .filter_map(|op| {
+            Some(match op {
+                FinishOp::Shutter { .. } => return None,
+                FinishOp::Bloom {
+                    amount,
+                    threshold,
+                    radius,
+                } => FinishStep::Bloom {
+                    amount: *amount,
+                    threshold: *threshold,
+                    radius: *radius,
+                },
+                FinishOp::Grade {
+                    exposure,
+                    contrast,
+                    saturation,
+                } => FinishStep::Grade {
+                    exposure: *exposure,
+                    contrast: *contrast,
+                    saturation: *saturation,
+                },
+                FinishOp::Vignette { amount } => FinishStep::Vignette { amount: *amount },
+                FinishOp::Grain { amount, size } => FinishStep::Grain {
+                    amount: *amount,
+                    size: *size,
+                },
+                FinishOp::Shader(paint) => {
+                    let shader = scene.shaders.iter().find(|s| s.name == paint.name)?;
+                    FinishStep::Shader(shader.job(paint, scene.runtime.eval_time, view, view))
+                }
+            })
+        })
+        .collect();
+    (!steps.is_empty()).then_some(FinishJob {
+        steps,
+        frame: scene.runtime.eval_frame,
+    })
 }
 
 /// Resolve the scene to SVG with an **annotate overlay** (C6 / E3.2): each
@@ -591,6 +641,7 @@ fn resolve_node(
             if let Some(opacity) = group.opacity {
                 svg.push_str(&format!(" opacity=\"{}\"", types::fmt_num(opacity)));
             }
+            emit_svg_blend(group.blend, svg);
             svg.push_str(">\n");
 
             // Collect child names before resolving (for bbox offset)
@@ -786,8 +837,12 @@ fn resolve_boolean(
     let stroke_dasharray = resolve_stroke_dasharray(&boolean.operations, &merged, &scene.defaults);
     let opacity = resolve_opacity(&boolean.operations, &merged, &scene.defaults);
     let blur = resolve_blur(&boolean.operations, &merged, &scene.defaults);
-    let fill_ref = register_gradient_color(&fill, &boolean.name, "fill", svg_defs);
-    let stroke_ref = register_gradient_color(&stroke, &boolean.name, "stroke", svg_defs);
+    let shape_box = natural_bbox(&pd);
+    // A miter can reach two stroke widths past a sharp corner.
+    let margin = stroke_width.unwrap_or(1.0) * 2.0;
+    let name = boolean.name.as_str();
+    let fill_ref = register_paint(scene, &fill, name, "fill", shape_box, 0.0, svg_defs);
+    let stroke_ref = register_paint(scene, &stroke, name, "stroke", shape_box, margin, svg_defs);
     let blur_ref = register_blur_filter(&blur, &boolean.name, svg_defs);
 
     svg.push_str(prefix);
@@ -823,6 +878,10 @@ fn resolve_boolean(
     if let Some(filter) = blur_ref {
         svg.push_str(&format!(" filter=\"url(#{})\"", filter));
     }
+    emit_svg_blend(
+        resolve_blend(&boolean.operations, &merged, &scene.defaults),
+        svg,
+    );
     svg.push_str(" />\n");
 }
 
@@ -928,6 +987,7 @@ fn resolve_place(
     // Compute and store bbox for this placed shape. Under rotation/skew the bbox
     // is the AABB of the transformed corners (E2.3 correct-bbox-under-transform),
     // so anchors / RelativeTo land correctly on a rotated element.
+    let mut shape_box = (0.0, 0.0, 0.0, 0.0);
     if let Some(ref pl) = placement {
         let mut bbox = if let Some(rest) = &rest {
             let matrix = placement_transform_matrix_with_rest(rest, pl, true);
@@ -936,6 +996,7 @@ fn resolve_place(
         } else {
             placed_bbox(&pd, pl)
         };
+        shape_box = bbox;
         if let Some(ref t) = post_transform {
             bbox = crate::attrs::transform_bbox(t, bbox.0, bbox.1, bbox.2, bbox.3);
         }
@@ -951,9 +1012,12 @@ fn resolve_place(
         .as_ref()
         .and_then(|name| register_mask_def(scene, &format!("mask-{}", place.name), name, svg_defs));
 
-    // Register gradient defs if fill or stroke is a gradient
-    let fill_ref = register_gradient_color(&fill, &place.name, "fill", svg_defs);
-    let stroke_ref = register_gradient_color(&stroke, &place.name, "stroke", svg_defs);
+    // Register the definition behind a gradient or shader paint
+    // A miter can reach two stroke widths past a sharp corner.
+    let margin = stroke_width.unwrap_or(1.0) * 2.0;
+    let name = place.name.as_str();
+    let fill_ref = register_paint(scene, &fill, name, "fill", shape_box, 0.0, svg_defs);
+    let stroke_ref = register_paint(scene, &stroke, name, "stroke", shape_box, margin, svg_defs);
 
     // Register blur filter def
     let blur_ref = register_blur_filter(&blur, &place.name, svg_defs);
@@ -989,6 +1053,10 @@ fn resolve_place(
     if let Some(ref filter_id) = blur_ref {
         svg.push_str(&format!(" filter=\"url(#{})\"", filter_id));
     }
+    emit_svg_blend(
+        resolve_blend(&place.overrides, attr_shape, &scene.defaults),
+        svg,
+    );
     if let Some(ref clip_id) = clip_ref {
         svg.push_str(&format!(" clip-path=\"url(#{})\"", clip_id));
     }
@@ -1374,7 +1442,15 @@ fn resolve_media_place(
         .as_ref()
         .and_then(|name| register_mask_def(scene, &format!("mask-{}", place.name), name, svg_defs));
     let blur_ref = register_blur_filter(&blur, &place.name, svg_defs);
-    let stroke_ref = register_gradient_color(&stroke, &place.name, "stroke", svg_defs);
+    let stroke_ref = register_paint(
+        scene,
+        &stroke,
+        &place.name,
+        "stroke",
+        (pos_x, pos_y, pos_x + w, pos_y + h),
+        stroke_width.unwrap_or(1.0),
+        svg_defs,
+    );
 
     let rclip_ref = if corner_radius > 0.0 {
         let r = corner_radius.min(w / 2.0).min(h / 2.0);
@@ -1395,6 +1471,7 @@ fn resolve_media_place(
         None
     };
 
+    let blend = resolve_blend(&place.overrides, shape, &scene.defaults);
     let has_border = stroke.as_ref().is_some_and(|c| !matches!(c, Color::None));
     let needs_wrapper = has_border || (clip_ref.is_some() && rclip_ref.is_some());
 
@@ -1407,6 +1484,7 @@ fn resolve_media_place(
         if let Some(ref filter_id) = blur_ref {
             svg.push_str(&format!(" filter=\"url(#{})\"", filter_id));
         }
+        emit_svg_blend(blend, svg);
         if let Some(ref clip_id) = clip_ref {
             svg.push_str(&format!(" clip-path=\"url(#{})\"", clip_id));
         }
@@ -1484,6 +1562,7 @@ fn resolve_media_place(
         if let Some(ref filter_id) = blur_ref {
             svg.push_str(&format!(" filter=\"url(#{})\"", filter_id));
         }
+        emit_svg_blend(blend, svg);
         if let Some(ref clip_id) = clip_ref.or(rclip_ref) {
             svg.push_str(&format!(" clip-path=\"url(#{})\"", clip_id));
         }
@@ -1541,9 +1620,6 @@ fn resolve_text_place(
         })
     });
 
-    // Note: gradient fills on text shapes are not yet supported — emit_svg_fill
-    // will silently ignore gradient variants. SVG text gradients require <defs>
-    // wiring that text_place doesn't do. Solid fills work fine.
     let fill = resolve_fill(&place.overrides, shape, &scene.defaults);
     let opacity = resolve_opacity(&place.overrides, shape, &scene.defaults);
     let text_anchor = resolve_text_anchor(&place.overrides, shape, &scene.defaults);
@@ -1553,6 +1629,7 @@ fn resolve_text_place(
     // the path. Otherwise (x, y) is the baseline start, resolved through the same
     // anchor/align/offset/below-above semantics as geometric places (EXP-5 /
     // field-report friction #10) but measured against the estimated text box.
+    let mut text_box = (0.0, 0.0, scene.document_size.w, scene.document_size.h);
     let (x, y) = if text_path_def.is_some() {
         (0.0, 0.0)
     } else {
@@ -1569,6 +1646,7 @@ fn resolve_text_place(
             _ => x,
         };
         let mut bbox = (x0, y - m.ascent, x0 + m.width, y + m.descent);
+        text_box = bbox;
         if let Some(rot) = &place.rotation {
             let t = crate::attrs::rotate_about(rot.0, x, y);
             bbox = crate::attrs::transform_bbox(&t, bbox.0, bbox.1, bbox.2, bbox.3);
@@ -1576,6 +1654,22 @@ fn resolve_text_place(
         bboxes.insert(place.name.clone(), bbox);
         (x, y)
     };
+
+    // The box is an estimate, so glyphs can reach past it.
+    let margin = shape
+        .font_size()
+        .unwrap_or(crate::text_metrics::DEFAULT_FONT_SIZE);
+    let fill_ref = register_paint(
+        scene,
+        &fill,
+        &place.name,
+        "fill",
+        text_box,
+        margin,
+        svg_defs,
+    );
+    let blur = resolve_blur(&place.overrides, shape, &scene.defaults);
+    let blur_ref = register_blur_filter(&blur, &place.name, svg_defs);
 
     svg.push_str(prefix);
     svg.push_str(&format!("  <text id=\"{}\"", place.name));
@@ -1612,10 +1706,14 @@ fn resolve_text_place(
         svg.push_str(&format!(" letter-spacing=\"{}\"", types::fmt_num(ls)));
     }
 
-    emit_svg_fill(&fill, svg);
+    emit_svg_fill_ref(&fill, &fill_ref, svg);
     if let Some(op) = opacity {
         svg.push_str(&format!(" opacity=\"{}\"", types::fmt_num(op)));
     }
+    if let Some(filter) = blur_ref {
+        svg.push_str(&format!(" filter=\"url(#{filter})\""));
+    }
+    emit_svg_blend(resolve_blend(&place.overrides, shape, &scene.defaults), svg);
 
     if let Some(rot) = &place.rotation {
         svg.push_str(&format!(
@@ -2308,7 +2406,7 @@ fn emit_svg_fill(color: &Option<Color>, svg: &mut String) {
         Some(Color::CurrentColor) => svg.push_str(" fill=\"currentColor\""),
         // Tokens are resolved to concrete colors by `apply_scheme` before render.
         Some(Color::Token(_)) => {}
-        Some(Color::LinearGradient(_) | Color::RadialGradient(_)) => {} // handled by ref
+        Some(Color::LinearGradient(_) | Color::RadialGradient(_) | Color::Shader(_)) => {} // handled by ref
         None => {}
     }
 }
@@ -2319,7 +2417,7 @@ fn emit_svg_stroke(color: &Option<Color>, svg: &mut String) {
         Some(Color::None) => svg.push_str(" stroke=\"none\""),
         Some(Color::CurrentColor) => svg.push_str(" stroke=\"currentColor\""),
         Some(Color::Token(_)) => {}
-        Some(Color::LinearGradient(_) | Color::RadialGradient(_)) => {} // handled by ref
+        Some(Color::LinearGradient(_) | Color::RadialGradient(_) | Color::Shader(_)) => {} // handled by ref
         None => {}
     }
 }
@@ -2366,6 +2464,20 @@ pub fn apply_scheme(scene: &Scene, scheme: Option<&str>) -> Result<Scene> {
             palette.tokens.push((t.dotted(), t.value.clone()));
         }
     }
+    for shader in &mut out.shaders {
+        for (_, default) in &mut shader.params {
+            resolve_shader_arg(default, &palette, effective_scheme)?;
+        }
+    }
+    for op in &mut out.finish {
+        if let FinishOp::Shader(paint) = op {
+            resolve_shader_paint(paint, &out.shaders, &palette, effective_scheme)?;
+        }
+    }
+    let palette = ColorSource {
+        palette,
+        shaders: &scene.shaders,
+    };
     resolve_color_ops(&mut out.defaults, &palette, effective_scheme)?;
     for shape in &mut out.shapes {
         resolve_color_ops(&mut shape.operations, &palette, effective_scheme)?;
@@ -2497,7 +2609,11 @@ fn scheme_names(scene: &Scene) -> String {
     }
 }
 
-fn resolve_color_ops(ops: &mut [Operation], palette: &Palette, scheme: Option<&str>) -> Result<()> {
+fn resolve_color_ops(
+    ops: &mut [Operation],
+    palette: &ColorSource,
+    scheme: Option<&str>,
+) -> Result<()> {
     for op in ops {
         match op {
             Operation::Fill(c) | Operation::Stroke(c) => resolve_color(c, palette, scheme)?,
@@ -2525,9 +2641,48 @@ fn resolve_font_token(scene: &Scene, family: &str) -> String {
     want.to_string()
 }
 
-fn resolve_color(color: &mut Color, palette: &Palette, scheme: Option<&str>) -> Result<()> {
+/// What a color written in the document can refer to.
+struct ColorSource<'a> {
+    palette: Palette,
+    shaders: &'a [Shader],
+}
+
+fn resolve_shader_paint(
+    paint: &mut ShaderPaint,
+    shaders: &[Shader],
+    palette: &Palette,
+    scheme: Option<&str>,
+) -> Result<()> {
+    check_paint(paint, shaders)?;
+    for (_, value) in &mut paint.args {
+        resolve_shader_arg(value, palette, scheme)?;
+    }
+    Ok(())
+}
+
+fn resolve_shader_arg(arg: &mut ShaderArg, palette: &Palette, scheme: Option<&str>) -> Result<()> {
+    let ShaderArg::Color(color) = arg else {
+        return Ok(());
+    };
+    if let Some(token) = color.strip_prefix('$') {
+        let resolved = palette.resolve(token, scheme).ok_or_else(|| {
+            StrokError::ParseError(format!("undefined variable or color token '${token}'"))
+        })?;
+        match Color::parse(resolved)? {
+            Color::Hex(hex) => *color = hex,
+            other => {
+                return Err(StrokError::ParseError(format!(
+                    "color token '${token}' is '{other}', but a shader needs a hex color"
+                )))
+            }
+        }
+    }
+    Ok(())
+}
+
+fn resolve_color(color: &mut Color, palette: &ColorSource, scheme: Option<&str>) -> Result<()> {
     match color {
-        Color::Token(token) => match palette.resolve(token, scheme) {
+        Color::Token(token) => match palette.palette.resolve(token, scheme) {
             Some(hex) => *color = Color::parse(hex)?,
             None => {
                 return Err(StrokError::ParseError(format!(
@@ -2536,8 +2691,11 @@ fn resolve_color(color: &mut Color, palette: &Palette, scheme: Option<&str>) -> 
                 )))
             }
         },
-        Color::LinearGradient(g) => resolve_gradient_stops(&mut g.stops, palette, scheme)?,
-        Color::RadialGradient(g) => resolve_gradient_stops(&mut g.stops, palette, scheme)?,
+        Color::LinearGradient(g) => resolve_gradient_stops(&mut g.stops, &palette.palette, scheme)?,
+        Color::RadialGradient(g) => resolve_gradient_stops(&mut g.stops, &palette.palette, scheme)?,
+        Color::Shader(paint) => {
+            resolve_shader_paint(paint, palette.shaders, &palette.palette, scheme)?
+        }
         _ => {}
     }
     Ok(())
@@ -2584,7 +2742,7 @@ fn resolve_gradient_stops(
 
 fn resolve_color_nodes(
     nodes: &mut [SceneNode],
-    palette: &Palette,
+    palette: &ColorSource,
     scheme: Option<&str>,
 ) -> Result<()> {
     for node in nodes {
@@ -2626,14 +2784,41 @@ fn emit_svg_stroke_ref(color: &Option<Color>, grad_ref: &Option<String>, svg: &m
     }
 }
 
-/// If the color is a gradient, register it in defs and return the gradient id.
-fn register_gradient_color(
+/// If the color needs a definition (a gradient or a shader), register it in
+/// defs and return its id. `shape` is the element's box before rotation, and
+/// `margin` is how far its ink reaches outside that box.
+fn register_paint(
+    scene: &Scene,
     color: &Option<Color>,
     place_name: &str,
     attr: &str, // "fill" or "stroke"
+    shape: Bbox,
+    margin: f64,
     defs: &mut Vec<SvgDef>,
 ) -> Option<String> {
     match color {
+        Some(Color::Shader(paint)) => {
+            let shader = scene.shaders.iter().find(|s| s.name == paint.name)?;
+            let (x0, y0) = (shape.0.min(shape.2), shape.1.min(shape.3));
+            let (w, h) = ((shape.2 - shape.0).abs(), (shape.3 - shape.1).abs());
+            let area = [x0 - margin, y0 - margin, w + 2.0 * margin, h + 2.0 * margin];
+            if area[2] <= 0.0 || area[3] <= 0.0 {
+                return None;
+            }
+            let job = shader.job(paint, scene.runtime.eval_time, area, [x0, y0, w, h]);
+            let id = format!("shader-{}-{}", place_name, attr);
+            let (aw, ah) = (types::fmt_num(area[2]), types::fmt_num(area[3]));
+            let def = format!(
+                "<pattern id=\"{id}\" patternUnits=\"userSpaceOnUse\" x=\"{}\" y=\"{}\" \
+                 width=\"{aw}\" height=\"{ah}\"><image width=\"{aw}\" height=\"{ah}\" \
+                 preserveAspectRatio=\"none\" href=\"{}\"/></pattern>",
+                types::fmt_num(area[0]),
+                types::fmt_num(area[1]),
+                job.to_href(),
+            );
+            defs.push((id.clone(), def));
+            Some(id)
+        }
         Some(Color::RadialGradient(g)) => {
             let id = format!("grad-{}-{}", place_name, attr);
             let def = build_radial_gradient_svg(&id, g);
@@ -2908,6 +3093,28 @@ fn resolve_blur(overrides: &[Operation], shape: &Shape, defaults: &[Operation]) 
         }
     }
     None
+}
+
+fn resolve_blend(
+    overrides: &[Operation],
+    shape: &Shape,
+    defaults: &[Operation],
+) -> Option<types::BlendMode> {
+    let last = |ops: &[Operation]| {
+        ops.iter().rev().find_map(|op| match op {
+            Operation::Blend(mode) => Some(*mode),
+            _ => None,
+        })
+    };
+    last(overrides)
+        .or_else(|| shape.blend())
+        .or_else(|| last(defaults))
+}
+
+fn emit_svg_blend(mode: Option<types::BlendMode>, svg: &mut String) {
+    if let Some(mode) = mode.filter(|m| *m != types::BlendMode::Normal) {
+        svg.push_str(&format!(" style=\"mix-blend-mode:{mode}\""));
+    }
 }
 
 fn resolve_stroke_dasharray(

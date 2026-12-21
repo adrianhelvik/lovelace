@@ -1,8 +1,8 @@
 //! Parsing for `place` declarations and their inline overrides.
 
 use super::{
-    eval_axis_pair, eval_coord, eval_place_size, eval_rotation, eval_scalar_l, parse_blur,
-    parse_content, parse_err, parse_fill, parse_fill_rule, parse_fit, parse_kv_attrs,
+    eval_axis_pair, eval_coord, eval_place_size, eval_rotation, eval_scalar_l, parse_blend,
+    parse_blur, parse_content, parse_err, parse_fill, parse_fill_rule, parse_fit, parse_kv_attrs,
     parse_media_crop, parse_media_loop, parse_media_speed, parse_media_time, parse_opacity,
     parse_round_corners, parse_skew_value, parse_src, parse_stroke, parse_stroke_dasharray,
     parse_stroke_linecap, parse_stroke_linejoin, parse_stroke_miterlimit, parse_stroke_width,
@@ -26,6 +26,7 @@ const PLACE_OVERRIDES: &[&str] = &[
     "stroke-dasharray",
     "opacity",
     "blur",
+    "blend",
     "text-anchor",
     "content",
     "round-corners",
@@ -251,9 +252,9 @@ pub(super) fn parse_place_line(line: &Line, body: &[Line], env: &Env) -> Result<
             continue;
         }
         match body_line.tokens[0].as_str() {
-            "fill" => overrides.push(parse_fill(body_line)?),
+            "fill" => overrides.push(parse_fill(body_line, env)?),
             "fill-rule" => overrides.push(parse_fill_rule(body_line)?),
-            "stroke" => overrides.push(parse_stroke(body_line)?),
+            "stroke" => overrides.push(parse_stroke(body_line, env)?),
             "stroke-width" => overrides.push(parse_stroke_width(body_line, env)?),
             "stroke-linecap" => overrides.push(parse_stroke_linecap(body_line)?),
             "stroke-linejoin" => overrides.push(parse_stroke_linejoin(body_line)?),
@@ -261,6 +262,7 @@ pub(super) fn parse_place_line(line: &Line, body: &[Line], env: &Env) -> Result<
             "stroke-dasharray" => overrides.push(parse_stroke_dasharray(body_line)?),
             "opacity" => overrides.push(parse_opacity(body_line, env)?),
             "blur" => overrides.push(parse_blur(body_line, env)?),
+            "blend" => overrides.push(parse_blend(body_line)?),
             "text-anchor" => overrides.push(parse_text_anchor(body_line)?),
             // Per-place text content: lets one text shape serve many labels.
             "content" => overrides.push(parse_content(body_line)?),

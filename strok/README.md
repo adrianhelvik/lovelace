@@ -42,6 +42,15 @@ Edit the phase or amplitude, then save to rebuild the preview.
 strok -f examples/animation/kelp.strok animate --watch --filmstrip 6 --out kelp.png
 ```
 
+For light, water and weather, fill a shape with a shader from the library.
+[Fjord](examples/animation/fjord.strok) is a whole landscape in one shape, with
+motion blur, glow and film grain on top.
+
+```sh
+strok lib show nature
+strok -f examples/animation/fjord.strok animate --out fjord.mp4
+```
+
 With a [Lovelace](https://github.com/adrianhelvik/lovelace) score, use
 `animate --range 4bars..8bars --out clip.mp4` to review the sound and
 picture together. See [reviewing a passage](CLI_SPEC.md#review-a-passage-while-editing)

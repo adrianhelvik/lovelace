@@ -557,10 +557,16 @@ impl RenderPlan {
                 track,
                 ..
             } => {
-                let tc = track.timeline_context(t, *duration, *fps);
-                let (svg, dw, dh) =
-                    render_frame_svg(source, file_path.as_deref(), tc, scheme_override)?;
-                let rgba = ctx.render_svg_to_rgba(&svg, w, h, dw, dh, render_opts)?;
+                let rgba = render_exposure(
+                    ctx,
+                    source,
+                    file_path.as_deref(),
+                    scheme_override,
+                    *fps,
+                    (w, h),
+                    render_opts,
+                    |offset| track.timeline_context(t + offset, *duration, *fps),
+                )?;
                 let label = match track.musical_tag(t) {
                     Some(tag) => format!("{tag} {t:.2}s"),
                     None => format!("t={t:.2}s"),
@@ -606,23 +612,24 @@ impl RenderPlan {
                 track,
                 ..
             } => {
-                let tc = track.timeline_context(t, *duration, *fps);
-                let (svg, dw, dh) = render_frame_svg(
+                let mut rgba = render_exposure(
+                    ctx,
                     draft.unwrap_or(source),
                     file_path.as_deref(),
-                    tc,
                     scheme_override,
+                    *fps,
+                    (w, h),
+                    render_opts,
+                    |offset| track.timeline_context(t + offset, *duration, *fps),
                 )?;
                 let label = match track.musical_tag(t) {
                     Some(tag) => format!("{tag} {t:.2}s"),
                     None => format!("t={t:.2}s"),
                 };
-                let final_svg = if with_badge {
-                    stamp_timestamp_badge(&svg, dw, dh, &label)
-                } else {
-                    svg
-                };
-                let png = ctx.render_svg_to_png(&final_svg, w, h, dw, dh, render_opts)?;
+                if with_badge {
+                    composite_badge_overlay(ctx, &mut rgba, w, h, &label)?;
+                }
+                let png = encode_rgba_png(w, h, rgba).context("failed to encode PNG frame")?;
                 Ok((png, label))
             }
             Self::Sequence { .. } => {
@@ -664,17 +671,25 @@ fn render_sequence_rgba(
         }
     }
 
-    let audio_frame = track.signals_at(clamped_t);
     let render_shot = |shot: &LoadedShot| -> Result<Vec<u8>> {
         let local_t = (clamped_t - shot.start).clamp(0.0, shot.duration);
-        let tc =
-            TimeContext::at_seconds(local_t, shot.duration, fps).with_audio(audio_frame.clone());
         let sc = scheme_override.or(shot.scheme.as_deref());
-        let (svg, dw, dh) = render_frame_svg(&shot.source, Some(&shot.path), tc, sc)?;
         let mut shot_opts = render_opts.clone();
         shot_opts.resources_dir = shot.path.parent().map(|p| p.to_path_buf());
-        ctx.render_svg_to_rgba(&svg, w, h, dw, dh, &shot_opts)
-            .with_context(|| format!("failed to rasterize shot {}", shot.index + 1))
+        render_exposure(
+            ctx,
+            &shot.source,
+            Some(&shot.path),
+            sc,
+            fps,
+            (w, h),
+            &shot_opts,
+            |offset| {
+                TimeContext::at_seconds(local_t + offset, shot.duration, fps)
+                    .with_audio(track.signals_at(clamped_t + offset))
+            },
+        )
+        .with_context(|| format!("failed to rasterize shot {}", shot.index + 1))
     };
 
     if active.len() >= 2 {
@@ -874,6 +889,114 @@ fn render_frame_svg(
     Ok((svg, w, h))
 }
 
+/// Render the frame that opens at `time`, straight-alpha RGBA8.
+///
+/// With `finish shutter`, the picture is the average of several moments while
+/// the shutter is open, which is what makes movement look smooth on film.
+/// `clock` gives the time context at an offset in seconds into the exposure,
+/// so the soundtrack signals move along with the picture.
+#[allow(clippy::too_many_arguments)]
+fn render_exposure(
+    ctx: &RenderContext,
+    source: &str,
+    file_path: Option<&Path>,
+    scheme: Option<&str>,
+    fps: f64,
+    size: (u32, u32),
+    opts: &RenderOptions,
+    clock: impl Fn(f64) -> TimeContext,
+) -> Result<Vec<u8>> {
+    let moment = |scene: &Scene| -> Result<Vec<u8>> {
+        let svg = resolve::resolve_scene(scene);
+        let document = scene.document_size;
+        Ok(ctx.render_svg_to_rgba(&svg, size.0, size.1, document.w, document.h, opts)?)
+    };
+    let first = evaluate_frame(source, file_path, clock(0.0), scheme)?;
+    let Some((angle, samples)) = first.shutter() else {
+        return moment(&first);
+    };
+
+    let open = angle / 360.0 / fps;
+    let mut exposure = Exposure::new(moment(&first)?);
+    for i in 1..samples {
+        let offset = open * f64::from(i) / f64::from(samples);
+        let scene = evaluate_frame(source, file_path, clock(offset), scheme)?;
+        exposure.add(&moment(&scene)?);
+    }
+    Ok(exposure.develop())
+}
+
+/// Collects light from several pictures. Averaging has to happen in linear
+/// light, or a bright moving light would leave a dull grey trail.
+struct Exposure {
+    linear: [f32; 256],
+    light: Vec<f32>,
+    first: Vec<u8>,
+    still: bool,
+    count: f32,
+}
+
+impl Exposure {
+    fn new(first: Vec<u8>) -> Self {
+        let linear = std::array::from_fn(|v| {
+            let c = v as f32 / 255.0;
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        });
+        let mut exposure = Self {
+            linear,
+            light: vec![0.0; first.len()],
+            first: Vec::new(),
+            still: true,
+            count: 0.0,
+        };
+        exposure.collect(&first);
+        exposure.first = first;
+        exposure
+    }
+
+    fn add(&mut self, rgba: &[u8]) {
+        self.still &= rgba == self.first;
+        self.collect(rgba);
+    }
+
+    fn collect(&mut self, rgba: &[u8]) {
+        self.count += 1.0;
+        let pixels = rgba.as_chunks::<4>().0;
+        for (sum, p) in self.light.as_chunks_mut::<4>().0.iter_mut().zip(pixels) {
+            let alpha = f32::from(p[3]) / 255.0;
+            for (s, c) in sum.iter_mut().zip(&p[..3]) {
+                *s += self.linear[usize::from(*c)] * alpha;
+            }
+            sum[3] += alpha;
+        }
+    }
+
+    fn develop(self) -> Vec<u8> {
+        if self.still {
+            return self.first;
+        }
+        let encode = |v: f32| {
+            let c = if v <= 0.003_130_8 {
+                v * 12.92
+            } else {
+                1.055 * v.powf(1.0 / 2.4) - 0.055
+            };
+            (c * 255.0).round() as u8
+        };
+        let mut out = Vec::with_capacity(self.light.len());
+        for sum in self.light.as_chunks::<4>().0 {
+            let alpha = sum[3].max(1e-6);
+            out.extend(sum[..3].iter().map(|s| encode(s / alpha)));
+            out.push((sum[3] / self.count * 255.0).round() as u8);
+        }
+        out
+    }
+}
+
 fn evaluate_frame(
     source: &str,
     file_path: Option<&Path>,
@@ -885,8 +1008,9 @@ fn evaluate_frame(
         .with_context(|| format!("failed to evaluate scene at t={t:.3}s"))
 }
 
-/// Render a single frame of a `sequence` movie at an absolute score position.
-pub fn render_sequence_frame_at(
+/// Render one frame of a film exactly as the video export does, including
+/// shot transitions and motion blur.
+pub fn render_film_frame_at(
     source: &str,
     file_path: Option<&Path>,
     position: Position,

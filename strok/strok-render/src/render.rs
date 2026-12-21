@@ -1,7 +1,10 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
+use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+use image::ImageEncoder;
 use strok_core::document::Document;
 use strok_core::emit;
+use strok_core::shader::{FinishJob, ShaderJob, SHADER_HREF};
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -12,6 +15,8 @@ pub enum RenderError {
     Render(String),
     #[error("png encode error: {0}")]
     PngEncode(String),
+    #[error("{0}")]
+    Shader(String),
     #[error("invalid render region: {0}")]
     InvalidRegion(String),
 }
@@ -177,11 +182,60 @@ impl RenderContext {
             svg
         };
 
+        let (source_x, source_y, source_w, source_h) = match opts.region {
+            Some(region) => {
+                validate_region(region, doc_w, doc_h)?;
+                (region.x, region.y, region.width, region.height)
+            }
+            None => (0.0, 0.0, doc_w, doc_h),
+        };
+
+        // A finish pass sees the whole frame: a vignette follows its edges and
+        // a reflection can read from anywhere. So a crop of a finished frame is
+        // cut out of the full picture. Very close crops would need a picture
+        // too large to hold, and show the drawing without its finish.
+        let finish = FinishJob::from_svg(svg);
+        if finish.is_some() && opts.region.is_some() {
+            let full_w = (f64::from(target_w) * doc_w / source_w).round();
+            let full_h = (f64::from(target_h) * doc_h / source_h).round();
+            if full_w.max(full_h) <= 8192.0 {
+                let whole = RenderOptions {
+                    region: None,
+                    ..opts.clone()
+                };
+                let (full_w, full_h) = (full_w as u32, full_h as u32);
+                let full = self.render_svg_to_pixmap(svg, full_w, full_h, doc_w, doc_h, &whole)?;
+                let x = (source_x / doc_w * f64::from(full_w)).round() as i32;
+                let y = (source_y / doc_h * f64::from(full_h)).round() as i32;
+                return resvg::tiny_skia::IntRect::from_xywh(x, y, target_w, target_h)
+                    .and_then(|rect| full.clone_rect(rect))
+                    .ok_or_else(|| RenderError::Render("failed to crop the frame".to_string()));
+            }
+        }
+
+        // Output pixels per document unit, including the camera's zoom.
+        let zoom = parse_svg_viewbox(svg).map_or(1.0, |(_, _, w, _)| doc_w / w);
+        let scale = f64::from(target_w) / source_w * zoom;
+        let shader_error: Arc<Mutex<Option<String>>> = Arc::default();
+
         let mut image_href_resolver = resvg::usvg::ImageHrefResolver::default();
-        if let Some(resolver) = opts.media_resolver.clone() {
+        {
             let default_resolve = resvg::usvg::ImageHrefResolver::default_string_resolver();
+            let media_resolver = opts.media_resolver.clone();
+            let shader_error = Arc::clone(&shader_error);
             image_href_resolver.resolve_string = Box::new(move |href, usvg_opts| {
-                if let Some(media) = resolver(href) {
+                if href.starts_with(SHADER_HREF) {
+                    return match paint_shader(href, scale) {
+                        Ok(png) => Some(resvg::usvg::ImageKind::PNG(Arc::new(png))),
+                        Err(message) => {
+                            if let Ok(mut error) = shader_error.lock() {
+                                error.get_or_insert(message);
+                            }
+                            None
+                        }
+                    };
+                }
+                if let Some(media) = media_resolver.as_ref().and_then(|resolve| resolve(href)) {
                     return match media.format {
                         MediaFormat::Png => Some(resvg::usvg::ImageKind::PNG(media.bytes)),
                         MediaFormat::Jpeg => Some(resvg::usvg::ImageKind::JPEG(media.bytes)),
@@ -199,6 +253,9 @@ impl RenderContext {
         };
         let tree = resvg::usvg::Tree::from_str(svg, &opt)
             .map_err(|e| RenderError::SvgParse(e.to_string()))?;
+        if let Some(message) = shader_error.lock().ok().and_then(|mut e| e.take()) {
+            return Err(RenderError::Shader(message));
+        }
 
         let mut pixmap = resvg::tiny_skia::Pixmap::new(target_w, target_h)
             .ok_or_else(|| RenderError::Render("failed to create pixmap".to_string()))?;
@@ -209,13 +266,6 @@ impl RenderContext {
             }
         }
 
-        let (source_x, source_y, source_w, source_h) = match opts.region {
-            Some(region) => {
-                validate_region(region, doc_w, doc_h)?;
-                (region.x, region.y, region.width, region.height)
-            }
-            None => (0.0, 0.0, doc_w, doc_h),
-        };
         let sx = target_w as f32 / source_w as f32;
         let sy = target_h as f32 / source_h as f32;
         let transform = resvg::tiny_skia::Transform::from_row(
@@ -228,8 +278,24 @@ impl RenderContext {
         );
 
         crate::opacity::render(&tree, transform, &mut pixmap);
+        if let Some(finish) = finish.filter(|_| opts.region.is_none()) {
+            crate::finish::apply(&mut pixmap, &finish, scale).map_err(RenderError::Shader)?;
+        }
         Ok(pixmap)
     }
+}
+
+/// Run the shader behind an `<image href>` at the size it will be drawn.
+fn paint_shader(href: &str, scale: f64) -> Result<Vec<u8>, String> {
+    let job = ShaderJob::from_href(href).ok_or("a shader paint in the SVG is damaged")?;
+    let (width, height) = crate::shader::fit_size(job.area[2] * scale, job.area[3] * scale);
+    let rgba = crate::shader::run(&job, width, height, None)?;
+    // The PNG only lives until resvg decodes it, so favor speed over size.
+    let mut png = Vec::new();
+    PngEncoder::new_with_quality(&mut png, CompressionType::Fast, FilterType::NoFilter)
+        .write_image(&rgba, width, height, image::ExtendedColorType::Rgba8)
+        .map_err(|e| e.to_string())?;
+    Ok(png)
 }
 
 /// Reuse the pixmap allocation for straight-alpha RGBA8 video frames.
