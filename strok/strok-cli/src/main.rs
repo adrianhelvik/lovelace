@@ -558,6 +558,7 @@ fn run() -> Result<()> {
                         media_resolver: Some(media_cache.resolver()),
                     };
 
+                    note_empty_picture(path);
                     if let Some(at_str) = at.as_deref() {
                         let position = at_str
                             .parse()
@@ -746,6 +747,7 @@ fn run() -> Result<()> {
                             *columns,
                         );
                     }
+                    note_empty_picture(path);
                     let text = std::fs::read_to_string(path)
                         .with_context(|| format!("failed to read '{}'", file))?;
                     if let Some(frame_count) = filmstrip {
@@ -1054,6 +1056,17 @@ fn parse_box_spec(spec: &str) -> Result<(f64, f64, f64, f64)> {
             .map_err(|_| anyhow::anyhow!("--box value '{}' is not a number", p))?;
     }
     Ok((nums[0], nums[1], nums[2], nums[3]))
+}
+
+/// Say why a picture is empty, so nobody has to hunt for the missing `place`.
+fn note_empty_picture(path: &Path) {
+    let note = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| dsl_parse::parse_file_with_path(&text, path).ok())
+        .and_then(|scene| scene.empty_picture_note());
+    if let Some(note) = note {
+        eprintln!("note: {note}");
+    }
 }
 
 fn parse_region_spec(spec: &str) -> Result<RenderRegion> {

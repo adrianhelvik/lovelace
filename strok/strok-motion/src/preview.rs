@@ -32,6 +32,9 @@ pub struct PreviewInfo {
     /// Clock used for musical spans in the timeline or sequence.
     pub clock: PreviewClock,
     pub shots: Vec<PreviewShot>,
+    /// Something the author should know, such as why the picture is empty.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -134,6 +137,7 @@ impl Preview {
             has_audio: self.plan.track().path.is_some(),
             clock,
             shots,
+            note: self.plan.note().map(str::to_owned),
         }
     }
 
@@ -342,6 +346,27 @@ group fixed at=30,4
             .any(|png| png == preview_png);
         std::fs::remove_dir_all(&export_dir).unwrap();
         assert!(rendered);
+    }
+
+    #[test]
+    fn a_picture_without_any_placed_shape_says_why_it_is_empty() {
+        let note = |source: &str| {
+            Preview::new(source, None, &AnimateOptions::default())
+                .unwrap()
+                .info()
+                .note
+        };
+        let shape = "documentsize 40x30\nshape sun template=ellipse\n  fill #ffcc00\n";
+        let told = note(shape).unwrap();
+        assert!(
+            told.contains("place sun1 shape=sun at=0,0 size=40x30"),
+            "{told}"
+        );
+
+        // Following the advice gives a picture, and the note goes away.
+        let placed = format!("{shape}place sun1 shape=sun at=0,0 size=40x30\n");
+        assert_eq!(note(&placed), None);
+        assert_eq!(note("documentsize 40x30\n"), None);
     }
 
     #[test]

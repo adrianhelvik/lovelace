@@ -301,6 +301,25 @@ pub struct Scene {
 }
 
 impl Scene {
+    /// Why the picture has nothing in it, when the document defines shapes and
+    /// draws none of them.
+    pub fn empty_picture_note(&self) -> Option<String> {
+        let drawn = !self.nodes.is_empty() || self.sequence.is_some();
+        let shape = self
+            .shapes
+            .iter()
+            .find(|shape| !self.imported_shape_names.contains(&shape.name))?;
+        (!drawn).then(|| {
+            format!(
+                "The picture is empty, because no shape is placed. To draw '{0}', add a line \
+                 such as `place {0}1 shape={0} at=0,0 size={1}x{2}`.",
+                shape.name,
+                crate::types::fmt_num(self.document_size.w),
+                crate::types::fmt_num(self.document_size.h),
+            )
+        })
+    }
+
     pub fn new(size: Dimension) -> Self {
         Scene {
             document_size: size,

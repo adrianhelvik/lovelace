@@ -222,6 +222,7 @@ enum RenderPlan {
         doc_w: f64,
         doc_h: f64,
         track: Soundtrack,
+        note: Option<String>,
     },
     Sequence {
         shots: Vec<LoadedShot>,
@@ -295,6 +296,7 @@ impl RenderPlan {
             fps,
             doc_w: base_scene.document_size.w,
             doc_h: base_scene.document_size.h,
+            note: base_scene.empty_picture_note(),
             track,
         })
     }
@@ -464,6 +466,14 @@ impl RenderPlan {
             Self::Single { doc_w, doc_h, .. } | Self::Sequence { doc_w, doc_h, .. } => {
                 (*doc_w, *doc_h)
             }
+        }
+    }
+
+    /// Something the author should know about the picture.
+    fn note(&self) -> Option<&str> {
+        match self {
+            Self::Single { note, .. } => note.as_deref(),
+            Self::Sequence { .. } => None,
         }
     }
 

@@ -801,10 +801,32 @@ impl LineParser {
     }
 }
 
+/// The `shape` template for a word that other drawing languages start a line
+/// with, such as `rect` in SVG.
+fn template_for(word: &str) -> Option<&'static str> {
+    Some(match word {
+        "rect" | "rectangle" | "square" | "box" => "rectangle",
+        "circle" | "ellipse" | "oval" => "ellipse",
+        "triangle" => "triangle",
+        "line" => "line",
+        "path" | "polyline" | "curve" => "path",
+        "text" | "label" => "text",
+        "polygon" | "hexagon" => "polygon",
+        "star" => "star",
+        "arc" => "arc",
+        "image" | "img" => "image",
+        "video" => "video",
+        _ => return None,
+    })
+}
+
 /// Diagnostic for an unknown top-level keyword, with a "did you mean" hint.
 fn top_level_keyword_diag(line: &Line, keyword: &str) -> Diagnostic {
     let mut d = line.diag(0, format!("unexpected top-level keyword '{}'", keyword));
-    if let Some(s) = suggest(keyword, TOP_LEVEL_KEYWORDS) {
+    if let Some(template) = template_for(keyword) {
+        d.message += ". A `shape` says what something looks like, and a `place` draws it";
+        d = d.with_suggestion(format!("shape NAME template={template}"));
+    } else if let Some(s) = suggest(keyword, TOP_LEVEL_KEYWORDS) {
         d = d.with_suggestion(s);
     }
     d
