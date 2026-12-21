@@ -1,0 +1,39 @@
+// Same turn, first at two tempos, then with a different singer.
+// The /h/ and /m/ in “home” stay the same length on all three takes.
+
+ctx tempo = 90
+
+const Mira = { model: "af_heart", glide: 94ms, vibrato: 0, fluctuation: 0.07 }
+const Ben  = { model: "am_michael", glide: 112ms, vibrato: 0, fluctuation: 0.06 }
+
+gesture open_up smooth {
+  0%   { vibrato: 0, breath: 0.04, gain: 0db }
+  60%  { vibrato: 0.42, gain: 1.2db }
+  100% { vibrato: 0.08, breath: 0.23, gain: -3db }
+}
+
+phrase home {
+  "Take" /tʰeɪk/ A3:0.5beats
+  "me"   /mi/    B3:0.5beats { gain: -1db }
+  "home" /h[60ms]oʊm[80ms]/ B3:0.5beats C4:0.25beats @land A3:1.25beats {
+    @land..coda: open_up
+    tail { breath: 0.23, gain: -3db -> -5db }
+  }
+}
+
+// Uncomment to see the start, peak and end of the vibrato in the first take.
+// const take = voice_plan(home, voice: Mira)
+// print(take.movements[1].knots.vibrato)
+
+sample first_take = sing(home, voice: Mira)
+sample quicker = sing(home, voice: Mira, tempo: 120)
+sample recast = sing(home, voice: Ben)
+
+song three_takes {
+  section part {
+    first_take at beat(0)
+    quicker at beat(3.75)
+    recast at beat(6.75)
+  }
+}
+play(three_takes)

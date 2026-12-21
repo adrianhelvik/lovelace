@@ -210,17 +210,33 @@ pub fn import_lace_file<P: AsRef<Path>>(path: P) -> Result<Session, String> {
 /// file import. `base_dir` resolves relative samples when the editor belongs to
 /// a saved project; `None` keeps ordinary DSL-only drafts self-contained.
 pub fn import_lace_source(source: &str, base_dir: Option<&Path>) -> Result<Session, String> {
+    let program = parse_lace_source(source)?;
+    import_lace_program(source, base_dir, &program, HashMap::new())
+}
+
+pub(crate) fn parse_lace_source(source: &str) -> Result<Program, String> {
     let parse = Parser::parse(source);
     if !parse.errors.is_empty() {
         // Each error reads `line:column: sentence`.
         let msgs: Vec<String> = parse.errors.iter().map(|e| format!("line {e}")).collect();
         return Err(msgs.join("\n"));
     }
-    let program = parse.ast.ok_or_else(|| "parser produced no AST".to_string())?;
+    parse.ast.ok_or_else(|| "parser produced no AST".to_string())
+}
+
+/// Import a parsed song, with elapsed sample lengths when a caller has
+/// already run it in the VM.
+pub(crate) fn import_lace_program<'a>(
+    source: &'a str,
+    base_dir: Option<&Path>,
+    program: &'a Program,
+    sample_durations: HashMap<&'a str, f64>,
+) -> Result<Session, String> {
     let mut importer = Importer::new(source);
     // Resolve relative `file("…")` paths so imported audio keeps its duration.
     importer.base_dir = base_dir.map(Path::to_path_buf);
-    importer.import(&program)
+    importer.sample_durations = sample_durations;
+    importer.import(program)
 }
 
 /// Collected note event (intermediate form, before being bundled into Clips).
@@ -332,6 +348,8 @@ struct Importer<'a> {
     /// audio clips from `NAME at beat(n)` placements, preserving the exact edit
     /// expression on the round trip.
     sample_sources: HashMap<String, String>,
+    /// Rendered sample lengths in seconds, when known from an executed program.
+    sample_durations: HashMap<&'a str, f64>,
     /// Next track id to assign. Incremented as we discover tracks.
     next_track_id: u32,
     /// Next clip id to assign.
@@ -393,6 +411,7 @@ impl<'a> Importer<'a> {
             tracks: HashMap::new(),
             sections: HashMap::new(),
             sample_sources: HashMap::new(),
+            sample_durations: HashMap::new(),
             next_track_id: 1,
             next_clip_id: 1,
             next_pattern_id: 1,
@@ -462,13 +481,15 @@ impl<'a> Importer<'a> {
     ///   `saw(@pitch)`).
     /// - top-level `const NAME = random(…)` (or any const we can't reduce
     ///   numerically) (0.3: must not bake to a midpoint).
+    /// - vocal phrases and gestures, including adjacent comments.
     ///
     /// Mapped items (chain synths, patterns, tracks, sections, the song, the
     /// `play(…)` call, reducible consts, the `from "…" import` lines) are NOT
     /// preserved — the emitter regenerates them from the Session model.
     fn collect_preserved(&mut self, program: &'a Program) {
+        let mut tokens = None;
         for item in &program.items {
-            let span = item.span;
+            let mut span = item.span;
             let kind = match &item.node {
                 Item::Bus(d) => Some((PreservedKind::Bus, Some(d.name.node.clone()))),
                 Item::Master(_) => Some((PreservedKind::Master, None)),
@@ -490,6 +511,12 @@ impl<'a> Importer<'a> {
                         self.graph_synths.push(model);
                     }
                     Some((PreservedKind::GraphSynth, Some(d.name.node.clone())))
+                }
+                Item::Const(d) if is_vocal_declaration(&d.value.node) => {
+                    let tokens = tokens
+                        .get_or_insert_with(|| lovelace::Lexer::new(self.source).tokenize());
+                    span = with_declaration_comments(tokens, span);
+                    Some((PreservedKind::Other, Some(d.name.node.clone())))
                 }
                 // A top-level const whose value we couldn't reduce to a number
                 // is something like `random(…)` / `randomChoice(…)` — baking it
@@ -630,8 +657,6 @@ impl<'a> Importer<'a> {
     /// rule finds the same declarations again when the emitted program is
     /// imported, so a second round trip emits the same text.
     fn keep_referenced_decls(&mut self, program: &'a Program, tracks: &[Track]) {
-        // `const BPM` is the one name the emitter writes itself.
-        const EMITTED_NAMES: &[&str] = &["BPM"];
         let mut droppable: HashMap<&str, (usize, usize)> = HashMap::new();
         for item in &program.items {
             let name = match &item.node {
@@ -645,15 +670,16 @@ impl<'a> Importer<'a> {
                 Item::Instrument(d) => &d.name.node,
                 _ => continue,
             };
-            if !EMITTED_NAMES.contains(&name.as_str()) {
-                droppable.insert(name.as_str(), (item.span.start.offset, item.span.end.offset));
-            }
+            droppable.insert(name.as_str(), (item.span.start.offset, item.span.end.offset));
         }
         if droppable.is_empty() {
             return;
         }
 
         let mut pending: Vec<String> = tracks.iter().map(|t| t.instrument.clone()).collect();
+        pending.extend(
+            tracks.iter().flat_map(|track| &track.clips).filter_map(|clip| clip.audio.clone()),
+        );
         pending.extend(self.preserved.regions.iter().map(|r| r.source.clone()));
         for graph in &self.graph_synths {
             pending.extend(graph.source.iter().cloned());
@@ -696,10 +722,21 @@ impl<'a> Importer<'a> {
     }
 
     fn import(mut self, program: &'a Program) -> Result<Session, String> {
+        // Repeated top-level context declarations share their last value in
+        // the runtime. That value takes effect at the first declaration.
+        let final_context = |name: &str| program.items.iter().rev().find_map(|item| match &item.node {
+            Item::Ctx(ctx) if ctx.name.node == name => Some(&ctx.value.node),
+            _ => None,
+        });
+        let mut declaration_bpm = Some(120.0);
+        let mut declaration_meter = Some((4, 4));
+        let mut phonetic_samples = HashMap::new();
+        let mut constant_exprs = HashMap::new();
         // Pass 1: index every named declaration so name resolution is O(1).
         for item in &program.items {
             match &item.node {
                 Item::Const(decl) => {
+                    constant_exprs.insert(decl.name.node.as_str(), &decl.value.node);
                     // Phase 0.3: a const whose value involves `random(…)` must
                     // NOT be baked to a midpoint — that silently changes the
                     // music. Leave it out of `consts` so `collect_preserved`
@@ -729,6 +766,11 @@ impl<'a> Importer<'a> {
                 Item::Section(decl) => {
                     self.sections.insert(decl.name.node.clone(), decl);
                 }
+                Item::Ctx(ctx) => match ctx.name.node.as_str() {
+                    "tempo" => declaration_bpm = final_context("tempo").and_then(|value| self.eval_numeric(value)),
+                    "time" => declaration_meter = final_context("time").and_then(|value| self.eval_time_signature(value)),
+                    _ => {}
+                },
                 Item::Sample(decl) => {
                     // Capture the source expression verbatim so the exact edit
                     // chain (trim/fade/normalize/…) round-trips into the clip.
@@ -738,6 +780,12 @@ impl<'a> Importer<'a> {
                         .map(str::to_string)
                     {
                         self.sample_sources.insert(decl.name.node.clone(), src);
+                    }
+                    if let Some(args) = phonetic_call(&decl.source.node) {
+                        let clock = declaration_bpm.zip(declaration_meter);
+                        let sample =
+                            PhoneticSource::read(args, &constant_exprs, clock, span.start.offset);
+                        phonetic_samples.insert(decl.name.node.as_str(), sample);
                     }
                 }
                 _ => {}
@@ -771,6 +819,7 @@ impl<'a> Importer<'a> {
         for item in &song.body.sections {
             match &item.node {
                 Item::Section(s) => {
+                    self.sections.insert(s.name.node.clone(), s);
                     tagged.push((item.span.start.offset, SongOrderEntry::SectionByName(&s.name.node)));
                 }
                 Item::Expr(expr) => {
@@ -841,6 +890,7 @@ impl<'a> Importer<'a> {
         // but a section whose value DIFFERS is retained verbatim. See
         // `planning/design-docs/tier2.2-section-transforms.md`.
         let mut sections: Vec<crate::session::Section> = Vec::new();
+        let mut clips_only = true;
         // Track ids whose track-level default has already been seeded from their
         // first-appearance section transforms (Tier 2.2). A later section's
         // differing value is recorded as a per-section override, not re-seeded.
@@ -941,6 +991,7 @@ impl<'a> Importer<'a> {
                 }
                 flatten_section_sum(&content_expr.node, &mut ref_exprs);
             }
+            clips_only &= section.time_spec.is_none() && ref_exprs.is_empty();
             for ref_expr in ref_exprs {
                 // Section content shape:
                 //   bare:        kick_track
@@ -1149,11 +1200,16 @@ impl<'a> Importer<'a> {
         // each clip carrying that sample's verbatim edit expression at its
         // absolute position. A re-emit dedups them back to the same `sample`
         // decls + `at` placements, so the round trip is stable. `length_bars`
-        // defaults to 1 (the WAV's true length isn't known without loading it;
-        // it isn't emitted for audio clips, so the round trip is unaffected).
+        // defaults to 1 when the source has no readable duration.
+        let tempo_changes = with_change_lines(tempo_changes, program, bpm, time_sig);
+        let tempo_map = crate::tempo_map::TempoMap::new(bpm, beats_per_bar, &tempo_changes);
         let mut audio_track_index: HashMap<String, usize> = HashMap::new();
         for (name, start_bars, volume, pan, fx) in audio_recs {
-            let src = self.sample_sources.get(&name).cloned().unwrap_or_default();
+            let mut src = self.sample_sources.get(&name).cloned().unwrap_or_default();
+            let phonetic = phonetic_samples.get(name.as_str());
+            if let Some(phonetic) = phonetic {
+                src = phonetic.keep_clock(src, (bpm.round(), time_sig));
+            }
             let idx = match audio_track_index.get(&name) {
                 Some(&i) => i,
                 None => {
@@ -1179,7 +1235,9 @@ impl<'a> Importer<'a> {
             // This is how an edge-trim (which writes a `trim(...)` window) round-
             // trips its length. A whole-take clip (no `trim` window) instead reads
             // the duration of the audio file directly so it imports at its natural
-            // length; if the file can't be read it falls back to 1 bar.
+            // length. A rendered phonetic sample knows its own length, and
+            // a static score can recover it from explicit segment lengths.
+            // Unknown durations fall back to 1 bar.
             let seconds_per_bar = (60.0 / bpm) * beats_per_bar;
             // A clip that follows the tempo lasts the beats its audio holds
             // at the clip's own tempo, from beat 0.
@@ -1190,18 +1248,39 @@ impl<'a> Importer<'a> {
                 };
                 Some((follow.beat_at(seconds) / beats_per_bar).max(0.0625))
             });
-            let length_bars = if let Some(bars) = follow_length { bars } else { match trim_window_secs(&src) {
-                Some((ts, te)) if te > ts => ((te - ts) / seconds_per_bar).max(0.0625),
-                _ => match self
-                    .sample_file_path(&src)
-                    .and_then(|p| audio_duration_secs(&p))
-                {
-                    Some(dur) if dur > 0.0 && seconds_per_bar > 0.0 => {
-                        (dur / seconds_per_bar).max(0.0625)
-                    }
-                    _ => 1.0,
-                },
-            } };
+            let phrase_length = phonetic.and_then(|source| {
+                let rendered = self.sample_durations.get(name.as_str()).copied();
+                let duration = rendered.or(source.duration)?;
+                let start_beat = start_bars * beats_per_bar;
+                let end = tempo_map.seconds_at(start_beat) + duration;
+                let end_bar = tempo_map.beat_at(end) / beats_per_bar;
+                // A whole number of bars can occupy a fractional number of
+                // voice samples. Don't add a bar for a rounding error.
+                let nearest = end_bar.round();
+                let error = (tempo_map.seconds_at(nearest * beats_per_bar) - end).abs();
+                let half_sample = 0.5 / f64::from(lovelace_vocal::synthesis::SAMPLE_RATE);
+                let end_bar = if nearest > start_bars && error <= half_sample {
+                    nearest
+                } else {
+                    end_bar
+                };
+                let length = end_bar - start_bars;
+                Some(if rendered.is_some() { length } else { length.max(0.0625) })
+            });
+            let length_bars = follow_length.or(phrase_length).unwrap_or_else(|| {
+                match trim_window_secs(&src) {
+                    Some((ts, te)) if te > ts => ((te - ts) / seconds_per_bar).max(0.0625),
+                    _ => match self
+                        .sample_file_path(&src)
+                        .and_then(|p| audio_duration_secs(&p))
+                    {
+                        Some(dur) if dur > 0.0 && seconds_per_bar > 0.0 => {
+                            (dur / seconds_per_bar).max(0.0625)
+                        }
+                        _ => 1.0,
+                    },
+                }
+            });
             let clip = Clip {
                 id: self.next_clip_id(),
                 start_bars,
@@ -1210,6 +1289,19 @@ impl<'a> Importer<'a> {
                 ..Default::default()
             };
             daw_tracks[idx].clips.push(clip);
+        }
+
+        // A lone section of placed clips has no pattern to set its length.
+        // Include pickups and the last clip's full duration on the bar grid.
+        // Explicit named ranges still take precedence when building the session.
+        if let [section] = sections.as_mut_slice() {
+            if clips_only {
+                section.length_bars = daw_tracks.iter()
+                    .flat_map(|track| &track.clips)
+                    .map(|clip| clip.start_bars + clip.length_bars)
+                    .fold(1.0, f64::max)
+                    .ceil();
+            }
         }
 
         // Tier 1.4: assign each track that carried a `|> swing(N)` its own
@@ -1289,7 +1381,7 @@ impl<'a> Importer<'a> {
             master_automation,
             instruments: Vec::new(),
             patterns: self.materialised_patterns,
-            tempo_changes: with_change_lines(tempo_changes, program, bpm, time_sig),
+            tempo_changes,
             effect_chains: Vec::new(),
             sections: named_stretches(program).unwrap_or_else(|| without_lone_main(sections)),
             buses,
@@ -3169,6 +3261,300 @@ pub(crate) fn follow_of(src: &str) -> Option<(lovelace::audio::follow::FollowTem
         Item::Sample(decl) => find(&decl.source.node, &text),
         _ => None,
     })
+}
+
+fn phonetic_call(source: &Expr) -> Option<&[lovelace::ast::CallArg]> {
+    match source {
+        Expr::Call { callee, args }
+            if matches!(ident_name(&callee.node), Some("speak" | "sing")) =>
+        {
+            Some(args)
+        }
+        Expr::Paren(inner) => phonetic_call(&inner.node),
+        _ => None,
+    }
+}
+
+const PHRASE_FIELD: &str = "\0phrase";
+const GESTURE_FIELD: &str = "\0gesture";
+type PhoneticClock = (f64, (u8, u8));
+
+struct PhoneticSource {
+    clock: Option<PhoneticClock>,
+    duration: Option<f64>,
+    clock_args: Option<VoiceClockArgs>,
+    envelopes: Vec<std::ops::Range<usize>>,
+}
+
+struct VoiceClockArgs {
+    insert_at: usize,
+    has_tempo: bool,
+    has_meter: bool,
+}
+
+impl PhoneticSource {
+    fn read(
+        args: &[lovelace::ast::CallArg],
+        constants: &HashMap<&str, &Expr>,
+        clock: Option<PhoneticClock>,
+        source_start: usize,
+    ) -> Self {
+        let phrase = call_arg(args, "phrase", 0)
+            .or_else(|| call_arg(args, "ipa", 0))
+            .and_then(|value| phonetic_constant(value, constants));
+        let score_rows = phrase.and_then(|value| object_field(value, &[PHRASE_FIELD]));
+        let explicit_tempo = call_arg(args, "tempo", 6);
+        let explicit_meter = call_arg(args, "meter", 7);
+        let clock_args = args.last().map(|last| VoiceClockArgs {
+            insert_at: last.value.span.end.offset - source_start,
+            has_tempo: explicit_tempo.is_some(),
+            has_meter: explicit_meter.is_some(),
+        });
+        let mut envelopes = Vec::new();
+        for arg in args {
+            collect_voice_envelopes(&arg.value, source_start, &mut envelopes);
+        }
+        let duration = clock.and_then(|mut clock| {
+            if let Some(tempo) = explicit_tempo {
+                clock.0 = phonetic_number(phonetic_constant(tempo, constants)?)?;
+            }
+            if let Some(meter) = explicit_meter {
+                let Expr::Ratio { num, denom } = phonetic_constant(meter, constants)? else {
+                    return None;
+                };
+                clock.1 = (u8::try_from(*num).ok()?, u8::try_from(*denom).ok()?);
+            }
+            let segments = score_rows.or(phrase)?;
+            let rate = call_arg(args, "rate", 2);
+            phonetic_duration_secs(segments, score_rows.is_some(), rate, constants, clock)
+        });
+        Self {
+            clock,
+            duration,
+            clock_args,
+            envelopes,
+        }
+    }
+
+    fn keep_clock(&self, mut source: String, emitted: PhoneticClock) -> String {
+        let Some(clock) = self.clock.filter(|clock| *clock != emitted) else {
+            return source;
+        };
+        let Some(args) = &self.clock_args else {
+            return source;
+        };
+
+        // A score and its gestures share one render clock. Keep their authored
+        // time expressions, including bare note values and pin offsets, intact.
+        let mut overrides = String::new();
+        if !args.has_tempo && clock.0 != emitted.0 {
+            overrides.push_str(&format!(", tempo: {}", clock.0));
+        }
+        if !args.has_meter && clock.1 != emitted.1 {
+            let (beats, unit) = clock.1;
+            overrides.push_str(&format!(", meter: {beats}/{unit}"));
+        }
+        source.insert_str(args.insert_at, &overrides);
+        // Envelopes are evaluated before the call installs its clock. Edit
+        // them backwards so all ranges stay relative to the original text.
+        for range in self.envelopes.iter().rev() {
+            let envelope = resolve_envelope_times(&source[range.clone()], clock, emitted);
+            source.replace_range(range.clone(), &envelope);
+        }
+        source
+    }
+}
+
+fn collect_voice_envelopes(
+    value: &Spanned<Expr>,
+    start: usize,
+    envelopes: &mut Vec<std::ops::Range<usize>>,
+) {
+    let mut collect = |child| collect_voice_envelopes(child, start, envelopes);
+    match &value.node {
+        Expr::Line { .. } | Expr::Curve { .. } => {
+            envelopes.push(value.span.start.offset - start..value.span.end.offset - start);
+        }
+        Expr::Paren(inner) => collect(inner),
+        Expr::Array(items) => items.iter().for_each(collect),
+        Expr::Object(fields) => fields.iter().for_each(|(_, expr)| collect(expr)),
+        Expr::Call { args, .. } => args.iter().for_each(|arg| collect(&arg.value)),
+        _ => {}
+    }
+}
+
+fn object_field<'a>(value: &'a Expr, names: &[&str]) -> Option<&'a Expr> {
+    let Expr::Object(fields) = value else {
+        return None;
+    };
+    fields
+        .iter()
+        .find_map(|(name, value)| names.contains(&name.node.as_str()).then_some(&value.node))
+}
+
+fn is_vocal_declaration(value: &Expr) -> bool {
+    object_field(value, &[PHRASE_FIELD, GESTURE_FIELD]).is_some()
+}
+
+fn with_declaration_comments(
+    tokens: &[lovelace::lexer::Token],
+    mut span: lovelace::lexer::Span,
+) -> lovelace::lexer::Span {
+    use lovelace::TokenKind::{BlockComment, DocComment, LineComment};
+
+    let is_comment = |token: &lovelace::lexer::Token| {
+        matches!(token.kind, LineComment(_) | BlockComment(_) | DocComment(_))
+    };
+    let first = tokens.partition_point(|token| token.span.start.offset < span.start.offset);
+    let after = tokens.partition_point(|token| token.span.start.offset < span.end.offset);
+    for (index, token) in tokens[..first].iter().enumerate().rev() {
+        if !is_comment(token) || span.start.line > token.span.end.line + 1 {
+            break;
+        }
+        // A comment after another declaration on that same line belongs to it.
+        let line_start = tokens[..index]
+            .partition_point(|previous| previous.span.end.line < token.span.start.line);
+        if tokens[line_start..index]
+            .iter()
+            .any(|previous| !is_comment(previous))
+        {
+            break;
+        }
+        span.start = token.span.start;
+    }
+    for token in &tokens[after..] {
+        if !is_comment(token) || token.span.start.line != span.end.line {
+            break;
+        }
+        span.end = token.span.end;
+    }
+    span
+}
+
+/// Keep the exact source except for musical duration literals whose value would
+/// change under the emitted declaration clock. Token spans are UTF-8 bytes.
+/// Durations passed through separately declared constants are left as authored.
+fn resolve_envelope_times(
+    source: &str,
+    original: PhoneticClock,
+    emitted: PhoneticClock,
+) -> String {
+    use lovelace::lexer::{DurationUnit, TokenKind};
+    use lovelace::vm::value::DurationRepr;
+
+    let mut resolved = String::new();
+    let mut last = 0;
+    for token in lovelace::Lexer::new(source).tokenize() {
+        let duration = match token.kind {
+            TokenKind::Duration {
+                value,
+                unit: DurationUnit::Beats,
+            } => DurationRepr::Beats(value),
+            TokenKind::Duration {
+                value,
+                unit: DurationUnit::Bars,
+            } => DurationRepr::Bars(value),
+            _ => continue,
+        };
+        let seconds = duration.to_seconds(original.0, original.1, 44_100.0);
+        if !seconds.is_finite() || seconds == duration.to_seconds(emitted.0, emitted.1, 44_100.0) {
+            continue;
+        }
+        resolved.push_str(&source[last..token.span.start.offset]);
+        resolved.push_str(&format!("{seconds}s"));
+        last = token.span.end.offset;
+    }
+    resolved.push_str(&source[last..]);
+    resolved
+}
+
+/// Follow literal constant aliases without evaluating expressions or loading a voice.
+fn phonetic_constant<'a>(
+    mut value: &'a Expr,
+    constants: &HashMap<&str, &'a Expr>,
+) -> Option<&'a Expr> {
+    let mut remaining = constants.len();
+    loop {
+        value = match value {
+            Expr::Paren(inner) => &inner.node,
+            Expr::Ident(name) if remaining > 0 => {
+                remaining -= 1;
+                *constants.get(name.as_str())?
+            }
+            Expr::Ident(_) => return None,
+            _ => return Some(value),
+        };
+    }
+}
+
+fn phonetic_number(value: &Expr) -> Option<f64> {
+    match value {
+        Expr::Integer(n) => Some(*n as f64),
+        Expr::Float(n) => Some(*n),
+        _ => None,
+    }
+}
+
+/// Read a fully timed phonetic clip without rendering it. A phrase's bare
+/// pitched values are note lengths, while a programmatic syllable uses seconds.
+/// Free IPA and computed scores use the ordinary unknown-length fallback.
+fn phonetic_duration_secs(
+    segments: &Expr,
+    score_rows: bool,
+    rate: Option<&Expr>,
+    constants: &HashMap<&str, &Expr>,
+    clock: PhoneticClock,
+) -> Option<f64> {
+    use lovelace::lexer::DurationUnit;
+    use lovelace::vm::value::DurationRepr;
+
+    let seconds = |value: &Expr, note_value: bool| {
+        let value = phonetic_constant(value, constants)?;
+        let duration = match value {
+            Expr::Duration { value, unit } => match unit {
+                DurationUnit::S => DurationRepr::Seconds(*value),
+                DurationUnit::Ms => DurationRepr::Milliseconds(*value),
+                DurationUnit::Beats => DurationRepr::Beats(*value),
+                DurationUnit::Bars => DurationRepr::Bars(*value),
+            },
+            note @ (Expr::Integer(1..) | Expr::Ratio { num: 1.., denom: 1.. }) if note_value => {
+                DurationRepr::Beats(duration_expr_to_beats(note)?)
+            }
+            other if !score_rows => DurationRepr::Seconds(phonetic_number(other)?),
+            _ => return None,
+        };
+        let seconds = duration.to_seconds(clock.0, clock.1, 44_100.0);
+        (seconds.is_finite() && seconds > 0.0).then_some(seconds)
+    };
+
+    let Expr::Array(segments) = segments else {
+        return None;
+    };
+    let rate = rate.map_or(Some(1.0), |value| {
+        phonetic_number(phonetic_constant(value, constants)?)
+    })?;
+    if !rate.is_finite() || rate <= 0.0 {
+        return None;
+    }
+    let duration: Option<f64> = segments
+        .iter()
+        .map(|segment| {
+            let segment = phonetic_constant(&segment.node, constants)?;
+            let time = object_field(segment, &["length", "rest", "inhale"])?;
+            let time = phonetic_constant(time, constants)?;
+            let note_value = score_rows && object_field(segment, &["pitch"]).is_some();
+            match time {
+                Expr::Array(notes) => notes
+                    .iter()
+                    .map(|note| seconds(&note.node, note_value))
+                    .sum(),
+                _ => seconds(time, note_value),
+            }
+        })
+        .sum();
+    duration
+        .map(|seconds| seconds / rate)
+        .filter(|seconds| seconds.is_finite() && *seconds > 0.0)
 }
 
 /// The duration of a WAV or MP3 file in seconds. `None` on any read or format
@@ -6267,6 +6653,322 @@ play(demo)
             let max_amp = samples.iter().fold(0.0_f32, |m, &s| m.max(s.abs()));
             assert!(max_amp > 0.001, "{path} rendered silent (max {max_amp})");
         }
+    }
+
+    #[test]
+    fn a_phonetic_clip_keeps_its_ipa_voice_and_declaration_tempo() {
+        let source = r#"
+ctx tempo = 92
+const softness = 0.2
+const Mira = { breath: softness }
+sample lead = sing([
+    { ipa: "nɑ", pitch: A3, length: 1beat },
+    { rest: 0.25beats },
+    { inhale: 0.25beats, gain: -2db },
+    { ipa: "ʃiː", pitch: C4, length: 1beat },
+], voice: Mira)
+song tune { section first { lead at beat(0) } }
+play(tune)
+"#;
+        let session = import_lace_source(source, None).expect("import voice clip");
+        assert_eq!(session.bpm, 92.0);
+        assert!((session.tracks[0].clips[0].length_bars - 0.625).abs() < 1e-9);
+        let emitted = session.to_lace().expect("emit voice clip");
+        let softness = emitted.find("const softness").expect("preserved numeric constant");
+        let voice = emitted.find("const Mira").expect("preserved voice object");
+        let sample = emitted.find("sample ").expect("emitted voice sample");
+        assert!(softness < voice && voice < sample, "{emitted}");
+        assert_eq!(emitted.matches("const Mira").count(), 1);
+        assert!(emitted.contains(r#"{ ipa: "ʃiː", pitch: C4, length: 1beat }"#));
+
+        let config = lovelace::RenderConfig {
+            sample_rate: 24_000.0,
+            duration_seconds: 2.0,
+            rng_seed: Some(0),
+            ..Default::default()
+        };
+        let render = |text| lovelace::render_to_samples_capped(text, &config).expect("render voice clip");
+        let original = render(source);
+        assert!(original.iter().any(|sample| sample.abs() > 0.01));
+        assert!(original == render(&emitted), "voice audio changed on round trip:\n{emitted}");
+    }
+
+    #[test]
+    fn a_phonetic_clip_keeps_its_timing_when_the_song_opens_in_a_different_clock() {
+        let source = r#"
+ctx tempo = 120
+ctx time = 6/8
+const BPM = { breath: 0.2 }
+sample lead = sing([
+    { ipa: "ɑ", pitch: A3, length: 1beat }, // keep 1beat in this comment
+    { ipa: "ʃiː", pitch: C4, length: 0.25bars },
+], voice: BPM, bend: line { 0s: 0, 0.5beats: 1 })
+song tune {
+    ctx tempo = 90
+    ctx time = 3/4
+    section first { lead at beat(0) }
+}
+play(tune)
+"#;
+        let session = import_lace_source(source, None).expect("import voice clip");
+        assert_eq!((session.bpm, session.time_signature), (90.0, (3, 4)));
+        assert!((session.tracks[0].clips[0].length_bars - 0.4375).abs() < 1e-9);
+        let emitted = session.to_lace().expect("emit voice clip");
+        assert_eq!(emitted.matches("const BPM =").count(), 1);
+        assert!(emitted.contains("const BPM = { breath: 0.2 }"));
+        assert!(emitted.contains("length: 1beat }, // keep 1beat in this comment"));
+        assert!(emitted.contains(r#"{ ipa: "ʃiː", pitch: C4, length: 0.25bars }"#));
+        assert!(emitted.contains("tempo: 120, meter: 6/8"));
+        assert!(emitted.contains("bend: line { 0s: 0, 0.25s: 1 }"));
+
+        let config = lovelace::RenderConfig {
+            sample_rate: 24_000.0,
+            duration_seconds: 1.2,
+            rng_seed: Some(0),
+            ..Default::default()
+        };
+        let render = |text| lovelace::render_to_samples_capped(text, &config).expect("render voice clip");
+        let original = render(source);
+        assert!(original.iter().any(|sample| sample.abs() > 0.01));
+        assert!(original == render(&emitted), "voice audio changed on round trip:\n{emitted}");
+        let second = import_lace_source(&emitted, None).expect("reimport voice clip");
+        assert_eq!(second.to_lace().expect("emit again"), emitted);
+    }
+
+    #[test]
+    fn array_takes_keep_their_own_clock_and_the_declaration_clock_of_inline_bends() {
+        let source = r#"
+ctx tempo = 120
+ctx time = 6/8
+const hold = 0.25bars
+sample slow = sing([
+  { ipa: "mɑ", pitch: A3, length: hold, bend: line { 0: 0, 0.5beats: 2 } },
+], tempo: 60, gain: line { 0: 0, 0.125bars: -4 })
+sample quick = speak([{ ipa: "hi", length: hold }], meter: 4/4)
+song tune {
+  ctx tempo = 90
+  ctx time = 3/4
+  section verse {
+    slow at beat(0)
+    quick at beat(1.5)
+  }
+}
+play(tune)
+"#;
+        let session = import_lace_source(source, None).expect("import array takes");
+        // One bar of the arrangement lasts two seconds. The two takes last
+        // three quarters of a second and half a second respectively.
+        assert_eq!(session.tracks[0].clips[0].length_bars, 0.375);
+        assert_eq!(session.tracks[1].clips[0].length_bars, 0.25);
+        let emitted = session.to_lace().expect("emit array takes");
+        assert!(emitted.contains("length: hold, bend: line { 0: 0, 0.25s: 2 }"));
+        assert!(emitted.contains("tempo: 60, gain: line { 0: 0, 0.1875s: -4 }, meter: 6/8"));
+        assert!(emitted.contains("meter: 4/4, tempo: 120"));
+        let again = import_lace_source(&emitted, None).expect("reimport array takes");
+        assert_eq!(again.to_lace().expect("emit array takes again"), emitted);
+
+        let config = lovelace::RenderConfig {
+            sample_rate: 24_000.0,
+            duration_seconds: 2.0,
+            rng_seed: Some(0),
+            ..Default::default()
+        };
+        let render = |text| lovelace::render_to_samples_capped(text, &config).expect("render takes");
+        let original = render(source);
+        assert!(original.iter().any(|sample| sample.abs() > 0.01));
+        assert_eq!(render(&emitted), original);
+    }
+
+    #[test]
+    fn vocal_notation_preserves_source_and_renders_two_casts() {
+        let gesture = r#"// Ease the held vowel.
+gesture clip_0 {
+  gain: 0db -> -4db // Keep dB spelling.
+  bend: BPM -> 0
+} // release"#;
+        let phrase = r#"/// A single breath from speech to song.
+phrase home {
+  "Well" /wɛl/ :120ms
+  @answer "Home" /h[60ms]oʊm[80ms]/ B3:4 @land A3:1/8 [clip_0] {
+    // The vowel and the closing /m/ own separate movements.
+    tail { gain: 0db -> -3db }
+  }
+  rest 0.25beats
+  inhale 100ms { gain: -4db }
+  "Me" /miː/ E3:0.5beats
+}"#;
+        let source = format!(
+            r#"
+ctx tempo = 96
+const BPM = -0.35
+const air = 0.16
+const Mira = {{ breath: air, pitch: 148hz }}
+const Reed = {{ breath: 0.36, pitch: 110hz }}
+const quick = 2
+
+{gesture}
+
+{phrase}
+
+sample answer = speak(home, voice: Mira)
+sample reply = speak(phrase: home, voice: Reed, rate: quick)
+song duet {{ section verse {{
+  answer at beat(0)
+  reply at beat(3)
+}} }}
+play(duet)
+"#
+        );
+
+        let session = import_lace_source(&source, None).expect("import vocal notation");
+        assert_eq!(session.tracks.len(), 2);
+        let first = &session.tracks[0].clips[0];
+        let second = &session.tracks[1].clips[0];
+        assert!((first.length_bars - 0.6505).abs() < 1e-9);
+        assert!((second.length_bars - first.length_bars / 2.0).abs() < 1e-9);
+
+        let emitted = session.to_lace().expect("emit vocal notation");
+        assert!(
+            emitted.contains(gesture),
+            "gesture source changed:\n{emitted}"
+        );
+        assert!(
+            emitted.contains(phrase),
+            "phrase source changed:\n{emitted}"
+        );
+        assert!(
+            emitted.contains("const BPM = -0.35"),
+            "gesture dependency missing:\n{emitted}"
+        );
+        assert!(emitted.contains("const Mira = { breath: air, pitch: 148hz }"));
+        assert!(emitted.contains("const Reed = { breath: 0.36, pitch: 110hz }"));
+        assert!(
+            !emitted.contains("sample clip_0 ="),
+            "sample name reused a gesture name"
+        );
+        let again = import_lace_source(&emitted, None).expect("reimport vocal notation");
+        assert_eq!(again.to_lace().expect("emit again"), emitted);
+
+        let config = lovelace::RenderConfig {
+            sample_rate: 24_000.0,
+            duration_seconds: 3.0,
+            rng_seed: Some(0),
+            ..Default::default()
+        };
+        let render = |text| {
+            lovelace::render_to_samples_capped(text, &config).expect("render vocal notation")
+        };
+        let original = render(&source);
+        assert!(original[..48_000].iter().any(|sample| sample.abs() > 0.01));
+        assert!(original[96_000..].iter().any(|sample| sample.abs() > 0.01));
+        assert_eq!(render(&emitted), original);
+        let readable = session.to_song_text().expect("export readable vocal notation");
+        assert!(readable.contains(gesture));
+        assert!(readable.contains(phrase));
+        assert_eq!(render(&readable), original);
+    }
+
+    #[test]
+    fn named_vocal_score_keeps_its_render_clock_and_respects_an_explicit_cast_clock() {
+        let phrase = r#"phrase home {
+  /h[60ms]oʊm[80ms]/ A3:1beat @land G3:(release) {
+    @land..coda { bend: 0 -> -0.4 }
+  }
+}"#;
+        let source = format!(
+            r#"
+ctx tempo = 120
+ctx time = 6/8
+const release = 0.125bars
+{phrase}
+sample a = (sing(home, voice: {{ breath: 0.1 }},))
+sample b = sing(home, tempo: 100, meter: 4/4)
+song tune {{
+  ctx tempo = 90
+  ctx time = 3/4
+  section verse {{
+    a at beat(0)
+    b at beat(1.5)
+  }}
+}}
+play(tune)
+"#
+        );
+        let session = import_lace_source(&source, None).expect("import original casts");
+        assert_eq!((session.bpm, session.time_signature), (90.0, (3, 4)));
+        assert!((session.tracks[0].clips[0].length_bars - 0.34375).abs() < 1e-9);
+        assert!((session.tracks[1].clips[0].length_bars - 0.45).abs() < 1e-9);
+        let emitted = session.to_lace().expect("emit original casts");
+        assert!(
+            emitted.contains(phrase),
+            "phrase source changed:\n{emitted}"
+        );
+        assert!(
+            emitted.contains("tempo: 120, meter: 6/8"),
+            "default cast clock changed:\n{emitted}"
+        );
+        assert!(emitted.contains("sing(home, tempo: 100, meter: 4/4)"));
+        let second = import_lace_source(&emitted, None).expect("reimport casts");
+        assert_eq!(second.to_lace().expect("emit casts again"), emitted);
+        assert_eq!(
+            second.tracks[0].clips[0].length_bars,
+            session.tracks[0].clips[0].length_bars
+        );
+
+        let config = lovelace::RenderConfig {
+            sample_rate: 24_000.0,
+            duration_seconds: 2.0,
+            rng_seed: Some(0),
+            ..Default::default()
+        };
+        let render =
+            |text| lovelace::render_to_samples_capped(text, &config).expect("render casts");
+        let original = render(&source);
+        assert!(original.iter().any(|sample| sample.abs() > 0.01));
+        assert_eq!(render(&emitted), original);
+    }
+
+    #[test]
+    fn a_phrase_with_a_free_row_uses_the_audio_clip_length_fallback() {
+        let source = r#"
+phrase main {
+  /kæn ju hɪɹ mi?/
+  /mi/ E3:0.5beats
+}
+sample question = speak(main)
+song tune { section verse { question at beat(0) } }
+play(tune)
+"#;
+        let session = import_lace_source(source, None).expect("import mixed delivery");
+        assert_eq!(session.tracks[0].clips[0].length_bars, 1.0);
+        let emitted = session.to_lace().expect("emit mixed delivery");
+        assert!(emitted.contains("/kæn ju hɪɹ mi?/"));
+        assert!(emitted.contains("section main_2 \"main\""));
+        let again = import_lace_source(&emitted, None).expect("reimport mixed delivery");
+        assert_eq!(again.to_lace().expect("emit mixed delivery again"), emitted);
+    }
+
+    #[test]
+    fn a_phrase_take_keeps_its_elapsed_length_across_an_arrangement_tempo_change() {
+        let source = r#"
+tempo 60 at bar(1)
+phrase call { /mɑ/ A3:1beat }
+sample take = sing(call)
+song tune { section verse {
+  take at beat(3.75)
+  take at beat(4)
+} }
+play(tune)
+"#;
+        let session = import_lace_source(source, None).expect("import repeated phrase take");
+        let clips = &session.tracks[0].clips;
+        assert_eq!(clips.len(), 2);
+        assert_eq!(clips[0].length_bars, 0.15625);
+        assert_eq!(clips[1].length_bars, 0.125);
+        let emitted = session.to_lace().expect("emit repeated phrase take");
+        let reimported = import_lace_source(&emitted, None).expect("reimport repeated phrase take");
+        assert_eq!(reimported.tracks[0].clips[0].length_bars, clips[0].length_bars);
+        assert_eq!(reimported.tracks[0].clips[1].length_bars, clips[1].length_bars);
     }
 
     #[test]

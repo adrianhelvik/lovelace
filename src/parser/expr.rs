@@ -209,7 +209,7 @@ impl<'a> Parser<'a> {
     }
 
     /// Parse a prefix expression (literals, unary ops, atoms).
-    fn parse_prefix(&mut self) -> Result<Spanned<Expr>, ParseError> {
+    pub(super) fn parse_prefix(&mut self) -> Result<Spanned<Expr>, ParseError> {
         let token = self.peek().clone();
         let start_span = token.span;
 

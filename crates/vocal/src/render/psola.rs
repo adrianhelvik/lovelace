@@ -43,13 +43,15 @@ pub(super) struct Grain {
     pub centre: f64,
     /// The source mark whose grain is used.
     pub mark: usize,
+    /// Source samples per output sample within this grain.
+    rate: f64,
 }
 
 /// The grains of the output, in time order.
 pub(super) fn output_grains(marks: &Marks, controls: &Controls) -> Vec<Grain> {
     let positions = &marks.positions;
     let mut grains = Vec::with_capacity(positions.len());
-    let unvoiced = |mark: usize| Grain { centre: positions[mark], mark };
+    let unvoiced = |mark: usize| Grain { centre: positions[mark], mark, rate: 1.0 };
 
     let mut next = 0;
     for run in &marks.runs {
@@ -67,13 +69,24 @@ pub(super) fn output_grains(marks: &Marks, controls: &Controls) -> Vec<Grain> {
                 positions[below] + fraction * (positions[below + 1] - positions[below])
             };
             let mark = (index.round() as usize).min(last);
-            grains.push(Grain { centre, mark });
+            grains.push(Grain { centre, mark, rate: 1.0 });
             index += 1.0 / controls.pitch_ratio(centre) as f64;
         }
         next = run.end;
     }
     grains.extend((next..positions.len()).map(unvoiced));
     grains
+}
+
+/// At the ends of a synthesized singer's range let the resonances move
+/// with the pitch. Very long grains would cancel the fundamental on high
+/// notes. Very short grains would leave holes between pulses on low notes.
+/// Recorded takes keep their original resonances throughout.
+pub(super) fn follow_register(grains: &mut [Grain], controls: &Controls) {
+    for grain in grains {
+        let ratio = f64::from(controls.pitch_ratio(grain.centre));
+        grain.rate = ratio / ratio.clamp(0.62, 2.15);
+    }
 }
 
 /// Overlap-add `grains` taken from `channels`. Every channel gets the same
@@ -90,21 +103,26 @@ pub(super) fn overlap_add(channels: &[Vec<f32>], marks: &Marks, grains: &[Grain]
 
     for grain in grains {
         let source = marks.positions[grain.mark];
-        let (before, after) = marks.half_widths(grain.mark);
+        let (left, right) = marks.half_widths(grain.mark);
+        let (before, after) = (left / grain.rate, right / grain.rate);
         let first = (grain.centre - before).ceil().max(0.0) as usize;
         let last = ((grain.centre + after).floor().max(0.0) as usize).min(length - 1);
         if first > last {
             continue;
         }
 
-        // For output sample `n`, the source position is `n - shift`. A
+        // At the original rate the source position is `n - shift`. A
         // whole-sample shift copies samples. Any other shift has the same
         // fraction for every sample, so one set of weights serves the whole
         // grain. `first_tap` is where they start relative to `n - whole`.
         let shift = grain.centre - source;
         let whole = shift.floor();
         let fraction = shift - whole;
-        let first_tap = if fraction == 0.0 { 0 } else { kernel.weights(-fraction, &mut weights) - whole as isize };
+        let first_tap = if grain.rate == 1.0 && fraction != 0.0 {
+            kernel.weights(-fraction, &mut weights) - whole as isize
+        } else {
+            0
+        };
 
         for n in first..=last {
             let from_mark = n as f64 - grain.centre;
@@ -114,7 +132,13 @@ pub(super) fn overlap_add(channels: &[Vec<f32>], marks: &Marks, grains: &[Grain]
             }
             window_sum[n] += window;
             let window = window as f32;
-            if fraction == 0.0 {
+            if grain.rate != 1.0 {
+                let position = source + from_mark * grain.rate;
+                let tap = kernel.weights_at_rate(position, grain.rate, &mut weights);
+                for (sum, channel) in sums.iter_mut().zip(channels) {
+                    sum[n] += window * weighted_sum(channel, tap, &weights);
+                }
+            } else if fraction == 0.0 {
                 let at = n as f64 - whole;
                 if at >= 0.0 {
                     let at = at as usize;

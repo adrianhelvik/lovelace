@@ -1,0 +1,240 @@
+// Just like that · a waltz in C for two speaking voices
+// Lea asks, Tom counts, and the second turn belongs to both of them.
+// Try shortening the note marked @rock in find_it. The release follows it.
+ctx tempo = 96
+ctx time = 3/4
+
+const Lea = {
+  model: "af_heart", formant: -0.64,
+  glide: 168ms, breath: 0.16, sibilance: 0.91, drift: 1.2,
+  vibrato: 0.22, vibrato_rate: 5.43hz, vibrato_delay: 130ms,
+  consonant_lead: 0.69, fluctuation: 0.095,
+}
+const Tom = {
+  model: "am_michael", formant: -0.3,
+  glide: 196ms, breath: 0.12, sibilance: 0.90, drift: 1.3,
+  vibrato: 0.17, vibrato_rate: 4.92hz, vibrato_delay: 155ms,
+  consonant_lead: 0.73, fluctuation: 0.084,
+}
+
+// Let the vowel spin, then take the weight out of the last part.
+gesture spin(width = 0.44, speed = 5.5hz) smooth {
+  0%    { vibrato: 0.03, gain: -0.8db, breath: 0.22, density: base }
+  27%   { vibrato: 0.18, gain: 2db, breath: 0.05, density: 0.71 }
+  58%   { vibrato: width, vibrato_rate: speed, gain: 0.9db }
+  82%   { vibrato: 0.28, vibrato_rate: 5.1hz, breath: 0.15, density: 0.42 }
+  100%  { vibrato: 0.07, gain: -6.5db, breath: 0.45 }
+}
+
+gesture swing_in smooth {
+  bend: -0.86 -> 0.16 -> -0.07 -> 0.1
+  gain: -1db -> 1.8db -> 0db
+  tension: -0.14 -> 0.12 -> -0.06
+}
+
+// Lea comes in before the instruments.
+phrase doubt {
+  "Wait." /wˈeɪt./ :0.75beats { bend: 0.9 -> 0.2 -> -0.28, gain: -1db }
+  rest 0.25beats
+  "I don't know the steps." /aɪ dˈoʊnt nˈoʊ ðə stˈɛps./ :1.85beats {
+    bend: -0.1 -> 0.84 -> -0.38 -> 0.14
+    breath: 0.25 -> 0.09 -> 0.22
+  }
+}
+
+sample hesitation = speak(doubt, voice: Lea, gain: -1.5db)
+
+// The first pitch grows out of “your hand”. Tom finds the beat on “one”.
+phrase invitation {
+  "That's all right." /ðæts ɔl ɹˈaɪt./ :1.63beats { gain: -3db }
+  rest 0.37beats
+  @give "Give me" /ɡˈɪv mi/ :0.98beats { gain: -1.1db, bend: -0.61 -> 0.16 }
+        "your"    /jɚ/ D3:0.42beats { gain: -1.75db }
+  @hand "hand"    /hˈænd/ E3:0.8beats C3:0.6beats {
+    bend: -0.52 -> 0.25 -> -0.24 -> -0.85
+    gain: -1db -> 0.5db -> -3db
+    breath: 0.20 -> 0.04 -> 0.40
+    vibrato: 0 -> 0.21 -> 0.05
+    phone("n") { length: 98ms }
+  }
+  rest 0.58beats
+  inhale 0.39beats { gain: -16db }
+  rest 0.07beats
+
+  "One"    /wʌn/      E3:1.065beats [swing_in(0.77)] { sung: 0.28 -> 0.95, breath: 0.21 -> 0.08 }
+  "two"    /tʰu/      G3:0.91beats { gain: -0.18db -> 1db -> -1db, bend: -0.29 -> 0.21 -> -0.27 }
+  "three"  /θɹi/      A3:1.065beats [spin(0.67)] { bend: -0.14 -> 0.21 -> -0.48 }
+  "Turn"   /tʰɜɹn/    F3:0.96beats E3:0.5beats [swing_in(0.91)] {
+    breath: 0.07 -> 0.16 -> 0.21
+    vibrato: 0 -> 0.32 -> 0.08
+  }
+  "with"   /wɪð/      C3:0.5beats { gain: -2db }
+  "me"     /mi/       D3:1beat E3:0.34beats @rock D3:1.5beats {
+    gain: -0.2db -> 0.95db -> -1.6db
+    bend: -0.55 -> 0.1 -> -0.11 -> 0.16 -> -0.43
+    tension: 0 -> -0.22 -> -0.42
+    @rock..end: spin(1, width: 0.47, speed: 5.15hz)
+  }
+
+  @give.start..@hand.end { sung: 0 -> 0.035 -> 0.31 -> 0.66 -> 0.20 }
+}
+
+sample offer = speak(invitation, voice: Tom)
+
+// Lea arrives a little late, then catches up in time for the harmony.
+phrase find_it {
+  "One"    /wʌn/     G3:0.94beats [swing_in(0.78)] { sung: 0.14 -> 0.86, gain: -0.84db }
+  "two"    /tʰu/     C4:0.96beats {
+    sung: 0.69 -> 1
+    gain: -0.14db -> 1.2db -> -1.2db
+    bend: -0.32 -> 0.14 -> -0.11
+  }
+  "three"  /θɹi/     D4:1.025beats [spin(0.66)] { gain: 0.62db }
+  "Turn"   /tʰɜɹn/   E4:1beat D4:0.5beats [swing_in(0.81)] { mode: "curbing" }
+  "with"   /wɪð/     C4:0.5beats { gain: -2db }
+  "me"     /mˈiː/    D4:1beat E4:0.44beats @rock C4:1.51beats {
+    @rock..end: spin(1, width: 0.54, speed: 5.69hz)
+    tension: -0.24 -> -0.37 -> -0.61
+    phone("m") { length: 94ms }
+    bend: -0.28 -> 0.15 -> -0.15 -> 0.17 -> -0.23 -> 0.04 -> -0.65
+  }
+  rest 0.75beats
+  inhale 0.38beats { gain: -20db }
+  rest 0.31beats
+  // Put the question rise on the open vowel, before the final /t/.
+  "Like" /laɪk/ :0.51beats { bend: -0.96 -> -0.23, gain: -2db }
+  "that?" /ðˈæt?/ :0.86beats {
+    breath: 0.22 -> 0.15 -> 0.26
+    vowel..coda { bend: -2.7 -> -1.9 -> 3.3 -> 8.9 -> 9.7 }
+    gain: -2.3db -> -1.14db -> -0.67db
+  }
+}
+
+sample answer = speak(find_it, voice: Lea)
+
+// Start Tom an eighth of a beat before bar eight to line up the two /t/ releases.
+// The extra time on A3 keeps “with me” where it was.
+phrase together {
+  "Turn" /t[76ms]ˈɜɹ[90ms]n/ A3:1.13beats G3:0.51beats [swing_in(0.62)] {
+    phone("t") { gain: -5db }
+  }
+  "with" /wɪð/ E3:0.51beats { gain: -2db }
+  "me"   /mˈi/ G3:1.03beats A3:0.45beats @rock E3:1.47beats {
+    tension: -0.12 -> -0.24 -> -0.26
+    @rock..end: spin(0.88, width: 0.37, speed: 4.95hz)
+    bend: -0.22 -> 0.09 -> -0.32 -> 0.08 -> -0.39
+  }
+}
+
+sample lower = sing(together, voice: Tom, gain: -2db)
+
+phrase answer_softly {
+  "Just" /dʒʌst/ D3:0.54beats { sung: 0.63 -> 0.52, gain: -0.7db }
+  "like" /laɪk/ C3:0.56beats { sung: 0.39 -> 0.06 }
+  "that." /ðˈæt./ :0.85beats { breath: 0.14 -> 0.47, bend: 0.12 -> -0.83 }
+}
+
+sample last = speak(answer_softly, voice: Tom, gain: -2db)
+
+// A little air on the first two bars. The left hand waits for the count.
+synth Felt = triangle(@pitch)
+  -> blend("sine", semitones: 12, mix: 0.19)
+  -> lpf_env(274, 1570, 0.148)
+  -> adsr(0.012, 1.32, 0.14, 0.67)
+  -> chorus(0.23, 2.7, 0.13)
+  -> reverb(0.61, 0.33, 0.19)
+
+synth Low = sine(@pitch)
+  -> blend("triangle", semitones: 12, mix: 0.32)
+  -> lpf(460, 0.2)
+  -> adsr(0.013, 0.7, 0.26, 0.29)
+
+synth Thread = pluck(@pitch, decay: 0.994, damping: 0.51, excite: 0.42)
+  -> hpf(132, 0.12)
+  -> lpf(2230, 0.1)
+  -> adsr(0.004, 0.44, 0.11, 0.36)
+  -> reverb(0.79, 0.53, 0.34)
+
+synth High = sine(@pitch)
+  -> blend("triangle", semitones: 12, mix: 0.11)
+  -> adsr(0.012, 0.69, 0.045, 0.6)
+  -> delay(0.75beats, 0.19, 0.14)
+  -> reverb(0.77, 0.38, 0.42)
+
+pattern right_hand = {
+  r:3/4 >>
+  r:4 >> [E3 A3 C4]:3/8(velocity: 0.47) >> G3:8(velocity: 0.41) >>
+  [C3 G3 E4]:2(velocity: 0.70) >> D4:8(velocity: 0.45) >> B3:8(velocity: 0.54) >>
+
+  // One, two, three.
+  E3:4 >> [G3 B3 C4]:4(velocity: 0.64) >> [A3 C4 E4]:8(velocity: 0.42) >> r:8 >>
+  [D3 A3 C4]:3/8 >> [A3 C4]:8(velocity: 0.58) >> [F3 B3 D4]:4 >>
+  [G3 B3 E4]:4(velocity: 0.62) >> [F3 B3 D4]:3/8(velocity: 0.42) >> E4:8(velocity: 0.52) >>
+
+  // The two singers meet on the next turn.
+  [E3 A3 C4]:4 >> [G3 C4]:4(velocity: 0.68) >> [G3 B3 D4]:8(velocity: 0.51) >> r:8 >>
+  [F3 A3 C4]:3/8 >> [E3 A3 C4]:8(velocity: 0.59) >> [F3 B3 D4]:4 >>
+  [G3 C4 E4]:8 >> A3:8(velocity: 0.60) >> [E3 G3 C4]:2(velocity: 0.83) >>
+
+  r:3/4 >>
+  r:4 >> r:8 >> G3:8(velocity: 0.56) >> B3:8(velocity: 0.54) >> D4:8(velocity: 0.58) >>
+  [E3 A3 C4]:2(velocity: 0.62) >> r:4
+}
+
+pattern left_hand = {
+  r:3/4 >> r:3/4 >> C3:2(velocity: 0.54) >> r:4 >>
+  A2:2 >> E2:4(velocity: 0.52) >>
+  D2:2 >> G2:4 >>
+  G2:2(velocity: 0.64) >> B2:4(velocity: 0.48) >>
+  C3:2 >> E2:4(velocity: 0.64) >>
+  F2:2 >> G2:4 >>
+  G2:8 >> C3:2 >> r:8 >>
+  r:3/4 >> r:3/4 >> C2:2(velocity: 0.56) >> r:4
+}
+
+pattern strings = {
+  r:3/4 >> r:3/4 >>
+  r:2 >> G3:8 >> B3:8 >>
+  C4:4(velocity: 0.67) >> E4:8 >> C4:8 >> G3:4 >>
+  F3:4 >> A3:8 >> C4:8 >> B3:4 >>
+  G3:8 >> B3:8 >> D4:4 >> G4:8 >> E4:8 >>
+  C4:4 >> G3:8 >> B3:8 >> D4:4 >>
+  A3:4 >> C4:8 >> A3:8 >> B3:4 >>
+  D4:8 >> E4:4 >> G4:8(velocity: 0.58) >> E4:4(velocity: 0.47) >>
+  r:3/4 >> r:3/4 >> G3:8 >> C4:8 >> E4:4 >> r:4
+}
+
+pattern glints = {
+  r:2 >> G4:8(velocity: 0.42) >> C5:8(velocity: 0.54) >>
+  r:3/4 >>
+  r:2 >> E5:8(velocity: 0.42) >> D5:8(velocity: 0.36) >>
+  r:3/4 >> r:3/4 >>
+  r:4 >> G4:4(velocity: 0.72) >> D5:8(velocity: 0.72) >> B4:8(velocity: 0.64) >>
+  C5:4(velocity: 0.70) >> r:2 >> r:3/4 >>
+  r:4 >> G4:8(velocity: 0.59) >> D5:8(velocity: 0.42) >> C5:4(velocity: 0.60) >>
+  r:3/4 >> r:3/4 >> r:8 >> G4:4(velocity: 0.42) >> r:3/8
+}
+
+track keys { Felt plays right_hand }
+track bass { Low plays left_hand }
+track plucks { Thread plays strings }
+track bells { High plays glints }
+
+section hall {
+  keys:12bars   |> fader(0.72) |> pan(-0.28)
+  + bass:12bars   |> fader(0.58)
+  + plucks:12bars |> fader(1.20) |> pan(0.36)
+  + bells:12bars  |> fader(0.43) |> pan(0.15)
+
+  (hesitation |> hpf(90, 0.16) |> reverb(0.59, 0.46, 0.09) |> pan(0.16) |> volume(0.75)) at beat(0.02)
+  (offer |> hpf(66, 0.16) |> reverb(0.62, 0.49, 0.10) |> pan(-0.17) |> volume(0.92)) at beat(3.16)
+  (answer |> hpf(90, 0.16) |> reverb(0.62, 0.49, 0.10) |> pan(0.16) |> volume(0.82)) at beat(18.075)
+  (lower |> hpf(69, 0.16) |> reverb(0.68, 0.45, 0.17) |> pan(-0.26) |> volume(0.75)) at beat(20.875)
+  (last |> hpf(66, 0.16) |> reverb(0.59, 0.46, 0.09) |> pan(-0.17) |> volume(0.75)) at beat(29.68)
+}
+
+song just_like_that { hall }
+
+master { mix -> compress(-19, 1.74, 0.018, 0.17, 6.0) -> limit(-2.2, 0.09) }
+
+play(just_like_that)

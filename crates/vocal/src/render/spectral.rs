@@ -206,6 +206,44 @@ fn box_average(values: &[f64], width: usize) -> Vec<f64> {
         .collect()
 }
 
+/// Apply a time-varying equalizer while keeping each frame's power. The
+/// caller writes linear gains from DC to Nyquist and can bypass a frame.
+pub(crate) fn equalize(
+    audio: &mut [f32],
+    sample_rate: u32,
+    mut response: impl FnMut(usize, f32, &mut [f32]) -> bool,
+) {
+    let frames = Frames::new(sample_rate);
+    let bin_hz = sample_rate as f32 / frames.size as f32;
+    let mut gains = vec![1.0; frames.size / 2 + 1];
+    let mut spectrum = vec![Complex::default(); frames.size];
+    let mut change = vec![0.0; audio.len()];
+    for start in frames.starts(audio.len()) {
+        let center = (start + (frames.size / 2) as isize).max(0) as usize;
+        if !response(center.min(audio.len() - 1), bin_hz, &mut gains) {
+            continue;
+        }
+        frames.read(audio, start, &mut spectrum);
+        frames.forward(&mut spectrum);
+        let mut before = 0.0;
+        let mut after = 0.0;
+        for (value, &gain) in spectrum.iter().zip(&gains) {
+            let power = value.norm_sqr();
+            before += power;
+            after += power * gain * gain;
+        }
+        let balance = ((before + 1e-12) / (after + 1e-12)).sqrt();
+        for gain in &mut gains {
+            *gain = *gain * balance - 1.0;
+        }
+        scale_bins(&mut spectrum, &gains);
+        frames.add_back(&mut spectrum, start, &mut change, 1.0);
+    }
+    for (sample, delta) in audio.iter_mut().zip(change) {
+        *sample += delta;
+    }
+}
+
 /// Multiply bin `k` of a full spectrum by `gains[k]`, for `k` from 0 Hz to
 /// Nyquist, and its mirror bin by the same, so the frame stays real.
 pub(super) fn scale_bins(spectrum: &mut [Complex<f32>], gains: &[f32]) {

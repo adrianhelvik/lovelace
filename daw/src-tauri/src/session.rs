@@ -2569,6 +2569,14 @@ impl Session {
         self.emit(true, false)
     }
 
+    fn preserved_names(&self) -> impl Iterator<Item = &str> {
+        self.preserved
+            .regions
+            .iter()
+            .filter_map(|region| region.label.as_deref())
+            .chain(self.preserved.song_name.as_deref())
+    }
+
     /// Build the audio-clip emission for the currently-active tracks: a deduped
     /// list of `sample <id> = <expr>` decls and, per placed clip, its absolute
     /// start (in bars) plus the placement expression (a bare `clip_N` ident, or
@@ -2598,6 +2606,10 @@ impl Session {
         let mut ident_of: std::collections::HashMap<String, String> =
             std::collections::HashMap::new();
         let mut placements: Vec<(f64, String)> = Vec::new();
+        let reserved: std::collections::HashSet<_> = self.preserved_names().collect();
+        let mut sample_names = (0..)
+            .map(|index| format!("clip_{index}"))
+            .filter(|name| !reserved.contains(name.as_str()));
         for t in self
             .tracks
             .iter()
@@ -2621,7 +2633,7 @@ impl Session {
                 let ident = if let Some(id) = ident_of.get(expr) {
                     id.clone()
                 } else {
-                    let id = format!("clip_{}", decls.len());
+                    let id = sample_names.next().expect("generated sample identifier");
                     ident_of.insert(expr.to_string(), id.clone());
                     decls.push((id.clone(), expr.to_string()));
                     id
@@ -2676,6 +2688,63 @@ impl Session {
             }
         }
         (decls, placements)
+    }
+
+    /// Establish the clock before eager effects and sample declarations run.
+    fn emit_initial_clock(&self, buf: &mut String) -> String {
+        let bpm = (self.bpm.round() as i64).to_string();
+        let tempo = if self.preserved.regions.iter().any(|region| {
+            matches!(region.kind, PreservedKind::RandomConst | PreservedKind::Other)
+                && region.label.as_deref() == Some("BPM")
+        }) {
+            bpm
+        } else {
+            buf.push_str(&format!("const BPM = {bpm}\n\n"));
+            "BPM".to_owned()
+        };
+        let (beats, unit) = self.time_signature;
+        buf.push_str(&format!("ctx tempo = {tempo}\nctx time = {beats}/{unit}\n\n"));
+        tempo
+    }
+
+    /// Emit the declarations read by eager sample expressions before the samples
+    /// themselves. Return their indices so the routing tail does not emit them again.
+    fn emit_audio_sources(
+        &self,
+        buf: &mut String,
+        samples: &[(String, String)],
+    ) -> std::collections::HashSet<usize> {
+        let mut dependencies = std::collections::HashSet::new();
+        if samples.is_empty() {
+            return dependencies;
+        }
+
+        let regions = &self.preserved.regions;
+        let by_name: std::collections::HashMap<_, _> = regions.iter().enumerate()
+            .filter(|(_, region)| matches!(region.kind, PreservedKind::RandomConst | PreservedKind::Other))
+            .filter_map(|(index, region)| Some((region.label.as_deref()?, index)))
+            .collect();
+        let mut pending: Vec<&str> = samples.iter().map(|(_, source)| source.as_str()).collect();
+        while let Some(source) = pending.pop() {
+            for token in lovelace::Lexer::new(source).tokenize() {
+                let lovelace::TokenKind::Ident(name) = token.kind else { continue };
+                let Some(&index) = by_name.get(name.as_str()) else { continue };
+                if dependencies.insert(index) {
+                    pending.push(&regions[index].source);
+                }
+            }
+        }
+
+        for (index, region) in regions.iter().enumerate() {
+            if dependencies.contains(&index) {
+                push_region_text(buf, &region.source);
+            }
+        }
+        for (name, source) in samples {
+            buf.push_str(&format!("sample {name} = {source}\n"));
+        }
+        buf.push('\n');
+        dependencies
     }
 
     /// Rewrite only routing operands, preserving imported DSP and bus endpoints.
@@ -3206,13 +3275,7 @@ impl Session {
             buf.push('\n');
         }
 
-        buf.push_str(&format!("const BPM = {}\n\n", self.bpm.round() as i64));
-        // Effects and envelope literals are evaluated while their tracks are
-        // declared, before the song body applies its context. Establish the
-        // same musical clock now so bars/beats resolve at the session's tempo
-        // and meter rather than the engine's 120 BPM, 4/4 defaults.
-        buf.push_str(&format!("ctx tempo = BPM\nctx time = {}/{}\n\n",
-            self.time_signature.0, self.time_signature.1));
+        let tempo = self.emit_initial_clock(&mut buf);
         self.emit_tempo_changes(&mut buf);
         self.emit_groups(&mut buf, ids);
 
@@ -3246,14 +3309,7 @@ impl Session {
             buf.push_str(&format!("synth {} {{\n  out = {}\n}}\n\n", synth_ident, sound_expression(&t.instrument)));
         }
 
-        // Audio-clip sources: one `sample <id> = <expr>` per distinct source
-        // (collected/deduped above), declared before the section that places it.
-        for (ident, expr) in &audio_sample_decls {
-            buf.push_str(&format!("sample {} = {}\n", ident, expr));
-        }
-        if !audio_sample_decls.is_empty() {
-            buf.push('\n');
-        }
+        let sample_dependencies = self.emit_audio_sources(&mut buf, &audio_sample_decls);
 
         // Tier 4.1: graph synths WITHOUT a preserved region (UI-authored / added
         // after import) are emitted here, in the synth-decl section, so the
@@ -3557,9 +3613,21 @@ impl Session {
             section_body.push_str(placement);
         }
 
+        let main_section = std::iter::once("main".to_owned())
+            .chain((2..).map(|index| format!("main_{index}")))
+            .find(|candidate| {
+                !self
+                    .preserved_names()
+                    .any(|name| name == candidate.as_str())
+            })
+            .expect("generated arrangement section identifier");
+        let main_label = if main_section == "main" {
+            ""
+        } else {
+            " \"main\""
+        };
         buf.push_str(&format!(
-            "section main {{\n  {}\n}}\n\n",
-            section_body
+            "section {main_section}{main_label} {{\n  {section_body}\n}}\n\n"
         ));
 
         // Phase 0.2: keep the song's original identifier on a round trip
@@ -3569,12 +3637,12 @@ impl Session {
         self.emit_markers(&mut buf, ids);
         let song_name = self.preserved.song_name.as_deref().unwrap_or("daw_session");
         buf.push_str(&format!("song {}{} {{\n", song_name, self.title_text(ids)));
-        buf.push_str("  ctx tempo = BPM\n");
+        buf.push_str(&format!("  ctx tempo = {tempo}\n"));
         buf.push_str(&format!(
             "  ctx time = {}/{}\n\n",
             self.time_signature.0, self.time_signature.1
         ));
-        buf.push_str("  structure { main }\n}\n\n");
+        buf.push_str(&format!("  structure {{ {main_section} }}\n}}\n\n"));
 
         // Phase 0.1: re-emit preserved verbatim regions (bus / master / duck /
         // send / graph synths / mid-song ctx / random consts) character-for-
@@ -3591,7 +3659,10 @@ impl Session {
         // Tier 4.1: GraphSynth regions are SKIPPED here — graph synths are
         // emitted from the model in the synth-decl section above (so the tracks
         // can reference them), exactly as Tier 3.1 skips bus/master regions.
-        for region in &self.preserved.regions {
+        for (index, region) in self.preserved.regions.iter().enumerate() {
+            if sample_dependencies.contains(&index) {
+                continue;
+            }
             if !phrase_lanes.is_empty()
                 && matches!(
                     region.kind,
@@ -3857,9 +3928,7 @@ impl Session {
             buf.push('\n');
         }
 
-        buf.push_str(&format!("const BPM = {}\n\n", self.bpm.round() as i64));
-        buf.push_str(&format!("ctx tempo = BPM\nctx time = {}/{}\n\n",
-            self.time_signature.0, self.time_signature.1));
+        let tempo = self.emit_initial_clock(&mut buf);
         self.emit_groups(&mut buf, ids);
 
         // Synths (shared across segments). Mirrors the single-section path:
@@ -3869,6 +3938,9 @@ impl Session {
         let graph_synth_names = self.graph_synth_names();
         let synth_ident_for = self.synth_ident_for(&graph_synth_names, ids);
         for t in self.tracks.iter().filter(|t| !t.is_group) {
+            if !t.clips.is_empty() && t.clips.iter().all(|clip| clip.audio.is_some()) {
+                continue;
+            }
             let synth_ident = synth_ident_for(t);
             if graph_synth_names.contains(synth_ident.as_str()) {
                 continue;
@@ -3876,15 +3948,7 @@ impl Session {
             buf.push_str(&format!("synth {} {{\n  out = {}\n}}\n\n", synth_ident, sound_expression(&t.instrument)));
         }
         self.emit_model_graph_synths(&mut buf);
-        // Audio-clip sources: one `sample <id> = <expr>` per distinct source
-        // (deduped by `build_audio_clip_placements`), declared before the
-        // sections that place them. Sprint 568.
-        for (ident, expr) in &audio_sample_decls {
-            buf.push_str(&format!("sample {} = {}\n", ident, expr));
-        }
-        if !audio_sample_decls.is_empty() {
-            buf.push('\n');
-        }
+        let sample_dependencies = self.emit_audio_sources(&mut buf, &audio_sample_decls);
         if metronome {
             buf.push_str(
                 "synth s_metro {\n  out = sine(@pitch) -> adsr(0.001, 0.03, 0.0, 0.02)\n}\n\n",
@@ -3902,8 +3966,8 @@ impl Session {
         // section is split into >1 segment (a tempo change lands inside it) or a
         // name collides, later uses get a `_<n>` suffix so the `.lace` stays
         // valid (one section decl per emitted segment).
-        let mut used_section_names: std::collections::HashSet<String> =
-            std::collections::HashSet::new();
+        let mut used_section_names: std::collections::HashSet<_> =
+            self.preserved_names().map(str::to_owned).collect();
         let mut rendered: std::collections::HashMap<u32, Vec<String>> =
             std::collections::HashMap::new();
         {
@@ -4095,7 +4159,7 @@ impl Session {
         self.emit_markers(&mut buf, ids);
         let song_name = self.preserved.song_name.as_deref().unwrap_or("daw_session");
         buf.push_str(&format!("song {}{} {{\n", song_name, self.title_text(ids)));
-        buf.push_str("  ctx tempo = BPM\n");
+        buf.push_str(&format!("  ctx tempo = {tempo}\n"));
         buf.push_str(&format!(
             "  ctx time = {}/{}\n\n",
             self.time_signature.0, self.time_signature.1
@@ -4110,7 +4174,10 @@ impl Session {
         // NOT re-emitted here — the tempo changes are now first-class on the
         // timeline and emitted as per-segment `ctx` above; re-emitting the old
         // verbatim ctx too would double the change. We filter those out.
-        for region in &self.preserved.regions {
+        for (index, region) in self.preserved.regions.iter().enumerate() {
+            if sample_dependencies.contains(&index) {
+                continue;
+            }
             if !phrase_lanes.is_empty()
                 && matches!(
                     region.kind,

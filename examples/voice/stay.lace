@@ -1,0 +1,31 @@
+// "Stay with me till the morning light." The built-in electronic voice
+// needs no voice pack. To try a different voice, set model to "af_heart".
+
+ctx tempo = 84
+
+const Reed = { model: "tract", vibrato: 0.28, glide: 80ms }
+
+sample stay = sing([
+  { ipa: "steɪ", length: 1beat, pitch: A3 },
+  { ipa: "wɪð", length: 0.5beats, pitch: B3 },
+  { ipa: "mi", length: 2beats, pitch: [D4, C4] },
+  { rest: 0.5beats },
+  // The small ʰ gives the t in “till” a puff of air. The 94 ms covers
+  // both the stop and the air. The “th” in “the” is written /ð/.
+  {
+    ipa: "tʰɪl", length: 0.55beats, pitch: A3,
+    phones: [
+      { index: 0, length: 94ms, gain: 4db },
+      { index: 2, length: 90ms },
+    ],
+  },
+  { ipa: "ðə", length: 0.45beats, pitch: B3, gain: -2.5db },
+  { ipa: "mɔɹ", length: 1beat, pitch: C4 },
+  { ipa: "-nɪŋ", length: 0.5beats, pitch: B3 },
+  { ipa: "laɪt", length: 1.5beats, pitch: A3 },
+], voice: Reed)
+
+song morning {
+  section first { stay at beat(0) }
+}
+play(morning)

@@ -17,6 +17,21 @@ cargo run --release -- analyze paper-sun.wav
 See [SPEC.md](SPEC.md) for the language specification and [PRODUCT.md](PRODUCT.md)
 for the DAW overview.
 
+## Write a voice
+
+Give `speak` an IPA pronunciation or give `sing` a melody. A single voice can
+[start talking, carry a word across three notes, then speak again](examples/voice/in-a-dream.wav).
+Listen to the long vowels in [Can you hear me now?](examples/voice/can-you-hear-me.wav)
+and edit the singers' [breath and vibrato](examples/voice/can-you-hear-me.lace).
+Hear three voices enter one at a time in [A little longer](examples/voice/a-little-longer.wav).
+Or listen to two people talk their way into a waltz in
+[Just like that](examples/voice/just-like-that.wav) and open the
+[score](examples/voice/just-like-that.lace) to change their delivery.
+Use [phrases and gestures](examples/voice/phrases.md) to score a hum,
+place consonants ahead of the beat or widen a note as it ends.
+The [voice examples](examples/voice/) include editable scores, dry audio,
+a built-in electronic voice and setup for the optional local voice pack.
+
 ## Edit a film
 
 With Rust, pnpm and the Tauri desktop prerequisites installed, run

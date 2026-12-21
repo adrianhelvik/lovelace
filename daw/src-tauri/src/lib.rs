@@ -508,21 +508,22 @@ fn evaluate_lace_source_impl(
     source: &str,
     base_dir: Option<&std::path::Path>,
 ) -> Result<Session, String> {
-    let mut session = lace_import::import_lace_source(source, base_dir)?;
+    let program = lace_import::parse_lace_source(source)?;
     let config = lovelace::RenderConfig {
         sample_rate: SAMPLE_RATE as f64,
         duration_seconds: 1.0,
         channels: CHANNELS as usize,
         rng_seed: None,
     };
-    // Import can omit expressions it cannot represent. Validate the original
-    // program as well, so a runtime error cannot masquerade as an empty song.
-    lovelace::prepare_audio_engine_with_base(
-        source,
+    // Validate the original before import can drop any expressions. Use
+    // the same run to measure clips whose length depends on the singer.
+    let durations = lovelace::sample_durations_with_base(
+        &program,
         base_dir.map(std::path::Path::to_path_buf).unwrap_or_else(plugins::plugins_dir),
         &config,
     )
     .map_err(|e| format!("compile: {e}"))?;
+    let mut session = lace_import::import_lace_program(source, base_dir, &program, durations)?;
     apply_plugin_imports(&mut session);
     if session.tracks.iter().any(|track| !track.is_group) {
         let canonical_source = session.to_lace().map_err(|e| format!("emit: {e}"))?;
@@ -1607,6 +1608,56 @@ mod tests {
         assert_eq!(startup_request_from(&args(&[]), Some("/songs/a.lvld")), project("/songs/a.lvld"));
         assert_eq!(startup_request_from(&args(&["song.lvld"]), Some("demo")), project("song.lvld"));
         assert_eq!(startup_request_from(&args(&[]), Some("")), None);
+    }
+
+    #[test]
+    fn a_voice_ending_on_a_bar_line_does_not_add_a_silent_bar() {
+        // At 84 BPM two bars are 137142.857... frames at the voice rate.
+        let source = r#"
+            ctx tempo = 84
+            sample line_one = sing([{ ipa: "mi", pitch: C4, length: 2bars }])
+            song tune { section first { line_one at beat(0) } }
+            play(tune)
+        "#;
+        let session = evaluate_lace_source_impl(source, None).unwrap();
+        assert_eq!(session.tracks[0].clips[0].length_bars, 2.0);
+        assert_eq!(session.sections[0].length_bars, 2.0);
+
+        let extended = source.replace("length: 2bars", "length: 5.715");
+        let session = evaluate_lace_source_impl(&extended, None).unwrap();
+        assert!(session.tracks[0].clips[0].length_bars > 2.0);
+        assert_eq!(session.sections[0].length_bars, 3.0);
+
+        let marked = format!("{extended}\nsection \"pickup\" at bar(0) to bar(1)\n");
+        let session = evaluate_lace_source_impl(&marked, None).unwrap();
+        assert_eq!(session.sections[0].name, "pickup");
+        assert_eq!(session.sections[0].length_bars, 1.0);
+    }
+
+    #[test]
+    fn editing_a_note_keeps_the_spoken_pickup_and_updates_the_clip_length() {
+        let source = r#"
+            ctx tempo = 120
+            phrase call {
+                "Take me" /tʰeɪk mi/
+                "home" /hoʊm/ @land A3:2beats
+            }
+            sample line_one = speak(call)
+            song tune { section first { line_one at beat(0) } }
+            play(tune)
+        "#;
+        let original = evaluate_lace_source_impl(source, None).unwrap();
+        let text = original.to_lace().unwrap();
+        assert!(text.contains(r#""Take me" /tʰeɪk mi/"#));
+        let longer = text.replace("@land A3:2beats", "@land A3:5beats");
+        let revised = evaluate_lace_source_impl(&longer, None).unwrap();
+        let duration = |session: &Session| session.tracks[0].clips[0].length_bars;
+        assert!(duration(&original) > 0.5, "the pickup should precede two beats");
+        assert!((duration(&revised) - duration(&original) - 0.75).abs() < 1e-6);
+
+        let restored = evaluate_lace_source_impl(&text, None).unwrap();
+        assert_eq!(restored.to_lace().unwrap(), text);
+        assert_eq!(duration(&restored), duration(&original));
     }
 
     #[test]

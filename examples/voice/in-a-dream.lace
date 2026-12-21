@@ -1,0 +1,22 @@
+// One breath, one voice. "I thought I heard you singing my name, and then I woke up."
+// Try changing the three notes on "name". Its n and m still happen just once.
+
+const Mira = {
+  model: "af_heart",
+  vibrato: 0.28,
+  glide: 90ms,
+}
+
+sample dream = speak([
+  { ipa: "ˈaɪ θˈɔt aɪ hˈɜɹd ju", length: 1.08s },
+  { ipa: "sɪŋ", pitch: G3, length: 420ms },
+  { ipa: "-ɪŋ", pitch: A3, length: 340ms },
+  { ipa: "maɪ", pitch: C4, length: 620ms },
+  { ipa: "neɪm", pitch: [D4, C4, A3], length: 1.45s },
+  { ipa: "ænd ðˈɛn aɪ wˈoʊk ˈʌp.", length: 1.30s },
+], voice: Mira, sung: line { 0: 0, 0.97: 0, 1.78: 1, 3.56: 1, 4.16: 0 })
+
+song in_a_dream {
+  section first { dream at beat(0) }
+}
+play(in_a_dream)

@@ -91,6 +91,7 @@ pub enum DurationUnit {
 pub enum LexError {
     UnexpectedChar(char),
     UnterminatedString,
+    UnterminatedIpa,
     UnterminatedBlockComment,
     InvalidNumber(String),
     InvalidEscape(char),
@@ -104,6 +105,7 @@ pub enum TokenKind {
     Integer(i64),
     Float(f64),
     String(String),
+    Ipa(String),
     True,
     False,
     None,
@@ -260,6 +262,7 @@ impl std::fmt::Display for TokenKind {
             TokenKind::Pitch { .. }    => "<pitch>",
             TokenKind::Frequency { .. }=> "<frequency>",
             TokenKind::Duration { .. } => "<duration>",
+            TokenKind::Ipa(_) => "<IPA pronunciation>",
             TokenKind::Decibel(_)      => "<decibel>",
             TokenKind::Octaves(_)      => "<octaves>",
             TokenKind::PercentOf(_)    => "<percent>",

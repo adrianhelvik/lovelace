@@ -3,12 +3,13 @@ name = "lovelace-vocal"
 version = "0.1.0"
 edition = "2021"
 license = "AGPL-3.0-only"
-description = "Vocal editing engine: pitch tracking, pitch correction and voice shaping for a recorded monophonic voice."
+description = "Phonetic speech and singing synthesis, pitch tracking, pitch correction and voice shaping."
 
 [features]
 # Lets the DAW send a `VocalEdit` over JSON and store it in a project file.
 serde = ["dep:serde"]
 
 [dependencies]
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["load-dynamic", "api-31"] }
 rustfft = "6.2"
 serde = { version = "1", features = ["derive"], optional = true }

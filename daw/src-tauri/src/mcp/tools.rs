@@ -520,8 +520,11 @@ fn song_from_text(text: &str, save_to: &str) -> Result<Session, String> {
     }
     let folder = std::path::Path::new(save_to).parent().filter(|p| !p.as_os_str().is_empty()).map(std::path::Path::to_path_buf).unwrap_or_else(|| ".".into());
     let config = lovelace::RenderConfig { sample_rate: crate::audio::SAMPLE_RATE as f64, duration_seconds: 0.0, channels: crate::audio::CHANNELS as usize, rng_seed: None };
-    lovelace::prepare_audio_engine_with_base(text, folder.clone(), &config).map_err(|e| format!("The text does not compile: {e}. Nothing was saved."))?;
-    let session = crate::lace_import::import_lace_source(text, Some(&folder)).map_err(|e| format!("The text compiles, but the DAW cannot read it as a song: {e}. Nothing was saved."))?;
+    let program = parsed.ast.ok_or_else(|| "The text does not parse. Nothing was saved.".to_string())?;
+    let sample_durations = lovelace::sample_durations_with_base(&program, &folder, &config)
+        .map_err(|e| format!("The text does not compile: {e}. Nothing was saved."))?;
+    let session = crate::lace_import::import_lace_program(text, Some(&folder), &program, sample_durations)
+        .map_err(|e| format!("The text compiles, but the DAW cannot read it as a song: {e}. Nothing was saved."))?;
     song::check(&session).map_err(|e| format!("The song does not compile the way the app plays it: {e}. Nothing was saved."))?;
     Ok(session)
 }
@@ -673,6 +676,54 @@ mod tests {
         let demo = crate::project::default_session();
         assert_eq!(session.tracks.len(), demo.tracks.len());
         assert_eq!(serde_json::to_value(&session.tracks[0]).unwrap(), serde_json::to_value(&demo.tracks[0]).unwrap());
+    }
+
+    #[test]
+    fn a_saved_voice_song_uses_rendered_clip_lengths() {
+        let source = r#"
+ctx tempo = 120
+tempo 60 at bar(1)
+phrase mixed {
+  /ɑ[300ms]/
+  /mi/ E3:0.5beats
+}
+sample question = speak(mixed)
+sample answer = sing([{ ipa: "mɑ", pitch: A3, length: 3.0 + 2.0 }])
+song tune { section verse {
+  question at beat(3.75)
+  answer at beat(3.75)
+} }
+play(tune)
+"#;
+        let static_session = crate::lace_import::import_lace_source(source, None).unwrap();
+        for track in &static_session.tracks {
+            assert_eq!(track.clips[0].length_bars, 1.0);
+        }
+
+        let out = temp("voice-lengths.lvld");
+        let mut tools = Tools::default();
+        tools
+            .call("write_song_text", &json!({ "text": source, "save_to": out }))
+            .expect("save voice project");
+        let project = crate::open_project(out.clone()).expect("open voice project");
+        let session = project.project_song_session(project.songs[0].id).unwrap();
+        let tempo = crate::tempo_map::TempoMap::of(&session);
+        assert_eq!(session.tracks.len(), 2);
+        assert_eq!(session.sections[0].length_bars, 3.0);
+        for (name, seconds) in [("question", 0.55), ("answer", 5.0)] {
+            let track = session.tracks.iter().find(|track| track.name == name).unwrap();
+            let clip = &track.clips[0];
+            let start = clip.start_bars * 4.0;
+            let end = start + clip.length_bars * 4.0;
+            assert_eq!(start, 3.75);
+            let elapsed = tempo.seconds_at(end) - tempo.seconds_at(start);
+            assert!((elapsed - seconds).abs() < 1.0 / 24_000.0, "{name}: {elapsed}s");
+        }
+
+        let listing = tools.call("list_songs", &json!({ "project": out })).unwrap();
+        let listing: Value = serde_json::from_str(&listing.text).unwrap();
+        assert_eq!(listing["songs"][0]["length_bars"], json!(3.0));
+        assert_eq!(listing["songs"][0]["length_s"], json!(10.0));
     }
 
     #[test]

@@ -50,10 +50,14 @@ pub(super) struct Controls {
 
 impl Controls {
     pub fn new(analysis: &Analysis, plan: &Plan, length: usize, sample_rate: u32) -> Self {
+        Self::from_pitch(&analysis.f0, plan, length, sample_rate, MAX_SCALE)
+    }
+
+    pub(super) fn from_pitch(pitch: &[f32], plan: &Plan, length: usize, sample_rate: u32, max_ratio: f32) -> Self {
         let frames = frame_count(length, sample_rate);
         let samples_per_frame = sample_rate as f64 * HOP_SECONDS;
 
-        let sung: Vec<f32> = (0..frames).map(|i| positive(analysis.f0.get(i))).collect();
+        let sung: Vec<f32> = (0..frames).map(|i| positive(pitch.get(i))).collect();
         let target: Vec<f32> = (0..frames).map(|i| positive(plan.f0.get(i))).collect();
 
         // When a frame is voiced and has a target, the ratio is the target over
@@ -64,7 +68,7 @@ impl Controls {
             .iter()
             .zip(&target)
             .map(|(&s, &t)| match (s > 0.0, t > 0.0) {
-                (true, true) => (t / s).clamp(MIN_SCALE, MAX_SCALE),
+                (true, true) => (t / s).clamp(max_ratio.recip(), max_ratio),
                 (true, false) => 1.0,
                 _ => 0.0,
             })

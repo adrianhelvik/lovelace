@@ -1124,6 +1124,151 @@ Both `trim` and `reverse` are polymorphic: `trim` also trims a string's
 whitespace, and `reverse` with no argument is the pattern transform for
 `|> reverse` (§on transforms) — with a sample argument it reverses audio.
 
+#### Speech and singing — `speak` and `sing`
+
+Both functions make a mono sample from an English IPA score. Place it with
+`at`, route it through effects or pass it to a sample edit. The built-in voice
+is electronic. The optional [local voice pack](examples/voice/#voices) adds
+four voices for more natural speech and singing.
+
+```lovelace
+ctx tempo = 90
+const Reed = { model: "tract", pitch: G3, glide: 90ms, vibrato: 0.3 }
+
+sample call = speak("kæn ju hˈɪɹ mi?", voice: Reed)
+sample reply = sing([
+  { ipa: "aɪ", pitch: A3, length: 0.5beats },
+  { ipa: "hɪɹ", pitch: C4, length: 1beat },
+  { ipa: "ju", pitch: [B3, A3], length: [0.5beats, 2beats] },
+], voice: Reed)
+
+song voices {
+  section first {
+    call at beat(0)
+    reply at beat(4)
+  }
+}
+play(voices)
+```
+
+| Argument | Meaning |
+|---|---|
+| `phrase` or `ipa` | A named phonetic score, a string for speech or an array of segments. |
+| `voice` | A reusable object with the model, register, sound colour and performance defaults. |
+| `rate` | Speed from 0.25 to 4. Divides durations, including rests and timed sounds. Defaults to 1. |
+| `bend`, `gain` | Add semitones and dB across the phrase. Both default to zero. |
+| `sung` | Amount of melody from 0 to 1. Accepts a number, `line` or `curve`. A segment can override it. |
+| `tempo`, `meter` | Optional clock for durations in this take. Use a positive BPM and a ratio such as `3/4`. Defaults to the caller's clock. |
+
+`speak` accepts strings and objects in its array. A written `pitch` brings in
+the melody. `sing` takes objects with pitches unless `sung` is specified, so
+a missing note is caught. At `sung: 0` the voice uses its speaking register
+and inflection. At `sung: 1` it follows the notes, including slides, drift
+and delayed vibrato. With no written note, a raised `sung` settles on the
+speaking register. The transition can happen inside a vowel.
+
+Use `{ rest: 250ms }` for silence or `{ inhale: 250ms, gain: -3db }` for an
+audible intake of air. Both take time on the score and split the phrase.
+The inhale's optional gain is a constant in dB, added to the phrase gain.
+A pronounced segment has `ipa`, optional
+`length` and optional `pitch` (note, Hz or MIDI). A pitch array changes notes
+through the vowel. One total length spaces the changes evenly inside the
+vowel. An array of lengths puts the changes on exact note boundaries from
+the start of the segment. Time values can be seconds or durations, including
+beats at the declaration tempo. Phrase and voice curves run in elapsed time.
+Segment curves begin at the segment's start.
+
+For an early consonant attack, set `consonant_lead` on the voice or on a
+segment. It ranges from 0 (begin on the beat) to 1 (aim the vowel at the beat).
+It borrows time from the preceding sung vowel while keeping the phrase
+length, local curve origins and explicit note changes fixed. IPA marks like
+`ʰ` in `tʰɪl`, breathy `ɑ̤` and creaky `ɑ̰` take no extra phone index. Syllabic
+`m̩`, `n̩` and `ŋ̍` can sustain a melody. `vibrato` sets the depth in semitones
+and `vibrato_rate` sets the rate in Hz. They can vary independently.
+
+On a neural voice, `support` (0–1, default 0.7) shapes sustained singing.
+It preserves the voiced part of a long vowel and lets the level, vibrato
+and colour of a vowel or hum develop over the note. The effect follows
+`sung` and recedes towards speech. Put `support` on the voice. Set it
+to zero to keep the earlier rendering, including any written gestures.
+It has no effect on the built-in `tract` voice.
+
+A diphthong counts as one phone, with or without the non-syllabic mark
+on its second vowel. For instance, `phone("aʊ") { offglide: 180ms }`
+reserves the last 180 ms of /aʊ̯/ for the change toward /ʊ/. The duration
+must be positive and shorter than the phone. The same field works on an
+entry in `phones`. A pinned offglide scales with `rate` and keeps its
+duration when the next onset moves earlier.
+
+##### Named phrases and gestures
+
+`phrase` and `gesture` introduce immutable values at a declaration head.
+They remain available as ordinary identifiers elsewhere. The speaker
+resolves the timing of the words when a call uses the score.
+
+```lovelace
+gesture widen(width = 0.4) smooth {
+  0%   { vibrato: 0, breath: base }
+  60%  { vibrato: width }
+  100% { vibrato: 0.1, breath: 0.22 }
+}
+
+phrase answer {
+  @ask "Will you" /wɪl ju/ :420ms
+  @stay "stay" /s[75ms]t[55ms]eɪ/ A3:4 C4:8 @land B3:1.5beats {
+    phone("s") { gain: -3db }
+    @land..coda: widen(0.8, width: 0.5)
+  }
+  @ask.start..@stay.vowel { sung: 0 -> 0.2 -> 1 }
+}
+
+sample take = speak(answer, voice: Reed)
+const timing = voice_plan(answer, voice: Reed)
+```
+
+Rows are separated by newlines or commas. A row has IPA in slashes,
+an optional caption before it and optional timing after it. A colon and a
+duration fit speech to time. Pitch and duration pairs sing a single vowel
+or syllabic nasal. A bare integer after a pitch divides a whole note, so
+`A3:4`, `A3:1/4` and `A3:1beat` are equivalent. All other durations take
+units. `rest 1beat` and `inhale 240ms` occupy their own rows.
+
+In a row, `start` is the actual attack, `beat` the original slot start,
+`vowel` and `coda` the edges of the nucleus and `end` the release. An
+anchor can also be a note label, `note(0)` or a point like `phone("s").end`.
+On a row with one diphthong as its only nucleus, `offglide` names the
+start of its explicitly timed turn. Otherwise `voice_plan` reports
+`none` for this field and using it as an anchor is an error.
+Pin a duration after a complete phone with brackets. Mark a row with
+`@name` to refer to it from a phrase span. A span includes its left edge
+and excludes its right edge. Beat offsets scale with `rate`. Elapsed
+offsets such as `end - 50ms` are applied after rate scaling.
+
+Arrows distribute values evenly. Percentage keyframes position them on
+the resolved span. A point can also use `at` and an anchor. Interpolation
+is linear unless the span or gesture specifies `smooth`. A lone `base`
+inherits the underlying contour. An explicit `base` knot samples it at
+that instant. Gain in dB and bend in semitones add across layers. For
+other controls use `:` to target a value or `+=` to add a change. A gesture
+call's optional positional strength scales the change from zero to one.
+
+Phrase directions precede whole-row directions, followed by spans within
+the row. At each level direct edits follow named gestures. Two absolute
+edits of the same kind at the same level cannot overlap on one control.
+A phone edit takes precedence over its phonation mark.
+
+`voice_plan` takes the arguments of `speak` and returns `length`, `rows`,
+`movements` and `notices` without generating a waveform. Times are in
+seconds. For example, `timing.rows[1].named.land` is the written start of
+the last note above. If a neural voice predicts no voicing for an opening
+word consisting of one unmarked diphthong, it can retry with secondary
+stress. The plan reports a successful retry in `notices`. A stress mark
+in the score takes precedence. The [phrase guide](examples/voice/phrases.md)
+includes a worked example of timing a gesture across a change of tempo.
+
+See the [phonetic score guide](examples/voice/) for the alphabet, phone
+edits, range of each control, voice presets and playable scores.
+
 #### Voice editing — `vocal`
 
 `vocal` fixes the pitch of a recorded voice and changes the voice itself. It

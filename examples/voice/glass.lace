@@ -1,0 +1,15 @@
+// "Don't tell me the answer. Can you hear the glass ringing?
+//  I thought it was the wind."
+// Try changing the question mark to a period or moving the stress in "answer".
+
+const Mira = { model: "af_heart", sibilance: 0.9 }
+
+sample glass = speak(
+  "dˈoʊnt tˈɛl mi ðə ˈænsɚ. kæn ju hˈɪɹ ðə ɡlˈæs ɹˈɪŋɪŋ? aɪ θˈɔt ɪt wəz ðə wˈɪnd.",
+  voice: Mira,
+)
+
+song listening {
+  section first { glass at beat(0) }
+}
+play(listening)

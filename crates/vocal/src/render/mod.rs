@@ -73,6 +73,7 @@ mod tests;
 use crate::{Analysis, Plan};
 
 use controls::Controls;
+pub(crate) use spectral::equalize;
 
 /// Render `channels` so that it follows `plan`. The result has the same number
 /// of channels and the same length.
@@ -92,20 +93,45 @@ pub fn render(channels: &[Vec<f32>], sample_rate: u32, analysis: &Analysis, plan
     let grains = psola::output_grains(&marks, &controls);
     let mut output = psola::overlap_add(&inputs, &marks, &grains);
 
-    let voiced = controls.voiced_weight(length);
-    formant::shift_formants(&mut output, &controls, &voiced, sample_rate);
-    level::match_level(&mut output, &mono, &voiced, sample_rate);
-    breath::add_breath(&mut output, &controls, &voiced, sample_rate);
-    if controls.has_tension() {
-        let before = average(&output);
-        tension::apply_tilt(&mut output, &controls, sample_rate);
-        level::match_level(&mut output, &before, &vec![1.0; length], sample_rate);
-    }
+    shape(&mut output, &mono, &controls, sample_rate);
 
     for (out, original) in output.iter_mut().zip(channels) {
         out.truncate(original.len());
     }
     output
+}
+
+/// A synthesized voice supplies its own pitch track. Only re-space vocal
+/// cycles for notes beyond the generator's register. Use the same formant,
+/// breath and tension processors as a recorded vocal.
+pub(crate) fn shape_synthesized(audio: &mut [f32], sample_rate: u32, native: &[f32], plan: &Plan) {
+    // Allow up to three octaves either way to reach C1 and C7 from a
+    // comfortable speaking register. Recorded edits use two octaves.
+    let controls = Controls::from_pitch(native, plan, audio.len(), sample_rate, 8.0);
+    let mut output = if native != plan.f0 {
+        let marks = marks::place(audio, &controls, sample_rate);
+        let mut grains = psola::output_grains(&marks, &controls);
+        psola::follow_register(&mut grains, &controls);
+        psola::overlap_add(&[audio.to_vec()], &marks, &grains)
+    } else if controls.has_formant_shift() || controls.has_breath() || controls.has_tension() {
+        vec![audio.to_vec()]
+    } else {
+        return;
+    };
+    shape(&mut output, audio, &controls, sample_rate);
+    audio.copy_from_slice(&output[0]);
+}
+
+fn shape(output: &mut [Vec<f32>], reference: &[f32], controls: &Controls, sample_rate: u32) {
+    let voiced = controls.voiced_weight(reference.len());
+    formant::shift_formants(output, controls, &voiced, sample_rate);
+    level::match_level(output, reference, &voiced, sample_rate);
+    breath::add_breath(output, controls, &voiced, sample_rate);
+    if controls.has_tension() {
+        let before = average(output);
+        tension::apply_tilt(output, controls, sample_rate);
+        level::match_level(output, &before, &vec![1.0; reference.len()], sample_rate);
+    }
 }
 
 /// A copy of `channel` at `length` samples, with silence after its end and in

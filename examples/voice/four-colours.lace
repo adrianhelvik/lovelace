@@ -1,0 +1,19 @@
+// Sing the same "hey" four times, changing just the colour.
+// Try adding twang: 0.4 to Edge, or reducing density on Overdrive.
+
+const Mira = { model: "af_heart", vibrato: 0.18 }
+
+sample colours = sing([
+  { ipa: "heɪ", pitch: C4, length: 750ms, mode: "neutral" },
+  { rest: 160ms },
+  { ipa: "heɪ", pitch: C4, length: 750ms, mode: "curbing" },
+  { rest: 160ms },
+  { ipa: "heɪ", pitch: C4, length: 750ms, mode: "overdrive" },
+  { rest: 160ms },
+  { ipa: "heɪ", pitch: C4, length: 750ms, mode: "edge" },
+], voice: Mira)
+
+song four_colours {
+  section first { colours at beat(0) }
+}
+play(four_colours)

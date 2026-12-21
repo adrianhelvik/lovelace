@@ -50,7 +50,14 @@ Set `LOVELACE_PLUGINS_DIR` in the server's environment to use a plugins folder o
 
 Call `composition_guide` with `{}` for a complete two-bar score, matching
 animation and an example of placing a logo. The same sources are in
-[first-cut](../examples/first-cut/). From the repository root an agent can
+[first-cut](../examples/first-cut/). Its separate `voice` example moves
+from speech to singing in one phrase. See [the voice guide](../examples/voice/)
+for the IPA alphabet and optional local voice pack. The separate
+`voice_phrase` example uses a named score and a reusable gesture.
+See [phrases and gestures](../examples/voice/phrases.md) to inspect a
+take's planned phone and note boundaries with `voice_plan`.
+
+From the repository root an agent can
 try the example with these calls. Each JSON object below is the tool's
 arguments.
 

@@ -6,6 +6,7 @@
 pub mod ast;
 pub mod error;
 mod expr;
+pub(crate) mod phrase;
 mod settings;
 
 pub use settings::{bar_number, clip_length, clip_place, level, semitones};
@@ -164,6 +165,9 @@ impl<'a> Parser<'a> {
                 self.parse_section_range_decl()
             }
             TokenKind::Section => self.parse_section_decl(),
+            TokenKind::Ident(word) if self.at_vocal_declaration(word) => {
+                self.parse_vocal_declaration(word == "gesture")
+            }
             TokenKind::Ident(word) if word == "group" && self.at_group_decl() => {
                 self.parse_group_decl()
             }
@@ -1879,7 +1883,7 @@ impl<'a> Parser<'a> {
 
     /// Check if the current token starts an item.
     fn check_item_start(&self) -> bool {
-        matches!(
+        matches!(&self.peek().kind, TokenKind::Ident(word) if self.at_vocal_declaration(word)) || matches!(
             self.peek().kind,
             TokenKind::Const
                 | TokenKind::Let

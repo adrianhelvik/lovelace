@@ -1,0 +1,83 @@
+// Three voices at a railway station.
+// "At seven sharp, three red trains cross the bridge.
+//  A paper moon is caught between the trees.
+//  I know it's late, but leave a light on for me."
+
+ctx tempo = 98
+
+const June = { model: "af_nicole" }
+const Lila = {
+  model: "af_bella", glide: 110ms, vibrato: 0.34, vibrato_delay: 135ms,
+  vibrato_rate: 5.4hz, breath: 0.06, preparation: 1.2, overshoot: 1.15,
+}
+const Ellis = {
+  model: "am_michael", glide: 130ms, vibrato: 0.31, vibrato_rate: 5hz,
+  vibrato_delay: 180ms, breath: 0.045,
+}
+
+// Give the two consonants at the join of "trains" and "cross" their own time.
+sample station = speak([
+  "æt sˈɛvən ʃˈɑɹp, θɹˈi ɹˈɛd",
+  { ipa: "tɹˈeɪnz", length: 460ms, phones: [{ index: 4, length: 70ms }] },
+  { ipa: "kɹˈɔs", emphasis: 0.32, phones: [{ index: 0, length: 58ms }] },
+  "ðə bɹˈɪdʒ.",
+], voice: June, gain: -5db)
+
+// Rise to A4 in the middle of "moon". The consonants stay at the edges.
+sample moon = sing([
+  { ipa: "ə", pitch: C4, length: 0.5beats, sung: 0.35, gain: -2db },
+  { ipa: "peɪ", pitch: E4, length: 0.75beats, emphasis: 0.35 },
+  { ipa: "-pɚ", pitch: D4, length: 0.5beats, gain: -1db },
+  {
+    ipa: "mun", pitch: [G4, A4, G4], length: [0.75beats, 0.5beats, 1beat],
+    bend: line { 0: -0.8, 0.18: 0, 0.68: 0.2, 1.24: -0.1 },
+    metal: line { 0: 0.05, 0.64: 0.39, 1.24: 0.20 }, twang: 0.24,
+    gain: line { 0: 1, 0.54: 3, 1.26: 0 },
+  },
+  { ipa: "ɪz", pitch: E4, length: 0.5beats, gain: -2db },
+  { ipa: "kɔt", pitch: F4, length: 0.75beats, mode: "curbing" },
+  { ipa: "bᵻ", pitch: D4, length: 0.5beats, gain: -1db, sung: 0.88 },
+  { ipa: "-twin", pitch: E4, length: 0.75beats },
+  { ipa: "ðə", pitch: D4, length: 0.5beats, sung: 0.64, gain: -2db },
+  {
+    ipa: "tɹiz", pitch: C4, length: 2.5beats,
+    gain: line { 0: 0, 0.44: 1.3, 1.35: -4.5 },
+    breath: line { 0.6: 0.06, 1.4: 0.24 }, bend: line { 1.17: 0, 1.43: -0.7 },
+  },
+], voice: Lila, gain: 2.5db)
+
+// Place a short silence and an intake of air before the last line.
+sample porch = speak([
+  { ipa: "aɪ nˈoʊ ɪts lˈeɪt.", length: 1.39s, gain: -1db },
+  { rest: 100ms },
+  { inhale: 320ms, gain: -3db },
+  { ipa: "bʌt", pitch: D3, length: 0.5beats, sung: 0.36 },
+  {
+    ipa: "liv", pitch: G3, length: 1beat, sung: 0.9,
+    bend: line { 0: -1, 0.15: 0 },
+  },
+  { ipa: "ə", pitch: A3, length: 0.5beats, gain: -2db },
+  {
+    ipa: "laɪt", pitch: [C4, D4, B3], length: [1beat, 0.5beats, 1beat],
+    mode: "curbing", metal: line { 0: 0.34, 0.7: 0.52, 1.3: 0.16 },
+    gain: line { 0: 0, 0.7: 1.6, 1.3: -1 },
+  },
+  { ipa: "ɔn", pitch: A3, length: 1beat },
+  { ipa: "fɚ", pitch: F3, length: 0.5beats, sung: 0.62, gain: -1db },
+  {
+    ipa: "mi", pitch: G3, length: 3beats,
+    gain: line { 0: 0, 0.43: 1.2, 0.87: 0, 1.5: -4, 1.78: -12 },
+    breath: line { 0.58: 0.04, 1.66: 0.30 },
+    vibrato: line { 0.40: 0.16, 0.92: 0.30, 1.7: 0.10 },
+    bend: line { 1.42: 0, 1.76: -0.85 },
+  },
+], voice: Ellis, gain: 1db)
+
+song last_train {
+  section first {
+    station at beat(0)
+    moon at beat(7)
+    porch at beat(17)
+  }
+}
+play(last_train)

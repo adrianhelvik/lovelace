@@ -39,6 +39,8 @@ fn songs_in(dir: &Path, out: &mut Vec<PathBuf>) {
 fn every_example_loads() {
     let mut songs = Vec::new();
     let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
+    let voices = examples.join("voice");
+    let pack_absent = lovelace_vocal::synthesis::voice_pack_dir().is_ok_and(|dir| !dir.exists());
     songs_in(&examples, &mut songs);
     songs.retain(|path| !DESIGN_SKETCHES.iter().any(|sketch| path.ends_with(sketch)));
     assert!(!songs.is_empty(), "the examples folder has songs");
@@ -50,6 +52,17 @@ fn every_example_loads() {
             if source.contains(OUTSIDE_GIT) {
                 return None;
             }
+            // Exercise the complete score, even on a fresh checkout with no
+            // neural weights. The pack-specific renders live in speech.rs.
+            let source = if pack_absent && path.starts_with(&voices) {
+                ["af_heart", "af_bella", "af_nicole", "am_michael"]
+                    .into_iter()
+                    .fold(source, |text, voice| {
+                        text.replace(&format!(r#"model: "{voice}""#), r#"model: "tract""#)
+                    })
+            } else {
+                source
+            };
             let base = path.parent().expect("a folder");
             lovelace::prepare_audio_engine_with_base(&source, base, &config).err().map(|e| format!("{}: {e}", path.display()))
         })

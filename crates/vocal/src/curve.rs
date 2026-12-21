@@ -18,24 +18,18 @@ impl Curve {
     /// The value at `seconds`.
     pub fn at(&self, seconds: f64) -> f32 {
         let points = &self.0;
-        let Some(&(first_time, first_value)) = points.first() else {
-            return 0.0;
+        // Eased curves can contain thousands of points and a phonetic score
+        // reads each curve every millisecond. Find the left edge of a step.
+        let right = points.partition_point(|&(time, _)| time < seconds);
+        if right == 0 {
+            return points.first().map_or(0.0, |&(_, value)| value);
+        }
+        let (t0, v0) = points[right - 1];
+        let Some(&(t1, v1)) = points.get(right) else {
+            return v0;
         };
-        if seconds <= first_time {
-            return first_value;
-        }
-        for pair in points.windows(2) {
-            let (t0, v0) = pair[0];
-            let (t1, v1) = pair[1];
-            if seconds <= t1 {
-                if t1 <= t0 {
-                    return v1;
-                }
-                let position = ((seconds - t0) / (t1 - t0)) as f32;
-                return v0 + (v1 - v0) * position;
-            }
-        }
-        points[points.len() - 1].1
+        let position = ((seconds - t0) / (t1 - t0)) as f32;
+        v0 + (v1 - v0) * position
     }
 
     /// True when the curve is `0.0` at every time.
@@ -75,6 +69,7 @@ mod tests {
     fn two_points_at_one_time_make_a_step() {
         let curve = Curve(vec![(0.0, 1.0), (2.0, 1.0), (2.0, 5.0)]);
         assert_eq!(curve.at(1.9), 1.0);
+        assert_eq!(curve.at(2.0), 1.0);
         assert_eq!(curve.at(2.1), 5.0);
     }
 }

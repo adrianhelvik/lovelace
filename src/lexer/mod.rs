@@ -1,5 +1,6 @@
 mod cursor;
 mod keywords;
+mod phrase;
 pub mod token;
 
 use cursor::Cursor;
@@ -12,6 +13,7 @@ pub use token::{
 pub struct Lexer<'a> {
     cursor: Cursor<'a>,
     preceded_by_whitespace: bool,
+    phrase: phrase::PhraseScan,
 }
 
 impl<'a> Lexer<'a> {
@@ -19,6 +21,7 @@ impl<'a> Lexer<'a> {
         Self {
             cursor: Cursor::new(source),
             preceded_by_whitespace: true,
+            phrase: phrase::PhraseScan::default(),
         }
     }
 
@@ -209,6 +212,8 @@ impl<'a> Lexer<'a> {
             }
 
             // Slash, comments
+            '/' if self.phrase.at_ipa(start.line)
+                && !matches!(self.cursor.peek_nth(1), Some('/' | '*')) => self.lex_ipa(),
             '/' => self.lex_slash_or_comment(),
 
             // String
@@ -232,6 +237,7 @@ impl<'a> Lexer<'a> {
 
     fn make_token(&mut self, kind: TokenKind, start: Location, preceded: bool) -> Token {
         let end = self.cursor.location();
+        self.phrase.see(&kind, start.line, end.line);
         self.preceded_by_whitespace = false;
 
         // Look ahead for whitespace
@@ -285,6 +291,16 @@ impl<'a> Lexer<'a> {
                 TokenKind::SlashEq
             }
             _ => TokenKind::Slash,
+        }
+    }
+
+    fn lex_ipa(&mut self) -> TokenKind {
+        self.cursor.advance();
+        let content = self.cursor.advance_while(|c| !matches!(c, '/' | '\n' | '\r'));
+        if self.cursor.advance_if(|c| c == '/').is_some() {
+            TokenKind::Ipa(content.to_owned())
+        } else {
+            TokenKind::Error(LexError::UnterminatedIpa)
         }
     }
 

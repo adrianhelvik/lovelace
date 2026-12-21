@@ -1521,6 +1521,59 @@ impl VM {
             .unwrap_or(0)
     }
 
+    /// Read the score at the call's clock. An arrangement can reuse a phrase
+    /// originally cast at a different tempo without retiming the whole song.
+    fn speech_score(
+        &mut self,
+        name: &str,
+        args: &[Value],
+    ) -> Result<lovelace_vocal::synthesis::Score, RuntimeError> {
+        let [performance @ .., tempo, meter] = args else {
+            return Err(RuntimeError::new(format!("{name}() needs a phrase.")));
+        };
+        let mut clock = HashMap::new();
+        if !matches!(tempo, Value::None) {
+            let valid = match tempo {
+                Value::Int(n) => *n > 0,
+                Value::Float(n) => n.is_finite() && *n > 0.0,
+                _ => false,
+            };
+            if !valid {
+                return Err(RuntimeError::new(format!(
+                    "{name}() tempo needs a positive number of beats per minute."
+                )));
+            }
+            clock.insert("tempo".into(), tempo.clone());
+        }
+        if !matches!(meter, Value::None) {
+            if !matches!(meter, Value::Ratio { num: 1..=255, denom: 1..=255 }) {
+                return Err(RuntimeError::new(format!(
+                    "{name}() meter needs a time signature such as 4/4 or 6/8."
+                )));
+            }
+            clock.insert("time".into(), meter.clone());
+        }
+        let depth = self.context_stack.len();
+        self.context_stack.push(clock);
+        let result = super::speech_args::score_from_args(self, name, performance);
+        self.context_stack.truncate(depth);
+        result
+    }
+
+    fn speech_sample(&mut self, name: &str, args: &[Value]) -> Result<Value, RuntimeError> {
+        let score = self.speech_score(name, args)?;
+        let data = crate::audio::speech::render(&score)
+            .map_err(|error| RuntimeError::new(format!("{name}() {error}")))?;
+        let value = SampleValue {
+            data,
+            name: name.to_owned(),
+            strip: Default::default(),
+            route_bus: None,
+            follow: None,
+        };
+        Ok(Value::Sample(self.heap.alloc(value)))
+    }
+
     /// A time in seconds, from a plain number of seconds or a duration such as
     /// `5ms`, `0.2s` or `1beat`. A duration is read at the declaration's
     /// tempo. Anything else, or a negative time, is an error that starts with
@@ -5254,6 +5307,13 @@ impl VM {
             Ok(Value::Sample(vm.heap.alloc(value)))
         });
 
+        self.define_native_variadic("speak", 1, 8, |vm, args| vm.speech_sample("speak", args));
+        self.define_native_variadic("sing", 1, 8, |vm, args| vm.speech_sample("sing", args));
+        self.define_native_variadic("voice_plan", 1, 8, |vm, args| {
+            let score = vm.speech_score("voice_plan", args)?;
+            super::voice_plan::inspect(&vm.heap, &score)
+        });
+
         // Pitch correction and voice shaping for a recorded voice.
         // vocal(sample, key, tune, glide, vibrato, drift, harmony, transpose,
         //       bend, formant, gender, breath, tension, notes). See `vocal_args`.
@@ -6147,8 +6207,23 @@ impl VM {
         // the right wall-clock sample (sprint 568). With no tempo map the
         // timeline is linear at the song tempo, reproducing the old behaviour.
         audio.set_tempo_map(&timeline);
-        audio.named_sections = named_sections;
         let oneshot_end = audio.prepare_scheduled_oneshots_mapped(&timeline, song.tempo);
+        // A song made entirely of placed clips has no pattern to size its
+        // section. Only now do we know the last frame, including resampling
+        // and tempo changes. Never move the boundary between two sections.
+        if let ([Value::Section(section)], [span]) =
+            (song.sections.as_slice(), named_sections.as_mut_slice())
+        {
+            let has_tracks = section.tracks.iter().any(|v| matches!(v, Value::Track(_)));
+            if !has_tracks && section.duration.is_none() && oneshot_end > 0 {
+                span.end_sample = oneshot_end;
+                span.end_beat = match &beat_map {
+                    Some(map) => map.beat_at_frame(oneshot_end),
+                    None => oneshot_end as f64 * span.tempo / (60.0 * sample_rate),
+                };
+            }
+        }
+        audio.named_sections = named_sections;
         let last_event = audio
             .scheduler
             .last_event_time()
@@ -7770,6 +7845,7 @@ impl VM {
                     let result = match value {
                         Value::Int(n) => Value::Int(-n),
                         Value::Float(f) => Value::Float(-f),
+                        Value::Frequency(hz) => Value::Frequency(-hz),
                         Value::Decibel(d) => Value::Decibel(-d),
                         Value::NoteParam { base, vel } => Value::NoteParam { base: -base, vel: -vel },
                         Value::NotePitch { ratio, offset_hz } => Value::NotePitch { ratio: -ratio, offset_hz: -offset_hz },
@@ -9196,6 +9272,19 @@ impl VM {
         };
         self.stack.push(Value::Bool(result));
         Ok(())
+    }
+
+    /// Preserve a native argument across any bytecode calls that may collect garbage.
+    pub(super) fn with_temporary_root<T>(
+        &mut self,
+        value: &Value,
+        read: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let base = self.stack.len();
+        self.stack.push(value.clone());
+        let result = read(self);
+        self.stack.truncate(base);
+        result
     }
 
     /// Call a closure synchronously with the given arguments and return its result.

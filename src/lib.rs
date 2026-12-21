@@ -33,6 +33,7 @@ pub use stdlib::{
 pub use types::{Type, TypeEnv, TypeError, TypeScheme};
 pub use vm::{Chunk, RuntimeError, Value,VM};
 
+use std::collections::HashMap;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
@@ -119,11 +120,15 @@ fn source_to_chunk(source: &str, base_path: Option<PathBuf>) -> Result<Chunk, Re
     let ast = parse_result.ast.ok_or_else(||
         RenderError::Parser("failed to parse program".to_string()))?;
 
+    program_to_chunk(&ast, base_path)
+}
+
+fn program_to_chunk(program: &ast::Program, base_path: Option<PathBuf>) -> Result<Chunk, RenderError> {
     let mut lower_ctx = match base_path {
         Some(ref p) => hir::lower::LowerCtx::with_module_loader(p.clone()),
         None => hir::lower::LowerCtx::new(),
     };
-    let hir_program = lower_ctx.lower_program(&ast).map_err(|errs| {
+    let hir_program = lower_ctx.lower_program(program).map_err(|errs| {
         RenderError::Resolve(
             errs.iter()
                 .map(|e| format!("{}", e))   // Display, not Debug — includes line:col
@@ -316,6 +321,31 @@ pub fn prepare_audio_engine_with_base<P: Into<PathBuf>>(
     prepare_chunk_audio_engine(&chunk, config, Some(base))
 }
 
+/// Compile and run a parsed program, returning the elapsed duration in seconds
+/// of each rendered `sample` declaration. Imports and relative file paths
+/// resolve against `base_path`. The timeline is prepared but never played.
+pub fn sample_durations_with_base<'a>(
+    program: &'a ast::Program,
+    base_path: impl Into<PathBuf>,
+    config: &RenderConfig,
+) -> Result<HashMap<&'a str, f64>, RenderError> {
+    let base = base_path.into();
+    let chunk = program_to_chunk(program, Some(base.clone()))?;
+    let vm = run_audio_chunk(&chunk, config, Some(base))?;
+    Ok(program
+        .items
+        .iter()
+        .filter_map(|item| {
+            let ast::Item::Sample(decl) = &item.node else {
+                return None;
+            };
+            let name = decl.name.node.as_str();
+            let seconds = vm.get_global(name)?.as_sample()?.data.duration_seconds();
+            (seconds.is_finite() && seconds > 0.0).then_some((name, seconds))
+        })
+        .collect())
+}
+
 /// The edit of every `vocal(...)` call that `source` makes, in call order.
 ///
 /// The program runs with the vocal engine turned off: each call records its
@@ -341,6 +371,19 @@ fn prepare_chunk_audio_engine(
     config: &RenderConfig,
     base_path: Option<PathBuf>,
 ) -> Result<AudioEngine, RenderError> {
+    let mut vm = run_audio_chunk(chunk, config, base_path)?;
+    let mut audio = vm.audio.take().ok_or_else(|| {
+        RenderError::Runtime(RuntimeError::new("program did not configure audio"))
+    })?;
+    select_render_output_node(&mut audio);
+    Ok(audio)
+}
+
+fn run_audio_chunk(
+    chunk: &Chunk,
+    config: &RenderConfig,
+    base_path: Option<PathBuf>,
+) -> Result<VM, RenderError> {
     let audio_config = AudioConfig {
         sample_rate: config.sample_rate,
         block_size: 256,
@@ -353,11 +396,7 @@ fn prepare_chunk_audio_engine(
         vm = vm.with_base_path(base);
     }
     vm.run(chunk)?;
-    let mut audio = vm.audio.take().ok_or_else(|| {
-        RenderError::Runtime(RuntimeError::new("program did not configure audio"))
-    })?;
-    select_render_output_node(&mut audio);
-    Ok(audio)
+    Ok(vm)
 }
 
 /// Make a built program's graph ready to play: choose its output, then drop
@@ -365,13 +404,16 @@ fn prepare_chunk_audio_engine(
 /// for the copies the tracks, voices and clips play.
 fn select_render_output_node(audio: &mut AudioEngine) {
     // Select graph output deterministically.
-    // Track-based playback is mixed via AudioEngine::tracks, so avoid
-    // implicitly selecting a graph output node in that mode (it can
-    // duplicate dry/template nodes). For graph-only renders, fall back
-    // to the highest node id instead of HashMap iteration order.
+    // Tracks and timeline clips are already mixed by AudioEngine. Only a
+    // graph-only render needs a fallback output. Otherwise a clip's last
+    // automation curve can end up in the mix as a DC signal.
     if let Some(master) = audio.master_output {
         audio.graph.set_output(master);
-    } else if audio.tracks.is_empty() && audio.graph.output_node().is_none() {
+    } else if audio.tracks.is_empty()
+        && audio.scheduled_oneshots.is_empty()
+        && audio.prepared_oneshot_count() == 0
+        && audio.graph.output_node().is_none()
+    {
         if let Some(fallback_node) = audio.graph.node_ids().max_by_key(|id| id.0) {
             audio.graph.set_output(fallback_node);
         }

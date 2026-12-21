@@ -1,0 +1,71 @@
+// "When the sun goes down and the roads are still,
+//  I can hear the river calling me home."
+
+ctx tempo = 90
+
+const Mira = {
+  model: "af_heart",
+  breath: 0.055,
+  glide: 163ms,
+  drift: 1.4,
+  vibrato: 0.38,
+  vibrato_rate: 5.2hz,
+  vibrato_delay: 150ms,
+  preparation: 1.1,
+  overshoot: 1.3,
+}
+
+sample river = sing([
+  // Start close to speech. Set the duration of the s in "sun" independently.
+  {
+    ipa: "wɛn", pitch: A3, length: 0.5beats, sung: 0.48, gain: -1db,
+    bend: line { 0: -0.8, 0.22: 0 },
+  },
+  { ipa: "ðə", pitch: B3, length: 0.5beats, gain: -3db },
+  {
+    ipa: "sʌn", pitch: D4, length: 1beat, emphasis: 0.15,
+    bend: line { 0: -0.45, 0.17: 0.2, 0.37: 0, 0.62: -0.25 },
+    phones: [{ index: 0, length: 85ms, gain: -3db }],
+  },
+  { ipa: "ɡoʊz", pitch: C4, length: 0.5beats },
+  {
+    ipa: "daʊn", pitch: A3, length: 1.5beats, mode: "curbing", vibrato: 0.4,
+    gain: line { 0: -1, 0.35: 1.5, 0.86: -2 },
+  },
+  { ipa: "æn", pitch: G3, length: 0.5beats, sung: 0.7 },
+  { ipa: "ðə", pitch: A3, length: 0.5beats, gain: -2db },
+  { ipa: "ɹoʊdz", pitch: C4, length: 1beat, emphasis: 0.2 },
+  { ipa: "ɚ", pitch: B3, length: 0.5beats },
+  {
+    ipa: "stɪl", pitch: A3, length: 1beat, breath: 0.15,
+    bend: line { 0.4: 0, 0.56: -1.2 },
+  },
+  { rest: 0.5beats },
+
+  // "Can" is unstressed. A hyphen joins the second syllable of a word.
+  { ipa: "aɪ", pitch: A3, length: 0.5beats, bend: line { 0: -0.65, 0.18: 0 } },
+  { ipa: "kən", pitch: B3, length: 0.5beats, gain: -1db, sung: 0.65 },
+  { ipa: "hɪɹ", pitch: C4, length: 1beat, emphasis: 0.23 },
+  { ipa: "ðə", pitch: B3, length: 0.5beats, gain: -2db, sung: 0.78 },
+  {
+    ipa: "ɹɪ", pitch: E4, length: 1beat, emphasis: 0.32, twang: 0.22,
+    bend: line { 0: -1, 0.22: 0.15, 0.48: 0 },
+  },
+  { ipa: "-vɚ", pitch: C4, length: 0.5beats },
+  { ipa: "kɔ", pitch: C4, length: 1beat, emphasis: 0.25, mode: "curbing" },
+  { ipa: "-lɪŋ", pitch: G3, length: 0.5beats, gain: -1db },
+  { ipa: "mi", pitch: A3, length: 0.5beats, glide: 80ms, gain: -1db },
+
+  // Turn upwards briefly before landing on A. Let vibrato grow after the turn.
+  {
+    ipa: "hoʊm", pitch: [B3, C4, A3], length: [0.5beats, 0.25beats, 1.25beats],
+    vibrato: line { 0: 0, 0.55: 0, 0.95: 0.46, 1.3: 0.24 },
+    breath: line { 0: 0.02, 0.85: 0.04, 1.3: 0.25 },
+    gain: line { 0: 0, 0.7: 1, 1.25: -3 },
+  },
+], voice: Mira, gain: line { 0: -1, 4.9: 0, 5.35: 1.2, 8: 1, 10.2: 0 })
+
+song home {
+  section first { river at beat(0) }
+}
+play(home)

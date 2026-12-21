@@ -57,6 +57,31 @@ fn soloing_a_group_keeps_the_sections_and_render_minimum_in_place() {
 }
 
 #[test]
+fn a_clip_only_section_includes_the_last_word_across_a_tempo_change() {
+    let source = r#"
+        ctx tempo = 120
+        tempo 60 at bar(1)
+        sample word = speak([{ ipa: "mi", length: 500ms }])
+        section verse {
+            word at beat(18)
+            word at beat(0)
+        }
+        song tune { structure { verse } }
+        play(tune)
+    "#;
+    let audio = prepare(source, &[], &[]).unwrap();
+    let verse = &audio.named_sections[0];
+    // Four beats at 120, fourteen at 60, then the last half-second.
+    assert_eq!(verse.end_sample, 16 * 8000 + 4000);
+    assert_eq!(verse.end_beat, 18.5);
+
+    let arranged = source.replace("structure { verse }", "structure { verse >> verse }");
+    let audio = prepare(&arranged, &[], &[]).unwrap();
+    assert_eq!(audio.named_sections[0].end_sample, 14 * 8000);
+    assert_eq!(audio.named_sections[1].start_sample, 14 * 8000);
+}
+
+#[test]
 fn mute_wins_over_solo_and_written_mutes_still_apply() {
     let source = SOURCE.replace("group: melody", "group: melody\n  mute: true");
     let solo = prepare(&source, &["lead", "bass"], &["bass"]).unwrap();

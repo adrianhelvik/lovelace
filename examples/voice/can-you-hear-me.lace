@@ -1,0 +1,79 @@
+// Can you hear me now?
+// The two voices share a swell. Set support to 0 on either voice to hear
+// its earlier sustain with the written notes and gestures still in place.
+
+ctx tempo = 85
+
+const June = {
+  model: "af_heart", support: 0.83, formant: -0.6, glide: 210ms,
+  consonant_lead: 0.7, fluctuation: 0.085, vibrato: 0.32,
+  vibrato_delay: 170ms, vibrato_rate: 5.2hz, breath: 0.085,
+}
+const Ben = {
+  model: "am_michael", support: 0.84, formant: 0.08, glide: 185ms,
+  consonant_lead: 0.63, fluctuation: 0.11, vibrato: 0.36,
+  vibrato_delay: 210ms, vibrato_rate: 5hz, breath: 0.075,
+}
+
+// Let the note grow in volume before the vibrato reaches its full width.
+gesture carry(width = 0.54, pulse = 5.55hz) smooth {
+  0% {
+    vibrato: 0.05, vibrato_rate: 4.8hz, gain: -0.5db
+    breath: 0.18, tension: -0.18
+  }
+  18% { vibrato: 0.18, gain: 2db, breath: 0.085 }
+  45% {
+    vibrato: 0.39, vibrato_rate: 4.9hz, gain: 3.6db
+    breath: 0.045, tension: 0.12
+  }
+  69%  { vibrato: width, vibrato_rate: pulse, gain: 2.2db }
+  82%  { vibrato: 0.39, gain: 0db, breath: 0.12 }
+  100% { vibrato: 0.15, gain: -3.5db, breath: 0.25, tension: -0.34 }
+}
+
+phrase call {
+  "Can you" /kən ju/ :405ms { gain: -0.8db, sung: 0 -> 0.42 }
+  "hear" /hɪɹ/ A3:0.75beats {
+    gain: -2db -> -0.8db
+    bend: -0.83 -> 0.10
+    sung: 0.68 -> 0.85 -> 1
+  }
+  "me" /mi/ C4:0.5beats { gain: -0.8db }
+
+  // Sing the run on /a/. Turn towards /ʊ/ only as the note falls away.
+  "now" /naʊ/ E4:0.75beats D4:0.25beats @land C4:3beats {
+    phone("aʊ") { offglide: 175ms }
+    bend: -0.43 -> 0.11 -> -0.15 -> 0.08 -> -0.09 -> 0.21 -> -0.8
+    @land..offglide: carry
+    offglide..end { gain: -3.5db -> -9db, breath: 0.30 -> 0.40 }
+  }
+}
+
+phrase answer {
+  "Yeah." /jˈæ./ :465ms { gain: -5db }
+  rest 130ms
+  inhale 265ms { gain: -16.5db }
+
+  "Loud" /laʊd/ E3:1.5beats {
+    bend: -1.26 -> 0.12 -> -0.15
+    sung: 0.68 -> 1
+    gain: 0db -> 1.4db -> -1db
+  }
+  "and" /ən/ G3:0.5beats { gain: -3db }
+  "clear" /kliɹ[130ms]/ A3:0.5beats @land E3:3beats {
+    @land..coda: carry(width: 0.56, pulse: 5.18hz)
+    bend: -0.57 -> 0.18 -> -0.15 -> -0.02 -> 0.08 -> -0.12 -> -0.5
+    tail { gain: -3.5db -> -12db, breath: 0.30 -> 0.38 }
+  }
+}
+
+sample question = speak(call, voice: June)
+sample reply = speak(answer, voice: Ben, gain: -3db)
+
+song connection {
+  section first {
+    question at beat(0)
+    reply at beat(6.5)
+  }
+}
+play(connection)

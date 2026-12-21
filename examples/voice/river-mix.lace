@@ -1,0 +1,107 @@
+// River with accompaniment. The band plays along with the dry vocal in
+// river.wav. Render river.lace again to hear edits to the singer here.
+
+ctx tempo = 90
+ctx time = 4/4
+
+sample lead = file("river.wav")
+
+synth Felt = triangle(@pitch)
+  -> blend("sine", semitones: 12, mix: 0.18)
+  -> lpf_env(345, 1540, 0.12)
+  -> adsr(0.018, 1.2, 0.18, 0.73)
+  -> chorus(0.35, 3.4, 0.21)
+  -> reverb(0.72, 0.45, 0.24)
+
+synth Heartbeat = kick(0.33)
+  -> lpf(720, 0.1)
+
+synth Tap = hat(0.08)
+  -> hpf(550, 0.1)
+  -> lpf(4200, 0.25)
+  -> reverb(0.62, 0.53, 0.25)
+
+synth Light = sine(@pitch)
+  -> blend("triangle", semitones: 12, mix: 0.12)
+  -> adsr(0.007, 0.39, 0.04, 0.45)
+  -> delay(0.75beats, 0.25, 0.18)
+  -> reverb(0.76, 0.43, 0.42)
+
+synth Root = sine(@pitch)
+  -> blend("triangle", semitones: 12, mix: 0.22)
+  -> adsr(0.022, 0.83, 0.5, 0.36)
+
+synth Ripple = pluck(@pitch, decay: 0.992, damping: 0.43, excite: 0.48)
+  -> hpf(175, 0.1)
+  -> lpf(2200, 0.14)
+  -> adsr(0.002, 0.32, 0.08, 0.38)
+  -> reverb(0.83, 0.47, 0.3)
+
+// Two beats of keys lead into the first line. Leave space for its pickup.
+pattern voicings = {
+  [E3 B3]:4(velocity: 0.64) >> A3:8 >> E4:8(velocity: 0.7) >>
+  [E3 G3 C4]:3/8 >> [G3 B3 E4]:4 >> [E3 G3 C4]:3/8 >>
+  [C3 E3 A3]:3/8 >> [E3 A3 C4]:8 >> [D3 G3 B3]:2 >>
+  [A2 C3 F3]:3/8 >> [C3 E3 A3]:4 >> [E3 G3 C4]:3/8 >>
+  [C3 E3 A3]:4 >> [D3 G3 B3]:4 >> [E3 B3 C4]:2 >>
+  [E3 A3 C4]:4(velocity: 0.62) >> E4:8(velocity: 0.52) >> r:8
+}
+
+pattern answer = {
+  r:8 >> E5:8 >> B4:8(velocity: 0.74) >> G4:8(velocity: 0.84) >>
+  r:2 >> r:4 >> E5:8(velocity: 0.55) >> B4:8 >>
+  A4:4 >> r:2 >> G4:8 >> E4:8 >>
+  r:2 >> A4:8 >> r:8 >> E5:4(velocity: 0.52) >>
+  r:4 >> D5:8 >> C5:8 >> B4:8 >> A4:4 >> E4:8(velocity: 0.45) >>
+  B4:8(velocity: 0.6) >> A4:4(velocity: 0.4) >> r:8
+}
+
+pattern low = {
+  r:2 >> A2:3/4 >> G2:4 >> F2:2 >> G2:2 >>
+  D2:2 >> E2:2 >> F2:4 >> G2:4 >> A2:1
+}
+
+pattern ripple = {
+  r:2 >>
+  A3:8 >> E4:8 >> B3:8 >> E4:8 >> r:8 >> D4:8 >> C4:8 >> E4:8 >>
+  A3:8 >> C4:8 >> E4:8 >> r:8 >> G3:8 >> D4:8 >> A3:8 >> G3:8 >>
+  F3:8 >> A3:8 >> C4:8 >> E4:8 >> B3:8 >> G3:8 >> E4:8 >> C4:8 >>
+  A3:8 >> E4:8 >> G3:8 >> D4:8 >> A3:8 >> E4:8 >> B3:8 >> C4:8 >>
+  A3:4 >> r:4
+}
+
+// A quiet pulse enters just before the second line.
+pattern pulse = {
+  r:2 >> r:1 >> r:2 >> C2:4 >> r:4 >>
+  C2:3/8 >> C2:8(velocity: 0.48) >> r:4 >> C2:4(velocity: 0.75) >>
+  C2:4 >> r:4 >> C2:2 >> r:2
+}
+
+pattern taps = {
+  r:2 >> r:1 >> r:3/4 >> A4:8 >> A4:8(velocity: 0.46) >>
+  r:4 >> A4:4 >> r:8 >> A4:8(velocity: 0.42) >> A4:4 >>
+  r:4 >> A4:4 >> r:1
+}
+
+track pulse_low { Heartbeat plays pulse }
+track pulse_high { Tap plays taps }
+track plucks { Ripple plays ripple }
+track keys { Felt plays voicings }
+track lights { Light plays answer }
+track bass { Root plays low }
+
+section verse {
+  keys:5bars |> fader(0.81) |> pan(-0.18)
+  + lights:5bars |> fader(0.46) |> pan(0.4)
+  + bass:5bars |> fader(0.52)
+  + plucks:5bars |> fader(0.89) |> pan(-0.47)
+  + pulse_low:5bars |> fader(0.48)
+  + pulse_high:5bars |> fader(0.5) |> pan(0.25)
+  (lead |> hpf(80, 0.15) |> reverb(0.6, 0.4, 0.17) |> volume(0.76)) at beat(2)
+}
+
+song river_mix { verse }
+
+master { mix -> compress(-15, 1.5, 0.028, 0.19, 6.0) -> limit(-1, 0.09) }
+
+play(river_mix)

@@ -40,11 +40,17 @@ impl Kernel {
     /// Fill `weights` with the weights for reading at `position`. The weights
     /// sum to one. Returns the index of the sample the first weight belongs to.
     pub fn weights(&self, position: f64, weights: &mut Vec<f32>) -> isize {
+        self.weights_at_rate(position, 1.0, weights)
+    }
+
+    /// When a grain is read faster, lower the cutoff before downsampling.
+    pub fn weights_at_rate(&self, position: f64, rate: f64, weights: &mut Vec<f32>) -> isize {
         weights.clear();
-        let reach = ZERO_CROSSINGS as f64;
+        let stretch = rate.max(1.0);
+        let reach = ZERO_CROSSINGS as f64 * stretch;
         let first = (position - reach).ceil() as isize;
         let last = (position + reach).floor() as isize;
-        let scale = STEPS_PER_CROSSING as f64;
+        let scale = STEPS_PER_CROSSING as f64 / stretch;
         let mut sum = 0.0f32;
         for i in first..=last {
             let at = (position - i as f64).abs() * scale;

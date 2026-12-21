@@ -38,7 +38,7 @@ pub(super) fn definitions() -> Vec<Value> {
         json!({
             "name": "composition_guide",
             "title": "Start a composition",
-            "description": "Get a working two-bar score and matching animation, a logo placement example and a short guide to the Lovelace and Strøk languages. No project needed.",
+            "description": "Get a working two-bar score and matching animation, a speech-to-singing score, a logo placement example and a short guide to the Lovelace and Strøk languages. No project needed.",
             "inputSchema": schema(json!({}), &[]),
             "annotations": {"readOnlyHint": true}
         }),
@@ -93,6 +93,9 @@ pub(super) fn definitions() -> Vec<Value> {
 pub(super) fn guide() -> Output {
     compact(&json!({
         "music": include_str!("../../../../../examples/first-cut/first-cut.lace"),
+        "voice": include_str!("../../../../../examples/voice/in-a-dream.lace"),
+        "voice_phrase": include_str!("../../../../../examples/voice/home.lace"),
+        "voice_notes": "The separate voice score uses English IPA. Set model to \"tract\" for the built-in electronic voice. \"af_heart\" needs the optional pack from uv run scripts/install_voices.py. Use speak for speech, sing for melody and a sung curve from 0 to 1 to move between them. A pitch array carries one vowel across notes. Use a matching length array to set each duration.",
         "picture": include_str!("../../../../../examples/first-cut/first-cut.strok"),
         "logo": "shape logo template=image\n  src \"logo.png\"\nplace brand shape=logo center=480,220 size=240xauto",
         "workflow": [

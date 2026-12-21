@@ -1,0 +1,129 @@
+// A little longer
+// The lead starts alone. Listen for the bass under “stay” and the alto
+// joining on the second “little longer”. Only the lead speaks at the end.
+
+ctx tempo = 82
+
+const Mira = {
+  model: "af_heart", glide: 155ms, breath: 0.07, sibilance: 0.86,
+  vibrato_rate: 5.1hz, vibrato: 0.33, vibrato_delay: 184ms,
+  overshoot: 0.78, preparation: 1.2,
+}
+const Lila = {
+  model: "af_bella", glide: 138ms, breath: 0.17, tension: -0.15,
+  vibrato_rate: 5.5hz, vibrato: 0.21, vibrato_delay: 250ms,
+}
+const Ellis = {
+  model: "am_michael", glide: 145ms, breath: 0.12, tension: -0.13,
+  vibrato_rate: 4.85hz, vibrato: 0.17, vibrato_delay: 380ms,
+}
+
+// “It's getting dark. Could we stay a little longer?”
+sample lead = speak([
+  { ipa: "ɪts ɡˈɛɾɪŋ dˈɑɹk.", length: 1.75beats, gain: -3db },
+  { rest: 0.49beats },
+  { inhale: 0.48beats, gain: -12db },
+  { ipa: "kʊd", pitch: G3, length: 0.54beats, sung: 0.12 },
+  { ipa: "wi", pitch: A3, length: 0.74beats, sung: line { 0: 0.23, 0.46: 0.82 } },
+  {
+    ipa: "steɪ", pitch: [C4, E4], length: [0.68beats, 0.87beats],
+    phones: [{ index: 0, length: 94ms, gain: -2db }],
+    bend: line { 0: -0.8, 0.18: 0.08, 0.39: 0 },
+    gain: line { 0: -1.2, 0.56: 2, 1.1: -1 },
+    breath: line { 0: 0.18, 0.58: 0.05, 1.05: 0.18 },
+  },
+  { ipa: "ə", pitch: D4, length: 0.4beats, gain: -2db, sung: 0.79 },
+  { ipa: "lɪ", pitch: C4, length: 0.65beats, emphasis: 0.13 },
+  { ipa: "-ɾəl", pitch: B3, length: 0.40beats, gain: -1db },
+  {
+    ipa: "lɔŋ", pitch: [D4, C4], length: [1.14beats, 0.56beats],
+    mode: "curbing", bend: line { 0: -1.2, 0.24: 0, 0.67: 0.14, 0.94: 0 },
+    gain: line { 0: 0, 0.41: 1.5, 1.19: -0.6 },
+  },
+  { ipa: "-ɡɚ", pitch: B3, length: 0.7beats, breath: 0.2, gain: -1.4db },
+  { inhale: 0.35beats, gain: -12db },
+
+  // “Just a little longer, till the lights come on.”
+  { ipa: "dʒʌst", pitch: C4, length: 0.75beats, sung: 0.8 },
+  { ipa: "ə", pitch: D4, length: 0.5beats, gain: -2db },
+  { ipa: "lɪ", pitch: E4, length: 0.55beats, gain: 1db },
+  { ipa: "-ɾəl", pitch: F4, length: 0.45beats, gain: -1db },
+  {
+    ipa: "lɔŋ", pitch: [G4, E4], length: [0.8beats, 0.6beats],
+    bend: line { 0: -0.35, 0.18: 0.05, 0.54: 0 },
+    metal: line { 0: 0.08, 0.35: 0.47, 0.91: 0.18 }, twang: 0.24,
+    gain: line { 0: 0.15, 0.36: 2, 0.92: -1 },
+  },
+  { ipa: "-ɡɚ", pitch: [D4, C4], length: 1beat, gain: -0.6db, breath: 0.15 },
+  { rest: 0.52beats },
+  { ipa: "tɪl", pitch: G3, length: 0.61beats, sung: 0.73, gain: -0.5db },
+  { ipa: "ðə", pitch: A3, length: 0.47beats, gain: -2db },
+  {
+    ipa: "laɪts", pitch: [C4, D4], length: [1beat, 0.55beats],
+    bend: line { 0: -1.2, 0.23: 0, 0.54: 0.1, 0.68: 0 },
+    phones: [{ index: 3, gain: 1db }],
+    tension: 0.14, gain: line { 0: 0, 0.37: 1.25, 1.12: 0 },
+  },
+  { ipa: "kʌm", pitch: B3, length: 0.45beats, sung: 0.84, gain: 1.5db },
+  {
+    ipa: "ɔn", pitch: [C4, A3], length: [0.76beats, 2.24beats],
+    vibrato: line { 0: 0, 0.87: 0, 1.52: 0.4, 2.1: 0.13 },
+    breath: line { 0.85: 0.05, 2.1: 0.38 },
+    gain: line { 0: 0.3, 0.55: 1.2, 1.32: 1.5, 1.9: -4.5, 2.14: -13 },
+  },
+  // Let the harmony die away before the last spoken “Please?”
+  { rest: 1.2beats },
+  { ipa: "plˈiz?", breath: 0.28, gain: -8db, length: 0.85beats, bend: -1.8 },
+], voice: Mira)
+
+// A closed “oo” below the first line. The notes change without a new attack.
+sample low = sing([
+  {
+    ipa: "mu", pitch: [A2, G2, D3, G2], length: [1.69beats, 1.45beats, 1.56beats, 1.23beats],
+    gain: line { 0: -30, 0.16: -21, 0.62: -1, 1.65: 0, 2.78: -1, 4.3: -9 },
+  },
+  { inhale: 0.18beats, gain: -12db },
+  {
+    ipa: "u", pitch: [A2, E3, C3, F3, D3], length: [1.08beats, 1.02beats, 1.4beats, 1.5beats, 1.1beats],
+    gain: line { 0: -9, 0.63: -2, 1.97: 1.5, 3.66: -1.8, 4.39: -6 },
+  },
+  // Draw back under the consonants of “lights come on”, then swell.
+  {
+    ipa: "ɑ", pitch: [F3, G3, A2], length: [1.55beats, 0.46beats, 3.15beats],
+    gain: line { 0: -17, 0.32: -5, 0.63: -3, 1.05: -5.5, 1.51: -6, 2.31: -1, 2.94: -3, 3.66: -14 },
+  },
+], voice: Ellis)
+
+// The upper harmony comes in late and moves against the falling lead.
+sample high = sing([
+  {
+    ipa: "u", pitch: [A3, G3], length: [1.46beats, 1.46beats],
+    gain: line { 0: -19, 0.63: 0, 1.8: -3, 2.1: -10 },
+  },
+  { rest: 0.31beats },
+  { ipa: "lɪ", pitch: C4, length: 0.55beats },
+  { ipa: "-ɾəl", pitch: D4, length: 0.45beats },
+  {
+    ipa: "lɔŋ", pitch: [E4, C4], length: [0.82beats, 0.59beats],
+    gain: line { 0: -1, 0.4: 2, 0.98: -1 },
+  },
+  { ipa: "-ɡɚ", pitch: A3, length: 1.2beats, breath: 0.23 },
+  { rest: 1.34beats },
+  {
+    ipa: "ɑ", pitch: [A3, B3, D4, E4], length: [1.1beats, 0.45beats, 0.43beats, 3.38beats],
+    gain: line { 0: -11, 0.65: -1.5, 1.15: -4, 1.62: -3.5, 2.17: -0.5, 2.97: -2, 3.87: -17 },
+    breath: line { 1.55: 0.15, 3.46: 0.34 },
+  },
+], voice: Lila)
+
+section dusk {
+  (lead |> hpf(76, 0.15) |> reverb(0.65, 0.49, 0.095) |> volume(0.91)) at beat(0)
+  (low |> hpf(65, 0.15) |> reverb(0.73, 0.46, 0.22) |> pan(-0.34) |> volume(1.55)) at beat(3.86)
+  (high |> hpf(122, 0.15) |> reverb(0.73, 0.47, 0.24) |> pan(0.52) |> volume(1.27)) at beat(7.77)
+}
+
+song longer { dusk }
+
+master { mix -> compress(-21, 2.1, 0.016, 0.19, 6.0) -> limit(-1, 0.09) }
+
+play(longer)

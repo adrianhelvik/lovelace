@@ -209,6 +209,24 @@ fn example_smoke_skip_reason(path: &Path) -> Option<&'static str> {
     }
 }
 
+fn example_render_skip_reason(path: &Path) -> Option<&'static str> {
+    // Compile all phonetic scores. A fresh checkout can also render Stay.
+    // A partial or corrupt installation should still fail the render check.
+    if path.parent() == Some(Path::new("examples/voice"))
+        && matches!(
+            path.file_stem().and_then(|s| s.to_str()),
+            Some(
+                "glass" | "river" | "in-a-dream" | "four-colours" | "last-train"
+                    | "a-little-longer" | "home" | "long-way-round" | "just-like-that"
+            )
+        )
+        && lovelace_vocal::synthesis::voice_pack_dir().is_ok_and(|dir| !dir.exists())
+    {
+        return Some("optional voice pack absent, run uv run scripts/install_voices.py");
+    }
+    example_smoke_skip_reason(path)
+}
+
 fn list_examples(query: Option<&str>) {
     let root = Path::new("examples");
     let mut files = Vec::new();
@@ -562,7 +580,7 @@ fn smoke_render_examples(
     let mut slowest: Option<(PathBuf, f64)> = None;
     let mut failures = Vec::new();
     for path in selected {
-        if let Some(reason) = example_smoke_skip_reason(&path) {
+        if let Some(reason) = example_render_skip_reason(&path) {
             println!("  [skip] {:<56} [{}]", path.display(), reason);
             skipped += 1;
             continue;

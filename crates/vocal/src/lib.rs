@@ -1,4 +1,7 @@
-//! Vocal editing engine for a recorded, monophonic voice.
+//! Synthesize a voice from a phonetic score or edit a recorded voice.
+//!
+//! [`synthesis`] turns one score into speech, song or a continuous transition
+//! between them. It shares the timbre processors below with recorded vocals.
 //!
 //! A take goes through three steps, and each step is one module:
 //!
@@ -33,6 +36,7 @@ pub mod curve;
 pub mod plan;
 pub mod render;
 pub mod scale;
+pub mod synthesis;
 pub mod testing;
 
 pub use curve::Curve;

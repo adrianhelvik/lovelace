@@ -8,6 +8,8 @@ pub mod gc;
 pub mod stack;
 pub mod value;
 mod modulators;
+mod speech_args;
+mod voice_plan;
 mod vocal_args;
 
 use std::cell::RefCell;

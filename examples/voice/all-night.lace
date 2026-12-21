@@ -1,0 +1,70 @@
+// All night
+// One sustained syllable between two patches of ordinary conversation.
+// Try support at 0 or 0.78, and the amount of the gesture at 0 or 1.
+ctx tempo = 72
+
+const support_amount = 0.78
+const gesture_amount = 1
+
+const Low = { model: "am_michael", sibilance: 0.93, breath: 0.075 }
+const June = {
+  model: "af_heart", formant: -0.48, support: support_amount,
+  consonant_lead: 0.63, glide: 198ms, drift: 1.18,
+  vibrato_rate: 5.48hz, vibrato_delay: 187ms,
+  fluctuation: 0.103, sibilance: 0.92,
+}
+
+// Two distinct waves of effort on a single pitch.
+// The note settles first, then opens up again as the vibrato widens.
+gesture linger smooth {
+  0%   { gain: -1db, vibrato: 0.11, vibrato_rate: 4.70hz, breath: 0.135, tension: 0 }
+  9%   { gain: 1.5db, vibrato: 0.21, breath: 0.06 }
+  21%  { gain: 1.8db, vibrato: 0.32, vibrato_rate: 5.05hz, tension: 0.16 }
+  29%  { gain: 0.3db, vibrato_rate: 5.3hz }
+  38%  { gain: -2.4db, vibrato: 0.16, breath: 0.17, tension: -0.15 }
+  44%  { gain: -3db, vibrato_rate: 4.96hz }
+  58%  { gain: 0.7db, vibrato: 0.30, breath: 0.10 }
+  67%  { gain: 2.85db, tension: 0.11, vibrato_rate: 5.25hz }
+  75%  { gain: 2.15db, vibrato: 0.52, vibrato_rate: 5.49hz, breath: 0.04 }
+  83%  { gain: 0.90db, vibrato: 0.45, tension: 0.04 }
+  93%  { gain: -0.7db, breath: 0.13, vibrato: 0.28, vibrato_rate: 5.1hz }
+  100% { gain: -2db, breath: 0.18, vibrato: 0.16, tension: -0.07 }
+}
+
+phrase offer {
+  "Should we go?" /ʃʊd wi ɡˈoʊ?/ :930ms { gain: -3.9db }
+}
+
+phrase reply {
+  inhale 302ms { gain: -15.4db }
+  rest 45ms
+  "I could" /aɪ kəd/ :474ms { gain: -2.5db, sung: 0 -> 0.35 }
+  "stay" /steɪ/ E4:640ms D4:280ms @land C4:5.08s {
+    phone("eɪ") { offglide: 217ms }
+    bend: -0.97 -> 0.09 -> -0.17 -> -0.03 -> 0.10 -> -0.11 -> 0.03 -> 0.09 -> -0.13 -> 0.1 -> -0.08
+    @land..offglide: linger(gesture_amount)
+    offglide..end { gain: -2db -> -3db, breath: 0.18 -> 0.22 }
+  }
+  "here" /hɪɹ[132ms]/ A3:625ms {
+    bend: -0.12 -> 0.14 -> -0.5
+    gain: -1.2db -> 0db -> -2.2db
+    sung: 1 -> 0.88 -> 0.42
+    breath: 0.13 -> 0.20
+  }
+  "all night." /ɔl nˈaɪt./ :871ms {
+    sung: 0.28 -> 0 -> 0
+    gain: -0.5db -> 1.9db -> -2.5db
+    breath: 0.18 -> 0.11 -> 0.29
+  }
+}
+
+sample outside = speak(offer, voice: Low)
+sample inside = speak(reply, voice: June)
+
+song all_night {
+  section conversation {
+    outside at beat(0)
+    inside at beat(1.55)
+  }
+}
+play(all_night)

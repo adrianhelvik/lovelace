@@ -24,6 +24,7 @@ pub mod retire;
 pub mod sample;
 pub mod scheduler;
 pub mod sound_lfo;
+pub mod speech;
 pub mod stereo;
 pub mod synth_voice;
 pub mod vocal;
@@ -624,8 +625,10 @@ impl AudioEngine {
                 }
                 None => sample,
             };
-            let len_samples = sample.length_samples as u64;
-            end = end.max(start_sample + len_samples);
+            // The sampler advances at the source rate. Count the frames it
+            // will play on the output clock, including a partial last frame.
+            let frames = sample.length_samples as f64 * sample_rate / sample.sample_rate.max(1) as f64;
+            end = end.max(start_sample.saturating_add(frames.ceil() as u64));
             // The strip's inserts run as one stereo chain, so each effect keeps
             // its own state per channel.
             let strip_spec = strip_spec.map(|mut spec| {

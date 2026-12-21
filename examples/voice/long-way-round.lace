@@ -1,0 +1,79 @@
+// A singer remembers a tune. The hum and the word “home” share a turn.
+// Try moving @land, changing the tempo or giving the same phrase to af_bella.
+
+ctx tempo = 90
+
+const June = {
+  model: "af_heart",
+  breath: 0.095,
+  glide: 195ms,
+  formant: -0.65,
+  vibrato: 0.19,
+  vibrato_rate: 5.1hz,
+  vibrato_delay: 130ms,
+  fluctuation: 0.10,
+  consonant_lead: 0.63,
+  sibilance: 0.91,
+}
+
+// The note gains weight, then the pitch starts to shimmer and the air returns.
+gesture bloom(width = 0.40, speed = 5.7hz) smooth {
+  0%   { vibrato: 0, vibrato_rate: 4.6hz, breath: base, density: base, gain: 0db }
+  34%  { vibrato: 0.10, density: 0.67, gain: 1.6db }
+  66%  { vibrato: width, vibrato_rate: speed, breath: 0.08 }
+  100% { vibrato: 0.12, vibrato_rate: 5.1hz, breath: 0.21, density: 0.42, gain: -2.5db }
+}
+
+gesture lift smooth {
+  bend: -0.48 -> 0.12 -> 0
+  twang += 0 -> 0.17 -> 0.04
+  gain: -1db -> 1db -> 0db
+}
+
+phrase remembered {
+  "I think I remember how it goes." /ˈaɪ[154ms] θˈɪŋk aɪ ɹɪmˈɛmbɚ haʊ ɪt ɡˈoʊz./
+  rest 320ms
+
+  "Mm" /m̩/ A3:0.75beats C4:0.5beats B3:0.5beats C4:0.25beats @land A3:1.25beats {
+    gain: -5db -> 2db -> -1db
+    bend: -0.38 -> 0.13 -> -0.12 -> 0.10 -> -0.20
+    breath: 0.23 -> 0.06 -> 0.14
+    @land..coda: bloom(0.82)
+  }
+  rest 120ms
+  inhale 285ms { gain: -13db }
+
+  @ask "Would you" /wʊd ju/ :405ms
+  @walk "walk"    /wɔk/ A3:0.75beats [lift(0.95)] { consonant_lead: 0 }
+        "me"      /mi/  C4:0.5beats { gain: -1.3db, bend: -0.30 -> 0 -> 0.16 }
+  @home "home"    /h[60ms]oʊm[80ms]/ B3:0.5beats C4:0.25beats @land A3:1.25beats {
+    mode: "curbing"
+    phone("oʊ") { offglide: 123ms }
+    @land..coda: bloom
+    tail { gain: -2db -> -4db }
+  }
+        "the"  /ðə/   G3:0.5beats { gain: -2db }
+  @long "long" /lɔŋ/  C4:1beat [lift] { breath: 0.15 -> 0.045, vibrato: 0 -> 0.35 -> 0.18 }
+  @way  "way"  /weɪ/  D4:0.75beats [bloom(0.5)]
+  @last "round" /ɹ[86ms]ˈaʊ̯n[106ms]d/ E4:0.50beats C4:0.5beats @fall A3:1.25beats {
+    @fall..coda: bloom(0.94, width: 0.51)
+    tension: -0.32 -> -0.18 -> -0.05
+    breath: 0.10 -> 0.18 -> 0.22
+    bend: -0.65 -> 0.17 -> -0.07 -> -0.16 -> 0.04 -> -0.31
+    phone("aʊ") { offglide: 205ms }
+    offglide..coda { gain: 0db -> -2db, breath: 0.17 -> 0.32 }
+    phone("d") { length: 55ms }
+  }
+  @back "like we used to?" /laɪk wi jˈust tə?/ :1075ms { gain: -1db -> 0db -> -0.8db }
+
+  @ask.start..@walk.vowel       { sung: 0 -> 0.18 -> 1 }
+  @long.vowel..@last.fall       { gain: 0db -> 1.45db -> -1.2db }
+  @last.fall..@back.start + 210ms { sung: 1 -> 0.91 -> 0.48 -> 0 }
+}
+
+sample solo = speak(remembered, voice: June)
+
+song long_way_round {
+  section first { solo at beat(0) }
+}
+play(long_way_round)
