@@ -87,7 +87,7 @@ impl InferCtx {
 
         // Pattern transforms
         let pattern_transform = Type::function(vec![Type::Pattern], Type::Pattern);
-        for name in ["transpose", "reverse", "humanize", "swing"] {
+        for name in ["transpose", "reverse", "invert", "humanize", "swing"] {
             env.bind(name.to_string(), TypeScheme::mono(pattern_transform.clone()));
         }
 

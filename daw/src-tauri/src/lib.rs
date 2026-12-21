@@ -40,6 +40,8 @@ mod video;
 mod vocal;
 #[cfg(test)]
 mod voices_agree;
+#[cfg(test)]
+mod transforms_agree;
 
 pub use cli::run_command_line;
 use audio::{AudioEngine, CHANNELS, SAMPLE_RATE};

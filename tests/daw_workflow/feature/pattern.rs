@@ -142,43 +142,53 @@ fn note_attribute_pan() {
         rms(&left), rms(&right));
 }
 
-/// Reverse transform — `|> reverse` plays a pattern in retrograde order.
-/// The reversed sequence must produce audio in the correct time windows:
-/// a 3-note A4→B4→C5 pattern reversed becomes C5→B4→A4.
-///
-/// We can't check pitch directly, but we CAN check that the reversed pattern
-/// has audio in the same windows as the forward pattern (same total duration,
-/// same non-silent structure).
+/// The pitch in the middle of each slot of `slot` seconds, in Hz.
+fn melody(transform: &str, notes: usize, slot: f64) -> Vec<f64> {
+    let source = format!(
+        "synth S = sine(@pitch)
+        pattern p = {{ A3:4 >> C#4:4 >> E4:4 >> A4:4 }}
+        pattern played = p {transform}
+        track t {{ S plays played }}
+        section sec {{ t }}
+        song s {{ ctx tempo = 120; sec }}
+        play(s)"
+    );
+    let samples = render(source, notes as f64 * slot + 0.5);
+    let frame = |seconds: f64| (seconds * SR) as usize * 2;
+    (0..notes)
+        .map(|n| {
+            let (from, to) = ((n as f64 + 0.25) * slot, (n as f64 + 0.75) * slot);
+            count_upward_zero_crossings(&samples[frame(from)..frame(to)]) as f64 / (to - from)
+        })
+        .collect()
+}
+
+fn assert_melody(transform: &str, slot: f64, wanted: [f64; 4]) {
+    let heard = melody(transform, wanted.len(), slot);
+    for (heard, wanted) in heard.iter().zip(wanted) {
+        // Counting whole periods over half a slot is right to one period.
+        assert!((heard - wanted).abs() <= 2.0 / slot + 1.0, "`p {transform}` plays {heard:.0} Hz where {wanted:.0} Hz belongs");
+    }
+}
+
 #[test]
-fn pattern_reverse() {
-    let source = r#"
-        synth S = sine(@pitch)
-        pattern p = { A4:1 >> B4:1 >> C5:1 }
-        pattern r = p |> reverse
-        track t { S plays r }
-        section sec { t }
-        song s { ctx tempo = 120; sec }
-        play(s)
-    "#;
-    let s = render(source, 2.0);
-    assert_audible_no_clip(&s, "reversed pattern");
+fn pattern_reverse_plays_the_last_note_first() {
+    assert_melody("", 0.5, [220.0, 277.2, 329.6, 440.0]);
+    assert_melody("|> reverse", 0.5, [440.0, 329.6, 277.2, 220.0]);
+}
 
-    // All three notes should be audible, just in reverse order.
-    // Note 1 of reversed pattern: C5 @ 0.0–0.5 s
-    // Note 2 of reversed pattern: B4 @ 0.5–1.0 s
-    // Note 3 of reversed pattern: A4 @ 1.0–1.5 s
-    let ch = 2usize;
-    let n1_rms = rms(&s[..(0.4 * SR) as usize * ch]);
-    let n2_start = (0.55 * SR) as usize * ch;
-    let n2_end   = (0.90 * SR) as usize * ch;
-    let n2_rms = rms(&s[n2_start.min(s.len())..n2_end.min(s.len())]);
-    let n3_start = (1.05 * SR) as usize * ch;
-    let n3_end   = (1.45 * SR) as usize * ch;
-    let n3_rms = rms(&s[n3_start.min(s.len())..n3_end.min(s.len())]);
+#[test]
+fn pattern_invert_turns_every_step_up_into_a_step_down() {
+    // Up 4, 7 and 12 semitones from A3 becomes down 4, 7 and 12.
+    assert_melody("|> invert", 0.5, [220.0, 174.6, 146.8, 110.0]);
+    // Around E4 the melody starts as far above it as it was below.
+    assert_melody("|> invert(E4)", 0.5, [493.9, 392.0, 329.6, 246.9]);
+}
 
-    assert!(n1_rms > 0.001, "reversed pattern note 1 should be audible: rms={n1_rms:.5}");
-    assert!(n2_rms > 0.001, "reversed pattern note 2 should be audible: rms={n2_rms:.5}");
-    assert!(n3_rms > 0.001, "reversed pattern note 3 should be audible: rms={n3_rms:.5}");
+#[test]
+fn pattern_stretch_changes_the_speed_and_keeps_the_pitch() {
+    assert_melody("|> stretch(2)", 1.0, [220.0, 277.2, 329.6, 440.0]);
+    assert_melody("|> stretch(0.5) |> reverse", 0.25, [440.0, 329.6, 277.2, 220.0]);
 }
 
 /// fade_in — the beginning of a faded-in pattern must be quieter than the end.
