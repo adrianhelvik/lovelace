@@ -181,7 +181,7 @@ struct Observation {
     tracked_hz: f64,
     confidence: f64,
     voiced: bool,
-    quiet_note: bool,
+    quiet_support: f32,
     aspiration: f64,
     db: f64,
     active: f64,
@@ -194,7 +194,7 @@ impl Observation {
         tracked_hz: START_PITCH_HZ,
         confidence: 0.,
         voiced: false,
-        quiet_note: false,
+        quiet_support: 0.0,
         aspiration: 0.,
         db: -90.,
         active: 0.,
@@ -281,7 +281,7 @@ impl Tracker {
         let Pitch {
             hz,
             confidence,
-            quiet_note,
+            quiet_support,
         } = self.guide.push(&input)?;
         let guide_delay = self.guide.delay();
         let n = i - guide_delay;
@@ -345,7 +345,7 @@ impl Tracker {
             tracked_hz: self.strong_pitch.unwrap_or(self.pitch),
             confidence: f64::from(confidence),
             voiced,
-            quiet_note,
+            quiet_support,
             aspiration: aspirated.map_or(0., |(_, weight)| weight),
             db,
             active,
@@ -422,13 +422,15 @@ impl Tracker {
             .max((0.006 + drive * confidence * 0.32) as f32)
             .min(24.);
         row[JET_GAIN] = row[JET_GAIN].max((0.006 + drive * 0.22) as f32).min(24.);
-        if obs.quiet_note {
-            // Even a quiet radiated signal needs enough pressure and contact
-            // for the folds to oscillate. Match the quiet level with gain.
+        if obs.quiet_support > 0.0 {
+            // Track the measured level with gain while smoothly supplying
+            // the pressure and contact needed for a quiet oscillation.
             let support = ease(obs.rms, -76., -59.) as f32;
-            row[PRESSURE] = row[PRESSURE].max(560. * support);
-            row[ADDUCTION] = row[ADDUCTION].max(0.77 * support);
-            row[FOLD_GAIN] = (0.66 * 10_f64.powf(adjustment / 20.) as f32 * support).max(0.006);
+            row[PRESSURE] = row[PRESSURE].max(560. * support * obs.quiet_support);
+            row[ADDUCTION] = row[ADDUCTION].max(0.77 * support * obs.quiet_support);
+            let quiet_gain = (0.66 * 10_f64.powf(adjustment / 20.) as f32 * support).max(0.006);
+            row[FOLD_GAIN] =
+                (1.0 - obs.quiet_support) * row[FOLD_GAIN] + obs.quiet_support * quiet_gain;
         }
         Estimate {
             index,

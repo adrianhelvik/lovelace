@@ -2065,3 +2065,79 @@ that phrase, matched the experimental instrument and replayed from
 the saved motions. The standard three-pass delay stayed at 145 ms
 and the responsive one at 105 ms. [Try the option](voice-physics.md#keep-a-soft-note-after-a-loud-one)
 on a dry, isolated voice.
+
+## 22 December · Can a note survive a wide vibrato?
+
+A soft /i/ starting near 677 Hz crossed the detector's 700 Hz ceiling
+several times. It also put the true period between samples. At the
+6 kHz analysis rate a cycle lasted about nine samples. The peak near
+twice the period could look stronger and pull the guide down an octave.
+Allowing a note to cross the ceiling helped, but broke this vowel into
+even more fragments.
+
+[The live guide](../crates/vocal/src/synthesis/revoice/guide/quiet.rs)
+now tests the half-sample positions around each short peak. A candidate
+must also show energy at harmonics of its proposed frequency. A note
+can start between 78 and 700 Hz. An established note can continue up to
+760 Hz while it has fresh evidence. A silent frame removes the extra
+pressure support immediately. A compatible return within about 40 ms
+can use the previous pitch as a cue.
+
+The other failure was a 107 Hz /e/. The main guide often had the right
+pitch, so filling gaps alone did little. Below 145 Hz, if the two
+estimates agree within 4%, the instrument can keep the main pitch
+and add the pressure and contact needed for the folds to oscillate.
+
+### Measure the radiated sound
+
+We used the [same acoustic test](#measure-the-sound-as-well-as-the-gesture)
+with three corrections. The second six vowels were set aside until
+we froze the first continuation experiment. Its loss of seven correct
+observations led us to revisit the bass and the short periods. **Both
+sets are now development material.** Observations are 5 ms apart.
+
+| Standard timing | First release | First continuation test | Current | Scheduled |
+| --- | ---: | ---: | ---: | ---: |
+| Original six vowels | 864 | 1,014 | 1,018 | 1,020 |
+| Second six vowels | 839 | 832 | 1,010 | 1,020 |
+| Wide vibrato | 89 | 149 | 222 | 222 |
+
+The longest uninterrupted correct stretch grew from 205 to 850 ms on
+528 Hz /i/, from 120 to 850 ms on 692 Hz /o/ and from 90 to 1,110 ms
+on the wide vibrato. The 107 Hz /e/ went from zero to 850 ms. With
+responsive timing the corresponding totals for the three rows were
+1,015, 1,007 and 222. This measures pitch continuity. The 628 Hz /u/
+still differed by 2.85 dB on average despite tracking the pitch.
+
+A faint 524 Hz sine went from 222 false acoustic detections to zero.
+A detuned fan still produced 81. A 120 Hz electrical hum with a second
+harmonic can fool the main pitch path throughout the test. The guide
+went quiet in all three programmed gaps, yet overlapping windows on
+the replay still registered pitch in one or two observations per gap.
+
+The 68 public captures reproduced the saved commands and sound
+sample for sample. We cut four inputs at 1.79 seconds and compared
+the portion already emitted by each stream. With zero and three
+corrections in both timings, those commands and samples were
+unchanged. The three-pass delays stayed at 145 and 105 ms.
+
+### Did the folds stop?
+
+On the second set's 471 Hz /e/, ten observations missed the pitch
+tolerance. The tissue kept moving. We compared the phase of tissue
+motion, glottal flow and sound at the fundamental with the integrated
+test pitch. With the original motion, RMS frequency deviations were
+3.3, 2.9 and 8.5 Hz respectively. Holding the oral areas and velum opening
+at their medians reduced the last figure to 2.2 Hz. It also raised
+the level by 2.7 dB. On the 628 Hz /u/ the same intervention *lost*
+47 of 170 correct observations.
+
+[Titze, Riede and Popolo](https://pmc.ncbi.nlm.nih.gov/articles/PMC2677316/)
+found more vocal instabilities when pitch crossed the first formant
+in human vocal exercises. Our simulation also needs a separate check
+on the moving airway. It can change the phase of the radiated sound
+even when a clear pulse train leaves the glottis. A locally frozen
+impulse response predicted some of that motion on /e/ (correlation
+0.68 between predicted and measured changes in phase rate). The
+remaining error was 6.2 Hz RMS. This one vowel cannot establish which
+mechanism a human singer used.

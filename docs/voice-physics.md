@@ -446,9 +446,14 @@ the stream. Both timings use their existing lookahead. The option also
 works with `--frication` and `--aspirated-vowels`.
 
 Use a single clean voice. This check targets a drop within a performance.
-A uniformly faint microphone needs a level adjustment. Rumble can still
-hide the note. Listen for a buzz in low vowels and breaks near 700 Hz.
-See [the quiet-note measurements](voice-lab-notebook.md#22-december--can-the-folds-still-sing-softly).
+A uniformly faint microphone needs a level adjustment. A quiet note can
+start between 78 and 700 Hz. Once established, it can follow vibrato
+up to 760 Hz. Rumble can hide the note, and a mechanical hum with
+overtones can be mistaken for singing. Listen for changes of vowel
+colour even when the pitch is steady.
+
+See [the first quiet-note measurements](voice-lab-notebook.md#22-december--can-the-folds-still-sing-softly)
+and [the wide vibrato test](voice-lab-notebook.md#22-december--can-a-note-survive-a-wide-vibrato).
 
 ### Drive a physical voice from a recording
 
