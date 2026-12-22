@@ -179,3 +179,47 @@ fn region_render_rejects_a_crop_outside_the_document() {
 
     assert!(error.contains("exceeds the 200x100 document"), "{error}");
 }
+
+/// The largest step in alpha from one pixel to the next, across and down.
+fn steepest_edge(lines: &str) -> u8 {
+    let scene = strok_core::dsl_parse::parse_file(&format!("documentsize 300x300\n{lines}"));
+    let svg = strok_core::resolve::resolve_scene(&scene.unwrap());
+    let options = RenderOptions::default();
+    let png = render_svg_string(&svg, 300, 300, 300.0, 300.0, &options).unwrap();
+    let image = image::load_from_memory(&png).unwrap().to_rgba8();
+    let alpha = |x, y| image.get_pixel(x, y)[3];
+    assert!((0..300 * 300).any(|i| alpha(i % 300, i / 300) > 20));
+    let steps = (0..299 * 299).map(|i| (i % 299, i / 299)).map(|(x, y)| {
+        let here = alpha(x, y);
+        here.abs_diff(alpha(x + 1, y))
+            .max(here.abs_diff(alpha(x, y + 1)))
+    });
+    steps.max().unwrap()
+}
+
+#[test]
+fn a_blur_fades_out_and_is_not_cut_off() {
+    for lines in [
+        "shape lamp template=ellipse\n  fill #ffdd99\n  blur 12\n\
+         place lamp shape=lamp at=120,120 size=60x60",
+        "shape bar template=rectangle\n  fill #ffdd99\n  stroke #ff0000\n  stroke-width 20\n  blur 12\n\
+         place bar shape=bar at=100,140 size=100x20 rotation=30deg",
+        "shape word template=text\n  content \"III\"\n  font-size 40\n  fill #ffdd99\n  blur 12\n\
+         place word shape=word at=120,160",
+    ] {
+        // The middle of a blurred edge rises by 255 / (12 * sqrt(2 * pi)) = 8.5.
+        let step = steepest_edge(lines);
+        assert!(step <= 10, "a step of {step} in\n{lines}");
+    }
+}
+
+#[test]
+fn a_mask_does_not_cut_off_what_it_lets_through() {
+    // As a mask, a rectangle covers the page.
+    let step = steepest_edge(
+        "shape square template=rectangle\n  fill #ffdd99\n  blur 12\n\
+         shape all template=rectangle\n\
+         group seen mask=all\n  place square shape=square at=130,130 size=40x40",
+    );
+    assert!(step <= 10, "a step of {step}");
+}

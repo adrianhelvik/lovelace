@@ -932,7 +932,7 @@ fn resolve_boolean(
     let name = boolean.name.as_str();
     let fill_ref = register_paint(scene, &fill, name, "fill", shape_box, 0.0, svg_defs);
     let stroke_ref = register_paint(scene, &stroke, name, "stroke", shape_box, margin, svg_defs);
-    let blur_ref = register_blur_filter(&blur, &boolean.name, svg_defs);
+    let blur_ref = register_blur_filter(&blur, name, shape_box, margin, svg_defs);
 
     svg.push_str(prefix);
     svg.push_str(&format!("  <path id=\"{}\" d=\"{}\"", boolean.name, d));
@@ -1129,8 +1129,7 @@ fn resolve_place(
     let fill_ref = register_paint(scene, &fill, name, "fill", shape_box, 0.0, svg_defs);
     let stroke_ref = register_paint(scene, &stroke, name, "stroke", shape_box, margin, svg_defs);
 
-    // Register blur filter def
-    let blur_ref = register_blur_filter(&blur, &place.name, svg_defs);
+    let blur_ref = register_blur_filter(&blur, name, shape_box, margin, svg_defs);
 
     svg.push_str(prefix);
     svg.push_str(&format!("  <path id=\"{}\"", place.name));
@@ -1284,9 +1283,11 @@ fn register_mask_def(
     // White fill ⇒ full luminance ⇒ opaque where the shape is. Areas outside the
     // shape are black (mask default) ⇒ transparent. This is the standard
     // luminance-mask convention.
+    // Outside of that area a mask hides everything, just like outside the shape.
+    let area = svg_area(natural_bbox(&pd), 1.0);
     let def = format!(
-        "<mask id=\"{}\"><path d=\"{}\" fill=\"#ffffff\"/></mask>",
-        mask_id, d
+        "<mask id=\"{mask_id}\" maskUnits=\"userSpaceOnUse\" {area}>\
+         <path d=\"{d}\" fill=\"#ffffff\"/></mask>"
     );
     svg_defs.push((mask_id.to_string(), def));
     Some(mask_id.to_string())
@@ -1551,14 +1552,16 @@ fn resolve_media_place(
         .mask
         .as_ref()
         .and_then(|name| register_mask_def(scene, &format!("mask-{}", place.name), name, svg_defs));
-    let blur_ref = register_blur_filter(&blur, &place.name, svg_defs);
+    let image_box = (pos_x, pos_y, pos_x + w, pos_y + h);
+    let margin = stroke_width.unwrap_or(1.0);
+    let blur_ref = register_blur_filter(&blur, &place.name, image_box, margin, svg_defs);
     let stroke_ref = register_paint(
         scene,
         &stroke,
         &place.name,
         "stroke",
-        (pos_x, pos_y, pos_x + w, pos_y + h),
-        stroke_width.unwrap_or(1.0),
+        image_box,
+        margin,
         svg_defs,
     );
 
@@ -1783,7 +1786,7 @@ fn resolve_text_place(
         svg_defs,
     );
     let blur = resolve_blur(&place.overrides, shape, &scene.defaults);
-    let blur_ref = register_blur_filter(&blur, &place.name, svg_defs);
+    let blur_ref = register_blur_filter(&blur, &place.name, text_box, margin, svg_defs);
 
     svg.push_str(prefix);
     svg.push_str(&format!("  <text id=\"{}\"", place.name));
@@ -3327,21 +3330,37 @@ fn resolve_stroke_dasharray(
     None
 }
 
-/// If blur is set, register a filter def and return the filter id.
+/// If blur is set, register a filter def and return the filter id. `shape` is
+/// the element's box before rotation, and `margin` is how far its ink reaches
+/// outside that box.
 fn register_blur_filter(
     blur: &Option<f64>,
     place_name: &str,
+    shape: Bbox,
+    margin: f64,
     defs: &mut Vec<SvgDef>,
 ) -> Option<String> {
     let radius = (*blur)?;
     let id = format!("blur-{}", place_name);
+    // A filter cuts off what is outside its area, and three times the radius is
+    // where a blur has faded out.
+    let area = svg_area(shape, margin + 3.0 * radius);
     let def = format!(
-        "<filter id=\"{}\"><feGaussianBlur stdDeviation=\"{}\"/></filter>",
-        id,
+        "<filter id=\"{id}\" filterUnits=\"userSpaceOnUse\" {area}>\
+         <feGaussianBlur stdDeviation=\"{}\"/></filter>",
         types::fmt_num(radius),
     );
     defs.push((id.clone(), def));
     Some(id)
+}
+
+/// The attributes for a box with some space around it.
+fn svg_area(shape: Bbox, margin: f64) -> String {
+    let (x, y) = (shape.0.min(shape.2) - margin, shape.1.min(shape.3) - margin);
+    let width = (shape.2 - shape.0).abs() + 2.0 * margin;
+    let height = (shape.3 - shape.1).abs() + 2.0 * margin;
+    let [x, y, width, height] = [x, y, width, height].map(types::fmt_num);
+    format!("x=\"{x}\" y=\"{y}\" width=\"{width}\" height=\"{height}\"")
 }
 
 #[cfg(test)]
