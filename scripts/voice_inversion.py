@@ -6,21 +6,31 @@ from dataclasses import dataclass
 from itertools import batched
 
 import numpy as np
-import parselmouth
 from scipy.fft import rfft
 from scipy.linalg import solveh_banded
-from scipy.ndimage import binary_closing, uniform_filter1d
 from scipy.ndimage import gaussian_filter1d as smooth
-from scipy.signal import butter, resample_poly, sosfilt, sosfiltfilt
 from scipy.sparse import diags
 
 from voice_motion import HOP, MAXIMUM, MINIMUM, NAMES, RATE, Renderer
+from voice_pitch import ease, level, melody, singing_melody
+# Retain the pitch probes used by standalone measurement scripts.
+from voice_pitch import (
+    RIVAL_HIGH_PASS as RIVAL_HIGH_PASS,
+    pitch_periodicity as pitch_periodicity,
+    supported_periods as supported_periods,
+)
+from voice_quiet import QuietNotes, fitting_reference, recover
+
+PITCH_TRACKS = ("standard", "singing", "dynamic")
+DB = 20. / math.log(10.)
 
 ORAL = slice(0, 22)
 VELUM, PRESSURE, ADDUCTION, PITCH = (NAMES.index(name) for name in (
     "velum_mm2", "pressure_pa", "adduction_fraction", "pitch_hz",
 ))
 GAINS = slice(31, 33)
+_BREATH = [NAMES.index("aspiration_fraction"), NAMES.index("leakage_fraction")]
+_AIR = [*_BREATH, NAMES.index("jet_gain_linear")]
 # Pitch follows the estimated melody. Leave the discrete obstruction and
 # release decisions to the observer. The effective jet position can move.
 ACTIVE = np.array([*range(PITCH), *range(PITCH + 1, NAMES.index("constriction_section"))])
@@ -71,100 +81,17 @@ HIGH[PRESSURE] = 1950. / SCALE[PRESSURE]
 HIGH[ORAL] = .5 * np.log(24.5) / SCALE[ORAL]
 
 
-def ease(value, start, end):
-    t = np.clip((value - start) / (end - start), 0., 1.)
-    return t * t * (3. - 2. * t)
-
-
-def melody(wave, clock):
-    """Estimate the fundamental offline. Filter only the pitch analysis path."""
-    sigma = RATE * math.sqrt(-2 * math.log(.034)) / (2 * math.pi * 940.)
-    return pitch_periodicity(smooth(wave, sigma), clock)
-
-
-def pitch_periodicity(filtered, clock):
-    """Interpolate voiced autocorrelation peaks onto the movement clock."""
-    # Three periods of the lowest pitch must fit inside Praat's input.
-    padding = max(0, math.ceil((.075 * RATE - len(filtered)) / 2))
-    sound = parselmouth.Sound(np.pad(filtered, padding), RATE)
-    pitch = sound.to_pitch_ac(
-        time_step=.004, pitch_floor=56, pitch_ceiling=855, silence_threshold=.02,
-        octave_cost=.021, octave_jump_cost=.36, voiced_unvoiced_cost=.22,
-    )
-    frequencies = pitch.selected_array["frequency"]
-    usable = frequencies > 0
-    if not usable.any():
-        return np.full(len(clock), 155.), np.zeros(len(clock))
-    centers = pitch.xs() - padding / RATE
-    log_hz = np.interp(clock, centers[usable], np.log(frequencies[usable]))
-    confidence = np.interp(clock, centers, usable, left=0., right=0.)
-    return np.exp(smooth(log_hz, .76)), smooth(confidence, 1.)
-
-
-RIVAL_HIGH_PASS = butter(2, 95., btype="highpass", fs=RATE, output="sos")
-PERIOD_BAND = butter(2, (100., 2500.), btype="bandpass", fs=RATE // 4, output="sos")
-
-
-def supported_periods(wave, clock, low, high):
-    """Compare trial periods on short, band-limited samples near disputed frames."""
-    working_rate = RATE // 4
-    filtered = sosfiltfilt(PERIOD_BAND, resample_poly(wave, 1, 4))
-    centers = np.rint(clock * working_rate).astype(int)
-    radius = round(.018 * working_rate)
-    indices = centers[:, None] + np.arange(-radius, radius + 1)
-    present = filtered[indices.clip(0, len(filtered) - 1)]
-    power = np.mean(present**2, axis=1)
-    scores = []
-    for pitch in (low, high):
-        delayed = indices - (working_rate / pitch)[:, None]
-        begin = np.floor(delayed).astype(int)
-        phase = delayed - begin
-        before = ((1. - phase) * filtered[begin.clip(0, len(filtered) - 1)]
-                  + phase * filtered[(begin + 1).clip(0, len(filtered) - 1)])
-        scores.append(np.mean(present * before, axis=1)
-                      / np.sqrt(power * np.mean(before**2, axis=1) + 1.e-16))
-    return scores
-
-
-def singing_melody(wave, clock):
-    """Check for a sung note masked by a persistent low-frequency sound."""
-    pitch, voice = melody(wave, clock)
-    low = (pitch < 135.) & (voice > .75)
-    if not low.any():
-        return pitch, voice
-
-    # The alternate observation can also suppress a genuine bass note.
-    # Require local periodicity in a wider band before trusting the change.
-    alternate, confidence = pitch_periodicity(sosfiltfilt(RIVAL_HIGH_PASS, wave), clock)
-    disputed = low & (alternate > 1.43 * pitch) & (confidence > .8)
-    if not disputed.any():
-        return pitch, voice
-
-    original, higher = supported_periods(
-        wave, clock[disputed], pitch[disputed], alternate[disputed],
-    )
-    strong = np.zeros(len(clock), dtype=bool)
-    strong[disputed] = (higher > .65) & (higher >= original - .035)
-    # At least five of seven 5 ms hops must agree. Close gaps of up to
-    # two hops inside a run, retaining only voiced, disputed estimates.
-    local = uniform_filter1d(strong.astype(float), 7, mode="constant") >= .63
-    accept = disputed & binary_closing(local, structure=np.ones(3))
-    return np.where(accept, alternate, pitch), voice
-
-
-HIGH_PASS = butter(2, 55, fs=RATE, btype="high", output="sos")
-MILLISECOND = RATE // 1000
-DB = 20. / math.log(10.)
-
-
-def level(wave, samples, milliseconds=6.):
-    """Local level in dB, excluding DC and room rumble."""
-    signal = sosfilt(HIGH_PASS, wave)
-    half = MILLISECOND // 2
-    signal = np.pad(signal, (half, half + (-len(signal)) % MILLISECOND))
-    power = smooth(np.mean(signal.reshape(-1, MILLISECOND) ** 2, axis=1), milliseconds)
-    locations = (samples // MILLISECOND).clip(0, len(power) - 1)
-    return 10. * np.log10(power[locations] + 1e-9)
+def analyze(reference, clock, pitch_track):
+    """Measure one take for both the motion fit and the sustained vowel search."""
+    if pitch_track not in PITCH_TRACKS:
+        raise ValueError("expected standard, singing or dynamic pitch analysis")
+    if pitch_track == "dynamic":
+        pitch, voice, mask = recover(reference, clock)
+        if mask.any():
+            return fitting_reference(reference, clock, pitch, mask), (pitch, voice), mask
+        return reference, (pitch, voice), None
+    analysis = singing_melody if pitch_track == "singing" else melody
+    return reference, analysis(reference, clock), None
 
 
 FFT_SIZE = 1024
@@ -202,7 +129,7 @@ def band_weights(levels):
 class Measurements:
     """Match formants and consonants in bands, then resolve individual partials."""
 
-    def __init__(self, reference, samples, pitch, voicing):
+    def __init__(self, reference, samples, pitch, voicing, *, minimum_weight=None):
         self.samples = samples
         self.length = len(reference)
         self.frames = spectral_frames(samples, self.length)
@@ -218,7 +145,10 @@ class Measurements:
         weights[:, TONAL] *= ease(voicing, .43, .88)[:, None]
         weights[:, TONAL] *= ease(self.target[:, TONAL], -47., -21.) * PARTIALS
         weights[:, -2:] = [.82, 1.26]
-        self.weights = weights * ease(self.target[:, -1], -61., -33.)[:, None]
+        active = ease(self.target[:, -1], -61., -33.)
+        if minimum_weight is not None:
+            active = np.maximum(active, minimum_weight)
+        self.weights = weights * active[:, None]
         if not self.weights.any():
             raise ValueError("no audible material in the recording")
 
@@ -288,21 +218,39 @@ class Inversion:
         self.clock = np.arange(len(captured))
         self.grid = self.clock[::2]
         self.samples = self.clock * HOP
-        self.reference = reference
-        if pitch_track not in ("standard", "singing"):
-            raise ValueError("expected standard or singing pitch analysis")
-        analysis = singing_melody if pitch_track == "singing" else melody
-        pitch, voicing = analysis(reference, self.samples / RATE)
-        self.measure = Measurements(reference, self.samples[self.grid], pitch[self.grid], voicing[self.grid])
-        self.envelope = level(reference, self.samples)
+        clock = self.samples / RATE
+        self.reference, (pitch, voicing), mask = analyze(reference, clock, pitch_track)
+        self.envelope = level(self.reference, self.samples)
         self.activity = ease(self.envelope, -61., -38.)
+        self.quiet = None
+        floor = None
+        if mask is not None:
+            self.quiet = QuietNotes(clock, pitch, mask, self.envelope)
+            self.support = self.quiet.support()
+            self.activity = np.maximum(self.activity, self.support)
+            floor = .45 * self.support[self.grid]
+
+        self.measure = Measurements(self.reference, self.samples[self.grid], pitch[self.grid],
+                                    voicing[self.grid], minimum_weight=floor)
         self.initial = self.performance(captured)
         self.anchor = self.prepare(captured, pitch, voicing)
 
     def performance(self, controls, wave=None):
         if wave is None:
             wave = self.renderer.render(controls)
-        return Performance(controls, wave, self.measure.error(self.measure.observe(wave)))
+        error = self.measure.error(self.measure.observe(wave))
+        if self.quiet is not None:
+            error += self.quiet.measure(wave)["penalty_db"]
+        return Performance(controls, wave, error)
+
+    def quiet_summary(self, controls, wave):
+        """Separate spectral error from quiet-note selection costs on the saved replay."""
+        report = {"spectral_error_db": self.measure.error(self.measure.observe(wave))}
+        if self.quiet is None:
+            return {**report, "recovered_hops": 0, "penalty_db": 0.}
+        mask = self.quiet.mask
+        cents = abs(1200. * np.log2(controls[mask, PITCH] / self.quiet.pitch[mask]))
+        return {**report, **self.quiet.measure(wave), "median_command_error_cents": float(np.median(cents))}
 
     def prepare(self, captured, pitch, voicing):
         pose = coordinates(captured)
@@ -320,13 +268,82 @@ class Inversion:
         for width, amount in ((8., .89), (5.6, .70)):
             wave = self.renderer.render(physical(pose))
             self.balance(pose, wave, width, amount)
-        return pose
+        if self.quiet is None:
+            return pose
+        return self._quiet_start(pose)
 
-    def balance(self, pose, wave, width, amount):
+    def _quiet_start(self, pose):
+        # A weak vowel can arrive from the initializer with the tongue in
+        # a stop or fricative posture. Let the instrument try both ways.
+        strength = self.support * ease(-self.envelope, 36., 47.)
+        opened = physical(pose)
+        tract = opened[:, ORAL]
+        tract += strength[:, None] * np.maximum(28. - tract, 0.)
+        opened[:, VELUM] *= 1. - .8 * strength
+        opened[:, _AIR] *= 1. - .93 * strength[:, None]
+
+        def align(trial):
+            for width, amount in ((6., .95), (5., .86), (5., .75)):
+                wave = self.renderer.render(physical(trial))
+                self.balance(trial, wave, width, amount, quiet_only=True)
+            return trial, self.performance(physical(trial))
+
+        starts = (align(pose), align(coordinates(opened)))
+        selected, result = min(starts, key=lambda item: item[1].error)
+        restart = self.quiet.restart_strength(result.wave, result.controls[:, GAINS.start])
+        if restart is None:
+            return selected
+
+        # If both postures stall, try a thinner vibrating cover. Reset the
+        # gain at the same time. A gain fitted to silence can be dangerously
+        # high on the first cycle once the folds start moving.
+        lighter = self._restart(physical(selected), restart)
+        alternative, replay = align(lighter)
+        return alternative if replay.error < result.error else selected
+
+    def _restart(self, controls, strength):
+        """Give a stalled note a fresh source while preserving the pitch curve."""
+        tract = controls[:, ORAL]
+        tract += strength[:, None] * (tract.clip(28., 460.) - tract)
+        controls[:, VELUM] *= 1. - .8 * strength
+        controls[:, _BREATH] *= 1. - .94 * strength[:, None]
+        for column, target in (
+            (PRESSURE, 820.), (ADDUCTION, .91),
+            (NAMES.index("weight_relative"), -.30),
+            (NAMES.index("tension_relative"), -.15),
+            (NAMES.index("spread_fraction"), .20),
+        ):
+            controls[:, column] += strength * (target - controls[:, column])
+
+        # Seed the two output gains for a nominal unit-gain level of −20 dBFS.
+        # The next three replays correct this estimate on the real instrument.
+        baseline = np.exp((self.envelope + 20.) / DB)
+        gains = controls[:, GAINS]
+        gains += strength[:, None] * (baseline[:, None] - gains)
+        return coordinates(controls)
+
+    def balance(self, pose, wave, width, amount, *, quiet_only=False):
         goal = self.envelope if width == 6. else level(self.reference, self.samples, width)
-        correction = (goal - level(wave, self.samples, width)).clip(-18., 18.)
-        gains = pose[:, GAINS] + correction[:, None] * (amount / DB) / SCALE[GAINS]
-        pose[:, GAINS] = gains.clip(LOW[GAINS], HIGH[GAINS])
+        limit = 21. if quiet_only else 18.
+        correction = (goal - level(wave, self.samples, width)).clip(-limit, limit)
+        change = correction[:, None] * (amount / DB)
+        initial = pose[:, GAINS]
+        gains = (initial + change / SCALE[GAINS]).clip(LOW[GAINS], HIGH[GAINS])
+
+        if self.quiet is not None:
+            # The .01 offset in the log coordinate can exceed the actual
+            # gain of a soft note. Apply its level change to the physical gain.
+            strength = self.support[:, None]
+            if quiet_only:
+                change = change * strength
+            previous = np.maximum(0., np.exp(initial * SCALE[GAINS]) - .01)
+            actual = (previous * np.exp(change)).clip(0., 24.)
+            adjusted = np.log(actual + .01) / SCALE[GAINS]
+            if quiet_only:
+                gains = np.where(strength > 0., adjusted, initial)
+            else:
+                gains += strength * (adjusted - gains)
+        pose[:, GAINS] = gains
 
     def probe(self, pose, columns, epsilon):
         """Measure both sides of a perturbation on the running physical voice."""
@@ -377,6 +394,32 @@ class Inversion:
         best = min(range(len(candidates)), key=lambda i: candidates[i].error)
         return trials[best], candidates[best], fractions[best]
 
+    def _finish_quiet(self, best):
+        # Restoring vibration can expose gain that was harmless while the
+        # folds were barely moving. Listen again after moving the tissue.
+        ratio = self.quiet.level_ratio(best.wave)
+        if ratio is not None:
+            controls = best.controls.copy()
+            for _ in range(3):
+                controls[:, GAINS] *= ratio[:, None]
+                candidate = self.performance(controls.copy())
+                if candidate.error < best.error:
+                    best = candidate
+                ratio = self.quiet.level_ratio(candidate.wave)
+                if ratio is None:
+                    break
+
+        # A good periodic fit can still hiss. Audition a reduction in
+        # the glottal noise and jet controls against the full objective.
+        ratio = self.quiet.air_ratio(self.reference, best.wave)
+        if np.any(ratio < 1.):
+            adjusted = best.controls.copy()
+            adjusted[:, _AIR] *= ratio[:, None]
+            alternative = self.performance(adjusted)
+            if alternative.error < best.error:
+                best = alternative
+        return best
+
     def solve(self, iterations, jobs, progress=None):
         pose = self.anchor
         current = self.performance(physical(pose))
@@ -398,4 +441,6 @@ class Inversion:
                 history.append(current.error)
                 if progress:
                     progress(i + 1, best.error)
+        if self.quiet is not None:
+            best = self._finish_quiet(best)
         return best, history

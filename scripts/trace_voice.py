@@ -30,7 +30,7 @@ import soundfile as sf
 from scipy.io import wavfile
 from scipy.signal import resample_poly
 
-from voice_inversion import GAINS, PITCH, Inversion
+from voice_inversion import GAINS, PITCH, PITCH_TRACKS, Inversion
 from voice_motion import (
     HOP, MAX_MOTION_BYTES, MAX_SAMPLES, MIN_SAMPLES, NAMES, PROFILES, RATE,
     Renderer, _poses, decode_motion, encode_motion, read_motion,
@@ -39,7 +39,8 @@ from voice_motion import (
 MODEL = Path(__file__).resolve().parents[1] / "examples/voice/imitation/two-voices.model"
 MAX_ITERATIONS = 20
 MAX_JOBS = 4
-PITCH_TRACKS = ("standard", "singing")
+PITCH_TRACK_HELP = ("offline pitch analysis with masking checks for singing and additional "
+                    "quiet-note recovery for dynamic")
 CURVE_FIELDS = {
     "semitones": (-24., 24.),
     "gain_db": (-60., 18.),
@@ -222,7 +223,7 @@ def sustain(previous, destination, executable, *, pitch_track=None, balance_join
     if pitch_track is None:
         pitch_track = prior.get("pitch_track", "standard")
     if pitch_track not in PITCH_TRACKS:
-        raise ValueError("expected standard or singing pitch analysis")
+        raise ValueError("expected standard, singing or dynamic pitch analysis")
     name, gain = prior.get("reference_voice"), prior.get("input_gain")
     if not isinstance(name, str) or type(gain) not in (int, float) or not 0. < gain < math.inf:
         raise ValueError("the previous fit has invalid reference metadata")
@@ -306,9 +307,9 @@ def fit(source, destination, executable, model=None, *, profile=None, scale=None
     elif quiet_notes:
         raise ValueError("--quiet-notes requires --initial stream")
     if pitch_track not in PITCH_TRACKS:
-        raise ValueError("expected standard or singing pitch analysis")
-    if pitch_track == "singing" and not (iterations or refine_holds):
-        raise ValueError("--pitch-track singing requires fit iterations or --refine-holds")
+        raise ValueError("expected standard, singing or dynamic pitch analysis")
+    if pitch_track != "standard" and not (iterations or refine_holds):
+        raise ValueError(f"--pitch-track {pitch_track} requires fit iterations or --refine-holds")
     if destination.exists() or destination.is_symlink():
         raise ValueError(f"{destination} already exists")
     if not 0 <= iterations <= MAX_ITERATIONS or not 1 <= jobs <= MAX_JOBS:
@@ -340,7 +341,7 @@ def fit(source, destination, executable, model=None, *, profile=None, scale=None
         controls = captured
         starting_wave = wave = renderer.render(captured)
         history = []
-    selected_error = min(history) if history else None
+    selected_error = best.error if iterations else None
     refinement = {}
     if refine_holds:
         controls, wave, details = refine_take(renderer, reference, controls, wave, pitch_track, **options)
@@ -370,13 +371,15 @@ def fit(source, destination, executable, model=None, *, profile=None, scale=None
             **({"aspirated_vowels": True} if aspirated_vowels else {}),
             **({"quiet_notes": True} if quiet_notes else {}),
             "iterations": iterations,
-            **({"pitch_track": pitch_track} if pitch_track == "singing" else {}),
+            **({"pitch_track": pitch_track} if pitch_track != "standard" else {}),
             "initial_error_db": history[0] if history else None,
             "prepared_error_db": history[1] if history else None,
             "iteration_errors_db": history[2:],
             "selected_error_db": selected_error,
             **refinement,
         }
+        if iterations and pitch_track == "dynamic":
+            metrics["quiet_notes_fit"] = solver.quiet_summary(controls, wave)
         save_fit(folder, destination, renderer, controls, wave, metrics, inputs, hashes)
     return metrics
 
@@ -530,7 +533,7 @@ def main(argv=None):
     fitting.add_argument("--analysis-scale", type=float, help="observer input formant scale, 0.65 to 1.45")
     fitting.add_argument("--iterations", type=int, default=6, help="refinement steps, 0 to replay the initial controls")
     fitting.add_argument("--pitch-track", choices=PITCH_TRACKS, default="standard",
-                         help="check for higher sung notes masked by low-frequency noise")
+                         help=PITCH_TRACK_HELP)
     fitting.add_argument("--jobs", type=int, default=2, help="parallel renderer processes, 1 to 4")
     fitting.add_argument("--refine-holds", action="store_true", help="refine sustained notes after fitting")
 
@@ -538,7 +541,8 @@ def main(argv=None):
     sustained.add_argument("previous", type=Path, help="fit directory containing reference.wav, motion.tsv and metrics.json")
     sustained.add_argument("directory", type=Path, help="new fit directory")
     sustained.add_argument("--renderer", type=Path, required=True, help="voice_mirror executable")
-    sustained.add_argument("--pitch-track", choices=PITCH_TRACKS, help="pitch analysis (default follows the previous fit)")
+    sustained.add_argument("--pitch-track", choices=PITCH_TRACKS,
+                           help=PITCH_TRACK_HELP + " (default follows the previous fit)")
 
     for command in (fitting, sustained):
         command.add_argument("--balance-joins", action="store_true",

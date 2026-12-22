@@ -6,6 +6,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import numpy as np
@@ -193,6 +194,7 @@ class TraceTests(unittest.TestCase):
             self.assertNotIn("frication", info)
             self.assertNotIn("aspirated_vowels", info)
             self.assertNotIn("quiet_notes", info)
+            self.assertNotIn("quiet_notes_fit", info)
             self.assertEqual(info["correction_passes"], 2 if passes is None else passes)
             self.assertNotIn("model", info["sha256"])
             self.assertNotIn("analysis_scale", info)
@@ -228,6 +230,18 @@ class TraceTests(unittest.TestCase):
         self.assertTrue(result["quiet_notes"])
         self.assertNotIn("model", result["sha256"])
         self.assertEqual(result, json.loads((destination / "metrics.json").read_text()))
+
+    def test_dynamic_pitch_requires_an_offline_pass(self):
+        destination = self.folder / "fit"
+        with patch("trace_voice.load_audio") as load, redirect_stderr(StringIO()) as errors:
+            with self.assertRaises(SystemExit) as rejected:
+                trace.main(["fit", str(self.folder / "voice.wav"), str(destination),
+                            "--renderer", str(self.folder / "renderer"), "--initial", "stream",
+                            "--iterations", "0", "--pitch-track", "dynamic", "--quiet-notes"])
+        self.assertEqual(rejected.exception.code, 2)
+        self.assertIn("--pitch-track dynamic requires fit iterations or --refine-holds", errors.getvalue())
+        load.assert_not_called()
+        self.assertFalse(destination.exists())
 
     @patch("trace_voice.Renderer", ExampleRenderer)
     def test_frication_opt_in_is_sent_to_the_stream_and_recorded(self):
@@ -291,6 +305,7 @@ class TraceTests(unittest.TestCase):
             self.assertEqual(info, json.loads((directory / "metrics.json").read_text()))
             self.assertEqual(info["initialization"], "observer")
             self.assertIn("model", info["sha256"])
+            self.assertNotIn("quiet_notes_fit", info)
             if count:
                 self.assertLess(info["selected_error_db"], info["initial_error_db"])
                 self.assertEqual(len(info["iteration_errors_db"]), count)
@@ -524,6 +539,88 @@ class HoldRefinementTests(unittest.TestCase):
         with patch("trace_voice.refine_take", side_effect=no_holds) as refine:
             self.fit(self.folder / "singing", iterations=0, pitch_track="singing", refine_holds=True)
             self.assertEqual(refine.call_args.args[-1], "singing")
+
+    def test_dynamic_fit_reports_costs_for_the_final_refined_take(self):
+        model = self.folder / "observer.model"
+        model.touch()
+        rows = ExampleRenderer(self.renderer, None, len(tone())).capture(tone(), model, 1.)
+        summary = {"pitch_error_cents": 4., "level_error_db": .25}
+
+        for initial in ("stream", "geometry", "observer"):
+            destination = self.folder / initial
+            command = ["fit", str(self.source), str(destination), "--renderer", str(self.renderer),
+                       "--initial", initial, "--iterations", "1", "--pitch-track", "dynamic",
+                       "--balance-joins", "--refine-release"]
+            if initial == "observer":
+                command.extend(("--model", str(model)))
+            if initial == "stream":
+                command.append("--quiet-notes")
+            with (
+                self.subTest(initial=initial),
+                patch("trace_voice.Inversion") as inversion,
+                patch("voice_geometry.initialize", return_value=rows),
+                patch.object(ExampleRenderer, "follow", autospec=True, return_value=rows) as follow,
+                patch("voice_sustain.refine_holds") as refine,
+                redirect_stdout(StringIO()) as output,
+            ):
+                renderer = ExampleRenderer(self.renderer, None, len(tone()))
+                start = renderer.render(rows)
+                altered = rows.copy()
+                altered[:, 31] *= .75
+                finished = renderer.render(altered)
+                solve = inversion.return_value
+                solve.initial.wave = start
+                solve.solve.return_value = SimpleNamespace(controls=rows, wave=start, error=1.), [3., 2., 1.]
+                solve.performance.return_value.error = .5
+                solve.quiet_summary.return_value = summary
+                refine.return_value = altered, finished, [{"accepted": True}]
+
+                trace.main(command)
+
+                self.assertEqual(inversion.call_args.kwargs, {"pitch_track": "dynamic"})
+                self.assertEqual(refine.call_args.kwargs,
+                                 {"pitch_track": "dynamic", "balance_joins": True, "refine_release": True})
+                self.assertIs(solve.quiet_summary.call_args.args[0], altered)
+                self.assertIs(solve.quiet_summary.call_args.args[1], finished)
+                solve.quiet_summary.assert_called_once()
+                info = json.loads(output.getvalue())
+                self.assertEqual(info, json.loads((destination / "metrics.json").read_text()))
+                self.assertEqual(info["pitch_track"], "dynamic")
+                self.assertEqual(info["quiet_notes_fit"], summary)
+                self.assertEqual(info["selected_error_db"], .5)
+                self.assertEqual(info["hold_refinement"]["before_error_db"], 1.)
+                if initial == "stream":
+                    self.assertTrue(follow.call_args.kwargs["quiet_notes"])
+                    self.assertTrue(info["quiet_notes"])
+                else:
+                    self.assertNotIn("quiet_notes", info)
+
+    def test_dynamic_hold_only_fit_is_inherited_by_sustain(self):
+        previous = self.folder / "held"
+        finished = self.folder / "sustained"
+
+        def no_holds(renderer, reference, controls, wave, *, pitch_track, **options):
+            self.assertEqual(pitch_track, "dynamic")
+            return controls, wave, []
+
+        with (
+            patch("trace_voice.Inversion") as inversion,
+            patch("voice_sustain.refine_holds", side_effect=no_holds) as refine,
+            redirect_stdout(StringIO()),
+        ):
+            trace.main(["fit", str(self.source), str(previous), "--renderer", str(self.renderer),
+                        "--initial", "stream", "--pitch-track", "dynamic", "--iterations", "0", "--refine-holds"])
+            trace.main(["sustain", str(previous), str(finished), "--renderer", str(self.renderer),
+                        "--balance-joins"])
+        inversion.assert_not_called()
+        self.assertEqual([call.kwargs for call in refine.call_args_list],
+                         [{"pitch_track": "dynamic"}, {"pitch_track": "dynamic", "balance_joins": True}])
+        for directory in (previous, finished):
+            info = json.loads((directory / "metrics.json").read_text())
+            self.assertEqual(info["pitch_track"], "dynamic")
+            self.assertEqual(info["hold_refinement"]["pitch_track"], "dynamic")
+            self.assertEqual(info["iterations"], 0)
+            self.assertNotIn("quiet_notes_fit", info)
 
     def test_balance_joins_requests_refinement_during_fit_and_on_a_saved_take(self):
         previous = self.folder / "joined"

@@ -731,6 +731,50 @@ speaking voices. The second estimate can mistake a higher harmonic for
 the fundamental there. The option changes which pitches the fitter
 requests. Transposition during replay remains independent.
 
+#### Fit a quiet note after a loud word
+
+Use `--pitch-track dynamic` when you can hear a soft held vowel on
+its own but the fit turns it into a breath or drops it altogether.
+Start with a dry recording of one voice. A fan, a pitched instrument
+or several voices can fool the detector. Compare the whole phrase
+at a common gain, then listen to the quiet passage separately.
+
+```sh
+uv run scripts/trace_voice.py fit take.wav soft \
+  --renderer "$mirror" --initial stream --passes 3 --pitch-track dynamic \
+  --iterations 6 --refine-holds --balance-joins
+uv run scripts/trace_voice.py render soft/motion.tsv soft-replay.wav \
+  --renderer "$mirror"
+```
+
+This example uses the physical stream to find starting movements.
+The offline analysis can look ahead and works with all three starting
+methods. Use at least one iteration or `--refine-holds`. A later
+`sustain` inherits the pitch track unless you override it. The
+[live option](#keep-a-soft-note-after-a-loud-one) affects only the
+streaming analysis and has its own switch, `--quiet-notes`.
+
+The fitter looks for repeating cycles across neighboring windows.
+At very low levels it also checks for several moving harmonics. When
+the evidence is strong it tries enough pressure and fold contact to
+start the note, then adjusts the output level. It can reduce a hiss
+between harmonics by changing aspiration, leakage and turbulent flow.
+The fitter discounts low rumble that drifts relative to the cycles.
+`reference.wav` keeps that rumble. All the replayed sound comes from
+the physical instrument.
+
+After an iterative dynamic fit, look for `quiet_notes_fit` in
+`metrics.json`. `recovered_hops` counts the 5 ms positions that the
+extra analysis accepted. If it is zero the fit uses the singing
+track without the extra cost. Otherwise `median_command_error_cents`
+describes the requested pitches. `pitch_agreement` measures the
+rendered sound on a continuous scale from zero to one. It weights
+pitch accuracy by periodicity and level. `penalty_db` is the cost
+of weak, mistuned or incorrectly leveled notes added to
+`spectral_error_db` during selection. These diagnostics depend on
+the fitter's own estimate of the input. The [independent checks](voice-lab-notebook.md#22-december--can-we-hear-the-note-the-guide-found)
+also compare the sound to known pitches.
+
 #### Start from geometry alone
 
 To leave out the learned movement estimator, use `--initial geometry`.

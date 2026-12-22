@@ -12,6 +12,7 @@ from voice_inversion import (
     FFT_SIZE, FILTERS, band_weights, ease, melody, power_spectrum, spectral_frames,
 )
 from voice_motion import HOP, RATE
+from voice_quiet import local_pitch
 
 _CYCLES = 10
 _PHASE_STEPS = 256
@@ -47,7 +48,7 @@ def _cycle_power(wave, pitch, centers):
     return mean_square, abs(rfft(cycles * _WINDOW)) ** 2 * _DENSITY
 
 
-def measure(wave, rows, orders, track=None):
+def measure(wave, rows, orders, track=None, *, quiet=False):
     """Separate resolved harmonics from energy between them, every 10 ms.
 
     A supplied reference track is on the full 5 ms motion grid. Each
@@ -59,14 +60,16 @@ def measure(wave, rows, orders, track=None):
     fragment = wave[first * HOP:last * HOP].astype(float)
     ticks = np.arange(last - first) * HOP
     if track is None:
-        hz, confidence = melody(fragment, ticks / RATE)
+        analyze = local_pitch if quiet else melody
+        hz, confidence = analyze(fragment, ticks / RATE)
     else:
         hz, confidence = (sequence[first:last] for sequence in track)
     local = rows - first
     pitch = hz[local]
     contour = np.interp(np.arange(len(fragment)), ticks, hz)
     level, power = _cycle_power(fragment, contour, local * HOP)
-    voiced = (confidence[local] > .72) & (level > 1.e-7)
+    threshold = 2.5e-9 if quiet else 1.e-7
+    voiced = (confidence[local] > .72) & (level > threshold)
 
     # A sinusoid occupies the center and its two Hann neighbors. Estimate
     # its noise floor in the gaps on either side and subtract just that.

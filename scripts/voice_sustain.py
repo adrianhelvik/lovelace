@@ -8,7 +8,7 @@ from scipy.ndimage import binary_closing, gaussian_filter1d as smooth
 from voice_gesture import LARYNX, STEP, Gesture
 from voice_harmonics import Difference, Spectrum, Target, db, measure
 from voice_inversion import (
-    GAINS, PITCH, ease, level, melody, power_spectrum, singing_melody, spectral_frames,
+    GAINS, PITCH, PITCH_TRACKS, analyze, ease, level, power_spectrum, spectral_frames,
 )
 from voice_motion import (
     HOP, MEDIAL_MAXIMUM, MEDIAL_MINIMUM, MEDIAL_NAMES, NAMES, RATE, Renderer,
@@ -32,7 +32,7 @@ def _change(series):
     return abs(series[(center + 3).clip(max=len(series) - 1)] - series[(center - 3).clip(min=0)])
 
 
-def intervals(wave, track):
+def intervals(wave, track, recovered=None):
     """Yield inclusive 5 ms row bounds within slowly changing, voiced material."""
     hz, voice = (sequence[::2] for sequence in track)
     frames = spectral_frames(np.arange(len(hz)) * 2 * HOP, len(wave))
@@ -41,7 +41,12 @@ def intervals(wave, track):
     spectrum = db(smooth(power, 6., axis=1)[:, 5:223:4] + 1.e-6)
     change = np.mean(_change(smooth(spectrum, 1.4, axis=0)), axis=1)
     gate = max(-54., np.percentile(envelope, 94) - 21.)
-    audible = (voice > .83) & (hz >= 90.) & (hz <= 720.) & (envelope > gate)
+    if recovered is not None:
+        # Keep the same stability requirements. Only allow a deeper dip
+        # where the extra observation has actually established a period.
+        gate = np.where(recovered[::2], -83., gate)
+    ceiling = np.where(recovered[::2], 855., 720.) if recovered is not None else 720.
+    audible = (voice > .83) & (hz >= 90.) & (hz <= ceiling) & (envelope > gate)
     stable = (change < 3.8) & (_change(12. * np.log2(hz)) < 1.85) & (_change(envelope) < 6.8)
     safe = binary_closing(audible & stable, np.ones(5)) & audible
 
@@ -76,7 +81,8 @@ class _Change:
 
 
 class _Vowel:
-    def __init__(self, renderer, reference, track, controls, bounds):
+    def __init__(self, renderer, reference, track, controls, bounds, *, quiet=False):
+        self.quiet = quiet
         self.renderer = renderer
         first, last = bounds
         self.rows = np.arange(first, last + 1, 2)
@@ -84,7 +90,7 @@ class _Vowel:
         self.path = Gesture(self.grid, self.rows)
         count = int(np.clip(np.ceil(7600. / np.median(track[0][self.rows])), 12, 64))
         self.orders = np.arange(1, count + 1)
-        self.target = Target(measure(reference, self.rows, self.orders, track), self.orders)
+        self.target = Target(measure(reference, self.rows, self.orders, track, quiet=quiet), self.orders)
         self.raw = controls
         self.original = controls[self.grid].astype(float)
         distance = np.maximum(first - self.grid, self.grid - last)
@@ -119,7 +125,7 @@ class _Vowel:
         return result
 
     def assess(self, controls, wave):
-        observed = measure(wave, self.rows, self.orders)
+        observed = measure(wave, self.rows, self.orders, quiet=self.quiet)
         return _Take(controls, wave, observed, self.target.compare(observed))
 
     def play(self, tract, change):
@@ -173,7 +179,7 @@ class _Vowel:
         original = take.observed
         levels = self.target.levels(original)
         for delta, wave in zip(differences, self.renderer.batch(np.stack(controls)), strict=True):
-            trial = measure(wave, self.rows, self.orders)
+            trial = measure(wave, self.rows, self.orders, quiet=self.quiet)
             valid = trial.voiced & (abs(1200. * np.log2(trial.pitch / original.pitch)) < 45.)
             slope = (self.target.levels(trial) - levels) / delta
             derivatives.append(slope.clip(-15., 15.) * valid[:, None])
@@ -285,8 +291,8 @@ class _Vowel:
 def refine_holds(renderer: Renderer, reference, controls, wave, pitch_track="standard", *,
                  balance_joins=False, refine_release=False):
     """Refine sustained notes, with optional checks on joins and the final release."""
-    if pitch_track not in ("standard", "singing"):
-        raise ValueError("expected standard or singing pitch analysis")
+    if pitch_track not in PITCH_TRACKS:
+        raise ValueError("expected standard, singing or dynamic pitch analysis")
     if not isinstance(balance_joins, bool):
         raise ValueError("balance_joins must be a boolean")
     if not isinstance(refine_release, bool):
@@ -295,16 +301,17 @@ def refine_holds(renderer: Renderer, reference, controls, wave, pitch_track="sta
         if (reference.ndim != 1 or not reference.size or wave.shape != reference.shape
                 or not np.isfinite(reference).all() or not np.isfinite(wave).all()):
             raise ValueError("refinement requires aligned finite mono audio")
-    analysis = singing_melody if pitch_track == "singing" else melody
-    track = analysis(reference, np.arange(0, len(reference), HOP) / RATE)
+    clock = np.arange(0, len(reference), HOP) / RATE
+    reference, track, recovered = analyze(reference, clock, pitch_track)
     results = []
     original = wave
-    spans = list(intervals(reference, track))
+    spans = list(intervals(reference, track, recovered))
     for bounds in spans:
         raw = controls
         if raw.shape[1] == len(NAMES):
             raw = np.column_stack((raw, np.ones((len(raw), 2), dtype=np.float32)))
-        vowel = _Vowel(renderer, reference, track, raw, bounds)
+        quiet = recovered is not None and recovered[bounds[0]:bounds[1] + 1].any()
+        vowel = _Vowel(renderer, reference, track, raw, bounds, quiet=quiet)
         if balance_joins:
             before, after, join = vowel.improve_joins(wave, reference)
             if after is not before and len(spans) > 1 and not joins_preserved(reference, original, after.wave, spans):

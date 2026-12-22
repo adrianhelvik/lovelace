@@ -2141,3 +2141,126 @@ impulse response predicted some of that motion on /e/ (correlation
 0.68 between predicted and measured changes in phase rate). The
 remaining error was 6.2 Hz RMS. This one vowel cannot establish which
 mechanism a human singer used.
+
+## 22 December · Can we hear the note the guide found?
+
+A quiet vowel can turn into a breath of almost the right level.
+For the [offline dynamic track](voice-physics.md#fit-a-quiet-note-after-a-loud-word)
+we tested the pitch request, the emitted pitch and the energy in
+individual harmonics separately.
+
+### Hide one vowel in a phrase
+
+We made two aligned copies of five Kokoro performances in four voices.
+In the second copy we lowered a vowel by 30, 34, 39 or 43 dB. A
+spoken control in each voice was left alone. Each fitter received
+one waveform. It had no score, word timings, identity, pitch targets
+or access to the other copy. We used a generic physical stream
+with three corrections, six offline iterations and a second pass
+on the held sound with balanced joins. Every saved motion replayed
+exactly with the voice pack absent.
+
+We fixed the two measurements below before opening the recordings.
+The first dynamic proposal has since
+changed. These are its original results on the 620 ms vowel cores.
+A missing pitch counts as a miss. An estimate within 50 cents of
+the full-level recording counts as correct.
+
+| On the attenuated copies | Singing | First dynamic proposal |
+| --- | ---: | ---: |
+| Guide, correct pitch | 5.00% | 94.88% |
+| Replay, whole-take pitch observer | 5.00% | 5.00% |
+| Replay, low-level pitch observer | 528 / 2,480 | 2,340 / 2,480 |
+| Mean absolute level error | 6.12 dB | 0.90 dB |
+| Mean absolute error of the six strongest harmonics | 20.02 dB | 2.92 dB |
+
+The primary acoustic test tied. Its relative silence threshold of
+0.03 found only 3.47% of the target pitches in the attenuated inputs
+themselves. The separate low-level test used Praat autocorrelation
+from 57 to 875 Hz, silence threshold 0.00001, strength at least
+0.70 and level above −72 dBFS. It found 2,234 positions in the
+inputs. A replay can pass more often simply by being louder. We
+measured level against the attenuated signal after the fitter's
+recorded input gain and harmonic shape against the original vowel
+over eight cycles. The low-level pitch count rose in 17 performances
+and tied in three. Both methods reached 2,478 at full level. In the
+eight takes with scored neighboring speech the main observer's
+speech pitch agreement fell from 74.36% to 72.83%.
+
+### Start from a known glottal period
+
+The second experiment used independently programmed vowels with
+known cycle phase. The quiet segments ranged from about −82 to
+−70 dBFS. There were 18 presentations, including 11 positive ones
+from eight distinct signals. We froze two versions of the offline
+fitter before opening this set. Each received only the mixed
+waveform. Both used three fit iterations and balanced joins.
+
+We checked the waveform every 5 ms with a broad 50–1,100 Hz
+cross-correlation pitch observer. The replay had to reach −102 dBFS
+and be no more than 15 dB below the local target. For the stricter check
+we also looked for at least two harmonics whose indices have no
+common divisor above one. Both had to keep enough amplitude and
+follow the programmed phase through two halves of a 50 ms window.
+The fundamental itself could be missing. Only 3,047 of the 3,177
+quiet positions had enough evidence in the clean signal for this
+second check.
+
+| Balanced replay | First proposal | Revised before opening | After diagnosis |
+| --- | ---: | ---: | ---: |
+| Correct quiet pitch out of 3,177 | 115 | 2,933 | 3,176 |
+| Pitch and harmonics out of 3,047 | 111 | 2,804 | 3,047 |
+| Correct louder pitch out of 4,203 | 4,134 | 4,142 | 4,141 |
+| False voicing on known negatives out of 1,628 | 0 | 0 | 0 |
+
+The middle column recovered 259 of 259 joint positions on one
+694 Hz vowel, but only 78 with added rumble. Another 764 Hz vowel
+still broke up. The last column uses these failures as development
+examples. We added an upper-band check, extended the search for
+quiet holds and tried reducing excess noise between harmonics.
+The last change is accepted only after replay improves the overall
+fit. All 315 positions of a deliberately ambiguous tone sounded
+voiced to the observer in both later versions. Some separate fan
+tests also sounded voiced. A filter that rejected those tones
+discarded real harmonic stacks with slight pitch motion, so we
+left it out.
+
+The counts are overlapping observations. They describe pitch
+continuity and partials on these synthetic passages. They cannot
+establish naturalness, intelligibility or performance on a live
+microphone. The [pitch estimator](../scripts/voice_pitch.py) and
+[soft-note analysis](../scripts/voice_quiet.py) run offline.
+[Jackson and Shadle](https://eprints.soton.ac.uk/259158/1/ieeesap01.pdf)
+describe separating periodic and aperiodic components by following
+cycle timing. [Praat's guidance](https://praat.org/manual/how_to_choose_a_pitch_analysis_method.html)
+explains how the choice of observer affects which sounds count
+as voiced.
+
+### A quiet note with too much gain
+
+A successful pitch measurement hid a large level error. On a 784 Hz
+test vowel, the learned initializer supplied a posture with almost
+no acoustic output. The fitter turned the gain up. When a later
+change started the folds, the middle of the vowel reached −2.03 dBFS
+on a −51.60 dBFS input. Reducing gain only in the middle left a burst
+at the attack.
+
+The fitter now checks both the audible level and how much sound
+would be required before amplification. If either suggests a stall
+for at least five positions in a recovered note, it tries a fresh
+start over the whole note. It reduces vibrating mass, resets gain,
+opens the tract and remeasures the level. The candidate has to win
+on the replay. It can also trim a sustained overshoot after fitting.
+The corrected vowel measured −51.71 dBFS through the public fit and
+replay commands.
+
+We checked 104 combinations of two starting methods, three profiles,
+twelve pitches from 127 to 845 Hz and several levels. A first fix
+still let one 776 Hz vowel overshoot by 32.10 dB. With the additional
+unit-gain check and trim, that peak error fell to 0.78 dB. After one
+iteration we averaged absolute level error over the interior of each
+note. The median of those averages was 0.17 dB and the largest was
+3.97 dB. Short edge errors still reached 12.96 dB. These numbers
+describe synthetic regression cases, including the failures used to
+design the fix. The response rows beyond the recorded audio do not
+count as quiet-note observations.
