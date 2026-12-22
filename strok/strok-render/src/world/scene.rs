@@ -607,7 +607,7 @@ impl Layout {
             first_sample: 0,
             samples: 0,
             bounces: job.bounces.max(1),
-            seed: (job.frame ^ (job.frame >> 32)) as u32,
+            seed: job.noise,
             lamps: lamps.len() as u32,
             thin: u32::from(self.items.iter().any(|i| i.mask & SEES_THIN != 0)),
         }

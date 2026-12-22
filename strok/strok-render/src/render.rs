@@ -8,6 +8,8 @@ use strok_core::shader::{FinishJob, ShaderJob, SHADER_HREF};
 use strok_core::world::WorldJob;
 use thiserror::Error;
 
+use crate::opacity::Painted;
+
 #[derive(Debug, Error)]
 pub enum RenderError {
     #[error("svg parse error: {0}")]
@@ -178,6 +180,30 @@ impl RenderContext {
         doc_h: f64,
         opts: &RenderOptions,
     ) -> Result<resvg::tiny_skia::Pixmap, RenderError> {
+        // Only the full SVG renderer knows these, and it reads encoded files.
+        let in_files = ["<filter", "<mask", "<pattern", "mix-blend-mode"]
+            .iter()
+            .any(|feature| svg.contains(feature));
+        let draw = |in_files| self.draw_svg(svg, target_w, target_h, doc_w, doc_h, opts, in_files);
+        match draw(in_files)? {
+            Some(pixmap) => Ok(pixmap),
+            None => draw(true)?.ok_or_else(|| RenderError::Render("failed to draw".to_string())),
+        }
+    }
+
+    /// Without `in_files`, pictures from the graphics card are placed as they
+    /// are. Returns nothing when the document needs them as encoded files.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_svg(
+        &self,
+        svg: &str,
+        target_w: u32,
+        target_h: u32,
+        doc_w: f64,
+        doc_h: f64,
+        opts: &RenderOptions,
+        in_files: bool,
+    ) -> Result<Option<resvg::tiny_skia::Pixmap>, RenderError> {
         let ink = opts.color.as_deref().unwrap_or("#000000");
         let svg_owned;
         let svg = if svg.contains("currentColor") {
@@ -214,6 +240,7 @@ impl RenderContext {
                 let y = (source_y / doc_h * f64::from(full_h)).round() as i32;
                 return resvg::tiny_skia::IntRect::from_xywh(x, y, target_w, target_h)
                     .and_then(|rect| full.clone_rect(rect))
+                    .map(Some)
                     .ok_or_else(|| RenderError::Render("failed to crop the frame".to_string()));
             }
         }
@@ -222,29 +249,33 @@ impl RenderContext {
         let zoom = parse_svg_viewbox(svg).map_or(1.0, |(_, _, w, _)| doc_w / w);
         let scale = f64::from(target_w) / source_w * zoom;
         let shader_error: Arc<Mutex<Option<String>>> = Arc::default();
+        let painted: Arc<Mutex<Painted>> = Arc::default();
 
         let mut image_href_resolver = resvg::usvg::ImageHrefResolver::default();
         {
             let default_resolve = resvg::usvg::ImageHrefResolver::default_string_resolver();
             let media_resolver = opts.media_resolver.clone();
             let shader_error = Arc::clone(&shader_error);
+            let painted = Arc::clone(&painted);
             let inner = self.clone();
             let world_opts = opts.clone();
             image_href_resolver.resolve_string = Box::new(move |href, usvg_opts| {
-                if href.starts_with(SHADER_HREF) {
-                    return match paint_shader(href, scale) {
-                        Ok(png) => Some(resvg::usvg::ImageKind::PNG(Arc::new(png))),
-                        Err(message) => {
-                            if let Ok(mut error) = shader_error.lock() {
-                                error.get_or_insert(message);
-                            }
-                            None
+                let picture = if href.starts_with(SHADER_HREF) {
+                    Some(paint_shader(href, scale))
+                } else {
+                    WorldJob::from_href(href).map(|job| inner.paint_world(&job, scale, &world_opts))
+                };
+                if let Some(picture) = picture {
+                    let data = picture.and_then(|p| {
+                        if in_files {
+                            return as_png(&p.rgba, p.width, p.height).map(Arc::new);
                         }
-                    };
-                }
-                if let Some(job) = WorldJob::from_href(href) {
-                    return match inner.paint_world(&job, scale, &world_opts) {
-                        Ok(png) => Some(resvg::usvg::ImageKind::PNG(Arc::new(png))),
+                        let mut painted = painted.lock().map_err(|e| e.to_string())?;
+                        let data = painted.add(&p.rgba, p.width, p.height);
+                        data.ok_or_else(|| "a picture has no size".to_string())
+                    });
+                    return match data {
+                        Ok(data) => Some(resvg::usvg::ImageKind::PNG(data)),
                         Err(message) => {
                             if let Ok(mut error) = shader_error.lock() {
                                 error.get_or_insert(message);
@@ -295,11 +326,19 @@ impl RenderContext {
             -(source_y as f32) * sy,
         );
 
-        crate::opacity::render(&tree, transform, &mut pixmap);
+        let drawn = {
+            let painted = painted
+                .lock()
+                .map_err(|e| RenderError::Render(e.to_string()))?;
+            crate::opacity::render(&tree, transform, &painted, &mut pixmap)
+        };
+        if !drawn {
+            return Ok(None);
+        }
         if let Some(finish) = finish.filter(|_| opts.region.is_none()) {
             crate::finish::apply(&mut pixmap, &finish, scale).map_err(RenderError::Shader)?;
         }
-        Ok(pixmap)
+        Ok(Some(pixmap))
     }
 }
 
@@ -310,10 +349,14 @@ impl RenderContext {
         job: &WorldJob,
         scale: f64,
         opts: &RenderOptions,
-    ) -> Result<Vec<u8>, String> {
+    ) -> Result<Painting, String> {
         let (width, height) = crate::shader::fit_size(job.width * scale, job.height * scale);
         let rgba = self.render_world(job, width, height, opts)?;
-        as_png(&rgba, width, height)
+        Ok(Painting {
+            rgba,
+            width,
+            height,
+        })
     }
 
     /// Draw a world as straight-alpha RGBA8, `width * height * 4` bytes.
@@ -324,7 +367,7 @@ impl RenderContext {
         width: u32,
         height: u32,
         opts: &RenderOptions,
-    ) -> Result<Vec<u8>, String> {
+    ) -> Result<Arc<Vec<u8>>, String> {
         let options = RenderOptions {
             resources_dir: opts.resources_dir.clone(),
             media_resolver: opts.media_resolver.clone(),
@@ -340,16 +383,31 @@ impl RenderContext {
                 .map(resvg::tiny_skia::Pixmap::take)
                 .map_err(|e| e.to_string())
         };
-        crate::world::run(job, samples, [width, height], &self.fontdb, &rasterize)
+        let painter = crate::world::Painter {
+            rasterize: &rasterize,
+            media: opts.media_resolver.clone(),
+        };
+        crate::world::run(job, samples, [width, height], &self.fontdb, &painter)
     }
 }
 
 /// Run the shader behind an `<image href>` at the size it will be drawn.
-fn paint_shader(href: &str, scale: f64) -> Result<Vec<u8>, String> {
+fn paint_shader(href: &str, scale: f64) -> Result<Painting, String> {
     let job = ShaderJob::from_href(href).ok_or("a shader paint in the SVG is damaged")?;
     let (width, height) = crate::shader::fit_size(job.area[2] * scale, job.area[3] * scale);
-    let rgba = crate::shader::run(&job, width, height, None)?;
-    as_png(&rgba, width, height)
+    let rgba = Arc::new(crate::shader::run(&job, width, height, None)?);
+    Ok(Painting {
+        rgba,
+        width,
+        height,
+    })
+}
+
+/// A picture from the graphics card, as straight-alpha RGBA8.
+struct Painting {
+    rgba: Arc<Vec<u8>>,
+    width: u32,
+    height: u32,
 }
 
 fn as_png(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>, String> {

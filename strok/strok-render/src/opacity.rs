@@ -9,21 +9,74 @@
 
 use resvg::tiny_skia::{self as sk, IntRect, Pixmap, Transform};
 use resvg::usvg::{self, Group, Node, Path};
+use std::sync::Arc;
 
-pub(crate) fn render(tree: &usvg::Tree, transform: Transform, target: &mut Pixmap) {
+/// Pictures that the graphics card made for a scene. The scene itself only
+/// holds the header of a PNG for each, which tells its size, so that nothing
+/// has to be packed into a file and unpacked again.
+#[derive(Default)]
+pub(crate) struct Painted {
+    pictures: Vec<(Arc<Vec<u8>>, Pixmap)>,
+}
+
+impl Painted {
+    /// Keep a picture (straight-alpha RGBA8) and return its stand-in.
+    pub(crate) fn add(&mut self, rgba: &[u8], width: u32, height: u32) -> Option<Arc<Vec<u8>>> {
+        let mut pixmap = Pixmap::new(width, height)?;
+        let pixels = pixmap.data_mut().as_chunks_mut::<4>().0;
+        for (out, pixel) in pixels.iter_mut().zip(rgba.as_chunks::<4>().0) {
+            let alpha = u32::from(pixel[3]);
+            *out = match alpha {
+                255 => *pixel,
+                0 => [0; 4],
+                _ => {
+                    let c = |v: u8| ((u32::from(v) * alpha + 127) / 255) as u8;
+                    [c(pixel[0]), c(pixel[1]), c(pixel[2]), pixel[3]]
+                }
+            };
+        }
+        let mut header = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+        header.extend(width.to_be_bytes());
+        header.extend(height.to_be_bytes());
+        header.extend([8, 6, 0, 0, 0]);
+        let header = Arc::new(header);
+        self.pictures.push((Arc::clone(&header), pixmap));
+        Some(header)
+    }
+
+    fn get(&self, image: &usvg::Image) -> Option<&Pixmap> {
+        let usvg::ImageKind::PNG(data) = image.kind() else {
+            return None;
+        };
+        let found = self.pictures.iter().find(|(p, _)| Arc::ptr_eq(p, data));
+        found.map(|(_, pixmap)| pixmap)
+    }
+}
+
+/// Draw a scene. Returns false, and draws nothing, when the scene has pictures
+/// that are not in the file next to something only the full renderer can do.
+pub(crate) fn render(
+    tree: &usvg::Tree,
+    transform: Transform,
+    painted: &Painted,
+    target: &mut Pixmap,
+) -> bool {
     let width = target.width();
     let height = target.height();
     // resvg limits layers to a two-canvas margin on every side. Keep this
     // global limit even inside a nested layer so clipping and AA stay exact.
     let limits = IntRect::from_xywh(-2 * width as i32, -2 * height as i32, 5 * width, 5 * height);
-    if let Some(limits) = limits.filter(|_| supported(tree.root())) {
-        draw_children(tree.root(), transform, limits, target);
-    } else {
+    if let Some(limits) = limits.filter(|_| supported(tree.root(), painted)) {
+        draw_children(tree.root(), transform, limits, painted, target);
+    } else if painted.pictures.is_empty() {
         resvg::render(tree, transform, &mut target.as_mut());
+    } else {
+        return false;
     }
+    true
 }
 
-fn supported(group: &Group) -> bool {
+fn supported(group: &Group, painted: &Painted) -> bool {
     group.blend_mode() == usvg::BlendMode::Normal
         && group.mask().is_none()
         && group.filters().is_empty()
@@ -36,10 +89,10 @@ fn supported(group: &Group) -> bool {
                     .all(|child| matches!(child, Node::Path(path) if supported_path(path)))
         })
         && group.children().iter().all(|child| match child {
-            Node::Group(group) => supported(group),
-            Node::Text(text) => supported(text.flattened()),
+            Node::Group(group) => supported(group, painted),
+            Node::Text(text) => supported(text.flattened(), painted),
             Node::Path(path) => supported_path(path),
-            Node::Image(_) => false,
+            Node::Image(image) => painted.get(image).is_some(),
         })
 }
 
@@ -51,7 +104,13 @@ fn supported_path(path: &Path) -> bool {
             .is_none_or(|s| !matches!(s.paint(), usvg::Paint::Pattern(_)))
 }
 
-fn draw_children(parent: &Group, transform: Transform, limits: IntRect, target: &mut Pixmap) {
+fn draw_children(
+    parent: &Group,
+    transform: Transform,
+    limits: IntRect,
+    painted: &Painted,
+    target: &mut Pixmap,
+) {
     for node in parent.children() {
         let group = match node {
             Node::Group(group) => group.as_ref(),
@@ -62,13 +121,18 @@ fn draw_children(parent: &Group, transform: Transform, limits: IntRect, target: 
                 }
                 continue;
             }
-            Node::Image(_) => continue, // Handled by resvg.
+            Node::Image(image) => {
+                if let Some(picture) = painted.get(image).filter(|_| image.is_visible()) {
+                    draw_picture(picture, transform, target);
+                }
+                continue;
+            }
         };
         let local = transform.pre_concat(group.transform());
         if !group.should_isolate() {
-            draw_children(group, local, limits, target);
+            draw_children(group, local, limits, painted, target);
         } else if group.opacity().get() > 0.0 {
-            draw_layer(group, local, limits, target);
+            draw_layer(group, local, limits, painted, target);
         }
     }
 }
@@ -77,6 +141,7 @@ fn draw_layer(
     group: &Group,
     transform: Transform,
     limits: IntRect,
+    painted: &Painted,
     target: &mut Pixmap,
 ) -> Option<()> {
     // Match the reference renderer's 2px AA padding and layer origin. Cropping
@@ -95,7 +160,7 @@ fn draw_layer(
     let local = Transform::from_translate(-dx, -dy).pre_concat(transform);
 
     let mut layer = Pixmap::new(rect.width(), rect.height())?;
-    draw_children(group, local, limits, &mut layer);
+    draw_children(group, local, limits, painted, &mut layer);
     if let Some(clip) = group.clip_path() {
         let mut stencil = Pixmap::new(rect.width(), rect.height())?;
         stencil.fill(sk::Color::BLACK);
@@ -113,6 +178,35 @@ fn draw_layer(
     }
     composite(target, &layer, rect, visible, group.opacity().get());
     Some(())
+}
+
+fn draw_picture(picture: &Pixmap, transform: Transform, target: &mut Pixmap) {
+    let (x, y) = (transform.tx.round(), transform.ty.round());
+    let (w, h) = (picture.width(), picture.height());
+    // Painted at the size it is shown, so most of them fit pixel for pixel.
+    let off = [
+        (transform.sx - 1.0) * w as f32,
+        (transform.sy - 1.0) * h as f32,
+        transform.kx * h as f32,
+        transform.ky * w as f32,
+        transform.tx - x,
+        transform.ty - y,
+    ];
+    if off.iter().all(|d| d.abs() < 0.02) {
+        let rect = IntRect::from_xywh(x as i32, y as i32, w, h);
+        let page = IntRect::from_xywh(0, 0, target.width(), target.height());
+        if let (Some(rect), Some(page)) = (rect, page) {
+            if let Some(visible) = page.intersect(&rect) {
+                composite(target, picture, rect, visible, 1.0);
+            }
+            return;
+        }
+    }
+    let paint = sk::PixmapPaint {
+        quality: sk::FilterQuality::Bicubic,
+        ..Default::default()
+    };
+    target.draw_pixmap(0, 0, picture.as_ref(), &paint, transform, None);
 }
 
 fn composite(target: &mut Pixmap, layer: &Pixmap, rect: IntRect, visible: IntRect, opacity: f32) {
@@ -273,7 +367,12 @@ mod tests {
             r#"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="90">{contents}</svg>"#
         );
         let tree = usvg::Tree::from_str(&svg, &usvg::Options::default()).unwrap();
-        assert_eq!(supported(tree.root()), expect_fast_path, "{contents}");
+        let painted = Painted::default();
+        assert_eq!(
+            supported(tree.root(), &painted),
+            expect_fast_path,
+            "{contents}"
+        );
         for transform in [
             Transform::identity(),
             Transform::from_scale(0.63, 0.72),
@@ -281,7 +380,7 @@ mod tests {
         ] {
             let mut actual = Pixmap::new(113, 85).unwrap();
             let mut reference = actual.clone();
-            render(&tree, transform, &mut actual);
+            assert!(render(&tree, transform, &painted, &mut actual));
             resvg::render(&tree, transform, &mut reference.as_mut());
             assert!(reference.pixels().iter().any(|p| p.alpha() > 0));
             assert_same_pixels(&actual, &reference);
@@ -330,6 +429,48 @@ mod tests {
             r#"<g style="mix-blend-mode:multiply"><rect width="90" height="80"/></g>"#,
         ] {
             compare_scene(contents, false);
+        }
+    }
+
+    #[test]
+    fn painted_pictures_match_resvg() {
+        let (w, h) = (60_u32, 40_u32);
+        let rgba: Vec<u8> = (0..w * h)
+            .flat_map(|i| [(i * 7) as u8, (i / 3) as u8, 200, (i % 256) as u8])
+            .collect();
+        let mut png = Vec::new();
+        image::ImageEncoder::write_image(
+            image::codecs::png::PngEncoder::new(&mut png),
+            &rgba,
+            w,
+            h,
+            image::ExtendedColorType::Rgba8,
+        )
+        .unwrap();
+        let png = Arc::new(png);
+        let mut painted = Painted::default();
+        let header = painted.add(&rgba, w, h).unwrap();
+        let tree = |data: &Arc<Vec<u8>>| {
+            let data = Arc::clone(data);
+            let mut options = usvg::Options::default();
+            options.image_href_resolver.resolve_string =
+                Box::new(move |_, _| Some(usvg::ImageKind::PNG(Arc::clone(&data))));
+            let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="90">
+                <rect width="120" height="90" fill="#ddeeff"/>
+                <image href="x" x="20" y="10" width="60" height="40"/>
+                <g opacity="0.6"><image href="x" x="90" y="60" width="60" height="40"/></g></svg>"##;
+            usvg::Tree::from_str(svg, &options).unwrap()
+        };
+        for scale in [1.0, 1.5, 0.7] {
+            let transform = Transform::from_scale(scale, scale);
+            let mut actual = Pixmap::new(120, 90).unwrap();
+            let mut reference = actual.clone();
+            assert!(render(&tree(&header), transform, &painted, &mut actual));
+            resvg::render(&tree(&png), transform, &mut reference.as_mut());
+            // Premultiplying rounds by hand here, and in tiny-skia there.
+            for (a, b) in actual.data().iter().zip(reference.data()) {
+                assert!(a.abs_diff(*b) <= 2, "{a} is not {b} at scale {scale}");
+            }
         }
     }
 }

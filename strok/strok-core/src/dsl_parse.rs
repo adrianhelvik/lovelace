@@ -112,18 +112,21 @@ pub fn parse_file(input: &str) -> Result<Scene> {
 pub fn parse_file_at(input: &str, time: TimeContext) -> Result<Scene> {
     let lines = tokenize_lines(input);
     let eval_time = time.t;
-    let eval_frame = frame_index(&time);
+    let (eval_frame, eval_moment) = frame_index(&time);
     let mut parser = LineParser::new_with_time(lines, time);
     let mut scene = parser.parse_scene()?;
     scene.runtime.eval_time = eval_time;
     scene.runtime.eval_frame = eval_frame;
+    scene.runtime.eval_moment = eval_moment;
     Ok(scene)
 }
 
 /// The frame whose exposure contains `time`. A moment inside the exposure
-/// belongs to the frame that opened the shutter, so this rounds down.
-fn frame_index(time: &TimeContext) -> u64 {
-    (time.t * time.fps + 1e-6).max(0.0) as u64
+/// belongs to the frame that opened the shutter, so this rounds down. The
+/// second number says how far into that frame it is, in thousandths.
+fn frame_index(time: &TimeContext) -> (u64, u32) {
+    let frames = (time.t * time.fps + 1e-6).max(0.0);
+    (frames as u64, (frames.fract() * 1000.0) as u32)
 }
 
 /// Parse with error recovery (E3.1): one malformed top-level block no longer
@@ -148,11 +151,12 @@ pub fn parse_file_with_path(input: &str, file_path: &Path) -> Result<Scene> {
 pub fn parse_file_with_path_at(input: &str, file_path: &Path, time: TimeContext) -> Result<Scene> {
     let lines = tokenize_lines(input);
     let eval_time = time.t;
-    let eval_frame = frame_index(&time);
+    let (eval_frame, eval_moment) = frame_index(&time);
     let mut parser = LineParser::new_with_time(lines, time.clone());
     let mut scene = parser.parse_scene()?;
     scene.runtime.eval_time = eval_time;
     scene.runtime.eval_frame = eval_frame;
+    scene.runtime.eval_moment = eval_moment;
 
     // Resolve imports
     let canonical = file_path

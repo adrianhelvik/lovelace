@@ -85,8 +85,7 @@ fn main() {
         height: f64::from(height),
         samples,
         bounces: 6,
-        frame: 1,
-        time: 0.0,
+        noise: 0,
         lens: Lens {
             eye,
             forward: unit(sub(to, eye)),

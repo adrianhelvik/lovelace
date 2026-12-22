@@ -384,3 +384,23 @@ solid sign template=extrude shape=outline material=rust
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn a_room_where_nothing_moves_is_the_same_picture_in_every_frame() {
+    let still = "world room
+  place ball solid=sphere size=0.2
+place dot shape=red at=$t*10,0 size=5x5
+timeline duration=4s fps=30
+";
+    let first = at(still, 0.0).job;
+    for frame in [1.0, 2.0, 7.0, 59.0, 119.0] {
+        assert!(
+            first == at(still, frame / 30.0).job,
+            "frame {frame} differs"
+        );
+    }
+    // The moments of an open shutter are averaged, so each has its own noise.
+    let half = at(still, 1.5 / 30.0).job;
+    assert_ne!(half.noise, first.noise);
+    assert_eq!(half, at(still, 8.5 / 30.0).job);
+}

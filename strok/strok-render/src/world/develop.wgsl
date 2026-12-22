@@ -8,9 +8,9 @@ struct Frame {
   bounces: u32, seed: u32, lamps: u32, thin: u32,
 }
 
-struct Pixel { light: vec4f, albedo: vec4f, normal: vec4f, drawing: vec4f, shadow: vec4f }
+struct Pixel { light: vec4f, albedo: vec4f, normal: vec4f, drawing: vec4f, shadow: vec4f, tally: vec4f }
 
-struct Step { width: i32, total: f32, spare: vec2f }
+struct Step { width: i32, noise: f32, spare: vec2f }
 
 @group(0) @binding(0) var<uniform> view: Frame;
 @group(0) @binding(1) var<uniform> step_: Step;
@@ -47,7 +47,7 @@ fn start(p: Pixel) -> vec4f {
   if (n <= 0.0) { return vec4f(0.0); }
   let color = own_color(p);
   let light = p.light.rgb / n;
-  let mean = luminance(light);
+  let mean = p.tally.y / n;
   let spread = max(p.shadow.w / n - mean * mean, 0.0) / max(n - 1.0, 1.0);
   let own = luminance(color);
   return vec4f(light / color, spread / (own * own));
@@ -97,6 +97,68 @@ fn guide(at: vec2i) -> Guide {
   return g;
 }
 
+// How much two pixels look like the same surface, from 0 to 1.
+fn alike(g: Guide, h: Guide, slack: f32) -> f32 {
+  if (h.kind != g.kind || h.direct != g.direct) { return 0.0; }
+  var w = pow(max(dot(g.normal, h.normal), 0.0), 96.0);
+  // What is seen in glass is not where the pixel's own ray points.
+  let gap = select((h.far - g.far) * 0.02, dot(g.normal, h.position - g.position), g.direct);
+  w *= exp(-abs(gap) / slack);
+  return w * exp(-4.0 * distance(g.color, h.color));
+}
+
+fn slack_at(far: f32) -> f32 {
+  return far * length(view.right.xyz) * 3.0 / f32(view.size.x) + 1e-6;
+}
+
+// Decide which pixels have had enough light. A pixel on a wide, even surface
+// borrows from its neighbours later, so it can stop long before one that
+// stands alone on an outline.
+@compute @workgroup_size(8, 8)
+fn plan(@builtin(global_invocation_id) id: vec3u) {
+  if (any(id.xy >= view.size)) { return; }
+  let at = vec2i(id.xy);
+  let i = index(at);
+  if (page[i] != 0u) { return; }
+  let g = guide(at);
+  let slack = slack_at(g.far);
+  let hit = pixels[i].albedo.w > 0.0;
+  let kind = g.kind % 4u;
+  var noise = 0.0;
+  var weights = 0.0;
+  var friends = 0.0;
+  var level = 0.0;
+  var drawn = 0.0;
+  for (var y = -2; y <= 2; y++) {
+    for (var x = -2; x <= 2; x++) {
+      let q = at + vec2i(x, y);
+      if (!inside(q)) { continue; }
+      let p = pixels[index(q)];
+      let s = start(p);
+      // Few samples can agree by accident, so look at the neighbours' noise too.
+      let near = exp(-0.5 * f32(x * x + y * y));
+      let own = luminance(own_color(p));
+      noise += near * s.w * own * own;
+      level += near * luminance(s.rgb) * own;
+      weights += near;
+      if (p.drawing.w > 0.0) {
+        let n = p.tally.x;
+        let mean = p.tally.z / n;
+        drawn += near * max(p.tally.w / n - mean * mean, 0.0) / max(n - 1.0, 1.0);
+      }
+      if (hit) { friends += alike(g, guide(q), slack); }
+    }
+  }
+  // Five rounds of smoothing reach far beyond these 25 pixels.
+  let borrowed = max(friends, 1.0) * select(1.0, 4.0, friends > 12.0);
+  let error = sqrt(noise / weights / borrowed);
+  let bright = level / weights;
+  // Drawings are not smoothed, and not dimmed by the exposure either.
+  let sketch = sqrt(drawn / weights) / (pixels[i].tally.z / pixels[i].tally.x + 0.03);
+  let relative = max(sketch, select(error / (bright + 0.03 / view.up.w), error, kind == 2u));
+  page[i] = u32(relative < step_.noise);
+}
+
 // Average over ever wider rings, but only across pixels that show the same
 // surface in about the same light (Dammertz 2010, Schied 2017).
 @compute @workgroup_size(8, 8)
@@ -122,8 +184,7 @@ fn smooth_out(@builtin(global_invocation_id) id: vec3u) {
   noise = sqrt(noise / weights);
 
   let light = luminance(here.rgb);
-  let pixel = length(view.right.xyz) * 2.0 / f32(view.size.x);
-  let slack = g.far * pixel * 1.5 + 1e-6;
+  let slack = slack_at(g.far);
   var sum = here.rgb;
   var spread = here.w;
   var total = 1.0;
@@ -131,16 +192,11 @@ fn smooth_out(@builtin(global_invocation_id) id: vec3u) {
     for (var x = -2; x <= 2; x++) {
       let q = at + vec2i(x, y) * step_.width;
       if ((x == 0 && y == 0) || !inside(q)) { continue; }
-      let h = guide(q);
-      if (h.kind != g.kind || h.direct != g.direct) { continue; }
+      let same = alike(g, guide(q), slack);
+      if (same <= 0.0) { continue; }
       let there = before[index(q)];
       let kernel = array(1.0, 0.6667, 0.1667);
-      var w = kernel[abs(x)] * kernel[abs(y)];
-      w *= pow(max(dot(g.normal, h.normal), 0.0), 96.0);
-      // What is seen in glass is not where the pixel's own ray points.
-      let gap = select((h.far - g.far) * 0.02, dot(g.normal, h.position - g.position), g.direct);
-      w *= exp(-abs(gap) / slack);
-      w *= exp(-4.0 * distance(g.color, h.color));
+      var w = same * kernel[abs(x)] * kernel[abs(y)];
       w *= exp(-abs(luminance(there.rgb) - light) / (2.5 * noise + 1e-5));
       sum += w * there.rgb;
       spread += w * w * there.w;
@@ -196,22 +252,23 @@ fn develop(@builtin(global_invocation_id) id: vec3u) {
   let at = index(vec2i(id.xy));
   let p = pixels[at];
   let smooth_ = before[at];
+  let total = max(p.tally.x, 1.0);
 
   var color = vec3f(0.0);
   var cover = 0.0;
   if (p.light.w > 0.0) {
     let light = select(smooth_.rgb * own_color(p), p.light.rgb / p.light.w, is_shadow(p));
-    let share = p.light.w / step_.total;
+    let share = p.light.w / total;
     color += film(light * view.up.w) * share;
     cover += share;
   }
   if (p.drawing.w > 0.0) {
-    color += to_srgb(p.drawing.rgb / p.drawing.w) * p.drawing.w / step_.total;
-    cover += p.drawing.w / step_.total;
+    color += to_srgb(p.drawing.rgb / p.drawing.w) * p.drawing.w / total;
+    cover += p.drawing.w / total;
   }
   if (p.shadow.z > 0.0) {
     let open = select(clamp(p.shadow.x / max(p.shadow.y, 1e-12), 0.0, 1.0), smooth_.x, is_shadow(p));
-    cover += (1.0 - open) * p.shadow.z / step_.total;
+    cover += (1.0 - open) * p.shadow.z / total;
   }
   var out = vec4f(0.0);
   if (cover > 0.0) {

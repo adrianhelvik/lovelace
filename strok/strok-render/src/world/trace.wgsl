@@ -66,6 +66,8 @@ struct Pixel {
   drawing: vec4f,        // drawings shown exactly; w: samples
   shadow: vec4f,         // light on the invisible floor: received, possible, samples;
                          // w: the sum of squared brightness, to judge the noise
+  tally: vec4f,          // x: all samples; y, z: the sum of the brightness of light and
+                         // of drawings; w: the sum of the drawings' squared brightness
 }
 
 @group(0) @binding(0) var<uniform> view: Frame;
@@ -77,6 +79,8 @@ struct Pixel {
 @group(0) @binding(6) var<storage, read> texels: array<u32>;
 @group(0) @binding(7) var<storage, read> sky: array<vec4f>;
 @group(0) @binding(8) var<storage, read_write> pixels: array<Pixel>;
+// 1 for pixels that need no more light.
+@group(0) @binding(10) var<storage, read> finished: array<u32>;
 
 struct Hit { t: f32, thing: u32, triangle: u32, bary: vec2f }
 
@@ -136,11 +140,14 @@ fn value_noise(p: vec3f) -> f32 {
   return mix(a, b, u.z) * 2.0 - 1.0;
 }
 
+// Leaves out this many of the finest layers of noise.
+var<private> fewer: i32;
+
 fn layers(p: vec3f, octaves: i32) -> f32 {
   var q = p;
   var sum = 0.0;
   var gain = 0.5;
-  for (var i = 0; i < octaves; i++) {
+  for (var i = 0; i < max(octaves - fewer, 1); i++) {
     sum += gain * value_noise(q);
     q = vec3f(1.6 * q.x + 1.2 * q.y, -1.2 * q.x + 1.6 * q.y, 2.0 * q.z) + vec3f(17.3, 9.1, 4.7);
     gain *= 0.5;
@@ -305,7 +312,13 @@ fn to_world(thing: Thing, v: vec4f) -> vec3f {
   return vec3f(dot(thing.x, v), dot(thing.y, v), dot(thing.z, v));
 }
 
-fn point_at(hit: Hit, origin: vec3f, direction: vec3f) -> Point {
+// How closely a surface is looked at. What only lights up something else needs
+// no scratches, and a shadow or a walk below the surface needs no colors.
+const CLOSELY = 0u;
+const ROUGHLY = 1u;
+const SHAPE = 2u;
+
+fn point_at(hit: Hit, origin: vec3f, direction: vec3f, care: u32) -> Point {
   let thing = things[hit.thing];
   let base = thing.first_index + hit.triangle * 3u;
   let a = corners[thing.first_vertex + indices[base]];
@@ -332,12 +345,13 @@ fn point_at(hit: Hit, origin: vec3f, direction: vec3f) -> Point {
     p.opacity = drawn.a;
   }
   var roughness = s.roughness;
-  if (s.texture != 0u) {
+  if (s.texture != 0u && care != SHAPE) {
+    fewer = select(0, 2, care == ROUGHLY);
     let q = local / s.scale;
     let grain = grain_at(s.texture, q, smooth_n);
     color = mix(color, s.accent, grain.accent) * grain.shade;
     roughness += grain.rough;
-    if (s.bump > 0.0) {
+    if (s.bump > 0.0 && care == CLOSELY) {
       // Tilt the normal by the slope of the texture.
       let e = 0.004 * select(1.0, 6.0, s.texture == 5u || s.texture == 6u || s.texture == 10u);
       let side = normalize(select(cross(smooth_n, vec3f(0.0, 1.0, 0.0)), vec3f(1.0, 0.0, 0.0), abs(smooth_n.y) > 0.9));
@@ -347,7 +361,7 @@ fn point_at(hit: Hit, origin: vec3f, direction: vec3f) -> Point {
       smooth_n = normalize(smooth_n - s.bump * (side * du + other * dv));
     }
   }
-  if (s.wear > 0.0) {
+  if (s.wear > 0.0 && care == CLOSELY) {
     // Fingerprints and polish: soft blotches with a few finer smears.
     let q = p.position * 7.0;
     let smudge = layers(q, 3) * 0.7 + layers(q * vec3f(9.0, 3.0, 9.0) + 5.0, 2) * 0.3;
@@ -487,6 +501,8 @@ fn look_at(p: Point, s: Surface, direction: vec3f) -> Look {
   l.chance /= l.chance.x + l.chance.y + l.chance.z;
   return l;
 }
+
+fn top_of(c: vec3f) -> f32 { return max(c.r, max(c.g, c.b)); }
 
 fn luminance(c: vec3f) -> f32 { return dot(c, vec3f(0.2126, 0.7152, 0.0722)); }
 
@@ -684,7 +700,7 @@ fn open_way(origin: vec3f, direction: vec3f, far: f32) -> vec3f {
   for (var i = 0; i < 6; i++) {
     let hit = closest(at, direction, left, SEES_THIN);
     if (hit.t < 0.0) { return pass_; }
-    let p = point_at(hit, at, direction);
+    let p = point_at(hit, at, direction, SHAPE);
     let s = surfaces[p.surface];
     let glass = s.clear * (1.0 - fresnel(abs(dot(p.normal, direction)), s.bend));
     if (p.inside) { pass_ *= exp(-s.absorb * hit.t); }
@@ -729,6 +745,8 @@ fn follow(start: vec3f, start_direction: vec3f) -> Result {
   let sees_first = SEES_SOLID | SEES_THIN;
   var sees = sees_first;
   var travelled = 0.0;
+  // Seen by the camera, if only in a mirror or through glass.
+  var sharp = true;
   // Nothing but glass between here and the camera.
   var straight = true;
 
@@ -762,7 +780,7 @@ fn follow(start: vec3f, start_direction: vec3f) -> Result {
       return out;
     }
 
-    let p = point_at(hit, origin, direction);
+    let p = point_at(hit, origin, direction, select(ROUGHLY, CLOSELY, sharp));
     let s = surfaces[p.surface];
     travelled += hit.t;
 
@@ -883,7 +901,10 @@ fn follow(start: vec3f, start_direction: vec3f) -> Result {
     var flat_normal = p.flat_normal;
 
     // Light that wanders around inside, as in wax, and comes out elsewhere.
-    if (s.soft > 0.0 && random2().x < l.chance.z) {
+    // Where that is within the same pixel, or nobody looks, it is plain color.
+    let blend = travelled * length(view.right.xyz) / f32(view.size.x);
+    let soft = sharp && s.soft > 0.0 && random2().x < s.soft * 0.35 / blend - 1.0;
+    if (soft && random2().x < l.chance.z) {
       let exit = wander(p, s, hit.thing, l);
       if (exit.t < 0.0) { return out; }
       carried *= exit.color * l.body * (1.0 - l.coat_shine) / l.chance.z;
@@ -903,7 +924,7 @@ fn follow(start: vec3f, start_direction: vec3f) -> Result {
       seen.rough = 0.0;
       seen.clear = 0.0;
       seen.chance = vec3f(0.0, 0.0, 1.0);
-    } else if (s.soft > 0.0) {
+    } else if (soft) {
       // Only the reflection is left on this branch.
       carried /= 1.0 - l.chance.z;
       seen.color = vec3f(0.0);
@@ -911,23 +932,28 @@ fn follow(start: vec3f, start_direction: vec3f) -> Result {
       seen.chance = vec3f(l.chance.x, l.chance.y, 0.0) / (1.0 - l.chance.z);
     }
 
-    // Aim at the sun and at one other light.
-    if (view.sun_light.w > 0.0) {
+    // Aim at the sun and at one other light. Light that already bounced picks
+    // one of the two, and counts it double.
+    let both = bounce == 0u || view.sun_light.w == 0.0;
+    let sunny = both || random2().x < 0.5;
+    let count = select(2.0, 1.0, both);
+    if (sunny && view.sun_light.w > 0.0) {
       let d = sun_direction();
       if (dot(d, flat_normal) > 0.0) {
         let r = reflect_at(seen, d * seen.axes);
         if (max(r.x, max(r.y, r.z)) > 0.0) {
           let solid = 2.0 * PI * (1.0 - view.sun.w);
-          let light = carried * r.rgb * view.sun_light.rgb * balance(1.0 / solid, r.w);
+          let light = count * carried * r.rgb * view.sun_light.rgb * balance(1.0 / solid, r.w);
           out.light += clamp_light(light * open_way(from_, d, FAR), bounce);
         }
       }
     }
-    let a = aim(from_);
+    var a: Aim;
+    if (both || !sunny) { a = aim(from_); }
     if (a.chance > 0.0 && dot(a.direction, flat_normal) > 0.0) {
       let r = reflect_at(seen, a.direction * seen.axes);
       if (max(r.x, max(r.y, r.z)) > 0.0) {
-        let light = carried * r.rgb * a.light * balance(a.chance, r.w) / a.chance;
+        let light = count * carried * r.rgb * a.light * balance(a.chance, r.w) / a.chance;
         out.light += clamp_light(light * open_way(from_, a.direction, a.far), bounce);
       }
     }
@@ -941,13 +967,15 @@ fn follow(start: vec3f, start_direction: vec3f) -> Result {
     if (dot(direction, flat_normal) <= 0.0) { return out; }
     carried *= r.rgb / r.w;
     chance = r.w;
+    // A narrow reflection shows details, and a wide one blurs them away.
+    sharp = sharp && r.w > 40.0;
     origin = from_;
     sees = sees_first | SEES_LAMP;
     bounce++;
     if (bounce > view.bounces) { return out; }
-    if (bounce > 2u) {
+    if (bounce > 1u) {
       // Drop paths that carry little, and let the rest stand in for them.
-      let keep = clamp(max(carried.r, max(carried.g, carried.b)), 0.05, 0.97);
+      let keep = clamp(max(carried.r, max(carried.g, carried.b)) * 1.2, 0.05, 0.97);
       if (random2().x > keep) { return out; }
       carried /= keep;
     }
@@ -978,7 +1006,7 @@ fn wander(p: Point, s: Surface, thing: u32, l: Look) -> Exit {
   var direction = frame_of(-p.flat_normal) * cosine_direction(random2());
   var at = leave(p.position, -p.flat_normal);
   var weight = vec3f(1.0);
-  for (var i = 0; i < 48; i++) {
+  for (var i = 0; i < 128; i++) {
     // Pick one color to decide the distance, and weigh by all three.
     let u = random2();
     let channel = min(u32(u.x * 3.0), 2u);
@@ -988,7 +1016,7 @@ fn wander(p: Point, s: Surface, thing: u32, l: Look) -> Exit {
       let through = exp(-density * hit.t);
       weight *= through / max((through.r + through.g + through.b) / 3.0, 1e-9);
       if (hit.thing != thing) { return out; }
-      let e = point_at(hit, at, direction);
+      let e = point_at(hit, at, direction, SHAPE);
       out.t = 1.0;
       out.position = e.position;
       out.normal = -e.flat_normal;
@@ -998,7 +1026,12 @@ fn wander(p: Point, s: Surface, thing: u32, l: Look) -> Exit {
     let through = density * exp(-density * far);
     weight *= bright * through / max((through.r + through.g + through.b) / 3.0, 1e-9);
     let top = max(weight.r, max(weight.g, weight.b));
-    if (top < 0.02) { return out; }
+    if (i > 6) {
+      // Most of what is left comes out close by, or not at all.
+      let keep = clamp(top, 0.02, 0.95);
+      if (random2().x > keep) { return out; }
+      weight /= keep;
+    }
     at += direction * far;
     let v = random2();
     let z = 1.0 - 2.0 * v.x;
@@ -1012,7 +1045,9 @@ fn wander(p: Point, s: Surface, thing: u32, l: Look) -> Exit {
 fn trace(@builtin(global_invocation_id) id: vec3u) {
   if (any(id.xy >= view.size)) { return; }
   let at = id.y * view.size.x + id.x;
+  if (finished[at] != 0u) { return; }
   var sum = pixels[at];
+  sum.tally.x += f32(view.samples);
   for (var i = 0u; i < view.samples; i++) {
     sample_index = view.first_sample + i;
     sample_seed = mix_bits(id.x ^ mix_bits(id.y ^ mix_bits(view.seed)));
@@ -1036,8 +1071,11 @@ fn trace(@builtin(global_invocation_id) id: vec3u) {
     sum.albedo += vec4f(r.albedo, r.seen);
     sum.normal += vec4f(r.normal, r.distance);
     sum.drawing += vec4f(r.drawing, r.drawn);
-    let bright = luminance(light) * r.counts + r.received;
-    sum.shadow += vec4f(r.received, r.possible, r.catches, bright * bright);
+    // The brightest of the three colors, so that noise in one of them counts.
+    let bright = top_of(light) * r.counts;
+    let drawn = top_of(r.drawing) * r.drawn;
+    sum.tally += vec4f(0.0, bright, drawn, drawn * drawn);
+    sum.shadow += vec4f(r.received, r.possible, r.catches, bright * bright + r.received * r.received);
   }
   pixels[at] = sum;
 }

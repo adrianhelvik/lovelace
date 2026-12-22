@@ -9,7 +9,7 @@ pub mod mesh;
 mod scene;
 pub mod sky;
 
-pub use engine::{available, run};
+pub use engine::{available, run, Painter};
 
 #[cfg(test)]
 mod tests {

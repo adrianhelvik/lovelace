@@ -241,6 +241,9 @@ pub struct SceneRuntimeMeta {
     pub eval_time: f64,
     /// Index of the frame that contains `eval_time`.
     pub eval_frame: u64,
+    /// How far `eval_time` is into that frame, in thousandths. Only the moments
+    /// of an open shutter are not at zero.
+    pub eval_moment: u32,
     /// Directory containing the `.strok` file that produced this scene, used
     /// to resolve relative media `src` paths cleanly across subdirectories.
     pub base_dir: Option<std::path::PathBuf>,

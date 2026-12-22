@@ -16,19 +16,44 @@ use super::mesh::{Mesh, Vertex};
 use super::scene::{self, Frame, Layout, PictureRef, Placed, Shape, SkyKey, SEES_SOLID};
 use super::sky::{self, Sky};
 use crate::shader::{gpu, Gpu};
+use crate::MediaResolver;
 
 /// How long the card may work before it gets a chance to draw the screen.
 const TURN: Duration = Duration::from_millis(120);
-const BYTES_PER_PIXEL: u64 = 80;
+const BYTES_PER_PIXEL: u64 = 96;
+/// The first look at where the picture is still noisy comes after this many
+/// samples, and the next ones each time the number has doubled.
+const FIRST_LOOK: u32 = 16;
+/// Noise, as a share of the brightness, that nobody can see.
+const UNSEEN: f32 = 0.04;
 
-/// Draws an SVG at a size in pixels, as premultiplied RGBA8.
-pub type Rasterize<'a> = &'a dyn Fn(&str, u32, u32) -> Result<Vec<u8>, String>;
+/// Draws the drawings of a world.
+pub struct Painter<'a> {
+    /// Draws an SVG at a size in pixels, as premultiplied RGBA8.
+    pub rasterize: &'a dyn Fn(&str, u32, u32) -> Result<Vec<u8>, String>,
+    /// Finds the photos and videos in them. Two resolvers can have different
+    /// files behind the same name.
+    pub media: Option<MediaResolver>,
+}
+
+/// Everything that decides what a finished picture looks like.
+struct Finished {
+    job: WorldJob,
+    samples: u32,
+    size: [u32; 2],
+    rgba: Arc<Vec<u8>>,
+}
+
+/// Memory for finished pictures. It is enough for the moments of an open
+/// shutter at full HD.
+const FINISHED_BYTES: usize = 256 << 20;
 
 struct Engine {
     gpu: &'static Gpu,
     trace: wgpu::ComputePipeline,
     layout: wgpu::BindGroupLayout,
     prepare: wgpu::ComputePipeline,
+    plan: wgpu::ComputePipeline,
     smooth: wgpu::ComputePipeline,
     develop: wgpu::ComputePipeline,
     kept: Mutex<Kept>,
@@ -44,6 +69,9 @@ struct Kept {
     pictures: HashMap<PictureKey, Arc<Drawn>>,
     drawings: Option<Drawings>,
     canvas: Option<Canvas>,
+    /// The latest at the end. A room where nothing moves is drawn once.
+    finished: Vec<Finished>,
+    media: Option<MediaResolver>,
 }
 
 struct Geometry {
@@ -112,9 +140,69 @@ pub fn run(
     samples: u32,
     size: [u32; 2],
     fonts: &Arc<fontdb::Database>,
-    rasterize: Rasterize<'_>,
-) -> Result<Vec<u8>, String> {
-    engine()?.run(job, scene::lay_out(job), samples, size, fonts, rasterize)
+    painter: &Painter<'_>,
+) -> Result<Arc<Vec<u8>>, String> {
+    let engine = engine()?;
+    let kept = || engine.kept.lock().map_err(|e| e.to_string());
+    if let Some(rgba) = kept()?.finished(job, samples, size, painter) {
+        return Ok(rgba);
+    }
+    // Drawings can hold worlds of their own, so draw them before this world
+    // takes the card.
+    let drawings = engine.draw_pictures(job, size, painter)?;
+    let kept = &mut *kept()?;
+    // Another thread may have drawn the same picture in the meantime.
+    if let Some(rgba) = kept.finished(job, samples, size, painter) {
+        return Ok(rgba);
+    }
+    let layout = scene::lay_out(job);
+    let rgba = engine.run(kept, job, layout, samples, size, fonts, drawings)?;
+    let rgba = Arc::new(rgba);
+    if job.pictures.iter().all(|p| lasting(&p.svg)) {
+        let room = (FINISHED_BYTES / rgba.len().max(1)).max(1);
+        let extra = (kept.finished.len() + 1).saturating_sub(room);
+        kept.finished.drain(..extra);
+        kept.finished.push(Finished {
+            job: job.clone(),
+            samples,
+            size,
+            rgba: Arc::clone(&rgba),
+        });
+    }
+    Ok(rgba)
+}
+
+impl Kept {
+    /// The picture from an earlier frame, if it looks just the same.
+    fn finished(
+        &mut self,
+        job: &WorldJob,
+        samples: u32,
+        size: [u32; 2],
+        painter: &Painter<'_>,
+    ) -> Option<Arc<Vec<u8>>> {
+        let same = match (&self.media, &painter.media) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (a, b) => a.is_none() && b.is_none(),
+        };
+        if !same {
+            self.finished.clear();
+            self.pictures.clear();
+            self.drawings = None;
+            self.media.clone_from(&painter.media);
+        }
+        let known = |f: &&Finished| f.samples == samples && f.size == size && f.job == *job;
+        let found = self.finished.iter().find(known)?;
+        Some(Arc::clone(&found.rgba))
+    }
+}
+
+/// Whether a drawing always looks the same. A plain file on disk can change
+/// from one frame to the next, while media that a resolver finds is kept there.
+fn lasting(svg: &str) -> bool {
+    svg.split("href=\"")
+        .skip(1)
+        .all(|href| ["#", "data:", "strok-"].iter().any(|p| href.starts_with(p)))
 }
 
 impl Engine {
@@ -180,6 +268,7 @@ impl Engine {
             gpu,
             trace: pipeline(&tracer, "trace", None),
             prepare: pipeline(&darkroom, "prepare", Some(&shared)),
+            plan: pipeline(&darkroom, "plan", Some(&shared)),
             smooth: pipeline(&darkroom, "smooth_out", Some(&shared)),
             develop: pipeline(&darkroom, "develop", Some(&shared)),
             layout,
@@ -191,21 +280,17 @@ impl Engine {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn run(
         &self,
+        kept: &mut Kept,
         job: &WorldJob,
         mut layout: Layout,
         total: u32,
         size: [u32; 2],
         fonts: &Arc<fontdb::Database>,
-        rasterize: Rasterize<'_>,
+        drawings: Vec<(PictureKey, Arc<Drawn>)>,
     ) -> Result<Vec<u8>, String> {
-        // Drawings can hold worlds of their own, so draw them before this
-        // world takes the card.
-        let drawings = self.draw_pictures(job, size, rasterize)?;
-
-        let mut kept = self.kept.lock().map_err(|e| e.to_string())?;
-        let kept = &mut *kept;
         let errors = self
             .gpu
             .device
@@ -300,6 +385,7 @@ impl Engine {
         let mut encoder = device.create_command_encoder(&Default::default());
         encoder.build_acceleration_structures([], [&scene]);
         encoder.clear_buffer(&canvas.pixels, 0, None);
+        encoder.clear_buffer(&canvas.page, 0, None);
         self.gpu.queue.submit([encoder.finish()]);
 
         let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -319,15 +405,19 @@ impl Engine {
                     binding: 9,
                     resource: scene.as_binding(),
                 },
+                whole(10, &canvas.page),
             ],
         });
 
         let groups = size.map(|s| s.div_ceil(8));
         let mut done = 0;
-        let mut turn = 4.min(total);
+        let mut turn = 4;
+        let mut look = FIRST_LOOK;
         while done < total {
+            // Looks always come after the same number of samples, so that the
+            // picture does not depend on how busy the card is.
             frame.first_sample = done;
-            frame.samples = turn.min(total - done);
+            frame.samples = turn.min(total - done).min(look - done);
             self.gpu
                 .queue
                 .write_buffer(&view, 0, bytemuck::bytes_of(&frame));
@@ -336,9 +426,13 @@ impl Engine {
             done += frame.samples;
             let each = started.elapsed().as_secs_f64() / f64::from(frame.samples);
             turn = ((TURN.as_secs_f64() / each.max(1e-6)) as u32).clamp(1, 256);
+            if done == look && done < total {
+                self.submit(&self.plan, &self.darkroom(&view, canvas, 0, false), groups)?;
+                look *= 2;
+            }
         }
 
-        let rgba = self.develop(&view, canvas, total, groups)?;
+        let rgba = self.develop(&view, canvas, groups)?;
         if let Some(error) = pollster::block_on(errors.pop()) {
             return Err(format!("the graphics card ran out of memory: {error}"));
         }
@@ -467,7 +561,7 @@ impl Engine {
         &self,
         job: &WorldJob,
         size: [u32; 2],
-        rasterize: Rasterize<'_>,
+        painter: &Painter<'_>,
     ) -> Result<Vec<(PictureKey, Arc<Drawn>)>, String> {
         let mut out = Vec::new();
         for (i, picture) in job.pictures.iter().enumerate() {
@@ -475,12 +569,12 @@ impl Engine {
             let key = (picture.svg.clone(), w, h, picture.cut_out);
             let known = {
                 let kept = self.kept.lock().map_err(|e| e.to_string())?;
-                kept.pictures.get(&key).cloned()
+                kept.pictures.get(&key).filter(|_| lasting(&key.0)).cloned()
             };
             let drawn = match known {
                 Some(drawn) => drawn,
                 None => {
-                    let rgba = rasterize(&picture.svg, w, h)?;
+                    let rgba = (painter.rasterize)(&picture.svg, w, h)?;
                     Arc::new(Drawn::from_rgba(w, h, rgba, picture.cut_out))
                 }
             };
@@ -491,7 +585,8 @@ impl Engine {
 
     fn upload(&self, kept: &mut Option<Drawings>, pictures: &[(PictureKey, Arc<Drawn>)]) {
         let same = |old: &Drawings| old.keys.iter().eq(pictures.iter().map(|(key, _)| key));
-        if kept.as_ref().is_some_and(same) {
+        let steady = pictures.iter().all(|(key, _)| lasting(&key.0));
+        if steady && kept.as_ref().is_some_and(same) {
             return;
         }
         let (width, height, texels) = scene::softbox();
@@ -668,7 +763,7 @@ impl Engine {
             pixels: buffer("light", BYTES_PER_PIXEL, Use::STORAGE | Use::COPY_DST),
             first: buffer("smooth", 16, Use::STORAGE),
             second: buffer("smoother", 16, Use::STORAGE),
-            page: buffer("page", 4, Use::STORAGE | Use::COPY_SRC),
+            page: buffer("page", 4, Use::STORAGE | Use::COPY_SRC | Use::COPY_DST),
             readback: buffer("page out", 4, Use::COPY_DST | Use::MAP_READ),
         });
     }
@@ -698,42 +793,53 @@ impl Engine {
         self.wait()
     }
 
+    /// What the passes that work on the picture read and write.
+    fn darkroom(
+        &self,
+        view: &wgpu::Buffer,
+        canvas: &Canvas,
+        width: i32,
+        flip: bool,
+    ) -> wgpu::BindGroup {
+        let device = &self.gpu.device;
+        let mut step = [0_u8; 16];
+        step[..4].copy_from_slice(&width.to_le_bytes());
+        step[4..8].copy_from_slice(&UNSEEN.to_le_bytes());
+        let step = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("step"),
+            contents: &step,
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
+        let (before, after) = if flip {
+            (&canvas.second, &canvas.first)
+        } else {
+            (&canvas.first, &canvas.second)
+        };
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("world picture"),
+            layout: &self.layout,
+            entries: &[
+                whole(0, view),
+                whole(1, &step),
+                whole(2, &canvas.pixels),
+                whole(3, before),
+                whole(4, after),
+                whole(5, &canvas.page),
+            ],
+        })
+    }
+
     fn develop(
         &self,
         view: &wgpu::Buffer,
         canvas: &Canvas,
-        samples: u32,
         groups: [u32; 2],
     ) -> Result<Vec<u8>, String> {
         let device = &self.gpu.device;
         let mut encoder = device.create_command_encoder(&Default::default());
         let widths = [1_i32, 2, 4, 8, 16];
         let mut pass = |pipeline: &wgpu::ComputePipeline, width: i32, flip: bool| {
-            let mut step = [0_u8; 16];
-            step[..4].copy_from_slice(&width.to_le_bytes());
-            step[4..8].copy_from_slice(&(samples as f32).to_le_bytes());
-            let step = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("step"),
-                contents: &step,
-                usage: wgpu::BufferUsages::UNIFORM,
-            });
-            let (before, after) = if flip {
-                (&canvas.second, &canvas.first)
-            } else {
-                (&canvas.first, &canvas.second)
-            };
-            let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("world picture"),
-                layout: &self.layout,
-                entries: &[
-                    whole(0, view),
-                    whole(1, &step),
-                    whole(2, &canvas.pixels),
-                    whole(3, before),
-                    whole(4, after),
-                    whole(5, &canvas.page),
-                ],
-            });
+            let bindings = self.darkroom(view, canvas, width, flip);
             let mut pass = encoder.begin_compute_pass(&Default::default());
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &bindings, &[]);
@@ -783,8 +889,7 @@ mod tests {
             height: 64.0,
             samples: 256,
             bounces: 64,
-            frame: 0,
-            time: 0.0,
+            noise: 0,
             lens: Lens {
                 eye: [0.0, 0.5, 4.0],
                 forward: [0.0, 0.0, -1.0],
@@ -814,11 +919,11 @@ mod tests {
         let mut layout = scene::lay_out(&job);
         layout.sky = SkyKey::Even(1.0);
         let fonts = Arc::new(fontdb::Database::new());
-        let rgba = engine()
-            .unwrap()
-            .run(&job, layout, job.samples, [64, 64], &fonts, &|_, _, _| {
-                Err("none".into())
-            })
+        let engine = engine().unwrap();
+        let mut kept = engine.kept.lock().unwrap();
+        let samples = job.samples;
+        let rgba = engine
+            .run(&mut kept, &job, layout, samples, [64, 64], &fonts, vec![])
             .unwrap();
         let mean = |xs: std::ops::Range<usize>, ys: std::ops::Range<usize>| {
             let (mut sum, mut n) = (0.0, 0.0);

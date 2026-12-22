@@ -24,7 +24,7 @@ pub struct Stage {
     pub seen: Vec<(String, Bounds)>,
 }
 
-const SAMPLES: u32 = 128;
+const SAMPLES: u32 = 256;
 const BOUNCES: u32 = 6;
 const LENS: f64 = 50.0;
 
@@ -95,8 +95,8 @@ pub fn stage(scene: &Scene, world: &World) -> Stage {
             height: area.h,
             samples: world.samples.unwrap_or(SAMPLES),
             bounces: BOUNCES,
-            frame: scene.runtime.eval_time.to_bits() ^ scene.runtime.eval_frame,
-            time: scene.runtime.eval_time,
+            // A pattern that stays the same in every frame cannot flicker.
+            noise: scene.runtime.eval_moment,
             lens,
             light,
             backdrop,

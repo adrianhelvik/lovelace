@@ -12,13 +12,12 @@ pub struct WorldJob {
     /// Size of the picture in document units.
     pub width: f64,
     pub height: f64,
-    /// Rays per pixel. More rays give less noise and take longer.
+    /// The most rays per pixel. Pixels without noise get by with fewer.
     pub samples: u32,
     /// How many times light may bounce before it is ignored.
     pub bounces: u32,
-    /// Seeds the noise, so that every frame has its own.
-    pub frame: u64,
-    pub time: f64,
+    /// Picks a pattern of noise. The same job always gives the same picture.
+    pub noise: u32,
     pub lens: Lens,
     pub light: Light,
     pub backdrop: Backdrop,
