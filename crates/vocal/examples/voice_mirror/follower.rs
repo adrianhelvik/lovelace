@@ -1,58 +1,41 @@
 use lovelace_vocal::synthesis::{
-    Larynx, PhysicalControlError, PhysicalJetTarget, PhysicalProfile, PhysicalVoice,
-    PhysicalWaveguideControls, Voice, PHYSICAL_WAVEGUIDE_SECTIONS,
+    Larynx, PhysicalControlError, PhysicalJetTarget, PhysicalProfile, PhysicalWaveguideControls,
+    PHYSICAL_WAVEGUIDE_SECTIONS,
 };
 
 use crate::{
     model::{Model, TARGETS},
     observer::{Context, Observer, HOP, LOOKBACK},
+    renderer::{Renderer, Target},
 };
 
-struct Target {
-    voice: PhysicalWaveguideControls,
-    jet: PhysicalJetTarget,
-    gains: [f32; 2],
-}
-
-pub(super) struct Follower {
+pub(super) struct Predictor {
     observer: Observer,
     model: Model,
-    voice: PhysicalVoice,
     ratio: f32,
     remaining: usize,
-    cursor: usize,
-    input: [f32; HOP],
     pitch_hz: f32,
-    gains: [f32; 2],
-    target_gains: [f32; 2],
-    dc: f32,
 }
 
-impl Follower {
-    pub(super) fn new(
-        model: Model,
-        semitones: f32,
-        profile: Option<PhysicalProfile>,
-        analysis_scale: f32,
-    ) -> Result<Self, String> {
-        let voice = PhysicalVoice::new(&Voice {
-            model: "physical".into(),
-            profile,
-            ..Voice::default()
-        })?;
-        Ok(Self {
+impl Predictor {
+    pub(super) fn new(model: Model, semitones: f32, analysis_scale: f32) -> Self {
+        Self {
             observer: Observer::new(analysis_scale),
             model,
-            voice,
             ratio: (semitones / 12.0).exp2(),
             remaining: LOOKBACK,
-            cursor: 0,
-            input: [0.0; HOP],
             pitch_hz: 150.0,
-            gains: [0.0; 2],
-            target_gains: [0.0; 2],
-            dc: 0.0,
-        })
+        }
+    }
+
+    pub(super) fn observe(&mut self, input: &[f32; HOP]) -> Option<Target> {
+        self.remaining = self.remaining.saturating_sub(1);
+        let (patch, context) = self.observer.push(input);
+        if self.remaining != 0 {
+            return None;
+        }
+        let guess = self.model.predict(patch);
+        Some(self.target(guess, context))
     }
 
     fn target(&mut self, p: [f32; TARGETS], context: Context) -> Target {
@@ -118,18 +101,29 @@ impl Follower {
             ],
         }
     }
+}
 
-    fn render(&mut self, output: &mut [f32]) {
-        let mut sources = [[0.0; 2]; HOP];
-        self.voice.render_sources(&mut sources[..output.len()]);
-        for (sample, [folds, jet]) in output.iter_mut().zip(sources) {
-            for (gain, target) in self.gains.iter_mut().zip(self.target_gains) {
-                *gain += 0.038 * (target - *gain);
-            }
-            let signal = self.gains[0] * folds + self.gains[1] * jet;
-            self.dc += 0.007 * (signal - self.dc);
-            *sample = (signal - self.dc).tanh();
-        }
+pub(super) struct Follower {
+    predictor: Predictor,
+    renderer: Renderer,
+    cursor: usize,
+    input: [f32; HOP],
+}
+
+impl Follower {
+    pub(super) fn new(
+        model: Model,
+        semitones: f32,
+        profile: Option<PhysicalProfile>,
+        analysis_scale: f32,
+    ) -> Result<Self, String> {
+        let renderer = Renderer::new(profile)?;
+        Ok(Self {
+            predictor: Predictor::new(model, semitones, analysis_scale),
+            renderer,
+            cursor: 0,
+            input: [0.0; HOP],
+        })
     }
 
     /// Input and output are paired by the private CLI caller, which validates
@@ -144,18 +138,12 @@ impl Follower {
             let count = (HOP - self.cursor).min(input.len() - offset);
             let next = offset + count;
             self.input[self.cursor..self.cursor + count].copy_from_slice(&input[offset..next]);
-            self.render(&mut output[offset..next]);
+            self.renderer.render(&mut output[offset..next]);
             self.cursor += count;
             if self.cursor == HOP {
-                self.remaining = self.remaining.saturating_sub(1);
                 self.cursor = 0;
-                let (patch, context) = self.observer.push(&self.input);
-                if self.remaining == 0 {
-                    let guess = self.model.predict(patch);
-                    let target = self.target(guess, context);
-                    self.voice
-                        .set_waveguide_target(target.voice, Some(target.jet), HOP as u32)?;
-                    self.target_gains = target.gains;
+                if let Some(target) = self.predictor.observe(&self.input) {
+                    self.renderer.set_target(target)?;
                 }
             }
             offset = next;

@@ -1,7 +1,9 @@
 //! Drive the pressure-based voice from a stream of microphone samples.
 //!
-//! Use the PHYS49A observer in examples/voice/imitation. Input and output
-//! are mono 24 kHz little-endian f32. The acoustic lookback delays the
+//! The live path uses the PHYS49A observer in examples/voice/imitation and
+//! streams mono 24 kHz little-endian f32. Capture writes the inferred
+//! movements. Replay needs only these movements and the physical renderer.
+//! The acoustic lookback delays the
 //! control stream by 25 ms, before audio-device and synthesis response time.
 //!
 //!     cargo run --release -p lovelace-vocal --example voice_mirror -- \
@@ -15,52 +17,93 @@ mod follower;
 mod model;
 #[path = "voice_mirror/observer.rs"]
 mod observer;
+#[path = "voice_mirror/renderer.rs"]
+mod renderer;
+#[path = "voice_mirror/wire.rs"]
+mod wire;
 
 use std::{
     error::Error,
     ffi::OsString,
     io::{self, Read, Write},
+    num::NonZeroUsize,
     path::PathBuf,
 };
 
 use lovelace_vocal::synthesis::PhysicalProfile;
 
-use follower::Follower;
+use follower::{Follower, Predictor};
 use model::Model;
 use observer::HOP;
 
 const HELP: &str = "\
-Usage: voice_mirror --model PATH [--profile NAME] [--semitones N] [--analysis-scale FACTOR]
+Usage:
+  voice_mirror --model PATH [--profile NAME] [--semitones N] [--analysis-scale FACTOR]
+  voice_mirror --capture --model PATH [--semitones N] [--analysis-scale FACTOR]
+  voice_mirror --replay [--profile NAME] [--batch-frames COUNT]
 
-Read mono 24 kHz f32le from stdin and write mono 24 kHz f32le to stdout.
+Live mode reads and writes mono 24 kHz f32le.
 Use a PHYS49A model such as examples/voice/imitation/two-voices.model.
-There is a 25 ms control delay.
-Append silence to the input if you want to capture the delayed tail.
+The live control delay is 25 ms. Append silence to preserve the delayed tail.
 
-  --profile NAME         Optional output voice anatomy, such as af_heart
+  --capture              Write 39-float f32le actuator rows, one per complete
+                         120-sample hop from the fifth hop. Supply whole hops.
+  --replay               Read the actuator rows and write 120 samples per row.
+                         The silent startup advances internally without output.
+  --batch-frames COUNT   Reset replay for each take of COUNT rows.
+  --profile NAME         Live or replay voice anatomy, such as af_heart
   --semitones N          Pitch interval from -24 to +24, default 0
   --analysis-scale N     Input formant scale from 0.65 to 1.45, default 1
   -h, --help             Show this message";
 
-struct Options {
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    Live,
+    Capture,
+    Replay,
+}
+
+struct Analysis {
     model: PathBuf,
-    profile: Option<PhysicalProfile>,
     semitones: f32,
-    analysis_scale: f32,
+    scale: f32,
+}
+
+enum Action {
+    Live(Analysis),
+    Capture(Analysis),
+    Replay { batch_frames: Option<NonZeroUsize> },
+}
+
+struct Options {
+    profile: Option<PhysicalProfile>,
+    action: Action,
 }
 
 impl Options {
     fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Option<Self>, String> {
         let mut args = args.into_iter();
         let (mut model, mut profile, mut semitones, mut analysis_scale) = (None, None, None, None);
+        let (mut mode, mut batch_frames) = (None, None);
         while let Some(flag) = args.next() {
             let flag = flag.to_str().ok_or("expected an option name")?;
             if matches!(flag, "-h" | "--help") {
                 return Ok(None);
             }
+            let selected = match flag {
+                "--capture" => Some(Mode::Capture),
+                "--replay" => Some(Mode::Replay),
+                _ => None,
+            };
+            if let Some(selected) = selected {
+                if mode.replace(selected).is_some() {
+                    return Err("supply --capture or --replay only once".into());
+                }
+                continue;
+            }
             if !matches!(
                 flag,
-                "--model" | "--profile" | "--semitones" | "--analysis-scale"
+                "--model" | "--profile" | "--semitones" | "--analysis-scale" | "--batch-frames"
             ) {
                 return Err(format!("unknown option {flag}"));
             }
@@ -76,20 +119,49 @@ impl Options {
                 "--semitones" => semitones
                     .replace(number(&value, flag, -24.0, 24.0)?)
                     .is_some(),
-                _ => analysis_scale
+                "--analysis-scale" => analysis_scale
                     .replace(number(&value, flag, 0.65, 1.45)?)
+                    .is_some(),
+                _ => batch_frames
+                    .replace(
+                        value
+                            .to_str()
+                            .and_then(|value| value.parse::<NonZeroUsize>().ok())
+                            .ok_or("--batch-frames must be a positive integer")?,
+                    )
                     .is_some(),
             };
             if previous {
                 return Err(format!("{flag} can be supplied only once"));
             }
         }
-        Ok(Some(Self {
-            model: model.ok_or("supply the control model with --model PATH")?,
-            profile,
-            semitones: semitones.unwrap_or(0.0),
-            analysis_scale: analysis_scale.unwrap_or(1.0),
-        }))
+        let mode = mode.unwrap_or(Mode::Live);
+        let action = if mode == Mode::Replay {
+            if model.is_some() || semitones.is_some() || analysis_scale.is_some() {
+                return Err(
+                    "--replay uses recorded controls without model, pitch, or scale options".into(),
+                );
+            }
+            Action::Replay { batch_frames }
+        } else {
+            if batch_frames.is_some() {
+                return Err("--batch-frames requires --replay".into());
+            }
+            let settings = Analysis {
+                model: model.ok_or("supply the control model with --model PATH")?,
+                semitones: semitones.unwrap_or(0.0),
+                scale: analysis_scale.unwrap_or(1.0),
+            };
+            if mode == Mode::Capture {
+                if profile.is_some() {
+                    return Err("choose an output profile at replay time".into());
+                }
+                Action::Capture(settings)
+            } else {
+                Action::Live(settings)
+            }
+        };
+        Ok(Some(Self { profile, action }))
     }
 }
 
@@ -101,11 +173,7 @@ fn number(value: &OsString, name: &str, low: f32, high: f32) -> Result<f32, Stri
         .ok_or_else(|| format!("{name} must be a finite value from {low} to {high}"))
 }
 
-fn read_block(
-    reader: &mut impl Read,
-    bytes: &mut [u8; 4 * HOP],
-    input: &mut [f32; HOP],
-) -> io::Result<usize> {
+fn read_bytes(reader: &mut impl Read, bytes: &mut [u8]) -> io::Result<usize> {
     let mut filled = 0;
     while filled < bytes.len() {
         match reader.read(&mut bytes[filled..]) {
@@ -116,6 +184,15 @@ fn read_block(
         }
     }
 
+    Ok(filled)
+}
+
+fn read_block(
+    reader: &mut impl Read,
+    bytes: &mut [u8; 4 * HOP],
+    input: &mut [f32; HOP],
+) -> io::Result<usize> {
+    let filled = read_bytes(reader, bytes)?;
     let (samples, tail) = bytes[..filled].as_chunks::<4>();
     if !tail.is_empty() {
         return Err(io::Error::new(
@@ -136,6 +213,14 @@ fn read_block(
     Ok(samples.len())
 }
 
+fn write_floats(output: &mut impl Write, bytes: &mut [u8], samples: &[f32]) -> io::Result<()> {
+    for (byte, sample) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(samples) {
+        *byte = sample.to_le_bytes();
+    }
+    output.write_all(&bytes[..4 * samples.len()])?;
+    output.flush()
+}
+
 fn stream(
     mut input: impl Read,
     mut output: impl Write,
@@ -150,16 +235,7 @@ fn stream(
             return Ok(());
         }
         follower.process(&read[..count], &mut rendered[..count])?;
-        for (byte, sample) in bytes
-            .as_chunks_mut::<4>()
-            .0
-            .iter_mut()
-            .zip(&rendered[..count])
-        {
-            *byte = sample.to_le_bytes();
-        }
-        output.write_all(&bytes[..4 * count])?;
-        output.flush()?;
+        write_floats(&mut output, &mut bytes, &rendered[..count])?;
     }
 }
 
@@ -168,14 +244,25 @@ fn main() -> Result<(), Box<dyn Error>> {
         println!("{HELP}");
         return Ok(());
     };
-    let model = Model::new(&options.model)?;
-    let follower = Follower::new(
-        model,
-        options.semitones,
-        options.profile,
-        options.analysis_scale,
-    )?;
-    stream(io::stdin().lock(), io::stdout().lock(), follower)
+    let input = io::stdin().lock();
+    let output = io::stdout().lock();
+    match options.action {
+        Action::Live(settings) => {
+            let model = Model::new(&settings.model)?;
+            let follower =
+                Follower::new(model, settings.semitones, options.profile, settings.scale)?;
+            stream(input, output, follower)
+        }
+        Action::Capture(settings) => {
+            let model = Model::new(&settings.model)?;
+            let predictor = Predictor::new(model, settings.semitones, settings.scale);
+            wire::capture(input, output, predictor)?;
+            Ok(())
+        }
+        Action::Replay { batch_frames } => {
+            wire::replay(input, output, options.profile, batch_frames)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -200,10 +287,13 @@ mod tests {
         ])
         .unwrap()
         .unwrap();
-        assert_eq!(options.model, PathBuf::from("voice.bin"));
+        let Action::Live(settings) = options.action else {
+            panic!("expected live settings");
+        };
+        assert_eq!(settings.model, PathBuf::from("voice.bin"));
         assert_eq!(options.profile, Some(PhysicalProfile::Michael));
-        assert_eq!(options.semitones, -7.0);
-        assert_eq!(options.analysis_scale, 0.914);
+        assert_eq!(settings.semitones, -7.0);
+        assert_eq!(settings.scale, 0.914);
         assert!(parse(&["--help"]).unwrap().is_none());
         for bad in [
             vec![],
@@ -213,6 +303,36 @@ mod tests {
             vec!["--model", "x", "--analysis-scale", "0.0"],
             vec!["--model", "x", "--profile", "invalid"],
             vec!["--model", "x", "--model", "y"],
+        ] {
+            assert!(parse(&bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn capture_and_replay_options_are_checked() {
+        let options = parse(&["--capture", "--model", "x"]).unwrap().unwrap();
+        assert!(matches!(options.action, Action::Capture(_)));
+        let options = parse(&["--replay", "--profile", "af_heart", "--batch-frames", "19"])
+            .unwrap()
+            .unwrap();
+        assert_eq!(options.profile, Some(PhysicalProfile::Heart));
+        assert!(
+            matches!(options.action, Action::Replay { batch_frames: Some(count) } if count.get() == 19)
+        );
+
+        for bad in [
+            vec!["--capture"],
+            vec!["--capture", "--model", "x", "--profile", "af_heart"],
+            vec!["--capture", "--model", "x", "--replay"],
+            vec!["--capture", "--model", "x", "--batch-frames", "1"],
+            vec!["--replay", "--replay"],
+            vec!["--replay", "--model", "x"],
+            vec!["--replay", "--semitones", "0"],
+            vec!["--replay", "--analysis-scale", "1"],
+            vec!["--replay", "--batch-frames", "0"],
+            vec!["--replay", "--batch-frames", "3.5"],
+            vec!["--replay", "--batch-frames", "3", "--batch-frames", "4"],
+            vec!["--model", "x", "--batch-frames", "4"],
         ] {
             assert!(parse(&bad).is_err(), "{bad:?}");
         }

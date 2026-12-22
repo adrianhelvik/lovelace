@@ -1,0 +1,330 @@
+//! Little-endian actuator rows exchanged with a score-independent fitter.
+
+use std::{
+    error::Error,
+    io::{self, Read, Write},
+    num::NonZeroUsize,
+};
+
+use lovelace_vocal::synthesis::{
+    PhysicalJetTarget, PhysicalProfile, PhysicalWaveguideControls, PHYSICAL_WAVEGUIDE_SECTIONS,
+};
+
+use crate::{
+    follower::Predictor,
+    observer::{HOP, LOOKBACK},
+    read_block, read_bytes,
+    renderer::{Renderer, Target},
+    write_floats,
+};
+
+const COLUMNS: usize = PHYSICAL_WAVEGUIDE_SECTIONS + 17;
+type Row = [f32; COLUMNS];
+
+fn encode(target: Target) -> Row {
+    let voice = target.voice;
+    let jet = target.jet;
+    let mut row = [0.0; COLUMNS];
+    let (areas, controls) = row.split_at_mut(PHYSICAL_WAVEGUIDE_SECTIONS);
+    areas.copy_from_slice(&voice.oral_areas_mm2);
+    controls.copy_from_slice(&[
+        voice.velum_area_mm2,
+        voice.pressure_pa,
+        voice.adduction,
+        voice.pitch_hz,
+        voice.tension,
+        voice.weight,
+        voice.aspiration,
+        voice.leakage,
+        voice.spread,
+        target.gains[0],
+        target.gains[1],
+        jet.position,
+        jet.strength,
+        jet.eddy,
+        jet.edge,
+        jet.constriction_section as f32,
+        u8::from(jet.release) as f32,
+    ]);
+    row
+}
+
+fn decode(row: Row) -> io::Result<Target> {
+    let [oral_areas_mm2 @ .., velum_area_mm2, pressure_pa, adduction, pitch_hz, tension, weight, aspiration, leakage, spread, fold_gain, jet_gain, position, strength, eddy, edge, constriction, release] =
+        row;
+    // The setter owns numerical validation for physical controls. These
+    // additional checks concern the output mix and conversions from floats.
+    if ![fold_gain, jet_gain]
+        .into_iter()
+        .all(|gain| (0.0..=128.0).contains(&gain))
+    {
+        return Err(invalid(
+            "fold and jet gains must be finite and from 0 to 128",
+        ));
+    }
+    let last_section = (PHYSICAL_WAVEGUIDE_SECTIONS - 1) as f32;
+    if !(0.0..=last_section).contains(&constriction) || constriction.fract() != 0.0 {
+        return Err(invalid("invalid constriction section"));
+    }
+    if release != 0.0 && release != 1.0 {
+        return Err(invalid("jet release must be 0 or 1"));
+    }
+    Ok(Target {
+        voice: PhysicalWaveguideControls {
+            oral_areas_mm2,
+            velum_area_mm2,
+            pressure_pa,
+            adduction,
+            pitch_hz,
+            tension,
+            weight,
+            aspiration,
+            leakage,
+            spread,
+        },
+        jet: PhysicalJetTarget {
+            position,
+            strength,
+            eddy,
+            edge,
+            constriction_section: constriction as usize,
+            release: release == 1.0,
+        },
+        gains: [fold_gain, jet_gain],
+    })
+}
+
+fn invalid(reason: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, reason)
+}
+
+pub(super) fn capture(
+    mut input: impl Read,
+    mut output: impl Write,
+    mut predictor: Predictor,
+) -> io::Result<()> {
+    let mut audio_bytes = [0; 4 * HOP];
+    let mut samples = [0.0; HOP];
+    let mut row_bytes = [0; 4 * COLUMNS];
+    loop {
+        match read_block(&mut input, &mut audio_bytes, &mut samples)? {
+            0 => return Ok(()),
+            HOP => {
+                if let Some(target) = predictor.observe(&samples) {
+                    write_floats(&mut output, &mut row_bytes, &encode(target))?;
+                }
+            }
+            _ => return Err(invalid("capture needs complete 120-sample audio blocks")),
+        }
+    }
+}
+
+fn preroll(profile: Option<PhysicalProfile>) -> Result<Renderer, String> {
+    let mut renderer = Renderer::new(profile)?;
+    let mut discard = [0.0; HOP];
+    for _ in 0..LOOKBACK {
+        renderer.render(&mut discard);
+    }
+    Ok(renderer)
+}
+
+pub(super) fn replay(
+    mut input: impl Read,
+    mut output: impl Write,
+    profile: Option<PhysicalProfile>,
+    batch_frames: Option<NonZeroUsize>,
+) -> Result<(), Box<dyn Error>> {
+    let mut row_bytes = [0; 4 * COLUMNS];
+    let mut samples = [0.0; HOP];
+    let mut audio_bytes = [0; 4 * HOP];
+    let mut renderer = preroll(profile)?;
+    let mut in_take = 0;
+    let mut row_number = 0_u64;
+    loop {
+        match read_bytes(&mut input, &mut row_bytes)? {
+            0 => break,
+            n if n == row_bytes.len() => {}
+            _ => return Err(invalid("incomplete 39-float replay row").into()),
+        }
+        row_number += 1;
+        let fields = row_bytes.as_chunks::<4>().0;
+        let row = std::array::from_fn(|i| f32::from_le_bytes(fields[i]));
+        let target = decode(row).map_err(|err| format!("replay row {row_number}: {err}"))?;
+        if batch_frames.is_some_and(|frames| in_take == frames.get()) {
+            renderer = preroll(profile)?;
+            in_take = 0;
+        }
+        renderer
+            .set_target(target)
+            .map_err(|err| format!("replay row {row_number}: {err}"))?;
+        renderer.render(&mut samples);
+        write_floats(&mut output, &mut audio_bytes, &samples)?;
+        in_take += 1;
+    }
+    if batch_frames.is_some_and(|frames| in_take != 0 && in_take != frames.get()) {
+        return Err(invalid("incomplete final replay take").into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{follower::Follower, model, model::Model, stream};
+
+    fn model() -> Model {
+        Model::read(model::fixture_bytes().as_slice()).unwrap()
+    }
+
+    fn microphone(hops: usize) -> Vec<u8> {
+        (0..hops * HOP)
+            .flat_map(|i| {
+                let hz = if i < 14 * HOP { 170.0 } else { 213.0 };
+                let wave = 0.15 * (std::f32::consts::TAU * hz * i as f32 / 24000.0).sin();
+                wave.to_le_bytes()
+            })
+            .collect()
+    }
+
+    struct Chopped<'a> {
+        input: &'a [u8],
+        limit: usize,
+        interrupted: bool,
+    }
+
+    impl Read for Chopped<'_> {
+        fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
+            if !self.interrupted {
+                self.interrupted = true;
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            let count = output.len().min(self.limit);
+            self.input.read(&mut output[..count])
+        }
+    }
+
+    fn chopped(input: &[u8], limit: usize) -> Chopped<'_> {
+        Chopped {
+            input,
+            limit,
+            interrupted: false,
+        }
+    }
+
+    fn rows(input: impl Read) -> Vec<u8> {
+        let mut encoded = Vec::new();
+        capture(input, &mut encoded, Predictor::new(model(), 3.0, 0.914)).unwrap();
+        encoded
+    }
+
+    fn sample_row() -> Row {
+        encode(Target {
+            voice: PhysicalWaveguideControls {
+                oral_areas_mm2: [80.0; PHYSICAL_WAVEGUIDE_SECTIONS],
+                velum_area_mm2: 20.0,
+                pressure_pa: 0.0,
+                adduction: 0.8,
+                pitch_hz: 190.0,
+                tension: 0.0,
+                weight: 0.0,
+                aspiration: 0.5,
+                leakage: 0.2,
+                spread: 0.5,
+            },
+            jet: PhysicalJetTarget {
+                position: 1.0,
+                strength: 0.0,
+                eddy: 0.0,
+                edge: 0.0,
+                constriction_section: PHYSICAL_WAVEGUIDE_SECTIONS - 1,
+                release: false,
+            },
+            gains: [128.0, 128.0],
+        })
+    }
+
+    fn bytes(row: Row) -> Vec<u8> {
+        row.into_iter().flat_map(f32::to_le_bytes).collect()
+    }
+
+    #[test]
+    fn first_row_arrives_on_lookback_hop_without_padding() {
+        assert!(rows(microphone(LOOKBACK - 1).as_slice()).is_empty());
+        assert_eq!(rows(microphone(LOOKBACK).as_slice()).len(), 4 * COLUMNS);
+        for bad in [&[0; 4][..], &[0; 5], &f32::NAN.to_le_bytes()] {
+            let mut output = Vec::new();
+            assert!(capture(bad, &mut output, Predictor::new(model(), 0.0, 1.0)).is_err());
+            assert!(output.is_empty());
+        }
+    }
+
+    #[test]
+    fn capture_and_replay_match_live_bytes_across_input_boundaries() {
+        let audio = microphone(35);
+        let expected = rows(audio.as_slice());
+        assert_eq!(expected.len(), (35 + 1 - LOOKBACK) * COLUMNS * 4);
+        assert!(rows(chopped(&audio, 19)) == expected);
+
+        for profile in [None, Some(PhysicalProfile::Michael)] {
+            let mut live = Vec::new();
+            stream(
+                chopped(&audio, 31),
+                &mut live,
+                Follower::new(model(), 3.0, profile, 0.914).unwrap(),
+            )
+            .unwrap();
+            let mut wave = Vec::new();
+            replay(chopped(&expected, 23), &mut wave, profile, None).unwrap();
+            assert_eq!(wave.len(), (35 + 1 - LOOKBACK) * HOP * 4);
+            let reference = &live[LOOKBACK * HOP * 4..];
+            assert!(reference == &wave[..reference.len()]);
+        }
+    }
+
+    #[test]
+    fn replay_rejects_bad_rows_and_accepts_physical_limits() {
+        let valid = sample_row();
+        let mut output = Vec::new();
+        replay(bytes(valid).as_slice(), &mut output, None, None).unwrap();
+        assert_eq!(output.len(), HOP * 4);
+        let mut released = valid;
+        released[33] = (PHYSICAL_WAVEGUIDE_SECTIONS - 1) as f32;
+        released[37] = 0.0;
+        released[38] = 1.0;
+        replay(bytes(released).as_slice(), &mut output, None, None).unwrap();
+        for (field, value) in [
+            (0, f32::NAN),
+            (23, -1.0),
+            (31, 128.001),
+            (32, f32::INFINITY),
+            (33, 0.999),
+            (37, -0.1),
+            (37, 4.5),
+            (38, 0.5),
+            (38, f32::NAN),
+        ] {
+            let mut invalid = valid;
+            invalid[field] = value;
+            let mut audio = Vec::new();
+            assert!(replay(bytes(invalid).as_slice(), &mut audio, None, None).is_err());
+            assert!(audio.is_empty());
+        }
+        assert!(replay(&bytes(valid)[..4 * COLUMNS - 1], Vec::new(), None, None).is_err());
+    }
+
+    #[test]
+    fn replay_batch_resets_the_entire_instrument() {
+        let captured = rows(microphone(25).as_slice());
+        let length = NonZeroUsize::new(captured.len() / (4 * COLUMNS)).unwrap();
+        let mut take = Vec::new();
+        let profile = Some(PhysicalProfile::Heart);
+        replay(captured.as_slice(), &mut take, profile, None).unwrap();
+        let mut replayed = Vec::new();
+        let repeated = captured.repeat(2);
+        replay(chopped(&repeated, 73), &mut replayed, profile, Some(length)).unwrap();
+        assert!(replayed == take.repeat(2));
+        let partial = &repeated[..repeated.len() - 4 * COLUMNS];
+        assert!(replay(partial, Vec::new(), profile, Some(length)).is_err());
+        assert!(replay([].as_slice(), Vec::new(), profile, Some(length)).is_ok());
+    }
+}

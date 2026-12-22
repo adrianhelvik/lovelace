@@ -354,3 +354,46 @@ changes immediately, while tract and larynx move over the requested
 number of samples. Pass `None` to let the driven jet decay. Invalid
 values leave the whole previous gesture in place. For score playback,
 saved gestures and direct control, the learned observer is unnecessary.
+
+### Record the movements and play them back
+
+Use `--capture` to save a performance for another physical voice. It
+records estimated airway areas, larynx settings, jet controls and
+output gains every 5 ms. For example, record the Heart performance
+above and try the same movements with Michael's anatomy.
+
+```sh
+ffmpeg -v error -i examples/voice/imitation/continuum.wav \
+  -ar 24000 -ac 1 -af "apad=pad_len=1920,asetnsamples=n=120:p=1" -f f32le - |
+  target/release/examples/voice_mirror --capture \
+    --model examples/voice/imitation/two-voices.model > movement.f32le
+
+target/release/examples/voice_mirror --replay --profile am_michael < movement.f32le |
+  ffmpeg -v error -f f32le -ar 24000 -ac 1 -i - michael.wav
+```
+
+The second command uses only the control stream. Pitch and timing
+stay in that stream when changing anatomy. A different anatomy can
+move the resonances and change which syllables are clear.
+
+**Binary format.** Supply complete blocks of 120 mono samples to
+`--capture`. It emits one row upon receiving the fifth block and
+one per block thereafter. Include silence to finish the phrase.
+Each row is 39 little-endian 32-bit floats without a header.
+
+| Zero-based index | Physical control |
+| --- | --- |
+| 0–21 | Oral areas from folds to lips, mm² |
+| 22–25 | Nasal port area in mm², driving pressure in Pa, adduction, pitch in Hz |
+| 26–30 | Tension, weight, aspiration, leakage, spread |
+| 31–32 | Fold and oral jet gains, linear |
+| 33–36 | Jet position in sections, strength, eddy rate factor, edge |
+| 37–38 | Constriction section from 0 to 21, release flag 0 or 1 |
+
+Replay advances through the five startup blocks silently and then
+writes 120 samples per row. With the same profile, replay matches
+the live stream after its 600 initial silent samples. It has one
+extra output block because it renders the final command. For an
+offline search, `--replay --batch-frames N` starts a fresh instrument
+every N rows and rejects incomplete takes. Check the exit status
+before using the result.
