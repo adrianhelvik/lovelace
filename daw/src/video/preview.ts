@@ -11,7 +11,7 @@ export interface PreviewInfo {
   has_audio: boolean;
   /** The film has a room with depth, which takes a while to light. */
   has_world?: boolean;
-  clock?: { bpm: number; beats_per_bar: number; changes: [number, number][] };
+  clock?: { bpm: number; beats_per_bar: number; changes: [number, number][]; sections?: [string, number][] };
 }
 
 export interface Drawing extends VideoDocument {

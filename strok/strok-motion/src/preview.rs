@@ -46,6 +46,8 @@ pub struct PreviewClock {
     pub beats_per_bar: f64,
     /// Tempo changes as pairs of absolute beat and BPM, excluding the opening tempo.
     pub changes: Vec<(f64, f64)>,
+    /// The parts of the song, with the second each one starts at.
+    pub sections: Vec<(String, f64)>,
 }
 
 impl From<&TimelineClock> for PreviewClock {
@@ -53,6 +55,7 @@ impl From<&TimelineClock> for PreviewClock {
         Self {
             bpm: clock.points.first().map_or(120.0, |point| point.bpm),
             beats_per_bar: clock.beats_per_bar,
+            sections: clock.sections.clone(),
             changes: clock
                 .points
                 .iter()

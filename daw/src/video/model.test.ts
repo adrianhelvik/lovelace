@@ -178,6 +178,36 @@ describe("timeline and sequence source edits", () => {
     expect(editVideoTimeline(edited, { duration: "6s", fps: 30 })).toBe(edited.replace("24 duration=5s", "30 duration=6s"));
   });
 
+  it("shows lines that leave things out, and edits them in place", () => {
+    const source = [
+      "timeline duration=8bars",
+      "  cue drop 4bars",
+      "  drop..drop+1beat title enter",
+      "  1s..2s dots leave fall by=20 stagger=0.1s",
+      "  1s..2s moon at -> 40,50",
+      "  0s..3s moon opacity 0 -> 1 -> 0.5 ease=out",
+      "  0s..3s room.camera flat -> wide",
+      "  0s..3s moon at 0,0 40,50",
+    ].join("\n");
+    expect(parseVideoSource(source).timeline).toMatchObject({
+      cues: [{ name: "drop", time: "4bars" }],
+      tracks: [
+        { id: 2, target: "title", property: "enter", from: null, to: "fade", start: "drop", end: "drop+1beat" },
+        { id: 3, target: "dots", property: "leave", to: "fall" },
+        { id: 4, target: "moon", property: "at", from: null, to: "40,50" },
+        { id: 5, from: "0", through: ["1"], to: "0.5", ease: "out" },
+        { id: 6, target: "room.camera", property: "", from: "flat", to: "wide" },
+      ],
+    });
+    expect(editVideoTrack(source, 2, { to: "rise" })).toBe(source.replace("title enter", "title enter rise"));
+    expect(editVideoTrack(source, 3, { to: "pop" })).toBe(source.replace("leave fall", "leave pop"));
+    expect(editVideoTrack(source, 3, { to: "sideways" })).toBe(source);
+    expect(editVideoTrack(source, 4, { to: "1,2" })).toBe(source.replace("-> 40,50", "-> 1,2"));
+    const seconds = (time: string) => ({ drop: 8, "drop+1beat": 8.5, "drop+1bar": 10 })[time] ?? null;
+    expect(editVideoTrack(source, 2, { end: "drop+1bar" }, seconds)).toBe(source.replace("drop+1beat", "drop+1bar"));
+    expect(editVideoTrack(source, 2, { end: "chorus" }, seconds)).toBe(source);
+  });
+
   it("uses resolved seconds for mixed-unit edits when available", () => {
     const source = 'timeline duration=2bars audio="./song.lace"\n  0s..1beat title opacity 0 -> 1';
     const resolve = (time: string) => time === "0.75s" ? 0.75 : 0.5;

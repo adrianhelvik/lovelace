@@ -52,7 +52,11 @@ export interface VideoTrack {
   property: string;
   start: string;
   end: string;
-  from: string;
+  /** Null when it goes on from where the thing is. */
+  from: string | null;
+  /** Values it passes on the way. */
+  through: string[];
+  /** The last value. For something that enters or leaves, how it does so. */
   to: string;
   ease: string | null;
 }
@@ -61,6 +65,7 @@ export interface VideoTimeline {
   duration: string | null;
   fps: number | null;
   bpm: number | null;
+  cues: { name: string; time: string }[];
   tracks: VideoTrack[];
 }
 
@@ -215,21 +220,47 @@ function findShapes(blocks: Block[]): Map<string, Block> {
   return shapes;
 }
 
+export const VIDEO_LOOKS = ["fade", "rise", "fall", "left", "right", "pop", "type"];
+
+export function isShowing(track: Pick<VideoTrack, "property">): boolean {
+  return track.property === "enter" || track.property === "leave";
+}
+
 function readTrack(line: Line) {
   const [span, ...rest] = line.tokens;
   const [start, end] = span?.text.split("..") ?? [];
   const ease = rest.filter((token) => token.text.startsWith("ease="));
-  const parts = rest.filter((token) => !token.text.startsWith("ease="));
-  const [target, property] = parts;
-  const isScheme = target?.text === "scheme";
-  const [from, arrow, to] = parts.slice(isScheme ? 1 : 2);
-  if (!span || !start || !end || !target || !from || arrow?.text !== "->" || !to
-    || parts.length !== (isScheme ? 4 : 5)) return null;
+  const words = rest.filter((token) => !/^(ease|stagger|by)=/.test(token.text));
+  const [target, property] = words;
+  if (!span || !start || !end || !target) return null;
+  const common = { id: line.id, target: target.text, start, end, ease: ease[ease.length - 1]?.text.slice(5) ?? null };
+
+  if (property && isShowing({ property: property.text })) {
+    if (words.length > 3) return null;
+    const look = words[2] ?? null;
+    const usual = target.text.includes(".") ? "pop" : "fade";
+    const track: VideoTrack = { ...common, property: property.text, from: null, through: [], to: look?.text ?? usual };
+    return { track, span, from: null, stops: [], to: look, verb: property, ease };
+  }
+
+  const alone = target.text === "scheme" || /\.(camera|exposure)$/.test(target.text);
+  const values = words.slice(alone ? 1 : 2);
+  const from = values[0]?.text === "->" ? null : values.shift();
+  const stops = values.filter((_, index) => index % 2 === 1);
+  const arrows = values.filter((_, index) => index % 2 === 0);
+  const to = stops[stops.length - 1];
+  if (from === undefined || !to || (!alone && !property) || arrows.length !== stops.length
+    || arrows.some(({ text }) => text !== "->") || stops.some(({ text }) => text === "->")) return null;
   const track: VideoTrack = {
-    id: line.id, target: target.text, property: isScheme ? "" : (property?.text ?? ""),
-    start, end, from: from.text, to: to.text, ease: ease[ease.length - 1]?.text.slice(5) ?? null,
+    ...common, property: alone ? "" : (property?.text ?? ""),
+    from: from?.text ?? null, through: stops.slice(0, -1).map(({ text }) => text), to: to.text,
   };
-  return { track, span, from, to, ease };
+  return { track, span, from, stops, to, verb: null, ease };
+}
+
+function readCue(line: Line) {
+  const [, name, time] = line.tokens;
+  return keyword(line) === "cue" && name && time ? { name: name.text, time: time.text } : null;
 }
 
 function readShot(source: string, line: Line): VideoShot | null {
@@ -259,6 +290,7 @@ export function parseVideoSource(source: string): VideoSource {
       duration: timelineAttrs?.get("duration")?.text ?? null,
       fps: scalar(timelineAttrs?.get("fps")?.text),
       bpm: scalar(timelineAttrs?.get("bpm")?.text),
+      cues: timeline.body.flatMap((line) => readCue(line) ?? []),
       tracks: timeline.body.flatMap((line) => readTrack(line)?.track ?? []),
     } : null,
     sequenceFps: firstSequence ? scalar(attributes(source, firstSequence.head, 1).get("fps")?.text) : null,
@@ -463,11 +495,12 @@ type ResolveSeconds = (time: string) => number | null;
 function validSpan(start: string, end: string, timeline: Map<string, Token>, resolveSeconds?: ResolveSeconds): boolean {
   const first = readTime(start);
   const last = readTime(end);
-  if (!first || !last || start.endsWith(".")) return false;
-  if (first.units === last.units) return last.value >= first.value;
+  if (start.endsWith(".") || /\s|\.\./.test(start + end)) return false;
+  if (first && last && first.units === last.units) return last.value >= first.value;
   const resolvedStart = resolveSeconds?.(start);
   const resolvedEnd = resolveSeconds?.(end);
   if (resolvedStart != null && resolvedEnd != null) return resolvedEnd >= resolvedStart;
+  if (!first || !last) return false;
   const bpm = scalar(timeline.get("bpm")?.text);
   // An attached score can supply the tempo during native resolution.
   if (bpm === null && timeline.has("audio")) return true;
@@ -495,6 +528,8 @@ function endpoint(track: Pick<VideoTrack, "target" | "property">, value: string)
     return track.property === "view" && items.length === 4 && items.every((item) => scalar(item) !== null);
   }
   switch (track.property) {
+    case "enter":
+    case "leave": return VIDEO_LOOKS.includes(value);
     case "at":
     case "offset": return pair(coordinates, value) !== null;
     case "size": return measure(value) !== null;
@@ -509,7 +544,8 @@ function endpoint(track: Pick<VideoTrack, "target" | "property">, value: string)
 }
 
 export function isVideoTrackLiteral(track: VideoTrack, edge: "from" | "to"): boolean {
-  return endpoint(track, track[edge]);
+  const value = track[edge];
+  return value !== null && endpoint(track, value);
 }
 
 function timelineBlock(source: string): Block | undefined {
@@ -539,7 +575,7 @@ export function editVideoTimeline(source: string, patch: { duration?: string; fp
   return applyEdits(source, edits);
 }
 
-export type VideoTrackPatch = Partial<Pick<VideoTrack, "start" | "end" | "from" | "to" | "ease">>;
+export type VideoTrackPatch = Partial<Pick<VideoTrack, "start" | "end" | "through" | "to" | "ease"> & { from: string }>;
 
 export function editVideoTrack(source: string, id: number, patch: VideoTrackPatch, resolveSeconds?: ResolveSeconds): string {
   const block = timelineBlock(source);
@@ -547,7 +583,7 @@ export function editVideoTrack(source: string, id: number, patch: VideoTrackPatc
   const parsed = line && readTrack(line);
   if (!parsed || !block || !line) return source;
 
-  const { track, span, from, to, ease } = parsed;
+  const { track, span, from, stops, to, verb, ease } = parsed;
   const edits: Edit[] = [];
   if (patch.start !== undefined || patch.end !== undefined) {
     const start = patch.start ?? track.start;
@@ -556,11 +592,16 @@ export function editVideoTrack(source: string, id: number, patch: VideoTrackPatc
       edits.push({ ...span, text: `${start}..${end}` });
     }
   }
-  if (patch.from !== undefined && endpoint(track, from.text) && endpoint(track, patch.from)) {
+  if (patch.from !== undefined && from && endpoint(track, from.text) && endpoint(track, patch.from)) {
     edits.push({ ...from, text: patch.from });
   }
-  if (patch.to !== undefined && endpoint(track, to.text) && endpoint(track, patch.to)) {
-    edits.push({ ...to, text: patch.to });
+  patch.through?.forEach((value, index) => {
+    const token = index < stops.length - 1 ? stops[index] : undefined;
+    if (token && endpoint(track, token.text) && endpoint(track, value)) edits.push({ ...token, text: value });
+  });
+  if (patch.to !== undefined && endpoint(track, track.to) && endpoint(track, patch.to)) {
+    if (to) edits.push({ ...to, text: patch.to });
+    else if (verb) edits.push({ start: verb.end, end: verb.end, text: ` ${patch.to}` });
   }
   if (patch.ease === null) edits.push(...ease.map((token) => eraseAttribute(source, token.start, token.end)));
   if (typeof patch.ease === "string" && validEasing(patch.ease)) {
@@ -571,7 +612,7 @@ export function editVideoTrack(source: string, id: number, patch: VideoTrackPatc
   return applyEdits(source, edits);
 }
 
-export function addVideoTrack(source: string, track: Omit<VideoTrack, "id">): string {
+export function addVideoTrack(source: string, track: Omit<VideoTrack, "id" | "through" | "from"> & { from: string }): string {
   const { target, property, start, end, from, to, ease } = track;
   if (!identifier.test(target) || (target === "scheme" ? property !== "" : !identifier.test(property.replace(/^\$/, "")))
     || !endpoint(track, from) || !endpoint(track, to) || (ease !== null && !validEasing(ease))) return source;

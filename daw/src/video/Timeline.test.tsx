@@ -5,7 +5,7 @@ import { createSignal } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { parseVideoSource } from "./model";
 import Timeline from "./Timeline";
-import { formatTimecode, snapEndpoint, stepFrame, timeInSeconds } from "./timelineHelpers";
+import { formatTimecode, snapEndpoint, momentInSeconds, stepFrame, timeInSeconds } from "./timelineHelpers";
 
 const source = [
   "documentsize 1280x720",
@@ -98,6 +98,23 @@ describe("timeline time", () => {
     expect(timeInSeconds("1bar", scoreTime, 3)).toBeCloseTo(1.8);
     expect(timeInSeconds("1bar", scoreTime, 3, 120)).toBe(2);
     expect(timeInSeconds("3beats", scoreTime, 3, 90)).toBe(2);
+  });
+
+  it("finds moments that have a name", () => {
+    // The song goes twice as fast from the fourth beat.
+    const secondsAt = (beats: number) => beats <= 4 ? beats : 4 + (beats - 4) / 2;
+    const cues = [{ name: "drop", time: "1bar" }, { name: "loop", time: "loop" }];
+    const at = (raw: string) => momentInSeconds(raw, {
+      model: { timeline: { bpm: null, cues } }, secondsAt, beatsPerBar: 4,
+      info: { clock: { sections: [["chorus", 6], ["chorus", 9]] } },
+    });
+    expect(at("drop")).toBe(4);
+    expect(at("drop-2beats")).toBeCloseTo(2);
+    expect(at("drop+2beats")).toBeCloseTo(5);
+    expect(at("chorus.2")).toBe(9);
+    expect(at("chorus+500ms")).toBe(6.5);
+    expect(at("loop")).toBeNull();
+    expect(at("verse")).toBeNull();
   });
 
   it("steps to adjacent frames and confines snapping to valid frames", () => {
