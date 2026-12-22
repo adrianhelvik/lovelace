@@ -149,6 +149,10 @@ expression: catalog.to_string_pretty()
           "type": "string",
           "description": "Background color (e.g. #ffffff)."
         },
+        "quality": {
+          "type": "number",
+          "description": "How much work goes into the light of worlds, from 0 to 1. Use 0.1 for quick drafts."
+        },
         "scheme": {
           "type": "string",
           "description": "Colorscheme to resolve $tokens with (base palette if omitted, or 'default'/'base')."
@@ -215,6 +219,10 @@ expression: catalog.to_string_pretty()
           "type": "string",
           "description": "Concrete color substituted for currentColor."
         },
+        "quality": {
+          "type": "number",
+          "description": "How much work goes into the light of worlds, from 0 to 1. Use 0.1 for quick drafts."
+        },
         "scheme": {
           "type": "string",
           "description": "Override colorscheme (disables timeline scheme morph tracks when set)."
@@ -272,6 +280,10 @@ expression: catalog.to_string_pretty()
         "color": {
           "type": "string",
           "description": "Concrete color substituted for currentColor."
+        },
+        "quality": {
+          "type": "number",
+          "description": "How much work goes into the light of worlds, from 0 to 1. Use 0.1 for quick drafts."
         },
         "scheme": {
           "type": "string",

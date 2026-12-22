@@ -317,6 +317,7 @@ pub fn tool_catalog() -> Vec<Json> {
                         str_prop("Concrete color substituted for currentColor."),
                     ),
                     ("bg", str_prop("Background color (e.g. #ffffff).")),
+                    ("quality", num_prop("How much work goes into the light of worlds, from 0 to 1. Use 0.1 for quick drafts.")),
                     (
                         "scheme",
                         str_prop("Colorscheme to resolve $tokens with (base palette if omitted, or 'default'/'base')."),
@@ -348,6 +349,7 @@ pub fn tool_catalog() -> Vec<Json> {
                     ("fps", num_prop("Override fps (defaults to timeline fps or 30).")),
                     ("bg", str_prop("Background color (e.g. #0d1117).")),
                     ("color", str_prop("Concrete color substituted for currentColor.")),
+                    ("quality", num_prop("How much work goes into the light of worlds, from 0 to 1. Use 0.1 for quick drafts.")),
                     ("scheme", str_prop("Override colorscheme (disables timeline scheme morph tracks when set).")),
                 ],
                 &[],
@@ -371,6 +373,7 @@ pub fn tool_catalog() -> Vec<Json> {
                     ("height", int_prop("Output height in pixels.")),
                     ("bg", str_prop("Background color (e.g. #0d1117).")),
                     ("color", str_prop("Concrete color substituted for currentColor.")),
+                    ("quality", num_prop("How much work goes into the light of worlds, from 0 to 1. Use 0.1 for quick drafts.")),
                     ("scheme", str_prop("Override colorscheme (disables timeline scheme morph tracks when set).")),
                     ("crf", int_prop("Video quality factor (lower = higher quality; default 18 for mp4, 28 for webm).")),
                     ("audio", str_prop("Optional audio track path (.lace, .wav, .mp3, .m4a, .aac) to mux into the video.")),
@@ -837,6 +840,7 @@ fn animate_options_from_args(args: &Json) -> Result<strok_motion::AnimateOptions
         scheme: arg_str(args, "scheme"),
         crf: arg_int(args, "crf").map(|c| c.min(63) as u8),
         workers: None,
+        world_samples: arg_f64(args, "quality"),
         audio: arg_str(args, "audio").map(PathBuf::from),
         ..Default::default()
     })
@@ -895,6 +899,7 @@ fn render_evaluated_scene(args: &Json, scene: &Scene) -> Result<Vec<u8>, String>
         region,
         resources_dir: None,
         media_resolver: Some(media_cache.resolver()),
+        world_samples: arg_f64(args, "quality"),
     };
     let (source_w, source_h) = opts
         .region

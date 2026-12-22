@@ -165,6 +165,7 @@ pub async fn video_frame(
     id: u64,
     time: f64,
     width: u32,
+    quality: f64,
     draft: Option<String>,
 ) -> Result<Response, String> {
     let plan = state.0.get(id)?;
@@ -175,6 +176,7 @@ pub async fn video_frame(
             .frame_with_draft(
                 time,
                 width.clamp(1, 3840).min(height_limit),
+                quality,
                 draft.as_deref(),
             )
             .map(Response::new)
@@ -271,6 +273,7 @@ pub(crate) fn export_movie(
     path: &Path,
     width: Option<u32>,
     passage: Option<Passage>,
+    quality: f64,
     overwrite: bool,
 ) -> Result<VideoReport, String> {
     check_extension(path, "mp4")?;
@@ -303,7 +306,7 @@ pub(crate) fn export_movie(
         mix = Some(wav);
     }
     let mut report = preview
-        .export(&movie, width, passage, mix)
+        .export(&movie, width, passage, mix, quality)
         .map_err(|e| format!("{e:#}"))?;
     if overwrite {
         movie.persist(path)
@@ -324,7 +327,7 @@ pub async fn video_export(
 ) -> Result<(), String> {
     let studio = Arc::clone(&state.0);
     let plan = studio.get(id)?;
-    offline(move || export_movie(&plan.preview, Some(session), &path, None, None, true).map(|_| ()))
+    offline(move || export_movie(&plan.preview, Some(session), &path, None, None, 1.0, true).map(|_| ()))
         .await
 }
 
@@ -411,6 +414,7 @@ mod tests {
             &out,
             None,
             None,
+            1.0,
             true,
         )
         .unwrap();

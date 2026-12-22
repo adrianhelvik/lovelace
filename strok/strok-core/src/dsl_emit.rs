@@ -70,7 +70,7 @@ pub fn emit_scene(scene: &Scene) -> String {
     if let Some(tl) = &scene.timeline {
         out.push_str(&format!(
             "\ntimeline duration={} fps={}",
-            crate::animate::format_time_secs(tl.duration),
+            tl.said,
             fmt_num(tl.fps),
         ));
         if let Some(bpm) = tl.bpm {
@@ -80,57 +80,85 @@ pub fn emit_scene(scene: &Scene) -> String {
             out.push_str(&format!(" audio=\"{}\"", audio));
         }
         out.push('\n');
-        for track in &tl.tracks {
-            let span = format!(
-                "{}..{}",
-                crate::animate::format_time_secs(track.start),
-                crate::animate::format_time_secs(track.end),
-            );
-            let ease_suffix = if track.easing == crate::animate::Easing::Linear {
+        for (name, time) in &tl.cues {
+            out.push_str(&format!("  cue {name} {time}\n"));
+        }
+        for (i, track) in tl.tracks.iter().enumerate() {
+            if track.said.step > 0 {
+                continue;
+            }
+            let span = &track.said.span;
+            let next = tl.tracks[i + 1..].iter();
+            let further = next.take_while(|t| t.said.step > 0);
+            let further: String = further.map(|t| t.kind.further()).collect();
+            let usual = match &track.kind {
+                crate::animate::TrackKind::Show { look, leaves, .. } => look.usual_easing(*leaves),
+                _ => crate::animate::Easing::Linear,
+            };
+            let ease_suffix = if track.easing == usual {
                 String::new()
             } else {
                 format!(" ease={}", track.easing)
             };
-            match &track.kind {
-                crate::animate::TrackKind::Scheme { from, to } => {
-                    out.push_str(&format!(
-                        "  {} scheme {} -> {}{}\n",
-                        span, from, to, ease_suffix
-                    ));
+            use crate::animate::TrackKind;
+            // Without a start it goes on from where the thing is.
+            let arrow = |from: Option<String>, to: String| match from {
+                Some(from) => format!("{from} -> {to}"),
+                None => format!("-> {to}"),
+            };
+            let movement = match &track.kind {
+                TrackKind::Scheme { from, to } => {
+                    format!("scheme {}", arrow(from.clone(), to.clone()))
                 }
-                crate::animate::TrackKind::TokenColor { token, from, to } => {
-                    out.push_str(&format!(
-                        "  {} token {} {} -> {}{}\n",
-                        span, token, from, to, ease_suffix
-                    ));
+                TrackKind::TokenColor { token, from, to } => {
+                    format!("token {token} {}", arrow(from.clone(), to.clone()))
                 }
-                crate::animate::TrackKind::NodeProp {
+                TrackKind::NodeProp {
                     target,
                     prop,
                     from,
                     to,
                 } => {
-                    out.push_str(&format!(
-                        "  {} {} {} {} -> {}{}\n",
-                        span,
-                        target,
-                        prop,
-                        from.format_for(*prop),
-                        to.format_for(*prop),
-                        ease_suffix
-                    ));
+                    let from = from.as_ref().map(|v| v.format_for(*prop));
+                    format!("{target} {prop} {}", arrow(from, to.format_for(*prop)))
                 }
-                crate::animate::TrackKind::Camera { prop, from, to } => {
-                    out.push_str(&format!(
-                        "  {} camera {} {} -> {}{}\n",
-                        span,
-                        prop,
-                        from.format_for(),
-                        to.format_for(),
-                        ease_suffix
-                    ));
+                TrackKind::WorldCamera { world, from, to } => {
+                    format!("{world}.camera {}", arrow(from.clone(), to.clone()))
                 }
-            }
+                TrackKind::WorldProp {
+                    world,
+                    thing,
+                    prop,
+                    from,
+                    to,
+                } => {
+                    let value = |v: &[f64; 3]| world_value(*prop, v);
+                    let target = match thing.is_empty() {
+                        true => format!("{world}.{}", prop.name()),
+                        false => format!("{world}.{thing} {}", prop.name()),
+                    };
+                    format!("{target} {}", arrow(from.as_ref().map(value), value(to)))
+                }
+                TrackKind::Camera { prop, from, to } => {
+                    let from = from.as_ref().map(crate::animate::CameraValue::format_for);
+                    format!("camera {prop} {}", arrow(from, to.format_for()))
+                }
+                TrackKind::Show {
+                    target,
+                    look,
+                    by,
+                    leaves,
+                } => {
+                    let verb = if *leaves { "leave" } else { "enter" };
+                    let by = by.map_or(String::new(), |by| format!(" by={}", fmt_num(by)));
+                    format!("{target} {verb} {}{by}", look.name())
+                }
+            };
+            let stagger = track.said.stagger.as_ref();
+            let stagger = stagger.map_or(String::new(), |wait| format!(" stagger={wait}"));
+            out.push_str(&format!(
+                "  {span} {movement}{further}{ease_suffix}{stagger}\n"
+            ));
         }
     }
 
@@ -208,6 +236,19 @@ pub fn emit_scene(scene: &Scene) -> String {
         if !scene.imported_shader_names.contains(&shader.name) {
             out.push('\n');
             emit_shader(shader, &mut out);
+        }
+    }
+
+    for material in &scene.materials {
+        if !scene.imported_solid_names.contains(&material.name) {
+            out.push('\n');
+            out.push_str(&crate::world::emit_material(material));
+        }
+    }
+    for solid in &scene.solids {
+        if !scene.imported_solid_names.contains(&solid.name) {
+            out.push('\n');
+            out.push_str(&crate::world::emit_solid(solid));
         }
     }
 
@@ -764,6 +805,11 @@ fn emit_node(node: &SceneNode, indent: usize, out: &mut String) {
         }
         SceneNode::Frame(fr) => emit_frame(fr, indent, out),
         SceneNode::Instance(i) => emit_instance(i, indent, out),
+        SceneNode::World(w) => {
+            for line in crate::world::emit_world(w).lines() {
+                out.push_str(&format!("{prefix}{line}\n"));
+            }
+        }
     }
 }
 
@@ -937,6 +983,29 @@ fn emit_skew(sx: f64, sy: f64) -> String {
         fmt(sx)
     } else {
         format!("{},{}", fmt(sx), fmt(sy))
+    }
+}
+
+fn world_value(prop: crate::world::model::WorldProp, value: &[f64; 3]) -> String {
+    match prop.is_vector() {
+        true => value.map(fmt_num).join(","),
+        false => fmt_num(value[0]),
+    }
+}
+
+impl crate::animate::TrackKind {
+    /// One more step in a line that passes several values.
+    fn further(&self) -> String {
+        let to = match self {
+            Self::Scheme { to, .. }
+            | Self::TokenColor { to, .. }
+            | Self::WorldCamera { to, .. } => to.clone(),
+            Self::NodeProp { prop, to, .. } => to.format_for(*prop),
+            Self::WorldProp { prop, to, .. } => world_value(*prop, to),
+            Self::Camera { to, .. } => to.format_for(),
+            Self::Show { .. } => return String::new(),
+        };
+        format!(" -> {to}")
     }
 }
 

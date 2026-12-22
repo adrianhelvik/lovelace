@@ -21,7 +21,9 @@ use crate::error::{Result, StrokError};
 use crate::resolve;
 use crate::scene::{Palette, PlacePosition, Scene, SceneNode};
 use crate::shape::Operation;
+use crate::timeline::Look;
 use crate::types::{fmt_num, Color, Dimension, NormalizedAmount, Rotation};
+use crate::world::model::{MaterialValue, View, WorldProp};
 
 /// Audio-reactive and musical clock signals injected into a [`TimeContext`]
 /// when rendering with a Lovelace `.lace` score or `.wav` soundtrack.
@@ -171,6 +173,8 @@ pub struct TimelineClock {
     pub beats_per_bar: f64,
     /// Stretches in ascending beat order, beginning at beat zero.
     pub points: Vec<TempoPoint>,
+    /// The sections of the score and the seconds they start at, in order.
+    pub sections: Vec<(String, f64)>,
 }
 
 impl TimelineClock {
@@ -184,6 +188,16 @@ impl TimelineClock {
         self.points.get(index.saturating_sub(1)).map_or_else(
             || TimeValue::Beats(beat).to_seconds(120.0, self.beats_per_bar),
             |point| point.seconds + (beat - point.beat) * 60.0 / point.bpm,
+        )
+    }
+
+    pub fn beat_at(&self, seconds: f64) -> f64 {
+        let index = self
+            .points
+            .partition_point(|point| point.seconds <= seconds);
+        self.points.get(index.saturating_sub(1)).map_or_else(
+            || seconds * 2.0,
+            |point| point.beat + (seconds - point.seconds) * point.bpm / 60.0,
         )
     }
 }
@@ -291,7 +305,23 @@ pub struct Timeline {
     pub fps: f64,
     pub bpm: Option<f64>,
     pub audio: Option<String>,
+    /// The duration as it was written, such as `8bars`.
+    pub said: String,
+    /// Moments with a name, and the time each was given, as written.
+    pub cues: Vec<(String, String)>,
     pub tracks: Vec<Track>,
+}
+
+/// How a line of a timeline said when it happens. The same words mean other
+/// seconds when the tempo changes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Said {
+    pub span: String,
+    pub stagger: Option<String>,
+    /// Which of the steps on the way this is, in a line that passes several.
+    pub step: usize,
+    /// False while it uses a moment of a score that has not been read.
+    pub known: bool,
 }
 
 /// One timed interpolation span inside a [`Timeline`].
@@ -301,32 +331,59 @@ pub struct Track {
     pub end: f64,
     pub kind: TrackKind,
     pub easing: Easing,
+    /// Seconds between one thing and the next, when it is about several.
+    /// Negative starts with the last one.
+    pub stagger: f64,
+    pub said: Said,
 }
 
-/// What a [`Track`] animates.
+/// What a [`Track`] animates. Without a `from` it goes on from where the thing
+/// is, see [`crate::timeline`].
 #[derive(Debug, Clone, PartialEq)]
 pub enum TrackKind {
     /// Morph every `$token` smoothly between two colorschemes (`base`/`default`
     /// selects the base palette).
-    Scheme { from: String, to: String },
+    Scheme { from: Option<String>, to: String },
     /// Morph a single palette token between two concrete hex colors.
     TokenColor {
         token: String,
-        from: String,
+        from: Option<String>,
         to: String,
     },
     /// Animate a property on a named `place`, `group`, or `frame`.
     NodeProp {
         target: String,
         prop: AnimProp,
-        from: AnimValue,
+        from: Option<AnimValue>,
         to: AnimValue,
     },
     /// Animate the virtual camera (`view`, `zoom`, or `pan`), emitted as SVG `viewBox`.
     Camera {
         prop: CameraProp,
-        from: CameraValue,
+        from: Option<CameraValue>,
         to: CameraValue,
+    },
+    /// Move from one named camera of a world to another.
+    WorldCamera {
+        world: String,
+        from: Option<String>,
+        to: String,
+    },
+    /// Change something in a world. `thing` is empty for the world itself.
+    WorldProp {
+        world: String,
+        thing: String,
+        prop: WorldProp,
+        from: Option<[f64; 3]>,
+        to: [f64; 3],
+    },
+    /// Come into view, or leave it.
+    Show {
+        target: String,
+        look: Look,
+        /// How far it travels.
+        by: Option<f64>,
+        leaves: bool,
     },
 }
 
@@ -438,7 +495,7 @@ impl CameraValue {
         }
     }
 
-    fn lerp(&self, other: &Self, u: f64) -> Self {
+    pub(crate) fn lerp(&self, other: &Self, u: f64) -> Self {
         match (self, other) {
             (Self::Rect(x1, y1, w1, h1), Self::Rect(x2, y2, w2, h2)) => Self::Rect(
                 x1 + (x2 - x1) * u,
@@ -715,7 +772,7 @@ impl AnimValue {
         }
     }
 
-    fn lerp(&self, other: &Self, u: f64) -> Self {
+    pub(crate) fn lerp(&self, other: &Self, u: f64) -> Self {
         match (self, other) {
             (Self::Scalar(a), Self::Scalar(b)) => Self::Scalar(a + (b - a) * u),
             (Self::Pair(ax, ay), Self::Pair(bx, by)) => {
@@ -976,33 +1033,32 @@ pub fn apply_timeline_and_scheme(scene: &Scene, t: f64, scheme: Option<&str>) ->
     };
 
     let mut out = scene.clone();
+    // Nothing can be said about a moment in a score that has not been read.
+    let known = timeline.tracks.iter().filter(|track| track.said.known);
+    let known: Vec<Track> = known.cloned().collect();
+    let whole = crate::timeline::Whole::of(&out, &known);
+    let settled = move_things(&mut out, &known, t, &whole, "")?;
 
     // 1. Validate all scheme names referenced by scheme tracks and compute
     //    the effective palette (possibly Oklab-morphed between two schemes).
     let mut scheme_tracks: Vec<&Track> = Vec::new();
     let mut token_tracks: BTreeMap<&str, Vec<&Track>> = BTreeMap::new();
-    let mut node_tracks: BTreeMap<(&str, AnimProp), Vec<&Track>> = BTreeMap::new();
     let mut camera_tracks: BTreeMap<CameraProp, Vec<&Track>> = BTreeMap::new();
 
-    for track in &timeline.tracks {
+    for track in &settled {
         match &track.kind {
             TrackKind::Scheme { from, to } => {
-                validate_scheme_ref(scene, from)?;
+                validate_scheme_ref(scene, from.as_deref().unwrap_or("base"))?;
                 validate_scheme_ref(scene, to)?;
                 scheme_tracks.push(track);
             }
             TrackKind::TokenColor { token, .. } => {
                 token_tracks.entry(token.as_str()).or_default().push(track);
             }
-            TrackKind::NodeProp { target, prop, .. } => {
-                node_tracks
-                    .entry((target.as_str(), *prop))
-                    .or_default()
-                    .push(track);
-            }
             TrackKind::Camera { prop, .. } => {
                 camera_tracks.entry(*prop).or_default().push(track);
             }
+            _ => {}
         }
     }
 
@@ -1029,24 +1085,6 @@ pub fn apply_timeline_and_scheme(scene: &Scene, t: f64, scheme: Option<&str>) ->
             }
         }
         out.palette = base;
-    }
-
-    // Apply node/group/frame property tracks.
-    if !node_tracks.is_empty() {
-        let existing_names = collect_all_node_names(&out.nodes);
-        let name_refs: Vec<&str> = existing_names.iter().map(String::as_str).collect();
-        for ((target, prop), tracks) in &node_tracks {
-            if !existing_names.iter().any(|n| n == target) {
-                let mut msg = format!("timeline references unknown node '{}'", target);
-                if let Some(s) = suggest(target, &name_refs) {
-                    msg.push_str(&format!(" (did you mean '{}' ? )", s).replace(" ? ", "?"));
-                }
-                return Err(StrokError::ParseError(msg));
-            }
-            if let Some(val) = evaluate_node_tracks(tracks, t) {
-                apply_node_prop(&mut out.nodes, target, *prop, &val);
-            }
-        }
     }
 
     // Apply virtual camera tracks (`view`, `zoom`, `pan`).
@@ -1098,6 +1136,176 @@ pub fn apply_timeline_and_scheme(scene: &Scene, t: f64, scheme: Option<&str>) ->
     resolve::apply_scheme(&out, final_scheme)
 }
 
+/// Put everything that `tracks` are about where it is at `t`. Returns the tracks
+/// with nothing left out, for those that are about the whole picture.
+///
+/// `inside` is the component that is the page for now, or empty.
+pub(crate) fn move_things(
+    out: &mut Scene,
+    tracks: &[Track],
+    t: f64,
+    whole: &crate::timeline::Whole,
+    inside: &str,
+) -> Result<Vec<Track>> {
+    let tracks = crate::timeline::move_insides(out, tracks, t, whole, inside)?;
+    let settled = crate::timeline::settle(out, &tracks)?;
+    let mut node_tracks: BTreeMap<(&str, AnimProp), Vec<&Track>> = BTreeMap::new();
+    let mut world_tracks: BTreeMap<(&str, &str, Option<WorldProp>), Vec<&Track>> = BTreeMap::new();
+    for track in &settled {
+        match &track.kind {
+            TrackKind::NodeProp { target, prop, .. } => {
+                let of_target = node_tracks.entry((target.as_str(), *prop));
+                of_target.or_default().push(track);
+            }
+            TrackKind::WorldCamera { world, .. } => {
+                let of_world = world_tracks.entry((world, "", None));
+                of_world.or_default().push(track);
+            }
+            TrackKind::WorldProp {
+                world, thing, prop, ..
+            } => {
+                let of_thing = world_tracks.entry((world, thing, Some(*prop)));
+                of_thing.or_default().push(track);
+            }
+            _ => {}
+        }
+    }
+
+    if !node_tracks.is_empty() {
+        let names = collect_all_node_names(&out.nodes);
+        for ((target, prop), tracks) in &node_tracks {
+            if !names.iter().any(|n| n == target) {
+                let mut message = format!("timeline references unknown node '{target}'");
+                let names: Vec<&str> = names.iter().map(String::as_str).collect();
+                if let Some(guess) = suggest(target, &names) {
+                    message += &format!(" (did you mean '{guess}'?)");
+                }
+                return Err(StrokError::ParseError(message));
+            }
+            if let Some(val) = evaluate_node_tracks(tracks, t) {
+                if !apply_node_prop(&mut out.nodes, target, *prop, &val) {
+                    return Err(StrokError::ParseError(format!(
+                        "the timeline changes the {prop} of '{target}', which has none"
+                    )));
+                }
+            }
+        }
+    }
+
+    for ((world, thing, prop), tracks) in &world_tracks {
+        if let Some((track, u)) = select_track(tracks, t) {
+            apply_world_track(&mut out.nodes, world, thing, *prop, &track.kind, u)?;
+        }
+    }
+
+    crate::timeline::show(out, &settled, t)?;
+    Ok(settled)
+}
+
+pub(crate) fn world_mut<'a>(
+    nodes: &'a mut [SceneNode],
+    name: &str,
+) -> Option<&'a mut crate::world::model::World> {
+    nodes.iter_mut().find_map(|node| match node {
+        SceneNode::World(w) if w.name == name => Some(&mut **w),
+        SceneNode::Group(g) => world_mut(&mut g.children, name),
+        SceneNode::Frame(f) => world_mut(&mut f.children, name),
+        _ => None,
+    })
+}
+
+fn apply_world_track(
+    nodes: &mut [SceneNode],
+    world: &str,
+    thing: &str,
+    prop: Option<WorldProp>,
+    kind: &TrackKind,
+    u: f64,
+) -> Result<()> {
+    let missing = |mut message: String, name: &str, names: &[&str]| {
+        if let Some(guess) = suggest(name, names) {
+            message += &format!(" (did you mean '{guess}'?)");
+        }
+        StrokError::ParseError(message)
+    };
+    let mut names: Vec<String> = Vec::new();
+    crate::scene::visit_nodes(nodes, &mut |node| {
+        if let SceneNode::World(w) = node {
+            names.push(w.name.clone());
+        }
+    });
+    let Some(found) = world_mut(nodes, world) else {
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let message = format!("the timeline refers to a world '{world}', which does not exist");
+        return Err(missing(message, world, &names));
+    };
+    match kind {
+        TrackKind::WorldCamera { from, to, .. } => {
+            let cameras: Vec<&str> = found.cameras.iter().map(|c| c.name.as_str()).collect();
+            let from = from.as_ref().unwrap_or(to);
+            for name in [from, to] {
+                if !cameras.contains(&name.as_str()) {
+                    let message = format!(
+                        "the timeline moves the camera in '{world}', which has no camera '{name}'"
+                    );
+                    return Err(missing(message, name, &cameras));
+                }
+            }
+            found.view = Some(View {
+                from: from.clone(),
+                to: to.clone(),
+                progress: u,
+            });
+        }
+        TrackKind::WorldProp { from, to, .. } => {
+            let from = from.unwrap_or(*to);
+            let value: [f64; 3] = std::array::from_fn(|i| from[i] + (to[i] - from[i]) * u);
+            match prop {
+                Some(WorldProp::Exposure) => found.exposure = Some(value[0]),
+                Some(WorldProp::Light(which)) => {
+                    let Some(light) = &mut found.light else {
+                        return Err(StrokError::ParseError(format!(
+                            "the timeline changes the light in '{world}', which has no light line"
+                        )));
+                    };
+                    if !light.source.values().contains(&which) {
+                        return Err(StrokError::ParseError(format!(
+                            "the light in '{world}' has no {} to change",
+                            WorldProp::Light(which).name()
+                        )));
+                    }
+                    light.values.retain(|(v, _)| *v != which);
+                    light.values.push((which, value[0]));
+                }
+                Some(prop) => {
+                    let names: Vec<String> = found.things.iter().map(|t| t.name.clone()).collect();
+                    let Some(thing) = found.things.iter_mut().find(|t| t.name == thing) else {
+                        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+                        let message = format!(
+                            "the timeline moves '{world}.{thing}', but '{world}' has no '{thing}'"
+                        );
+                        return Err(missing(message, thing, &names));
+                    };
+                    match prop {
+                        WorldProp::At => thing.at = value,
+                        WorldProp::Rotation => thing.rotation = value,
+                        WorldProp::Scale => thing.scale = value[0],
+                        WorldProp::Glow => {
+                            let glow = MaterialValue::Glow;
+                            thing.material.values.retain(|(v, _)| *v != glow);
+                            thing.material.values.push((glow, value[0]));
+                        }
+                        WorldProp::Light(_) | WorldProp::Exposure => {}
+                    }
+                }
+                None => {}
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 fn evaluate_camera_tracks(tracks: &[&Track], t: f64) -> Option<CameraValue> {
     let mut chosen: Option<&Track> = None;
     for &track in tracks {
@@ -1110,7 +1318,7 @@ fn evaluate_camera_tracks(tracks: &[&Track], t: f64) -> Option<CameraValue> {
         return None;
     };
     let u = track_progress(track, t);
-    Some(from.lerp(to, u))
+    Some(from.as_ref()?.lerp(to, u))
 }
 
 fn validate_scheme_ref(scene: &Scene, name: &str) -> Result<()> {
@@ -1161,7 +1369,7 @@ fn track_progress(track: &Track, t: f64) -> f64 {
 
 /// Pick the active (or held) track at time `t` from a slice of tracks on the
 /// same channel, sorted by `(start, end)`.
-fn select_track<'a>(tracks: &[&'a Track], t: f64) -> Option<(&'a Track, f64)> {
+pub(crate) fn select_track<'a>(tracks: &[&'a Track], t: f64) -> Option<(&'a Track, f64)> {
     let mut ordered: Vec<&Track> = tracks.to_vec();
     ordered.sort_by(|a, b| {
         a.start
@@ -1193,7 +1401,7 @@ fn evaluate_scheme_tracks(palette: &Palette, tracks: &[&Track], t: f64) -> Palet
     let TrackKind::Scheme { from, to } = &track.kind else {
         return palette.clone();
     };
-    let from_sc = scheme_opt(palette, from);
+    let from_sc = scheme_opt(palette, from.as_deref().unwrap_or("base"));
     let to_sc = scheme_opt(palette, to);
 
     // Collect every unique token name across base palette and both schemes.
@@ -1275,7 +1483,7 @@ fn evaluate_token_tracks(tracks: &[&Track], t: f64) -> Option<String> {
     let TrackKind::TokenColor { from, to, .. } = &track.kind else {
         return None;
     };
-    Some(lerp_hex_oklab(from, to, u))
+    Some(lerp_hex_oklab(from.as_ref()?, to, u))
 }
 
 fn evaluate_node_tracks(tracks: &[&Track], t: f64) -> Option<AnimValue> {
@@ -1283,7 +1491,7 @@ fn evaluate_node_tracks(tracks: &[&Track], t: f64) -> Option<AnimValue> {
     let TrackKind::NodeProp { from, to, .. } = &track.kind else {
         return None;
     };
-    Some(from.lerp(to, u))
+    Some(from.as_ref()?.lerp(to, u))
 }
 
 fn collect_all_node_names(nodes: &[SceneNode]) -> Vec<String> {
@@ -1305,160 +1513,133 @@ fn collect_all_node_names(nodes: &[SceneNode]) -> Vec<String> {
             }
             SceneNode::Link(l) => out.push(l.name.clone()),
             SceneNode::Instance(i) => out.push(i.name.clone()),
+            SceneNode::World(w) => out.push(w.name.clone()),
         }
     }
     out
 }
 
-fn apply_node_prop(nodes: &mut [SceneNode], target: &str, prop: AnimProp, val: &AnimValue) {
+/// Change a property of the node called `target`. False when that node has no
+/// such property.
+fn apply_node_prop(nodes: &mut [SceneNode], target: &str, prop: AnimProp, val: &AnimValue) -> bool {
+    let inside = |children: &mut Vec<SceneNode>| {
+        let known = collect_all_node_names(children).iter().any(|n| n == target);
+        known.then(|| apply_node_prop(children, target, prop, val))
+    };
     for node in nodes {
-        match node {
-            SceneNode::Place(p) if p.name == target => match (prop, val) {
-                (AnimProp::At, AnimValue::Pair(x, y)) => {
-                    p.position = PlacePosition::At(*x, *y);
-                }
-                (AnimProp::Offset, AnimValue::Pair(dx, dy)) => {
-                    let (ox, oy) = p.offset.unwrap_or((0.0, 0.0));
-                    p.offset = Some((ox + *dx, oy + *dy));
-                }
-                (AnimProp::Size, AnimValue::Pair(w, h)) => {
-                    p.size = Some(Dimension {
-                        w: w.max(0.01),
-                        h: h.max(0.01),
-                    });
-                }
-                (AnimProp::Scale, AnimValue::Scalar(s)) => {
-                    scale_place_centered(p, *s, *s);
-                }
-                (AnimProp::Scale, AnimValue::Pair(sx, sy)) => {
-                    scale_place_centered(p, *sx, *sy);
-                }
-                (AnimProp::Rotation, AnimValue::Scalar(deg)) => {
-                    p.rotation = Some(Rotation(*deg));
-                }
-                (AnimProp::Opacity, AnimValue::Scalar(a)) => {
-                    set_override(
-                        &mut p.overrides,
-                        |op| matches!(op, Operation::Opacity(_)),
-                        Operation::Opacity(NormalizedAmount(a.clamp(0.0, 1.0))),
-                    );
-                }
-                (AnimProp::Blur, AnimValue::Scalar(r)) => {
-                    set_override(
-                        &mut p.overrides,
-                        |op| matches!(op, Operation::Blur(_)),
-                        Operation::Blur(r.max(0.0)),
-                    );
-                }
-                (AnimProp::Fill, AnimValue::Color(hex)) => {
-                    set_override(
-                        &mut p.overrides,
-                        |op| matches!(op, Operation::Fill(_)),
-                        Operation::Fill(Color::Hex(hex.clone())),
-                    );
-                }
-                (AnimProp::Stroke, AnimValue::Color(hex)) => {
-                    set_override(
-                        &mut p.overrides,
-                        |op| matches!(op, Operation::Stroke(_)),
-                        Operation::Stroke(Color::Hex(hex.clone())),
-                    );
-                }
-                _ => {}
-            },
-            SceneNode::Group(g) => {
-                if g.name == target {
-                    match (prop, val) {
-                        (AnimProp::At, AnimValue::Pair(x, y)) => {
-                            g.position = Some((*x, *y));
-                        }
-                        (AnimProp::Offset, AnimValue::Pair(dx, dy)) => {
-                            let (ox, oy) = g.position.unwrap_or((0.0, 0.0));
-                            g.position = Some((ox + *dx, oy + *dy));
-                        }
-                        (AnimProp::Scale, AnimValue::Scalar(s)) => {
-                            g.scale = Some((*s, *s));
-                        }
-                        (AnimProp::Scale, AnimValue::Pair(sx, sy)) => {
-                            g.scale = Some((*sx, *sy));
-                        }
-                        (AnimProp::Rotation, AnimValue::Scalar(deg)) => {
-                            g.rotation = Some(Rotation(*deg));
-                        }
-                        (AnimProp::Opacity, AnimValue::Scalar(a)) => {
-                            g.opacity = Some(a.clamp(0.0, 1.0));
-                        }
-                        _ => {}
-                    }
-                }
-                apply_node_prop(&mut g.children, target, prop, val);
-            }
-            SceneNode::Frame(fr) => {
-                if fr.name == target {
-                    match (prop, val) {
-                        (AnimProp::At, AnimValue::Pair(x, y)) => {
-                            fr.position = Some((*x, *y));
-                        }
-                        (AnimProp::Offset, AnimValue::Pair(dx, dy)) => {
-                            let (ox, oy) = fr.position.unwrap_or((0.0, 0.0));
-                            fr.position = Some((ox + *dx, oy + *dy));
-                        }
-                        (AnimProp::Size, AnimValue::Pair(w, h)) => {
-                            fr.size = Some(Dimension {
-                                w: w.max(0.01),
-                                h: h.max(0.01),
-                            });
-                        }
-                        (AnimProp::Opacity, AnimValue::Scalar(a)) => {
-                            fr.opacity = Some(a.clamp(0.0, 1.0));
-                        }
-                        (AnimProp::Fill, AnimValue::Color(hex)) => {
-                            fr.fill = Some(Color::Hex(hex.clone()));
-                        }
-                        _ => {}
-                    }
-                }
-                apply_node_prop(&mut fr.children, target, prop, val);
-            }
-            SceneNode::Boolean(b) => {
-                if b.name == target {
-                    match (prop, val) {
-                        (AnimProp::Opacity, AnimValue::Scalar(a)) => {
-                            set_override(
-                                &mut b.operations,
-                                |op| matches!(op, Operation::Opacity(_)),
-                                Operation::Opacity(NormalizedAmount(a.clamp(0.0, 1.0))),
-                            );
-                        }
-                        (AnimProp::Blur, AnimValue::Scalar(r)) => {
-                            set_override(
-                                &mut b.operations,
-                                |op| matches!(op, Operation::Blur(_)),
-                                Operation::Blur(r.max(0.0)),
-                            );
-                        }
-                        (AnimProp::Fill, AnimValue::Color(hex)) => {
-                            set_override(
-                                &mut b.operations,
-                                |op| matches!(op, Operation::Fill(_)),
-                                Operation::Fill(Color::Hex(hex.clone())),
-                            );
-                        }
-                        (AnimProp::Stroke, AnimValue::Color(hex)) => {
-                            set_override(
-                                &mut b.operations,
-                                |op| matches!(op, Operation::Stroke(_)),
-                                Operation::Stroke(Color::Hex(hex.clone())),
-                            );
-                        }
-                        _ => {}
-                    }
-                }
-                apply_node_prop(&mut b.children, target, prop, val);
-            }
-            _ => {}
+        if node.name() == Some(target) {
+            return change_node(node, prop, val);
+        }
+        let found = match node {
+            SceneNode::Group(g) => inside(&mut g.children),
+            SceneNode::Frame(f) => inside(&mut f.children),
+            SceneNode::Boolean(b) => inside(&mut b.children),
+            _ => None,
+        };
+        if let Some(changed) = found {
+            return changed;
         }
     }
+    false
+}
+
+fn change_node(node: &mut SceneNode, prop: AnimProp, val: &AnimValue) -> bool {
+    let pair = match *val {
+        AnimValue::Pair(x, y) => (x, y),
+        AnimValue::Scalar(n) => (n, n),
+        AnimValue::Color(_) => (0.0, 0.0),
+    };
+    let sides = Dimension {
+        w: pair.0.max(0.01),
+        h: pair.1.max(0.01),
+    };
+    let share = pair.0.clamp(0.0, 1.0);
+    let moved = |from: Option<(f64, f64)>| {
+        let (x, y) = from.unwrap_or_default();
+        Some((x + pair.0, y + pair.1))
+    };
+    // Properties that are written as lines below a shape.
+    let line = match (prop, val) {
+        (AnimProp::Opacity, _) => Some(Operation::Opacity(NormalizedAmount(share))),
+        (AnimProp::Blur, _) => Some(Operation::Blur(pair.0.max(0.0))),
+        (AnimProp::Fill, AnimValue::Color(hex)) => Some(Operation::Fill(Color::Hex(hex.clone()))),
+        (AnimProp::Stroke, AnimValue::Color(hex)) => {
+            Some(Operation::Stroke(Color::Hex(hex.clone())))
+        }
+        _ => None,
+    };
+    let write = |lines: &mut Vec<Operation>, line: Operation| {
+        let kind = std::mem::discriminant(&line);
+        set_override(lines, |op| std::mem::discriminant(op) == kind, line);
+    };
+    match node {
+        SceneNode::Place(p) => match (prop, line) {
+            (_, Some(line)) => write(&mut p.overrides, line),
+            (AnimProp::At, _) => p.position = PlacePosition::At(pair.0, pair.1),
+            (AnimProp::Offset, _) => p.offset = moved(p.offset),
+            (AnimProp::Size, _) => p.size = Some(sides),
+            (AnimProp::Scale, _) => scale_place_centered(p, pair.0, pair.1),
+            (AnimProp::Rotation, _) => p.rotation = Some(Rotation(pair.0)),
+            _ => return false,
+        },
+        SceneNode::Boolean(b) => match line {
+            Some(line) => write(&mut b.operations, line),
+            None => return false,
+        },
+        SceneNode::Group(g) => match prop {
+            AnimProp::At => g.position = Some(pair),
+            AnimProp::Offset => g.position = moved(g.position),
+            AnimProp::Scale => g.scale = Some(pair),
+            AnimProp::Rotation => g.rotation = Some(Rotation(pair.0)),
+            AnimProp::Opacity => g.opacity = Some(share),
+            _ => return false,
+        },
+        SceneNode::Frame(f) => match prop {
+            AnimProp::At => f.position = Some(pair),
+            AnimProp::Offset => f.position = moved(f.position),
+            AnimProp::Size => f.size = Some(sides),
+            AnimProp::Opacity => f.opacity = Some(share),
+            AnimProp::Fill => match val {
+                AnimValue::Color(hex) => f.fill = Some(Color::Hex(hex.clone())),
+                _ => return false,
+            },
+            _ => return false,
+        },
+        SceneNode::World(w) => match prop {
+            AnimProp::At => w.at = pair,
+            AnimProp::Offset => w.at = (w.at.0 + pair.0, w.at.1 + pair.1),
+            AnimProp::Size => w.size = Some(sides),
+            AnimProp::Opacity => w.opacity = Some(share),
+            _ => return false,
+        },
+        SceneNode::Instance(i) => match prop {
+            AnimProp::At => i.position = Some(pair),
+            AnimProp::Offset => i.position = moved(i.position),
+            AnimProp::Scale | AnimProp::Rotation | AnimProp::Opacity => {
+                // An instance has nowhere to keep these. A group in its place
+                // does, and the instance stands at the corner of it.
+                let mut group = crate::scene::Group {
+                    name: i.name.clone(),
+                    children: Vec::new(),
+                    position: i.position.take(),
+                    scale: None,
+                    rotation: None,
+                    flip: None,
+                    skew: None,
+                    clip: None,
+                    mask: None,
+                    opacity: None,
+                    blend: None,
+                };
+                group.children.push(node.clone());
+                *node = SceneNode::Group(group);
+                return change_node(node, prop, val);
+            }
+            _ => return false,
+        },
+        SceneNode::Link(_) => return false,
+    }
+    true
 }
 
 fn scale_place_centered(p: &mut crate::scene::Place, sx: f64, sy: f64) {

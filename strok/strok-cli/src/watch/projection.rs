@@ -132,7 +132,10 @@ fn collect_edit_targets(
             SceneNode::Frame(frame) => {
                 collect_edit_targets(scene, &frame.children, editable, targets)
             }
-            SceneNode::Place(_) | SceneNode::Link(_) | SceneNode::Instance(_) => {}
+            SceneNode::Place(_)
+            | SceneNode::Link(_)
+            | SceneNode::Instance(_)
+            | SceneNode::World(_) => {}
         }
     }
 }
@@ -167,7 +170,7 @@ pub(super) fn collect_linked_shapes(
             SceneNode::Group(group) => collect_linked_shapes(&group.children, names),
             SceneNode::Boolean(boolean) => collect_linked_shapes(&boolean.children, names),
             SceneNode::Frame(frame) => collect_linked_shapes(&frame.children, names),
-            SceneNode::Place(_) | SceneNode::Instance(_) => {}
+            SceneNode::Place(_) | SceneNode::Instance(_) | SceneNode::World(_) => {}
         }
     }
 }

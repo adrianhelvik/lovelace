@@ -45,6 +45,18 @@ other constructs that require the [full language](../strok/DSL_SPEC.md).
   With no linked score it plays the picture silently. Starting the song
   takes over playback.
 
+## Rooms with depth
+
+A drawing can hold a `world`: a table, a chair or solid letters in real light.
+[Make it real](../examples/make-it-real/) starts as a flat page and pulls back to show
+that the page stands on a table. While you work the stage first shows a quick
+draft, and lights it better when you pause. The language is described under
+[Worlds](../strok/DSL_SPEC.md#worlds-solid-things-in-real-light).
+
+The timeline shows every line of a `timeline` block, also those that use a named
+moment such as `drop` or a section of the song. Things that enter or leave have a
+**Look** in the inspector.
+
 To assemble a film, choose **Sequence…** on the starting example or a
 blank canvas and select one or more Strøk scenes. **Add shots…** appends
 more. Stills start with a four-second hold. Move or remove a shot in its

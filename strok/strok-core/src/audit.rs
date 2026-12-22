@@ -1308,7 +1308,7 @@ fn collect_all_places(nodes: &[SceneNode]) -> Vec<&Place> {
             SceneNode::Group(g) => places.extend(collect_all_places(&g.children)),
             SceneNode::Boolean(b) => places.extend(collect_all_places(&b.children)),
             SceneNode::Frame(fr) => places.extend(collect_all_places(&fr.children)),
-            SceneNode::Link(_) | SceneNode::Instance(_) => {}
+            SceneNode::Link(_) | SceneNode::Instance(_) | SceneNode::World(_) => {}
         }
     }
     places

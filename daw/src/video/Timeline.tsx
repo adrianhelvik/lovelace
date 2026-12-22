@@ -2,7 +2,7 @@ import { createMemo, createSignal, For, Index, onCleanup, onMount, Show } from "
 import UiIcon from "../components/UiIcon";
 import { editVideoTrack, type VideoSource, type VideoTrack } from "./model";
 import type { PreviewInfo } from "./preview";
-import { clampTime, formatTimecode, rulerStep, snapEndpoint, stepFrame, timeInSeconds } from "./timelineHelpers";
+import { clampTime, formatTimecode, rulerStep, snapEndpoint, momentInSeconds, stepFrame } from "./timelineHelpers";
 import "./timeline.css";
 
 interface TimelineProps {
@@ -55,7 +55,7 @@ export default function Timeline(props: TimelineProps) {
   const fps = () => props.info.fps > 0 ? props.info.fps : 30;
   const current = () => clampTime(props.time, duration());
   const percent = (time: number) => `${100 * clampTime(time, duration()) / duration()}%`;
-  const resolve = (time: string) => timeInSeconds(time, props.secondsAt, props.beatsPerBar, props.model.timeline?.bpm);
+  const resolve = (time: string) => momentInSeconds(time, props);
   const tracks = createMemo<TrackRange[]>(() => (props.model.timeline?.tracks ?? []).map((track) => ({
     track, start: resolve(track.start), end: resolve(track.end),
   })));

@@ -364,7 +364,7 @@ impl FinishJob {
 }
 
 /// Hex keeps the payload free of characters that XML or a URL would escape.
-fn encode(value: &impl Serialize) -> String {
+pub(crate) fn encode(value: &impl Serialize) -> String {
     use fmt::Write;
     let bytes = bincode::serialize(value).unwrap_or_default();
     let mut out = String::with_capacity(bytes.len() * 2);
@@ -374,7 +374,7 @@ fn encode(value: &impl Serialize) -> String {
     out
 }
 
-fn decode<T: serde::de::DeserializeOwned>(hex: &str) -> Option<T> {
+pub(crate) fn decode<T: serde::de::DeserializeOwned>(hex: &str) -> Option<T> {
     let digit = |b: u8| (b as char).to_digit(16);
     let bytes: Option<Vec<u8>> = hex
         .as_bytes()

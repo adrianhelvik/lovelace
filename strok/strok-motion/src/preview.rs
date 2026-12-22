@@ -35,6 +35,9 @@ pub struct PreviewInfo {
     /// Something the author should know, such as why the picture is empty.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// Whether the film has a room with depth. Ask for a low quality first, and
+    /// for the full quality when the picture stands still.
+    pub has_world: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -43,6 +46,8 @@ pub struct PreviewClock {
     pub beats_per_bar: f64,
     /// Tempo changes as pairs of absolute beat and BPM, excluding the opening tempo.
     pub changes: Vec<(f64, f64)>,
+    /// The parts of the song, with the second each one starts at.
+    pub sections: Vec<(String, f64)>,
 }
 
 impl From<&TimelineClock> for PreviewClock {
@@ -50,6 +55,7 @@ impl From<&TimelineClock> for PreviewClock {
         Self {
             bpm: clock.points.first().map_or(120.0, |point| point.bpm),
             beats_per_bar: clock.beats_per_bar,
+            sections: clock.sections.clone(),
             changes: clock
                 .points
                 .iter()
@@ -138,6 +144,7 @@ impl Preview {
             clock,
             shots,
             note: self.plan.note().map(str::to_owned),
+            has_world: self.plan.has_world(),
         }
     }
 
@@ -159,9 +166,11 @@ impl Preview {
         width: Option<u32>,
         passage: Option<Passage>,
         fallback_audio: Option<PathBuf>,
+        quality: f64,
     ) -> Result<crate::VideoReport> {
         let options = AnimateOptions {
             width,
+            world_samples: Some(quality),
             passage,
             fallback_audio,
             background: self.render_options.background.clone(),
@@ -181,12 +190,19 @@ impl Preview {
 
     /// Render an absolute document timestamp to PNG, preserving its aspect ratio.
     pub fn frame(&self, time: f64, width: u32) -> Result<Vec<u8>> {
-        self.frame_with_draft(time, width, None)
+        self.frame_with_draft(time, width, 1.0, None)
     }
 
     /// During direct manipulation only the single scene's geometry changes.
     /// Reuse its score, resources and clock until the pointer is released.
-    pub fn frame_with_draft(&self, time: f64, width: u32, draft: Option<&str>) -> Result<Vec<u8>> {
+    /// `quality` is the share of their light that worlds get, up to 1.
+    pub fn frame_with_draft(
+        &self,
+        time: f64,
+        width: u32,
+        quality: f64,
+        draft: Option<&str>,
+    ) -> Result<Vec<u8>> {
         let time = self.clamped_time(time)?;
         if width == 0 {
             bail!("preview width must be greater than 0");
@@ -198,7 +214,10 @@ impl Preview {
             time,
             width,
             height,
-            &self.render_options,
+            &RenderOptions {
+                world_samples: Some(quality),
+                ..self.render_options.clone()
+            },
             self.scheme.as_deref(),
             false,
             draft,
@@ -244,6 +263,7 @@ impl Preview {
                     SceneNode::Boolean(node) => (&node.name, format!("boolean-{}", node.op.name())),
                     SceneNode::Frame(node) => (&node.name, "frame".to_owned()),
                     SceneNode::Instance(node) => (&node.name, "instance".to_owned()),
+                    SceneNode::World(node) => (&node.name, "world".to_owned()),
                     SceneNode::Link(_) => return None,
                 };
                 Some(Layer {
@@ -277,6 +297,7 @@ fn node_bounds(node: &SceneNode, boxes: &HashMap<String, Bounds>) -> Option<Boun
         SceneNode::Boolean(node) => boxes.get(&node.name).copied(),
         SceneNode::Frame(node) => boxes.get(&node.name).copied(),
         SceneNode::Instance(node) => boxes.get(&node.name).copied(),
+        SceneNode::World(node) => boxes.get(&node.name).copied(),
         SceneNode::Link(_) => None,
     }
 }
@@ -284,9 +305,11 @@ fn node_bounds(node: &SceneNode, boxes: &HashMap<String, Bounds>) -> Option<Boun
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::soundtrack::Soundtrack;
     use crate::{render_frames_dir, render_video, TempFileGuard};
     use lovelace::audio::beat_map::BeatMap;
     use std::process::Command;
+    use strok_core::animate::TimeValue;
 
     const CARD: &str = "documentsize 64x32
 shape card template=rectangle
@@ -295,6 +318,37 @@ place moving shape=card at=5*$beat,2*$t size=8x8
 group fixed at=30,4
   place child shape=card at=2,3 size=6x9
 ";
+
+    #[test]
+    fn a_film_tells_whether_it_has_a_world_wherever_that_is() {
+        let has_world = |source: &str| {
+            Preview::new(source, None, &AnimateOptions::default())
+                .unwrap()
+                .info()
+                .has_world
+        };
+        let world = "world room\n  place ball solid=sphere at=0,0,0 size=1\n";
+        let inside = world.replace('\n', "\n  ");
+        assert!(!has_world("documentsize 64x32\n"));
+        assert!(has_world(&format!("documentsize 64x32\n{world}")));
+        assert!(has_world(&format!(
+            "documentsize 64x32\ncomponent stage\n  {inside}\ninstance one from=stage\n"
+        )));
+    }
+
+    #[test]
+    fn low_quality_only_changes_worlds() {
+        let flat = Preview::new(CARD, None, &AnimateOptions::default()).unwrap();
+        let frame = |preview: &Preview, quality| preview.frame_with_draft(0.0, 64, quality, None);
+        assert_eq!(frame(&flat, 0.01).unwrap(), frame(&flat, 1.0).unwrap());
+        if !strok_render::world::available() {
+            eprintln!("skipped: worlds need a graphics card with ray tracing");
+            return;
+        }
+        let world = "documentsize 64x32\nworld room\n  place ball solid=sphere size=1\n";
+        let world = Preview::new(world, None, &AnimateOptions::default()).unwrap();
+        assert_ne!(frame(&world, 0.01).unwrap(), frame(&world, 1.0).unwrap());
+    }
 
     #[test]
     fn preview_owns_its_plan_and_renders_the_same_frames_as_export() {
@@ -317,7 +371,9 @@ group fixed at=30,4
             (64.0, 32.0, 2.0, 2.0)
         );
         let moved = CARD.replace("30,4", "18,8");
-        let draft = preview.frame_with_draft(1.5, 64, Some(&moved)).unwrap();
+        let draft = preview
+            .frame_with_draft(1.5, 64, 1.0, Some(&moved))
+            .unwrap();
         assert_eq!(
             draft,
             Preview::new(&moved, None, &options)
@@ -418,6 +474,27 @@ group fixed at=30,4
         assert!(!preview.frame(3.5, 64).unwrap().is_empty());
         assert!(preview.layers(3.5).unwrap().is_empty());
     }
+
+    #[test]
+    fn beats_and_sections_in_a_shot_are_counted_from_its_start() {
+        let options = AnimateOptions {
+            host_clock: Some((BeatMap::new(48_000.0, 60.0, &[(3.0, 120.0)]), 3.0)),
+            ..Default::default()
+        };
+        let mut track = Soundtrack::load(None, 10.0, None, &options).unwrap();
+        let clock = std::sync::Arc::make_mut(&mut track.timeline_clock);
+        clock.sections = vec![("verse".into(), 1.0), ("chorus".into(), 3.0)];
+        let time = track.shot_context(2.0, 0.5, 4.0, 10.0);
+        let clock = time.timeline_clock.unwrap();
+        // One beat at the first tempo, and the others twice as fast.
+        assert_eq!(clock.seconds(TimeValue::Beats(1.0)), 1.0);
+        assert_eq!(clock.seconds(TimeValue::Beats(3.0)), 2.0);
+        let sections = vec![("verse".into(), -1.0), ("chorus".into(), 1.0)];
+        assert_eq!(clock.sections, sections);
+        assert_eq!(time.t, 0.5);
+        assert_eq!(time.audio.unwrap().beat, 2.5);
+    }
+
     #[test]
     fn timeline_spans_use_the_host_tempo_map_and_meter() {
         let source =
@@ -501,6 +578,16 @@ play(music)
         assert_eq!(
             score.layers(2.25).unwrap()[0].bbox,
             Some([7.5, 0.0, 8.0, 8.0])
+        );
+
+        // The parts of the song are moments that a timeline can use.
+        let sections = vec![("first".to_string(), 0.0), ("second".to_string(), 1.5)];
+        assert_eq!(info.clock.sections, sections);
+        let named = source("").replace("1bar..2bars", "second..second+1bar");
+        let named = Preview::new(&named, Some(&path), &options).unwrap();
+        assert_eq!(
+            named.layers(2.25).unwrap()[0].bbox,
+            score.layers(2.25).unwrap()[0].bbox
         );
 
         let explicit = Preview::new(&source("bpm=120"), Some(&path), &options).unwrap();

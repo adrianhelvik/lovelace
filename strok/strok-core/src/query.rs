@@ -163,6 +163,25 @@ fn collect_elements(
                     bbox: boxes.get(&i.name).copied(),
                 });
             }
+            SceneNode::World(w) => {
+                out.push(Element {
+                    name: w.name.clone(),
+                    kind: "world".to_string(),
+                    shape_ref: String::new(),
+                    bbox: boxes.get(&w.name).copied(),
+                });
+                for thing in &w.things {
+                    use crate::world::model::What;
+                    let (What::Solid(what) | What::Shape(what)) = &thing.what;
+                    let name = format!("{}.{}", w.name, thing.name);
+                    out.push(Element {
+                        bbox: boxes.get(&name).copied(),
+                        name,
+                        kind: "thing".to_string(),
+                        shape_ref: what.clone(),
+                    });
+                }
+            }
             SceneNode::Link(_) => {}
         }
     }

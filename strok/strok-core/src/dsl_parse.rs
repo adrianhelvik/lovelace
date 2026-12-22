@@ -7,10 +7,11 @@ use crate::error::{Result, StrokError};
 use crate::scene::*;
 use crate::shape::*;
 use crate::types::*;
+use crate::world::model::WorldProp;
 
 use crate::animate::{
-    AnimProp, AnimValue, CameraProp, CameraValue, Easing, Sequence, Shot, TimeContext, TimeValue,
-    Timeline, Track, TrackKind, Transition,
+    AnimProp, AnimValue, CameraProp, CameraValue, Easing, Said, Sequence, Shot, TimeContext,
+    TimeValue, Timeline, Track, TrackKind, Transition,
 };
 use crate::diagnostics::{suggest, Diagnostic};
 use crate::expr::{eval_scalar, Env};
@@ -19,6 +20,7 @@ use std::path::{Path, PathBuf};
 
 mod place;
 mod shader;
+mod world;
 
 use place::parse_place_line;
 use shader::{parse_finish_block, parse_shader_block, parse_shader_paint};
@@ -47,6 +49,9 @@ const TOP_LEVEL_KEYWORDS: &[&str] = &[
     "sequence",
     "shader",
     "finish",
+    "solid",
+    "material",
+    "world",
 ];
 
 /// Valid operations inside a `shape` block (for suggestions, E3.1).
@@ -107,18 +112,27 @@ pub fn parse_file(input: &str) -> Result<Scene> {
 pub fn parse_file_at(input: &str, time: TimeContext) -> Result<Scene> {
     let lines = tokenize_lines(input);
     let eval_time = time.t;
-    let eval_frame = frame_index(&time);
+    let (eval_frame, eval_moment) = frame_index(&time);
     let mut parser = LineParser::new_with_time(lines, time);
     let mut scene = parser.parse_scene()?;
     scene.runtime.eval_time = eval_time;
     scene.runtime.eval_frame = eval_frame;
+    scene.runtime.eval_moment = eval_moment;
+    parser.read_timeline(&mut scene)?;
     Ok(scene)
 }
 
+/// Parse a document that another one uses. Its own timeline has no say there.
+fn parse_module(input: &str, time: &TimeContext) -> Result<Scene> {
+    LineParser::new_with_time(tokenize_lines(input), time.clone()).parse_scene()
+}
+
 /// The frame whose exposure contains `time`. A moment inside the exposure
-/// belongs to the frame that opened the shutter, so this rounds down.
-fn frame_index(time: &TimeContext) -> u64 {
-    (time.t * time.fps + 1e-6).max(0.0) as u64
+/// belongs to the frame that opened the shutter, so this rounds down. The
+/// second number says how far into that frame it is, in thousandths.
+fn frame_index(time: &TimeContext) -> (u64, u32) {
+    let frames = (time.t * time.fps + 1e-6).max(0.0);
+    (frames as u64, (frames.fract() * 1000.0) as u32)
 }
 
 /// Parse with error recovery (E3.1): one malformed top-level block no longer
@@ -143,11 +157,12 @@ pub fn parse_file_with_path(input: &str, file_path: &Path) -> Result<Scene> {
 pub fn parse_file_with_path_at(input: &str, file_path: &Path, time: TimeContext) -> Result<Scene> {
     let lines = tokenize_lines(input);
     let eval_time = time.t;
-    let eval_frame = frame_index(&time);
+    let (eval_frame, eval_moment) = frame_index(&time);
     let mut parser = LineParser::new_with_time(lines, time.clone());
     let mut scene = parser.parse_scene()?;
     scene.runtime.eval_time = eval_time;
     scene.runtime.eval_frame = eval_frame;
+    scene.runtime.eval_moment = eval_moment;
 
     // Resolve imports
     let canonical = file_path
@@ -157,6 +172,7 @@ pub fn parse_file_with_path_at(input: &str, file_path: &Path, time: TimeContext)
     let mut visited = HashSet::new();
     visited.insert(canonical.clone());
     resolve_imports(&mut scene, file_path, &mut visited, &time)?;
+    parser.read_timeline(&mut scene)?;
 
     Ok(scene)
 }
@@ -187,10 +203,11 @@ fn resolve_imports(
 
             // Std modules are self-contained (no further imports), but reuse
             // the same recursive resolver for consistency/future-proofing.
-            let mut imported_scene = parse_file_at(source, time.clone())?;
+            let mut imported_scene = parse_module(source, time)?;
             let marker = PathBuf::from(format!("std::{}", module_name));
             resolve_imports(&mut imported_scene, &marker, visited, time)?;
             merge_shaders(scene, &mut imported_scene, import.namespace.as_deref());
+            merge_solids(scene, &mut imported_scene, import.namespace.as_deref());
 
             for mut shape in imported_scene.shapes {
                 if let Some(ns) = &import.namespace {
@@ -220,14 +237,21 @@ fn resolve_imports(
             StrokError::ParseError(format!("cannot read import '{}': {}", import.path, e))
         })?;
 
-        let mut imported_scene = parse_file_at(&content, time.clone())?;
+        let mut imported_scene = parse_module(&content, time)?;
         resolve_imports(&mut imported_scene, &canonical, visited, time)?;
         // Allow diamond imports (e.g. shot -> assets -> palette AND shot -> palette).
         visited.remove(&canonical);
         merge_shaders(scene, &mut imported_scene, import.namespace.as_deref());
+        let import_dir = canonical.parent();
+        for solid in &mut imported_scene.solids {
+            use crate::world::model::SolidKind;
+            if let (SolidKind::Model { src, .. }, Some(dir)) = (&mut solid.kind, import_dir) {
+                *src = dir.join(src.as_str()).to_string_lossy().into_owned();
+            }
+        }
+        merge_solids(scene, &mut imported_scene, import.namespace.as_deref());
 
         // Merge shapes (not nodes) from imported scene.
-        let import_dir = canonical.parent();
         for mut shape in imported_scene.shapes {
             if let Some(dir) = import_dir {
                 for op in &mut shape.operations {
@@ -289,6 +313,40 @@ fn resolve_imports(
     }
 
     Ok(())
+}
+
+/// Move the solids and materials of an imported module into `scene`.
+fn merge_solids(scene: &mut Scene, module: &mut Scene, namespace: Option<&str>) {
+    let own: HashSet<String> = module.materials.iter().map(|m| m.name.clone()).collect();
+    let qualified = |name: &str| match namespace {
+        Some(ns) => format!("{ns}.{name}"),
+        None => name.to_string(),
+    };
+    let rename = |spec: &mut crate::world::model::MaterialSpec| {
+        if let Some(base) = spec.base.as_mut().filter(|b| own.contains(*b)) {
+            *base = qualified(base);
+        }
+    };
+    for mut material in module.materials.drain(..) {
+        rename(&mut material.spec);
+        material.name = qualified(&material.name);
+        if !scene.materials.iter().any(|m| m.name == material.name) {
+            scene.imported_solid_names.insert(material.name.clone());
+            scene.materials.push(material);
+        }
+    }
+    for mut solid in module.solids.drain(..) {
+        rename(&mut solid.material);
+        use crate::world::model::SolidKind;
+        if let SolidKind::Extrude { shape, .. } | SolidKind::Lathe { shape } = &mut solid.kind {
+            *shape = qualified(shape);
+        }
+        solid.name = qualified(&solid.name);
+        if !scene.solids.iter().any(|s| s.name == solid.name) {
+            scene.imported_solid_names.insert(solid.name.clone());
+            scene.solids.push(solid);
+        }
+    }
 }
 
 /// Move the shaders of an imported module into `scene`. A namespace renames
@@ -494,6 +552,8 @@ struct LineParser {
     /// Expression environment built from `let` bindings (C13). Scalar
     /// expressions on scene-node / shape-op lines resolve `$name` against this.
     env: Env,
+    /// The head and the body of the timeline, which is read last.
+    timeline: Option<(Line, Vec<Line>)>,
 }
 
 impl LineParser {
@@ -517,6 +577,7 @@ impl LineParser {
             lines,
             pos: 0,
             env: Env::with_time(time),
+            timeline: None,
         }
     }
 
@@ -556,6 +617,14 @@ impl LineParser {
         Ok(scene)
     }
 
+    /// Read the timeline when all that it can move is known.
+    fn read_timeline(&self, scene: &mut Scene) -> Result<()> {
+        if let Some((line, body)) = &self.timeline {
+            scene.timeline = Some(parse_timeline_block(line, body, &self.env, scene)?);
+        }
+        Ok(())
+    }
+
     /// Error-recovering variant of [`parse_scene`]. Each top-level block is
     /// parsed independently; a failing block records a [`Diagnostic`] and the
     /// parser skips its body, then continues. Returns the partial scene + every
@@ -589,6 +658,11 @@ impl LineParser {
                     self.skip_failed_block(start_pos, base_indent);
                 }
             }
+        }
+        match (self.read_timeline(&mut scene), &self.timeline) {
+            (Err(StrokError::ParseDiagnostics(mut ds)), _) => diags.append(&mut ds),
+            (Err(e), Some((line, _))) => diags.push(legacy_error_diag(line, &e)),
+            _ => {}
         }
 
         (scene, diags)
@@ -661,7 +735,8 @@ impl LineParser {
                 let line = self.advance().clone();
                 self.collect_body(base_indent); // `let` is single-line; ignore stray body
                 let (name, source, value) = parse_let_line(&line, &self.env, scene)?;
-                self.env.set(name.clone(), value);
+                let (_, _, at_rest) = parse_let_line(&line, &self.env.at_rest(), scene)?;
+                self.env.set_moving(name.clone(), value, at_rest);
                 scene.lets.push((name, source, value));
             }
             "shape" => {
@@ -745,14 +820,13 @@ impl LineParser {
             "timeline" => {
                 let line = self.advance().clone();
                 let body = self.collect_body(base_indent);
-                if scene.timeline.is_some() {
+                if self.timeline.is_some() {
                     return Err(parse_err(
                         &line,
                         "duplicate timeline block (only one timeline per document is supported)",
                     ));
                 }
-                let timeline = parse_timeline_block(&line, &body, &self.env)?;
-                scene.timeline = Some(timeline);
+                self.timeline = Some((line, body));
             }
             "sequence" => {
                 let line = self.advance().clone();
@@ -785,6 +859,36 @@ impl LineParser {
                     return Err(parse_err(&line, "a document has one finish block"));
                 }
                 scene.finish = parse_finish_block(&line, &body, &self.env)?;
+            }
+            "solid" => {
+                let line = self.advance().clone();
+                let body = self.collect_body(base_indent);
+                let solid = world::parse_solid(&line, &body, &self.env)?;
+                if scene.solids.iter().any(|s| s.name == solid.name) {
+                    return Err(parse_err(
+                        &line,
+                        &format!("solid '{}' is defined twice", solid.name),
+                    ));
+                }
+                scene.solids.push(solid);
+            }
+            "material" => {
+                let line = self.advance().clone();
+                let body = self.collect_body(base_indent);
+                let material = world::parse_material(&line, &body, &self.env)?;
+                if scene.materials.iter().any(|m| m.name == material.name) {
+                    return Err(parse_err(
+                        &line,
+                        &format!("material '{}' is defined twice", material.name),
+                    ));
+                }
+                scene.materials.push(material);
+            }
+            "world" => {
+                let line = self.advance().clone();
+                let body = self.collect_body(base_indent);
+                let world = world::parse_world(&line, &body, &self.env)?;
+                scene.nodes.push(SceneNode::World(Box::new(world)));
             }
             "unlink" | "reorder" => {
                 self.advance();
@@ -1840,6 +1944,10 @@ fn parse_group_header(line: &Line, env: &Env) -> Result<Group> {
     let name = line.tokens[1].clone();
     validate_ident(&name).map_err(|e| parse_err(line, &format!("invalid group name: {e}")))?;
     let attrs = parse_kv_attrs(&line.tokens[2..]);
+    let keys = [
+        "at", "scale", "rotation", "flip", "skew", "clip", "mask", "opacity", "blend",
+    ];
+    world::known(line, &attrs, "a group", &[&keys])?;
 
     // Coordinates, scale factors, and rotation may be scalar expressions.
     let position = if let Some(at_val) = attrs.get("at") {
@@ -2297,12 +2405,16 @@ fn parse_container_body(
                 body_line, &sub_body, env,
             )?)),
             "instance" => children.push(SceneNode::Instance(parse_instance_line(body_line, env)?)),
+            "world" => {
+                let world = world::parse_world(body_line, &sub_body, env)?;
+                children.push(SceneNode::World(Box::new(world)));
+            }
             _ => {
                 return Err(parse_err(
                     body_line,
                     &format!(
                         "unexpected '{}' in frame/component (allowed: fill, round-corners, \
-                         opacity, place, group, frame, instance)",
+                         opacity, place, group, frame, instance, world)",
                         keyword
                     ),
                 ));
@@ -2904,13 +3016,41 @@ fn split_top_level_comma(s: &str) -> Option<(&str, &str)> {
     split_at.map(|i| (&s[..i], &s[i + 1..]))
 }
 
-/// Split `s` on a single top-level `x` dimension separator, ignoring any `x`
+/// Split `s` on every comma outside parentheses.
+fn split_top_level(s: &str, separator: char) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let (mut depth, mut start) = (0_usize, 0);
+    for (idx, ch) in s.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            c if c == separator && depth == 0 => {
+                parts.push(&s[start..idx]);
+                start = idx + c.len_utf8();
+            }
+            _ => {}
+        }
+    }
+    parts.push(&s[start..]);
+    parts
+}
+
+/// Split `s` on a single top-level `x` dimension separator.
+fn split_top_level_dim_x(s: &str) -> Option<(&str, &str)> {
+    match split_top_level_dims(s).as_slice() {
+        [w, h] => Some((w, h)),
+        _ => None,
+    }
+}
+
+/// Split `s` on every top-level `x` dimension separator, ignoring any `x`
 /// inside parentheses, directly after `$` (like `$x`), or inside a function
 /// call identifier (like `max(...)`, `mix(...)`, `exp(...)`).
-fn split_top_level_dim_x(s: &str) -> Option<(&str, &str)> {
+fn split_top_level_dims(s: &str) -> Vec<&str> {
     let bytes = s.as_bytes();
     let mut depth: usize = 0;
-    let mut split_at: Option<usize> = None;
+    let mut parts = Vec::new();
+    let mut start = 0;
     for (idx, ch) in s.char_indices() {
         match ch {
             '(' => depth += 1,
@@ -2937,15 +3077,14 @@ fn split_top_level_dim_x(s: &str) -> Option<(&str, &str)> {
                 if prev_is_ident_letter && after_ident.starts_with('(') {
                     continue;
                 }
-                if split_at.is_some() {
-                    return None;
-                }
-                split_at = Some(idx);
+                parts.push(&s[start..idx]);
+                start = idx + 1;
             }
             _ => {}
         }
     }
-    split_at.map(|i| (&s[..i], &s[i + 1..]))
+    parts.push(&s[start..]);
+    parts
 }
 
 /// If `s` is wrapped in a single matching pair of outer parentheses `( ... )`,
@@ -2988,6 +3127,15 @@ fn eval_axis_pair(line: &Line, raw: &str, env: &Env) -> Result<(f64, f64)> {
 /// Accepts optional outer parentheses like `at=(640, 360)`.
 fn eval_coord(line: &Line, s: &str, env: &Env) -> Result<(f64, f64)> {
     let inner = strip_enclosing_parens(s);
+    if split_top_level(inner, ',').len() == 3 {
+        return Err(parse_err(
+            line,
+            &format!(
+                "'{s}' has three numbers, and a place on the page has two. To move a thing \
+                 in a world, write the world first, as in room.mug"
+            ),
+        ));
+    }
     let Some((x_raw, y_raw)) = split_top_level_comma(inner) else {
         return Err(parse_err(
             line,
@@ -3128,6 +3276,8 @@ fn timeline_seconds(value: TimeValue, bpm: Option<f64>, time: &TimeContext) -> f
 
 fn read_timeline_header(line: &Line) -> Result<TimelineHeader> {
     let attrs = parse_kv_attrs(&line.tokens[1..]);
+    let keys = ["duration", "fps", "bpm", "audio"];
+    world::known(line, &attrs, "a timeline", &[&keys])?;
     let bpm = match attrs.get("bpm") {
         Some(raw) => {
             let b: f64 = raw
@@ -3178,7 +3328,7 @@ fn read_timeline_header(line: &Line) -> Result<TimelineHeader> {
 }
 
 /// Parse a top-level `timeline` block.
-fn parse_timeline_block(line: &Line, body: &[Line], env: &Env) -> Result<Timeline> {
+fn parse_timeline_block(line: &Line, body: &[Line], env: &Env, scene: &Scene) -> Result<Timeline> {
     let header = read_timeline_header(line)?;
     let seconds = |value| timeline_seconds(value, header.bpm, env.time());
     let duration = seconds(header.duration);
@@ -3186,14 +3336,70 @@ fn parse_timeline_block(line: &Line, body: &[Line], env: &Env) -> Result<Timelin
         return Err(parse_err(line, "timeline duration must be greater than 0"));
     }
 
+    let in_world = |target: &str| crate::timeline::stands_in_world(scene, &scene.nodes, target);
+    let score = env.time().timeline_clock.as_deref();
+    // The names of a score are known once it has been read. Until then they do
+    // not hinder a look at the document.
+    let unread = score.is_none() && header.audio.is_some();
+    let own_tempo = header.bpm.map(|bpm| crate::animate::TimelineClock {
+        beats_per_bar: 4.0,
+        points: vec![crate::animate::TempoPoint {
+            beat: 0.0,
+            seconds: 0.0,
+            bpm,
+        }],
+        sections: score.map_or_else(Vec::new, |s| s.sections.clone()),
+    });
+    let clock = own_tempo.as_ref().or(score);
+    let mut cues = crate::timeline::Cues::new();
+    let mut said_cues = Vec::new();
     let mut tracks = Vec::new();
     for body_line in body {
-        if !body_line.tokens.is_empty() {
-            tracks.push(parse_timeline_track(body_line, env, seconds)?);
+        let at = |raw: &str, cues: &crate::timeline::Cues| match crate::timeline::moment(
+            raw, cues, clock, &seconds,
+        ) {
+            Err(_) if unread => Ok(None),
+            found => found
+                .map(Some)
+                .map_err(|e| parse_err(body_line, &plain(&e))),
+        };
+        match body_line.tokens.as_slice() {
+            [] => {}
+            [cue, name, said] if cue == "cue" => {
+                let taken = said_cues.iter().any(|(known, _)| known == name);
+                if TimeValue::parse(name).is_ok() || taken {
+                    return Err(parse_err(
+                        body_line,
+                        &format!("'{name}' already means something. Pick another name"),
+                    ));
+                }
+                crate::types::validate_ident(name)
+                    .map_err(|e| parse_err(body_line, &format!("invalid name: {}", plain(&e))))?;
+                if let Some(time) = at(said, &cues)? {
+                    cues.insert(name.clone(), time);
+                }
+                said_cues.push((name.clone(), said.clone()));
+            }
+            [cue, ..] if cue == "cue" => {
+                return Err(parse_err(
+                    body_line,
+                    "a cue is a name and a time, as in `cue drop 8bars`",
+                ))
+            }
+            _ => tracks.extend(parse_timeline_track(
+                body_line,
+                env,
+                &|raw| at(raw, &cues),
+                &seconds,
+                &in_world,
+            )?),
         }
     }
 
+    let said = parse_kv_attrs(&line.tokens[1..]).get("duration").cloned();
     Ok(Timeline {
+        said: said.unwrap_or_else(|| crate::animate::format_time_secs(duration)),
+        cues: said_cues,
         duration,
         fps: header.fps.unwrap_or(30.0),
         bpm: header.bpm,
@@ -3202,119 +3408,231 @@ fn parse_timeline_block(line: &Line, body: &[Line], env: &Env) -> Result<Timelin
     })
 }
 
-/// Parse one track line inside a `timeline` block:
-/// - `<start>..<end> scheme <from> -> <to> [ease=<curve>]`
-/// - `<start>..<end> token <name> <from_hex> -> <to_hex> [ease=<curve>]`
-/// - `<start>..<end> <target> <prop> <from> -> <to> [ease=<curve>]`
+/// The text of an error, without the kind of error in front.
+fn plain(error: &StrokError) -> String {
+    match error {
+        StrokError::ParseError(message) => message.clone(),
+        other => other.to_string(),
+    }
+}
+
+/// Parse one line inside a `timeline` block, which is a movement of something
+/// past one or more values, or something that comes into view or leaves it:
+/// - `<start>..<end> <target> <prop> [<from>] -> <to> [-> <to>…] [ease=] [stagger=]`
+/// - `<start>..<end> <target> enter|leave [<look>] [by=] [ease=] [stagger=]`
 fn parse_timeline_track(
     line: &Line,
     env: &Env,
-    seconds: impl Fn(TimeValue) -> f64,
-) -> Result<Track> {
-    if line.tokens.len() < 5 {
-        return Err(parse_err(
-            line,
-            "timeline track expects `<start>..<end> <target> <prop> <from> -> <to> [ease=...]`",
-        ));
-    }
-
-    let span_raw = &line.tokens[0];
-    let Some((start_raw, end_raw)) = span_raw.split_once("..") else {
+    at: &dyn Fn(&str) -> Result<Option<f64>>,
+    seconds: &dyn Fn(TimeValue) -> f64,
+    in_world: &dyn Fn(&str) -> bool,
+) -> Result<Vec<Track>> {
+    let span = &line.tokens[0];
+    let Some((start_raw, end_raw)) = span.split_once("..") else {
         return Err(parse_err(
             line,
             &format!(
-                "expected time range '<start>..<end>' (e.g. `0s..6s` or `0beats..8beats`), got '{}'",
-                span_raw
+                "expected time range '<start>..<end>' (e.g. `0s..6s` or `0beats..8beats`), got '{span}'"
             ),
         ));
     };
-    let start = TimeValue::parse(start_raw)
-        .map_err(|e| parse_err(line, &format!("invalid track start time: {e}")))?;
-    let end = TimeValue::parse(end_raw)
-        .map_err(|e| parse_err(line, &format!("invalid track end time: {e}")))?;
-    let (start, end) = (seconds(start), seconds(end));
+    let times = at(start_raw)?.zip(at(end_raw)?);
+    let (start, end) = times.unwrap_or_default();
+    let mut said = Said {
+        span: span.clone(),
+        stagger: None,
+        step: 0,
+        known: times.is_some(),
+    };
     if end < start {
         return Err(parse_err(
             line,
-            &format!(
-                "track end time ({}) cannot be before start time ({})",
-                end_raw, start_raw
-            ),
+            &format!("track end time ({end_raw}) cannot be before start time ({start_raw})"),
         ));
     }
 
-    // Separate trailing key=value options (currently `ease=...`) from positional tokens.
-    let mut positional: Vec<&str> = Vec::new();
-    let mut easing = Easing::Linear;
-    for tok in &line.tokens[1..] {
-        if let Some(val) = tok.strip_prefix("ease=") {
-            easing = Easing::parse(val).map_err(|e| parse_err(line, &format!("{e}")))?;
+    let mut words: Vec<&str> = Vec::new();
+    let (mut easing, mut stagger, mut by) = (None, 0.0, None);
+    for token in &line.tokens[1..] {
+        if let Some(raw) = token.strip_prefix("ease=") {
+            easing = Some(Easing::parse(raw).map_err(|e| parse_err(line, &format!("{e}")))?);
+        } else if let Some(raw) = token.strip_prefix("stagger=") {
+            said.stagger = Some(raw.to_string());
+            let (sign, raw) = match raw.strip_prefix('-') {
+                Some(raw) => (-1.0, raw),
+                None => (1.0, raw),
+            };
+            let wait = TimeValue::parse(raw)
+                .map_err(|e| parse_err(line, &format!("invalid stagger: {}", plain(&e))))?;
+            stagger = sign * seconds(wait);
+        } else if let Some(raw) = token.strip_prefix("by=") {
+            by = Some(eval_scalar_l(line, raw, env)?);
         } else {
-            positional.push(tok.as_str());
+            words.push(token);
         }
     }
 
-    let kind = match positional.as_slice() {
-        ["scheme", from, "->", to] => TrackKind::Scheme {
-            from: (*from).to_string(),
-            to: (*to).to_string(),
-        },
-        ["camera", prop_raw, from_raw, "->", to_raw] => {
-            let prop = CameraProp::parse(prop_raw).map_err(|e| parse_err(line, &format!("{e}")))?;
-            let from = parse_camera_endpoint(line, prop, from_raw, env)?;
-            let to = parse_camera_endpoint(line, prop, to_raw, env)?;
-            TrackKind::Camera { prop, from, to }
+    if let [target, verb @ ("enter" | "leave"), look @ ..] = words.as_slice() {
+        use crate::timeline::Look;
+        let leaves = *verb == "leave";
+        let look = match look {
+            [] if in_world(target) => Look::Pop,
+            [] => Look::Fade,
+            [name] => Look::parse(name).ok_or_else(|| {
+                let names: Vec<&str> = Look::ALL.iter().map(|(_, n)| *n).collect();
+                let known = format!("a thing can {verb} with {}", names.join(", "));
+                let guess = crate::diagnostics::suggest(name, &names);
+                let guess = guess.map_or(String::new(), |g| format!(" (did you mean '{g}'?)"));
+                parse_err(
+                    line,
+                    &format!("'{name}' is not a way to {verb}. {known}{guess}"),
+                )
+            })?,
+            _ => {
+                return Err(parse_err(
+                    line,
+                    &format!("expected `<start>..<end> {target} {verb} [<look>] [by=]`"),
+                ))
+            }
+        };
+        return Ok(vec![Track {
+            start,
+            end,
+            kind: TrackKind::Show {
+                target: (*target).to_string(),
+                look,
+                by,
+                leaves,
+            },
+            easing: easing.unwrap_or(look.usual_easing(leaves)),
+            stagger,
+            said,
+        }]);
+    }
+    if by.is_some() {
+        return Err(parse_err(line, "only enter and leave have by="));
+    }
+
+    let expected = || {
+        parse_err(
+            line,
+            "expected `<start>..<end> <target> <prop> <from> -> <to>`, \
+             `<start>..<end> <target> enter <look>`, `<start>..<end> scheme <from> -> <to>`, or \
+             `<start>..<end> token <name> <#hex> -> <#hex>`",
+        )
+    };
+    let mut parts = words.split(|word| *word == "->");
+    let head = parts.next().unwrap_or_default();
+    let mut stops = Vec::new();
+    for part in parts {
+        match part {
+            [stop] => stops.push(*stop),
+            _ => return Err(expected()),
         }
-        ["token", raw_name, from, "->", to] => {
-            let token = raw_name.strip_prefix('$').unwrap_or(raw_name).to_string();
-            let from_hex = match Color::parse(from)? {
-                Color::Hex(h) => h,
-                _ => {
-                    return Err(parse_err(
-                        line,
-                        &format!("timeline token color '{}' must be a hex color", from),
-                    ))
-                }
-            };
-            let to_hex = match Color::parse(to)? {
-                Color::Hex(h) => h,
-                _ => {
-                    return Err(parse_err(
-                        line,
-                        &format!("timeline token color '{}' must be a hex color", to),
-                    ))
-                }
-            };
-            TrackKind::TokenColor {
-                token,
-                from: from_hex,
-                to: to_hex,
+    }
+    // What moves, and the value before the first arrow, which can be left out.
+    let (what, first): (&[&str], Option<&str>) = match head {
+        ["scheme", rest @ ..] => (&head[..1], rest.first().copied()),
+        [target, rest @ ..] if target.ends_with(".camera") || target.ends_with(".exposure") => {
+            (&head[..1], rest.first().copied())
+        }
+        [_, _, rest @ ..] => (&head[..2], rest.first().copied()),
+        _ => return Err(expected()),
+    };
+    if stops.is_empty() || head.len() > what.len() + 1 {
+        return Err(expected());
+    }
+
+    let mut tracks = Vec::new();
+    let each = (end - start) / stops.len() as f64;
+    let mut from = first;
+    for (i, to) in stops.iter().enumerate() {
+        tracks.push(Track {
+            start: start + each * i as f64,
+            end: if i + 1 == stops.len() {
+                end
+            } else {
+                start + each * (i + 1) as f64
+            },
+            kind: parse_movement(line, what, from, to, env, in_world)?,
+            easing: easing.unwrap_or(Easing::Linear),
+            stagger,
+            said: Said {
+                step: i,
+                ..said.clone()
+            },
+        });
+        from = Some(to);
+    }
+    Ok(tracks)
+}
+
+/// A movement of `what`, which is a target and most often one of its properties.
+fn parse_movement(
+    line: &Line,
+    what: &[&str],
+    from: Option<&str>,
+    to: &str,
+    env: &Env,
+    in_world: &dyn Fn(&str) -> bool,
+) -> Result<TrackKind> {
+    let hex = |raw: &str| match Color::parse(raw)? {
+        Color::Hex(hex) => Ok(hex),
+        _ => Err(parse_err(
+            line,
+            &format!("timeline token color '{raw}' must be a hex color"),
+        )),
+    };
+    Ok(match what {
+        ["scheme"] => TrackKind::Scheme {
+            from: from.map(str::to_string),
+            to: to.to_string(),
+        },
+        ["camera", prop] => {
+            let prop = CameraProp::parse(prop).map_err(|e| parse_err(line, &format!("{e}")))?;
+            let value = |raw| parse_camera_endpoint(line, prop, raw, env);
+            TrackKind::Camera {
+                prop,
+                from: from.map(value).transpose()?,
+                to: value(to)?,
             }
         }
-        [target, prop_raw, from_raw, "->", to_raw] => {
-            let prop = AnimProp::parse(prop_raw).map_err(|e| parse_err(line, &format!("{e}")))?;
-            let from = parse_anim_endpoint(line, prop, from_raw, env)?;
-            let to = parse_anim_endpoint(line, prop, to_raw, env)?;
+        ["token", name] => TrackKind::TokenColor {
+            token: name.strip_prefix('$').unwrap_or(name).to_string(),
+            from: from.map(hex).transpose()?,
+            to: hex(to)?,
+        },
+        [target] if target.ends_with(".camera") => TrackKind::WorldCamera {
+            world: target.trim_end_matches(".camera").to_string(),
+            from: from.map(str::to_string),
+            to: to.to_string(),
+        },
+        [target] | [target, _] if in_world(target) => {
+            let (world, thing) = target.rsplit_once('.').unwrap_or((target, ""));
+            let (thing, prop) = match what {
+                [_, prop] => (thing, world::parse_world_prop(line, thing, prop)?),
+                _ => ("", WorldProp::Exposure),
+            };
+            let value = |raw| world::parse_world_value(line, prop, raw, env);
+            TrackKind::WorldProp {
+                world: world.to_string(),
+                thing: thing.to_string(),
+                prop,
+                from: from.map(value).transpose()?,
+                to: value(to)?,
+            }
+        }
+        [target, prop] => {
+            let prop = AnimProp::parse(prop).map_err(|e| parse_err(line, &format!("{e}")))?;
+            let value = |raw| parse_anim_endpoint(line, prop, raw, env);
             TrackKind::NodeProp {
                 target: (*target).to_string(),
                 prop,
-                from,
-                to,
+                from: from.map(value).transpose()?,
+                to: value(to)?,
             }
         }
-        _ => {
-            return Err(parse_err(
-                line,
-                "expected `<start>..<end> <target> <prop> <from> -> <to> [ease=...]`,                  `<start>..<end> scheme <from> -> <to>`, or                  `<start>..<end> token <name> <#hex> -> <#hex>`",
-            ));
-        }
-    };
-
-    Ok(Track {
-        start,
-        end,
-        kind,
-        easing,
+        _ => return Err(parse_err(line, "a movement needs something that moves")),
     })
 }
 
@@ -3536,13 +3854,18 @@ fn eval_rotation(line: &Line, v: &str, env: &Env) -> Result<Rotation> {
 /// be a valid identifier and must not shadow a design-token / palette name; the
 /// expression is evaluated against `env` (earlier lets are already bound).
 fn parse_let_line(line: &Line, env: &Env, scene: &Scene) -> Result<(String, String, f64)> {
-    if line.tokens.len() < 3 {
+    // `let col 310`, `let col = 310` and `let col=310` all say the same.
+    let rest = line.tokens[1..].join(" ").replacen('=', " ", 1);
+    let mut words = rest.split_whitespace();
+    let name = words.next().unwrap_or_default().to_string();
+    // Expressions are space-free, so what is left is one expression.
+    let source: String = words.collect();
+    if source.is_empty() {
         return Err(parse_err(
             line,
             "let requires a name and an expression (e.g. `let col 310`)",
         ));
     }
-    let name = line.tokens[1].clone();
     validate_ident(&name).map_err(|e| parse_err(line, &format!("invalid let name: {e}")))?;
 
     // A `let` must not shadow a design-token / palette entry name — a `$name`
@@ -3554,9 +3877,6 @@ fn parse_let_line(line: &Line, env: &Env, scene: &Scene) -> Result<(String, Stri
         ));
     }
 
-    // Expressions are space-free; the tokenizer split on spaces, so re-join any
-    // stray-spaced remainder into one source string.
-    let source = line.tokens[2..].join("");
     let value = eval_scalar_l(line, &source, env)?;
     Ok((name, source, value))
 }
@@ -3581,18 +3901,8 @@ fn token_name_defined(scene: &Scene, name: &str) -> bool {
 // repeats append their index after the outer one (`dot-0-1`). The Scene contains
 // only the expanded nodes — a repeat block does not survive re-emit.
 
-/// Expand a `repeat` header + body into concrete nodes (and any createlink
-/// shapes), appending to `out_nodes` / `out_shapes`. `base_suffix` is the
-/// accumulated suffix of any enclosing repeats (empty at the top level).
-fn parse_repeat(
-    header: &Line,
-    body: &[Line],
-    env: &Env,
-    base_suffix: &str,
-    out_nodes: &mut Vec<SceneNode>,
-    out_shapes: &mut Vec<Shape>,
-    repeat_expanded: &mut RepeatProvenance,
-) -> Result<()> {
+/// The variable and the number of turns of a `repeat`.
+fn parse_repeat_header(header: &Line, env: &Env) -> Result<(String, usize)> {
     if header.tokens.len() < 3 {
         return Err(parse_err(
             header,
@@ -3628,7 +3938,22 @@ fn parse_repeat(
             &format!("repeat count {} exceeds the maximum of 10000", count_f),
         ));
     }
-    let count = count_f as usize;
+    Ok((var, count_f as usize))
+}
+
+/// Expand a `repeat` header + body into concrete nodes (and any createlink
+/// shapes), appending to `out_nodes` / `out_shapes`. `base_suffix` is the
+/// accumulated suffix of any enclosing repeats (empty at the top level).
+fn parse_repeat(
+    header: &Line,
+    body: &[Line],
+    env: &Env,
+    base_suffix: &str,
+    out_nodes: &mut Vec<SceneNode>,
+    out_shapes: &mut Vec<Shape>,
+    repeat_expanded: &mut RepeatProvenance,
+) -> Result<()> {
+    let (var, count) = parse_repeat_header(header, env)?;
 
     // Names defined at this body's level (through groups, not nested repeats) —
     // the set of references eligible for per-iteration rewriting.
@@ -3730,6 +4055,14 @@ fn expand_node(line: &Line, body: &[Line], context: &mut ExpansionContext<'_>) -
             }
             context.out_nodes.push(SceneNode::Instance(instance));
         }
+        "world" => {
+            let mut world = world::parse_world(line, body, context.env)?;
+            world.name.push_str(context.suffix);
+            if context.in_repeat {
+                context.repeat_expanded.insert(world.name.clone());
+            }
+            context.out_nodes.push(SceneNode::World(Box::new(world)));
+        }
         "group" => {
             let mut group = parse_group_header(line, context.env)?;
             let mut children = Vec::new();
@@ -3776,7 +4109,7 @@ fn expand_node(line: &Line, body: &[Line], context: &mut ExpansionContext<'_>) -
             return Err(parse_err(
                 line,
                 &format!(
-                    "unexpected '{}' in group or repeat body (allowed: place, instance, group, createlink, repeat)",
+                    "unexpected '{}' in group or repeat body (allowed: place, instance, group, world, createlink, repeat)",
                     keyword
                 ),
             ));

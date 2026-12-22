@@ -5,7 +5,7 @@ mod watch;
 use anyhow::{Context, Result};
 use clap::Parser;
 use std::collections::BTreeMap;
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 use std::path::Path;
 use strok_core::audit;
 use strok_core::document::Document;
@@ -544,6 +544,7 @@ fn run() -> Result<()> {
                     outline,
                     scheme,
                     at,
+                    quality,
                 } => {
                     let region = region.as_deref().map(parse_region_spec).transpose()?;
                     let outline = parse_outline_selection(outline)?;
@@ -556,6 +557,7 @@ fn run() -> Result<()> {
                         region,
                         resources_dir: path.parent().map(|p| p.to_path_buf()),
                         media_resolver: Some(media_cache.resolver()),
+                        world_samples: *quality,
                     };
 
                     note_empty_picture(path);
@@ -572,6 +574,7 @@ fn run() -> Result<()> {
                                 background: bg.clone(),
                                 color: color.clone(),
                                 scheme: scheme.clone(),
+                                world_samples: *quality,
                                 ..Default::default()
                             };
                             animate::render_film_frame_at(&text, Some(path), position, &anim_opts)
@@ -708,6 +711,7 @@ fn run() -> Result<()> {
                     filmstrip,
                     columns,
                     frames_dir,
+                    quality,
                     workers,
                     audio,
                 } => {
@@ -733,7 +737,9 @@ fn run() -> Result<()> {
                         scheme: scheme.clone(),
                         crf: *crf,
                         workers: *workers,
+                        world_samples: *quality,
                         audio: audio.as_ref().map(std::path::PathBuf::from),
+                        progress: std::io::stderr().is_terminal().then_some(show_progress),
                         ..Default::default()
                     };
 
@@ -972,6 +978,7 @@ fn run() -> Result<()> {
                                 region: None,
                                 resources_dir: path.parent().map(|p| p.to_path_buf()),
                                 media_resolver: Some(media_cache.resolver()),
+                                world_samples: None,
                             };
                             let png_bytes = render_to_png(&doc, &opts)?;
                             match out {
@@ -2820,6 +2827,22 @@ fn insert_into_shape_block(path: &Path, shape_name: &str, op_line: &str) -> Resu
 
     std::fs::write(path, &new_content)?;
     Ok(())
+}
+
+/// One line that is written over itself while a film is made.
+fn show_progress(done: u32, total: u32, elapsed: f64) {
+    if done == total {
+        eprint!("\x1b[2K");
+        return;
+    }
+    let left = elapsed / f64::from(done) * f64::from(total - done);
+    let left = match left {
+        s if s < 1.5 => "1 second".to_string(),
+        s if s < 90.0 => format!("{s:.0} seconds"),
+        s if s < 5400.0 => format!("{:.0} minutes", s / 60.0),
+        s => format!("{:.1} hours", s / 3600.0),
+    };
+    eprint!("\x1b[2Kframe {done} of {total}, {left} left\r");
 }
 
 #[cfg(test)]

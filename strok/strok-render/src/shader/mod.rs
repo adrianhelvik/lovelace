@@ -24,9 +24,11 @@ const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 /// 48 bytes of built-ins followed by the parameters.
 const UNIFORM_BYTES: usize = 48 + MAX_PARAMS * 16;
 
-struct Gpu {
-    device: wgpu::Device,
-    queue: wgpu::Queue,
+pub(crate) struct Gpu {
+    pub(crate) device: wgpu::Device,
+    pub(crate) queue: wgpu::Queue,
+    /// The device can follow rays in hardware.
+    pub(crate) traces: bool,
     layout: wgpu::BindGroupLayout,
     pipeline_layout: wgpu::PipelineLayout,
     sampler: wgpu::Sampler,
@@ -35,7 +37,7 @@ struct Gpu {
     programs: Mutex<HashMap<String, Result<Arc<wgpu::RenderPipeline>, String>>>,
 }
 
-fn gpu() -> Result<&'static Gpu, String> {
+pub(crate) fn gpu() -> Result<&'static Gpu, String> {
     static GPU: OnceLock<Result<Gpu, String>> = OnceLock::new();
     GPU.get_or_init(Gpu::new).as_ref().map_err(Clone::clone)
 }
@@ -121,11 +123,34 @@ impl Gpu {
             ..Default::default()
         }))
         .map_err(|e| format!("shaders need a graphics device, and none was found: {e}"))?;
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        // Worlds keep whole scenes in buffers, so ask for all the space there is.
+        let limits = adapter.limits();
+        let traces = adapter
+            .features()
+            .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY);
+        let plain = wgpu::DeviceDescriptor {
             label: Some("strok"),
+            required_limits: limits,
             ..Default::default()
-        }))
-        .map_err(|e| format!("the graphics device could not be opened: {e}"))?;
+        };
+        let tracing = wgpu::DeviceDescriptor {
+            required_features: wgpu::Features::EXPERIMENTAL_RAY_QUERY,
+            // SAFETY: wgpu asks callers to accept that this interface may still
+            // have bugs. The only code that uses it is the fixed shader in
+            // `world`, never one that a document brings along.
+            #[allow(unsafe_code)]
+            experimental_features: unsafe { wgpu::ExperimentalFeatures::enabled() },
+            ..plain.clone()
+        };
+        let open = |d: &wgpu::DeviceDescriptor<'_>| pollster::block_on(adapter.request_device(d));
+        let opened = if traces { open(&tracing).ok() } else { None };
+        let traces = opened.is_some();
+        let (device, queue) = match opened {
+            Some(opened) => opened,
+            None => {
+                open(&plain).map_err(|e| format!("the graphics device could not be opened: {e}"))?
+            }
+        };
 
         let entry = |binding, ty| wgpu::BindGroupLayoutEntry {
             binding,
@@ -176,6 +201,7 @@ impl Gpu {
         Ok(Self {
             device,
             queue,
+            traces,
             layout,
             pipeline_layout,
             sampler,

@@ -61,6 +61,8 @@ pub struct AnimateOptions {
     pub scheme: Option<String>,
     pub crf: Option<u8>,
     pub workers: Option<usize>,
+    /// The share of their samples that worlds are drawn with, for drafts.
+    pub world_samples: Option<f64>,
     pub audio: Option<PathBuf>,
     pub audio_cache: Option<AudioCache>,
     /// Musical clock for silent scenes without an authored tempo.
@@ -70,6 +72,9 @@ pub struct AnimateOptions {
     /// Mix WAV to mux when the document and options specify no soundtrack.
     /// Used only during video encoding, without affecting the clock or duration.
     pub fallback_audio: Option<PathBuf>,
+    /// Called after every frame with how many are done, how many there are and
+    /// the seconds it has taken.
+    pub progress: Option<fn(u32, u32, f64)>,
 }
 
 #[derive(Debug, Clone)]
@@ -210,6 +215,7 @@ struct LoadedShot {
     section: Option<String>,
     transition_in: Transition,
     scheme: Option<String>,
+    has_world: bool,
 }
 
 /// Either a single animated `.strok` scene or a multi-shot `sequence` movie.
@@ -223,6 +229,7 @@ enum RenderPlan {
         doc_h: f64,
         track: Soundtrack,
         note: Option<String>,
+        has_world: bool,
     },
     Sequence {
         shots: Vec<LoadedShot>,
@@ -297,6 +304,7 @@ impl RenderPlan {
             doc_w: base_scene.document_size.w,
             doc_h: base_scene.document_size.h,
             note: base_scene.empty_picture_note(),
+            has_world: base_scene.has_world(),
             track,
         })
     }
@@ -431,6 +439,7 @@ impl RenderPlan {
                 section: shot.section,
                 transition_in: shot.transition,
                 scheme: shot.scheme,
+                has_world: parsed_shot.has_world(),
             });
         }
 
@@ -470,6 +479,13 @@ impl RenderPlan {
     }
 
     /// Something the author should know about the picture.
+    fn has_world(&self) -> bool {
+        match self {
+            Self::Single { has_world, .. } => *has_world,
+            Self::Sequence { shots, .. } => shots.iter().any(|shot| shot.has_world),
+        }
+    }
+
     fn note(&self) -> Option<&str> {
         match self {
             Self::Single { note, .. } => note.as_deref(),
@@ -531,8 +547,7 @@ impl RenderPlan {
                     for frac in [0.0_f64, 0.5, 1.0] {
                         let global_t = start + (end - start) * frac;
                         let local_t = global_t - shot.start;
-                        let tc = TimeContext::at_seconds(local_t, shot.duration, *fps)
-                            .with_audio(track.signals_at(global_t));
+                        let tc = track.shot_context(shot.start, local_t, shot.duration, *fps);
                         if let Ok((svg, _, _)) =
                             render_frame_svg(&shot.source, Some(&shot.path), tc, sc)
                         {
@@ -694,10 +709,7 @@ fn render_sequence_rgba(
             fps,
             (w, h),
             &shot_opts,
-            |offset| {
-                TimeContext::at_seconds(local_t + offset, shot.duration, fps)
-                    .with_audio(track.signals_at(clamped_t + offset))
-            },
+            |offset| track.shot_context(shot.start, local_t + offset, shot.duration, fps),
         )
         .with_context(|| format!("failed to rasterize shot {}", shot.index + 1))
     };
@@ -964,13 +976,20 @@ fn render_exposure(
     opts: &RenderOptions,
     clock: impl Fn(f64) -> TimeContext,
 ) -> Result<Vec<u8>> {
+    let first = evaluate_frame(source, file_path, clock(0.0), scheme)?;
+    let shutter = first.shutter();
+    // Noise evens out across the moments, so each of them needs less light.
+    let moments = shutter.map_or(1, |(_, moments)| moments.max(1));
+    let opts = &RenderOptions {
+        world_samples: Some(opts.world_samples.unwrap_or(1.0) / f64::from(moments)),
+        ..opts.clone()
+    };
     let moment = |scene: &Scene| -> Result<Vec<u8>> {
         let svg = resolve::resolve_scene(scene);
         let document = scene.document_size;
         Ok(ctx.render_svg_to_rgba(&svg, size.0, size.1, document.w, document.h, opts)?)
     };
-    let first = evaluate_frame(source, file_path, clock(0.0), scheme)?;
-    let Some((angle, samples)) = first.shutter() else {
+    let Some((angle, samples)) = shutter else {
         return moment(&first);
     };
 
@@ -1087,6 +1106,7 @@ pub fn render_film_frame_at(
         region: None,
         resources_dir: file_path.and_then(|p| p.parent().map(|d| d.to_path_buf())),
         media_resolver: Some(media_cache.resolver()),
+        world_samples: opts.world_samples,
     };
     let ctx = RenderContext::new();
     let (png, _) = plan.render_png_at(
@@ -1150,6 +1170,7 @@ pub fn render_filmstrip_png(
         region: None,
         resources_dir: file_path.and_then(|p| p.parent().map(|d| d.to_path_buf())),
         media_resolver: Some(media_cache.resolver()),
+        world_samples: opts.world_samples,
     };
     let ctx = RenderContext::new();
     let workers = worker_count(opts.workers).min(n);
@@ -1234,6 +1255,7 @@ pub fn render_frames_dir(
         region: None,
         resources_dir: file_path.and_then(|p| p.parent().map(|d| d.to_path_buf())),
         media_resolver: Some(media_cache.resolver()),
+        world_samples: opts.world_samples,
     };
     let ctx = RenderContext::new();
     let workers = worker_count(opts.workers).min(total_frames as usize);
@@ -1467,10 +1489,12 @@ fn encode_plan(
         region: None,
         resources_dir: resources_dir.map(Path::to_owned),
         media_resolver: Some(media_cache.resolver()),
+        world_samples: opts.world_samples,
     };
     let ctx = RenderContext::new();
     let workers = worker_count(opts.workers);
     let scheme = opts.scheme.as_deref();
+    let (began, mut done) = (Instant::now(), 0);
     let write_err = in_order(
         total_frames,
         workers,
@@ -1482,7 +1506,12 @@ fn encode_plan(
         |rgba| {
             stdin
                 .write_all(&rgba)
-                .map_err(|e| anyhow::anyhow!("failed writing frame to ffmpeg: {e}"))
+                .map_err(|e| anyhow::anyhow!("failed writing frame to ffmpeg: {e}"))?;
+            done += 1;
+            if let Some(progress) = opts.progress {
+                progress(done, total_frames, began.elapsed().as_secs_f64());
+            }
+            Ok(())
         },
     )
     .err();
@@ -1498,6 +1527,8 @@ fn encode_plan(
     let status = child.wait().context("failed waiting for ffmpeg to exit")?;
 
     if let Some(err) = write_err {
+        // Half a film does not play.
+        let _ = std::fs::remove_file(out_path);
         if !stderr_buf.trim().is_empty() {
             return Err(err.context(format!("ffmpeg stderr: {}", stderr_buf.trim())));
         }

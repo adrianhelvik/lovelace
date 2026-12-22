@@ -2,11 +2,11 @@ import { createMemo, For, Show, type JSX } from "solid-js";
 import UiIcon from "../components/UiIcon";
 import {
   addVideoTrack, arrangeShot, deleteVideoLayer, deleteVideoTrack, duplicateVideoLayer, editVideoCanvas, editVideoLayer, editVideoSequenceFps, editVideoShot,
-  editVideoTimeline, editVideoTrack, isVideoTrackLiteral, parseVideoSource, VIDEO_EASINGS,
+  editVideoTimeline, editVideoTrack, isShowing, isVideoTrackLiteral, parseVideoSource, VIDEO_EASINGS, VIDEO_LOOKS,
   type VideoLayer, type VideoLayerPatch, type VideoShot, type VideoSource, type VideoTrack,
 } from "./model";
 import type { PreviewInfo } from "./preview";
-import { timeInSeconds } from "./timelineHelpers";
+import { momentInSeconds } from "./timelineHelpers";
 import "./inspector.css";
 
 interface InspectorProps {
@@ -117,12 +117,24 @@ function parseTransition(raw: string | null): { kind: string; duration: string; 
   return { kind: kind === "dissolve" ? "crossfade" : kind, duration, color };
 }
 
+function trackKind({ target, property }: VideoTrack): string {
+  if (property === "enter") return "Comes into view";
+  if (property === "leave") return "Leaves the picture";
+  const named = target.endsWith(".camera") ? "Camera" : target.endsWith(".exposure") ? "Exposure" : "Scheme";
+  return `${propertyNames[property] ?? (property || named)} keyframes`;
+}
+
+function usualEasing({ property, to }: VideoTrack): string {
+  if (property === "leave") return to === "type" ? "linear" : "in-cubic";
+  if (property !== "enter" || to === "type") return "linear";
+  return to === "pop" ? "out-back" : "out-cubic";
+}
+
 export default function Inspector(props: InspectorProps) {
   const layer = createMemo(() => props.model.layers.find(({ id }) => id === props.selectedLine));
   const track = createMemo(() => props.model.timeline?.tracks.find(({ id }) => id === props.selectedLine));
   const shot = createMemo(() => props.model.shots.find(({ id }) => id === props.selectedLine));
-  const resolveTime = (raw: string) =>
-    timeInSeconds(raw, props.secondsAt, props.beatsPerBar, props.model.timeline?.bpm);
+  const resolveTime = (raw: string) => momentInSeconds(raw, props);
 
   function commit(next: string, message: string): boolean {
     if (next === props.source) {
@@ -315,25 +327,36 @@ export default function Inspector(props: InspectorProps) {
     const patch = (edit: Parameters<typeof editVideoTrack>[2], message: string) =>
       commit(editVideoTrack(props.source, track().id, edit, resolveTime), message);
     const easing = () => {
-      const value = track().ease ?? "linear";
+      const value = track().ease ?? usualEasing(track());
       return value === "ease" ? "in-out" : value.replace(/^ease-/, "");
     };
     return <>
-      <Heading title={track().target} subtitle={`${propertyNames[track().property] ?? (track().property || "Scheme")} keyframes`}
+      <Heading title={track().target} subtitle={trackKind(track())}
         icon="automation" source={() => props.reveal(track().id)} />
       <Section title="Timing">
         <div class="vi-columns">
           <Field label="Start" value={track().start} commit={(start) => patch({ start: start.trim() }, "Enter a start time before or at the end time.")} />
           <Field label="End" value={track().end} commit={(end) => patch({ end: end.trim() }, "Enter an end time at or after the start time.")} />
         </div>
-        <p class="vi-hint">Use seconds, beats, or bars.</p>
+        <p class="vi-hint">Use seconds, beats, bars, or the name of a moment.</p>
       </Section>
       <Section title="Values">
-        <Field label="From" value={track().from} commit={isVideoTrackLiteral(track(), "from") ? (from) =>
+        <Show when={!isShowing(track())} fallback={
+          <label class="vi-field"><span>Look</span>
+            <select value={track().to} onChange={(event) => patch({ to: event.currentTarget.value }, "Choose how it moves.")}>
+              <For each={VIDEO_LOOKS}>{(look) => <option value={look}>{look.replace(/^./, (value) => value.toUpperCase())}</option>}</For>
+            </select>
+          </label>
+        }>
+        <Show when={track().from !== null} fallback={<p class="vi-hint">Starts from where it already is.</p>}>
+        <Field label="From" value={track().from ?? ""} commit={isVideoTrackLiteral(track(), "from") ? (from) =>
           patch({ from: from.trim() }, "Enter a literal value in the same format.") : undefined} />
+        </Show>
+        <Show when={track().through.length}><p class="vi-hint">On the way: {track().through.join(", then ")}</p></Show>
         <Field label="To" value={track().to} commit={isVideoTrackLiteral(track(), "to") ? (to) =>
           patch({ to: to.trim() }, "Enter a literal value in the same format.") : undefined} />
-        <Show when={!isVideoTrackLiteral(track(), "from") || !isVideoTrackLiteral(track(), "to")}>
+        </Show>
+        <Show when={(track().from !== null && !isVideoTrackLiteral(track(), "from")) || !isVideoTrackLiteral(track(), "to")}>
           <button type="button" class="vi-link" onClick={() => props.reveal(track().id)}>
             <UiIcon name="lock" size={13} /> Edit expressions in source
           </button>

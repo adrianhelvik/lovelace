@@ -41,7 +41,7 @@ const point = (pair: string, dx: number, dy: number) => {
   return x != null && y != null && Number.isFinite(x + y) ? `${round(x + dx)},${round(y + dy)}` : null;
 };
 
-/** Translate both endpoints of each position track. Changing only the
+/** Translate every value of each position track. Changing only the
  * placement would appear to have no effect once a track takes over. */
 export function moveLayer(source: string, model: VideoSource, layer: VideoLayer, dx: number, dy: number) {
   if (!layer.editable.position) return source;
@@ -49,10 +49,10 @@ export function moveLayer(source: string, model: VideoSource, layer: VideoLayer,
   let result = editVideoLayer(source, layer.id, { position: { x: round(x + dx), y: round(y + dy) } });
   for (const track of model.timeline?.tracks ?? []) {
     if (track.target !== layer.name || track.property !== "at") continue;
-    const from = point(track.from, dx, dy);
-    const to = point(track.to, dx, dy);
-    if (!from || !to) return source;
-    result = editVideoTrack(result, track.id, { from, to });
+    const [from, to, ...through] = [track.from, track.to, ...track.through]
+      .map((value) => value === null ? undefined : point(value, dx, dy));
+    if (from === null || !to || !through.every((value) => typeof value === "string")) return source;
+    result = editVideoTrack(result, track.id, { ...(from && { from }), through, to });
   }
   return result;
 }

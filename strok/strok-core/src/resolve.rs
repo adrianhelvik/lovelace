@@ -354,6 +354,14 @@ fn annotate_collect(
                 }
                 annotate_collect(&fr.children, boxes, out);
             }
+            SceneNode::World(w) => {
+                let things = w.things.iter().map(|t| format!("{}.{}", w.name, t.name));
+                for name in std::iter::once(w.name.clone()).chain(things) {
+                    if let Some(b) = boxes.get(&name) {
+                        out.push((name, *b));
+                    }
+                }
+            }
             SceneNode::Link(_) | SceneNode::Instance(_) => {}
         }
     }
@@ -498,7 +506,7 @@ fn find_place_transform<'a>(
                     }
                 }
             }
-            SceneNode::Place(_) | SceneNode::Link(_) => {}
+            SceneNode::World(_) | SceneNode::Place(_) | SceneNode::Link(_) => {}
         }
     }
     None
@@ -645,22 +653,19 @@ fn resolve_node(
             svg.push_str(">\n");
 
             // Collect child names before resolving (for bbox offset)
-            let child_names = collect_node_names(&group.children);
+            let child_names = collect_node_names(scene, &group.children);
 
             for child in &group.children {
                 resolve_node(scene, child, indent + 1, svg, bboxes, svg_defs);
             }
 
-            // Map child bboxes through the FULL group transform so cross-group
-            // relative placement works under rotation/skew, not just translate
-            // (E2.3 correct-bbox-under-transform). The transform-aware bbox is the
-            // AABB of the four mapped corners.
-            if t != crate::attrs::IDENTITY {
-                for name in &child_names {
-                    if let Some(bbox) = bboxes.get_mut(name) {
-                        *bbox = crate::attrs::transform_bbox(&t, bbox.0, bbox.1, bbox.2, bbox.3);
-                    }
-                }
+            // The box of the things inside, as they lie before the group is
+            // turned, so that a turned group does not grow twice.
+            let whole = box_around(&group.children, bboxes);
+            move_boxes(&child_names, &t, bboxes);
+            if let Some((x0, y0, x1, y1)) = whole {
+                let whole = crate::attrs::transform_bbox(&t, x0, y0, x1, y1);
+                bboxes.insert(group.name.clone(), whole);
             }
 
             svg.push_str(&format!("{}  </g>\n", prefix));
@@ -677,6 +682,60 @@ fn resolve_node(
         SceneNode::Instance(inst) => {
             resolve_instance(scene, inst, indent, &prefix, svg, bboxes, svg_defs);
         }
+        SceneNode::World(world) => resolve_world(scene, world, &prefix, svg, bboxes),
+    }
+}
+
+/// The box around all of `nodes`.
+fn box_around(nodes: &[SceneNode], bboxes: &HashMap<String, Bbox>) -> Option<Bbox> {
+    let boxes = nodes.iter().filter_map(|node| bboxes.get(node.name()?));
+    boxes.copied().reduce(|a, b| {
+        let (x0, y0) = (a.0.min(b.0), a.1.min(b.1));
+        (x0, y0, a.2.max(b.2), a.3.max(b.3))
+    })
+}
+
+/// Carry the boxes of the things inside something out to where it stands.
+fn move_boxes(names: &[String], by: &crate::attrs::Transform, bboxes: &mut HashMap<String, Bbox>) {
+    if *by == crate::attrs::IDENTITY {
+        return;
+    }
+    for name in names {
+        if let Some(b) = bboxes.get_mut(name) {
+            *b = crate::attrs::transform_bbox(by, b.0, b.1, b.2, b.3);
+        }
+    }
+}
+
+/// Draw a `world` as one picture that carries the whole room, and remember
+/// where its things are seen, so that flat shapes can follow them.
+fn resolve_world(
+    scene: &Scene,
+    world: &crate::world::model::World,
+    prefix: &str,
+    svg: &mut String,
+    bboxes: &mut HashMap<String, Bbox>,
+) {
+    let stage = crate::world::stage::stage(scene, world);
+    let (x, y) = world.at;
+    let (w, h) = (stage.job.width, stage.job.height);
+    svg.push_str(&format!(
+        "{prefix}  <image id=\"{}\" x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" \
+         preserveAspectRatio=\"none\"",
+        world.name,
+        types::fmt_num(x),
+        types::fmt_num(y),
+        types::fmt_num(w),
+        types::fmt_num(h),
+    ));
+    if let Some(opacity) = world.opacity {
+        svg.push_str(&format!(" opacity=\"{}\"", types::fmt_num(opacity)));
+    }
+    emit_svg_blend(world.blend, svg);
+    svg.push_str(&format!(" href=\"{}\"/>\n", stage.job.to_href()));
+    bboxes.insert(world.name.clone(), (x, y, x + w, y + h));
+    for (thing, bbox) in stage.seen {
+        bboxes.insert(format!("{}.{thing}", world.name), bbox);
     }
 }
 
@@ -726,19 +785,22 @@ fn resolve_frame(
             emit_svg_fill(&frame.fill, svg);
             svg.push_str(" />\n");
         }
-        bboxes.insert(
-            frame.name.clone(),
-            (
-                frame.position.map(|p| p.0).unwrap_or(0.0),
-                frame.position.map(|p| p.1).unwrap_or(0.0),
-                size.w,
-                size.h,
-            ),
-        );
+        // The things inside can stand against the edges of their frame.
+        bboxes.insert(frame.name.clone(), (0.0, 0.0, size.w, size.h));
     }
 
     for child in &frame.children {
         resolve_node(scene, child, indent + 1, svg, bboxes, svg_defs);
+    }
+    let (x, y) = frame.position.unwrap_or_default();
+    let whole = match frame.size {
+        Some(size) => Some((0.0, 0.0, size.w, size.h)),
+        None => box_around(&frame.children, bboxes),
+    };
+    let moved = [1.0, 0.0, 0.0, 1.0, x, y];
+    move_boxes(&collect_node_names(scene, &frame.children), &moved, bboxes);
+    if let Some((x0, y0, x1, y1)) = whole {
+        bboxes.insert(frame.name.clone(), (x0 + x, y0 + y, x1 + x, y1 + y));
     }
 
     svg.push_str(&format!("{}  </g>\n", prefix));
@@ -766,33 +828,60 @@ fn resolve_instance(
     }
     svg.push_str(">\n");
     if let Some(component) = scene.find_component(&inst.component) {
+        // A thing inside a component is known as `badge.disc` out here. Its
+        // short name can belong to something else on the page.
+        let names = collect_node_names(scene, &component.children);
+        let outside: Vec<_> = names.iter().map(|name| bboxes.remove(name)).collect();
         for child in &component.children {
             resolve_node(scene, child, indent + 1, svg, bboxes, svg_defs);
+        }
+        let (x, y) = inst.position.unwrap_or_default();
+        let place = |b: Bbox| (b.0 + x, b.1 + y, b.2 + x, b.3 + y);
+        if let Some(whole) = box_around(&component.children, bboxes) {
+            bboxes.insert(inst.name.clone(), place(whole));
+        }
+        for (name, outside) in names.iter().zip(outside) {
+            if let Some(inside) = bboxes.remove(name) {
+                bboxes.insert(format!("{}.{name}", inst.name), place(inside));
+            }
+            if let Some(outside) = outside {
+                bboxes.insert(name.clone(), outside);
+            }
         }
     }
     svg.push_str(&format!("{}  </g>\n", prefix));
 }
 
 /// Collect all named nodes recursively (for bbox offset after group transform).
-fn collect_node_names(nodes: &[SceneNode]) -> Vec<String> {
+fn collect_node_names(scene: &Scene, nodes: &[SceneNode]) -> Vec<String> {
     let mut names = Vec::new();
     for node in nodes {
         match node {
             SceneNode::Place(p) => names.push(p.name.clone()),
             SceneNode::Group(g) => {
                 names.push(g.name.clone());
-                names.extend(collect_node_names(&g.children));
+                names.extend(collect_node_names(scene, &g.children));
             }
             SceneNode::Boolean(b) => {
                 names.push(b.name.clone());
-                names.extend(collect_node_names(&b.children));
+                names.extend(collect_node_names(scene, &b.children));
             }
             SceneNode::Link(l) => names.push(l.name.clone()),
             SceneNode::Frame(fr) => {
                 names.push(fr.name.clone());
-                names.extend(collect_node_names(&fr.children));
+                names.extend(collect_node_names(scene, &fr.children));
             }
-            SceneNode::Instance(i) => names.push(i.name.clone()),
+            SceneNode::Instance(i) => {
+                names.push(i.name.clone());
+                if let Some(component) = scene.find_component(&i.component) {
+                    let inside = collect_node_names(scene, &component.children);
+                    names.extend(inside.iter().map(|n| format!("{}.{n}", i.name)));
+                }
+            }
+            SceneNode::World(w) => {
+                names.push(w.name.clone());
+                names.extend(w.things.iter().map(|t| format!("{}.{}", w.name, t.name)));
+            }
         }
     }
     names
@@ -914,6 +1003,23 @@ fn boolean_document_d(scene: &Scene, boolean: &Boolean) -> Option<String> {
     (!d.is_empty()).then_some(d)
 }
 
+/// Whether a place belongs beside something inside a world or a component that
+/// is not seen right now, such as a thing behind the camera.
+fn waits_for_its_target(place: &Place, bboxes: &HashMap<String, Bbox>) -> bool {
+    let at = match &place.position {
+        PlacePosition::RelativeTo { target, .. } => Some(target),
+        _ => None,
+    };
+    let beside = match &place.anchor {
+        Some(PlaceAnchor::Below { target, .. } | PlaceAnchor::Above { target, .. }) => Some(target),
+        None => None,
+    };
+    at.into_iter().chain(beside).any(|target| {
+        let outer = target.rsplit_once('.').map(|(outer, _)| outer);
+        outer.is_some_and(|outer| bboxes.contains_key(outer)) && !bboxes.contains_key(target)
+    })
+}
+
 fn resolve_place(
     scene: &Scene,
     place: &Place,
@@ -926,6 +1032,10 @@ fn resolve_place(
         Some(s) => s,
         None => return,
     };
+
+    if waits_for_its_target(place, bboxes) {
+        return;
+    }
 
     // Text shapes get a different rendering path
     if shape.is_text() {
@@ -1601,7 +1711,7 @@ fn resolve_text_place(
             _ => None,
         })
         .unwrap_or_else(|| shape.content().unwrap_or(""));
-    if content.is_empty() {
+    if content.is_empty() && place.text_path.is_some() {
         return;
     }
 
@@ -1654,6 +1764,10 @@ fn resolve_text_place(
         bboxes.insert(place.name.clone(), bbox);
         (x, y)
     };
+    // Text that is still to be typed has a place, so a cursor can wait there.
+    if content.is_empty() {
+        return;
+    }
 
     // The box is an estimate, so glyphs can reach past it.
     let margin = shape
@@ -2486,6 +2600,11 @@ pub fn apply_scheme(scene: &Scene, scheme: Option<&str>) -> Result<Scene> {
         resolve_color_nodes(&mut component.children, &palette, effective_scheme)?;
     }
     resolve_color_nodes(&mut out.nodes, &palette, effective_scheme)?;
+    let solids = out.solids.iter_mut().map(|s| &mut s.material);
+    let materials = out.materials.iter_mut().map(|m| &mut m.spec);
+    for color in solids.chain(materials).flat_map(|spec| spec.colors_mut()) {
+        resolve_color(color, &palette, effective_scheme)?;
+    }
     Ok(out)
 }
 
@@ -2496,10 +2615,69 @@ pub fn apply_scheme(scene: &Scene, scheme: Option<&str>) -> Result<Scene> {
 /// #10): a broken reference now names the missing target and, via
 /// `diagnostics::suggest`, the closest existing element.
 pub fn validate_references(scene: &Scene) -> Result<()> {
-    let all: Vec<String> = collect_node_names(&scene.nodes);
+    let endless = scene.components.iter().find(|c| contains_itself(scene, c));
+    if let Some(component) = endless {
+        return Err(StrokError::ParseError(format!(
+            "component '{}' contains itself, so it would never end",
+            component.name
+        )));
+    }
+    let all: Vec<String> = collect_node_names(scene, &scene.nodes);
     let all_set: std::collections::HashSet<&str> = all.iter().map(|s| s.as_str()).collect();
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
-    validate_nodes(&scene.nodes, &all, &all_set, &mut seen)
+    validate_nodes(scene, &scene.nodes, &all, &all_set, &mut seen)?;
+    for solid in &scene.solids {
+        if let Some(shape) = solid.kind.shape() {
+            if scene.find_shape(shape).is_none() {
+                let names: Vec<&str> = scene.shapes.iter().map(|s| s.name.as_str()).collect();
+                return Err(reference_error(
+                    format!(
+                        "solid '{}' is made from shape '{shape}', which does not exist",
+                        solid.name
+                    ),
+                    crate::diagnostics::suggest(shape, &names),
+                ));
+            }
+        }
+    }
+    let worlds = scene.worlds().into_iter();
+    let worlds = worlds.filter_map(|world| crate::world::stage::missing_name(scene, world));
+    let solids = scene
+        .solids
+        .iter()
+        .map(|s| &s.material)
+        .chain(scene.materials.iter().map(|m| &m.spec))
+        .filter_map(|spec| crate::world::stage::missing_material(scene, spec));
+    let models = scene.solids.iter();
+    let models = models.filter_map(|s| crate::world::stage::missing_model(scene, s));
+    if let Some((message, guess)) = worlds.chain(solids).chain(models).next() {
+        return Err(reference_error(message, guess.as_deref()));
+    }
+    Ok(())
+}
+
+/// Whether drawing a component leads back to it, through the components inside
+/// it and the drawings that stand in its worlds.
+fn contains_itself(scene: &Scene, component: &Component) -> bool {
+    let mut waiting = vec![component];
+    let mut known = std::collections::HashSet::new();
+    while let Some(next) = waiting.pop() {
+        let mut inside: Vec<&str> = Vec::new();
+        crate::scene::visit_nodes(&next.children, &mut |node| match node {
+            SceneNode::Instance(i) => inside.push(&i.component),
+            SceneNode::World(w) => inside.extend(w.things.iter().filter_map(|t| match &t.what {
+                crate::world::model::What::Shape(name) => Some(name.as_str()),
+                crate::world::model::What::Solid(_) => None,
+            })),
+            _ => {}
+        });
+        if inside.contains(&component.name.as_str()) {
+            return true;
+        }
+        let new = inside.into_iter().filter(|name| known.insert(*name));
+        waiting.extend(new.filter_map(|name| scene.find_component(name)));
+    }
+    false
 }
 
 /// The anchor-target names a place depends on for positioning (target name +
@@ -2521,6 +2699,7 @@ fn place_targets(p: &Place) -> Vec<(&str, &'static str)> {
 }
 
 fn validate_nodes(
+    scene: &Scene,
     nodes: &[SceneNode],
     all: &[String],
     all_set: &std::collections::HashSet<&str>,
@@ -2535,24 +2714,24 @@ fn validate_nodes(
                 seen.insert(p.name.clone());
             }
             SceneNode::Group(g) => {
-                validate_nodes(&g.children, all, all_set, seen)?;
+                validate_nodes(scene, &g.children, all, all_set, seen)?;
                 seen.insert(g.name.clone());
             }
             SceneNode::Boolean(b) => {
-                validate_nodes(&b.children, all, all_set, seen)?;
+                validate_nodes(scene, &b.children, all, all_set, seen)?;
                 seen.insert(b.name.clone());
             }
             SceneNode::Frame(fr) => {
-                // A frame's own bbox is registered before its children resolve,
+                // A frame's own box is known before its children resolve,
                 // so children may anchor to it.
                 seen.insert(fr.name.clone());
-                validate_nodes(&fr.children, all, all_set, seen)?;
+                validate_nodes(scene, &fr.children, all, all_set, seen)?;
             }
             SceneNode::Link(l) => {
                 seen.insert(l.name.clone());
             }
-            SceneNode::Instance(i) => {
-                seen.insert(i.name.clone());
+            SceneNode::Instance(_) | SceneNode::World(_) => {
+                seen.extend(collect_node_names(scene, std::slice::from_ref(node)));
             }
         }
     }
@@ -2761,6 +2940,16 @@ fn resolve_color_nodes(
                 resolve_color_nodes(&mut fr.children, palette, scheme)?;
             }
             SceneNode::Instance(_) => {}
+            SceneNode::World(w) => {
+                for spec in w.materials_mut() {
+                    for color in spec.colors_mut() {
+                        resolve_color(color, palette, scheme)?;
+                    }
+                }
+                if let Some(crate::world::model::BackdropSpec::Color(color)) = &mut w.backdrop {
+                    resolve_color(color, palette, scheme)?;
+                }
+            }
         }
     }
     Ok(())

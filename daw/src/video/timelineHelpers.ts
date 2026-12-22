@@ -36,6 +36,57 @@ export function timeInSeconds(
   return Number.isFinite(seconds) && seconds >= 0 ? seconds : null;
 }
 
+interface Timing {
+  model: { timeline: { bpm: number | null; cues: { name: string; time: string }[] } | null };
+  info: { clock?: { sections?: [string, number][] } };
+  secondsAt: (beats: number) => number;
+  beatsPerBar: number;
+}
+
+/** Read a time, or a moment that has a name: `drop`, `chorus.2`, `drop-1beat`. */
+export function momentInSeconds(raw: string, { model, info, secondsAt, beatsPerBar }: Timing): number | null {
+  const bpm = model.timeline?.bpm;
+  const cues = model.timeline?.cues ?? [];
+  const time = raw.trim();
+  const literal = timeInSeconds(time, secondsAt, beatsPerBar, bpm);
+  if (literal !== null) return literal;
+  const within = (known: number) => (moment: string) =>
+    momentInSeconds(moment, { model: { timeline: { bpm: bpm ?? null, cues: cues.slice(0, known) } }, info, secondsAt, beatsPerBar });
+
+  // A cue can only use the ones above it, so this always ends.
+  const cue = cues.findIndex(({ name }) => name === time);
+  if (cue >= 0) return within(cue)(cues[cue]?.time ?? "");
+  const [, section, nth] = /^(.+?)(?:\.(\d+))?$/.exec(time) ?? [];
+  const starts = (info.clock?.sections ?? []).filter(([name]) => name === section);
+  const start = starts[Number(nth ?? 1) - 1];
+  if (start) return start[1];
+
+  const [, from, sign, amount] = /^(.+)([+-])([\d.]+\w*)$/.exec(time) ?? [];
+  if (!from || !amount) return null;
+  const base = within(cues.length)(from);
+  if (base === null) return null;
+  const direction = sign === "-" ? -1 : 1;
+  const beats = /^([\d.]+)(beats?|bars?)$/.exec(amount);
+  if (!beats || (bpm != null && bpm > 0)) {
+    const length = timeInSeconds(amount, secondsAt, beatsPerBar, bpm);
+    return length === null ? null : Math.max(0, base + direction * length);
+  }
+  const count = Number(beats[1]) * (beats[2]?.startsWith("bar") ? beatsPerBar : 1);
+  return secondsAt(Math.max(0, beatAt(base, secondsAt) + direction * count));
+}
+
+/** The beat that plays at a time. The tempo can change along the way. */
+function beatAt(time: number, secondsAt: (beats: number) => number): number {
+  let low = 0, high = 1;
+  while (secondsAt(high) < time && high < 1e6) high *= 2;
+  for (let step = 0; step < 48; step++) {
+    const middle = (low + high) / 2;
+    if (secondsAt(middle) < time) low = middle;
+    else high = middle;
+  }
+  return high;
+}
+
 export function rulerStep(duration: number, rulerWidth: number): number {
   const target = duration / Math.max(1, Math.floor(rulerWidth / 76));
   const magnitude = 10 ** Math.floor(Math.log10(target));
