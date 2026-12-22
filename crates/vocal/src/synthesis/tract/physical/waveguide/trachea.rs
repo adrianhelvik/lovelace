@@ -33,7 +33,7 @@ impl Trachea {
         // One effective patch accounts for wall motion averaged over
         // the full duct. Mass per unit area, stiffness and resistance
         // are acoustic fits, in kg/m², Pa/m and Pa s/m.
-        let mut wall = SideBranch::new(NECK, 6.6 * RATE, 2_200_000.0 / RATE, 4900.0);
+        let mut wall = SideBranch::new(6.6 * RATE, 2_200_000.0 / RATE, 4900.0);
         let perimeter = 0.02 * (std::f32::consts::PI * AREA).sqrt();
         let length = (NECK + DISTAL / 2) as f32 * 350.0 / RATE;
         wall.coupling = (LOAD * perimeter * length).sqrt();
@@ -67,7 +67,7 @@ impl Trachea {
                 .scatter(1.0, 1.0, self.downward[i], self.distal[j]);
         self.downward[i] = incoming - LOAD * flow;
         self.upward[i] = toward_folds;
-        self.neck_index = (i + 1) % NECK;
+        self.neck_index = if i + 1 == NECK { 0 } else { i + 1 };
 
         // Approximate the losses in the bronchi with two relaxation
         // times. At zero frequency the reflection is (R - Z) / (R + Z).
@@ -75,7 +75,7 @@ impl Trachea {
         self.fast = mix(self.fast, toward_lungs, 0.46);
         self.slow = mix(self.slow, toward_lungs, 0.00977);
         self.distal[j] = -0.33 * self.fast + (REFLECTION + 0.33) * self.slow;
-        self.distal_index = (j + 1) % DISTAL;
+        self.distal_index = if j + 1 == DISTAL { 0 } else { j + 1 };
         self.mean_flow = mix(self.mean_flow, flow, 0.0021);
     }
 }

@@ -147,8 +147,8 @@ impl OralJet {
         obstacle.strength > 0.0 || self.tail > 0
     }
 
-    pub(super) fn shape(&mut self, widths: &[f32; LENGTH]) {
-        self.tube.tune(widths, 1.0);
+    pub(super) fn shape(&mut self, oral: &Tube<LENGTH>) {
+        self.tube.tune_like(oral);
     }
 
     pub(super) fn step(
@@ -229,7 +229,7 @@ mod tests {
             let obstacle = Obstacle::new('s', 0.2, 0.0, 0.89);
             let mut widths = [0.8; LENGTH];
             widths[19] = 0.17;
-            mouth.shape(&widths);
+            mouth.tube.tune(&widths, 1.0);
             let mut noise = Noise::default();
             let mut power = 0.0;
             for sample in 0..4800 {

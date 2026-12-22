@@ -39,6 +39,11 @@ impl Radiation {
         self.history[6] = output;
     }
 
+    fn push_pair(&mut self, [earlier, later]: [f32; 2]) {
+        let [_, _, c, d, e, f, g] = self.history;
+        self.history = [c, d, e, f, g, earlier, later];
+    }
+
     fn sample(&mut self) -> f32 {
         // Seven-tap half-band filter. The two zero coefficients are omitted.
         let [a, _, c, middle, e, _, g] = self.history;
@@ -181,14 +186,15 @@ impl super::Instrument for Physical {
         let obstacle = gesture.oral_jet;
         let jet_active = self.oral_jet.active(obstacle);
         if jet_active {
-            self.oral_jet.shape(self.airway.oral_jet().0);
+            self.oral_jet.shape(self.airway.oral_tube());
         }
-        for _ in 0..2 {
+        let mut pressures = [0.0; 2];
+        for sample in &mut pressures {
             let white = noise.sample();
             let turbulence = self.breath_noise.filter(white, leakage, aspiration);
             self.flutter = mix(self.flutter, white, 0.006);
             let flutter = (0.019 + 0.45 * controls.roughness) * self.flutter;
-            let output = self.airway.step(
+            *sample = self.airway.step(
                 tone.hz * (1.0 + flutter),
                 pressure * (1.0 + 0.52 * self.flutter),
                 adduction,
@@ -196,14 +202,14 @@ impl super::Instrument for Physical {
                 weight,
                 turbulence,
             );
-            self.radiation.push(output);
             if jet_active {
-                let (_, speed, width) = self.airway.oral_jet();
+                let (speed, width) = self.airway.oral_jet();
                 self.oral_jet
                     .step(obstacle, time, speed, width, white, self.sibilance);
             }
         }
 
+        self.radiation.push_pair(pressures);
         let mouth = self.radiation.sample();
         // Radiation differentiates the flow. Balance its rise with pitch
         // before applying the written level, preserving the actual dynamics.

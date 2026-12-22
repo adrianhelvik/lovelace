@@ -148,11 +148,11 @@ impl Jet {
     }
 
     pub(super) fn shape(&mut self, airway: &Airway) {
-        self.tract.shape(airway.oral_jet().0);
+        self.tract.shape(airway.oral_tube());
     }
 
     pub(super) fn step(&mut self, airway: &Airway) {
-        let (_, speed, width) = airway.oral_jet();
+        let (speed, width) = airway.oral_jet();
         self.speed = mix(self.speed, speed, 0.037);
         let time = Time {
             elapsed: self.elapsed,

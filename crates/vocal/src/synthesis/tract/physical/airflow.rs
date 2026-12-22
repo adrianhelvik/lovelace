@@ -7,12 +7,13 @@ use super::{mix, RATE};
 const AIR_DENSITY: f32 = 1.2;
 const DISCHARGE: f32 = 0.82;
 const COMPLIANCE: f32 = 3.2e-9; // m³/Pa, about 3 ml of expansion at 1 kPa
+const STEP: f32 = 1.0 / (RATE * COMPLIANCE);
 
 #[derive(Default)]
 pub(super) struct MouthPressure {
     pressure: f32,
     width: f32,
-    outlet: f32,
+    leak: f32,
     speed: f32,
     jet: f32,
 }
@@ -30,7 +31,9 @@ impl MouthPressure {
     /// velum vents the cavity through the resistance of the nasal passage.
     pub(super) fn shape(&mut self, oral: &[f32], velum_area: f32) {
         self.width = oral.iter().copied().fold(f32::INFINITY, f32::min);
-        self.outlet = 1.0e-4 * (self.width * self.width + 0.56 * velum_area);
+        let discharge = DISCHARGE * (2.0 / AIR_DENSITY).sqrt();
+        let outlet = 1.0e-4 * (self.width * self.width + 0.56 * velum_area);
+        self.leak = STEP * discharge * outlet;
     }
 
     pub(super) fn constriction_width(&self) -> f32 {
@@ -46,10 +49,9 @@ impl MouthPressure {
         // C dP/dt = inflow - area * discharge * sqrt(2P / rho).
         // Solve implicitly for sqrt(P) so opening the lips in one step
         // cannot drain more air than the cavity contains.
-        const STEP: f32 = 1.0 / (RATE * COMPLIANCE);
         let discharge = DISCHARGE * (2.0 / AIR_DENSITY).sqrt();
         let available = (self.pressure + STEP * inflow).max(0.0);
-        let leak = STEP * discharge * self.outlet;
+        let leak = self.leak;
         let root = 2.0 * available / ((leak * leak + 4.0 * available).sqrt() + leak).max(1e-7);
         self.pressure = (root * root).min(2200.0);
 
@@ -107,7 +109,7 @@ mod tests {
         let mut cavity = MouthPressure::default();
         cavity.shape(&[1.5, 0.24, 0.85], 0.0);
         let flow = 0.00012;
-        let speed = flow / (cavity.outlet * DISCHARGE);
+        let speed = flow / ((1.0e-4 * cavity.width * cavity.width) * DISCHARGE);
         let equilibrium = 0.5 * AIR_DENSITY * speed * speed;
         // Linearizing the leak near equilibrium gives this time constant.
         let tau = 2.0 * COMPLIANCE * equilibrium / flow;
@@ -119,7 +121,9 @@ mod tests {
         for _ in steps..10 * steps {
             cavity.step(flow);
         }
-        let outflow = cavity.outlet * DISCHARGE * (2.0 * cavity.pressure / AIR_DENSITY).sqrt();
+        let outflow = (1.0e-4 * cavity.width * cavity.width)
+            * DISCHARGE
+            * (2.0 * cavity.pressure / AIR_DENSITY).sqrt();
         assert!((outflow / flow - 1.0).abs() < 0.001);
     }
 }

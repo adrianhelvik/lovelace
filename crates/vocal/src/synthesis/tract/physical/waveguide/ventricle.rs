@@ -21,30 +21,53 @@ const RESISTANCE: f32 = 250_000.0;
 const STORAGE: f32 = RATE * VOLUME / (DENSITY * SOUND_SPEED * SOUND_SPEED);
 const INERTANCE: f32 = RATE * DENSITY * LENGTH / AREA;
 
-#[derive(Default)]
 pub(super) struct Ventricle {
     pressure: f32,
     flow: f32,
+    width: f32,
+    fraction: f32,
+    impedance: f32,
 }
 
 impl Ventricle {
+    pub(super) fn new(width: f32) -> Self {
+        let mut chamber = Self {
+            pressure: 0.0,
+            flow: 0.0,
+            width,
+            fraction: 0.0,
+            impedance: 0.0,
+        };
+        chamber.shape(width);
+        chamber
+    }
+
+    pub(super) fn shape(&mut self, width: f32) {
+        self.width = width;
+        // Eliminate the outlet flow u from
+        //   p = 2 b + Z u + R u + M (u - u_prev) / dt
+        //   q = u + C (p - p_prev) / dt.
+        let load = IMPEDANCE / (width * width) + RESISTANCE + INERTANCE;
+        self.fraction = 1.0 / (1.0 + STORAGE * load);
+        self.impedance = self.fraction * load;
+    }
+
     /// The driver sees a load line p = offset + impedance * q and returns
     /// the glottal flow q. The second result is the outward pressure wave
     /// normalized by the square root of the entrance area.
     pub(super) fn exchange(
         &mut self,
         returning: f32,
-        width: f32,
         drive: impl FnOnce(f32, f32) -> f32,
     ) -> (f32, f32) {
-        // Eliminate the outlet flow u from
-        //   p = 2 b + Z u + R u + M (u - u_prev) / dt
-        //   q = u + C (p - p_prev) / dt.
-        let load = IMPEDANCE / (width * width) + RESISTANCE + INERTANCE;
+        let Self {
+            width,
+            fraction,
+            impedance,
+            ..
+        } = *self;
         let source = 2.0 * returning / width - INERTANCE * self.flow;
-        let fraction = 1.0 / (1.0 + STORAGE * load);
         let offset = fraction * source + (1.0 - fraction) * self.pressure;
-        let impedance = fraction * load;
         let glottal = drive(offset, impedance);
 
         self.flow = fraction * (glottal + STORAGE * (self.pressure - source));
@@ -67,14 +90,14 @@ mod tests {
         for frequency in [130.0, 500.0, 1200.0, 1800.0, 2500.0, 3500.0, 6000.0, 9500.0] {
             for feedback in [0.0, 0.13, 1.0] {
                 for gap in [0.0, 0.00012, 0.00055] {
-                    let mut chamber = Ventricle::default();
+                    let mut chamber = Ventricle::new(1.0);
                     let mass = DENSITY * JET_LENGTH * RATE / (2.0_f32 * 0.014 * gap).max(3e-7);
                     let mut previous = 0.0;
                     let mut input = 0.0;
                     let mut output = 0.0;
                     for i in 0..4800 {
                         let b = 4.0 * (TAU * frequency * i as f32 / RATE).sin();
-                        let (flow, a) = chamber.exchange(b, 1.0, |offset, slope| {
+                        let (flow, a) = chamber.exchange(b, |offset, slope| {
                             flow_with_geometry(
                                 gap,
                                 mass * previous - feedback * offset,
@@ -100,11 +123,11 @@ mod tests {
     #[test]
     fn glottal_inflow_accounts_for_outflow_and_air_stored_in_the_cavity() {
         for width in [0.18, 0.55, 1.0, 2.2] {
-            let mut chamber = Ventricle::default();
+            let mut chamber = Ventricle::new(width);
             for i in 0..4800 {
                 let old = chamber.pressure;
                 let b = (i as f32 * 0.17).sin() * 12.0;
-                let (flow, a) = chamber.exchange(b, width, |p, z| (790.0 - p) / (z + 2.3e6));
+                let (flow, a) = chamber.exchange(b, |p, z| (790.0 - p) / (z + 2.3e6));
                 let tube_flow = (a - b) * width / IMPEDANCE;
                 let stored = STORAGE * (chamber.pressure - old);
                 assert!((flow - tube_flow - stored).abs() < 3e-10);

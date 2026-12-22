@@ -535,10 +535,11 @@ impl PhysicalVoice {
         if active {
             self.jet.shape(&self.airway);
         }
-        for _ in 0..2 {
+        let mut pressures = [0.0; 2];
+        for sample in &mut pressures {
             let white = self.noise.sample();
             let noise = self.breath_noise.filter(white, leakage, aspiration);
-            let pressure = self.airway.step(
+            *sample = self.airway.step(
                 point.hz,
                 point.pressure,
                 point.adduction,
@@ -546,11 +547,11 @@ impl PhysicalVoice {
                 point.weight,
                 noise,
             );
-            self.radiation.push(pressure);
             if active {
                 self.jet.step(&self.airway);
             }
         }
+        self.radiation.push_pair(pressures);
         let jet = if active { self.jet.sample() } else { 0.0 };
         [
             self.radiation.sample() * self.tail_gain,

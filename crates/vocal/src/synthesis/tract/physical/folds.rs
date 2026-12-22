@@ -65,6 +65,7 @@ pub(super) struct Folds {
     last_peak: f32,
     has_peak: bool,
     stiffness_trim: f32,
+    prepared: Option<PreparedStep>,
 }
 
 #[derive(Clone, Copy)]
@@ -142,7 +143,64 @@ impl Posture {
     }
 }
 
+#[derive(Clone, Copy)]
+struct PreparedStep {
+    controls: [u32; 7],
+    pose: Posture,
+    steps: usize,
+    dt: f32,
+    cycles: f32,
+}
+
 impl Folds {
+    fn prepare(
+        &mut self,
+        hz: f32,
+        adduction: f32,
+        tension: f32,
+        tissue: Tissue,
+        stiffness_trim: f32,
+    ) -> Option<PreparedStep> {
+        let values = [
+            hz,
+            adduction,
+            tension,
+            tissue.length,
+            tissue.weight,
+            tissue.spread,
+            stiffness_trim,
+        ];
+        let controls = values.map(f32::to_bits);
+        // The live renderer holds these controls for two acoustic samples.
+        // A new pitch observation can change the stiffness between them.
+        if let Some(prepared) = self.prepared {
+            if prepared.controls == controls {
+                return Some(prepared);
+            }
+        }
+        if !values.iter().all(|value| value.is_finite()) {
+            return None;
+        }
+        let hz = hz.clamp(32.0, 2_100.0);
+        let adduction = adduction.clamp(0.0, 1.0);
+        let tension = tension.clamp(-1.0, 1.0);
+        let pose = Posture::new(hz, adduction, tension, tissue, stiffness_trim);
+
+        // Bound the step by the mechanical frequency. Even with subdivision,
+        // both air and tissue advance by exactly one 48 kHz sample.
+        let steps = (pose.speed / (0.000_073 * RATE)).ceil() as usize;
+        let dt = 1.0 / (RATE * steps as f32);
+        let prepared = PreparedStep {
+            controls,
+            pose,
+            steps,
+            dt,
+            cycles: hz * dt,
+        };
+        self.prepared = Some(prepared);
+        Some(prepared)
+    }
+
     #[cfg(test)]
     /// Advance one acoustic sample at 48 kHz. All mechanical state remains in
     /// metres, metres per second and seconds through a change in pitch.
@@ -175,37 +233,26 @@ impl Folds {
         tension: f32,
         tissue: Tissue,
     ) -> f32 {
-        if ![
-            hz,
-            pressure,
-            impedance,
-            adduction,
-            tension,
-            tissue.length,
-            tissue.weight,
-            tissue.spread,
-        ]
-        .iter()
-        .all(|value| value.is_finite())
-        {
+        if !pressure.is_finite() || !impedance.is_finite() {
             return 0.0;
         }
-        let hz = hz.clamp(32.0, 2_100.0);
         let pressure = pressure.clamp(-4_000.0, 4_000.0);
         let impedance = impedance.clamp(0.0, 50_000_000.0);
-        let adduction = adduction.clamp(0.0, 1.0);
-        let tension = tension.clamp(-1.0, 1.0);
         let stiffness_trim = if self.stiffness_trim == 0.0 {
             1.0
         } else {
             self.stiffness_trim
         };
-        let pose = Posture::new(hz, adduction, tension, tissue, stiffness_trim);
-
-        // Bound the step by the mechanical frequency. Even with subdivision,
-        // both air and tissue advance by exactly one 48 kHz sample.
-        let steps = (pose.speed / (0.000_073 * RATE)).ceil() as usize;
-        let dt = 1.0 / (RATE * steps as f32);
+        let Some(PreparedStep {
+            pose,
+            steps,
+            dt,
+            cycles,
+            ..
+        }) = self.prepare(hz, adduction, tension, tissue, stiffness_trim)
+        else {
+            return 0.0;
+        };
         let mut flow = 0.0;
         for _ in 0..steps {
             let lower_gap = pose.rest + self.lower + pose.convergence;
@@ -254,7 +301,7 @@ impl Folds {
                 * (coupling + tissue_force(1, self.upper, self.upper_velocity, upper_gap, pose));
             self.lower += dt * self.lower_velocity;
             self.upper += dt * self.upper_velocity;
-            self.track_pitch(previous_velocity, hz * dt, pose.width_scale, stiffness_trim);
+            self.track_pitch(previous_velocity, cycles, pose.width_scale, stiffness_trim);
         }
         flow / steps as f32
     }
@@ -375,6 +422,12 @@ fn tissue_force(layer: usize, displacement: f32, velocity: f32, gap: f32, pose: 
         .powi(2)
         .min(4.0);
     let elastic = -STIFFNESS[layer] * pose.stiffness * displacement * (1.0 + stretch);
+    // Once the most tightly closed station has opened, all three contact
+    // compressions and their extra damping are zero.
+    let furthest_station = LONGITUDINAL_STATIONS[2].0 * pose.longitudinal_spread;
+    if gap > furthest_station {
+        return (elastic + 0.0) - DAMPING[layer] * pose.damping * velocity;
+    }
     if pose.longitudinal_spread > 0.0 {
         let mut contact = 0.0;
         let mut damping = 0.0;
@@ -433,6 +486,44 @@ mod tests {
             .collect::<Vec<_>>();
         assert!(crossings.len() >= 5, "need at least four cycles");
         RATE * (crossings.len() - 1) as f32 / (crossings[crossings.len() - 1] - crossings[0])
+    }
+
+    #[test]
+    fn reused_mechanical_step_matches_fresh_preparation_through_pitch_feedback() {
+        let mut cached = Folds::default();
+        let mut uncached = Folds::default();
+        let mut previous_trim = 0.0;
+        let mut corrections = 0;
+        for sample in 0..4800 {
+            let (hz, spread) = match sample {
+                0..1200 => (220.0, 0.0),
+                1200..2400 => (220.0, 0.55),
+                2400..3600 => (505.0, 0.55),
+                _ => (1100.0, 0.23),
+            };
+            let pressure = 1050.0 + 340.0 * (sample as f32 * 0.014).sin();
+            let tissue = Tissue {
+                spread,
+                ..Tissue::default()
+            };
+            uncached.prepared = None;
+            let actual = cached.step_with_tissue(hz, pressure, 3e6, 0.70, 0.09, tissue);
+            let expected = uncached.step_with_tissue(hz, pressure, 3e6, 0.70, 0.09, tissue);
+            assert_eq!(actual.to_bits(), expected.to_bits());
+            assert_eq!(cached.area_mm2().to_bits(), uncached.area_mm2().to_bits());
+            assert_eq!(
+                cached.displacement().map(f32::to_bits),
+                uncached.displacement().map(f32::to_bits)
+            );
+            if cached.stiffness_trim != previous_trim {
+                corrections += 1;
+                previous_trim = cached.stiffness_trim;
+            }
+        }
+        assert!(
+            corrections > 5,
+            "exercise invalidation after real fold periods"
+        );
     }
 
     #[test]
