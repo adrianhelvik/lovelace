@@ -21,6 +21,7 @@ _BODY = [MEDIAL_NAMES.index(name) for name in (
     "medial_depth_ratio", "medial_rounding_ratio",
 )]
 _AIR = slice(NAMES.index("aspiration_fraction"), NAMES.index("spread_fraction"))
+_AIR_FLOOR = np.array([.006, .00016])
 _ORAL = slice(0, 23)
 _GAIN = GAINS.start
 _FADE = 12
@@ -83,6 +84,7 @@ class _Change:
 class _Vowel:
     def __init__(self, renderer, reference, track, controls, bounds, *, quiet=False):
         self.quiet = quiet
+        self.air_scale = 1.
         self.renderer = renderer
         first, last = bounds
         self.rows = np.arange(first, last + 1, 2)
@@ -107,7 +109,10 @@ class _Vowel:
         base = self.original.copy()
         base[:, :_GAIN + 1] = mean[(self.grid - first).clip(0, last - first)]
         base[:, PITCH] = np.interp(self.grid, self.rows, smooth(self.target.reference.pitch, .58))
-        base[:, _AIR] = [.006, .00016]
+        # Ordinary notes start close to dry. Quiet notes can contain
+        # deliberate breath, so retain their fitted source for comparison.
+        if not self.quiet:
+            base[:, _AIR] = _AIR_FLOOR
         return base
 
     def controls(self, tract, change):
@@ -118,6 +123,8 @@ class _Vowel:
         cents, gain, air = [np.interp(self.grid, self.rows, row) for row in change.tuning]
         pose[:, PITCH] *= np.exp2(cents / 1200.)
         pose[:, _GAIN] *= 10. ** (gain / 20.)
+        if self.quiet:
+            pose[:, _AIR] = np.maximum(pose[:, _AIR] * self.air_scale, _AIR_FLOOR)
         pose[:, _AIR] *= 10. ** (air[:, None] / 20.)
         pose = pose.clip(MEDIAL_MINIMUM, MEDIAL_MAXIMUM)
         result = self.raw.copy()
@@ -240,15 +247,28 @@ class _Vowel:
 
     def _acceptable(self, trial, baseline, cost):
         result = trial.difference
+        # The combined cost can reward a clearer vowel even after losing
+        # its breath. Limit growth in the separately measured diffuse error.
         return not (result.cost >= cost - .01 or result.timbre >= baseline.timbre
                     or result.agreement < max(.98, baseline.agreement - .01)
                     or result.pitch_cents > max(3., baseline.pitch_cents + .5)
                     or result.level_db > max(.55, baseline.level_db + .22)
+                    or (self.quiet and result.noise_db > baseline.noise_db + 2.)
                     or self._overloaded(trial.wave))
 
-    def improve(self, wave, reference):
+    def _baseline(self, wave):
         self.peak_limit = np.maximum(.98, abs(wave))
-        original = best = self.assess(self.raw, wave)
+        original = self.assess(self.raw, wave)
+        if self.quiet:
+            # Keep the fitted breath unless it consistently exceeds the
+            # reference. This changes the starting posture only.
+            excess = self.target.excess_air_db(original.observed)
+            reduction = np.clip(excess - 3.5, 0., 24.)
+            self.air_scale = 10. ** (-reduction / 20.)
+        return original
+
+    def improve(self, wave, reference):
+        original = best = self._baseline(wave)
         # Recheck the entrance and release on an independent short-time
         # level clock. The motion outside the fades remains untouched.
         edges = np.r_[self.rows[0] + np.arange(-15, 3), self.rows[-1] + np.arange(-2, 16)] * HOP
@@ -265,8 +285,7 @@ class _Vowel:
         return original, best
 
     def improve_joins(self, wave, reference):
-        self.peak_limit = np.maximum(.98, abs(wave))
-        original = best = self.assess(self.raw, wave)
+        original = best = self._baseline(wave)
         baseline = original.difference
         merit = baseline.cost
         joins = HoldJoins(self.rows[[0, -1]], reference, wave)

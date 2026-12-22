@@ -21,6 +21,7 @@ _OFFSETS = (np.arange(_LENGTH) - _LENGTH // 2) / _PHASE_STEPS
 _WINDOW = np.hanning(_LENGTH)
 _DENSITY = 2. / (_LENGTH * np.sum(_WINDOW ** 2))
 _FLOOR = 2.e-6
+_AIR_WEIGHTS = np.array([.15, .63, .22])
 _EDGES = np.array([1100., 2300., 4700., 7400.])
 
 
@@ -176,6 +177,18 @@ class Target:
         return np.stack((smooth(cents.clip(-33., 33.), .92),
                          smooth(level.clip(-7., 7.), .94), air @ [.12, .63, .25]))
 
+    def excess_air_db(self, observed):
+        """Signed diffuse excess where the two cycle clocks agree."""
+        ref = self.reference
+        cents = abs(1200. * np.log2(ref.pitch / observed.pitch))
+        matched = ref.voiced & observed.voiced & (cents < 50.)
+        if 2 * matched.sum() < len(matched):
+            return 0.
+        # Mistuned cycles can look like noise. A median over matched
+        # periods also keeps brief bursts from drying out the whole vowel.
+        excess = (observed.air[matched] - ref.air[matched]) @ _AIR_WEIGHTS
+        return float(np.median(excess))
+
     def compare(self, observed):
         ref = self.reference
         cents = np.abs(1200. * np.log2(ref.pitch / observed.pitch))
@@ -185,7 +198,7 @@ class Target:
         timbre = np.sum(self.weights * (np.hypot(error, 3.) - 3.))
         air = abs(smooth(ref.air - observed.air, 4., axis=0)).mean(axis=0)
         return Difference(float(timbre), float(level), float(np.mean(np.minimum(cents, 100.))),
-                          float(hits.mean()), float(air @ [.15, .63, .22]))
+                          float(hits.mean()), float(air @ _AIR_WEIGHTS))
 
 
 @dataclass(frozen=True)

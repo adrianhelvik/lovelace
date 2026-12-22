@@ -833,6 +833,12 @@ fold contact and shape, tongue, lips and the opening to the nose
 while the note moves. The detector selected 2.02–3.19 s for this
 gesture. The preceding “I hear” is still quite sharp.
 
+With `--pitch-track dynamic`, a recovered soft vowel starts from
+the fitted aspiration and leakage. The fitter reduces them only if
+it hears persistent excess noise between the harmonics at matching
+pitches. It checks the new vowel against the original for lost
+breath as well as added hiss. See the [quiet breath test](voice-lab-notebook.md#22-december--how-much-breath-to-keep).
+
 For a recording of your own, add `--refine-holds` to `fit` or
 try `sustain` on a previous fit. These are two ways of applying the
 same offline search. Each writes a new directory.

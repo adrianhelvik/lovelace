@@ -2358,3 +2358,57 @@ the revised fit gained one correct position and called eight more
 unvoiced positions voiced. The frames overlap. These are durations
 on familiar material, and neither the counts nor the comparison
 with the clean speech estimate measure listener preference.
+
+## 22 December · How much breath to keep
+
+During a quiet hold, a dry starting posture can suppress intentional
+air. Starting from the earlier fit helped two breathy examples. It
+also kept unwanted air on much cleaner vowels. Pitch and the first
+four harmonics could improve while the background grew audibly
+noisier.
+
+We tried two starting postures and a single informed choice. The
+latter uses the first replay that the vowel search already measures.
+Only compare the energy between harmonics when both signals have
+reliable periods within 50 cents of each other. Require that for
+at least half of the vowel. A wrong period can look like hiss. Use
+the median signed difference across these positions. Allow 3.5 dB
+of variation, then reduce aspiration and leakage together by up to
+24 dB at the starting posture. The subsequent physical search can
+still add air. Reject a proposed improvement if the independent
+noise term in the vowel objective grows by more than 2 dB.
+
+### Two ways to check the result
+
+On 20 previously opened quiet synthetic vowels with four voice
+profiles, a separate measurement of diffuse sound gave these mean
+absolute errors.
+
+| Starting posture | Error | Secondary pitch hits out of 2,480 |
+| --- | ---: | ---: |
+| Published dynamic fit and dry start | 4.527 dB | 2,346 |
+| Revised fit retaining all fitted air | 7.066 dB | 2,348 |
+| Revised fit trying both starts | 4.626 dB | 2,347 |
+| Revised fit using measured excess | 4.494 dB | 2,345 |
+
+We kept the single measured start. Fourteen diffuse errors improved
+relative to keeping all fitted air, four tied and two got worse.
+The two-start search gave slightly better agreement on the first
+four partials and two more secondary pitch hits. It repeated the
+search even on clean fits. The registered pitch observer had missed
+most of these very quiet vowels, counting only 124 of 2,480 positions
+on both the published and all-air versions. The more sensitive pitch
+counts above are supplementary.
+
+In a separate test, the original offline dynamic approach improved
+pitch on 26 synthetic takes but produced a pitch estimate at six of
+74 positions inside breaks. That failed the planned limit. After
+opening the results we changed the octave and release handling and
+tried the new breath rule. Correct quiet pitch positions rose from
+4,394 to 4,678 of 4,798. Joint pitch, level and spectrum successes
+rose from 917 to 1,054 of 1,149 stable positions. All 3,984 louder
+positions remained correct. Break detections fell to zero and rests
+stayed clear. There were still 27 voiced positions in 367 diffuse
+releases. Mechanical sounds still triggered the pitch tracker. These
+are development results after inspection. The first failure remains
+in the record.

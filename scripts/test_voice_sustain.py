@@ -4,6 +4,7 @@ import unittest
 from unittest.mock import patch
 
 import numpy as np
+from scipy.signal import butter, sosfiltfilt
 
 import voice_sustain as sustain
 from voice_geometry import oral_postures
@@ -165,6 +166,63 @@ class SustainTests(unittest.TestCase):
                 np.testing.assert_array_equal(pose[:, 32:39], snapshot[:, 32:])
                 np.testing.assert_array_equal(pose[[0, -1], :39], snapshot[[0, -1]])
                 self.assertTrue(((pose >= MEDIAL_MINIMUM) & (pose <= MEDIAL_MAXIMUM)).all())
+
+    def test_quiet_hold_keeps_fitted_air_and_rejects_a_drier_replay(self):
+        rows = np.arange(201)
+        noise = np.random.default_rng(520).standard_normal(RATE)
+        band = butter(5, (3600., 6400.), btype="bandpass", fs=RATE, output="sos")
+        breath = .0003 * sosfiltfilt(band, noise)
+        target = vowel(385.) + breath
+        original = vowel(385., strength=.05) + breath
+        dry = vowel(385.)
+        track = (np.full(len(rows), 385.), np.ones(len(rows)))
+        motion = np.tile(np.r_[oral_postures()[4], 1., 1.], (len(rows), 1))
+        motion[:, sustain._AIR] = [.010, .040]
+
+        for quiet in (False, True):
+            with self.subTest(quiet=quiet):
+                note = sustain._Vowel(None, target, track, motion, (25, 175), quiet=quiet)
+                seed = [.010, .040] if quiet else [.006, .00016]
+                np.testing.assert_allclose(note.base[:, sustain._AIR],
+                                           np.broadcast_to(seed, (len(note.base), 2)))
+                note.peak_limit = np.maximum(.98, abs(original))
+                before = note.assess(motion, original).difference
+                after = note.assess(motion, dry)
+                self.assertLess(after.difference.cost, before.cost)
+                self.assertGreater(after.difference.noise_db, before.noise_db + 10.)
+                self.assertEqual(note._acceptable(after, before, before.cost), not quiet)
+                improved = note.assess(motion, target)
+                self.assertTrue(note._acceptable(improved, before, before.cost))
+
+    def test_quiet_air_seed_requires_sustained_excess_at_matching_pitch(self):
+        noise = np.random.default_rng(521).standard_normal(RATE)
+        band = butter(5, (3600., 6400.), btype="bandpass", fs=RATE, output="sos")
+        breath = .0003 * sosfiltfilt(band, noise)
+        target = vowel(385.) + breath
+        track = (np.full(201, 385.), np.ones(201))
+        motion = np.tile(np.r_[oral_postures()[4], 1., 1.], (201, 1))
+        motion[:, sustain._AIR] = [.060, .045]
+        note = sustain._Vowel(None, target, track, motion, (25, 175), quiet=True)
+        change = sustain._Change(note.path.start(np.zeros_like(STEP)), np.zeros((3, len(note.rows))))
+
+        def initial_air(replay, *, joins=False):
+            improve = note.improve_joins if joins else note.improve
+            with patch.object(note, "starts", return_value=()):
+                improve(replay, target)
+            return note.controls(note.changes, change)[note.rows, sustain._AIR]
+
+        expected = motion[note.rows, sustain._AIR]
+        noisy = vowel(385.) + 16. * breath
+        reduced = initial_air(noisy)
+        self.assertLess(reduced.max(), .020)
+        self.assertTrue((reduced >= sustain._AIR_FLOOR).all())
+        np.testing.assert_array_equal(initial_air(noisy), reduced)
+        np.testing.assert_allclose(initial_air(vowel(490.) + 16. * breath), expected)
+
+        burst = target.copy()
+        burst[RATE // 2:RATE // 2 + 400] += 16. * breath[RATE // 2:RATE // 2 + 400]
+        np.testing.assert_allclose(initial_air(burst), expected)
+        np.testing.assert_array_equal(initial_air(noisy, joins=True), reduced)
 
 
 if __name__ == "__main__":
