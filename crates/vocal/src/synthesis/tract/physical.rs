@@ -9,6 +9,7 @@ mod folds;
 mod geometry;
 mod live;
 mod oral_jet;
+mod pressure_preparation;
 mod waveguide;
 
 use super::{
@@ -23,6 +24,7 @@ pub use live::{
     PHYSICAL_TRACT_SAMPLE_RATE, PHYSICAL_WAVEGUIDE_SECTIONS,
 };
 use oral_jet::OralJet;
+pub use pressure_preparation::PressurePreparation;
 pub use waveguide::response::{PhysicalTractResponse, PhysicalTractSensitivity};
 use waveguide::Airway;
 

@@ -1081,3 +1081,70 @@ own error from 3.03 to 1.80 dB. Listening back, the long vowel in
 “rise” became smoother. The last vowel in “did you hear it?” still
 sounded too open. This error uses the fitter's own weights and is
 distinct from the independent spectrum measurement in the table.
+
+## 22 December · Starting and sustaining the same note
+
+A voice can sometimes keep oscillating at a pressure too low to
+start it from rest. This history dependence occurs in
+[excised human larynges](https://pmc.ncbi.nlm.nih.gov/articles/PMC3146025/)
+and in [some vocal fold models](https://pmc.ncbi.nlm.nih.gov/articles/PMC3078032/).
+[Direct measurements in five people](https://pubmed.ncbi.nlm.nih.gov/15658714/)
+found mixed results. The following numbers describe our coupled
+simulation, including returning sound waves and pitch regulation.
+
+Using the [same high-front posture](voice-physics.md#sweep-pitch-and-pressure)
+on all 85 notes, we started at the target pitch and changed just the
+pressure trajectory. The direct attack rose to its target over 80 ms.
+The prepared attack rose to 400 Pa above the target in 50 ms, held
+there for 20 ms and eased back over 70 ms. From 175 ms on, every one
+of the 39 command values matched. All clips started from a fresh
+instrument. Both conditions used the same playback gain.
+
+The original 720 ms map counted 39 stable direct starts and 52 prepared
+starts. What if we simply waited longer? We listened from 420 to
+1,120 ms, checking both the early and late parts of this interval,
+and required coherent glottal flow and lower-fold movement as well
+as audible, in-tune output. Seven slow or initially irregular direct
+starts now passed. Six other notes still required the preparation.
+All six stayed in tune on the longer check through 3.28 seconds.
+At 650 Pa, the highest sustained pitch in the contiguous range rose
+from 695 to 876 Hz. The next note, 928 Hz, died as pressure returned.
+
+### Does a faster rise suffice?
+
+We held the 50 ms rise, 20 ms plateau and 70 ms return fixed and varied
+only the excess pressure. The peak difference is the median across
+notes sustained in both conditions, measured before 320 ms.
+
+| Boost | Sustained / 85 | Peak change against 80 ms direct rise |
+| ---: | ---: | ---: |
+| 0 Pa | 46 | 0.0 dB |
+| 100 Pa | 47 | +1.5 dB |
+| 200 Pa | 52 | +2.7 dB |
+| 300 Pa | 52 | +3.6 dB |
+| 400 Pa | 52 | +4.4 dB |
+
+The shorter test can also count a transient as a success. At
+438 Hz and 450 Pa with a 200 Pa boost the note was within tolerance
+on 89% of frames in the short steady window. It failed the extended
+check. The short map therefore counted 53 stable attacks for this
+setting, while 52 sustained.
+
+We also froze the 400 Pa preparation and ran 216 additional
+combinations of vowel, pitch, pressure and instrument. The generic
+instrument went from 39 to 50 sustained notes, Heart from 38 to 48
+and Michael from 53 to 60, each out of 72. No sustained notes were
+lost and four open-fold controls remained nonperiodic. When we
+reused that panel with only 200 Pa of extra pressure, every one of
+the 220 classifications matched the 400 Pa run. The median peak
+increase on the shared sustained cases fell from 4.35 to 2.98 dB.
+This follow-up reused the cases after seeing the first result.
+
+Applying a similar pressure addition inside the score player gave
+different results. The low-contact group dropped from 27 to 25
+successful notes out of 216. A second, higher-contact group went
+from 44 to 45 out of 72. These runs used radiated sound to judge
+success. The score changes pitch and articulation as it performs,
+so holding the other controls fixed is a different test. We kept
+pressure preparation optional on direct controls and left the score
+player unchanged.

@@ -22,7 +22,7 @@ use glottis::{Aspiration, Glottis};
 pub use physical::{
     physical_tract_impulse, PhysicalControlError, PhysicalControls, PhysicalJet, PhysicalJetTarget,
     PhysicalProbe, PhysicalTractRadiation, PhysicalTractResponse, PhysicalTractSensitivity,
-    PhysicalVoice, PhysicalWaveguideControls, PHYSICAL_TRACT_SAMPLE_RATE,
+    PhysicalVoice, PhysicalWaveguideControls, PressurePreparation, PHYSICAL_TRACT_SAMPLE_RATE,
     PHYSICAL_WAVEGUIDE_SECTIONS,
 };
 use resonance::Cavities;

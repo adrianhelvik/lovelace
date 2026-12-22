@@ -30,6 +30,10 @@ RESPONSE_HZ = np.arange(0., 8001., 10.)
 PLAYBACK_SAMPLES = int(.72 * RATE)
 ATTACK_START = .035
 ATTACK_END = .115
+RISE_TIME = .050
+RETURN_TIME = .070
+HOLD_TIME = .020
+PREPARATION = RISE_TIME + HOLD_TIME + RETURN_TIME
 RELEASE_START = .580
 RELEASE_END = .675
 STEADY_START = .235
@@ -53,7 +57,23 @@ def _ramp(x):
     return x * x * (3. - 2. * x)
 
 
-def _attacks(row):
+def _drive(time, pressure, boost_pa):
+    release = _ramp((RELEASE_END - time) / (RELEASE_END - RELEASE_START))
+    elapsed = time - ATTACK_START
+    if boost_pa is None:
+        return pressure * (_ramp(elapsed / (ATTACK_END - ATTACK_START)) * release)
+
+    # Sample PressurePreparation on the same audible clock as direct attacks.
+    # Compare like for like once the pressure has returned to its target.
+    if not 0. <= boost_pa <= 400.:
+        raise ValueError("attack boost must be from 0 to 400 Pa")
+    peak = np.where(pressure > 0., np.minimum(pressure + boost_pa, MAXIMUM[PRESSURE]), 0.)
+    rise = peak * _ramp(elapsed / RISE_TIME)
+    recover = pressure + (peak - pressure) * _ramp((PREPARATION - elapsed) / RETURN_TIME)
+    return np.where(elapsed < RISE_TIME, rise, recover) * release
+
+
+def _attacks(row, boost_pa=None):
     # Shift the pressure grid as a whole near an endpoint. Clipping each
     # pressure separately would produce duplicate cells at the same pressure.
     center = float(np.clip(row[PRESSURE], MINIMUM[PRESSURE] - PRESSURE_OFFSETS[0],
@@ -63,11 +83,9 @@ def _attacks(row):
     pitches = np.clip(raw_pitch, MINIMUM[PITCH], MAXIMUM[PITCH])
     frames = (PLAYBACK_SAMPLES + RESPONSE + HOP - 1) // HOP
     time = (np.arange(frames) * HOP - RESPONSE) / RATE
-    drive = (_ramp((time - ATTACK_START) / (ATTACK_END - ATTACK_START))
-             * _ramp((RELEASE_END - time) / (RELEASE_END - RELEASE_START)))
     poses = np.broadcast_to(row, (len(pressures) * len(pitches), frames, len(row))).copy()
     poses[:, :, PITCH] = np.tile(pitches, len(pressures))[:, None]
-    poses[:, :, PRESSURE] = np.repeat(pressures, len(pitches))[:, None] * drive
+    poses[:, :, PRESSURE] = _drive(time, np.repeat(pressures, len(pitches))[:, None], boost_pa)
     return poses, pressures, raw_pitch, center
 
 
@@ -201,24 +219,40 @@ def _measure(wave, requested_hz):
     }
 
 
-def build_map(motion_path, *, at, renderer, impulse):
+def build_map(motion_path, *, at, renderer, impulse, boost_pa=None):
     """Build a version-1 JSON-ready map. Cell order is pressure, then semitone.
 
     `at` is audible time in seconds. Audio is 0.72 s PCM16LE mono at 24 kHz
-    per cell. All clips share a gain; metrics use the original replay.
+    per cell. All clips share one gain. Measurements use the original replay.
+    A boost of 0–400 Pa selects the short prepared attack.
     `coverage` and `voiced_coverage` range from zero to one.
     """
+    return _maps(motion_path, at, renderer, impulse, [boost_pa])[0]
+
+
+def _maps(motion_path, at, renderer, impulse, boosts):
+    """Render all attacks for one shape with a shared playback gain."""
     motion, samples, profile = read_motion(Path(motion_path))
     at = float(at)
     if not 0. <= at < samples / RATE:
         raise ValueError("map time must be inside the audible motion")
     index = min(len(motion) - 1, int((at * RATE + RESPONSE) / HOP + .5))
     row = motion[index]
-    poses, pressures, raw_pitch, center = _attacks(row)
+    attacks = [_attacks(row, boost) for boost in boosts]
     response = _response(impulse, row, profile)
-    wave = Renderer(Path(renderer), profile, PLAYBACK_SAMPLES).batch(poses)
-    peak = float(np.max(abs(wave)))
+    player = Renderer(Path(renderer), profile, PLAYBACK_SAMPLES)
+    sounds = [player.batch(poses) for poses, *_ in attacks]
+    peak = max(float(np.max(abs(wave))) for wave in sounds)
     gain = min(1., .92 / peak) if peak > 0. else 1.
+    return [
+        _describe(at, index, row, profile, response, attack, wave, gain, boost)
+        for attack, wave, boost in zip(attacks, sounds, boosts, strict=True)
+    ]
+
+
+def _describe(at, index, row, profile, response, attack, wave, gain, boost):
+    poses, pressures, raw_pitch, center = attack
+    end = ATTACK_END if boost is None else ATTACK_START + PREPARATION
     packed = np.rint(wave * (gain * 32767.)).astype("<i2")
     cells = []
     for i, (rendered, pcm) in enumerate(zip(wave, packed, strict=True)):
@@ -244,9 +278,11 @@ def build_map(motion_path, *, at, renderer, impulse):
         "coverage_scale": [0., 1.],
         "bounds": {"pitch_hz": [float(MINIMUM[PITCH]), float(MAXIMUM[PITCH])],
                    "pressure_pa": [float(MINIMUM[PRESSURE]), float(MAXIMUM[PRESSURE])]},
-        "clock": {"attack_start_ms": 1000. * ATTACK_START, "attack_end_ms": 1000. * ATTACK_END,
+        "clock": {"attack_start_ms": 1000. * ATTACK_START, "attack_end_ms": round(1000. * end),
                   "steady_start_ms": 1000. * STEADY_START, "steady_end_ms": 1000. * STEADY_END,
                   "release_start_ms": 1000. * RELEASE_START, "release_end_ms": 1000. * RELEASE_END},
+        **({"preparation": {"boost_pa": float(boost), "rise_ms": 1000. * RISE_TIME,
+                            "hold_ms": 1000. * HOLD_TIME, "return_ms": 1000. * RETURN_TIME}} if boost is not None else {}),
         "source": {
             "at_s": at,
             "row": index,
@@ -296,6 +332,8 @@ def main(argv=None):
     parser.add_argument("--renderer", type=Path, required=True, help="voice_mirror executable")
     parser.add_argument("--impulse", type=Path, required=True, help="voice_tract_impulse executable")
     parser.add_argument("--output", type=Path, required=True, help="new .html or .json file")
+    parser.add_argument("--prepare-pa", type=float,
+                        help="boost the attack by 0–400 Pa. HTML also includes the direct comparison")
     args = parser.parse_args(argv)
     if args.output.exists():
         parser.error(f"output already exists: {args.output}")
@@ -305,9 +343,14 @@ def main(argv=None):
         parser.error("expected .html or .json output")
     try:
         maps = []
+        compare = args.prepare_pa is not None and args.output.suffix.lower() == ".html"
+        boosts = [None, args.prepare_pa] if compare else [args.prepare_pa]
         for at in args.at:
-            data = build_map(args.motion, at=at, renderer=args.renderer, impulse=args.impulse)
-            maps.append((f"{args.motion.stem} · {at:g} s", data))
+            label = f"{args.motion.stem} · {at:g} s"
+            results = _maps(args.motion, at, args.renderer, args.impulse, boosts)
+            for data, boost in zip(results, boosts, strict=True):
+                suffix = "Direct" if boost is None else f"Prepared +{boost:g} Pa"
+                maps.append((f"{label} · {suffix}" if compare else label, data))
         export(maps, args.output)
     except (OSError, RuntimeError, ValueError) as exc:
         parser.error(str(exc))

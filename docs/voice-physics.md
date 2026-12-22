@@ -116,6 +116,20 @@ recovers. The measurement comes from `PhysicalVoice::probe`. It does
 not require a microphone or a voice pack. This example exposes the
 tradeoff between an intentional breathy sound and reliable oscillation.
 
+For an attack from silence you can also vary just the lung pressure.
+[`PressurePreparation`](../crates/vocal/src/synthesis/tract/physical/pressure_preparation.rs)
+takes a steady target and an extra 0–400 Pa. Start its clock at the
+beginning of the attack. Sample `pressure_at(elapsed)` when setting each
+new pressure target. A 50 ms rise and a 20 ms plateau are followed by
+70 ms of recovery. After 140 ms the value is exactly the requested
+pressure. The peak respects the 2,000 Pa limit and a zero target stays
+silent. With zero boost this gives a plain 50 ms rise.
+
+The [pressure sweep](#sweep-pitch-and-pressure) lets you hear both
+attacks at the same pitch and posture. A boost can sound quite loud.
+Use this explicitly for a new attack that needs help. Scores and
+continuous transitions keep their existing pressure gestures.
+
 ## Imitate one take
 
 Install the [voice pack](../examples/voice/README.md#voices) once for the
@@ -520,9 +534,23 @@ start. Try [a difficult high vowel](../examples/voice/imitation/high-front.motio
 
 ```sh
 uv run scripts/voice_pressure_map.py examples/voice/imitation/high-front.motion.tsv \
-  --at .02 --renderer "$bin/voice_mirror" \
+  --at .02 --renderer "$bin/voice_mirror" --prepare-pa 400 \
   --impulse "$bin/voice_tract_impulse" --output high.html
 ```
+
+Select 650 Pa and +2 semitones, about 780 Hz. **Play both** sounds the
+direct note first and the prepared note second. The first can be almost
+silent. Switch between the two attacks in the menu to inspect the
+same cell's FFT and pitch measurements. The pair shares a playback
+gain. Only the first 140 ms of pressure drive differ. Try
+`--prepare-pa 200` for a gentler start or omit the flag for the
+original single map.
+The [attack experiment](voice-lab-notebook.md#22-december--starting-and-sustaining-the-same-note)
+separates earlier onsets from newly sustained notes.
+
+With `--prepare-pa`, JSON exports the prepared map alone. Its
+`preparation` object records the requested boost and the timing
+of each part of the gesture. The axes still describe the steady target.
 
 Use a single `--at` and a new `.json` output for analysis. Times refer
 to audible playback, including the 96-sample response adjustment.

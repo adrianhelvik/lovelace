@@ -48,6 +48,9 @@ button[aria-pressed=true] .idle, button[aria-pressed=false] .stop { display: non
 #transport button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
 #play { min-width: 83px; }
 svg { flex: none; fill: currentColor; }
+#compare:not([hidden]) { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin: 11px 0; }
+#compare > span { color: var(--soft); font-size: 12px; }
+#compare > span.active { color: var(--ink); text-decoration: underline 2px; text-underline-offset: 4px; }
 #playback { color: var(--destructive, #b72d2c); }
 #scale { margin-top: 16px; }
 #color { flex: 0 1 98px; min-width: 55px; height: 9px; border-radius: 2px; }
@@ -130,7 +133,7 @@ p { margin: 8px 0; }
 <body>
 <main>
   <div class="row">
-    <select id="posture" aria-label="Vocal tract shape"></select>
+    <select id="posture" aria-label="Vocal tract shape and attack"></select>
     <div id="transport" class="flex">
       <button id="play" aria-pressed="false">
         <svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12">
@@ -175,6 +178,12 @@ p { margin: 8px 0; }
     <strong id="note"></strong>
     <span id="status"></span>
   </div>
+  <div id="compare" hidden>
+    <button id="pair" aria-pressed="false" title="Play the direct attack followed by the prepared one">
+      <span class="idle">Play both</span><span class="stop">Stop</span>
+    </button>
+    <span id="direct"></span><span id="prepared"></span>
+  </div>
   <dl>
     <div><dt>Measured</dt><dd id="hz"></dd></div>
     <div><dt>H2 − H1</dt><dd id="harmonic"></dd></div>
@@ -209,7 +218,7 @@ p { margin: 8px 0; }
     <p id="keys">Choose a square or move with the arrow keys. Press Space or Enter to play it. Each
       note starts from rest with the same airways and fold settings. Only pitch and pressure vary.
       The map preserves level differences. Start with your volume low.</p>
-    <p>Pressure rises from 35 to 115 ms. Time to pitch starts at 35 ms and ends at the first
+    <p><span id="attack"></span> Time to pitch starts at 35 ms and ends at the first
       of three consecutive voiced frames within half a semitone of the target. The steady window
       runs from 235 to 540 ms. Pitch spread covers the middle 80% of measured pitches there.</p>
     <p>Stable notes reach pitch within 115 ms, stay within half a semitone for at least 80% of
@@ -237,6 +246,23 @@ const caption = {
   silent: ["×", "Quiet"],
 };
 let map, current, columns, rows, buttons, cursor = null;
+let pair = null;
+
+function attackPair(index) {
+  const item = maps[index].map;
+  const a = item.preparation ? maps[index - 1]?.map : item;
+  const b = item.preparation ? item : maps[index + 1]?.map;
+  if (!a || a.preparation || !b?.preparation || a.playback_gain !== b.playback_gain ||
+      a.sample_rate !== b.sample_rate || a.sample_count !== b.sample_count ||
+      JSON.stringify(a.source) !== JSON.stringify(b.source) ||
+      JSON.stringify(a.axes) !== JSON.stringify(b.axes)) return null;
+  return [a, b];
+}
+
+function highlightAttack(step) {
+  el("direct").classList.toggle("active", step === 0);
+  el("prepared").classList.toggle("active", step === 1);
+}
 const ramps = ["#25346c", "#235591", "#208a99", "#52c0ad", "#bee18b", "#ffe192"];
 
 function palette(metric) {
@@ -297,6 +323,15 @@ function select(index) {
     const match = label.dataset.row === String(Math.floor(index / columns)) ||
                   label.dataset.col === String(index % columns);
     label.classList.toggle("axis", match);
+  }
+  if (pair) {
+    const report = c => caption[c.status][1] + " · " + unit(c.rms_dbfs, " dBFS", 1);
+    const direct = pair[0].cells[index];
+    const prepared = pair[1].cells[index];
+    const peak = prepared.pressure_pa > 0
+      ? Math.min(prepared.pressure_pa + pair[1].preparation.boost_pa, pair[1].bounds.pressure_pa[1]) : 0;
+    write("direct", "Direct · " + report(direct));
+    write("prepared", "Peak " + unit(peak, " Pa") + " · " + report(prepared));
   }
   write("note", description(cell));
   write("status", caption[cell.status][1]);
@@ -499,7 +534,7 @@ plot.addEventListener("pointerleave", () => {
   drawSpectrum();
 });
 
-const controls = ["play", "pitch", "pressure"];
+const controls = ["play", "pitch", "pressure", "pair"];
 let audio, playing;
 function sequence(mode, cell) {
   if (mode === "pitch") {
@@ -524,6 +559,7 @@ function stop() {
   const {mode, source, gain, frame} = playing;
   playing = null;
   cancelAnimationFrame(frame);
+  highlightAttack(null);
   el(mode).setAttribute("aria-pressed", "false");
   if (source) {
     const now = audio.currentTime;
@@ -544,12 +580,14 @@ async function play(mode) {
     audio ??= new AudioContext();
     await audio.resume();
     if (playing !== state) return;
-    const path = sequence(mode, current);
+    const comparing = mode === "pair" && pair;
+    const path = comparing ? [current, current] : sequence(mode, current);
     const n = map.sample_count;
     const buffer = audio.createBuffer(1, n * path.length, map.sample_rate);
     const fade = Math.min(Math.round(map.sample_rate * .004), Math.floor(n / 2));
     path.forEach((index, i) => {
-      const wave = samples(map.cells[index].pcm16_base64);
+      const instrument = comparing ? pair[i] : map;
+      const wave = samples(instrument.cells[index].pcm16_base64);
       for (let k = 0; k < fade; k++) {
         wave[k] *= k / fade;
         wave[n - 1 - k] *= k / fade;
@@ -567,6 +605,7 @@ async function play(mode) {
         playing = null;
         cancelAnimationFrame(state.frame);
         el(mode).setAttribute("aria-pressed", "false");
+        highlightAttack(null);
         select(path.at(-1));
       }
     };
@@ -577,6 +616,7 @@ async function play(mode) {
       if (playing !== state) return;
       const time = Math.max(0, audio.currentTime - start);
       const step = Math.min(path.length - 1, Math.floor(time * map.sample_rate / n));
+      if (comparing) highlightAttack(step);
       if (current !== path[step]) select(path[step]);
       state.frame = requestAnimationFrame(advance);
     }
@@ -591,12 +631,23 @@ async function play(mode) {
 function load() {
   stop();
   write("playback", "");
-  map = maps[el("posture").selectedIndex].map;
+  const index = el("posture").selectedIndex;
+  const previous = current;
+  pair = attackPair(index);
+  const paired = pair?.includes(map);
+  el("compare").hidden = !pair;
+  map = maps[index].map;
   columns = map.axes.semitones.length;
   rows = map.axes.pressure_pa.length;
   current = null;
   buildGrid();
-  select(Math.floor(rows * columns / 2));
+  select(paired && previous < map.cells.length ? previous : Math.floor(rows * columns / 2));
+  const prep = map.preparation;
+  write("attack", prep
+    ? "From 35 ms, pressure rises for " + unit(prep.rise_ms, " ms") + ", holds for " +
+      unit(prep.hold_ms, " ms") + " and returns to target over " + unit(prep.return_ms, " ms") +
+      ". The boost respects the 2,000 Pa limit and leaves silent targets at zero."
+    : "Pressure rises from 35 to 115 ms.");
   const s = map.source;
   const info = [
     s.profile || "Generic",

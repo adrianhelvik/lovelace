@@ -376,7 +376,7 @@ pub use selectors::{inline_pins, phone_index};
 pub use tract::{
     physical_tract_impulse, PhysicalControlError, PhysicalControls, PhysicalJet, PhysicalJetTarget,
     PhysicalProbe, PhysicalTractRadiation, PhysicalTractResponse, PhysicalTractSensitivity,
-    PhysicalVoice, PhysicalWaveguideControls, PHYSICAL_TRACT_SAMPLE_RATE,
+    PhysicalVoice, PhysicalWaveguideControls, PressurePreparation, PHYSICAL_TRACT_SAMPLE_RATE,
     PHYSICAL_WAVEGUIDE_SECTIONS,
 };
 

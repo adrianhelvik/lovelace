@@ -16,7 +16,7 @@ import numpy as np
 from voice_motion import NAMES, RATE, encode_motion
 from voice_pressure_map import (
     ATTACK_START, CELL_STATUSES, PITCH, PLAYBACK_SAMPLES, PRESSURE, RESPONSE_HZ,
-    _attacks, _measure, _response, build_map, export, main,
+    _attacks, _drive, _maps, _measure, _response, build_map, export, main,
 )
 
 
@@ -43,6 +43,29 @@ class PhysicalPressureMap(unittest.TestCase):
         self.assertTrue(np.all(tracks[:, 0, PRESSURE] == 0.))
         self.assertTrue(np.all(tracks[:, -1, PRESSURE] == 0.))
         np.testing.assert_array_equal(tracks[:, 60, PRESSURE], np.repeat(pressures, 17))
+
+    def test_pressure_preparation_is_bounded_and_returns_to_the_same_target(self):
+        # Compare landmarks against the public PressurePreparation envelope.
+        time = .035 + .001 * np.array([-5, 0, 25, 50, 70, 105, 140, 180])
+        pressure = np.array([0., 650., 1800.])[:, None]
+        actual = _drive(time, pressure, 400.)
+        np.testing.assert_allclose(actual[0], 0.)
+        np.testing.assert_allclose(actual[1], [0, 0, 525, 1050, 1050, 850, 650, 650])
+        np.testing.assert_allclose(actual[2], [0, 0, 1000, 2000, 2000, 1900, 1800, 1800])
+        np.testing.assert_allclose(_drive(time, pressure, 0.)[1], [0, 0, 325, 650, 650, 650, 650, 650])
+        for boost in [-1., 400.1, np.inf, np.nan]:
+            with self.assertRaisesRegex(ValueError, "boost"):
+                _drive(time, pressure, boost)
+
+        row = np.arange(len(NAMES), dtype=np.float32)
+        row[PITCH], row[PRESSURE] = 695., 650.
+        direct = _attacks(row)[0]
+        prepared = _attacks(row, 400.)[0]
+        fixed = [i for i in range(len(NAMES)) if i != PRESSURE]
+        np.testing.assert_array_equal(direct[:, :, fixed], prepared[:, :, fixed])
+        np.testing.assert_array_equal(direct[:, 36:], prepared[:, 36:])
+        self.assertEqual(float(prepared[42, :, PRESSURE].max()), 1050.)
+        self.assertEqual(float(direct[42, :, PRESSURE].max()), 650.)
 
     def test_independent_pitch_and_harmonic_balance(self):
         measured = _measure(pulse(231.), 231.)
@@ -127,6 +150,23 @@ class PressureMapExport(unittest.TestCase):
               mock.patch("voice_pressure_map._response", return_value=response)):
             return build_map(self.motion, at=.05, renderer="mirror", impulse="probe")
 
+    def test_pair_uses_a_common_level_and_records_each_clock(self):
+        wave = np.tile(pulse(230.), (85, 1))
+        with (mock.patch("voice_pressure_map.Renderer.batch", side_effect=[wave, 10. * wave]),
+              mock.patch("voice_pressure_map._response", return_value={}) as response):
+            direct, prepared = _maps(self.motion, .05, "mirror", "probe", [None, 400.])
+        response.assert_called_once()
+        self.assertEqual(direct["source"], prepared["source"])
+        self.assertEqual(direct["axes"], prepared["axes"])
+        self.assertNotIn("preparation", direct)
+        self.assertEqual(direct["clock"]["attack_end_ms"], 115.)
+        self.assertEqual(prepared["clock"]["attack_end_ms"], 175.)
+        self.assertEqual(prepared["preparation"], {
+            "boost_pa": 400., "rise_ms": 50., "hold_ms": 20., "return_ms": 70.,
+        })
+        self.assertLess(prepared["playback_gain"], 1.)
+        self.assertEqual(direct["playback_gain"], prepared["playback_gain"])
+
     def test_clock_and_gain_and_exclusive_writes(self):
         data = self.make_map()
         self.assertEqual(data["source"]["row"], 11)
@@ -162,7 +202,8 @@ class PressureMapExport(unittest.TestCase):
         data["sample_count"] = 3
         output = self.folder / "map.html"
         title = "</script><script>alert(1)</script>"
-        export([(title, data), ("second", data)], output)
+        prepared = {**data, "preparation": {"boost_pa": 400, "rise_ms": 50, "hold_ms": 20, "return_ms": 70}}
+        export([(title, data), ("prepared", prepared), ("second", data)], output)
         html = output.read_text(encoding="utf-8")
         self.assertNotIn(title, html)
         payload = html.split('id="measures">')[1].split("</script>")[0]
@@ -244,8 +285,18 @@ assert.deepEqual(sequence("pitch", 1), Array.from({length: 17}, (_, i) => i));
   stop();
   await race;
   assert.equal(playing, null);
-  await play("pressure");
+  select(44);
+  assert.equal(el("compare").hidden, false);
+  await play("pair");
+  assert.equal(playing.source.buffer.n, 6);
+  assert.equal(current, 44);
   el("posture").selectedIndex = 1;
+  load();
+  assert.equal(playing, null);
+  assert.equal(current, 44);
+  assert.match(el("prepared").textContent, /Peak 1300 Pa/);
+  await play("pressure");
+  el("posture").selectedIndex = 2;
   load();
   assert.equal(playing, null);
   assert.equal(current, 42);
