@@ -4,8 +4,8 @@ use std::{array, sync::Arc};
 
 use super::{
     bank::{
-        self, Analysis, Bank, Energy, Rumble, ADDUCTION, FRAME, JET_POSITION, JET_RELEASE,
-        JET_SECTION, JET_STRENGTH, NOISE, ORAL, PRESSURE, VELUM, VOWELS,
+        self, shape, Analysis, Aspiration, Bank, Energy, Rumble, ADDUCTION, FRAME, JET_POSITION,
+        JET_RELEASE, JET_SECTION, JET_STRENGTH, NOISE, ORAL, PRESSURE, VELUM, VOWELS,
     },
     controls::{Row, FOLD_GAIN, JET_GAIN, PITCH},
     guide::{Guide, Pitch, MAX_DELAY as MAX_GUIDE_DELAY},
@@ -28,10 +28,25 @@ fn ease(x: f64, a: f64, b: f64) -> f64 {
     t * t * (3. - 2. * t)
 }
 
-/// Spectral shape in dB relative to total band power.
-fn shape(power: Energy) -> Energy {
-    let total = power.iter().sum::<f64>();
-    power.map(|p| 10. * (p / total + 1e-6).log10())
+fn log_areas(mut row: Row) -> Row {
+    for area in &mut row[..ORAL] {
+        *area = area.ln();
+    }
+    row
+}
+
+fn blend(a: Row, b: Row, amount: f64) -> Row {
+    array::from_fn(|i| a[i] + amount as f32 * (b[i] - a[i]))
+}
+
+fn aspiration_weight(db: f64, best_jet: f64, best_aspirated: f64) -> f64 {
+    // Leave room noise alone. Require a clear improvement in spectral
+    // shape over the best existing jet or diffuse neutral posture.
+    ease(db, -60., -43.) * ease(best_jet - best_aspirated, 1.8, 11.)
+}
+
+fn minimum(cost: &[f64]) -> f64 {
+    cost.iter().copied().fold(f64::INFINITY, f64::min)
 }
 
 struct Cost {
@@ -65,9 +80,12 @@ impl Cost {
     }
 
     fn distance(&self, power: Energy) -> f64 {
+        self.distance_to_shape(&shape(power))
+    }
+
+    fn distance_to_shape(&self, predicted: &Energy) -> f64 {
         // Discount the best overall level offset. Limit the influence of
         // individual spectral bands far from the predicted shape.
-        let predicted = shape(power);
         let delta: Energy = array::from_fn(|i| self.observed[i] - predicted[i]);
         let mean = delta
             .iter()
@@ -163,6 +181,7 @@ struct Observation {
     tracked_hz: f64,
     confidence: f64,
     voiced: bool,
+    aspiration: f64,
     db: f64,
     active: f64,
     rms: f64,
@@ -174,6 +193,7 @@ impl Observation {
         tracked_hz: START_PITCH_HZ,
         confidence: 0.,
         voiced: false,
+        aspiration: 0.,
         db: -90.,
         active: 0.,
         rms: -120.,
@@ -196,6 +216,7 @@ impl Selection {
 
 pub(super) struct Tracker {
     bank: Arc<Bank>,
+    aspiration: Option<Arc<Aspiration>>,
     analysis: Analysis,
     guide: Guide,
     filter: Rumble,
@@ -217,11 +238,16 @@ pub(super) struct Estimate {
 }
 
 impl Tracker {
-    pub(super) fn new(bank: Arc<Bank>, timing: Timing) -> Self {
+    pub(super) fn new(
+        bank: Arc<Bank>,
+        aspiration: Option<Arc<Aspiration>>,
+        timing: Timing,
+    ) -> Self {
         Self {
             oral: Path::new(&bank.vowels, 12.),
             jet: Path::new(&bank.noise, 18.),
             bank,
+            aspiration,
             analysis: Analysis::new(),
             guide: Guide::new(timing),
             filter: Rumble::default(),
@@ -283,20 +309,36 @@ impl Tracker {
         let observed = shape(energy);
         let tonal = Cost::new(observed, &self.analysis.centers, true);
         let noise = Cost::new(observed, &self.analysis.centers, false);
+        let jet_cost = array::from_fn(|k| {
+            noise.distance(self.bank.turbulence[k].energy) * if voiced { 0.05 } else { 1. }
+        });
+        let aspirated = self
+            .aspiration
+            .as_ref()
+            .filter(|_| !voiced && db > -60.)
+            .map(|atlas| {
+                let costs = atlas
+                    .each_ref()
+                    .map(|m| noise.distance_to_shape(&m.spectrum));
+                let weight = aspiration_weight(db, minimum(&jet_cost), minimum(&costs));
+                (costs, weight)
+            });
         let mut levels = [0.; VOWELS];
         let mix = self.bank.interpolate(self.pitch);
         let oral_cost = array::from_fn(|k| {
             let prediction = mix(k);
             levels[k] = prediction.db;
-            tonal.distance(prediction.energy) * if voiced { 1. } else { 0.04 }
-        });
-        let jet_cost = array::from_fn(|k| {
-            noise.distance(self.bank.turbulence[k].energy) * if voiced { 0.05 } else { 1. }
+            let cost = tonal.distance(prediction.energy) * if voiced { 1. } else { 0.04 };
+            match &aspirated {
+                Some((costs, weight)) => cost + weight * costs[k],
+                None => cost,
+            }
         });
         self.observations[n % HISTORY] = Observation {
             tracked_hz: self.strong_pitch.unwrap_or(self.pitch),
             confidence: f64::from(confidence),
             voiced,
+            aspiration: aspirated.map_or(0., |(_, weight)| weight),
             db,
             active,
             rms,
@@ -312,23 +354,32 @@ impl Tracker {
 
     fn mix(&self, index: usize, vowel: usize, noise: usize) -> Selection {
         let obs = self.observations[index % HISTORY];
+        let previous = index.saturating_sub(1);
         let voice = |hop: usize| f64::from(self.observations[hop % HISTORY].voiced);
-        let amount = (voice(index.saturating_sub(1)) + 2. * voice(index) + voice(index + 1)) / 4.;
-        let oral = self.bank.vowels[vowel];
+        let amount = (voice(previous) + 2. * voice(index) + voice(index + 1)) / 4.;
+        let aspiration = |hop: usize| self.observations[hop % HISTORY].aspiration;
+        let breath = (aspiration(previous) + 2. * aspiration(index) + aspiration(index + 1)) / 4.;
         let jet = self.bank.noise[noise];
-        let mut row = array::from_fn(|j| jet[j] + amount as f32 * (oral[j] - jet[j]));
-        for i in 0..ORAL {
-            let air = jet[i].ln();
-            row[i] = air + amount as f32 * (oral[i].ln() - air);
-        }
+        let jet_db = self.bank.turbulence[noise].db;
+        let (unvoiced, unvoiced_db) = match &self.aspiration {
+            Some(atlas) if breath > 0. => (
+                blend(
+                    log_areas(jet),
+                    log_areas(self.bank.aspirated_row(vowel)),
+                    breath,
+                ),
+                jet_db + breath * (atlas[vowel].db - jet_db),
+            ),
+            _ => (log_areas(jet), jet_db),
+        };
+        let mut row = blend(unvoiced, log_areas(self.bank.vowels[vowel]), amount);
         row[PRESSURE] *= obs.active as f32;
         row[JET_STRENGTH] *= obs.active as f32;
         // Preserve the noisy path's obstacle location and discrete section.
         row[JET_POSITION] = jet[JET_POSITION];
         row[JET_SECTION] = jet[JET_SECTION];
         row[JET_RELEASE] = 0.;
-        let expected =
-            amount * obs.vowel_level[vowel] + (1. - amount) * self.bank.turbulence[noise].db;
+        let expected = amount * obs.vowel_level[vowel] + (1. - amount) * unvoiced_db;
         Selection {
             row,
             correction_db: (obs.db - expected).clamp(-36., 22.),
@@ -376,6 +427,42 @@ mod tests {
     use super::*;
 
     #[test]
+    fn aspiration_requires_activity_and_a_better_fit() {
+        assert_eq!(aspiration_weight(-62., 30., 9.), 0.);
+        assert_eq!(aspiration_weight(-38., 7., 6.), 0.);
+        assert_eq!(aspiration_weight(-38., 5., 11.), 0.);
+        assert_eq!(aspiration_weight(-38., 24., 9.), 1.);
+        let partial = aspiration_weight(-53., 15., 9.);
+        assert!(partial > 0. && partial < 1.);
+    }
+
+    #[test]
+    fn unvoiced_transition_blends_the_sources_without_moving_the_jet() {
+        let bank = Arc::new(Bank::test_postures());
+        let atlas = Arc::new(array::from_fn(|_| bank::AspiratedMeasurement {
+            spectrum: shape(bank.turbulence[0].energy),
+            db: -36.,
+        }));
+        let mut tracker = Tracker::new(Arc::clone(&bank), Some(atlas), Timing::Standard);
+        // One fully aspirated center frame and two jet frames give a half mix.
+        tracker.observations[1] = Observation {
+            aspiration: 1.,
+            active: 1.,
+            db: -30.,
+            ..Observation::EMPTY
+        };
+        let noise = 0;
+        let vowel = VOWELS - 1;
+        let jet = bank.noise[noise];
+        let mix = tracker.mix(1, vowel, noise);
+        assert_eq!(mix.row[VELUM], bank.vowels[vowel][VELUM] * 0.5);
+        assert_eq!(mix.row[JET_STRENGTH], jet[JET_STRENGTH] * 0.5);
+        assert_eq!(mix.row[JET_POSITION], jet[JET_POSITION]);
+        assert_eq!(mix.row[JET_SECTION], jet[JET_SECTION]);
+        assert_eq!(mix.correction_db, 0.);
+    }
+
+    #[test]
     fn command_clock_preserves_the_aligned_audio_through_ring_wrap() {
         let bank = Arc::new(Bank::test_postures());
         let input = |hop: usize| {
@@ -385,7 +472,7 @@ mod tests {
             })
         };
         for (timing, milliseconds) in [(Timing::Standard, 65), (Timing::Responsive, 55)] {
-            let mut tracker = Tracker::new(Arc::clone(&bank), timing);
+            let mut tracker = Tracker::new(Arc::clone(&bank), None, timing);
             let delay = tracker.delay();
             assert_eq!(delay * HOP, milliseconds * RATE / 1000);
             for hop in 0..5 * HISTORY {

@@ -1552,3 +1552,55 @@ These are imitations of processed synthetic performances. Several
 different vocal tract shapes can give similar results. Neither the
 fitted movements nor a listener's assessment of naturalness can
 be inferred from the spectral scores alone.
+
+## 22 December · The last vowel in “happy”
+
+Heart's “There were plenty of reasons to be happy” sounded as if it
+ended at the /p/. A brief pitched segment near 420 Hz gave way to
+breath. The guide missed most of the periodic segment, and the
+instrument used a noisy consonant in place of the final /i/.
+
+We tried preserving the airway shape even during weak, unpitched
+sound. The instrument plays air through all 79 vowel and nasal
+postures with the fold opening and pressure of its existing diffuse
+noise source. It saves their normalized band spectra and levels. On
+unvoiced input above −60 dB, the controller checks how well these
+shapes explain the sound compared with its bank of oral jets and
+neutral breath. When the improvement is clear, the new evidence
+helps choose a mouth shape and the drive moves toward diffuse
+laryngeal noise. The pitch guide, jet location and processing
+lookahead remain the same.
+
+We kept the option off by default. On a second set of 16 synthetic
+speech takes in four groups, the mean weak-final level error fell
+from 3.61 to 1.31 dB. Weak endings more than 8 dB too quiet fell
+from 10.88% to 1.96% of those frames. The vowel in “happy” came
+through as a whisper. Two pitch detectors agreed on 88 weak-final
+frames. Of those, 50 matched within 50 cents before and 47 after
+the change. Restoring a vowel cue can still leave the vibration wrong.
+
+We also followed the same 20 development readers on 651 words with
+generic anatomy and three standard corrections. Every original render
+matched its historical samples. Whisper small.en and the pitch
+detector heard the complete replays.
+
+| Measurement | Original | Frication | Aspirated vowels | Both |
+| --- | ---: | ---: | ---: | ---: |
+| Word edits | 197 | 205 | 183 | 175 |
+| Within 50 cents of 28,080 voiced frames | 22,834 | 22,840 | 23,021 | 22,996 |
+| Voicing detected on 20,436 unvoiced frames | 1,838 | 1,853 | 2,128 | 2,152 |
+
+For aspiration alone ten readers improved and ten worsened on
+word edits. Resampling matched readers gave a 95% interval from
+−6.75 to +2.44 percentage points for the change in decoder error
+rate. With both switches the interval was −7.52 to +0.85 points.
+Both include zero. Voicing detections during reference-unvoiced
+frames increased from 8.99% to 10.41% with aspiration. In a
+separate test of the breath after “home” the air still sounded
+like a sharp puff. A spectral match alone is a weak basis for
+deciding when the folds should release.
+
+We checked 48 combinations of synthetic speech or song groups
+and options against the study's implementation. The release
+executable reproduced every command, trailing movement and
+output sample exactly.

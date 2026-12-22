@@ -257,7 +257,7 @@ def sustain(previous, destination, executable, *, pitch_track=None):
 
 def fit(source, destination, executable, model=None, *, profile=None, scale=None,
         iterations=6, jobs=2, progress=None, initial="observer", passes=None,
-        timing=None, pitch_track="standard", frication=False, refine_holds=False):
+        timing=None, pitch_track="standard", frication=False, aspirated_vowels=False, refine_holds=False):
     """Initialize and improve one motion trajectory, checking replay from disk."""
     if initial not in ("observer", "geometry", "stream"):
         raise ValueError("initialization must be observer, geometry or stream")
@@ -265,6 +265,8 @@ def fit(source, destination, executable, model=None, *, profile=None, scale=None
         raise ValueError("--model and --analysis-scale are only for observer initialization")
     if not isinstance(frication, (bool, np.bool_)):
         raise ValueError("frication must be a boolean")
+    if not isinstance(aspirated_vowels, (bool, np.bool_)):
+        raise ValueError("aspirated_vowels must be a boolean")
     if not isinstance(refine_holds, (bool, np.bool_)):
         raise ValueError("refine_holds must be a boolean")
     if initial == "stream":
@@ -274,6 +276,8 @@ def fit(source, destination, executable, model=None, *, profile=None, scale=None
         raise ValueError("--passes and --timing require --initial stream")
     elif frication:
         raise ValueError("--frication requires --initial stream")
+    elif aspirated_vowels:
+        raise ValueError("--aspirated-vowels requires --initial stream")
     if pitch_track not in PITCH_TRACKS:
         raise ValueError("expected standard or singing pitch analysis")
     if pitch_track == "singing" and not (iterations or refine_holds):
@@ -294,7 +298,9 @@ def fit(source, destination, executable, model=None, *, profile=None, scale=None
 
         captured = initialize(reference, renderer)
     elif initial == "stream":
-        captured = renderer.follow(reference, passes, timing=timing, frication=frication)
+        captured = renderer.follow(
+            reference, passes, timing=timing, frication=frication, aspirated_vowels=aspirated_vowels,
+        )
     else:
         captured = renderer.capture(reference, inputs["model"], scale)
     if iterations:
@@ -333,6 +339,7 @@ def fit(source, destination, executable, model=None, *, profile=None, scale=None
             **({"analysis_scale": scale} if initial == "observer" else {}),
             **({"correction_passes": int(passes), "timing": timing} if initial == "stream" else {}),
             **({"frication": True} if frication else {}),
+            **({"aspirated_vowels": True} if aspirated_vowels else {}),
             "iterations": iterations,
             **({"pitch_track": pitch_track} if pitch_track == "singing" else {}),
             "initial_error_db": history[0] if history else None,
@@ -373,6 +380,8 @@ def main(argv=None):
                          help="lookahead for --initial stream (default standard)")
     fitting.add_argument("--frication", action="store_true",
                          help="refine strong oral frication for --initial stream")
+    fitting.add_argument("--aspirated-vowels", action="store_true",
+                         help="match unvoiced vowel color with diffuse breath for --initial stream")
     fitting.add_argument("--model", type=Path, help="PHYS49A model for observer initialization")
     fitting.add_argument("--profile", choices=PROFILES, help="physical anatomy for playback")
     fitting.add_argument("--analysis-scale", type=float, help="observer input formant scale, 0.65 to 1.45")
@@ -414,7 +423,8 @@ def main(argv=None):
             args.source, args.directory, args.renderer, args.model,
             profile=args.profile, scale=args.analysis_scale, iterations=args.iterations,
             jobs=args.jobs, progress=progress, initial=args.initial, passes=args.passes, timing=args.timing,
-            pitch_track=args.pitch_track, frication=args.frication, refine_holds=args.refine_holds,
+            pitch_track=args.pitch_track, frication=args.frication, aspirated_vowels=args.aspirated_vowels,
+            refine_holds=args.refine_holds,
         )
         print(json.dumps(metrics, indent=2))
     except (OSError, RuntimeError, ValueError, np.linalg.LinAlgError) as error:

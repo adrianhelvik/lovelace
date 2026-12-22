@@ -46,6 +46,12 @@ const MS: usize = RATE / 1000;
 pub(super) type Energy = [f64; BANDS];
 type Shape = [f64; ORAL];
 
+/// Spectral shape in dB relative to total band power.
+pub(super) fn shape(power: Energy) -> Energy {
+    let total = power.iter().sum::<f64>();
+    power.map(|p| 10. * (p / total + 1e-6).log10())
+}
+
 fn position(i: usize) -> f64 {
     i as f64 / (ORAL - 1) as f64
 }
@@ -277,6 +283,13 @@ pub(super) struct Measurement {
     pub(super) db: f64,
 }
 
+pub(super) struct AspiratedMeasurement {
+    pub(super) spectrum: Energy,
+    pub(super) db: f64,
+}
+
+pub(super) type Aspiration = [AspiratedMeasurement; VOWELS];
+
 fn probe(
     row: &Row,
     profile: Option<PhysicalProfile>,
@@ -346,6 +359,33 @@ impl Bank {
         })
     }
 
+    pub(super) fn aspirated_row(&self, vowel: usize) -> Row {
+        // Use the existing diffuse source at the glottis, with the oral
+        // and nasal shape of this vowel. There is no local oral jet.
+        let mut row = self.noise[NOISE - 1];
+        row[..=VELUM].copy_from_slice(&self.vowels[vowel][..=VELUM]);
+        row
+    }
+
+    pub(super) fn measure_aspiration(
+        &self,
+        profile: Option<PhysicalProfile>,
+    ) -> Result<Aspiration, String> {
+        let mut analysis = Analysis::new();
+        let measurements = (0..VOWELS)
+            .map(|i| {
+                let measurement = probe(&self.aspirated_row(i), profile, &mut analysis)?;
+                Ok(AspiratedMeasurement {
+                    spectrum: shape(measurement.energy),
+                    db: measurement.db,
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        Ok(measurements
+            .try_into()
+            .unwrap_or_else(|_| unreachable!("one measurement per posture")))
+    }
+
     #[cfg(test)]
     pub(super) fn test_postures() -> Self {
         let measurement = Measurement {
@@ -380,6 +420,18 @@ impl Bank {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn aspiration_keeps_posture_and_uses_the_diffuse_source() {
+        let bank = Bank::test_postures();
+        for (i, vowel) in bank.vowels.iter().enumerate() {
+            let aspirated = bank.aspirated_row(i);
+            assert_eq!(aspirated[..=VELUM], vowel[..=VELUM]);
+            assert_eq!(aspirated[PRESSURE..], bank.noise[NOISE - 1][PRESSURE..]);
+            assert_eq!(aspirated[JET_STRENGTH], 0.0);
+            assert!(aspirated[ADDUCTION] < vowel[ADDUCTION]);
+        }
+    }
 
     #[test]
     fn generated_rows_cover_the_probe_families_with_valid_geometry() {

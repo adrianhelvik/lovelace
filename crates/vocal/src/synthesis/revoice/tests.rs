@@ -9,6 +9,7 @@ fn instrument() -> PreparedVoice {
     PreparedVoice {
         profile: None,
         bank: Arc::new(Bank::test_postures()),
+        aspiration: None,
     }
 }
 

@@ -2,7 +2,7 @@
 
 import json
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -117,7 +117,7 @@ class ExampleRenderer:
     def capture(self, reference, model, scale):
         return gestures((self.samples + HOP - 1) // HOP + TAIL)
 
-    def follow(self, reference, passes, *, timing, frication=False):
+    def follow(self, reference, passes, *, timing, frication=False, aspirated_vowels=False):
         return gestures((self.samples + HOP - 1) // HOP + 1)
 
     def render(self, controls):
@@ -191,6 +191,7 @@ class TraceTests(unittest.TestCase):
             self.assertEqual(info["timing"], timing or "standard")
             self.assertEqual(info["initialization"], "stream")
             self.assertNotIn("frication", info)
+            self.assertNotIn("aspirated_vowels", info)
             self.assertEqual(info["correction_passes"], 2 if passes is None else passes)
             self.assertNotIn("model", info["sha256"])
             self.assertNotIn("analysis_scale", info)
@@ -216,8 +217,42 @@ class TraceTests(unittest.TestCase):
             result = trace.fit(source, destination, executable, initial="stream", passes=3,
                                timing="responsive", iterations=0, frication=True)
         self.assertIs(result["frication"], True)
-        self.assertEqual(follow.call_args.kwargs, {"timing": "responsive", "frication": True})
+        self.assertNotIn("aspirated_vowels", result)
+        self.assertEqual(follow.call_args.kwargs,
+                         {"timing": "responsive", "frication": True, "aspirated_vowels": False})
         self.assertEqual(result, json.loads((destination / "metrics.json").read_text()))
+
+    @patch("trace_voice.Renderer", ExampleRenderer)
+    def test_fit_cli_passes_and_records_aspirated_vowels_alongside_frication(self):
+        source, executable, destination = (self.folder / name for name in ("input.wav", "renderer", "fit"))
+        executable.touch()
+        sf.write(source, tone(), RATE, subtype="FLOAT")
+        count = (len(tone()) + HOP - 1) // HOP + 1
+        out = StringIO()
+        with patch.object(ExampleRenderer, "follow", autospec=True,
+                          return_value=gestures(count)) as follow, redirect_stdout(out):
+            trace.main(["fit", str(source), str(destination), "--renderer", str(executable),
+                        "--initial", "stream", "--timing", "responsive", "--iterations", "0",
+                        "--frication", "--aspirated-vowels"])
+        self.assertEqual(follow.call_args.kwargs,
+                         {"timing": "responsive", "frication": True, "aspirated_vowels": True})
+        info = json.loads(out.getvalue())
+        self.assertIs(info["aspirated_vowels"], True)
+        self.assertIs(info["frication"], True)
+        self.assertEqual(info, json.loads((destination / "metrics.json").read_text()))
+
+    def test_aspirated_vowels_requires_a_boolean_and_stream_initialization(self):
+        source, executable, destination = (self.folder / name for name in ("input.wav", "renderer", "fit"))
+        with self.assertRaisesRegex(ValueError, "aspirated_vowels must be a boolean"):
+            trace.fit(source, destination, executable, initial="stream", aspirated_vowels="on")
+        for initial in ("observer", "geometry"):
+            with self.subTest(initial=initial), redirect_stderr(StringIO()) as errors:
+                with self.assertRaises(SystemExit) as rejected:
+                    trace.main(["fit", str(source), str(destination), "--renderer", str(executable),
+                                "--initial", initial, "--aspirated-vowels"])
+                self.assertEqual(rejected.exception.code, 2)
+                self.assertIn("--aspirated-vowels requires --initial stream", errors.getvalue())
+        self.assertFalse(destination.exists())
 
     @patch("trace_voice.Renderer", ExampleRenderer)
     def test_editable_motion_is_sufficient_for_sample_exact_replay(self):

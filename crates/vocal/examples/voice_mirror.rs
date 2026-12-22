@@ -39,7 +39,8 @@ use observer::HOP;
 
 const HELP: &str = "\
 Usage:
-  voice_mirror --geometry PASSES [--timing MODE] [--frication] [--capture] [--profile NAME] [--semitones N]
+  voice_mirror --geometry PASSES [--timing MODE] [--frication] [--aspirated-vowels]
+              [--capture] [--profile NAME] [--semitones N]
   voice_mirror --model PATH [--profile NAME] [--semitones N] [--analysis-scale FACTOR]
   voice_mirror --capture --model PATH [--semitones N] [--analysis-scale FACTOR]
   voice_mirror --replay [--medial] [--profile NAME] [--batch-frames COUNT]
@@ -56,6 +57,8 @@ Audio is mono 24 kHz f32le. Captures are 39-float f32le movement rows.
                          60 + 15 × PASSES for responsive.
   --frication            Geometry only. Refine the color and level of strong
                          oral frication with the existing output delay.
+  --aspirated-vowels     Geometry only. Use diffuse breath through measured
+                         vowel and nasal postures for unvoiced color.
   --model PATH           Use a PHYS49A observer with a 25 ms control delay.
                          Append silence to preserve the delayed tail.
   --capture              Write movements instead of audio. Model capture needs
@@ -96,6 +99,7 @@ enum Action {
         corrections: usize,
         timing: renderer::Timing,
         frication: bool,
+        aspirated_vowels: bool,
         semitones: f32,
         capture: bool,
     },
@@ -122,7 +126,7 @@ impl Options {
         let (mut model, mut profile, mut semitones, mut analysis_scale) = (None, None, None, None);
         let (mut mode, mut batch_frames, mut geometry, mut timing) = (None, None, None, None);
         let mut medial = false;
-        let mut frication = false;
+        let (mut frication, mut aspirated_vowels) = (false, false);
         let mut tract_slopes = None;
         let mut with_gain = false;
         while let Some(flag) = args.next() {
@@ -130,25 +134,18 @@ impl Options {
             if matches!(flag, "-h" | "--help") {
                 return Ok(None);
             }
-            if flag == "--with-gain" {
-                if with_gain {
-                    return Err("--with-gain can be supplied only once".into());
+            let toggle = match flag {
+                "--with-gain" => Some(&mut with_gain),
+                "--medial" => Some(&mut medial),
+                "--frication" => Some(&mut frication),
+                "--aspirated-vowels" => Some(&mut aspirated_vowels),
+                _ => None,
+            };
+            if let Some(enabled) = toggle {
+                if *enabled {
+                    return Err(format!("{flag} can be supplied only once"));
                 }
-                with_gain = true;
-                continue;
-            }
-            if flag == "--medial" {
-                if medial {
-                    return Err("--medial can be supplied only once".into());
-                }
-                medial = true;
-                continue;
-            }
-            if flag == "--frication" {
-                if frication {
-                    return Err("--frication can be supplied only once".into());
-                }
-                frication = true;
+                *enabled = true;
                 continue;
             }
             let selected = match flag {
@@ -233,6 +230,7 @@ impl Options {
                 || geometry.is_some()
                 || timing.is_some()
                 || frication
+                || aspirated_vowels
                 || medial
                 || batch_frames.is_some()
                 || semitones.is_some()
@@ -254,6 +252,9 @@ impl Options {
         if frication && geometry.is_none() {
             return Err("--frication requires --geometry".into());
         }
+        if aspirated_vowels && geometry.is_none() {
+            return Err("--aspirated-vowels requires --geometry".into());
+        }
         let mode = mode.unwrap_or(Mode::Live);
         if medial && mode != Mode::Replay {
             return Err("--medial requires --replay".into());
@@ -265,13 +266,16 @@ impl Options {
                 || batch_frames.is_some()
             {
                 return Err(
-                    "--geometry accepts only --timing, --frication, --capture, --profile and --semitones".into(),
+                    "--geometry accepts only --timing, --frication, --aspirated-vowels, \
+                     --capture, --profile and --semitones"
+                        .into(),
                 );
             }
             Action::Geometry {
                 corrections,
                 timing: timing.unwrap_or_default(),
                 frication,
+                aspirated_vowels,
                 semitones: semitones.unwrap_or(0.0),
                 capture: mode == Mode::Capture,
             }
@@ -393,10 +397,16 @@ fn main() -> Result<(), Box<dyn Error>> {
             corrections,
             timing,
             frication,
+            aspirated_vowels,
             semitones,
             capture,
         } => {
             let voice = renderer::PreparedVoice::new(options.profile)?;
+            let voice = if aspirated_vowels {
+                voice.with_aspirated_vowels()?
+            } else {
+                voice
+            };
             let stream = if frication {
                 voice.stream_with_frication(corrections, timing)?
             } else {
@@ -490,6 +500,7 @@ mod tests {
                 corrections: 3,
                 timing: renderer::Timing::Standard,
                 frication: false,
+                aspirated_vowels: false,
                 semitones: -4.0,
                 capture: true
             }
@@ -531,6 +542,41 @@ mod tests {
             vec!["--geometry", "0", "--replay"],
             vec!["--geometry", "1", "--batch-frames", "1"],
             vec!["--geometry", "1", "--geometry", "2"],
+        ] {
+            assert!(parse(&args).is_err(), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn aspirated_vowels_are_an_independent_geometry_option() {
+        for frication in [false, true] {
+            let mut args = vec!["--aspirated-vowels", "--geometry", "0", "--capture"];
+            if frication {
+                args.push("--frication");
+            }
+            let options = parse(&args).unwrap().unwrap();
+            assert!(matches!(
+                options.action,
+                Action::Geometry {
+                    corrections: 0,
+                    capture: true,
+                    aspirated_vowels: true,
+                    frication: enabled,
+                    ..
+                } if enabled == frication
+            ));
+        }
+        for args in [
+            vec!["--aspirated-vowels"],
+            vec!["--model", "model.bin", "--aspirated-vowels"],
+            vec!["--replay", "--aspirated-vowels"],
+            vec!["--tract-slopes", "2", "--aspirated-vowels"],
+            vec![
+                "--geometry",
+                "2",
+                "--aspirated-vowels",
+                "--aspirated-vowels",
+            ],
         ] {
             assert!(parse(&args).is_err(), "{args:?}");
         }

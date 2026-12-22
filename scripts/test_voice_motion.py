@@ -184,6 +184,25 @@ class TransportTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "frication"):
                 self.make_renderer().follow(audio, 2, frication="true")
 
+    def test_aspirated_vowels_is_an_independent_stream_flag(self):
+        audio = np.full(self.samples, .21, dtype="<f4")
+        frames = (self.samples + HOP - 1) // HOP + 1
+        renderer = self.make_renderer()
+        with patch("voice_motion.subprocess.run") as run:
+            run.return_value.stdout = valid_poses(frames).astype("<f4").tobytes()
+            for invalid in (1, None, "true"):
+                with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "aspirated_vowels"):
+                    renderer.follow(audio, 2, aspirated_vowels=invalid)
+            run.assert_not_called()
+            renderer.follow(audio, 2, aspirated_vowels=True)
+            self.assertEqual(run.call_args.args[0][1:],
+                             ["--capture", "--geometry", "2", "--aspirated-vowels", "--profile", "af_heart"])
+            poses = renderer.follow(audio, 2, timing="responsive", frication=True, aspirated_vowels=np.bool_(True))
+            self.assertEqual(run.call_args.args[0][1:],
+                             ["--capture", "--geometry", "2", "--frication", "--aspirated-vowels",
+                              "--timing", "responsive", "--profile", "af_heart"])
+            np.testing.assert_array_equal(poses, valid_poses(frames))
+
     def test_capture_pad_and_argument_separation(self):
         frames = (self.samples + HOP - 1) // HOP + TAIL
         with patch("voice_motion.subprocess.run") as run:

@@ -157,10 +157,12 @@ class Renderer:
         )
         return _poses(output, self.samples, 2).astype(np.float32, copy=True)
 
-    def follow(self, wave, passes: int, *, timing="standard", frication=False) -> np.ndarray:
+    def follow(self, wave, passes: int, *, timing="standard", frication=False,
+               aspirated_vowels=False) -> np.ndarray:
         """Follow mono audio with measured physical postures and a bounded delay.
 
         Enabling frication refines strong oral noise during tracking.
+        Enabling aspirated vowels matches unvoiced color with diffuse breath.
         The returned rows replay through the ordinary physical renderer.
         """
         if isinstance(passes, (bool, np.bool_)) or not isinstance(passes, (int, np.integer)) or not 0 <= passes <= 3:
@@ -172,9 +174,13 @@ class Renderer:
             raise ValueError("stream timing must be standard or responsive")
         if not isinstance(frication, (bool, np.bool_)):
             raise ValueError("frication must be a boolean")
+        if not isinstance(aspirated_vowels, (bool, np.bool_)):
+            raise ValueError("aspirated_vowels must be a boolean")
         args = ["--capture", "--geometry", str(passes)]
         if frication:
             args.append("--frication")
+        if aspirated_vowels:
+            args.append("--aspirated-vowels")
         if timing == "responsive":
             args += ["--timing", timing]
         if self.profile is not None:

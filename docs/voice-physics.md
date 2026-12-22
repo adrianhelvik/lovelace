@@ -407,6 +407,27 @@ stream delay. [The comparison](voice-lab-notebook.md#22-december--controlling-sh
 found quieter peaks in both voices. Some syllables became less distinct.
 Compare both versions before choosing the setting.
 
+#### Recover a weak vowel
+
+If “happy” loses its final /i/, try `--aspirated-vowels`. Air passing
+through the mouth can preserve the shape of a vowel even when the
+pitch tracker no longer hears regular cycles.
+
+```sh
+uv run scripts/trace_voice.py fit singer.wav ending \
+  --renderer "$mirror" --initial stream --passes 3 --aspirated-vowels --iterations 0
+```
+
+The same switch works with `voice_mirror --geometry` and can be combined
+with `--frication`. In Rust, prepare the extra sounds once with
+`PreparedVoice::new(profile)?.with_aspirated_vowels()?`. The controller
+measures 79 extra postures before a take starts. The streaming delay
+and replay format stay the same.
+
+Listen for a whispered ending or a buzz creeping into a breath.
+[The tests](voice-lab-notebook.md#22-december--the-last-vowel-in-happy)
+showed both effects. This option leaves the pitch estimator alone.
+
 ### Drive a physical voice from a recording
 
 [voice_mirror](../crates/vocal/examples/voice_mirror.rs) listens to a

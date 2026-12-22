@@ -46,7 +46,7 @@ mod tracker;
 mod tests;
 
 use super::{PhysicalControlError, PhysicalProfile};
-use bank::Bank;
+use bank::{Aspiration, Bank};
 use correction::Correction;
 use std::{error::Error, fmt, sync::Arc};
 use tracker::Tracker;
@@ -119,6 +119,7 @@ impl Timing {
 pub struct PreparedVoice {
     profile: Option<PhysicalProfile>,
     bank: Arc<Bank>,
+    aspiration: Option<Arc<Aspiration>>,
 }
 
 impl PreparedVoice {
@@ -128,7 +129,22 @@ impl PreparedVoice {
         Ok(Self {
             profile,
             bank: Arc::new(Bank::new(profile)?),
+            aspiration: None,
         })
+    }
+
+    /// Measure diffuse breath through the available vowel and nasal
+    /// postures. A take may use these postures for weak, unvoiced
+    /// segments whose color fits them better than an oral jet.
+    ///
+    /// This plays additional probes during preparation. It takes effect
+    /// for every subsequent take from this voice, including takes with
+    /// frication refinement, at the same algorithmic delay.
+    pub fn with_aspirated_vowels(mut self) -> Result<Self, String> {
+        if self.aspiration.is_none() {
+            self.aspiration = Some(Arc::new(self.bank.measure_aspiration(self.profile)?));
+        }
+        Ok(self)
     }
 
     /// Start a take with [`Timing::Standard`].
@@ -171,7 +187,7 @@ impl PreparedVoice {
         if corrections > 3 {
             return Err("expected zero to three correction passes".into());
         }
-        let tracker = Tracker::new(Arc::clone(&self.bank), timing);
+        let tracker = Tracker::new(Arc::clone(&self.bank), self.aspiration.clone(), timing);
         let delay = tracker.delay() + correction::delay(timing) * corrections + 1;
         Ok(Revoicer {
             tracker,
