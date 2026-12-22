@@ -154,6 +154,7 @@ pub(in crate::synthesis::tract) struct Gesture {
     before: Neighbor,
     after: Neighbor,
     symbol: char,
+    lexical_h: bool,
     duration: f32,
     release: f32,
     start: Shape,
@@ -181,6 +182,7 @@ impl Gesture {
             before: Neighbor::new(phone.previous, left, true),
             after: Neighbor::new(phone.next, right, false),
             symbol: phone.symbol,
+            lexical_h: phone.symbol == 'h' && !spans[index].aspiration,
             duration: phone.duration,
             release: phone.release(),
             start: start.unwrap_or(left),
@@ -250,6 +252,16 @@ impl Gesture {
             self.symbol,
             's' | 'ʃ' | 'θ' | 'f' | 'p' | 't' | 'k' | 'ʧ'
         ))
+    }
+
+    /// A written /h/ has its own opening. Leave the release of /pʰ tʰ kʰ/
+    /// to the stop gesture even though it also carries an 'h' span.
+    pub(super) fn h_opening(&self, time: Time) -> f32 {
+        if self.lexical_h {
+            smooth(time.elapsed / 0.012) * smooth(time.remaining / 0.012)
+        } else {
+            0.0
+        }
     }
 
     pub(super) fn aspiration(&self) -> f32 {

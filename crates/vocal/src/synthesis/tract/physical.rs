@@ -172,8 +172,10 @@ impl super::Instrument for Physical {
         let opening = smooth((0.56 - self.adduction) / 0.56);
         let whisper = smooth((breath - 0.25) / 0.75);
         let mut aspiration = flow * (0.78 * jet + 0.32 * whisper + 0.061 * opening);
-        let mut pressure = self.pressure;
-        let mut adduction = self.adduction;
+        // Ease contact and drive together before the vowel takes over.
+        let h = gesture.h_opening(time) * self.larynx.h_opening;
+        let mut pressure = self.pressure * (1.0 - 0.16 * h);
+        let mut adduction = (self.adduction - 0.28 * h).max(0.0);
         let mut tension = tone.tension * 0.57;
         let mut weight = self.larynx.weight + 0.76 * tone.density - 0.36 * breath;
         if let Some(frame) = &tone.direction {

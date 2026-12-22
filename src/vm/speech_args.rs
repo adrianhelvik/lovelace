@@ -258,6 +258,7 @@ fn read_larynx(value: &Value, subject: &str, mut larynx: Larynx) -> Result<Laryn
         "length",
         "weight",
         "spread",
+        "h_opening",
     ])?;
     fields.set("pressure", &mut larynx.pressure, number)?;
     fields.set("adduction", &mut larynx.adduction, number)?;
@@ -265,6 +266,7 @@ fn read_larynx(value: &Value, subject: &str, mut larynx: Larynx) -> Result<Laryn
     fields.set("length", &mut larynx.length, number)?;
     fields.set("weight", &mut larynx.weight, number)?;
     fields.set("spread", &mut larynx.spread, number)?;
+    fields.set("h_opening", &mut larynx.h_opening, number)?;
     Ok(larynx)
 }
 

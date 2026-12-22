@@ -1243,6 +1243,7 @@ const Linn = {
 | `larynx.length` | 9–22 | 14 | Resting fold length in millimetres. |
 | `larynx.weight` | −1–1 | 0 | Participation of deeper tissue, from thin to thick. |
 | `larynx.spread` | 0–1 | 0 | Open the back of the folds progressively while the front can still make contact. |
+| `larynx.h_opening` | 0–1 | 0 | Ease fold contact and pressure during /h/ before a vowel. Aspirated stops /pʰ tʰ kʰ/ keep their own releases. |
 | `lungs.capacity` | 1–9 | 5 | Available volume above residual lung volume, in litres. |
 | `lungs.fill` | 0.01–0.99 | 0.6 | Starting fraction of that volume. |
 | `lungs.compensation` | 0–1 | 0.94 | Fraction of lost recoil the respiratory muscles try to replace. |

@@ -581,6 +581,7 @@ mod tests {
             offglide_samples: Some(4_800),
             stress: 0.0,
             syllabic: false,
+            aspiration: false,
         };
         let vowel = Articulation::new(' ', &span, ' ', &[start, finish]);
         let at = |remaining| {

@@ -391,6 +391,7 @@ mod tests {
             symbol,
             stress: 0.0,
             syllabic: false,
+            aspiration: false,
             offglide_samples: None,
         };
         Articulation::new(before, &span, after, &[])

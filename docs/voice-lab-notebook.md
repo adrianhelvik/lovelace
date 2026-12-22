@@ -2264,3 +2264,42 @@ note. The median of those averages was 0.17 dB and the largest was
 describe synthetic regression cases, including the failures used to
 design the fix. The response rows beyond the recorded audio do not
 count as quiet-note observations.
+
+## 22 December · When should an H start singing?
+
+We held the written pitch and rhythm fixed in “say … now”. Two voices
+sang twelve vowels on five notes, each with /h/ or /b/ in front, /d/
+or /n/ at the end and a 480 or 1,240 ms central syllable. This made
+120 families of eight. Some are nonsense words. Kokoro generated
+the acoustic targets. The other instrument had only phonetic scores
+and voice settings. We measured each vowel on its own clock and
+kept the common syllable clock for attack comparisons.
+
+A stable arrival required three consecutive 5 ms observations within
+80 cents of the intended pitch, at least 0.65 periodicity and a level
+of at least −72 dBFS. In the 111 families with a usable arrival in
+every cell, /b/ arrived 26.24 ms later than /h/ on the physical
+instrument. The reference difference was −0.26 ms. Shortening /b/
+weakened the stop. We could instead let more air through the glottis
+during /h/. The pressure and contact changes ramp up and down over
+12 ms on each edge and leave the vowel clock alone.
+
+On 576 confirmation examples this change reduced mean absolute error
+in the paired arrival difference from 26.9 to 14.4 ms. On a separate
+small set of complete sung phrases, the mean arrival error for the
+measurable attacks fell from 35.0 to 23.2 ms. The comparable mixed
+speech and song result was 31 to 17 ms. Untimed speech went the other
+way, from 40.0 to 44.8 ms. Some high notes lost too much air sound.
+A local, unprompted recognizer made 19 versus 9 word edits on 24 sung
+words, 10 versus 7 on 26 mixed words and 9 in both versions on 42
+spoken words. These few synthetic phrases cannot establish a listener
+preference.
+
+The score now accepts `larynx.h_opening` from 0 to 1. We compared
+five settings on 22 phrase and profile combinations. Zero reproduced
+all unedited samples. One reproduced every full-strength test render.
+Every setting preserved the four control renders with aspirated
+stops or no /h/. The phonetic clock distinguishes the release in
+/pʰ tʰ kʰ/ from an independently written /h/. The default stays at
+zero. The extra opening changes pressure and contact before the
+airway simulation, so it can change the onset of vibration.

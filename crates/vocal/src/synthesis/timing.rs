@@ -15,6 +15,7 @@ pub(super) struct Span {
     pub symbol: char,
     pub stress: f32,
     pub syllabic: bool,
+    pub aspiration: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -141,6 +142,7 @@ pub(super) fn schedule(
                 symbol: phone.symbol,
                 stress: phone.stress,
                 syllabic: phone.syllabic,
+                aspiration: phone.aspiration,
             });
             sample = end;
         }

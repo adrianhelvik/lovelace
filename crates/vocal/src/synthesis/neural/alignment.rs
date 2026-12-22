@@ -411,6 +411,7 @@ mod tests {
             symbol: 'm',
             stress: 0.0,
             syllabic: false,
+            aspiration: false,
         };
         assert!(alignment.warp(&[span], &source, |_| 1.0).holds.is_empty());
         span.syllabic = true;
@@ -432,6 +433,7 @@ mod tests {
             symbol: 'O',
             stress: 1.0,
             syllabic: false,
+            aspiration: false,
         };
         let alignment = Alignment(vec![8.0, 64.0]);
         let spoken = alignment.warp(&[span], &source, |_| 0.0);
@@ -457,6 +459,7 @@ mod tests {
                 symbol: 'W',
                 stress: 1.0,
                 syllabic: false,
+                aspiration: false,
             };
             let warp = alignment.warp(&[span], &source, |_| 0.7);
             assert_eq!(warp.destination(4.0), 4.0);

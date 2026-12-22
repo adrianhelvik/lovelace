@@ -110,6 +110,9 @@ pub struct Larynx {
     /// (1). At full spread each posterior edge opens by an additional
     /// 0.30 mm at the reference tissue scale.
     pub spread: f32,
+    /// Strength of a brief opening of the folds during lexical /h/.
+    /// Zero leaves the ordinary pressure and adduction gestures intact.
+    pub h_opening: f32,
 }
 
 impl Default for Larynx {
@@ -121,6 +124,7 @@ impl Default for Larynx {
             length: 14.0,
             weight: 0.0,
             spread: 0.0,
+            h_opening: 0.0,
         }
     }
 }

@@ -506,6 +506,27 @@ fn physical_profile_keeps_unedited_larynx_defaults() {
 }
 
 #[test]
+fn h_opening_changes_the_fricative_but_spares_stop_aspiration() {
+    let phrase = |ipa: &str, settings: &str| {
+        render(&format!(
+            r#"speak("{ipa}", voice: {{ model: "physical", profile: "af_heart", larynx: {{ {settings} }} }})"#
+        ))
+        .unwrap()
+    };
+    let original = phrase("i hɑ", "");
+    let partial = phrase("i hɑ", "h_opening: 0.5");
+    let open = phrase("i hɑ", "h_opening: 1");
+    assert!(original == phrase("i hɑ", "h_opening: 0"));
+    assert_eq!(open.len(), original.len());
+    assert!(partial != original && open != partial && open != original);
+    assert!(open.iter().all(|sample| sample.is_finite()));
+
+    for ipa in ["i pʰɑ", "i tʰɑ", "i kʰɑ", "i bæ"] {
+        assert!(phrase(ipa, "") == phrase(ipa, "h_opening: 1"), "{ipa}");
+    }
+}
+
+#[test]
 fn invalid_physical_voice_settings_identify_the_field() {
     let cases = [
         (
@@ -519,6 +540,10 @@ fn invalid_physical_voice_settings_identify_the_field() {
         (
             r#"model: "physical", larynx: { spread: 1.1 }"#,
             "larynx.spread must be between 0 and 1",
+        ),
+        (
+            r#"model: "physical", larynx: { h_opening: 1.1 }"#,
+            "larynx.h_opening must be between 0 and 1",
         ),
         (
             r#"model: "physical", larynx: { pressure: 2001 }"#,

@@ -121,6 +121,7 @@ fn voice(v: &Voice) -> Result<(), String> {
         amount("larynx.length", larynx.length, 9.0, 22.0)?;
         amount("larynx.weight", larynx.weight, -1.0, 1.0)?;
         amount("larynx.spread", larynx.spread, 0.0, 1.0)?;
+        amount("larynx.h_opening", larynx.h_opening, 0.0, 1.0)?;
     }
     if let Some(lungs) = v.lungs {
         if v.model != "physical" {

@@ -97,6 +97,10 @@ const Linn = {
 - Try `spread: 0.75` in `larynx`. The back of the folds stays more
   open as the front meets. Try the same line with `weight: -0.4` to
   involve less of the deep tissue, or `weight: 0.4` for more.
+- Try `h_opening: 0.6` in `larynx` for a softer entrance on /h/.
+  The folds open briefly and the driving pressure eases, then both
+  recover for the vowel. At 1 the consonant can become faint, especially
+  on high notes. The default is 0. This leaves /pʰ tʰ kʰ/ unchanged.
 - Add `lungs: { capacity: 4.2, fill: 0.55, compensation: 0.78 }` to the
   voice. Listen for a change of pressure late in the breath. Longer
   rests now give the singer time to draw air back in.
@@ -384,7 +388,7 @@ these three controls take priority over a preset.
 | `formant` | −12 to +12 semitones, 0 | Shift vocal resonances while leaving the notes alone. |
 | `vowels` | Array, empty | Set individual [vowel resonances](#give-the-singer-a-vowel) on a `tract` voice. |
 | `profile` | String, optional | Use physical settings calibrated to `af_heart`, `af_bella`, `am_michael` or `af_nicole`. |
-| `larynx` | Object, optional | Set pressure, adduction, coupling, length, weight and posterior spread on a [physical voice](#shape-the-instrument). |
+| `larynx` | Object, optional | Set pressure, adduction, coupling, length, weight, posterior spread and the opening for /h/ on a [physical voice](#shape-the-instrument). |
 | `lungs` | Object, optional | Enable finite breaths and set capacity, initial fill and compensation for lost recoil. |
 | `anatomy` | Object, optional | Set the pharynx, mouth, lip and velum areas and the amount of vowel modification on a physical voice. |
 | `support` | 0–1, 0.7 | Shape long sung vowels and hums. Zero leaves the written gestures in place and removes automatic sustain shaping. |

@@ -265,6 +265,7 @@ mod tests {
             symbol,
             stress: 0.0,
             syllabic: false,
+            aspiration: false,
         };
         Hold::new(&score, &phone, span, row, &RowTimes::default(), &[], true)
     }
