@@ -914,3 +914,49 @@ three chosen fitted intervals alone. An exploratory search found
 no further qualifying move in 38 shorter windows of those fits.
 We kept the measurement tool. Automatic vowel changes would need
 separate checks of vowel identity and transfer.
+
+## 22 December · When does a fixed tract stop singing?
+
+We held 37 of the 39 controls constant. Each 720 ms note started from
+rest. We moved the pitch target by −8 to +8 semitones and swept driving
+pressure in five 200 Pa steps. Pressure rose smoothly from 35 to 115 ms,
+held until 580 ms, then fell to zero over 95 ms. If necessary the whole
+pressure grid shifts to keep it inside 0–2,000 Pa. Pitch limits apply to
+each cell individually. The experiment records both requested and
+effective values.
+
+To count a note as stable, the first three consecutive voiced frames
+within 50 cents had to start within 115 ms of pressure application.
+At least 80% of frames between 235 and 540 ms had to be in tune, with
+the central 80% of voiced pitch estimates spanning at most 55 cents.
+We used Praat autocorrelation at 5 ms intervals and a −56 dBFS level
+floor. These are test criteria for this instrument. Autocorrelation
+can mistake the octave or miss a noisy onset.
+
+In [three shapes from one fit](voice-physics.md#sweep-pitch-and-pressure),
+all 255 notes passed. To track the apparent brightness of the vowel
+we measured the second harmonic relative to the fundamental at the
+radiated output. We integrated phase from measured pitch and took
+the median of up to three 76 ms Hann windows. This includes the
+influence of both the folds and the tract.
+
+| Audible time | Pitch target | H2 − H1 span across pitch | H2 − H1 span across pressure | RMS span across pressure |
+| --- | ---: | ---: | ---: | ---: |
+| 0.401 s | 298.5 Hz | 16.94 dB | 1.84 dB | 10.01 dB |
+| 1.501 s | 245.7 Hz | 19.59 dB | 4.06 dB | 10.67 dB |
+| 3.001 s | 263.3 Hz | 11.89 dB | 1.72 dB | 9.46 dB |
+
+Each span is the median of the within-row or within-column ranges.
+The pitch sweeps sounded increasingly reedy to us on the upper notes.
+The static shape also removed the small movements heard in the line.
+Stable pitch alone says little about naturalness.
+
+In [the high front vowel](../examples/voice/imitation/high-front.motion.tsv)
+we set 695 Hz, 650 Pa, 0.68 adduction, zero aspiration and a closed
+nasal port. Of the 85 notes, 38 fell below the floor, five missed
+the steady pitch criterion, three started late and 39 passed.
+The center note illustrates why the median alone is misleading.
+It measured 695.0 Hz, yet took 350 ms to reach the target after
+pressure began. Only 51% of the steady frames were in tune. In a
+separate open-fold control using the “rise” geometry, 68 notes were
+unvoiced and 17 fell below the floor. No note passed.

@@ -9,14 +9,27 @@ use std::io::{self, BufWriter, Read, Write};
 use std::process::ExitCode;
 
 use lovelace_vocal::synthesis::{
-    physical_tract_impulse, PhysicalTractRadiation, PHYSICAL_TRACT_SAMPLE_RATE,
-    PHYSICAL_WAVEGUIDE_SECTIONS,
+    physical_tract_impulse, PhysicalProfile, PhysicalTractRadiation, Voice,
+    PHYSICAL_TRACT_SAMPLE_RATE, PHYSICAL_WAVEGUIDE_SECTIONS,
 };
 
 const USAGE: &str = "Usage: voice_tract_impulse [SCALE [VELUM_MM2 [SAMPLES]]]
 Read 22 whitespace-separated oral areas in mm² from stdin, glottis to lips.
 Write interleaved lips, nose and wall radiation in 48 kHz f32le to stdout.
+SCALE may also name a profile (af_heart, af_bella, am_michael or af_nicole).
 Defaults are 1.0 (unwarped), 0 mm² (closed velum), and 4096 samples.";
+
+fn tract_scale(value: &str) -> Result<f32, String> {
+    if let Ok(scale) = value.parse::<f32>() {
+        return Ok(scale);
+    }
+    let profile = value.parse::<PhysicalProfile>()?;
+    Ok(Voice {
+        profile: Some(profile),
+        ..Voice::default()
+    }
+    .tract_scale())
+}
 
 fn run() -> Result<(), Box<dyn Error>> {
     let mut args = std::env::args().skip(1);
@@ -25,7 +38,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         println!("{USAGE}");
         return Ok(());
     }
-    let scale = first.as_deref().unwrap_or("1").parse()?;
+    let scale = tract_scale(first.as_deref().unwrap_or("1"))?;
     let velum = args.next().as_deref().unwrap_or("0").parse()?;
     let samples = args.next().as_deref().unwrap_or("4096").parse()?;
     if args.next().is_some() || !(1..=PHYSICAL_TRACT_SAMPLE_RATE as usize).contains(&samples) {
@@ -54,6 +67,14 @@ fn run() -> Result<(), Box<dyn Error>> {
     }
     output.flush()?;
     Ok(())
+}
+
+#[test]
+fn accepts_scaling_or_anatomy() {
+    assert_eq!(tract_scale("1.15").unwrap(), 1.15);
+    assert!(tract_scale("af_heart").unwrap() > 1.);
+    assert!(tract_scale("am_michael").unwrap() < 1.);
+    assert!(tract_scale("unknown").is_err());
 }
 
 fn main() -> ExitCode {

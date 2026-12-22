@@ -373,7 +373,9 @@ python3 -c 'print(*([200] * 22))' |
 
 The optional arguments give the frequency scale (0.5–2), open nasal
 port area (0–400 mm²), and response length (1–48,000 samples per
-channel). Defaults are shown above. The output is raw little-endian
+channel). A profile name such as `am_michael` in place of the numeric
+scale applies the same length adjustment as the running voice.
+Defaults are shown above. The output is raw little-endian
 float32. In Python, use `numpy.fromfile("tract.f32le", "<f4").reshape(-1, 3)`.
 To examine interference between paths, add the signed channels before
 taking the FFT. To locate mouth resonances, inspect the first channel
@@ -387,6 +389,51 @@ It leaves out fold motion, turbulence, microphone gain and output
 resampling. A strong peak reveals where the tract can reinforce sound.
 Whether a sung note actually excites that peak depends on its source
 and the interaction with the moving folds.
+
+### Sweep pitch and pressure
+
+A change in register can make the same mouth shape sound very different.
+[The pitch and pressure experiment](../scripts/voice_pressure_map.py)
+takes one instant from a saved performance and starts 85 fresh notes.
+Start with the vowel on “rise” and compare two earlier sounds.
+
+```sh
+cargo build --release -p lovelace-vocal --example voice_mirror --example voice_tract_impulse
+bin=target/release/examples
+uv run scripts/voice_pressure_map.py examples/voice/imitation/continuum.motion.tsv \
+  --at 3 --at .4 --at 1.5 --renderer "$bin/voice_mirror" \
+  --impulse "$bin/voice_tract_impulse" --output sing.html
+```
+
+Open `sing.html` locally. Start at low volume. Choose a square with
+a pointer or the arrow keys. Press Space to play the note. Sweep along
+a row to hear intervals, or up a column to hear the same pitch with
+more air pressure. A sweep preserves the relative level of the notes.
+At the top of the scale the second harmonic can overtake the fundamental.
+
+Compare the FFT of the sung note with the passive response in orange.
+Each curve has its own reference level. The passive probe uses the
+same profile and target airway geometry. The full singer approaches
+this geometry over time, and the moving folds respond to the returning
+pressure. A resonance can remain visible even when the folds fail to
+start. Try [a difficult high vowel](../examples/voice/imitation/high-front.motion.tsv).
+
+```sh
+uv run scripts/voice_pressure_map.py examples/voice/imitation/high-front.motion.tsv \
+  --at .02 --renderer "$bin/voice_mirror" \
+  --impulse "$bin/voice_tract_impulse" --output high.html
+```
+
+Use a single `--at` and a new `.json` output for analysis. Times refer
+to audible playback, including the 96-sample response adjustment.
+The `cells` array runs from low to high pressure, then low to high pitch
+within each pressure. Each cell includes 0.72 s of base64-encoded
+mono PCM16LE at 24 kHz. All cells in one map share a playback gain.
+Measurements refer to the float synthesis before this gain. Missing
+measurements are `null`. Onsets are relative to the start of the
+pressure ramp. The `response.frequency_hz` grid applies to both the
+absolute passive response in dB per unit flow and the relative note
+spectra in `spectrum_db`. See the [measurement notes](voice-lab-notebook.md#22-december--when-does-a-fixed-tract-stop-singing).
 
 ### Record the movements and play them back
 

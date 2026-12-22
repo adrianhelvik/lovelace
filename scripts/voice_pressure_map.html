@@ -1,0 +1,649 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Voice lab · Pitch and pressure</title>
+<style>
+* { box-sizing: border-box; }
+body { margin: 0; color: var(--foreground, #1c2633); font: 13px/1.4 var(--font-sans, system-ui, sans-serif); }
+main {
+  --soft: color-mix(in srgb, var(--muted-foreground, #5b6876) 82%, var(--ink));
+  --edge: var(--border, #cdd5dd);
+  --paper: var(--background, #fff);
+  --ink: var(--foreground, #1c2633);
+  --mono: var(--font-mono, ui-monospace, monospace);
+  max-width: 1000px;
+  margin: auto;
+  font-variant-numeric: tabular-nums;
+}
+small, label, summary { color: var(--soft); font-size: 12px; }
+.flex, label { display: flex; gap: 7px; align-items: center; }
+.row { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; }
+button, select {
+  min-width: 0;
+  max-width: 100%;
+  cursor: pointer;
+  font: inherit;
+  font-weight: 540;
+  border: 1px solid var(--edge);
+  color: inherit;
+  border-radius: 7px;
+  height: 34px;
+  padding: 0 10px;
+  background: transparent;
+}
+select { padding: 0 6px; color: var(--ink); }
+option { color: var(--ink); background: var(--paper); }
+:focus-visible { outline: 2px solid var(--ring, #13899c); outline-offset: 2px; }
+button:hover, select:hover { background: var(--muted, #e8eef1); }
+#play, button[aria-pressed=true] {
+  color: var(--primary-foreground, #fff);
+  background: var(--primary, #202d40);
+  border-color: transparent;
+}
+button[aria-pressed=true] .idle, button[aria-pressed=false] .stop { display: none; }
+#posture { font-size: 15px; font-weight: 650; max-width: 40%; }
+#transport { flex-wrap: wrap; }
+#transport button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+#play { min-width: 83px; }
+svg { flex: none; fill: currentColor; }
+#playback { color: var(--destructive, #b72d2c); }
+#scale { margin-top: 16px; }
+#color { flex: 0 1 98px; min-width: 55px; height: 9px; border-radius: 2px; }
+#key { flex: 0 1 215px; justify-content: end; font: 11px var(--mono); white-space: nowrap; }
+#grid {
+  display: grid;
+  align-items: center;
+  gap: 3px;
+  margin-top: 10px;
+  touch-action: none;
+  user-select: none;
+}
+#grid button {
+  position: relative;
+  font: 600 14px var(--mono);
+  height: 34px;
+  border: 0;
+  border-radius: 3px;
+  padding: 0;
+}
+#grid button:hover { filter: brightness(1.12); }
+#grid .selected::after {
+  position: absolute;
+  content: "";
+  inset: 3px;
+  border: 2px solid white;
+  border-radius: 2px;
+  box-shadow: 0 0 0 1px #122437, inset 0 0 0 1px #122437;
+}
+#grid .selected:focus-visible { z-index: 1; outline: 2px solid var(--ink); }
+#grid span { font: 11px/1.6 var(--mono); color: var(--soft); text-align: center; }
+#grid .pa { text-align: right; padding-right: 5px; }
+#grid .axis { color: var(--ink); font-weight: 750; }
+#grid .missing { color: var(--soft); background: var(--muted, #e8eef1); }
+#legend { flex-wrap: wrap; gap: 3px 10px; }
+#under { color: var(--soft); font-size: 12px; margin: 3px 0 14px; }
+#selected { border-top: 1px solid var(--edge); padding-top: 13px; }
+#note { font-size: 18px; line-height: 1.2; letter-spacing: -.03em; font-weight: 620; }
+#status { font-weight: 560; }
+dl { display: grid; grid-template-columns: repeat(6, auto); justify-content: space-between; gap: 12px 4px; margin: 11px 0 17px; }
+dt { color: var(--soft); font-size: 12px; }
+dd { margin: 1px 0 0; font: 13px/1.45 var(--mono); }
+#plot { background: #0b111e; border-radius: 5px; margin-top: 7px; }
+canvas { display: block; width: 100%; }
+#slice { height: 184px; cursor: crosshair; touch-action: pan-y; }
+#plotHeader { gap: 5px; }
+#plotHeader select { font-size: 12px; height: 29px; }
+.swatch { width: 15px; height: 3px; display: inline-block; border-radius: 2px; }
+#read { font: 11px/1.35 var(--mono); color: var(--soft); margin-top: 6px; min-height: 15px; }
+details { margin-top: 11px; border-top: 1px solid var(--edge); padding: 9px 0; }
+summary { cursor: pointer; }
+p { margin: 8px 0; }
+#tube { margin: 9px 0; height: 79px; }
+#postureInfo { font: 11px/1.5 var(--mono); color: var(--soft); }
+@media (max-width: 635px) {
+  #posture { max-width: 100%; }
+  #grid { gap: 2px; }
+  #grid button { height: 30px; }
+  #grid .selected::after { inset: 2px; }
+  dl { grid-template-columns: repeat(3, 1fr); }
+  #scale { margin-top: 11px; }
+  #key { flex: 1 1 145px; }
+  #note { font-size: 16px; }
+  #transport { gap: 5px; }
+  #transport button { padding-inline: 7px; font-size: 12px; }
+}
+@media (max-width: 450px) {
+  #grid .odd { visibility: hidden; }
+  #grid span { font-size: 10px; }
+  #grid .pa { padding-right: 2px; }
+  #grid button { font-size: 11px; }
+  #scale > label { flex: auto; }
+  #metric, #color { flex: auto; }
+  #key { flex-basis: 100%; }
+  #plotHeader select { padding-inline: 3px; }
+  #plotHeader .flex { gap: 4px; }
+}
+</style>
+</head>
+<body>
+<main>
+  <div class="row">
+    <select id="posture" aria-label="Vocal tract shape"></select>
+    <div id="transport" class="flex">
+      <button id="play" aria-pressed="false">
+        <svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12">
+          <path class="idle" d="M2 1 L11 6 L2 11 Z"/><rect class="stop" x="1" y="1" width="10" height="10" rx="1"/>
+        </svg>
+        <span class="idle">Play note</span><span class="stop">Stop</span>
+      </button>
+      <button id="pitch" aria-pressed="false" title="Play this pressure from low to high pitch">
+        <svg aria-hidden="true" width="14" height="14" viewBox="0 0 14 14">
+          <path class="idle" fill="none" stroke="currentColor" stroke-width="1.5" d="M1 7h11m-5-5 5 5-5 5"/>
+          <rect class="stop" x="2" y="2" width="10" height="10" rx="1"/>
+        </svg>
+        Sweep pitch
+      </button>
+      <button id="pressure" aria-pressed="false" title="Play this pitch from low to high pressure">
+        <svg aria-hidden="true" width="14" height="14" viewBox="0 0 14 14">
+          <path class="idle" fill="none" stroke="currentColor" stroke-width="1.5" d="M7 13V2M2 7l5-5 5 5"/>
+          <rect class="stop" x="2" y="2" width="10" height="10" rx="1"/>
+        </svg>
+        Sweep pressure
+      </button>
+    </div>
+  </div>
+  <div id="playback" role="alert"></div>
+  <div class="row" id="scale">
+    <label>Color by
+      <select id="metric">
+        <option value="h2_h1_db">Harmonics · H2 − H1</option>
+        <option value="rms_dbfs">Level · RMS</option>
+        <option value="coverage">Time in tune</option>
+        <option value="tuned_onset_ms">Time to pitch</option>
+      </select>
+    </label>
+    <div id="key" class="flex"><span id="low"></span><span id="color"></span><span id="high"></span></div>
+  </div>
+  <div id="grid" role="group" aria-label="Pressure in pascals and pitch in semitones" aria-describedby="keys"></div>
+  <div class="row" id="under">
+    <span>Pressure (Pa) ↑ &nbsp; Pitch (semitones) →</span>
+    <span id="legend" class="flex"></span>
+  </div>
+  <div class="row" id="selected" aria-live="polite">
+    <strong id="note"></strong>
+    <span id="status"></span>
+  </div>
+  <dl>
+    <div><dt>Measured</dt><dd id="hz"></dd></div>
+    <div><dt>H2 − H1</dt><dd id="harmonic"></dd></div>
+    <div><dt>RMS level</dt><dd id="level"></dd></div>
+    <div><dt>Time to pitch</dt><dd id="onset"></dd></div>
+    <div><dt>In tune</dt><dd id="tuned"></dd></div>
+    <div><dt>Pitch spread</dt><dd id="spread"></dd></div>
+  </dl>
+  <div class="row" id="plotHeader">
+    <div class="flex">
+      <span class="swatch" style="background:#66e6d1"></span><strong>Note FFT</strong>
+      <span class="swatch" style="background:#fca769;margin-left:6px"></span>
+      <select id="path" aria-label="Passive response">
+        <option value="combined_db">Whole tract</option>
+        <option value="lips_db">Lips</option>
+        <option value="nose_db">Nose</option>
+        <option value="walls_db">Walls</option>
+      </select>
+    </div>
+    <select id="range" aria-label="Frequency range">
+      <option value="2000">2 kHz</option>
+      <option value="4000" selected>4 kHz</option>
+      <option value="8000">8 kHz</option>
+    </select>
+  </div>
+  <div id="plot"><canvas id="slice" aria-label="Relative magnitude in decibels versus frequency"></canvas></div>
+  <div id="read"></div>
+  <details>
+    <summary>Tract shape and measurement details</summary>
+    <canvas id="tube" aria-label="Estimated width from the glottis to the lips"></canvas>
+    <div id="postureInfo"></div>
+    <p id="keys">Choose a square or move with the arrow keys. Press Space or Enter to play it. Each
+      note starts from rest with the same airways and fold settings. Only pitch and pressure vary.
+      The map preserves level differences. Start with your volume low.</p>
+    <p>Pressure rises from 35 to 115 ms. Time to pitch starts at 35 ms and ends at the first
+      of three consecutive voiced frames within half a semitone of the target. The steady window
+      runs from 235 to 540 ms. Pitch spread covers the middle 80% of measured pitches there.</p>
+    <p>Stable notes reach pitch within 115 ms, stay within half a semitone for at least 80% of
+      the steady window and have at most 55 cents of spread. Below 30% voicing the note counts
+      as unvoiced. Below −56 dBFS it counts as quiet.</p>
+    <p>H2 − H1 compares the second harmonic with the fundamental across up to three voiced
+      windows. A positive value means a stronger second harmonic. The FFT uses a 120 ms Hann window
+      centered at 390 ms. Each curve is relative to its own 0–8 kHz peak. The passive curve shows how
+      a flow impulse travels through the fixed tract. It excludes fold vibration and turbulent air.</p>
+  </details>
+</main>
+<script type="application/json" id="measures">/* DATA */</script>
+<script>
+"use strict";
+const maps = JSON.parse(document.getElementById("measures").textContent);
+const el = id => document.getElementById(id);
+const write = (id, text) => { el(id).textContent = text; };
+const signed = x => (x > 0 ? "+" : "") + String(x).replace("-", "−");
+const unit = (x, suffix, digits = 0) => x == null ? "—" : x.toFixed(digits).replace("-", "−") + suffix;
+const caption = {
+  stable: ["", "Stable"],
+  late_onset: ["›", "Late"],
+  unstable_pitch: ["!", "Unstable"],
+  unvoiced: ["~", "Unvoiced"],
+  silent: ["×", "Quiet"],
+};
+let map, current, columns, rows, buttons, cursor = null;
+const ramps = ["#25346c", "#235591", "#208a99", "#52c0ad", "#bee18b", "#ffe192"];
+
+function palette(metric) {
+  const values = map.cells.map(c => c[metric]).filter(Number.isFinite);
+  if (!values.length) {
+    write("low", "");
+    el("color").style.background = "none";
+    write("high", "No voiced measurements");
+    return () => null;
+  }
+  const suffix = {h2_h1_db: " dB", rms_dbfs: " dBFS", coverage: "%", tuned_onset_ms: " ms"}[metric];
+  let low = Math.floor(Math.min(...values));
+  let high = Math.ceil(Math.max(...values));
+  if (metric === "coverage") [low, high] = [0, 1];
+  if (metric === "rms_dbfs") low = Math.min(high - 1, Math.max(-56, low));
+  if (low === high) high++;
+  const stops = ramps.map(hex => hex.slice(1).match(/../g).map(n => parseInt(n, 16)));
+  write("low", unit(low, ""));
+  write("high", unit(high * (metric === "coverage" ? 100 : 1), suffix));
+  el("color").style.background = `linear-gradient(to right, ${ramps.join(",")})`;
+  return value => {
+    if (value == null) return null;
+    const position = (stops.length - 1) * Math.min(1, Math.max(0, (value - low) / (high - low)));
+    const i = Math.min(stops.length - 2, Math.floor(position));
+    const rgb = stops[i].map((v, k) => Math.round(v + (position - i) * (stops[i + 1][k] - v)));
+    return {background: `rgb(${rgb.join(",")})`, color: rgb[1] > 146 ? "#0d2030" : "white"};
+  };
+}
+
+function colorGrid() {
+  const metric = el("metric").value;
+  const paint = palette(metric);
+  map.cells.forEach((cell, i) => {
+    const button = buttons[i];
+    const color = paint(cell[metric]);
+    button.classList.toggle("missing", !color);
+    button.style.background = color?.background ?? "";
+    button.style.color = color?.color ?? "";
+  });
+}
+
+function description(cell) {
+  const note = unit(cell.requested_hz, " Hz", 1);
+  const pressure = unit(cell.pressure_pa, " Pa");
+  return `${note} · ${pressure} · ${signed(cell.semitones)} st` + (cell.pitch_clamped ? " (limited)" : "");
+}
+
+function select(index) {
+  if (current != null) {
+    buttons[current].classList.remove("selected");
+    buttons[current].tabIndex = -1;
+  }
+  current = index;
+  const cell = map.cells[index];
+  buttons[index].classList.add("selected");
+  buttons[index].tabIndex = 0;
+  for (const label of el("grid").querySelectorAll("span")) {
+    const match = label.dataset.row === String(Math.floor(index / columns)) ||
+                  label.dataset.col === String(index % columns);
+    label.classList.toggle("axis", match);
+  }
+  write("note", description(cell));
+  write("status", caption[cell.status][1]);
+  write("hz", unit(cell.measured_hz, " Hz", 1));
+  write("harmonic", unit(cell.h2_h1_db, " dB", 1));
+  write("level", unit(cell.rms_dbfs, " dBFS", 1));
+  write("onset", unit(cell.tuned_onset_ms, " ms"));
+  write("tuned", unit(100 * cell.coverage, "%"));
+  write("spread", unit(cell.pitch_spread_cents, " cents", 1));
+  drawSpectrum();
+}
+
+function buildGrid() {
+  const grid = el("grid");
+  grid.replaceChildren();
+  grid.style.gridTemplateColumns = `37px repeat(${columns}, minmax(0, 1fr))`;
+  buttons = [];
+  function label(text, css) {
+    const span = document.createElement("span");
+    span.className = css;
+    span.textContent = text;
+    grid.append(span);
+    return span;
+  }
+  for (let row = rows - 1; row >= 0; row--) {
+    label(unit(map.axes.pressure_pa[row], ""), "pa").dataset.row = row;
+    for (let col = 0; col < columns; col++) {
+      const index = row * columns + col;
+      const cell = map.cells[index];
+      const button = document.createElement("button");
+      const [mark, name] = caption[cell.status];
+      button.dataset.index = index;
+      button.tabIndex = -1;
+      button.title = description(cell) + " · " + name;
+      button.setAttribute("aria-label", button.title);
+      button.textContent = mark;
+      button.addEventListener("click", event => {
+        stop();
+        select(index);
+        if (event.detail === 0) play("play");
+      });
+      grid.append(button);
+      buttons[index] = button;
+    }
+  }
+  label("", "");
+  map.axes.semitones.forEach((n, col) => {
+    label(signed(n), n % 2 ? "odd" : "").dataset.col = col;
+  });
+  const counts = new Map();
+  for (const {status} of map.cells) counts.set(status, (counts.get(status) || 0) + 1);
+  const legend = el("legend");
+  legend.replaceChildren();
+  for (const [key, [mark, name]] of Object.entries(caption)) {
+    if (!counts.has(key)) continue;
+    const label = document.createElement("span");
+    label.textContent = `${mark} ${counts.get(key)} ${name.toLowerCase()}`;
+    legend.append(label);
+  }
+  colorGrid();
+}
+
+function neighbor(index, key) {
+  const col = index % columns;
+  const row = Math.floor(index / columns);
+  switch (key) {
+    case "ArrowUp": return row < rows - 1 ? index + columns : index;
+    case "ArrowDown": return row > 0 ? index - columns : index;
+    case "ArrowRight": return col < columns - 1 ? index + 1 : index;
+    case "ArrowLeft": return col > 0 ? index - 1 : index;
+    default: return null;
+  }
+}
+
+el("grid").addEventListener("keydown", event => {
+  const next = neighbor(current, event.key);
+  if (next == null) return;
+  event.preventDefault();
+  stop();
+  select(next);
+  buttons[current].focus({preventScroll: true});
+});
+
+function canvas(id) {
+  const node = el(id);
+  const width = node.clientWidth, height = node.clientHeight;
+  const dpi = window.devicePixelRatio || 1;
+  node.width = Math.round(width * dpi);
+  node.height = Math.round(height * dpi);
+  const ctx = node.getContext("2d");
+  ctx.scale(dpi, dpi);
+  ctx.font = "11px ui-monospace, monospace";
+  return {ctx, width, height};
+}
+
+function drawSpectrum() {
+  const {ctx, width, height} = canvas("slice");
+  const response = map.response;
+  const cell = map.cells[current];
+  const signal = cell.spectrum_db;
+  const passive = response[el("path").value];
+  const peak = Math.max(...passive);
+  const transfer = peak > -179 ? passive.map(v => v - peak) : null;
+  const maxHz = Number(el("range").value);
+  const x = hz => 36 + (width - 51) * hz / maxHz;
+  const y = db => 13 + Math.min(1, -db / 65) * (height - 40);
+  ctx.fillStyle = "#aebdd0";
+  ctx.strokeStyle = "#233145";
+  ctx.textAlign = "right";
+  ctx.beginPath();
+  for (let db = 0; db >= -60; db -= 20) {
+    ctx.fillText(db ? signed(db) : "dB", 29, y(db) + 4);
+    ctx.moveTo(x(0), y(db));
+    ctx.lineTo(x(maxHz), y(db));
+  }
+  const steps = width < 520 ? 4 : 8;
+  for (let i = 0; i <= steps; i++) {
+    const hz = i * maxHz / steps;
+    ctx.textAlign = i === steps ? "right" : "center";
+    ctx.fillText(i === steps ? hz / 1000 + " kHz" : String(hz), x(hz), height - 7);
+    ctx.moveTo(x(hz), y(0));
+    ctx.lineTo(x(hz), y(-65));
+  }
+  ctx.stroke();
+  function curve(db, color) {
+    if (!db) return;
+    ctx.beginPath();
+    for (let i = 0; i < db.length && response.frequency_hz[i] <= maxHz; i++) {
+      ctx.lineTo(x(response.frequency_hz[i]), y(db[i]));
+    }
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.45;
+    ctx.stroke();
+  }
+  curve(transfer, "#fca769");
+  curve(signal, "#66e6d1");
+  ctx.textAlign = "center";
+  const nearest = hz => Math.round(hz / response.frequency_hz[1]);
+  if (cursor != null) {
+    const i = nearest(cursor * maxHz);
+    const hz = response.frequency_hz[i];
+    ctx.strokeStyle = "#e1ebf482";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(x(hz), y(0));
+    ctx.lineTo(x(hz), y(-65));
+    ctx.stroke();
+    const label = db => db ? unit(db[i], " dB", 1) : "—";
+    write("read", `${hz} Hz · Note ${label(signal)} · Tract ${label(transfer)}`);
+  } else if (signal && cell.measured_hz) {
+    const fundamental = cell.measured_hz;
+    const close = x(fundamental) - x(0) < 24;
+    for (const h of [1, 2]) {
+      const hz = h * fundamental;
+      if (hz > maxHz) continue;
+      const left = x(hz), top = y(signal[nearest(hz)]);
+      ctx.fillStyle = "#f3fffd";
+      ctx.beginPath();
+      ctx.arc(left, top, 2.9, 0, Math.PI * 2);
+      ctx.fill();
+      if (!close) {
+        const side = left < width - 34 ? 1 : -1;
+        ctx.fillText("H" + h, left + 13 * side, top + 4);
+      }
+    }
+    write("read", `H1 ${unit(fundamental, " Hz", 1)} · H2 ${unit(2 * fundamental, " Hz", 1)} · Relative dB`);
+  } else {
+    write("read", signal ? "Unvoiced · Relative dB" : "Note below the measurement floor");
+  }
+  if (!transfer) write("read", el("read").textContent + " · No response on this path");
+}
+
+function drawTube() {
+  if (!document.querySelector("details").open) return;
+  const {ctx, width, height} = canvas("tube");
+  const area = map.source.oral_areas_mm2;
+  const step = width / area.length;
+  const maximum = Math.max(...area, 1);
+  const mid = (height - 19) / 2;
+  ctx.fillStyle = "#298e95";
+  area.forEach((a, i) => {
+    const r = Math.max(.5, Math.sqrt(a / maximum) * mid);
+    ctx.fillRect(i * step, mid - r, step - 1, 2 * r);
+  });
+  ctx.fillStyle = getComputedStyle(el("postureInfo")).color;
+  ctx.fillText("Glottis", 0, height - 3);
+  ctx.textAlign = "center";
+  ctx.fillText("√area · 22 sections", width / 2, height - 3);
+  ctx.textAlign = "right";
+  ctx.fillText("Lips", width, height - 3);
+}
+
+const plot = el("slice");
+plot.addEventListener("pointermove", event => {
+  cursor = Math.min(1, Math.max(0, (event.offsetX - 36) / (plot.clientWidth - 51)));
+  drawSpectrum();
+});
+plot.addEventListener("pointerleave", () => {
+  cursor = null;
+  drawSpectrum();
+});
+
+const controls = ["play", "pitch", "pressure"];
+let audio, playing;
+function sequence(mode, cell) {
+  if (mode === "pitch") {
+    const start = cell - cell % columns;
+    return Array.from({length: columns}, (_, j) => start + j);
+  }
+  if (mode === "pressure") {
+    return Array.from({length: rows}, (_, j) => j * columns + cell % columns);
+  }
+  return [cell];
+}
+
+function samples(base64) {
+  const binary = atob(base64);
+  const raw = Uint8Array.from(binary, c => c.charCodeAt(0));
+  const bytes = new DataView(raw.buffer);
+  return Float32Array.from({length: raw.length / 2}, (_, i) => bytes.getInt16(i * 2, true) / 32768);
+}
+
+function stop() {
+  if (!playing) return;
+  const {mode, source, gain, frame} = playing;
+  playing = null;
+  cancelAnimationFrame(frame);
+  el(mode).setAttribute("aria-pressed", "false");
+  if (source) {
+    const now = audio.currentTime;
+    gain.gain.setTargetAtTime(0, now, .004);
+    source.stop(now + .025);
+  }
+}
+
+async function play(mode) {
+  const active = playing?.mode;
+  stop();
+  if (active === mode) return;
+  const state = {mode};
+  playing = state;
+  write("playback", "");
+  el(mode).setAttribute("aria-pressed", "true");
+  try {
+    audio ??= new AudioContext();
+    await audio.resume();
+    if (playing !== state) return;
+    const path = sequence(mode, current);
+    const n = map.sample_count;
+    const buffer = audio.createBuffer(1, n * path.length, map.sample_rate);
+    const fade = Math.min(Math.round(map.sample_rate * .004), Math.floor(n / 2));
+    path.forEach((index, i) => {
+      const wave = samples(map.cells[index].pcm16_base64);
+      for (let k = 0; k < fade; k++) {
+        wave[k] *= k / fade;
+        wave[n - 1 - k] *= k / fade;
+      }
+      buffer.copyToChannel(wave, 0, i * n);
+    });
+    const source = audio.createBufferSource();
+    const gain = audio.createGain();
+    source.buffer = buffer;
+    source.connect(gain).connect(audio.destination);
+    source.onended = () => {
+      source.disconnect();
+      gain.disconnect();
+      if (playing === state) {
+        playing = null;
+        cancelAnimationFrame(state.frame);
+        el(mode).setAttribute("aria-pressed", "false");
+        select(path.at(-1));
+      }
+    };
+    const start = audio.currentTime + .015;
+    source.start(start);
+    Object.assign(state, {source, gain});
+    function advance() {
+      if (playing !== state) return;
+      const time = Math.max(0, audio.currentTime - start);
+      const step = Math.min(path.length - 1, Math.floor(time * map.sample_rate / n));
+      if (current !== path[step]) select(path[step]);
+      state.frame = requestAnimationFrame(advance);
+    }
+    advance();
+  } catch (error) {
+    if (playing !== state) return;
+    stop();
+    write("playback", "This viewer could not play audio. Open the HTML in a browser with sound enabled.");
+  }
+}
+
+function load() {
+  stop();
+  write("playback", "");
+  map = maps[el("posture").selectedIndex].map;
+  columns = map.axes.semitones.length;
+  rows = map.axes.pressure_pa.length;
+  current = null;
+  buildGrid();
+  select(Math.floor(rows * columns / 2));
+  const s = map.source;
+  const info = [
+    s.profile || "Generic",
+    "Audible time " + unit(s.row_audible_time_s, " s", 3),
+    "Velum " + unit(s.velum_mm2, " mm²", 1),
+    "Adduction " + unit(100 * s.adduction, "%", 1),
+    "Peak area " + unit(Math.max(...s.oral_areas_mm2), " mm²"),
+  ];
+  if (s.pressure_center_clamped) {
+    info.push("Pressure grid shifted from " + unit(s.pressure_pa, " Pa") +
+              " to " + unit(s.pressure_grid_center_pa, " Pa"));
+  }
+  write("postureInfo", info.join(" · "));
+  drawTube();
+}
+
+let dragging = null;
+el("grid").addEventListener("pointerdown", event => {
+  if (event.target.dataset.index == null || event.button !== 0) return;
+  dragging = event.pointerId;
+  stop();
+  select(Number(event.target.dataset.index));
+});
+el("grid").addEventListener("pointermove", event => {
+  if (dragging !== event.pointerId) return;
+  const node = document.elementFromPoint(event.clientX, event.clientY);
+  if (node?.dataset.index == null || !el("grid").contains(node)) return;
+  const index = Number(node.dataset.index);
+  if (current !== index) select(index);
+});
+for (const name of ["pointerup", "pointercancel"]) {
+  window.addEventListener(name, () => { dragging = null; });
+}
+for (const {name} of maps) el("posture").add(new Option(name));
+el("posture").addEventListener("change", load);
+el("metric").addEventListener("change", colorGrid);
+el("path").addEventListener("change", drawSpectrum);
+el("range").addEventListener("change", drawSpectrum);
+for (const mode of controls) el(mode).addEventListener("click", () => play(mode));
+document.addEventListener("keydown", event => { if (event.key === "Escape") stop(); });
+document.querySelector("details").addEventListener("toggle", drawTube);
+window.addEventListener("pagehide", stop);
+load();
+new ResizeObserver(() => {
+  drawSpectrum();
+  drawTube();
+}).observe(el("plot"));
+</script>
+</body>
+</html>

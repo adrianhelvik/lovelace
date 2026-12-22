@@ -128,7 +128,10 @@ impl Voice {
             .unwrap_or_default()
     }
 
-    pub(super) fn tract_scale(&self) -> f32 {
+    /// Frequency multiplier for the physical tract, including the profile
+    /// and formant shift. Pass this to [`super::physical_tract_impulse`]
+    /// when measuring the same geometry outside the running instrument.
+    pub fn tract_scale(&self) -> f32 {
         let shift = self.profile.map_or(0.0, |p| p.settings().formant);
         ((self.formant + shift).clamp(-12.0, 12.0) / 12.0).exp2()
     }
