@@ -2947,3 +2947,35 @@ place vid shape=recording at=152,40 size=152x100
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn render_tells_a_newcomer_to_define_a_shape_and_to_place_it() {
+    let render = |source: &str| {
+        let strok = write_temp_strok(source);
+        let png = temp_path("png");
+        let output = Command::new(env!("CARGO_BIN_EXE_strok"))
+            .args(["-f", strok.to_str().unwrap(), "render", "--out"])
+            .arg(&png)
+            .output()
+            .expect("run strok");
+        cleanup(&strok);
+        cleanup(&png);
+        String::from_utf8_lossy(&output.stderr).into_owned()
+    };
+
+    let svg_word = render("documentsize 40x40\nrect a\n  fill #223344\n");
+    assert!(
+        svg_word.contains("did you mean `shape NAME template=rectangle`?"),
+        "{svg_word}"
+    );
+
+    let shape = "documentsize 40x40\nshape a template=rectangle\n  fill #223344\n";
+    let unplaced = render(shape);
+    assert!(
+        unplaced.contains("`place a1 shape=a at=0,0 size=40x40`"),
+        "{unplaced}"
+    );
+
+    let placed = render(&format!("{shape}place a1 shape=a at=0,0 size=40x40\n"));
+    assert!(!placed.contains("note:"), "{placed}");
+}

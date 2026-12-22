@@ -87,6 +87,37 @@ fn guide_to_draft_to_project_with_synchronized_images_and_audio() {
 }
 
 #[test]
+fn the_landscape_of_the_guide_is_drawn_and_saved_with_a_song() {
+    if !strok_render::shader::available() {
+        eprintln!("SKIPPED: this machine has no graphics device");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut server = Server::start();
+    let guide = server.ok_json("composition_guide", json!({}));
+    let score = dir.path().join("score.lace");
+    server.ok("write_song_text", json!({"text": guide["music"], "save_to": score}));
+    let project = dir.path().join("dawn.lvld");
+    server.ok("write_video", json!({"song": score, "source": guide["landscape"], "save_to": project}));
+
+    let (_, media) = review(
+        &mut server,
+        "preview_video",
+        json!({"song": project, "at": ["0s", "11s"], "width": 160, "audio_duration_s": 0.1}),
+    );
+    // The sun comes up, so the sky over the water gets brighter.
+    let light = |block: &Value| {
+        let png = bytes(block, "image", "image/png");
+        let picture = strok_render::decode_png(&png).unwrap();
+        let sky = picture.enumerate_pixels().filter(|(_, y, _)| *y < 40);
+        sky.map(|(_, _, p)| u64::from(p.0[0]) + u64::from(p.0[1])).sum::<u64>()
+    };
+    let (night, day) = (light(&media[0]), light(&media[1]));
+    assert!(night > 0, "the first frame is black");
+    assert!(day > night, "the sky goes from {night} to {day}");
+}
+
+#[test]
 fn a_standalone_sequence_uses_its_own_clock_and_tracks_score_edits() {
     let dir = tempfile::tempdir().unwrap();
     let mut server = Server::start();

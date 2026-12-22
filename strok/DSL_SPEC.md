@@ -795,8 +795,11 @@ Available modules (list with `strok lib list`, or explore interactively with
 | `std/bubbles` | `speech-bubble`, `thought-bubble`, `callout-rounded`, `banner-ribbon` |
 | `std/devices` | `phone`, `laptop`, `browser-window`, `projector-screen` |
 | `std/furniture` | `table`, `chair-side`, `plant`, `whiteboard`, `sticky-note` |
+| `std/nature` | shaders: `fjord`, `sky`, `stars`, `northern-lights`, `snowfall`, `rain`, `flames`, `smoke` |
+| `std/lens` | shaders for `finish`: `water`, `heat`, `fringe`, `rays` |
 
-Every shape is geometry-only (no `fill`/`stroke` baked in) so a `place`
+The modules `std/nature` and `std/lens` hold [shaders](#6-shaders-pictures-computed-per-pixel).
+Every shape in the others is geometry-only (no `fill`/`stroke` baked in) so a `place`
 override decides the color — the same convention as any other imported shape.
 Each is authored as ONE `template=path` shape using `subpath` for disjoint
 parts (head vs. torso vs. limbs, table top vs. legs, …), because only shapes
@@ -1005,13 +1008,22 @@ Any numeric expression (`at=`, `size=`, `rotation=`, `offset=`, `opacity`,
 - `$duration` — total duration in seconds
 
 And built-in math / easing functions: `sin`, `cos`, `tan`, `atan2`, `deg`, `rad`, `abs`, `sqrt`,
-`floor`, `ceil`, `round`, `min`, `max`, `pow`, `fract`, `lerp`,
+`floor`, `ceil`, `round`, `min`, `max`, `pow`, `exp`, `log`, `sign`, `mod`, `fract`, `step`, `lerp`,
 `mix`, `clamp`, `smoothstep`, `wave` (`0..1` smooth oscillation), `pingpong`,
 `ease_in`, `ease_out`, `ease_in_out`, `ease_in_quad`, `ease_out_quad`,
 `ease_in_out_quad`, `ease_in_cubic`, `ease_out_cubic`, `ease_in_out_cubic`,
 `ease_in_sine`, `ease_out_sine`, `ease_in_out_sine`, `ease_out_back`,
 `ease_in_out_back`, `ease_out_bounce`, `ease_out_elastic`, `spring`, plus
 constants `pi` and `tau`.
+
+Three more help motion look natural:
+
+- `noise(x)` drifts smoothly between -1 and 1. `at=noise($t*2)*6,noise($t*2+40)*6`
+  is a hand-held camera. Add a number to `x` to get another, unrelated drift.
+- `hash(x)` is a random number from 0 to 1, always the same for the same `x`.
+  Use it to scatter things in a `repeat`.
+- `remap(x, a, b, c, d)` moves the range `a` to `b` onto `c` to `d`, and stops at
+  the ends. `opacity remap($beat, 4, 8, 0, 1)` fades in from beat 4 to beat 8.
 
 ### 2. Declarative `timeline` blocks
 
@@ -1101,3 +1113,97 @@ sequence fps=30 audio="./audio/score.lace"
   - Spectral & dynamics (`0..1`): `$audio_rms`, `$audio_peak`, `$audio_bass`,
     `$audio_mid`, `$audio_high`, `$audio_onset`
   - Isolated Lovelace stems (`0..1`): per-track `$stem_<track_name>`, cross-section group `$stem_<group_name>`, and post-FX mixing bus `$stem_<bus_name>`
+
+### 6. Shaders: pictures computed per pixel
+
+When a gradient is too plain, a `shader` computes the color of every pixel. It
+runs on the graphics card, so a mountain landscape at 1280x720 takes a few
+hundredths of a second.
+
+```strok
+shader sea calm=0.5 deep=#06263a light=#ffd9a0
+  fn swell(p: vec2f) -> f32 {
+    return fbm(p * vec2f(3.0, 14.0) + vec2f(time * 0.2, -time * 0.5), 5);
+  }
+  let h = swell(uv) * (1.0 - calm);
+  return vec4f(mix(deep, light, smoothstep(0.1, 0.5, h)), 1.0);
+
+shape water template=rectangle
+  fill shader(sea, calm=0.3 + 0.2*sin($t))
+
+place water shape=water at=0,360 size=1280x360
+```
+
+The first line declares **parameters with their defaults**. A number becomes an
+`f32` and a `#hex` color becomes a `vec3f`. The indented lines below are
+[WGSL](https://www.w3.org/TR/WGSL/) statements that end by returning a
+`vec4f(red, green, blue, opacity)`. Helper functions sit beside them.
+
+A paint is `shader(<name>, <param>=<value>, …)`, and works for the `fill` and
+`stroke` of shapes and text. Values are expressions, so they follow `$t`,
+`$audio_bass` and a `let`. A color value is a `#hex` or a palette `$token`.
+
+Every body can read:
+
+| | |
+|---|---|
+| `uv` | position in the shape, from `0,0` at the top left to `1,1` |
+| `pos` | the same position in document units |
+| `size` | the size of the shape in document units |
+| `time` | seconds, the same as `$t` |
+
+And call:
+
+| | |
+|---|---|
+| `hash(p)` `hash3(p)` | a random value from 0 to 1, always the same for the same `p` |
+| `noise(p)` `noise3(p)` | smooth noise from -1 to 1 |
+| `fbm(p, octaves)` `fbm3(p, octaves)` | layered noise: clouds, rock, water |
+| `voronoi(p)` | `x` is the distance to the nearest scattered point, `y` a random value for that cell |
+| `rotate(radians) * p` `smin(a, b, k)` | turn a point, melt two distances together |
+| `linear(c)` `srgb(c)` | convert a color to light and back |
+| `luma(c)` `tonemap(light)` | brightness, and bright light to a color that fits the screen |
+
+Colors arrive the way they are written in the document. Convert them with
+`linear` before adding light together, and return through `tonemap` or `srgb`.
+Add `samples=4` to the first line when a shader has hard edges of its own.
+
+Mistakes are reported with the line in the `.strok` file. `use` imports shaders
+together with shapes, so `use "std/nature" as nature` gives
+`shader(nature.fjord)`.
+
+### 7. `finish`: treat the whole picture like film
+
+A `finish` block runs on every finished frame, one line after the other:
+
+```strok
+finish
+  shutter 180 samples=12
+  shader(lens.water, level=0.7)
+  bloom 0.5 threshold=0.8 radius=40
+  grade exposure=0.2 contrast=1.08 saturation=1.05
+  vignette 0.3
+  grain 0.04 size=1.5
+```
+
+- `shutter <degrees> [samples=<n>]` — **motion blur**. 180 degrees keeps the
+  shutter open for half of each frame, like most film. Each frame is drawn
+  `samples` times, so exports take that much longer.
+- `bloom <amount> [threshold=] [radius=]` — bright areas glow.
+- `grade [exposure=] [contrast=] [saturation=]` — exposure is in stops.
+- `vignette <amount>` — darker corners.
+- `grain <amount> [size=]` — film grain that changes with every frame.
+- `shader(<name>, …)` — any shader. It reads the picture with `frame(uv)`.
+
+In a `sequence`, each shot has its own `finish` block.
+
+### 8. `blend`: how a layer meets what is below it
+
+`blend <mode>` belongs beside `fill` in a shape or a `place`, and a group takes
+`blend=<mode>`. The modes are those of CSS: `multiply`, `screen`, `overlay`,
+`darken`, `lighten`, `color-dodge`, `color-burn`, `hard-light`, `soft-light`,
+`difference`, `exclusion`, `hue`, `saturation`, `color`, `luminosity`.
+
+Use `screen` for things that give light, such as fire, stars and glows. Use
+`multiply` for shadows and ink.
+

@@ -18,8 +18,10 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 mod place;
+mod shader;
 
 use place::parse_place_line;
+use shader::{parse_finish_block, parse_shader_block, parse_shader_paint};
 
 /// Valid top-level keywords (for "did you mean" suggestions, E3.1).
 const TOP_LEVEL_KEYWORDS: &[&str] = &[
@@ -43,6 +45,8 @@ const TOP_LEVEL_KEYWORDS: &[&str] = &[
     "instance",
     "timeline",
     "sequence",
+    "shader",
+    "finish",
 ];
 
 /// Valid operations inside a `shape` block (for suggestions, E3.1).
@@ -72,6 +76,7 @@ const SHAPE_OPS: &[&str] = &[
     "stroke-dasharray",
     "opacity",
     "blur",
+    "blend",
     "content",
     "font-size",
     "font-family",
@@ -102,10 +107,18 @@ pub fn parse_file(input: &str) -> Result<Scene> {
 pub fn parse_file_at(input: &str, time: TimeContext) -> Result<Scene> {
     let lines = tokenize_lines(input);
     let eval_time = time.t;
+    let eval_frame = frame_index(&time);
     let mut parser = LineParser::new_with_time(lines, time);
     let mut scene = parser.parse_scene()?;
     scene.runtime.eval_time = eval_time;
+    scene.runtime.eval_frame = eval_frame;
     Ok(scene)
+}
+
+/// The frame whose exposure contains `time`. A moment inside the exposure
+/// belongs to the frame that opened the shutter, so this rounds down.
+fn frame_index(time: &TimeContext) -> u64 {
+    (time.t * time.fps + 1e-6).max(0.0) as u64
 }
 
 /// Parse with error recovery (E3.1): one malformed top-level block no longer
@@ -130,9 +143,11 @@ pub fn parse_file_with_path(input: &str, file_path: &Path) -> Result<Scene> {
 pub fn parse_file_with_path_at(input: &str, file_path: &Path, time: TimeContext) -> Result<Scene> {
     let lines = tokenize_lines(input);
     let eval_time = time.t;
+    let eval_frame = frame_index(&time);
     let mut parser = LineParser::new_with_time(lines, time.clone());
     let mut scene = parser.parse_scene()?;
     scene.runtime.eval_time = eval_time;
+    scene.runtime.eval_frame = eval_frame;
 
     // Resolve imports
     let canonical = file_path
@@ -156,7 +171,7 @@ fn resolve_imports(
 ) -> Result<()> {
     let base_dir = current_file.parent().unwrap_or(Path::new("."));
 
-    for import in &scene.imports {
+    for import in scene.imports.clone() {
         // Embedded standard library (EXP-1): `use "std/<module>"` is
         // intercepted *before* any filesystem resolution. This must come
         // first so a std import never depends on cwd/base_dir and works from
@@ -175,6 +190,7 @@ fn resolve_imports(
             let mut imported_scene = parse_file_at(source, time.clone())?;
             let marker = PathBuf::from(format!("std::{}", module_name));
             resolve_imports(&mut imported_scene, &marker, visited, time)?;
+            merge_shaders(scene, &mut imported_scene, import.namespace.as_deref());
 
             for mut shape in imported_scene.shapes {
                 if let Some(ns) = &import.namespace {
@@ -208,6 +224,7 @@ fn resolve_imports(
         resolve_imports(&mut imported_scene, &canonical, visited, time)?;
         // Allow diamond imports (e.g. shot -> assets -> palette AND shot -> palette).
         visited.remove(&canonical);
+        merge_shaders(scene, &mut imported_scene, import.namespace.as_deref());
 
         // Merge shapes (not nodes) from imported scene.
         let import_dir = canonical.parent();
@@ -272,6 +289,31 @@ fn resolve_imports(
     }
 
     Ok(())
+}
+
+/// Move the shaders of an imported module into `scene`. A namespace renames
+/// them, so the module's own shapes are updated to the new names.
+fn merge_shaders(scene: &mut Scene, module: &mut Scene, namespace: Option<&str>) {
+    let qualified = |name: &str| match namespace {
+        Some(ns) => format!("{ns}.{name}"),
+        None => name.to_string(),
+    };
+    for shape in &mut module.shapes {
+        for op in &mut shape.operations {
+            if let Operation::Fill(Color::Shader(paint)) | Operation::Stroke(Color::Shader(paint)) =
+                op
+            {
+                paint.name = qualified(&paint.name);
+            }
+        }
+    }
+    for mut shader in module.shaders.drain(..) {
+        shader.name = qualified(&shader.name);
+        if !scene.shaders.iter().any(|s| s.name == shader.name) {
+            scene.imported_shader_names.insert(shader.name.clone());
+            scene.shaders.push(shader);
+        }
+    }
 }
 
 // ── Line tokenization ─────────────────────────────────────────────────
@@ -724,6 +766,26 @@ impl LineParser {
                 let sequence = parse_sequence_block(&line, &body)?;
                 scene.sequence = Some(sequence);
             }
+            "shader" => {
+                let line = self.advance().clone();
+                let body = self.collect_body(base_indent);
+                let shader = parse_shader_block(&line, &body, &self.env)?;
+                if scene.shaders.iter().any(|s| s.name == shader.name) {
+                    return Err(parse_err(
+                        &line,
+                        &format!("shader '{}' is defined twice", shader.name),
+                    ));
+                }
+                scene.shaders.push(shader);
+            }
+            "finish" => {
+                let line = self.advance().clone();
+                let body = self.collect_body(base_indent);
+                if !scene.finish.is_empty() {
+                    return Err(parse_err(&line, "a document has one finish block"));
+                }
+                scene.finish = parse_finish_block(&line, &body, &self.env)?;
+            }
             "unlink" | "reorder" => {
                 self.advance();
                 self.collect_body(base_indent);
@@ -739,10 +801,32 @@ impl LineParser {
     }
 }
 
+/// The `shape` template for a word that other drawing languages start a line
+/// with, such as `rect` in SVG.
+fn template_for(word: &str) -> Option<&'static str> {
+    Some(match word {
+        "rect" | "rectangle" | "square" | "box" => "rectangle",
+        "circle" | "ellipse" | "oval" => "ellipse",
+        "triangle" => "triangle",
+        "line" => "line",
+        "path" | "polyline" | "curve" => "path",
+        "text" | "label" => "text",
+        "polygon" | "hexagon" => "polygon",
+        "star" => "star",
+        "arc" => "arc",
+        "image" | "img" => "image",
+        "video" => "video",
+        _ => return None,
+    })
+}
+
 /// Diagnostic for an unknown top-level keyword, with a "did you mean" hint.
 fn top_level_keyword_diag(line: &Line, keyword: &str) -> Diagnostic {
     let mut d = line.diag(0, format!("unexpected top-level keyword '{}'", keyword));
-    if let Some(s) = suggest(keyword, TOP_LEVEL_KEYWORDS) {
+    if let Some(template) = template_for(keyword) {
+        d.message += ". A `shape` says what something looks like, and a `place` draws it";
+        d = d.with_suggestion(format!("shape NAME template={template}"));
+    } else if let Some(s) = suggest(keyword, TOP_LEVEL_KEYWORDS) {
         d = d.with_suggestion(s);
     }
     d
@@ -818,9 +902,9 @@ fn parse_shape_line(line: &Line, body: &[Line], env: &Env) -> Result<Shape> {
             "convert-point" => shape.operations.push(parse_convert_point(body_line)?),
             "round-corners" => shape.operations.push(parse_round_corners(body_line, env)?),
             "notch" => shape.operations.push(parse_notch(body_line)?),
-            "fill" => shape.operations.push(parse_fill(body_line)?),
+            "fill" => shape.operations.push(parse_fill(body_line, env)?),
             "fill-rule" => shape.operations.push(parse_fill_rule(body_line)?),
-            "stroke" => shape.operations.push(parse_stroke(body_line)?),
+            "stroke" => shape.operations.push(parse_stroke(body_line, env)?),
             "stroke-width" => shape.operations.push(parse_stroke_width(body_line, env)?),
             "stroke-linecap" => shape.operations.push(parse_stroke_linecap(body_line)?),
             "stroke-linejoin" => shape.operations.push(parse_stroke_linejoin(body_line)?),
@@ -828,6 +912,7 @@ fn parse_shape_line(line: &Line, body: &[Line], env: &Env) -> Result<Shape> {
             "stroke-dasharray" => shape.operations.push(parse_stroke_dasharray(body_line)?),
             "opacity" => shape.operations.push(parse_opacity(body_line, env)?),
             "blur" => shape.operations.push(parse_blur(body_line, env)?),
+            "blend" => shape.operations.push(parse_blend(body_line)?),
             "content" => shape.operations.push(parse_content(body_line)?),
             "font-size" => shape.operations.push(parse_font_size(body_line)?),
             "font-family" => shape.operations.push(parse_font_family(body_line)?),
@@ -1255,7 +1340,7 @@ fn parse_notch(line: &Line) -> Result<Operation> {
     }))
 }
 
-fn parse_fill(line: &Line) -> Result<Operation> {
+fn parse_fill(line: &Line, env: &Env) -> Result<Operation> {
     if line.tokens.len() < 2 {
         return Err(parse_err(line, "fill requires a color"));
     }
@@ -1263,16 +1348,24 @@ fn parse_fill(line: &Line) -> Result<Operation> {
         let full = line.tokens[1..].join(" ");
         return Ok(Operation::Fill(Color::parse_gradient(&full)?));
     }
+    if line.tokens[1].starts_with("shader(") {
+        let paint = parse_shader_paint(line, &line.tokens[1..].join(" "), env)?;
+        return Ok(Operation::Fill(Color::Shader(paint)));
+    }
     Ok(Operation::Fill(Color::parse(&line.tokens[1])?))
 }
 
-fn parse_stroke(line: &Line) -> Result<Operation> {
+fn parse_stroke(line: &Line, env: &Env) -> Result<Operation> {
     if line.tokens.len() < 2 {
         return Err(parse_err(line, "stroke requires a color"));
     }
     if line.tokens[1].starts_with("radial(") || line.tokens[1].starts_with("linear(") {
         let full = line.tokens[1..].join(" ");
         return Ok(Operation::Stroke(Color::parse_gradient(&full)?));
+    }
+    if line.tokens[1].starts_with("shader(") {
+        let paint = parse_shader_paint(line, &line.tokens[1..].join(" "), env)?;
+        return Ok(Operation::Stroke(Color::Shader(paint)));
     }
     Ok(Operation::Stroke(Color::parse(&line.tokens[1])?))
 }
@@ -1390,6 +1483,15 @@ fn parse_blur(line: &Line, env: &Env) -> Result<Operation> {
     let radius =
         eval_scalar_l(line, &expr, env).map_err(|_| parse_err(line, "invalid blur radius"))?;
     Ok(Operation::Blur(radius.max(0.0)))
+}
+
+fn parse_blend(line: &Line) -> Result<Operation> {
+    let mode = line
+        .tokens
+        .get(1)
+        .ok_or_else(|| parse_err(line, "blend requires a mode (e.g. `blend screen`)"))?;
+    let mode = BlendMode::parse(mode).map_err(|e| parse_err(line, &e.to_string()))?;
+    Ok(Operation::Blend(mode))
 }
 
 fn parse_content(line: &Line) -> Result<Operation> {
@@ -1767,6 +1869,11 @@ fn parse_group_header(line: &Line, env: &Env) -> Result<Group> {
         .get("opacity")
         .map(|v| eval_scalar_l(line, v, env))
         .transpose()?;
+    let blend = attrs
+        .get("blend")
+        .map(|v| BlendMode::parse(v))
+        .transpose()
+        .map_err(|e| parse_err(line, &e.to_string()))?;
 
     Ok(Group {
         name,
@@ -1779,6 +1886,7 @@ fn parse_group_header(line: &Line, env: &Env) -> Result<Group> {
         clip,
         mask,
         opacity,
+        blend,
     })
 }
 
@@ -1848,9 +1956,9 @@ fn parse_boolean_block(line: &Line, body: &[Line], env: &Env) -> Result<Boolean>
             "place" => children.push(SceneNode::Place(parse_place_line(
                 body_line, sub_body, env,
             )?)),
-            "fill" => operations.push(parse_fill(body_line)?),
+            "fill" => operations.push(parse_fill(body_line, env)?),
             "fill-rule" => operations.push(parse_fill_rule(body_line)?),
-            "stroke" => operations.push(parse_stroke(body_line)?),
+            "stroke" => operations.push(parse_stroke(body_line, env)?),
             "stroke-width" => operations.push(parse_stroke_width(body_line, env)?),
             "stroke-linecap" => operations.push(parse_stroke_linecap(body_line)?),
             "stroke-linejoin" => operations.push(parse_stroke_linejoin(body_line)?),
@@ -1858,6 +1966,7 @@ fn parse_boolean_block(line: &Line, body: &[Line], env: &Env) -> Result<Boolean>
             "stroke-dasharray" => operations.push(parse_stroke_dasharray(body_line)?),
             "opacity" => operations.push(parse_opacity(body_line, env)?),
             "blur" => operations.push(parse_blur(body_line, env)?),
+            "blend" => operations.push(parse_blend(body_line)?),
             keyword => {
                 return Err(parse_err(
                     body_line,
@@ -1913,9 +2022,9 @@ fn parse_link_line(line: &Line, body: &[Line], env: &Env) -> Result<(Link, Shape
             continue;
         }
         match body_line.tokens[0].as_str() {
-            "fill" => operations.push(parse_fill(body_line)?),
+            "fill" => operations.push(parse_fill(body_line, env)?),
             "fill-rule" => operations.push(parse_fill_rule(body_line)?),
-            "stroke" => operations.push(parse_stroke(body_line)?),
+            "stroke" => operations.push(parse_stroke(body_line, env)?),
             "stroke-width" => operations.push(parse_stroke_width(body_line, env)?),
             "stroke-linecap" => operations.push(parse_stroke_linecap(body_line)?),
             "stroke-linejoin" => operations.push(parse_stroke_linejoin(body_line)?),
@@ -1923,6 +2032,7 @@ fn parse_link_line(line: &Line, body: &[Line], env: &Env) -> Result<(Link, Shape
             "stroke-dasharray" => operations.push(parse_stroke_dasharray(body_line)?),
             "opacity" => operations.push(parse_opacity(body_line, env)?),
             "blur" => operations.push(parse_blur(body_line, env)?),
+            "blend" => operations.push(parse_blend(body_line)?),
             "text-anchor" => operations.push(parse_text_anchor(body_line)?),
             "applyeffect" => effects.push(parse_effect(body_line, env)?),
             _ => {
@@ -2586,9 +2696,9 @@ fn parse_defaults_body(body: &[Line]) -> Result<Vec<Operation>> {
             continue;
         }
         match line.tokens[0].as_str() {
-            "fill" => ops.push(parse_fill(line)?),
+            "fill" => ops.push(parse_fill(line, &empty_env)?),
             "fill-rule" => ops.push(parse_fill_rule(line)?),
-            "stroke" => ops.push(parse_stroke(line)?),
+            "stroke" => ops.push(parse_stroke(line, &empty_env)?),
             "stroke-width" => ops.push(parse_stroke_width(line, &empty_env)?),
             "stroke-linecap" => ops.push(parse_stroke_linecap(line)?),
             "stroke-linejoin" => ops.push(parse_stroke_linejoin(line)?),
@@ -2596,6 +2706,7 @@ fn parse_defaults_body(body: &[Line]) -> Result<Vec<Operation>> {
             "stroke-dasharray" => ops.push(parse_stroke_dasharray(line)?),
             "opacity" => ops.push(parse_opacity(line, &empty_env)?),
             "blur" => ops.push(parse_blur(line, &empty_env)?),
+            "blend" => ops.push(parse_blend(line)?),
             "text-anchor" => ops.push(parse_text_anchor(line)?),
             _ => {
                 return Err(StrokError::ParseError(format!(

@@ -35,6 +35,7 @@ pub mod path_point;
 pub mod query;
 pub mod resolve;
 pub mod scene;
+pub mod shader;
 pub mod shape;
 pub mod stdlib;
 pub mod stroke_outline;

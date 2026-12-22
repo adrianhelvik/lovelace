@@ -241,7 +241,7 @@ fn lower_fill(color: &Color) -> Option<StyleValue> {
         Color::CurrentColor => Some(StyleValue::Raw("currentColor".to_string())),
         // Gradients can't be a single bg token/value — leave the container
         // unfilled (the inline-SVG child still carries the gradient).
-        Color::LinearGradient(_) | Color::RadialGradient(_) => None,
+        Color::LinearGradient(_) | Color::RadialGradient(_) | Color::Shader(_) => None,
     }
 }
 
@@ -373,7 +373,7 @@ fn color_to_text_value(color: &Color) -> Option<StyleValue> {
         Color::None => None,
         Color::Hex(h) => Some(StyleValue::Raw(h.clone())),
         Color::CurrentColor => Some(StyleValue::Raw("currentColor".to_string())),
-        Color::LinearGradient(_) | Color::RadialGradient(_) => None,
+        Color::LinearGradient(_) | Color::RadialGradient(_) | Color::Shader(_) => None,
     }
 }
 

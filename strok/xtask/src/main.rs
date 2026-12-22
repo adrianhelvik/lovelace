@@ -39,7 +39,8 @@ fn run_gate() -> ExitCode {
         Step {
             name: "fmt",
             program: "cargo",
-            args: &["fmt", "--all", "--check"],
+            // `--all` would also check the crates that Strøk reaches by path.
+            args: &["fmt", "--check"],
         },
         Step {
             name: "clippy",

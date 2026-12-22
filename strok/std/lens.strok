@@ -1,0 +1,59 @@
+# Shaders for a `finish` block. They read the finished picture through
+# `frame(uv)` and bend, spread or mirror it:
+#
+#   use "std/lens" as lens
+#   finish
+#     shader(lens.water, level=0.7)
+#     bloom 0.6
+
+# @meaning a water surface that mirrors everything above a horizontal line
+# @tags reflection, lake, sea, mirror, finish
+shader water level=0.65 waves=0.5 speed=1 depth=#06141f clarity=0.75
+  if (uv.y < level) { return vec4f(0.0); }
+  // Ripples look larger and move the mirror further the closer they are.
+  let down = (uv.y - level) / max(1.0 - level, 1e-3);
+  let reach = 0.04 + down;
+  let p = vec2f((uv.x - 0.5) * size.x / size.y / reach, 1.6 / reach);
+  let t = time * speed;
+  let ripple = vec2f(
+    noise(p * vec2f(3.0, 7.0) + vec2f(t * 0.4, -t)),
+    fbm(p * vec2f(2.0, 9.0) + vec2f(-t * 0.3, -t * 1.3), 4));
+  let shift = ripple * vec2f(0.02, 0.17) * waves * (0.1 + down);
+  let mirror = vec2f(uv.x + shift.x, 2.0 * level - uv.y - abs(shift.y));
+  let seen = linear(frame(clamp(mirror, vec2f(0.0), vec2f(1.0, level))));
+  let c = mix(linear(depth), seen, clarity * mix(1.0, 0.62, down));
+  let shore = smoothstep(0.0, 0.006, uv.y - level);
+  return vec4f(srgb(c * mix(0.75, 1.0, shore)), 1.0);
+
+# @meaning air that shimmers above something hot
+# @tags heat, haze, desert, fire, finish
+shader heat amount=0.5 top=0 bottom=1 speed=1
+  // The shimmer fades in from the top of the band and out at its foot.
+  let zone = smoothstep(top, mix(top, bottom, 0.35), uv.y) * smoothstep(bottom + 1e-3, mix(bottom, top, 0.2), uv.y);
+  let p = vec2f(uv.x * size.x / size.y, uv.y) * 14.0 + vec2f(0.0, time * speed * 2.4);
+  let shift = vec2f(fbm(p, 3), fbm(p + 31.0, 3)) * 0.008 * amount * zone;
+  return vec4f(frame(uv + shift), 1.0);
+
+# @meaning color fringes toward the edges, like an old lens
+# @tags chromatic, aberration, glitch, finish
+shader fringe amount=0.5
+  let away = (uv - 0.5) * dot(uv - 0.5, uv - 0.5) * 0.05 * amount;
+  return vec4f(frame(uv - away).r, frame(uv).g, frame(uv + away).b, 1.0);
+
+# @meaning shafts of light that stream from a bright point
+# @tags god rays, sun, light, beams, finish
+shader rays x=0.5 y=0.3 amount=0.5 reach=0.7 threshold=0.85
+  let source = vec2f(x, y);
+  let stride = (source - uv) * reach / 48.0;
+  // A random start turns the steps between samples into fine noise.
+  var at = uv + stride * hash(pos + fract(time) * 61.0);
+  var sum = vec3f(0.0);
+  var keep = 1.0;
+  for (var i = 0; i < 48; i++) {
+    let c = linear(frame(clamp(at, vec2f(0.0), vec2f(1.0))));
+    sum += c * smoothstep(threshold, 1.0, srgb(vec3f(luma(c))).r) * keep;
+    // Only light near the source starts a beam, so a bright sky stays calm.
+    keep *= 0.95;
+    at += stride;
+  }
+  return vec4f(srgb(linear(frame(uv)) + sum / 48.0 * amount * smoothstep(1.1, 0.0, distance(uv, source))), 1.0);

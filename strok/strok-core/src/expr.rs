@@ -177,6 +177,13 @@ const KNOWN_FUNCS: &[&str] = &[
     "min",
     "max",
     "pow",
+    "exp",
+    "log",
+    "sign",
+    "mod",
+    "remap",
+    "hash",
+    "noise",
     "clamp",
     "lerp",
     "mix",
@@ -203,6 +210,15 @@ const KNOWN_FUNCS: &[&str] = &[
     "ease_out_elastic",
     "spring",
 ];
+
+/// A number from 0 to 1 that looks random and is always the same for `x`.
+fn random_at(x: f64) -> f64 {
+    // Mixing the bits spreads neighbours like 1, 2 and 3 far apart.
+    let mut bits = (x + 0.0).to_bits().wrapping_add(0x9E37_79B9_7F4A_7C15);
+    bits = (bits ^ (bits >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    bits = (bits ^ (bits >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    ((bits ^ (bits >> 31)) >> 11) as f64 / (1u64 << 53) as f64
+}
 
 struct ExprParser<'a> {
     chars: Vec<char>,
@@ -535,6 +551,45 @@ fn eval_func(name: &str, args: &[f64]) -> Result<f64> {
             arity(2)?;
             Ok(args[0].powf(args[1]))
         }
+        "exp" => {
+            arity(1)?;
+            Ok(args[0].exp())
+        }
+        "log" => {
+            arity(1)?;
+            Ok(args[0].ln())
+        }
+        "sign" => {
+            arity(1)?;
+            Ok(if args[0] == 0.0 {
+                0.0
+            } else {
+                args[0].signum()
+            })
+        }
+        "mod" => {
+            // Counts on through negative numbers, so a loop has no seam at 0.
+            arity(2)?;
+            Ok(args[0].rem_euclid(args[1]))
+        }
+        "remap" => {
+            // The place of x between the first pair, moved to the second pair.
+            arity(5)?;
+            let t = ((args[0] - args[1]) / (args[2] - args[1])).clamp(0.0, 1.0);
+            Ok(args[3] + (args[4] - args[3]) * t)
+        }
+        "hash" => {
+            arity(1)?;
+            Ok(random_at(args[0]))
+        }
+        "noise" => {
+            arity(1)?;
+            let cell = args[0].floor();
+            let f = args[0] - cell;
+            let u = f * f * (3.0 - 2.0 * f);
+            let (from, to) = (random_at(cell), random_at(cell + 1.0));
+            Ok((from + (to - from) * u) * 2.0 - 1.0)
+        }
         "clamp" => {
             arity(3)?;
             let (lo, hi) = if args[1] <= args[2] {
@@ -766,5 +821,36 @@ mod tests {
         assert!((eval_scalar("$card-width-5", &env).unwrap() - 35.0).abs() < 1e-9);
         assert!((eval_scalar("$t-sin(0)", &env).unwrap() - 2.5).abs() < 1e-9);
         assert!((eval_scalar("$card-width-sin(0)", &env).unwrap() - 40.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn noise_is_smooth_repeatable_and_centered() {
+        let env = Env::new();
+        let noise = |x: f64| eval_scalar(&format!("noise({x})"), &env).unwrap();
+        let samples: Vec<f64> = (0..4000).map(|i| noise(f64::from(i) * 0.05)).collect();
+        assert!(samples.iter().all(|v| (-1.0..=1.0).contains(v)));
+        let biggest_jump = samples
+            .windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .fold(0.0, f64::max);
+        assert!(biggest_jump < 0.16, "{biggest_jump}");
+        let mean = samples.iter().sum::<f64>() / samples.len() as f64;
+        assert!(mean.abs() < 0.15, "{mean}");
+        assert_eq!(noise(12.34), noise(12.34));
+        // 0 and -0 are the same place.
+        assert_eq!(noise(0.0), eval_scalar("noise(-0.0)", &env).unwrap());
+    }
+
+    #[test]
+    fn remap_moves_a_range_and_stops_at_its_ends() {
+        let env = Env::new();
+        for (x, want) in [(0.0, 100.0), (2.0, 100.0), (3.0, 150.0), (9.0, 200.0)] {
+            assert_eq!(
+                eval_scalar(&format!("remap({x}, 2, 4, 100, 200)"), &env).unwrap(),
+                want
+            );
+        }
+        assert_eq!(eval_scalar("mod(-1, 4)", &env).unwrap(), 3.0);
+        assert!((eval_scalar("log(exp(1.5))", &env).unwrap() - 1.5).abs() < 1e-12);
     }
 }

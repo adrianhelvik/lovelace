@@ -17,6 +17,7 @@ use crate::audio::{
     NoteExpressionRate, PeriodicNoteExpression,
 };
 use crate::audio::kit::Envelope;
+use crate::transform::{Moment, Transform};
 
 /// Turns a beat of a section into the seconds where it sounds, for curves
 /// that pattern transforms read: at one tempo, or through the song's beat map.
@@ -5258,14 +5259,27 @@ impl VM {
 
         // Warp a sample's tempo without changing its pitch (WSOLA).
         // stretch(sample, factor): factor > 1 = slower/longer, < 1 = faster/shorter.
-        self.define_native("stretch", 2, |vm, args| {
+        // stretch(factor): with a number alone it makes a pattern that many
+        // times as long, for `|> stretch(2)`.
+        self.define_native_variadic("stretch", 1, 2, |vm, args| {
             use crate::audio::warp;
             use std::sync::Arc;
 
+            if let (Some(factor), None) = (args[0].as_float(), args.get(1).and_then(Value::as_float)) {
+                if !factor.is_finite() || factor <= 0.0 {
+                    return Err(RuntimeError::new(format!(
+                        "stretch() needs a number above 0, such as stretch(2) for twice as long. It got {factor}."
+                    )));
+                }
+                let mut obj = HashMap::new();
+                obj.insert("__transform__".to_string(), Value::String(Rc::from("stretch")));
+                obj.insert("factor".to_string(), Value::Float(factor));
+                return Ok(Value::Object(vm.heap.alloc(obj)));
+            }
             let sample = args[0].as_sample().ok_or_else(|| {
                 RuntimeError::new("stretch() requires a Sample as its first argument")
             })?;
-            let factor = args[1].as_float().ok_or_else(|| {
+            let factor = args.get(1).and_then(Value::as_float).ok_or_else(|| {
                 RuntimeError::new("stretch() requires a number factor (e.g. stretch(s, 1.5))")
             })?;
 
@@ -5780,6 +5794,27 @@ impl VM {
             );
             let gc = vm.heap.alloc(obj);
             Ok(Value::Object(gc))
+        });
+
+        // invert(): mirror the melody around its first note, or around the
+        // pitch given, as in `|> invert(E4)`.
+        self.define_native_variadic("invert", 0, 1, |vm, args| {
+            let mut obj = HashMap::new();
+            obj.insert("__transform__".to_string(), Value::String(Rc::from("invert")));
+            match args.first() {
+                None | Some(Value::None) => {}
+                Some(Value::Pitch { midi, cents }) => {
+                    let around = f64::from(*midi) + f64::from(*cents) / 100.0;
+                    obj.insert("around".to_string(), Value::Float(around));
+                }
+                Some(other) => {
+                    return Err(RuntimeError::new(format!(
+                        "invert() needs a pitch to mirror around, such as invert(E4), or nothing. It got a {}.",
+                        other.type_name()
+                    )));
+                }
+            }
+            Ok(Value::Object(vm.heap.alloc(obj)))
         });
 
         self.define_native_variadic("humanize", 1, 2, |vm, args| {
@@ -8071,6 +8106,22 @@ impl VM {
                                 self.stack.push(left);
                             }
                         }
+                        // Track |> reverse — a transform written without arguments.
+                        (Value::Track(track), Value::NativeFunction(native)) if native.min_arity == 0 => {
+                            let result = self.call_native(native, &[])?;
+                            let transform = match &result {
+                                Value::Object(fields) => match fields.get("__transform__") {
+                                    Some(Value::String(kind)) => Some((*fields, kind.clone())),
+                                    _ => None,
+                                },
+                                _ => None,
+                            };
+                            let played = match transform {
+                                Some((fields, kind)) => self.apply_track_transform(*track, &fields, &kind)?,
+                                None => result,
+                            };
+                            self.stack.push(played);
+                        }
                         // Track |> fader(…) — the track's level after its effects.
                         (Value::Track(track), Value::Signal(sid))
                             if self.fader_at(*sid).is_some() =>
@@ -9756,7 +9807,7 @@ impl VM {
 
         match transform_type {
             // Reuse pattern transforms when piping a track through pattern transforms.
-            "transpose" | "volume" | "humanize" | "swing" | "quantize" | "fade_in" | "fade_out" | "reverse" | "silence" => {
+            "transpose" | "volume" | "humanize" | "swing" | "quantize" | "fade_in" | "fade_out" | "reverse" | "silence" | "invert" | "stretch" => {
                 if let Value::Pattern(pattern) = &new_track.pattern {
                     new_track.pattern =
                         self.apply_pattern_transform(*pattern, transform_obj, transform_type)?;
@@ -9922,6 +9973,101 @@ impl VM {
         }
     }
 
+    /// The pitch a pattern starts on, as a MIDI note number. In a chord it is
+    /// the lowest note.
+    fn first_pitch(pattern: &PatternValue) -> Option<f64> {
+        let midi = |value: &Value| match value {
+            Value::Pitch { midi, cents } => Some(f64::from(*midi) + f64::from(*cents) / 100.0),
+            _ => None,
+        };
+        let first = pattern.elements.iter().find(|event| !matches!(event, PatternEvent::Rest { .. }))?;
+        match first {
+            PatternEvent::Note { pitch, .. } => midi(pitch),
+            PatternEvent::Chord { pitches, .. } => pitches.iter().filter_map(midi).reduce(f64::min),
+            PatternEvent::Rest { .. } => None,
+        }
+    }
+
+    /// Play every event of a pattern through the transform for its start.
+    fn transform_events(
+        &mut self,
+        pattern: &PatternValue,
+        transform: impl Fn(f64) -> Transform,
+        tempo: f64,
+        time_sig: (u8, u8),
+        sample_rate: f64,
+    ) -> Vec<PatternEvent> {
+        let total = Self::pattern_length_beats(pattern);
+        let mut place = |offset: f64, duration: &Value, velocity: f64| {
+            let length = Self::duration_value_to_beats(duration, tempo, time_sig, sample_rate).unwrap_or(1.0);
+            let note = Moment { start: offset, length, velocity };
+            let moved = transform(offset).moment(note, total, &mut || self.next_random_f64());
+            // An unchanged length keeps the way it was written.
+            let duration = if moved.length == length {
+                duration.clone()
+            } else {
+                Value::Duration(DurationRepr::Beats(moved.length))
+            };
+            (moved.start, duration, moved.velocity)
+        };
+        let pitch = |value: &Value, start: f64| match value {
+            Value::Pitch { midi, cents } => {
+                let transform = transform(start);
+                let turned = matches!(transform, Transform::Invert { .. });
+                Value::Pitch { midi: transform.pitch(*midi), cents: if turned { -*cents } else { *cents } }
+            }
+            other => other.clone(),
+        };
+        let mut events: Vec<PatternEvent> = pattern
+            .elements
+            .iter()
+            .map(|event| match event {
+                PatternEvent::Note { pitch: old, duration, velocity, offset, pan, expression } => {
+                    let pitch = pitch(old, *offset);
+                    let (offset, duration, velocity) = place(*offset, duration, *velocity);
+                    PatternEvent::Note {
+                        pitch,
+                        duration,
+                        velocity,
+                        offset,
+                        pan: *pan,
+                        expression: expression.clone(),
+                    }
+                }
+                PatternEvent::Chord { pitches, duration, velocity, offset, pan, expression } => {
+                    let pitches = pitches.iter().map(|old| pitch(old, *offset)).collect();
+                    let (offset, duration, velocity) = place(*offset, duration, *velocity);
+                    PatternEvent::Chord {
+                        pitches,
+                        duration,
+                        velocity,
+                        offset,
+                        pan: *pan,
+                        expression: expression.clone(),
+                    }
+                }
+                // Only the transforms that reshape the whole pattern move its
+                // rests. The others leave the silence where it is.
+                PatternEvent::Rest { duration, offset } => match transform(*offset) {
+                    Transform::Reverse | Transform::Stretch(_) => {
+                        let (offset, duration, _) = place(*offset, duration, 0.0);
+                        PatternEvent::Rest { duration, offset }
+                    }
+                    _ => event.clone(),
+                },
+            })
+            .collect();
+        if transform(0.0) == Transform::Reverse {
+            let start = |event: &PatternEvent| match event {
+                PatternEvent::Note { offset, .. }
+                | PatternEvent::Chord { offset, .. }
+                | PatternEvent::Rest { offset, .. } => *offset,
+            };
+            events.sort_by(|a, b| start(a).total_cmp(&start(b)));
+        }
+        events
+    }
+
     /// Apply a pattern transform.
     ///
     /// Pattern transforms in Lovelace work via the pipe operator: `pattern |> transpose(5)`.
@@ -9951,82 +10097,6 @@ impl VM {
         };
 
         let new_elements: Vec<PatternEvent> = match transform_type {
-            "transpose" => {
-                // Sprint 371 (refactored sprint 374): use shared curve
-                // helpers. Per-event semitone offset is the curve's value
-                // at this event's onset, rounded to the nearest integer.
-                let static_semitones = transform_obj
-                    .get("semitones")
-                    .and_then(|v| v.as_int())
-                    .unwrap_or(0) as i16;
-                let curve_points = Self::extract_curve_points(transform_obj, "semitones_points");
-                let use_curve = !curve_points.is_empty();
-                let beats_to_seconds = self.beat_clock();
-                let eval_curve = |time_s: f64| Self::eval_curve_points(&curve_points, time_s, 0.0);
-
-                pattern
-                    .elements
-                    .iter()
-                    .map(|event| match event {
-                        PatternEvent::Note {
-                            pitch,
-                            duration,
-                            velocity,
-                            offset,
-                            pan,
-                            expression,
-                        } => {
-                            let semis = if use_curve {
-                                eval_curve(beats_to_seconds.seconds_at(*offset)).round() as i16
-                            } else {
-                                static_semitones
-                            };
-                            let new_pitch = match pitch {
-                                Value::Pitch { midi, cents } => Value::Pitch {
-                                    midi: (*midi as i16 + semis).clamp(0, 127) as u8,
-                                    cents: *cents,
-                                },
-                                other => other.clone(),
-                            };
-                            PatternEvent::Note {
-                                pitch: new_pitch,
-                                duration: duration.clone(),
-                                velocity: *velocity,
-                                offset: *offset,
-                                pan: *pan,
-                            expression: expression.clone(),
-                            }
-                        }
-                        PatternEvent::Chord { pitches, duration, velocity, offset, pan, expression } => {
-                            let semis = if use_curve {
-                                eval_curve(beats_to_seconds.seconds_at(*offset)).round() as i16
-                            } else {
-                                static_semitones
-                            };
-                            let new_pitches: Vec<Value> = pitches
-                                .iter()
-                                .map(|p| match p {
-                                    Value::Pitch { midi, cents } => Value::Pitch {
-                                        midi: (*midi as i16 + semis).clamp(0, 127) as u8,
-                                        cents: *cents,
-                                    },
-                                    other => other.clone(),
-                                })
-                                .collect();
-                            PatternEvent::Chord {
-                                pitches: new_pitches,
-                                duration: duration.clone(),
-                                velocity: *velocity,
-                                offset: *offset,
-                                pan: *pan,
-                                expression: expression.clone(),
-                            }
-                        }
-                        rest @ PatternEvent::Rest { .. } => rest.clone(),
-                    })
-                    .collect()
-            }
-
             "pan" => {
                 // PL-000021 fix: when the user writes `|> pan(line { … })`
                 // the position arrives as a curve (stored on the transform
@@ -10077,469 +10147,49 @@ impl VM {
                     .collect()
             }
 
-            "volume" => {
-                // PL-000019 fix: when the user writes `|> volume(line { … })`
-                // the level arrives as a curve (stored on the transform
-                // object as `level_points` by the volume native). Evaluate
-                // the curve at each event's onset time (converted from
-                // beats to seconds via the audio engine's tempo) and
-                // multiply the event's velocity by that. The static path
-                // (numeric level) still works through the existing `level`
-                // field.
-                let static_level = transform_obj
-                    .get("level")
-                    .and_then(|v| v.as_float())
-                    .unwrap_or(1.0);
-
-                let curve_points = Self::extract_curve_points(transform_obj, "level_points");
-                let use_curve = !curve_points.is_empty();
-                let beats_to_seconds = self.beat_clock();
-                let eval_curve = |time_s: f64| Self::eval_curve_points(&curve_points, time_s, 1.0);
-
-                pattern
-                    .elements
-                    .iter()
-                    .map(|event| match event {
-                        PatternEvent::Note {
-                            pitch,
-                            duration,
-                            velocity,
-                            offset,
-                            pan,
-                            expression,
-                        } => {
-                            let level = if use_curve {
-                                eval_curve(beats_to_seconds.seconds_at(*offset))
-                            } else {
-                                static_level
-                            };
-                            PatternEvent::Note {
-                                pitch: pitch.clone(),
-                                duration: duration.clone(),
-                                velocity: (*velocity * level).clamp(0.0, 1.0),
-                                offset: *offset,
-                                pan: *pan,
-                            expression: expression.clone(),
-                            }
-                        }
-                        PatternEvent::Chord { pitches, duration, velocity, offset, pan, expression } => {
-                            let level = if use_curve {
-                                eval_curve(beats_to_seconds.seconds_at(*offset))
-                            } else {
-                                static_level
-                            };
-                            PatternEvent::Chord {
-                                pitches: pitches.clone(),
-                                duration: duration.clone(),
-                                velocity: (*velocity * level).clamp(0.0, 1.0),
-                                offset: *offset,
-                                pan: *pan,
-                                expression: expression.clone(),
-                            }
-                        }
-                        rest @ PatternEvent::Rest { .. } => rest.clone(),
-                    })
-                    .collect()
-            }
-
-            "humanize" => {
-                let time_jitter = transform_obj
-                    .get("time_jitter")
-                    .and_then(|v| v.as_float())
-                    .unwrap_or(0.0)
-                    .max(0.0);
-                let velocity_jitter = transform_obj
-                    .get("velocity_jitter")
-                    .and_then(|v| v.as_float())
-                    .unwrap_or(0.0)
-                    .max(0.0);
-
-                let mut events = Vec::with_capacity(pattern.elements.len());
-                for event in &pattern.elements {
-                    match event {
-                        PatternEvent::Note { pitch, duration, velocity, offset, pan, expression } => {
-                            let time_rand = self.next_random_f64() * 2.0 - 1.0;
-                            let vel_rand = self.next_random_f64() * 2.0 - 1.0;
-                            events.push(PatternEvent::Note {
-                                pitch: pitch.clone(),
-                                duration: duration.clone(),
-                                velocity: (*velocity * (1.0 + vel_rand * velocity_jitter)).clamp(0.0, 1.0),
-                                offset: (*offset + time_rand * time_jitter).max(0.0),
-                                pan: *pan,
-                            expression: expression.clone(),
-                            });
-                        }
-                        PatternEvent::Chord { pitches, duration, velocity, offset, pan, expression } => {
-                            let time_rand = self.next_random_f64() * 2.0 - 1.0;
-                            let vel_rand = self.next_random_f64() * 2.0 - 1.0;
-                            events.push(PatternEvent::Chord {
-                                pitches: pitches.clone(),
-                                duration: duration.clone(),
-                                velocity: (*velocity * (1.0 + vel_rand * velocity_jitter)).clamp(0.0, 1.0),
-                                offset: (*offset + time_rand * time_jitter).max(0.0),
-                                pan: *pan,
-                            expression: expression.clone(),
-                            });
-                        }
-                        PatternEvent::Rest { duration, offset } => {
-                            events.push(PatternEvent::Rest {
-                                duration: duration.clone(),
-                                offset: *offset,
-                            });
-                        }
-                    }
-                }
-                events
-            }
-
-            "swing" => {
-                // Sprint 372: `swing(line { … })` — per-event swing amount
-                // sampled from the curve at each note's onset. The static
-                // path still reads `amount` as before.
-                let static_amount = transform_obj
-                    .get("amount")
-                    .and_then(|v| v.as_float())
-                    .unwrap_or(0.0)
-                    .clamp(0.0, 1.0);
-                let curve_points = Self::extract_curve_points(transform_obj, "amount_points");
-                let use_curve = !curve_points.is_empty();
-                let beats_to_seconds = self.beat_clock();
-                let eval_curve = |time_s: f64| Self::eval_curve_points(&curve_points, time_s, 0.0);
-
-                let apply_swing = |offset: f64| -> f64 {
-                    let amount = if use_curve {
-                        eval_curve(beats_to_seconds.seconds_at(offset)).clamp(0.0, 1.0)
-                    } else {
-                        static_amount
-                    };
-                    let swing_delay = amount * 0.25;
-                    let eighth = offset * 2.0;
-                    let nearest = eighth.round();
-                    if (eighth - nearest).abs() < 1e-6 && (nearest as i64).rem_euclid(2) == 1 {
-                        offset + swing_delay
-                    } else {
-                        offset
-                    }
+            "transpose" | "volume" | "humanize" | "swing" | "quantize" | "fade_in" | "fade_out"
+            | "silence" | "reverse" | "invert" | "stretch" => {
+                let number = |key: &str| transform_obj.get(key).and_then(Value::as_float);
+                let window = || {
+                    let value = transform_obj.get("duration").cloned().unwrap_or(Value::Int(1));
+                    Self::duration_value_to_beats(&value, live_tempo, live_time_sig, live_sample_rate)
+                        .unwrap_or(1.0)
+                        .max(0.0)
                 };
-
-                pattern
-                    .elements
-                    .iter()
-                    .map(|event| match event {
-                        PatternEvent::Note {
-                            pitch,
-                            duration,
-                            velocity,
-                            offset,
-                            pan,
-                            expression,
-                        } => PatternEvent::Note {
-                            pitch: pitch.clone(),
-                            duration: duration.clone(),
-                            velocity: *velocity,
-                            offset: apply_swing(*offset),
-                            pan: *pan,
-                            expression: expression.clone(),
-                        },
-                        PatternEvent::Chord {
-                            pitches,
-                            duration,
-                            velocity,
-                            offset,
-                            pan,
-                            expression,
-                        } => PatternEvent::Chord {
-                            pitches: pitches.clone(),
-                            duration: duration.clone(),
-                            velocity: *velocity,
-                            offset: apply_swing(*offset),
-                            pan: *pan,
-                            expression: expression.clone(),
-                        },
-                        PatternEvent::Rest { duration, offset } => PatternEvent::Rest {
-                            duration: duration.clone(),
-                            offset: apply_swing(*offset),
-                        },
-                    })
-                    .collect()
-            }
-
-            "quantize" => {
-                let grid = transform_obj
-                    .get("grid")
-                    .and_then(|v| v.as_float())
-                    .unwrap_or(0.25)
-                    .max(0.0001);
-                let static_strength = transform_obj
-                    .get("strength")
-                    .and_then(|v| v.as_float())
-                    .unwrap_or(1.0)
-                    .clamp(0.0, 1.0);
-                // Sprint 373: per-event strength when a curve is present.
-                let curve_points = Self::extract_curve_points(transform_obj, "strength_points");
-                let use_curve = !curve_points.is_empty();
-                let beats_to_seconds = self.beat_clock();
-                let eval_curve = |time_s: f64| Self::eval_curve_points(&curve_points, time_s, 1.0);
-
-                let quantize_offset = |offset: f64| -> f64 {
-                    let strength = if use_curve {
-                        eval_curve(beats_to_seconds.seconds_at(offset)).clamp(0.0, 1.0)
-                    } else {
-                        static_strength
-                    };
-                    let snapped = (offset / grid).round() * grid;
-                    (offset + (snapped - offset) * strength).max(0.0)
-                };
-
-                pattern
-                    .elements
-                    .iter()
-                    .map(|event| match event {
-                        PatternEvent::Note {
-                            pitch,
-                            duration,
-                            velocity,
-                            offset,
-                            pan,
-                            expression,
-                        } => PatternEvent::Note {
-                            pitch: pitch.clone(),
-                            duration: duration.clone(),
-                            velocity: *velocity,
-                            offset: quantize_offset(*offset),
-                            pan: *pan,
-                            expression: expression.clone(),
-                        },
-                        PatternEvent::Chord {
-                            pitches,
-                            duration,
-                            velocity,
-                            offset,
-                            pan,
-                            expression,
-                        } => PatternEvent::Chord {
-                            pitches: pitches.clone(),
-                            duration: duration.clone(),
-                            velocity: *velocity,
-                            offset: quantize_offset(*offset),
-                            pan: *pan,
-                            expression: expression.clone(),
-                        },
-                        PatternEvent::Rest { duration, offset } => PatternEvent::Rest {
-                            duration: duration.clone(),
-                            offset: quantize_offset(*offset),
-                        },
-                    })
-                    .collect()
-            }
-
-            "fade_in" | "fade_out" => {
-                // Scale per-note velocity by a linear ramp over `duration`
-                // beats. `fade_in` ramps 0→1 from the pattern start; `fade_out`
-                // ramps 1→0 ending at the pattern end. Notes whose offsets lie
-                // outside the window pass through at full velocity.
-                let dur_value = transform_obj
-                    .get("duration")
-                    .cloned()
-                    .unwrap_or(Value::Int(1));
-                let fade_beats = Self::duration_value_to_beats(
-                    &dur_value,
-                    live_tempo,
-                    live_time_sig,
-                    live_sample_rate,
-                )
-                .unwrap_or(1.0)
-                .max(1e-6);
-                let pattern_end = Self::pattern_length_beats(&pattern);
-                let fade_in = transform_type == "fade_in";
-
-                pattern
-                    .elements
-                    .iter()
-                    .map(|event| {
-                        let scale = |offset: f64| -> f64 {
-                            if fade_in {
-                                (offset / fade_beats).clamp(0.0, 1.0)
-                            } else {
-                                let distance_from_end = (pattern_end - offset).max(0.0);
-                                (distance_from_end / fade_beats).clamp(0.0, 1.0)
-                            }
-                        };
-                        match event {
-                            PatternEvent::Note {
-                                pitch,
-                                duration,
-                                velocity,
-                                offset,
-                                pan,
-                                expression,
-                            } => PatternEvent::Note {
-                                pitch: pitch.clone(),
-                                duration: duration.clone(),
-                                velocity: (*velocity * scale(*offset)).clamp(0.0, 1.0),
-                                offset: *offset,
-                                pan: *pan,
-                                expression: expression.clone(),
-                            },
-                            PatternEvent::Chord {
-                                pitches,
-                                duration,
-                                velocity,
-                                offset,
-                                pan,
-                                expression,
-                            } => PatternEvent::Chord {
-                                pitches: pitches.clone(),
-                                duration: duration.clone(),
-                                velocity: (*velocity * scale(*offset)).clamp(0.0, 1.0),
-                                offset: *offset,
-                                pan: *pan,
-                                expression: expression.clone(),
-                            },
-                            rest @ PatternEvent::Rest { .. } => rest.clone(),
-                        }
-                    })
-                    .collect()
-            }
-
-            "reverse" => {
-                // Retrograde: reverse the temporal order of events while
-                // preserving each note's duration and the total pattern length.
-                //
-                // For each event at offset oᵢ with duration dᵢ, the new
-                // offset is: total_dur − oᵢ − dᵢ
-                // This maps the last note to offset 0 and the first note to
-                // total_dur − d_first, exactly reversing the play order.
-                let total_dur = Self::pattern_length_beats(&pattern);
-
-                let event_offset_and_dur = |event: &PatternEvent| -> (f64, f64) {
-                    let (offset, dur_val) = match event {
-                        PatternEvent::Note { offset, duration, .. } => (*offset, duration),
-                        PatternEvent::Chord { offset, duration, .. } => (*offset, duration),
-                        PatternEvent::Rest { offset, duration } => (*offset, duration),
-                    };
-                    let dur = Self::duration_value_to_beats(dur_val, live_tempo, live_time_sig, live_sample_rate)
-                        .unwrap_or(1.0);
-                    (offset, dur)
-                };
-
-                let mut new_events: Vec<PatternEvent> = pattern.elements.iter().map(|event| {
-                    let (old_offset, dur_beats) = event_offset_and_dur(event);
-                    let new_offset = (total_dur - old_offset - dur_beats).max(0.0);
-                    match event {
-                        PatternEvent::Note { pitch, duration, velocity, pan, expression, .. } =>
-                            PatternEvent::Note {
-                                pitch: pitch.clone(),
-                                duration: duration.clone(),
-                                velocity: *velocity,
-                                offset: new_offset,
-                                pan: *pan,
-                            expression: expression.clone(),
-                            },
-                        PatternEvent::Chord { pitches, duration, velocity, pan, expression, .. } =>
-                            PatternEvent::Chord {
-                                pitches: pitches.clone(),
-                                duration: duration.clone(),
-                                velocity: *velocity,
-                                offset: new_offset,
-                                pan: *pan,
-                            expression: expression.clone(),
-                            },
-                        PatternEvent::Rest { duration, .. } =>
-                            PatternEvent::Rest {
-                                duration: duration.clone(),
-                                offset: new_offset,
-                            },
+                // An argument may be a `line` or a `curve`. Each note then
+                // gets the value the curve has when the note starts.
+                let curves: HashMap<&str, Vec<(f64, f64)>> = ["semitones", "level", "amount", "strength"]
+                    .into_iter()
+                    .map(|key| (key, Self::extract_curve_points(transform_obj, &format!("{key}_points"))))
+                    .collect();
+                let clock = self.beat_clock();
+                let moving = |key: &str, start: f64, default: f64| match curves.get(key) {
+                    Some(points) if !points.is_empty() => {
+                        Self::eval_curve_points(points, clock.seconds_at(start), default)
                     }
-                }).collect();
-
-                // Sort by the new offset so the scheduler sees events in order.
-                new_events.sort_by(|a, b| {
-                    let oa = match a {
-                        PatternEvent::Note { offset, .. }
-                        | PatternEvent::Chord { offset, .. }
-                        | PatternEvent::Rest { offset, .. } => *offset,
-                    };
-                    let ob = match b {
-                        PatternEvent::Note { offset, .. }
-                        | PatternEvent::Chord { offset, .. }
-                        | PatternEvent::Rest { offset, .. } => *offset,
-                    };
-                    oa.partial_cmp(&ob).unwrap_or(std::cmp::Ordering::Equal)
-                });
-
-                new_events
-            }
-
-            "silence" => {
-                // Zero the velocity of every note/chord whose onset falls
-                // within the first `duration` beats, effectively muting that
-                // portion of the pattern without removing events.  Notes and
-                // chords outside the window (and all rests) pass through
-                // unchanged.
-                //
-                // This is the "hard cut" counterpart to `fade_in`: the
-                // in-window notes are silenced completely rather than faded
-                // in.  It is useful for delayed-entry textures where the
-                // pattern should be silent for N bars and then play normally.
-                let dur_value = transform_obj
-                    .get("duration")
-                    .cloned()
-                    .unwrap_or(Value::Int(1));
-                let silence_beats = Self::duration_value_to_beats(
-                    &dur_value,
-                    live_tempo,
-                    live_time_sig,
-                    live_sample_rate,
-                )
-                .unwrap_or(1.0)
-                .max(0.0);
-
-                pattern
-                    .elements
-                    .iter()
-                    .map(|event| match event {
-                        PatternEvent::Note {
-                            pitch,
-                            duration,
-                            velocity,
-                            offset,
-                            pan,
-                            expression,
-                        } => PatternEvent::Note {
-                            pitch: pitch.clone(),
-                            duration: duration.clone(),
-                            velocity: if *offset < silence_beats {
-                                0.0
-                            } else {
-                                *velocity
-                            },
-                            offset: *offset,
-                            pan: *pan,
-                            expression: expression.clone(),
-                        },
-                        PatternEvent::Chord {
-                            pitches,
-                            duration,
-                            velocity,
-                            offset,
-                            pan,
-                            expression,
-                        } => PatternEvent::Chord {
-                            pitches: pitches.clone(),
-                            duration: duration.clone(),
-                            velocity: if *offset < silence_beats {
-                                0.0
-                            } else {
-                                *velocity
-                            },
-                            offset: *offset,
-                            pan: *pan,
-                            expression: expression.clone(),
-                        },
-                        rest @ PatternEvent::Rest { .. } => rest.clone(),
-                    })
-                    .collect()
+                    _ => number(key).unwrap_or(default),
+                };
+                let first_pitch = Self::first_pitch(&pattern).unwrap_or(60.0);
+                let transform = |start: f64| match transform_type {
+                    "transpose" => Transform::Transpose(moving("semitones", start, 0.0).round()),
+                    "volume" => Transform::Volume(moving("level", start, 1.0)),
+                    "swing" => Transform::Swing(moving("amount", start, 0.0)),
+                    "quantize" => Transform::Quantize {
+                        grid: number("grid").unwrap_or(0.25).max(0.0001),
+                        strength: moving("strength", start, 1.0),
+                    },
+                    "humanize" => Transform::Humanize {
+                        time: number("time_jitter").unwrap_or(0.0).max(0.0),
+                        velocity: number("velocity_jitter").unwrap_or(0.0).max(0.0),
+                    },
+                    "fade_in" => Transform::FadeIn(window()),
+                    "fade_out" => Transform::FadeOut(window()),
+                    "silence" => Transform::Silence(window()),
+                    "stretch" => Transform::Stretch(number("factor").unwrap_or(1.0)),
+                    "invert" => Transform::Invert { around: number("around").unwrap_or(first_pitch) },
+                    _ => Transform::Reverse,
+                };
+                self.transform_events(&pattern, transform, live_tempo, live_time_sig, live_sample_rate)
             }
 
             _ => {

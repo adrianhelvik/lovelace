@@ -18,10 +18,10 @@ fuzz-roundtrip:
 
 # Individual steps, for fast iteration.
 fmt:
-    cargo fmt --all
+    cargo fmt
 
 fmt-check:
-    cargo fmt --all --check
+    cargo fmt --check
 
 clippy:
     cargo clippy --workspace --all-targets -- -D warnings

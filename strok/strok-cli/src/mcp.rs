@@ -581,22 +581,21 @@ fn dispatch_tool(name: &str, args: &Json) -> Result<Vec<Json>, String> {
                     .parse::<lovelace::audition::Position>()
                     .map_err(|e| format!("invalid 'at' timestamp '{}': {e}", at_str))?;
                 let (source, file_path) = load_source_input(&input)?;
+                let film_frame = || {
+                    strok_motion::render_film_frame_at(
+                        &source,
+                        file_path.as_deref(),
+                        position,
+                        &animate_options_from_args(args)?,
+                    )
+                    .map_err(|e| format!("{:#}", e))
+                };
                 if strok_core::dsl_parse::declares_sequence(&source) {
-                    let anim_opts = animate_options_from_args(args)?;
-                    strok_motion::render_sequence_frame_at(
-                        &source,
-                        file_path.as_deref(),
-                        position,
-                        &anim_opts,
-                    )
-                    .map_err(|e| format!("{:#}", e))?
+                    film_frame()?
                 } else {
-                    let tc = strok_motion::frame_time(
-                        &source,
-                        file_path.as_deref(),
-                        position,
-                    )
-                    .map_err(|e| format!("{e:#}"))?;
+                    let tc = strok_motion::frame_time(&source, file_path.as_deref(), position)
+                        .map_err(|e| format!("{e:#}"))?;
+                    let timed = tc.duration > 0.0;
                     let scene = strok_core::animate::evaluate_source_at(
                         &source,
                         file_path.as_deref(),
@@ -604,7 +603,14 @@ fn dispatch_tool(name: &str, args: &Json) -> Result<Vec<Json>, String> {
                         arg_str(args, "scheme").as_deref(),
                     )
                     .map_err(|e| strok_error_text(&e))?;
-                    render_evaluated_scene(args, &scene)?
+                    // Inspection views show one sharp moment.
+                    let inspecting =
+                        arg_str(args, "outline").is_some() || arg_str(args, "region").is_some();
+                    if timed && scene.shutter().is_some() && !inspecting {
+                        film_frame()?
+                    } else {
+                        render_evaluated_scene(args, &scene)?
+                    }
                 }
             } else {
                 let scene = scene_for(&input)?;

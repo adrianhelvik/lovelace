@@ -98,13 +98,15 @@ pub(super) fn guide() -> Output {
         "voice_notes": "The separate voice score uses English IPA. Set model to \"tract\" for the built-in electronic voice. \"af_heart\" needs the optional pack from uv run scripts/install_voices.py. Use speak for speech, sing for melody and a sung curve from 0 to 1 to move between them. A pitch array carries one vowel across notes. Use a matching length array to set each duration.",
         "picture": include_str!("../../../../../examples/first-cut/first-cut.strok"),
         "logo": "shape logo template=image\n  src \"logo.png\"\nplace brand shape=logo center=480,220 size=240xauto",
+        "landscape": include_str!("../../../../../strok/examples/animation/fjord.strok"),
+        "realism": "For light, water, weather and landscapes, fill a shape with a shader. use \"std/nature\" as nature gives fjord, sky, stars, northern-lights, snowfall, rain, flames and smoke, as in the landscape example. Their settings follow $beat, $rms or any expression. Write your own with a shader block: a line of settings, then WGSL that returns vec4f. It can use uv, pos, size, time, noise, fbm and hash. End the picture with a finish block: shutter 180 samples=8 gives motion blur, then bloom, grade, vignette and grain. use \"std/lens\" as lens adds water, rays, heat and fringe for finish. blend screen suits things that give light. preview_video shows an error with its line.",
         "workflow": [
             "Adapt music and send it as text to write_song_text with save_to ending in .lace. Use preview_song to listen.",
             "Pass that path as song, picture as source, at [0, \"1bar\", \"7beats\"] and audio_duration_s 4 to preview_video. Revise and repeat.",
             "Watch the cut with preview_motion using the same song and source. Play the temporary MP4 at saved.",
             "Use write_video with the same song and source and a new .lvld save_to. Pass the saved project as song to preview_video and render_video."
         ],
-        "music_notes": "Note lengths are fractions of a whole note. D4:8 is an eighth, r:4 a quarter rest. Join notes with >> or stack pitches like [D3 A3 F#4]:2. @pitch follows each note.",
+        "music_notes": "Note lengths are fractions of a whole note. D4:8 is an eighth, r:4 a quarter rest. Join notes with >> or stack pitches like [D3 A3 F#4]:2. @pitch follows each note. Develop a theme with transforms: pattern answer = theme |> invert, |> reverse, |> stretch(2), |> transpose(-12), |> humanize(0.02, 0.1), |> fade_in(2bars). A chain runs from left to right. The DAW shows the notes that come out.",
         "picture_notes": "Shapes are reusable. Place them in paint order with named instances. Coordinates start at top left. $t is local seconds and $beat counts from zero. Omit an explicit tempo and audio to follow the project. Add the logo snippet after the background and set path to a filename beside the supplied logo.",
         "soundtrack": "For audio-reactive motion add audio=\"score.lace\" to the timeline. This replaces the project mix and provides $rms, $bass, $onset and $stem_keys. The score remains an external file."
     })).into()

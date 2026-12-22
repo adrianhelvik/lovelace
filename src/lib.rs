@@ -13,6 +13,7 @@ pub mod video;
 pub mod plugin;
 pub mod runtime;
 pub mod stdlib;
+pub mod transform;
 pub mod types;
 pub mod vm;
 /// The vocal editing engine, for hosts that send it a `VocalEdit`.

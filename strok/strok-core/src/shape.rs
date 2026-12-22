@@ -304,6 +304,7 @@ pub enum Operation {
     StrokeDasharray(Vec<f64>),
     Opacity(NormalizedAmount),
     Blur(f64),
+    Blend(BlendMode),
     TextAnchor(TextAnchor),
     LetterSpacing(f64),
 
@@ -897,6 +898,14 @@ impl Shape {
         })
     }
 
+    /// Get the blend mode from operations (last one wins).
+    pub fn blend(&self) -> Option<BlendMode> {
+        self.operations.iter().rev().find_map(|op| match op {
+            Operation::Blend(mode) => Some(*mode),
+            _ => None,
+        })
+    }
+
     /// Resolve this shape into PathData by replaying operations on the template.
     ///
     /// The `coord_space` is the size used for the path's local coordinate system.
@@ -1311,6 +1320,7 @@ impl Shape {
                 | Operation::StrokeDasharray(_)
                 | Operation::Opacity(_)
                 | Operation::Blur(_)
+                | Operation::Blend(_)
                 | Operation::TextAnchor(_)
                 | Operation::LetterSpacing(_)
                 | Operation::Content(_)

@@ -26,6 +26,7 @@ use lovelace::ast::{
     Program, SectionDecl, Spanned, SynthBody, SynthDecl, TrackDecl,
 };
 use lovelace::lexer::{Accidental, NoteName};
+use lovelace::transform::{Moment, Transform};
 use lovelace::Parser;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -255,15 +256,24 @@ struct NoteEvent {
 }
 
 /// A `|> name(args)` transform extracted from a track or pattern expression.
-/// Named args are dropped — `params` is positional numeric args only.
+/// `params` is positional numeric args only. `call` has every argument.
 #[derive(Debug, Clone)]
 struct PatternTransform {
     name: String,
     params: Vec<f64>,
+    /// The transform as it is written, and where it is in the source.
+    call: Spanned<Expr>,
     /// The first argument when it is an envelope (`fader(line { … })`), kept
     /// so the caller can read its breakpoints.
     envelope: Option<Expr>,
 }
+
+/// The transforms a section uses to set up a track, as faders and knobs. All
+/// others change the notes the track plays.
+const SECTION_SETTINGS: [&str; 5] = ["pan", "volume", "fader", "transpose", "swing"];
+
+/// The song text writes lengths down to a 1/1024 note.
+const FINEST_PER_BEAT: f64 = 256.0;
 
 /// One DAW clip we're about to place. Carries the track name (so we can look
 /// up or lazily create the DAW Track), the expanded notes, and any
@@ -1015,7 +1025,7 @@ impl<'a> Importer<'a> {
             // Snap section length up to a whole bar so the next section
             // starts on a bar boundary (the DAW grid expects clips aligned
             // to bars).
-            let section_length_bars = (section_length_beats / beats_per_bar).max(1.0).ceil();
+            let section_length_bars = whole_bars(section_length_beats, beats_per_bar);
             // Does any track in this section play more than one segment? Only
             // then do we place clips at per-segment offsets / lengths (the
             // round-tripped reuse form). For the plain single-pattern sketch
@@ -1091,7 +1101,7 @@ impl<'a> Importer<'a> {
                 }
                 let (clip_start_bars, clip_length_bars) = if multi_segment {
                     let start = current_bars + entry.start_offset_beats / beats_per_bar;
-                    let len = (entry.length_beats / beats_per_bar).max(1.0).ceil();
+                    let len = whole_bars(entry.length_beats, beats_per_bar);
                     (start, len)
                 } else {
                     (current_bars, section_length_bars)
@@ -1155,7 +1165,7 @@ impl<'a> Importer<'a> {
                 continue;
             }
             let multi_segment = pending.iter().any(|p| p.start_offset_beats > 1e-6);
-            let span_bars = (played / beats_per_bar).max(1.0).ceil();
+            let span_bars = whole_bars(played, beats_per_bar);
             let mut track = self.build_track(decl);
             track.muted = true;
             for entry in pending.into_iter().filter(|p| !p.rests_only) {
@@ -1167,7 +1177,7 @@ impl<'a> Importer<'a> {
                     continue;
                 }
                 let (start_bars, length_bars) = if multi_segment {
-                    (entry.start_offset_beats / beats_per_bar, (entry.length_beats / beats_per_bar).max(1.0).ceil())
+                    (entry.start_offset_beats / beats_per_bar, whole_bars(entry.length_beats, beats_per_bar))
                 } else {
                     (0.0, span_bars)
                 };
@@ -1785,10 +1795,10 @@ impl<'a> Importer<'a> {
         let mut seg_cursor = 0.0_f64;
         for (pattern_name, pattern_xforms) in segments {
             // Ordinary and compact drum declarations both become one
-            // canonical note model. Drum patterns retain their full grid
-            // width, including trailing rests; ordinary patterns keep
-            // their historical note-span/shared-pattern contract.
-            let (raw_notes, seg_len, shared_len) =
+            // canonical note model. `total` is the whole phrase with its
+            // rests, which is how long the next phrase waits. `shared_len` is
+            // the length of the clip.
+            let (raw_notes, total, shared_len) =
                 if let Some(pattern_decl) = self.patterns.get(pattern_name) {
                     let notes = self
                         .expand_pattern_elements(&pattern_decl.body, &mut Vec::new());
@@ -1796,25 +1806,31 @@ impl<'a> Importer<'a> {
                         .iter()
                         .map(|note| note.start_beats + note.length_beats)
                         .fold(0.0_f64, f64::max);
-                    let total = if note_len > 0.0 {
-                        note_len
-                    } else {
-                        self.pattern_total_beats(&pattern_decl.body)
-                    };
-                    (notes, total, note_len)
+                    (notes, self.pattern_total_beats(&pattern_decl.body), note_len)
                 } else if let Some(drum_decl) = self.drum_patterns.get(pattern_name) {
                     let (notes, total) = self.expand_drum_pattern(drum_decl);
                     (notes, total, total)
                 } else {
                     continue;
                 };
-            // Per-reference transforms (swing / humanize / …) baked into
-            // the clip's note cache where we can. They do NOT mutate the
-            // shared pattern.
+            // Transforms of this reference change the clip's own notes. They
+            // do NOT change the shared pattern. Swing is a setting of the
+            // track, so it stays out of the notes.
             let mut notes = raw_notes.clone();
-            for xform in &pattern_xforms {
-                apply_pattern_transform(&mut notes, xform, beats_per_bar);
+            let mut seg_len = total;
+            for xform in pattern_xforms.iter().filter(|x| x.name != "swing") {
+                seg_len = self.transform_notes(&mut notes, 0.0, seg_len, xform);
             }
+            let from_section = |x: &&PatternTransform| !SECTION_SETTINGS.contains(&x.name.as_str());
+            for xform in section_xforms.iter().filter(from_section) {
+                seg_len = self.transform_notes(&mut notes, 0.0, seg_len, xform);
+            }
+            let changed = !note_events_equal(&raw_notes, &notes);
+            let shared_len = if changed {
+                notes.iter().map(|n| n.start_beats + n.length_beats).fold(0.0_f64, f64::max)
+            } else {
+                shared_len
+            };
             if let Some(s) = extract_swing(&pattern_xforms) {
                 // Record this track's own swing (last one wins per track;
                 // a track's segments normally carry the same swing).
@@ -1826,12 +1842,11 @@ impl<'a> Importer<'a> {
                 seg_cursor += seg_len;
                 continue;
             }
-            // A track's own notes are its clip, not a shared pattern. The
-            // writer gives them rests to the end of the song, so the song
-            // lasts until the end of those rests.
+            // A track's own notes are its clip, not a shared pattern.
             let own_notes = is_own_notes(track_name, pattern_name);
+            // The section lasts until the end of the rests, as in a render.
             let notes_end = notes.iter().map(|n| n.start_beats + n.length_beats).fold(0.0_f64, f64::max);
-            let seg_end = seg_cursor + if own_notes { notes_end.max(self.played_beats(pattern_name)) } else { notes_end };
+            let seg_end = seg_cursor + notes_end.max(seg_len);
             length_beats = length_beats.max(seg_end);
             // Materialise (or reuse) the shared pattern from RAW content.
             // Instance of the shared pattern only when the per-reference
@@ -1841,7 +1856,7 @@ impl<'a> Importer<'a> {
                 None
             } else {
                 let pid = self.pattern_id_for(pattern_name, &raw_notes, shared_len);
-                note_events_equal(&raw_notes, &notes).then_some(pid)
+                (!changed).then_some(pid)
             };
             pending.push(PendingClip {
                 track_name: track_name.to_string(),
@@ -1868,14 +1883,6 @@ impl<'a> Importer<'a> {
             });
         }
         length_beats
-    }
-
-    /// How long the pattern `name` plays, its rests included, in beats.
-    fn played_beats(&self, name: &str) -> f64 {
-        match self.patterns.get(name) {
-            Some(decl) => self.pattern_total_beats(&decl.body),
-            None => 0.0,
-        }
     }
 
     /// Expands a list of clips, `plays [ hook at bar(8) for 4bars, … ]`, into
@@ -2834,24 +2841,12 @@ impl<'a> Importer<'a> {
                     return 0.0;
                 };
                 seen.push(name.node.clone());
-                let nested = self.expand_pattern_elements(&decl.body, seen);
-                seen.pop();
-                let mut max_end = 0.0_f64;
-                for n in nested {
-                    let end = n.start_beats + n.length_beats;
-                    if end > max_end {
-                        max_end = end;
-                    }
-                    out.push(NoteEvent {
-                        pitch: n.pitch,
-                        start_beats: start_beats + n.start_beats,
-                        length_beats: n.length_beats,
-                        velocity: n.velocity,
-                        attributes: n.attributes.clone(),
-                        expression: n.expression.clone(),
-                    });
+                let mut length = 0.0;
+                for child in &decl.body {
+                    length += self.expand_element(&child.node, start_beats + length, out, seen);
                 }
-                max_end
+                seen.pop();
+                length
             }
             PatternElement::Sequence(children) => {
                 let mut cursor = 0.0;
@@ -2871,12 +2866,12 @@ impl<'a> Importer<'a> {
                 max_end
             }
             PatternElement::Pipeline(inner, xform) => {
-                // Most transforms remain runtime operations. Note expression is
-                // different: it belongs to the produced notes and must survive
-                // into the DAW's editable model.
                 let first = out.len();
                 let len = self.expand_element(&inner.node, start_beats, out, seen);
-                apply_note_expression_transform(&mut out[first..], &xform.node);
+                let Some(xform) = call_to_transform(xform) else { return len };
+                let mut notes = out.split_off(first);
+                let len = self.transform_notes(&mut notes, start_beats, len, &xform);
+                out.append(&mut notes);
                 len
             }
             PatternElement::Repeat(inner, count) => {
@@ -2888,6 +2883,117 @@ impl<'a> Importer<'a> {
                 }
                 cursor
             }
+        }
+    }
+
+    /// Play the notes of a phrase through one transform. The phrase starts at
+    /// `origin` and lasts `length` beats with its rests. Returns how long it
+    /// lasts afterwards.
+    fn transform_notes(&self, notes: &mut [NoteEvent], origin: f64, length: f64, xform: &PatternTransform) -> f64 {
+        apply_note_expression_transform(notes, &xform.call.node);
+        if xform.name == "pan" {
+            for note in notes {
+                if let Some(pan) = self.argument_at(xform, 0, note.start_beats - origin) {
+                    note.attributes.insert("pan".to_string(), pan.clamp(-1.0, 1.0));
+                }
+            }
+            return length;
+        }
+        // The place in the source picks the numbers, so a phrase is played the
+        // same way in every clip and after every import.
+        let mut state = (xform.call.span.start.offset as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let mut random = || {
+            state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (state >> 33) as f64 / (1u64 << 31) as f64
+        };
+        let first_pitch = notes
+            .iter()
+            .min_by(|a, b| a.start_beats.total_cmp(&b.start_beats).then(a.pitch.cmp(&b.pitch)))
+            .map(|n| f64::from(n.pitch));
+        // Notes that start together are one chord, struck by one hand.
+        let mut chord: Option<(f64, [f64; 2])> = None;
+        let mut played_length = length;
+        for note in notes.iter_mut() {
+            let start = note.start_beats - origin;
+            let Some(transform) = self.note_transform(xform, start, first_pitch) else { continue };
+            let draws = match chord {
+                Some((at, draws)) if at == start => draws,
+                _ => [random(), random()],
+            };
+            chord = Some((start, draws));
+            let mut next = draws.into_iter();
+            let written = Moment { start, length: note.length_beats, velocity: f64::from(note.velocity) };
+            let played = transform.moment(written, length, &mut || next.next().unwrap_or(0.5));
+            // A loosely played note rests on the finest grid the song text
+            // has, so saving and opening the song leaves it where it is.
+            let free = matches!(transform, Transform::Humanize { .. } | Transform::Quantize { .. } | Transform::Swing(_));
+            let settled = |beats: f64, written: f64| {
+                if free && beats != written { (beats * FINEST_PER_BEAT).round() / FINEST_PER_BEAT } else { beats }
+            };
+            note.start_beats = origin + settled(played.start, written.start);
+            note.length_beats = settled(played.length, written.length);
+            if played.velocity != written.velocity {
+                note.velocity = played.velocity as f32;
+            }
+            note.pitch = transform.pitch(note.pitch);
+        }
+        if let Some(transform) = self.note_transform(xform, 0.0, first_pitch) {
+            played_length = transform.pattern_length(length);
+        }
+        notes.sort_by(|a, b| a.start_beats.total_cmp(&b.start_beats));
+        played_length
+    }
+
+    /// The transform a note at `beat` goes through. An argument written as a
+    /// `line` or `curve` has its value at that beat. `None` when the call is
+    /// not a transform of notes.
+    fn note_transform(&self, xform: &PatternTransform, beat: f64, first_pitch: Option<f64>) -> Option<Transform> {
+        let args = match &xform.call.node {
+            Expr::Call { args, .. } => args.as_slice(),
+            _ => &[],
+        };
+        let number = |index: usize| self.argument_at(xform, index, beat);
+        // A plain number is a count of beats here, and a note value in a fade.
+        let beats = |name: &str, index: usize| match call_arg(args, name, index)? {
+            Expr::Ratio { num, denom } if *denom != 0 => Some(4.0 * *num as f64 / *denom as f64),
+            length => self.envelope_time_to_beats(length),
+        };
+        let window = || match call_arg(args, "duration", 0)? {
+            length @ Expr::Duration { .. } => self.envelope_time_to_beats(length),
+            length => self.duration_to_beats(length),
+        };
+        Some(match xform.name.as_str() {
+            "transpose" => Transform::Transpose(number(0)?.round()),
+            "volume" => Transform::Volume(number(0)?),
+            "swing" => Transform::Swing(number(0)?),
+            "reverse" => Transform::Reverse,
+            "stretch" => Transform::Stretch(number(0).filter(|factor| *factor > 0.0)?),
+            "invert" => Transform::Invert {
+                around: args.first().and_then(|a| pitch_to_midi(&a.value.node)).map(f64::from).or(first_pitch)?,
+            },
+            "humanize" => Transform::Humanize {
+                time: beats("time", 0).unwrap_or(0.0).max(0.0),
+                velocity: call_arg(args, "velocity", 1).and_then(|e| self.eval_numeric(e)).unwrap_or(0.0).max(0.0),
+            },
+            "quantize" => Transform::Quantize {
+                grid: beats("grid", 0).unwrap_or(0.25).max(0.0001),
+                strength: number(1).unwrap_or(1.0),
+            },
+            "fade_in" => Transform::FadeIn(window()?),
+            "fade_out" => Transform::FadeOut(window()?),
+            "silence" => Transform::Silence(window()?),
+            _ => return None,
+        })
+    }
+
+    /// The number a transform's argument has at `beat`: its value, or where
+    /// its `line` or `curve` is by then.
+    fn argument_at(&self, xform: &PatternTransform, index: usize, beat: f64) -> Option<f64> {
+        let Expr::Call { args, .. } = &xform.call.node else { return None };
+        let value = &args.get(index)?.value.node;
+        match self.envelope_to_points(value) {
+            Some(points) => Some(crate::session::eval_breakpoints(&points, beat)),
+            None => self.eval_numeric(value),
         }
     }
 
@@ -4300,6 +4406,21 @@ fn flatten_pattern_sequence<'a>(
         }
         Expr::Paren(inner) => flatten_pattern_sequence(&inner.node, out),
         Expr::DurationSuffix { expr: inner, .. } => flatten_pattern_sequence(&inner.node, out),
+        // `(a >> b) |> transpose(5)`: each phrase gets the transform.
+        Expr::Binary { op: lovelace::ast::BinaryOp::Pipe, left, right } if split_pattern_ref(expr).is_none() => {
+            let mut phrases = Vec::new();
+            let (Some(xform), true) = (call_to_transform(right), flatten_pattern_sequence(&left.node, &mut phrases)) else {
+                return false;
+            };
+            if xform.name == "reverse" {
+                phrases.reverse();
+            }
+            for (name, mut xforms) in phrases {
+                xforms.push(xform.clone());
+                out.push((name, xforms));
+            }
+            true
+        }
         _ => {
             if let Some((name, xforms)) = split_pattern_ref(expr) {
                 out.push((name, xforms));
@@ -4328,7 +4449,7 @@ fn collect_pipe_transforms<'a>(
         // note.)
         Expr::DurationSuffix { expr: inner, .. } => collect_pipe_transforms(&inner.node, out),
         Expr::Binary { op: lovelace::ast::BinaryOp::Pipe, left, right } => {
-            if let Some(xform) = call_to_transform(&right.node) {
+            if let Some(xform) = call_to_transform(right) {
                 out.push(xform);
             }
             collect_pipe_transforms(&left.node, out)
@@ -4364,11 +4485,13 @@ fn master_fader_stage(decl: &lovelace::ast::MasterDecl) -> Option<((usize, usize
     Some(((before_end, last.span.end.offset), &args[0].value.node))
 }
 
-/// `pan(0.20)` → `PatternTransform { name: "pan", params: [0.20] }`. Named
-/// args are dropped — they're rare on pattern/section transforms and the
-/// `Track`/note model can't carry them anyway.
-fn call_to_transform(expr: &Expr) -> Option<PatternTransform> {
-    match expr {
+/// `pan(0.20)` → `PatternTransform { name: "pan", params: [0.20], … }`. A
+/// transform without arguments may be written as its name alone: `reverse`.
+fn call_to_transform(expr: &Spanned<Expr>) -> Option<PatternTransform> {
+    match &expr.node {
+        Expr::Ident(name) => {
+            Some(PatternTransform { name: name.clone(), params: Vec::new(), call: expr.clone(), envelope: None })
+        }
         Expr::Call { callee, args } => {
             let name = ident_name(&callee.node)?.to_string();
             // A fader level may be written in decibels; the model is linear.
@@ -4386,26 +4509,19 @@ fn call_to_transform(expr: &Expr) -> Option<PatternTransform> {
                 .map(|a| &a.value.node)
                 .filter(|e| matches!(e, Expr::Line { .. } | Expr::Curve { .. }))
                 .cloned();
-            Some(PatternTransform { name, params, envelope })
+            Some(PatternTransform { name, params, call: expr.clone(), envelope })
         }
-        Expr::Paren(inner) => call_to_transform(&inner.node),
+        Expr::Paren(inner) => call_to_transform(inner),
         _ => None,
     }
 }
 
-/// Apply a pattern-level transform during import.
-///
-/// We don't actually mutate note times here — baking swing into note
-/// positions produces fractional beats that the `to_lace` emitter can't
-/// represent as clean musical fractions, which breaks round-tripping. The
-/// importer instead returns a side-channel hint via [`PatternTransform`]
-/// that the caller can fold into `Session.swing` (or similar) globally.
-///
-/// This function is kept as the seam where per-track baking would land if
-/// the Session model ever grew per-track swing or pattern transforms — for
-/// now it's a documented no-op.
-fn apply_pattern_transform(notes: &mut [NoteEvent], xform: &PatternTransform, beats_per_bar: f64) {
-    let _ = (notes, xform, beats_per_bar);
+/// The bars it takes to hold `beats`, at least one. Notes are written on a grid
+/// of 1/1024, so a length may end a hair past its bar line without needing
+/// another bar.
+fn whole_bars(beats: f64, beats_per_bar: f64) -> f64 {
+    const HAIR: f64 = 1.0 / 32.0;
+    ((beats - HAIR) / beats_per_bar).ceil().max(1.0)
 }
 
 /// Look at a transform list and pull out the first `swing(amount)` value.

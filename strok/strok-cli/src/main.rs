@@ -449,21 +449,8 @@ fn run() -> Result<()> {
                                 }
                                 // Better approach: emit just that shape
                                 let single_scene = strok_core::scene::Scene {
-                                    document_size: scene.document_size,
-                                    imports: vec![],
-                                    palette: Default::default(),
-                                    design_tokens: vec![],
-                                    lets: vec![],
-                                    defaults: vec![],
                                     shapes: vec![shape.clone()],
-                                    components: vec![],
-                                    nodes: vec![],
-                                    imported_shape_names: Default::default(),
-                                    repeat_expanded_nodes: Default::default(),
-                                    timeline: None,
-                                    camera: None,
-                                    sequence: None,
-                                    runtime: Default::default(),
+                                    ..strok_core::scene::Scene::new(scene.document_size)
                                 };
                                 let out = dsl_emit::emit_scene(&single_scene);
                                 // Strip documentsize line
@@ -571,13 +558,14 @@ fn run() -> Result<()> {
                         media_resolver: Some(media_cache.resolver()),
                     };
 
+                    note_empty_picture(path);
                     if let Some(at_str) = at.as_deref() {
                         let position = at_str
                             .parse()
                             .map_err(|e: String| anyhow::anyhow!("invalid --at: {e}"))?;
                         let text = std::fs::read_to_string(path)
                             .with_context(|| format!("failed to read '{}'", file))?;
-                        let png = if dsl_parse::declares_sequence(&text) {
+                        let film_frame = || {
                             let anim_opts = animate::AnimateOptions {
                                 width: *width,
                                 height: *height,
@@ -586,28 +574,36 @@ fn run() -> Result<()> {
                                 scheme: scheme.clone(),
                                 ..Default::default()
                             };
-                            animate::render_sequence_frame_at(
-                                &text,
-                                Some(path),
-                                position,
-                                &anim_opts,
-                            )?
+                            animate::render_film_frame_at(&text, Some(path), position, &anim_opts)
+                        };
+                        let png = if dsl_parse::declares_sequence(&text) {
+                            film_frame()?
                         } else {
                             let tc = animate::frame_time(&text, Some(path), position)?;
+                            let timed = tc.duration > 0.0;
                             let scene = strok_core::animate::evaluate_source_at(
                                 &text,
                                 Some(path),
                                 tc,
                                 scheme.as_deref(),
                             )?;
-                            render_one(
-                                &scene,
-                                None,
-                                node.as_deref(),
-                                &opts,
-                                *annotate,
-                                outline.as_ref(),
-                            )?
+                            // Inspection views show one sharp moment.
+                            let inspecting = node.is_some()
+                                || *annotate
+                                || outline.is_some()
+                                || region.is_some();
+                            if timed && scene.shutter().is_some() && !inspecting {
+                                film_frame()?
+                            } else {
+                                render_one(
+                                    &scene,
+                                    None,
+                                    node.as_deref(),
+                                    &opts,
+                                    *annotate,
+                                    outline.as_ref(),
+                                )?
+                            }
                         };
                         match out {
                             Some(p) => {
@@ -751,6 +747,7 @@ fn run() -> Result<()> {
                             *columns,
                         );
                     }
+                    note_empty_picture(path);
                     let text = std::fs::read_to_string(path)
                         .with_context(|| format!("failed to read '{}'", file))?;
                     if let Some(frame_count) = filmstrip {
@@ -1059,6 +1056,17 @@ fn parse_box_spec(spec: &str) -> Result<(f64, f64, f64, f64)> {
             .map_err(|_| anyhow::anyhow!("--box value '{}' is not a number", p))?;
     }
     Ok((nums[0], nums[1], nums[2], nums[3]))
+}
+
+/// Say why a picture is empty, so nobody has to hunt for the missing `place`.
+fn note_empty_picture(path: &Path) {
+    let note = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| dsl_parse::parse_file_with_path(&text, path).ok())
+        .and_then(|scene| scene.empty_picture_note());
+    if let Some(note) = note {
+        eprintln!("note: {note}");
+    }
 }
 
 fn parse_region_spec(spec: &str) -> Result<RenderRegion> {

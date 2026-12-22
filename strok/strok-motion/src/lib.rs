@@ -222,6 +222,7 @@ enum RenderPlan {
         doc_w: f64,
         doc_h: f64,
         track: Soundtrack,
+        note: Option<String>,
     },
     Sequence {
         shots: Vec<LoadedShot>,
@@ -295,6 +296,7 @@ impl RenderPlan {
             fps,
             doc_w: base_scene.document_size.w,
             doc_h: base_scene.document_size.h,
+            note: base_scene.empty_picture_note(),
             track,
         })
     }
@@ -467,6 +469,14 @@ impl RenderPlan {
         }
     }
 
+    /// Something the author should know about the picture.
+    fn note(&self) -> Option<&str> {
+        match self {
+            Self::Single { note, .. } => note.as_deref(),
+            Self::Sequence { .. } => None,
+        }
+    }
+
     fn track(&self) -> &Soundtrack {
         match self {
             Self::Single { track, .. } | Self::Sequence { track, .. } => track,
@@ -557,10 +567,16 @@ impl RenderPlan {
                 track,
                 ..
             } => {
-                let tc = track.timeline_context(t, *duration, *fps);
-                let (svg, dw, dh) =
-                    render_frame_svg(source, file_path.as_deref(), tc, scheme_override)?;
-                let rgba = ctx.render_svg_to_rgba(&svg, w, h, dw, dh, render_opts)?;
+                let rgba = render_exposure(
+                    ctx,
+                    source,
+                    file_path.as_deref(),
+                    scheme_override,
+                    *fps,
+                    (w, h),
+                    render_opts,
+                    |offset| track.timeline_context(t + offset, *duration, *fps),
+                )?;
                 let label = match track.musical_tag(t) {
                     Some(tag) => format!("{tag} {t:.2}s"),
                     None => format!("t={t:.2}s"),
@@ -606,23 +622,24 @@ impl RenderPlan {
                 track,
                 ..
             } => {
-                let tc = track.timeline_context(t, *duration, *fps);
-                let (svg, dw, dh) = render_frame_svg(
+                let mut rgba = render_exposure(
+                    ctx,
                     draft.unwrap_or(source),
                     file_path.as_deref(),
-                    tc,
                     scheme_override,
+                    *fps,
+                    (w, h),
+                    render_opts,
+                    |offset| track.timeline_context(t + offset, *duration, *fps),
                 )?;
                 let label = match track.musical_tag(t) {
                     Some(tag) => format!("{tag} {t:.2}s"),
                     None => format!("t={t:.2}s"),
                 };
-                let final_svg = if with_badge {
-                    stamp_timestamp_badge(&svg, dw, dh, &label)
-                } else {
-                    svg
-                };
-                let png = ctx.render_svg_to_png(&final_svg, w, h, dw, dh, render_opts)?;
+                if with_badge {
+                    composite_badge_overlay(ctx, &mut rgba, w, h, &label)?;
+                }
+                let png = encode_rgba_png(w, h, rgba).context("failed to encode PNG frame")?;
                 Ok((png, label))
             }
             Self::Sequence { .. } => {
@@ -664,17 +681,25 @@ fn render_sequence_rgba(
         }
     }
 
-    let audio_frame = track.signals_at(clamped_t);
     let render_shot = |shot: &LoadedShot| -> Result<Vec<u8>> {
         let local_t = (clamped_t - shot.start).clamp(0.0, shot.duration);
-        let tc =
-            TimeContext::at_seconds(local_t, shot.duration, fps).with_audio(audio_frame.clone());
         let sc = scheme_override.or(shot.scheme.as_deref());
-        let (svg, dw, dh) = render_frame_svg(&shot.source, Some(&shot.path), tc, sc)?;
         let mut shot_opts = render_opts.clone();
         shot_opts.resources_dir = shot.path.parent().map(|p| p.to_path_buf());
-        ctx.render_svg_to_rgba(&svg, w, h, dw, dh, &shot_opts)
-            .with_context(|| format!("failed to rasterize shot {}", shot.index + 1))
+        render_exposure(
+            ctx,
+            &shot.source,
+            Some(&shot.path),
+            sc,
+            fps,
+            (w, h),
+            &shot_opts,
+            |offset| {
+                TimeContext::at_seconds(local_t + offset, shot.duration, fps)
+                    .with_audio(track.signals_at(clamped_t + offset))
+            },
+        )
+        .with_context(|| format!("failed to rasterize shot {}", shot.index + 1))
     };
 
     if active.len() >= 2 {
@@ -853,6 +878,54 @@ fn worker_count(requested: Option<usize>) -> usize {
         .max(1)
 }
 
+/// Make `count` frames on several threads and hand them to `write` in order.
+///
+/// Each worker makes every n-th frame and keeps at most one finished frame
+/// waiting, so a long film never piles up in memory. The first error stops all
+/// of them.
+fn in_order<T: Send>(
+    count: u32,
+    workers: usize,
+    make: impl Fn(u32) -> Result<T> + Sync,
+    mut write: impl FnMut(T) -> Result<()>,
+) -> Result<()> {
+    let workers = workers.max(1);
+    std::thread::scope(|scope| {
+        let (threads, queues): (Vec<_>, Vec<_>) = (0..count)
+            .take(workers)
+            .map(|first| {
+                let (done, queue) = std::sync::mpsc::sync_channel(1);
+                let make = &make;
+                let thread = scope.spawn(move || {
+                    for frame in (first..count).step_by(workers) {
+                        // Sending fails when the writer has given up.
+                        if done.send(make(frame)).is_err() {
+                            break;
+                        }
+                    }
+                });
+                (thread, queue)
+            })
+            .unzip();
+        // A worker that panics closes its queue.
+        let result = queues
+            .iter()
+            .cycle()
+            .take(count as usize)
+            .try_for_each(|q| {
+                let frame = q
+                    .recv()
+                    .map_err(|_| anyhow::anyhow!("video render worker panicked"))?;
+                write(frame?)
+            });
+        drop(queues);
+        for thread in threads {
+            let _ = thread.join();
+        }
+        result
+    })
+}
+
 fn parse_scene(source: &str, path: Option<&Path>, time: TimeContext) -> Result<Scene> {
     match path {
         Some(path) => dsl_parse::parse_file_with_path_at(source, path, time),
@@ -874,6 +947,114 @@ fn render_frame_svg(
     Ok((svg, w, h))
 }
 
+/// Render the frame that opens at `time`, straight-alpha RGBA8.
+///
+/// With `finish shutter`, the picture is the average of several moments while
+/// the shutter is open, which is what makes movement look smooth on film.
+/// `clock` gives the time context at an offset in seconds into the exposure,
+/// so the soundtrack signals move along with the picture.
+#[allow(clippy::too_many_arguments)]
+fn render_exposure(
+    ctx: &RenderContext,
+    source: &str,
+    file_path: Option<&Path>,
+    scheme: Option<&str>,
+    fps: f64,
+    size: (u32, u32),
+    opts: &RenderOptions,
+    clock: impl Fn(f64) -> TimeContext,
+) -> Result<Vec<u8>> {
+    let moment = |scene: &Scene| -> Result<Vec<u8>> {
+        let svg = resolve::resolve_scene(scene);
+        let document = scene.document_size;
+        Ok(ctx.render_svg_to_rgba(&svg, size.0, size.1, document.w, document.h, opts)?)
+    };
+    let first = evaluate_frame(source, file_path, clock(0.0), scheme)?;
+    let Some((angle, samples)) = first.shutter() else {
+        return moment(&first);
+    };
+
+    let open = angle / 360.0 / fps;
+    let mut exposure = Exposure::new(moment(&first)?);
+    for i in 1..samples {
+        let offset = open * f64::from(i) / f64::from(samples);
+        let scene = evaluate_frame(source, file_path, clock(offset), scheme)?;
+        exposure.add(&moment(&scene)?);
+    }
+    Ok(exposure.develop())
+}
+
+/// Collects light from several pictures. Averaging has to happen in linear
+/// light, or a bright moving light would leave a dull grey trail.
+struct Exposure {
+    linear: [f32; 256],
+    light: Vec<f32>,
+    first: Vec<u8>,
+    still: bool,
+    count: f32,
+}
+
+impl Exposure {
+    fn new(first: Vec<u8>) -> Self {
+        let linear = std::array::from_fn(|v| {
+            let c = v as f32 / 255.0;
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        });
+        let mut exposure = Self {
+            linear,
+            light: vec![0.0; first.len()],
+            first: Vec::new(),
+            still: true,
+            count: 0.0,
+        };
+        exposure.collect(&first);
+        exposure.first = first;
+        exposure
+    }
+
+    fn add(&mut self, rgba: &[u8]) {
+        self.still &= rgba == self.first;
+        self.collect(rgba);
+    }
+
+    fn collect(&mut self, rgba: &[u8]) {
+        self.count += 1.0;
+        let pixels = rgba.as_chunks::<4>().0;
+        for (sum, p) in self.light.as_chunks_mut::<4>().0.iter_mut().zip(pixels) {
+            let alpha = f32::from(p[3]) / 255.0;
+            for (s, c) in sum.iter_mut().zip(&p[..3]) {
+                *s += self.linear[usize::from(*c)] * alpha;
+            }
+            sum[3] += alpha;
+        }
+    }
+
+    fn develop(self) -> Vec<u8> {
+        if self.still {
+            return self.first;
+        }
+        let encode = |v: f32| {
+            let c = if v <= 0.003_130_8 {
+                v * 12.92
+            } else {
+                1.055 * v.powf(1.0 / 2.4) - 0.055
+            };
+            (c * 255.0).round() as u8
+        };
+        let mut out = Vec::with_capacity(self.light.len());
+        for sum in self.light.as_chunks::<4>().0 {
+            let alpha = sum[3].max(1e-6);
+            out.extend(sum[..3].iter().map(|s| encode(s / alpha)));
+            out.push((sum[3] / self.count * 255.0).round() as u8);
+        }
+        out
+    }
+}
+
 fn evaluate_frame(
     source: &str,
     file_path: Option<&Path>,
@@ -885,8 +1066,9 @@ fn evaluate_frame(
         .with_context(|| format!("failed to evaluate scene at t={t:.3}s"))
 }
 
-/// Render a single frame of a `sequence` movie at an absolute score position.
-pub fn render_sequence_frame_at(
+/// Render one frame of a film exactly as the video export does, including
+/// shot transitions and motion blur.
+pub fn render_film_frame_at(
     source: &str,
     file_path: Option<&Path>,
     position: Position,
@@ -1288,63 +1470,22 @@ fn encode_plan(
     };
     let ctx = RenderContext::new();
     let workers = worker_count(opts.workers);
-    let batch_size = (workers * 2).max(4);
     let scheme = opts.scheme.as_deref();
-
-    let mut write_err: Option<anyhow::Error> = None;
-
-    for batch_start in (0..total_frames).step_by(batch_size) {
-        let batch_end = (batch_start + batch_size as u32).min(total_frames);
-        let batch_len = (batch_end - batch_start) as usize;
-        let frame_indices: Vec<u32> = (batch_start..batch_end).collect();
-        let active_workers = workers.min(batch_len);
-        let chunk_size = batch_len.div_ceil(active_workers);
-
-        let batch_frames: Result<Vec<(u32, Vec<u8>)>> = std::thread::scope(|scope| {
-            let mut handles = Vec::new();
-            for chunk in frame_indices.chunks(chunk_size) {
-                let ctx_ref = &ctx;
-                let opts_ref = &render_opts;
-                handles.push(scope.spawn(move || -> Result<Vec<(u32, Vec<u8>)>> {
-                    let mut local = Vec::with_capacity(chunk.len());
-                    for &frame_idx in chunk {
-                        let t = span.start + frame_idx as f64 / fps;
-                        let (rgba, _) = plan.render_rgba_at(ctx_ref, t, w, h, opts_ref, scheme)?;
-                        local.push((frame_idx, rgba));
-                    }
-                    Ok(local)
-                }));
-            }
-
-            let mut collected = Vec::with_capacity(batch_len);
-            for h in handles {
-                let part = h
-                    .join()
-                    .map_err(|_| anyhow::anyhow!("video render worker panicked"))??;
-                collected.extend(part);
-            }
-            collected.sort_by_key(|(idx, _)| *idx);
-            Ok(collected)
-        });
-
-        let frames = match batch_frames {
-            Ok(f) => f,
-            Err(e) => {
-                write_err = Some(e);
-                break;
-            }
-        };
-
-        for (_, rgba) in frames {
-            if let Err(e) = stdin.write_all(&rgba) {
-                write_err = Some(anyhow::anyhow!("failed writing frame to ffmpeg: {e}"));
-                break;
-            }
-        }
-        if write_err.is_some() {
-            break;
-        }
-    }
+    let write_err = in_order(
+        total_frames,
+        workers,
+        |frame| {
+            let t = span.start + f64::from(frame) / fps;
+            let (rgba, _) = plan.render_rgba_at(&ctx, t, w, h, &render_opts, scheme)?;
+            Ok(rgba)
+        },
+        |rgba| {
+            stdin
+                .write_all(&rgba)
+                .map_err(|e| anyhow::anyhow!("failed writing frame to ffmpeg: {e}"))
+        },
+    )
+    .err();
 
     let _ = stdin.flush();
     drop(stdin);
@@ -1380,4 +1521,59 @@ fn encode_plan(
         duration,
         elapsed_secs: started.elapsed().as_secs_f64(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frames_are_written_in_order_whichever_is_done_first() {
+        for (count, workers) in [(0, 4), (1, 4), (3, 8), (50, 4), (7, 1)] {
+            let mut written = Vec::new();
+            in_order(
+                count,
+                workers,
+                |frame| {
+                    std::thread::sleep(std::time::Duration::from_micros(
+                        u64::from(frame * 7 % 5) * 200,
+                    ));
+                    Ok(frame)
+                },
+                |frame| {
+                    written.push(frame);
+                    Ok(())
+                },
+            )
+            .unwrap();
+            assert_eq!(written, (0..count).collect::<Vec<_>>());
+        }
+    }
+
+    #[test]
+    fn a_failed_frame_a_failed_write_or_a_panic_ends_the_export_with_its_error() {
+        let make = |frame| match frame {
+            9 => bail!("frame 9 is broken"),
+            _ => Ok(frame),
+        };
+        let broken = in_order(1000, 4, make, |_| Ok(())).unwrap_err();
+        assert_eq!(broken.to_string(), "frame 9 is broken");
+
+        let full = in_order(1000, 4, Ok, |frame| match frame {
+            5 => bail!("disk full"),
+            _ => Ok(()),
+        });
+        assert_eq!(full.unwrap_err().to_string(), "disk full");
+
+        let panicked = in_order(
+            1000,
+            4,
+            |frame| {
+                assert_ne!(frame, 6, "a panic made for this test");
+                Ok(frame)
+            },
+            |_| Ok(()),
+        );
+        assert!(panicked.is_err());
+    }
 }

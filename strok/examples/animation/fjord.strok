@@ -1,0 +1,22 @@
+# Sunrise in a fjord. One rectangle holds the landscape. The finish block adds
+# what a camera would.
+
+use "std/nature" as nature
+
+documentsize 1280x720
+timeline duration=12s fps=24
+
+shape view template=rectangle
+  fill shader(nature.fjord, sun_y=mix(-0.06, 0.16, ease_in_out_sine($p)), ahead=$t*0.35, haze=0.4)
+
+shape air template=rectangle
+  fill shader(nature.snowfall, amount=0.18, wind=0.4)
+
+place view shape=view at=0,0 size=1280x720
+place air shape=air at=0,0 size=1280x720
+
+finish
+  bloom 0.5 threshold=0.8 radius=50
+  grade contrast=1.06 saturation=1.08
+  vignette 0.28
+  grain 0.03

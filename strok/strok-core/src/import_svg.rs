@@ -775,6 +775,7 @@ fn convert_node(
                 clip: None,
                 mask: None,
                 opacity,
+                blend: None,
             }));
         }
         "rect" | "circle" | "ellipse" | "line" | "path" | "polygon" | "polyline" => {

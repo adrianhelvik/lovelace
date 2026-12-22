@@ -10,8 +10,10 @@
 )]
 
 mod diff;
+mod finish;
 mod opacity;
 mod render;
+pub mod shader;
 mod sheet;
 
 pub use diff::{

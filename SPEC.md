@@ -2294,11 +2294,36 @@ A sound without `pad(…)`, such as `C2: kick()`, is a pad with no name.
 pattern |> transpose(semitones)
 pattern |> reverse
 pattern |> invert
+pattern |> invert(pitch)
 pattern |> stretch(factor)
+pattern |> volume(level)
+pattern |> pan(position)
 pattern |> humanize(time: beats, velocity: amount)
 pattern |> swing(amount)
-pattern |> stutter(rate, times)
-pattern |> every(n, transform)
+pattern |> quantize(grid, strength)
+pattern |> fade_in(length)
+pattern |> fade_out(length)
+pattern |> silence(length)
+```
+
+A transform works on a pattern, on the pattern a track plays, and on a track in
+a section. A chain runs from left to right. The song sounds the same whether it
+is rendered from its text or opened in the DAW, where the transformed notes are
+in the clip.
+
+- `reverse` plays the pattern from its end, its rests included.
+- `invert` turns the melody upside down. Each step up becomes an equal step
+  down, measured from the first note, or from the pitch you give.
+- `stretch(2)` plays the pattern at half speed, twice as long. `stretch(0.5)`
+  does the opposite.
+- `silence(1bars)` mutes the notes that start in the first bar.
+
+Together these are the tools of a canon:
+
+```
+pattern theme  = { D4:4 >> F4:4 >> A4:2 >> G4:4 >> E4:4 >> D4:2 }
+pattern mirror = theme |> invert(A4)
+pattern bass   = theme |> stretch(2) |> transpose(-12)
 ```
 
 `humanize` moves each note by a random time of up to `time` earlier or later, and

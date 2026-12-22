@@ -204,6 +204,20 @@ pub fn emit_scene(scene: &Scene) -> String {
         emit_shape(shape, &mut out);
     }
 
+    for shader in &scene.shaders {
+        if !scene.imported_shader_names.contains(&shader.name) {
+            out.push('\n');
+            emit_shader(shader, &mut out);
+        }
+    }
+
+    if !scene.finish.is_empty() {
+        out.push_str("\nfinish\n");
+        for op in &scene.finish {
+            out.push_str(&format!("  {op}\n"));
+        }
+    }
+
     // Emit component definitions (C8 / E4.2) before the nodes that instance them.
     for component in &scene.components {
         out.push('\n');
@@ -218,6 +232,20 @@ pub fn emit_scene(scene: &Scene) -> String {
     }
 
     out
+}
+
+fn emit_shader(shader: &crate::shader::Shader, out: &mut String) {
+    out.push_str(&format!("shader {}", shader.name));
+    for (name, default) in &shader.params {
+        out.push_str(&format!(" {name}={default}"));
+    }
+    if shader.samples != 1 {
+        out.push_str(&format!(" samples={}", shader.samples));
+    }
+    out.push('\n');
+    for line in shader.body.lines().filter(|l| !l.is_empty()) {
+        out.push_str(&format!("  {line}\n"));
+    }
 }
 
 /// Emit a `component` block (C8 / E4.2).
@@ -507,6 +535,9 @@ fn emit_operation(op: &Operation, out: &mut String) {
         Operation::Blur(r) => {
             out.push_str(&format!("blur {}", fmt(*r)));
         }
+        Operation::Blend(mode) => {
+            out.push_str(&format!("blend {mode}"));
+        }
         Operation::Content(text) => {
             out.push_str(&format!("content \"{}\"", text));
         }
@@ -689,6 +720,9 @@ fn emit_node(node: &SceneNode, indent: usize, out: &mut String) {
             }
             if let Some(opacity) = g.opacity {
                 group_line.push_str(&format!(" opacity={}", fmt(opacity)));
+            }
+            if let Some(blend) = g.blend {
+                group_line.push_str(&format!(" blend={blend}"));
             }
             group_line.push('\n');
             out.push_str(&group_line);

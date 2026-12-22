@@ -1,0 +1,312 @@
+# Weather, water and light. Every shader here paints one shape:
+#
+#   use "std/nature" as nature
+#   shape view template=rectangle
+#     fill shader(nature.fjord, sun_y=0.02, haze=0.6)
+#
+# The transparent ones (stars, northern-lights, snowfall, rain, flames, smoke)
+# go on top of other shapes. `blend screen` suits those that give light.
+
+# @meaning a fjord in 3D with mountains, moving water, reflections and a sun
+# @tags landscape, mountain, water, sea, sunset, 3d, night, aurora
+shader fjord sun_x=0 sun_y=0.06 ahead=0 eye=1 peaks=1 snow=0.5 wind=0.4 haze=0.4 clouds=0.5 stars=0 aurora=0 sky_low=#ff9a5a sky_high=#1b2f5c sunlight=#ffd2a0
+  // A camera on the water looks down a fjord. Every pixel follows a ray
+  // until it meets rock, water, or sky.
+  const FAR = 90.0;
+  fn height(p: vec2f, detail: i32) -> f32 {
+    // Two mountain walls with open water between them.
+    let valley = smoothstep(2.0, 16.0, abs(p.x + 2.5 * sin(p.y * 0.07)));
+    var q = p * 0.085 + vec2f(3.7, 1.3);
+    var sum = 0.0;
+    var gain = 0.5;
+    var slope = vec2f(0.0);
+    for (var i = 0; i < detail; i++) {
+      // Noise and its gradient. Steep ground keeps less fine detail, the way
+      // rock faces stay clean while flat ground collects rubble.
+      let c = floor(q);
+      let f = q - c;
+      let u = f * f * (3.0 - 2.0 * f);
+      let du = 6.0 * f * (1.0 - f);
+      let n00 = hash(c);
+      let n10 = hash(c + vec2f(1.0, 0.0));
+      let n01 = hash(c + vec2f(0.0, 1.0));
+      let n11 = hash(c + vec2f(1.0, 1.0));
+      let k = n00 - n10 - n01 + n11;
+      let v = n00 + (n10 - n00) * u.x + (n01 - n00) * u.y + k * u.x * u.y;
+      slope += du * vec2f(n10 - n00 + k * u.y, n01 - n00 + k * u.x);
+      sum += gain * v / (1.0 + dot(slope, slope));
+      gain *= 0.5;
+      q = mat2x2f(1.6, 1.2, -1.2, 1.6) * q;
+    }
+    return (sum * 15.0 + 0.6) * valley * peaks - 0.7;
+  }
+  fn sun() -> vec3f { return normalize(vec3f(sun_x, sun_y, 1.0)); }
+  fn dusk() -> vec3f {
+    // The sun lights the air for a while after it has set.
+    return linear(sunlight) * smoothstep(-0.22, 0.03, sun_y);
+  }
+  fn starlight(d: vec3f) -> f32 {
+    // Stars sit in a grid on the sky's dome, one per cell at most.
+    let p = vec2f(atan2(d.x, d.z), asin(clamp(d.y, -1.0, 1.0))) * 90.0;
+    let cell = floor(p);
+    let born = hash(cell);
+    let at = cell + 0.2 + 0.6 * vec2f(hash(cell + 7.3), hash(cell + 3.9));
+    let twinkle = 0.75 + 0.25 * sin(time * (2.0 + 5.0 * born) + born * 60.0);
+    let bright = pow(max(born - 0.72, 0.0) / 0.28, 4.0);
+    return bright * twinkle * smoothstep(0.11, 0.0, distance(p, at)) * smoothstep(0.02, 0.2, d.y);
+  }
+  fn curtain(d: vec3f) -> vec3f {
+    // Northern lights: thin folded sheets, seen through many heights.
+    var sum = vec3f(0.0);
+    if (aurora <= 0.0 || d.y < 0.04) { return sum; }
+    for (var i = 0; i < 26; i++) {
+      let h = f32(i) / 26.0;
+      let p = d.xz / d.y * (1.0 + h * 0.75) * 0.42;
+      let fold = noise(vec2f(p.x * 0.8 + time * 0.03, p.y * 0.35)) * 1.7;
+      let sheet = abs(fract(p.y * 0.36 + fold * 0.62 + 0.1 * noise(p * 3.0 + time * 0.05)) - 0.5);
+      let ray = 0.55 + 0.45 * noise(vec2f(p.x * 7.0 + fold * 3.0 + time * 0.22, 1.0));
+      let glow = smoothstep(0.1, 0.0, sheet) * ray * exp(-h * 3.2) * smoothstep(0.0, 0.06, h);
+      sum += glow * mix(vec3f(0.05, 1.0, 0.42), vec3f(0.5, 0.12, 0.9), smoothstep(0.1, 0.8, h));
+    }
+    return sum * 0.11 * aurora * smoothstep(0.04, 0.3, d.y);
+  }
+  fn sky(d: vec3f) -> vec3f {
+    let h = max(d.y, 0.0);
+    let toward = max(dot(d, sun()), 0.0);
+    var c = mix(linear(sky_low), linear(sky_high), 1.0 - exp(-h * 5.0));
+    c += dusk() * (pow(toward, 6.0) * 0.35 + pow(toward, 60.0) * 0.8);
+    c += dusk() * smoothstep(0.99955, 0.9998, toward) * 14.0 * smoothstep(-0.03, 0.0, d.y);
+    c += vec3f(0.85, 0.92, 1.0) * starlight(d) * stars * 1.6 + curtain(d);
+    // High, thin cloud lit from below.
+    let plane = d.xz / (h + 0.12);
+    let cloud = smoothstep(0.45 - clouds, 1.0 - clouds, fbm(plane * vec2f(0.55, 1.4) + vec2f(time * 0.012, 4.0), 6));
+    let glow = mix(linear(sky_low) * 0.9, dusk() * 1.8, pow(toward, 5.0));
+    return mix(c, glow, cloud * min(clouds * 1.2, 0.8) * smoothstep(0.0, 0.12, h));
+  }
+  fn march(o: vec3f, d: vec3f, detail: i32, steps: i32) -> f32 {
+    var t = 0.05;
+    for (var i = 0; i < steps; i++) {
+      let p = o + d * t;
+      let gap = p.y - height(p.xz, detail);
+      if (gap < 0.0015 * t) { return t; }
+      if (t > FAR || p.y > 13.0) { break; }
+      t += max(gap * 0.38, 0.004 * t);
+    }
+    return -1.0;
+  }
+  fn shadow(p: vec3f, l: vec3f) -> f32 {
+    var lit = 1.0;
+    var t = 0.12;
+    for (var i = 0; i < 40; i++) {
+      let q = p + l * t;
+      let gap = q.y - height(q.xz, 5);
+      lit = min(lit, 14.0 * gap / t);
+      if (lit < 0.0 || q.y > 12.0) { break; }
+      t += clamp(gap * 0.6, 0.12, 2.5);
+    }
+    return clamp(lit, 0.0, 1.0);
+  }
+  fn ground(p: vec3f, t: f32) -> vec3f {
+    let e = max(0.0012 * t, 0.004);
+    var n = normalize(vec3f(
+      height(p.xz - vec2f(e, 0.0), 11) - height(p.xz + vec2f(e, 0.0), 11),
+      2.0 * e,
+      height(p.xz - vec2f(0.0, e), 11) - height(p.xz + vec2f(0.0, e), 11)));
+    let l = sun();
+    // Cracks and ledges too small for the ground itself. They fade with
+    // distance, before they would flicker.
+    let near = exp(-t * 0.05);
+    let crack = vec3f(p.x * 3.0, p.y * 5.5, p.z * 3.0);
+    let rough = vec3f(fbm3(crack, 5), fbm3(crack + 19.0, 4), fbm3(crack + 43.0, 5));
+    n = normalize(n + rough * 0.75 * near);
+    let grit = fbm(p.xz * 6.0, 4);
+    var rock = mix(vec3f(0.07, 0.072, 0.082), vec3f(0.23, 0.215, 0.205), clamp(0.5 + 0.9 * rough.x + 0.3 * grit, 0.0, 1.0));
+    rock *= 0.75 + 0.5 * noise(vec2f(p.y * 5.0 + rough.y, p.x * 0.6));
+    let line = mix(6.5, -0.6, snow) + grit * 0.9;
+    let cover = smoothstep(line - 0.5, line + 0.9, p.y) * smoothstep(0.52, 0.74, n.y + grit * 0.08);
+    let base = mix(rock, vec3f(0.78, 0.84, 0.93), cover);
+    // Below the horizon the sun gives glow in the sky and no direct light.
+    let risen = smoothstep(-0.02, 0.03, sun_y);
+    var direct = max(dot(n, l), 0.0) * risen;
+    if (direct > 0.0) { direct *= shadow(p + n * 0.03, l); }
+    let up = 0.5 + 0.5 * n.y;
+    var light = linear(sunlight) * direct * 3.4;
+    light += vec3f(0.012, 0.045, 0.03) * aurora * up;
+    light += mix(linear(sky_low) * 0.16, linear(sky_high) * 2.6 + linear(sky_low) * 0.1, up) * (0.45 + 0.55 * up);
+    // Snow glows a little where the sun shines through its edge.
+    light += linear(sunlight) * risen * cover * pow(max(dot(n, -l) * 0.5 + 0.5, 0.0), 3.0) * 0.12;
+    return base * light;
+  }
+  fn air(c: vec3f, d: vec3f, t: f32) -> vec3f {
+    let toward = pow(max(dot(d, sun()), 0.0), 5.0);
+    let fog = mix(mix(linear(sky_low), linear(sky_high), 0.45), dusk(), toward * 0.7 * smoothstep(-0.22, 0.03, sun_y));
+    return mix(fog * 0.85, c, exp(-pow(t * 0.05 * haze, 1.8) * 1.5));
+  }
+  fn waves(p: vec2f, t: f32) -> vec3f {
+    let e = 0.012 + t * 0.004;
+    let drift = vec2f(time * 0.12, time * 0.3);
+    let amp = 0.03 * wind / (1.0 + t * 0.06);
+    let h0 = fbm(p * 1.7 + drift, 5) + 0.5 * fbm(p * 5.1 - drift * 1.7, 3);
+    let hx = fbm((p + vec2f(e, 0.0)) * 1.7 + drift, 5) + 0.5 * fbm((p + vec2f(e, 0.0)) * 5.1 - drift * 1.7, 3);
+    let hz = fbm((p + vec2f(0.0, e)) * 1.7 + drift, 5) + 0.5 * fbm((p + vec2f(0.0, e)) * 5.1 - drift * 1.7, 3);
+    return normalize(vec3f((h0 - hx) / e * amp, 1.0, (h0 - hz) / e * amp));
+  }
+
+  let origin = vec3f(0.4, 0.05 + eye, ahead);
+  let screen = (uv - vec2f(0.5, 0.56)) * vec2f(size.x / size.y, -1.0);
+  let d = normalize(vec3f(screen, 1.25));
+  var t = march(origin, d, 9, 260);
+  let water = select(-1.0, -origin.y / d.y, d.y < 0.0);
+  var c: vec3f;
+  if (water > 0.0 && (t < 0.0 || water < t)) {
+    let p = origin + d * water;
+    let n = waves(p.xz, water);
+    var r = reflect(d, n);
+    r.y = abs(r.y);
+    let hit = march(p + vec3f(0.0, 0.02, 0.0), r, 7, 130);
+    var mirror = sky(r);
+    if (hit > 0.0) { let q = p + r * hit; mirror = air(ground(q, hit + water), r, hit); }
+    let fresnel = 0.03 + 0.97 * pow(1.0 - max(dot(n, -d), 0.0), 5.0);
+    let deep = vec3f(0.006, 0.018, 0.026) + linear(sky_high) * 0.05;
+    c = air(mix(deep, mirror, fresnel), d, water * 0.6);
+  } else if (t > 0.0) {
+    c = air(ground(origin + d * t, t), d, t);
+  } else {
+    c = sky(d);
+  }
+  return vec4f(tonemap(c * 0.95), 1.0);
+
+# @meaning an open sky with a sun, a horizon glow and drifting clouds
+# @tags sky, cloud, sun, sunset, background
+shader sky sun_x=0.5 sun_y=0.7 clouds=0.5 speed=1 sky_low=#ffb27a sky_high=#2a4f8f sunlight=#ffe2b8
+  let p = vec2f(uv.x * size.x / size.y, uv.y);
+  let s = vec2f(sun_x * size.x / size.y, sun_y);
+  let near = exp(-distance(p, s) * 3.2);
+  var c = mix(linear(sky_high), linear(sky_low), pow(clamp(uv.y, 0.0, 1.0), 1.7));
+  c += linear(sunlight) * (near * near * 1.3 + smoothstep(0.034, 0.03, distance(p, s)) * 9.0);
+  // Clouds recede toward the horizon, so squeeze them with height.
+  let depth = 1.0 / (1.15 - uv.y);
+  let q = vec2f((p.x - 0.9) * depth, depth * 2.2) + vec2f(time * 0.02 * speed, 0.0);
+  let shape_noise = fbm(q * 1.3 + 0.35 * fbm(q * 2.1, 4), 7);
+  let cover = smoothstep(0.35 - clouds * 0.7, 0.75 - clouds * 0.5, shape_noise);
+  // Thickness toward the light decides which side of a cloud is bright.
+  let toward = normalize(s - p + 1e-4) * 0.09;
+  let thick = fbm((q + toward) * 1.3 + 0.35 * fbm(q * 2.1, 4), 5);
+  let lit = clamp(0.62 + (shape_noise - thick) * 2.4, 0.1, 1.3);
+  let shade = mix(linear(sky_high) * 0.9 + 0.05, linear(sunlight) * (0.75 + near * 2.2), lit);
+  return vec4f(tonemap(mix(c, shade, cover * 0.92)), 1.0);
+
+# @meaning twinkling stars on a transparent background
+# @tags night, sky, star, transparent
+shader stars density=0.5 scale=1 twinkle=0.5
+  var light = 0.0;
+  var tint = 0.0;
+  for (var layer = 0; layer < 3; layer++) {
+    let p = pos / (scale * (13.0 + 11.0 * f32(layer))) + f32(layer) * 41.0;
+    let cell = floor(p);
+    let born = hash(cell);
+    if (born > density * 0.45) { continue; }
+    let at = cell + 0.2 + 0.6 * vec2f(hash(cell + 7.3), hash(cell + 3.9));
+    let power = pow(hash(cell + 5.5), 5.0);
+    let flicker = 1.0 - twinkle * (0.5 + 0.5 * sin(time * (1.5 + 6.0 * born) + born * 90.0));
+    let d = distance(p, at);
+    light += (smoothstep(0.1, 0.0, d) + 0.18 * exp(-d * 9.0) * power) * (0.3 + 1.4 * power) * flicker;
+    tint = hash(cell + 1.7);
+  }
+  return vec4f(mix(vec3f(0.7, 0.82, 1.0), vec3f(1.0, 0.88, 0.72), tint), clamp(light, 0.0, 1.0));
+
+# @meaning northern lights that fold and drift, on a transparent background
+# @tags aurora, night, sky, transparent
+shader northern-lights strength=1 speed=1 low=#28ff8c high=#8a3cff
+  let p = vec2f(uv.x * size.x / size.y, uv.y);
+  let t = time * speed;
+  var sum = vec3f(0.0);
+  for (var i = 0; i < 3; i++) {
+    let k = f32(i);
+    // The foot of a curtain wanders. Its light streams upward from there.
+    let foot = 0.78 - 0.17 * k + 0.13 * noise(vec2f(p.x * (1.1 + k * 0.4) + t * 0.05 + k * 9.0, t * 0.04 + k))
+             + 0.035 * noise(vec2f(p.x * 5.0 - t * 0.09, k * 3.0));
+    let h = (foot - p.y) * (2.1 + k * 0.5);
+    let ray = 0.5 + 0.5 * noise(vec2f(p.x * 19.0 + 3.0 * noise(vec2f(p.x * 2.0, t * 0.1)) + t * 0.3, k * 7.0 + t * 0.05));
+    let body = smoothstep(-0.035, 0.02, h) * exp(-max(h, 0.0) * (2.2 + 2.4 * ray));
+    let patch_light = smoothstep(-0.5, 0.5, noise(vec2f(p.x * 0.9 - t * 0.04, k * 5.0 + t * 0.06)));
+    sum += mix(linear(low), linear(high), smoothstep(0.12, 0.75, h)) * body * (0.35 + 0.65 * ray) * patch_light;
+  }
+  let c = tonemap(sum * strength);
+  let a = max(c.r, max(c.g, c.b));
+  return vec4f(c / max(a, 1e-4), a);
+
+# @meaning falling snow in several depths, on a transparent background
+# @tags snow, winter, weather, transparent
+shader snowfall amount=0.5 wind=0.3 speed=1 scale=1
+  var cover = 0.0;
+  for (var layer = 0; layer < 7; layer++) {
+    // Near flakes are few, large, fast and out of focus.
+    let near = f32(layer) / 6.0;
+    let cell = scale * mix(17.0, 120.0, near * near);
+    let fall = time * speed * mix(26.0, 150.0, near);
+    var p = pos + vec2f(-fall * wind - sin(time * 0.6 + near * 8.0) * 9.0 * near, -fall);
+    p = p / cell + f32(layer) * 17.0;
+    // Each column falls out of step with the next, so no rows show.
+    p.y += hash(vec2f(floor(p.x), f32(layer))) * 7.0;
+    let i = floor(p);
+    if (hash(i) > amount) { continue; }
+    let sway = 0.13 * sin(time * (0.8 + hash(i + 2.0)) + hash(i + 4.0) * 6.3);
+    let at = i + 0.5 + vec2f(0.5 * (hash(i + 7.0) - 0.5) + sway, 0.75 * (hash(i + 9.0) - 0.5));
+    let r = mix(0.035, 0.11, pow(hash(i + 11.0), 2.0));
+    let soft = mix(0.5, 1.0, near);
+    cover += smoothstep(r, r * (1.0 - soft), distance(p, at)) * mix(0.5, 0.42, near);
+  }
+  return vec4f(0.93, 0.96, 1.0, clamp(cover, 0.0, 1.0));
+
+# @meaning streaks of rain, on a transparent background
+# @tags rain, weather, transparent
+shader rain amount=0.5 wind=0.15 speed=1
+  var cover = 0.0;
+  for (var layer = 0; layer < 5; layer++) {
+    let near = f32(layer) / 4.0;
+    let cell = vec2f(mix(7.0, 34.0, near), mix(90.0, 420.0, near));
+    var p = vec2f(pos.x + pos.y * wind, pos.y) / cell + f32(layer) * 13.0;
+    let column = floor(p.x);
+    p.y -= time * speed * mix(6.0, 4.2, near) + hash(vec2f(column, 3.0)) * 9.0;
+    let i = vec2f(column, floor(p.y));
+    if (hash(i) > amount) { continue; }
+    let f = fract(p);
+    let across = abs(f.x - 0.2 - 0.6 * hash(i + 5.0)) * cell.x;
+    let along = smoothstep(0.0, 0.5, f.y) * smoothstep(0.62, 0.55, f.y);
+    cover += smoothstep(mix(0.7, 1.7, near), 0.0, across) * along * mix(0.16, 0.34, near);
+  }
+  return vec4f(0.78, 0.86, 0.96, clamp(cover, 0.0, 1.0));
+
+# @meaning a rising flame, on a transparent background
+# @tags fire, campfire, candle, light, transparent
+shader flames heat=1 speed=1 scale=1 core=#fff1c2 body=#ff8a1e edge=#c41a00
+  let up = 1.0 - uv.y;
+  let t = time * speed;
+  let x = (uv.x - 0.5) * size.x / size.y / scale;
+  // Tongues of fire: narrow noise that stretches with height and races upward.
+  let sway = 0.16 * up * noise(vec2f(up * 1.6 - t * 0.9, 4.0));
+  let q = vec2f((x + sway) * 4.2, up * 1.7 - t * 1.25);
+  let curl = vec2f(fbm(q + vec2f(0.0, t * 0.2), 3), fbm(q + 7.7, 3));
+  let tongue = 0.5 + 0.5 * fbm(q * vec2f(1.0, 0.8) + curl * 0.75, 6);
+  let reach = 0.5 + 0.5 * noise(vec2f((x + sway) * 5.0 + 2.0, t * 0.7));
+  let side = abs(x + sway) / (0.34 * pow(max(1.0 - up, 0.0), 0.55) * smoothstep(-0.1, 0.22, up) + 1e-3);
+  // Fuel is what is left to burn: most at the foot, none at the tips.
+  let fuel = (1.0 - side * side) * 1.05 - up * (1.5 - 0.75 * reach) * 0.95;
+  let f = clamp((fuel * 0.75 + (tongue - 0.5) * 1.7) * heat, 0.0, 1.0) * smoothstep(0.0, 0.05, up);
+  var c = mix(linear(edge) * 0.7, linear(body), smoothstep(0.04, 0.42, f));
+  c = mix(c, linear(core) * 1.7, smoothstep(0.42, 0.95, f));
+  return vec4f(tonemap(c * 1.35), smoothstep(0.0, 0.2, f));
+
+# @meaning billowing smoke or low fog, on a transparent background
+# @tags smoke, fog, mist, steam, transparent
+shader smoke density=0.5 speed=1 scale=1 rise=1 tint=#c8ccd4 light_x=-0.5 light_y=-0.8
+  let t = time * speed * 0.12;
+  let q = pos / (190.0 * scale) + vec2f(0.0, t * rise);
+  let warp = vec2f(fbm(q + vec2f(t, 1.7), 4), fbm(q + vec2f(5.2, -t), 4));
+  let thick = fbm(q * 1.4 + warp * 0.55, 7);
+  let behind = fbm(q * 1.4 + warp * 0.55 + vec2f(light_x, light_y) * 0.12, 5);
+  let lit = clamp(0.6 + (thick - behind) * 2.6, 0.12, 1.25);
+  let edge = smoothstep(0.0, 0.25, uv.x) * smoothstep(1.0, 0.75, uv.x) * smoothstep(0.0, 0.3, uv.y) * smoothstep(1.0, 0.8, uv.y);
+  let a = smoothstep(0.35 - density, 0.95 - density, thick) * edge;
+  return vec4f(srgb(linear(tint) * lit), a * 0.92);

@@ -46,6 +46,8 @@ static MODULES: &[Module] = &[
     std_module!("bubbles", "../../std/bubbles.strok"),
     std_module!("devices", "../../std/devices.strok"),
     std_module!("furniture", "../../std/furniture.strok"),
+    std_module!("nature", "../../std/nature.strok"),
+    std_module!("lens", "../../std/lens.strok"),
 ];
 
 /// Every embedded module, name + source.
@@ -90,7 +92,7 @@ pub struct ShapeMeta {
     pub tags: Vec<String>,
 }
 
-/// Extract `ShapeMeta` for every `shape …` definition in a `.strok` source,
+/// Extract `ShapeMeta` for every `shape …` and `shader …` in a `.strok` source,
 /// in file order. A shape with no leading annotation still gets an entry
 /// (empty meaning/tags) — simple line scanning, no parser dependency, so it
 /// works even on a source that fails to parse.
@@ -120,7 +122,10 @@ pub fn shapes_meta(source: &str) -> Vec<ShapeMeta> {
             }
             continue;
         }
-        if let Some(rest) = t.strip_prefix("shape ") {
+        // Shaders sit beside shapes in a module. Their bodies are indented and
+        // may contain any WGSL, so only an unindented line starts one.
+        let shader = line.strip_prefix("shader ");
+        if let Some(rest) = t.strip_prefix("shape ").or(shader) {
             let name = rest.split_whitespace().next().unwrap_or("").to_string();
             if !name.is_empty() {
                 out.push(ShapeMeta {
@@ -166,6 +171,16 @@ mod tests {
                 m.name
             );
         }
+    }
+
+    #[test]
+    fn shaders_are_listed_with_their_meaning() {
+        let fjord = shapes_meta(get("nature").unwrap())
+            .into_iter()
+            .find(|s| s.name == "fjord")
+            .expect("std/nature has a fjord");
+        assert!(fjord.meaning.contains("mountains"), "{}", fjord.meaning);
+        assert!(fjord.tags.iter().any(|t| t == "sea"));
     }
 
     #[test]

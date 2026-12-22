@@ -248,7 +248,22 @@ STANDARD LIBRARY — reusable shapes embedded in the binary (EXP-1):
   place p shape=fig.person-standing at=0,0 size=40x100
     fill #2d5a1e
 
-  Modules: std/figures  std/arrows  std/bubbles  std/devices  std/furniture"
+  Modules: std/figures  std/arrows  std/bubbles  std/devices  std/furniture
+           std/nature (shaders: fjord, sky, snowfall, flames …)
+           std/lens   (shaders for a finish block: water, rays …)
+
+REALISM — shaders, motion blur, glow and grain:
+
+  use \"std/nature\" as nature
+  shape view template=rectangle
+    fill shader(nature.fjord, sun_y=0.05)
+  place view shape=view at=0,0 size=1280x720
+  finish
+    shutter 180 samples=8
+    bloom 0.5
+    grain 0.03
+
+  `strok lib show nature` prints every shader with its parameters."
 )]
 pub struct Cli {
     /// Target document (.strok file)

@@ -41,6 +41,75 @@ pub enum Color {
     Token(String),
     LinearGradient(LinearGradient),
     RadialGradient(RadialGradient),
+    /// A color computed per pixel by a `shader` block, written `shader(name, …)`.
+    Shader(crate::shader::ShaderPaint),
+}
+
+/// How an element's colors combine with the picture beneath it. The names and
+/// formulas are those of CSS `mix-blend-mode`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlendMode {
+    Normal,
+    Multiply,
+    Screen,
+    Overlay,
+    Darken,
+    Lighten,
+    ColorDodge,
+    ColorBurn,
+    HardLight,
+    SoftLight,
+    Difference,
+    Exclusion,
+    Hue,
+    Saturation,
+    Color,
+    Luminosity,
+}
+
+impl BlendMode {
+    const ALL: [(BlendMode, &'static str); 16] = [
+        (BlendMode::Normal, "normal"),
+        (BlendMode::Multiply, "multiply"),
+        (BlendMode::Screen, "screen"),
+        (BlendMode::Overlay, "overlay"),
+        (BlendMode::Darken, "darken"),
+        (BlendMode::Lighten, "lighten"),
+        (BlendMode::ColorDodge, "color-dodge"),
+        (BlendMode::ColorBurn, "color-burn"),
+        (BlendMode::HardLight, "hard-light"),
+        (BlendMode::SoftLight, "soft-light"),
+        (BlendMode::Difference, "difference"),
+        (BlendMode::Exclusion, "exclusion"),
+        (BlendMode::Hue, "hue"),
+        (BlendMode::Saturation, "saturation"),
+        (BlendMode::Color, "color"),
+        (BlendMode::Luminosity, "luminosity"),
+    ];
+
+    pub fn parse(s: &str) -> Result<Self> {
+        if let Some((mode, _)) = Self::ALL.iter().find(|(_, name)| *name == s) {
+            return Ok(*mode);
+        }
+        let names: Vec<&str> = Self::ALL.iter().map(|(_, name)| *name).collect();
+        let hint = match crate::diagnostics::suggest(s, &names) {
+            Some(name) => format!("did you mean `{name}`?"),
+            None => format!("use one of: {}", names.join(", ")),
+        };
+        Err(StrokError::ParseError(format!(
+            "unknown blend mode '{s}' — {hint}"
+        )))
+    }
+}
+
+impl fmt::Display for BlendMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let name = Self::ALL
+            .iter()
+            .find(|(mode, _)| mode == self)
+            .map_or("normal", |(_, name)| name);
+        f.write_str(name)
+    }
 }
 
 /// A color stop in a gradient.
@@ -286,6 +355,7 @@ impl fmt::Display for Color {
             Color::Token(t) => write!(f, "${}", t),
             Color::LinearGradient(g) => write!(f, "{}", g),
             Color::RadialGradient(g) => write!(f, "{}", g),
+            Color::Shader(p) => write!(f, "{}", p),
         }
     }
 }
