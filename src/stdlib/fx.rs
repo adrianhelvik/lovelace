@@ -297,6 +297,13 @@ impl Allpass {
     }
 }
 
+/// Start over at the end of a ring. A division would be the slowest thing in
+/// the loops that call this.
+#[inline(always)]
+fn wrap(index: usize, len: usize) -> usize {
+    if index < len { index } else { index % len }
+}
+
 /// Read `line` `delay` samples behind `write_pos`, with linear interpolation.
 #[inline]
 fn read_fractional(line: &[f32], write_pos: usize, delay: f64) -> f32 {
@@ -305,9 +312,10 @@ fn read_fractional(line: &[f32], write_pos: usize, delay: f64) -> f32 {
     if pos < 0.0 {
         pos += len;
     }
-    let i0 = pos as usize % line.len();
-    let i1 = (i0 + 1) % line.len();
-    let frac = (pos - pos.floor()) as f32;
+    let whole = pos as usize;
+    let frac = (pos - whole as f64) as f32;
+    let i0 = wrap(whole, line.len());
+    let i1 = wrap(i0 + 1, line.len());
     line[i0] + (line[i1] - line[i0]) * frac
 }
 
@@ -609,7 +617,7 @@ impl Reverb {
         self.predelay_now += (predelay_target - self.predelay_now) * predelay_k;
         let pre_l = read_fractional(&self.predelay[0], self.predelay_pos, self.predelay_now);
         let pre_r = read_fractional(&self.predelay[1], self.predelay_pos, self.predelay_now);
-        self.predelay_pos = (self.predelay_pos + 1) % pd_len;
+        self.predelay_pos = wrap(self.predelay_pos + 1, pd_len);
 
         // Input diffusion.
         let [g_early, g_late] = self.diffuser_gain;
@@ -1601,11 +1609,12 @@ fn read_cubic(line: &[f32], write_pos: usize, delay: f64) -> f32 {
     while pos < 0.0 {
         pos += len as f64;
     }
-    let i1 = pos as usize % len;
-    let frac = (pos - pos.floor()) as f32;
-    let i0 = (i1 + len - 1) % len;
-    let i2 = (i1 + 1) % len;
-    let i3 = (i1 + 2) % len;
+    let whole = pos as usize;
+    let frac = (pos - whole as f64) as f32;
+    let i1 = wrap(whole, len);
+    let i0 = if i1 == 0 { len - 1 } else { i1 - 1 };
+    let i2 = wrap(i1 + 1, len);
+    let i3 = wrap(i1 + 2, len);
     let (y0, y1, y2, y3) = (line[i0], line[i1], line[i2], line[i3]);
     let c1 = 0.5 * (y2 - y0);
     let c2 = y0 - 2.5 * y1 + 2.0 * y2 - 0.5 * y3;
@@ -1840,8 +1849,8 @@ fn read_linear(line: &[f32], write_pos: usize, delay: f64) -> f32 {
     } else {
         line.len() as f64 - delay + write_pos as f64
     };
-    let idx0 = pos as usize % line.len();
-    let idx1 = (idx0 + 1) % line.len();
+    let idx0 = wrap(pos as usize, line.len());
+    let idx1 = wrap(idx0 + 1, line.len());
     let frac = pos - pos.floor();
     line[idx0] * (1.0 - frac) as f32 + line[idx1] * frac as f32
 }
