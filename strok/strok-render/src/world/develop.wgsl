@@ -246,6 +246,15 @@ fn hash(id: vec2u, k: u32) -> f32 {
   return f32(x >> 8u) / 16777216.0;
 }
 
+// How much of a shadow on the page is left near the edges.
+fn fade(at: vec2f) -> f32 {
+  if (view.sky.w == 0.0) { return 1.0; }
+  let size = vec2f(view.size);
+  let near = min(at, size - at) / (0.18 * min(size.x, size.y));
+  let left = smoothstep(vec2f(0.0), vec2f(1.0), near);
+  return left.x * left.y;
+}
+
 @compute @workgroup_size(8, 8)
 fn develop(@builtin(global_invocation_id) id: vec3u) {
   if (any(id.xy >= view.size)) { return; }
@@ -268,7 +277,7 @@ fn develop(@builtin(global_invocation_id) id: vec3u) {
   }
   if (p.shadow.z > 0.0) {
     let open = select(clamp(p.shadow.x / max(p.shadow.y, 1e-12), 0.0, 1.0), smooth_.x, is_shadow(p));
-    cover += (1.0 - open) * p.shadow.z / total;
+    cover += (1.0 - open) * p.shadow.z / total * fade(vec2f(id.xy) + 0.5);
   }
   var out = vec4f(0.0);
   if (cover > 0.0) {

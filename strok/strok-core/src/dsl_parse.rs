@@ -1916,6 +1916,10 @@ fn parse_group_header(line: &Line, env: &Env) -> Result<Group> {
     let name = line.tokens[1].clone();
     validate_ident(&name).map_err(|e| parse_err(line, &format!("invalid group name: {e}")))?;
     let attrs = parse_kv_attrs(&line.tokens[2..]);
+    let keys = [
+        "at", "scale", "rotation", "flip", "skew", "clip", "mask", "opacity", "blend",
+    ];
+    world::known(line, &attrs, "a group", &[&keys])?;
 
     // Coordinates, scale factors, and rotation may be scalar expressions.
     let position = if let Some(at_val) = attrs.get("at") {
@@ -3235,6 +3239,8 @@ fn timeline_seconds(value: TimeValue, bpm: Option<f64>, time: &TimeContext) -> f
 
 fn read_timeline_header(line: &Line) -> Result<TimelineHeader> {
     let attrs = parse_kv_attrs(&line.tokens[1..]);
+    let keys = ["duration", "fps", "bpm", "audio"];
+    world::known(line, &attrs, "a timeline", &[&keys])?;
     let bpm = match attrs.get("bpm") {
         Some(raw) => {
             let b: f64 = raw

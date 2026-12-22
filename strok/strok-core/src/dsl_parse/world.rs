@@ -64,7 +64,8 @@ fn token_of(line: &Line, key: &str) -> usize {
         .unwrap_or(0)
 }
 
-fn known(line: &Line, attrs: &Attrs, what: &str, keys: &[&[&str]]) -> Result<()> {
+/// An attribute that nobody reads is a mistake that would go unnoticed.
+pub(super) fn known(line: &Line, attrs: &Attrs, what: &str, keys: &[&[&str]]) -> Result<()> {
     let all: Vec<&str> = keys.concat();
     let mut names: Vec<&String> = attrs.keys().collect();
     names.sort();

@@ -566,7 +566,12 @@ impl Layout {
             sun,
             sun_light,
             backdrop,
-            sky: [sky::WIDTH as f32, sky::HEIGHT as f32, sky_share, 0.0],
+            sky: [
+                sky::WIDTH as f32,
+                sky::HEIGHT as f32,
+                sky_share,
+                f32::from(u8::from(job.fades)),
+            ],
             size,
             first_sample: 0,
             samples: 0,

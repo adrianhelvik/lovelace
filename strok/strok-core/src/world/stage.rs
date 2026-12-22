@@ -111,6 +111,7 @@ pub fn stage(scene: &Scene, world: &World) -> Stage {
             bounces: BOUNCES,
             // A pattern that stays the same in every frame cannot flicker.
             noise: scene.runtime.eval_moment,
+            fades: world.size.is_some(),
             lens,
             light,
             backdrop,

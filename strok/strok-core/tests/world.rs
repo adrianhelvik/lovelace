@@ -529,3 +529,11 @@ fn a_variable_can_be_written_with_or_without_an_equals_sign() {
         assert_eq!(scene.lets, [("up".into(), "3*2".into(), 6.0)], "{line}");
     }
 }
+
+#[test]
+fn a_misspelled_attribute_is_not_ignored() {
+    let group = error("group tilted rotate=8\n  place a shape=red at=0,0\n");
+    mentions(&group, &["a group has no attribute 'rotate'", "rotation"]);
+    let timeline = error("timeline duration=2s pfs=30\n");
+    mentions(&timeline, &["a timeline has no attribute 'pfs'", "fps"]);
+}

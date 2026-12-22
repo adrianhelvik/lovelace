@@ -26,7 +26,8 @@ struct Frame {
   sun: vec4f,            // direction; w: cosine of the sun's radius
   sun_light: vec4f,      // light received at a right angle; w: 1 when there is a sun
   backdrop: vec4f,       // w: 0 sky, 1 color
-  sky: vec4f,            // width, height, brightness of the sky as a chance of picking it, _
+  sky: vec4f,            // width, height, brightness of the sky as a chance of picking it;
+                         // w: 1 when shadows fade out near the edges
   size: vec2u,
   first_sample: u32,
   samples: u32,
@@ -865,8 +866,10 @@ fn advance() -> bool {
     }
   }
 
-  if ((s.flags & FLAG_CATCHER) != 0u && path.step_ == 0u) {
-    // The floor is invisible. Remember how much of its light is blocked.
+  if ((s.flags & FLAG_CATCHER) != 0u && path.straight) {
+    // The floor is invisible, also through glass. Remember how much of its
+    // light is blocked.
+    if (any(path.out.light != vec3f(0.0))) { return true; }
     path.out.counts = 0.0;
     path.out.catches = 1.0;
     let from_ = leave(p.position, p.flat_normal);

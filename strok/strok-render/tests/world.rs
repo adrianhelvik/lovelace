@@ -138,3 +138,48 @@ world room
         .count();
     assert!(shaded > 30, "there is no shadow");
 }
+
+#[test]
+fn a_shadow_on_the_page_has_no_straight_edge() {
+    if !available() {
+        return;
+    }
+    let picture = draw(
+        "documentsize 160x90
+world room at=40,10 size=80x70
+  floor shadow
+  place ball solid=sphere size=0.8
+",
+        0.2,
+    );
+    let shade = |x, y| picture.get_pixel(x, y).0[3];
+    let border = (41..119).flat_map(|x| [(x, 10), (x, 79)]);
+    let border = border.chain((11..79).flat_map(|y| [(40, y), (119, y)]));
+    let most = border.map(|(x, y)| shade(x, y)).max();
+    assert!(most < Some(4), "the shadow is cut off at {most:?}");
+    assert!((40..120).any(|x| (10..80).any(|y| (20..250).contains(&shade(x, y)))));
+}
+
+#[test]
+fn the_page_shows_through_glass_that_stands_on_it() {
+    if !available() {
+        return;
+    }
+    let picture = draw(
+        "documentsize 160x90
+shape paper template=rectangle
+  fill #ff0000
+place paper shape=paper at=0,0 size=160x90
+world room
+  floor shadow
+  place ball solid=sphere size=0.8
+    material glass
+",
+        0.2,
+    );
+    let red = |y: u32| picture.get_pixel(80, y).0;
+    for y in [35, 45, 55] {
+        let [r, g, b, _] = red(y);
+        assert!(r > 150 && g < 110 && b < 110, "{:?} at {y}", red(y));
+    }
+}

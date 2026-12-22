@@ -893,6 +893,7 @@ mod tests {
             samples: 256,
             bounces: 64,
             noise: 0,
+            fades: false,
             lens: Lens {
                 eye: [0.0, 0.5, 4.0],
                 forward: [0.0, 0.0, -1.0],

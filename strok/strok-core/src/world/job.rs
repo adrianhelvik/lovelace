@@ -18,6 +18,9 @@ pub struct WorldJob {
     pub bounces: u32,
     /// Picks a pattern of noise. The same job always gives the same picture.
     pub noise: u32,
+    /// Shadows on the page fade out near the edges, when the picture is only a
+    /// part of the page.
+    pub fades: bool,
     pub lens: Lens,
     pub light: Light,
     pub backdrop: Backdrop,

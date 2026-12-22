@@ -86,6 +86,7 @@ fn main() {
         samples,
         bounces: 6,
         noise: 0,
+        fades: false,
         lens: Lens {
             eye,
             forward: unit(sub(to, eye)),
