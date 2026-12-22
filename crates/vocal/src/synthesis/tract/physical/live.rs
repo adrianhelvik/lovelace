@@ -9,25 +9,35 @@ use crate::synthesis::{
 
 mod jet;
 
-pub use jet::PhysicalJet;
+pub use jet::{PhysicalJet, PhysicalJetTarget};
 
 use super::areas::{target, Shape, POINTS};
+use super::waveguide::LENGTH;
 use super::{mix, Airway, BreathNoise, Dimensions, Geometry, Noise, Radiation};
 
 const UNDRIVEN_TAIL: u32 = 3 * SAMPLE_RATE / 10;
 const TAIL_FADE: u32 = SAMPLE_RATE / 20;
 const RESUME_FADE: u32 = SAMPLE_RATE / 250;
 
+/// Number of directly controllable sections in the oral waveguide.
+pub const PHYSICAL_WAVEGUIDE_SECTIONS: usize = LENGTH;
+
+/// Controls with an area target at each oral waveguide section.
+///
+/// Supply the actual oral areas, including any narrowing around an open
+/// velum. Use [PhysicalVoice::set_waveguide_target] to apply these targets.
+pub type PhysicalWaveguideControls = PhysicalControls<PHYSICAL_WAVEGUIDE_SECTIONS>;
+
 /// A set of targets for the pressure-driven vocal instrument.
 ///
 /// Values describe the instrument directly. Call [`PhysicalVoice::vowel`] to
 /// start with the configured anatomy and the canonical shape of a vowel.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct PhysicalControls {
-    /// Twelve evenly spaced cross-sectional areas from glottis to lips,
-    /// in mm². Each accepts 0 to 2500. A closure retains 0.05 mm² of
-    /// leakage to keep the acoustic junction well conditioned.
-    pub oral_areas_mm2: [f32; POINTS],
+pub struct PhysicalControls<const SECTIONS: usize = POINTS> {
+    /// Cross-sectional areas from glottis to lips, in mm². Each accepts
+    /// 0 to 2500. A closure retains 0.05 mm² of leakage to keep the
+    /// acoustic junction well conditioned. The default is twelve points.
+    pub oral_areas_mm2: [f32; SECTIONS],
     /// Opening into the nose, in mm², from 0 to 400.
     pub velum_area_mm2: f32,
     /// Lung driving pressure, in Pa, from 0 to 2000.
@@ -37,9 +47,10 @@ pub struct PhysicalControls {
     /// Requested fundamental from 32 to 2100 Hz. The folds can also
     /// settle into a nonoscillating state under these controls.
     pub pitch_hz: f32,
-    /// Relative fold tension from -1 to 1.
+    /// Relative fold tension from -1 to 1, or -1.5 to 1.5 for direct waveguide targets.
     pub tension: f32,
     /// Relative fold weight, from thin (-1) to thick (1).
+    /// Direct waveguide targets accept -1.5 to 1.5.
     pub weight: f32,
     /// Strength of the soft noise from air crossing the folds, from 0 to 1.
     pub aspiration: f32,
@@ -97,8 +108,8 @@ impl PhysicalControlError {
     }
 }
 
-impl PhysicalControls {
-    fn validate(&self) -> Result<(), PhysicalControlError> {
+impl<const SECTIONS: usize> PhysicalControls<SECTIONS> {
+    fn validate(&self, fold_limit: f32) -> Result<(), PhysicalControlError> {
         for (section, &area) in self.oral_areas_mm2.iter().enumerate() {
             PhysicalControlError::check("oral_areas_mm2", Some(section), area, 0.0, 2500.0)?;
         }
@@ -107,8 +118,8 @@ impl PhysicalControls {
             ("pressure_pa", self.pressure_pa, 0.0, 2000.0),
             ("adduction", self.adduction, 0.0, 1.0),
             ("pitch_hz", self.pitch_hz, 32.0, 2100.0),
-            ("tension", self.tension, -1.0, 1.0),
-            ("weight", self.weight, -1.0, 1.0),
+            ("tension", self.tension, -fold_limit, fold_limit),
+            ("weight", self.weight, -fold_limit, fold_limit),
             ("aspiration", self.aspiration, 0.0, 1.0),
             ("leakage", self.leakage, 0.0, 1.0),
             ("spread", self.spread, 0.0, 1.0),
@@ -159,8 +170,20 @@ impl From<PhysicalControls> for Point {
         let width = controls
             .oral_areas_mm2
             .map(|area| area.max(0.05).sqrt() * 0.1);
+        Self::new(
+            Geometry::new(width, controls.velum_area_mm2 * 0.01),
+            controls,
+        )
+    }
+}
+
+impl Point {
+    fn new<const SECTIONS: usize>(
+        geometry: Geometry,
+        controls: PhysicalControls<SECTIONS>,
+    ) -> Self {
         Self {
-            geometry: Geometry::new(width, controls.velum_area_mm2 * 0.01),
+            geometry,
             pressure: controls.pressure_pa,
             adduction: controls.adduction,
             hz: controls.pitch_hz,
@@ -171,9 +194,7 @@ impl From<PhysicalControls> for Point {
             spread: controls.spread,
         }
     }
-}
 
-impl Point {
     fn between(self, next: Self, amount: f32) -> Self {
         Self {
             geometry: Geometry {
@@ -377,8 +398,39 @@ impl PhysicalVoice {
         controls: PhysicalControls,
         samples: u32,
     ) -> Result<(), PhysicalControlError> {
-        controls.validate()?;
-        let target = Point::from(controls);
+        controls.validate(1.0)?;
+        self.ramp_to(Point::from(controls), samples);
+        Ok(())
+    }
+
+    /// Set the oral waveguide, folds, breathing and driven jet together.
+    ///
+    /// The geometry and fold controls follow the same ramp as
+    /// [Self::set_target]. The obstacle update takes effect immediately.
+    /// Supply `None` to stop driving the jet and let its radiation decay.
+    /// Out-of-range or nonfinite values leave both the jet and ramp intact.
+    pub fn set_waveguide_target(
+        &mut self,
+        controls: PhysicalWaveguideControls,
+        jet: Option<PhysicalJetTarget>,
+        samples: u32,
+    ) -> Result<(), PhysicalControlError> {
+        controls.validate(1.5)?;
+        if let Some(target) = jet {
+            target.validate()?;
+        }
+        let geometry = Geometry {
+            width: controls
+                .oral_areas_mm2
+                .map(|area| area.max(0.05).sqrt() * 0.1),
+            velum: (controls.velum_area_mm2 * 0.01).sqrt(),
+        };
+        self.ramp_to(Point::new(geometry, controls), samples);
+        self.jet.drive(jet);
+        Ok(())
+    }
+
+    fn ramp_to(&mut self, target: Point, samples: u32) {
         self.ramp = if samples == 0 {
             self.current = target;
             None
@@ -390,7 +442,6 @@ impl PhysicalVoice {
                 elapsed: 0,
             })
         };
-        Ok(())
     }
 
     /// Advance through a silent pause in output samples. The caller supplies
@@ -560,6 +611,120 @@ mod tests {
             ..Voice::default()
         })
         .unwrap()
+    }
+
+    fn driven_controls() -> (PhysicalWaveguideControls, PhysicalJetTarget) {
+        let mut areas = [115.0; PHYSICAL_WAVEGUIDE_SECTIONS];
+        areas[19] = 2.89;
+        let controls = PhysicalWaveguideControls {
+            oral_areas_mm2: areas,
+            velum_area_mm2: 0.0,
+            pressure_pa: 1100.0,
+            adduction: 0.16,
+            pitch_hz: 160.0,
+            tension: 0.0,
+            weight: 0.0,
+            aspiration: 0.0,
+            leakage: 0.0,
+            spread: 0.0,
+        };
+        let jet = PhysicalJetTarget {
+            position: 20.2,
+            constriction_section: 19,
+            strength: 0.32,
+            eddy: 0.27,
+            edge: 0.86,
+            release: false,
+        };
+        (controls, jet)
+    }
+
+    #[test]
+    fn waveguide_rejects_a_bad_jet_or_area_without_changing_the_active_ramp() {
+        let (target, jet) = driven_controls();
+        let prepare = || {
+            let mut voice = instrument();
+            voice.set_waveguide_target(target, Some(jet), 311).unwrap();
+            voice.render(&mut [0.0; 73]);
+            voice
+        };
+        let mut control = prepare();
+        let mut voice = prepare();
+        let mut invalid = target;
+        invalid.oral_areas_mm2[21] = f32::INFINITY;
+        assert!(voice.set_waveguide_target(invalid, None, 0).is_err());
+        let bad_jet = PhysicalJetTarget {
+            constriction_section: usize::MAX,
+            ..jet
+        };
+        let valid = PhysicalWaveguideControls {
+            pitch_hz: 900.0,
+            ..target
+        };
+        assert!(voice.set_waveguide_target(valid, Some(bad_jet), 0).is_err());
+        let mut whole = [[0.0; 2]; 3600];
+        let mut fragmented = [[0.0; 2]; 3600];
+        control.render_sources(&mut whole);
+        for chunk in fragmented.chunks_mut(79) {
+            voice.render_sources(chunk);
+        }
+        assert_eq!(whole, fragmented);
+        assert!(whole.iter().any(|sample| sample[1].abs() > 1e-5));
+        assert_eq!(voice.current.geometry.width[21], 115.0_f32.sqrt() * 0.1);
+    }
+
+    #[test]
+    fn clearing_a_driven_jet_through_either_setter_stops_turbulence() {
+        for preset in [false, true] {
+            let (target, jet) = driven_controls();
+            let mut voice = instrument();
+            voice.set_waveguide_target(target, Some(jet), 0).unwrap();
+            let mut output = [[0.0; 2]; 2400];
+            voice.render_sources(&mut output);
+            assert!(output.iter().any(|sample| sample[1].abs() > 1e-5));
+            if preset {
+                voice.set_oral_jet(None);
+            } else {
+                voice.set_waveguide_target(target, None, 0).unwrap();
+            }
+            voice.render_sources(&mut output);
+            assert!(output[1200..].iter().all(|sample| sample[1] == 0.0));
+            assert!(output.iter().flatten().all(|sample| sample.is_finite()));
+            voice.rest(120);
+            voice.render_sources(&mut output);
+            assert!(output.iter().all(|sample| *sample == [0.0; 2]));
+        }
+    }
+
+    #[test]
+    fn extreme_waveguide_targets_are_finite() {
+        let mut voice = instrument();
+        let (_, mut jet) = driven_controls();
+        jet.position = (PHYSICAL_WAVEGUIDE_SECTIONS - 1) as f32;
+        jet.strength = 2.5;
+        jet.eddy = 0.8;
+        jet.edge = 1.0;
+        jet.release = true;
+        let mut output = [[0.0; 2]; 3000];
+        for sign in [1.0, -1.0] {
+            let controls = PhysicalWaveguideControls {
+                oral_areas_mm2: std::array::from_fn(|i| if i % 2 == 0 { 0.0 } else { 2500.0 }),
+                velum_area_mm2: 400.0,
+                pressure_pa: 2000.0,
+                adduction: 1.0,
+                pitch_hz: if sign > 0.0 { 32.0 } else { 2100.0 },
+                tension: 1.5 * sign,
+                weight: 1.5 * sign,
+                aspiration: 1.0,
+                leakage: 1.0,
+                spread: 1.0,
+            };
+            voice
+                .set_waveguide_target(controls, Some(jet), 120)
+                .unwrap();
+            voice.render_sources(&mut output);
+            assert!(output.iter().flatten().all(|sample| sample.is_finite()));
+        }
     }
 
     #[test]

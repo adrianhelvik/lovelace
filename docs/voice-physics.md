@@ -282,3 +282,54 @@ and prepares a bank of vowel postures before reading. The example
 streams raw samples through standard input and output. Device routing,
 latency compensation and mixing with the dry signal belong to the host.
 The follower handles vowels and pitch better than complete words.
+
+### Drive a physical voice from a recording
+
+[voice_mirror](../crates/vocal/examples/voice_mirror.rs) listens to a
+single dry voice. Its optional [observer](../examples/voice/imitation/two-voices.model)
+is a small neural network trained to estimate movements. Its outputs
+include the width of the airway, the position of an obstruction and
+how firmly to bring the folds together. The two moving folds, airways
+and turbulent jets produce every output sample. Neither the recording
+nor a synthesized guide track is mixed into the output.
+
+Try the [dry recording](../examples/voice/imitation/continuum.wav) made from
+[the spoken and sung score](../examples/voice/imitation/continuum.tsv)
+with the Heart voice. This plays a minor third above the input. Set
+`--semitones 0` to compare consonants at the original pitch.
+
+```sh
+cargo build --release -p lovelace-vocal --example voice_mirror
+ffmpeg -v error -i examples/voice/imitation/continuum.wav -af apad=pad_dur=0.35 \
+  -ar 24000 -ac 1 -f f32le - |
+  target/release/examples/voice_mirror \
+    --model examples/voice/imitation/two-voices.model \
+    --profile af_heart --semitones 3 |
+  ffmpeg -v error -f f32le -ar 24000 -ac 1 -i - mirror.wav
+```
+
+`--analysis-scale` describes the **input**. It scales the frequencies
+where the observer measures energy. Use 1 for the Heart reference and
+0.914 for Michael. `--profile` chooses the physical **output** anatomy.
+It can be omitted. The example needs the small control file above.
+Neither the Kokoro pack nor a speech recognizer is needed.
+
+For live use, the raw stream carries one little-endian 32-bit float
+per sample. Feed 120 samples every 5 ms at 24 kHz. The program returns
+one sample per input sample. The first 600 samples are silent. Budget
+25 ms for analysis, a few more milliseconds for the physical response
+and additional time for device and host buffers. Send silence at the
+end to capture the tail. Route and mix a dry track separately if you
+want a double. The current observer works best on its two synthetic
+training voices. It often loses consonants or jumps by an octave on
+other voices. See the [listening tests](voice-lab-notebook.md#22-december--listening-for-movement).
+
+To implement a different controller, supply `PhysicalWaveguideControls`
+to `PhysicalVoice::set_waveguide_target`. Set the **actual** cross
+section in mm² at each of the 22 oral sections, from the glottis to the
+lips. Include any narrowing near the velum. A `PhysicalJetTarget`
+specifies the constriction and obstacle separately. The obstacle
+changes immediately, while tract and larynx move over the requested
+number of samples. Pass `None` to let the driven jet decay. Invalid
+values leave the whole previous gesture in place. For score playback,
+saved gestures and direct control, the learned observer is unnecessary.

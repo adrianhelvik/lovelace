@@ -554,3 +554,96 @@ static by that measure. Also, when a singer deliberately swelled and
 faded on a single note, the old automatic fade often came closer.
 Write that movement into the score. Twelve nearly straight notes
 played at zero vibrato were sample-identical across the change.
+
+## 22 December · Listening for movement
+
+Can a small, causal controller recover the words and melody from sound?
+We used an acoustic observer to set targets for the existing airways
+and tissue. [The observer](../crates/vocal/examples/voice_mirror/observer.rs)
+measures 32 energy bands in a 20 ms window, level, attack, periodicity,
+frequency and a measure of high-frequency noise. Seven observations
+from the last 80 ms describe each 5 ms update. The [controller](../crates/vocal/examples/voice_mirror/follower.rs)
+also checks periodicity before accepting a pitch and opens the folds
+during bursts of aperiodic energy. No text or phonetic alignment enters
+the live process.
+
+### Where the movements came from
+
+We used [Heart and Michael](https://huggingface.co/hexgrad/Kokoro-82M/blob/main/VOICES.md)
+from the [pinned Kokoro export](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/tree/1939ad2a8e416c0acfeecc08a694d14ef25f2231).
+Both performed the same 44 sentences and 44 sung lines. The offline
+fit found a control trajectory for each of those 176 performances. We
+played the gestures through the rounded-pressure instrument and logged
+86,876 frames of physical control and state. The observer saw both the
+original sounds and those physical replays, with replay examples
+weighted 0.45 relative to their references. Other solutions can
+produce similar acoustics. These controls describe the simulator.
+They cannot identify the anatomy of a particular speaker.
+
+The [file](../examples/voice/imitation/two-voices.model) has an eight-byte
+`PHYS49A` header including its terminating zero and 34,500 little-endian
+floats. It holds normalization constants and three affine layers with
+259 inputs, 96 and 64 rectified hidden units and 42 outputs. No voice
+embedding, original waveform or Kokoro weights are stored. The
+44-epoch fit reproduced the same bytes with single-threaded NumPy
+2.5.5 and Accelerate. SHA-256 is
+`a47c368e2c8e367b0361e07423dfcbf0b7a72c87ca88f3e818ed2c3e360e26d4`.
+
+### How well did the words survive?
+
+These are development measurements on 16 different sentences and
+16 different sung lines per voice. Both examples used the matching
+physical profile. The new observer used an input scale of 1 for
+Heart and 0.914 for Michael. Speech stayed at unison. Both controllers
+raised song by three semitones. The reference kept its original pitch.
+
+| Input to the recognizer | Speech edits / 288 words | Lyric edits / 152 words |
+| --- | ---: | ---: |
+| Reference | 6 | 6 |
+| `voice_follow` | 220 | 130 |
+| `voice_mirror` | 26 | 47 |
+
+We decoded groups of four excerpts without a prompt, using Whisper
+small.en q5_1, one CPU thread and zero temperature. Word edits count
+insertions, deletions and substitutions. Small changes in the decoder
+and input samples can shift a few words. This measures machine
+recognition. We could still hear a pinched vowel and a scratchy
+release in “rise”.
+
+On the transposed songs the mean of the eight group median absolute
+pitch errors was 3.52 cents. The mean 90th percentile was 22.08 cents.
+Those figures use jointly voiced frames. We also found pitch in 97.1%
+of reference-voiced frames and in 5.2% of reference-unvoiced frames.
+Reversing input polarity produced identical output. Silence from rest
+remained silent. The tests ran from files with the voice pack absent.
+
+### What broke on human voices?
+
+We fixed separate development and reserved groups by performer. A
+first pass used the default instrument and input scale on two excerpts
+per reader from [LibriSpeech dev-clean](https://www.openslr.org/12/)
+and on 22 performances by 15 singers from
+[vocadito](https://arxiv.org/abs/2110.05580). These recordings supplied
+no training targets. The human pass uses whole recordings, a different
+decoder window and hardware acceleration. Compare paths within each
+corpus, not the counts across corpora.
+
+| Decoded audio | Speech edits / 651 words | English lyric edits / 444 words |
+| --- | ---: | ---: |
+| Reference | 15 | 33 |
+| `voice_follow` | 635 | 381 |
+| `voice_mirror` | 510 | 320 |
+
+Across all 22 songs the new observer's physical output landed within
+50 cents of the annotated pitch plus three semitones on 96.0% of
+annotated voiced frames, counting missed frames as failures. Pooling
+frames weights longer clips more. The older follower scored 95.0%.
+The same pitch extractor on the unshifted originals scored 95.2%
+against the annotations. Octave ambiguity affected even the reference
+measurement. Pitch accuracy alone missed the loss of sung diction.
+
+On one reader a strong harmonic often fooled the short-window pitch
+estimator. Providing an offline pitch contour raised agreement within
+50 cents from 66% to 92% on that take. The consonants remained
+indistinct. This diagnostic uses information from later frames and
+cannot run in the live path.

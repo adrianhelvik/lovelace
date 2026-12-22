@@ -17,7 +17,10 @@ use super::{
 };
 use crate::synthesis::Larynx;
 use geometry::{Dimensions, Geometry, Gesture};
-pub use live::{PhysicalControlError, PhysicalControls, PhysicalJet, PhysicalProbe, PhysicalVoice};
+pub use live::{
+    PhysicalControlError, PhysicalControls, PhysicalJet, PhysicalJetTarget, PhysicalProbe,
+    PhysicalVoice, PhysicalWaveguideControls, PHYSICAL_WAVEGUIDE_SECTIONS,
+};
 use oral_jet::OralJet;
 use waveguide::Airway;
 

@@ -19,6 +19,27 @@ pub(super) struct Obstacle {
 }
 
 impl Obstacle {
+    /// The supplied strength already includes the onset and release envelope.
+    pub(super) fn driven(
+        position: f32,
+        constriction: usize,
+        strength: f32,
+        eddy: f32,
+        edge: f32,
+        release: bool,
+    ) -> Self {
+        Self {
+            position,
+            strength,
+            eddy,
+            edge,
+            onset: 1.0 / RATE,
+            release: if release { 1.0 } else { 0.0 },
+            constriction,
+            gains: (1.0, 0.0),
+        }
+    }
+
     pub(super) fn new(symbol: char, duration: f32, release: f32, place: f32) -> Self {
         // An obstacle's position is independent of the narrowest point
         // of the channel. The eddy factor sets the speed-to-diameter ratio

@@ -2,6 +2,7 @@
 
 use super::super::oral_jet::{Obstacle, OralJet};
 use super::super::{mix, Airway, Noise, Time, RATE};
+use super::{PhysicalControlError, PHYSICAL_WAVEGUIDE_SECTIONS};
 
 /// Choose the obstacle struck by the simulated oral air jet.
 ///
@@ -18,6 +19,60 @@ pub enum PhysicalJet {
     Dental,
     /// Flow between the lower lip and upper teeth, as in /f/.
     Labiodental,
+}
+
+/// A continuously driven oral airflow obstacle.
+///
+/// The caller supplies the strength envelope. The simulated constriction
+/// and airflow determine how much turbulence radiates.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PhysicalJetTarget {
+    /// Position of the obstacle in section coordinates, from 1 to 21.
+    /// Fractional positions interpolate between neighboring junctions.
+    pub position: f32,
+    /// Oral section through which air flows, from 0 to 21.
+    pub constriction_section: usize,
+    /// Relative strength of the turbulent source, from 0 to 2.5.
+    pub strength: f32,
+    /// Dimensionless factor for the eddy rate, from 0 to 0.8.
+    /// Zero uses the fixed-rate source for a diffuse jet.
+    pub eddy: f32,
+    /// Amount of low-frequency eddy motion removed, from 0 to 1.
+    pub edge: f32,
+    /// Include a pressure-driven transient as a sealed passage opens.
+    pub release: bool,
+}
+
+impl PhysicalJetTarget {
+    pub(super) fn validate(self) -> Result<(), PhysicalControlError> {
+        let last = (PHYSICAL_WAVEGUIDE_SECTIONS - 1) as f32;
+        for (field, value, min, max) in [
+            ("jet.position", self.position, 1.0, last),
+            (
+                "jet.constriction_section",
+                self.constriction_section as f32,
+                0.0,
+                last,
+            ),
+            ("jet.strength", self.strength, 0.0, 2.5),
+            ("jet.eddy", self.eddy, 0.0, 0.8),
+            ("jet.edge", self.edge, 0.0, 1.0),
+        ] {
+            PhysicalControlError::check(field, None, value, min, max)?;
+        }
+        Ok(())
+    }
+
+    fn obstacle(self) -> Obstacle {
+        Obstacle::driven(
+            self.position,
+            self.constriction_section,
+            self.strength,
+            self.eddy,
+            self.edge,
+            self.release,
+        )
+    }
 }
 
 impl PhysicalJet {
@@ -41,6 +96,7 @@ pub(super) struct Jet {
     tract: OralJet,
     noise: Noise,
     selected: Option<PhysicalJet>,
+    driven: bool,
     obstacle: Obstacle,
     elapsed: f32,
     speed: f32,
@@ -52,6 +108,7 @@ impl Jet {
             tract: OralJet::new(scale),
             noise: Noise(0x9e37_79b9),
             selected: None,
+            driven: false,
             obstacle: Obstacle::new(' ', 0.12, 0.0, 1.0),
             elapsed: 0.0,
             speed: 0.0,
@@ -59,7 +116,8 @@ impl Jet {
     }
 
     pub(super) fn select(&mut self, jet: Option<PhysicalJet>) {
-        if self.selected != jet {
+        if self.driven || self.selected != jet {
+            self.driven = false;
             self.selected = jet;
             self.obstacle =
                 jet.map_or_else(|| Obstacle::new(' ', 0.12, 0.0, 1.0), PhysicalJet::obstacle);
@@ -67,10 +125,21 @@ impl Jet {
         }
     }
 
+    pub(super) fn drive(&mut self, jet: Option<PhysicalJetTarget>) {
+        if let Some(target) = jet {
+            self.selected = None;
+            self.driven = true;
+            self.obstacle = target.obstacle();
+            self.elapsed = self.elapsed.max(2.0 / RATE);
+        } else {
+            self.select(None);
+        }
+    }
+
     /// Clear ringing and air speed. The chosen obstacle is still in place.
     pub(super) fn quiesce(&mut self, scale: f32) {
         self.tract = OralJet::new(scale);
-        self.elapsed = 0.0;
+        self.elapsed = if self.driven { 2.0 / RATE } else { 0.0 };
         self.speed = 0.0;
     }
 
