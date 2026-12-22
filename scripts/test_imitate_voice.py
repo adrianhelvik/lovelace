@@ -13,8 +13,9 @@ import numpy as np
 import soundfile as sf
 
 from imitate_voice import (
-    COLUMNS, DEFAULT_NOISE_SEED, HEADER, HOP, RATE, MotionFit, control_count,
-    decode_audio, encode_controls, main, pitch_track, read_controls, read_timing, to_wire,
+    COLUMNS, DEFAULT_NOISE_SEED, HEADER, HOP, MOTIONS, RATE, MotionFit, SteadyVoicing,
+    control_count, decode_audio, encode_controls, main, pitch_track, read_controls,
+    read_timing, to_wire,
 )
 
 SCORE = "hoʊm\t0.4\t57\n"
@@ -167,6 +168,60 @@ class ImitateVoiceTests(unittest.TestCase):
         self.assertGreater(np.median(controls[:, 8]), 1.2)
         np.testing.assert_array_equal(controls, renderer.last)
 
+    def test_steady_voicing_only_adds_source_cost_inside_long_voiced_spans(self):
+        confidence = np.zeros(240)
+        confidence[10:45] = 1.0
+        confidence[66:192] = 1.0
+        confidence[201:234] = 1.0
+        prior = SteadyVoicing(confidence)
+        coarse = np.arange(0, len(confidence), 2)
+        interior = (coarse > 66 + 11) & (coarse <= 191 - 9)
+        source = np.isin(
+            COLUMNS[2:],
+            ("pressure_ratio", "adduction_delta", "tension_delta", "weight_delta", "spread_delta"),
+        )
+        normal = np.broadcast_to(np.eye(MOTIONS), (len(coarse), MOTIONS, MOTIONS))
+        current = np.random.default_rng(97).normal(size=(len(coarse), MOTIONS))
+        rhs = np.zeros_like(current)
+        bands = prior.bands(normal, rhs, current)
+        for gap, band in enumerate(bands):
+            permitted = interior[:len(band)] & interior[gap:]
+            self.assertFalse(band[~permitted].any())
+            self.assertFalse(band[:, ~source].any())
+        self.assertGreater(np.count_nonzero(bands[0][interior][:, source]), 0)
+        self.assertFalse(rhs[~interior].any())
+        self.assertFalse(rhs[:, ~source].any())
+        self.assertTrue(rhs[interior][:, source].any())
+
+    def test_steady_voicing_preserves_requested_vibrato(self):
+        time = np.arange(self.count) * HOP / RATE
+        self.coordinates[:, 0] *= np.exp2(.05 * np.sin(2 * np.pi * 6 * time))
+        reference = ToneRenderer().render(to_wire(self.coordinates))
+        model = MotionFit(ToneRenderer(), reference, steady_voicing=True)
+        pitch = model.pitch.copy()
+        self.assertGreater(np.ptp(pitch), 5)
+        self.assertGreater(model.steady_voicing.gate.max(), .65)
+        with contextlib.redirect_stderr(io.StringIO()):
+            _, _, controls, _ = model.solve(1)
+        np.testing.assert_array_equal(controls[:, 0], pitch)
+
+    def test_steady_voicing_leaves_a_short_fit_identical(self):
+        reference = tone(.5)[: RATE * 3 // 20]
+
+        class ShortRenderer(ToneRenderer):
+            def render(self, controls):
+                return super().render(controls)[:len(reference)]
+
+        ordinary = MotionFit(ShortRenderer(), reference)
+        steady = MotionFit(ShortRenderer(), reference, steady_voicing=True)
+        self.assertIsNone(ordinary.steady_voicing)
+        self.assertFalse(steady.steady_voicing.gate.any())
+        with contextlib.redirect_stderr(io.StringIO()):
+            expected = ordinary.solve(1)
+            actual = steady.solve(1)
+        for old, new in zip(expected, actual):
+            np.testing.assert_array_equal(old, new)
+
     def test_multi_seed_fit_uses_each_seed_response_before_combining_updates(self):
         class OpposedHarmonics:
             def render(self, controls, *, seed=None):
@@ -274,6 +329,7 @@ class ImitateVoiceTests(unittest.TestCase):
         self.assertEqual(metrics["fit_scope"], "same-take")
         self.assertEqual(metrics["initial_spread"], 0.0)
         self.assertNotIn("replay_seed_checks", metrics)
+        self.assertNotIn("steady_voicing", metrics)
         first, rate = sf.read(take / "physical.wav")
         self.assertEqual(rate, RATE)
         for name in ("reference.wav", "start.wav", "physical.wav", "metrics.json"):
@@ -344,15 +400,17 @@ class ImitateVoiceTests(unittest.TestCase):
         renderer.write_text(f"#!{sys.executable}\n" + FAKE_RENDERER.format(score=SCORE))
         renderer.chmod(0o755)
         take = self.scratch / "multi-seed"
-        with contextlib.redirect_stdout(io.StringIO()):
-            main(["fit", str(score), str(take), "--renderer", str(renderer), "--iterations", "0",
-                  "--fit-seeds", "127", "181", "--check-seeds", "1091"])
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            main(["fit", str(score), str(take), "--renderer", str(renderer), "--iterations", "1",
+                  "--fit-seeds", "127", "181", "--check-seeds", "1091", "--steady-voicing"])
         metrics = json.loads((take / "metrics.json").read_text())
+        self.assertTrue(metrics["steady_voicing"])
         self.assertEqual(metrics["training_loss_reduction"], "arithmetic_mean")
         losses = metrics["fit_seed_losses"]
         self.assertEqual([r["seed"] for r in losses], [DEFAULT_NOISE_SEED, 127, 181])
+        selected = metrics["selected_iteration"]
         self.assertAlmostEqual(np.mean([r["weighted_spectral_error_db"] for r in losses]),
-                               metrics["weighted_spectral_error_db"][0], delta=1e-5)
+                               metrics["weighted_spectral_error_db"][selected], delta=1e-5)
         self.assertEqual([r["seed"] for r in metrics["replay_seed_checks"]], [1091])
         destination = self.scratch / "default.wav"
         main(["render", str(take), str(destination), "--renderer", str(renderer)])

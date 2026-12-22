@@ -354,14 +354,73 @@ def temporal_penalty(length, scale):
     return scale * (1.21 * (slope.T @ slope) + 5.7 * (bend.T @ bend))
 
 
+class SteadyVoicing:
+    """Favor slower pressure and fold motion in the interior of held vowels."""
+
+    columns = np.array([
+        COLUMNS.index(name) - 2 for name in (
+            "pressure_ratio", "adduction_delta", "tension_delta", "weight_delta", "spread_delta",
+        )
+    ])
+    cutoff_hz = .72 * np.array([14., 16., 19., 14., 12.])
+
+    def __init__(self, voicing):
+        interval = HOP / RATE
+        voiced = voicing >= .83
+        boundaries = np.flatnonzero(np.diff(np.r_[False, voiced, False])).reshape(-1, 2)
+        gate = np.zeros(len(voicing))
+        for first, last in boundaries:
+            if (last - first) * interval < .22:
+                continue
+            time = np.arange(last - first) * interval
+            attack = np.clip((time - .055) / .06, 0., 1.)
+            release = np.clip((time[-1] - time - .045) / .06, 0., 1.)
+            gate[first:last] = (.5 - .5 * np.cos(np.pi * attack)) * (.5 - .5 * np.cos(np.pi * release))
+        self.gate = gate[::2]
+        self.first = np.minimum(self.gate[:-1], self.gate[1:])
+        self.second = np.minimum.reduce((self.gate[:-2], self.gate[1:-1], self.gate[2:]))
+
+    def bands(self, normal, rhs, current):
+        support = self.gate > .65
+        if not support.any():
+            return None
+        diagonal = np.diagonal(normal, axis1=1, axis2=2)[support][:, self.columns]
+        scale = np.maximum(5., np.median(diagonal, axis=0))
+        rate = .5 / (HOP / RATE)
+        response = (2 * np.sin(np.pi * self.cutoff_hz / rate)) ** 2
+        # Scale each penalty to the local acoustic curvature at its fitting crossover.
+        slope = self.first[:, None] * (.125 * scale / response)
+        bend = self.second[:, None] * (.875 * scale / response ** 2)
+        frames, motions = current.shape
+        bands = [np.zeros((frames - gap, motions)) for gap in range(3)]
+        base, adjacent, second = bands
+        base[:-1, self.columns] += slope
+        base[1:, self.columns] += slope
+        base[:-2, self.columns] += bend
+        base[1:-1, self.columns] += 4 * bend
+        base[2:, self.columns] += bend
+        adjacent[:, self.columns] = -slope
+        adjacent[:-1, self.columns] -= 2 * bend
+        adjacent[1:, self.columns] -= 2 * bend
+        second[:, self.columns] = bend
+
+        # The step solves for a change from the current trajectory.
+        rhs -= base * current
+        for gap in (1, 2):
+            rhs[:-gap] -= bands[gap] * current[gap:]
+            rhs[gap:] -= bands[gap] * current[:-gap]
+        return bands
+
+
 class MotionFit:
-    def __init__(self, renderer, reference, guide=None, *, fit_seeds=()):
+    def __init__(self, renderer, reference, guide=None, *, fit_seeds=(), steady_voicing=False):
         self.renderer = renderer
         self.reference = reference
         self.fit_seeds = tuple(fit_seeds)
         self.selected_seed_losses = ()
         self.centers = np.arange(control_count(len(reference))) * HOP
         self.pitch, self.voicing = pitch_track(reference, self.centers, guide)
+        self.steady_voicing = SteadyVoicing(self.voicing) if steady_voicing else None
         self.coordinates = np.zeros((len(self.centers), len(COLUMNS)))
         self.coordinates[:, 0] = self.pitch
         self.target = self.features(reference)
@@ -506,6 +565,9 @@ class MotionFit:
 
         previous = self.coordinates[::2, 2:].copy()
         current = previous / MOTION_SCALE
+        steady_bands = None
+        if self.steady_voicing is not None:
+            steady_bands = self.steady_voicing.bands(normal, rhs, current)
         damping = (1.65 if iteration == 0 else 2.8 if iteration == 1 else 4.7)
         prior = step.prior * JOINT_PENALTY
         diagonal = np.arange(MOTIONS)
@@ -525,6 +587,8 @@ class MotionFit:
             packed[j, :, : MOTIONS - j] = np.diagonal(normal, -j, axis1=1, axis2=2)
         for gap in range(3):
             packed[MOTIONS * gap, : frames - gap] += temporal.diagonal(-gap)[:, None] * TIME_PENALTY
+            if steady_bands is not None:
+                packed[MOTIONS * gap, : frames - gap] += steady_bands[gap]
         delta = solveh_banded(
             packed.reshape(2 * MOTIONS + 1, -1), rhs.ravel(), lower=True,
         ).reshape(current.shape)
@@ -576,7 +640,7 @@ def digest(path):
 
 
 def fit(score, directory, renderer, voice, iterations, initial_spread=None, check_seeds=(), *,
-        fit_seeds=()):
+        fit_seeds=(), steady_voicing=False):
     if not 0 <= iterations <= MAX_ITERATIONS:
         raise ValueError(f"iterations must be from 0 to {MAX_ITERATIONS}")
     if initial_spread is not None and not 0 <= initial_spread <= 1:
@@ -606,7 +670,7 @@ def fit(score, directory, renderer, voice, iterations, initial_spread=None, chec
             guide = decode_audio(read_limited(melody, 4 * frames), frames, "sung pitch guide")
             if (guide < 0).any() or (guide > 2100).any():
                 raise ValueError("invalid sung pitch cue")
-        model = MotionFit(engine, reference, guide, fit_seeds=fit_seeds)
+        model = MotionFit(engine, reference, guide, fit_seeds=fit_seeds, steady_voicing=steady_voicing)
         spread = model.initialize_spread(initial_spread)
         start, wave, controls, history = model.solve(iterations)
         replay_checks = []
@@ -641,6 +705,8 @@ def fit(score, directory, renderer, voice, iterations, initial_spread=None, chec
             "weighted_spectral_error_db": [round(value, 5) for value in history],
             "replay_sha256": {name: hashlib.sha256(value).hexdigest() for name, value in data.items()},
         }
+        if steady_voicing:
+            metrics["steady_voicing"] = True
         if fit_seeds:
             metrics["training_loss_reduction"] = "arithmetic_mean"
             metrics["fit_seed_losses"] = [
@@ -705,6 +771,11 @@ def main(argv=None):
         "--check-seeds", type=int, nargs="+", default=(), metavar="SEED",
         help="measure the saved controls with these noise seeds after fitting",
     )
+    fitting.add_argument(
+        "--steady-voicing", action="store_true",
+        help="favor slower pressure and vocal-fold changes within sustained voicing, "
+             "using the existing onset and release timing",
+    )
     playback = commands.add_parser("render", help="replay a saved physical performance")
     playback.add_argument("directory", type=Path)
     playback.add_argument("destination", type=Path)
@@ -718,6 +789,7 @@ def main(argv=None):
             metrics = fit(
                 args.score, args.directory, renderer, args.voice, args.iterations, args.initial_spread,
                 check_seeds=args.check_seeds, fit_seeds=args.fit_seeds,
+                steady_voicing=args.steady_voicing,
             )
             errors = metrics["weighted_spectral_error_db"]
             label = "mean training spectral error" if args.fit_seeds else "spectral error"

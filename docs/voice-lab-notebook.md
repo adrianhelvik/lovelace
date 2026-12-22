@@ -311,6 +311,7 @@ limit as the back gap approaches zero. These are effective parameters.
 [Zhang's simulations](https://www.surgery.medsch.ucla.edu/spl/papers/2016JASA04.pdf)
 support a role for medial surface thickness in closure. They do not
 supply this taper law or identify the geometry of a Kokoro voice.
+
 ## 22 December · Retune the corrected instrument
 
 We fitted each profile again using the 756 neutral calibration tokens.
@@ -345,3 +346,105 @@ reduced mean error on those three check seeds from 1.592 to 1.407 dB.
 The original replay worsened from 1.245 to 1.289 dB. Keeping the
 check seeds out of trajectory selection lets us see how much the
 optimizer relies on a repeatable source of noise.
+
+## 22 December · Where did the extra pitch motion come from?
+
+On “home”, the voice sometimes jumped between pitches while its command
+was nearly steady. Tracing the lower fold, radiated sound and airflow
+together showed that the period of the fold itself was changing. Holding
+the tract still failed to remove this motion.
+
+The aperture used a rounded medial edge. The pressure load compared
+two sharp half-gaps. Near contact this let a small shift of which edge
+was narrower change the force abruptly. Now a local gap `g` on an edge
+with half-taper `r` admits the mean positive opening over `[g−r, g+r]`.
+Its derivative gives the exposed fraction. The solver uses these
+openings in the pressure ratio at each station. [Flow separation studies](https://pmc.ncbi.nlm.nih.gov/articles/PMC2646589/)
+motivate checking the geometry of the pressure load. The rounding law
+is our numerical hypothesis. We have no direct observation of the
+pressure field that would identify it.
+
+Separately, we increased the correction of longitudinal stiffness from
+the measured cycle period. For fixed mass, a small change in frequency
+requires roughly twice that fractional change in stiffness. The
+controller applies 80% of that correction with limits on each update.
+This is a numerical control for performing a score. It makes no claim
+about the speed of human muscle reflexes.
+
+### Switch each change on separately
+
+We replayed fixed gestures for 44 sung lines and 44 spoken lines from
+Heart. All gestures had been fitted to these recordings with the old
+solver. We reused the same controls in all four builds. Each cell below
+is the average of the per-line mean absolute pitch errors in cents.
+Lower is better. One semitone is 100 cents.
+
+| Measurement | Previous | Rounded pressure | Faster correction | Both |
+| --- | ---: | ---: | ---: | ---: |
+| Long sung vowels | 10.93 | 7.29 | 6.11 | 4.14 |
+| Other sung vowel interiors | 17.06 | 12.87 | 9.98 | 7.97 |
+| Spoken vowel interiors | 30.36 | 25.68 | 20.06 | 17.71 |
+| Long vowels, fresh noise | 12.70 | 7.89 | 6.97 | 4.44 |
+
+We measured the radiated signal by Praat autocorrelation every 5 ms
+over 66–650 Hz, then compared the requested and measured frequencies
+every 10 ms on frames trackable in all four renders. The reference had
+to be voiced with confidence at least 0.95. The interior excludes 20 ms
+at each boundary. For sustained vowels we required at least 400 ms
+duration and removed 100 ms at both ends. At the default seed, 5,170 of
+5,173 eligible sustained frames were trackable before and 5,165 after.
+The second noise realization used seed 148384091. These comparisons
+isolate changes in the instrument on known gestures.
+
+We also drove five fixed vowels at nine pitches from 96 to 650 Hz,
+three pressures, three adduction settings and two posterior openings.
+Of 810 conditions, six gave weak flow in every build. We sampled the
+last six cycles at equal phases and divided mean between-cycle
+deviation by the RMS variation of the mean pulse. Above 0.08 we counted
+12, 1, 15 and 1 irregular cases respectively among the stronger flows.
+On a wider set of 512 combinations the same counts were 18, 13, 27
+and 15. Faster correction alone can destabilize the instrument.
+An earlier bench used an outdated edge taper. We repeated the
+comparison with the exact source from the preceding revision.
+
+### Refitting a note
+
+For “home” we separately refitted all controls and compared the measured
+frequency against Kokoro over 1.45–2.40 seconds. This window spans
+96 observations. Each row averages per-replay RMS error over the same
+16 fresh turbulence sequences. The middle column isolates the change
+of solver. The last column includes a new fit.
+
+| Voice | Previous, cents | Same gestures on new solver | New gestures on new solver |
+| --- | ---: | ---: | ---: |
+| Heart | 34.04 | 5.69 | 3.79 |
+| Bella | 35.06 | 8.61 | 7.68 |
+| Nicole | 27.94 | 10.94 | 10.06 |
+| Michael | 21.79 | 6.06 | 9.00 |
+
+Pitch alone misses audible problems. Nicole's mean error in harmonic
+balance increased and her “home” still pulses. On the ten matched
+takes, the default-seed spectral error changed from 2.034 to 2.053 dB.
+Mean error on three other seeds changed from 2.290 to 2.280 dB. All ten
+saved gesture files reproduced the corresponding new samples exactly
+on this build with the voice pack disabled. We kept the earlier profile
+tables. Refitting them changed the mean development band errors by
+less than 0.03 dB per voice.
+
+### Make the fit less sensitive to noise
+
+On the preceding solver, fitting three realizations together improved
+the mean error on three separate check seeds for all ten takes. The
+average across takes fell from 2.290 to 2.166 dB. The default replay
+rose from 2.034 to 2.096 dB. We keep the extra fitting cost optional.
+
+The `--steady-voicing` option limits rapid changes of pressure,
+adduction, tension, weight and posterior opening within sustained
+voicing. The requested pitch, including vibrato, remains intact.
+With the new solver on ten matched pairs, the median reduction in
+held pitch RMS error was 1.79 cents. Seven improved. Heart, Bella
+and Michael gained trackable frames with large errors during “The
+room is still”. Counting those extra frames increased their RMS
+errors. Restricting the comparison to frames tracked in both renders
+improved all ten, with a median reduction of 2.68 cents. Coverage and
+error must be read together.

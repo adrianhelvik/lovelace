@@ -230,14 +230,13 @@ impl Folds {
             let pressure_force =
                 pose.length * MEDIAL_THICKNESS * pose.thickness * transglottal.max(0.0);
             let drive = if pose.longitudinal_spread == 0.0 {
-                let (loss, exposed) = exposure(lower_gap, upper_gap, pose.width_scale);
+                let (loss, exposed) = exposure(lower_gap, upper_gap, pose);
                 pressure_force * loss * exposed
             } else {
                 let mut fraction = 0.0;
                 for (position, weight) in LONGITUDINAL_STATIONS {
                     let offset = position * pose.longitudinal_spread;
-                    let (loss, exposed) =
-                        exposure(lower_gap + offset, upper_gap + offset, pose.width_scale);
+                    let (loss, exposed) = exposure(lower_gap + offset, upper_gap + offset, pose);
                     fraction += weight * (loss * exposed);
                 }
                 pressure_force * fraction
@@ -284,8 +283,11 @@ impl Folds {
                 // Adjust longitudinal stiffness from the observed fold
                 // excursion period. Relaxing the glottis can halt phonation
                 // altogether, in which case there is no pitch observation.
-                self.stiffness_trim =
-                    (stiffness_trim * (1.0 + 0.74 * (elapsed - 1.0))).clamp(0.50, 1.9);
+                // For fixed mass, pitch varies as the square root of
+                // stiffness. Apply 80% of the linearized correction and
+                // limit the change after a single irregular cycle.
+                let correction = (1.6 * (elapsed - 1.0)).clamp(-0.33, 0.45);
+                self.stiffness_trim = (stiffness_trim * (1.0 + correction)).clamp(0.50, 1.9);
             }
             self.has_peak = true;
             self.last_peak = self.lower;
@@ -342,20 +344,30 @@ fn opening(lower: f32, upper: f32, pose: Posture) -> f32 {
         };
         return gap.max(0.0) + rounded;
     }
-    if gap.abs() < taper {
-        (gap + taper).powi(2) / (4.0 * taper)
+    rounded_gap(gap, taper)
+}
+
+/// Mean positive half-gap along a uniformly tapered edge.
+fn rounded_gap(gap: f32, taper: f32) -> f32 {
+    if gap >= taper {
+        gap
     } else {
-        gap.max(0.0)
+        (gap + taper).max(0.0).powi(2) / (4.0 * taper)
     }
 }
 
-/// Fraction of driving pressure available at a station and the fraction
-/// of the lower edge exposed to that pressure.
-fn exposure(lower: f32, upper: f32, width_scale: f32) -> (f32, f32) {
-    let throat = lower.min(upper).max(0.0);
-    let ratio = throat / lower.max(f32::MIN_POSITIVE);
-    let exposed = ((lower / width_scale + 0.000015) / 0.000055).clamp(0.0, 1.0);
-    (1.0 - ratio.powi(2), exposed)
+/// Fraction of driving pressure at a station and fraction of the inferior
+/// edge exposed to that pressure. Use the same rounding as the aperture.
+/// The exposed fraction is the derivative of the mean positive gap.
+fn exposure(lower: f32, upper: f32, pose: Posture) -> (f32, f32) {
+    let taper = TAPER * pose.width_scale * pose.edge_scale;
+    let inlet = rounded_gap(lower, taper);
+    if inlet == 0.0 {
+        return (0.0, 0.0);
+    }
+    let throat = rounded_gap(upper, taper).min(inlet);
+    let exposed = (0.5 + 0.5 * lower / taper).clamp(0.0, 1.0);
+    (1.0 - (throat / inlet).powi(2), exposed)
 }
 
 fn tissue_force(layer: usize, displacement: f32, velocity: f32, gap: f32, pose: Posture) -> f32 {
@@ -471,6 +483,59 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn pressure_follows_the_exposed_part_of_the_edge() {
+        for hz in [96.0, 220.0, 650.0] {
+            let pose = Posture::new(hz, 0.84, 0.0, Tissue::default(), 1.0);
+            let taper = TAPER * pose.width_scale * pose.edge_scale;
+            let step = taper * 0.001;
+            assert_eq!(exposure(-taper, -taper, pose), (0.0, 0.0));
+            assert_eq!(exposure(2.0 * taper, taper, pose), (0.75, 1.0));
+            assert_eq!(exposure(0.0, -taper, pose), (1.0, 0.5));
+            for i in -20..=20 {
+                let lower = taper * i as f32 / 16.0;
+                let slope = (rounded_gap(lower + step, taper) - rounded_gap(lower - step, taper))
+                    / (2.0 * step);
+                let (loss, exposed) = exposure(lower, lower, pose);
+                assert_eq!(loss, 0.0);
+                assert!((slope - exposed).abs() < 0.001);
+                let (loss, _) = exposure(lower, lower - step, pose);
+                // Even as both sides close, a small differential displacement
+                // must not release the full pressure onto the inferior mass.
+                assert!((0.0..0.003).contains(&(loss * exposed)));
+            }
+        }
+    }
+
+    #[test]
+    fn a_swell_keeps_individual_cycles_on_pitch() {
+        // Rapid swells repeatedly move the two edges past one another near
+        // contact. A mean period alone can hide alternating long and short cycles.
+        const FLOW: f32 = 60e-6;
+        for hz in [220.0, 440.0, 650.0] {
+            let mut folds = Folds::default();
+            let mut previous = 0.0;
+            let mut crossings = Vec::new();
+            for i in 0..RATE as usize {
+                let t = i as f32 / RATE;
+                let pressure = 1150.0 + 515.0 * (std::f32::consts::TAU * 3.7 * t).sin();
+                let flow = folds.step(hz, pressure * (t / 0.04).min(1.0), 3e6, 0.68, 0.0);
+                if t > 0.25 && previous < FLOW && flow >= FLOW {
+                    crossings.push(i as f32 + (FLOW - previous) / (flow - previous));
+                }
+                previous = flow;
+            }
+            assert!((crossings.len() as f32 - hz * 0.75).abs() <= 1.0);
+            let mut errors: Vec<_> = crossings
+                .windows(2)
+                .map(|pair| 1200.0 * ((pair[1] - pair[0]) * hz / RATE).log2().abs())
+                .collect();
+            errors.sort_by(f32::total_cmp);
+            let p95 = errors[errors.len() * 95 / 100];
+            assert!(p95 < 30.0, "{hz} Hz, 95th percentile {p95} cents");
         }
     }
 

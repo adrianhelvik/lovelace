@@ -47,12 +47,14 @@ different effects with a different pressure or vowel.
   elasticity, damping, contact and coupling govern the motion. The solver
   integrates the opening along the folds, and evaluates contact and
   pressure exposure at three positions when the opening is tapered.
+  Both the load and the airflow see the same rounded fold edges.
   Airflow includes viscous loss, inertia and a pressure drop that grows
   with speed. The [ventricle](../crates/vocal/src/synthesis/tract/physical/waveguide/ventricle.rs)
   stores compressed air above the folds. The pressure driving flow out
-  of this chamber acts back on the glottis in the same step. The pitch command sets a starting stiffness and mass
-  ratio. A feedback loop trims stiffness from actual cycles. There is
-  no periodic forcing at the note frequency. Phonation can fail.
+  of this chamber acts back on the glottis in the same step. The pitch
+  command sets a starting stiffness and mass ratio. A feedback loop trims
+  stiffness from actual cycles. There is no periodic forcing at the note
+  frequency. Phonation can fail.
 - **Articulation.** [Tongue and jaw motion](../crates/vocal/src/synthesis/tract/physical/geometry.rs)
   blends adjacent IPA postures and applies local constrictions. Twelve
   control widths drive 22 oral sections. A velar port couples a 16-section
@@ -141,6 +143,16 @@ training error. `physical.wav` uses the default seed, and
 scores the check seeds only after choosing the trajectory. These checks
 hold the words, timing and target recording fixed. Use new phrases and
 new notes to test transfer.
+
+For a hold that changes colour too quickly, add `--steady-voicing`
+to `fit`. Within runs of confident voicing lasting at least 220 ms,
+the solver favors slower changes of pressure, fold contact, tension,
+weight and posterior opening. The extra cost fades in after the first
+55 ms and disappears 45 ms before the end of a run. It leaves pitch
+commands and articulation times alone. The result may still have
+irregular cycles. Listen to the attacks and transitions as well as the
+middle of the note. This option also works with `--fit-seeds`.
+
 This is an **offline fit to a known performance**. A low error measures
 how closely the solver can reproduce that recording. Many different
 postures can explain a similar sound. The result cannot identify a
