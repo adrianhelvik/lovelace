@@ -276,6 +276,11 @@ class Score:
         self._plan = plan
 
     @property
+    def text(self):
+        """The original IPA score, including timing and melodic instructions."""
+        return self._score.decode("utf-8")
+
+    @property
     def phones(self):
         return self._phones
 

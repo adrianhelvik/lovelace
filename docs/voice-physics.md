@@ -11,12 +11,13 @@ Choose the input that best describes the performance.
 | Input at performance time | What the player controls | Where to start |
 | --- | --- | --- |
 | A score | IPA, timing, speech inflection, notes, gestures and the singer's anatomy | [Voice examples](../examples/voice/README.md#shape-the-instrument) |
+| A score with learned movements | IPA, a continuous amount of singing and a choice of two voices | [Play a new line from IPA](#play-a-new-line-from-ipa) |
 | A saved performance | The score and a new posture every 5 ms, with optional transposition | [Imitate one take](#imitate-one-take) |
 | An unaccompanied recording | Editable movements every 5 ms, without a score or transcript | [Fit by ear](#fit-a-performance-from-sound-alone) |
 | A microphone | Live pitch shifting and physical gestures inferred from sound | [Follow without a model](#follow-a-microphone-without-a-model) |
 | A control stream | Pressure, fold posture, tube cross sections, velum and oral obstruction | [Change the sound in flight](#change-the-sound-in-flight) |
 
-All five compute the waveform locally. The voice pack is needed to
+All six compute the waveform locally. The voice pack is needed to
 **capture** a Kokoro reference. A fitted performance carries timing and
 articulation information from that recording. A singer's profile is much
 smaller and can perform new scores. You can also leave the profile out.
@@ -129,6 +130,63 @@ The [pressure sweep](#sweep-pitch-and-pressure) lets you hear both
 attacks at the same pitch and posture. A boost can sound quite loud.
 Use this explicitly for a new attack that needs help. Scores and
 continuous transitions keep their existing pressure gestures.
+
+## Play a new line from IPA
+
+Listen to [A star in the window](../examples/voice/imitation/star.wav).
+One voice begins with “Listen”, moves into song and asks “Will you
+stay?” The [score](../examples/voice/imitation/star.tsv) has four
+tab-separated columns for IPA, seconds, MIDI note and degree of
+singing. The last syllable of “window” has three notes on one
+vowel. The amount of singing runs from 0 to 1. An underscore gives
+the body time to release pressure.
+
+From the repository root, build both examples and use a fresh output
+directory. No recording or Kokoro installation is needed.
+
+```sh
+cargo build --release -p lovelace-vocal --example voice_imitation --example voice_mirror
+uv run --script scripts/trace_voice.py score examples/voice/imitation/star.tsv star
+```
+
+Play `star/physical.wav`. Switch to `--profile am_michael` in a second
+directory to hear the other voice. For the version above, add a small
+vibrato to the final note and let the breath, folds and mouth adjust
+with it. Listen to `star-turn/physical.wav` or replay the movement
+alone.
+
+```sh
+body=target/release/examples/voice_mirror
+uv run --script scripts/trace_voice.py shape star/motion.tsv star-turn --renderer "$body" \
+  --vibrato 3.17 4.04 36 --vibrato-rate 5.2 --vibrato-support 0.68
+uv run --script scripts/trace_voice.py render star-turn/motion.tsv again.wav --renderer "$body"
+```
+
+The [controller](../scripts/voice_coach.py) reads ahead in a written
+phrase. A duration estimate distributes time among the phones, a
+first network predicts an acoustic target and a second predicts 39
+physical controls every 5 ms. Both learned from synthetic examples.
+The [weights](../examples/voice/imitation/coach.npz) are sufficient
+to plan a new phrase. The Rust simulator produces every sample.
+Only the movement and the simulator are needed for replay.
+
+- **Timing.** Written rows keep their duration. `--native-time` keeps
+  the planner's original phone lengths. `--timing star/timing.txt`
+  reuses the saved sample counts with the same phone sequence.
+- **Pitch.** `--intonation 0` keeps the planner's pitch. The default
+  0.86 also uses the learned inflection in speech. Fully sung notes
+  follow their written contour. A pitch command changes the tissue
+  loading. It cannot guarantee a sounding note.
+- **Movement.** Edit `motion.tsv` for individual gestures, or use
+  `shape` for a [continuous curve](#imitate-one-take). This file
+  gives absolute positions and pressures. The
+  [unassisted player](#move-the-singer-without-a-recording)
+  below uses relative edits to the planner's own movements.
+
+These results cover short English phrases in two profiles. A sustained
+vowel may change colour abruptly. The planner works offline and can
+use future context. See the [development measurements](voice-lab-notebook.md#22-december--learning-what-a-movement-will-sound-like)
+for the training sources and limitations.
 
 ## Move the singer without a recording
 

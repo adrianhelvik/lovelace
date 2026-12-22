@@ -2471,3 +2471,60 @@ remains the reproducible baseline. Saving and replaying the worked
 example produced byte-identical WAV files with no voice pack. The
 same check passed after changing pitch, pressure and area and deleting
 the preview before replay.
+
+## 22 December · Learning what a movement will sound like
+
+A child learning a sound has to work out which movements produce it.
+[Georges and colleagues](https://aclanthology.org/2024.cl-4.5/)
+study how sound, gestures and linguistic units can be learned together.
+[Lavechin and Hueber](https://aclanthology.org/2025.emnlp-main.1217/)
+show that the acoustic description used for imitation matters. We
+tested whether a simulated singer could learn from the *changes*
+it hears as it moves.
+
+We gave the two profiles 483 training lines each. A duration model
+and a predictor of 75 auditory cues learned from synthetic Kokoro takes.
+These cues include level, two sets of 31 frequency bands, seven
+harmonics, periodicity, pitch and three estimates of noise between
+harmonics. For the first 108 lines in both voices we also fitted
+39 movements every 5 ms. Many postures can produce similar acoustics.
+The fitted movements belong to our simplified instrument.
+
+We rendered seven sets of movements per training take. Two reproduce
+the original fit and its starting point. One comes from an early
+inverse. Two opposing pairs explore nearby positions. We held out
+every ninth line beginning with the third, in both voices, when
+checking the forward predictor. Its predicted acoustic changes had
+a weighted cosine of 0.882 with the measured changes. RMS error
+relative to predicting no change was 0.472. This gave us a way to
+train a movement predictor against both the original fit and the
+acoustic effects of departing from it. At performance time the
+physical body receives the resulting movements directly.
+
+Here is the same development panel of 19 familiar lines in two voices.
+The counts are raw word edits in 256 words from one unprompted English
+recognizer. The score, voice and planned timing were the only inputs
+to the new player. No target recording was supplied.
+
+| Performance | Speech | Song | Transitions | Total |
+| --- | ---: | ---: | ---: | ---: |
+| Unassisted physical score | 40 | 32 | 28 | 100 |
+| [Learned movements](voice-physics.md#play-a-new-line-from-ipa) | 4 | 11 | 15 | 30 |
+| Kokoro reference | 5 | 3 | 1 | 9 |
+
+The learned player reduced mean local spectral shape error from
+9.07 to 6.05 dB. A separate search that adjusted the movement on
+each phrase gave 31 edits. A variant with feedback from a physical
+replay gave 206, including a long repetition from the recognizer.
+All hypotheses were kept. Small score differences are hard to
+interpret. These lines have been used in development, and word
+recognition cannot measure naturalness.
+
+The [new example](../examples/voice/imitation/star.tsv) has two
+rests. The training lines contained no explicit silent rows. The
+first player sometimes attempted to sing through them. We now
+release pressure and noise at the commanded rest and allow the
+airway to ring down. All 38 development movements reproduced their
+waveforms exactly after saving and loading. The same check passed
+for the example after adding vibrato. I hear the question clearly
+and still hear a hard change of colour on the last sung syllable.

@@ -3,7 +3,9 @@
 # requires-python = ">=3.12,<3.14"
 # dependencies = ["numpy==2.5.5", "scipy==1.18.1", "soundfile==0.14.0", "praat-parselmouth==0.4.7"]
 # ///
-"""Turn a dry voice recording into editable movements of the physical instrument.
+"""Turn an IPA score or a dry voice recording into editable physical movements.
+
+Score predicts movements from IPA and melody without a reference recording.
 
 Fit can start with the movement observer, physical postures or the streaming controller.
 Sustain refines the held notes of a finished fit using its saved reference and motion.
@@ -384,6 +386,38 @@ def fit(source, destination, executable, model=None, *, profile=None, scale=None
     return metrics
 
 
+def score(source, destination, planner, renderer, *, profile="af_heart", intonation=.86,
+          timing=None, native_time=False):
+    """Perform IPA with a learned movement controller and a physical body."""
+    from voice_coach import DEFAULT_MODEL, Coach
+    from voice_score import MAX_SCORE_BYTES, load_durations, read_limited, timing_bytes
+
+    if destination.exists() or destination.is_symlink():
+        raise ValueError(f"{destination} already exists")
+    inputs = {"planner": planner, "renderer": renderer, "coach": DEFAULT_MODEL}
+    hashes = {name: digest(path) for name, path in inputs.items()}
+    document = read_limited(source, MAX_SCORE_BYTES)
+    lengths = load_durations(timing) if timing is not None else None
+    take = Coach().plan(document.decode("utf-8"), planner, profile, timing=lengths,
+                        native_time=native_time, intonation=intonation)
+    body = Renderer(renderer, profile, take.score.samples)
+    wave = body.render(take.controls)
+    metrics = {
+        "source": "ipa",
+        "profile": profile,
+        "sample_rate": RATE,
+        "samples": body.samples,
+        "phones": len(take.score.phones),
+        "timing": "explicit" if lengths is not None else "native" if native_time else "learned",
+        "intonation": float(intonation),
+    }
+    with tempfile.TemporaryDirectory(dir=destination.parent) as stage:
+        folder = Path(stage)
+        (folder / "score.tsv").write_bytes(document)
+        (folder / "timing.txt").write_bytes(timing_bytes(take.score.durations))
+        return save_fit(folder, destination, body, take.controls, wave, metrics, inputs, hashes)
+
+
 def render(motion, destination, executable, *, transpose=0., curve=None, profile=None):
     """The gesture file is the sole source of the replayed performance."""
     if destination.exists() or destination.is_symlink():
@@ -512,6 +546,21 @@ def shape(motion, destination, executable, *, transpose=0., curve=None, retarget
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
+    scoring = commands.add_parser("score", help="play an IPA score with learned physical movements")
+    scoring.add_argument("source", type=Path, help="IPA score in voice_imitation TSV format")
+    scoring.add_argument("directory", type=Path, help="new directory for the score, motion and audio")
+    examples = Path("target/release/examples")
+    scoring.add_argument("--planner", type=Path, default=examples / "voice_imitation",
+                         help="voice_imitation executable")
+    scoring.add_argument("--renderer", type=Path, default=examples / "voice_mirror",
+                         help="voice_mirror executable")
+    scoring.add_argument("--profile", choices=("af_heart", "am_michael"), default="af_heart")
+    scoring.add_argument("--intonation", type=float, default=.86, metavar="AMOUNT",
+                         help="speech inflection from 0 (native pitch) to 1, preserving the melody")
+    timing = scoring.add_mutually_exclusive_group()
+    timing.add_argument("--timing", type=Path, help="one positive sample count per phone")
+    timing.add_argument("--native-time", action="store_true", help="keep all native phone lengths")
+
     fitting = commands.add_parser("fit", help="capture and refine movements from an unaccompanied voice")
     fitting.add_argument("source", type=Path, help="mono audio, 0.05 to 20 seconds")
     fitting.add_argument("directory", type=Path, help="new directory for movements, measurements and audio")
@@ -582,6 +631,12 @@ def main(argv=None):
     playback.add_argument("--curve", type=Path, help="TSV with seconds and semitones, gain_db or pressure_ratio")
     args = parser.parse_args(argv)
     try:
+        if args.action == "score":
+            metrics = score(args.source, args.directory, args.planner, args.renderer,
+                            profile=args.profile, intonation=args.intonation,
+                            timing=args.timing, native_time=args.native_time)
+            print(json.dumps(metrics, indent=2))
+            return
         if args.action == "render":
             render(args.motion, args.destination, args.renderer, transpose=args.transpose,
                    curve=args.curve, profile=args.profile)
