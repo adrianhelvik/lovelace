@@ -27,6 +27,8 @@ const NO_LAMP: u32 = u32::MAX;
 /// A glowing mesh with more triangles than this is not aimed at. Paths still
 /// find it by chance.
 const MOST_LAMPS: usize = 20_000;
+/// How much of the way to the wall the floor of a studio is level.
+const FLAT: f64 = 0.55;
 
 #[derive(Debug, Clone, Copy, Default, Pod, Zeroable)]
 #[repr(C)]
@@ -103,6 +105,8 @@ pub struct Lamp {
 pub enum Shape {
     Form(Form),
     Floor(f64),
+    Disc(f64),
+    /// A studio: a level floor that bends up into a round wall.
     Cove {
         radius: f64,
         height: f64,
@@ -130,7 +134,10 @@ impl Shape {
             Self::Part { mesh, .. } => return Ok(Arc::clone(mesh)),
             Self::Form(form) => super::mesh::build(form, fonts),
             Self::Floor(radius) => Ok(super::mesh::floor(*radius)),
-            Self::Cove { radius, height } => Ok(super::mesh::cove(*radius, radius * 0.45, *height)),
+            Self::Disc(radius) => Ok(super::mesh::disc(*radius)),
+            Self::Cove { radius, height } => {
+                Ok(super::mesh::cove(*radius, radius * (1.0 - FLAT), *height))
+            }
             Self::Panel => super::mesh::build(
                 &Form::Card {
                     width: 1.0,
@@ -470,6 +477,8 @@ impl Layout {
         let studio = matches!(job.light, Light::Studio { .. } | Light::Dark);
         let mut surface = surface(&floor.material, paper_white);
         let height = floor.height;
+        // The camera stands inside, however far away it is.
+        let studio_size = (self.radius * 11.0).max(job.room * 2.0);
         let shape = if floor.shadow_only && matches!(job.backdrop, Backdrop::Sky) {
             // The picture behind the world goes on below the things in it.
             let chalk = Material {
@@ -485,8 +494,8 @@ impl Layout {
             Shape::Floor(self.radius * 60.0)
         } else if studio && !matches!(job.backdrop, Backdrop::Clear) {
             let cove = Shape::Cove {
-                radius: self.radius * 11.0,
-                height: self.radius * 26.0,
+                radius: studio_size,
+                height: studio_size * 2.4,
             };
             let paper = match job.backdrop {
                 Backdrop::Color(color) if color != floor.material.color => Some(color),
@@ -504,13 +513,13 @@ impl Layout {
                 // Just below, so that things stand exactly on the floor.
                 let lower = height - self.radius * 2e-3;
                 self.push_floor(cove, below, None, lower, SEES_SOLID);
-                Shape::Floor(self.radius * 4.2)
+                Shape::Disc(studio_size * FLAT)
             } else {
                 surface.flags |= ONE_SIDED;
                 cove
             }
         } else if studio {
-            Shape::Floor(self.radius * 8.0)
+            Shape::Floor(studio_size * 0.75)
         } else {
             Shape::Floor(self.radius * 600.0)
         };

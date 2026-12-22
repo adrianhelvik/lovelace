@@ -288,6 +288,23 @@ pub fn cove(radius: f64, curve: f64, height: f64) -> Mesh {
     mesh
 }
 
+/// A round, level floor, facing up.
+pub fn disc(radius: f64) -> Mesh {
+    let mut mesh = Mesh::default();
+    let up = [0.0, 1.0, 0.0];
+    mesh.push([0.0; 3], up, [0.5, 0.5]);
+    let turns = TURNS as u32 * 2;
+    for k in 0..=turns {
+        let (s, c) = (f64::from(k) / f64::from(turns) * std::f64::consts::TAU).sin_cos();
+        let around = [s * 0.5 + 0.5, c * 0.5 + 0.5];
+        mesh.push([radius * s, 0.0, radius * c], up, around);
+    }
+    for k in 1..=turns {
+        mesh.indices.extend([0, k, k + 1]);
+    }
+    mesh
+}
+
 /// A level floor, facing up.
 pub fn floor(radius: f64) -> Mesh {
     let mut mesh = Mesh::default();

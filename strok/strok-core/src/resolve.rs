@@ -1003,6 +1003,23 @@ fn boolean_document_d(scene: &Scene, boolean: &Boolean) -> Option<String> {
     (!d.is_empty()).then_some(d)
 }
 
+/// Whether a place belongs beside something inside a world or a component that
+/// is not seen right now, such as a thing behind the camera.
+fn waits_for_its_target(place: &Place, bboxes: &HashMap<String, Bbox>) -> bool {
+    let at = match &place.position {
+        PlacePosition::RelativeTo { target, .. } => Some(target),
+        _ => None,
+    };
+    let beside = match &place.anchor {
+        Some(PlaceAnchor::Below { target, .. } | PlaceAnchor::Above { target, .. }) => Some(target),
+        None => None,
+    };
+    at.into_iter().chain(beside).any(|target| {
+        let outer = target.rsplit_once('.').map(|(outer, _)| outer);
+        outer.is_some_and(|outer| bboxes.contains_key(outer)) && !bboxes.contains_key(target)
+    })
+}
+
 fn resolve_place(
     scene: &Scene,
     place: &Place,
@@ -1015,6 +1032,10 @@ fn resolve_place(
         Some(s) => s,
         None => return,
     };
+
+    if waits_for_its_target(place, bboxes) {
+        return;
+    }
 
     // Text shapes get a different rendering path
     if shape.is_text() {
@@ -1690,7 +1711,7 @@ fn resolve_text_place(
             _ => None,
         })
         .unwrap_or_else(|| shape.content().unwrap_or(""));
-    if content.is_empty() {
+    if content.is_empty() && place.text_path.is_some() {
         return;
     }
 
@@ -1743,6 +1764,10 @@ fn resolve_text_place(
         bboxes.insert(place.name.clone(), bbox);
         (x, y)
     };
+    // Text that is still to be typed has a place, so a cursor can wait there.
+    if content.is_empty() {
+        return;
+    }
 
     // The box is an estimate, so glyphs can reach past it.
     let margin = shape

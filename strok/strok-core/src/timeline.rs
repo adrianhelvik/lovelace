@@ -13,10 +13,10 @@ use crate::animate::{
 };
 use crate::diagnostics::suggest;
 use crate::error::{Result, StrokError};
-use crate::scene::{Group, PlacePosition, Scene, SceneNode};
+use crate::scene::{Component, Frame, Group, Instance, PlacePosition, Scene, SceneNode};
 use crate::shape::Operation;
 use crate::types::{Color, Dimension};
-use crate::world::model::{MaterialValue, World, WorldProp};
+use crate::world::model::{MaterialValue, ThingSpec, What, World, WorldProp};
 
 /// How something comes into view, or leaves it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -116,7 +116,7 @@ pub fn moment(
             } else {
                 1.0
             };
-            return Ok(shift(start, amount, sign, clock, seconds).max(0.0));
+            return Ok(shift(start, amount, sign, clock, seconds));
         }
     }
     let sections = clock.map_or(&[][..], |c| &c.sections);
@@ -154,7 +154,7 @@ fn shift(
     match clock {
         Some(clock) => {
             let beat = clock.beat_at(start) + sign * beats;
-            clock.seconds(TimeValue::Beats(beat.max(0.0)))
+            clock.seconds(TimeValue::Beats(beat))
         }
         None => start,
     }
@@ -168,73 +168,161 @@ pub(crate) fn stands_in_world(scene: &Scene, nodes: &[SceneNode], target: &str) 
     let Some((outer, inner)) = target.split_once('.') else {
         return false;
     };
-    match component_of(scene, nodes, outer).and_then(|name| scene.find_component(&name)) {
+    let component = match find_instance(nodes, outer) {
+        Some(instance) => scene.find_component(&instance.component),
+        None => scene.find_component(outer),
+    };
+    match component {
         Some(component) => stands_in_world(scene, &component.children, inner),
-        None => true,
+        // A name that nothing has is most likely a misspelled world.
+        None => find_world(nodes, outer).is_some() || !scene.worlds().is_empty(),
     }
 }
 
-/// The component that `card.title` is in, where `card` is the component or one
-/// that has been placed.
-fn component_of(scene: &Scene, nodes: &[SceneNode], name: &str) -> Option<String> {
-    if scene.find_component(name).is_some() {
-        return Some(name.to_string());
-    }
+fn find_instance<'a>(nodes: &'a [SceneNode], name: &str) -> Option<&'a Instance> {
     match crate::scene::find_node_in(nodes, name) {
-        Some(SceneNode::Instance(instance)) => Some(instance.component.clone()),
+        Some(SceneNode::Instance(instance)) => Some(instance),
         _ => None,
+    }
+}
+
+/// The components before anything has moved, and what the timeline says about
+/// each of them by its own name.
+pub(crate) struct Whole {
+    components: Vec<Component>,
+    shared: BTreeMap<String, Vec<Track>>,
+}
+
+impl Whole {
+    pub(crate) fn of(scene: &Scene, tracks: &[Track]) -> Self {
+        let mut shared: BTreeMap<String, Vec<Track>> = BTreeMap::new();
+        for track in tracks {
+            if let Some((outer, inner)) = track.kind.steps() {
+                if scene.find_component(&outer).is_some() {
+                    let track = track.inside(&inner);
+                    shared.entry(outer).or_default().push(track);
+                }
+            }
+        }
+        Self {
+            components: scene.components.clone(),
+            shared,
+        }
     }
 }
 
 /// Move the things inside components, and return the movements that are left.
 /// `badge.disc` moves the disc in every badge. When `mark` is one badge that
 /// has been placed, `mark.disc` moves the disc in that one only.
-pub(crate) fn move_insides(scene: &mut Scene, tracks: &[Track], t: f64) -> Result<Vec<Track>> {
+pub(crate) fn move_insides(
+    scene: &mut Scene,
+    tracks: &[Track],
+    t: f64,
+    whole: &Whole,
+    inside: &str,
+) -> Result<Vec<Track>> {
+    let on_page = inside.is_empty();
     let mut left = Vec::new();
-    let mut inside: BTreeMap<String, Vec<Track>> = BTreeMap::new();
+    let mut copies: BTreeMap<String, Vec<Track>> = BTreeMap::new();
     for track in tracks {
-        let path = track.kind.path();
-        let split = path.as_deref().and_then(|p| p.split_once('.'));
-        let found = split.and_then(|(outer, inner)| {
-            Some((outer, inner, component_of(scene, &scene.nodes, outer)?))
-        });
-        let Some((outer, inner, component)) = found else {
-            left.push(track.clone());
+        if let Some(children) = each_in_instance(scene, track) {
+            for (name, track) in children {
+                copies.entry(name).or_default().push(track);
+            }
             continue;
-        };
-        if component != outer {
-            let copy = scene.find_component(&component).cloned();
-            if let Some(mut copy) = copy {
-                copy.name = outer.to_string();
-                scene.components.push(copy);
-            }
-            let node = holder(&mut scene.nodes, outer);
-            let node = node.and_then(|n| n.iter_mut().find(|n| n.name() == Some(outer)));
-            if let Some(SceneNode::Instance(instance)) = node {
-                instance.component = outer.to_string();
-            }
         }
-        let mut track = track.clone();
-        track.kind = track.kind.with_path(inner);
-        inside.entry(outer.to_string()).or_default().push(track);
+        match track.kind.steps() {
+            Some((outer, _)) if on_page && whole.shared.contains_key(&outer) => {}
+            Some((outer, inner)) if find_instance(&scene.nodes, &outer).is_some() => {
+                copies.entry(outer).or_default().push(track.inside(&inner));
+            }
+            _ => left.push(track.clone()),
+        }
     }
-    for (name, tracks) in inside {
-        let Some(i) = scene.components.iter().position(|c| c.name == name) else {
+    if on_page {
+        for (name, tracks) in &whole.shared {
+            move_component(scene, name, tracks, t, whole, name)?;
+        }
+    }
+    for (name, own) in copies {
+        let node = holder(&mut scene.nodes, &name);
+        let node = node.and_then(|n| n.iter_mut().find(|n| n.name() == Some(&name)));
+        let Some(SceneNode::Instance(instance)) = node else {
             continue;
         };
-        // For a moment the inside of the component is the page.
-        let children = std::mem::take(&mut scene.components[i].children);
-        let page = std::mem::replace(&mut scene.nodes, children);
-        let moved = crate::animate::move_things(scene, &tracks, t);
-        scene.components[i].children = std::mem::replace(&mut scene.nodes, page);
-        moved.map_err(|e| match e {
-            StrokError::ParseError(message) => {
-                StrokError::ParseError(format!("inside '{name}', {message}"))
-            }
-            other => other,
-        })?;
+        let kind = instance.component.clone();
+        // A component that is inside itself has no end, and drawing it says so.
+        let mut around = inside.split('/').filter_map(|step| step.rsplit(':').next());
+        if around.any(|step| step == kind) {
+            continue;
+        }
+        let copy = format!("{inside}/{name}:{kind}");
+        instance.component.clone_from(&copy);
+        // What is said about every copy is said about this one as well.
+        let shared = whole.shared.get(&kind).into_iter().flatten();
+        let tracks: Vec<Track> = shared.cloned().chain(own).collect();
+        let original = whole.components.iter().find(|c| c.name == kind);
+        scene.components.extend(original.map(|original| Component {
+            name: copy.clone(),
+            ..original.clone()
+        }));
+        move_component(scene, &copy, &tracks, t, whole, &name)?;
     }
     Ok(left)
+}
+
+fn move_component(
+    scene: &mut Scene,
+    component: &str,
+    tracks: &[Track],
+    t: f64,
+    whole: &Whole,
+    known_as: &str,
+) -> Result<()> {
+    let Some(i) = scene.components.iter().position(|c| c.name == component) else {
+        return Ok(());
+    };
+    // For a moment the inside of the component is the page.
+    let children = std::mem::take(&mut scene.components[i].children);
+    let page = std::mem::replace(&mut scene.nodes, children);
+    let moved = crate::animate::move_things(scene, tracks, t, whole, component);
+    scene.components[i].children = std::mem::replace(&mut scene.nodes, page);
+    match moved {
+        Ok(_) => Ok(()),
+        Err(StrokError::ParseError(message)) => Err(StrokError::ParseError(format!(
+            "inside '{known_as}', {message}"
+        ))),
+        Err(other) => Err(other),
+    }
+}
+
+/// With `stagger`, a line about a placed component is about the things in it.
+fn each_in_instance(scene: &Scene, track: &Track) -> Option<Vec<(String, Track)>> {
+    let target = track.kind.target().filter(|_| track.stagger != 0.0)?;
+    let instance = find_instance(&scene.nodes, &target)?;
+    let component = scene.find_component(&instance.component)?;
+    let children = component.children.iter().filter_map(SceneNode::name);
+    let names: Vec<String> = children.map(str::to_string).collect();
+    let tracks = in_line(track, &names).into_iter();
+    Some(tracks.map(|track| (target.clone(), track)).collect())
+}
+
+/// The same movement for each of `names`, one after another. A negative
+/// stagger starts with the last one.
+fn in_line(track: &Track, names: &[String]) -> Vec<Track> {
+    let last = names.len().saturating_sub(1);
+    let turns = names.iter().enumerate().map(|(i, name)| {
+        let turn = if track.stagger < 0.0 { last - i } else { i };
+        let wait = track.stagger.abs() * turn as f64;
+        Track {
+            start: track.start + wait,
+            end: track.end + wait,
+            kind: track.kind.aimed_at(name),
+            stagger: 0.0,
+            ..track.clone()
+        }
+    });
+    turns.collect()
 }
 
 /// Give every movement one target and a value to start from.
@@ -256,6 +344,18 @@ pub(crate) fn settle(scene: &Scene, tracks: &[Track]) -> Result<Vec<Track>> {
             .collect();
         // It goes on from wherever the one before has come.
         let value = match select_track(&earlier, track.start) {
+            Some((from, u)) if from.end > track.start + 1e-9 => {
+                if let TrackKind::Scheme { to, .. } | TrackKind::WorldCamera { to, .. } = &from.kind
+                {
+                    return Err(StrokError::ParseError(format!(
+                        "the timeline is still on its way to '{to}' when `-> {}` starts at {}. \
+                         Start it when that has ended",
+                        track.kind.last_name(),
+                        crate::animate::format_time_secs(track.start)
+                    )));
+                }
+                from.kind.at(u)
+            }
             Some((from, u)) => from.kind.at(u),
             None => None,
         };
@@ -294,8 +394,10 @@ fn spread(scene: &Scene, track: &Track, out: &mut Vec<Track>) -> Result<()> {
         names
     } else {
         match scene.find_node(&target) {
-            Some(SceneNode::Group(group)) if track.stagger != 0.0 => {
-                let children = group.children.iter().filter_map(SceneNode::name);
+            Some(
+                SceneNode::Group(Group { children, .. }) | SceneNode::Frame(Frame { children, .. }),
+            ) if track.stagger != 0.0 => {
+                let children = children.iter().filter_map(SceneNode::name);
                 children.map(str::to_string).collect()
             }
             _ => vec![target.clone()],
@@ -306,19 +408,7 @@ fn spread(scene: &Scene, track: &Track, out: &mut Vec<Track>) -> Result<()> {
             "the timeline is about '{target}', but nothing has a name like that"
         )));
     }
-    // A negative stagger starts with the last one.
-    let last = names.len().saturating_sub(1);
-    for (i, name) in names.into_iter().enumerate() {
-        let turn = if track.stagger < 0.0 { last - i } else { i };
-        let wait = track.stagger.abs() * turn as f64;
-        out.push(Track {
-            start: track.start + wait,
-            end: track.end + wait,
-            kind: track.kind.aimed_at(&name),
-            easing: track.easing,
-            stagger: 0.0,
-        });
-    }
+    out.extend(in_line(track, &names));
     Ok(())
 }
 
@@ -343,26 +433,34 @@ fn find_world<'a>(nodes: &'a [SceneNode], name: &str) -> Option<&'a World> {
     })
 }
 
-impl TrackKind {
-    /// Everything that says where the thing is, as in `card.room.mug`.
-    fn path(&self) -> Option<String> {
-        match self {
-            Self::NodeProp { target, .. } | Self::Show { target, .. } => Some(target.clone()),
-            // The last part is not a component, so it cannot be split off.
-            Self::WorldCamera { world, .. } => Some(world.clone()),
-            Self::WorldProp { world, .. } => Some(world.clone()),
-            _ => None,
-        }
-    }
-
-    fn with_path(&self, path: &str) -> Self {
+impl Track {
+    /// The same movement, for someone who already stands one step further in.
+    fn inside(&self, path: &str) -> Self {
         let mut moved = self.clone();
-        match &mut moved {
-            Self::NodeProp { target, .. } | Self::Show { target, .. } => *target = path.into(),
-            Self::WorldCamera { world, .. } | Self::WorldProp { world, .. } => *world = path.into(),
+        match &mut moved.kind {
+            TrackKind::NodeProp { target, .. } | TrackKind::Show { target, .. } => {
+                *target = path.into();
+            }
+            TrackKind::WorldCamera { world, .. } | TrackKind::WorldProp { world, .. } => {
+                *world = path.into();
+            }
             _ => {}
         }
         moved
+    }
+}
+
+impl TrackKind {
+    /// Where the thing is, one step at a time: `card` and `room.mug`. None when
+    /// there is no step in from here, as for `room.mug` itself.
+    fn steps(&self) -> Option<(String, String)> {
+        let path = match self {
+            Self::NodeProp { target, .. } | Self::Show { target, .. } => target,
+            Self::WorldCamera { world, .. } | Self::WorldProp { world, .. } => world,
+            _ => return None,
+        };
+        let (outer, inner) = path.split_once('.')?;
+        Some((outer.to_string(), inner.to_string()))
     }
 
     /// What it is about, when that can be one of many.
@@ -386,6 +484,13 @@ impl TrackKind {
             _ => {}
         }
         aimed
+    }
+
+    fn last_name(&self) -> &str {
+        match self {
+            Self::Scheme { to, .. } | Self::WorldCamera { to, .. } => to,
+            _ => "",
+        }
     }
 
     fn has_start(&self) -> bool {
@@ -533,11 +638,7 @@ fn at_rest(scene: &Scene, kind: &TrackKind) -> Result<TrackKind> {
                         WorldProp::At => Some(thing.at),
                         WorldProp::Rotation => Some(thing.rotation),
                         WorldProp::Scale => Some([thing.scale, 0.0, 0.0]),
-                        _ => {
-                            let mut values = thing.material.values.iter().rev();
-                            let glow = values.find(|(v, _)| *v == MaterialValue::Glow);
-                            Some([glow.map_or(0.0, |(_, n)| *n), 0.0, 0.0])
-                        }
+                        _ => Some([glow_of(scene, thing), 0.0, 0.0]),
                     })
                 }
             };
@@ -551,6 +652,36 @@ fn at_rest(scene: &Scene, kind: &TrackKind) -> Result<TrackKind> {
         TrackKind::Show { .. } => {}
     }
     Ok(begun)
+}
+
+/// How much light a thing gives off, from the nearest place that says so: the
+/// thing itself, its solid, or the materials they are made of.
+fn glow_of(scene: &Scene, thing: &ThingSpec) -> f64 {
+    let solid = match &thing.what {
+        What::Solid(name) => scene.solids.iter().find(|s| s.name == *name),
+        What::Shape(_) => None,
+    };
+    let mut spec = Some(&thing.material);
+    let mut below = solid.map(|s| &s.material);
+    for _ in 0..16 {
+        let Some(now) = spec else { break };
+        let mut values = now.values.iter().rev();
+        if let Some((_, glow)) = values.find(|(v, _)| *v == MaterialValue::Glow) {
+            return *glow;
+        }
+        spec = match &now.base {
+            Some(name) => {
+                below = None;
+                scene
+                    .materials
+                    .iter()
+                    .find(|m| m.name == *name)
+                    .map(|m| &m.spec)
+            }
+            None => below.take(),
+        };
+    }
+    0.0
 }
 
 fn value_of(scene: &Scene, node: &SceneNode, prop: AnimProp) -> Option<AnimValue> {
@@ -695,6 +826,11 @@ impl Showing {
                 names.extend(n.name().map(str::to_string))
             });
             let names: Vec<&str> = names.iter().map(String::as_str).collect();
+            if let Some(whole) = page.nodes.iter().find_map(|n| boolean_with(n, target)) {
+                return Err(StrokError::ParseError(format!(
+                    "'{target}' is a part of '{whole}', which enters and leaves as a whole"
+                )));
+            }
             let mut message = format!("the timeline shows '{target}', which does not exist");
             if let Some(guess) = suggest(target, &names) {
                 message += &format!(" (did you mean '{guess}'?)");
@@ -715,12 +851,10 @@ impl Showing {
         let mut position = (x * far, y * far);
         let mut scale = None;
         if self.look == Look::Pop {
-            // Around its own middle, as seen among the things beside it.
-            let beside = Scene {
-                nodes: siblings.clone(),
-                ..page
-            };
-            let boxes = crate::resolve::element_bboxes(&beside);
+            // Around its own middle, as measured from what it is in.
+            let mut page = page;
+            stand_still(&mut page.nodes, target);
+            let boxes = crate::resolve::element_bboxes(&page);
             let size = 0.6 + 0.4 * self.seen;
             if let Some((x0, y0, x1, y1)) = boxes.get(target) {
                 position = (
@@ -820,4 +954,45 @@ fn holder<'a>(nodes: &'a mut Vec<SceneNode>, name: &str) -> Option<&'a mut Vec<S
         SceneNode::Frame(frame) => holder(&mut frame.children, name),
         _ => None,
     })
+}
+
+/// Take away what moves and turns the things around `name`, so that its box is
+/// told in the coordinates it was written in. True when it is in `nodes`.
+fn stand_still(nodes: &mut [SceneNode], name: &str) -> bool {
+    nodes.iter_mut().any(|node| {
+        if node.name() == Some(name) {
+            return true;
+        }
+        match node {
+            SceneNode::Group(group) => {
+                let around = stand_still(&mut group.children, name);
+                if around {
+                    (group.position, group.scale) = (None, None);
+                    (group.rotation, group.flip, group.skew) = (None, None, None);
+                }
+                around
+            }
+            SceneNode::Frame(frame) => {
+                let around = stand_still(&mut frame.children, name);
+                if around {
+                    frame.position = None;
+                }
+                around
+            }
+            _ => false,
+        }
+    })
+}
+
+/// The boolean that `name` is a part of.
+fn boolean_with(node: &SceneNode, name: &str) -> Option<String> {
+    let inside = |nodes: &[SceneNode]| nodes.iter().find_map(|n| boolean_with(n, name));
+    match node {
+        SceneNode::Boolean(b) => crate::scene::find_node_in(&b.children, name)
+            .is_some()
+            .then(|| b.name.clone()),
+        SceneNode::Group(group) => inside(&group.children),
+        SceneNode::Frame(frame) => inside(&frame.children),
+        _ => None,
+    }
 }

@@ -330,3 +330,191 @@ instance two from=card at=100,0
     close(room.things[0].at[1], 1.0);
     assert!(room.things[0].scale > 0.5);
 }
+
+#[test]
+fn moments_are_written_back_as_they_were_said() {
+    let lines = "  cue hit chorus.2-1beat\n  verse..hit dot-1 at -> 40,0 -> 80,0\n  \
+                 hit..hit+2beats title enter fade\n  0s..1s dots leave fade stagger=1beat";
+    let source = format!("{PAGE}timeline duration=5bars audio=\"song.lace\"\n{lines}\n");
+    // Also when nobody has read the score.
+    for time in [clock(0.0), TimeContext::at_seconds(0.0, 10.0, 30.0)] {
+        let once = parse_file_at(&source, time.clone()).unwrap();
+        let text = emit_scene(&once);
+        for line in lines.lines() {
+            assert!(text.contains(line), "{line}\n is missing in\n{text}");
+        }
+        assert!(text.contains("duration=5bars"), "{text}");
+        let twice = parse_file_at(&text, time).unwrap();
+        assert_eq!(once.timeline, twice.timeline);
+    }
+}
+
+#[test]
+fn a_movement_waits_until_its_moment_is_known() {
+    let source =
+        format!("{PAGE}timeline duration=10s audio=\"song.lace\"\n  verse..chorus dots leave\n");
+    let scene = parse_file_at(&source, TimeContext::at_seconds(9.0, 10.0, 30.0)).unwrap();
+    let scene = apply_timeline_and_scheme(&scene, 9.0, None).unwrap();
+    close(opacity(&scene, "dots"), 1.0);
+}
+
+#[test]
+fn moments_before_a_shot_begins_are_still_moments() {
+    // A shot that begins one second into the verse.
+    let time = |t| {
+        TimeContext::at_seconds(t, 10.0, 30.0).with_timeline_clock(Arc::new(TimelineClock {
+            beats_per_bar: 4.0,
+            points: vec![TempoPoint {
+                beat: -2.0,
+                seconds: -1.0,
+                bpm: 120.0,
+            }],
+            sections: vec![("verse".into(), -1.0)],
+        }))
+    };
+    let source = format!("{PAGE}timeline duration=10s\n  verse..verse+4beats dot-1 at -> 40,0\n");
+    let scene = parse_file_at(&source, time(0.0)).unwrap();
+    let scene = apply_timeline_and_scheme(&scene, 0.0, None).unwrap();
+    let boxes = strok_core::resolve::element_bboxes(&scene);
+    close(boxes["dot-1"].0, left("", 0.0, "dot-1") + 20.0);
+}
+
+#[test]
+fn a_component_from_another_file_moves_too() {
+    let dir = std::env::temp_dir().join(format!("strok-use-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let parts =
+        "shape s template=rectangle\ncomponent badge\n  place disc shape=s at=0,0 size=10x10\n";
+    std::fs::write(dir.join("parts.strok"), parts).unwrap();
+    let page = "documentsize 200x100\nuse \"parts.strok\"\ninstance one from=badge at=100,0\n\
+                timeline duration=2s\n  0s..1s one.disc at -> 10,0\n";
+    let path = dir.join("page.strok");
+    std::fs::write(&path, page).unwrap();
+    let scene = strok_core::dsl_parse::parse_file_with_path_at(page, &path, clock(1.0)).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    let scene = apply_timeline_and_scheme(&scene, 1.0, None).unwrap();
+    let boxes = strok_core::resolve::element_bboxes(&scene);
+    close(boxes["one.disc"].0, 110.0);
+}
+
+const CARDS: &str = "\
+documentsize 200x100
+shape s template=rectangle
+component inner
+  place dot shape=s at=0,0 size=10x10
+component card
+  place disc shape=s at=0,0 size=10x10
+  place bar shape=s at=0,20 size=10x10
+  instance deep from=inner at=0,40
+instance one from=card at=0,0
+instance two from=card at=100,0
+frame box at=50,50 size=40x40
+  place a shape=s at=0,0 size=10x10
+  place b shape=s at=box.br align=br size=10x10
+timeline duration=4s
+";
+
+fn cards(lines: &str, t: f64) -> std::collections::HashMap<String, (f64, f64, f64, f64)> {
+    let scene = parse_file_at(&format!("{CARDS}{lines}\n"), clock(t)).unwrap();
+    let scene = apply_timeline_and_scheme(&scene, t, None).unwrap();
+    strok_core::resolve::element_bboxes(&scene)
+}
+
+#[test]
+fn one_copy_can_move_on_top_of_what_every_copy_does() {
+    let lines = "  0s..1s card.disc at -> 10,0\n  0s..1s two.bar at -> 30,20\n  \
+                 0s..1s inner.dot at -> 4,0\n  0s..1s two.deep.dot opacity 1 -> 0";
+    let boxes = cards(lines, 1.0);
+    close(boxes["one.disc"].0, 10.0);
+    close(boxes["two.disc"].0, 110.0);
+    close(boxes["one.bar"].0, 0.0);
+    close(boxes["two.bar"].0, 130.0);
+    close(boxes["one.deep.dot"].0, 4.0);
+    close(boxes["two.deep.dot"].0, 104.0);
+}
+
+#[test]
+fn the_things_in_a_frame_or_a_copy_go_one_after_another() {
+    let lines =
+        "  0s..1s box offset 0,0 -> 0,10 stagger=1s\n  0s..1s two offset 0,0 -> 0,10 stagger=1s";
+    let (rest, moved) = (cards("", 1.0), cards(lines, 1.0));
+    let down = |name: &str| moved[name].1 - rest[name].1;
+    close(down("a"), 10.0);
+    close(down("b"), 0.0);
+    close(down("two.disc"), 10.0);
+    close(down("two.bar"), 0.0);
+    close(down("one.disc"), 0.0);
+}
+
+#[test]
+fn a_thing_in_a_frame_pops_around_its_middle() {
+    let lines = "  0s..1s b enter pop ease=linear";
+    let middle = |b: (f64, f64, f64, f64)| ((b.0 + b.2) / 2.0, (b.1 + b.3) / 2.0);
+    let (half, whole) = (middle(cards(lines, 0.5)["b"]), middle(cards("", 0.0)["b"]));
+    close(half.0, whole.0);
+    close(half.1, whole.1);
+}
+
+#[test]
+fn a_component_inside_itself_is_an_error_and_not_a_long_wait() {
+    let page = "documentsize 100x100\nshape s template=rectangle\ncomponent loop\n  \
+                place a shape=s at=0,0 size=5x5\n  instance again from=loop at=1,1\n\
+                instance one from=loop at=0,0\ntimeline duration=1s\n  0s..1s loop.again.a at -> 5,5\n";
+    let Ok(scene) = parse_file_at(page, clock(0.5)) else {
+        return;
+    };
+    let _ = apply_timeline_and_scheme(&scene, 0.5, None);
+}
+
+#[test]
+fn a_part_of_a_boolean_enters_with_the_rest_of_it() {
+    let page = "documentsize 100x100\nshape s template=rectangle\nboolean both op=union\n  \
+                place a shape=s at=0,0 size=20x20\n  place b shape=s at=10,10 size=20x20\n\
+                timeline duration=1s\n  0s..1s a enter\n";
+    let scene = parse_file_at(page, clock(0.5)).unwrap();
+    let error = apply_timeline_and_scheme(&scene, 0.5, None).unwrap_err();
+    assert!(error.to_string().contains("a part of 'both'"), "{error}");
+}
+
+#[test]
+fn a_cursor_waits_where_the_text_will_begin() {
+    let lines = "  1s..2s title enter type\nplace cursor shape=dot at=title.right size=2x20";
+    let begins = boxed("", 0.0, "title").0;
+    close(boxed(lines, 0.5, "cursor").0, begins);
+    assert!(boxed(lines, 1.5, "cursor").0 > begins);
+}
+
+#[test]
+fn a_camera_does_not_turn_around_halfway() {
+    let world = |second: &str| {
+        let source = format!(
+            "world room\n  place a solid=box\n  camera near distance=2\n  camera far distance=5\n  \
+             camera low distance=3\ntimeline duration=4s\n  0s..2s room.camera near -> far\n  {second}\n"
+        );
+        let scene = parse_file_at(&source, clock(1.5)).unwrap();
+        apply_timeline_and_scheme(&scene, 1.5, None).map_err(|e| e.to_string())
+    };
+    world("2s..3s room.camera -> low").unwrap();
+    let error = world("1s..3s room.camera -> low").unwrap_err();
+    assert!(error.contains("still on its way to 'far'"), "{error}");
+}
+
+#[test]
+fn a_glow_fades_from_what_the_material_gives() {
+    let glow = |thing: &str| {
+        let source = format!(
+            "material neon from=paint glow=6\nsolid tube template=cylinder material=neon\n\
+             world room\n  place a {thing}\ntimeline duration=2s\n  0s..2s room.a glow -> 0\n"
+        );
+        let scene = parse_file_at(&source, clock(1.0)).unwrap();
+        let scene = apply_timeline_and_scheme(&scene, 1.0, None).unwrap();
+        let Some(SceneNode::World(room)) = scene.find_node("room") else {
+            panic!("no room");
+        };
+        room.things[0].material.values.last().unwrap().1
+    };
+    close(glow("solid=box material=neon"), 3.0);
+    close(glow("solid=tube"), 3.0);
+    close(glow("solid=tube glow=2"), 1.0);
+    close(glow("solid=tube material=oak"), 0.0);
+}

@@ -537,3 +537,47 @@ fn a_misspelled_attribute_is_not_ignored() {
     let timeline = error("timeline duration=2s pfs=30\n");
     mentions(&timeline, &["a timeline has no attribute 'pfs'", "fps"]);
 }
+
+#[test]
+fn things_stand_on_a_floor_at_any_height() {
+    let s = staged(
+        "world room
+  floor oak height=-0.5
+  place low solid=box size=0.2
+  place high solid=box size=0.2 on=low
+  place flying solid=box center=0,2,0 size=0.2
+",
+    );
+    near(&s.job.things[0].at, &[0.0, -0.5, 0.0]);
+    near(&s.job.things[1].at, &[0.0, -0.3, 0.0]);
+    near(&s.job.things[2].at, &[0.0, 1.9, 0.0]);
+}
+
+#[test]
+fn a_camera_stands_somewhere_or_goes_around() {
+    let source = "world room\n  place a solid=box\n  camera main from=1,1,4 distance=9 look=a\n";
+    let error = parse_file(source).unwrap_err().to_string();
+    assert!(error.contains("a camera stands at from="), "{error}");
+}
+
+#[test]
+fn a_label_is_only_drawn_while_its_thing_is_seen() {
+    let drawn = |eye: &str| {
+        let source = format!(
+            "documentsize 400x200
+shape dot template=ellipse
+shape words template=text
+  content \"Ball\"
+world room
+  place ball solid=sphere size=0.2
+  camera main from={eye} look=0,0.1,0
+place label shape=words at=room.ball.top
+place mark shape=dot at=room.ball.top size=4x4
+"
+        );
+        let svg = strok_core::resolve::resolve_scene(&parse_file(&source).unwrap());
+        (svg.contains("Ball"), svg.contains("id=\"mark\""))
+    };
+    assert_eq!(drawn("0,0.1,3"), (true, true));
+    assert_eq!(drawn("0,0.1,0.02"), (false, false));
+}

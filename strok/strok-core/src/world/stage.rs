@@ -39,7 +39,8 @@ pub fn stage(scene: &Scene, world: &World) -> Stage {
         pictures: Vec::new(),
         drawings: HashMap::new(),
     };
-    let placed = props.place_all(&world.things);
+    let ground = world.floor.as_ref().map_or(0.0, |floor| floor.height);
+    let placed = props.place_all(&world.things, ground);
     let rest = if world.rest == world.things {
         None
     } else {
@@ -49,7 +50,7 @@ pub fn stage(scene: &Scene, world: &World) -> Stage {
             pictures: Vec::new(),
             drawings: std::mem::take(&mut props.drawings),
         };
-        Some(props.place_all(&world.rest))
+        Some(props.place_all(&world.rest, ground))
     };
 
     let light = light(scene, world.light.as_ref());
@@ -91,6 +92,11 @@ pub fn stage(scene: &Scene, world: &World) -> Stage {
     let shot = set.shot();
     let still: Vec<Vec3> = set.rest.iter().flat_map(corners).collect();
     let (middle, reach) = extent(&still);
+    let room = Set {
+        placed: set.rest,
+        ..set
+    }
+    .farthest_camera(middle);
     let lens = Lens {
         eye: shot.eye(),
         forward: shot.forward,
@@ -120,6 +126,7 @@ pub fn stage(scene: &Scene, world: &World) -> Stage {
             things: placed.into_iter().map(|p| p.thing).collect(),
             middle,
             reach,
+            room,
             pictures: props.pictures,
         },
         seen,
@@ -268,6 +275,9 @@ impl Props<'_> {
             }
             let scene = alone(self.scene, SceneNode::Place(place));
             let bounds = *resolve::element_bboxes(&scene).get("drawing")?;
+            if shape.is_text() && bounds.0 >= bounds.2 {
+                return None;
+            }
             let room = if tight { 0.0 } else { room_around(shape) };
             (scene, bounds, room)
         } else {
@@ -523,7 +533,9 @@ fn reach(form: &Form, turn: &[Vec3; 3], half: Vec3) -> f64 {
 }
 
 impl Props<'_> {
-    fn place_all(&mut self, things: &[ThingSpec]) -> Vec<Placed> {
+    /// Everything in its place. Things stand on the `ground` when nothing else
+    /// is below them.
+    fn place_all(&mut self, things: &[ThingSpec], ground: f64) -> Vec<Placed> {
         let mut built: Vec<Placed> = things.iter().filter_map(|spec| self.build(spec)).collect();
         // Things can stand on each other in any order.
         let index = |name: &str, built: &[Placed]| built.iter().position(|p| p.thing.name == name);
@@ -536,7 +548,7 @@ impl Props<'_> {
                 let lift = [0.0, built[i].reach, 0.0];
                 let center = match &spec.stand {
                     Stand::Center => spec.at,
-                    Stand::Base => add(spec.at, lift),
+                    Stand::Base => add(add(spec.at, [0.0, ground, 0.0]), lift),
                     Stand::On(other) => match index(other, &built) {
                         Some(j) if done[j] => {
                             let below = &built[j];
@@ -842,6 +854,17 @@ impl Set<'_> {
                 None => self.look(&CameraSpec::new("camera")),
             },
         }
+    }
+
+    /// How far from `middle` the cameras stand, at the most.
+    fn farthest_camera(&self, middle: Vec3) -> f64 {
+        let usual = [CameraSpec::new("camera")];
+        let cameras = match self.world.cameras.as_slice() {
+            [] => &usual,
+            cameras => cameras,
+        };
+        let away = |camera| length(sub(self.look(camera).eye(), middle));
+        cameras.iter().map(away).fold(0.0, f64::max)
     }
 
     fn find(&self, name: &str) -> Option<&Placed> {

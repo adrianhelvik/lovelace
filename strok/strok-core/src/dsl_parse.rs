@@ -10,8 +10,8 @@ use crate::types::*;
 use crate::world::model::WorldProp;
 
 use crate::animate::{
-    AnimProp, AnimValue, CameraProp, CameraValue, Easing, Sequence, Shot, TimeContext, TimeValue,
-    Timeline, Track, TrackKind, Transition,
+    AnimProp, AnimValue, CameraProp, CameraValue, Easing, Said, Sequence, Shot, TimeContext,
+    TimeValue, Timeline, Track, TrackKind, Transition,
 };
 use crate::diagnostics::{suggest, Diagnostic};
 use crate::expr::{eval_scalar, Env};
@@ -118,7 +118,13 @@ pub fn parse_file_at(input: &str, time: TimeContext) -> Result<Scene> {
     scene.runtime.eval_time = eval_time;
     scene.runtime.eval_frame = eval_frame;
     scene.runtime.eval_moment = eval_moment;
+    parser.read_timeline(&mut scene)?;
     Ok(scene)
+}
+
+/// Parse a document that another one uses. Its own timeline has no say there.
+fn parse_module(input: &str, time: &TimeContext) -> Result<Scene> {
+    LineParser::new_with_time(tokenize_lines(input), time.clone()).parse_scene()
 }
 
 /// The frame whose exposure contains `time`. A moment inside the exposure
@@ -166,6 +172,7 @@ pub fn parse_file_with_path_at(input: &str, file_path: &Path, time: TimeContext)
     let mut visited = HashSet::new();
     visited.insert(canonical.clone());
     resolve_imports(&mut scene, file_path, &mut visited, &time)?;
+    parser.read_timeline(&mut scene)?;
 
     Ok(scene)
 }
@@ -196,7 +203,7 @@ fn resolve_imports(
 
             // Std modules are self-contained (no further imports), but reuse
             // the same recursive resolver for consistency/future-proofing.
-            let mut imported_scene = parse_file_at(source, time.clone())?;
+            let mut imported_scene = parse_module(source, time)?;
             let marker = PathBuf::from(format!("std::{}", module_name));
             resolve_imports(&mut imported_scene, &marker, visited, time)?;
             merge_shaders(scene, &mut imported_scene, import.namespace.as_deref());
@@ -230,7 +237,7 @@ fn resolve_imports(
             StrokError::ParseError(format!("cannot read import '{}': {}", import.path, e))
         })?;
 
-        let mut imported_scene = parse_file_at(&content, time.clone())?;
+        let mut imported_scene = parse_module(&content, time)?;
         resolve_imports(&mut imported_scene, &canonical, visited, time)?;
         // Allow diamond imports (e.g. shot -> assets -> palette AND shot -> palette).
         visited.remove(&canonical);
@@ -607,7 +614,6 @@ impl LineParser {
             self.parse_one_top_level(&keyword, base_indent, &mut scene)?;
         }
 
-        self.read_timeline(&mut scene)?;
         Ok(scene)
     }
 
@@ -3331,23 +3337,37 @@ fn parse_timeline_block(line: &Line, body: &[Line], env: &Env, scene: &Scene) ->
     }
 
     let in_world = |target: &str| crate::timeline::stands_in_world(scene, &scene.nodes, target);
-    let clock = env.time().timeline_clock.clone();
+    let score = env.time().timeline_clock.as_deref();
+    // The names of a score are known once it has been read. Until then they do
+    // not hinder a look at the document.
+    let unread = score.is_none() && header.audio.is_some();
+    let own_tempo = header.bpm.map(|bpm| crate::animate::TimelineClock {
+        beats_per_bar: 4.0,
+        points: vec![crate::animate::TempoPoint {
+            beat: 0.0,
+            seconds: 0.0,
+            bpm,
+        }],
+        sections: score.map_or_else(Vec::new, |s| s.sections.clone()),
+    });
+    let clock = own_tempo.as_ref().or(score);
     let mut cues = crate::timeline::Cues::new();
+    let mut said_cues = Vec::new();
     let mut tracks = Vec::new();
     for body_line in body {
-        let at = |raw: &str, cues: &crate::timeline::Cues| {
-            let found = crate::timeline::moment(raw, cues, clock.as_deref(), &seconds);
-            match found {
-                // The names of a score are known once it has been read. Until
-                // then they do not hinder a look at the document.
-                Err(_) if clock.is_none() && header.audio.is_some() => Ok(0.0),
-                found => found.map_err(|e| parse_err(body_line, &plain(&e))),
-            }
+        let at = |raw: &str, cues: &crate::timeline::Cues| match crate::timeline::moment(
+            raw, cues, clock, &seconds,
+        ) {
+            Err(_) if unread => Ok(None),
+            found => found
+                .map(Some)
+                .map_err(|e| parse_err(body_line, &plain(&e))),
         };
         match body_line.tokens.as_slice() {
             [] => {}
-            [cue, name, time] if cue == "cue" => {
-                if TimeValue::parse(name).is_ok() || cues.contains_key(name) {
+            [cue, name, said] if cue == "cue" => {
+                let taken = said_cues.iter().any(|(known, _)| known == name);
+                if TimeValue::parse(name).is_ok() || taken {
                     return Err(parse_err(
                         body_line,
                         &format!("'{name}' already means something. Pick another name"),
@@ -3355,8 +3375,10 @@ fn parse_timeline_block(line: &Line, body: &[Line], env: &Env, scene: &Scene) ->
                 }
                 crate::types::validate_ident(name)
                     .map_err(|e| parse_err(body_line, &format!("invalid name: {}", plain(&e))))?;
-                let time = at(time, &cues)?;
-                cues.insert(name.clone(), time);
+                if let Some(time) = at(said, &cues)? {
+                    cues.insert(name.clone(), time);
+                }
+                said_cues.push((name.clone(), said.clone()));
             }
             [cue, ..] if cue == "cue" => {
                 return Err(parse_err(
@@ -3374,7 +3396,10 @@ fn parse_timeline_block(line: &Line, body: &[Line], env: &Env, scene: &Scene) ->
         }
     }
 
+    let said = parse_kv_attrs(&line.tokens[1..]).get("duration").cloned();
     Ok(Timeline {
+        said: said.unwrap_or_else(|| crate::animate::format_time_secs(duration)),
+        cues: said_cues,
         duration,
         fps: header.fps.unwrap_or(30.0),
         bpm: header.bpm,
@@ -3398,7 +3423,7 @@ fn plain(error: &StrokError) -> String {
 fn parse_timeline_track(
     line: &Line,
     env: &Env,
-    at: &dyn Fn(&str) -> Result<f64>,
+    at: &dyn Fn(&str) -> Result<Option<f64>>,
     seconds: &dyn Fn(TimeValue) -> f64,
     in_world: &dyn Fn(&str) -> bool,
 ) -> Result<Vec<Track>> {
@@ -3411,7 +3436,14 @@ fn parse_timeline_track(
             ),
         ));
     };
-    let (start, end) = (at(start_raw)?, at(end_raw)?);
+    let times = at(start_raw)?.zip(at(end_raw)?);
+    let (start, end) = times.unwrap_or_default();
+    let mut said = Said {
+        span: span.clone(),
+        stagger: None,
+        step: 0,
+        known: times.is_some(),
+    };
     if end < start {
         return Err(parse_err(
             line,
@@ -3425,6 +3457,7 @@ fn parse_timeline_track(
         if let Some(raw) = token.strip_prefix("ease=") {
             easing = Some(Easing::parse(raw).map_err(|e| parse_err(line, &format!("{e}")))?);
         } else if let Some(raw) = token.strip_prefix("stagger=") {
+            said.stagger = Some(raw.to_string());
             let (sign, raw) = match raw.strip_prefix('-') {
                 Some(raw) => (-1.0, raw),
                 None => (1.0, raw),
@@ -3473,6 +3506,7 @@ fn parse_timeline_track(
             },
             easing: easing.unwrap_or(look.usual_easing(leaves)),
             stagger,
+            said,
         }]);
     }
     if by.is_some() {
@@ -3523,6 +3557,10 @@ fn parse_timeline_track(
             kind: parse_movement(line, what, from, to, env, in_world)?,
             easing: easing.unwrap_or(Easing::Linear),
             stagger,
+            said: Said {
+                step: i,
+                ..said.clone()
+            },
         });
         from = Some(to);
     }

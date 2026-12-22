@@ -305,9 +305,11 @@ fn node_bounds(node: &SceneNode, boxes: &HashMap<String, Bounds>) -> Option<Boun
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::soundtrack::Soundtrack;
     use crate::{render_frames_dir, render_video, TempFileGuard};
     use lovelace::audio::beat_map::BeatMap;
     use std::process::Command;
+    use strok_core::animate::TimeValue;
 
     const CARD: &str = "documentsize 64x32
 shape card template=rectangle
@@ -472,6 +474,27 @@ group fixed at=30,4
         assert!(!preview.frame(3.5, 64).unwrap().is_empty());
         assert!(preview.layers(3.5).unwrap().is_empty());
     }
+
+    #[test]
+    fn beats_and_sections_in_a_shot_are_counted_from_its_start() {
+        let options = AnimateOptions {
+            host_clock: Some((BeatMap::new(48_000.0, 60.0, &[(3.0, 120.0)]), 3.0)),
+            ..Default::default()
+        };
+        let mut track = Soundtrack::load(None, 10.0, None, &options).unwrap();
+        let clock = std::sync::Arc::make_mut(&mut track.timeline_clock);
+        clock.sections = vec![("verse".into(), 1.0), ("chorus".into(), 3.0)];
+        let time = track.shot_context(2.0, 0.5, 4.0, 10.0);
+        let clock = time.timeline_clock.unwrap();
+        // One beat at the first tempo, and the others twice as fast.
+        assert_eq!(clock.seconds(TimeValue::Beats(1.0)), 1.0);
+        assert_eq!(clock.seconds(TimeValue::Beats(3.0)), 2.0);
+        let sections = vec![("verse".into(), -1.0), ("chorus".into(), 1.0)];
+        assert_eq!(clock.sections, sections);
+        assert_eq!(time.t, 0.5);
+        assert_eq!(time.audio.unwrap().beat, 2.5);
+    }
+
     #[test]
     fn timeline_spans_use_the_host_tempo_map_and_meter() {
         let source =

@@ -103,6 +103,23 @@ impl Soundtrack {
             .with_timeline_clock(Arc::clone(&self.timeline_clock))
     }
 
+    /// The time inside a shot that begins at `start`. Beats and the sections of
+    /// the score are counted from there.
+    pub fn shot_context(&self, start: f64, t: f64, duration: f64, fps: f64) -> TimeContext {
+        let mut clock = TimelineClock::clone(&self.timeline_clock);
+        let first = clock.beat_at(start);
+        for point in &mut clock.points {
+            point.beat -= first;
+            point.seconds -= start;
+        }
+        for (_, begins) in &mut clock.sections {
+            *begins -= start;
+        }
+        TimeContext::at_seconds(t, duration, fps)
+            .with_audio(self.signals_at(start + t))
+            .with_timeline_clock(Arc::new(clock))
+    }
+
     pub fn timeline_duration(&self, header: Option<&TimelineHeader>) -> Option<f64> {
         header.map(|header| self.timeline_clock.seconds(header.duration))
     }

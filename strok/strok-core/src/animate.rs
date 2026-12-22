@@ -305,7 +305,23 @@ pub struct Timeline {
     pub fps: f64,
     pub bpm: Option<f64>,
     pub audio: Option<String>,
+    /// The duration as it was written, such as `8bars`.
+    pub said: String,
+    /// Moments with a name, and the time each was given, as written.
+    pub cues: Vec<(String, String)>,
     pub tracks: Vec<Track>,
+}
+
+/// How a line of a timeline said when it happens. The same words mean other
+/// seconds when the tempo changes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Said {
+    pub span: String,
+    pub stagger: Option<String>,
+    /// Which of the steps on the way this is, in a line that passes several.
+    pub step: usize,
+    /// False while it uses a moment of a score that has not been read.
+    pub known: bool,
 }
 
 /// One timed interpolation span inside a [`Timeline`].
@@ -318,6 +334,7 @@ pub struct Track {
     /// Seconds between one thing and the next, when it is about several.
     /// Negative starts with the last one.
     pub stagger: f64,
+    pub said: Said,
 }
 
 /// What a [`Track`] animates. Without a `from` it goes on from where the thing
@@ -1016,7 +1033,11 @@ pub fn apply_timeline_and_scheme(scene: &Scene, t: f64, scheme: Option<&str>) ->
     };
 
     let mut out = scene.clone();
-    let settled = move_things(&mut out, &timeline.tracks, t)?;
+    // Nothing can be said about a moment in a score that has not been read.
+    let known = timeline.tracks.iter().filter(|track| track.said.known);
+    let known: Vec<Track> = known.cloned().collect();
+    let whole = crate::timeline::Whole::of(&out, &known);
+    let settled = move_things(&mut out, &known, t, &whole, "")?;
 
     // 1. Validate all scheme names referenced by scheme tracks and compute
     //    the effective palette (possibly Oklab-morphed between two schemes).
@@ -1117,8 +1138,16 @@ pub fn apply_timeline_and_scheme(scene: &Scene, t: f64, scheme: Option<&str>) ->
 
 /// Put everything that `tracks` are about where it is at `t`. Returns the tracks
 /// with nothing left out, for those that are about the whole picture.
-pub(crate) fn move_things(out: &mut Scene, tracks: &[Track], t: f64) -> Result<Vec<Track>> {
-    let tracks = crate::timeline::move_insides(out, tracks, t)?;
+///
+/// `inside` is the component that is the page for now, or empty.
+pub(crate) fn move_things(
+    out: &mut Scene,
+    tracks: &[Track],
+    t: f64,
+    whole: &crate::timeline::Whole,
+    inside: &str,
+) -> Result<Vec<Track>> {
+    let tracks = crate::timeline::move_insides(out, tracks, t, whole, inside)?;
     let settled = crate::timeline::settle(out, &tracks)?;
     let mut node_tracks: BTreeMap<(&str, AnimProp), Vec<&Track>> = BTreeMap::new();
     let mut world_tracks: BTreeMap<(&str, &str, Option<WorldProp>), Vec<&Track>> = BTreeMap::new();

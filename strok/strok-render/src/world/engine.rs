@@ -967,6 +967,7 @@ mod tests {
             }],
             middle: [0.0, 0.5, 0.0],
             reach: 0.9,
+            room: 4.0,
             pictures: Vec::new(),
         }
     }

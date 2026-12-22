@@ -355,3 +355,29 @@ fn a_page_that_stands_on_the_floor_is_seen_to_its_lower_edge() {
         );
     }
 }
+
+#[test]
+fn a_floor_goes_on_past_the_edges_of_the_picture() {
+    if !available() {
+        return;
+    }
+    // The camera stands high up and far away, and sees nothing but the floor.
+    let look = |floor: &str| {
+        let room = format!(
+            "documentsize 320x180
+world room
+  light studio
+  floor {floor}
+  backdrop #ffffff
+  place ball solid=sphere size=0.2
+  camera main from=0,14,3 look=0,0,0 lens=24
+"
+        );
+        draw(&room, 0.1)
+    };
+    let red = look("fill=#aa0000 roughness=1");
+    for (x, y) in [(2, 2), (317, 2), (2, 177), (317, 177)] {
+        let [r, g, _, _] = red.get_pixel(x, y).0;
+        assert!(r > 15 && g < r / 3, "at {x},{y}: {:?}", red.get_pixel(x, y));
+    }
+}

@@ -106,6 +106,7 @@ fn main() {
         things,
         middle: [0.0, 0.4, 0.0],
         reach: 1.2,
+        room: 4.0,
         pictures: Vec::new(),
     };
     let context = RenderContext::new();

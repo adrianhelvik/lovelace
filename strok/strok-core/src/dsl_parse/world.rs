@@ -634,13 +634,13 @@ fn parse_camera(line: &Line, env: &Env) -> Result<CameraSpec> {
     if let Some(raw) = attrs.get("orbit") {
         camera.orbit = Some(eval_coord(line, raw, env)?);
     }
+    camera.distance = positive(line, &attrs, "distance", env)?;
     if camera.from.is_some() && (camera.orbit.is_some() || camera.distance.is_some()) {
         return Err(parse_err(
             line,
             "a camera stands at from=, or goes around with orbit= and distance=",
         ));
     }
-    camera.distance = positive(line, &attrs, "distance", env)?;
     camera.lens = positive(line, &attrs, "lens", env)?;
     camera.aperture = positive(line, &attrs, "aperture", env)?;
     camera.roll = number(line, &attrs, "roll", env)?;

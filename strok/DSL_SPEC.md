@@ -953,7 +953,7 @@ and components. The lines inside it:
 |---|---|
 | `light <name>` | Where the light comes from. Lamps: `studio` (the usual), `softbox`, `window`, `rim`, `dark`. Skies: `noon`, `golden-hour`, `blue-hour`, `overcast`, `night`. |
 | `light "place.hdr"` | A photo of a real place, all the way around, as the light and the backdrop. |
-| `floor <material>` | A floor. `floor shadow` is invisible and only receives shadows. `height=` moves it. |
+| `floor <material>` | A floor. `floor shadow` is invisible and only receives shadows. `height=` moves it, and the things that stand on it follow. |
 | `backdrop none`, `sky` or `#hex` | What is seen behind the things. With `none` the page shows. |
 | `place <name> solid=` or `shape=` | One thing. |
 | `camera <name>` | Where it is seen from. The first camera is used, and a timeline can go to the others. |
@@ -989,8 +989,9 @@ world outside
 - `scale=`, and any material attribute.
 
 `shape=` stands a flat drawing up in the room, like a poster or a screen. A
-component works too, with everything that moves in it. Its colors are exactly
-those of the drawing.
+component works too, with everything that moves in it. It is as large as the page,
+so what it leaves empty counts in its size. Its colors are exactly those of the
+drawing.
 
 ### `solid`
 
@@ -1049,7 +1050,8 @@ The values go from 0 to 1 unless something else is said:
 
 A thing in a world has a rectangle on the page. Flat shapes can use it like any
 other: `place label shape=note at=room.ball.top align=bottom offset=0,-12` follows the
-ball wherever it and the camera go.
+ball wherever it and the camera go. While the ball is behind the camera, the label is
+not drawn.
 
 ### Speed
 
@@ -1138,8 +1140,9 @@ and remains **additive / backwards-compatible**; diagnostics only improve the
 
 ## Motion & Video (Strøk Motion)
 
-Every animated `.strok` file stays a valid static document at `t = 0`. Two
-composable layers drive motion:
+Every animated `.strok` file is a still drawing as well. `strok render` draws it as
+it is written, before the timeline moves anything, and `strok render --at 2s` draws a
+moment of the film. Two composable layers drive motion:
 
 ### 1. Procedural time expressions
 
@@ -1211,7 +1214,7 @@ ends. The looks are `fade`, `rise`, `fall`, `left`, `right`, `pop` and `type`, w
 text appears one letter at a time. `by=` is how far it moves.
 
 **`stagger=<time>` lets many things go one after another.** `dot-*` is everything with
-a name that starts with `dot-`. A group with `stagger` moves the things inside it.
+a name that starts with `dot-`. With `stagger`, a group, a frame or a placed component moves the things inside it.
 A negative time starts with the last one.
 
 ```strok
@@ -1221,7 +1224,9 @@ A negative time starts with the last one.
 
 **Moments can have names.** `cue <name> <time>` gives one a name, and the sections of
 an attached `.lace` score have names already. Add or subtract a time from either.
-When a section is played several times, `chorus.2` is the second one.
+When a section is played several times, `chorus.2` is the second one. In a shot of a
+`sequence`, times count from where the shot begins, and the names still mean the same
+moments of the score.
 
 ```strok
 timeline duration=8bars audio="song.lace"
@@ -1232,7 +1237,8 @@ timeline duration=8bars audio="song.lace"
 
 **A dot goes inside.** `room.mug` is the mug in the world `room`, and `card.title` is the
 title in the component `card`, in every copy of it. When `first` is one copy, placed
-with `instance`, `first.title` is the title in that copy only.
+with `instance`, `first.title` is the title in that copy only, on top of what every copy
+does.
 
 | In a world | |
 |---|---|

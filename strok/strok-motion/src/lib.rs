@@ -547,8 +547,7 @@ impl RenderPlan {
                     for frac in [0.0_f64, 0.5, 1.0] {
                         let global_t = start + (end - start) * frac;
                         let local_t = global_t - shot.start;
-                        let tc = TimeContext::at_seconds(local_t, shot.duration, *fps)
-                            .with_audio(track.signals_at(global_t));
+                        let tc = track.shot_context(shot.start, local_t, shot.duration, *fps);
                         if let Ok((svg, _, _)) =
                             render_frame_svg(&shot.source, Some(&shot.path), tc, sc)
                         {
@@ -710,10 +709,7 @@ fn render_sequence_rgba(
             fps,
             (w, h),
             &shot_opts,
-            |offset| {
-                TimeContext::at_seconds(local_t + offset, shot.duration, fps)
-                    .with_audio(track.signals_at(clamped_t + offset))
-            },
+            |offset| track.shot_context(shot.start, local_t + offset, shot.duration, fps),
         )
         .with_context(|| format!("failed to rasterize shot {}", shot.index + 1))
     };

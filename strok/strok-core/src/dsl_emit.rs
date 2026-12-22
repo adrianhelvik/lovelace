@@ -70,7 +70,7 @@ pub fn emit_scene(scene: &Scene) -> String {
     if let Some(tl) = &scene.timeline {
         out.push_str(&format!(
             "\ntimeline duration={} fps={}",
-            crate::animate::format_time_secs(tl.duration),
+            tl.said,
             fmt_num(tl.fps),
         ));
         if let Some(bpm) = tl.bpm {
@@ -80,12 +80,17 @@ pub fn emit_scene(scene: &Scene) -> String {
             out.push_str(&format!(" audio=\"{}\"", audio));
         }
         out.push('\n');
-        for track in &tl.tracks {
-            let span = format!(
-                "{}..{}",
-                crate::animate::format_time_secs(track.start),
-                crate::animate::format_time_secs(track.end),
-            );
+        for (name, time) in &tl.cues {
+            out.push_str(&format!("  cue {name} {time}\n"));
+        }
+        for (i, track) in tl.tracks.iter().enumerate() {
+            if track.said.step > 0 {
+                continue;
+            }
+            let span = &track.said.span;
+            let next = tl.tracks[i + 1..].iter();
+            let further = next.take_while(|t| t.said.step > 0);
+            let further: String = further.map(|t| t.kind.further()).collect();
             let usual = match &track.kind {
                 crate::animate::TrackKind::Show { look, leaves, .. } => look.usual_easing(*leaves),
                 _ => crate::animate::Easing::Linear,
@@ -127,10 +132,7 @@ pub fn emit_scene(scene: &Scene) -> String {
                     from,
                     to,
                 } => {
-                    let value = |v: &[f64; 3]| match prop.is_vector() {
-                        true => v.map(fmt_num).join(","),
-                        false => fmt_num(v[0]),
-                    };
+                    let value = |v: &[f64; 3]| world_value(*prop, v);
                     let target = match thing.is_empty() {
                         true => format!("{world}.{}", prop.name()),
                         false => format!("{world}.{thing} {}", prop.name()),
@@ -152,11 +154,11 @@ pub fn emit_scene(scene: &Scene) -> String {
                     format!("{target} {verb} {}{by}", look.name())
                 }
             };
-            let stagger = match track.stagger {
-                0.0 => String::new(),
-                wait => format!(" stagger={}", crate::animate::format_time_secs(wait)),
-            };
-            out.push_str(&format!("  {span} {movement}{ease_suffix}{stagger}\n"));
+            let stagger = track.said.stagger.as_ref();
+            let stagger = stagger.map_or(String::new(), |wait| format!(" stagger={wait}"));
+            out.push_str(&format!(
+                "  {span} {movement}{further}{ease_suffix}{stagger}\n"
+            ));
         }
     }
 
@@ -981,6 +983,29 @@ fn emit_skew(sx: f64, sy: f64) -> String {
         fmt(sx)
     } else {
         format!("{},{}", fmt(sx), fmt(sy))
+    }
+}
+
+fn world_value(prop: crate::world::model::WorldProp, value: &[f64; 3]) -> String {
+    match prop.is_vector() {
+        true => value.map(fmt_num).join(","),
+        false => fmt_num(value[0]),
+    }
+}
+
+impl crate::animate::TrackKind {
+    /// One more step in a line that passes several values.
+    fn further(&self) -> String {
+        let to = match self {
+            Self::Scheme { to, .. }
+            | Self::TokenColor { to, .. }
+            | Self::WorldCamera { to, .. } => to.clone(),
+            Self::NodeProp { prop, to, .. } => to.format_for(*prop),
+            Self::WorldProp { prop, to, .. } => world_value(*prop, to),
+            Self::Camera { to, .. } => to.format_for(),
+            Self::Show { .. } => return String::new(),
+        };
+        format!(" -> {to}")
     }
 }
 

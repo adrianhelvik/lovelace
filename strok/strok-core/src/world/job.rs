@@ -32,6 +32,8 @@ pub struct WorldJob {
     /// The lamps of a studio hang around it.
     pub middle: Vec3,
     pub reach: f64,
+    /// How far from the middle a camera can stand. The studio is larger.
+    pub room: f64,
     /// Drawings used as surfaces. Materials refer to them by index.
     pub pictures: Vec<Picture>,
 }
