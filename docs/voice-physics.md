@@ -841,6 +841,46 @@ slopes separately and accepts either a shared frequency grid or one
 per row. These calculations assume a stationary tract and fixed flow.
 Always check the result by replaying the moving instrument.
 
+#### Shape the last consonant
+
+Try a final /ŋ/ on “And the bells will ring”. The [input motion](../examples/voice/imitation/bells.motion.tsv)
+loses the voiced ending. The [edited voice](../examples/voice/imitation/bells-nasal.wav)
+carries the preceding vowel into a hum as the back of the tongue
+closes against the palate.
+
+```sh
+mirror=target/release/examples/voice_mirror
+motion=examples/voice/imitation/bells.motion.tsv
+uv run scripts/trace_voice.py render "$motion" before.wav --renderer "$mirror"
+uv run scripts/trace_voice.py shape "$motion" ringing --renderer "$mirror" \
+  --terminal-nasal ŋ 2.075
+```
+
+Use `m` for lip closure, `n` for the tongue tip or `ŋ` for the
+tongue body. Mark the final consonant's onset in seconds from the start
+of the audio. The command needs a voiced vowel immediately before it
+and at least 85 ms for the murmur and release. The mark may fall
+between two 5 ms movement rows.
+
+The nasal passage opens ahead of oral contact. The movement can start
+124 ms before the mark and end up to 235 ms after it. The new ending
+carries the vowel's air supply, tissue, pitch and mouth shape into the
+closure. It reduces turbulence, closes the oral path, adjusts the fold
+gain from a preview, and lets the pressure and sound fall together.
+With extra quiet time available, the controls return to the original
+rows over the last 18 ms. The acoustic state can continue to decay.
+
+Use a new output directory. It receives editable `motion.tsv`,
+`physical.wav` and `metrics.json` with the changed row range and file
+hashes. Replay includes the original anatomy, duration and v1 or v2
+format. The operation needs only a motion file and the instrument.
+
+A weak lead-in, a later attack after a pause, a missing murmur or a
+loud release can prevent an edit. This check can also flag a noisy
+ending in a previous fit. Mark the onset by ear. Two overlapping
+gestures can be mistaken for a single ending. The three places of
+closure can sound similar, especially after /i/.
+
 #### Change the performance
 
 For a different key, use `--transpose 3` on render. For a different

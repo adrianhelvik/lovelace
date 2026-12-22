@@ -1604,3 +1604,62 @@ We checked 48 combinations of synthetic speech or song groups
 and options against the study's implementation. The release
 executable reproduced every command, trailing movement and
 output sample exactly.
+
+## 22 December · Finish the word through the nose
+
+The first “Take me home” fit got the long /oʊ/ close enough to
+expose the end of the word. The physical singer ended on a little
+unvoiced pop. Could the instrument keep vibrating while the mouth
+closed? [Byrd and colleagues](https://sail.usc.edu/care/pdfs/byrd2009timing.pdf)
+observed how opening the nasal path and tongue contact are timed for
+/n/ in different syllable positions. Their discussion of /m/ also
+describes the nasal gesture leading oral contact in final position.
+We used that order as a hypothesis for all three final nasals and
+chose the exact time and area envelopes for this simulator.
+
+The [score-directed edit](voice-physics.md#shape-the-last-consonant)
+uses an explicit place and onset, then listens only to the instrument's
+replay. It starts from a recent continuous 25 ms or longer stretch of
+voicing near the commanded pitch. The nose opens while the vowel is
+still audible. The lips, tongue tip or tongue body approach contact
+over 63 ms. The murmur aims for about 7 dB below the preceding vowel,
+subject to available gain and voicing. The body of the note can remain
+unchanged. This is an edit to a final consonant. It does not infer a
+transcript.
+
+After developing on three examples we checked six previously set
+aside from choosing the gesture. A 5 ms observation counts toward
+the ending if it is periodic and within 80 cents of the carried vowel's
+pitch. These are synthetic performances on the generic instrument.
+The difference measures recovered voicing at the marked place and
+time, without identifying the consonant.
+
+| Word | Written ending | Original | With gesture |
+| --- | --- | ---: | ---: |
+| Dream | /m/ | 90 ms | 155 ms |
+| Flame | /m/ | 40 ms | 120 ms |
+| Burn | /n/ | 35 ms | 135 ms |
+| Train | /n/ | 0 ms | 115 ms |
+| Alone | /n/ | 80 ms | 135 ms |
+| [Ring](../examples/voice/imitation/bells-nasal.wav) | /ŋ/ | 0 ms | 140 ms |
+
+Carrying the source alone kept almost as many voiced frames.
+Adding closure and nasal coupling reduced the murmur by 2.4–5.1 dB
+from that condition. On three separate tests, closing the port to
+the nose while keeping oral contact and the same source reduced
+level by 27–36 dB. The path to the nose mattered.
+
+Place remains harder to hear. Changing the closure site after /i/
+left 98–99% of the measured harmonic power in the first harmonic on
+two examples. [Harrington's acoustic study](https://www.phonetik.uni-muenchen.de/~jmh/papers/harrington94.jasa.pdf)
+discusses both the murmur and its transitions with the adjacent
+vowel. The timing of a changing vowel may be a better place to
+look for an audible distinction. No listener identification test
+has established that our three closures are distinguishable.
+
+The six verified outputs survived the additional checks on input
+pitch and later attacks without changing a sample. A separate
+10 ms attack after a pause correctly blocked the edit. The same
+check also blocked one new “home” fit where the synthetic release
+itself contained a gap and loud burst. A score mark alone cannot
+resolve that ambiguity.

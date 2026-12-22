@@ -7,7 +7,8 @@
 
 Fit can start with the movement observer, physical postures or the streaming controller.
 Sustain refines the held notes of a finished fit using its saved reference and motion.
-Render needs only motion.tsv and the voice_mirror executable.
+Shape edits a saved gesture and verifies its replay.
+Shape and render need only motion.tsv and the voice_mirror executable.
 """
 
 import argparse
@@ -30,7 +31,8 @@ from scipy.signal import resample_poly
 
 from voice_inversion import GAINS, PITCH, Inversion
 from voice_motion import (
-    HOP, MAX_SAMPLES, MIN_SAMPLES, NAMES, PROFILES, RATE, Renderer, encode_motion, read_motion,
+    HOP, MAX_MOTION_BYTES, MAX_SAMPLES, MIN_SAMPLES, NAMES, PROFILES, RATE,
+    Renderer, decode_motion, encode_motion, read_motion,
 )
 
 MODEL = Path(__file__).resolve().parents[1] / "examples/voice/imitation/two-voices.model"
@@ -210,7 +212,7 @@ def sustain(previous, destination, executable, *, pitch_track=None):
     destination.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=destination.parent) as scratch:
         folder = Path(scratch)
-        motion = verified_fit_file(previous, folder, "motion.tsv", 5_000_000, prior_hashes)
+        motion = verified_fit_file(previous, folder, "motion.tsv", MAX_MOTION_BYTES, prior_hashes)
         controls, samples, profile = read_motion(motion)
         body = profile or "generic"
         if (prior.get("rate") != RATE or prior.get("samples") != samples
@@ -365,6 +367,39 @@ def render(motion, destination, executable, *, transpose=0., curve=None, profile
     write_wave(destination, wave)
 
 
+def shape(motion, destination, executable, *, terminal_nasal):
+    """Shape an existing motion and publish a verified physical replay."""
+    from voice_nasal import terminal_nasal as apply_nasal
+
+    if destination.exists() or destination.is_symlink():
+        raise ValueError(f"{destination} already exists")
+    phoneme, onset = terminal_nasal
+    if isinstance(onset, (bool, np.bool_)):
+        raise ValueError("set the nasal onset in seconds, for example 2.5925")
+    try:
+        onset = float(onset)
+    except (TypeError, ValueError, OverflowError) as error:
+        raise ValueError("set the nasal onset in seconds, for example 2.5925") from error
+    source = read_fit_file(motion, MAX_MOTION_BYTES)
+    controls, samples, profile = decode_motion(source)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=destination.parent) as scratch:
+        folder = Path(scratch)
+        renderer = Renderer(executable, profile, samples)
+        inputs = {"renderer": renderer.executable, "source_motion": motion}
+        hashes = {"renderer": digest(renderer.executable), "source_motion": hashlib.sha256(source).hexdigest()}
+        controls, wave, (first, last) = apply_nasal(renderer, controls, phoneme, onset)
+        if digest(motion) != hashes["source_motion"]:
+            raise RuntimeError("the source motion changed during shaping")
+        metrics = {
+            "action": "shape", "rate": RATE, "samples": samples, "output_profile": profile or "generic",
+            "terminal_nasal": {
+                "phoneme": phoneme, "onset_seconds": onset, "first_changed_row": first, "last_changed_row": last,
+            },
+        }
+        return save_fit(folder, destination, renderer, controls, wave, metrics, inputs, hashes)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
@@ -397,6 +432,13 @@ def main(argv=None):
     sustained.add_argument("--renderer", type=Path, required=True, help="voice_mirror executable")
     sustained.add_argument("--pitch-track", choices=PITCH_TRACKS, help="pitch analysis (default follows the previous fit)")
 
+    shaping = commands.add_parser("shape", help="apply a score gesture to an existing motion")
+    shaping.add_argument("motion", type=Path, help="saved motion.tsv")
+    shaping.add_argument("directory", type=Path, help="new directory for the shaped motion and replay")
+    shaping.add_argument("--renderer", type=Path, required=True, help="voice_mirror executable")
+    shaping.add_argument("--terminal-nasal", nargs=2, metavar=("PHONEME", "ONSET_SECONDS"), required=True,
+                         help="shape the final m, n or ŋ at the supplied score onset")
+
     playback = commands.add_parser("render", help="play or reshape the saved movements")
     playback.add_argument("motion", type=Path, help="motion.tsv from a capture")
     playback.add_argument("destination", type=Path, help="new mono 24 kHz WAV")
@@ -416,6 +458,10 @@ def main(argv=None):
 
         if args.action == "sustain":
             metrics = sustain(args.previous, args.directory, args.renderer, pitch_track=args.pitch_track)
+            print(json.dumps(metrics, indent=2))
+            return
+        if args.action == "shape":
+            metrics = shape(args.motion, args.directory, args.renderer, terminal_nasal=args.terminal_nasal)
             print(json.dumps(metrics, indent=2))
             return
 

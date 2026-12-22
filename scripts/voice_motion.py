@@ -53,7 +53,7 @@ _LAYOUTS = {
 _WIRE = np.dtype("<f4")
 _MAGIC = re.compile(r"# voice-motion-v([12])\tprofile=(\w+)\tsamples=([0-9]{1,6})", re.ASCII)
 _DECIMAL = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
-_MAX_FILE_BYTES = 5_000_000
+MAX_MOTION_BYTES = 5_000_000
 
 
 def _hops(samples: int) -> int:
@@ -260,8 +260,13 @@ def encode_motion(poses, samples: int, profile: str | None) -> bytes:
 def read_motion(path: Path) -> tuple[np.ndarray, int, str | None]:
     """Read a bounded v1 or v2 gesture file without external metadata."""
     with Path(path).open("rb") as stream:
-        data = stream.read(_MAX_FILE_BYTES + 1)
-    if len(data) > _MAX_FILE_BYTES:
+        data = stream.read(MAX_MOTION_BYTES + 1)
+    return decode_motion(data)
+
+
+def decode_motion(data: bytes) -> tuple[np.ndarray, int, str | None]:
+    """Validate a snapshot before changing any part of the performance."""
+    if len(data) > MAX_MOTION_BYTES:
         raise ValueError("motion file is too large")
     lines = data.decode("ascii").splitlines()
     version = _MAGIC.fullmatch(lines[0]) if lines else None
