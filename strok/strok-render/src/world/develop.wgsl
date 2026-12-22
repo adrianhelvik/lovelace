@@ -277,7 +277,13 @@ fn develop(@builtin(global_invocation_id) id: vec3u) {
   }
   if (p.shadow.z > 0.0) {
     let open = select(clamp(p.shadow.x / max(p.shadow.y, 1e-12), 0.0, 1.0), smooth_.x, is_shadow(p));
-    cover += (1.0 - open) * p.shadow.z / total * fade(vec2f(id.xy) + 0.5);
+    let share = p.shadow.z / total;
+    if (view.backdrop.w > 0.5) {
+      color += to_srgb(view.backdrop.rgb * open) * share;
+      cover += share;
+    } else {
+      cover += (1.0 - open) * share * fade(vec2f(id.xy) + 0.5);
+    }
   }
   var out = vec4f(0.0);
   if (cover > 0.0) {

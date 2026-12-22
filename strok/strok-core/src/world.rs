@@ -14,6 +14,7 @@ mod emit;
 pub mod job;
 pub mod materials;
 pub mod model;
+pub mod object;
 pub mod stage;
 
 pub use emit::{emit_material, emit_solid, emit_world};

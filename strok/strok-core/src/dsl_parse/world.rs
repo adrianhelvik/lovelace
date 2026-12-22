@@ -20,7 +20,8 @@ type Attrs = HashMap<String, String>;
 const WORLD_KEYS: &[&str] = &["at", "size", "opacity", "blend", "samples", "exposure"];
 const WORLD_LINES: &[&str] = &["light", "floor", "backdrop", "place", "camera", "repeat"];
 const SOLID_KEYS: &[&str] = &[
-    "template", "shape", "src", "size", "width", "height", "depth", "radius", "bevel",
+    "template", "shape", "src", "clip", "moment", "size", "width", "height", "depth", "radius",
+    "bevel",
 ];
 const THING_KEYS: &[&str] = &[
     "solid", "shape", "at", "center", "on", "size", "width", "height", "depth", "radius",
@@ -344,6 +345,12 @@ pub(super) fn parse_solid(line: &Line, body: &[Line], env: &Env) -> Result<Solid
                 Some(raw) => unquote_string_value(line, raw)?,
                 None => return Err(parse_err(line, "template=model needs src=\"file.glb\"")),
             },
+            play: {
+                let clip = attrs.get("clip").map(|raw| unquote_string_value(line, raw));
+                let clip = clip.transpose()?;
+                let moment = number(line, &attrs, "moment", env)?;
+                (clip.is_some() || moment.is_some()).then_some(Play { clip, moment })
+            },
         },
         other => SolidKind::primitive(other).ok_or_else(|| {
             wrong(
@@ -480,19 +487,29 @@ fn add_lines(world: &mut World, body: &[Line], env: &Env, turn: Option<&Turn<'_>
 fn parse_light(line: &Line, env: &Env) -> Result<LightSpec> {
     let names: Vec<&str> = LightPreset::ALL.iter().map(|(_, n, _)| *n).collect();
     let name = line.tokens.get(1).map_or("", String::as_str);
-    let preset = LightPreset::parse(name).ok_or_else(|| {
-        wrong(
-            line,
-            1,
-            format!(
-                "there is no light '{name}'. Use one of: {}",
-                names.join(", ")
-            ),
-            suggest(name, &names),
-        )
-    })?;
+    let photo = name.starts_with('"');
+    let source = match (photo, LightPreset::parse(name)) {
+        (true, _) => LightSource::Photo(unquote_string_value(line, name)?),
+        (false, Some(preset)) => LightSource::Preset(preset),
+        (false, None) => {
+            return Err(wrong(
+                line,
+                1,
+                format!(
+                    "there is no light '{name}'. Use one of: {}, or a file such as \"room.hdr\"",
+                    names.join(", ")
+                ),
+                suggest(name, &names),
+            ))
+        }
+    };
     let attrs = parse_kv_attrs(&line.tokens[2..]);
-    let keys: Vec<&str> = LightValue::ALL.iter().map(|(_, n)| *n).collect();
+    let of_a_photo = ["heading", "eye", "strength"];
+    let keys = LightValue::ALL.iter().map(|(_, n)| *n);
+    let keys: Vec<&str> = match photo {
+        true => keys.filter(|k| of_a_photo.contains(k)).collect(),
+        false => keys.filter(|k| *k != "eye").collect(),
+    };
     known(line, &attrs, "a light", &[&keys])?;
     let mut values = Vec::new();
     for (value, key) in LightValue::ALL {
@@ -500,7 +517,7 @@ fn parse_light(line: &Line, env: &Env) -> Result<LightSpec> {
             values.push((*value, n));
         }
     }
-    Ok(LightSpec { preset, values })
+    Ok(LightSpec { source, values })
 }
 
 fn parse_floor(line: &Line, body: &[Line], env: &Env) -> Result<FloorSpec> {

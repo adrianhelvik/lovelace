@@ -88,7 +88,7 @@ pub fn build(form: &Form, fonts: &std::sync::Arc<usvg::fontdb::Database>) -> Res
             stand(&mut outlines, false);
             lathe(&outlines, TURNS).stretched_depth(size[2] / size[0])
         }
-        Form::Model { .. } => return Err("a model is loaded elsewhere".into()),
+        Form::Model { .. } => return Err("a model has several meshes".into()),
     })
 }
 
@@ -108,7 +108,7 @@ impl Mesh {
     }
 
     /// Scale, with normals that stay at right angles to the surface.
-    fn stretched(mut self, by: Vec3) -> Self {
+    pub fn stretched(mut self, by: Vec3) -> Self {
         for v in &mut self.vertices {
             let mut n = [0.0; 3];
             for i in 0..3 {

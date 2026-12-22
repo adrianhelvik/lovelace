@@ -6,6 +6,7 @@
 
 mod engine;
 pub mod mesh;
+mod object;
 mod scene;
 pub mod sky;
 

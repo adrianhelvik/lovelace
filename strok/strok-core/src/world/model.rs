@@ -1,5 +1,7 @@
 //! What a document says about solids, materials and worlds.
 
+use serde::{Deserialize, Serialize};
+
 use super::{Texture, Vec3};
 use crate::types::{BlendMode, Color, Dimension};
 
@@ -34,7 +36,17 @@ pub enum SolidKind {
     /// A glTF file.
     Model {
         src: String,
+        play: Option<Play>,
     },
+}
+
+/// How a model moves by itself.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Play {
+    /// One of the animations in its file. The first one without a name.
+    pub clip: Option<String>,
+    /// Seconds into it. Otherwise it follows the clock, over and over.
+    pub moment: Option<f64>,
 }
 
 /// Names that can be used as `solid=` without declaring anything.
@@ -128,7 +140,7 @@ impl MaterialSpec {
 }
 
 /// The numbers that can be set on a material.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum MaterialValue {
     Metal,
     Roughness,
@@ -274,8 +286,15 @@ pub struct View {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct LightSpec {
-    pub preset: LightPreset,
+    pub source: LightSource,
     pub values: Vec<(LightValue, f64)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LightSource {
+    Preset(LightPreset),
+    /// A file with a picture of a place, all the way around.
+    Photo(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -335,6 +354,8 @@ pub enum LightValue {
     Heading,
     Haze,
     Clouds,
+    /// How high above the floor a photo was taken.
+    Eye,
     Strength,
 }
 
@@ -344,6 +365,7 @@ impl LightValue {
         (Self::Heading, "heading"),
         (Self::Haze, "haze"),
         (Self::Clouds, "clouds"),
+        (Self::Eye, "eye"),
         (Self::Strength, "strength"),
     ];
 

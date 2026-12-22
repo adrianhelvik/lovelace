@@ -19,6 +19,8 @@ pub const SUN_RADIUS: f64 = 0.004675;
 /// A sky in linear light, where the sun outside the atmosphere has strength 1.
 #[derive(Clone)]
 pub struct Sky {
+    pub width: usize,
+    pub height: usize,
     pub pixels: Vec<[f32; 3]>,
     /// Direction toward the sun and the light it gives, if it is up.
     pub sun: Option<(Vec3, Vec3)>,
@@ -306,6 +308,8 @@ pub fn clear(sun: f64, heading: f64, haze: f64, clouds: f64) -> Sky {
     let zenith = bare([0.0, 1.0, 0.0]);
     let horizon = bare(unit([-toward[0], 0.05, -toward[2]]));
     let mut sky = Sky {
+        width: WIDTH,
+        height: HEIGHT,
         pixels: Vec::with_capacity(WIDTH * HEIGHT),
         sun: (sun > -0.9).then_some((toward, sunlight)),
         level: [0.0; 3],
@@ -332,7 +336,7 @@ pub fn clear(sun: f64, heading: f64, haze: f64, clouds: f64) -> Sky {
             sky.pixels.push(c.map(|v| v as f32));
         }
     }
-    sky.level = level(&sky.pixels);
+    sky.level = level(&sky.pixels, WIDTH);
     sky
 }
 
@@ -381,8 +385,10 @@ pub fn overcast() -> Sky {
             pixels.push([0.93 * v, 0.98 * v, 1.06 * v].map(|c| c as f32));
         }
     }
-    let level = level(&pixels);
+    let level = level(&pixels, WIDTH);
     Sky {
+        width: WIDTH,
+        height: HEIGHT,
         pixels,
         sun: None,
         level,
@@ -392,20 +398,23 @@ pub fn overcast() -> Sky {
 /// The same faint light from everywhere, for studios.
 pub fn even(brightness: f64) -> Sky {
     let pixels = vec![[brightness as f32; 3]; WIDTH * HEIGHT];
-    let level = level(&pixels);
+    let level = level(&pixels, WIDTH);
     Sky {
+        width: WIDTH,
+        height: HEIGHT,
         pixels,
         sun: None,
         level,
     }
 }
 
-fn level(pixels: &[[f32; 3]]) -> Vec3 {
+fn level(pixels: &[[f32; 3]], width: usize) -> Vec3 {
+    let height = pixels.len() / width;
     let mut sum = [0.0; 3];
-    for y in 0..HEIGHT / 2 {
-        let theta = (y as f64 + 0.5) / HEIGHT as f64 * PI;
-        let weight = theta.sin() * theta.cos() * (PI / HEIGHT as f64) * (2.0 * PI / WIDTH as f64);
-        for p in &pixels[y * WIDTH..(y + 1) * WIDTH] {
+    for y in 0..height / 2 {
+        let theta = (y as f64 + 0.5) / height as f64 * PI;
+        let weight = theta.sin() * theta.cos() * (PI / height as f64) * (2.0 * PI / width as f64);
+        for p in &pixels[y * width..(y + 1) * width] {
             for i in 0..3 {
                 sum[i] += f64::from(p[i]) * weight;
             }
@@ -414,26 +423,85 @@ fn level(pixels: &[[f32; 3]]) -> Vec3 {
     sum
 }
 
+/// The widest map of a place that is kept. Wider ones are made smaller.
+const MOST: usize = 4096;
+
+/// A picture of a real place, all the way around.
+pub fn photo(path: &str, heading: f64) -> Result<Sky, String> {
+    let broken = |e: String| format!("the light in {path} could not be read: {e}");
+    let image = image::ImageReader::open(path)
+        .map_err(|e| broken(e.to_string()))?
+        .with_guessed_format()
+        .map_err(|e| broken(e.to_string()))?
+        .decode()
+        .map_err(|e| broken(e.to_string()))?;
+    let measured = matches!(image, image::DynamicImage::ImageRgb32F(_));
+    let image = image.into_rgb32f();
+    let (wide, high) = (image.width() as usize, image.height() as usize);
+    if wide != high * 2 {
+        return Err(broken(format!(
+            "it is {wide} x {high}. A picture all the way around is twice as wide as it is high"
+        )));
+    }
+    // Averages of whole blocks keep all of the light.
+    let block = wide.div_ceil(MOST).max(1);
+    let (width, height) = (wide / block, high / block);
+    let turned = (heading / 360.0 * width as f64).rem_euclid(width as f64) as usize;
+    let light = |v: f32| {
+        // Ordinary photos are coded for the eye. Measured ones are not.
+        let v = v.max(0.0);
+        let v = match (measured, v <= 0.04045) {
+            (true, _) => v,
+            (false, true) => v / 12.92,
+            (false, false) => ((v + 0.055) / 1.055).powf(2.4),
+        };
+        if v.is_finite() {
+            v
+        } else {
+            0.0
+        }
+    };
+    let source = image.as_raw();
+    let mut pixels = vec![[0.0_f32; 3]; width * height];
+    for y in 0..height * block {
+        for x in 0..width * block {
+            let from = (y * wide + x) * 3;
+            let to = y / block * width + (x / block + turned) % width;
+            for i in 0..3 {
+                pixels[to][i] += light(source[from + i]) / (block * block) as f32;
+            }
+        }
+    }
+    Ok(Sky {
+        width,
+        height,
+        level: level(&pixels, width),
+        pixels,
+        sun: None,
+    })
+}
+
 /// Pixels followed by the tables that `trace.wgsl` uses to pick directions:
 /// x is a cell's chance, y the running total along its row, and z of the first
 /// cell in a row the running total over rows.
 pub fn upload(sky: &Sky, strength: f64) -> Vec<[f32; 4]> {
+    let (width, height) = (sky.width, sky.height);
     let s = strength as f32;
     let mut out: Vec<[f32; 4]> = sky
         .pixels
         .iter()
         .map(|p| [p[0] * s, p[1] * s, p[2] * s, 0.0])
         .collect();
-    let mut rows = Vec::with_capacity(HEIGHT);
-    let mut tables = vec![[0.0_f32; 4]; WIDTH * HEIGHT];
-    let mut weights = vec![0.0_f64; WIDTH * HEIGHT];
-    for y in 0..HEIGHT {
-        let sine = ((y as f64 + 0.5) / HEIGHT as f64 * PI).sin();
+    let mut rows = Vec::with_capacity(height);
+    let mut tables = vec![[0.0_f32; 4]; width * height];
+    let mut weights = vec![0.0_f64; width * height];
+    for y in 0..height {
+        let sine = ((y as f64 + 0.5) / height as f64 * PI).sin();
         let mut sum = 0.0;
-        for x in 0..WIDTH {
-            let p = sky.pixels[y * WIDTH + x];
+        for x in 0..width {
+            let p = sky.pixels[y * width + x];
             let bright = f64::from(p[0]) + f64::from(p[1]) * 2.0 + f64::from(p[2]) + 1e-9;
-            weights[y * WIDTH + x] = bright * sine;
+            weights[y * width + x] = bright * sine;
             sum += bright * sine;
         }
         rows.push(sum);
@@ -443,8 +511,8 @@ pub fn upload(sky: &Sky, strength: f64) -> Vec<[f32; 4]> {
     for (y, row) in rows.iter().enumerate() {
         down += row / total;
         let mut along = 0.0;
-        for x in 0..WIDTH {
-            let at = y * WIDTH + x;
+        for x in 0..width {
+            let at = y * width + x;
             along += weights[at] / row;
             tables[at] = [(weights[at] / total) as f32, along as f32, down as f32, 0.0];
         }

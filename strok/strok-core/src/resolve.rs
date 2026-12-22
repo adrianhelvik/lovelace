@@ -2572,7 +2572,9 @@ pub fn validate_references(scene: &Scene) -> Result<()> {
         .map(|s| &s.material)
         .chain(scene.materials.iter().map(|m| &m.spec))
         .filter_map(|spec| crate::world::stage::missing_material(scene, spec));
-    if let Some((message, guess)) = worlds.chain(solids).next() {
+    let models = scene.solids.iter();
+    let models = models.filter_map(|s| crate::world::stage::missing_model(scene, s));
+    if let Some((message, guess)) = worlds.chain(solids).chain(models).next() {
         return Err(reference_error(message, guess.as_deref()));
     }
     let endless = scene.components.iter().find(|c| contains_itself(scene, c));

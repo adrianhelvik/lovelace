@@ -13,7 +13,8 @@ use strok_core::world::WorldJob;
 use wgpu::util::DeviceExt;
 
 use super::mesh::{Mesh, Vertex};
-use super::scene::{self, Frame, Layout, PictureRef, Placed, Shape, SkyKey, SEES_SOLID};
+use super::object::Models;
+use super::scene::{self, Frame, Layout, PictureRef, Placed, Shape, SkyKey, MODEL, SEES_SOLID};
 use super::sky::{self, Sky};
 use crate::shader::{gpu, Gpu};
 use crate::MediaResolver;
@@ -66,6 +67,7 @@ struct Engine {
 #[derive(Default)]
 struct Kept {
     meshes: HashMap<String, Arc<Mesh>>,
+    models: Models,
     geometry: Option<Geometry>,
     sky: Option<(SkyKey, f64, Arc<Sky>, wgpu::Buffer)>,
     /// Pictures that were used in the last frame.
@@ -90,12 +92,39 @@ struct Geometry {
 type PictureKey = (String, u32, u32, bool);
 
 /// A picture in memory.
-struct Drawn {
+pub struct Drawn {
     width: u32,
     height: u32,
     texels: Vec<u32>,
     brightness: f64,
     opaque: bool,
+}
+
+/// The pictures of one frame. Those from the last frame are used again.
+pub struct Pictures {
+    now: Vec<(PictureKey, Arc<Drawn>)>,
+    before: HashMap<PictureKey, Arc<Drawn>>,
+}
+
+impl Pictures {
+    /// The place of a picture that is not an SVG, which is made if need be.
+    pub fn get(
+        &mut self,
+        name: &str,
+        most: u32,
+        make: impl FnOnce() -> Result<Drawn, String>,
+    ) -> Result<usize, String> {
+        let key = (name.to_string(), most, most, false);
+        if let Some(i) = self.now.iter().position(|(k, _)| *k == key) {
+            return Ok(i);
+        }
+        let drawn = match self.before.get(&key) {
+            Some(drawn) => Arc::clone(drawn),
+            None => Arc::new(make()?),
+        };
+        self.now.push((key, drawn));
+        Ok(self.now.len() - 1)
+    }
 }
 
 /// All pictures of a world on the card. The lamps' own picture comes first.
@@ -298,8 +327,14 @@ impl Engine {
             .gpu
             .device
             .push_error_scope(wgpu::ErrorFilter::OutOfMemory);
-        let sky = self.sky(&mut kept.sky, &layout);
-        layout.finish(job, &sky);
+        let sky = self.sky(&mut kept.sky, &layout)?;
+        let mut pictures = Pictures {
+            now: drawings,
+            before: std::mem::take(&mut kept.pictures),
+        };
+        kept.models.keep_only(job);
+        layout.finish(job, &sky, size[0], &mut kept.models, &mut pictures)?;
+        let drawings = pictures.now;
 
         let meshes = meshes(&mut kept.meshes, &layout, fonts)?;
         self.geometry(&mut kept.geometry, &layout, &meshes)?;
@@ -335,14 +370,23 @@ impl Engine {
             let mut surface = item.surface;
             let picture = item.picture.map(|p| match p {
                 PictureRef::Softbox => 0,
-                PictureRef::Job(i) => i + 1,
+                PictureRef::Drawing(i) => i + 1,
             });
             // Light only passes through a card that has holes in it.
             if item.cut_out && picture.is_some_and(|i| drawings.opaque[i]) {
                 item.mask = SEES_SOLID;
             }
             surface.picture = picture.map_or([0; 4], |i| drawings.places[i]);
-            brightness.push(picture.map_or(1.0, |i| drawings.brightness[i]));
+            for (place, map) in surface.maps.iter_mut().zip(item.maps) {
+                if let Some(i) = map {
+                    place[..3].copy_from_slice(&drawings.places[i + 1][..3]);
+                }
+            }
+            let glow = match surface.flags & MODEL {
+                0 => picture,
+                _ => item.maps[2].map(|i| i + 1),
+            };
+            brightness.push(glow.map_or(1.0, |i| drawings.brightness[i]));
             surfaces.push(surface);
         }
         let mut lamps = layout.lamps(&mut placed, &meshes, &brightness);
@@ -460,11 +504,14 @@ fn meshes(
         kept.clear();
     }
     let mesh = |shape: &Shape| {
+        if let Shape::Part { mesh, .. } = shape {
+            return Ok(Arc::clone(mesh));
+        }
         let key = shape.key();
         if let Some(mesh) = kept.get(&key) {
             return Ok(Arc::clone(mesh));
         }
-        let mesh = Arc::new(shape.build(fonts)?);
+        let mesh = shape.build(fonts)?;
         kept.insert(key, Arc::clone(&mesh));
         Ok(mesh)
     };
@@ -472,7 +519,7 @@ fn meshes(
 }
 
 impl Drawn {
-    fn new(width: u32, height: u32, texels: Vec<u32>) -> Self {
+    pub fn new(width: u32, height: u32, texels: Vec<u32>) -> Self {
         // A sparse sample is enough to compare lights with each other.
         let every = (texels.len() / 4096).max(1);
         let (mut sum, mut count) = (0.0, 0.0);
@@ -539,7 +586,7 @@ fn picture_size(job: &WorldJob, picture: usize, size: [u32; 2]) -> (u32, u32) {
             | Form::Torus { size }
             | Form::Cone { size, .. } => (size[0] * 3.2, size[1]),
             Form::Box { size, .. } => (size[0].max(size[2]), size[1]),
-            Form::Model { size, .. } => size.map_or((1.0, 1.0), |s| (s[0], s[1])),
+            Form::Model { size, .. } => (size[0], size[1]),
         };
         let middle = add(thing.at, scale(thing.turn[1], h / 2.0));
         let away = length(sub(middle, job.lens.eye)) - w.hypot(h) / 2.0;
@@ -622,15 +669,15 @@ impl Engine {
         &self,
         kept: &mut Option<(SkyKey, f64, Arc<Sky>, wgpu::Buffer)>,
         layout: &Layout,
-    ) -> Arc<Sky> {
+    ) -> Result<Arc<Sky>, String> {
         if let Some((key, strength, sky, _)) = kept {
             if *key == layout.sky && *strength == layout.strength {
-                return Arc::clone(sky);
+                return Ok(Arc::clone(sky));
             }
         }
         let sky = match kept.take() {
             Some((key, _, sky, _)) if key == layout.sky => sky,
-            _ => Arc::new(layout.sky.build()),
+            _ => Arc::new(layout.sky.build()?),
         };
         let data = sky::upload(&sky, layout.strength);
         let buffer = self
@@ -641,8 +688,13 @@ impl Engine {
                 contents: bytemuck::cast_slice(&data),
                 usage: wgpu::BufferUsages::STORAGE,
             });
-        *kept = Some((layout.sky, layout.strength, Arc::clone(&sky), buffer));
-        sky
+        *kept = Some((
+            layout.sky.clone(),
+            layout.strength,
+            Arc::clone(&sky),
+            buffer,
+        ));
+        Ok(sky)
     }
 
     fn geometry(

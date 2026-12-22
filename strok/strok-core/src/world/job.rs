@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::model::MaterialValue;
+
 pub type Vec3 = [f64; 3];
 
 /// Prefix of the `<image href>` that carries an encoded [`WorldJob`].
@@ -52,7 +54,7 @@ pub struct Lens {
 }
 
 /// The light in the world, apart from things that glow.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Light {
     /// Only what glows by itself.
     Dark,
@@ -67,6 +69,17 @@ pub enum Light {
     },
     /// A sky without a sun, brightest straight up.
     Overcast { strength: f64 },
+    /// A picture of a real place, all the way around. Its middle is straight
+    /// ahead when `heading` is 0.
+    Photo {
+        path: String,
+        /// Changes when the file does.
+        version: u64,
+        heading: f64,
+        /// How high above the floor it was taken.
+        eye: f64,
+        strength: f64,
+    },
     /// Large soft lamps around the scene.
     Studio { rig: Rig, strength: f64 },
 }
@@ -155,10 +168,17 @@ pub enum Form {
         svg: String,
         size: Vec3,
     },
-    /// A glTF file. `size` scales it to fit.
+    /// A glTF file, see [`super::object`].
     Model {
         path: String,
-        size: Option<Vec3>,
+        /// Changes when the file does.
+        version: u64,
+        size: Vec3,
+        /// One of its animations, and how many seconds into it.
+        clip: Option<(String, f64)>,
+        /// Changes to the materials in the file. Without this, the whole model
+        /// has the material of the [`Thing`].
+        finish: Option<Vec<(MaterialValue, f64)>>,
     },
 }
 
@@ -246,6 +266,25 @@ impl Default for Material {
             wear: 0.0,
             accent: [0.6; 3],
             screen: false,
+        }
+    }
+}
+
+impl Material {
+    pub fn set(&mut self, value: MaterialValue, n: f64) {
+        let share = n.clamp(0.0, 1.0);
+        match value {
+            MaterialValue::Metal => self.metal = share,
+            MaterialValue::Roughness => self.roughness = share,
+            MaterialValue::Clear => self.clear = share,
+            MaterialValue::Bend => self.bend = n.clamp(1.0, 4.0),
+            MaterialValue::Coat => self.coat = share,
+            MaterialValue::Fuzz => self.fuzz = share,
+            MaterialValue::Soft => self.soft = n.max(0.0),
+            MaterialValue::Glow => self.glow = n.max(0.0),
+            MaterialValue::Scale => self.scale = n.max(1e-5),
+            MaterialValue::Bump => self.bump = n.max(0.0),
+            MaterialValue::Wear => self.wear = share,
         }
     }
 }

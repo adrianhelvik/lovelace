@@ -6,14 +6,18 @@ use bytemuck::{Pod, Zeroable};
 use strok_core::world::vector::{add, cross, dot, length, scale, sub, turn, unit};
 use strok_core::world::{Backdrop, Floor, Form, Light, Material, Rig, Vec3, WorldJob};
 
+use super::engine::Pictures;
 use super::mesh::Mesh;
+use super::object::Models;
 use super::sky::{self, Sky};
 
-const PICTURE: u32 = 1;
+pub const PICTURE: u32 = 1;
 const SCREEN: u32 = 2;
 const CATCHER: u32 = 4;
 const LAMP: u32 = 8;
 const ONE_SIDED: u32 = 16;
+pub const MODEL: u32 = 32;
+const GROUND: u32 = 64;
 
 pub const SEES_SOLID: u8 = 1;
 pub const SEES_THIN: u8 = 2;
@@ -42,6 +46,8 @@ pub struct Frame {
     pub seed: u32,
     pub lamps: u32,
     pub thin: u32,
+    pub place: [f32; 4],
+    pub ground: [f32; 4],
 }
 
 #[derive(Debug, Clone, Copy, Default, Pod, Zeroable)]
@@ -51,9 +57,9 @@ pub struct Surface {
     metal: f32,
     accent: [f32; 3],
     roughness: f32,
-    glow: [f32; 3],
+    pub glow: [f32; 3],
     clear: f32,
-    absorb: [f32; 3],
+    pub absorb: [f32; 3],
     bend: f32,
     coat: f32,
     fuzz: f32,
@@ -62,8 +68,10 @@ pub struct Surface {
     texture: u32,
     scale: f32,
     bump: f32,
-    flags: u32,
+    pub flags: u32,
     pub picture: [u32; 4],
+    /// Roughness and metal, the relief of a normal map, and the glow.
+    pub maps: [[u32; 4]; 3],
 }
 
 #[derive(Debug, Clone, Copy, Default, Pod, Zeroable)]
@@ -101,16 +109,25 @@ pub enum Shape {
     },
     /// A lamp: one unit square around the origin, facing `z`.
     Panel,
+    /// A part of a model, which has its triangles already.
+    Part {
+        key: String,
+        mesh: Arc<Mesh>,
+    },
 }
 
 impl Shape {
     /// The same shape always has the same key, also in the next frame.
     pub fn key(&self) -> String {
-        format!("{self:?}")
+        match self {
+            Self::Part { key, .. } => key.clone(),
+            _ => format!("{self:?}"),
+        }
     }
 
-    pub fn build(&self, fonts: &Arc<resvg::usvg::fontdb::Database>) -> Result<Mesh, String> {
-        match self {
+    pub fn build(&self, fonts: &Arc<resvg::usvg::fontdb::Database>) -> Result<Arc<Mesh>, String> {
+        let mesh = match self {
+            Self::Part { mesh, .. } => return Ok(Arc::clone(mesh)),
             Self::Form(form) => super::mesh::build(form, fonts),
             Self::Floor(radius) => Ok(super::mesh::floor(*radius)),
             Self::Cove { radius, height } => Ok(super::mesh::cove(*radius, radius * 0.45, *height)),
@@ -122,7 +139,8 @@ impl Shape {
                 },
                 fonts,
             ),
-        }
+        };
+        mesh.map(Arc::new)
     }
 }
 
@@ -134,8 +152,9 @@ pub struct Item {
     pub turn: [Vec3; 3],
     pub at: Vec3,
     pub surface: Surface,
-    /// Index into the pictures of the job, or the lamps' own picture.
     pub picture: Option<PictureRef>,
+    /// The other pictures of a model, in the order of [`Surface::maps`].
+    pub maps: [Option<usize>; 3],
     pub mask: u8,
     /// The empty parts of its picture are holes, and it is solid otherwise.
     pub cut_out: bool,
@@ -143,7 +162,9 @@ pub struct Item {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PictureRef {
-    Job(usize),
+    /// Index into the drawings of this frame.
+    Drawing(usize),
+    /// The lamps' own picture.
     Softbox,
 }
 
@@ -160,7 +181,7 @@ pub struct Layout {
 }
 
 /// Skies are slow to compute and rarely change, so they are kept by this key.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum SkyKey {
     None,
     Even(f64),
@@ -171,13 +192,21 @@ pub enum SkyKey {
         haze: f64,
         clouds: f64,
     },
+    Photo {
+        path: String,
+        version: u64,
+        heading: f64,
+    },
 }
 
 impl SkyKey {
-    pub fn build(self) -> Sky {
-        match self {
+    pub fn build(&self) -> Result<Sky, String> {
+        Ok(match *self {
             Self::None => sky::even(0.0),
             Self::Even(v) => sky::even(v),
+            Self::Photo {
+                ref path, heading, ..
+            } => sky::photo(path, heading)?,
             Self::Overcast => sky::overcast(),
             Self::Clear {
                 sun,
@@ -185,7 +214,7 @@ impl SkyKey {
                 haze,
                 clouds,
             } => sky::clear(sun, heading, haze, clouds),
-        }
+        })
     }
 }
 
@@ -201,7 +230,7 @@ fn with(v: Vec3, w: f64) -> [f32; 4] {
     [v[0] as f32, v[1] as f32, v[2] as f32, w as f32]
 }
 
-fn surface(m: &Material, paper_white: f64) -> Surface {
+pub fn surface(m: &Material, paper_white: f64) -> Surface {
     let mut flags = 0;
     if m.picture.is_some() {
         flags |= PICTURE;
@@ -241,6 +270,7 @@ fn surface(m: &Material, paper_white: f64) -> Surface {
         bump: m.bump as f32,
         flags,
         picture: [0; 4],
+        maps: [[0; 4]; 3],
     }
 }
 
@@ -300,6 +330,20 @@ pub fn lay_out(job: &WorldJob) -> Layout {
     let (sky, strength) = match job.light {
         Light::Dark => (SkyKey::None, 1.0),
         Light::Overcast { strength } => (SkyKey::Overcast, strength),
+        Light::Photo {
+            ref path,
+            version,
+            heading,
+            strength,
+            ..
+        } => (
+            SkyKey::Photo {
+                path: path.clone(),
+                version,
+                heading,
+            },
+            strength,
+        ),
         Light::Sky {
             sun,
             heading,
@@ -342,6 +386,7 @@ pub fn lay_out(job: &WorldJob) -> Layout {
                         ..Surface::default()
                     },
                     picture: Some(PictureRef::Softbox),
+                    maps: [None; 3],
                     mask: SEES_LAMP,
                     cut_out: false,
                 });
@@ -373,7 +418,14 @@ pub fn lay_out(job: &WorldJob) -> Layout {
 
 impl Layout {
     /// Pick the exposure and add the things, once the sky is known.
-    pub fn finish(&mut self, job: &WorldJob, sky: &Sky) {
+    pub fn finish(
+        &mut self,
+        job: &WorldJob,
+        sky: &Sky,
+        width: u32,
+        models: &mut Models,
+        pictures: &mut Pictures,
+    ) -> Result<(), String> {
         let sun = sky.sun.map_or(0.0, |(toward, light)| {
             luminance(light) * toward[1].clamp(0.3, 1.0)
         });
@@ -386,6 +438,11 @@ impl Layout {
         let paper_white = 1.0 / base;
 
         for thing in &job.things {
+            if matches!(thing.form, Form::Model { .. }) {
+                let parts = models.items(job, thing, width, paper_white, pictures)?;
+                self.items.extend(parts);
+                continue;
+            }
             let m = &thing.material;
             let cutout = m.picture.is_some() && matches!(thing.form, Form::Card { .. });
             self.items.push(Item {
@@ -393,7 +450,8 @@ impl Layout {
                 turn: thing.turn,
                 at: thing.at,
                 surface: surface(m, paper_white),
-                picture: m.picture.map(PictureRef::Job),
+                picture: m.picture.map(PictureRef::Drawing),
+                maps: [None; 3],
                 cut_out: cutout && m.clear <= 0.0,
                 mask: if m.clear > 0.0 || cutout {
                     SEES_THIN
@@ -405,13 +463,24 @@ impl Layout {
         if let Some(floor) = &job.floor {
             self.add_floor(job, floor, paper_white);
         }
+        Ok(())
     }
 
     fn add_floor(&mut self, job: &WorldJob, floor: &Floor, paper_white: f64) {
         let studio = matches!(job.light, Light::Studio { .. } | Light::Dark);
         let mut surface = surface(&floor.material, paper_white);
         let mut height = floor.height;
-        let shape = if floor.shadow_only {
+        let shape = if floor.shadow_only && matches!(job.backdrop, Backdrop::Sky) {
+            // The picture behind the world goes on below the things in it.
+            let chalk = Material {
+                roughness: 0.0,
+                bend: 1.0,
+                ..Material::default()
+            };
+            surface = self::surface(&chalk, paper_white);
+            surface.flags |= GROUND;
+            Shape::Floor(self.radius * 600.0)
+        } else if floor.shadow_only {
             surface.flags |= CATCHER;
             Shape::Floor(self.radius * 60.0)
         } else if studio && !matches!(job.backdrop, Backdrop::Clear) {
@@ -445,12 +514,12 @@ impl Layout {
             Shape::Floor(self.radius * 600.0)
         };
         // The catcher must not darken things that stand on it.
-        let mask = if floor.shadow_only {
+        let mask = if surface.flags & CATCHER != 0 {
             SEES_THIN
         } else {
             SEES_SOLID
         };
-        let picture = floor.material.picture.map(PictureRef::Job);
+        let picture = floor.material.picture.map(PictureRef::Drawing);
         self.push_floor(shape, surface, picture, height, mask);
     }
 
@@ -468,6 +537,7 @@ impl Layout {
             at: [self.center[0], height, self.center[2]],
             surface,
             picture,
+            maps: [None; 3],
             cut_out: false,
             mask,
         });
@@ -555,6 +625,19 @@ impl Layout {
             Backdrop::Color(c) => with(c, 1.0),
             Backdrop::Clear | Backdrop::Sky => [0.0; 4],
         };
+        // The light on an open floor.
+        let sunny = sky
+            .sun
+            .map_or([0.0; 3], |(toward, light)| scale(light, toward[1].max(0.0)));
+        let open = scale(add(sky.level, sunny), self.strength);
+        let (height, floor) = (
+            match job.light {
+                Light::Photo { eye, .. } => eye,
+                _ => self.radius * 2.0,
+            },
+            job.floor.as_ref().map_or(0.0, |f| f.height),
+        );
+        let place = [self.center[0], floor + height, self.center[2]];
         Frame {
             eye: with(lens.eye, lens.opening),
             right: with(scale(right, lens.half_width), lens.focus.max(1e-4)),
@@ -567,8 +650,8 @@ impl Layout {
             sun_light,
             backdrop,
             sky: [
-                sky::WIDTH as f32,
-                sky::HEIGHT as f32,
+                sky.width as f32,
+                sky.height as f32,
                 sky_share,
                 f32::from(u8::from(job.fades)),
             ],
@@ -579,6 +662,8 @@ impl Layout {
             seed: job.noise,
             lamps: lamps.len() as u32,
             thin: u32::from(self.items.iter().any(|i| i.mask & SEES_THIN != 0)),
+            place: with(place, 0.0),
+            ground: with(open.map(|e| std::f64::consts::PI / e.max(1e-9)), 0.0),
         }
     }
 }

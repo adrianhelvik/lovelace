@@ -235,10 +235,16 @@ fn resolve_imports(
         // Allow diamond imports (e.g. shot -> assets -> palette AND shot -> palette).
         visited.remove(&canonical);
         merge_shaders(scene, &mut imported_scene, import.namespace.as_deref());
+        let import_dir = canonical.parent();
+        for solid in &mut imported_scene.solids {
+            use crate::world::model::SolidKind;
+            if let (SolidKind::Model { src, .. }, Some(dir)) = (&mut solid.kind, import_dir) {
+                *src = dir.join(src.as_str()).to_string_lossy().into_owned();
+            }
+        }
         merge_solids(scene, &mut imported_scene, import.namespace.as_deref());
 
         // Merge shapes (not nodes) from imported scene.
-        let import_dir = canonical.parent();
         for mut shape in imported_scene.shapes {
             if let Some(dir) = import_dir {
                 for op in &mut shape.operations {
@@ -3099,6 +3105,15 @@ fn eval_axis_pair(line: &Line, raw: &str, env: &Env) -> Result<(f64, f64)> {
 /// Accepts optional outer parentheses like `at=(640, 360)`.
 fn eval_coord(line: &Line, s: &str, env: &Env) -> Result<(f64, f64)> {
     let inner = strip_enclosing_parens(s);
+    if split_top_level(inner, ',').len() == 3 {
+        return Err(parse_err(
+            line,
+            &format!(
+                "'{s}' has three numbers, and a place on the page has two. To move a thing \
+                 in a world, write the world first, as in room.mug"
+            ),
+        ));
+    }
     let Some((x_raw, y_raw)) = split_top_level_comma(inner) else {
         return Err(parse_err(
             line,

@@ -5,6 +5,7 @@ use std::collections::HashMap;
 
 use super::materials;
 use super::model::*;
+use super::object;
 use super::vector::{add, cross, dot, length, mix, rotation, scale, sub, turn, unit};
 use super::{
     Backdrop, Floor, Form, Lens, Light, Material, Picture, Rig, Texture, Thing, Vec3, WorldJob,
@@ -51,7 +52,7 @@ pub fn stage(scene: &Scene, world: &World) -> Stage {
         Some(props.place_all(&world.rest))
     };
 
-    let light = light(world.light.as_ref());
+    let light = light(scene, world.light.as_ref());
     let studio = matches!(light, Light::Studio { .. } | Light::Dark);
     let solid_floor = world.floor.as_ref().is_some_and(|f| !f.shadow_only);
     let backdrop = match &world.backdrop {
@@ -125,8 +126,7 @@ pub fn stage(scene: &Scene, world: &World) -> Stage {
     }
 }
 
-fn light(spec: Option<&LightSpec>) -> Light {
-    let preset = spec.map_or(LightPreset::Studio, |s| s.preset);
+fn light(scene: &Scene, spec: Option<&LightSpec>) -> Light {
     let value = |which: LightValue, usual: f64| {
         spec.and_then(|s| s.values.iter().rev().find(|(v, _)| *v == which))
             .map_or(usual, |(_, n)| *n)
@@ -142,6 +142,20 @@ fn light(spec: Option<&LightSpec>) -> Light {
     let studio = |rig| Light::Studio {
         rig,
         strength: strength(1.0),
+    };
+    let preset = match spec.map(|s| &s.source) {
+        None => LightPreset::Studio,
+        Some(LightSource::Preset(preset)) => *preset,
+        Some(LightSource::Photo(src)) => {
+            let path = file(scene, src);
+            return Light::Photo {
+                version: object::version(&path),
+                path,
+                heading: value(LightValue::Heading, 0.0),
+                eye: value(LightValue::Eye, 1.6).max(1e-3),
+                strength: strength(1.0),
+            };
+        }
     };
     match preset {
         LightPreset::Studio => studio(Rig::Studio),
@@ -371,20 +385,7 @@ impl Props<'_> {
             }
         }
         for (value, n) in &spec.values {
-            let share = n.clamp(0.0, 1.0);
-            match value {
-                MaterialValue::Metal => m.metal = share,
-                MaterialValue::Roughness => m.roughness = share,
-                MaterialValue::Clear => m.clear = share,
-                MaterialValue::Bend => m.bend = n.clamp(1.0, 4.0),
-                MaterialValue::Coat => m.coat = share,
-                MaterialValue::Fuzz => m.fuzz = share,
-                MaterialValue::Soft => m.soft = n.max(0.0),
-                MaterialValue::Glow => m.glow = n.max(0.0),
-                MaterialValue::Scale => m.scale = n.max(1e-5),
-                MaterialValue::Bump => m.bump = n.max(0.0),
-                MaterialValue::Wear => m.wear = share,
-            }
+            m.set(*value, *n);
         }
         m
     }
@@ -627,6 +628,27 @@ impl Props<'_> {
         })
     }
 
+    /// Files are found from the folder of the document.
+    fn path(&self, src: &str) -> String {
+        file(self.scene, src)
+    }
+
+    /// Which animation of a model runs, and how far it has come.
+    fn clip(&self, path: &str, play: &Play) -> Option<(String, f64)> {
+        let clips = object::load(path).ok()?.clips();
+        let mut clips = clips.into_iter();
+        let (name, length) = match &play.clip {
+            Some(wanted) => clips.find(|(name, _)| name == wanted)?,
+            None => clips.next()?,
+        };
+        let seconds = match play.moment {
+            Some(moment) => moment.clamp(0.0, length),
+            None if length > 0.0 => self.scene.runtime.eval_time.rem_euclid(length),
+            None => 0.0,
+        };
+        Some((name, seconds))
+    }
+
     fn build_solid(
         &mut self,
         solid: &Solid,
@@ -650,7 +672,7 @@ impl Props<'_> {
                 [flat[0], flat[1], depth.unwrap_or(usual)]
             }
             SolidKind::Lathe { .. } => [flat[0] * 2.0, flat[1], flat[0] * 2.0],
-            SolidKind::Model { .. } => [1.0; 3],
+            SolidKind::Model { src, .. } => object::load(&self.path(src)).ok()?.size(),
         };
         let own = measure(natural, &solid.size, 1.0);
         let size = measure(own, &spec.size, spec.scale);
@@ -697,12 +719,21 @@ impl Props<'_> {
                 bevel,
             },
             (SolidKind::Lathe { .. }, Some((_, d))) => Form::Lathe { svg: d.svg, size },
-            (SolidKind::Model { src }, _) => {
-                let base = self.scene.runtime.base_dir.as_deref();
-                let path = base.map_or_else(|| src.into(), |dir| dir.join(src));
+            (SolidKind::Model { src, play }, _) => {
+                let path = self.path(src);
+                let specs = [&solid.material, &spec.material];
+                let repainted = specs
+                    .iter()
+                    .any(|s| s.base.is_some() || s.fill.is_some() || s.texture.is_some());
                 Form::Model {
-                    path: path.to_string_lossy().into_owned(),
-                    size: Some(size),
+                    version: object::version(&path),
+                    size,
+                    clip: play.as_ref().and_then(|play| self.clip(&path, play)),
+                    finish: (!repainted).then(|| {
+                        let values = specs.iter().flat_map(|s| s.values.iter().copied());
+                        values.collect()
+                    }),
+                    path,
                 }
             }
             _ => return None,
@@ -899,12 +930,20 @@ impl Set<'_> {
                 .fold(1e-3, f64::max),
         };
         let eye = sub(pivot, scale(forward, distance));
-        let focus = match &camera.focus {
-            Some(Target::Point(point)) => dot(sub(*point, eye), forward),
-            Some(Target::Thing(name)) => self
-                .find(name)
-                .map_or(distance, |p| dot(sub(p.center, eye), forward)),
-            None => distance,
+        // Photographers focus on the side of a thing that they see, and not on
+        // its middle.
+        let front = |name: &str| {
+            let still = self.rest.iter().find(|p| p.thing.name == name)?;
+            let depth = (0..3).map(|i| dot(still.thing.turn[i], forward).abs() * still.half[i]);
+            let middle = dot(sub(self.find(name)?.center, eye), forward);
+            Some(middle - depth.sum::<f64>() * 0.6)
+        };
+        let focus = match (&camera.focus, &camera.look) {
+            (Some(Target::Point(point)), _) => dot(sub(*point, eye), forward),
+            (Some(Target::Thing(name)), _) | (None, Some(Target::Thing(name))) => {
+                front(name).unwrap_or(distance)
+            }
+            _ => distance,
         }
         .max(distance * 1e-3);
         Shot {
@@ -966,6 +1005,41 @@ fn project(lens: &Lens, at: (f64, f64), area: Dimension, placed: &Placed) -> Opt
 
 // ── Names ─────────────────────────────────────────────────────────────
 
+fn file(scene: &Scene, src: &str) -> String {
+    let base = scene.runtime.base_dir.as_deref();
+    let path = base.map_or_else(|| src.into(), |dir| dir.join(src));
+    path.to_string_lossy().into_owned()
+}
+
+/// What is wrong with the file of a model, and the closest name to a clip that
+/// it does not have.
+pub fn missing_model(scene: &Scene, solid: &Solid) -> Option<(String, Option<String>)> {
+    let SolidKind::Model { src, play } = &solid.kind else {
+        return None;
+    };
+    let name = &solid.name;
+    let object = match object::load(&file(scene, src)) {
+        Ok(object) => object,
+        Err(problem) => return Some((format!("solid '{name}': {problem}"), None)),
+    };
+    let play = play.as_ref()?;
+    let clips = object.clips();
+    let names: Vec<&str> = clips.iter().map(|(name, _)| name.as_str()).collect();
+    if names.is_empty() {
+        return Some((format!("solid '{name}': {src} has no animations"), None));
+    }
+    let wanted = play.clip.as_deref()?;
+    if names.contains(&wanted) {
+        return None;
+    }
+    let guess = crate::diagnostics::suggest(wanted, &names).map(str::to_string);
+    let has = names.join(", ");
+    Some((
+        format!("solid '{name}': {src} has no clip '{wanted}'. It has {has}"),
+        guess,
+    ))
+}
+
 /// The first name in a world that leads nowhere, as an error message and the
 /// closest name that exists.
 pub fn missing_name(scene: &Scene, world: &World) -> Option<(String, Option<String>)> {
@@ -1009,6 +1083,13 @@ pub fn missing_name(scene: &Scene, world: &World) -> Option<(String, Option<Stri
                     things,
                 );
             }
+        }
+    }
+    if let Some(LightSource::Photo(src)) = world.light.as_ref().map(|l| &l.source) {
+        let path = file(scene, src);
+        if !std::path::Path::new(&path).is_file() {
+            let message = format!("the light in '{}': there is no file at {path}", world.name);
+            return Some((message, None));
         }
     }
     for camera in &world.cameras {

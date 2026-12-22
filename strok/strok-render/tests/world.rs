@@ -183,3 +183,149 @@ world room
         assert!(r > 150 && g < 110 && b < 110, "{:?} at {y}", red(y));
     }
 }
+
+/// The crate in `strok-core/tests/models`, seen from straight ahead.
+fn crate_with(attributes: &str) -> RgbaImage {
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../strok-core/tests/models");
+    draw(
+        &format!(
+            "documentsize 200x200
+solid box template=model src=\"{folder}/crate.glb\"{attributes}
+world room
+  light overcast
+  backdrop none
+  place box solid=box at=0,0,0
+  camera front orbit=0,0 look=box
+"
+        ),
+        0.1,
+    )
+}
+
+#[test]
+fn a_model_brings_its_own_pictures() {
+    if !available() {
+        return;
+    }
+    let drawn = crate_with("");
+    let [r, _, b, a] = drawn.get_pixel(60, 100).0;
+    assert!(a == 255 && r > 2 * b, "the left half is red, not {r} {b}");
+    let [r, _, b, a] = drawn.get_pixel(140, 100).0;
+    assert!(a == 255 && b > 2 * r, "the right half is blue, not {r} {b}");
+    assert_eq!(drawn.get_pixel(100, 10).0[3], 0);
+
+    let painted = crate_with(" fill=#20a020");
+    for x in [60, 140] {
+        let [r, g, b, _] = painted.get_pixel(x, 100).0;
+        assert!(g > r && g > b, "all of it is green, not {r} {g} {b}");
+    }
+}
+
+#[test]
+fn a_clip_moves_what_is_drawn() {
+    if !available() {
+        return;
+    }
+    let tipped = crate_with(" clip=Tip moment=1");
+    // Standing on its short side it is narrow, and red is below blue.
+    assert_eq!(tipped.get_pixel(40, 100).0[3], 0);
+    let [r, _, b, _] = tipped.get_pixel(100, 130).0;
+    assert!(r > 2 * b, "red is at the bottom, not {r} {b}");
+}
+
+/// A place that is red to the left and blue to the right, with a gray floor.
+fn photo() -> std::path::PathBuf {
+    use std::sync::OnceLock;
+    static PHOTO: OnceLock<std::path::PathBuf> = OnceLock::new();
+    let path = PHOTO.get_or_init(|| {
+        let path = std::env::temp_dir().join(format!("strok-{}.hdr", std::process::id()));
+        let place = image::Rgb32FImage::from_fn(64, 32, |x, y| {
+            image::Rgb(match (y < 16, x < 32) {
+                (true, true) => [2.0, 0.4, 0.4],
+                (true, false) => [0.4, 0.4, 2.0],
+                (false, _) => [0.5, 0.5, 0.5],
+            })
+        });
+        place.save(&path).unwrap();
+        path
+    });
+    path.clone()
+}
+
+fn in_the_photo(light: &str, things: &str) -> RgbaImage {
+    let path = photo();
+    draw(
+        &format!(
+            "documentsize 200x100
+world room
+  light \"{}\"{light}
+  floor shadow
+  backdrop sky
+{things}
+  camera front from=0,0.5,3 look=0,0.5,0 lens=24
+",
+            path.display()
+        ),
+        0.3,
+    )
+}
+
+#[test]
+fn a_photo_is_the_light_and_the_backdrop() {
+    if !available() {
+        return;
+    }
+    let side = |drawn: &RgbaImage, x: u32| {
+        let [r, _, b, _] = drawn.get_pixel(x, 20).0;
+        i32::from(r) - i32::from(b)
+    };
+    let ahead = in_the_photo("", "");
+    assert!(side(&ahead, 20) > 40, "red is on the left");
+    assert!(side(&ahead, 180) < -40, "blue is on the right");
+    let behind = in_the_photo(" heading=180", "");
+    assert!(side(&behind, 20) < -40, "it has been turned around");
+}
+
+#[test]
+fn the_photo_goes_on_as_the_floor_and_takes_shadows() {
+    if !available() {
+        return;
+    }
+    let empty = in_the_photo("", "");
+    // The floor of the photo is even, and what is drawn is too.
+    let floor = empty.get_pixel(100, 60).0;
+    for (x, y) in [(100, 95), (10, 95), (190, 70)] {
+        let here = empty.get_pixel(x, y).0;
+        assert!(near(floor, here, 6), "{floor:?} against {here:?}");
+    }
+    let table = "  place table solid=box at=0,0.3,0.5 size=1.5x0.05x1.5 fill=#000000";
+    let shaded = in_the_photo("", table);
+    let under = shaded.get_pixel(100, 83).0;
+    let far = shaded.get_pixel(8, 95).0;
+    assert!(far[0] > 150 && under[0] < 140, "{under:?} against {far:?}");
+}
+
+#[test]
+fn a_shadow_floor_keeps_the_exact_color_of_the_backdrop() {
+    if !available() {
+        return;
+    }
+    let drawn = draw(
+        "documentsize 200x100
+world room
+  light softbox
+  floor shadow
+  backdrop #f2c14e
+  place ball solid=sphere at=0,0,0 size=0.5
+  camera front from=0,0.6,3 look=0,0.2,0
+",
+        0.3,
+    );
+    assert!(near(drawn.get_pixel(3, 3).0, [0xf2, 0xc1, 0x4e, 255], 1));
+    assert!(near(drawn.get_pixel(3, 96).0, [0xf2, 0xc1, 0x4e, 255], 6));
+    let shadow = (60..100)
+        .map(|y| drawn.get_pixel(100, y).0[1])
+        .min()
+        .unwrap();
+    assert!(shadow < 0xc1 - 30, "the ball has no shadow: {shadow}");
+}

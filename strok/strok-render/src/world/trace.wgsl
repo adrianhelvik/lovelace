@@ -13,6 +13,8 @@ const FLAG_SCREEN = 2u;
 const FLAG_CATCHER = 4u;
 const FLAG_LAMP = 8u;
 const FLAG_ONE_SIDED = 16u;   // not there when seen from behind
+const FLAG_GROUND = 64u;      // looks like the picture behind the world
+const FLAG_MODEL = 32u;       // its pictures repeat, and come with other maps
 
 const SEES_SOLID = 1u;   // stops light
 const SEES_THIN = 2u;    // glass, and drawings with transparent parts
@@ -35,6 +37,8 @@ struct Frame {
   seed: u32,
   lamps: u32,            // number of glowing triangles
   thin: u32,             // 1 when anything is see-through
+  place: vec4f,          // where the picture behind was taken, for a floor that continues it
+  ground: vec4f,         // turns its light into the color of that floor
 }
 
 struct Surface {
@@ -46,6 +50,10 @@ struct Surface {
   texture: u32, scale: f32, bump: f32, flags: u32,
   // Where the picture starts in `texels`, its size, and one spare.
   picture: vec4u,
+  // More pictures of the same kind, for models. A width of 0 means none.
+  rough: vec4u,          // roughness in green, metal in blue
+  relief: vec4u,         // a normal map; w: its strength, as the bits of a float
+  light: vec4u,          // what glows
 }
 
 struct Thing {
@@ -280,14 +288,20 @@ fn texel(picture: vec4u, x: i32, y: i32) -> vec4f {
   return unpack4x8unorm(texels[picture.x + at.y * picture.y + at.x]);
 }
 
-// The picture at `uv` in linear light, with its opacity in w. Pictures are
-// stored with premultiplied alpha.
-fn picture_at(picture: vec4u, uv: vec2f) -> vec4f {
+// The numbers in a picture at `uv`, just as they are stored.
+fn numbers_at(picture: vec4u, uv: vec2f) -> vec4f {
   let p = uv * vec2f(picture.yz) - 0.5;
   let i = vec2i(floor(p));
   let f = p - floor(p);
   let c = mix(mix(texel(picture, i.x, i.y), texel(picture, i.x + 1, i.y), f.x),
               mix(texel(picture, i.x, i.y + 1), texel(picture, i.x + 1, i.y + 1), f.x), f.y);
+  return c;
+}
+
+// The picture at `uv` in linear light, with its opacity in w. Pictures are
+// stored with premultiplied alpha.
+fn picture_at(picture: vec4u, uv: vec2f) -> vec4f {
+  let c = numbers_at(picture, uv);
   return vec4f(to_linear(c.rgb / max(c.a, 1e-4)), c.a);
 }
 
@@ -307,6 +321,12 @@ struct Point {
   color: vec3f,
   opacity: f32,
   roughness: f32,
+  metal: f32,
+}
+
+// Pictures of models start over outside 0 to 1.
+fn repeated(uv: vec2f) -> vec2f {
+  return select(uv - floor(uv), uv, clamp(uv, vec2f(0.0), vec2f(1.0)) == uv);
 }
 
 fn to_world(thing: Thing, v: vec4f) -> vec3f {
@@ -334,6 +354,7 @@ fn point_at(hit: Hit, origin: vec3f, direction: vec3f, care: u32) -> Point {
   p.surface = thing.surface;
   let s = surfaces[thing.surface];
   p.uv = vec2f(a.u, a.v) * w.x + vec2f(b.u, b.v) * w.y + vec2f(c.u, c.v) * w.z;
+  if ((s.flags & FLAG_MODEL) != 0u) { p.uv = repeated(p.uv); }
   p.position = to_world(thing, vec4f(local, 1.0));
   p.flat_normal = to_world(thing, vec4f(flat, 0.0));
   p.inside = dot(p.flat_normal, direction) > 0.0;
@@ -342,10 +363,40 @@ fn point_at(hit: Hit, origin: vec3f, direction: vec3f, care: u32) -> Point {
   p.opacity = 1.0;
   if ((s.flags & FLAG_PICTURE) != 0u) {
     let drawn = picture_at(s.picture, p.uv);
-    color = drawn.rgb;
+    color = drawn.rgb * select(vec3f(1.0), s.color, (s.flags & FLAG_MODEL) != 0u);
     p.opacity = drawn.a;
   }
+  var brightest = 1.0;
+  if ((s.flags & FLAG_GROUND) != 0u && care != SHAPE) {
+    // What the picture shows here, seen from where it was taken. The floor is
+    // lit by the same picture, so without shadows it looks just like it.
+    color = sky_light(normalize(p.position - view.place.xyz)) * view.ground.rgb;
+    brightest = 3.0;
+  }
   var roughness = s.roughness;
+  p.metal = s.metal;
+  if (s.rough.y != 0u && care != SHAPE) {
+    let found = numbers_at(s.rough, p.uv);
+    roughness *= found.g;
+    p.metal *= found.b;
+  }
+  if (s.relief.y != 0u && care == CLOSELY) {
+    let along = vec2f(b.u - a.u, b.v - a.v);
+    let across = vec2f(c.u - a.u, c.v - a.v);
+    let turned = along.x * across.y - across.x * along.y;
+    if (abs(turned) > 1e-14) {
+      // The directions where the picture's x and y grow.
+      let ab = b.position - a.position;
+      let ac = c.position - a.position;
+      let right = (ab * across.y - ac * along.y) * sign(turned);
+      let down = (ac * along.x - ab * across.x) * sign(turned);
+      let t = normalize(right - smooth_n * dot(right, smooth_n));
+      let up = cross(smooth_n, t);
+      let hand = select(1.0, -1.0, dot(up, down) > 0.0);
+      let slope = (numbers_at(s.relief, p.uv).xyz * 2.0 - 1.0) * vec3f(vec2f(bitcast<f32>(s.relief.w)), 1.0);
+      smooth_n = normalize(t * slope.x + up * hand * slope.y + smooth_n * max(slope.z, 0.02));
+    }
+  }
   if (s.texture != 0u && care != SHAPE) {
     fewer = select(0, 2, care == ROUGHLY);
     let q = local / s.scale;
@@ -369,7 +420,7 @@ fn point_at(hit: Hit, origin: vec3f, direction: vec3f, care: u32) -> Point {
     roughness *= 1.0 + smudge * s.wear * 1.6;
     roughness += max(smudge, 0.0) * s.wear * 0.06;
   }
-  p.color = clamp(color, vec3f(0.0), vec3f(1.0));
+  p.color = clamp(color, vec3f(0.0), vec3f(brightest));
   p.roughness = clamp(roughness, 0.0, 1.0);
 
   p.normal = to_world(thing, vec4f(smooth_n, 0.0));
@@ -381,6 +432,13 @@ fn point_at(hit: Hit, origin: vec3f, direction: vec3f, care: u32) -> Point {
   let facing = dot(p.normal, direction);
   if (facing > -0.02) {
     p.normal = normalize(p.normal - direction * (facing + 0.02));
+  }
+  // The relief can tilt a mirror so far that it reflects what is below its own
+  // surface. Tilt it back until it sees along the surface.
+  let mirrored = reflect(direction, p.normal);
+  let above = dot(mirrored, p.flat_normal);
+  if (above < 0.01) {
+    p.normal = normalize(normalize(mirrored + p.flat_normal * (0.01 - above)) - direction);
   }
   return p;
 }
@@ -478,17 +536,18 @@ fn look_at(p: Point, s: Surface, direction: vec3f) -> Look {
   l.wo.z = max(l.wo.z, 1e-4);
   l.rough = p.roughness;
   l.alpha = max(p.roughness * p.roughness, 0.0012);
-  l.clear = s.clear * (1.0 - s.metal);
+  l.clear = s.clear * (1.0 - p.metal);
   let f0 = pow((s.bend - 1.0) / (s.bend + 1.0), 2.0);
-  l.shine = mix(vec3f(f0), p.color, s.metal);
-  l.edge = 1.0;
-  l.color = p.color * (1.0 - s.metal);
+  l.shine = mix(vec3f(f0), p.color, p.metal);
+  // Without any bend there is no reflection at all.
+  l.edge = select(0.0, 1.0, s.bend > 1.0 || p.metal > 0.0);
+  l.color = p.color * (1.0 - p.metal);
   l.fuzz = s.fuzz;
   let share = mirror_share(l.wo.z, l.alpha);
   let total = max(share.x + share.y, 0.05);
   l.boost = 1.0 + l.shine * (1.0 - total) / total;
-  let reflected = (l.shine * share.x + share.y) * l.boost;
-  l.body = 1.0 - clamp(max(reflected.r, max(reflected.g, reflected.b)), 0.0, 1.0) * (1.0 - s.metal) - s.metal;
+  let reflected = (l.shine * share.x + l.edge * share.y) * l.boost;
+  l.body = 1.0 - clamp(max(reflected.r, max(reflected.g, reflected.b)), 0.0, 1.0) * (1.0 - p.metal) - p.metal;
   l.coat = s.coat;
   l.coat_shine = s.coat * fresnel(l.wo.z, 1.5);
   let under = 1.0 - l.coat_shine;
@@ -670,13 +729,16 @@ fn aim(from_: vec3f) -> Aim {
   out.light = lamp.glow;
   let thing = things[lamp.thing];
   let s = surfaces[thing.surface];
-  if ((s.flags & FLAG_PICTURE) != 0u) {
+  let model = (s.flags & FLAG_MODEL) != 0u;
+  let picture = select(s.picture, s.light, model);
+  if (picture.y != 0u) {
     let base = thing.first_index + (low - thing.first_lamp) * 3u;
     let a = corners[thing.first_vertex + indices[base]];
     let b = corners[thing.first_vertex + indices[base + 1u]];
     let c = corners[thing.first_vertex + indices[base + 2u]];
-    let uv = vec2f(a.u, a.v) * (1.0 - w.x - w.y) + vec2f(b.u, b.v) * w.x + vec2f(c.u, c.v) * w.y;
-    let drawn = picture_at(s.picture, uv);
+    var uv = vec2f(a.u, a.v) * (1.0 - w.x - w.y) + vec2f(b.u, b.v) * w.x + vec2f(c.u, c.v) * w.y;
+    if (model) { uv = repeated(uv); }
+    let drawn = picture_at(picture, uv);
     out.light *= drawn.rgb * drawn.a;
   }
   out.chance = (1.0 - view.sky.z) * lamp.chance * d2 / (lamp.area * cosine);
@@ -833,7 +895,11 @@ fn advance() -> bool {
 
   if (any(s.glow > vec3f(0.0)) && !p.inside) {
     var found = s.glow;
-    if ((s.flags & FLAG_PICTURE) != 0u) { found *= p.color; }
+    if (s.light.y != 0u) {
+      found *= picture_at(s.light, p.uv).rgb;
+    } else if ((s.flags & (FLAG_PICTURE | FLAG_MODEL)) == FLAG_PICTURE) {
+      found *= p.color;
+    }
     if (path.chance > 0.0) {
       let near = abs(dot(p.flat_normal, path.direction));
       found *= balance(path.chance, lamp_chance(hit, p) * hit.t * hit.t / max(near, 1e-4));
@@ -851,7 +917,7 @@ fn advance() -> bool {
 
   if (!path.described) {
     let smooth_glass = l.clear > 0.5 && p.roughness < 0.2;
-    let mirror = s.metal > 0.5 && p.roughness < 0.12;
+    let mirror = p.metal > 0.5 && p.roughness < 0.12;
     if (!(smooth_glass || mirror) || path.step_ > 5u) {
       path.described = true;
       path.out.albedo = path.carried * mix(p.color, vec3f(1.0), l.coat_shine);

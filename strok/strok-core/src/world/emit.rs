@@ -87,7 +87,17 @@ pub fn emit_solid(solid: &Solid) -> String {
             }
         }
         SolidKind::Lathe { shape } => out += &format!(" shape={shape}"),
-        SolidKind::Model { src } => out += &format!(" src=\"{src}\""),
+        SolidKind::Model { src, play } => {
+            out += &format!(" src=\"{src}\"");
+            if let Some(play) = play {
+                if let Some(clip) = &play.clip {
+                    out += &format!(" clip=\"{clip}\"");
+                }
+                if let Some(moment) = play.moment {
+                    out += &format!(" moment={}", fmt_num(moment));
+                }
+            }
+        }
         _ => {}
     }
     out += &size(&solid.size);
@@ -129,7 +139,10 @@ pub fn emit_world(world: &World) -> String {
     out.push('\n');
 
     if let Some(light) = &world.light {
-        out += &format!("  light {}", light.preset.name());
+        out += &match &light.source {
+            LightSource::Preset(preset) => format!("  light {}", preset.name()),
+            LightSource::Photo(src) => format!("  light \"{src}\""),
+        };
         for (value, n) in &light.values {
             out += &format!(" {}={}", value.name(), fmt_num(*n));
         }
