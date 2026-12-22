@@ -1,0 +1,595 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Voice comparison · spectra and listening</title>
+<style>
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  font: 13px/1.45 var(--font-sans, system-ui, sans-serif);
+  color: var(--foreground, #1c2633);
+}
+main {
+  --soft: var(--muted-foreground, #5e6c79);
+  --edge: var(--border, #ced5dc);
+  --ref: #fca769;
+  --fit: #66e6d1;
+  max-width: 1150px;
+  margin: auto;
+}
+select, button {
+  font: inherit;
+  font-weight: 520;
+  color: inherit;
+  border: 1px solid var(--edge);
+  border-radius: 7px;
+  background: transparent;
+  padding: 0 10px;
+  height: 33px;
+  cursor: pointer;
+  min-width: 0;
+}
+option { color: var(--foreground, #1c2633); background: var(--background, white); }
+select { padding-inline: 6px; max-width: 100%; }
+button:hover, select:hover { background: var(--muted, #e6edf3); }
+:focus-visible { outline: 2px solid var(--ring, #3b9fba); outline-offset: 2px; }
+button[aria-pressed="true"], #play {
+  color: var(--primary-foreground, #fff);
+  background: var(--primary, #202d40);
+  border-color: transparent;
+}
+svg { vertical-align: middle; }
+.flex { display: flex; align-items: center; gap: 6px; }
+.row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.mono, output { font: 11px/1.25 var(--font-mono, ui-monospace, monospace); font-variant-numeric: tabular-nums; }
+small, .sub { color: var(--soft); font-size: 12px; }
+#take { font-size: 15px; font-weight: 650; max-width: min(270px, 37vw); }
+#speaker { white-space: nowrap; }
+#options { flex-wrap: wrap; }
+#transport { margin: 10px 0 4px; flex-wrap: wrap; }
+#play { width: 78px; }
+#rewind { padding: 0; width: 34px; }
+#sourceGroup { gap: 0; }
+#sourceGroup button:first-child { border-radius: 7px 0 0 7px; }
+#sourceGroup button:last-child { border-radius: 0 7px 7px 0; }
+#sourceGroup button { display: inline-flex; align-items: center; gap: 6px; }
+.dot { display: inline-block; width: 8px; height: 8px; border-radius: 100%; box-shadow: 0 0 0 1px #18253824; }
+.ref { background: var(--ref); }
+.fit { background: var(--fit); }
+#scope { position: relative; margin-top: 5px; user-select: none; }
+.line { min-height: 29px; padding-left: 32px; }
+.line strong { font-size: 12.5px; font-weight: 600; }
+.line .mono { font-size: 10.5px; color: var(--soft); }
+.plot { position: relative; margin-left: 32px; }
+canvas { display: block; width: 100%; }
+.map { height: 103px; border-radius: 4px; background: #090e19; }
+#difference { height: 75px; }
+#slice { height: 162px; background: #0b111e; border-radius: 4px; }
+.freq { position: absolute; inset: 0 auto 0 -32px; width: 26px; display: grid; align-content: space-between; text-align: right; color: var(--soft); font-size: 10px; }
+.cursor { position: absolute; top: 0; bottom: 0; width: 1px; background: #fff; box-shadow: 0 0 1px 1px #0e122c6e; pointer-events: none; }
+.cursor::before {
+  content: ""; display: block; margin-left: -4px; width: 0;
+  border: solid transparent; border-width: 6px 4.5px 0; border-top-color: #fff;
+}
+#time { position: absolute; cursor: crosshair; opacity: 0; top: 23px; left: 32px; width: calc(100% - 32px); height: calc(100% - 23px); margin: 0; touch-action: pan-y; }
+#scope:focus-within { outline: 2px solid var(--ring, #3b9fba); border-radius: 5px; }
+.gradient { width: 68px; height: 7px; border-radius: 2px; background: linear-gradient(90deg,#080c16,#182343,#683c84,#d55063,#febf5f,#fffff4); }
+.gradient.delta { background: linear-gradient(90deg,#51c5ed,#204364,#0b121d,#5e352e,#ffca74); }
+.axis { margin: 6px 0 2px 32px; color: var(--soft); font-size: 10px; }
+#spectrum-label { margin: 10px 0 2px 32px; padding: 0; }
+#readout { color: var(--soft); }
+#slice { cursor: crosshair; }
+#loop { font-size: 12px; }
+#footer { margin: 9px 0 0 32px; max-width: 75ch; }
+#error { color: var(--destructive, #be3535); }
+[hidden] { display: none !important; }
+@media (max-width: 525px) {
+  #options { gap: 5px; }
+  #options .flex { width: 100%; justify-content: space-between; }
+  #take { max-width: 73%; }
+  #transport { margin: 6px 0 1px; gap: 5px; }
+  #transport button { padding-inline: 6px; }
+  #play { width: 63px; }
+  #position { font-size: 10px; }
+  .gradient { width: 46px; }
+  #rewind { width: 28px; }
+  #duration, #readout:not(.value) { display: none; }
+  #loop { order: 3; height: 30px; margin-right: auto; }
+  #readout { font-size: 10px; }
+  #footer { margin-left: 0; }
+  .map { height: 95px; }
+  #spectrum-label { margin-top: 7px; }
+}
+</style>
+</head>
+<body>
+<main>
+  <div class="row" id="options">
+    <div class="flex">
+      <select id="take" aria-label="Phrase"></select>
+      <span class="mono sub" id="speaker"></span>
+    </div>
+    <div class="flex">
+      <select id="stage" aria-label="Physical controls"></select>
+      <select id="limit" aria-label="Frequency range">
+        <option value="6000">0–6 kHz</option>
+        <option value="2000">0–2 kHz</option>
+        <option value="10000">0–10 kHz</option>
+      </select>
+    </div>
+  </div>
+  <div class="row" id="transport">
+    <div class="flex">
+      <button type="button" id="rewind" aria-label="Return to start" title="Return to start">
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+          <path d="M2 2h2v12H2zM14 2v12L5 8z"/>
+        </svg>
+      </button>
+      <button type="button" id="play">▶ Play</button>
+      <span class="mono"><output id="position"></output><span id="duration" class="sub"></span></span>
+    </div>
+    <button type="button" id="loop" aria-pressed="false" title="Repeat from the selected time for up to 0.75 seconds">Loop 0.75 s</button>
+    <div class="flex" id="sourceGroup" role="group" aria-label="Listen to">
+      <button type="button" id="listenRef" aria-pressed="false"><span class="dot ref"></span>Kokoro</button>
+      <button type="button" id="listenFit" aria-pressed="true"><span class="dot fit"></span>Physical</button>
+    </div>
+  </div>
+  <div id="error" role="alert"></div>
+  <div id="scope">
+    <div class="row line">
+      <strong>Kokoro</strong>
+      <span class="mono flex">−88 <span class="gradient"></span>−19 dBFS</span>
+    </div>
+    <div class="plot">
+      <canvas class="map" id="reference" aria-label="Reference spectrum over time"></canvas>
+      <span class="freq mono"></span><span class="cursor"></span>
+    </div>
+    <div class="row line">
+      <strong>Physical</strong>
+      <small id="stageName"></small>
+    </div>
+    <div class="plot">
+      <canvas class="map" id="physical" aria-label="Physical spectrum over time"></canvas>
+      <span class="freq mono"></span><span class="cursor"></span>
+    </div>
+    <div class="row line">
+      <strong>Difference</strong>
+      <span class="mono flex">Quieter <span class="gradient delta"></span> Louder</span>
+    </div>
+    <div class="plot">
+      <canvas class="map" id="difference" aria-label="Physical minus reference, smoothed band power"></canvas>
+      <span class="freq mono"></span><span class="cursor"></span>
+    </div>
+    <input type="range" id="time" aria-label="Seek in time" min="0" max="1" step="1">
+  </div>
+  <div class="row mono axis" id="timeAxis"></div>
+  <div class="row line" id="spectrum-label">
+    <strong>FFT at <output id="frameTime"></output></strong>
+    <span class="mono" id="readout"></span>
+  </div>
+  <div class="plot">
+    <canvas id="slice" aria-label="Spectrum at cursor, orange for Kokoro and mint for physical"></canvas>
+    <span class="freq mono"><span>−10</span><span>−30</span><span>−50</span><span>−70</span><span>−90</span></span>
+  </div>
+  <div class="row mono axis" id="frequencyAxis"></div>
+  <p class="sub" id="footer"></p>
+</main>
+<script>
+"use strict";
+
+const takes = /* DATA */;
+const rate = 24000;
+const size = 4096;
+const bin = rate / size;
+const element = (id) => document.getElementById(id);
+const clamp = (value, low, high) => Math.max(low, Math.min(value, high));
+const seconds = (time) => time.toFixed(3) + " s";
+const trackSelector = element("take");
+const stageSelector = element("stage");
+const rangeSelector = element("limit");
+const slider = element("time");
+
+function decode(encoded) {
+  const binary = atob(encoded);
+  const result = new Float32Array(binary.length / 2);
+  for (let i = 0; i < result.length; i++) {
+    const word = binary.charCodeAt(i * 2) | (binary.charCodeAt(i * 2 + 1) << 8);
+    result[i] = (word >= 32768 ? word - 65536 : word) / 32768;
+  }
+  return result;
+}
+
+// A centered Hann transform. A bin-centered sine with peak 1 reads 0 dBFS.
+function analyzer(width) {
+  const cosine = Float64Array.from({length: size / 2}, (_, i) => Math.cos(-2 * Math.PI * i / size));
+  const sine = Float64Array.from(cosine, (_, i) => Math.sin(-2 * Math.PI * i / size));
+  const reverse = new Uint16Array(size);
+  for (let i = 1; i < size; i++) {
+    reverse[i] = (reverse[i >> 1] >> 1) | ((i & 1) * size / 2);
+  }
+  const window = Float64Array.from({length: width}, (_, i) =>
+    .5 - .5 * Math.cos(2 * Math.PI * i / (width - 1)));
+  const real = new Float64Array(size);
+  const imaginary = new Float64Array(size);
+  return (wave, center) => {
+    const start = center - Math.floor(width / 2);
+    const first = Math.max(0, -start);
+    const end = Math.min(width, wave.length - start);
+    let mean = 0, windowSum = 0;
+    for (let i = first; i < end; i++) {
+      mean += wave[start + i];
+      windowSum += window[i];
+    }
+    mean /= Math.max(1, end - first);
+    const scale = windowSum > 0 ? 2 / windowSum : 0;
+    real.fill(0);
+    imaginary.fill(0);
+    for (let i = first; i < end; i++) {
+      real[reverse[i]] = (wave[start + i] - mean) * window[i] * scale;
+    }
+    for (let half = 1; half < size; half *= 2) {
+      const stride = size / (2 * half);
+      for (let group = 0; group < size; group += 2 * half) {
+        for (let i = group, k = 0; i < group + half; i++, k += stride) {
+          const j = i + half;
+          const a = real[j] * cosine[k] - imaginary[j] * sine[k];
+          const b = real[j] * sine[k] + imaginary[j] * cosine[k];
+          real[j] = real[i] - a;
+          imaginary[j] = imaginary[i] - b;
+          real[i] += a;
+          imaginary[i] += b;
+        }
+      }
+    }
+    const power = new Float32Array(size / 2 + 1);
+    for (let i = 0; i < power.length; i++) power[i] = real[i] ** 2 + imaginary[i] ** 2;
+    return power;
+  };
+}
+
+function palette(colors) {
+  return Array.from({length: 256}, (_, index) => {
+    const value = index * (colors.length - 1) / 255;
+    const i = Math.min(Math.floor(value), colors.length - 2);
+    return colors[i].map((a, c) => Math.round(a + (colors[i + 1][c] - a) * (value - i)));
+  });
+}
+const fire = palette([
+  [8,12,22], [12,20,38], [24,35,67], [55,54,106], [104,60,132], [162,66,124],
+  [213,80,99], [248,129,78], [254,191,95], [255,233,173], [255,255,244]
+]);
+const signed = palette([
+  [81,197,237], [32,134,197], [26,64,100], [11,18,29],
+  [94,53,46], [206,102,58], [255,202,116]
+]);
+const db = power => 10 * Math.log10(Math.max(power, 1e-12));
+
+// Compare power in a common neighborhood instead of subtracting waveforms.
+// The Gaussian has sigma 57 Hz, with a floor to hide near-silent regions.
+const blurWidth = 57 / bin;
+const radius = Math.ceil(4 * blurWidth);
+const kernel = Float64Array.from({length: radius * 2 + 1}, (_, i) =>
+  Math.exp(-.5 * ((i - radius) / blurWidth) ** 2) / (blurWidth * Math.sqrt(2 * Math.PI)));
+const bandFloor = 10 ** (-88 / 10);
+function difference(a, b, center) {
+  const last = a.length - 1;
+  let first = bandFloor, second = bandFloor;
+  for (let i = 0; i < kernel.length; i++) {
+    const j = center + i - radius;
+    const k = j < 0 ? -j : j > last ? 2 * last - j : j;
+    first += kernel[i] * a[k];
+    second += kernel[i] * b[k];
+  }
+  return 10 * Math.log10(second / first);
+}
+
+let take, waves, buffers, fft, length, position, stage;
+let limit = Number(rangeSelector.value);
+let source = 1;
+let cols = 0;
+let grids = [];
+const markers = document.querySelectorAll(".cursor");
+const slice = element("slice");
+const theme = getComputedStyle(document.querySelector("main"));
+const colors = ["--ref", "--fit"].map(name => theme.getPropertyValue(name).trim());
+
+function labels(container, values) {
+  container.replaceChildren(...values.map(value => {
+    const label = document.createElement("span");
+    label.textContent = value;
+    return label;
+  }));
+}
+
+function raster(id, width, height, pixel) {
+  const canvas = element(id);
+  canvas.width = width;
+  canvas.height = height;
+  const context = canvas.getContext("2d");
+  const image = context.createImageData(width, height);
+  for (let y = 0; y < height; y++) {
+    const band = Math.round((height - y - .5) / height * limit / bin);
+    for (let x = 0; x < width; x++) {
+      const index = 4 * (y * width + x);
+      image.data.set(pixel(x, band), index);
+      image.data[index + 3] = 255;
+    }
+  }
+  context.putImageData(image, 0, 0);
+  context.fillStyle = "#bcd5ff20";
+  for (let i = 1; i < 4; i++) context.fillRect(0, Math.round(height * i / 4), width, 1);
+}
+
+function maps() {
+  const width = clamp(Math.round(slice.clientWidth * 1.3), 360, 1280);
+  if (cols !== width) {
+    cols = width;
+    grids = [];
+  }
+  const series = [0, stage].map(index => {
+    if (!grids[index]) {
+      grids[index] = Array.from({length: cols}, (_, i) =>
+        fft(waves[index], Math.floor((i + .5) * waves[index].length / cols)));
+    }
+    return grids[index];
+  });
+  const intensity = (power) => fire[clamp(Math.round((db(power) + 88) * 255 / 69), 0, 255)];
+  const height = Math.round(limit / bin);
+  raster("reference", cols, height, (x, f) => intensity(series[0][x][f]));
+  raster("physical", cols, height, (x, f) => intensity(series[1][x][f]));
+  raster("difference", cols, 150, (x, f) => {
+    const delta = difference(series[0][x], series[1][x], f);
+    return signed[clamp(Math.round(127.5 * (1 + delta / 13)), 0, 255)];
+  });
+  const ticks = slice.clientWidth > 500 ? 6 : 4;
+  const tickLabels = (fn) => Array.from({length: ticks + 1}, (_, i) => fn(i / ticks));
+  labels(element("timeAxis"), tickLabels(f => (length * f).toFixed(2) + "s"));
+  labels(element("frequencyAxis"), tickLabels(f => f ? Number((limit * f / 1000).toFixed(1)) + "k" : "0"));
+  document.querySelectorAll("#scope .freq").forEach(axis =>
+    labels(axis, [limit / 1000 + "k", limit / 2000 + "k", "0"]));
+  slice.width = slice.clientWidth * 2;
+  slice.height = slice.clientHeight * 2;
+  drawCursor();
+}
+
+let inspection;
+slice.onpointermove = (event) => {
+  inspection = clamp(Math.round(event.offsetX / slice.clientWidth * limit / bin), 0, size / 2);
+  drawCursor();
+};
+slice.onpointerleave = () => {
+  inspection = undefined;
+  drawCursor();
+};
+function drawCursor() {
+  const at = Math.round(position * rate);
+  const context = slice.getContext("2d");
+  const w = slice.width, h = slice.height;
+  for (const line of markers) line.style.left = (100 * position / length) + "%";
+  slider.value = at;
+  slider.setAttribute("aria-valuetext", seconds(position));
+  element("position").value = seconds(position);
+  element("frameTime").value = seconds(position);
+  context.clearRect(0, 0, w, h);
+  context.fillStyle = "#bac8e32d";
+  const vertical = element("frequencyAxis").childElementCount - 1;
+  for (let i = 1; i < vertical; i++) context.fillRect(w * i / vertical, 0, 1, h);
+  const y = d => (.032 + .936 * (-10 - d) / 80) * h;
+  for (let d = -10; d >= -90; d -= 10) context.fillRect(0, y(d), w, 1);
+  const spectra = [fft(waves[0], at), fft(waves[stage], at)];
+  for (const [i, band] of spectra.entries()) {
+    context.beginPath();
+    for (let k = 0; k <= Math.ceil(limit / bin); k++) {
+      context.lineTo(w * k * bin / limit, y(db(band[k])));
+    }
+    context.strokeStyle = colors[i];
+    context.lineWidth = 2.55;
+    context.lineJoin = "round";
+    context.stroke();
+  }
+  const readout = element("readout");
+  readout.classList.toggle("value", inspection !== undefined);
+  if (inspection === undefined) {
+    readout.textContent = take.window + " ms Hann · 4,096-point FFT";
+  } else {
+    const hz = inspection * bin;
+    context.fillStyle = "#fbfbfb80";
+    context.fillRect(w * hz / limit, 0, 2, h);
+    const levels = spectra.map(power => db(power[inspection]).toFixed(1));
+    readout.textContent = Math.round(hz) + " Hz  " + levels.join(" / ") + " dB";
+  }
+}
+
+let audio, playing, scheduled, loopStart;
+function choose(index) {
+  source = index;
+  element("listenRef").setAttribute("aria-pressed", index === 0);
+  element("listenFit").setAttribute("aria-pressed", index === 1);
+  if (playing) {
+    playing.nodes.forEach(({gain}, i) => {
+      const time = Math.max(audio.currentTime, playing.at);
+      gain.gain.cancelScheduledValues(time);
+      gain.gain.setTargetAtTime(index === i ? 1 : 0, time, .004);
+    });
+  }
+}
+function now() {
+  if (!playing) return position;
+  const elapsed = Math.max(0, audio.currentTime - playing.at);
+  const time = playing.origin + elapsed;
+  if (!playing.loop) return Math.min(time, length);
+  return playing.start + (time - playing.start) % (playing.end - playing.start);
+}
+function stop() {
+  if (!playing) return;
+  position = now();
+  const time = audio.currentTime;
+  for (const {node, gain} of playing.nodes) {
+    if (time < playing.at) {
+      node.stop(time);
+    } else {
+      gain.gain.setTargetAtTime(0, time, .003);
+      node.stop(time + .025);
+    }
+  }
+  playing = null;
+  cancelAnimationFrame(scheduled);
+  element("play").textContent = "▶ Play";
+}
+function update() {
+  position = now();
+  if (position >= length) {
+    stop();
+    position = 0;
+  } else {
+    scheduled = requestAnimationFrame(update);
+  }
+  drawCursor();
+}
+function play() {
+  if (position >= length) position = 0;
+  const at = audio.currentTime + .02;
+  const loop = loopStart !== undefined;
+  const start = loop ? loopStart : 0;
+  const end = loop ? Math.min(length, start + .75) : length;
+  if (position < start || position >= end) position = start;
+  const nodes = [0, stage].map((index, i) => {
+    const node = audio.createBufferSource();
+    if (loop || !buffers[index]) {
+      node.buffer = audio.createBuffer(1, waves[index].length, rate);
+      node.buffer.copyToChannel(waves[index], 0);
+      if (!loop) buffers[index] = node.buffer;
+    } else {
+      node.buffer = buffers[index];
+    }
+    if (loop) {
+      node.loop = true;
+      node.loopStart = start;
+      node.loopEnd = end;
+      const data = node.buffer.getChannelData(0);
+      const ramp = Math.min(144, Math.floor((end - start) * rate / 4));
+      for (let n = 0; n < ramp; n++) {
+        const fade = .5 - .5 * Math.cos(Math.PI * n / ramp);
+        data[Math.round(start * rate) + n] *= fade;
+        data[Math.round(end * rate) - 1 - n] *= fade;
+      }
+    }
+    const gain = audio.createGain();
+    gain.gain.value = 0;
+    gain.gain.setTargetAtTime(source === i ? 1 : 0, at, .003);
+    node.connect(gain).connect(audio.destination);
+    node.start(at, position);
+    return {node, gain};
+  });
+  playing = {nodes, origin: position, at, loop, start, end};
+  element("play").textContent = "Pause";
+  update();
+}
+function seek(seconds) {
+  const resume = Boolean(playing);
+  stop();
+  position = clamp(seconds, 0, length);
+  if (loopStart !== undefined) {
+    position = Math.max(0, Math.min(position, length - .04));
+    loopStart = position;
+  }
+  if (resume) play();
+  else drawCursor();
+}
+
+function selectTake() {
+  stop();
+  take = takes[Number(trackSelector.value)];
+  waves = take.tracks.map(track => decode(track.data));
+  buffers = [];
+  length = waves[0].length / rate;
+  fft = analyzer(Math.round(rate * take.window / 1000));
+  position = take.cursor;
+  loopStart = undefined;
+  inspection = undefined;
+  element("loop").setAttribute("aria-pressed", false);
+  stage = waves.length - 1;
+  grids = [];
+  stageSelector.replaceChildren(...take.tracks.slice(1).map((track, i) => new Option(track.name, i + 1)));
+  stageSelector.value = stage;
+  slider.max = waves[0].length;
+  element("duration").textContent = " / " + length.toFixed(2) + " s";
+  element("stageName").textContent = take.tracks[stage].name;
+  element("speaker").textContent = take.voice;
+  element("footer").textContent = "Drag across the plots to move in time. Switch voices during playback. " +
+    "Hover over the FFT for Kokoro / physical levels. Matched to " + take.rms + " dBFS RMS per take. Difference shows smoothed power, capped at ±13 dB.";
+  maps();
+}
+
+trackSelector.replaceChildren(...takes.map((take, i) => new Option(take.title, i)));
+trackSelector.onchange = selectTake;
+stageSelector.onchange = () => {
+  const resume = Boolean(playing);
+  stop();
+  stage = Number(stageSelector.value);
+  element("stageName").textContent = take.tracks[stage].name;
+  maps();
+  if (resume) play();
+};
+rangeSelector.onchange = () => {
+  limit = Number(rangeSelector.value);
+  inspection = undefined;
+  maps();
+};
+element("listenRef").onclick = () => choose(0);
+element("listenFit").onclick = () => choose(1);
+slider.oninput = () => seek(Number(slider.value) / rate);
+function seekPointer(event) {
+  const {left, width} = slider.getBoundingClientRect();
+  const fraction = clamp((event.clientX - left) / width, 0, 1);
+  const sample = Math.round(fraction * waves[0].length);
+  if (sample !== Number(slider.value)) seek(sample / rate);
+}
+slider.onpointerdown = event => {
+  if (event.button !== 0) return;
+  event.preventDefault();
+  slider.focus({preventScroll: true});
+  slider.setPointerCapture(event.pointerId);
+  seekPointer(event);
+};
+slider.onpointermove = event => {
+  if (slider.hasPointerCapture(event.pointerId)) seekPointer(event);
+};
+element("rewind").onclick = () => seek(0);
+element("loop").onclick = () => {
+  const resume = Boolean(playing);
+  stop();
+  if (loopStart === undefined) {
+    position = Math.min(position, length - .04);
+    loopStart = position;
+  } else {
+    loopStart = undefined;
+  }
+  element("loop").setAttribute("aria-pressed", loopStart !== undefined);
+  if (resume) play();
+  else drawCursor();
+};
+element("play").onclick = async () => {
+  if (playing) {
+    stop();
+    drawCursor();
+    return;
+  }
+  try {
+    audio ??= new AudioContext();
+    await audio.resume();
+    if (!playing) play();
+    element("error").textContent = "";
+  } catch {
+    element("error").textContent = "Audio is unavailable in this view. Open the saved HTML in a browser to listen.";
+  }
+};
+window.addEventListener("resize", () => {
+  if (slice.width !== slice.clientWidth * 2 || slice.height !== slice.clientHeight * 2) maps();
+});
+selectTake();
+</script>
+</body>
+</html>

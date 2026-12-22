@@ -122,6 +122,103 @@ fn sustain_support_accepts_a_unit_interval_number_only_on_the_voice() {
 }
 
 #[test]
+fn a_voice_can_tune_multiple_ipa_vowels() {
+    render(
+        r#"speak("e ɛ", voice: { vowels: [
+            { ipa: "e", formants: [510hz, 2090hz, 2770hz], bandwidths: [78hz, 105hz, 155hz] },
+            { ipa: "ɛ", formants: [570, 1810, 2600] }
+        ] })"#,
+    )
+    .expect("render a custom vowel table");
+}
+
+#[test]
+fn malformed_vowel_tunings_report_the_entry_and_field() {
+    for (voice, expected) in [
+        (
+            "vowels: 123",
+            "voice vowels needs an array of vowel tunings",
+        ),
+        (
+            r#"vowels: [{ ipa: "e" }]"#,
+            r#"vowels entry 1 needs the field "formants""#,
+        ),
+        (
+            r#"vowels: [{ ipa: "e", formants: [510hz, 2090hz] }]"#,
+            "vowels entry 1 formants needs exactly three frequencies in Hz, got 2",
+        ),
+        (
+            r#"vowels: [{ ipa: "e", formants: [510hz, 2090hz, 2770hz], bandwidths: [78hz, 105hz, 155hz, 80hz] }]"#,
+            "vowels entry 1 bandwidths needs exactly three frequencies in Hz, got 4",
+        ),
+        (
+            r#"vowels: [{ ipa: "e", formants: [510hz, 2090ms, 2770hz] }]"#,
+            "vowels entry 1 formants value 2 needs a frequency in Hz",
+        ),
+        (
+            r#"vowels: [{ ipa: "eɪ", formants: [510hz, 2090hz, 2770hz] }]"#,
+            "vowels entry 1 ipa needs a single IPA vowel",
+        ),
+        (
+            r#"vowels: [{ ipa: "A", formants: [510hz, 2090hz, 2770hz] }]"#,
+            "vowels entry 1 ipa needs a single supported English vowel",
+        ),
+        (
+            r#"vowels: [{ ipa: "e", formants: [510hz, 2090hz, 2770hz] }, { ipa: "e", formants: [510hz, 2090hz, 2770hz] }]"#,
+            "vowels repeats the tuning for 'e'",
+        ),
+        (
+            r#"model: "af_heart", vowels: [{ ipa: "e", formants: [510hz, 2090hz, 2770hz] }]"#,
+            r#"vowels requires the "tract" model"#,
+        ),
+        (
+            r#"vowels: [{ ipa: "e", formants: [510hz, 2300hz, 2250hz] }]"#,
+            "vowels entry 1 ('e') formants must be strictly increasing",
+        ),
+        (
+            r#"vowels: [{ ipa: "e", formants: [1300hz, 2090hz, 2770hz] }]"#,
+            "vowels entry 1 ('e') F1 must be between 150 and 1200 Hz",
+        ),
+        (
+            r#"vowels: [{ ipa: "e", formants: [510hz, 2090hz, 2770hz], bandwidths: [78hz, 501hz, 155hz] }]"#,
+            "vowels entry 1 ('e') bandwidth 2 must be between 35 and 500 Hz",
+        ),
+    ] {
+        let error = render(&format!(r#"speak("e", voice: {{ {voice} }})"#))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains(expected),
+            "{expected:?} missing from {error:?}"
+        );
+    }
+}
+
+#[test]
+fn the_public_score_rejects_nonfinite_vowel_resonances() {
+    use lovelace::vocal::synthesis::{inspect, Score, Syllable, Vowel};
+
+    let mut score = Score {
+        segments: vec![Syllable {
+            ipa: "e".into(),
+            ..Syllable::default()
+        }
+        .into()],
+        ..Score::default()
+    };
+    score.voice.vowels.push(Vowel {
+        symbol: 'e',
+        formants: [510.0, f32::NAN, 2770.0],
+        bandwidths: None,
+    });
+    assert!(inspect(&score).unwrap_err().contains("F2"));
+
+    score.voice.vowels[0].formants[1] = 2090.0;
+    score.voice.vowels[0].bandwidths = Some([78.0, 105.0, f32::INFINITY]);
+    assert!(inspect(&score).unwrap_err().contains("bandwidth 3"));
+}
+
+#[test]
 fn an_aspirated_stop_uses_one_index_and_can_start_before_the_beat() {
     let phrase = |voice: &str, edit: &str| {
         render(&format!(
@@ -237,6 +334,30 @@ fn the_self_contained_example_renders_without_a_voice_pack() {
 }
 
 #[test]
+fn window_moves_from_speech_to_melody_and_back_without_a_voice_pack() {
+    let score = include_str!("../examples/voice/window.lace");
+    let sienna = score.replace("voice: Willow", "voice: Sienna");
+    let config = RenderConfig {
+        sample_rate: SAMPLE_RATE as f64,
+        duration_seconds: 11.0,
+        rng_seed: Some(0),
+        ..RenderConfig::default()
+    };
+    let first = render_to_samples_capped(score, &config).unwrap();
+    let second = render_to_samples_capped(&sienna, &config).unwrap();
+    assert_eq!(first.len(), second.len());
+    let rain = 2 * SAMPLE_RATE * 4..2 * SAMPLE_RATE * 5;
+    assert!(first[rain.clone()] != second[rain]);
+    for audio in [&first, &second] {
+        for (start, end) in [(0.0, 0.56), (3.7, 4.9), (6.1, 6.5), (10.0, 10.7)] {
+            assert!(peak(audio, start, end) > 0.01);
+        }
+        assert_eq!(peak(audio, 0.60, 0.78), 0.0);
+        assert_eq!(peak(audio, 10.80, 11.0), 0.0);
+    }
+}
+
+#[test]
 #[ignore = "requires the local voice pack from scripts/install_voices.py"]
 fn the_t_in_told_keeps_its_attack_and_headroom() {
     // "I never told you why". Before controlling releases, this particular
@@ -309,6 +430,145 @@ fn the_voice_pack_examples_render_through_the_mixer() {
         assert!(peak(&audio, seconds - 0.1, seconds) < 0.0001);
         let bias = audio.iter().copied().sum::<f32>() / audio.len() as f32;
         assert!(bias.abs() < 0.001, "unexpected DC offset of {bias}");
+    }
+}
+
+#[test]
+fn the_physical_voice_moves_between_speech_and_song() {
+    let render_voice = |pressure: u32| {
+        let source = format!(
+            r#"
+            phrase call {{
+                /mɑ/ :250ms
+                rest 200ms
+                /eɪ/ A3:200ms C4:250ms {{ sung: 0.3 -> 1 }}
+                /mɑ/ :250ms
+            }}
+            const singer = {{
+                model: "physical", pitch: G3,
+                larynx: {{ pressure: {pressure}, adduction: 0.91, coupling: 0.13 }}
+                anatomy: {{ pharynx: 0.95, mouth: 1.1, lips: 1.05, velum: 0, modification: 0.75 }}
+            }}
+            const plan = voice_plan(call, voice: singer)
+            sample voice_clip = speak(call, voice: singer)
+            song tune {{ section main {{ voice_clip at beat(0) }} }}
+            play(tune)
+            "#
+        );
+        render_to_samples_capped(
+            &source,
+            &RenderConfig {
+                sample_rate: SAMPLE_RATE as f64,
+                duration_seconds: 1.4,
+                channels: 2,
+                rng_seed: Some(0),
+            },
+        )
+        .expect("inspect and render the physical voice")
+    };
+
+    let audio = render_voice(1250);
+    assert!(
+        audio == render_voice(1250),
+        "the same score must render identically"
+    );
+    for (start, end) in [(0.05, 0.22), (0.50, 0.85), (0.96, 1.12)] {
+        assert!(peak(&audio, start, end) > 0.01);
+    }
+    assert_eq!(peak(&audio, 0.29, 0.41), 0.0);
+    assert!(audio.iter().all(|sample| sample.is_finite()));
+
+    let softer = render_voice(950);
+    let sung = 2 * SAMPLE_RATE / 2..2 * SAMPLE_RATE * 17 / 20;
+    let difference = audio[sung.clone()]
+        .iter()
+        .zip(&softer[sung])
+        .map(|(normal, soft)| (normal - soft).abs())
+        .fold(0.0, f32::max);
+    assert!(
+        difference > 0.01,
+        "pressure should change the sustained note"
+    );
+}
+
+#[test]
+fn physical_profile_keeps_unedited_larynx_defaults() {
+    let speak = |settings: &str| {
+        render(&format!(
+            r#"speak("mˈɑ.", voice: {{ model: "physical", profile: "am_michael", larynx: {{ {settings} }} }})"#
+        )).unwrap()
+    };
+    let automatic = speak("pressure: 1060");
+    assert!(peak(&automatic, 0.0, 0.3) > 0.01);
+    assert!(automatic == speak("pressure: 1060, length: 16.4"));
+    assert!(automatic != speak("pressure: 1060, length: 14"));
+    assert!(speak("pressure: 0").iter().all(|&x| x == 0.0));
+}
+
+#[test]
+fn invalid_physical_voice_settings_identify_the_field() {
+    let cases = [
+        (
+            r#"model: "tract", profile: "af_heart""#,
+            r#"profile requires the "physical" model"#,
+        ),
+        (
+            r#"model: "physical", profile: "unknown""#,
+            r#"unknown physical profile "unknown""#,
+        ),
+        (
+            r#"model: "physical", larynx: { spread: 1.1 }"#,
+            "larynx.spread must be between 0 and 1",
+        ),
+        (
+            r#"model: "physical", larynx: { pressure: 2001 }"#,
+            "larynx.pressure must be between 0 and 2000",
+        ),
+        (
+            r#"model: "physical", larynx: { adduction: -0.1 }"#,
+            "larynx.adduction must be between 0 and 1",
+        ),
+        (
+            r#"model: "physical", larynx: { coupling: "strong" }"#,
+            "speak() voice larynx coupling needs a number",
+        ),
+        (
+            r#"model: "physical", larynx: { presssure: 1250 }"#,
+            r#"speak() voice larynx does not know the field "presssure""#,
+        ),
+        (
+            r#"model: "tract", larynx: { pressure: 1250 }"#,
+            r#"larynx requires the "physical" model"#,
+        ),
+        (
+            r#"model: "physical", anatomy: { lip: 1 }"#,
+            r#"speak() voice anatomy does not know the field "lip""#,
+        ),
+        (
+            r#"model: "physical", anatomy: { mouth: 0 }"#,
+            "anatomy.mouth must be between 0.5 and 2",
+        ),
+        (
+            r#"model: "physical", anatomy: { velum: -0.1 }"#,
+            "anatomy.velum must be between 0 and 2",
+        ),
+        (
+            r#"model: "physical", anatomy: { modification: 1.1 }"#,
+            "anatomy.modification must be between 0 and 1",
+        ),
+        (
+            r#"model: "tract", anatomy: {}"#,
+            r#"anatomy requires the "physical" model"#,
+        ),
+        (
+            r#"model: "physical", vowels: [{ ipa: "ɑ", formants: [700hz, 1100hz, 2600hz], bandwidths: [100hz, 100hz, 130hz] }]"#,
+            r#"vowels requires the "tract" model"#,
+        ),
+    ];
+    for (fields, expected) in cases {
+        let expression = format!(r#"speak("ɑ", voice: {{ {fields} }})"#);
+        let error = render(&expression).expect_err(&expression).to_string();
+        assert!(error.contains(expected), "{expression}\n{error}");
     }
 }
 

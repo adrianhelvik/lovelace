@@ -1127,9 +1127,10 @@ whitespace, and `reverse` with no argument is the pattern transform for
 #### Speech and singing — `speak` and `sing`
 
 Both functions make a mono sample from an English IPA score. Place it with
-`at`, route it through effects or pass it to a sample edit. The built-in voice
-is electronic. The optional [local voice pack](examples/voice/#voices) adds
-four voices for more natural speech and singing.
+`at`, route it through effects or pass it to a sample edit. The built-in
+voices use moving resonances (`"tract"`, the default) or pressure-driven
+vocal folds and connected airways (`"physical"`). The optional
+[local voice pack](examples/voice/#voices) adds four neural voices.
 
 ```lovelace
 ctx tempo = 90
@@ -1186,12 +1187,82 @@ length, local curve origins and explicit note changes fixed. IPA marks like
 `m̩`, `n̩` and `ŋ̍` can sustain a melody. `vibrato` sets the depth in semitones
 and `vibrato_rate` sets the rate in Hz. They can vary independently.
 
-On a neural voice, `support` (0–1, default 0.7) shapes sustained singing.
-It preserves the voiced part of a long vowel and lets the level, vibrato
-and colour of a vowel or hum develop over the note. The effect follows
-`sung` and recedes towards speech. Put `support` on the voice. Set it
-to zero to keep the earlier rendering, including any written gestures.
-It has no effect on the built-in `tract` voice.
+On every renderer, `support` (0–1, default 0.7) shapes long sung vowels
+and hums. It follows `sung` and fades out in speech. The effect grows
+between 550 ms and 1.4 s of sustain, excluding a separately timed offglide.
+It can shape the attack, level, colour, pitch and vibrato through a change
+of note. With drift enabled, the pitch can approach from below and ease
+down at an exposed phrase ending. A written curve takes priority on its
+own control. Set `support: 0` on the voice to remove the automatic shaping.
+
+The built-in `model: "tract"` accepts a `vowels` array on the voice.
+Each entry sets `ipa` to one supported monophthong, `formants` to three
+increasing resonance frequencies and, optionally, `bandwidths` to their
+three widths. Values accept Hz units or numbers in Hz. F1 must lie in
+150–1200 Hz, F2 in 450–3100 Hz and F3 in 1150–3500 Hz. Each width must
+lie in 35–500 Hz. A vowel can appear once. Both ends of diphthongs use
+these tunings. For instance, tuning /e/ changes the held part of /eɪ/.
+The `formant` shift in semitones still applies to the whole voice.
+
+```lovelace
+const Willow = {
+  model: "tract",
+  vowels: [
+    { ipa: "e", formants: [555hz, 2220hz, 2910hz], bandwidths: [113hz, 91hz, 127hz] },
+    { ipa: "ɪ", formants: [425hz, 2110hz, 2790hz] },
+  ],
+}
+```
+
+The built-in `model: "physical"` accepts an optional `profile` and three
+optional objects called `larynx`, `lungs` and `anatomy`. Each field is a
+constant that describes the singer. Curves on the score control how they
+perform. These settings are exclusive to this model.
+
+A profile sets a speaking pitch, intonation range, pace, resting fold
+length, acoustic scale and a set of pitch-dependent vowel postures. Use
+`"af_heart"`, `"af_bella"`, `"am_michael"` or `"af_nicole"`. The names
+identify the references used for calibration. Rendering a physical profile
+works without the voice pack. An explicit `pitch` overrides the speaking
+pitch, `formant` adds to the profile shift and individual larynx fields
+override their defaults. Written notes keep their pitches.
+
+```lovelace
+const Linn = {
+  model: "physical", pitch: G3, formant: -0.37,
+  larynx: { pressure: 1080, adduction: 0.822, coupling: 0.17 },
+  anatomy: { pharynx: 1.08, mouth: 1.04, lips: 0.93, velum: 0.84, modification: 0.8 },
+}
+```
+
+| Field | Range | Default | Effect |
+| --- | --- | --- | --- |
+| `larynx.pressure` | 0–2000 | 950 | Baseline pressure below the folds in Pa. Zero silences phonation and consonant jets. A scored inhale is a separate sound. |
+| `larynx.adduction` | 0–1 | 0.91 | Bring the folds from separated toward pressed together. |
+| `larynx.coupling` | 0–1 | 0.13 | Fraction of the acoustic load fed back to the folds. |
+| `larynx.length` | 9–22 | 14 | Resting fold length in millimetres. |
+| `larynx.weight` | −1–1 | 0 | Participation of deeper tissue, from thin to thick. |
+| `larynx.spread` | 0–1 | 0 | Open the back of the folds progressively while the front can still make contact. |
+| `lungs.capacity` | 1–9 | 5 | Available volume above residual lung volume, in litres. |
+| `lungs.fill` | 0.01–0.99 | 0.6 | Starting fraction of that volume. |
+| `lungs.compensation` | 0–1 | 0.94 | Fraction of lost recoil the respiratory muscles try to replace. |
+| `anatomy.pharynx` | 0.5–2 | 1 | Scale the cross-sectional area of the throat. |
+| `anatomy.mouth` | 0.5–2 | 1 | Scale the area of the oral cavity. |
+| `anatomy.lips` | 0.5–2 | 1 | Scale the lip opening. |
+| `anatomy.velum` | 0–2 | 1 | Scale the opening into the nose. Zero seals it. |
+| `anatomy.modification` | 0–1 | 0.85 | Allow a different jaw and tongue position in the body of a sustained sung vowel. |
+
+The table gives defaults without a profile. Omitting `lungs` allows a
+continuous air supply. Even an empty `lungs: {}` enables finite breaths.
+Exhalation consumes air and rests allow replenishment. A scored inhale has
+its own sound. See [the physical voice](docs/voice-physics.md) for the
+simulation, calibration and streaming interface.
+
+The `formant` shift changes acoustic travel time. The written pitch
+guides fold vibration. Very open folds, low pressure or strong feedback
+can interrupt periodic voicing. The score clock keeps moving. See
+[Under the ice](examples/voice/under-the-ice.lace) for a single voice
+moving from a whisper into speech and song.
 
 A diphthong counts as one phone, with or without the non-syllabic mark
 on its second vowel. For instance, `phone("aʊ") { offglide: 180ms }`

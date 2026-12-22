@@ -3,7 +3,7 @@
 # requires-python = ">=3.12,<3.14"
 # dependencies = ["numpy==2.5.5", "praat-parselmouth==0.4.7"]
 # ///
-"""Measure tuning, a long note's swell and four vowel colours.
+"""Measure tuning on all three renderers, a long note's swell and four vowel colours.
 
 Use the supplied previews or pass fresh renders of the same scores. The
 windows follow the original tempo and melody. Listen separately for the
@@ -20,6 +20,30 @@ import parselmouth
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples" / "voice"
 # Word, start and end in seconds, written MIDI pitch.
+# Under the ice starts with whispered speech. Follow the physical folds
+# through two changes of register and the long landing on “home”.
+ICE = (
+    ("ice", 3.050, 3.310, 62),
+    ("ice", 3.530, 3.885, 60),
+    ("riv", 5.205, 5.455, 60),
+    ("er", 5.715, 5.855, 59),
+    ("er", 6.140, 6.430, 57),
+    ("all", 8.250, 8.740, 64),
+    ("way", 9.495, 10.140, 62),
+    ("home", 10.650, 10.895, 59),
+    ("home", 11.180, 12.720, 57),
+)
+# Window uses the built-in voice. Check the short turn between D4 and A3
+# independently so a good landing cannot hide a missed passing note.
+WINDOW = (
+    ("hear", 1.985, 2.210, 57),
+    ("rain", 2.840, 3.080, 62),
+    ("rain", 3.270, 3.350, 60),
+    ("rain", 3.670, 5.020, 57),
+    ("leave", 6.205, 6.466, 55),
+    ("win", 7.080, 7.292, 60),
+    ("dow", 7.625, 7.810, 59),
+)
 RIVER = (
     ("sun", 0.94, 1.21, 62),
     ("down", 1.80, 2.34, 57),
@@ -162,6 +186,8 @@ def measure_colours(path):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--ice", type=Path, default=EXAMPLES / "under-the-ice.wav")
+    parser.add_argument("--window", type=Path, default=EXAMPLES / "window.wav")
     parser.add_argument("--river", type=Path, default=EXAMPLES / "river.wav")
     parser.add_argument("--hum", type=Path, default=EXAMPLES / "long-way-round.wav")
     parser.add_argument("--duet", type=Path, default=EXAMPLES / "can-you-hear-me.wav")
@@ -172,7 +198,9 @@ def main():
     )
     options = parser.parse_args()
     try:
-        errors = measure_notes(options.river, RIVER)
+        errors = measure_notes(options.ice, ICE)
+        errors.extend(measure_notes(options.window, WINDOW))
+        errors.extend(measure_notes(options.river, RIVER))
         errors.extend(measure_notes(options.hum, HUM))
         errors.extend(measure_notes(options.duet, DUET))
         errors.extend(measure_notes(options.night, NIGHT))

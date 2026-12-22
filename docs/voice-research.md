@@ -4,6 +4,10 @@ A useful test for this instrument is to say a line, sing it, then move between
 the two in a single breath. The composer should still recognize the words and
 the speaker at the end of the experiment.
 
+[The physical voice](voice-physics.md) covers the pressure-driven
+instrument and reproducible experiments. The [lab notebook](voice-lab-notebook.md)
+records what the measurements and listening passes changed in the design.
+
 ## What the voice is doing
 
 The source and the vocal tract give a composer two ways to change a sound.
@@ -42,6 +46,41 @@ the first resonance tracks the fundamental high in the range. Vowels become
 harder to distinguish there. The procedural voice permits a gradual lift of
 the first resonance. A composer can also keep a word's identifying transition
 on a lower note and take the sustain higher.
+
+### Building a voice from air pulses
+
+Try [Window](../examples/voice/window.wav) with the [score](../examples/voice/window.lace)
+open. Willow and Sienna use the built-in `tract` voice. The entire sound
+comes from an oscillator, noise and filters. Switching the last voice call
+to June keeps the same words, notes and gestures and asks Kokoro to
+generate the underlying sound. The renderers make different choices about
+timing inside each syllable.
+
+The [glottal source](../crates/vocal/src/synthesis/tract/glottis.rs)
+uses the shape of a Liljencrants–Fant pulse. [Fant's discussion of the
+voice source](https://www.speech.kth.se/qpsr/1988/1988_29_2-3_001-021.pdf)
+and [Gobl's analysis of the Rd approximation](https://www.isca-archive.org/interspeech_2017/gobl17_interspeech.pdf)
+give the background. Each cycle has a rise in airflow, a rapid closure
+and a return to zero. The difference in flow across one audio sample gives
+an average derivative even when closure is very fast. More tension makes
+closure sharper. A breathier setting softens the closure and admits more
+noise, strongest during the open part of the cycle.
+
+For the /h/ in “hear”, air already passes through the vowel shape before
+regular vibration takes over. A /k/ needs a closure and a distinct burst.
+Confusing those two attacks turned “hey” into “kay” in an early listening
+test. A similar timing problem occurs at the other end of a word. Listen
+for the /n/ in “rain”. One /e/ carries three notes before the tongue
+moves toward /ɪ/ and the nasal murmur takes over. Editing Willow's /e/
+in the voice changes the sustained sound while the duration of the turn
+and the final consonant remain properties of that performance.
+
+The tract has five main oral resonances and a nasal branch. A voice can
+set the first three frequencies and their bandwidths for each vowel.
+Jaw and tongue motion, pitch, effort and adjacent consonants move them
+away from those targets. A supported note also brings out a broad band
+around 5.1 kHz. More air softens that projection. The dry built-in voice
+still has a recognizably electronic quality, especially on exposed vowels.
 
 ### One sound can carry several notes
 
@@ -87,7 +126,13 @@ Turning up `sung` does not change a written note's boundaries.
 - **Speech** has targets on syllables. [Xu's target model](https://www.isca-archive.org/speechprosody_2002/xu02_speechprosody.pdf)
   and [Cole's review of prosody](https://cpb-us-e1.wpmucdn.com/sites/northwestern.edu/dist/d/1303/files/2018/01/Cole_LgCognition_Neurosci_2015-1pqxof9.pdf)
   motivate keeping pitch movement, duration and vocal effort together when
-  emphasizing a syllable. Explicit timing still wins.
+  emphasizing a syllable. [Klatt's analysis of read speech](https://www.sciencedirect.com/science/article/pii/S0095447019313609)
+  and [work on boundary lengthening](https://www.internationalphoneticassociation.org/icphs-proceedings/ICPhS1999/papers/p14_0237.pdf)
+  suggest listening for a slowdown near a phrase boundary. In unpitched
+  speech the built-in voice makes room for the last syllable by shortening
+  weak vowels. A pause or punctuation can end the group. A new line of
+  score alone keeps the rhythm going. Written phone lengths stay fixed,
+  and a row with an explicit vowel turn keeps its own timing.
 - **Singing** has motion around notes. [Saitou et al.](https://dspace.jaist.ac.jp/dspace/bitstream/10119/18075/1/specom-final_Saitou2005.pdf)
   isolated the effects of preparing a change, going slightly past a target,
   vibrato and smaller deviations. Their [speech-to-singing system](https://staff.aist.go.jp/m.goto/PAPER/WASPAA2007saitou.pdf)
@@ -145,6 +190,45 @@ continuously without restarting the cycle. The optional `fluctuation`
 adds a small, reproducible pitch movement above 10 Hz. Leave it at zero
 to keep the pitch smoother. The distinction follows the separate types
 of F0 motion tested by [Saitou et al.](https://dspace.jaist.ac.jp/dspace/bitstream/10119/18075/1/specom-final_Saitou2005.pdf).
+
+### Which harmonics should grow?
+
+On a strong /o/ the second harmonic often overtook the first in the
+recordings. On /i/ the first tended to stay well ahead. I measured 42
+forte and messa di voce holds from the same four singers and synthesized
+the corresponding pitches and vowels with `tract`. I used /ɑ/ for the
+recordings labelled /a/. The table shows the median level of the first
+harmonic minus the second, in dB. A negative value means a stronger
+second harmonic.
+
+| Vowel | Holds | VocalSet | Early prototype | With vowel-dependent projection |
+| --- | ---: | ---: | ---: | ---: |
+| a | 9 | −3.6 | +7.6 | +0.2 |
+| e | 8 | −6.0 | −0.9 | −6.2 |
+| i | 8 | +19.2 | +17.0 | +16.0 |
+| o | 7 | −8.7 | +2.1 | −6.9 |
+| u | 10 | +12.8 | +13.7 | +12.1 |
+
+I measured voiced frames every 10 ms with a Hann window about six periods
+long, bounded to 650–1,220 samples at 24 kHz. For each harmonic I summed
+power within 0.42 times the local fundamental on either side, then took
+the median difference per hold and per vowel. The synthetic notes lasted
+2.65 s, with `support: 0.85` and `breath: 0.08`. I measured 0.20–2.48 s.
+
+That difference includes the effect of the vocal tract. It changes with
+the pitch and tells us little about a singer's glottal closure in isolation.
+The [resonator](../crates/vocal/src/synthesis/tract/resonance.rs) now
+draws the first resonance slightly toward a nearby second harmonic on
+open vowels. Closed vowels can brighten higher up while keeping the
+fundamental. The recordings were listening and measurement references.
+The built-in voice generates every cycle from the score.
+
+I also tried feeding a pressure estimate back into the pulse, inspired by
+[Titze's account of source–filter coupling](https://pmc.ncbi.nlm.nih.gov/articles/PMC2811547/).
+With stronger feedback the high harmonics moved more, but the voice also
+sounded rougher. I left it out. Changing the second resonance of /e/
+made a clearer audible difference. Try switching from Willow to Sienna
+without changing a single note.
 
 ### How to keep a long vowel alive
 
@@ -483,26 +567,37 @@ the words and breaths independently of their written positions.
 
 ### Tuning and colour
 
-The figures below use the previews rendered with the current sustain
-controls and CPU inference. For [River](../examples/voice/river.wav),
-I measured voiced frames with
+The [measurement script](../scripts/measure_voices.py) uses
 [Praat autocorrelation](https://praat.org/manual/Sound__To_Pitch__raw_autocorrelation____.html)
-through Parselmouth. The time step was 5 ms and the search range 130–480 Hz.
-These are selected portions of the vowel holds. The note attacks, slides
+through Parselmouth. The time step is 5 ms and the search range 130–480 Hz.
+For [Window](../examples/voice/window.wav), the script checks “hear”,
+all three notes on “rain”, “leave” and both syllables of “window”. All
+seven windows were fully voiced with Willow, Sienna and June. The largest
+absolute median errors were 7.7, 8.5 and 5.8 cents respectively.
+
+The short C4 in “rain” exposed an interaction between pitch bend and
+vibrato. With Sienna the middle 80 ms initially measured 43 cents flat.
+Shortening the slide alone left the error above 40 cents. A smaller bend
+and narrower vibrato through the turn brought it to 5 cents flat. The
+wider vibrato now arrives with the `rain` gesture on the long A3.
+
+Here are the measurements for the Kokoro lead in
+[River](../examples/voice/river.wav), rendered on CPU. These are
+selected portions of the vowel holds. The note attacks, slides
 and expressive releases move away from those centre pitches by design.
 
 | Word | Seconds | Target | Median Hz | Cents from target |
 | --- | --- | --- | ---: | ---: |
-| sun | 0.94–1.21 | D4 | 293.80 | +0.8 |
-| down | 1.80–2.34 | A3 | 218.64 | −10.7 |
-| roads | 3.47–3.76 | C4 | 262.07 | +2.9 |
-| still | 4.59–4.73 | A3 | 219.97 | −0.2 |
-| hear | 6.12–6.49 | C4 | 263.08 | +9.6 |
-| river | 7.19–7.48 | E4 | 329.82 | +1.0 |
-| calling | 8.22–8.45 | C4 | 261.47 | −1.0 |
-| home | 9.45–9.58 | B3 | 247.75 | +5.7 |
-| home | 9.716–9.780 | C4 | 262.85 | +8.1 |
-| home | 9.95–10.29 | A3 | 221.03 | +8.1 |
+| sun | 0.94–1.21 | D4 | 293.81 | +0.9 |
+| down | 1.80–2.34 | A3 | 218.80 | −9.5 |
+| roads | 3.47–3.76 | C4 | 262.20 | +3.8 |
+| still | 4.59–4.73 | A3 | 219.49 | −4.0 |
+| hear | 6.12–6.49 | C4 | 263.06 | +9.5 |
+| river | 7.19–7.48 | E4 | 329.80 | +0.9 |
+| calling | 8.22–8.45 | C4 | 261.57 | −0.4 |
+| home | 9.45–9.58 | B3 | 246.74 | −1.4 |
+| home | 9.716–9.780 | C4 | 262.64 | +6.7 |
+| home | 9.95–10.29 | A3 | 221.13 | +8.9 |
 
 The two voices in [Can you hear me now?](../examples/voice/can-you-hear-me.wav)
 share the same gesture with slightly different vibrato settings. The
@@ -544,6 +639,13 @@ presets on this particular vowel and pitch.
 | Preset | RMS in dBFS | First minus second harmonic in dB | Upper band relative to low band in dB |
 | --- | ---: | ---: | ---: |
 | Neutral | −21.38 | +2.8 | −17.9 |
-| Curbing | −21.30 | +0.2 | −15.3 |
-| Overdrive | −21.29 | −10.0 | −10.1 |
-| Edge | −21.39 | −10.0 | −0.6 |
+| Curbing | −21.31 | +0.2 | −15.3 |
+| Overdrive | −21.29 | −9.9 | −10.0 |
+| Edge | −21.41 | −10.1 | −0.6 |
+
+With only the model in [the score](../examples/voice/four-colours.lace)
+changed to `"tract"`, the four levels spanned 0.44 dB. From Neutral to
+Overdrive the second harmonic gained 9.5 dB relative to the first.
+From Overdrive to Edge the upper band gained 4.4 dB relative to the
+low band. These differences help separate colour from loudness when
+auditioning a preset. They cannot classify a singer's technique.

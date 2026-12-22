@@ -1,5 +1,5 @@
-// "Stay with me till the morning light." The built-in electronic voice
-// needs no voice pack. To try a different voice, set model to "af_heart".
+// "Stay with me till the morning light." The built-in voice needs no pack.
+// With Kokoro installed, try changing the model to "af_heart".
 
 ctx tempo = 84
 

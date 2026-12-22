@@ -35,6 +35,15 @@ fn steady_voice() -> Voice {
     }
 }
 
+pub(super) fn band_energy(samples: &[f32], frequency: f32, width: f32) -> f32 {
+    let mut band = tract::Resonator::default();
+    let shape = tract::resonance(frequency, width);
+    samples
+        .iter()
+        .map(|sample| band.band(*sample, shape).powi(2))
+        .sum()
+}
+
 #[test]
 fn ipa_edits_address_sounds_across_spaces_stress_and_tie_bars() {
     let mut s = clip("/ˈt͡ʃeɪn.dʒɪz, ɹˌaʊnd!/", 1.2);
@@ -211,6 +220,124 @@ fn a_single_vowel_moves_from_speech_to_a_note_in_semitones() {
 }
 
 #[test]
+fn vowel_tuning_changes_the_resonance_without_moving_the_score() {
+    let mut held = clip("heɪ", 0.95);
+    held.pitch = vec![57.0, 60.0];
+    held.phones.push(PhoneEdit {
+        index: 1,
+        offglide: Some(0.14),
+        ..PhoneEdit::default()
+    });
+    let mut phrase = score(held);
+    phrase.segments.push(Segment::Rest(0.12));
+    phrase.segments.push(clip("nu", 0.32).into());
+    let timing = inspect(&phrase).unwrap().timing;
+    let original = render(&phrase).unwrap();
+    phrase.voice.vowels.push(Vowel {
+        symbol: 'e',
+        formants: [592.0, 2175.0, 2940.0],
+        bandwidths: None,
+    });
+    let bright = render(&phrase).unwrap();
+    phrase.voice.vowels[0].bandwidths = Some([175.0, 152.0, 138.0]);
+    let wide = render(&phrase).unwrap();
+    assert_eq!(timing, inspect(&phrase).unwrap().timing);
+    let body = at(0.15)..at(0.70);
+    for (a, b) in [(&original, &bright), (&bright, &wide)] {
+        assert!(a[body.clone()] != b[body.clone()]);
+        assert_eq!(a[at(0.95)..], b[at(0.95)..]);
+    }
+}
+
+#[test]
+fn a_projected_o_reinforces_the_second_harmonic_but_i_keeps_its_fundamental() {
+    let balance = |vowel, support| {
+        let mut note = clip(vowel, 2.1);
+        note.pitch.push(60.0);
+        let mut phrase = score(note);
+        phrase.voice = steady_voice();
+        phrase.voice.support = support;
+        let audio = render(&phrase).unwrap();
+        let center = &audio[at(0.7)..at(1.4)];
+        let fundamental = crate::midi_to_hz(60.0);
+        let first = band_energy(center, fundamental, 42.0);
+        let second = band_energy(center, 2.0 * fundamental, 42.0);
+        second / first
+    };
+    let open = balance("o", 0.85);
+    let plain = balance("o", 0.0);
+    let close = balance("i", 0.85);
+    assert!(open > 2.0 * plain, "open {open}, plain {plain}");
+    assert!(close < 0.25, "close {close}");
+}
+
+#[test]
+fn the_tract_keeps_a_swell_and_a_release_in_the_rendered_waveform() {
+    for (ipa, pitch) in [("mi", 55.0), ("ɑ", 60.0), ("m̩", 57.0)] {
+        let mut note = clip(ipa, 2.85);
+        note.pitch.push(pitch);
+        let mut line = score(note);
+        line.voice = steady_voice();
+        line.voice.support = 1.0;
+        let audio = render(&line).unwrap();
+        let energy = |start| {
+            let samples = &audio[at(start)..at(start + 0.25)];
+            samples.iter().map(|x| x * x).sum::<f32>()
+        };
+        let (early, peak, late) = (energy(0.35), energy(1.30), energy(2.55));
+        assert!(peak > 1.25 * early, "{ipa}: {early} to {peak}");
+        assert!(peak > 2.0 * late, "{ipa}: {peak} to {late}");
+    }
+}
+
+#[test]
+fn an_automatic_pitch_approach_leaves_written_turns_and_codas_intact() {
+    let movement = |mut syllable: Syllable, age| {
+        syllable.pitch.push(60.0);
+        let mut line = score(syllable);
+        line.voice.vibrato = 0.0;
+        line.voice.glide = 0.14;
+        let automatic = plan(&line).controls(at(age));
+        line.voice.support = 0.0;
+        let plain = plan(&line).controls(at(age));
+        hz_to_midi(automatic.hz) - hz_to_midi(plain.hz)
+    };
+    let sustained = clip("e", 2.1);
+    assert!(movement(sustained.clone(), 0.03) < -0.50);
+    assert!(movement(sustained.clone(), 2.08) < -0.65);
+    assert_eq!(movement(clip("en", 2.1), 2.08), 0.0);
+
+    let mut written = sustained;
+    written.bend = Curve(vec![(0.0, 0.25), (2.1, -0.3)]);
+    assert_eq!(movement(written.clone(), 0.03), 0.0);
+    assert_eq!(movement(written, 2.08), 0.0);
+    let mut turn = clip("eɪ", 2.1);
+    turn.phones.push(PhoneEdit {
+        index: 0,
+        offglide: Some(0.21),
+        ..PhoneEdit::default()
+    });
+    assert_eq!(movement(turn, 2.08), 0.0);
+}
+
+#[test]
+fn the_pitch_approach_and_release_fit_inside_short_outer_notes() {
+    let mut vowel = clip("ɑ", 2.0);
+    vowel.pitch = vec![57.0, 60.0, 59.0];
+    vowel.length = Some(Length::Notes(vec![0.06, 1.88, 0.06]));
+    let mut phrase = score(vowel);
+    phrase.voice.glide = 0.21;
+    phrase.voice.vibrato = 0.0;
+    let sung = plan(&phrase);
+    phrase.voice.support = 0.0;
+    let plain = plan(&phrase);
+    for t in [0.06, 1.94] {
+        let pitch = |p: &Plan| hz_to_midi(p.controls(at(t)).hz);
+        assert!((pitch(&sung) - pitch(&plain)).abs() < 0.02);
+    }
+}
+
+#[test]
 fn support_can_enter_and_leave_the_speaking_register_without_a_written_note() {
     let mut vowel = clip("ɑ", 2.8);
     vowel.sung = Some(Curve(vec![(0.5, 0.0), (1.0, 1.0), (1.8, 1.0), (2.3, 0.0)]));
@@ -223,7 +350,7 @@ fn support_can_enter_and_leave_the_speaking_register_without_a_written_note() {
     assert!(performance.controls(at(2.55)).support < f32::EPSILON);
 
     phrase.voice.model = "tract".into();
-    assert_eq!(plan(&phrase).controls(at(1.35)).support, 0.0);
+    assert!(plan(&phrase).controls(at(1.35)).support > 0.69);
 }
 
 #[test]
@@ -482,6 +609,228 @@ fn a_melisma_has_three_measurable_notes_and_one_attack() {
 }
 
 #[test]
+fn pressure_driven_folds_carry_a_melisma_without_restarting() {
+    check_melisma("physical");
+}
+
+#[test]
+fn physical_voice_uses_score_time_and_needs_airflow() {
+    let mut syllable = clip("steɪ", 0.6);
+    syllable.pitch = vec![57.0];
+    let mut phrase = score(syllable);
+    let timing = inspect(&phrase).unwrap();
+    phrase.voice.model = "physical".into();
+    assert_eq!(inspect(&phrase).unwrap(), timing);
+    let voice = render(&phrase).unwrap();
+    assert_eq!(voice.len(), at(0.6));
+    assert_eq!(voice, render(&phrase).unwrap());
+    for larynx in [
+        Larynx {
+            coupling: 0.0,
+            ..Larynx::default()
+        },
+        Larynx {
+            adduction: 0.74,
+            ..Larynx::default()
+        },
+        Larynx {
+            pressure: 960.0,
+            ..Larynx::default()
+        },
+    ] {
+        phrase.voice.larynx = Some(larynx);
+        let take = render(&phrase).unwrap();
+        assert!(take[at(0.3)..].iter().any(|x| x.abs() > 0.01));
+        assert_ne!(take, voice);
+    }
+    phrase.voice.larynx = Some(Larynx {
+        pressure: 0.0,
+        ..Larynx::default()
+    });
+    assert!(render(&phrase).unwrap().iter().all(|&x| x == 0.0));
+}
+
+fn physical_note(ipa: &str) -> Score {
+    let mut note = clip(ipa, 1.05);
+    note.pitch = vec![57.0];
+    let mut phrase = score(note);
+    phrase.voice = Voice {
+        model: "physical".into(),
+        ..steady_voice()
+    };
+    phrase
+}
+
+#[test]
+fn physical_profiles_preserve_written_pitches_and_motion_directions() {
+    let mut phrase = physical_note("meɪn");
+    let baseline = render(&phrase).unwrap();
+    let clock = articulation_samples(&phrase).unwrap();
+    let targets = vec![
+        PhysicalFrame {
+            pitch_hz: crate::midi_to_hz(60.0),
+            ..PhysicalFrame::default()
+        };
+        baseline.len().div_ceil(PHYSICAL_STEP) + 1
+    ];
+    for name in ["af_heart", "af_bella", "am_michael", "af_nicole"] {
+        let profile: PhysicalProfile = name.parse().unwrap();
+        phrase.voice.profile = Some(profile);
+        assert_eq!(articulation_samples(&phrase).unwrap(), clock);
+        assert_eq!(phrase.voice.speaking_pitch(40.0), 50.0);
+        let take = render(&phrase).unwrap();
+        assert!(take != baseline);
+        assert!(take.iter().all(|x| x.is_finite()));
+        check_pitch(&take, &[(0.52, 57.0)]);
+        let moved = render_motion(&phrase, &clock, &targets).unwrap();
+        check_pitch(&moved, &[(0.52, 60.0)]);
+    }
+}
+
+#[test]
+fn a_physical_profile_changes_only_unpinned_speech_durations() {
+    let mut phrase = score(Syllable {
+        ipa: "tʰɪl".into(),
+        phones: vec![PhoneEdit {
+            index: 0,
+            length: Some(0.094),
+            ..PhoneEdit::default()
+        }],
+        ..Syllable::default()
+    });
+    phrase.voice.model = "physical".into();
+    let clock = articulation_samples(&phrase).unwrap();
+    phrase.voice.profile = Some(PhysicalProfile::Nicole);
+    let slow = articulation_samples(&phrase).unwrap();
+    assert_eq!(&clock[..2], &slow[..2]);
+    assert_eq!(slow[0] + slow[1], at(0.094));
+    assert!(slow[2] > clock[2]);
+    assert!(slow[3] > clock[3]);
+}
+
+#[test]
+fn live_profile_targets_vary_with_pitch_and_respect_the_instrument_limits() {
+    for profile in [
+        PhysicalProfile::Heart,
+        PhysicalProfile::Bella,
+        PhysicalProfile::Michael,
+        PhysicalProfile::Nicole,
+    ] {
+        let mut voice = PhysicalVoice::new(&Voice {
+            model: "physical".into(),
+            profile: Some(profile),
+            anatomy: Some(Anatomy {
+                velum: 0.0,
+                ..Anatomy::default()
+            }),
+            ..Voice::default()
+        })
+        .unwrap();
+        for ipa in ipa::VOWELS.chars().filter(|s| !s.is_ascii_uppercase()) {
+            let low = voice.vowel_at(ipa, 110.0).unwrap();
+            let high = voice.vowel_at(ipa, 440.0).unwrap();
+            assert_ne!(low.oral_areas_mm2, high.oral_areas_mm2);
+            assert_eq!(low.velum_area_mm2, 0.0);
+            assert_eq!(high.pitch_hz, 440.0);
+            voice.set_target(low, 120).unwrap();
+            voice.set_target(high, 120).unwrap();
+        }
+        for ipa in ["eɪ", "aɪ", "oʊ", "aʊ", "ɔɪ"] {
+            for target in voice.diphthong_at(ipa, 330.0).unwrap() {
+                assert_eq!(target.pitch_hz, 330.0);
+                voice.set_target(target, 0).unwrap();
+            }
+        }
+        assert!(voice.vowel_at('ɑ', f32::NAN).is_none());
+        assert!(voice.diphthong_at("eɪ", 8.0).is_none());
+    }
+}
+
+#[test]
+fn tract_dimensions_change_a_held_note_without_retuning_it() {
+    let mut phrase = physical_note("meɪn");
+    let unmodified = render(&phrase).unwrap();
+    let normal = Anatomy::default();
+    for shape in [
+        Anatomy {
+            pharynx: 1.25,
+            ..normal
+        },
+        Anatomy {
+            mouth: 0.82,
+            ..normal
+        },
+        Anatomy {
+            lips: 1.3,
+            ..normal
+        },
+        Anatomy {
+            velum: 0.0,
+            ..normal
+        },
+        Anatomy {
+            modification: 0.0,
+            ..normal
+        },
+    ] {
+        phrase.voice.anatomy = Some(shape);
+        let changed = render(&phrase).unwrap();
+        check_pitch(&changed, &[(0.38, 57.0), (0.68, 57.0)]);
+        let delta: f32 = unmodified
+            .iter()
+            .zip(&changed)
+            .map(|(a, b)| (a - b).abs())
+            .sum();
+        assert!(
+            delta / changed.len() as f32 > 0.0001,
+            "inaudible change for {shape:?}"
+        );
+    }
+}
+
+#[test]
+fn opening_the_folds_replaces_pitch_with_a_whisper() {
+    let mut phrase = physical_note("ɑ");
+    let voiced = render(&phrase).unwrap();
+    phrase.voice.breath = Curve::constant(1.0);
+    let whisper = render(&phrase).unwrap();
+    let periodicity = |audio: &[f32]| {
+        let middle = &audio[at(0.28)..at(0.84)];
+        let lag = (SAMPLE_RATE as f32 / 220.0).round() as usize;
+        let energy: f32 = middle.iter().map(|x| x * x).sum();
+        assert!(energy > 1e-6 * middle.len() as f32);
+        middle
+            .iter()
+            .zip(&middle[lag..])
+            .map(|(a, b)| a * b)
+            .sum::<f32>()
+            / energy
+    };
+    assert!(periodicity(&voiced) > 0.8);
+    assert!(periodicity(&whisper).abs() < 0.24);
+}
+
+#[test]
+fn moving_the_palate_does_not_whistle_at_the_control_rate() {
+    // At 24 kHz, three-sample blocks let us measure the 8 kHz line
+    // exactly. Coarse staircase motion creates an audible tone here.
+    let audio = render(&physical_note("nɑnɑn")).unwrap();
+    let mut worst = 0.0_f32;
+    for window in audio.chunks_exact(at(0.025)) {
+        let mut phase = [0.0; 3];
+        let mut power = 0.0;
+        for (i, &x) in window.iter().enumerate() {
+            phase[i % 3] += x;
+            power += x * x;
+        }
+        let [a, b, c] = phase;
+        let line = (a - b).powi(2) + (b - c).powi(2) + (c - a).powi(2);
+        worst = worst.max(line / (window.len() as f32 * power.max(1e-6)));
+    }
+    assert!(worst < 1e-4, "8 kHz line at {} dB", 10.0 * worst.log10());
+}
+
+#[test]
 #[ignore = "requires the local voice pack from scripts/install_voices.py"]
 fn the_neural_singer_holds_three_notes_on_the_same_vowel() {
     check_melisma("af_heart");
@@ -619,9 +968,7 @@ fn a_predicted_speech_pause_cannot_swallow_the_middle_of_a_written_note() {
     check_pitch(&audio, &[(1.30, 62.0), (1.42, 62.0)]);
 }
 
-#[test]
-#[ignore = "requires the local voice pack from scripts/install_voices.py"]
-fn the_same_voiced_sound_can_enter_and_leave_a_melody() {
+fn check_spoken_to_sung(model: &str) {
     let mut s = clip("mɑ", 1.9);
     s.pitch = vec![64.0];
     s.sung = Some(Curve(vec![
@@ -632,7 +979,7 @@ fn the_same_voiced_sound_can_enter_and_leave_a_melody() {
     ]));
     let mut phrase = score(s);
     phrase.voice = Voice {
-        model: "af_heart".into(),
+        model: model.into(),
         pitch: Some(55.0),
         ..steady_voice()
     };
@@ -652,6 +999,19 @@ fn the_same_voiced_sound_can_enter_and_leave_a_melody() {
     for frame in audio[at(0.19)..at(1.71)].chunks_exact(at(0.025)) {
         assert!(frame.iter().any(|x| x.abs() > 0.005), "broken voicing");
     }
+}
+
+#[test]
+fn the_same_voiced_sound_can_enter_and_leave_a_melody() {
+    for model in ["tract", "physical"] {
+        check_spoken_to_sung(model);
+    }
+}
+
+#[test]
+#[ignore = "requires the local voice pack from scripts/install_voices.py"]
+fn a_neural_voice_can_enter_and_leave_a_melody() {
+    check_spoken_to_sung("af_heart");
 }
 
 /// The analysis tracker is designed for recorded voices and stops at 1200 Hz.
@@ -690,6 +1050,11 @@ fn check_registers(model: &str) {
 #[test]
 fn the_tract_follows_the_score_from_c1_to_c7() {
     check_registers("tract");
+}
+
+#[test]
+fn pressure_driven_register_changes_keep_the_fundamental() {
+    check_registers("physical");
 }
 
 #[test]

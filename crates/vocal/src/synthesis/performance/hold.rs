@@ -2,7 +2,7 @@
 //! A written curve or gesture owns its dimension for the held vowel.
 //! A separately timed offglide can have its own directions.
 
-use super::{seconds, smooth, Phone, Score, Span, Syllable, Targets};
+use super::{seconds, smooth, Phone, RowTimes, Score, Span, Syllable, Targets};
 use crate::synthesis::{notation::Control, ResolvedMovement};
 
 pub(super) struct Hold {
@@ -11,6 +11,8 @@ pub(super) struct Hold {
     amount: f32,
     seed: u64,
     drift: f32,
+    arrival: f32,
+    departure: f32,
     level: bool,
     release: bool,
     air: bool,
@@ -25,13 +27,14 @@ impl Hold {
         phone: &Phone,
         span: Span,
         syllable: &Syllable,
+        row: &RowTimes,
         movements: &[ResolvedMovement],
         release: bool,
     ) -> Option<Self> {
         let voice = &score.voice;
         // A spoken vowel can settle on the speaker's register without a
         // written pitch. The sung curve decides when the hold is audible.
-        if voice.model == "tract" || voice.support == 0.0 || !phone.nucleus() {
+        if voice.support == 0.0 || !phone.nucleus() {
             return None;
         }
         let hold_end = span.end - span.offglide_samples.unwrap_or_default();
@@ -51,6 +54,20 @@ impl Hold {
         let written = |lane| written_before(lane, hold_end);
         let free_pitch =
             syllable.bend.0.len() <= 1 && score.bend.0.len() <= 1 && !written(Control::Bend);
+        // A long vowel can begin or end on a very short note. Keep the
+        // approach and release clear of the neighbouring pitch changes.
+        let changes = row.notes.get(1..).unwrap_or_default();
+        let first = changes.first().copied().unwrap_or(hold_end);
+        let last = changes.last().copied().unwrap_or(span.start);
+        let glide = syllable.glide.unwrap_or(voice.glide) as f32;
+        let arrival = (1.3 * glide)
+            .min(0.22)
+            .min(0.55 * seconds(first.saturating_sub(span.start)) as f32);
+        let departure = if release && span.offglide_samples.is_none() {
+            (0.55 * seconds(span.end.saturating_sub(last)) as f32).min(0.15)
+        } else {
+            0.0
+        };
         let free_vibrato = syllable.vibrato.is_none() && !written(Control::Vibrato);
         let singer = voice
             .model
@@ -59,6 +76,8 @@ impl Hold {
         Some(Self {
             start: span.start,
             seconds: duration,
+            arrival,
+            departure,
             amount,
             seed: mix(singer ^ mix(phone.block as u64) ^ u64::from(phone.symbol as u32)),
             drift: if free_pitch {
@@ -86,6 +105,15 @@ impl Hold {
         let age = seconds(sample - self.start) as f32;
         let left = self.seconds - age;
         let amount = self.amount * smooth((target.sung - 0.25) / 0.75);
+        // Carry a little of the pitch approach into the ringing vowel.
+        let attack = 1.0 - smooth(age / self.arrival.max(0.0001));
+        let pitch = amount * self.drift;
+        target.bend -= pitch * (self.arrival * 9.5).clamp(0.0, 1.25) * attack;
+        // The coda and a separately timed glide own their endings.
+        if self.departure > 0.0 {
+            let tail = smooth(1.0 - left / self.departure);
+            target.bend -= pitch * (8.0 * self.departure) * tail;
+        }
         if self.level && self.release {
             // Only a phrase-final sound can fall away without masking a coda.
             let fall = self.seconds.min(1.6) * 0.31;

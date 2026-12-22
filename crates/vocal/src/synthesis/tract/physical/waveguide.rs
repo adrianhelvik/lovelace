@@ -1,0 +1,578 @@
+//! A scattering tube after Kelly and Lochbaum. One sample of travel per
+//! section at 48 kHz gives about 7.3 mm per section in warm air.
+//!
+//! Each travelling wave is pressure times the square root of area. With
+//! this normalization a junction preserves energy even as the tongue moves.
+
+use super::airflow::MouthPressure;
+use super::chest::Chest;
+use super::folds::{Folds, Tissue};
+use trachea::{Trachea, LOAD};
+
+mod trachea;
+mod ventricle;
+use super::{mix, RATE};
+use crate::synthesis::{Larynx, Lungs};
+use std::ops::Range;
+use ventricle::Ventricle;
+
+pub(super) const LENGTH: usize = 22;
+pub(super) const VELUM: usize = 12;
+const NOSE: usize = 16;
+const NASAL_AREAS: [f32; NOSE] = [
+    0.0, 0.75, 1.59, 2.36, 2.82, 3.09, 3.30, 3.40, 3.04, 2.43, 2.03, 1.81, 1.58, 1.33, 0.61, 0.48,
+];
+
+// Characteristic impedance of air for a 1 cm² tube, in Pa s/m³. Areas
+// throughout the waveguide are in cm², volume velocities in m³/s.
+const IMPEDANCE: f32 = 4_180_000.0;
+
+#[derive(Clone, Copy)]
+struct Junction {
+    reflection: f32,
+    transmission: f32,
+}
+
+impl Junction {
+    fn new(left: f32, right: f32) -> Self {
+        let sum = left * left + right * right;
+        Self {
+            reflection: (left * left - right * right) / sum,
+            transmission: 2.0 * left * right / sum,
+        }
+    }
+
+    fn scatter(self, incoming: f32, returning: f32) -> (f32, f32) {
+        let left = self.reflection * incoming + self.transmission * returning;
+        let right = self.transmission * incoming - self.reflection * returning;
+        (left, right)
+    }
+}
+
+pub(super) struct Tube<const N: usize> {
+    forward: [f32; N],
+    backward: [f32; N],
+    width: [f32; N],
+    joints: [Junction; N],
+    loss: f32,
+    warp: f32,
+    reflection: f32,
+    previous_flow: f32,
+    radiation: f32,
+}
+
+impl<const N: usize> Tube<N> {
+    pub(super) fn new(loss: f32, scale: f32) -> Self {
+        Self {
+            forward: [0.0; N],
+            backward: [0.0; N],
+            width: [1.0; N],
+            joints: [Junction::new(1.0, 1.0); N],
+            loss,
+            warp: scale - 1.0,
+            reflection: 0.0,
+            previous_flow: 0.0,
+            radiation: 0.0,
+        }
+    }
+
+    pub(super) fn tune(&mut self, target: &[f32; N], amount: f32) {
+        for (width, &value) in self.width.iter_mut().zip(target) {
+            *width = mix(*width, value, amount);
+        }
+        for i in 1..N {
+            self.joints[i] = Junction::new(self.width[i - 1], self.width[i]);
+        }
+        // An open tube behaves as if it extends past the opening by
+        // about 0.61 radii. The one-pole reflection supplies this delay.
+        let delay = 0.95 * self.width[N - 1];
+        self.radiation = 1.0 / (1.0 + delay);
+    }
+
+    /// A first-order all-pass on the outward path and one sample on
+    /// the return give a round-trip delay of 2 / scale at low frequencies.
+    /// Fractional lengths keep small formant shifts audible without moving
+    /// a tongue contact by a whole section. At scale 1 this is a unit delay.
+    fn advance(&mut self, index: usize, input: f32) -> f32 {
+        let output = self.forward[index] + self.warp * input;
+        self.forward[index] = input - self.warp * output;
+        output
+    }
+
+    fn propagate(&mut self, range: Range<usize>, mut wave: f32) -> f32 {
+        for i in range {
+            let (left, right) = self.joints[i].scatter(wave, self.backward[i]);
+            self.backward[i - 1] = left * self.loss;
+            wave = self.advance(i, right * self.loss);
+        }
+        wave
+    }
+
+    fn loaded(&mut self, range: Range<usize>, wave: f32, load: &mut SideBranch) -> f32 {
+        let i = load.port;
+        debug_assert!(range.contains(&i));
+        let incident = self.propagate(range.start..i, wave);
+        let (back, forward) =
+            load.scatter(self.width[i - 1], self.width[i], incident, self.backward[i]);
+        self.backward[i - 1] = back * self.loss;
+        let wave = self.advance(i, forward * self.loss);
+        self.propagate(i + 1..range.end, wave)
+    }
+
+    fn radiate(&mut self, incident: f32) -> f32 {
+        self.reflection = mix(self.reflection, -0.985 * incident, self.radiation);
+        self.backward[N - 1] = self.reflection;
+        let flow = (incident - self.reflection) * self.width[N - 1] / IMPEDANCE;
+        let change = flow - self.previous_flow;
+        self.previous_flow = flow;
+        change
+    }
+}
+
+impl<const N: usize> Tube<N> {
+    /// Across a series pressure source the volume velocity remains
+    /// continuous. The pressures on its faces differ by `source` Pa.
+    fn driven_junction(&mut self, i: usize, pressure: f32, incident: f32) -> f32 {
+        let (left, right) = (self.width[i - 1], self.width[i]);
+        let (returned, forwarded) = self.joints[i].scatter(incident, self.backward[i]);
+        let factor = pressure * left * right / (left * left + right * right);
+        self.backward[i - 1] = (returned - factor * right) * self.loss;
+        self.advance(i, (forwarded + factor * left) * self.loss)
+    }
+
+    fn obstacle(&mut self, wave: f32, position: f32, pressure: f32) -> f32 {
+        let left = (position as usize).min(N - 2);
+        let fraction = position - left as f32;
+        let wave = self.propagate(1..left, wave);
+        let wave = self.driven_junction(left, (1.0 - fraction) * pressure, wave);
+        let wave = self.driven_junction(left + 1, fraction * pressure, wave);
+        self.propagate(left + 2..N, wave)
+    }
+
+    pub(super) fn reset(&mut self) {
+        self.forward.fill(0.0);
+        self.backward.fill(0.0);
+        self.reflection = 0.0;
+        self.previous_flow = 0.0;
+    }
+
+    pub(super) fn width_at(&self, i: usize) -> f32 {
+        self.width[i.saturating_sub(1)..=(i + 1).min(N - 1)]
+            .iter()
+            .copied()
+            .fold(f32::INFINITY, f32::min)
+    }
+
+    pub(super) fn radiate_obstacle(&mut self, position: f32, pressure: f32) -> f32 {
+        let wave = self.advance(0, 0.18 * self.backward[0]);
+        let incident = self.obstacle(wave, position, pressure);
+        self.radiate(incident)
+    }
+}
+
+/// At the velum the incident waves see one common pressure and the three
+/// outgoing volume flows sum to zero. A closed velum decouples the nose.
+fn branch(width: [f32; 3], waves: [f32; 3]) -> [f32; 3] {
+    let [a, b, c] = width;
+    let [x, y, z] = waves;
+    let pressure = 2.0 * (a * x + b * y + c * z) / (a * a + b * b + c * c);
+    [pressure * a - x, pressure * b - y, pressure * c - z]
+}
+
+/// A damped mass on a spring attached to the side of a duct. The same
+/// equations describe tissue moving under pressure and air moving through
+/// the neck of a cavity. Integrate the load and the junction together so
+/// no extra sample of delay is introduced at a side branch.
+struct SideBranch {
+    port: usize,
+    coupling: f32,
+    mass: f32,
+    spring: f32,
+    admittance: f32,
+    velocity: f32,
+    restoring: f32,
+}
+
+impl SideBranch {
+    fn new(port: usize, mass: f32, spring: f32, resistance: f32) -> Self {
+        Self {
+            port,
+            coupling: 1.0,
+            mass,
+            spring,
+            admittance: 1.0 / (mass + spring + resistance),
+            velocity: 0.0,
+            restoring: 0.0,
+        }
+    }
+
+    fn sinus() -> Self {
+        // After Maeda (1982). Normalize volume flow by the impedance
+        // of a 1 cm² tube. Neck length, area and volume use cm units.
+        const STEP: f32 = 35_000.0 / RATE;
+        Self::new(7, 0.57 / (0.128 * STEP), STEP / 16.3, 0.13)
+    }
+
+    fn wall() -> Self {
+        // Wall mass (kg/m²), stiffness (Pa/m) and damping (Pa s/m) in
+        // the range studied by Birkholz (Interspeech 2025).
+        Self::new(0, 18.0 * RATE, 900_000.0 / RATE, 14_000.0)
+    }
+
+    fn cover(&mut self, start: usize, widths: &[f32]) {
+        // One effective patch on each side of the velum. Sum the areas
+        // of the cylindrical walls and attach the mass midway along it.
+        let perimeter = 2.0 * std::f32::consts::PI.sqrt() * 0.01 * widths.iter().sum::<f32>();
+        let area = perimeter * 350.0 / RATE;
+        self.port = start + widths.len() / 2;
+        self.coupling = (IMPEDANCE * area).sqrt();
+    }
+
+    fn flow(&self) -> f32 {
+        self.velocity * self.coupling / IMPEDANCE
+    }
+
+    fn scatter(&mut self, left: f32, right: f32, x: f32, y: f32) -> (f32, f32) {
+        let history = self.mass * self.velocity - self.restoring;
+        let conductance = self.coupling * self.admittance;
+        let pressure = (2.0 * (left * x + right * y) - conductance * history)
+            / (left * left + right * right + conductance * self.coupling);
+        self.velocity = self.admittance * (self.coupling * pressure + history);
+        self.restoring += self.spring * self.velocity;
+        (left * pressure - x, right * pressure - y)
+    }
+}
+
+pub(super) struct Airway {
+    mouth: Tube<LENGTH>,
+    nose: Tube<NOSE>,
+    sinus: SideBranch,
+    pharynx: SideBranch,
+    cheeks: SideBranch,
+    wall_flow: f32,
+    trachea: Trachea,
+    chest: Option<Chest>,
+    length: f32,
+    pub(super) spread: f32,
+    driving: f32,
+    pressure_ratio: f32,
+    subglottal: f32,
+    folds: Folds,
+    pressure: MouthPressure,
+    ventricle: Ventricle,
+    feedback: f32,
+}
+
+impl Airway {
+    pub(super) fn folds(&self) -> &Folds {
+        &self.folds
+    }
+
+    pub(super) fn mouth_pressure(&self) -> &MouthPressure {
+        &self.pressure
+    }
+
+    pub(super) fn subglottal(&self) -> f32 {
+        self.subglottal
+    }
+
+    pub(super) fn driving(&self) -> f32 {
+        self.driving
+    }
+
+    pub(super) fn reserve(&self) -> Option<f32> {
+        self.chest
+            .as_ref()
+            .map(|chest| chest.available(self.driving))
+    }
+
+    /// Reset acoustic state at a rest while preserving the air budget.
+    pub(super) fn breathe(&mut self, before: &Self, seconds: f32) {
+        self.chest = before.chest;
+        if let Some(chest) = &mut self.chest {
+            chest.inhale(seconds);
+        }
+    }
+
+    /// Transfer the air supply without replenishing it or resetting recoil.
+    pub(super) fn preserve_air(&mut self, before: &Self) {
+        self.chest = before.chest;
+    }
+
+    pub(super) fn new(larynx: Larynx, scale: f32, lungs: Option<Lungs>) -> Self {
+        let mut nose = Tube::new(0.991, scale);
+        nose.tune(&NASAL_AREAS.map(f32::sqrt), 1.0);
+        Self {
+            mouth: Tube::new(0.997, scale),
+            nose,
+            sinus: SideBranch::sinus(),
+            pharynx: SideBranch::wall(),
+            cheeks: SideBranch::wall(),
+            wall_flow: 0.0,
+            trachea: Trachea::new(),
+            chest: lungs.map(Chest::new),
+            length: larynx.length * 0.001,
+            spread: larynx.spread,
+            driving: 0.0,
+            pressure_ratio: 0.0,
+            subglottal: 0.0,
+            folds: Folds::default(),
+            pressure: MouthPressure::default(),
+            ventricle: Ventricle::default(),
+            feedback: larynx.coupling,
+        }
+    }
+
+    pub(super) fn shape(&mut self, target: &[f32; LENGTH], velum: f32, initial: bool) {
+        self.mouth.tune(target, if initial { 1.0 } else { 0.0107 });
+        let (throat, mouth) = self.mouth.width.split_at(VELUM);
+        self.pharynx.cover(0, throat);
+        self.cheeks.cover(VELUM, mouth);
+        let nose = &mut self.nose;
+        nose.width[0] = mix(nose.width[0], velum, if initial { 1.0 } else { 0.0092 });
+        // Lowering the soft palate opens a short passage into the nose.
+        let area = nose.width[0].powi(2);
+        self.pressure.shape(mouth, area);
+        nose.width[1] = (NASAL_AREAS[1] + 0.68 * area).sqrt();
+        nose.width[2] = (NASAL_AREAS[2] + 0.32 * area).sqrt();
+        for i in 1..=3 {
+            nose.joints[i] = Junction::new(nose.width[i - 1], nose.width[i]);
+        }
+    }
+
+    pub(super) fn oral_jet(&self) -> (&[f32; LENGTH], f32, f32) {
+        (
+            &self.mouth.width,
+            self.pressure.speed(),
+            self.pressure.constriction_width(),
+        )
+    }
+
+    pub(super) fn jet_gain(&self) -> f32 {
+        self.pressure.gain() * self.pressure_ratio
+    }
+
+    pub(super) fn step(
+        &mut self,
+        hz: f32,
+        pressure: f32,
+        adduction: f32,
+        tension: f32,
+        weight: f32,
+        turbulence: f32,
+    ) -> f32 {
+        let throat = self.mouth.width[0];
+        let returning = self.mouth.backward[0];
+        // Combine the two acoustic loads across the moving folds. Flow
+        // changes the pressure below the folds and drives the tube above.
+        self.driving = self
+            .chest
+            .as_ref()
+            .map_or(pressure, |c| c.pressure(pressure));
+        self.pressure_ratio = (self.driving / pressure.max(0.001)).sqrt();
+        let supply = self.driving + self.trachea.returning(self.feedback);
+        let driver = supply - self.pressure.load();
+        let tissue = Tissue {
+            length: self.length,
+            spread: self.spread,
+            weight,
+        };
+        let (flow, wave) = self
+            .ventricle
+            .exchange(returning, throat, |offset, impedance| {
+                self.folds.step_with_tissue(
+                    hz,
+                    driver - self.feedback * offset,
+                    LOAD + self.feedback * impedance,
+                    adduction,
+                    tension,
+                    tissue,
+                )
+            });
+        self.subglottal = supply - LOAD * flow;
+        self.trachea.step(flow);
+        self.pressure.step(flow);
+        if let Some(chest) = &mut self.chest {
+            chest.step(self.driving, flow);
+        }
+
+        // Turbulence is a separate source at the outlet. The passive load
+        // above uses the same glottal flow as the trachea and the chest.
+        let air = self.pressure_ratio * turbulence * (0.34 * flow.abs() + 0.00012);
+        self.propagate(wave + IMPEDANCE * air / throat)
+    }
+
+    fn propagate(&mut self, input: f32) -> f32 {
+        let (mouth, nose, i) = (&mut self.mouth, &mut self.nose, VELUM);
+        let initial = mouth.advance(0, input);
+        let incoming = mouth.loaded(1..i, initial, &mut self.pharynx);
+        let [back, oral, nasal] = branch(
+            [mouth.width[i - 1], mouth.width[i], nose.width[0]],
+            [incoming, mouth.backward[i], nose.backward[0]],
+        );
+        mouth.backward[i - 1] = back * mouth.loss;
+        let oral = mouth.advance(i, oral * mouth.loss);
+        let nasal = nose.advance(0, nasal);
+        let lips = mouth.loaded(i + 1..LENGTH, oral, &mut self.cheeks);
+        let nostrils = nose.loaded(1..NOSE, nasal, &mut self.sinus);
+
+        // During a voiced closure the lips may radiate almost nothing,
+        // but sound is still conducted through the cheeks and throat.
+        let flow = self.pharynx.flow() + self.cheeks.flow();
+        let wall = flow - self.wall_flow;
+        self.wall_flow = flow;
+        (mouth.radiate(lips) + nose.radiate(nostrils) + wall) * RATE * 0.19
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_obstacle_raises_pressure_without_adding_volume_flow() {
+        let mut tube = Tube::<3>::new(1.0, 1.0);
+        let left: f32 = 0.31;
+        let right: f32 = 1.19;
+        tube.tune(&[left, right, 0.82], 1.0);
+        let incoming_left = 7.2;
+        let incoming_right = -8.0;
+        let pressure = 120.0;
+        tube.backward[1] = incoming_right;
+        tube.driven_junction(1, pressure, incoming_left);
+        let outgoing_left = tube.backward[0];
+        let outgoing_right = tube.forward[1];
+        let pressure_left = (incoming_left + outgoing_left) / left;
+        let pressure_right = (outgoing_right + incoming_right) / right;
+        let flow_left = left * (incoming_left - outgoing_left);
+        let flow_right = right * (outgoing_right - incoming_right);
+        assert!((pressure_right - pressure_left - pressure).abs() < 0.0001);
+        assert!((flow_right - flow_left).abs() < 0.0001);
+    }
+
+    fn energy(waves: &[f32]) -> f32 {
+        waves.iter().map(|x| x * x).sum()
+    }
+
+    #[test]
+    fn the_velum_changes_the_path_of_energy_and_preserves_its_sum() {
+        let incoming = [0.27, -0.35, 0.59];
+        for opening in [0.0, 0.05, 0.6, 1.5] {
+            let widths = [0.62, 1.71, opening];
+            let outgoing = branch(widths, incoming);
+            assert!((energy(&incoming) - energy(&outgoing)).abs() < 1e-6);
+
+            // Volume flow is proportional to sqrt(area) times the
+            // difference of the two power-normalized waves.
+            let net: f32 = (0..3)
+                .map(|i| widths[i] * (incoming[i] - outgoing[i]))
+                .sum();
+            assert!(net.abs() < 1e-6);
+        }
+
+        let [x, y, z] = incoming;
+        let [left, right, nasal] = branch([0.62, 1.71, 0.0], incoming);
+        let (a, b) = Junction::new(0.62, 1.71).scatter(x, y);
+        assert!((left - a).abs() < 1e-6 && (right - b).abs() < 1e-6);
+        assert_eq!(nasal, -z);
+    }
+
+    #[test]
+    fn a_fractional_length_changes_travel_time_without_changing_energy() {
+        for scale in [0.5, 0.98, 1.0, 1.02, 1.6, 2.0] {
+            let mut tube = Tube::<1>::new(1.0, scale);
+            let mut response = [0.0; 64];
+            for (i, value) in response.iter_mut().enumerate() {
+                *value = tube.advance(0, if i == 0 { 1.0 } else { 0.0 });
+            }
+            assert!((energy(&response) - 1.0).abs() < 1e-6);
+            // The first moment of a unit-gain impulse response gives
+            // its delay at DC. Add one sample for the return path.
+            let delay: f32 = response.iter().enumerate().map(|(i, x)| i as f32 * x).sum();
+            assert!((1.0 + delay - 2.0 / scale).abs() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn a_closed_glottis_resolves_the_first_three_schwa_resonances() {
+        use super::super::{areas::target, geometry::Geometry};
+        use rustfft::{num_complex::Complex32, FftPlanner};
+
+        let shape = Geometry::new(target('ə', false).unwrap(), 0.0);
+        let mut airway = Airway::new(Larynx::default(), 1.0, None);
+        airway.shape(&shape.width, 0.0, true);
+
+        // Inject one volume impulse, then impose zero glottal flow. The
+        // ventricle, yielding walls and lip radiation remain in circuit.
+        let mut response = Vec::with_capacity(12_000);
+        for i in 0..12_000 {
+            let b = airway.mouth.backward[0];
+            let (_, wave) =
+                airway.ventricle.exchange(
+                    b,
+                    shape.width[0],
+                    |_, _| {
+                        if i == 0 {
+                            1.0e-6
+                        } else {
+                            0.0
+                        }
+                    },
+                );
+            response.push(Complex32::from(airway.propagate(wave)));
+        }
+        FftPlanner::new()
+            .plan_fft_forward(response.len())
+            .process(&mut response);
+
+        // Four Hz per bin. These bounds constrain this particular shape
+        // and solver. A broad spectral envelope can miss excess damping.
+        let power = |i: usize| response[i].norm_sqr();
+        for (center, bandwidth) in [
+            (480..=570, 44..=92),
+            (1770..=1950, 66..=140),
+            (2530..=2830, 100..=200),
+        ] {
+            let peak = (center.start() / 4 - 25..=center.end() / 4 + 25)
+                .max_by(|&i, &j| power(i).total_cmp(&power(j)))
+                .unwrap();
+            let half = power(peak) * 0.5;
+            let left = (0..peak).rev().find(|&i| power(i) < half).unwrap();
+            let right = (peak..response.len() / 2)
+                .find(|&i| power(i) < half)
+                .unwrap();
+            let width = 4 * (right - left - 1);
+            assert!(
+                center.contains(&(peak * 4)) && bandwidth.contains(&width),
+                "peak {} Hz, half-power width {width} Hz",
+                peak * 4
+            );
+        }
+    }
+
+    #[test]
+    fn a_loaded_tract_rings_down_after_a_pressure_impulse() {
+        for scale in [0.5, 1.0, 2.0] {
+            let mut airway = Airway::new(Larynx::default(), scale, None);
+            let mut widths = [1.15; LENGTH];
+            widths[VELUM + 2] = 0.04;
+            airway.shape(&widths, 1.18, true);
+            let mut peak = 0.0_f32;
+            let mut tail = 0.0_f32;
+            for i in 0..4800 {
+                // A closed glottis reflects the incident pressure.
+                let impulse = if i == 0 { 800.0 } else { 0.0 };
+                let sample = airway.propagate(impulse + airway.mouth.backward[0]);
+                assert!(sample.is_finite());
+                peak = peak.max(sample.abs());
+                if i >= 4000 {
+                    tail = tail.max(sample.abs());
+                }
+            }
+            assert!(
+                peak > 0.01 && tail < peak * 1e-4,
+                "peak {peak}, tail {tail}"
+            );
+        }
+    }
+}

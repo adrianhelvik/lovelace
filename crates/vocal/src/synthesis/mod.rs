@@ -9,11 +9,22 @@ pub const SAMPLE_RATE: u32 = 24_000;
 /// A reusable voice. Expression on a syllable can override its defaults.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Voice {
+    /// "tract" and "physical" are self-contained. Other names select a pack voice.
     pub model: String,
+    /// Optional calibration of the pressure-driven instrument.
+    pub profile: Option<PhysicalProfile>,
     /// Speaking register. Sung notes always have their written pitch.
     pub pitch: Option<f32>,
     /// Shift of the vocal tract resonances, in semitones.
     pub formant: f32,
+    /// Custom resonances for canonical vowel sounds in the tract model.
+    pub vowels: Vec<Vowel>,
+    /// Resting mechanical settings of the pressure-driven instrument.
+    pub larynx: Option<Larynx>,
+    /// Finite breath supply. Omit to maintain the requested pressure indefinitely.
+    pub lungs: Option<Lungs>,
+    /// Static tract shape of the physical voice.
+    pub anatomy: Option<Anatomy>,
     pub breath: Curve,
     pub tension: Curve,
     pub mode: Option<String>,
@@ -21,7 +32,7 @@ pub struct Voice {
     pub density: Option<Curve>,
     pub twang: Option<Curve>,
     pub roughness: f32,
-    /// Strength of sustain support on neural sung vowels and hums, from 0 to 1.
+    /// Strength of sustain support on sung vowels and hums, from 0 to 1.
     pub support: f32,
     /// Duration multiplier for consonants, independent of the vowel sustain.
     pub articulation: f32,
@@ -45,8 +56,13 @@ impl Default for Voice {
     fn default() -> Self {
         Self {
             model: "tract".into(),
+            profile: None,
             pitch: None,
             formant: 0.0,
+            vowels: Vec::new(),
+            larynx: None,
+            lungs: None,
+            anatomy: None,
             breath: Curve::default(),
             tension: Curve::default(),
             mode: None,
@@ -68,6 +84,111 @@ impl Default for Voice {
             preparation: 1.0,
         }
     }
+}
+
+impl Voice {
+    fn self_contained(&self) -> bool {
+        matches!(self.model.as_str(), "tract" | "physical")
+    }
+}
+
+/// Operating point of the physical voice. The score can change effort,
+/// breathiness and tension around it without changing the singer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Larynx {
+    /// Requested driving pressure in pascals, before airway losses.
+    pub pressure: f32,
+    /// How closely the folds are brought together, from open to pressed.
+    pub adduction: f32,
+    /// Fraction of the reflected acoustic pressure felt by the folds.
+    pub coupling: f32,
+    /// Resting length of the vibrating folds in millimetres.
+    pub length: f32,
+    /// Relative amount of deeper tissue in vibration, from -1 to 1.
+    pub weight: f32,
+    /// Longitudinal opening, from parallel edges (0) to a triangular gap
+    /// (1). At full spread each posterior edge opens by an additional
+    /// 0.30 mm at the reference tissue scale.
+    pub spread: f32,
+}
+
+impl Default for Larynx {
+    fn default() -> Self {
+        Self {
+            pressure: 950.0,
+            adduction: 0.91,
+            coupling: 0.13,
+            length: 14.0,
+            weight: 0.0,
+            spread: 0.0,
+        }
+    }
+}
+
+impl Larynx {
+    /// Jet speed scales with the square root of the pressure drop.
+    fn relative_flow(self) -> f32 {
+        (self.pressure / Self::default().pressure).sqrt()
+    }
+}
+
+/// Optional finite breath groups for the physical voice. Airflow lowers
+/// lung volume. A pause makes time to breathe in again.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Lungs {
+    /// Vital capacity, in litres above residual volume.
+    pub capacity: f32,
+    /// Fraction of capacity available at the start of a breath.
+    pub fill: f32,
+    /// Fraction of the loss in passive recoil the muscles try to replace.
+    pub compensation: f32,
+}
+
+impl Default for Lungs {
+    fn default() -> Self {
+        Self {
+            capacity: 5.0,
+            fill: 0.6,
+            compensation: 0.94,
+        }
+    }
+}
+
+/// Resting tract geometry and sung vowel modification of the physical voice.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Anatomy {
+    /// Pharyngeal cross-sectional area multiplier around the neutral vowel.
+    pub pharynx: f32,
+    /// Oral cross-sectional area multiplier around the neutral vowel.
+    pub mouth: f32,
+    /// Lip opening area multiplier around the neutral vowel.
+    pub lips: f32,
+    /// Velar opening area multiplier. Zero closes the port.
+    pub velum: f32,
+    /// Amount of sung vowel modification.
+    pub modification: f32,
+}
+
+impl Default for Anatomy {
+    fn default() -> Self {
+        Self {
+            pharynx: 1.0,
+            mouth: 1.0,
+            lips: 1.0,
+            velum: 1.0,
+            modification: 0.85,
+        }
+    }
+}
+
+/// Resonances for one canonical IPA vowel in the tract model.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Vowel {
+    pub symbol: char,
+    /// The center frequencies of the first three formants, in Hz.
+    pub formants: [f32; 3],
+    /// Bandwidths in Hz. Omission keeps the model's defaults.
+    pub bandwidths: Option<[f32; 3]>,
 }
 
 /// One sound in a syllable. Diphthongs, affricates and aspirated stops
@@ -226,11 +347,13 @@ impl Score {
 mod inhale;
 mod ipa;
 mod landmarks;
+mod motion;
 mod movements;
 mod neural;
 pub mod notation;
 use notation::Notation;
 mod performance;
+mod profile;
 mod selectors;
 mod timing;
 mod tract;
@@ -240,22 +363,33 @@ mod validate;
 mod tests;
 
 pub use landmarks::{Landmarks, Performance, RowTimes};
+pub use motion::{
+    articulation_guide, articulation_samples, render_motion, render_motion_with_seed,
+    ArticulationGuide, PhysicalFrame, PHYSICAL_STEP,
+};
 pub use movements::{ResolvedControl, ResolvedMovement};
 pub use neural::voice_pack_dir;
 use performance::Plan;
+pub use profile::PhysicalProfile;
 pub use selectors::{inline_pins, phone_index};
+pub use tract::{
+    PhysicalControlError, PhysicalControls, PhysicalJet, PhysicalProbe, PhysicalVoice,
+};
 
 /// Resolve the singer's pronunciation, written beats and directions without
 /// synthesizing a waveform. All positions are samples at [`SAMPLE_RATE`].
 pub fn inspect(score: &Score) -> Result<Performance, String> {
+    Ok(plan(score)?.performance)
+}
+
+fn plan(score: &Score) -> Result<Plan, String> {
     validate::score(score)?;
     let phones = ipa::parse(score)?;
-    let plan = if score.voice.model == "tract" {
-        Plan::new(score, &phones, None)?
+    if score.voice.self_contained() {
+        Plan::new(score, &phones, None)
     } else {
-        neural::plan(score, &phones)?
-    };
-    Ok(plan.performance)
+        neural::plan(score, &phones)
+    }
 }
 
 /// Synthesize one mono phrase at [`SAMPLE_RATE`]. A score is self contained
@@ -263,7 +397,7 @@ pub fn inspect(score: &Score) -> Result<Performance, String> {
 pub fn render(score: &Score) -> Result<Vec<f32>, String> {
     validate::score(score)?;
     let phones = ipa::parse(score)?;
-    let mut output = if score.voice.model == "tract" {
+    let output = if score.voice.self_contained() {
         let plan = Plan::new(score, &phones, None)?;
         let mut audio = tract::render(&plan, &score.voice);
         inhale::render(score, &phones, &plan, &mut audio);
@@ -271,6 +405,10 @@ pub fn render(score: &Score) -> Result<Vec<f32>, String> {
     } else {
         neural::render(score, &phones)?
     };
+    finish(output)
+}
+
+fn finish(mut output: Vec<f32>) -> Result<Vec<f32>, String> {
     if !output.iter().all(|x| x.is_finite()) {
         return Err("voice synthesis produced invalid audio".into());
     }

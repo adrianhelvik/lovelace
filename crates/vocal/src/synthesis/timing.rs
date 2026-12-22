@@ -2,7 +2,7 @@
 //! sustain. Edits that pin a particular consonant are never squeezed away.
 
 use super::ipa::{LengthMark, Phone};
-use super::{validate::MAX_SECONDS, Score, Segment, Syllable, SAMPLE_RATE};
+use super::{validate::MAX_SECONDS, Length, Score, Segment, Syllable, SAMPLE_RATE};
 
 const ASPIRATION_SECONDS: f64 = 0.038;
 const ASPIRATED_STOP_SECONDS: f64 = 0.056 + ASPIRATION_SECONDS;
@@ -43,6 +43,7 @@ pub(super) fn schedule(
     let mut seconds = 0.0;
     let mut sample = 0;
     let rate = f64::from(score.rate);
+    let rhythm = (observed.is_none() && !score.singing).then(|| speech_rhythm(phones));
     for group in phones.chunk_by(|a, b| a.block == b.block) {
         beats.push(seconds);
         let block = group[0].block;
@@ -54,8 +55,38 @@ pub(super) fn schedule(
             } => vec![*duration],
             Segment::Syllable(s) => {
                 let natural = observed.map(|all| &all[offset..offset + group.len()]);
-                fit(group, s, score.voice.articulation, natural)
-                    .map_err(|e| format!("{} {e}", score.location(block)))?
+                // A written turn depends on the allotted duration of
+                // its vowel. Don't steal time from it for a longer coda.
+                let timed_turn = s.phones.iter().any(|edit| edit.offglide.is_some());
+                let weights = rhythm
+                    .as_ref()
+                    .filter(|_| s.pitch.is_empty() && !timed_turn)
+                    .map(|all| &all[offset..offset + group.len()]);
+                let mut lengths = fit(group, s, score.voice.articulation, natural, weights)
+                    .map_err(|e| format!("{} {e}", score.location(block)))?;
+                // A speaker's pace applies only to untimed speech. Preserve
+                // written rests, pinned stops and their aspiration together.
+                if !score.singing
+                    && natural.is_none()
+                    && s.pitch.is_empty()
+                    && s.length.is_none()
+                    && !timed_turn
+                {
+                    if let Some(profile) = score.voice.profile {
+                        for (i, duration) in lengths.iter_mut().enumerate() {
+                            if pinned(&group[i], group.get(i + 1)).is_none() {
+                                *duration *= profile.duration();
+                            }
+                        }
+                    }
+                }
+                if natural.is_none() && score.voice.self_contained() {
+                    if let Some(note) = score.timed_note(block).filter(|_| !timed_turn) {
+                        let next = phones.get(offset + group.len());
+                        lengthen_final_sonorant(group, next, note, &mut lengths);
+                    }
+                }
+                lengths
             }
         };
         let mut parts = group.iter().zip(lengths).peekable();
@@ -135,11 +166,100 @@ fn pinned(phone: &Phone, next: Option<&Phone>) -> Option<f64> {
     }
 }
 
+fn lengthen_final_sonorant(
+    group: &[Phone],
+    next: Option<&Phone>,
+    note: &Syllable,
+    lengths: &mut [f64],
+) {
+    let Some(coda) = group.iter().rposition(|phone| !phone.pause()) else {
+        return;
+    };
+    let Some(vowel) = coda.checked_sub(1) else {
+        return;
+    };
+    let (head, tail) = (&group[vowel], &group[coda]);
+    let next = group.get(coda + 1).or(next);
+    if !head.vowel()
+        || tail.nucleus()
+        || tail.word_start
+        || tail.length_mark != LengthMark::Normal
+        || pinned(head, Some(tail)).is_some()
+        || pinned(tail, next).is_some()
+        || (tail.punctuation.is_none() && next.is_some_and(|phone| !phone.pause()))
+    {
+        return;
+    }
+    let target = match tail.symbol {
+        'm' | 'n' | 'ŋ' => 0.145,
+        'l' | 'ɹ' => 0.112,
+        _ => return,
+    };
+    let written = note.length.as_ref().expect("a timed note has a length");
+    let duration = written.seconds();
+    let weight = ((duration - 0.30) / (0.82 - 0.30)).clamp(0.0, 1.0);
+    let extra = ((target - lengths[coda]) * weight).max(0.0);
+    // Leave vowel time on the last written pitch and retain any pause
+    // already accounted for inside the row.
+    let available = match written {
+        Length::Total(_) => lengths[vowel],
+        Length::Notes(notes) => {
+            let after_vowel: f64 = lengths[coda..].iter().sum();
+            lengths[vowel].min(notes.last().copied().unwrap_or_default() - after_vowel)
+        }
+    };
+    if available - extra >= 0.001 {
+        lengths[vowel] -= extra;
+        lengths[coda] += extra;
+    }
+}
+
+/// Lengthen the last spoken syllable, including its closing consonants.
+/// Locate it before splitting the score into rows. A row break alone
+/// doesn't give the speaker a reason to slow down.
+fn speech_rhythm(phones: &[Phone]) -> Vec<f64> {
+    let mut weights = vec![1.0; phones.len()];
+    let mut offset = 0;
+    for clause in phones.split_inclusive(|p| p.pause() || p.punctuation.is_some()) {
+        let start = offset;
+        offset += clause.len();
+        let Some(last) = clause.iter().rposition(Phone::nucleus) else {
+            continue;
+        };
+        let earlier = &clause[..last];
+        if !earlier.iter().any(Phone::nucleus) {
+            continue;
+        }
+        // With no stress marks the score doesn't tell us which full
+        // vowels are weak. Schwas can still reduce between accents.
+        let stressed = clause.iter().any(|phone| phone.stress > 0.0);
+        for (i, phone) in clause.iter().enumerate() {
+            let next = clause.get(i + 1);
+            weights[start + i] = match phone.symbol {
+                _ if phone.pause() || phone.aspiration || next.is_some_and(|p| p.aspiration) => 1.0,
+                _ if i > last => 1.28,
+                // A final vowel without a coda is already long in phone_duration.
+                _ if i == last && next.is_some_and(|p| !p.pause()) => 1.37,
+                _ if i == last => 1.0,
+                _ if phone.stress > 0.0 => 1.0 + 0.09 * f64::from(phone.stress),
+                'ə' | 'ɚ' => 0.86,
+                _ if phone.nucleus() && stressed => 0.79,
+                _ if phone.nucleus() => 1.0,
+                'h' => 1.21,
+                's' | 'z' | 'ʃ' | 'ʒ' | 'ʧ' | 'ʤ' => 1.0,
+                _ => 0.93,
+            };
+        }
+    }
+    weights
+}
+
 fn fit(
     group: &[Phone],
     s: &Syllable,
     articulation: f32,
     natural: Option<&[Timing]>,
+    rhythm: Option<&[f64]>,
 ) -> Result<Vec<f64>, String> {
     let mut lengths = Vec::with_capacity(group.len());
     let mut fixed = 0.0;
@@ -159,7 +279,7 @@ fn fit(
             // Its speech duration follows the syllable, not that short window.
             _ if phone.syllabic => phone_duration(phone, next),
             Some(values) => values[i].seconds,
-            None => phone_duration(phone, next),
+            None => phone_duration(phone, next) * rhythm.map_or(1.0, |weights| weights[i]),
         };
         let natural_duration = if phone.aspiration {
             natural_duration.min(ASPIRATION_SECONDS)
@@ -326,6 +446,130 @@ mod tests {
         assert_eq!(samples.iter().sum::<usize>(), 6);
         assert!(samples.iter().all(|&length| length > 0));
         assert_eq!(durations(&score, Some(&observed)), [5, 1]);
+    }
+
+    #[test]
+    fn a_spoken_phrase_lengthens_its_last_vowel_and_coda_across_rows() {
+        let word = Syllable {
+            ipa: "mˈin".into(),
+            ..Syllable::default()
+        };
+        let mut phrase = score(word.clone());
+        phrase.segments.push(word.into());
+        let lengths = durations(&phrase, None);
+        assert!(lengths[4] > lengths[1]);
+        assert!(lengths[5] > lengths[2]);
+
+        // Timing supplied by a model has its own phrasing.
+        let observed = timing([0.07; 6]);
+        assert_eq!(durations(&phrase, Some(&observed)), [at(0.07); 6]);
+        phrase.singing = true;
+        let sung = durations(&phrase, None);
+        for i in 0..3 {
+            assert!(sung[i].abs_diff(sung[i + 3]) <= 1);
+        }
+    }
+
+    fn sung_coda(ipa: &str, duration: f64) -> Syllable {
+        Syllable {
+            ipa: ipa.into(),
+            pitch: vec![220.0],
+            length: Some(Length::Total(duration)),
+            ..Syllable::default()
+        }
+    }
+
+    #[test]
+    fn sung_final_sonorants_borrow_from_the_vowel_before_a_pause() {
+        for (ipa, target) in [
+            ("mɑn", 0.145),
+            ("mɑm", 0.145),
+            ("mɑŋ", 0.145),
+            ("mɑl", 0.112),
+            ("mɑɹ", 0.112),
+        ] {
+            let row = sung_coda(ipa, 0.86);
+            let mut phrase = score(row.clone());
+            phrase.segments.push(row.into());
+            phrase.segments.push(Segment::Rest(0.2));
+            let timed = durations(&phrase, None);
+            assert_eq!(timed[2], at(0.068), "{ipa} inside a phrase");
+            assert_eq!(timed[5], at(target), "{ipa} before a rest");
+            assert_eq!(timed[..3].iter().sum::<usize>(), at(0.86));
+            assert_eq!(timed[3..6].iter().sum::<usize>(), at(0.86));
+            assert_eq!(timed[6], at(0.2));
+        }
+        let coda = |duration| durations(&score(sung_coda("ɑn", duration)), None)[1];
+        assert_eq!(coda(0.25), at(0.068));
+        assert!(coda(0.56) > coda(0.25));
+        assert!(coda(0.56) < coda(0.86));
+        assert_eq!(coda(0.86), at(0.145));
+    }
+
+    #[test]
+    fn written_and_observed_codas_keep_their_timing() {
+        let coda = |row| *durations(&score(row), None).last().unwrap();
+        let row = sung_coda("ɑn", 0.86);
+        assert_eq!(coda(sung_coda("ɑnˑ", 0.86)), at(0.068 * 1.17));
+        let mut syllabic = score(sung_coda("ɑn̩", 0.86));
+        let sung = durations(&syllabic, None);
+        syllabic.sung = Some(crate::Curve(vec![(0.0, 0.0)]));
+        assert_eq!(sung, durations(&syllabic, None));
+
+        let mut pinned = row.clone();
+        pinned.phones.push(PhoneEdit {
+            index: 1,
+            length: Some(0.095),
+            ..PhoneEdit::default()
+        });
+        assert_eq!(coda(pinned), at(0.095));
+
+        let mut diphthong = sung_coda("aʊn", 0.86);
+        diphthong.phones.push(PhoneEdit {
+            index: 0,
+            offglide: Some(0.15),
+            ..PhoneEdit::default()
+        });
+        assert_eq!(coda(diphthong), at(0.068));
+
+        let mut turn = row.clone();
+        turn.pitch.push(247.0);
+        turn.length = Some(Length::Notes(vec![0.76, 0.10]));
+        assert_eq!(coda(turn), at(0.068));
+
+        let mut disabled = score(row.clone());
+        disabled.sung = Some(crate::Curve(vec![(0.0, 0.0)]));
+        assert_eq!(durations(&disabled, None)[1], at(0.068));
+        assert_eq!(
+            durations(&score(row), Some(&timing([0.1, 0.05])))[1],
+            at(0.05)
+        );
+    }
+
+    #[test]
+    fn speech_timing_respects_a_pin_and_the_room_for_a_written_turn() {
+        let mut row = Syllable {
+            ipa: "aʊ mˈi".into(),
+            length: Some(Length::Total(0.4)),
+            phones: vec![PhoneEdit {
+                index: 1,
+                length: Some(0.06),
+                ..PhoneEdit::default()
+            }],
+            ..Syllable::default()
+        };
+        let spoken = durations(&score(row.clone()), None);
+        assert_eq!(spoken.iter().sum::<usize>(), at(0.4));
+        assert_eq!(spoken[1], at(0.06));
+        row.phones.push(PhoneEdit {
+            index: 0,
+            offglide: Some(0.13),
+            ..PhoneEdit::default()
+        });
+        let pinned = durations(&score(row), None);
+        assert_eq!(pinned.iter().sum::<usize>(), at(0.4));
+        assert!(pinned[0] > at(0.13));
+        assert_eq!(pinned[1], at(0.06));
     }
 
     #[test]

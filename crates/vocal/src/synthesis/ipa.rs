@@ -339,7 +339,7 @@ fn read_symbol(c: char, text: &mut Chars<'_>) -> Result<char, String> {
     }
 }
 
-fn pair(first: char, second: Option<char>) -> Option<char> {
+pub(super) fn pair(first: char, second: Option<char>) -> Option<char> {
     match (first, second?) {
         ('e', 'ɪ') => Some('A'),
         ('a' | 'ɑ', 'ɪ') => Some('I'),

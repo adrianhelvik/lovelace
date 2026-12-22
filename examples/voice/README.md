@@ -5,6 +5,8 @@ its score to edit a word, a note or the delivery.
 
 | Listen | Edit | What to listen for |
 | --- | --- | --- |
+| [Under the ice](under-the-ice.wav) | [Score](under-the-ice.lace) | Linn whispers “Come closer”, finds the melody, stretches “home” across two notes and asks a question. The score uses the physical instrument. |
+| [Window](window.wav) | [Score](window.lace) | Willow starts speaking, holds “rain” over three notes and returns to speech. Try the same passage with Sienna or June. |
 | [Can you hear me now?](can-you-hear-me.wav) | [Score](can-you-hear-me.lace) | A spoken question turns into a duet. The singers share a swell and release the ends of “now” and “clear” differently. |
 | [All night](all-night.wav) | [Score](all-night.lace) | One six-second “stay” between two stretches of speech. The singer eases off, then opens up again on the same note. |
 | [Just like that](just-like-that.wav) | [Score](just-like-that.lace) | A dance lesson in 3/4. Speech turns into a count, a melody, two-part harmony and a spoken question. |
@@ -16,7 +18,7 @@ its score to edit a word, a note or the delivery.
 | [River](river.wav) | [Score](river.lace) | Two sung lines. “Sun” has a timed /s/. “Home” turns up briefly before the last note opens into vibrato. |
 | [Last train](last-train.wav) | [Score](last-train.lace) | Three voices. Listen for a quiet opening, a climb to A4 on “moon” and an audible inhale before the final line. |
 | [Four colours](four-colours.wav) | [Score](four-colours.lace) | The same “hey” on C4 in Neutral, Curbing, Overdrive and Edge, in that order. |
-| [Stay](stay.wav) | [Score](stay.lace) | A deliberately electronic voice built with oscillators, noise and resonators. |
+| [Stay](stay.wav) | [Score](stay.lace) | A short unaccompanied melody using the built-in voice. Listen to the attack of “till” and the last consonant in “light”. |
 
 Then listen to [River with accompaniment](river-mix.wav). The
 [arrangement](river-mix.lace) brings the vocal in two beats after the keys.
@@ -26,14 +28,25 @@ render `river.lace` to a WAV and point the arrangement's `file(...)` at it.
 
 ## Voices
 
-The default `model: "tract"` runs with Lovelace alone. From the repository
-root, try the electronic singer with
+The default `model: "tract"` runs with Lovelace alone. It generates each
+glottal pulse, shapes the sound with moving oral and nasal resonances,
+and adds the air and friction of consonants. Try it when you want to
+[place the resonances of a vowel](#give-the-singer-a-vowel) yourself.
+
+The second built-in voice, `model: "physical"`, simulates vocal folds
+vibrating in a stream of air. The tongue, jaw and lips move while the
+sound travels down the throat. Try it when you want to
+[change the shape of the instrument](#shape-the-instrument).
+Both voices synthesize the entire waveform from the score. Neither needs
+a recording, a trained model or the installer.
 
 ```sh
+cargo run -- examples/voice/window.lace --render --full-song --output window.wav
 cargo run -- examples/voice/stay.lace --render --full-song --output stay.wav
+cargo run -- examples/voice/under-the-ice.lace --render --full-song --output ice.wav
 ```
 
-To render the scores that name a singer, install [uv](https://docs.astral.sh/uv/) and
+For scores that select a neural voice, install [uv](https://docs.astral.sh/uv/) and
 run the installer once. It downloads a pinned Kokoro model and four voice
 files, checks their SHA-256 digests, and prepares three local ONNX graphs.
 Allow about 350 MiB for the finished pack and extra space during installation.
@@ -63,6 +76,77 @@ Try `"af_heart"` for clear speech, `"af_bella"` for a softer attack,
 register. A melody stays in the written key when the model changes. Adjust
 the notes to put it in a comfortable range. Timing and pronunciation can
 vary with the voice.
+
+### Shape the instrument
+
+In [Under the ice](under-the-ice.lace), keep the melody and try changing
+one field on Linn. These are settings for the singer. The score still
+directs the breath, energy, pitch and timing of each syllable.
+
+```lace
+const Linn = {
+  model: "physical", pitch: G3, formant: -0.37,
+  larynx: { pressure: 1080, adduction: 0.822, coupling: 0.17 },
+  anatomy: { pharynx: 1.08, mouth: 1.04, lips: 0.93, velum: 0.84, modification: 0.8 },
+}
+```
+
+- Lower `adduction` to 0.7 to leave more space between the folds.
+  Try 0.95 for firmer contact. The pressure below the folds drives
+  them. Low pressure or a wide gap can leave only the sound of air.
+- Try `spread: 0.75` in `larynx`. The back of the folds stays more
+  open as the front meets. Try the same line with `weight: -0.4` to
+  involve less of the deep tissue, or `weight: 0.4` for more.
+- Add `lungs: { capacity: 4.2, fill: 0.55, compensation: 0.78 }` to the
+  voice. Listen for a change of pressure late in the breath. Longer
+  rests now give the singer time to draw air back in.
+- On “home”, set `velum` to 0 to seal the opening to the nose. Then
+  restore it and set `lips` to 1.3. Listen separately to the long vowel
+  and the hum at the end.
+- Try `modification: 0` on “way”. This keeps the speaking shape of the
+  vowel further into the note. The change toward /ɪ/ still starts where
+  the score places it.
+- Raise `breath` toward 1 on a word to open the folds for a whisper.
+  For a gradual return to voiced sound, draw the curve back toward 0.1.
+
+The [field reference](../../SPEC.md#speech-and-singing--speak-and-sing)
+gives the ranges and defaults. These are approximate controls on a
+simulated instrument. High coupling can make pitch less stable.
+
+Try `{ model: "physical", profile: "af_heart" }` in place of Linn. The
+instrument keeps a small table of vocal postures calibrated from sustained
+vowels. It can use the table on new words and notes without the pack.
+The [voice lab](../../docs/voice-physics.md) explains how to make and
+listen to a closer imitation of a particular take.
+
+### Give the singer a vowel
+
+In [Window](window.lace), change `voice: Willow` to `voice: Sienna`.
+Both voices run without a voice pack. Sienna has a lower, broader second
+resonance on the held vowel in “rain”. With the Kokoro pack installed,
+choose `voice: June` to hear the same line from a neural voice.
+
+To shape a vowel yourself, start with Willow's /e/.
+
+```lace
+const Willow = {
+  model: "tract",
+  vowels: [
+    { ipa: "e", formants: [555hz, 2220hz, 2910hz], bandwidths: [113hz, 91hz, 127hz] },
+  ],
+}
+```
+
+Try lowering the first frequency from 555 to 450 Hz to hear a closer
+vowel. Widen the first bandwidth to 170 Hz to soften the peak. The three
+frequencies locate the resonances called F1, F2 and F3. The widths are
+optional. Pitch still comes from the melody.
+
+One setting follows a vowel throughout a take. In /eɪ/, `e` shapes
+the long part, `ɪ` shapes the turn and `offglide` tells the singer when
+to make that turn. An adjacent /h/ anticipates the mouth shape.
+`formant` shifts the whole voice, including these settings. Keep the
+`vowels` array on the `tract` voice when switching between singers.
 
 ## Rehearse a line
 
@@ -105,11 +189,15 @@ song one_note { section first { answer at beat(0) } }
 play(one_note)
 ```
 
-The model sings a short, changing vowel. Lovelace extends its voiced
-middle one cycle at a time. Pitch follows the score, including a turn
-or a change of note within the word. A hum keeps its closed-mouth sound.
-Both can swell and subside over one breath. The effect fades as the
-voice returns to speech.
+With a Kokoro voice, Lovelace extends the voiced middle of a short
+vowel one cycle at a time. Both built-in instruments generate the entire
+sound continuously. A note can swell and subside over one breath, even as the
+note changes. A hum keeps its closed-mouth sound. The effect fades as
+the voice returns to speech. Try `model: "tract"` in the example above.
+
+On long notes with `drift` enabled, `glide` also shapes the pitch
+approach. A vowel that ends the phrase can ease down in pitch. Closing
+consonants and explicitly timed turns keep their own endings.
 
 To direct the note yourself, write a gain or bend curve, set the depth
 or rate of the vibrato, or draw the breath and tension. A written curve
@@ -280,7 +368,12 @@ these three controls take priority over a preset.
 | --- | --- | --- |
 | `pitch` | MIDI 24–96, model register by default | Speaking register on the voice, melody on the segment. |
 | `formant` | −12 to +12 semitones, 0 | Shift vocal resonances while leaving the notes alone. |
-| `support` | 0–1, 0.7 | Shape long sung vowels and hums in the neural voices. Zero restores the previous treatment. |
+| `vowels` | Array, empty | Set individual [vowel resonances](#give-the-singer-a-vowel) on a `tract` voice. |
+| `profile` | String, optional | Use physical settings calibrated to `af_heart`, `af_bella`, `am_michael` or `af_nicole`. |
+| `larynx` | Object, optional | Set pressure, adduction, coupling, length, weight and posterior spread on a [physical voice](#shape-the-instrument). |
+| `lungs` | Object, optional | Enable finite breaths and set capacity, initial fill and compensation for lost recoil. |
+| `anatomy` | Object, optional | Set the pharynx, mouth, lip and velum areas and the amount of vowel modification on a physical voice. |
+| `support` | 0–1, 0.7 | Shape long sung vowels and hums. Zero leaves the written gestures in place and removes automatic sustain shaping. |
 | `articulation` | 0.2–3, 1 | Multiply unpinned consonant durations. |
 | `sibilance` | 0–2, 1 | Scale fricatives. |
 | `vibrato_delay` | 0–10 s, 190 ms | Wait from the vowel onset before bringing vibrato in. |
@@ -335,9 +428,10 @@ cargo test -p lovelace-vocal --lib synthesis:: -- --include-ignored
 cargo test -p lovelace --test speech -- --include-ignored
 ```
 
-Run `uv run scripts/measure_voices.py` to measure the holds in “River”,
-the five notes of the hum in “The long way round”, the duet, the swells in
-“All night” and the harmonic balance in “Four colours”. Add `--check` to
+Run `uv run scripts/measure_voices.py` to measure seven notes in “Window”,
+the holds in “River”, the five notes of the hum in “The long way round”,
+the duet, the swells in “All night” and the harmonic balance in “Four
+colours”. Add `--check` to
 flag less than 80% voicing or a median pitch error above 25 cents in a
 note window. It also checks that “stay” dips by at least 2 dB between
 swells and that the four colours retain their harmonic differences while
@@ -355,8 +449,11 @@ ffmpeg -i master.wav -ar 24000 -ac 1 -fflags +bitexact -flags:a +bitexact -map_m
 Use `-ac 2` for “Just like that”, “A little longer” and “River with accompaniment”.
 
 To compare an edited voice, supply new renders at the same tempo and pitches.
+Try June in “Window” and set Mira's `model` to `"tract"` in “Four colours”.
+You can replace individual previews and keep the rest of the checks.
 
 ```sh
+uv run scripts/measure_voices.py --window june.wav --colours tract.wav --check
 uv run scripts/measure_voices.py --river take.wav --hum round.wav --duet call.wav --night night.wav --colours colours.wav
 ```
 

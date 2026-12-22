@@ -2,6 +2,7 @@
 
 use std::collections::HashSet;
 
+use super::ipa::VOWELS;
 use super::{Curve, Length, Notation, Score, Segment, Syllable, Voice};
 
 pub(super) const MAX_SECONDS: f64 = 120.0;
@@ -106,6 +107,39 @@ fn voice(v: &Voice) -> Result<(), String> {
         pitch(p)?;
     }
     amount("formant", v.formant, -12.0, 12.0)?;
+    vowels(v)?;
+    if v.profile.is_some() && v.model != "physical" {
+        return Err("profile requires the \"physical\" model".into());
+    }
+    if let Some(larynx) = v.larynx {
+        if v.model != "physical" {
+            return Err("larynx requires the \"physical\" model".into());
+        }
+        amount("larynx.pressure", larynx.pressure, 0.0, 2000.0)?;
+        amount("larynx.adduction", larynx.adduction, 0.0, 1.0)?;
+        amount("larynx.coupling", larynx.coupling, 0.0, 1.0)?;
+        amount("larynx.length", larynx.length, 9.0, 22.0)?;
+        amount("larynx.weight", larynx.weight, -1.0, 1.0)?;
+        amount("larynx.spread", larynx.spread, 0.0, 1.0)?;
+    }
+    if let Some(lungs) = v.lungs {
+        if v.model != "physical" {
+            return Err("lungs requires the \"physical\" model".into());
+        }
+        amount("lungs.capacity", lungs.capacity, 1.0, 9.0)?;
+        amount("lungs.fill", lungs.fill, 0.01, 0.99)?;
+        amount("lungs.compensation", lungs.compensation, 0.0, 1.0)?;
+    }
+    if let Some(anatomy) = v.anatomy {
+        if v.model != "physical" {
+            return Err("anatomy requires the \"physical\" model".into());
+        }
+        amount("anatomy.pharynx", anatomy.pharynx, 0.5, 2.0)?;
+        amount("anatomy.mouth", anatomy.mouth, 0.5, 2.0)?;
+        amount("anatomy.lips", anatomy.lips, 0.5, 2.0)?;
+        amount("anatomy.velum", anatomy.velum, 0.0, 2.0)?;
+        amount("anatomy.modification", anatomy.modification, 0.0, 1.0)?;
+    }
     amount("roughness", v.roughness, 0.0, 1.0)?;
     amount("support", v.support, 0.0, 1.0)?;
     amount("articulation", v.articulation, 0.2, 3.0)?;
@@ -126,6 +160,52 @@ fn voice(v: &Voice) -> Result<(), String> {
     colour(&v.mode, &v.metal, &v.density, &v.twang)?;
     curve("breath", &v.breath, 0.0, 1.0)?;
     curve("tension", &v.tension, -1.0, 1.0)
+}
+
+fn vowels(voice: &Voice) -> Result<(), String> {
+    const FORMANT_BOUNDS: [(f32, f32); 3] = [(150.0, 1200.0), (450.0, 3100.0), (1150.0, 3500.0)];
+
+    if !voice.vowels.is_empty() && voice.model != "tract" {
+        return Err("vowels requires the \"tract\" model".into());
+    }
+    let mut symbols = HashSet::new();
+    for (index, vowel) in voice.vowels.iter().enumerate() {
+        let symbol = vowel.symbol;
+        if !VOWELS.contains(symbol) || symbol.is_ascii_uppercase() {
+            return Err(format!(
+                "vowels entry {} ipa needs a single supported English vowel such as \"e\", got {symbol:?}",
+                index + 1
+            ));
+        }
+        if !symbols.insert(symbol) {
+            return Err(format!("vowels repeats the tuning for {symbol:?}"));
+        }
+        let subject = format!("vowels entry {} ({symbol:?})", index + 1);
+        for (index, (min, max)) in FORMANT_BOUNDS.into_iter().enumerate() {
+            let frequency = vowel.formants[index];
+            if !(min..=max).contains(&frequency) {
+                return Err(format!(
+                    "{subject} F{} must be between {min} and {max} Hz, got {frequency}",
+                    index + 1
+                ));
+            }
+        }
+        let [first, second, third] = vowel.formants;
+        if !(first < second && second < third) {
+            return Err(format!("{subject} formants must be strictly increasing"));
+        }
+        if let Some(bandwidths) = vowel.bandwidths {
+            for (index, bandwidth) in bandwidths.into_iter().enumerate() {
+                if !(35.0..=500.0).contains(&bandwidth) {
+                    return Err(format!(
+                        "{subject} bandwidth {} must be between 35 and 500 Hz, got {bandwidth}",
+                        index + 1
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn syllable(score: &Score, index: usize, s: &Syllable) -> Result<(), String> {
@@ -247,7 +327,7 @@ fn pitch(value: f32) -> Result<(), String> {
     amount("pitch (MIDI)", value, 24.0, 96.0)
 }
 
-fn amount(name: &str, value: f32, min: f32, max: f32) -> Result<(), String> {
+pub(super) fn amount(name: &str, value: f32, min: f32, max: f32) -> Result<(), String> {
     if !(min..=max).contains(&value) {
         return Err(format!(
             "{name} must be between {min} and {max}, got {value}"

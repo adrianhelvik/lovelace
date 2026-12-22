@@ -3,6 +3,9 @@
 //! between two recordings when a speaker starts to sing.
 
 mod hold;
+mod speech;
+#[cfg(test)]
+mod tests;
 
 use std::f32::consts::TAU;
 
@@ -83,13 +86,13 @@ impl Plan {
             Vec::new()
         };
         finish_offsets(score, phones, &spans, &mut targets, &mut notices);
+        // On a neural take the measured pitch already carries the prosody.
+        let speech = natural
+            .is_none()
+            .then(|| speech::contour(phones, &spans, &targets));
         let mut frames = Vec::with_capacity(targets.len() + 1);
-        let mut clause = Clause::at(0, phones, &spans);
         let mut vibrato = Vibrato::new(score.voice.vibrato_rate);
         for (index, (&span, p)) in spans.iter().zip(phones).enumerate() {
-            if index > 0 && phones[index - 1].pause() {
-                clause = Clause::at(index, phones, &spans);
-            }
             let end = span.end.div_ceil(STEP);
             let gesture = match &score.segments[p.block] {
                 Segment::Syllable(syllable) if !p.pause() => Some(Gesture {
@@ -101,13 +104,13 @@ impl Plan {
                         .checked_sub(1)
                         .and_then(|i| pitches(score, i).last().copied()),
                     next: pitches(score, p.block + 1).first().copied(),
-                    clause,
                     natural: natural.map(|timing| timing[index].register),
                     hold: hold::Hold::new(
                         score,
                         p,
                         span,
                         syllable,
+                        &timing.rows[p.block],
                         &movements,
                         phones.get(index + 1).is_none_or(Phone::pause),
                     ),
@@ -120,7 +123,13 @@ impl Plan {
                 let sample = i * STEP;
                 let phase = vibrato.phase(sample, target.vibrato_rate);
                 frames.push(match &gesture {
-                    Some(gesture) => gesture.at(sample, p, span, target, phase),
+                    Some(gesture) => gesture.at(
+                        sample,
+                        p,
+                        target,
+                        phase,
+                        speech.as_ref().map(|speech| speech[i]),
+                    ),
                     None => Controls {
                         gain: amplitude(target.gain),
                         ..Controls::default()
@@ -154,6 +163,58 @@ impl Plan {
         })
     }
 
+    /// Move the existing control clock with each articulation. Only the
+    /// renderer consumes this retimed plan. Written landmarks belong to
+    /// the original score and stay on its clock.
+    pub(super) fn retime(&mut self, durations: &[usize]) -> Result<(), String> {
+        if durations.len() != self.spans.len() {
+            return Err(format!(
+                "motion needs {} articulation durations, got {}",
+                self.spans.len(),
+                durations.len()
+            ));
+        }
+        let limit = (super::validate::MAX_SECONDS * f64::from(SAMPLE_RATE)) as usize;
+        let mut total = 0;
+        for (&length, span) in durations.iter().zip(&self.spans) {
+            if length == 0 || length > limit - total {
+                return Err("motion needs positive durations totalling at most 120 seconds".into());
+            }
+            if span.offglide_samples.is_some_and(|glide| glide >= length) {
+                return Err("a motion interval is shorter than its written glide".into());
+            }
+            total += length;
+        }
+        if total == self.samples
+            && durations
+                .iter()
+                .zip(&self.spans)
+                .all(|(&length, span)| length == span.end - span.start)
+        {
+            return Ok(());
+        }
+        let mut frames = Vec::with_capacity(total.div_ceil(STEP) + 1);
+        let mut start = 0;
+        for (&length, span) in durations.iter().zip(&self.spans) {
+            while frames.len() * STEP < start + length {
+                let elapsed = frames.len() * STEP - start;
+                let old = elapsed as u64 * (span.end - span.start) as u64 / length as u64;
+                frames.push(self.controls(span.start + old as usize));
+            }
+            start += length;
+        }
+        frames.push(self.controls(self.samples - 1));
+        let mut start = 0;
+        for (&length, span) in durations.iter().zip(&mut self.spans) {
+            span.start = start;
+            start += length;
+            span.end = start;
+        }
+        self.frames = frames;
+        self.samples = total;
+        Ok(())
+    }
+
     pub fn controls(&self, sample: usize) -> Controls {
         let i = sample.min(self.samples - 1) / STEP;
         let a = self.frames[i];
@@ -167,42 +228,6 @@ impl Plan {
 
 fn seconds(samples: usize) -> f64 {
     samples as f64 / f64::from(SAMPLE_RATE)
-}
-
-#[derive(Clone, Copy)]
-struct Clause {
-    start: usize,
-    end: usize,
-    punctuation: char,
-}
-
-impl Clause {
-    fn at(first: usize, phones: &[Phone], spans: &[Span]) -> Self {
-        let last = (first..phones.len())
-            .take_while(|&i| !phones[i].pause())
-            .last()
-            .unwrap_or(first);
-        Self {
-            start: spans[first].start,
-            end: spans[last].end,
-            punctuation: phones[last].punctuation.unwrap_or('.'),
-        }
-    }
-
-    fn inflection(&self, sample: usize, span: Span) -> f32 {
-        let progress = (sample - self.start) as f32 / (self.end - self.start) as f32;
-        let remaining = seconds(self.end - sample) as f32;
-        let local = (sample - span.start) as f32 / (span.end - span.start) as f32;
-        let rise = smooth(1.0 - remaining / 0.26);
-        let finish = match self.punctuation {
-            '?' => 5.2,
-            ',' | ';' | '—' => 1.9,
-            '!' => -3.5,
-            _ => -2.1,
-        };
-        let accent = span.stress * 2.1 * (local * 3.8 + 0.4).sin();
-        1.3 - 2.1 * progress + 0.75 * (TAU * progress).sin() + accent + finish * rise
-    }
 }
 
 fn amplitude(db: f32) -> f32 {
@@ -348,7 +373,6 @@ struct Gesture<'a> {
     row: &'a RowTimes,
     previous: Option<f32>,
     next: Option<f32>,
-    clause: Clause,
     natural: Option<f32>,
     hold: Option<hold::Hold>,
 }
@@ -394,9 +418,9 @@ impl Gesture<'_> {
         &self,
         sample: usize,
         phone: &Phone,
-        span: Span,
         mut target: Targets,
         mut phase: f32,
+        speech: Option<speech::Frame>,
     ) -> Controls {
         let support = self
             .hold
@@ -406,10 +430,11 @@ impl Gesture<'_> {
         let v = self.voice;
         let song = target.sung;
         let natural = self.natural.unwrap_or(50.0);
-        let base = v.pitch.unwrap_or(natural);
+        let base = v.speaking_pitch(natural);
         let mut spoken = base + 1.8 * s.emphasis;
-        if self.natural.is_none() {
-            spoken += self.clause.inflection(sample, span) * v.drift;
+        if let Some(speech) = speech {
+            let range = v.profile.map_or(1.0, |profile| profile.intonation());
+            spoken += speech.pitch * v.drift * range;
         }
         let (melody, depth) = self.melody(sample, base, target.vibrato);
         let vibrato = depth * phase.sin();
@@ -418,12 +443,20 @@ impl Gesture<'_> {
         }
         let midi = spoken + song * (melody + vibrato - spoken) + target.bend;
         let mut gain = target.gain + 4.0 * s.emphasis;
-        if self.natural.is_none() {
-            gain += 1.5 * phone.stress;
+        let mut tension = target.tension + 0.19 * s.emphasis + song * vibrato * 0.12;
+        let mut breath = target.breath;
+        if let Some(speech) = speech {
+            let sung_accent = 1.5 * phone.stress;
+            let amount = (1.0 - song) * v.drift.min(1.0);
+            let spoken = speech.gain + 6.05 * speech.accent;
+            gain += sung_accent + amount * (spoken - sung_accent);
+            tension += amount * (0.29 * speech.accent - 0.10 - 0.12 * speech.release);
+            // Ease off the last few pulses. An explicit phone edit below
+            // still owns the breath level of that sound.
+            breath += amount * 0.13 * speech.release * (1.0 - breath);
         }
         // Small fluctuations in loudness and spectral tilt follow the vibrato.
         gain += song * vibrato * 1.4;
-        let mut breath = target.breath;
         let mut roughness = target.roughness;
         // IPA describes a quality. A numeric edit can specify its exact depth.
         match phone.phonation {
@@ -438,7 +471,7 @@ impl Gesture<'_> {
             gain: amplitude(gain),
             breath: phone.edit.and_then(|e| e.breath).unwrap_or(breath),
             roughness: phone.edit.and_then(|e| e.roughness).unwrap_or(roughness),
-            tension: (target.tension + 0.19 * s.emphasis + song * vibrato * 0.12).clamp(-1.0, 1.0),
+            tension: tension.clamp(-1.0, 1.0),
             metal: target.metal,
             density: target.density,
             twang: target.twang,

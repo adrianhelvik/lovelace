@@ -7,7 +7,7 @@ use super::tract::{resonance, Resonator};
 use super::{Plan, Score, Segment, SAMPLE_RATE};
 
 pub(super) fn render(score: &Score, phones: &[Phone], plan: &Plan, output: &mut [f32]) {
-    let formant = (score.voice.formant / 12.0).exp2();
+    let formant = score.voice.tract_scale();
     for (phone, span) in phones.iter().zip(&plan.spans) {
         let Segment::Inhale { gain, .. } = score.segments[phone.block] else {
             continue;

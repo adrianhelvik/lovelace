@@ -29,8 +29,15 @@ Or listen to two people talk their way into a waltz in
 [score](examples/voice/just-like-that.lace) to change their delivery.
 Use [phrases and gestures](examples/voice/phrases.md) to score a hum,
 place consonants ahead of the beat or widen a note as it ends.
-The [voice examples](examples/voice/) include editable scores, dry audio,
-a built-in electronic voice and setup for the optional local voice pack.
+Listen to [Window](examples/voice/window.wav) for the built-in voice,
+then [edit the singer](examples/voice/window.lace) or try the same line
+with the [optional local Kokoro pack](examples/voice/README.md#voices).
+In [Under the ice](examples/voice/under-the-ice.wav), air pressure sets
+two layers of vocal-fold tissue in motion. Open the
+[score](examples/voice/under-the-ice.lace) to change the singer's
+larynx, mouth and nasal passage. Both instruments run without a voice pack.
+[The voice lab](docs/voice-physics.md) lets you compare a take with its
+reference, inspect the harmonics and play the fitted movements in a new key.
 
 ## Edit a film
 

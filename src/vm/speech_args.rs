@@ -2,7 +2,10 @@
 
 use std::collections::HashMap;
 
-use lovelace_vocal::synthesis::{Length, PhoneEdit, Score, Segment, Syllable, Voice};
+use lovelace_vocal::synthesis::{
+    Anatomy, Larynx, Length, Lungs, PhoneEdit, PhysicalProfile, Score, Segment, Syllable, Voice,
+    Vowel,
+};
 use lovelace_vocal::Curve;
 
 use super::{RuntimeError, Value, VM};
@@ -167,8 +170,13 @@ fn read_voice(vm: &VM, subject: &str, voice: &Value) -> Result<Voice, RuntimeErr
     let fields = Fields::new(subject, voice)?;
     fields.check(&[
         "model",
+        "profile",
         "pitch",
         "formant",
+        "vowels",
+        "larynx",
+        "lungs",
+        "anatomy",
         "breath",
         "tension",
         "roughness",
@@ -190,8 +198,20 @@ fn read_voice(vm: &VM, subject: &str, voice: &Value) -> Result<Voice, RuntimeErr
         "preparation",
     ])?;
     let read_curve = |value: &Value, subject: &str| curve(vm, value, subject);
+    let profile = fields.optional("profile", |value, subject| {
+        string(value, subject)?
+            .parse::<PhysicalProfile>()
+            .map_err(RuntimeError::new)
+    })?;
     let mut voice = Voice {
+        profile,
         pitch: fields.optional("pitch", pitch)?,
+        larynx: fields.optional("larynx", |value, subject| {
+            let defaults = profile.map(PhysicalProfile::larynx).unwrap_or_default();
+            read_larynx(value, subject, defaults)
+        })?,
+        lungs: fields.optional("lungs", read_lungs)?,
+        anatomy: fields.optional("anatomy", read_anatomy)?,
         mode: fields.optional("mode", string)?,
         metal: fields.optional("metal", read_curve)?,
         density: fields.optional("density", read_curve)?,
@@ -199,6 +219,7 @@ fn read_voice(vm: &VM, subject: &str, voice: &Value) -> Result<Voice, RuntimeErr
         ..Voice::default()
     };
     fields.set("model", &mut voice.model, string)?;
+    fields.set("vowels", &mut voice.vowels, read_vowels)?;
     fields.set("breath", &mut voice.breath, read_curve)?;
     fields.set("tension", &mut voice.tension, read_curve)?;
     for (field, target) in [
@@ -226,6 +247,102 @@ fn read_voice(vm: &VM, subject: &str, voice: &Value) -> Result<Voice, RuntimeErr
         vm.time_seconds(value, subject)
     })?;
     Ok(voice)
+}
+
+fn read_larynx(value: &Value, subject: &str, mut larynx: Larynx) -> Result<Larynx, RuntimeError> {
+    let fields = Fields::new(subject, value)?;
+    fields.check(&[
+        "pressure",
+        "adduction",
+        "coupling",
+        "length",
+        "weight",
+        "spread",
+    ])?;
+    fields.set("pressure", &mut larynx.pressure, number)?;
+    fields.set("adduction", &mut larynx.adduction, number)?;
+    fields.set("coupling", &mut larynx.coupling, number)?;
+    fields.set("length", &mut larynx.length, number)?;
+    fields.set("weight", &mut larynx.weight, number)?;
+    fields.set("spread", &mut larynx.spread, number)?;
+    Ok(larynx)
+}
+
+fn read_lungs(value: &Value, subject: &str) -> Result<Lungs, RuntimeError> {
+    let fields = Fields::new(subject, value)?;
+    fields.check(&["capacity", "fill", "compensation"])?;
+    let mut lungs = Lungs::default();
+    fields.set("capacity", &mut lungs.capacity, number)?;
+    fields.set("fill", &mut lungs.fill, number)?;
+    fields.set("compensation", &mut lungs.compensation, number)?;
+    Ok(lungs)
+}
+
+fn read_anatomy(value: &Value, subject: &str) -> Result<Anatomy, RuntimeError> {
+    let fields = Fields::new(subject, value)?;
+    fields.check(&["pharynx", "mouth", "lips", "velum", "modification"])?;
+    let mut anatomy = Anatomy::default();
+    fields.set("pharynx", &mut anatomy.pharynx, number)?;
+    fields.set("mouth", &mut anatomy.mouth, number)?;
+    fields.set("lips", &mut anatomy.lips, number)?;
+    fields.set("velum", &mut anatomy.velum, number)?;
+    fields.set("modification", &mut anatomy.modification, number)?;
+    Ok(anatomy)
+}
+
+fn read_vowels(value: &Value, subject: &str) -> Result<Vec<Vowel>, RuntimeError> {
+    let Value::Array(vowels) = value else {
+        return Err(wrong_type(subject, "an array of vowel tunings", value));
+    };
+    vowels
+        .iter()
+        .enumerate()
+        .map(|(index, value)| {
+            let subject = format!("{subject} entry {}", index + 1);
+            let fields = Fields::new(&subject, value)?;
+            fields.check(&["ipa", "formants", "bandwidths"])?;
+            Ok(Vowel {
+                symbol: fields.required("ipa", vowel_symbol)?,
+                formants: fields.required("formants", hertz_triple)?,
+                bandwidths: fields.optional("bandwidths", hertz_triple)?,
+            })
+        })
+        .collect()
+}
+
+fn vowel_symbol(value: &Value, subject: &str) -> Result<char, RuntimeError> {
+    let ipa = string(value, subject)?;
+    let mut chars = ipa.chars();
+    match (chars.next(), chars.next()) {
+        (Some(symbol), None) => Ok(symbol),
+        _ => Err(RuntimeError::new(format!(
+            "{subject} needs a single IPA vowel such as \"e\", got {ipa:?}."
+        ))),
+    }
+}
+
+fn hertz_triple(value: &Value, subject: &str) -> Result<[f32; 3], RuntimeError> {
+    let Value::Array(values) = value else {
+        return Err(wrong_type(
+            subject,
+            "an array of three frequencies in Hz",
+            value,
+        ));
+    };
+    let [first, second, third] = values.as_slice() else {
+        return Err(RuntimeError::new(format!(
+            "{subject} needs exactly three frequencies in Hz, got {}.",
+            values.len()
+        )));
+    };
+    let read = |value, index| {
+        read_hertz(
+            value,
+            &format!("{subject} value {index}"),
+            "a frequency in Hz",
+        )
+    };
+    Ok([read(first, 1)?, read(second, 2)?, read(third, 3)?])
 }
 
 fn read_phones(vm: &VM, value: &Value, subject: &str) -> Result<Vec<PhoneEdit>, RuntimeError> {
@@ -286,10 +403,13 @@ fn number(value: &Value, subject: &str) -> Result<f32, RuntimeError> {
 }
 
 fn hertz(value: &Value, subject: &str) -> Result<f32, RuntimeError> {
+    read_hertz(value, subject, "a rate in Hz such as 5.3hz")
+}
+
+fn read_hertz(value: &Value, subject: &str, expected: &str) -> Result<f32, RuntimeError> {
     match value {
         Value::Frequency(hz) => Ok(*hz as f32),
-        _ => number(value, subject)
-            .map_err(|_| wrong_type(subject, "a rate in Hz such as 5.3hz", value)),
+        _ => number(value, subject).map_err(|_| wrong_type(subject, expected, value)),
     }
 }
 

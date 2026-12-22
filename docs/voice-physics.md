@@ -1,0 +1,230 @@
+# The physical voice
+
+Play [Under the ice](../examples/voice/under-the-ice.wav) and follow
+[Linn's score](../examples/voice/under-the-ice.lace). The same pair of
+folds carries the whispered invitation into a melody and back to a
+question. Try a smaller opening at the back of the folds, a shorter
+breath or a different shape for the long vowel in “home”.
+
+There are three ways to drive the physical instrument.
+
+| Input at performance time | What the player controls | Where to start |
+| --- | --- | --- |
+| A score | IPA, timing, speech inflection, notes, gestures and the singer's anatomy | [Voice examples](../examples/voice/README.md#shape-the-instrument) |
+| A saved performance | The score and a new posture every 5 ms, with optional transposition | [Imitate one take](#imitate-one-take) |
+| A stream | Pressure, fold posture, tube cross sections, velum and oral obstruction | [Change the sound in flight](#change-the-sound-in-flight) |
+
+All three compute the waveform locally. The voice pack is needed to
+**capture** a Kokoro reference. A fitted performance carries timing and
+articulation information from that recording. A singer's profile is much
+smaller and can perform new scores. You can also leave the profile out.
+
+## Give the instrument a voice
+
+```lace
+const Ember = {
+  model: "physical", profile: "af_heart",
+  larynx: { spread: 0.28, weight: -0.12 },
+  lungs: { capacity: 4.6, fill: 0.72, compensation: 0.9 },
+  anatomy: { lips: 0.94, modification: 0.65 },
+}
+```
+
+Use this object in a score as `voice: Ember`. See the
+[field ranges](../SPEC.md#speech-and-singing--speak-and-sing).
+A high `spread` lets the back remain open even when the front closes.
+`weight` changes the amount of tissue involved in the vibration.
+`adduction` draws the two sides together. The same setting can have
+different effects with a different pressure or vowel.
+
+- **Respiration.** The [chest](../crates/vocal/src/synthesis/tract/physical/chest.rs)
+  integrates air use and a simplified recoil curve when `lungs` is
+  present. The score requests pressure. The instantaneous flow depends on
+  the glottis and the pressure on both sides. Pauses allow replenishment.
+  The separate inhale sound is an audible performance cue.
+- **Phonation.** [Two moving layers](../crates/vocal/src/synthesis/tract/physical/folds.rs)
+  approximate the lower and upper cover of a symmetric fold pair. Pressure,
+  elasticity, damping, contact and coupling govern the motion. The solver
+  integrates the opening along the folds, and evaluates contact and
+  pressure exposure at three positions when the opening is tapered.
+  Airflow includes viscous loss, inertia and a pressure drop that grows
+  with speed. The [ventricle](../crates/vocal/src/synthesis/tract/physical/waveguide/ventricle.rs)
+  stores compressed air above the folds. The pressure driving flow out
+  of this chamber acts back on the glottis in the same step. The pitch command sets a starting stiffness and mass
+  ratio. A feedback loop trims stiffness from actual cycles. There is
+  no periodic forcing at the note frequency. Phonation can fail.
+- **Articulation.** [Tongue and jaw motion](../crates/vocal/src/synthesis/tract/physical/geometry.rs)
+  blends adjacent IPA postures and applies local constrictions. Twelve
+  control widths drive 22 oral sections. A velar port couples a 16-section
+  nasal path. [The waveguide](../crates/vocal/src/synthesis/tract/physical/waveguide.rs)
+  models returning pressure waves, yielding walls, a sinus, the load
+  below the glottis and radiation at the lips and nostrils. Pressure and
+  flow advance at 48 kHz. The voice emits mono at 24 kHz.
+- **Noise and gain.** A turbulent oral jet, leakage and aspiration supply
+  aperiodic energy. Some fricative and release cues, pressure trajectories,
+  muscle fluctuations and level compensations are empirical. The model
+  assumes a symmetric fold pair and a branched one-dimensional airway.
+  It cannot resolve three-dimensional tissue deformation or airflow.
+
+For evidence behind these choices, including failed interventions, see
+the [lab notebook](voice-lab-notebook.md). For phonetics and musical
+performance, see [From speech to singing](voice-research.md).
+
+## Imitate one take
+
+Install the [voice pack](../examples/voice/README.md#voices) once for the
+capture. Run from the repository root with Rust and `uv`. The examples
+use the standard Cargo target directory. Choose fresh output names.
+
+```sh
+cargo build --release -p lovelace-vocal --examples
+renderer=target/release/examples/voice_imitation
+uv run scripts/imitate_voice.py fit examples/voice/imitation/home.tsv take \
+  --voice af_nicole --renderer "$renderer"
+uv run scripts/voice_spectrum.py take --output home.html
+uv run scripts/imitate_voice.py render take higher.wav --transpose 4 --renderer "$renderer"
+```
+
+Compare `take/reference.wav`, `take/start.wav` and `take/physical.wav`.
+Switch between the sounds at the same cursor in `home.html`. For a
+sustained note, select the 0–2 kHz view and loop the middle of the vowel.
+Listen separately at the consonant and the release. The viewer equalizes
+whole-take RMS and uses a Hann window with a 4,096-point FFT. Its
+difference map compares smoothed power. The stored WAVs keep the
+original levels. You can pass several fit directories to the exporter.
+
+The [other scores](../examples/voice/imitation) cover a melisma,
+speech and a continuous change between registers. Each row has one to
+four tab-separated fields. Supply IPA or `_` for a rest, optional seconds,
+optional MIDI notes, then an optional sung fraction. Separate note values
+and their durations with commas. UTF-8 IPA is required. Blank lines and
+lines beginning with `#` are ignored. The fitter accepts up to 20 seconds.
+
+1. The renderer captures the reference, the realized duration of each
+   articulation in samples and pitch cues for sung passages. The fitter
+   uses autocorrelation to follow the recorded pitch. A written cue
+   can resolve an ambiguous period only when the spectrum supports it.
+2. Before optimization, the fitter compares three posterior openings
+   against the same audio. Use `--initial-spread 0` to start with parallel
+   folds. The opening scales with voicing confidence. The starting
+   render already uses reference timing, estimated pitch and level.
+3. Every 10 ms the solver compares 43 ms windows, using 31 overlapping
+   spectral bands and the first seven harmonics. An iterative least
+   squares fit estimates changes in the controls by probing the renderer.
+   It penalizes abrupt changes in the mouth and over time. It keeps the
+   lowest observed weighted spectral error. The full history and
+   renderer hash are in `metrics.json`.
+4. Replay reads only `score.tsv`, `timing.txt` and `gestures.tsv`.
+   Each 120-sample control interval has pitch, gain, a pressure ratio,
+   adduction, tension, weight, leakage, added aspiration, 12 oral
+   area ratios, a velum offset, separate voicing and jet levels and the
+   change in posterior spread. Older 23-field gestures imply zero spread.
+   Transposition multiplies the pitch commands while preserving the clock
+   and geometry. The folds and resonances can respond differently.
+
+Test sensitivity to the particular realization of turbulence and muscle
+motion. Start each fit in a new directory.
+
+```sh
+uv run scripts/imitate_voice.py fit examples/voice/imitation/home.tsv ensemble \
+  --voice af_heart --renderer "$renderer" \
+  --fit-seeds 127 181 --check-seeds 1091 10133 97993
+uv run scripts/imitate_voice.py render ensemble replay.wav \
+  --seed 1091 --renderer "$renderer"
+```
+
+The fit always includes the instrument's default seed. Each extra
+training seed adds another physical performance per probe. All share one
+trajectory. The solver chooses the trajectory with the lowest mean
+training error. `physical.wav` uses the default seed, and
+`fit_seed_losses` lists the individual errors at that step. The solver
+scores the check seeds only after choosing the trajectory. These checks
+hold the words, timing and target recording fixed. Use new phrases and
+new notes to test transfer.
+This is an **offline fit to a known performance**. A low error measures
+how closely the solver can reproduce that recording. Many different
+postures can explain a similar sound. The result cannot identify a
+person's anatomy. `scripts/fit_voice.py` is a separate experiment with
+time-varying spectral equalization. It plays no role in physical rendering.
+
+## Test a profile on new conditions
+
+```sh
+lab=target/release/examples/voice_lab
+"$lab" af_heart reference
+"$lab" physical baseline
+"$lab" --profile af_heart proposed
+uv run scripts/assess_voice.py reference baseline proposed --split dev
+uv run scripts/calibrate_voice.py af_heart reference baseline heart.rs --renderer "$lab"
+```
+
+The last command regenerates one [profile table](../crates/vocal/src/synthesis/profile).
+The choices of speaking register, pace, fold length and overall tract
+scale live in [profile.rs](../crates/vocal/src/synthesis/profile.rs).
+The table stores pressure, fold and vocal-tract adjustments, a pitch slope
+and vowel deviations. No waveforms or learned audio decoder are needed.
+
+To measure speech, run `uv run scripts/measure_speech.py --renderer "$renderer"`.
+It renders [44 IPA phrases](../scripts/voice_corpus/speech.tsv) per voice.
+Inspect the median ratios of paired durations and the distributions of
+pitch. The pace settings use those ratios. Speaking register and
+intonation were chosen by hand with the aid of these measurements.
+
+Each capture writes `tokens.tsv` and `mono.f32le`. Use the same renderer
+revision on all sides. A full pass takes about 126 MiB per directory.
+Of 1,792 tokens, 896 belong to `fit`, 287 to `dev` and 609 to `test`.
+Calibration uses the 756 short and long neutral tokens in `fit`. The two
+durations and two consonant contexts per cell give 189 combinations of
+vowel and pitch. The other trials probe different deliveries. A separate
+set of sentences informs the speaking range and pace. Keep the final
+split closed while changing the design.
+
+The assessment samples five positions from 30% to 70% of each realized
+vowel. It measures 24 normalized spectral bands in 72 ms windows,
+harmonic shape, level and pitch coverage. Failed notes remain in the
+spectral averages. Comparisons resample whole takes in pairs. These values
+are on a different scale from the optimizer's within-take objective.
+
+## Change the sound in flight
+
+```rust
+use lovelace_vocal::synthesis::{PhysicalVoice, Voice};
+
+let singer = Voice { model: "physical".into(), ..Voice::default() };
+let mut voice = PhysicalVoice::new(&singer).unwrap();
+let [a, i] = voice.diphthong_at("aɪ", 220.0).unwrap();
+voice.set_target(a, 480).unwrap();
+let mut sound = [0.0; 24_000];
+voice.render(&mut sound[..18_000]);
+voice.set_target(i, 6_000).unwrap();
+voice.render(&mut sound[18_000..]);
+```
+
+The [streaming interface](../crates/vocal/src/synthesis/tract/physical/live.rs)
+preserves pressure, displacement and travel delays between buffers.
+Prepare targets with `vowel_at` or `diphthong_at`. Times are samples at
+24 kHz. `set_target` ramps from the current posture. `render_sources`
+separates mouth and nasal radiation from the turbulent oral jet.
+`probe` exposes the current fold, airflow and respiratory state. The
+caller supplies the buffers. Initialize the voice outside the audio loop. With zero
+requested pressure, the tail fades from 250 to 300 ms and then reaches
+exact silence. The instrument still follows the articulation ramp and
+retains its remaining air. Renewed pressure fades in over 4 ms.
+
+Try a dry monophonic input with the experimental follower.
+
+```sh
+ffmpeg -i input.wav -ar 24000 -ac 1 -f f32le input.f32le
+target/release/examples/voice_follow follow 3 --profile af_heart < input.f32le > output.f32le
+ffmpeg -f f32le -ar 24000 -ac 1 -i output.f32le output.wav
+```
+
+Use an IPA vowel for a fixed mouth shape, `auto` for vowel tracking or
+`follow` for additional tract adjustment and unvoiced jets. The second
+argument is a pitch shift in semitones. The optional `--profile`
+configures both the templates and the instrument. Input samples are analyzed to
+drive the physical voice. Automatic tracking uses about 40 ms of history
+and prepares a bank of vowel postures before reading. The example
+streams raw samples through standard input and output. Device routing,
+latency compensation and mixing with the dry signal belong to the host.
+The follower handles vowels and pitch better than complete words.

@@ -1,0 +1,100 @@
+// Under the ice
+// One singer. The whispered invitation grows into a melody.
+
+ctx tempo = 86
+
+const Linn = {
+  model: "physical", pitch: G3, formant: -0.37,
+  larynx: { pressure: 1080, adduction: 0.822, coupling: 0.17 },
+  anatomy: { pharynx: 1.08, mouth: 1.04, lips: 0.93, velum: 0.84, modification: 0.8 },
+  support: 0.89, glide: 154ms, consonant_lead: 0.53,
+  tension: -0.15, breath: 0.14, roughness: 0.058, sibilance: 0.78,
+  vibrato: 0.27, vibrato_rate: 5.2hz, vibrato_delay: 183ms, fluctuation: 0.081,
+}
+
+gesture current smooth {
+  0%   { breath: 0.14, tension: -0.19, gain: -1.3db, vibrato: 0.07 }
+  15%  { breath: 0.09, gain: 0.3db, vibrato: 0.16 }
+  46%  { breath: 0.05, gain: 1.9db, tension: 0.07, vibrato: 0.28, vibrato_rate: 4.9hz }
+  64%  { vibrato: 0.45, vibrato_rate: 5.3hz, gain: 1.2db }
+  86%  { breath: 0.16, gain: -1db, tension: -0.24, vibrato: 0.31 }
+  100% { breath: 0.34, gain: -4db, vibrato: 0.07 }
+}
+
+phrase water {
+  "Come closer." /kˈʌm klˈoʊsɚ./ :1090ms {
+    breath: 0.97 -> 0.9 -> 0.92
+    gain: -3db -> 0db -> -3db
+  }
+  rest 311ms
+  inhale 247ms { gain: -21db }
+  rest 88ms
+
+  "Un" /ˈʌn/ A3:0.55beats {
+    sung: 0.06 -> 0.51
+    bend: -0.8 -> 0.13
+    breath: 0.36 -> 0.12
+    gain: -2db -> 0db
+  }
+  "der" /-dɚ/ G3:0.5beats { sung: 0.53 -> 0.86, gain: -1db }
+  "the" /ðə/ A3:0.36beats { sung: 0.86 -> 1, gain: -2db }
+  "ice" /aɪs[141ms]/ D4:0.87beats @melt C4:1.32beats {
+    phone("aɪ") { offglide: 184ms }
+    bend: -0.93 -> 0.13 -> -0.17 -> 0.08 -> -0.56
+    @melt..offglide: current
+    offglide..end { breath: 0.32 -> 0.46, gain: -4db -> -8db }
+  }
+  rest 0.40beats
+
+  "there's" /ðɛɹz/ A3:0.48beats { bend: -0.97 -> 0, gain: -2db }
+  "a" /ə/ A3:0.25beats { gain: -2.6db }
+  "riv" /ɹ[67ms]ɪ/ C4:0.78beats { gain: 0db -> 1.1db, tension: 0.04 }
+  "er" /-v[76ms]ɚ/ B3:0.49beats A3:1.1beats {
+    bend: 0.08 -> -0.12 -> 0.04 -> -0.67
+    vibrato: 0.13 -> 0.38 -> 0.19
+    breath: 0.12 -> 0.06 -> 0.29
+    gain: 0db -> 1.5db -> -4.6db
+  }
+  rest 0.23beats
+  inhale 0.38beats { gain: -18db }
+  rest 0.29beats
+
+  "run" /ɹʌ/ A3:0.62beats { bend: -1.25 -> 0.01 }
+  "ning" /-nɪŋ/ C4:0.38beats { gain: -1db }
+  "all" /ɔl[113ms]/ E4:1.06beats D4:0.45beats {
+    gain: -0.3db -> 1.0db -> 0db
+    bend: -0.16 -> 0.17 -> -0.09
+    metal: 0.15 -> 0.24 -> 0.1
+  }
+  "the" /ðə/ C4:0.36beats { gain: -2.4db }
+  "way" /weɪ/ D4:1.24beats C4:0.34beats {
+    phone("eɪ") { offglide: 135ms }
+    bend: -0.11 -> 0.25 -> -0.09
+    gain: -0.5db -> 0.8db -> -2.1db
+  }
+  "home" /h[98ms]oʊm[157ms]/ B3:0.68beats @settle A3:3.12beats {
+    glide: 196ms
+    phone("oʊ") { offglide: 201ms }
+    bend: -0.19 -> 0.08 -> -0.11 -> 0.02 -> 0.12 -> -0.37
+    @settle..offglide: current
+    offglide..coda { breath: 0.34 -> 0.21, gain: -4db -> -5db }
+    coda..end { sung: 1 -> 0.4, gain: -5db -> -12db }
+  }
+
+  rest 693ms
+  "Can you hear it?" /kən jə hˈɪɹ ɪt?/ :924ms {
+    sung: 0.25 -> 0 -> 0
+    breath: 0.24 -> 0.11 -> 0.36
+    gain: -4db -> -1db -> -4db
+  }
+}
+
+sample solo = speak(water, voice: Linn)
+
+song under_the_ice {
+  section chamber {
+    (solo |> hpf(69, 0.12) |> reverb(0.64, 0.53, 0.132)) at beat(0.1)
+  }
+}
+master { mix -> compress(-20, 2.0, 0.018, 0.22, 4.0) -> limit(-1.5, 0.09) }
+play(under_the_ice)

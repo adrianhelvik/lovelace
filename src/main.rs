@@ -210,13 +210,14 @@ fn example_smoke_skip_reason(path: &Path) -> Option<&'static str> {
 }
 
 fn example_render_skip_reason(path: &Path) -> Option<&'static str> {
-    // Compile all phonetic scores. A fresh checkout can also render Stay.
+    // The two built-in instruments and the premixed River work on a fresh checkout.
     // A partial or corrupt installation should still fail the render check.
     if path.parent() == Some(Path::new("examples/voice"))
         && matches!(
             path.file_stem().and_then(|s| s.to_str()),
             Some(
-                "glass" | "river" | "in-a-dream" | "four-colours" | "last-train"
+                "all-night" | "can-you-hear-me" | "glass" | "river"
+                    | "in-a-dream" | "four-colours" | "last-train"
                     | "a-little-longer" | "home" | "long-way-round" | "just-like-that"
             )
         )

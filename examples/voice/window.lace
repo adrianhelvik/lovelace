@@ -1,0 +1,115 @@
+// Window, for one unaccompanied voice.
+// The singer speaks, finds a tune on “hear” and lets it go on “open”.
+
+ctx tempo = 80
+
+// Willow is fully synthesized. Her vowel settings also shape the two
+// ends of /eɪ/ in “rain” and the opening of /oʊ/ in “open”.
+const Willow = {
+  model: "tract", pitch: G3, formant: 0.87, support: 0.84,
+  breath: 0.11, tension: -0.17, sibilance: 0.91, roughness: 0.045,
+  glide: 167ms, consonant_lead: 0.59, fluctuation: 0.087,
+  vibrato: 0.29, vibrato_rate: 5.18hz, vibrato_delay: 172ms,
+  vowels: [
+    { ipa: "e", formants: [555hz, 2220hz, 2910hz], bandwidths: [113hz, 91hz, 127hz] },
+    { ipa: "o", formants: [480hz, 976hz, 2465hz], bandwidths: [87hz, 87hz, 125hz] },
+    { ipa: "ɪ", formants: [425hz, 2110hz, 2790hz], bandwidths: [108hz, 98hz, 105hz] },
+    { ipa: "i", formants: [310hz, 2380hz, 3070hz], bandwidths: [77hz, 79hz, 102hz] },
+  ],
+}
+
+// Sienna has a lower, broader second resonance on /e/.
+// Switch singers below to hear the change in colour on “rain”.
+const Sienna = {
+  model: "tract", pitch: G3, formant: -0.53, support: 0.91,
+  breath: 0.107, tension: -0.06, density: 0.52, roughness: 0.009, sibilance: 0.78,
+  glide: 197ms, consonant_lead: 0.58, fluctuation: 0.105,
+  vibrato: 0.32, vibrato_rate: 5.08hz, vibrato_delay: 158ms,
+  vowels: [
+    { ipa: "e", formants: [568hz, 1788hz, 2650hz], bandwidths: [148hz, 214hz, 117hz] },
+    { ipa: "o", formants: [503hz, 898hz, 2380hz], bandwidths: [78hz, 108hz, 137hz] },
+    { ipa: "ɪ", formants: [390hz, 2250hz, 2540hz], bandwidths: [80hz, 115hz, 101hz] },
+    { ipa: "i", formants: [305hz, 2257hz, 3065hz], bandwidths: [109hz, 107hz, 96hz] },
+  ],
+}
+
+// If the Kokoro voice pack is installed, try June in the call to speak.
+const June = {
+  model: "af_heart", pitch: G3, formant: 1.28, support: 0.84,
+  breath: 0.11, tension: -0.09, sibilance: 0.91, roughness: 0.045,
+  glide: 167ms, consonant_lead: 0.59, fluctuation: 0.087,
+  vibrato: 0.29, vibrato_rate: 5.18hz, vibrato_delay: 172ms,
+}
+
+// Keep the /e/ open as the sound grows. Save the /ɪ/ for the last
+// fraction of the note, just before the tongue closes on /n/.
+gesture rain smooth {
+  0%   { vibrato: 0.03, breath: 0.18, tension: -0.14, gain: -0.6db }
+  22%  { vibrato: 0.15, breath: 0.09, tension: base, gain: 0.5db }
+  55%  { vibrato: 0.35, vibrato_rate: 4.85hz, gain: 2.4db, tension: 0.13 }
+  74%  { vibrato: 0.46, vibrato_rate: 5.46hz, gain: 1.2db }
+  100% { vibrato: 0.18, breath: 0.25, tension: -0.21, gain: -3db }
+}
+
+phrase by_the_window {
+  "Listen." /lˈɪsən./ :560ms {
+    gain: -1db -> -3db
+    breath: 0.16 -> 0.26
+  }
+  rest 244ms
+  inhale 271ms { gain: -18db }
+  rest 55ms
+
+  "I can" /ˈaɪ[194ms] kən/ :530ms { sung: 0 -> 0.34, gain: -1.2db }
+  "hear" /h[78ms]iɹ[88ms]/ A3:0.88beats {
+    sung: 0.48 -> 0.91 -> 1
+    bend: -1.2 -> 0.08 -> -0.14
+    gain: -1db -> 1db -> -1.4db
+  }
+  "the" /ð[94ms]ə/ B3:0.37beats { gain: -3.6db, phone("ð") { gain: 3.1db } }
+  // Keep the turn light before the wider vibrato on the long note.
+  "rain" /ɹ[83ms]eɪn[126ms]/ D4:0.78beats @turn C4:0.34beats @land A3:2.63beats {
+    glide: 167ms
+    phone("eɪ") { offglide: 158ms }
+    bend: -0.75 -> 0.19 -> -0.05 -> -0.11 -> 0.08 -> -0.48
+    vibrato: 0.03 -> 0.13 -> 0.05
+    @turn..@land { bend: 0.19 -> -0.11 -> -0.01 }
+    @land..offglide: rain
+    offglide..end { gain: -3db -> -7db, breath: 0.25 -> 0.31 }
+  }
+
+  rest 205ms
+  inhale 292ms { gain: -17.5db }
+  rest 92ms
+  "Leave" /l[79ms]iv[86ms]/ G3:0.83beats {
+    bend: -0.91 -> 0.12 -> -0.21
+    sung: 0.75 -> 1 -> 1 -> 1
+    gain: -0.2db -> 0.5db
+    phone("v") { gain: 2db }
+  }
+  "the" /ðə/ A3:0.36beats { gain: -3db }
+  "win" /wɪn/ C4:0.73beats { bend: -0.31 -> 0.12, emphasis: 0.16 }
+  "dow" /-d[87ms]oʊ/ B3:0.67beats { gain: -1db -> -2.1db }
+  // Separate the adjacent /oʊ/ sounds in “window open”.
+  rest 84ms
+  "o" /oʊ/ A3:0.65beats @ease G3:0.46beats {
+    phone("oʊ") { offglide: 150ms }
+    gain: 0db -> 1db -> -2db
+    sung: 1 -> 0.96 -> 0.46
+    breath: 0.06 -> 0.19
+    @ease..end { bend: 0 -> -0.78 }
+  }
+  "pen." /-pən./ :298ms { sung: 0.32 -> 0, gain: -2.4db }
+  rest 365ms
+  "Just a little." /dʒˈʌst ə lˈɪɾəl./ :825ms {
+    gain: -2db -> -0.8db -> -3db
+    breath: 0.23 -> 0.14 -> 0.42
+  }
+}
+
+sample voice = speak(by_the_window, voice: Willow)
+
+song window {
+  section first { voice at beat(0) }
+}
+play(window)
