@@ -351,6 +351,7 @@ class ImitateVoiceTests(unittest.TestCase):
             main(["render", str(take), str(up), "--renderer", str(renderer), "--transpose", "12"])
             main(["render", str(take), str(explicit), "--renderer", str(renderer), "--motor-noise=1"])
         np.testing.assert_array_equal(sf.read(same)[0], first)
+        self.assertNotIn(b"PEAK", same.read_bytes()[:80])
         self.assertEqual(explicit.read_bytes(), same.read_bytes())
         self.assertAlmostEqual(measured_frequency(sf.read(up)[0]), 2 * FREQUENCY, delta=5)
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):

@@ -1,7 +1,7 @@
 #!/usr/bin/env -S uv run --script
 # /// script
 # requires-python = ">=3.12,<3.14"
-# dependencies = ["numpy==2.5.5", "scipy==1.18.1", "soundfile==0.14.0", "praat-parselmouth==0.4.7"]
+# dependencies = ["numpy==2.5.5", "scipy==1.18.1", "praat-parselmouth==0.4.7"]
 # ///
 """Fit and replay a physical voice's movements for one scored take.
 
@@ -29,8 +29,8 @@ if __name__ == "__main__":
 
 import numpy as np
 import parselmouth
-import soundfile as sf
 from scipy.fft import rfft
+from scipy.io import wavfile
 from scipy.linalg import solveh_banded
 from scipy.ndimage import gaussian_filter1d as smooth
 from scipy.signal import butter, sosfilt
@@ -668,7 +668,8 @@ class MotionFit:
 
 def write_wav(path, wave):
     with path.open("xb") as stream:
-        sf.write(stream, wave, RATE, subtype="FLOAT", format="WAV")
+        # A timestamp in a PEAK chunk would change the digest on replay.
+        wavfile.write(stream, RATE, np.asarray(wave, dtype=np.float32))
 
 
 def digest(path):
