@@ -42,15 +42,13 @@ NAMES, _LOW, _HIGH = zip(*_CONTROLS)
 MINIMUM = np.asarray(_LOW, dtype=np.float32)
 MAXIMUM = np.asarray(_HIGH, dtype=np.float32)
 _COLUMNS = len(NAMES)
-_MEDIAL_NAMES = ("medial_depth_ratio", "medial_rounding_ratio")
-_MEDIAL_COLUMNS = _COLUMNS + len(_MEDIAL_NAMES)
+MEDIAL_NAMES = (*NAMES, "medial_depth_ratio", "medial_rounding_ratio")
+MEDIAL_MINIMUM = np.r_[MINIMUM, np.array([.75, .70], dtype=np.float32)]
+MEDIAL_MAXIMUM = np.r_[MAXIMUM, np.array([1.25, 1.15], dtype=np.float32)]
+_MEDIAL_COLUMNS = len(MEDIAL_NAMES)
 _LAYOUTS = {
     _COLUMNS: (NAMES, MINIMUM, MAXIMUM),
-    _MEDIAL_COLUMNS: (
-        (*NAMES, *_MEDIAL_NAMES),
-        np.concatenate((MINIMUM, np.array([.75, .70], dtype=np.float32))),
-        np.concatenate((MAXIMUM, np.array([1.25, 1.15], dtype=np.float32))),
-    ),
+    _MEDIAL_COLUMNS: (MEDIAL_NAMES, MEDIAL_MINIMUM, MEDIAL_MAXIMUM),
 }
 _WIRE = np.dtype("<f4")
 _MAGIC = re.compile(r"# voice-motion-v([12])\tprofile=(\w+)\tsamples=([0-9]{1,6})", re.ASCII)

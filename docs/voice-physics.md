@@ -677,8 +677,8 @@ immediately or `--jobs 1` to limit the search to one renderer at a time.
 If a sung passage comes back an octave low, try adding
 `--pitch-track singing` to `fit`. Low-frequency interference can mask a
 note. This option compares a second pitch estimate after removing some
-of that low energy. It requires at least one offline iteration and can
-be used with any starting method. Keep the standard track for low
+of that low energy. Use it with at least one offline iteration or
+with `--refine-holds`. It works with any starting method. Keep the standard track for low
 speaking voices. The second estimate can mistake a higher harmonic for
 the fundamental there. The option changes which pitches the fitter
 requests. Transposition during replay remains independent.
@@ -718,6 +718,58 @@ Play it directly to hear this version without a search or audio input.
 uv run scripts/trace_voice.py render examples/voice/imitation/continuum.motion.tsv bare.wav \
   --renderer "$mirror"
 ```
+
+#### Refine long vowels
+
+[Hear the physical voice speak, sing and speak again](../examples/voice/imitation/hear-the-rain.wav).
+The [score](../examples/voice/imitation/hear-the-rain.tsv) made the guide with Kokoro Heart.
+The fitter heard only the audio. Play the [resulting movements](../examples/voice/imitation/hear-the-rain.motion.tsv)
+with the generic instrument. No voice pack is needed for this step.
+
+```sh
+uv run scripts/trace_voice.py render examples/voice/imitation/hear-the-rain.motion.tsv rain.wav \
+  --renderer "$mirror"
+```
+
+Listen to the word “rain”. The instrument varies air pressure,
+fold contact and shape, tongue, lips and the opening to the nose
+while the note moves. The detector selected 2.02–3.19 s for this
+gesture. The preceding “I hear” is still quite sharp.
+
+For a recording of your own, add `--refine-holds` to `fit` or
+try `sustain` on a previous fit. These are two ways of applying the
+same offline search. Each writes a new directory.
+
+```sh
+uv run scripts/trace_voice.py fit singer.wav phrase \
+  --renderer "$mirror" --initial stream --passes 3 --refine-holds
+uv run scripts/trace_voice.py sustain room room-held --renderer "$mirror"
+uv run scripts/voice_spectrum.py room-held --output held.html
+```
+
+`sustain` reads the previous `metrics.json`, `reference.wav` and
+`motion.tsv`. It verifies the reference and movements against their
+recorded digests and replays the movements on the current renderer
+for `start.wav`. Check `hold_refinement.previous_physical_wav_matches`
+if the executable changed. This compares WAV file bytes, including the
+header. The pitch tracker follows the earlier fit unless overridden
+with `--pitch-track`. The stand-alone pass reports per-note scores,
+leaving the whole-take iteration history empty.
+
+Give the detector at least half a second of stable voiced material.
+It can find several notes, leave a passage alone, or occasionally
+interpret a slow spoken vowel as singing. The report lists the
+selected intervals, whether the replay passed the checks and the
+acoustic errors before and after. The `timbre` value combines
+weighted spectral penalties. It has no naturalness scale.
+
+Edits fade over 60 ms on either side. Jet commands and movement
+rows outside the fades stay unchanged. Later audio can still differ
+as the vibrating tissue and air have memory. Accepted changes use
+the extended fold controls below. A take that accepts no change
+retains its original movement format. This pass costs several seconds
+per note and can change a consonant near the release.
+[Read the results on unseen phrases](voice-lab-notebook.md#22-december--finding-and-refining-held-vowels).
 
 #### Change the shape of the vocal folds
 

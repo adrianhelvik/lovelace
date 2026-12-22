@@ -6,6 +6,7 @@
 """Turn a dry voice recording into editable movements of the physical instrument.
 
 Fit can start with the movement observer, physical postures or the streaming controller.
+Sustain refines the held notes of a finished fit using its saved reference and motion.
 Render needs only motion.tsv and the voice_mirror executable.
 """
 
@@ -35,6 +36,7 @@ from voice_motion import (
 MODEL = Path(__file__).resolve().parents[1] / "examples/voice/imitation/two-voices.model"
 MAX_ITERATIONS = 20
 MAX_JOBS = 4
+PITCH_TRACKS = ("standard", "singing")
 CURVE_FIELDS = {
     "semitones": (-24., 24.),
     "gain_db": (-60., 18.),
@@ -145,9 +147,117 @@ def publish(folder, destination):
         raise
 
 
+def save_fit(folder, destination, renderer, controls, wave, metrics, inputs, hashes):
+    """Publish only after the on-disk motion and selected waveform agree."""
+    motion = folder / "motion.tsv"
+    motion.write_bytes(encode_motion(controls, renderer.samples, renderer.profile))
+    restored, count, body = read_motion(motion)
+    replay = Renderer(renderer.executable, body, count).render(restored)
+    if not np.array_equal(np.asarray(replay, dtype=np.float32).view(np.uint32),
+                          np.asarray(wave, dtype=np.float32).view(np.uint32)):
+        raise RuntimeError("the saved movements did not reproduce the selected waveform")
+    if hashes != {name: digest(path) for name, path in inputs.items()}:
+        raise RuntimeError("the renderer or observer changed during fitting")
+    write_wave(folder / "physical.wav", wave)
+    metrics["sha256"] = {**hashes, **{p.name: digest(p) for p in sorted(folder.iterdir())}}
+    report = json.dumps(metrics, allow_nan=False, indent=2)
+    (folder / "metrics.json").write_text(report + "\n", encoding="utf-8")
+    publish(folder, destination)
+    return metrics
+
+
+def refine_take(renderer, reference, controls, wave, pitch_track):
+    from voice_sustain import refine_holds
+
+    return refine_holds(renderer, reference, controls, wave, pitch_track=pitch_track)
+
+
+def read_fit_file(path, maximum):
+    with path.open("rb") as stream:
+        data = stream.read(maximum + 1)
+    if len(data) > maximum:
+        raise ValueError(f"{path.name} is too large for a voice fit")
+    return data
+
+
+def verified_fit_file(previous, folder, name, maximum, hashes):
+    data = read_fit_file(previous / name, maximum)
+    if hashlib.sha256(data).hexdigest() != hashes.get(name):
+        raise ValueError(f"{name} does not match the previous fit's SHA-256")
+    path = folder / name
+    path.write_bytes(data)
+    return path
+
+
+def sustain(previous, destination, executable, *, pitch_track=None):
+    """Refine the held notes of a verified fit without initializing another motion."""
+    if destination.exists() or destination.is_symlink():
+        raise ValueError(f"{destination} already exists")
+    report = read_fit_file(previous / "metrics.json", 1024 * 1024)
+    report_hash = hashlib.sha256(report).hexdigest()
+    prior = json.loads(report)
+    if not isinstance(prior, dict) or not isinstance(prior.get("sha256"), dict):
+        raise ValueError("the previous fit needs a SHA-256 manifest in metrics.json")
+    prior_hashes = prior["sha256"]
+    if pitch_track is None:
+        pitch_track = prior.get("pitch_track", "standard")
+    if pitch_track not in PITCH_TRACKS:
+        raise ValueError("expected standard or singing pitch analysis")
+    name, gain = prior.get("reference_voice"), prior.get("input_gain")
+    if not isinstance(name, str) or type(gain) not in (int, float) or not 0. < gain < math.inf:
+        raise ValueError("the previous fit has invalid reference metadata")
+
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=destination.parent) as scratch:
+        folder = Path(scratch)
+        motion = verified_fit_file(previous, folder, "motion.tsv", 5_000_000, prior_hashes)
+        controls, samples, profile = read_motion(motion)
+        body = profile or "generic"
+        if (prior.get("rate") != RATE or prior.get("samples") != samples
+                or prior.get("output_profile") != body):
+            raise ValueError("metrics.json disagrees with the previous motion duration or profile")
+        path = verified_fit_file(previous, folder, "reference.wav", 4 * MAX_SAMPLES + 65536, prior_hashes)
+        with sf.SoundFile(path) as audio:
+            if (audio.format not in ("WAV", "WAVEX", "RF64")
+                    or (audio.samplerate, audio.frames, audio.channels) != (RATE, samples, 1)):
+                raise ValueError("reference.wav must match the motion duration and be mono at 24 kHz")
+            reference = audio.read(dtype="float32")
+        if reference.shape != (samples,) or not np.isfinite(reference).all() or not np.any(reference):
+            raise ValueError("the previous reference is silent, incomplete or nonfinite")
+
+        renderer = Renderer(executable, profile, samples)
+        inputs = {"renderer": renderer.executable}
+        hashes = {"renderer": digest(renderer.executable)}
+        wave = renderer.render(controls)
+        start = folder / "start.wav"
+        write_wave(start, wave)
+        previous_wave_hash = prior_hashes.get("physical.wav")
+        matches_previous = None if previous_wave_hash is None else digest(start) == previous_wave_hash
+        controls, wave, details = refine_take(renderer, reference, controls, wave, pitch_track)
+        if not np.any(wave):
+            raise ValueError("no sound from the physical instrument")
+        if any(digest(previous / file) != expected for file, expected in (
+            ("metrics.json", report_hash), ("motion.tsv", prior_hashes["motion.tsv"]),
+            ("reference.wav", prior_hashes["reference.wav"]),
+        )):
+            raise RuntimeError("the previous fit changed during hold refinement")
+        metrics = {
+            "reference_voice": name, "rate": RATE, "samples": samples, "input_gain": gain,
+            "output_profile": body, "initialization": "sustain", "iterations": 0,
+            "pitch_track": pitch_track,
+            "initial_error_db": None, "prepared_error_db": None, "iteration_errors_db": [],
+            "selected_error_db": None,
+            "hold_refinement": {
+                "pitch_track": pitch_track, "previous_metrics_sha256": report_hash,
+                "previous_physical_wav_matches": matches_previous, "holds": details,
+            },
+        }
+        return save_fit(folder, destination, renderer, controls, wave, metrics, inputs, hashes)
+
+
 def fit(source, destination, executable, model=None, *, profile=None, scale=None,
         iterations=6, jobs=2, progress=None, initial="observer", passes=None,
-        timing=None, pitch_track="standard", frication=False):
+        timing=None, pitch_track="standard", frication=False, refine_holds=False):
     """Initialize and improve one motion trajectory, checking replay from disk."""
     if initial not in ("observer", "geometry", "stream"):
         raise ValueError("initialization must be observer, geometry or stream")
@@ -155,6 +265,8 @@ def fit(source, destination, executable, model=None, *, profile=None, scale=None
         raise ValueError("--model and --analysis-scale are only for observer initialization")
     if not isinstance(frication, (bool, np.bool_)):
         raise ValueError("frication must be a boolean")
+    if not isinstance(refine_holds, (bool, np.bool_)):
+        raise ValueError("refine_holds must be a boolean")
     if initial == "stream":
         passes = 2 if passes is None else passes
         timing = "standard" if timing is None else timing
@@ -162,10 +274,10 @@ def fit(source, destination, executable, model=None, *, profile=None, scale=None
         raise ValueError("--passes and --timing require --initial stream")
     elif frication:
         raise ValueError("--frication requires --initial stream")
-    if pitch_track not in ("standard", "singing"):
+    if pitch_track not in PITCH_TRACKS:
         raise ValueError("expected standard or singing pitch analysis")
-    if pitch_track == "singing" and not iterations:
-        raise ValueError("--pitch-track singing requires at least one fit iteration")
+    if pitch_track == "singing" and not (iterations or refine_holds):
+        raise ValueError("--pitch-track singing requires fit iterations or --refine-holds")
     if destination.exists() or destination.is_symlink():
         raise ValueError(f"{destination} already exists")
     if not 0 <= iterations <= MAX_ITERATIONS or not 1 <= jobs <= MAX_JOBS:
@@ -194,22 +306,23 @@ def fit(source, destination, executable, model=None, *, profile=None, scale=None
         controls = captured
         starting_wave = wave = renderer.render(captured)
         history = []
+    selected_error = min(history) if history else None
+    refinement = {}
+    if refine_holds:
+        controls, wave, details = refine_take(renderer, reference, controls, wave, pitch_track)
+        refinement["hold_refinement"] = {
+            "pitch_track": pitch_track, "before_error_db": selected_error, "holds": details,
+        }
+        if iterations:
+            selected_error = solver.performance(controls, wave).error
     if not np.any(wave):
         raise ValueError("no sound from the physical instrument")
 
     destination.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=destination.parent) as scratch:
         folder = Path(scratch)
-        motion = folder / "motion.tsv"
-        motion.write_bytes(encode_motion(controls, len(reference), profile))
-        restored, count, body = read_motion(motion)
-        replay = Renderer(executable, body, count).render(restored)
-        if not np.array_equal(replay, wave):
-            raise RuntimeError("the saved movements did not reproduce the selected waveform")
-        if hashes != {name: digest(path) for name, path in inputs.items()}:
-            raise RuntimeError("the renderer or observer changed during fitting")
-        for label, samples in (("reference", reference), ("start", starting_wave), ("physical", wave)):
-            write_wave(folder / f"{label}.wav", samples)
+        write_wave(folder / "reference.wav", reference)
+        write_wave(folder / "start.wav", starting_wave)
         metrics = {
             "reference_voice": source.stem or "Recording",
             "rate": RATE,
@@ -225,12 +338,10 @@ def fit(source, destination, executable, model=None, *, profile=None, scale=None
             "initial_error_db": history[0] if history else None,
             "prepared_error_db": history[1] if history else None,
             "iteration_errors_db": history[2:],
-            "selected_error_db": min(history) if history else None,
-            "sha256": {**hashes, **{p.name: digest(p) for p in sorted(folder.iterdir())}},
+            "selected_error_db": selected_error,
+            **refinement,
         }
-        report = json.dumps(metrics, allow_nan=False, indent=2)
-        (folder / "metrics.json").write_text(report + "\n", encoding="utf-8")
-        publish(folder, destination)
+        save_fit(folder, destination, renderer, controls, wave, metrics, inputs, hashes)
     return metrics
 
 
@@ -266,9 +377,16 @@ def main(argv=None):
     fitting.add_argument("--profile", choices=PROFILES, help="physical anatomy for playback")
     fitting.add_argument("--analysis-scale", type=float, help="observer input formant scale, 0.65 to 1.45")
     fitting.add_argument("--iterations", type=int, default=6, help="refinement steps, 0 to replay the initial controls")
-    fitting.add_argument("--pitch-track", choices=("standard", "singing"), default="standard",
+    fitting.add_argument("--pitch-track", choices=PITCH_TRACKS, default="standard",
                          help="check for higher sung notes masked by low-frequency noise")
     fitting.add_argument("--jobs", type=int, default=2, help="parallel renderer processes, 1 to 4")
+    fitting.add_argument("--refine-holds", action="store_true", help="refine sustained notes after fitting")
+
+    sustained = commands.add_parser("sustain", help="refine held notes in a previous fit")
+    sustained.add_argument("previous", type=Path, help="fit directory containing reference.wav, motion.tsv and metrics.json")
+    sustained.add_argument("directory", type=Path, help="new fit directory")
+    sustained.add_argument("--renderer", type=Path, required=True, help="voice_mirror executable")
+    sustained.add_argument("--pitch-track", choices=PITCH_TRACKS, help="pitch analysis (default follows the previous fit)")
 
     playback = commands.add_parser("render", help="play or reshape the saved movements")
     playback.add_argument("motion", type=Path, help="motion.tsv from a capture")
@@ -287,11 +405,16 @@ def main(argv=None):
         def progress(step, error):
             print(f"Step {step}/{args.iterations}    best error {error:.3f} dB", file=sys.stderr)
 
+        if args.action == "sustain":
+            metrics = sustain(args.previous, args.directory, args.renderer, pitch_track=args.pitch_track)
+            print(json.dumps(metrics, indent=2))
+            return
+
         metrics = fit(
             args.source, args.directory, args.renderer, args.model,
             profile=args.profile, scale=args.analysis_scale, iterations=args.iterations,
             jobs=args.jobs, progress=progress, initial=args.initial, passes=args.passes, timing=args.timing,
-            pitch_track=args.pitch_track, frication=args.frication,
+            pitch_track=args.pitch_track, frication=args.frication, refine_holds=args.refine_holds,
         )
         print(json.dumps(metrics, indent=2))
     except (OSError, RuntimeError, ValueError, np.linalg.LinAlgError) as error:

@@ -179,14 +179,33 @@ BROAD = slice(0, len(BANDS))
 TONAL = slice(len(BANDS), -2)
 
 
+def spectral_frames(samples, length):
+    """Index centered 40 ms windows, repeating endpoints at either boundary."""
+    offsets = np.arange(len(WINDOW)) - len(WINDOW) // 2
+    return (samples[:, None] + offsets).clip(0, length - 1)
+
+
+def power_spectrum(wave, frames):
+    """Return normalized bin weights and mean square corrected for the Hann window."""
+    grain = wave[frames].astype(float)
+    grain -= grain.mean(axis=1, keepdims=True)
+    energy = abs(rfft(grain * WINDOW, FFT_SIZE, axis=1)) ** 2
+    power = energy.sum(axis=1, keepdims=True).clip(1e-8)
+    return energy / power, power / (FFT_SIZE * .1875 * len(WINDOW))
+
+
+def band_weights(levels):
+    audible = ((levels + 63.) / 23.).clip(.095, 1.)
+    return audible * (1. + .44 * ((BANDS > 450.) & (BANDS < 4200.)))
+
+
 class Measurements:
     """Match formants and consonants in bands, then resolve individual partials."""
 
     def __init__(self, reference, samples, pitch, voicing):
         self.samples = samples
         self.length = len(reference)
-        offsets = np.arange(len(WINDOW)) - len(WINDOW) // 2
-        self.frames = (samples[:, None] + offsets).clip(0, len(reference) - 1)
+        self.frames = spectral_frames(samples, self.length)
         bins = pitch[:, None] * FFT_SIZE / RATE
         centers = np.rint(bins * np.arange(1, len(PARTIALS) + 1)).astype(int)
         radius = np.maximum(2, np.floor(.22 * bins).astype(int))
@@ -195,8 +214,7 @@ class Measurements:
 
         self.target = self.observe(reference)
         weights = np.ones_like(self.target)
-        weights[:, BROAD] *= ((self.target[:, BROAD] + 63.) / 23.).clip(.095, 1.)
-        weights[:, BROAD] *= 1. + .44 * ((BANDS > 450.) & (BANDS < 4200.))
+        weights[:, BROAD] = band_weights(self.target[:, BROAD])
         weights[:, TONAL] *= ease(voicing, .43, .88)[:, None]
         weights[:, TONAL] *= ease(self.target[:, TONAL], -47., -21.) * PARTIALS
         weights[:, -2:] = [.82, 1.26]
@@ -207,16 +225,12 @@ class Measurements:
     def observe(self, wave):
         if wave.shape != (self.length,):
             raise ValueError("the recording and physical replay must have the same length")
-        grain = wave[self.frames].astype(float)
-        grain -= grain.mean(axis=1, keepdims=True)
-        energy = abs(rfft(grain * WINDOW, FFT_SIZE, axis=1)) ** 2
-        power = energy.sum(axis=1, keepdims=True).clip(1e-8)
-        normalized = energy / power
+        normalized, power = power_spectrum(wave, self.frames)
         integrated = np.pad(np.cumsum(normalized, axis=1), ((0, 0), (1, 0)))
         harmonic = (np.take_along_axis(integrated, self.right, axis=1)
                     - np.take_along_axis(integrated, self.left, axis=1))
         spectrum = 10. * np.log10(np.column_stack((normalized @ FILTERS, harmonic)) + 1e-6)
-        loudness = 10. * np.log10(power / (FFT_SIZE * .1875 * len(WINDOW)))
+        loudness = 10. * np.log10(power)
         return np.column_stack((spectrum, loudness, level(wave, self.samples)))
 
     def error(self, observed):

@@ -1430,3 +1430,125 @@ this band when estimating how much turbulent air to use on a note.
 The reference remains useful for listening and timing. This test
 also explains why we report the exact synthesis and postprocessing
 conditions whenever we use a model as an acoustic target.
+
+## 22 December · Finding and refining held vowels
+
+How much of the hand-guided “sea” result transfers to an unfamiliar
+performance? The performer can now [move into song and back to speech](../examples/voice/imitation/hear-the-rain.wav)
+in one simulation. “Did you hear that?” and “There it is” are spoken.
+“I hear the rain” moves into a two-note vowel. The [written performance](../examples/voice/imitation/hear-the-rain.tsv)
+belongs to the reference generator. The inverse search gets the mono
+recording and the generic instrument.
+
+### Two measurements of the same vowel
+
+A held note can have the right energy at 3 kHz while sounding like
+a whistle or a hiss. Measure the periodic part and the gaps separately.
+Integrate the estimated fundamental to make a phase clock. Take ten
+cycles of the moving voice, resampled at 256 points per cycle.
+In a Hann-windowed FFT, a harmonic then falls at every tenth bin.
+Sum the middle three bins of each line and remove a local noise
+estimate from the flanks. Also measure energy on a fixed 40 ms clock
+to catch changes that do not follow the fundamental.
+
+We detect long, nearly continuous stretches of voicing with limited
+spectral, pitch and level changes over 60 ms. On each we try the
+existing motion and alternative tongue and lip shapes under two
+starting conditions for the folds. For the alternatives, estimate a
+source spectrum by taking out the passive tract response at 13 moments
+of the replay. Propose new postures from the derivatives of that
+response. This temporary fixed-flow approximation helps to search
+many shapes cheaply. The actual vibrating instrument chooses between
+them.
+
+The two best starting families each get up to twelve refinements.
+We solve for changes in 14 cosine modes of oral width, the nasal port
+and seven controls of air supply and tissue. Cubic spline knots are
+about 70 ms apart. The cost discourages faster changes in the larynx.
+We remeasure the effect of changing each laryngeal control on the
+moving instrument and use the tract derivatives at the observed
+harmonic frequencies. The pitch, gain and amount of turbulent air
+also follow the new replay. Every accepted proposal must survive a
+full render. We check pitch, continuity of voicing, level at the
+boundaries and headroom before keeping a note.
+
+On 36 familiar development phrases, 31 holds were detected and
+accepted. Mean error in the six strongest lines fell from 3.98 to
+2.07 dB on the detected holds. On a dozen difficult cases, moving
+the fold controls in time improved on a shared adjustment. We kept
+both the slow tissue motion and a fixed-time spectral term.
+The broad whole-phrase score still rose from 1.94 to 1.96 dB.
+
+### New material, fixed measurement windows
+
+We registered six new sung scores and one speech control, each
+rendered by Heart, Michael, Bella and Nicole using Kokoro with
+Lovelace's performance processing. The voices were familiar.
+We generated and verified the baselines before opening any audio
+or comparing outcomes. We froze the candidate and scoring code,
+then evaluated every scheduled window, even when the fitter
+declined a change. The physics baseline used standard timing, three
+stream corrections, six offline iterations and no voice pack or
+movement model. Both arms used the same starting motion.
+
+Every 10 ms a separate analyzer tracked pitch on unfiltered audio
+and measured eight cycles, with 64 harmonic orders and hard band
+edges. For each window we selected the six strongest orders in
+the reference by mean power. We compared each line and the coherent
+2.3–4.7 kHz band as fractions of total resolved harmonic power.
+The first two rows are the primary measures. Each of the 24 windows
+contributes equally. All errors below are in dB.
+
+| Absolute error | Baseline | With refinement | Lower / equal / higher |
+| --- | ---: | ---: | ---: |
+| Six strongest harmonics | 3.15 | 2.46 | 17 / 2 / 5 |
+| Upper harmonic energy | 3.09 | 1.30 | 19 / 2 / 3 |
+| First four harmonics | 2.76 | 2.33 | 14 / 2 / 8 |
+| Energy between upper harmonics | 15.61 | 4.28 | 22 / 2 / 0 |
+| Level in the following 200 ms | 0.13 | 0.26 | 5 / 2 / 17 |
+| Full sung phrase, fixed-time score | 2.01 | 2.08 | 10 / 2 / 12 |
+
+The 2.5th and 97.5th percentiles of the mean change across all
+46,656 ordered resamples of the six prompts were −0.91 to −0.46 dB
+for the six strongest harmonics and −2.77 to −0.86 dB for the upper
+band. All four voices stayed together in each prompt. With six
+prompts, the ranges only describe sensitivity to prompt selection.
+
+| Scheduled center | Six strongest, before → after | Upper band, before → after |
+| --- | ---: | ---: |
+| Come back soon · A2 | 3.55 → 3.31 | 4.50 → 1.67 |
+| Wait for dawn · G3 | 2.44 → 1.77 | 4.49 → 0.78 |
+| Light the way · E4 | 2.69 → 1.64 | 2.61 → 1.46 |
+| Call to me · C5 | 5.32 → 4.52 | 1.66 → 1.68 |
+| Over the hill · ending on B3 | 2.12 → 1.69 | 2.99 → 1.22 |
+| I hear the rain · ending on D4 | 2.79 → 1.81 | 2.28 → 1.00 |
+
+The detector found candidates in all 24 songs and left the four
+spoken controls alone. It declined the high C in Heart and Nicole.
+Nicole's “rain” used two edits. Accepted cores covered 89.9% of the
+scheduled intervals on average. Of 1,344 scheduled frames, 1,338
+were judged voiced in the guide. The two physical versions matched
+the guide within 50 cents while voiced on 1,334 and 1,335 frames.
+The mean of the per-window median pitch errors fell from 5.87 to
+2.06 cents. Reference frames with weak periodicity stayed in the
+spectral estimates. All 28 saved performances replayed exactly
+across 1,564,800 samples. Median additional offline time on this
+machine was 6.75 seconds per sung phrase.
+
+### Where it still fails
+
+Bella's “dawn” sounds much less rattly. The energy between upper
+harmonics was closer on every edited take. On Heart's “soon”,
+the six strongest lines moved 0.95 dB further from the guide.
+Michael's high “me” still sounds squeezed. Its whole-phrase error
+rose 1.11 dB despite progress on the individual harmonics.
+The upper-band result on the C5 prompts was flat. Note boundaries
+also need attention. Across 46 boundaries, the mean level error
+within 90 ms rose from 0.12 to 0.27 dB and the largest local increase
+was 2.79 dB. A threshold on the middle of a vowel will miss these
+changes. The pass remains optional.
+
+These are imitations of processed synthetic performances. Several
+different vocal tract shapes can give similar results. Neither the
+fitted movements nor a listener's assessment of naturalness can
+be inferred from the spectral scores alone.

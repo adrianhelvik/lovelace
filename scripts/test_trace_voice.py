@@ -2,6 +2,8 @@
 
 import json
 import unittest
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -250,6 +252,188 @@ class TraceTests(unittest.TestCase):
         self.assertNotIn(b"PEAK", destination.read_bytes()[:80])
         with self.assertRaises(ValueError):
             trace.render(motion, destination, executable)
+
+
+@patch("trace_voice.Renderer", ExampleRenderer)
+class HoldRefinementTests(unittest.TestCase):
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        self.source = self.folder / "voice.wav"
+        self.renderer = self.folder / "renderer"
+        sf.write(self.source, tone(), RATE, subtype="FLOAT")
+        self.renderer.touch()
+
+    def fit(self, directory, **kwargs):
+        return trace.fit(self.source, directory, self.renderer, initial="stream", profile="af_heart", **kwargs)
+
+    def previous(self, *, pitch_track="standard"):
+        directory = self.folder / "previous"
+        self.fit(directory, iterations=int(pitch_track == "singing"), pitch_track=pitch_track)
+        return directory
+
+    def replay(self, new, info):
+        output = self.folder / "replayed.wav"
+        trace.render(new / "motion.tsv", output, self.renderer)
+        self.assertEqual(output.read_bytes(), (new / "physical.wav").read_bytes())
+        self.assertEqual(trace.digest(output), info["sha256"]["physical.wav"])
+        self.assertEqual(info, json.loads((new / "metrics.json").read_text()))
+
+    def test_fit_holds_are_opt_in_and_no_hold_preserves_the_take(self):
+        ordinary, refined = [self.folder / name for name in ("ordinary", "refined")]
+
+        def no_holds(renderer, reference, controls, wave, pitch_track):
+            return controls, wave, []
+
+        with patch("trace_voice.refine_take", side_effect=no_holds) as refine:
+            before = self.fit(ordinary, iterations=0)
+            refine.assert_not_called()
+            out = StringIO()
+            with redirect_stdout(out):
+                trace.main(["fit", str(self.source), str(refined), "--renderer", str(self.renderer),
+                            "--initial", "stream", "--profile", "af_heart", "--iterations", "0", "--refine-holds"])
+            self.assertEqual(refine.call_args.args[-1], "standard")
+        after = json.loads(out.getvalue())
+        self.assertEqual(after.pop("hold_refinement"), {"pitch_track": "standard", "before_error_db": None, "holds": []})
+        self.assertEqual(before, after)
+        for name in ("motion.tsv", "reference.wav", "start.wav", "physical.wav"):
+            self.assertEqual((ordinary / name).read_bytes(), (refined / name).read_bytes())
+        with patch("trace_voice.refine_take", side_effect=no_holds) as refine:
+            self.fit(self.folder / "singing", iterations=0, pitch_track="singing", refine_holds=True)
+            self.assertEqual(refine.call_args.args[-1], "singing")
+
+    def test_fit_measures_the_actual_published_refinement(self):
+        destination = self.folder / "result"
+        original = self.fit(self.folder / "ordinary", iterations=1)
+
+        def accepted(renderer, reference, controls, wave, pitch_track):
+            medial = np.ones((len(controls), 2), dtype=np.float32)
+            altered = np.column_stack((controls, medial))
+            altered[:, 31] *= .65
+            return altered, renderer.render(altered), [{"accepted": True}]
+
+        with patch("trace_voice.refine_take", side_effect=accepted):
+            info = self.fit(destination, iterations=1, refine_holds=True)
+        self.assertEqual(info["iteration_errors_db"], original["iteration_errors_db"])
+        self.assertEqual(info["hold_refinement"]["before_error_db"], original["selected_error_db"])
+        controls, samples, body = read_motion(destination / "motion.tsv")
+        self.assertEqual(controls.shape[1], 41)
+        renderer = ExampleRenderer(self.renderer, body, samples)
+        reference, _ = sf.read(destination / "reference.wav", dtype="float32")
+        solver = inverse.Inversion(renderer, reference, renderer.follow(reference, 2, timing="standard"))
+        wave, _ = sf.read(destination / "physical.wav", dtype="float32")
+        self.assertAlmostEqual(info["selected_error_db"], solver.performance(controls, wave).error, places=6)
+        self.assertNotAlmostEqual(info["selected_error_db"], original["selected_error_db"], places=4)
+        self.replay(destination, info)
+
+    def test_sustain_needs_only_three_artifacts_and_reuses_the_prior_pitch_track(self):
+        previous = self.previous(pitch_track="singing")
+        destination = self.folder / "new"
+        physical = (previous / "physical.wav").read_bytes()
+        for name in ("physical.wav", "start.wav"):
+            (previous / name).unlink()
+
+        def accepted(renderer, reference, controls, wave, pitch_track):
+            self.assertEqual(pitch_track, "singing")
+            altered = controls.copy()
+            altered[:, 31] *= .9
+            return altered, renderer.render(altered), [{"accepted": True, "start_ms": 20}]
+
+        out = StringIO()
+        with patch("trace_voice.refine_take", side_effect=accepted), patch("trace_voice.Inversion") as solver:
+            with redirect_stdout(out):
+                trace.main(["sustain", str(previous), str(destination), "--renderer", str(self.renderer)])
+            solver.assert_not_called()
+        result = json.loads(out.getvalue())
+        self.assertEqual(result["iterations"], 0)
+        self.assertIsNone(result["selected_error_db"])
+        self.assertEqual(result["pitch_track"], "singing")
+        self.assertEqual(result["output_profile"], "af_heart")
+        self.assertEqual(result["hold_refinement"]["previous_metrics_sha256"], trace.digest(previous / "metrics.json"))
+        self.assertTrue(result["hold_refinement"]["previous_physical_wav_matches"])
+        self.assertEqual((destination / "start.wav").read_bytes(), physical)
+        self.assertEqual((destination / "reference.wav").read_bytes(), (previous / "reference.wav").read_bytes())
+        self.assertNotEqual((destination / "physical.wav").read_bytes(), physical)
+        self.replay(destination, result)
+
+    def test_sustain_overrides_pitch_track_and_records_a_mismatching_old_render(self):
+        previous = self.previous(pitch_track="singing")
+        report = previous / "metrics.json"
+        metadata = json.loads(report.read_text())
+        metadata["sha256"]["physical.wav"] = "0" * 64
+        report.write_text(json.dumps(metadata))
+        destination = self.folder / "new"
+
+        def no_holds(renderer, reference, controls, wave, pitch_track):
+            self.assertEqual(pitch_track, "standard")
+            return controls, wave, []
+
+        with patch("trace_voice.refine_take", side_effect=no_holds):
+            result = trace.sustain(previous, destination, self.renderer, pitch_track="standard")
+        self.assertFalse(result["hold_refinement"]["previous_physical_wav_matches"])
+        self.assertEqual(result["hold_refinement"]["holds"], [])
+        self.assertEqual(result["sha256"]["start.wav"], result["sha256"]["physical.wav"])
+        self.assertEqual(result["sha256"]["motion.tsv"], metadata["sha256"]["motion.tsv"])
+        self.replay(destination, result)
+
+    def test_sustain_rejects_bad_source_and_preserves_an_existing_destination(self):
+        previous = self.previous()
+        destination = self.folder / "new"
+        report = previous / "metrics.json"
+        with patch("trace_voice.refine_take") as refine:
+            for filename in ("motion.tsv", "reference.wav"):
+                path = previous / filename
+                valid = path.read_bytes()
+                path.write_bytes(valid + b"?")
+                with self.subTest(filename=filename), self.assertRaisesRegex(ValueError, filename):
+                    trace.sustain(previous, destination, self.renderer)
+                path.write_bytes(valid)
+            correct = report.read_bytes()
+            for key, bad in (("samples", 4000), ("output_profile", "generic"), ("rate", 48000), ("sha256", [])):
+                metadata = json.loads(correct)
+                metadata[key] = bad
+                report.write_text(json.dumps(metadata))
+                with self.subTest(key=key), self.assertRaisesRegex(ValueError, "metrics.json"):
+                    trace.sustain(previous, destination, self.renderer)
+            report.write_bytes(correct)
+            reference = previous / "reference.wav"
+            sf.write(reference, tone(rate=16000), 16000, subtype="FLOAT")
+            metadata = json.loads(correct)
+            metadata["sha256"]["reference.wav"] = trace.digest(reference)
+            report.write_text(json.dumps(metadata))
+            with self.assertRaisesRegex(ValueError, "mono at 24 kHz"):
+                trace.sustain(previous, destination, self.renderer)
+            refine.assert_not_called()
+            self.assertFalse(destination.exists())
+            destination.mkdir()
+            sentinel = destination / "keep"
+            sentinel.touch()
+            with self.assertRaisesRegex(ValueError, "already exists"):
+                trace.sustain(previous, destination, self.renderer)
+            self.assertEqual(list(destination.iterdir()), [sentinel])
+
+    def test_sustain_detects_changed_inputs_and_never_publishes_a_nonmatching_wave(self):
+        previous = self.previous()
+        destination = self.folder / "new"
+
+        def invalid(renderer, reference, controls, wave, pitch_track):
+            return controls, .9 * wave, [{"accepted": True}]
+
+        def changed_source(renderer, reference, controls, wave, pitch_track):
+            (previous / "metrics.json").write_text("{}")
+            return controls, wave, []
+
+        def changed_renderer(renderer, reference, controls, wave, pitch_track):
+            self.renderer.write_text("different binary")
+            return controls, wave, []
+
+        for implementation, error in ((invalid, "saved movements"), (changed_renderer, "renderer"),
+                                      (changed_source, "previous fit changed")):
+            with self.subTest(implementation=implementation), patch("trace_voice.refine_take", side_effect=implementation):
+                with self.assertRaisesRegex(RuntimeError, error):
+                    trace.sustain(previous, destination, self.renderer)
+            self.assertFalse(destination.exists())
 
 
 if __name__ == "__main__":
