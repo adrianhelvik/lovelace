@@ -5,6 +5,7 @@ use image::ImageEncoder;
 use strok_core::document::Document;
 use strok_core::emit;
 use strok_core::shader::{FinishJob, ShaderJob, SHADER_HREF};
+use strok_core::world::WorldJob;
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -223,9 +224,21 @@ impl RenderContext {
             let default_resolve = resvg::usvg::ImageHrefResolver::default_string_resolver();
             let media_resolver = opts.media_resolver.clone();
             let shader_error = Arc::clone(&shader_error);
+            let inner = self.clone();
             image_href_resolver.resolve_string = Box::new(move |href, usvg_opts| {
                 if href.starts_with(SHADER_HREF) {
                     return match paint_shader(href, scale) {
+                        Ok(png) => Some(resvg::usvg::ImageKind::PNG(Arc::new(png))),
+                        Err(message) => {
+                            if let Ok(mut error) = shader_error.lock() {
+                                error.get_or_insert(message);
+                            }
+                            None
+                        }
+                    };
+                }
+                if let Some(job) = WorldJob::from_href(href) {
+                    return match inner.paint_world(&job, scale) {
                         Ok(png) => Some(resvg::usvg::ImageKind::PNG(Arc::new(png))),
                         Err(message) => {
                             if let Ok(mut error) = shader_error.lock() {
@@ -285,11 +298,37 @@ impl RenderContext {
     }
 }
 
+impl RenderContext {
+    /// Draw the world behind an `<image href>` at the size it will be shown.
+    fn paint_world(&self, job: &WorldJob, scale: f64) -> Result<Vec<u8>, String> {
+        let (width, height) = crate::shader::fit_size(job.width * scale, job.height * scale);
+        let rgba = self.render_world(job, width, height)?;
+        as_png(&rgba, width, height)
+    }
+
+    /// Draw a world as straight-alpha RGBA8, `width * height * 4` bytes.
+    pub fn render_world(&self, job: &WorldJob, width: u32, height: u32) -> Result<Vec<u8>, String> {
+        let options = RenderOptions::default();
+        let rasterize = |svg: &str, w: u32, h: u32| {
+            let (_, _, doc_w, doc_h) =
+                parse_svg_viewbox(svg).ok_or("a drawing in the world has no viewBox")?;
+            self.render_svg_to_pixmap(svg, w, h, doc_w, doc_h, &options)
+                .map(resvg::tiny_skia::Pixmap::take)
+                .map_err(|e| e.to_string())
+        };
+        crate::world::run(job, width, height, &self.fontdb, &rasterize)
+    }
+}
+
 /// Run the shader behind an `<image href>` at the size it will be drawn.
 fn paint_shader(href: &str, scale: f64) -> Result<Vec<u8>, String> {
     let job = ShaderJob::from_href(href).ok_or("a shader paint in the SVG is damaged")?;
     let (width, height) = crate::shader::fit_size(job.area[2] * scale, job.area[3] * scale);
     let rgba = crate::shader::run(&job, width, height, None)?;
+    as_png(&rgba, width, height)
+}
+
+fn as_png(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>, String> {
     // resvg only reads encoded pictures, and decodes this one right away.
     // Compressing it would cost more time than drawing the rest of the frame.
     let mut png = Vec::new();
@@ -298,7 +337,7 @@ fn paint_shader(href: &str, scale: f64) -> Result<Vec<u8>, String> {
         CompressionType::Uncompressed,
         FilterType::NoFilter,
     )
-    .write_image(&rgba, width, height, image::ExtendedColorType::Rgba8)
+    .write_image(rgba, width, height, image::ExtendedColorType::Rgba8)
     .map_err(|e| e.to_string())?;
     Ok(png)
 }

@@ -15,6 +15,7 @@ mod opacity;
 mod render;
 pub mod shader;
 mod sheet;
+pub mod world;
 
 pub use diff::{
     compare, decode_png, diff_png_bytes, encode_png, encode_rgba_png, DiffError, DiffStats,

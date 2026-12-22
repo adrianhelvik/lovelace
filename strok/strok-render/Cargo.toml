@@ -19,6 +19,11 @@ thiserror = "2"
 wgpu = { version = "31.0.1", default-features = false, features = ["std", "wgsl", "metal", "vulkan", "dx12"] }
 naga = { version = "31.0.1", features = ["wgsl-in"] }
 pollster = "1"
+# Solids in a `world`: clean up outlines, fill them with triangles, and pass the
+# result to the graphics card.
+i_overlay = "=7.0.1"
+earcut = "0.4"
+bytemuck = { version = "1", features = ["derive"] }
 # Used by the perceptual diff comparator (E3.3), shared with the golden harness.
 image = { workspace = true }
 
