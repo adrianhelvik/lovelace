@@ -381,3 +381,83 @@ world room
         assert!(r > 15 && g < r / 3, "at {x},{y}: {:?}", red.get_pixel(x, y));
     }
 }
+
+/// How far apart two pictures are: the average over all pixels, and over small
+/// blocks, where only blotches are left. In levels from 0 to 255.
+fn apart(a: &RgbaImage, b: &RgbaImage) -> (f64, f64) {
+    const BLOCK: u32 = 8;
+    let columns = a.width() / BLOCK;
+    let mut blocks = vec![[0.0; 3]; (columns * (a.height() / BLOCK)) as usize];
+    let mut pixels = 0.0;
+    for (x, y, p) in a.enumerate_pixels() {
+        let q = b.get_pixel(x, y);
+        for c in 0..3 {
+            let off = f64::from(p[c]) - f64::from(q[c]);
+            pixels += off.abs();
+            if let Some(block) = blocks.get_mut((y / BLOCK * columns + x / BLOCK) as usize) {
+                block[c] += off / f64::from(BLOCK * BLOCK);
+            }
+        }
+    }
+    let blotches: f64 = blocks.iter().flatten().map(|b| b.abs()).sum();
+    let numbers = f64::from(a.width() * a.height() * 3);
+    (pixels / numbers, blotches / (3 * blocks.len()) as f64)
+}
+
+/// Soft light, a shadow, a pattern, metal, glass, and a blurred background.
+const STILL_LIFE: &str = "documentsize 320x192
+world room
+  light softbox
+  floor oak
+  place vase solid=cylinder at=-0.5,0,0 size=0.4
+    material marble
+  place ball solid=sphere at=0.05,0,0.2 size=0.4
+    material gold
+  place block solid=box at=0.55,0,0 size=0.35 rotation=25
+    material glass
+  camera main distance=2.6 orbit=15,14 aperture=2
+";
+
+#[test]
+fn a_quick_draft_looks_almost_like_the_finished_picture() {
+    if !available() {
+        return;
+    }
+    // Eight samples for every pixel, where the finished picture has up to 256.
+    let (pixels, blotches) = apart(&draw(STILL_LIFE, 1.0 / 32.0), &draw(STILL_LIFE, 1.0));
+    assert!(pixels < 1.9, "pixels are off by {pixels:.2}");
+    assert!(blotches < 0.77, "blotches are off by {blotches:.2}");
+}
+
+#[test]
+fn a_glowing_sign_is_as_sharp_in_a_quick_draft_as_in_the_finished_picture() {
+    if !available() {
+        return;
+    }
+    let bars: String = (0..20)
+        .map(|i| {
+            format!(
+                "  place bar-{i} shape=bar at={},20 size=5x140\n",
+                i * 16 + 4
+            )
+        })
+        .collect();
+    let source = format!(
+        "documentsize 320x180
+shape sign template=rectangle
+  fill #101418
+shape bar template=rectangle
+  fill #7fe3ff
+component screen
+  place back shape=sign at=0,0 size=320x180
+{bars}world room
+  light softbox strength=0.3
+  floor concrete
+  place sign shape=screen at=0,0,0 size=1.6
+    material paint glow=2
+  camera main distance=2.6 orbit=0,4
+"
+    );
+    let (pixels, _) = apart(&draw(&source, 1.0 / 32.0), &draw(&source, 1.0));
+    assert!(pixels < 1.0, "pixels are off by {pixels:.2}");
+}

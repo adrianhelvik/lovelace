@@ -8,9 +8,12 @@ struct Frame {
   bounces: u32, seed: u32, lamps: u32, thin: u32,
 }
 
-struct Pixel { light: vec4f, albedo: vec4f, normal: vec4f, drawing: vec4f, shadow: vec4f, tally: vec4f }
+struct Pixel {
+  light: vec4f, albedo: vec4f, normal: vec4f, drawing: vec4f, shadow: vec4f, tally: vec4f,
+  source: vec4f,
+}
 
-struct Step { width: i32, noise: f32, spare: vec2f }
+struct Step { width: i32, noise: f32, round: u32 }
 
 @group(0) @binding(0) var<uniform> view: Frame;
 @group(0) @binding(1) var<uniform> step_: Step;
@@ -18,6 +21,8 @@ struct Step { width: i32, noise: f32, spare: vec2f }
 @group(0) @binding(3) var<storage, read_write> before: array<vec4f>;
 @group(0) @binding(4) var<storage, read_write> after: array<vec4f>;
 @group(0) @binding(5) var<storage, read_write> page: array<u32>;
+// What the network in `denoise.wgsl` found out about every pixel.
+@group(0) @binding(6) var<storage, read> prints: array<u32>;
 
 fn luminance(c: vec3f) -> f32 { return dot(c, vec3f(0.2126, 0.7152, 0.0722)); }
 
@@ -35,46 +40,41 @@ fn own_color(p: Pixel) -> vec3f {
 
 fn is_shadow(p: Pixel) -> bool { return p.shadow.z > p.light.w; }
 
-fn start(p: Pixel) -> vec4f {
-  if (is_shadow(p)) {
-    let n = p.shadow.z;
-    let possible = max(p.shadow.y / n, 1e-12);
-    let mean = p.shadow.x / n;
-    let spread = max(p.shadow.w / n - mean * mean, 0.0) / max(n - 1.0, 1.0);
-    return vec4f(vec3f(clamp(mean / possible, 0.0, 1.0)), spread / (possible * possible));
-  }
-  let n = p.light.w;
-  if (n <= 0.0) { return vec4f(0.0); }
-  let color = own_color(p);
-  let light = p.light.rgb / n;
-  let mean = p.tally.y / n;
-  let spread = max(p.shadow.w / n - mean * mean, 0.0) / max(n - 1.0, 1.0);
-  let own = luminance(color);
-  return vec4f(light / color, spread / (own * own));
-}
+// How many of a pixel's samples hit a surface that light has to find. The
+// others went straight to the sky, or through an empty page.
+fn lit(p: Pixel) -> f32 { return min(p.albedo.w, p.light.w); }
 
+// How much of the light on an invisible floor gets there.
+fn open(p: Pixel) -> f32 { return clamp(p.shadow.x / max(p.shadow.y, 1e-12), 0.0, 1.0); }
+
+// What there is to smooth, and its kind: 1 for the light on a surface without
+// the surface's color, 2 for a shadow on an invisible floor. Only pixels of the
+// same kind are averaged.
 @compute @workgroup_size(8, 8)
 fn prepare(@builtin(global_invocation_id) id: vec3u) {
   if (any(id.xy >= view.size)) { return; }
-  let at = vec2i(id.xy);
-  var here = start(pixels[index(at)]);
-  // A pixel far brighter than all its neighbours is a lucky path, not a light.
-  var most = 0.0;
-  var second = 0.0;
-  for (var y = -1; y <= 1; y++) {
-    for (var x = -1; x <= 1; x++) {
-      let q = at + vec2i(x, y);
-      if ((x == 0 && y == 0) || !inside(q)) { continue; }
-      let l = luminance(start(pixels[index(q)]).rgb);
-      if (l > most) { second = most; most = l; } else { second = max(second, l); }
-    }
+  let at = index(vec2i(id.xy));
+  let p = pixels[at];
+  var found = vec4f(0.0);
+  if (is_shadow(p)) {
+    found = vec4f(vec3f(open(p)), 2.0);
+  } else if (lit(p) > 0.0) {
+    found = vec4f(max(p.light.rgb - p.source.rgb, vec3f(0.0)) / lit(p) / own_color(p), 1.0);
   }
-  let l = luminance(here.rgb);
-  if (l > second * 1.5 && here.w > 0.04 * l * l) {
-    let less = second * 1.5 / l;
-    here = vec4f(here.rgb * less, here.w * less * less);
-  }
-  before[index(at)] = here;
+  after[at] = found;
+}
+
+// The brightness of a pixel so far, and how far off that is likely to be,
+// squared. For a shadow, both are shares of the light without the shadow.
+fn level(p: Pixel) -> vec2f {
+  let shadow = is_shadow(p);
+  let n = select(p.light.w, p.shadow.z, shadow);
+  if (n <= 0.0) { return vec2f(0.0); }
+  let mean = select(p.tally.y, p.shadow.x, shadow) / n;
+  let spread = max(p.shadow.w / n - mean * mean, 0.0) / max(n - 1.0, 1.0);
+  if (!shadow) { return vec2f(mean, spread); }
+  let possible = max(p.shadow.y / n, 1e-12);
+  return vec2f(mean / possible, spread / (possible * possible));
 }
 
 fn place(at: vec2i, far: f32) -> vec3f {
@@ -127,19 +127,18 @@ fn plan(@builtin(global_invocation_id) id: vec3u) {
   var noise = 0.0;
   var weights = 0.0;
   var friends = 0.0;
-  var level = 0.0;
+  var bright = 0.0;
   var drawn = 0.0;
   for (var y = -2; y <= 2; y++) {
     for (var x = -2; x <= 2; x++) {
       let q = at + vec2i(x, y);
       if (!inside(q)) { continue; }
       let p = pixels[index(q)];
-      let s = start(p);
+      let found = level(p);
       // Few samples can agree by accident, so look at the neighbours' noise too.
       let near = exp(-0.5 * f32(x * x + y * y));
-      let own = luminance(own_color(p));
-      noise += near * s.w * own * own;
-      level += near * luminance(s.rgb) * own;
+      bright += near * found.x;
+      noise += near * found.y;
       weights += near;
       if (p.drawing.w > 0.0) {
         let n = p.tally.x;
@@ -149,61 +148,84 @@ fn plan(@builtin(global_invocation_id) id: vec3u) {
       if (hit) { friends += alike(g, guide(q), slack); }
     }
   }
-  // Five rounds of smoothing reach far beyond these 25 pixels.
-  let borrowed = max(friends, 1.0) * select(1.0, 4.0, friends > 12.0);
+  // Five rounds of smoothing reach far beyond these 25 pixels, as long as the
+  // surface goes on.
+  let borrowed = max(friends, 1.0) * select(1.0, 12.0, friends > 12.0);
   let error = sqrt(noise / weights / borrowed);
-  let bright = level / weights;
+  bright /= weights;
   // Drawings are not smoothed, and not dimmed by the exposure either.
   let sketch = sqrt(drawn / weights) / (pixels[i].tally.z / pixels[i].tally.x + 0.03);
   let relative = max(sketch, select(error / (bright + 0.03 / view.up.w), error, kind == 2u));
   page[i] = u32(relative < step_.noise);
 }
 
-// Average over ever wider rings, but only across pixels that show the same
-// surface in about the same light (Dammertz 2010, Schied 2017).
+// What the network says about a pixel: two groups of numbers that are alike
+// where the light is, one that is alike where the finished color is, and then
+// strengths from -8 to 8.
+const PRINT = 7u;
+const LIGHT_ROUNDS = 5u;
+
+fn strength(at: u32, which: u32) -> f32 {
+  return unpack4x8snorm(prints[at * PRINT + 3u + which / 4u])[which % 4u] * 8.0;
+}
+
+// Make a pixel the average of 25, by how alike the network finds them. The
+// first rounds average light, over ever wider rings: after five, a pixel has
+// heard from 62 pixels away. The last ones average the finished color, which
+// has noise of its own where the camera blurs a pattern or an edge.
 @compute @workgroup_size(8, 8)
 fn smooth_out(@builtin(global_invocation_id) id: vec3u) {
   if (any(id.xy >= view.size)) { return; }
   let at = vec2i(id.xy);
-  let here = before[index(at)];
-  let g = guide(at);
-  if (g.kind != 1u && g.kind != 2u) { after[index(at)] = here; return; }
+  let i = index(at);
+  let here = before[i];
+  if (here.w == 0.0) { after[i] = here; return; }
 
-  // One pixel's own estimate of its noise is noisy too.
-  var noise = 0.0;
-  var weights = 0.0;
-  for (var y = -1; y <= 1; y++) {
-    for (var x = -1; x <= 1; x++) {
-      let q = at + vec2i(x, y);
-      if (!inside(q)) { continue; }
-      let w = exp(-0.7 * f32(x * x + y * y));
-      noise += w * before[index(q)].w;
-      weights += w;
-    }
-  }
-  noise = sqrt(noise / weights);
-
-  let light = luminance(here.rgb);
-  let slack = slack_at(g.far);
-  var sum = here.rgb;
-  var spread = here.w;
-  var total = 1.0;
+  let round = step_.round;
+  let light = round < LIGHT_ROUNDS;
+  let narrow = 8.0 * exp(clamp(strength(i, select(6u + round, round, light)), -6.0, 6.0));
+  var total = exp(clamp(strength(i, select(14u, 5u + round, light)), -6.0, 6.0));
+  let a = unpack4x8snorm(prints[i * PRINT + select(2u, 0u, light)]);
+  let b = unpack4x8snorm(prints[i * PRINT + 1u]);
+  if (round == 0u) { total *= exp(min(strength(i, 10u), 4.0)); }
+  var sum = here.rgb * total;
+  let kernel = array(1.0, 0.6667, 0.1667);
   for (var y = -2; y <= 2; y++) {
     for (var x = -2; x <= 2; x++) {
       let q = at + vec2i(x, y) * step_.width;
       if ((x == 0 && y == 0) || !inside(q)) { continue; }
-      let same = alike(g, guide(q), slack);
-      if (same <= 0.0) { continue; }
-      let there = before[index(q)];
-      let kernel = array(1.0, 0.6667, 0.1667);
-      var w = same * kernel[abs(x)] * kernel[abs(y)];
-      w *= exp(-abs(luminance(there.rgb) - light) / (2.5 * noise + 1e-5));
+      let j = index(q);
+      let there = before[j];
+      if (there.w != here.w) { continue; }
+      let c = unpack4x8snorm(prints[j * PRINT + select(2u, 0u, light)]) - a;
+      var gap = dot(c, c);
+      if (light) {
+        let d = unpack4x8snorm(prints[j * PRINT + 1u]) - b;
+        gap += dot(d, d);
+      }
+      var w = kernel[abs(x)] * kernel[abs(y)] * exp(-narrow * gap);
+      // How far a pixel can be trusted. Lucky paths are far too bright.
+      if (round == 0u) { w *= exp(min(strength(j, 10u), 4.0)); }
       sum += w * there.rgb;
-      spread += w * w * there.w;
       total += w;
     }
   }
-  after[index(at)] = vec4f(sum / total, spread / (total * total));
+  after[i] = vec4f(sum / max(total, 1e-12), here.w);
+}
+
+// The light gets the surface's color back, and what shines by itself is added.
+// That becomes the color that the picture shows.
+@compute @workgroup_size(8, 8)
+fn color_in(@builtin(global_invocation_id) id: vec3u) {
+  if (any(id.xy >= view.size)) { return; }
+  let i = index(vec2i(id.xy));
+  let p = pixels[i];
+  var here = before[i];
+  if (p.light.w > 0.0 && !is_shadow(p)) {
+    let light = (here.rgb * own_color(p) * lit(p) + p.source.rgb) / p.light.w;
+    here = vec4f(film(light * view.up.w), 1.0);
+  }
+  after[i] = here;
 }
 
 // AgX by Troy Sobotka, in the fitted form by Benjamin Wrensch: colors lose
@@ -266,9 +288,9 @@ fn develop(@builtin(global_invocation_id) id: vec3u) {
   var color = vec3f(0.0);
   var cover = 0.0;
   if (p.light.w > 0.0) {
-    let light = select(smooth_.rgb * own_color(p), p.light.rgb / p.light.w, is_shadow(p));
     let share = p.light.w / total;
-    color += film(light * view.up.w) * share;
+    let lit = select(smooth_.rgb, film(p.light.rgb / p.light.w * view.up.w), is_shadow(p));
+    color += lit * share;
     cover += share;
   }
   if (p.drawing.w > 0.0) {
@@ -276,13 +298,13 @@ fn develop(@builtin(global_invocation_id) id: vec3u) {
     cover += p.drawing.w / total;
   }
   if (p.shadow.z > 0.0) {
-    let open = select(clamp(p.shadow.x / max(p.shadow.y, 1e-12), 0.0, 1.0), smooth_.x, is_shadow(p));
+    let share_lit = select(open(p), smooth_.x, is_shadow(p));
     let share = p.shadow.z / total;
     if (view.backdrop.w > 0.5) {
-      color += to_srgb(view.backdrop.rgb * open) * share;
+      color += to_srgb(view.backdrop.rgb * share_lit) * share;
       cover += share;
     } else {
-      cover += (1.0 - open) * share * fade(vec2f(id.xy) + 0.5);
+      cover += (1.0 - share_lit) * share * fade(vec2f(id.xy) + 0.5);
     }
   }
   var out = vec4f(0.0);

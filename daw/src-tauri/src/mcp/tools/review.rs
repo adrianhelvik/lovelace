@@ -24,12 +24,12 @@ const MOTION_WIDTH: u32 = 640;
 const MOTION_SECONDS: f64 = 4.;
 const MAX_MOTION_SECONDS: f64 = 10.;
 const MAX_MOTION_FRAMES: u32 = 600;
-/// Enough light to judge a room by, in about a second for a small frame.
-const FRAME_QUALITY: f64 = 0.15;
-const MOTION_QUALITY: f64 = 0.06;
+/// Enough light to judge a room by.
+const FRAME_QUALITY: f64 = 0.06;
+const MOTION_QUALITY: f64 = 0.03;
 
 fn quality_schema(default: f64) -> Value {
-    json!({"type": "number", "exclusiveMinimum": 0, "maximum": 1, "default": default, "description": "How much light a `world` gets. Low values are quick and a little blotchy, and 1 is for the finished film. Flat drawings always look the same."})
+    json!({"type": "number", "exclusiveMinimum": 0, "maximum": 1, "default": default, "description": "How much light a `world` gets. Low values are quick and a little soft, and 1 is for the finished film. Flat drawings always look the same."})
 }
 
 fn quality(args: &Args, default: f64) -> Result<f64, String> {

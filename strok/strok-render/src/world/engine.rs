@@ -4,6 +4,7 @@
 //! meshes, the sky, the drawings) stays on the card.
 
 use std::collections::HashMap;
+use std::ops::Range;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -12,8 +13,10 @@ use resvg::usvg::fontdb;
 use strok_core::world::WorldJob;
 use wgpu::util::DeviceExt;
 
+use super::denoise::{Denoiser, Room, PRINT_BYTES};
 use super::mesh::{Mesh, Vertex};
 use super::object::Models;
+use super::record;
 use super::scene::{self, Frame, Layout, PictureRef, Placed, Shape, SkyKey, MODEL, SEES_SOLID};
 use super::sky::{self, Sky};
 use crate::shader::{gpu, Gpu};
@@ -21,10 +24,16 @@ use crate::MediaResolver;
 
 /// How long the card may work before it gets a chance to draw the screen.
 const TURN: Duration = Duration::from_millis(120);
-const BYTES_PER_PIXEL: u64 = 96;
+/// As in `trace.wgsl`. A card takes at most 65535 groups in a row.
+const GROUPS_IN_ROW: u32 = 1024;
+const BYTES_PER_PIXEL: u64 = 112;
 /// The first look at where the picture is still noisy comes after this many
 /// samples, and the next ones each time the number has doubled.
 const FIRST_LOOK: u32 = 16;
+/// How far apart the pixels are that each round of smoothing averages. The first
+/// rounds smooth light, and the rest the finished color.
+const SMOOTH: [i32; 8] = [1, 2, 4, 8, 16, 1, 2, 4];
+const LIGHT_ROUNDS: usize = 5;
 /// Noise, as a share of the brightness, that nobody can see.
 const UNSEEN: f32 = 0.04;
 
@@ -52,14 +61,16 @@ struct Finished {
 /// shutter at full HD.
 const FINISHED_BYTES: usize = 256 << 20;
 
-struct Engine {
+pub(super) struct Engine {
     gpu: &'static Gpu,
     trace: wgpu::ComputePipeline,
     layout: wgpu::BindGroupLayout,
     prepare: wgpu::ComputePipeline,
     plan: wgpu::ComputePipeline,
     smooth: wgpu::ComputePipeline,
+    color: wgpu::ComputePipeline,
     develop: wgpu::ComputePipeline,
+    denoiser: Denoiser,
     kept: Mutex<Kept>,
 }
 
@@ -142,7 +153,11 @@ struct Canvas {
     first: wgpu::Buffer,
     second: wgpu::Buffer,
     page: wgpu::Buffer,
+    /// The pixels that need more light.
+    wanted: wgpu::Buffer,
+    prints: wgpu::Buffer,
     readback: wgpu::Buffer,
+    room: Room,
 }
 
 pub fn tracer() -> String {
@@ -276,6 +291,7 @@ impl Engine {
                 entry(3, write),
                 entry(4, write),
                 entry(5, write),
+                entry(6, read),
             ],
         });
         let shared = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -302,7 +318,9 @@ impl Engine {
             prepare: pipeline(&darkroom, "prepare", Some(&shared)),
             plan: pipeline(&darkroom, "plan", Some(&shared)),
             smooth: pipeline(&darkroom, "smooth_out", Some(&shared)),
+            color: pipeline(&darkroom, "color_in", Some(&shared)),
             develop: pipeline(&darkroom, "develop", Some(&shared)),
+            denoiser: Denoiser::new(gpu),
             layout,
             kept: Mutex::default(),
         };
@@ -317,7 +335,7 @@ impl Engine {
         &self,
         kept: &mut Kept,
         job: &WorldJob,
-        mut layout: Layout,
+        layout: Layout,
         total: u32,
         size: [u32; 2],
         fonts: &Arc<fontdb::Database>,
@@ -327,6 +345,44 @@ impl Engine {
             .gpu
             .device
             .push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let mut shot = self.set_up(kept, job, layout, size, fonts, drawings)?;
+        if let Some(file) = record::wanted() {
+            let frame = shot.frame;
+            let recorded = record::record(self, &mut shot)?;
+            std::fs::write(&file, recorded)
+                .map_err(|e| format!("{} could not be written: {e}", file.display()))?;
+            self.start_over(&mut shot);
+            shot.frame = frame;
+        }
+        // Looks always come after the same number of samples, so that the
+        // picture does not depend on how busy the card is.
+        let mut done = 0;
+        let mut look = FIRST_LOOK;
+        while done < total {
+            self.trace(&mut shot, done..look.min(total))?;
+            done = look.min(total);
+            look *= 2;
+            if done < total {
+                self.plan(&mut shot)?;
+            }
+        }
+        let rgba = self.develop(&shot)?;
+        if let Some(error) = pollster::block_on(errors.pop()) {
+            return Err(format!("the graphics card ran out of memory: {error}"));
+        }
+        Ok(rgba)
+    }
+
+    /// Move a world to the graphics card.
+    fn set_up<'a>(
+        &self,
+        kept: &'a mut Kept,
+        job: &WorldJob,
+        mut layout: Layout,
+        size: [u32; 2],
+        fonts: &Arc<fontdb::Database>,
+        drawings: Vec<(PictureKey, Arc<Drawn>)>,
+    ) -> Result<Shot<'a>, String> {
         let sky = self.sky(&mut kept.sky, &layout)?;
         let mut pictures = Pictures {
             now: drawings,
@@ -390,7 +446,7 @@ impl Engine {
             surfaces.push(surface);
         }
         let mut lamps = layout.lamps(&mut placed, &meshes, &brightness);
-        let mut frame = layout.frame(job, size, &sky, &lamps);
+        let frame = layout.frame(job, size, &sky, &lamps);
         if lamps.is_empty() {
             lamps.push(scene::Lamp::zeroed());
         }
@@ -431,8 +487,6 @@ impl Engine {
         }
         let mut encoder = device.create_command_encoder(&Default::default());
         encoder.build_acceleration_structures([], [&scene]);
-        encoder.clear_buffer(&canvas.pixels, 0, None);
-        encoder.clear_buffer(&canvas.page, 0, None);
         self.gpu.queue.submit([encoder.finish()]);
 
         let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -452,42 +506,148 @@ impl Engine {
                     binding: 9,
                     resource: scene.as_binding(),
                 },
-                whole(10, &canvas.page),
+                whole(10, &canvas.wanted),
             ],
         });
-
-        let groups = size.map(|s| s.div_ceil(8));
-        let mut done = 0;
-        let mut turn = 4;
-        let mut look = FIRST_LOOK;
-        while done < total {
-            // Looks always come after the same number of samples, so that the
-            // picture does not depend on how busy the card is.
-            frame.first_sample = done;
-            frame.samples = turn.min(total - done).min(look - done);
-            self.gpu
-                .queue
-                .write_buffer(&view, 0, bytemuck::bytes_of(&frame));
-            let started = Instant::now();
-            self.submit(&self.trace, &bindings, groups)?;
-            done += frame.samples;
-            let each = started.elapsed().as_secs_f64() / f64::from(frame.samples);
-            turn = ((TURN.as_secs_f64() / each.max(1e-6)) as u32).clamp(1, 256);
-            if done == look && done < total {
-                self.submit(&self.plan, &self.darkroom(&view, canvas, 0, false), groups)?;
-                look *= 2;
-            }
-        }
-
-        let rgba = self.develop(&view, canvas, groups)?;
-        if let Some(error) = pollster::block_on(errors.pop()) {
-            return Err(format!("the graphics card ran out of memory: {error}"));
-        }
-        Ok(rgba)
+        let mut shot = Shot {
+            frame,
+            wanted: Vec::new(),
+            pace: TURN.as_secs_f64() / 4.0 / f64::from(size[0] * size[1]),
+            view,
+            bindings,
+            canvas,
+        };
+        self.start_over(&mut shot);
+        Ok(shot)
     }
 }
 
-fn whole(binding: u32, buffer: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
+/// A world that lies ready on the graphics card, seen from one place.
+pub(super) struct Shot<'a> {
+    pub(super) frame: Frame,
+    /// The pixels that need more light, as x and y in 16 bits each.
+    wanted: Vec<u32>,
+    /// How many seconds the card needs for one sample of one pixel.
+    pace: f64,
+    view: wgpu::Buffer,
+    bindings: wgpu::BindGroup,
+    canvas: &'a Canvas,
+}
+
+impl Shot<'_> {
+    pub(super) fn size(&self) -> [u32; 2] {
+        self.canvas.size
+    }
+
+    fn groups(&self) -> [u32; 2] {
+        self.canvas.size.map(|s| s.div_ceil(8))
+    }
+}
+
+impl Engine {
+    /// Add these samples to every pixel that needs more light.
+    pub(super) fn trace(&self, shot: &mut Shot<'_>, samples: Range<u32>) -> Result<(), String> {
+        let pixels = shot.wanted.len() as u32;
+        let groups = pixels.div_ceil(64);
+        let groups = [groups.min(GROUPS_IN_ROW), groups.div_ceil(GROUPS_IN_ROW)];
+        let mut next = samples.start;
+        while next < samples.end && pixels > 0 {
+            // As many as the card can take in one go without freezing the screen.
+            let turn = TURN.as_secs_f64() / (shot.pace * f64::from(pixels));
+            shot.frame.first_sample = next;
+            shot.frame.samples = (turn as u32).clamp(1, 256).min(samples.end - next);
+            next += shot.frame.samples;
+            self.gpu
+                .queue
+                .write_buffer(&shot.view, 0, bytemuck::bytes_of(&shot.frame));
+            let started = Instant::now();
+            self.submit(&self.trace, &shot.bindings, groups)?;
+            let paths = f64::from(shot.frame.samples) * f64::from(pixels);
+            shot.pace = (started.elapsed().as_secs_f64() / paths).max(1e-12);
+        }
+        Ok(())
+    }
+
+    /// Find the pixels that still need more light.
+    fn plan(&self, shot: &mut Shot<'_>) -> Result<(), String> {
+        let canvas = shot.canvas;
+        let bindings = self.darkroom(shot, [0, 0], 0);
+        self.submit(&self.plan, &bindings, shot.groups())?;
+        let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
+        encoder.copy_buffer_to_buffer(&canvas.page, 0, &canvas.readback, 0, None);
+        self.gpu.queue.submit([encoder.finish()]);
+        let page = self.read(&canvas.readback)?;
+        let enough: Vec<u32> = bytemuck::pod_collect_to_vec(&page);
+        let row = canvas.size[0] as usize;
+        shot.wanted
+            .retain(|at| enough[(at >> 16) as usize * row + (at & 0xffff) as usize] == 0);
+        self.want(shot);
+        Ok(())
+    }
+
+    /// Tell the card which pixels to work on.
+    fn want(&self, shot: &Shot<'_>) {
+        let (queue, buffer) = (&self.gpu.queue, &shot.canvas.wanted);
+        queue.write_buffer(buffer, 0, &(shot.wanted.len() as u32).to_le_bytes());
+        queue.write_buffer(buffer, 4, bytemuck::cast_slice(&shot.wanted));
+    }
+
+    /// Begin with an empty picture, where every pixel needs light.
+    pub(super) fn start_over(&self, shot: &mut Shot<'_>) {
+        let [width, height] = shot.canvas.size;
+        shot.wanted.clear();
+        for top in (0..height).step_by(8) {
+            for left in (0..width).step_by(8) {
+                for y in top..height.min(top + 8) {
+                    shot.wanted
+                        .extend((left..width.min(left + 8)).map(|x| y << 16 | x));
+                }
+            }
+        }
+        self.want(shot);
+        let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
+        encoder.clear_buffer(&shot.canvas.pixels, 0, None);
+        encoder.clear_buffer(&shot.canvas.page, 0, None);
+        self.gpu.queue.submit([encoder.finish()]);
+    }
+
+    /// Everything that the samples so far have added up to, as `Pixel`s.
+    pub(super) fn sums(&self, shot: &Shot<'_>) -> Result<Vec<f32>, String> {
+        let pixels = &shot.canvas.pixels;
+        let readback = self.gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("light out"),
+            size: pixels.size(),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
+        encoder.copy_buffer_to_buffer(pixels, 0, &readback, 0, None);
+        self.gpu.queue.submit([encoder.finish()]);
+        Ok(bytemuck::pod_collect_to_vec(&self.read(&readback)?))
+    }
+
+    /// Wait for the card, and then read a buffer that it has filled.
+    fn read(&self, readback: &wgpu::Buffer) -> Result<Vec<u8>, String> {
+        let (done, mapped) = std::sync::mpsc::channel();
+        readback.map_async(wgpu::MapMode::Read, .., move |result| {
+            let _ = done.send(result);
+        });
+        self.wait()?;
+        let unreadable = |e: String| format!("the picture of the world could not be read: {e}");
+        mapped
+            .recv()
+            .map_err(|e| unreadable(e.to_string()))?
+            .map_err(|e| unreadable(e.to_string()))?;
+        let bytes = readback
+            .get_mapped_range(..)
+            .map_err(|e| unreadable(e.to_string()))?
+            .to_vec();
+        readback.unmap();
+        Ok(bytes)
+    }
+}
+
+pub(super) fn whole(binding: u32, buffer: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
     wgpu::BindGroupEntry {
         binding,
         resource: buffer.as_entire_binding(),
@@ -815,10 +975,23 @@ impl Engine {
         use wgpu::BufferUsages as Use;
         *kept = Some(Canvas {
             size,
-            pixels: buffer("light", BYTES_PER_PIXEL, Use::STORAGE | Use::COPY_DST),
+            pixels: buffer(
+                "light",
+                BYTES_PER_PIXEL,
+                Use::STORAGE | Use::COPY_DST | Use::COPY_SRC,
+            ),
             first: buffer("smooth", 16, Use::STORAGE),
             second: buffer("smoother", 16, Use::STORAGE),
+            // One number more, for how many there are.
+            wanted: self.gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("wanted"),
+                size: (area + 1) * 4,
+                usage: Use::STORAGE | Use::COPY_DST,
+                mapped_at_creation: false,
+            }),
             page: buffer("page", 4, Use::STORAGE | Use::COPY_SRC | Use::COPY_DST),
+            prints: buffer("prints", PRINT_BYTES, Use::STORAGE),
+            room: self.denoiser.room(self.gpu, size),
             readback: buffer("page out", 4, Use::COPY_DST | Use::MAP_READ),
         });
     }
@@ -848,27 +1021,23 @@ impl Engine {
         self.wait()
     }
 
-    /// What the passes that work on the picture read and write.
-    fn darkroom(
-        &self,
-        view: &wgpu::Buffer,
-        canvas: &Canvas,
-        width: i32,
-        flip: bool,
-    ) -> wgpu::BindGroup {
+    /// What the passes that work on the picture read and write. Every turn
+    /// reads what the one before it wrote.
+    fn darkroom(&self, shot: &Shot<'_>, [turn, round]: [u32; 2], width: i32) -> wgpu::BindGroup {
         let device = &self.gpu.device;
+        let Shot { view, canvas, .. } = shot;
         let mut step = [0_u8; 16];
         step[..4].copy_from_slice(&width.to_le_bytes());
         step[4..8].copy_from_slice(&UNSEEN.to_le_bytes());
+        step[8..12].copy_from_slice(&round.to_le_bytes());
         let step = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("step"),
             contents: &step,
             usage: wgpu::BufferUsages::UNIFORM,
         });
-        let (before, after) = if flip {
-            (&canvas.second, &canvas.first)
-        } else {
-            (&canvas.first, &canvas.second)
+        let (before, after) = match turn {
+            0 => (&canvas.first, &canvas.second),
+            _ => (&canvas.second, &canvas.first),
         };
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("world picture"),
@@ -880,61 +1049,50 @@ impl Engine {
                 whole(3, before),
                 whole(4, after),
                 whole(5, &canvas.page),
+                whole(6, &canvas.prints),
             ],
         })
     }
 
-    fn develop(
-        &self,
-        view: &wgpu::Buffer,
-        canvas: &Canvas,
-        groups: [u32; 2],
-    ) -> Result<Vec<u8>, String> {
+    fn develop(&self, shot: &Shot<'_>) -> Result<Vec<u8>, String> {
+        let Shot { view, canvas, .. } = shot;
+        let groups = shot.groups();
         let device = &self.gpu.device;
         let mut encoder = device.create_command_encoder(&Default::default());
-        let widths = [1_i32, 2, 4, 8, 16];
-        let mut pass = |pipeline: &wgpu::ComputePipeline, width: i32, flip: bool| {
-            let bindings = self.darkroom(view, canvas, width, flip);
+        let seen = [view, &canvas.pixels, &canvas.prints];
+        self.denoiser
+            .look(self.gpu, &mut encoder, &canvas.room, canvas.size, seen);
+        let smooth = |widths: Range<usize>| {
+            let widths = SMOOTH
+                .iter()
+                .enumerate()
+                .skip(widths.start)
+                .take(widths.len());
+            widths.map(|(round, width)| (&self.smooth, *width, round as u32))
+        };
+        let steps = std::iter::once((&self.prepare, 0, 0))
+            .chain(smooth(0..LIGHT_ROUNDS))
+            .chain([(&self.color, 0, 0)])
+            .chain(smooth(LIGHT_ROUNDS..SMOOTH.len()))
+            .chain([(&self.develop, 0, 0)]);
+        for (turn, (pipeline, width, round)) in steps.enumerate() {
+            let bindings = self.darkroom(shot, [turn as u32 % 2, round], width);
             let mut pass = encoder.begin_compute_pass(&Default::default());
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &bindings, &[]);
             pass.dispatch_workgroups(groups[0], groups[1], 1);
-        };
-        pass(&self.prepare, 0, false);
-        let mut flip = false;
-        for width in widths {
-            pass(&self.smooth, width, flip);
-            flip = !flip;
         }
-        pass(&self.develop, 0, flip);
         encoder.copy_buffer_to_buffer(&canvas.page, 0, &canvas.readback, 0, None);
         self.gpu.queue.submit([encoder.finish()]);
 
-        let (done, mapped) = std::sync::mpsc::channel();
-        canvas
-            .readback
-            .map_async(wgpu::MapMode::Read, .., move |result| {
-                let _ = done.send(result);
-            });
-        self.wait()?;
-        let unreadable = |e: String| format!("the picture of the world could not be read: {e}");
-        mapped
-            .recv()
-            .map_err(|e| unreadable(e.to_string()))?
-            .map_err(|e| unreadable(e.to_string()))?;
-        let rgba = canvas
-            .readback
-            .get_mapped_range(..)
-            .map_err(|e| unreadable(e.to_string()))?
-            .to_vec();
-        canvas.readback.unmap();
-        Ok(rgba)
+        self.read(&canvas.readback)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use strok_core::world::materials::named;
     use strok_core::world::vector::rotation;
     use strok_core::world::{Backdrop, Form, Lens, Light, Material, Thing};
 
@@ -1067,6 +1225,70 @@ mod tests {
                 (ball - sky).abs() <= slack,
                 "{name}: the ball is {ball:.1} against a sky of {sky:.1}"
             );
+        }
+    }
+
+    /// How many samples fit in one go depends on how busy the card is. The
+    /// picture must not.
+    #[test]
+    fn a_sample_does_not_know_which_ones_came_before_it() {
+        let mut job = ball(named("rubber").unwrap());
+        job.lens.half_width = 0.3;
+        // Smudges on the rubber and grain in the wood next to it both use noise.
+        job.things.push(Thing {
+            name: "neighbour".into(),
+            material: named("oak").unwrap(),
+            at: [0.8, 0.0, 0.6],
+            ..job.things[0].clone()
+        });
+        let engine = engine().unwrap();
+        let fonts = Arc::new(fontdb::Database::new());
+        let mut kept = engine.kept.lock().unwrap();
+        let mut shot = engine
+            .set_up(
+                &mut kept,
+                &job,
+                scene::lay_out(&job),
+                [64, 64],
+                &fonts,
+                vec![],
+            )
+            .unwrap();
+        // Fast enough to take all 16 in one go.
+        shot.pace = 1e-9;
+        engine.trace(&mut shot, 0..16).unwrap();
+        let together = engine.sums(&shot).unwrap();
+        engine.start_over(&mut shot);
+        for i in 0..16 {
+            engine.trace(&mut shot, i..i + 1).unwrap();
+        }
+        let alone = engine.sums(&shot).unwrap();
+        let far_off = |(a, b): &(&f32, &f32)| (**a - **b).abs() > 1e-3 * a.abs().max(1e-3);
+        let differ = together.iter().zip(&alone).filter(far_off).count();
+        assert_eq!(differ, 0, "of {} sums", alone.len());
+    }
+
+    /// Large pictures are more than the card takes in one row, and their sizes
+    /// do not always go up in blocks of 8.
+    #[test]
+    fn every_pixel_gets_light_until_it_has_enough() {
+        let job = ball(named("rubber").unwrap());
+        let engine = engine().unwrap();
+        let fonts = Arc::new(fontdb::Database::new());
+        let mut kept = engine.kept.lock().unwrap();
+        let size = [330, 251];
+        let layout = scene::lay_out(&job);
+        let mut shot = engine
+            .set_up(&mut kept, &job, layout, size, &fonts, vec![])
+            .unwrap();
+        engine.trace(&mut shot, 0..2).unwrap();
+        shot.wanted.retain(|at| at & 0xffff >= 200);
+        engine.want(&shot);
+        engine.trace(&mut shot, 2..5).unwrap();
+        for (i, sums) in engine.sums(&shot).unwrap().chunks(28).enumerate() {
+            let x = i % size[0] as usize;
+            let expected = if x < 200 { 2.0 } else { 5.0 };
+            assert!(sums[20] == expected, "pixel {x} got {} samples", sums[20]);
         }
     }
 }

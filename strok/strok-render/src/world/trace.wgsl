@@ -77,6 +77,8 @@ struct Pixel {
                          // w: the sum of squared brightness, to judge the noise
   tally: vec4f,          // x: all samples; y, z: the sum of the brightness of light and
                          // of drawings; w: the sum of the drawings' squared brightness
+  source: vec4f,         // the part of `light` that shines right at the camera: the sky, or
+                         // a glowing thing. It has no grain, so it is not smoothed.
 }
 
 @group(0) @binding(0) var<uniform> view: Frame;
@@ -88,8 +90,11 @@ struct Pixel {
 @group(0) @binding(6) var<storage, read> texels: array<u32>;
 @group(0) @binding(7) var<storage, read> sky: array<vec4f>;
 @group(0) @binding(8) var<storage, read_write> pixels: array<Pixel>;
-// 1 for pixels that need no more light.
-@group(0) @binding(10) var<storage, read> finished: array<u32>;
+const GROUPS_IN_ROW = 1024u;
+// The pixels that need more light: how many, and then their places as x and y in
+// 16 bits each. Neighbours come close together, since their paths often go the
+// same way.
+@group(0) @binding(10) var<storage, read> wanted: array<u32>;
 
 struct Hit { t: f32, thing: u32, triangle: u32, bary: vec2f }
 
@@ -397,8 +402,8 @@ fn point_at(hit: Hit, origin: vec3f, direction: vec3f, care: u32) -> Point {
       smooth_n = normalize(t * slope.x + up * hand * slope.y + smooth_n * max(slope.z, 0.02));
     }
   }
+  fewer = select(0, 2, care == ROUGHLY);
   if (s.texture != 0u && care != SHAPE) {
-    fewer = select(0, 2, care == ROUGHLY);
     let q = local / s.scale;
     let grain = grain_at(s.texture, q, smooth_n);
     color = mix(color, s.accent, grain.accent) * grain.shade;
@@ -636,7 +641,9 @@ fn pick_direction(l: Look) -> vec3f {
 // ---------------------------------------------------------------- lights
 
 fn sky_uv(d: vec3f) -> vec2f {
-  return vec2f(atan2(d.x, -d.z) / (2.0 * PI) + 0.5, acos(clamp(d.y, -1.0, 1.0)) / PI);
+  // Straight up has no compass direction, and any will do.
+  let north = select(-d.z, 1.0, d.x == 0.0 && d.z == 0.0);
+  return vec2f(atan2(d.x, north) / (2.0 * PI) + 0.5, acos(clamp(d.y, -1.0, 1.0)) / PI);
 }
 
 fn sky_light(d: vec3f) -> vec3f {
@@ -783,6 +790,7 @@ struct Result {
   normal: vec3f, distance: f32,
   drawing: vec3f, drawn: f32,
   received: f32, possible: f32, catches: f32,
+  source: vec3f,
 }
 
 fn clamp_light(c: vec3f, bounce: u32) -> vec3f {
@@ -855,6 +863,7 @@ fn advance() -> bool {
       found += view.sun_light.rgb / solid * weight;
     }
     path.out.light += clamp_light(path.carried * found, path.bounce);
+    if (path.step_ == 0u) { path.out.source = path.out.light; }
     return true;
   }
 
@@ -905,6 +914,7 @@ fn advance() -> bool {
       found *= balance(path.chance, lamp_chance(hit, p) * hit.t * hit.t / max(near, 1e-4));
     }
     path.out.light += clamp_light(path.carried * found, path.bounce);
+    if (path.step_ == 0u) { path.out.source = path.out.light; }
     if ((s.flags & FLAG_LAMP) != 0u) { return true; }
   }
   if ((s.flags & FLAG_LAMP) != 0u) {
@@ -1148,6 +1158,7 @@ fn add(sum: ptr<function, Pixel>) {
   // A division by nothing somewhere must not spoil the whole pixel.
   let light = select(vec3f(0.0), r.light, abs(r.light) < vec3f(1e20));
   (*sum).light += vec4f(light * r.counts, r.counts);
+  (*sum).source += vec4f(select(vec3f(0.0), r.source, abs(r.source) < vec3f(1e20)) * r.counts, 0.0);
   (*sum).albedo += vec4f(r.albedo, r.seen);
   (*sum).normal += vec4f(r.normal, r.distance);
   (*sum).drawing += vec4f(r.drawing, r.drawn);
@@ -1158,17 +1169,18 @@ fn add(sum: ptr<function, Pixel>) {
   (*sum).shadow += vec4f(r.received, r.possible, r.catches, bright * bright + r.received * r.received);
 }
 
-@compute @workgroup_size(8, 8)
-fn trace(@builtin(global_invocation_id) id: vec3u) {
-  if (any(id.xy >= view.size)) { return; }
+@compute @workgroup_size(64)
+fn trace(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) i: u32) {
+  let turn = (group.y * GROUPS_IN_ROW + group.x) * 64u + i;
+  if (turn >= wanted[0]) { return; }
+  let id = vec2u(wanted[turn + 1u] & 0xffffu, wanted[turn + 1u] >> 16u);
   let at = id.y * view.size.x + id.x;
-  if (finished[at] != 0u) { return; }
   var sum = pixels[at];
   sum.tally.x += f32(view.samples);
   sample_seed = mix_bits(id.x ^ mix_bits(id.y ^ mix_bits(view.seed)));
   for (var i = 0u; i < view.samples; i++) {
     sample_index = view.first_sample + i;
-    start(id.xy);
+    start(id);
     while (path.step_ < 48u && !advance()) { path.step_ += 1u; }
     add(&sum);
   }

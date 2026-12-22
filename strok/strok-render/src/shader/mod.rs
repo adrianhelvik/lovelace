@@ -127,14 +127,14 @@ impl Gpu {
         let limits = adapter.limits();
         let traces = adapter
             .features()
-            .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY);
+            .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY | wgpu::Features::SHADER_F16);
         let plain = wgpu::DeviceDescriptor {
             label: Some("strok"),
             required_limits: limits,
             ..Default::default()
         };
         let tracing = wgpu::DeviceDescriptor {
-            required_features: wgpu::Features::EXPERIMENTAL_RAY_QUERY,
+            required_features: wgpu::Features::EXPERIMENTAL_RAY_QUERY | wgpu::Features::SHADER_F16,
             // SAFETY: wgpu asks callers to accept that this interface may still
             // have bugs. The only code that uses it is the fixed shader in
             // `world`, never one that a document brings along.

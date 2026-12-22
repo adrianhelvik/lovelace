@@ -23,8 +23,8 @@ card that can trace rays.
 cargo install --locked --root target/make-it-real --path strok/strok-cli
 strok=target/make-it-real/bin/strok
 film=examples/make-it-real/make-it-real.strok
-"$strok" -f "$film" animate --fps 12 --width 640 --quality 0.1 --out draft.mp4
-"$strok" -f "$film" animate --width 1280 --quality 0.5 --out make-it-real.mp4
+"$strok" -f "$film" animate --fps 12 --width 640 --quality 0.05 --out draft.mp4
+"$strok" -f "$film" animate --width 1280 --quality 0.25 --out make-it-real.mp4
 ```
 
 One picture shows the light and the materials at their best:

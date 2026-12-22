@@ -24,6 +24,7 @@ pollster = "1"
 i_overlay = "=7.0.1"
 earcut = "0.4"
 bytemuck = { version = "1", features = ["derive"] }
+half = { version = "2", features = ["bytemuck"] }
 # Used by the perceptual diff comparator (E3.3), shared with the golden harness.
 image = { workspace = true }
 

@@ -1056,8 +1056,19 @@ not drawn.
 ### Speed
 
 Worlds need a graphics card that can trace rays, and an error says so when there is
-none. `--quality 0.1` gives a draft in a tenth of the light, and `samples=` in the document decides what
-full quality is. A picture of a room where nothing moves is kept, and drawn once.
+none. `samples=` in the document decides what full quality is, and `--quality 0.1`
+gives a draft in a tenth of the light. A picture of a room where nothing moves is
+kept, and drawn once.
+
+Few samples leave grain. A small neural network that comes with Strøk finds the
+neighbours that show the same light, and the renderer averages those. That makes a
+draft at `--quality 0.03` good enough to judge light and color by, and
+`--quality 0.25` good enough for most films. Full quality is for stills, for glass and for
+the small shadows between things. The network never paints anything of its own, and
+[you can train it again](denoiser/README.md).
+
+When a film has a score, the finished song is kept on disk in the folder for caches.
+The next picture from the same film then starts at once.
 
 ## Full Example
 

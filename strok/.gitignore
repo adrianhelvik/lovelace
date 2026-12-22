@@ -11,3 +11,6 @@ fuzz/artifacts/
 mutants.out/
 mutants.out.old/
 .claude/worktrees/
+# rooms, recordings and weights of the denoiser
+denoiser/work/
+__pycache__/
