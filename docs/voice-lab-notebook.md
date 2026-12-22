@@ -1903,3 +1903,104 @@ the change is small and brightness variation actually increases
 slightly. The saved controls and audio for every applied or reverted
 case matched their respective physical replays exactly.
 [Reproduce the pair](voice-physics.md#let-breath-and-posture-follow-the-pitch).
+
+## 22 December · Entering and leaving a note
+
+[“It's quiet now. Deep blue water. So still.”](../examples/voice/imitation/tide.wav)
+has three adjoining held vowels. The instrument must keep a moving
+larynx and airway running between them. A good steady note sometimes
+left a bump at its boundary. Given the same proposed vowel, can we
+time its entry and exit separately? Can we also reduce bright noise
+in the last few cycles without losing the end of a word?
+
+### Development
+
+Over 72 sustained vowels and 36 earlier phrases, the detector found
+103 cores. All 72 previously saved scale replays matched the
+unmodified refinement exactly. Checking both sides of each boundary,
+varying fade time and balancing fold gain increased accepted cores
+from 82 to 89. Mean absolute level error around all 206 boundaries
+fell from 0.293 to 0.163 dB. The worst local increase over the
+starting fit fell from 3.81 to 1.62 dB. On three additional
+speech–song–speech takes, all seven proposed holds passed. Their
+largest local increase was 0.52 dB.
+
+The endings needed a different test. Reducing lung pressure alone
+sometimes erased a consonant. Reducing the level of the noise at
+an oral constriction alone could make relative brightness worse.
+A separate pass now measures excess high frequencies against both
+the guide and the broad level change. It reduces the glottal air
+noise and jet gain selectively, measures a replay and retreats where
+gain compensation cannot recover the level smoothly. Both absolute
+and relative high-band errors must fall. The largest additional
+level error in the checked region must stay below 2.4 dB and the
+mean of the positive increases below 0.36 dB. It can test six
+replays. A last comparison covers the combined change to all joins.
+
+After balancing, this changed 58 scale endings and 17 phrase
+endings. On those 58 notes, mean high-band error in an audible
+release interval fell from 5.66 to 4.80 dB. Level error went from
+0.456 to 0.462 dB. Five of these notes gained a 5 ms frame of
+coherent sound without a clear counterpart. The native instrument
+reproduced all 206 decisions across both development baselines.
+
+### Forty new performances
+
+We registered ten prompt schedules, four synthetic identities,
+analysis times and two physical baselines before opening the results.
+The movements came from the ordinary three-pass streaming initializer
+and six offline steps. We froze the two new controls and the observers
+before comparison. The only observations for the fitter were the sound
+and previously fitted movements. The score and key went to the
+independent observer. No voice pack was loaded in physical fitting
+or playback.
+
+The thirty-six sung takes include twenty open endings, twelve final
+consonants and four returns to speech. Four spoken controls complete
+the set. Every condition used the same starting fit. All saved
+movements reproduced their corresponding physical samples on the
+current instrument. Every refusal counts.
+
+| Mean error in dB unless marked | Initial fit | Prior hold search | Balance joins | Also refine release |
+| --- | ---: | ---: | ---: | ---: |
+| Accepted holds out of 36 | 0 | 26 | 32 | 32 |
+| Level near both boundaries | 0.210 | 0.361 | 0.212 | 0.208 |
+| Six strongest harmonics | 2.988 | 2.379 | 2.266 | 2.266 |
+| Coherent power at 2.3–4.7 kHz | 2.295 | 1.400 | 1.242 | 1.242 |
+| Pitch matches out of 2,119 voiced guide frames | 2,058 | 2,075 | 2,078 | 2,078 |
+| Whole-take spectral score, all 40 | 2.167 | 2.289 | 2.328 | 2.327 |
+
+The observer used the same 8-cycle Fourier analysis and 50 cent
+pitch tolerance as the [previous held-vowel test](#22-december--finding-and-refining-held-vowels).
+We averaged within each take before averaging takes. There were
+2,128 scheduled frames, 2,119 voiced and 2,080 voiced within a
+semitone of the score. Balancing improved boundary level in 28
+sung takes, tied in five and worsened it in three. The worst local
+increase over the unrefined take fell from 3.91 to 2.14 dB. All nine
+sung prompts improved on average at the boundaries. Prominent-line
+error improved on nine takes, tied on nineteen and rose on eight.
+
+The whole-take score gives good reasons to listen. The old “We fly”
+in Nicole's voice has a flutter that almost disappears with the new
+movement. Yet the whole-take error rises by 0.30 dB. On her “Won't
+you stay?”, the higher note sounds steadier, but the /st/ is sharp
+and the vowel thin. Both the six-line error and the whole-take error
+rise there. Neither number measures naturalness.
+
+We checked the last 250 ms on a separate 5 ms grid with 24 ms Hann
+windows. On 14 of 20 open endings the release edit lowered both
+absolute and relative error at 3–10.5 kHz. Six stayed unchanged.
+Including all twenty, the mean errors fell from 5.22 to 4.80 dB
+and 6.64 to 6.24 dB. Total level error went from 2.66 to 2.65 dB.
+Matched pitch increased from 1,760 to 1,770 ms of the guide's
+1,980 voiced ms. Extra periodic sound and missing audible sound
+each increased by 5 ms across the group.
+
+Only Michael's “spring” changed among the twelve codas. No new
+band attack was missed, and the totals for low- and high-band
+dropouts and extra periodicity stayed unchanged. The release pass
+declined all four returns to speech. All four speech-only controls
+were unchanged throughout. No movement rows changed in the returning
+speech, although the earlier vibrating state can affect later samples.
+This remains a small test with synthetic guides and familiar identities.
+Both controls are [optional](voice-physics.md#carry-the-level-across-a-change-of-pitch-or-vowel).

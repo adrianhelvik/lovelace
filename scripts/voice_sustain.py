@@ -14,6 +14,7 @@ from voice_motion import (
     HOP, MEDIAL_MAXIMUM, MEDIAL_MINIMUM, MEDIAL_NAMES, NAMES, RATE, Renderer,
 )
 from voice_postures import BASIS, WIDTH_STEP, alternatives, areas, widths
+from voice_sustain_joins import HoldJoins, joins_preserved
 
 _BODY = [MEDIAL_NAMES.index(name) for name in (
     "pressure_pa", "adduction_fraction", "tension_relative", "weight_relative", "spread_fraction",
@@ -231,6 +232,14 @@ class _Vowel:
         # cannot introduce new peaks there, in the note, or in its wake.
         return np.any(abs(wave) > self.peak_limit)
 
+    def _acceptable(self, trial, baseline, cost):
+        result = trial.difference
+        return not (result.cost >= cost - .01 or result.timbre >= baseline.timbre
+                    or result.agreement < max(.98, baseline.agreement - .01)
+                    or result.pitch_cents > max(3., baseline.pitch_cents + .5)
+                    or result.level_db > max(.55, baseline.level_db + .22)
+                    or self._overloaded(trial.wave))
+
     def improve(self, wave, reference):
         self.peak_limit = np.maximum(.98, abs(wave))
         original = best = self.assess(self.raw, wave)
@@ -242,36 +251,83 @@ class _Vowel:
         baseline = original.difference
         for start in self.starts():
             trial = self.refine(*start)
-            result = trial.difference
-            if (result.cost >= best.difference.cost - .01 or result.timbre >= baseline.timbre
-                    or result.agreement < max(.98, baseline.agreement - .01)
-                    or result.pitch_cents > max(3., baseline.pitch_cents + .5)
-                    or result.level_db > max(.55, baseline.level_db + .22)
-                    or self._overloaded(trial.wave)):
+            if not self._acceptable(trial, baseline, best.difference.cost):
                 continue
             added = abs(level(trial.wave, edges) - wanted) - previous
             if added.mean() < 1. and np.max(added) < 4.:
                 best = trial
         return original, best
 
+    def improve_joins(self, wave, reference):
+        self.peak_limit = np.maximum(.98, abs(wave))
+        original = best = self.assess(self.raw, wave)
+        baseline = original.difference
+        merit = baseline.cost
+        joins = HoldJoins(self.rows[[0, -1]], reference, wave)
+        if not joins.complete:
+            return original, best, {"status": "incomplete context"}
+        receipt = {"status": "no safe improvement"}
+        for start in self.starts():
+            trial = self.refine(*start)
+            if trial.difference.cost > merit + .18 or trial.difference.agreement < .97:
+                continue
+            for joined in joins.trials(self.renderer, self.raw, trial.controls, trial.wave, _FADE):
+                if not joined.safe.all():
+                    continue
+                take = trial if joined.controls is trial.controls else self.assess(joined.controls, joined.wave)
+                score = take.difference.cost + joined.penalty
+                if score < merit - .01 and self._acceptable(take, baseline, baseline.cost):
+                    best, merit = take, score
+                    receipt = joined.receipt()
+        return original, best, receipt
 
-def refine_holds(renderer: Renderer, reference, controls, wave, pitch_track="standard"):
-    """Try changes only to sustained notes, keeping a complete rollback at each one."""
+
+def refine_holds(renderer: Renderer, reference, controls, wave, pitch_track="standard", *,
+                 balance_joins=False, refine_release=False):
+    """Refine sustained notes, with optional checks on joins and the final release."""
     if pitch_track not in ("standard", "singing"):
         raise ValueError("expected standard or singing pitch analysis")
+    if not isinstance(balance_joins, bool):
+        raise ValueError("balance_joins must be a boolean")
+    if not isinstance(refine_release, bool):
+        raise ValueError("refine_release must be a boolean")
+    if balance_joins or refine_release:
+        if (reference.ndim != 1 or not reference.size or wave.shape != reference.shape
+                or not np.isfinite(reference).all() or not np.isfinite(wave).all()):
+            raise ValueError("refinement requires aligned finite mono audio")
     analysis = singing_melody if pitch_track == "singing" else melody
     track = analysis(reference, np.arange(0, len(reference), HOP) / RATE)
     results = []
-    for bounds in intervals(reference, track):
+    original = wave
+    spans = list(intervals(reference, track))
+    for bounds in spans:
         raw = controls
         if raw.shape[1] == len(NAMES):
             raw = np.column_stack((raw, np.ones((len(raw), 2), dtype=np.float32)))
         vowel = _Vowel(renderer, reference, track, raw, bounds)
-        before, after = vowel.improve(wave, reference)
+        if balance_joins:
+            before, after, join = vowel.improve_joins(wave, reference)
+            if after is not before and len(spans) > 1 and not joins_preserved(reference, original, after.wave, spans):
+                after = before
+                join = {"status": "overlapping transitions"}
+        else:
+            before, after = vowel.improve(wave, reference)
         if after is not before:
             controls, wave = after.controls, after.wave
         results.append({
             "start_ms": bounds[0] * 5, "end_ms": bounds[1] * 5, "accepted": after is not before,
             "before": asdict(before.difference), "after": asdict(after.difference),
+            **({"join_refinement": join} if balance_joins else {}),
         })
+    if refine_release and spans:
+        from voice_release import refine_release as release
+
+        # An unchanged vowel can still have an excessively bright tail.
+        # Record that decision separately from acceptance of the vowel.
+        candidate, replay, receipt = release(renderer, reference, controls, wave, spans[-1][1])
+        if replay is not wave and not joins_preserved(reference, original, replay, spans):
+            receipt = {"status": "overlapping transitions", "replays": receipt["replays"]}
+        else:
+            controls, wave = candidate, replay
+        results[-1]["release_refinement"] = receipt
     return controls, wave, results

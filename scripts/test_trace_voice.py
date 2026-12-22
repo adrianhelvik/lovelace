@@ -500,6 +500,46 @@ class HoldRefinementTests(unittest.TestCase):
             self.fit(self.folder / "singing", iterations=0, pitch_track="singing", refine_holds=True)
             self.assertEqual(refine.call_args.args[-1], "singing")
 
+    def test_balance_joins_requests_refinement_during_fit_and_on_a_saved_take(self):
+        previous = self.folder / "joined"
+        finished = self.folder / "again"
+
+        def measure(renderer, reference, controls, wave, pitch_track, *, balance_joins):
+            self.assertTrue(balance_joins)
+            self.assertEqual(pitch_track, "singing")
+            return controls, wave, []
+
+        with patch("trace_voice.refine_take", side_effect=measure) as refine, redirect_stdout(StringIO()):
+            trace.main(["fit", str(self.source), str(previous), "--renderer", str(self.renderer),
+                        "--initial", "stream", "--pitch-track", "singing", "--iterations", "0", "--balance-joins"])
+            trace.main(["sustain", str(previous), str(finished), "--renderer", str(self.renderer), "--balance-joins"])
+        self.assertEqual(refine.call_count, 2)
+        for path in (previous, finished):
+            info = json.loads((path / "metrics.json").read_text())
+            self.assertTrue(info["hold_refinement"]["balance_joins"])
+            self.assertEqual(info["hold_refinement"]["holds"], [])
+        for flag in (1, "false", None):
+            with self.subTest(value=flag), self.assertRaisesRegex(ValueError, "balance_joins"):
+                self.fit(self.folder / "invalid", balance_joins=flag)
+
+    def test_release_alone_or_with_join_balance_runs_one_hold_pass(self):
+        first = self.folder / "tail"
+        again = self.folder / "combined"
+        with patch("trace_voice.refine_take") as refine, redirect_stdout(StringIO()):
+            refine.side_effect = lambda engine, x, p, wave, pitch, **kwargs: (p, wave, [])
+            trace.main(["fit", str(self.source), str(first), "--renderer", str(self.renderer),
+                        "--initial", "stream", "--iterations", "0", "--refine-release"])
+            trace.main(["sustain", str(first), str(again), "--renderer", str(self.renderer),
+                        "--refine-release", "--balance-joins"])
+        self.assertEqual([c.kwargs for c in refine.call_args_list],
+                         [{"refine_release": True}, {"balance_joins": True, "refine_release": True}])
+        for path in (first, again):
+            info = json.loads((path / "metrics.json").read_text())["hold_refinement"]
+            self.assertTrue(info["refine_release"])
+            self.assertEqual(info.get("balance_joins", False), path == again)
+        with self.assertRaisesRegex(ValueError, "refine_release"):
+            self.fit(self.folder / "invalid", refine_release=1)
+
     def test_fit_measures_the_actual_published_refinement(self):
         destination = self.folder / "result"
         original = self.fit(self.folder / "ordinary", iterations=1)

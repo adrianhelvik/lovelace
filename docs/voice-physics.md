@@ -792,6 +792,56 @@ retains its original movement format. This pass costs several seconds
 per note and can change a consonant near the release.
 [Read the results on unseen phrases](voice-lab-notebook.md#22-december--finding-and-refining-held-vowels).
 
+#### Carry the level across a change of pitch or vowel
+
+[Listen to “Deep blue water”](../examples/voice/imitation/tide.wav).
+Michael speaks, sings three long vowels, then speaks again. The
+[score](../examples/voice/imitation/tide.tsv) was performed using
+Kokoro. We fitted the [movements](../examples/voice/imitation/tide.motion.tsv)
+to the recording with the generic instrument. To play the result you
+only need the movements and the renderer.
+
+```sh
+uv run scripts/trace_voice.py render examples/voice/imitation/tide.motion.tsv tide.wav \
+  --renderer "$mirror"
+```
+
+To try both refinements on your own recording, compare them from the
+same starting fit. Each option automatically requests the held-note
+search. Both also work directly on `fit`.
+
+```sh
+uv run scripts/trace_voice.py fit singer.wav base \
+  --renderer "$mirror" --initial stream --passes 3
+uv run scripts/trace_voice.py sustain base joined --renderer "$mirror" --balance-joins
+uv run scripts/trace_voice.py sustain base ending --renderer "$mirror" \
+  --balance-joins --refine-release
+```
+
+`--balance-joins` tries shorter fades of 45 and 30 ms alongside
+the usual 60 ms. It can keep a long approach, leave a consonant
+sooner and adjust fold gain locally. It checks a full 90 ms on
+each side of each boundary. The **increase in absolute level error**
+must stay below 1 dB on average and below 4 dB at every sample
+on a 5 ms clock. The two ends must pass independently. If adjacent
+notes share part of a window, the combined change also has to pass.
+Look for `join_refinement` in each note's entry under
+`hold_refinement.holds`. A note too close to an edge for that
+measurement stays as it was.
+
+`--refine-release` checks the last detected vowel for excess high
+frequencies as it fades. It tries changes in aspiration, leakage
+and the two source gains during up to 350 ms **after** the core.
+It leaves pressure, pitch, tissue and tract shape alone. It can
+decline an edit when it hears frication, a fresh attack or later
+speech. Inspect `release_refinement` on the last note. Its status
+is independent of `accepted`, which refers to the core. A take
+with no detected notes has an empty list.
+
+Both searches cost extra physical replays. The whole recording
+can score worse even when the sustained vowel matches more closely.
+[Read the paired tests](voice-lab-notebook.md#22-december--entering-and-leaving-a-note).
+
 #### Change the shape of the vocal folds
 
 [Listen to “Far beyond the sea”](../examples/voice/imitation/sea.wav).

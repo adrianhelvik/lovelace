@@ -177,10 +177,18 @@ def save_fit(folder, destination, renderer, controls, wave, metrics, inputs, has
     return metrics
 
 
-def refine_take(renderer, reference, controls, wave, pitch_track):
+def hold_options(balance_joins, refine_release):
+    options = {"balance_joins": balance_joins, "refine_release": refine_release}
+    for name, enabled in options.items():
+        if not isinstance(enabled, (bool, np.bool_)):
+            raise ValueError(f"{name} must be a boolean")
+    return {name: True for name, enabled in options.items() if enabled}
+
+
+def refine_take(renderer, reference, controls, wave, pitch_track, **options):
     from voice_sustain import refine_holds
 
-    return refine_holds(renderer, reference, controls, wave, pitch_track=pitch_track)
+    return refine_holds(renderer, reference, controls, wave, pitch_track=pitch_track, **options)
 
 
 def read_fit_file(path, maximum):
@@ -200,10 +208,11 @@ def verified_fit_file(previous, folder, name, maximum, hashes):
     return path
 
 
-def sustain(previous, destination, executable, *, pitch_track=None):
+def sustain(previous, destination, executable, *, pitch_track=None, balance_joins=False, refine_release=False):
     """Refine the held notes of a verified fit without initializing another motion."""
     if destination.exists() or destination.is_symlink():
         raise ValueError(f"{destination} already exists")
+    options = hold_options(balance_joins, refine_release)
     report = read_fit_file(previous / "metrics.json", 1024 * 1024)
     report_hash = hashlib.sha256(report).hexdigest()
     prior = json.loads(report)
@@ -244,7 +253,7 @@ def sustain(previous, destination, executable, *, pitch_track=None):
         write_wave(start, wave)
         previous_wave_hash = prior_hashes.get("physical.wav")
         matches_previous = None if previous_wave_hash is None else digest(start) == previous_wave_hash
-        controls, wave, details = refine_take(renderer, reference, controls, wave, pitch_track)
+        controls, wave, details = refine_take(renderer, reference, controls, wave, pitch_track, **options)
         if not np.any(wave):
             raise ValueError("no sound from the physical instrument")
         if any(digest(previous / file) != expected for file, expected in (
@@ -260,7 +269,7 @@ def sustain(previous, destination, executable, *, pitch_track=None):
             "selected_error_db": None,
             "hold_refinement": {
                 "pitch_track": pitch_track, "previous_metrics_sha256": report_hash,
-                "previous_physical_wav_matches": matches_previous, "holds": details,
+                "previous_physical_wav_matches": matches_previous, **options, "holds": details,
             },
         }
         return save_fit(folder, destination, renderer, controls, wave, metrics, inputs, hashes)
@@ -268,7 +277,8 @@ def sustain(previous, destination, executable, *, pitch_track=None):
 
 def fit(source, destination, executable, model=None, *, profile=None, scale=None,
         iterations=6, jobs=2, progress=None, initial="observer", passes=None,
-        timing=None, pitch_track="standard", frication=False, aspirated_vowels=False, refine_holds=False):
+        timing=None, pitch_track="standard", frication=False, aspirated_vowels=False,
+        refine_holds=False, balance_joins=False, refine_release=False):
     """Initialize and improve one motion trajectory, checking replay from disk."""
     if initial not in ("observer", "geometry", "stream"):
         raise ValueError("initialization must be observer, geometry or stream")
@@ -280,6 +290,8 @@ def fit(source, destination, executable, model=None, *, profile=None, scale=None
         raise ValueError("aspirated_vowels must be a boolean")
     if not isinstance(refine_holds, (bool, np.bool_)):
         raise ValueError("refine_holds must be a boolean")
+    options = hold_options(balance_joins, refine_release)
+    refine_holds = refine_holds or bool(options)
     if initial == "stream":
         passes = 2 if passes is None else passes
         timing = "standard" if timing is None else timing
@@ -326,9 +338,9 @@ def fit(source, destination, executable, model=None, *, profile=None, scale=None
     selected_error = min(history) if history else None
     refinement = {}
     if refine_holds:
-        controls, wave, details = refine_take(renderer, reference, controls, wave, pitch_track)
+        controls, wave, details = refine_take(renderer, reference, controls, wave, pitch_track, **options)
         refinement["hold_refinement"] = {
-            "pitch_track": pitch_track, "before_error_db": selected_error, "holds": details,
+            "pitch_track": pitch_track, "before_error_db": selected_error, **options, "holds": details,
         }
         if iterations:
             selected_error = solver.performance(controls, wave).error
@@ -520,6 +532,12 @@ def main(argv=None):
     sustained.add_argument("--renderer", type=Path, required=True, help="voice_mirror executable")
     sustained.add_argument("--pitch-track", choices=PITCH_TRACKS, help="pitch analysis (default follows the previous fit)")
 
+    for command in (fitting, sustained):
+        command.add_argument("--balance-joins", action="store_true",
+                             help="refine held notes and balance their entrances and releases independently")
+        command.add_argument("--refine-release", action="store_true",
+                             help="refine held notes and check the last fading vowel for excess breath noise")
+
     shaping = commands.add_parser("shape", help="edit pitch, dynamics or a score gesture in an existing motion")
     shaping.add_argument("motion", type=Path, help="saved motion.tsv")
     shaping.add_argument("directory", type=Path, help="new directory for the shaped motion and replay")
@@ -561,7 +579,8 @@ def main(argv=None):
             print(f"Step {step}/{args.iterations}    best error {error:.3f} dB", file=sys.stderr)
 
         if args.action == "sustain":
-            metrics = sustain(args.previous, args.directory, args.renderer, pitch_track=args.pitch_track)
+            metrics = sustain(args.previous, args.directory, args.renderer, pitch_track=args.pitch_track,
+                              balance_joins=args.balance_joins, refine_release=args.refine_release)
             print(json.dumps(metrics, indent=2))
             return
         if args.action == "shape":
@@ -579,7 +598,7 @@ def main(argv=None):
             profile=args.profile, scale=args.analysis_scale, iterations=args.iterations,
             jobs=args.jobs, progress=progress, initial=args.initial, passes=args.passes, timing=args.timing,
             pitch_track=args.pitch_track, frication=args.frication, aspirated_vowels=args.aspirated_vowels,
-            refine_holds=args.refine_holds,
+            refine_holds=args.refine_holds, balance_joins=args.balance_joins, refine_release=args.refine_release,
         )
         print(json.dumps(metrics, indent=2))
     except (OSError, RuntimeError, ValueError, np.linalg.LinAlgError) as error:
