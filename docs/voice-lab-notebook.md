@@ -448,3 +448,109 @@ room is still”. Counting those extra frames increased their RMS
 errors. Restricting the comparison to frames tracked in both renders
 improved all ten, with a median reduction of 2.68 cents. Coverage and
 error must be read together.
+
+## 22 December · Start a note and carry it through a vowel change
+
+A fold can sustain oscillation in a posture where the same fold at rest
+will stay still. [Excised human larynges](https://pmc.ncbi.nlm.nih.gov/articles/PMC3146025/)
+showed lower pressure and flow thresholds at offset. The effect varies.
+In [direct measurements from five people](https://pubmed.ncbi.nlm.nih.gov/15658714/)
+only two showed significant hysteresis and one had higher offset
+pressures. [Imaging of onset](https://pmc.ncbi.nlm.nih.gov/articles/PMC4916049/)
+also makes the posture *before* sound begins worth testing.
+
+We varied the starting posture of the live simulator. Preparation
+requests at least 0.84 adduction through 72 ms, then eases back to the
+requested setting over 45 ms. The mouth moves between two vowels from
+300 to 500 ms. That second change in acoustic load can end the vibration.
+Try [the three examples](voice-physics.md#start-a-difficult-note).
+
+Listening to the sound alone can misdiagnose this. A periodic component
+in the glottal flow can disappear from a pitch track when a resonance
+emphasizes a higher harmonic. We therefore sampled both glottal flow
+and lower-fold displacement at 6 kHz. Every 5 ms we projected a 32 ms
+Hann window onto the commanded frequency. We required a peak-to-peak
+component of at least 5 mL/s and over 2 µm respectively, and phase
+advances within a semitone of the command on both channels. Six
+consecutive passing frames had to start by 100 ms. At least 90% of
+frames had to pass in each of the windows 145–280, 490–670 and
+145–670 ms. These are bench criteria for sustained motion. A noisy
+or unpleasant tone can pass.
+
+The first 300 transitions covered five vowel pairs, five pitches, two
+pressures, two closure settings and three instruments. Preparation
+raised the pass count from 269 to 291. Keeping adduction at 0.76 or
+higher after preparation reached 298. So did feedback that raises it
+only when the measured flow swing falls below 95 mL/s. Both still
+missed Heart's /i → ɑ/ and /u → æ/ at 785 Hz and 650 Pa.
+
+We then fixed the controller and tried 256 new combinations on each of
+five instruments. A scrambled Sobol sequence (seed 19657) covered
+190–824 Hz on a logarithmic scale, 555–1080 Pa, 0.62–0.89 adduction
+and 0–0.88 spread. Ten different vowel pairs rotated across the draws.
+We measured how often the **mean** command from 200 to 680 ms moved by
+more than 0.0001 relative to the original.
+
+| Control | Passed / 1,280 | Changed the body | Mean increase in adduction |
+| --- | ---: | ---: | ---: |
+| Raw | 1,220 | 0 | 0 |
+| Prepared | 1,258 | 0 | 0 |
+| Prepared with a floor | 1,267 | 665 | 0.03630 |
+| Prepared with feedback | 1,266 | 32 | 0.00164 |
+
+Feedback recovered 46 of the 60 initial failures and retained all 1,220
+successes. A fixed floor recovered one more, at the cost of changing
+many more sustained postures. The feedback has no knowledge of musical
+intent. During a planned diminuendo it can fight the release. This is
+why it remains an optional example. The constants are specific to this
+instrument.
+
+## 22 December · Let the resonances shape vibrato
+
+[Measurements at the larynx](https://scholarsarchive.byu.edu/etd/767/)
+and [comparisons of neck vibration with sound](https://www.sciencedirect.com/science/article/pii/S0892199721002812)
+suggest that loudness variation during vibrato can arise at the source
+and when harmonics sweep through tract resonances. Our resonating tract
+already does some of that work. We tested removing the extra gain cycles
+that automatically followed the phase of pitch vibrato.
+
+We used the long notes in [VocalSet](https://zenodo.org/records/1203819)
+by Wilkins, Seetharaman, Wahl and Pardo. We chose 80 ordinary soft or
+loud holds from 12 singers for development. Eleven variants separated
+the effects of the vibrato entrance, level cycle, swell, colour cue
+and release. We fixed the choice before measuring 49 more holds from
+seven other singers. Each synthetic score supplied vowel, duration,
+median pitch and the measured middle depth and rate of vibrato.
+Heart and Michael supplied the instruments. The score gave neither
+the level envelope nor the time course of the pitch fluctuations.
+
+Praat autocorrelation supplied pitch at 5 ms intervals. We filtered
+pitch and level at 3.4–8.4 Hz. A regression of level on pitch vibrato
+and its quadrature gave the peak of the level cycle tied to pitch.
+Compare early (10–34%) and late (70–94%) to the middle (35–66%) of
+the voiced bout. Each entry is the median of seven singer medians.
+
+| Observation | Singers | Previous | Adjusted |
+| --- | ---: | ---: | ---: |
+| Early depth divided by middle depth | 1.047 | 0.623 | 0.991 |
+| Middle depth, semitones | 0.637 | 0.478 | 0.544 |
+| Level peak tied to vibrato, dB | 0.749 | 2.270 | 0.765 |
+| Leading level component, dB per semitone | −0.120 | +3.326 | +0.376 |
+| Late minus middle level, dB | −0.944 | −4.742 | −1.059 |
+| Slow brightness range, dB | 3.166 | 1.138 | 0.844 |
+
+The new gesture lets vibrato settle on elapsed time and delays the
+release toward the last cycle. The extra automatic gain modulation
+fades out with increasing support. The mean of singer medians of
+paired absolute level-peak error fell by 1.04 dB. A 5,000-draw
+bootstrap over singers gave a descriptive 95% interval of 0.77–1.28 dB
+for the reduction. The seven test singers contributed no regular
+holds at 5.8 Hz or above. This cannot establish listener preference.
+
+The slow change in brightness got worse. We measured the 10th to 90th
+percentile range of smoothed relative high-frequency power with a
+1.75 kHz knee and 7 kHz ceiling. The simulated vowel was already too
+static by that measure. Also, when a singer deliberately swelled and
+faded on a single note, the old automatic fade often came closer.
+Write that movement into the score. Twelve nearly straight notes
+played at zero vibrato were sample-identical across the change.

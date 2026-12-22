@@ -19,6 +19,7 @@ use super::{Landmarks, Performance, RowTimes, Score, Segment, Syllable, Voice, S
 /// One control sample per millisecond. Interpolation keeps the oscillator
 /// continuous and makes even a densely edited phrase cheap to audition.
 const STEP: usize = SAMPLE_RATE as usize / 1000;
+const VIBRATO_ONSET: f32 = 0.13;
 
 pub(super) struct Plan {
     pub performance: Performance,
@@ -438,9 +439,9 @@ impl Gesture<'_> {
         }
         let (melody, depth) = self.melody(sample, base, target.vibrato);
         let vibrato = depth * phase.sin();
-        if let Some(hold) = &self.hold {
-            hold.vibrato(&mut target, support * depth, phase);
-        }
+        let vibrato_gain = self.hold.as_ref().map_or(1.0, |hold| {
+            hold.vibrato(&mut target, support * depth, phase)
+        });
         let midi = spoken + song * (melody + vibrato - spoken) + target.bend;
         let mut gain = target.gain + 4.0 * s.emphasis;
         let mut tension = target.tension + 0.19 * s.emphasis + song * vibrato * 0.12;
@@ -456,7 +457,7 @@ impl Gesture<'_> {
             breath += amount * 0.13 * speech.release * (1.0 - breath);
         }
         // Small fluctuations in loudness and spectral tilt follow the vibrato.
-        gain += song * vibrato * 1.4;
+        gain += song * vibrato * 1.4 * vibrato_gain;
         let mut roughness = target.roughness;
         // IPA describes a quality. A numeric edit can specify its exact depth.
         match phone.phonation {
@@ -521,7 +522,7 @@ impl Gesture<'_> {
         let t = seconds(sample) as f32;
         let age = seconds(sample.saturating_sub(self.row.vowel.unwrap_or(self.row.start))) as f32;
         let delay = voice.vibrato_delay as f32;
-        let depth = depth * smooth((age - delay) / 0.13);
+        let depth = depth * smooth((age - delay) / VIBRATO_ONSET);
         let residual = 0.047 * (t * 9.3).sin() + 0.022 * (t * 19.7 + 0.6).sin();
         target += voice.drift * residual;
         if voice.fluctuation > 0.0 {

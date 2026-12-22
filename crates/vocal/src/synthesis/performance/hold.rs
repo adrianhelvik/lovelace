@@ -5,6 +5,9 @@
 use super::{seconds, smooth, Phone, RowTimes, Score, Span, Syllable, Targets};
 use crate::synthesis::{notation::Control, ResolvedMovement};
 
+// The measured gesture reaches its full strength at normal hold support.
+const REFERENCE_SUPPORT: f32 = 0.7;
+
 pub(super) struct Hold {
     start: usize,
     seconds: f32,
@@ -19,6 +22,7 @@ pub(super) struct Hold {
     colour: bool,
     depth: bool,
     rate: bool,
+    steady_vibrato: f32,
 }
 
 impl Hold {
@@ -39,7 +43,8 @@ impl Hold {
         }
         let hold_end = span.end - span.offglide_samples.unwrap_or_default();
         let duration = seconds(hold_end - span.start) as f32;
-        let amount = voice.support * smooth((duration - 0.55) / 0.85);
+        let length = smooth((duration - 0.55) / 0.85);
+        let amount = voice.support * length;
         if amount == 0.0 {
             return None;
         }
@@ -69,6 +74,25 @@ impl Hold {
             0.0
         };
         let free_vibrato = syllable.vibrato.is_none() && !written(Control::Vibrato);
+        let free_rate =
+            free_vibrato && syllable.vibrato_rate.is_none() && !written(Control::VibratoRate);
+        let free_level =
+            syllable.gain.0.len() <= 1 && score.gain.0.len() <= 1 && !written(Control::Gain);
+        // The level gesture belongs to a hold that can ring for at least one
+        // cycle after the written delay and the standard vibrato onset ramp.
+        let vowel = row.vowel.unwrap_or(row.start);
+        let vibrato_time = seconds(hold_end.saturating_sub(vowel)) - voice.vibrato_delay;
+        let steady = voice.model == "physical"
+            && voice.profile.is_some()
+            && syllable.pitch.len() == 1
+            && phone.vowel()
+            && !phone.diphthong()
+            && phone.edit.is_none()
+            && free_rate
+            && free_level
+            && free_pitch
+            && vibrato_time
+                >= f64::from(super::VIBRATO_ONSET) + 1.0 / f64::from(voice.vibrato_rate);
         let singer = voice
             .model
             .bytes()
@@ -85,7 +109,7 @@ impl Hold {
             } else {
                 0.0
             },
-            level: syllable.gain.0.len() <= 1 && score.gain.0.len() <= 1 && !written(Control::Gain),
+            level: free_level,
             // The final fade continues through the turn. Let a written
             // ending replace that fade without cancelling the earlier swell.
             release: release && !written_before(Control::Gain, span.end),
@@ -96,7 +120,12 @@ impl Hold {
                 && voice.tension.0.len() <= 1
                 && !written(Control::Tension),
             depth: free_vibrato,
-            rate: free_vibrato && syllable.vibrato_rate.is_none() && !written(Control::VibratoRate),
+            rate: free_rate,
+            steady_vibrato: if steady {
+                length * smooth(voice.support / REFERENCE_SUPPORT)
+            } else {
+                0.0
+            },
         })
     }
 
@@ -105,6 +134,7 @@ impl Hold {
         let age = seconds(sample - self.start) as f32;
         let left = self.seconds - age;
         let amount = self.amount * smooth((target.sung - 0.25) / 0.75);
+        let steady = self.steady_vibrato > 0.0 && target.vibrato > 0.0;
         // Carry a little of the pitch approach into the ringing vowel.
         let attack = 1.0 - smooth(age / self.arrival.max(0.0001));
         let pitch = amount * self.drift;
@@ -116,7 +146,12 @@ impl Hold {
         }
         if self.level && self.release {
             // Only a phrase-final sound can fall away without masking a coda.
-            let fall = self.seconds.min(1.6) * 0.31;
+            let fall = if steady {
+                // Release over about one cycle at the requested rate.
+                (0.88 / target.vibrato_rate).clamp(0.12, 0.22)
+            } else {
+                self.seconds.min(1.6) * 0.31
+            };
             target.gain -= 6.0 * amount * smooth(1.0 - left / fall);
         }
         let weight = amount * smooth((age - 0.04) / 0.27) * smooth((left - 0.04) / 0.12);
@@ -130,7 +165,9 @@ impl Hold {
         let effort = 0.73 * push + 0.47 * flow;
         let ripple = noise(self.seed.rotate_left(11), age * 22.5);
         if self.level {
-            target.gain += weight * (6.1 * (swell - 0.35) + 2.3 * effort + 0.95 * ripple);
+            // Match the centre level of an ordinary hold through the release.
+            let shape = if steady { 0.68 } else { swell };
+            target.gain += weight * (6.1 * (shape - 0.35) + 2.3 * effort + 0.95 * ripple);
         }
         if self.colour {
             target.tension += weight * (0.54 * (swell - 0.52) + 0.25 * effort + 0.10 * ripple);
@@ -146,7 +183,12 @@ impl Hold {
         // Let the vibration grow into the note. A zero depth stays zero,
         // and even the widest cycle stays within the singer's chosen depth.
         if self.depth {
-            let opening = 1.0 - smooth((u - 0.08) / 0.58);
+            let opening = if steady {
+                // A longer note sustains the vibrato without slowing its growth.
+                1.0 - smooth((age - 0.08) / 0.44)
+            } else {
+                1.0 - smooth((u - 0.08) / 0.58)
+            };
             let narrow = 0.68 * opening + 0.13 * (1.0 - effort);
             target.vibrato *= 1.0 - weight * narrow;
         }
@@ -162,13 +204,20 @@ impl Hold {
     }
 
     /// Brightness and intensity need not peak at the top of a pitch cycle.
-    /// Follow the actual depth after the attack delay and written changes.
-    pub(super) fn vibrato(&self, target: &mut Targets, depth: f32, phase: f32) {
+    /// A steady physical hold already acquires amplitude modulation as its
+    /// harmonics move through the tract. Retain the colour cue in that case.
+    pub(super) fn vibrato(&self, target: &mut Targets, depth: f32, phase: f32) -> f32 {
+        let gain = 1.0 - self.steady_vibrato * smooth((target.sung - 0.25) / 0.75);
         if self.level {
-            target.gain += 3.4 * depth * (phase + 1.68).sin();
+            target.gain += 3.4 * depth * (phase + 1.68).sin() * gain;
         }
         if self.colour {
             target.tension += 0.51 * depth * (phase + 0.81).sin();
+        }
+        if self.level {
+            gain
+        } else {
+            1.0
         }
     }
 }
@@ -187,4 +236,128 @@ fn mix(mut x: u64) -> u64 {
     x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
     x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
     x ^ (x >> 31)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::synthesis::{PhysicalProfile, SAMPLE_RATE};
+    use crate::Curve;
+
+    fn held(row: &Syllable, symbol: char, delay: f64) -> Hold {
+        with_support(row, symbol, delay, REFERENCE_SUPPORT).unwrap()
+    }
+
+    fn with_support(row: &Syllable, symbol: char, delay: f64, support: f32) -> Option<Hold> {
+        let mut score = Score::default();
+        score.voice.model = "physical".into();
+        score.voice.profile = Some(PhysicalProfile::Heart);
+        score.voice.vibrato_delay = delay;
+        score.voice.support = support;
+        let phone = Phone {
+            symbol,
+            ..Phone::default()
+        };
+        let span = Span {
+            start: 0,
+            end: 3 * SAMPLE_RATE as usize,
+            offglide_samples: None,
+            symbol,
+            stress: 0.0,
+            syllabic: false,
+        };
+        Hold::new(&score, &phone, span, row, &RowTimes::default(), &[], true)
+    }
+
+    #[test]
+    fn steady_hold_develops_vibrato_earlier_without_adding_a_second_level_cycle() {
+        let row = Syllable {
+            pitch: vec![57.0],
+            ..Syllable::default()
+        };
+        let trial = held(&row, 'ɑ', 0.19);
+        let mut stock = held(&row, 'ɑ', 0.19);
+        stock.steady_vibrato = 0.0;
+        let target = Targets {
+            sung: 1.0,
+            vibrato: 0.6,
+            vibrato_rate: 5.4,
+            ..Targets::default()
+        };
+        let (mut old, mut new) = (target, target);
+        let mut phase = 0.4;
+        let mut other_phase = phase;
+        let sample = (SAMPLE_RATE as usize) / 2;
+        stock.shape(sample, &mut old, &mut phase);
+        trial.shape(sample, &mut new, &mut other_phase);
+        assert!(new.vibrato > old.vibrato);
+        assert!(new.vibrato <= target.vibrato);
+        assert_eq!(phase, other_phase);
+
+        let (mut old, mut new) = (target, target);
+        assert_eq!(stock.vibrato(&mut old, 0.4, phase), 1.0);
+        assert_eq!(trial.vibrato(&mut new, 0.4, phase), 0.0);
+        assert_ne!(old.gain, target.gain);
+        assert_eq!(new.gain, target.gain);
+        assert_eq!(new.tension, old.tension);
+    }
+
+    #[test]
+    fn written_dynamics_vibrato_turns_and_diphthongs_keep_the_previous_gesture() {
+        let ordinary = Syllable {
+            pitch: vec![57.0],
+            ..Syllable::default()
+        };
+        for row in [
+            Syllable {
+                gain: Curve(vec![(0.0, -6.0), (1.0, 0.0)]),
+                ..ordinary.clone()
+            },
+            Syllable {
+                vibrato: Some(Curve::constant(0.6)),
+                ..ordinary.clone()
+            },
+            Syllable {
+                vibrato_rate: Some(Curve(vec![(0.0, 4.0), (1.0, 6.0)])),
+                ..ordinary.clone()
+            },
+            Syllable {
+                pitch: vec![57.0, 59.0],
+                ..ordinary.clone()
+            },
+        ] {
+            assert_eq!(held(&row, 'ɑ', 0.19).steady_vibrato, 0.0);
+        }
+        assert_eq!(held(&ordinary, 'A', 0.19).steady_vibrato, 0.0);
+    }
+
+    #[test]
+    fn a_long_delay_keeps_the_previous_level_gesture() {
+        let row = Syllable {
+            pitch: vec![57.0],
+            ..Syllable::default()
+        };
+        assert!(held(&row, 'ɑ', 2.60).steady_vibrato > 0.0);
+        assert_eq!(held(&row, 'ɑ', 2.77).steady_vibrato, 0.0);
+    }
+
+    #[test]
+    fn automatic_level_modulation_follows_hold_support_continuously() {
+        let row = Syllable {
+            pitch: vec![57.0],
+            ..Syllable::default()
+        };
+        let gain = |support| {
+            let mut target = Targets {
+                sung: 1.0,
+                ..Targets::default()
+            };
+            with_support(&row, 'ɑ', 0.19, support)
+                .map_or(1.0, |hold| hold.vibrato(&mut target, 0.4, 0.5))
+        };
+        assert_eq!(gain(0.0), 1.0);
+        assert!((gain(0.00001) - 1.0).abs() < 0.0001);
+        assert!((gain(REFERENCE_SUPPORT / 2.0) - 0.5).abs() < f32::EPSILON);
+        assert_eq!(gain(REFERENCE_SUPPORT), 0.0);
+    }
 }

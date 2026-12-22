@@ -72,6 +72,48 @@ For evidence behind these choices, including failed interventions, see
 the [lab notebook](voice-lab-notebook.md). For phonetics and musical
 performance, see [From speech to singing](voice-research.md).
 
+## Hold a steady note
+
+A long, single-pitch vowel with a physical profile can start vibrato
+without making the listener wait longer for a longer note. As the pitch
+moves, the harmonics pass through the tract's resonances and change
+level. The automatic gesture leaves room for that change. It acts
+gradually as `support` increases and as the performance moves from
+speech into song.
+
+The vowel needs more than 550 ms and room for one cycle after the
+vibrato delay and 130 ms entrance. Explicit pitch bends or level
+contours, a syllable vibrato depth or rate, movements on those controls,
+edited phones, diphthongs and turns keep their previous treatment.
+For a *messa di voce*, write the rise and fall in gain. See
+[the singer comparisons](voice-lab-notebook.md#22-december--let-the-resonances-shape-vibrato).
+
+## Start a difficult note
+
+A high vowel can fall silent while the singer still has air. Compare
+three ways of starting and sustaining the same 650 Hz /ə → i/ change
+with [voice_onset](../crates/vocal/examples/voice_onset.rs). Each
+command writes 0.8 seconds of 24 kHz mono audio. The player below
+leaves headroom for loud resonances.
+
+```sh
+cargo build --release -p lovelace-vocal --example voice_onset
+for mode in raw prepared feedback
+do
+  target/release/examples/voice_onset "$mode" front |
+    ffplay -v error -nodisp -autoexit -f f32le -ar 24000 -ch_layout mono -af volume=0.4 -
+done
+```
+
+Try `back` for /ɑ → u/ at 785 Hz or `easy` for the same front-vowel
+change at 220 Hz. In `prepared` the folds come together briefly as the
+pressure rises. In `feedback` the controller also watches the range of
+glottal flow over about two periods, with a 5 ms minimum. It raises
+adduction when oscillation weakens and lets it relax when oscillation
+recovers. The measurement comes from `PhysicalVoice::probe`. It does
+not require a microphone or a voice pack. This example exposes the
+tradeoff between an intentional breathy sound and reliable oscillation.
+
 ## Imitate one take
 
 Install the [voice pack](../examples/voice/README.md#voices) once for the
