@@ -495,7 +495,7 @@ pub(crate) fn visit_nodes<'a>(nodes: &'a [SceneNode], visit: &mut dyn FnMut(&'a 
     }
 }
 
-fn find_node_in<'a>(nodes: &'a [SceneNode], name: &str) -> Option<&'a SceneNode> {
+pub(crate) fn find_node_in<'a>(nodes: &'a [SceneNode], name: &str) -> Option<&'a SceneNode> {
     for node in nodes {
         match node {
             SceneNode::Place(p) if p.name == name => return Some(node),

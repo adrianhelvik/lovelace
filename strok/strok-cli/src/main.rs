@@ -5,7 +5,7 @@ mod watch;
 use anyhow::{Context, Result};
 use clap::Parser;
 use std::collections::BTreeMap;
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 use std::path::Path;
 use strok_core::audit;
 use strok_core::document::Document;
@@ -739,6 +739,7 @@ fn run() -> Result<()> {
                         workers: *workers,
                         world_samples: *quality,
                         audio: audio.as_ref().map(std::path::PathBuf::from),
+                        progress: std::io::stderr().is_terminal().then_some(show_progress),
                         ..Default::default()
                     };
 
@@ -2826,6 +2827,22 @@ fn insert_into_shape_block(path: &Path, shape_name: &str, op_line: &str) -> Resu
 
     std::fs::write(path, &new_content)?;
     Ok(())
+}
+
+/// One line that is written over itself while a film is made.
+fn show_progress(done: u32, total: u32, elapsed: f64) {
+    if done == total {
+        eprint!("\x1b[2K");
+        return;
+    }
+    let left = elapsed / f64::from(done) * f64::from(total - done);
+    let left = match left {
+        s if s < 1.5 => "1 second".to_string(),
+        s if s < 90.0 => format!("{s:.0} seconds"),
+        s if s < 5400.0 => format!("{:.0} minutes", s / 60.0),
+        s => format!("{:.1} hours", s / 3600.0),
+    };
+    eprint!("\x1b[2Kframe {done} of {total}, {left} left\r");
 }
 
 #[cfg(test)]

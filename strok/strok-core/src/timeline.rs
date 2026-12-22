@@ -162,6 +162,81 @@ fn shift(
 
 // ── Movements ─────────────────────────────────────────────────────────
 
+/// Whether `target` is a thing that stands in a world, as `room.mug` is, and
+/// not one that is drawn, as `card.title` is.
+pub(crate) fn stands_in_world(scene: &Scene, nodes: &[SceneNode], target: &str) -> bool {
+    let Some((outer, inner)) = target.split_once('.') else {
+        return false;
+    };
+    match component_of(scene, nodes, outer).and_then(|name| scene.find_component(&name)) {
+        Some(component) => stands_in_world(scene, &component.children, inner),
+        None => true,
+    }
+}
+
+/// The component that `card.title` is in, where `card` is the component or one
+/// that has been placed.
+fn component_of(scene: &Scene, nodes: &[SceneNode], name: &str) -> Option<String> {
+    if scene.find_component(name).is_some() {
+        return Some(name.to_string());
+    }
+    match crate::scene::find_node_in(nodes, name) {
+        Some(SceneNode::Instance(instance)) => Some(instance.component.clone()),
+        _ => None,
+    }
+}
+
+/// Move the things inside components, and return the movements that are left.
+/// `badge.disc` moves the disc in every badge. When `mark` is one badge that
+/// has been placed, `mark.disc` moves the disc in that one only.
+pub(crate) fn move_insides(scene: &mut Scene, tracks: &[Track], t: f64) -> Result<Vec<Track>> {
+    let mut left = Vec::new();
+    let mut inside: BTreeMap<String, Vec<Track>> = BTreeMap::new();
+    for track in tracks {
+        let path = track.kind.path();
+        let split = path.as_deref().and_then(|p| p.split_once('.'));
+        let found = split.and_then(|(outer, inner)| {
+            Some((outer, inner, component_of(scene, &scene.nodes, outer)?))
+        });
+        let Some((outer, inner, component)) = found else {
+            left.push(track.clone());
+            continue;
+        };
+        if component != outer {
+            let copy = scene.find_component(&component).cloned();
+            if let Some(mut copy) = copy {
+                copy.name = outer.to_string();
+                scene.components.push(copy);
+            }
+            let node = holder(&mut scene.nodes, outer);
+            let node = node.and_then(|n| n.iter_mut().find(|n| n.name() == Some(outer)));
+            if let Some(SceneNode::Instance(instance)) = node {
+                instance.component = outer.to_string();
+            }
+        }
+        let mut track = track.clone();
+        track.kind = track.kind.with_path(inner);
+        inside.entry(outer.to_string()).or_default().push(track);
+    }
+    for (name, tracks) in inside {
+        let Some(i) = scene.components.iter().position(|c| c.name == name) else {
+            continue;
+        };
+        // For a moment the inside of the component is the page.
+        let children = std::mem::take(&mut scene.components[i].children);
+        let page = std::mem::replace(&mut scene.nodes, children);
+        let moved = crate::animate::move_things(scene, &tracks, t);
+        scene.components[i].children = std::mem::replace(&mut scene.nodes, page);
+        moved.map_err(|e| match e {
+            StrokError::ParseError(message) => {
+                StrokError::ParseError(format!("inside '{name}', {message}"))
+            }
+            other => other,
+        })?;
+    }
+    Ok(left)
+}
+
 /// Give every movement one target and a value to start from.
 pub(crate) fn settle(scene: &Scene, tracks: &[Track]) -> Result<Vec<Track>> {
     let mut all = Vec::with_capacity(tracks.len());
@@ -269,6 +344,27 @@ fn find_world<'a>(nodes: &'a [SceneNode], name: &str) -> Option<&'a World> {
 }
 
 impl TrackKind {
+    /// Everything that says where the thing is, as in `card.room.mug`.
+    fn path(&self) -> Option<String> {
+        match self {
+            Self::NodeProp { target, .. } | Self::Show { target, .. } => Some(target.clone()),
+            // The last part is not a component, so it cannot be split off.
+            Self::WorldCamera { world, .. } => Some(world.clone()),
+            Self::WorldProp { world, .. } => Some(world.clone()),
+            _ => None,
+        }
+    }
+
+    fn with_path(&self, path: &str) -> Self {
+        let mut moved = self.clone();
+        match &mut moved {
+            Self::NodeProp { target, .. } | Self::Show { target, .. } => *target = path.into(),
+            Self::WorldCamera { world, .. } | Self::WorldProp { world, .. } => *world = path.into(),
+            _ => {}
+        }
+        moved
+    }
+
     /// What it is about, when that can be one of many.
     fn target(&self) -> Option<String> {
         match self {

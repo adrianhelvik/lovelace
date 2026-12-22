@@ -329,3 +329,29 @@ world room
         .unwrap();
     assert!(shadow < 0xc1 - 30, "the ball has no shadow: {shadow}");
 }
+
+#[test]
+fn a_page_that_stands_on_the_floor_is_seen_to_its_lower_edge() {
+    if !available() {
+        return;
+    }
+    let room = draw(
+        &format!(
+            "{PAGE}world room
+  light window
+  floor oak
+  place page shape=page at=0,0,0
+  place ball solid=sphere at=6,0,-6 size=0.4
+  camera flat fit=page
+"
+        ),
+        0.1,
+    );
+    for y in 176..180 {
+        let found = room.get_pixel(160, y).0;
+        assert!(
+            near(found, [0xf4, 0xec, 0xd8, 255], 2),
+            "row {y}: {found:?}"
+        );
+    }
+}

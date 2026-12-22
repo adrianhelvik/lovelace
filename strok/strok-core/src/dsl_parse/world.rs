@@ -504,13 +504,14 @@ fn parse_light(line: &Line, env: &Env) -> Result<LightSpec> {
         }
     };
     let attrs = parse_kv_attrs(&line.tokens[2..]);
-    let of_a_photo = ["heading", "eye", "strength"];
-    let keys = LightValue::ALL.iter().map(|(_, n)| *n);
-    let keys: Vec<&str> = match photo {
-        true => keys.filter(|k| of_a_photo.contains(k)).collect(),
-        false => keys.filter(|k| *k != "eye").collect(),
+    let own = source.values();
+    let keys = LightValue::ALL.iter().filter(|(v, _)| own.contains(v));
+    let keys: Vec<&str> = keys.map(|(_, n)| *n).collect();
+    let what = match photo {
+        true => "a light from a photo".to_string(),
+        false => format!("the light '{name}'"),
     };
-    known(line, &attrs, "a light", &[&keys])?;
+    known(line, &attrs, &what, &[&keys])?;
     let mut values = Vec::new();
     for (value, key) in LightValue::ALL {
         if let Some(n) = number(line, &attrs, key, env)? {

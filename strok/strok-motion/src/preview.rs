@@ -557,6 +557,16 @@ play(music)
             Some([7.5, 0.0, 8.0, 8.0])
         );
 
+        // The parts of the song are moments that a timeline can use.
+        let sections = vec![("first".to_string(), 0.0), ("second".to_string(), 1.5)];
+        assert_eq!(info.clock.sections, sections);
+        let named = source("").replace("1bar..2bars", "second..second+1bar");
+        let named = Preview::new(&named, Some(&path), &options).unwrap();
+        assert_eq!(
+            named.layers(2.25).unwrap()[0].bbox,
+            score.layers(2.25).unwrap()[0].bbox
+        );
+
         let explicit = Preview::new(&source("bpm=120"), Some(&path), &options).unwrap();
         let info = explicit.info();
         assert_eq!(info.duration, 4.0);

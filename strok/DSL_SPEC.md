@@ -912,6 +912,151 @@ instance cta from=button variant=primary label="Get started" at=20,160
 
 ---
 
+## Worlds: solid things in real light
+
+A `world` is a room with depth inside the drawing. It is lit by tracing paths of
+light, so shadows, reflections, glass and blur behave as they do in a photo.
+The room is an ordinary layer: flat shapes can lie below it, on top of it, and
+stand inside it.
+
+```strok
+documentsize 1280x720
+
+shape logo template=text
+  content "Lace"
+  font-size 200
+solid letters template=extrude shape=logo depth=0.12
+  material brass
+
+world room
+  light window
+  floor oak
+  place letters solid=letters at=0,0,0 size=1.4xauto
+  place ball solid=sphere at=0.9,0,0.4 size=0.2
+    material glass
+  camera wide from=1.2,1.1,3.2 look=letters aperture=2.8
+```
+
+Positions are `x,y,z`: right, up, and towards the viewer. A length of 1 is about
+a meter. Things stand on the floor, so `at=0,0,0` puts the bottom of a thing in
+the middle of it.
+
+### `world`
+
+`world <name> [at=x,y] [size=WxH] [opacity=] [blend=] [exposure=] [samples=]`
+
+`at` and `size` are the rectangle on the page, which is the whole page unless
+something else is said. `exposure` is in stops. Rooms can stand in groups, frames
+and components. The lines inside it:
+
+| | |
+|---|---|
+| `light <name>` | Where the light comes from. Lamps: `studio` (the usual), `softbox`, `window`, `rim`, `dark`. Skies: `noon`, `golden-hour`, `blue-hour`, `overcast`, `night`. |
+| `light "place.hdr"` | A photo of a real place, all the way around, as the light and the backdrop. |
+| `floor <material>` | A floor. `floor shadow` is invisible and only receives shadows. `height=` moves it. |
+| `backdrop none`, `sky` or `#hex` | What is seen behind the things. With `none` the page shows. |
+| `place <name> solid=` or `shape=` | One thing. |
+| `camera <name>` | Where it is seen from. The first camera is used, and a timeline can go to the others. |
+| `repeat i 5` | The lines below it, five times. |
+
+Every light has `strength=`. A sky also has `sun=` (degrees above the horizon),
+`heading=` (degrees around), `haze=` and `clouds=`. A photo has `heading=`,
+`strength=` and `eye=`, the height above the floor it was taken from.
+
+**A photo is the fastest way to a believable picture.** With `backdrop sky` and
+`floor shadow` the ground of the photo becomes the floor, and things leave their
+shadows on it:
+
+```strok
+world outside
+  light "forest.hdr" heading=40
+  backdrop sky
+  floor shadow
+  place chair solid=chair
+  camera a from=1.2,1,3 look=chair
+```
+
+### `place` in a world
+
+`place <name> solid=<solid>|shape=<shape or component>`, with
+
+- `at=x,y,z` for where it stands, or `center=x,y,z` for where its middle is.
+- `on=<thing>` to stand on top of something. `at` then moves it from there.
+- `size=`: one number for the longest side, `WxH` or `WxHxD`, where one of them can be
+  `auto`. A `sphere`, `box`, `cylinder`, `cone`, `torus` or `capsule` needs no
+  `solid` line of its own.
+- `rotation=30` around the upright axis, or `rotation=x,y,z`.
+- `scale=`, and any material attribute.
+
+`shape=` stands a flat drawing up in the room, like a poster or a screen. A
+component works too, with everything that moves in it. Its colors are exactly
+those of the drawing.
+
+### `solid`
+
+`solid <name> template=<kind> [size=] [bevel=]` makes a thing that can be placed
+many times. The kinds are the six above and
+
+- `extrude shape=<shape> depth=`: a drawing or a text with thickness.
+- `lathe shape=<shape>`: a profile turned around its left edge, for vases, cups and
+  lamps.
+- `model src="chair.glb"`: a 3D model from another tool, in glTF format. It keeps
+  its own size and materials. `clip="Walk"` runs one of its animations with the
+  clock, and `moment=$t*2` decides how many seconds into it. Compressed files
+  (Draco, meshopt, KTX2) are not read.
+
+### Materials
+
+`material <name>` below a solid, a place or a floor. Built-in names:
+
+`paint` `paper` `plastic` `rubber` `ceramic` `lacquer`, `gold` `silver` `copper`
+`brass` `steel` `brushed-steel` `aluminium` `iron` `chrome` `hammered-copper`, `glass`
+`frosted-glass` `water` `rippled-water` `diamond` `ice`, `wax` `skin` `milk`, `marble`
+`dark-marble` `concrete` `plaster` `terrazzo` `oak` `walnut` `planks` `tiles`, `linen`
+`velvet` `leather` `snow`.
+
+`fill` changes the color, and takes gradients and shaders. Give your own a name
+with a `material` line at the top level:
+
+```strok
+material rust from=iron fill=#a04020 roughness=0.8 texture=concrete
+```
+
+The values go from 0 to 1 unless something else is said:
+
+| | |
+|---|---|
+| `metal` `roughness` `clear` | metal or not, polished to matte, how much light goes through |
+| `coat` `fuzz` `soft` | varnish on top, cloth that lights up at its edges, light that sinks in |
+| `glow` | gives light. 1 is as bright as white paper |
+| `bend` | how much light bends in it: 1.33 for water, 1.5 for glass |
+| `texture` `grain` `bump` `wear` | the pattern of another material, its size, its depth, and small scratches |
+
+### `camera`
+
+- `from=x,y,z` is where it stands. `orbit=right,up` in degrees with `distance=` goes
+  around instead. Without either it finds a view that shows everything.
+- `look=` is a thing or a point. A camera follows a thing that moves.
+- `lens=` in millimeters: 24 is wide, 50 is usual, 100 is close.
+- `aperture=2.8` blurs what is not in focus, and 16 hardly does. `focus=` is another
+  thing or point than the one it looks at.
+- **`fit=<thing>` stands right in front of a flat drawing, so that it fills the
+  picture.** The drawing then looks just as it does without a world. Go from there to
+  another camera, and a flat page turns out to stand in a room. See
+  [Make it real](../examples/make-it-real/).
+
+### Between flat and solid
+
+A thing in a world has a rectangle on the page. Flat shapes can use it like any
+other: `place label shape=note at=room.ball.top align=bottom offset=0,-12` follows the
+ball wherever it and the camera go.
+
+### Speed
+
+Worlds need a graphics card that can trace rays, and an error says so when there is
+none. `--quality 0.1` gives a draft in a tenth of the light, and `samples=` in the document decides what
+full quality is. A picture of a room where nothing moves is kept, and drawn once.
+
 ## Full Example
 
 ```
@@ -1042,9 +1187,60 @@ Track kinds:
   space (`base` or `default` selects the base palette).
 - `<start>..<end> token <name> <#hex1> -> <#hex2> [ease=<curve>]` — morphs a
   single palette token in Oklab.
-- `<start>..<end> <target> <prop> <from> -> <to> [ease=<curve>]` — animates a
-  named `place`, `group`, or `frame`. Supported properties: `at`, `offset`,
-  `size`, `scale`, `rotation`, `opacity`, `blur`, `fill`, `stroke`.
+- `<start>..<end> <target> <prop> [<from>] -> <to> [-> <to>…] [ease=<curve>]` — animates a
+  named `place`, `group`, `frame`, `instance`, `boolean` or `world`. Supported
+  properties: `at`, `offset`, `size`, `scale`, `rotation`, `opacity`, `blur`, `fill`,
+  `stroke`. A property that the target does not have is an error.
+- `<start>..<end> <target> enter|leave [<look>] [by=<distance>] [ease=<curve>]` — brings
+  something into view, or takes it away.
+
+**Leave out what the timeline can find out.** A movement without a start goes on
+from wherever the thing is, and it can pass several values in equal parts of the
+time:
+
+```strok
+timeline duration=8s
+  0s..1s title enter rise
+  1s..2s moon at -> 260,60
+  2s..5s moon at -> 300,90 -> 340,60 -> 300,30
+  7s..8s title leave fade
+```
+
+`enter` hides a thing until the line starts, and `leave` hides it after the line
+ends. The looks are `fade`, `rise`, `fall`, `left`, `right`, `pop` and `type`, where a
+text appears one letter at a time. `by=` is how far it moves.
+
+**`stagger=<time>` lets many things go one after another.** `dot-*` is everything with
+a name that starts with `dot-`. A group with `stagger` moves the things inside it.
+A negative time starts with the last one.
+
+```strok
+  0s..0.6s dot-* enter pop stagger=0.08s
+  2s..3s menu offset 0,0 -> 0,20 stagger=-0.1s
+```
+
+**Moments can have names.** `cue <name> <time>` gives one a name, and the sections of
+an attached `.lace` score have names already. Add or subtract a time from either.
+When a section is played several times, `chorus.2` is the second one.
+
+```strok
+timeline duration=8bars audio="song.lace"
+  cue drop chorus+4beats
+  drop-1beat..drop title leave fall
+  drop..drop+1bar logo enter pop
+```
+
+**A dot goes inside.** `room.mug` is the mug in the world `room`, and `card.title` is the
+title in the component `card`, in every copy of it. When `first` is one copy, placed
+with `instance`, `first.title` is the title in that copy only.
+
+| In a world | |
+|---|---|
+| `room.mug at`, `rotation`, `scale`, `glow` | moves or lights up one thing |
+| `room.mug enter pop` | solid things use `pop`, `rise`, `fall`, `left` and `right` |
+| `room.camera flat -> wide` | goes from one camera to another |
+| `room.light sun`, `heading`, `haze`, `clouds`, `strength`, `eye` | changes the light |
+| `room.exposure 0 -> 1` | in stops |
 
 A group `scale` track replaces the group's authored scale at each frame.
 Endpoints can be uniform or per-axis, for example
@@ -1056,7 +1252,8 @@ Easing curves: `linear`, `in`, `out`, `in-out`, `in-quad`, `out-quad`,
 
 ### 3. Virtual `camera` tracks
 
-Animate the viewport (`viewBox`) smoothly without transforming every element:
+These move over the flat page. The cameras of a `world` have
+names of their own, as above. Animate the viewport (`viewBox`) smoothly without transforming every element:
 
 ```strok
 timeline duration=5s fps=30

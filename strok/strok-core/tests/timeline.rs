@@ -221,6 +221,23 @@ fn a_property_that_a_thing_does_not_have_is_an_error() {
 }
 
 #[test]
+fn a_lamp_has_no_sun_to_move() {
+    let world = |light: &str, line: &str| {
+        let source = format!(
+            "world room\n  light {light}\n  place a solid=box\ntimeline duration=2s\n  0s..1s {line}\n"
+        );
+        let scene = parse_file_at(&source, clock(0.5)).map_err(|e| e.to_string())?;
+        apply_timeline_and_scheme(&scene, 0.5, None).map_err(|e| e.to_string())
+    };
+    world("noon sun=20", "room.light sun -> 60").unwrap();
+    world("window", "room.light strength 0 -> 1").unwrap();
+    let error = world("window sun=20", "room.exposure 0 -> 1").unwrap_err();
+    assert!(error.contains("the light 'window' has no"), "{error}");
+    let error = world("window", "room.light sun 20 -> 60").unwrap_err();
+    assert!(error.contains("has no sun"), "{error}");
+}
+
+#[test]
 fn every_kind_of_line_is_written_back_the_same() {
     let lines = "  0s..1s title enter rise by=20\n  0s..1s dots leave fade stagger=0.1s\n  \
                  1s..2s dot-1 at -> 40,0\n  1s..2s room.ball at -> 0,3,0\n  2s..3s dot-* opacity 1 -> 0 stagger=-0.2s";
@@ -261,4 +278,55 @@ place next shape=s at=one.disc.right size=5x5
     assert_eq!(boxes["card"], (50.0, 20.0, 90.0, 50.0));
     assert_eq!(boxes["a"], (80.0, 40.0, 90.0, 50.0));
     assert_eq!(boxes["next"].0, boxes["one"].2);
+}
+
+#[test]
+fn a_timeline_reaches_into_components() {
+    let inside = |lines: &str, t: f64, instance: &str| {
+        let source = "\
+documentsize 200x100
+shape s template=rectangle
+timeline duration=4s
+LINES
+component card
+  place disc shape=s at=0,0 size=10x10
+  group row
+    place a shape=s at=0,20 size=10x10
+    place b shape=s at=20,20 size=10x10
+  world room size=20x20
+    place mug solid=box at=0,0,0 size=1
+instance one from=card at=0,0
+instance two from=card at=100,0
+";
+        let scene = parse_file_at(&source.replace("LINES", lines), clock(t)).unwrap();
+        let scene = apply_timeline_and_scheme(&scene, t, None).unwrap();
+        let found = scene.find_node(instance).cloned();
+        let Some(SceneNode::Instance(i)) = found else {
+            panic!("no {instance}");
+        };
+        let mut part = scene.clone();
+        part.nodes = scene.find_component(&i.component).unwrap().children.clone();
+        part
+    };
+    let left = |scene: &Scene, name: &str| strok_core::resolve::element_bboxes(scene)[name].0;
+    // The component's own name is about every copy of it.
+    let lines = "  0s..1s card.disc at -> 10,0";
+    close(left(&inside(lines, 0.5, "one"), "disc"), 5.0);
+    close(left(&inside(lines, 0.5, "two"), "disc"), 5.0);
+    // The name of one copy is about that one.
+    let lines = "  0s..1s two.disc at -> 10,0\n  0s..1s two.row offset -> 8,0 stagger=1s";
+    close(left(&inside(lines, 1.0, "one"), "disc"), 0.0);
+    close(left(&inside(lines, 1.0, "two"), "disc"), 10.0);
+    close(left(&inside(lines, 1.0, "two"), "a"), 8.0);
+    close(left(&inside(lines, 1.0, "two"), "b"), 20.0);
+    let lines = "  0s..1s card.disc enter fade ease=linear";
+    close(opacity(&inside(lines, 0.25, "one"), "disc"), 0.25);
+    // A world inside a component is one step further in.
+    let lines = "  0s..1s card.room.mug at -> 0,2,0\n  0s..1s card.room.mug enter";
+    let scene = inside(lines, 0.5, "one");
+    let Some(SceneNode::World(room)) = scene.find_node("room") else {
+        panic!("no room");
+    };
+    close(room.things[0].at[1], 1.0);
+    assert!(room.things[0].scale > 0.5);
 }

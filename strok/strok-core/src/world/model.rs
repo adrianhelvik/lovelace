@@ -297,6 +297,19 @@ pub enum LightSource {
     Photo(String),
 }
 
+impl LightSource {
+    /// What can be said about this light. A lamp has no sun to move.
+    pub fn values(&self) -> &'static [LightValue] {
+        use LightPreset as P;
+        use LightValue as V;
+        match self {
+            Self::Photo(_) => &[V::Heading, V::Eye, V::Strength],
+            Self::Preset(P::Studio | P::Softbox | P::Window | P::Rim | P::Dark) => &[V::Strength],
+            Self::Preset(_) => &[V::Sun, V::Heading, V::Haze, V::Clouds, V::Strength],
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LightPreset {
     Studio,

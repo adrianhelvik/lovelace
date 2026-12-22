@@ -49,6 +49,9 @@ sequence with a score. The lower play button auditions the film. The main
 transport plays the active DAW song. Install FFmpeg and ffprobe for movie
 export and video clips.
 
+For a picture with depth, render [Make it real](examples/make-it-real/). A flat page
+turns out to stand on a table, and its shapes drop out of it as solid things.
+
 See the [Video workspace guide](daw/VIDEO.md) for editing, file references,
 export and agent access.
 

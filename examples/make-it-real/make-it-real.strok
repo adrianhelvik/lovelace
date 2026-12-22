@@ -1,0 +1,102 @@
+# Three flat shapes are drawn on a page. The page turns out to stand on a
+# table, and the shapes drop out of it as solid things.
+#
+#   strok -f make-it-real.strok animate --out make-it-real.mp4
+
+documentsize 1280x720
+
+palette
+  ink #1d1b20
+  paper #f6efe2
+  coral #ff5a3c
+  blue #2f5bea
+  sun #ffb800
+
+# ── The page ────────────────────────────────────────────────────────
+
+shape sheet template=rectangle
+  fill $paper
+shape line-one template=text
+  content "Draw it flat."
+  font-size 104
+  font-family Helvetica
+  font-weight 700
+  fill $ink
+shape disc template=ellipse
+  fill $coral
+shape tile template=rectangle
+  fill $blue
+  round-corners 14
+shape peak template=triangle
+  fill $sun
+
+component page
+  place paper shape=sheet at=0,0 size=1280x720
+  place words shape=line-one at=120,300
+  place shape-disc shape=disc at=126,410 size=150x150
+  place shape-tile shape=tile at=356,410 size=150x150
+  place shape-peak shape=peak at=586,410 size=172x150
+
+# ── The room ────────────────────────────────────────────────────────
+
+shape line-two template=text
+  content "Make it real."
+  font-size 200
+  font-family Helvetica
+  font-weight 700
+  fill $ink
+solid letters template=extrude shape=line-two depth=0.09 bevel=0.008
+  material lacquer
+    fill #2a2730
+solid ball template=sphere
+  material lacquer
+    fill $coral
+solid cube template=box radius=0.06
+  material glass
+    fill #9db4ff
+solid cone template=cone
+  material brushed-steel
+    fill #ffc53a
+
+world room exposure=0.35
+  light window
+  floor oak
+  place screen shape=page at=0,0,-0.75 size=1.6x0.9
+  place letters solid=letters at=-0.12,0,0.02 size=1.3xauto
+  place ball solid=ball at=-0.82,0,0.34 size=0.24
+  place cube solid=cube at=0.72,0,0.3 size=0.22 rotation=28
+  place cone solid=cone at=0.98,0,-0.1 size=0.24
+  camera flat fit=screen
+  camera wide from=0.95,0.62,3.1 look=0.05,0.36,0 focus=letters lens=41 aperture=2.8
+  camera near from=-0.95,0.36,1.65 look=-0.62,0.2,0.34 focus=ball lens=50 aperture=2
+
+# ── A flat note that follows a solid thing ──────────────────────────
+
+shape note-text template=text
+  content "still a circle"
+  font-size 40
+  font-family Helvetica
+  font-weight 600
+  text-anchor middle
+  fill $ink
+place note shape=note-text at=room.ball.top align=bottom offset=0,-24
+
+# ── What happens when ───────────────────────────────────────────────
+
+timeline duration=8bars audio="make-it-real.lace"
+  cue drop room
+
+  page..page+4beats page.words enter type
+  page+4beats..page+5beats page.shape-* enter pop stagger=1beat
+
+  lift..room+1bar room.camera flat -> wide ease=in-out-cubic
+
+  # The shapes fall off the page, and land as solid things.
+  drop-2beats..drop-1beat page.shape-* leave fall by=200 stagger=0.5beats
+  drop-1beat..drop room.ball enter fall by=1.4 ease=out-bounce
+  drop..drop+1beat room.cube enter fall by=1.4 ease=out-bounce
+  drop+1beat..drop+2beats room.cone enter fall by=1.4 ease=out-bounce
+  drop+2beats..drop+4beats room.letters enter rise by=0.4 ease=out-cubic
+
+  drop+1.5bars..drop+3bars room.camera -> near ease=in-out-cubic
+  drop+2.75bars..drop+3bars note enter rise by=16

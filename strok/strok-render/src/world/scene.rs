@@ -469,7 +469,7 @@ impl Layout {
     fn add_floor(&mut self, job: &WorldJob, floor: &Floor, paper_white: f64) {
         let studio = matches!(job.light, Light::Studio { .. } | Light::Dark);
         let mut surface = surface(&floor.material, paper_white);
-        let mut height = floor.height;
+        let height = floor.height;
         let shape = if floor.shadow_only && matches!(job.backdrop, Backdrop::Sky) {
             // The picture behind the world goes on below the things in it.
             let chalk = Material {
@@ -501,8 +501,9 @@ impl Layout {
                 };
                 let mut below = self::surface(&paper, paper_white);
                 below.flags |= ONE_SIDED;
-                self.push_floor(cove, below, None, height, SEES_SOLID);
-                height += self.radius * 2e-3;
+                // Just below, so that things stand exactly on the floor.
+                let lower = height - self.radius * 2e-3;
+                self.push_floor(cove, below, None, lower, SEES_SOLID);
                 Shape::Floor(self.radius * 4.2)
             } else {
                 surface.flags |= ONE_SIDED;

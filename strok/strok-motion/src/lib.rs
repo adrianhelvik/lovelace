@@ -72,6 +72,9 @@ pub struct AnimateOptions {
     /// Mix WAV to mux when the document and options specify no soundtrack.
     /// Used only during video encoding, without affecting the clock or duration.
     pub fallback_audio: Option<PathBuf>,
+    /// Called after every frame with how many are done, how many there are and
+    /// the seconds it has taken.
+    pub progress: Option<fn(u32, u32, f64)>,
 }
 
 #[derive(Debug, Clone)]
@@ -1495,6 +1498,7 @@ fn encode_plan(
     let ctx = RenderContext::new();
     let workers = worker_count(opts.workers);
     let scheme = opts.scheme.as_deref();
+    let (began, mut done) = (Instant::now(), 0);
     let write_err = in_order(
         total_frames,
         workers,
@@ -1506,7 +1510,12 @@ fn encode_plan(
         |rgba| {
             stdin
                 .write_all(&rgba)
-                .map_err(|e| anyhow::anyhow!("failed writing frame to ffmpeg: {e}"))
+                .map_err(|e| anyhow::anyhow!("failed writing frame to ffmpeg: {e}"))?;
+            done += 1;
+            if let Some(progress) = opts.progress {
+                progress(done, total_frames, began.elapsed().as_secs_f64());
+            }
+            Ok(())
         },
     )
     .err();
@@ -1522,6 +1531,8 @@ fn encode_plan(
     let status = child.wait().context("failed waiting for ffmpeg to exit")?;
 
     if let Some(err) = write_err {
+        // Half a film does not play.
+        let _ = std::fs::remove_file(out_path);
         if !stderr_buf.trim().is_empty() {
             return Err(err.context(format!("ffmpeg stderr: {}", stderr_buf.trim())));
         }

@@ -545,6 +545,8 @@ struct LineParser {
     /// Expression environment built from `let` bindings (C13). Scalar
     /// expressions on scene-node / shape-op lines resolve `$name` against this.
     env: Env,
+    /// The head and the body of the timeline, which is read last.
+    timeline: Option<(Line, Vec<Line>)>,
 }
 
 impl LineParser {
@@ -568,6 +570,7 @@ impl LineParser {
             lines,
             pos: 0,
             env: Env::with_time(time),
+            timeline: None,
         }
     }
 
@@ -604,7 +607,16 @@ impl LineParser {
             self.parse_one_top_level(&keyword, base_indent, &mut scene)?;
         }
 
+        self.read_timeline(&mut scene)?;
         Ok(scene)
+    }
+
+    /// Read the timeline when all that it can move is known.
+    fn read_timeline(&self, scene: &mut Scene) -> Result<()> {
+        if let Some((line, body)) = &self.timeline {
+            scene.timeline = Some(parse_timeline_block(line, body, &self.env, scene)?);
+        }
+        Ok(())
     }
 
     /// Error-recovering variant of [`parse_scene`]. Each top-level block is
@@ -640,6 +652,11 @@ impl LineParser {
                     self.skip_failed_block(start_pos, base_indent);
                 }
             }
+        }
+        match (self.read_timeline(&mut scene), &self.timeline) {
+            (Err(StrokError::ParseDiagnostics(mut ds)), _) => diags.append(&mut ds),
+            (Err(e), Some((line, _))) => diags.push(legacy_error_diag(line, &e)),
+            _ => {}
         }
 
         (scene, diags)
@@ -797,14 +814,13 @@ impl LineParser {
             "timeline" => {
                 let line = self.advance().clone();
                 let body = self.collect_body(base_indent);
-                if scene.timeline.is_some() {
+                if self.timeline.is_some() {
                     return Err(parse_err(
                         &line,
                         "duplicate timeline block (only one timeline per document is supported)",
                     ));
                 }
-                let timeline = parse_timeline_block(&line, &body, &self.env)?;
-                scene.timeline = Some(timeline);
+                self.timeline = Some((line, body));
             }
             "sequence" => {
                 let line = self.advance().clone();
@@ -3306,7 +3322,7 @@ fn read_timeline_header(line: &Line) -> Result<TimelineHeader> {
 }
 
 /// Parse a top-level `timeline` block.
-fn parse_timeline_block(line: &Line, body: &[Line], env: &Env) -> Result<Timeline> {
+fn parse_timeline_block(line: &Line, body: &[Line], env: &Env, scene: &Scene) -> Result<Timeline> {
     let header = read_timeline_header(line)?;
     let seconds = |value| timeline_seconds(value, header.bpm, env.time());
     let duration = seconds(header.duration);
@@ -3314,6 +3330,7 @@ fn parse_timeline_block(line: &Line, body: &[Line], env: &Env) -> Result<Timelin
         return Err(parse_err(line, "timeline duration must be greater than 0"));
     }
 
+    let in_world = |target: &str| crate::timeline::stands_in_world(scene, &scene.nodes, target);
     let clock = env.time().timeline_clock.clone();
     let mut cues = crate::timeline::Cues::new();
     let mut tracks = Vec::new();
@@ -3352,6 +3369,7 @@ fn parse_timeline_block(line: &Line, body: &[Line], env: &Env) -> Result<Timelin
                 env,
                 &|raw| at(raw, &cues),
                 &seconds,
+                &in_world,
             )?),
         }
     }
@@ -3382,6 +3400,7 @@ fn parse_timeline_track(
     env: &Env,
     at: &dyn Fn(&str) -> Result<f64>,
     seconds: &dyn Fn(TimeValue) -> f64,
+    in_world: &dyn Fn(&str) -> bool,
 ) -> Result<Vec<Track>> {
     let span = &line.tokens[0];
     let Some((start_raw, end_raw)) = span.split_once("..") else {
@@ -3424,7 +3443,7 @@ fn parse_timeline_track(
         use crate::timeline::Look;
         let leaves = *verb == "leave";
         let look = match look {
-            [] if target.contains('.') => Look::Pop,
+            [] if in_world(target) => Look::Pop,
             [] => Look::Fade,
             [name] => Look::parse(name).ok_or_else(|| {
                 let names: Vec<&str> = Look::ALL.iter().map(|(_, n)| *n).collect();
@@ -3501,7 +3520,7 @@ fn parse_timeline_track(
             } else {
                 start + each * (i + 1) as f64
             },
-            kind: parse_movement(line, what, from, to, env)?,
+            kind: parse_movement(line, what, from, to, env, in_world)?,
             easing: easing.unwrap_or(Easing::Linear),
             stagger,
         });
@@ -3517,6 +3536,7 @@ fn parse_movement(
     from: Option<&str>,
     to: &str,
     env: &Env,
+    in_world: &dyn Fn(&str) -> bool,
 ) -> Result<TrackKind> {
     let hex = |raw: &str| match Color::parse(raw)? {
         Color::Hex(hex) => Ok(hex),
@@ -3549,8 +3569,8 @@ fn parse_movement(
             from: from.map(str::to_string),
             to: to.to_string(),
         },
-        [target] | [target, _] if target.contains('.') => {
-            let (world, thing) = target.split_once('.').unwrap_or((target, ""));
+        [target] | [target, _] if in_world(target) => {
+            let (world, thing) = target.rsplit_once('.').unwrap_or((target, ""));
             let (thing, prop) = match what {
                 [_, prop] => (thing, world::parse_world_prop(line, thing, prop)?),
                 _ => ("", WorldProp::Exposure),

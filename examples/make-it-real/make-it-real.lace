@@ -1,0 +1,113 @@
+// Make it real
+// 100 bpm · 4/4 · 8 bars · D major
+//
+// The picture in make-it-real.strok uses the names of these sections as
+// moments: `page`, `lift` and `room`.
+
+ctx tempo = 100
+ctx time = 4/4
+
+synth Key = fm(sine(@pitch), sine(@pitch * 2), 240)
+  -> lpf_env(700, 4200, 0.1)
+  -> adsr(0.003, 0.5, 0.12, 0.4)
+  -> chorus(0.3, 3, 0.2)
+  -> delay(0.75beats, 0.3, 0.2)
+  -> reverb(0.8, 0.35, 0.24)
+
+synth Bed = supersaw(@pitch, 5, 11, 0.7)
+  -> lpf_env(380, 2200, 0.16)
+  -> adsr(0.5, 1.2, 0.7, 1.6)
+  -> hpf(170, 0.12)
+  -> reverb(0.9, 0.35, 0.36)
+
+synth Low = triangle(@pitch)
+  -> blend("saw", semitones: 12, mix: 0.18)
+  -> lpf_env(140, 520, 0.15)
+  -> voices("mono", glide: 0.03)
+  -> adsr(0.008, 0.5, 0.6, 0.25)
+  -> saturate(0.18)
+
+synth Air = noise()
+  -> hpf(700, 0.2)
+  -> lpf_env(400, 7000, 0.1)
+  -> adsr(4.2, 0.2, 0.8, 0.7)
+  -> reverb(0.88, 0.36, 0.4)
+
+synth Beat = kit {
+  C2: pad("Kick", kick(0.32), level: -2db),
+  F#2: pad("Tick", hat(0.04), pan: 0.25, level: -7db),
+  D2: pad("Clap", clap(), pan: -0.1, level: -7db)
+}
+
+// One note for each letter, then one for each shape.
+pattern typing = {
+  D5:16 >> A4:16 >> D5:16 >> E5:16 >> A4:8 >> F#5:16 >> E5:16 >>
+  D5:8 >> A4:16 >> B4:16 >> D5:16 >> A4:16 >> F#4:8 >>
+  A5:4 >> F#5:4 >> D5:4 >> r:4
+}
+
+pattern climb = {
+  D4:16 >> F#4:16 >> A4:16 >> D5:16 >> F#4:16 >> A4:16 >> D5:16 >> F#5:16 >>
+  G4:16 >> B4:16 >> D5:16 >> G5:16 >> B4:16 >> D5:16 >> G5:16 >> B5:16 >>
+  A4:16 >> C#5:16 >> E5:16 >> A5:16 >> C#5:16 >> E5:16 >> A5:16 >> C#6:16 >>
+  A5:4 >> r:4
+}
+pattern climb_bed = { [D3 A3 F#4]:2 >> [G3 B3 D4]:2 >> [A3 C#4 E4]:1 }
+pattern breath = { C4:1 >> C4:3/4 >> r:4 }
+
+pattern tune = {
+  F#5:4 >> A5:4 >> D6:8 >> C#6:8 >> A5:4 >>
+  B5:4 >> A5:8 >> G5:8 >> D5:2 >>
+  E5:4 >> G5:4 >> B5:8 >> A5:8 >> E5:4 >>
+  F#5:1
+}
+pattern room_bed = {
+  [D3 A3 F#4]:1 >> [G3 B3 F#4]:1 >> [A3 C#4 E4]:1 >> [D3 A3 E4 F#4]:1
+}
+pattern steps = {
+  D2:4 >> r:8 >> D2:8 >> A2:4 >> D3:4 >>
+  G2:4 >> r:8 >> G2:8 >> D3:4 >> B2:4 >>
+  A2:4 >> r:8 >> A2:8 >> E3:4 >> C#3:4 >>
+  D2:1
+}
+pattern feet = {
+  (C2:4 >> F#2:8 >> F#2:8 >> D2:4 >> F#2:8 >> C2:8) * 3 >> C2:1
+}
+
+track keys { Key plays typing }
+track keys_climb { Key plays climb }
+track keys_tune { Key plays tune }
+track bed_lift { Bed plays climb_bed }
+track bed_room { Bed plays room_bed }
+track rush { Air plays breath }
+track bass { Low plays steps }
+track percussion { Beat plays feet }
+
+section page {
+  keys:2bars |> fader(1.1) |> pan(-0.1)
+}
+
+section lift {
+  keys_climb:2bars |> fader(0.9) |> pan(0.1)
+  + bed_lift:2bars |> fader(0.3)
+  + rush:2bars |> fader(0.35)
+}
+
+section room {
+  keys_tune:4bars |> fader(1.2) |> pan(-0.1)
+  + bed_room:4bars |> fader(0.34)
+  + bass:4bars |> fader(0.5)
+  + percussion:4bars |> fader(0.9)
+}
+
+song make_it_real "Make it real" {
+  structure { page >> lift >> room }
+}
+
+master {
+  mix -> hpf(28, 0.15) -> mono_below(110)
+    -> compress(-17, 1.8, 0.02, 0.18, 5, detector_hpf: 95)
+    -> limit(-1.2, 0.09)
+}
+
+play(make_it_real)

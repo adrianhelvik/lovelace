@@ -1015,20 +1015,17 @@ pub fn apply_timeline_and_scheme(scene: &Scene, t: f64, scheme: Option<&str>) ->
         return resolve::apply_scheme(scene, scheme);
     };
 
-    let settled = crate::timeline::settle(scene, &timeline.tracks)?;
     let mut out = scene.clone();
+    let settled = move_things(&mut out, &timeline.tracks, t)?;
 
     // 1. Validate all scheme names referenced by scheme tracks and compute
     //    the effective palette (possibly Oklab-morphed between two schemes).
     let mut scheme_tracks: Vec<&Track> = Vec::new();
     let mut token_tracks: BTreeMap<&str, Vec<&Track>> = BTreeMap::new();
-    let mut node_tracks: BTreeMap<(&str, AnimProp), Vec<&Track>> = BTreeMap::new();
     let mut camera_tracks: BTreeMap<CameraProp, Vec<&Track>> = BTreeMap::new();
-    let mut world_tracks: BTreeMap<(&str, &str, Option<WorldProp>), Vec<&Track>> = BTreeMap::new();
 
     for track in &settled {
         match &track.kind {
-            TrackKind::Show { .. } => {}
             TrackKind::Scheme { from, to } => {
                 validate_scheme_ref(scene, from.as_deref().unwrap_or("base"))?;
                 validate_scheme_ref(scene, to)?;
@@ -1037,27 +1034,10 @@ pub fn apply_timeline_and_scheme(scene: &Scene, t: f64, scheme: Option<&str>) ->
             TrackKind::TokenColor { token, .. } => {
                 token_tracks.entry(token.as_str()).or_default().push(track);
             }
-            TrackKind::NodeProp { target, prop, .. } => {
-                node_tracks
-                    .entry((target.as_str(), *prop))
-                    .or_default()
-                    .push(track);
-            }
             TrackKind::Camera { prop, .. } => {
                 camera_tracks.entry(*prop).or_default().push(track);
             }
-            TrackKind::WorldCamera { world, .. } => {
-                world_tracks
-                    .entry((world, "", None))
-                    .or_default()
-                    .push(track);
-            }
-            TrackKind::WorldProp {
-                world, thing, prop, ..
-            } => {
-                let key = (world.as_str(), thing.as_str(), Some(*prop));
-                world_tracks.entry(key).or_default().push(track);
-            }
+            _ => {}
         }
     }
 
@@ -1085,36 +1065,6 @@ pub fn apply_timeline_and_scheme(scene: &Scene, t: f64, scheme: Option<&str>) ->
         }
         out.palette = base;
     }
-
-    // Apply node/group/frame property tracks.
-    if !node_tracks.is_empty() {
-        let existing_names = collect_all_node_names(&out.nodes);
-        let name_refs: Vec<&str> = existing_names.iter().map(String::as_str).collect();
-        for ((target, prop), tracks) in &node_tracks {
-            if !existing_names.iter().any(|n| n == target) {
-                let mut msg = format!("timeline references unknown node '{}'", target);
-                if let Some(s) = suggest(target, &name_refs) {
-                    msg.push_str(&format!(" (did you mean '{}' ? )", s).replace(" ? ", "?"));
-                }
-                return Err(StrokError::ParseError(msg));
-            }
-            if let Some(val) = evaluate_node_tracks(tracks, t) {
-                if !apply_node_prop(&mut out.nodes, target, *prop, &val) {
-                    return Err(StrokError::ParseError(format!(
-                        "the timeline changes the {prop} of '{target}', which has none"
-                    )));
-                }
-            }
-        }
-    }
-
-    for ((world, thing, prop), tracks) in &world_tracks {
-        if let Some((track, u)) = select_track(tracks, t) {
-            apply_world_track(&mut out.nodes, world, thing, *prop, &track.kind, u)?;
-        }
-    }
-
-    crate::timeline::show(&mut out, &settled, t)?;
 
     // Apply virtual camera tracks (`view`, `zoom`, `pan`).
     if !camera_tracks.is_empty() {
@@ -1163,6 +1113,64 @@ pub fn apply_timeline_and_scheme(scene: &Scene, t: f64, scheme: Option<&str>) ->
             active_scheme
         };
     resolve::apply_scheme(&out, final_scheme)
+}
+
+/// Put everything that `tracks` are about where it is at `t`. Returns the tracks
+/// with nothing left out, for those that are about the whole picture.
+pub(crate) fn move_things(out: &mut Scene, tracks: &[Track], t: f64) -> Result<Vec<Track>> {
+    let tracks = crate::timeline::move_insides(out, tracks, t)?;
+    let settled = crate::timeline::settle(out, &tracks)?;
+    let mut node_tracks: BTreeMap<(&str, AnimProp), Vec<&Track>> = BTreeMap::new();
+    let mut world_tracks: BTreeMap<(&str, &str, Option<WorldProp>), Vec<&Track>> = BTreeMap::new();
+    for track in &settled {
+        match &track.kind {
+            TrackKind::NodeProp { target, prop, .. } => {
+                let of_target = node_tracks.entry((target.as_str(), *prop));
+                of_target.or_default().push(track);
+            }
+            TrackKind::WorldCamera { world, .. } => {
+                let of_world = world_tracks.entry((world, "", None));
+                of_world.or_default().push(track);
+            }
+            TrackKind::WorldProp {
+                world, thing, prop, ..
+            } => {
+                let of_thing = world_tracks.entry((world, thing, Some(*prop)));
+                of_thing.or_default().push(track);
+            }
+            _ => {}
+        }
+    }
+
+    if !node_tracks.is_empty() {
+        let names = collect_all_node_names(&out.nodes);
+        for ((target, prop), tracks) in &node_tracks {
+            if !names.iter().any(|n| n == target) {
+                let mut message = format!("timeline references unknown node '{target}'");
+                let names: Vec<&str> = names.iter().map(String::as_str).collect();
+                if let Some(guess) = suggest(target, &names) {
+                    message += &format!(" (did you mean '{guess}'?)");
+                }
+                return Err(StrokError::ParseError(message));
+            }
+            if let Some(val) = evaluate_node_tracks(tracks, t) {
+                if !apply_node_prop(&mut out.nodes, target, *prop, &val) {
+                    return Err(StrokError::ParseError(format!(
+                        "the timeline changes the {prop} of '{target}', which has none"
+                    )));
+                }
+            }
+        }
+    }
+
+    for ((world, thing, prop), tracks) in &world_tracks {
+        if let Some((track, u)) = select_track(tracks, t) {
+            apply_world_track(&mut out.nodes, world, thing, *prop, &track.kind, u)?;
+        }
+    }
+
+    crate::timeline::show(out, &settled, t)?;
+    Ok(settled)
 }
 
 pub(crate) fn world_mut<'a>(
@@ -1231,6 +1239,12 @@ fn apply_world_track(
                             "the timeline changes the light in '{world}', which has no light line"
                         )));
                     };
+                    if !light.source.values().contains(&which) {
+                        return Err(StrokError::ParseError(format!(
+                            "the light in '{world}' has no {} to change",
+                            WorldProp::Light(which).name()
+                        )));
+                    }
                     light.values.retain(|(v, _)| *v != which);
                     light.values.push((which, value[0]));
                 }
