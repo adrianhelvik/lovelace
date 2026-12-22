@@ -147,17 +147,21 @@ def publish(folder, destination):
 
 def fit(source, destination, executable, model=None, *, profile=None, scale=None,
         iterations=6, jobs=2, progress=None, initial="observer", passes=None,
-        timing=None, pitch_track="standard"):
+        timing=None, pitch_track="standard", frication=False):
     """Initialize and improve one motion trajectory, checking replay from disk."""
     if initial not in ("observer", "geometry", "stream"):
         raise ValueError("initialization must be observer, geometry or stream")
     if initial != "observer" and (model is not None or scale is not None):
         raise ValueError("--model and --analysis-scale are only for observer initialization")
+    if not isinstance(frication, (bool, np.bool_)):
+        raise ValueError("frication must be a boolean")
     if initial == "stream":
         passes = 2 if passes is None else passes
         timing = "standard" if timing is None else timing
     elif passes is not None or timing is not None:
         raise ValueError("--passes and --timing require --initial stream")
+    elif frication:
+        raise ValueError("--frication requires --initial stream")
     if pitch_track not in ("standard", "singing"):
         raise ValueError("expected standard or singing pitch analysis")
     if pitch_track == "singing" and not iterations:
@@ -178,7 +182,7 @@ def fit(source, destination, executable, model=None, *, profile=None, scale=None
 
         captured = initialize(reference, renderer)
     elif initial == "stream":
-        captured = renderer.follow(reference, passes, timing=timing)
+        captured = renderer.follow(reference, passes, timing=timing, frication=frication)
     else:
         captured = renderer.capture(reference, inputs["model"], scale)
     if iterations:
@@ -215,6 +219,7 @@ def fit(source, destination, executable, model=None, *, profile=None, scale=None
             "initialization": initial,
             **({"analysis_scale": scale} if initial == "observer" else {}),
             **({"correction_passes": int(passes), "timing": timing} if initial == "stream" else {}),
+            **({"frication": True} if frication else {}),
             "iterations": iterations,
             **({"pitch_track": pitch_track} if pitch_track == "singing" else {}),
             "initial_error_db": history[0] if history else None,
@@ -255,6 +260,8 @@ def main(argv=None):
                          help="bounded-delay corrections for --initial stream (default 2)")
     fitting.add_argument("--timing", choices=("standard", "responsive"),
                          help="lookahead for --initial stream (default standard)")
+    fitting.add_argument("--frication", action="store_true",
+                         help="refine strong oral frication for --initial stream")
     fitting.add_argument("--model", type=Path, help="PHYS49A model for observer initialization")
     fitting.add_argument("--profile", choices=PROFILES, help="physical anatomy for playback")
     fitting.add_argument("--analysis-scale", type=float, help="observer input formant scale, 0.65 to 1.45")
@@ -284,7 +291,7 @@ def main(argv=None):
             args.source, args.directory, args.renderer, args.model,
             profile=args.profile, scale=args.analysis_scale, iterations=args.iterations,
             jobs=args.jobs, progress=progress, initial=args.initial, passes=args.passes, timing=args.timing,
-            pitch_track=args.pitch_track,
+            pitch_track=args.pitch_track, frication=args.frication,
         )
         print(json.dumps(metrics, indent=2))
     except (OSError, RuntimeError, ValueError, np.linalg.LinAlgError) as error:

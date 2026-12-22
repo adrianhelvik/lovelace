@@ -8,6 +8,7 @@ pub(super) const CONTROLS: usize = 39;
 pub(super) const PITCH: usize = 25;
 pub(super) const FOLD_GAIN: usize = 31;
 pub(super) const JET_GAIN: usize = 32;
+pub(super) const JET_POSITION: usize = 33;
 pub(super) const SHAPES: usize = 10;
 pub(super) const MOVES: usize = SHAPES + 4;
 pub(super) const WIDTH_STEP: f64 = 0.23;
@@ -27,7 +28,7 @@ fn scale(i: usize) -> f64 {
         30 => 0.31,
         FOLD_GAIN => 0.773,
         JET_GAIN => 0.976,
-        33 => 2.8,
+        JET_POSITION => 2.8,
         34 => 0.33,
         35 => 0.18,
         36 => 0.34,
@@ -47,7 +48,7 @@ fn bounds(i: usize) -> (f32, f32) {
         PITCH => (32.0, 2100.0),
         26 | 27 => (-1.5, 1.5),
         FOLD_GAIN | JET_GAIN => (0.0, 128.0),
-        33 => (1.0, 21.0),
+        JET_POSITION => (1.0, 21.0),
         34 => (0.0, 2.5),
         35 => (0.0, 0.8),
         37 => (0.0, 21.0),
@@ -71,7 +72,7 @@ pub(super) fn decode(row: &Row) -> Target {
             spread: row[30],
         },
         jet: PhysicalJetTarget {
-            position: row[33],
+            position: row[JET_POSITION],
             strength: row[34],
             eddy: row[35],
             edge: row[36],
@@ -137,6 +138,14 @@ impl Limits {
     pub(super) fn clip(&self, value: f64, i: usize) -> f64 {
         value.clamp(self.lower[i], self.upper[i])
     }
+}
+
+pub(super) fn add_jet_level(value: &mut Coordinates, db: f64) {
+    value[JET_GAIN] += db * std::f64::consts::LN_10 / 20.0 / scale(JET_GAIN);
+}
+
+pub(super) fn shift_obstacle(value: &mut Coordinates, sections: f64) {
+    value[JET_POSITION] += sections / scale(JET_POSITION);
 }
 
 pub(super) fn add_level(value: &mut Coordinates, db: f64) {

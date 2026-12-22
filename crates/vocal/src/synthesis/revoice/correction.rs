@@ -7,9 +7,10 @@
 
 use super::{
     controls::{
-        add_level, coordinates, decode, directions, physical, Coordinates, Directions, Limits, Row,
-        CONTROLS, FOLD_GAIN, JET_GAIN, MOVES, SHAPES,
+        add_jet_level, add_level, coordinates, decode, directions, physical, shift_obstacle,
+        Coordinates, Directions, Limits, Row, CONTROLS, FOLD_GAIN, JET_GAIN, MOVES, SHAPES,
     },
+    frication::{self, Aim, Color, Rapid, OFFSET},
     projection::Projection,
     spectrum::{self, Features, Spectrum, BANDS, MAX_FRAME},
     AudioHop, Renderer, Target, Timing, HOP, RESPONSE,
@@ -53,6 +54,7 @@ struct Frame {
     target: Features,
     heard: Features,
     jacobian: Jacobian,
+    aim: Aim,
 }
 
 impl Frame {
@@ -60,6 +62,7 @@ impl Frame {
         target: Features::ZERO,
         heard: Features::ZERO,
         jacobian: [[0.0; MOVES]; BANDS],
+        aim: Aim::ZERO,
     };
 }
 
@@ -112,6 +115,7 @@ impl Correction {
         profile: Option<PhysicalProfile>,
         count: usize,
         timing: Timing,
+        refine_frication: bool,
     ) -> Result<Self, String> {
         let voice = Voice {
             profile,
@@ -119,7 +123,7 @@ impl Correction {
         };
         Ok(Self {
             stages: (0..count)
-                .map(|i| Stage::new(profile, i))
+                .map(|i| Stage::new(profile, i, refine_frication && i + 1 == count))
                 .collect::<Result<_, _>>()?,
             analysis: Analysis {
                 spectrum: Spectrum::new(timing),
@@ -136,9 +140,9 @@ impl Correction {
         row: Row,
         reference: AudioHop,
         semitones: f32,
-    ) -> Result<Option<(Target, f32)>, PhysicalControlError> {
+    ) -> Result<Option<(Target, f32, AudioHop)>, PhysicalControlError> {
         if self.stages.is_empty() {
-            return Ok(Some((decode(&row), semitones)));
+            return Ok(Some((decode(&row), semitones, reference)));
         }
         let pose = coordinates(&row);
         let mut packet = Packet {
@@ -153,7 +157,11 @@ impl Correction {
             };
             packet = next;
         }
-        Ok(Some((decode(&physical(&packet.pose)), packet.semitones)))
+        Ok(Some((
+            decode(&physical(&packet.pose)),
+            packet.semitones,
+            packet.reference,
+        )))
     }
 }
 
@@ -167,10 +175,16 @@ struct Stage {
     damping: f64,
     strength: f64,
     level_step: f64,
+    measure_frication: bool,
+    jet_probes: [f64; HISTORY],
 }
 
 impl Stage {
-    fn new(profile: Option<PhysicalProfile>, stage: usize) -> Result<Self, String> {
+    fn new(
+        profile: Option<PhysicalProfile>,
+        stage: usize,
+        measure_frication: bool,
+    ) -> Result<Self, String> {
         Ok(Self {
             base: Trial::new(profile)?,
             probes: (SHAPES..MOVES)
@@ -180,6 +194,8 @@ impl Stage {
             frames: [Frame::ZERO; 3],
             moves: [[0.0; CONTROLS]; 3],
             index: 0,
+            measure_frication,
+            jet_probes: [0.0; HISTORY],
             // Later passes take smaller steps and can resolve finer details.
             damping: [10.0, 6.0, 4.0][stage],
             strength: [1.07, 1.0, 0.92][stage],
@@ -196,9 +212,26 @@ impl Stage {
         self.packets[n % HISTORY] = packet;
         self.base.play(n, &packet.pose)?;
         let limits = &analysis.limits;
-        for (probe, movement) in self.probes.iter_mut().zip(&analysis.directions[SHAPES..]) {
-            let pose =
-                std::array::from_fn(|i| limits.clip(packet.pose[i] + RADIUS * movement[i], i));
+        let amount = if !self.measure_frication {
+            0.0
+        } else {
+            frication::probe_amount(&packet.pose, Rapid::measure(&packet.reference))
+        };
+        self.jet_probes[n % HISTORY] = amount;
+        for (index, (probe, movement)) in self
+            .probes
+            .iter_mut()
+            .zip(&analysis.directions[SHAPES..])
+            .enumerate()
+        {
+            let pose = if index >= 2 && amount > 0.025 {
+                let mut pose = packet.pose;
+                let side = if index == 2 { -1.0 } else { 1.0 };
+                shift_obstacle(&mut pose, side * OFFSET * amount);
+                pose
+            } else {
+                std::array::from_fn(|i| limits.clip(packet.pose[i] + RADIUS * movement[i], i))
+            };
             probe.play(n, &pose)?;
         }
         self.index += 1;
@@ -227,6 +260,13 @@ impl Stage {
         }
         let level = (frame.target.level - frame.heard.level).clamp(-12.0, 12.0) * self.level_step;
         add_level(&mut result.pose, level);
+        if frame.aim.blend > 0.0 {
+            // The oral branch uses only the observed upper-band level when
+            // the microphone shows a strong front jet. Keep the fold gain on
+            // the original controller's level law.
+            let requested = 0.72 * frame.aim.level;
+            add_jet_level(&mut result.pose, frame.aim.blend * (requested - level));
+        }
         for i in [FOLD_GAIN, JET_GAIN] {
             result.pose[i] = limits.clip(result.pose[i], i);
         }
@@ -249,7 +289,11 @@ impl Stage {
         }
         let spectrum = &mut analysis.spectrum;
         let target = spectrum.observe(&reference[..width]);
+        let amount = self.jet_probes[center % HISTORY];
+        let inspect = amount > 0.05;
+        let target_color = inspect.then(|| Color::measure(&spectrum.power));
         let heard = self.base.observe(at, spectrum);
+        let heard_color = inspect.then(|| Color::measure(&spectrum.power));
         let mut jacobian = [[0.0; MOVES]; BANDS];
         let current = decode(&physical(&self.packets[center % HISTORY].pose));
         // In unvoiced consonants a jet inside the mouth can dominate the
@@ -262,16 +306,38 @@ impl Stage {
             &mut jacobian,
             blend,
         )?;
+        // Probe directions change with the packet. Within a straddling
+        // window, do not interpret a shifted obstacle as a glottal change.
+        let first = center.saturating_sub(2);
+        let last = center + spectral_lookahead(analysis.timing);
+        let used_placement =
+            self.measure_frication && (first..=last).any(|i| self.jet_probes[i % HISTORY] > 0.025);
+        let mut variants = heard_color.map(|color| [(0.0, color); 2]);
         for (j, probe) in self.probes.iter().enumerate() {
+            if j >= 2 && used_placement {
+                if let Some(variants) = &mut variants {
+                    let side = if j == 2 { -1.0 } else { 1.0 };
+                    probe.observe(at, spectrum);
+                    variants[j - 2] = (side * OFFSET * amount, Color::measure(&spectrum.power));
+                }
+                continue;
+            }
             let variation = probe.observe(at, spectrum);
             for (b, row) in jacobian.iter_mut().enumerate() {
                 row[SHAPES + j] = (variation.shape[b] - heard.shape[b]) / RADIUS;
             }
         }
+        let aim = match (target_color, heard_color, variants) {
+            (Some(wanted), Some(base), Some(variants)) => {
+                Aim::measure(wanted, base, variants, amount)
+            }
+            _ => Aim::ZERO,
+        };
         Ok(Frame {
             target,
             heard,
             jacobian,
+            aim,
         })
     }
 
@@ -327,10 +393,14 @@ impl Stage {
             rhs[i] -= 0.78 * offset;
         }
         let solution = cholesky(normal, rhs);
-        std::array::from_fn(|i| {
+        let mut offset = std::array::from_fn(|i| {
             let movement: f64 = solution.iter().zip(basis).map(|(x, d)| x * d[i]).sum();
             (self.strength * movement).clamp(-2.0, 2.0)
-        })
+        });
+        if middle.aim.shift != 0.0 {
+            shift_obstacle(&mut offset, middle.aim.shift);
+        }
+        offset
     }
 }
 

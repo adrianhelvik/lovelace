@@ -115,7 +115,7 @@ class ExampleRenderer:
     def capture(self, reference, model, scale):
         return gestures((self.samples + HOP - 1) // HOP + TAIL)
 
-    def follow(self, reference, passes, *, timing):
+    def follow(self, reference, passes, *, timing, frication=False):
         return gestures((self.samples + HOP - 1) // HOP + 1)
 
     def render(self, controls):
@@ -188,15 +188,34 @@ class TraceTests(unittest.TestCase):
                 self.assertNotIn("pitch_track", info)
             self.assertEqual(info["timing"], timing or "standard")
             self.assertEqual(info["initialization"], "stream")
+            self.assertNotIn("frication", info)
             self.assertEqual(info["correction_passes"], 2 if passes is None else passes)
             self.assertNotIn("model", info["sha256"])
             self.assertNotIn("analysis_scale", info)
             self.assertEqual(info["sha256"]["physical.wav"], trace.digest(directory / "physical.wav"))
         for invalid in [{"pitch_track": "singing", "iterations": 0}, {"pitch_track": "other"},
                         {"passes": 2}, {"timing": "standard"}, {"initial": "geometry", "passes": 0},
-                        {"initial": "stream", "model": source}, {"initial": "stream", "scale": 1.}]:
+                        {"initial": "stream", "model": source}, {"initial": "stream", "scale": 1.},
+                        {"frication": True}, {"initial": "geometry", "frication": True},
+                        {"initial": "stream", "frication": "on"}]:
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 trace.fit(source, self.folder / "bad", executable, **invalid)
+
+    @patch("trace_voice.Renderer", ExampleRenderer)
+    def test_frication_opt_in_is_sent_to_the_stream_and_recorded(self):
+        source = self.folder / "input.wav"
+        executable = self.folder / "renderer"
+        destination = self.folder / "fit"
+        executable.touch()
+        sf.write(source, tone(), RATE, subtype="FLOAT")
+        count = (len(tone()) + HOP - 1) // HOP + 1
+        with patch.object(ExampleRenderer, "follow", autospec=True,
+                          return_value=gestures(count)) as follow:
+            result = trace.fit(source, destination, executable, initial="stream", passes=3,
+                               timing="responsive", iterations=0, frication=True)
+        self.assertIs(result["frication"], True)
+        self.assertEqual(follow.call_args.kwargs, {"timing": "responsive", "frication": True})
+        self.assertEqual(result, json.loads((destination / "metrics.json").read_text()))
 
     @patch("trace_voice.Renderer", ExampleRenderer)
     def test_editable_motion_is_sufficient_for_sample_exact_replay(self):

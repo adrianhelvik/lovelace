@@ -39,7 +39,7 @@ use observer::HOP;
 
 const HELP: &str = "\
 Usage:
-  voice_mirror --geometry PASSES [--timing MODE] [--capture] [--profile NAME] [--semitones N]
+  voice_mirror --geometry PASSES [--timing MODE] [--frication] [--capture] [--profile NAME] [--semitones N]
   voice_mirror --model PATH [--profile NAME] [--semitones N] [--analysis-scale FACTOR]
   voice_mirror --capture --model PATH [--semitones N] [--analysis-scale FACTOR]
   voice_mirror --replay [--medial] [--profile NAME] [--batch-frames COUNT]
@@ -54,6 +54,8 @@ Audio is mono 24 kHz f32le. Captures are 39-float f32le movement rows.
   --timing MODE          Geometry only. Algorithmic delay in milliseconds is
                          70 + 25 × PASSES for standard (default) or
                          60 + 15 × PASSES for responsive.
+  --frication            Geometry only. Refine the color and level of strong
+                         oral frication with the existing output delay.
   --model PATH           Use a PHYS49A observer with a 25 ms control delay.
                          Append silence to preserve the delayed tail.
   --capture              Write movements instead of audio. Model capture needs
@@ -91,6 +93,7 @@ enum Action {
     Geometry {
         corrections: usize,
         timing: renderer::Timing,
+        frication: bool,
         semitones: f32,
         capture: bool,
     },
@@ -114,6 +117,7 @@ impl Options {
         let (mut model, mut profile, mut semitones, mut analysis_scale) = (None, None, None, None);
         let (mut mode, mut batch_frames, mut geometry, mut timing) = (None, None, None, None);
         let mut medial = false;
+        let mut frication = false;
         let mut tract_slopes = None;
         while let Some(flag) = args.next() {
             let flag = flag.to_str().ok_or("expected an option name")?;
@@ -125,6 +129,13 @@ impl Options {
                     return Err("--medial can be supplied only once".into());
                 }
                 medial = true;
+                continue;
+            }
+            if flag == "--frication" {
+                if frication {
+                    return Err("--frication can be supplied only once".into());
+                }
+                frication = true;
                 continue;
             }
             let selected = match flag {
@@ -208,6 +219,7 @@ impl Options {
                 || model.is_some()
                 || geometry.is_some()
                 || timing.is_some()
+                || frication
                 || medial
                 || batch_frames.is_some()
                 || semitones.is_some()
@@ -223,6 +235,9 @@ impl Options {
         if timing.is_some() && geometry.is_none() {
             return Err("--timing requires --geometry".into());
         }
+        if frication && geometry.is_none() {
+            return Err("--frication requires --geometry".into());
+        }
         let mode = mode.unwrap_or(Mode::Live);
         if medial && mode != Mode::Replay {
             return Err("--medial requires --replay".into());
@@ -234,12 +249,13 @@ impl Options {
                 || batch_frames.is_some()
             {
                 return Err(
-                    "--geometry accepts only --timing, --capture, --profile and --semitones".into(),
+                    "--geometry accepts only --timing, --frication, --capture, --profile and --semitones".into(),
                 );
             }
             Action::Geometry {
                 corrections,
                 timing: timing.unwrap_or_default(),
+                frication,
                 semitones: semitones.unwrap_or(0.0),
                 capture: mode == Mode::Capture,
             }
@@ -360,11 +376,16 @@ fn main() -> Result<(), Box<dyn Error>> {
         Action::Geometry {
             corrections,
             timing,
+            frication,
             semitones,
             capture,
         } => {
             let voice = renderer::PreparedVoice::new(options.profile)?;
-            let stream = voice.stream_with_timing(corrections, timing)?;
+            let stream = if frication {
+                voice.stream_with_frication(corrections, timing)?
+            } else {
+                voice.stream_with_timing(corrections, timing)?
+            };
             wire::geometry(input, output, stream, semitones, capture)
         }
         Action::Live(settings) => {
@@ -452,11 +473,12 @@ mod tests {
             Action::Geometry {
                 corrections: 3,
                 timing: renderer::Timing::Standard,
+                frication: false,
                 semitones: -4.0,
                 capture: true
             }
         ));
-        let quick = parse(&["--timing", "responsive", "--geometry", "2"])
+        let quick = parse(&["--timing", "responsive", "--frication", "--geometry", "2"])
             .unwrap()
             .unwrap();
         assert!(matches!(
@@ -464,12 +486,17 @@ mod tests {
             Action::Geometry {
                 corrections: 2,
                 timing: renderer::Timing::Responsive,
+                frication: true,
                 capture: false,
                 ..
             }
         ));
         for args in [
             vec!["--geometry", "1", "--timing", "fast"],
+            vec!["--frication"],
+            vec!["--model", "model.bin", "--frication"],
+            vec!["--replay", "--frication"],
+            vec!["--geometry", "2", "--frication", "--frication"],
             vec![
                 "--timing",
                 "standard",
@@ -554,6 +581,7 @@ mod tests {
             &["--capture"][..],
             &["--replay"],
             &["--medial"],
+            &["--frication"],
             &["--model", "voice.bin"],
             &["--geometry", "1"],
             &["--timing", "responsive"],

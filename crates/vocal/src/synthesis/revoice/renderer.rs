@@ -5,7 +5,7 @@ use crate::synthesis::{
     PhysicalWaveguideControls, Voice,
 };
 
-use super::{AudioHop, HOP};
+use super::{frication::Rapid, mixer::Mixer, AudioHop, HOP};
 
 /// Commands for one 5 ms interval of the physical instrument.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -22,9 +22,8 @@ pub struct Target {
 /// input. Both sound sources use the same moving anatomy.
 pub struct Renderer {
     voice: PhysicalVoice,
-    gains: [f32; 2],
+    mixer: Mixer,
     target_gains: [f32; 2],
-    dc: f32,
 }
 
 impl Renderer {
@@ -37,9 +36,8 @@ impl Renderer {
         })?;
         Ok(Self {
             voice,
-            gains: [0.0; 2],
+            mixer: Mixer::default(),
             target_gains: [0.0; 2],
-            dc: 0.0,
         })
     }
 
@@ -91,14 +89,23 @@ impl Renderer {
 
     fn render_block(&mut self, output: &mut [f32]) {
         let mut sources = [[0.0; 2]; HOP];
-        self.voice.render_sources(&mut sources[..output.len()]);
-        for (sample, [folds, jet]) in output.iter_mut().zip(sources) {
-            for (gain, target) in self.gains.iter_mut().zip(self.target_gains) {
-                *gain += 0.038 * (target - *gain);
-            }
-            let signal = self.gains[0] * folds + self.gains[1] * jet;
-            self.dc += 0.007 * (signal - self.dc);
-            *sample = (signal - self.dc).tanh();
-        }
+        let block = &mut sources[..output.len()];
+        self.voice.render_sources(block);
+        self.mixer.mix(output, block, self.target_gains);
+    }
+
+    pub(super) fn render_with_frication(
+        &mut self,
+        output: &mut AudioHop,
+        level: Rapid,
+        presence: f64,
+    ) -> f32 {
+        let mut sources = [[0.0; 2]; HOP];
+        self.voice.render_sources(&mut sources);
+        self.target_gains[1] = self
+            .mixer
+            .jet_gain(&sources, self.target_gains, level, presence);
+        self.mixer.mix(output, &sources, self.target_gains);
+        self.target_gains[1]
     }
 }

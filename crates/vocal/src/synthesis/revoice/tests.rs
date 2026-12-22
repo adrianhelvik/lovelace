@@ -93,6 +93,52 @@ fn movements_alone_reproduce_the_first_and_last_samples() {
 }
 
 #[test]
+fn calibrated_jet_gains_replay_across_the_alignment_boundary() {
+    let voice = instrument();
+    for timing in TIMINGS {
+        let mut stream = voice.stream_with_frication(2, timing).unwrap();
+        let baseline = voice.stream_with_timing(2, timing).unwrap();
+        assert_eq!(stream.delay_hops(), baseline.delay_hops());
+        let mut state = 59_u32;
+        let mut frames = Vec::new();
+        for i in 0..46 {
+            let mut last = 0.0;
+            let input = if (14..37).contains(&i) {
+                array::from_fn(|_| {
+                    state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+                    let value = 0.11 * (state as f32 / u32::MAX as f32);
+                    let delta = value - last;
+                    last = value;
+                    delta
+                })
+            } else {
+                vowel(i)
+            };
+            frames.extend(stream.push(&input, if i < 24 { 0.0 } else { 4.0 }).unwrap());
+        }
+        frames.extend(drain(&mut stream));
+        assert_eq!(frames.len(), 46);
+        assert!(frames.iter().any(|f| f.target.jet.strength > 0.1));
+        let mut replay = Renderer::primed(None).unwrap();
+        let mut played = Vec::new();
+        for target in frames
+            .iter()
+            .map(|f| f.target)
+            .chain(stream.trailing_target())
+        {
+            replay.set_target(target).unwrap();
+            let mut hop = [0.0; HOP];
+            replay.render(&mut hop);
+            played.extend(hop);
+        }
+        for frame in frames {
+            let start = RESPONSE + frame.index * HOP;
+            assert_eq!(frame.audio, played[start..start + HOP]);
+        }
+    }
+}
+
+#[test]
 fn pitch_edits_stay_on_the_input_clock_and_leave_future_estimates_alone() {
     let voice = instrument();
     for timing in TIMINGS {

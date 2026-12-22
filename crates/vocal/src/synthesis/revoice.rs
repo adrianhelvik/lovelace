@@ -8,8 +8,9 @@
 //!
 //! Each completed [`Frame`] contains both the movement and the aligned
 //! synthesized sound. The [`Renderer`] has no access to the microphone,
-//! a learned model or a recording. The pitch interval applies after
-//! estimation, so changing it cannot affect the next estimated movement.
+//! a learned model or a recording. Pitch changes follow estimation.
+//! Optional frication feedback uses upper-band levels from the final
+//! output and can adjust the jet gain after a pitch change.
 //!
 //! ```no_run
 //! use lovelace_vocal::synthesis::revoice::{PreparedVoice, HOP};
@@ -33,7 +34,9 @@
 mod bank;
 mod controls;
 mod correction;
+mod frication;
 mod guide;
+mod mixer;
 mod projection;
 mod renderer;
 mod spectrum;
@@ -142,6 +145,29 @@ impl PreparedVoice {
         corrections: usize,
         timing: Timing,
     ) -> Result<Revoicer, String> {
+        self.begin_stream(corrections, timing, false)
+    }
+
+    /// Start a take with optional refinement of strong oral frication.
+    ///
+    /// Match the color and level of front-tract noise by moving the
+    /// oral obstacle and calibrating the ordinary jet gain. The clock,
+    /// pitch guide, and pressure-driven renderer are shared with a
+    /// standard take.
+    pub fn stream_with_frication(
+        &self,
+        corrections: usize,
+        timing: Timing,
+    ) -> Result<Revoicer, String> {
+        self.begin_stream(corrections, timing, true)
+    }
+
+    fn begin_stream(
+        &self,
+        corrections: usize,
+        timing: Timing,
+        refine_frication: bool,
+    ) -> Result<Revoicer, String> {
         if corrections > 3 {
             return Err("expected zero to three correction passes".into());
         }
@@ -149,7 +175,7 @@ impl PreparedVoice {
         let delay = tracker.delay() + correction::delay(timing) * corrections + 1;
         Ok(Revoicer {
             tracker,
-            correction: Correction::new(self.profile, corrections, timing)?,
+            correction: Correction::new(self.profile, corrections, timing, refine_frication)?,
             renderer: Renderer::primed(self.profile)?,
             delay,
             intervals: [0.0; tracker::HISTORY],
@@ -157,6 +183,7 @@ impl PreparedVoice {
             last_interval: 0.0,
             tick: 0,
             accepted: 0,
+            previous_mic: refine_frication.then_some([0.0; HOP]),
             emitted: 0,
             closing: false,
         })
@@ -224,6 +251,7 @@ pub struct Revoicer {
     last_interval: f32,
     tick: usize,
     accepted: usize,
+    previous_mic: Option<AudioHop>,
     emitted: usize,
     closing: bool,
 }
@@ -289,7 +317,7 @@ impl Revoicer {
         };
         debug_assert_eq!(estimate.index + self.tracker.delay() + 1, self.tick);
         let interval = self.intervals[estimate.index % self.intervals.len()];
-        let Some((mut target, shift)) =
+        let Some((mut target, shift, microphone)) =
             self.correction
                 .push(estimate.row, estimate.audio, interval)?
         else {
@@ -305,7 +333,22 @@ impl Revoicer {
         }
         self.renderer.set_target(target)?;
         let mut raw = [0.0; HOP];
-        self.renderer.render(&mut raw);
+        if let Some(previous) = &mut self.previous_mic {
+            // The voice takes RESPONSE samples to speak. Compare the raw
+            // hop with the same part of the input, before alignment below.
+            let mut aligned = [0.0; HOP];
+            aligned[..RESPONSE].copy_from_slice(&previous[HOP - RESPONSE..]);
+            aligned[RESPONSE..].copy_from_slice(&microphone[..HOP - RESPONSE]);
+            let presence = frication::ease(f64::from(target.jet.strength), 0.1, 0.55)
+                * (1.0 - frication::ease(f64::from(target.voice.adduction), 0.30, 0.68));
+            let level = frication::Rapid::measure(&aligned);
+            target.gains[1] = self
+                .renderer
+                .render_with_frication(&mut raw, level, presence);
+            *previous = microphone;
+        } else {
+            self.renderer.render(&mut raw);
+        }
 
         let Some((target, previous)) = self.previous.replace((target, raw)) else {
             return Ok(None);

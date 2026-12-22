@@ -1348,3 +1348,85 @@ of the transposed original. At +12 the median level fell from −20.15
 to −30.70 dBFS and the upper harmonics rose from −14.62 to +8.86 dB
 relative to the fundamental. The key change exposed a weakness in
 resonance tuning that pitch accuracy missed.
+
+## 22 December · Controlling sharp consonants
+
+The physical stream sometimes produced a whistle where the recording
+had a soft “s”. We tried matching the colour of the jet and the level of
+each short burst separately. We also tried an extra cue for releases
+after stops. On eight development phrases that cue increased release
+error from 5.03 to 5.13 dB. We left it out.
+
+The optional `--frication` controller reuses two of the last correction
+pass's four probes when the signal suggests strong unvoiced frication.
+It tries nearby obstacles, measures four bands from 1.5 to 11 kHz and
+charges a cost for moving the jet. For the last level adjustment,
+the renderer has the sound of the jet and the folds separately.
+It tests two gains on copies of the output mixer, using the energy of
+a second difference as a quick high-frequency measure. It then picks
+one gain for that 5 ms block. The physical instrument runs once for
+the block and the movement file records the chosen gain.
+
+We grouped 62 synthetic development performances into eight speech
+and eight song groups. Each used the matching Heart or Michael
+physical profile, three corrections and standard timing. We excluded
+the familiar song “Far beyond the sea”. The analysis used a 15 ms
+Hann window with a 2.5 ms step, independently of the controller.
+We measured the 95th percentile of the 3.5–11.5 kHz level error
+where the reference exceeded −46 dB and was at least 6 dB stronger
+there than at 110–3500 Hz. We averaged this statistic across groups.
+We also used the reference phone timings to measure colour on sibilants.
+Only the analysis saw those timings.
+
+| Measure | Speech | With frication | Song | With frication |
+| --- | ---: | ---: | ---: | ---: |
+| Upper level excess, 95th percentile | 5.24 dB | 1.70 dB | 5.81 dB | 1.86 dB |
+| Sibilant colour error | 5.54 dB | 4.51 dB | 6.77 dB | 5.01 dB |
+| Voiced low-band error | 1.08 dB | 1.09 dB | 0.86 dB | 0.86 dB |
+| Whisper word edits | 16/288 | 18/288 | 31/144 | 30/144 |
+
+All 16 groups had smaller peak excess. The average improvement in
+upper-to-lower contrast came mainly from Heart. Michael's contrast
+error rose slightly in seven of his eight groups. In one speech group
+the peaks came down by 4.94 dB and there were two more word edits.
+We could still hear the final vowel of “happy” disappear. The counts
+come from paired runs because repeating the recognizer on identical
+audio sometimes gave different results. This is an optional choice of
+consonant sound. We have no evidence for improved intelligibility.
+
+## 22 December · Checking the acoustic reference
+
+Heart and Michael sang the same score. In a comparison of 14
+development song pairs, their signals on long vowels had a median
+correlation of 0.91 from 25 to 90 Hz. Delaying one by 76 ms gave 0.02.
+The 2.3–4.7 kHz median correlation at zero delay was 0.002. The very
+similar rumble at the bottom of two different voices looked suspicious.
+
+Our reference pipeline extends Kokoro's vocal cycles and applies
+[Lovelace's breath effect](../crates/vocal/src/render/breath.rs).
+That effect filters a reproducible sequence of noise through each
+voice's spectral envelope. We selected the longest detected interval
+per Heart song, required at least 420 ms, and trimmed 30 ms at each
+end. We applied the same intervals to Michael. We compared each
+waveform with the noise generator's input to that filter.
+
+To test the cause, we saved three outputs from the **same** neural
+generation per phrase. We changed just the breath effect, kept the
+rest of the processing and measured all 28 takes in the 25–90 Hz band.
+Levels are median band power relative to the whole ordinary vowel.
+Correlations use the two noise sequences passed through the same
+bandpass as the audio.
+
+| Breath mix | Relative level | Original sequence | Different sequence |
+| --- | ---: | ---: | ---: |
+| Ordinary | −38.68 dB | 0.944 | −0.094 |
+| Off | −58.87 dB | −0.045 | −0.011 |
+| Different seed | −39.19 dB | −0.095 | 0.942 |
+
+On “sea” the level dropped about 46 dB when we disabled the effect.
+On some other phrases the signal changed much less. The rumble in
+this experiment tells us little about human breathing. We exclude
+this band when estimating how much turbulent air to use on a note.
+The reference remains useful for listening and timing. This test
+also explains why we report the exact synthesis and postprocessing
+conditions whenever we use a model as an acoustic target.

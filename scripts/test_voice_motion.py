@@ -148,6 +148,12 @@ class TransportTests(unittest.TestCase):
             self.assertEqual(run.call_args.args[0][1:],
                              ["--capture", "--geometry", "2", "--timing", "responsive",
                               "--profile", "af_heart"])
+            self.make_renderer().follow(audio, 2, timing="responsive", frication=True)
+            self.assertEqual(run.call_args.args[0][1:],
+                             ["--capture", "--geometry", "2", "--frication", "--timing",
+                              "responsive", "--profile", "af_heart"])
+            with self.assertRaisesRegex(ValueError, "frication"):
+                self.make_renderer().follow(audio, 2, frication="true")
 
     def test_capture_pad_and_argument_separation(self):
         frames = (self.samples + HOP - 1) // HOP + TAIL

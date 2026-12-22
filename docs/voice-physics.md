@@ -392,6 +392,21 @@ iterations saves just the stream's result. More iterations let the
 whole performance. Its file loader can raise quiet recordings before
 analysis. The raw binary leaves the input level alone within ±1.
 
+#### Tame sharp consonants
+
+If an “s” or “sh” jumps out, add `--frication` to either
+`voice_mirror --geometry` or `trace_voice.py fit --initial stream`. The optional
+controller listens for a strong turbulent jet near the front of the
+mouth. It can move the jet and adjust its gain. Replay needs no
+special flag. The Rust entry point is
+`prepared.stream_with_frication(passes, timing)`.
+
+The gain correction works even with zero passes. One or more passes
+also test nearby jet positions in the last pass. Neither changes the
+stream delay. [The comparison](voice-lab-notebook.md#22-december--controlling-sharp-consonants)
+found quieter peaks in both voices. Some syllables became less distinct.
+Compare both versions before choosing the setting.
+
 ### Drive a physical voice from a recording
 
 [voice_mirror](../crates/vocal/examples/voice_mirror.rs) listens to a
