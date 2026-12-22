@@ -198,6 +198,30 @@ class QuietNoteTests(unittest.TestCase):
         np.testing.assert_allclose(baseline[0][SOFT_CORE], 103., atol=7.)
         self.assert_recovers_upper_note(wave, baseline)
 
+    def test_recovers_octave_when_rumble_has_no_persistent_odd_partials(self):
+        noise = np.random.default_rng(502).standard_normal(len(TIME))
+        band = butter(5, (60., 166.), btype="bandpass", fs=RATE, output="sos")
+        rumble = .015 * sosfiltfilt(band, noise)
+        upper = .003 * voice(290., (1., .25, .14, .12, .08), .1)
+        wave = speech_then_note(0.) + envelope(.95, 1.80) * (upper + rumble)
+        pitch, voiced, recovered = recover(wave, CLOCK)
+        np.testing.assert_allclose(pitch[SOFT_CORE], 290., atol=1.)
+        self.assertTrue(recovered[SOFT_CORE].all())
+        np.testing.assert_array_equal(voiced[SOFT_CORE], 1.)
+
+    def test_odd_partials_protect_bass_even_with_a_strong_upper_line(self):
+        disputed = (CLOCK >= 1.05) & (CLOCK <= 1.70)
+        upper = np.full(len(CLOCK), 240.)
+        for source, harmonics in (
+            ("quiet fundamental", (.035, 1., 0., .2, 0., .12)),
+            ("strong third partial", (.02, 1., .7, .2, .04, .12)),
+            ("missing fundamental", (0., 1., .12, .2, 0., .12)),
+        ):
+            with self.subTest(source=source):
+                bass = .003 * envelope(.95, 1.80) * voice(120., harmonics, .1)
+                accepted = tracker._octave_without_odd_partials(bass, CLOCK, upper, disputed)
+                self.assertFalse(accepted.any())
+
     def test_keeps_a_genuine_quiet_bass_note(self):
         bass = .008 * envelope(.95, 1.80) * voice(103., (1., .38, .22, .14, .15), 3.)
         pitch, voicing = self.assert_equivalent((speech_then_note(0.) + bass).astype(np.float32))
@@ -331,6 +355,35 @@ class QuietFitTests(unittest.TestCase):
         self.assertTrue((prepared[CLOCK < .7, weight] == 1.).all())
         actual = level(fit.renderer.render(prepared), fit.samples)
         self.assertLess(np.max(abs(actual[SOFT_CORE] - fit.envelope[SOFT_CORE])), .2)
+
+    def test_passive_tract_does_not_amplify_the_noise_floor(self):
+        background = np.random.default_rng(41).normal(0., .000025, len(TIME))
+        wave = (speech_then_note(.0035) + background).astype(np.float32)
+        source = np.tile(oral_postures()[0], (len(CLOCK), 1))
+        source[:, GAINS] = [.012, .005]
+        gap = (CLOCK >= .82) & (CLOCK <= .88)
+        source[gap, PRESSURE] = 0.
+
+        class Fixed:
+            @staticmethod
+            def render(controls):
+                return wave
+
+        fit = Inversion(Fixed(), wave, source, pitch_track="dynamic")
+        self.assertFalse(fit.quiet.mask[gap].any())
+        for pressure, factor in ((0., .1), (240., .1), (0., 4.)):
+            with self.subTest(pressure=pressure, factor=factor):
+                source[gap, PRESSURE] = pressure
+                pose = coordinates(source)
+                fit.balance(pose, wave * factor, 6., 1.)
+                gain = physical(pose)[:, GAINS]
+                if factor > 1.:
+                    self.assertTrue((gain[gap] < source[gap, GAINS]).all())
+                elif pressure:
+                    self.assertTrue((gain[gap] > source[gap, GAINS]).all())
+                else:
+                    np.testing.assert_allclose(gain[gap], source[gap, GAINS], rtol=1.e-6)
+                    self.assertTrue((gain[SOFT_CORE] > source[SOFT_CORE, GAINS]).all())
 
     def test_quiet_gain_uses_the_physical_ratio_even_below_the_log_offset(self):
         wave = speech_then_note(.0035).astype(np.float32)

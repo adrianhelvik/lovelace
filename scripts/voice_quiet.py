@@ -25,6 +25,7 @@ _PERIOD_BATCH = 2048
 _BASS_BOUNDARY = 190.
 _LINE_WINDOW = np.hanning(round(.060 * RATE))
 _LINE_WEIGHT = _LINE_WINDOW.sum()
+_LINE_OFFSETS = np.arange(len(_LINE_WINDOW)) - len(_LINE_WINDOW) // 2
 _LINE_FFT = 4096
 _PHASE_STRIDE = 4
 
@@ -152,12 +153,11 @@ def _line_track(wave, clock, selected, volume):
     """Observe raw line spacing in a band that discounts the rumble."""
     band = sosfiltfilt(_OBSERVATIONS[-1][0], wave)
     centers = np.rint(clock * RATE).astype(int)
-    offsets = np.arange(len(_LINE_WINDOW)) - len(_LINE_WINDOW) // 2
     hz = np.zeros(len(clock))
     direct = np.full(len(clock), np.inf)
     half = direct.copy()
     for i in np.flatnonzero(selected):
-        frame = band[(centers[i] + offsets).clip(0, len(wave) - 1)]
+        frame = band[(centers[i] + _LINE_OFFSETS).clip(0, len(wave) - 1)]
         # A peak must be audible in its own right and appreciable
         # against the broadband input, even when the band is very weak.
         hz[i], direct[i], half[i] = _spectral_offsets(frame, max(-88., volume[i] - 32.))
@@ -214,6 +214,34 @@ def _unsteady_claims(wave, clock, pitch, repaired):
     return reject
 
 
+def _octave_without_odd_partials(wave, clock, candidate, disputed):
+    """Accept a recovered octave only if the lower period lacks its own lines."""
+    accepted = np.zeros_like(disputed)
+    if not disputed.any():
+        return accepted
+
+    frequencies = np.fft.rfftfreq(_LINE_FFT, 1. / RATE)
+    orders = np.arange(1, 12, 2)
+    odd = np.zeros(len(clock), dtype=bool)
+    for i in np.flatnonzero(disputed):
+        center = round(clock[i] * RATE)
+        frame = wave[(center + _LINE_OFFSETS).clip(0, len(wave) - 1)]
+        spectrum = 20. * np.log10(2. * abs(rfft(frame * _LINE_WINDOW, n=_LINE_FFT))
+                                 / _LINE_WEIGHT + 1.e-12)
+        peaks, _ = find_peaks(spectrum, height=max(-100., spectrum.max() - 35.), prominence=9.)
+        expected = .5 * candidate[i] * orders
+        near = abs(frequencies[peaks, None] - expected) <= np.maximum(6., .008 * expected)
+        odd[i] = near.any()
+
+    # Rumble can briefly cross one of these frequencies. Only persistent
+    # lines support the lower period, and isolated changes cannot raise it.
+    for start, stop in _active_runs(disputed):
+        run = slice(start, stop)
+        if stop - start >= 21 and odd[run].mean() < .30:
+            accepted[run] = True
+    return accepted
+
+
 def _recheck_quiet(wave, clock, pitch, repaired, volume, audible, base_pitch, base_voice):
     """Cross-check masking, octave errors, and short-lived periodic noise."""
     voice = np.where(repaired, 1., base_voice)
@@ -224,7 +252,10 @@ def _recheck_quiet(wave, clock, pitch, repaired, volume, audible, base_pitch, ba
     hz, direct, half = _line_track(wave, clock, eligible, volume)
     candidate, witnessed = _witnessed_pitch(hz, direct, half)
     ratio = candidate / pitch
-    wrong_octave = repaired & (pitch >= _BASS_BOUNDARY) & (ratio >= 1.85) & (ratio <= 2.15)
+    octave = repaired & witnessed & (ratio >= 1.85) & (ratio <= 2.15)
+    low_octave = octave & (pitch < _BASS_BOUNDARY)
+    wrong_octave = octave & ~low_octave
+    wrong_octave |= _octave_without_odd_partials(wave, clock, candidate, low_octave)
     choose = witnessed & ((voice < .55) | wrong_octave)
     if choose.any():
         contour = np.where(witnessed, candidate, pitch)

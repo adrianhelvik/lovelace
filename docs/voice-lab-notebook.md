@@ -2303,3 +2303,58 @@ stops or no /h/. The phonetic clock distinguishes the release in
 /pʰ tʰ kʰ/ from an independently written /h/. The default stays at
 zero. The extra opening changes pressure and contact before the
 airway simulation, so it can change the onset of vibration.
+
+## 22 December · Following a masked voice
+
+When a soft note competes with rumble, the estimate can settle at
+half the singer’s frequency. An upper line alone cannot settle the
+question. A bass singer can have a weak fundamental and a strong
+second harmonic. Look in the original signal for the first, third,
+fifth and higher odd partials of the lower pitch.
+
+The offline dynamic tracker now considers an octave correction
+below 190 Hz only after finding a sustained disagreement with the
+higher band. It requires at least 21 consecutive 5 ms positions.
+Fewer than 30% of the associated 60 ms windows may support odd
+partials. These thresholds are engineering choices. A real voice
+with only even partials remains ambiguous.
+
+A separate failure appeared at the end of a breath. The gain
+controller tried to match background noise with the residual
+vibration of the tract. As pressure falls from 120 to 20 Pa and
+the reference falls from −73 to −84 dBFS, the dynamic fit now
+limits upward corrections on unsupported tails. The level can
+still fall. This change leaves active notes and jets alone.
+
+### Does the pitch reach the microphone?
+
+We used 22 [vocadito](https://arxiv.org/abs/2110.05580) development
+songs from 15 singers. We lowered the middle third by 30 dB and
+added 55–160 Hz rumble of equal RMS there. Across the full songs,
+the guide found 12,800 and then 13,814 of 19,849 voiced positions
+within 50 cents of the annotation. No previously correct position
+was lost. Eight singers accounted for the gain. Without the rumble
+the guide gave the same counts on both the original and attenuated
+songs. On 20 [LibriSpeech](https://www.openslr.org/12/) development
+readers, agreement with a pitch estimate from the clean speech
+rose from 2,354 to 2,450 of 7,424 positions under the same masking.
+
+We then took up to nine seconds from the center of each song,
+generated fresh interference and used one generic physical voice.
+We ran three streaming passes and three offline iterations. A
+separate autocorrelation tracker measured the output before vowel
+refinement. These counts cover the masked part of the excerpts.
+
+| Observation | Previous fit | Revised fit |
+| --- | ---: | ---: |
+| Within 50 cents of the annotation, out of 7,852 | 4,446 | 4,674 |
+| At least 600 cents away | 2,012 | 1,773 |
+| No reliable pitch on a voiced position | 1,245 | 1,251 |
+| Pitch on an unvoiced position, out of 4,647 | 588 | 589 |
+
+Only four singers gained correct positions at the mouth. Eleven
+pairs of complete renders were identical. Outside the masked part
+the revised fit gained one correct position and called eight more
+unvoiced positions voiced. The frames overlap. These are durations
+on familiar material, and neither the counts nor the comparison
+with the clean speech estimate measure listener preference.

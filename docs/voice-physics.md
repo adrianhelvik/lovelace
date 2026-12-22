@@ -759,9 +759,14 @@ At very low levels it also checks for several moving harmonics. When
 the evidence is strong it tries enough pressure and fold contact to
 start the note, then adjusts the output level. It can reduce a hiss
 between harmonics by changing aspiration, leakage and turbulent flow.
-The fitter discounts low rumble that drifts relative to the cycles.
-`reference.wav` keeps that rumble. All the replayed sound comes from
-the physical instrument.
+When low rumble makes a soft note appear an octave too low, the
+fitter checks the original signal for odd harmonics of the lower
+pitch. A persistent third harmonic can protect a bass note even if
+the fundamental is missing. As the breath pressure dies away, the
+fitter also limits how much it can amplify the last vibration of
+the tract to match background noise. `reference.wav` keeps that
+noise. All the replayed sound comes from the physical instrument.
+See [the masked singing test](voice-lab-notebook.md#22-december--following-a-masked-voice).
 
 After an iterative dynamic fit, look for `quiet_notes_fit` in
 `metrics.json`. `recovered_hops` counts the 5 ms positions that the

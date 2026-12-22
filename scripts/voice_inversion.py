@@ -343,6 +343,14 @@ class Inversion:
                 gains = np.where(strength > 0., adjusted, initial)
             else:
                 gains += strength * (adjusted - gains)
+
+            # Once pressure falls away the tract can still ring. Trying to
+            # match the noise floor by boosting this tail creates a new note.
+            # Preserve supported tones, active jets and downward corrections.
+            pressure = pose[:, PRESSURE] * SCALE[PRESSURE]
+            passive = ease(-self.envelope, 73., 84.) * ease(-pressure, -120., -20.)
+            passive *= 1. - self.support
+            gains -= passive[:, None] * np.maximum(gains - initial, 0.)
         pose[:, GAINS] = gains
 
     def probe(self, pose, columns, epsilon):
