@@ -1148,3 +1148,49 @@ success. The score changes pitch and articulation as it performs,
 so holding the other controls fixed is a different test. We kept
 pressure preparation optional on direct controls and left the score
 player unchanged.
+
+## 22 December · Committing a live gesture earlier
+
+We kept the microphone samples, rendering alignment, voice and
+correction strengths fixed. The six synthetic development inputs
+were two phrases, three stories and one song. The pitch controls
+were a sequence of stepped tones and a pair of sweeps with vibrato,
+weak harmonics and rests.
+
+At 24 kHz the 5 ms hop holds 120 samples. A centered 25 ms spectrum
+needs 300 samples on the right. The playback measurement includes
+a 96-sample alignment shift, so the last needed index is 395.
+A 22 ms spectrum ends at 359 and fits in the current hop and two
+future hops. Smoothing the derivative from 75% current and 25%
+previous evidence saves another hop. The final smoothing of the
+gesture still sees both neighbors.
+
+The responsive path commits pitch two hops earlier. It keeps all
+52 ms of pitch evidence. Shortening that window to 42.7 ms had
+cut the low stepped-note accuracy within 50 cents from 100% to
+82%. With the longer window both pitch paths scored 100% on the
+known voiced frames. Shortening the choice of mouth shape as well
+cost 5.6 percentage points of rendered pitch accuracy on a baritone
+story despite the same pitch guide. We kept all three future hops
+for the posture decision.
+
+| Corrections | Standard | Responsive | Median change in spectral error | Worst increase | Median change in pitch agreement |
+| --- | --- | --- | --- | --- | --- |
+| 2 | 120 ms | 90 ms | +0.022 dB | +0.049 dB | −0.07 pp |
+| 3 | 145 ms | 105 ms | +0.021 dB | +0.151 dB | +0.60 pp |
+
+Each comparison used the same offline 25 ms measurement, including
+for the 22 ms controller. We averaged the absolute differences of
+level-centered bands from 250 to 6300 Hz on active frames, then
+compared the two paths per take. With two responsive passes each
+take improved over one standard pass by 0.34 to 0.60 dB and
+arrived one hop earlier. This timing was chosen after listening and
+examining measurements on these inputs. The small median change
+says little about individual consonants or live monitoring comfort.
+
+A separate integration check compared every control and sample
+with the original and the experimental clocks, including changing
+semitone intervals and the last target. All 48 comparisons matched
+exactly. The allocator recorded no allocations while pushing or
+draining those streams or 40 short and empty requests. Startup
+and device buffers are outside that test.

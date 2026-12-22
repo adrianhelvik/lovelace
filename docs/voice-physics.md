@@ -351,17 +351,25 @@ isolated voice. It drains the pending gestures at EOF, including a partial
 final block, and returns exactly the input length with no leading delay
 in the file. It takes several seconds to measure the instrument at startup.
 
-| `--geometry` | Input buffered before the first output block | What to listen for |
-| --- | --- | --- |
-| 0 | 70 ms | The initial pitch and vowel path. Words can be hard to recover. |
-| 1 | 95 ms | The first adjustment to colour and level. |
-| 2 | 120 ms | More detail in moving vowels and consonants. |
-| 3 | 145 ms | The most expensive fit. Check breaths and fricatives by ear. |
+| `--geometry` | Standard | Responsive | What to listen for |
+| --- | --- | --- | --- |
+| 0 | 70 ms | 60 ms | The initial pitch and vowel path. Words can be hard to recover. |
+| 1 | 95 ms | 75 ms | The first adjustment to colour and level. |
+| 2 | 120 ms | 90 ms | More detail in moving vowels and consonants. |
+| 3 | 145 ms | 105 ms | The most expensive fit. Check breaths and fricatives by ear. |
+
+Add `--timing responsive` to `--geometry 2` for a 90 ms delay.
+It commits pitch earlier and shortens the spectral comparison from
+25 to 22 ms. Both settings keep the same pitch observation window
+and the same time to choose mouth shapes. The standard setting
+is the default. See [the timing study](voice-lab-notebook.md#22-december--committing-a-live-gesture-earlier)
+for the tradeoffs on six synthetic phrases.
 
 These are algorithmic delays. The first frame comes on the following
 5 ms call. Allow for processing, scheduling and device buffers as well.
 For a host, prepare `PreparedVoice::new(None)` once away from the audio
-thread and use `stream(passes)` per take. Push 120 samples with a
+thread. Start each take with `stream(passes)` or
+`stream_with_timing(passes, Timing::Responsive)`. Push 120 samples with a
 semitone shift, which may change on every call. Read the frame's physical
 `target` and aligned `audio` together. At the end call `finish()` until
 it returns `None`. Use a worker thread and a buffer. On a busy machine
@@ -377,7 +385,8 @@ uv run scripts/trace_voice.py render tracked/motion.tsv bent.wav \
 uv run scripts/voice_spectrum.py tracked --output tracked.html
 ```
 
-`--initial stream` defaults to two correction passes. Zero offline
+`--initial stream` defaults to two standard correction passes. It accepts
+`--timing responsive` too. Zero offline
 iterations saves just the stream's result. More iterations let the
 [offline fitter](#fit-a-performance-from-sound-alone) revisit the
 whole performance. Its file loader can raise quiet recordings before

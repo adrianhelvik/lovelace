@@ -3,7 +3,9 @@
 use rustfft::{num_complex::Complex, Fft, FftPlanner};
 use std::{f64::consts::TAU, sync::Arc};
 
-pub(super) const FRAME: usize = 600;
+use super::Timing;
+
+pub(super) const MAX_FRAME: usize = Timing::Standard.correction_window();
 pub(super) const BANDS: usize = 44;
 pub(super) const FFT_SIZE: usize = 1024;
 pub(super) const BINS: usize = FFT_SIZE / 2 + 1;
@@ -35,16 +37,19 @@ pub(super) struct Spectrum {
     fft: Arc<dyn Fft<f64>>,
     scratch: Vec<Complex<f64>>,
     transform: [Complex<f64>; FFT_SIZE],
-    hann: [f64; FRAME],
+    hann: Box<[f64]>,
     pub(super) filters: [Band; BANDS],
     pub(super) power: [f64; BINS],
 }
 
 impl Spectrum {
-    pub(super) fn new() -> Self {
+    pub(super) fn new(timing: Timing) -> Self {
         let fft = FftPlanner::new().plan_fft_forward(FFT_SIZE);
         let scratch = vec![Complex::new(0.0, 0.0); fft.get_inplace_scratch_len()];
-        let hann = std::array::from_fn(|i| 0.5 - 0.5 * (TAU * i as f64 / (FRAME - 1) as f64).cos());
+        let width = timing.correction_window();
+        let hann = (0..width)
+            .map(|i| 0.5 - 0.5 * (TAU * i as f64 / (width - 1) as f64).cos())
+            .collect();
         let filters = std::array::from_fn(|i| {
             let center = center(i);
             let width = 63.0_f64.hypot(0.069 * center);
@@ -71,12 +76,18 @@ impl Spectrum {
         }
     }
 
-    pub(super) fn observe(&mut self, frame: &[f32; FRAME]) -> Features {
-        let mean = (frame.iter().map(|&x| f64::from(x)).sum::<f64>() / FRAME as f64) as f32;
-        for (bin, (&value, weight)) in self.transform.iter_mut().zip(frame.iter().zip(&self.hann)) {
+    pub(super) fn observe(&mut self, frame: &[f32]) -> Features {
+        debug_assert_eq!(frame.len(), self.hann.len());
+        let width = frame.len();
+        let mean = (frame.iter().map(|&x| f64::from(x)).sum::<f64>() / width as f64) as f32;
+        for (bin, (&value, weight)) in self
+            .transform
+            .iter_mut()
+            .zip(frame.iter().zip(self.hann.iter()))
+        {
             *bin = Complex::new(f64::from(value - mean) * weight, 0.0);
         }
-        self.transform[FRAME..].fill(Complex::new(0.0, 0.0));
+        self.transform[width..].fill(Complex::new(0.0, 0.0));
         self.fft
             .process_with_scratch(&mut self.transform, &mut self.scratch);
         self.power = std::array::from_fn(|i| self.transform[i].norm_sqr());
@@ -92,7 +103,7 @@ impl Spectrum {
                 .sum::<f64>();
             10.0 * (band / total + 1e-6).log10()
         });
-        let level = 10.0 * (total / (FFT_SIZE as f64 * 0.1875 * FRAME as f64) + 1e-10).log10();
+        let level = 10.0 * (total / (FFT_SIZE as f64 * 0.1875 * width as f64) + 1e-10).log10();
         Features { shape, level }
     }
 }

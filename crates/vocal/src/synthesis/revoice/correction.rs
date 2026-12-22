@@ -11,18 +11,23 @@ use super::{
         CONTROLS, FOLD_GAIN, JET_GAIN, MOVES, SHAPES,
     },
     projection::Projection,
-    spectrum::{self, Features, Spectrum, BANDS, FRAME},
-    AudioHop, Renderer, Target, HOP, RESPONSE,
+    spectrum::{self, Features, Spectrum, BANDS, MAX_FRAME},
+    AudioHop, Renderer, Target, Timing, HOP, RESPONSE,
 };
 use crate::synthesis::{PhysicalControlError, PhysicalProfile, Voice};
 
-// A centered 25 ms window needs three future hops including the
-// alignment shift. Smoothing derivatives and then gestures adds one
-// more hop each. Eight slots retain the oldest window and its endpoints.
-const LOOKAHEAD: usize = (FRAME / 2 + RESPONSE - 1) / HOP;
-pub(super) const DELAY: usize = LOOKAHEAD + 2;
-const HISTORY: usize = 2 * LOOKAHEAD + 2;
+// Retain the widest observation and its aligned renderer samples.
+const HISTORY: usize = 2 * spectral_lookahead(Timing::Standard) + 2;
 const RADIUS: f64 = 0.25;
+
+const fn spectral_lookahead(timing: Timing) -> usize {
+    (timing.correction_window() / 2 + RESPONSE - 1) / HOP
+}
+
+pub(super) const fn delay(timing: Timing) -> usize {
+    // Both timings reserve one hop for centered gesture smoothing.
+    spectral_lookahead(timing) + timing.derivative_lookahead() + 1
+}
 
 type Jacobian = [[f64; MOVES]; BANDS];
 
@@ -77,12 +82,13 @@ impl Trial {
         Ok(())
     }
 
-    fn observe(&self, at: &[usize; FRAME], spectrum: &mut Spectrum) -> Features {
-        let grain = std::array::from_fn(|i| {
-            let sample = at[i] + RESPONSE;
-            self.history[(sample / HOP) % HISTORY][sample % HOP]
-        });
-        spectrum.observe(&grain)
+    fn observe(&self, at: &[usize], spectrum: &mut Spectrum) -> Features {
+        let mut grain = [0.0; MAX_FRAME];
+        for (value, &time) in grain.iter_mut().zip(at) {
+            let sample = time + RESPONSE;
+            *value = self.history[(sample / HOP) % HISTORY][sample % HOP];
+        }
+        spectrum.observe(&grain[..at.len()])
     }
 }
 
@@ -93,6 +99,7 @@ struct Analysis {
     projection: Projection,
     directions: Directions,
     limits: Limits,
+    timing: Timing,
 }
 
 pub(super) struct Correction {
@@ -101,7 +108,11 @@ pub(super) struct Correction {
 }
 
 impl Correction {
-    pub(super) fn new(profile: Option<PhysicalProfile>, count: usize) -> Result<Self, String> {
+    pub(super) fn new(
+        profile: Option<PhysicalProfile>,
+        count: usize,
+        timing: Timing,
+    ) -> Result<Self, String> {
         let voice = Voice {
             profile,
             ..Voice::default()
@@ -111,10 +122,11 @@ impl Correction {
                 .map(|i| Stage::new(profile, i))
                 .collect::<Result<_, _>>()?,
             analysis: Analysis {
-                spectrum: Spectrum::new(),
+                spectrum: Spectrum::new(timing),
                 projection: Projection::new(voice.tract_scale()).map_err(|e| e.to_string())?,
                 directions: directions(),
                 limits: Limits::new(),
+                timing,
             },
         })
     }
@@ -190,14 +202,14 @@ impl Stage {
             probe.play(n, &pose)?;
         }
         self.index += 1;
-        let Some(f) = n.checked_sub(LOOKAHEAD) else {
+        let Some(f) = n.checked_sub(spectral_lookahead(analysis.timing)) else {
             return Ok(None);
         };
         self.frames[f % 3] = self.observe(f, analysis)?;
-        let Some(m) = f.checked_sub(1) else {
+        let Some(m) = f.checked_sub(analysis.timing.derivative_lookahead()) else {
             return Ok(None);
         };
-        self.moves[m % 3] = self.direction(m, &analysis.directions);
+        self.moves[m % 3] = self.direction(m, &analysis.directions, analysis.timing);
         let Some(done) = m.checked_sub(1) else {
             return Ok(None);
         };
@@ -226,12 +238,18 @@ impl Stage {
         center: usize,
         analysis: &mut Analysis,
     ) -> Result<Frame, PhysicalControlError> {
+        let width = analysis.timing.correction_window();
         let origin = super::local_sample(center, HISTORY);
-        let at: [usize; FRAME] = std::array::from_fn(|i| (origin + i).saturating_sub(FRAME / 2));
-        let reference = at.map(|i| self.packets[(i / HOP) % HISTORY].reference[i % HOP]);
+        let mut at = [0; MAX_FRAME];
+        let at = &mut at[..width];
+        let mut reference = [0.0; MAX_FRAME];
+        for (i, (sample, value)) in at.iter_mut().zip(&mut reference).enumerate() {
+            *sample = (origin + i).saturating_sub(width / 2);
+            *value = self.packets[(*sample / HOP) % HISTORY].reference[*sample % HOP];
+        }
         let spectrum = &mut analysis.spectrum;
-        let target = spectrum.observe(&reference);
-        let heard = self.base.observe(&at, spectrum);
+        let target = spectrum.observe(&reference[..width]);
+        let heard = self.base.observe(at, spectrum);
         let mut jacobian = [[0.0; MOVES]; BANDS];
         let current = decode(&physical(&self.packets[center % HISTORY].pose));
         // In unvoiced consonants a jet inside the mouth can dominate the
@@ -245,7 +263,7 @@ impl Stage {
             blend,
         )?;
         for (j, probe) in self.probes.iter().enumerate() {
-            let variation = probe.observe(&at, spectrum);
+            let variation = probe.observe(at, spectrum);
             for (b, row) in jacobian.iter_mut().enumerate() {
                 row[SHAPES + j] = (variation.shape[b] - heard.shape[b]) / RADIUS;
             }
@@ -260,19 +278,25 @@ impl Stage {
     // Solve a damped least-squares problem in gesture coordinates.
     // Limit the influence of very quiet bands, large errors and sharp
     // changes in a resonance. Stay near the original measurement.
-    fn direction(&self, index: usize, basis: &Directions) -> Coordinates {
+    fn direction(&self, index: usize, basis: &Directions, timing: Timing) -> Coordinates {
         let before = &self.frames[index.saturating_sub(1) % 3];
         let middle = &self.frames[index % 3];
-        let after = &self.frames[(index + 1) % 3];
+        let after = (timing == Timing::Standard).then(|| &self.frames[(index + 1) % 3]);
         let packet = &self.packets[index % HISTORY];
         let mut normal = [[0.0; MOVES]; MOVES];
         let mut rhs = [0.0; MOVES];
 
         for b in 0..BANDS {
             let j: [f64; MOVES] = std::array::from_fn(|i| {
-                let value = 0.25 * before.jacobian[b][i]
-                    + 0.50 * middle.jacobian[b][i]
-                    + 0.25 * after.jacobian[b][i];
+                let value = if let Some(after) = after {
+                    0.25 * before.jacobian[b][i]
+                        + 0.50 * middle.jacobian[b][i]
+                        + 0.25 * after.jacobian[b][i]
+                } else {
+                    // Condition on the previous derivative so this solve
+                    // is ready for the existing centered gesture smoother.
+                    0.25 * before.jacobian[b][i] + 0.75 * middle.jacobian[b][i]
+                };
                 value.clamp(-66.0, 66.0)
             });
             let diff = middle.target.shape[b] - middle.heard.shape[b];

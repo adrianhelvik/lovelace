@@ -88,7 +88,13 @@ class TransportTests(unittest.TestCase):
                     self.make_renderer().follow(audio, count)
             with self.assertRaises(ValueError):
                 self.make_renderer().follow(audio[:-1], 0)
+            with self.assertRaisesRegex(ValueError, "timing"):
+                self.make_renderer().follow(audio, 3, timing="fast")
             run.assert_called_once()
+            self.make_renderer().follow(audio, 2, timing="responsive")
+            self.assertEqual(run.call_args.args[0][1:],
+                             ["--capture", "--geometry", "2", "--timing", "responsive",
+                              "--profile", "af_heart"])
 
     def test_capture_pad_and_argument_separation(self):
         frames = (self.samples + HOP - 1) // HOP + TAIL

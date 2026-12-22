@@ -74,6 +74,42 @@ pub type AudioHop = [f32; HOP];
 /// renderer produces the same signal when the first 96 samples are skipped.
 pub const RESPONSE: usize = 96;
 
+/// Select the lookahead of a revoicing stream.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Timing {
+    /// Start at 70 ms of algorithmic delay and add 25 ms per correction.
+    #[default]
+    Standard,
+    /// Start at 60 ms of algorithmic delay and add 15 ms per correction.
+    ///
+    /// Uses a shorter pitch decision path and correction window while
+    /// retaining the full pitch window and posture lookahead.
+    Responsive,
+}
+
+impl Timing {
+    const fn pitch_lookahead(self) -> usize {
+        match self {
+            Self::Standard => 4,
+            Self::Responsive => 2,
+        }
+    }
+
+    const fn correction_window(self) -> usize {
+        match self {
+            Self::Standard => 600,
+            Self::Responsive => 528,
+        }
+    }
+
+    const fn derivative_lookahead(self) -> usize {
+        match self {
+            Self::Standard => 1,
+            Self::Responsive => 0,
+        }
+    }
+}
+
 /// Spectral measurements of a particular instrument, shared by any number
 /// of independent takes. Cloning a prepared voice shares the measurements.
 #[derive(Clone)]
@@ -92,19 +128,31 @@ impl PreparedVoice {
         })
     }
 
-    /// Allocate the complete history for a new take. Pass 0 for only the
-    /// measured postures or 1–3 for corrections. Each correction costs
-    /// 25 ms of additional delay and five parallel simulations of the voice.
+    /// Start a take with [`Timing::Standard`].
     pub fn stream(&self, corrections: usize) -> Result<Revoicer, String> {
+        self.stream_with_timing(corrections, Timing::Standard)
+    }
+
+    /// Allocate the complete history for a new take with the selected timing.
+    ///
+    /// Pass 0 for only the measured postures or 1–3 for corrections. Each
+    /// correction uses five parallel simulations of the voice.
+    pub fn stream_with_timing(
+        &self,
+        corrections: usize,
+        timing: Timing,
+    ) -> Result<Revoicer, String> {
         if corrections > 3 {
             return Err("expected zero to three correction passes".into());
         }
+        let tracker = Tracker::new(Arc::clone(&self.bank), timing);
+        let delay = tracker.delay() + correction::delay(timing) * corrections + 1;
         Ok(Revoicer {
-            tracker: Tracker::new(Arc::clone(&self.bank)),
-            correction: Correction::new(self.profile, corrections)?,
+            tracker,
+            correction: Correction::new(self.profile, corrections, timing)?,
             renderer: Renderer::primed(self.profile)?,
-            delay: tracker::DELAY + correction::DELAY * corrections + 1,
-            intervals: [0.0; tracker::DELAY + 1],
+            delay,
+            intervals: [0.0; tracker::HISTORY],
             previous: None,
             last_interval: 0.0,
             tick: 0,
@@ -171,7 +219,7 @@ pub struct Revoicer {
     correction: Correction,
     renderer: Renderer,
     delay: usize,
-    intervals: [f32; tracker::DELAY + 1],
+    intervals: [f32; tracker::HISTORY],
     previous: Option<(Target, AudioHop)>,
     last_interval: f32,
     tick: usize,
@@ -239,7 +287,7 @@ impl Revoicer {
         let Some(estimate) = self.tracker.push(input) else {
             return Ok(None);
         };
-        debug_assert_eq!(estimate.index + tracker::DELAY + 1, self.tick);
+        debug_assert_eq!(estimate.index + self.tracker.delay() + 1, self.tick);
         let interval = self.intervals[estimate.index % self.intervals.len()];
         let Some((mut target, shift)) =
             self.correction

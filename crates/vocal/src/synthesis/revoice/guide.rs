@@ -1,6 +1,6 @@
 //! Fixed-delay microphone pitch and voicing at 24 kHz.
 
-use super::{AudioHop, HOP, RATE};
+use super::{AudioHop, Timing, HOP, RATE};
 
 const DECIMATION: usize = 4;
 const LOW_HOP: usize = HOP / DECIMATION;
@@ -16,9 +16,8 @@ const MIN_PITCH_HZ: f32 = 58.0;
 const MAX_PITCH_HZ: f32 = 700.0;
 
 const FRONT_HOPS: usize = 6;
-const LOOKAHEAD: usize = 4;
-const FRAMES: usize = LOOKAHEAD + 1;
-pub(super) const DELAY: usize = FRONT_HOPS + LOOKAHEAD - 1;
+const FRAMES: usize = Timing::Standard.pitch_lookahead() + 1;
+pub(super) const MAX_DELAY: usize = delay(Timing::Standard.pitch_lookahead());
 const RIVAL_MIN_HZ: f32 = 145.0;
 const RIVAL_CONFIDENCE: f32 = 0.80;
 const RIVAL_HISTORY: usize = 29;
@@ -31,6 +30,10 @@ const HISTORY_TAIL: usize = FRONT_HOPS * LOW_HOP - FILTER_LAG - (WINDOW / 2 - 1)
 const HISTORY: usize = WINDOW + HISTORY_TAIL;
 
 type Scores = [f32; LAGS];
+
+const fn delay(lookahead: usize) -> usize {
+    FRONT_HOPS + lookahead - 1
+}
 
 struct Ring<const N: usize> {
     mirrored: [[f32; N]; 2],
@@ -325,7 +328,7 @@ impl<const N: usize> Path<N> {
         }
     }
 
-    fn advance(&mut self, evidence: &Evidence, track: Track) -> Option<Pitch> {
+    fn advance(&mut self, evidence: &Evidence, track: Track, lookahead: usize) -> Option<Pitch> {
         let mut frame = Frame::candidates(evidence, track);
         let (pitch_motion, voicing_switch) = match track {
             Track::Primary => (0.44, 0.20),
@@ -350,15 +353,15 @@ impl<const N: usize> Path<N> {
         }
         self.frames[self.count % N] = frame;
         self.count += 1;
-        if self.count < N {
+        if self.count <= lookahead {
             return None;
         }
-        Some(self.decide(pitch_motion, voicing_switch))
+        Some(self.decide(pitch_motion, voicing_switch, lookahead))
     }
 
-    fn decide(&self, pitch_motion: f32, voicing_switch: f32) -> Pitch {
+    fn decide(&self, pitch_motion: f32, voicing_switch: f32, lookahead: usize) -> Pitch {
         let newest = self.count - 1;
-        let selected = self.count - N;
+        let selected = newest - lookahead;
         // Combine each center state's best incoming path with its best
         // continuation over the fixed lookahead. This never revises a hop.
 
@@ -427,10 +430,11 @@ pub(super) struct Guide {
     rivals: [Rival; RIVAL_HISTORY],
     rivals_seen: usize,
     accepted: usize,
+    lookahead: usize,
 }
 
 impl Guide {
-    pub(super) fn new() -> Self {
+    pub(super) fn new(timing: Timing) -> Self {
         Self {
             front: Front::new(),
             primary: Path::new(),
@@ -444,11 +448,16 @@ impl Guide {
             }; RIVAL_HISTORY],
             rivals_seen: 0,
             accepted: 0,
+            lookahead: timing.pitch_lookahead(),
         }
     }
 
-    /// Accept one 5 ms microphone hop. The estimate at time zero becomes
-    /// available on call ten and advances one hop per call thereafter.
+    pub(super) fn delay(&self) -> usize {
+        delay(self.lookahead)
+    }
+
+    /// Accept one microphone hop and emit the next committed estimate once
+    /// both the observation window and the chosen path lookahead are ready.
     pub(super) fn push(&mut self, input: &AudioHop) -> Option<Pitch> {
         self.front.push(input);
         self.accepted += 1;
@@ -456,14 +465,16 @@ impl Guide {
             return None;
         }
         let evidence = self.front.observe();
-        let pitch = self.bright.advance(&evidence, Track::Bright).unwrap();
+        let pitch = self.bright.advance(&evidence, Track::Bright, 0).unwrap();
         self.rivals[self.rivals_seen % self.rivals.len()] = Rival {
             pitch,
             activity: evidence.activity,
         };
         self.rivals_seen += 1;
-        let mut frame = self.primary.advance(&evidence, Track::Primary)?;
-        let center = (self.rivals_seen - 1 - LOOKAHEAD) % self.rivals.len();
+        let mut frame = self
+            .primary
+            .advance(&evidence, Track::Primary, self.lookahead)?;
+        let center = (self.rivals_seen - 1 - self.lookahead) % self.rivals.len();
         let Rival {
             pitch: rival,
             activity,
@@ -505,24 +516,27 @@ mod tests {
 
     #[test]
     fn pitch_and_silence_commit_after_the_same_fixed_delay() {
-        for frequency in [0.0, 98.0, 243.0] {
-            let mut guide = Guide::new();
-            for hop in 0..64 {
-                let input = std::array::from_fn(|i| {
-                    let phase =
-                        std::f32::consts::TAU * frequency * (hop * HOP + i) as f32 / RATE as f32;
-                    0.12 * (phase.sin() + 0.18 * (2.0 * phase).sin())
-                });
-                let result = guide.push(&input);
-                assert_eq!(result.is_some(), hop >= DELAY);
-                if hop >= DELAY + 15 {
-                    let pitch = result.unwrap();
-                    if frequency == 0.0 {
-                        assert_eq!(pitch.hz, 0.0);
-                        assert_eq!(pitch.confidence, 0.0);
-                    } else {
-                        assert!((pitch.hz - frequency).abs() < 1.5);
-                        assert!(pitch.confidence > 0.90);
+        for (timing, expected_delay) in [(Timing::Standard, 9), (Timing::Responsive, 7)] {
+            for frequency in [0.0, 98.0, 243.0] {
+                let mut guide = Guide::new(timing);
+                assert_eq!(guide.delay(), expected_delay);
+                for hop in 0..64 {
+                    let input = std::array::from_fn(|i| {
+                        let phase = std::f32::consts::TAU * frequency * (hop * HOP + i) as f32
+                            / RATE as f32;
+                        0.12 * (phase.sin() + 0.18 * (2.0 * phase).sin())
+                    });
+                    let result = guide.push(&input);
+                    assert_eq!(result.is_some(), hop >= expected_delay);
+                    if hop >= expected_delay + 15 {
+                        let pitch = result.unwrap();
+                        if frequency == 0.0 {
+                            assert_eq!(pitch.hz, 0.0);
+                            assert_eq!(pitch.confidence, 0.0);
+                        } else {
+                            assert!((pitch.hz - frequency).abs() < 1.5);
+                            assert!(pitch.confidence > 0.90);
+                        }
                     }
                 }
             }

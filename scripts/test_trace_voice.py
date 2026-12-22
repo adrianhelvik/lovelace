@@ -93,7 +93,7 @@ class ExampleRenderer:
     def capture(self, reference, model, scale):
         return gestures((self.samples + HOP - 1) // HOP + TAIL)
 
-    def follow(self, reference, passes):
+    def follow(self, reference, passes, *, timing):
         return gestures((self.samples + HOP - 1) // HOP + 1)
 
     def render(self, controls):
@@ -155,16 +155,17 @@ class TraceTests(unittest.TestCase):
         source, executable = [self.folder / name for name in ("source.wav", "renderer")]
         sf.write(source, tone(), RATE, subtype="FLOAT")
         executable.touch()
-        for iterations, passes in [(0, None), (1, 3)]:
+        for iterations, passes, timing in [(0, None, None), (1, 3, "responsive")]:
             directory = self.folder / str(iterations)
             info = trace.fit(source, directory, executable, initial="stream", passes=passes,
-                             profile="af_heart", iterations=iterations)
+                             timing=timing, profile="af_heart", iterations=iterations)
+            self.assertEqual(info["timing"], timing or "standard")
             self.assertEqual(info["initialization"], "stream")
             self.assertEqual(info["correction_passes"], 2 if passes is None else passes)
             self.assertNotIn("model", info["sha256"])
             self.assertNotIn("analysis_scale", info)
             self.assertEqual(info["sha256"]["physical.wav"], trace.digest(directory / "physical.wav"))
-        for invalid in [{"passes": 2}, {"initial": "geometry", "passes": 0},
+        for invalid in [{"passes": 2}, {"timing": "standard"}, {"initial": "geometry", "passes": 0},
                         {"initial": "stream", "model": source}, {"initial": "stream", "scale": 1.}]:
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 trace.fit(source, self.folder / "bad", executable, **invalid)

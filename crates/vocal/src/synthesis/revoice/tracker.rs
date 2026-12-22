@@ -8,19 +8,20 @@ use super::{
         JET_SECTION, JET_STRENGTH, NOISE, ORAL, PRESSURE, VELUM, VOWELS,
     },
     controls::{Row, FOLD_GAIN, JET_GAIN, PITCH},
-    guide::{Guide, Pitch, DELAY as GUIDE_DELAY},
-    AudioHop, HOP, RATE,
+    guide::{Guide, Pitch, MAX_DELAY as MAX_GUIDE_DELAY},
+    AudioHop, Timing, HOP, RATE,
 };
 
 const PATH_DELAY: usize = 3;
 const SMOOTHING: usize = 3;
 const SMOOTHING_DELAY: usize = SMOOTHING / 2;
-/// Elapsed input hops before the first gesture. Includes centered smoothing
-/// of the committed posture path after the microphone guide.
-pub(super) const DELAY: usize = GUIDE_DELAY + PATH_DELAY + SMOOTHING_DELAY;
-const HISTORY: usize = DELAY + 1;
+pub(super) const HISTORY: usize = delay(MAX_GUIDE_DELAY) + 1;
 const RMS_WINDOW: usize = 20 * RATE / 1000;
 const START_PITCH_HZ: f64 = 155.0;
+
+const fn delay(guide_delay: usize) -> usize {
+    guide_delay + PATH_DELAY + SMOOTHING_DELAY
+}
 
 fn ease(x: f64, a: f64, b: f64) -> f64 {
     let t = ((x - a) / (b - a)).clamp(0., 1.);
@@ -216,13 +217,13 @@ pub(super) struct Estimate {
 }
 
 impl Tracker {
-    pub(super) fn new(bank: Arc<Bank>) -> Self {
+    pub(super) fn new(bank: Arc<Bank>, timing: Timing) -> Self {
         Self {
             oral: Path::new(&bank.vowels, 12.),
             jet: Path::new(&bank.noise, 18.),
             bank,
             analysis: Analysis::new(),
-            guide: Guide::new(),
+            guide: Guide::new(timing),
             filter: Rumble::default(),
             audio: [[0.; HOP]; HISTORY],
             power: [[0.; HOP]; HISTORY],
@@ -232,6 +233,11 @@ impl Tracker {
             strong_pitch: None,
             pushed: 0,
         }
+    }
+
+    /// Elapsed input hops before the first smoothed posture is ready.
+    pub(super) fn delay(&self) -> usize {
+        delay(self.guide.delay())
     }
 
     fn sample(&self, i: usize) -> f32 {
@@ -244,14 +250,15 @@ impl Tracker {
         self.power[i % HISTORY] = input.map(|v| self.filter.power(v));
         self.pushed += 1;
         let Pitch { hz, confidence } = self.guide.push(&input)?;
-        let n = i - GUIDE_DELAY;
+        let guide_delay = self.guide.delay();
+        let n = i - guide_delay;
         let center = super::local_sample(n, HISTORY);
         // Center the spectrum on the guide's sample clock. Extend the
         // first sample to the left while the stream is starting.
         let grain: [f32; FRAME] =
             array::from_fn(|k| self.sample((center + k).saturating_sub(FRAME / 2)));
         let energy = self.analysis.measure(&grain);
-        let end = center + (GUIDE_DELAY + 1) * HOP;
+        let end = center + (guide_delay + 1) * HOP;
         let db = bank::level(center, end, 3.5, |j| self.power[j / HOP % HISTORY][j % HOP]);
         let total = grain[FRAME / 2 - RMS_WINDOW / 2..FRAME / 2 + RMS_WINDOW / 2]
             .iter()
@@ -370,26 +377,30 @@ mod tests {
 
     #[test]
     fn command_clock_preserves_the_aligned_audio_through_ring_wrap() {
-        let mut tracker = Tracker::new(Arc::new(Bank::test_postures()));
+        let bank = Arc::new(Bank::test_postures());
         let input = |hop: usize| {
             array::from_fn(|i| {
                 let time = (hop * HOP + i) as f32 / RATE as f32;
                 0.14 * (std::f32::consts::TAU * 207.0 * time).sin()
             })
         };
-        assert_eq!(DELAY * HOP, 65 * RATE / 1000);
-        for hop in 0..5 * HISTORY {
-            let output = tracker.push(input(hop));
-            if hop < DELAY {
-                assert!(output.is_none());
-                continue;
-            }
-            let output = output.expect("one gesture per hop after startup");
-            assert_eq!(output.index, hop - DELAY);
-            assert_eq!(output.audio, input(output.index));
-            assert!(output.row.iter().all(|x| x.is_finite()));
-            if output.index >= 20 {
-                assert!((output.row[PITCH] - 207.0).abs() < 2.0);
+        for (timing, milliseconds) in [(Timing::Standard, 65), (Timing::Responsive, 55)] {
+            let mut tracker = Tracker::new(Arc::clone(&bank), timing);
+            let delay = tracker.delay();
+            assert_eq!(delay * HOP, milliseconds * RATE / 1000);
+            for hop in 0..5 * HISTORY {
+                let output = tracker.push(input(hop));
+                if hop < delay {
+                    assert!(output.is_none());
+                    continue;
+                }
+                let output = output.expect("one gesture per hop after startup");
+                assert_eq!(output.index, hop - delay);
+                assert_eq!(output.audio, input(output.index));
+                assert!(output.row.iter().all(|x| x.is_finite()));
+                if output.index >= 20 {
+                    assert!((output.row[PITCH] - 207.0).abs() < 2.0);
+                }
             }
         }
     }

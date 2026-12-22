@@ -37,7 +37,7 @@ use observer::HOP;
 
 const HELP: &str = "\
 Usage:
-  voice_mirror --geometry PASSES [--capture] [--profile NAME] [--semitones N]
+  voice_mirror --geometry PASSES [--timing MODE] [--capture] [--profile NAME] [--semitones N]
   voice_mirror --model PATH [--profile NAME] [--semitones N] [--analysis-scale FACTOR]
   voice_mirror --capture --model PATH [--semitones N] [--analysis-scale FACTOR]
   voice_mirror --replay [--profile NAME] [--batch-frames COUNT]
@@ -46,8 +46,11 @@ Audio is mono 24 kHz f32le. Captures are 39-float f32le movement rows.
 
   --geometry PASSES      Estimate gestures without a model. Use 0 to 3 correction
                          passes. Preparation takes seconds. Audio is aligned and
-                         drained at EOF, with 70 + 25 × PASSES ms of lookahead.
-                         Capture writes one row per hop plus one final command.
+                         drained at EOF. Capture writes one row per hop plus a
+                         final command for nonempty input.
+  --timing MODE          Geometry only. Algorithmic delay in milliseconds is
+                         70 + 25 × PASSES for standard (default) or
+                         60 + 15 × PASSES for responsive.
   --model PATH           Use a PHYS49A observer with a 25 ms control delay.
                          Append silence to preserve the delayed tail.
   --capture              Write movements instead of audio. Model capture needs
@@ -77,6 +80,7 @@ struct Analysis {
 enum Action {
     Geometry {
         corrections: usize,
+        timing: renderer::Timing,
         semitones: f32,
         capture: bool,
     },
@@ -96,7 +100,7 @@ impl Options {
     fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Option<Self>, String> {
         let mut args = args.into_iter();
         let (mut model, mut profile, mut semitones, mut analysis_scale) = (None, None, None, None);
-        let (mut mode, mut batch_frames, mut geometry) = (None, None, None);
+        let (mut mode, mut batch_frames, mut geometry, mut timing) = (None, None, None, None);
         while let Some(flag) = args.next() {
             let flag = flag.to_str().ok_or("expected an option name")?;
             if matches!(flag, "-h" | "--help") {
@@ -117,6 +121,7 @@ impl Options {
                 flag,
                 "--model"
                     | "--geometry"
+                    | "--timing"
                     | "--profile"
                     | "--semitones"
                     | "--analysis-scale"
@@ -128,6 +133,14 @@ impl Options {
                 .next()
                 .ok_or_else(|| format!("expected a value after {flag}"))?;
             let previous = match flag {
+                "--timing" => {
+                    let choice = match value.to_str() {
+                        Some("standard") => renderer::Timing::Standard,
+                        Some("responsive") => renderer::Timing::Responsive,
+                        _ => return Err("--timing expects standard or responsive".into()),
+                    };
+                    timing.replace(choice).is_some()
+                }
                 "--geometry" => {
                     let count = value
                         .to_str()
@@ -160,6 +173,9 @@ impl Options {
                 return Err(format!("{flag} can be supplied only once"));
             }
         }
+        if timing.is_some() && geometry.is_none() {
+            return Err("--timing requires --geometry".into());
+        }
         let mode = mode.unwrap_or(Mode::Live);
         let action = if let Some(corrections) = geometry {
             if mode == Mode::Replay
@@ -167,10 +183,13 @@ impl Options {
                 || analysis_scale.is_some()
                 || batch_frames.is_some()
             {
-                return Err("--geometry accepts only --capture, --profile and --semitones".into());
+                return Err(
+                    "--geometry accepts only --timing, --capture, --profile and --semitones".into(),
+                );
             }
             Action::Geometry {
                 corrections,
+                timing: timing.unwrap_or_default(),
                 semitones: semitones.unwrap_or(0.0),
                 capture: mode == Mode::Capture,
             }
@@ -287,11 +306,12 @@ fn main() -> Result<(), Box<dyn Error>> {
     match options.action {
         Action::Geometry {
             corrections,
+            timing,
             semitones,
             capture,
         } => {
             let voice = renderer::PreparedVoice::new(options.profile)?;
-            let stream = voice.stream(corrections)?;
+            let stream = voice.stream_with_timing(corrections, timing)?;
             wire::geometry(input, output, stream, semitones, capture)
         }
         Action::Live(settings) => {
@@ -373,11 +393,35 @@ mod tests {
             options.action,
             Action::Geometry {
                 corrections: 3,
+                timing: renderer::Timing::Standard,
                 semitones: -4.0,
                 capture: true
             }
         ));
+        let quick = parse(&["--timing", "responsive", "--geometry", "2"])
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            quick.action,
+            Action::Geometry {
+                corrections: 2,
+                timing: renderer::Timing::Responsive,
+                capture: false,
+                ..
+            }
+        ));
         for args in [
+            vec!["--geometry", "1", "--timing", "fast"],
+            vec![
+                "--timing",
+                "standard",
+                "--geometry",
+                "1",
+                "--timing",
+                "responsive",
+            ],
+            vec!["--model", "model.bin", "--timing", "responsive"],
+            vec!["--replay", "--timing", "standard"],
             vec!["--geometry"],
             vec!["--geometry", "-1"],
             vec!["--geometry", "4"],
