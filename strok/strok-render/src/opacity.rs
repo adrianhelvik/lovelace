@@ -219,19 +219,46 @@ fn composite(target: &mut Pixmap, layer: &Pixmap, rect: IntRect, visible: IntRec
     let dst = target.data_mut()[dst_start..].chunks_mut(stride);
     let src = layer.data()[src_start..].chunks(src_stride);
     for (dst, src) in dst.zip(src).take(visible.height() as usize) {
-        let pixels = dst[..bytes].as_chunks_mut::<4>().0;
-        for (out, pixel) in pixels.iter_mut().zip(src[..bytes].as_chunks::<4>().0) {
-            if *pixel == [0; 4] {
-                continue;
-            }
-            // Match tiny-skia's high precision pipeline, including ties-to-even.
-            const SCALE: f32 = 1.0 / 255.0;
-            let inv_alpha = 1.0 - pixel[3] as f32 * SCALE * opacity;
-            for i in 0..4 {
-                let value = out[i] as f32 * SCALE * inv_alpha + pixel[i] as f32 * SCALE * opacity;
-                out[i] = (value * 255.0).round_ties_even() as u8;
-            }
+        let (blocks, rest) = dst[..bytes].as_chunks_mut::<BLOCK>();
+        let (src_blocks, src_rest) = src[..bytes].as_chunks::<BLOCK>();
+        for (out, block) in blocks.iter_mut().zip(src_blocks) {
+            blend(out, block, opacity);
         }
+        if !rest.is_empty() {
+            let (mut out, mut block) = ([0; BLOCK], [0; BLOCK]);
+            out[..rest.len()].copy_from_slice(rest);
+            block[..rest.len()].copy_from_slice(src_rest);
+            blend(&mut out, &block, opacity);
+            rest.copy_from_slice(&out[..rest.len()]);
+        }
+    }
+}
+
+/// Sixteen pixels, which the compiler turns into a few vector instructions.
+const BLOCK: usize = 64;
+
+fn blend(out: &mut [u8; BLOCK], src: &[u8; BLOCK], opacity: f32) {
+    if *src == [0; BLOCK] {
+        return;
+    }
+    if opacity == 1.0 && src.iter().skip(3).step_by(4).all(|alpha| *alpha == 255) {
+        *out = *src;
+        return;
+    }
+    // Match tiny-skia's high precision pipeline, including ties-to-even.
+    const SCALE: f32 = 1.0 / 255.0;
+    let mut inv_alpha = [0.0; BLOCK];
+    for (inv, pixel) in inv_alpha
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(src.as_chunks::<4>().0)
+    {
+        *inv = [1.0 - pixel[3] as f32 * SCALE * opacity; 4];
+    }
+    for i in 0..BLOCK {
+        let value = out[i] as f32 * SCALE * inv_alpha[i] + src[i] as f32 * SCALE * opacity;
+        out[i] = (value * 255.0).round_ties_even() as u8;
     }
 }
 

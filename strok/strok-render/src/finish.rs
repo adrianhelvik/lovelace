@@ -9,7 +9,9 @@ use strok_core::shader::{FinishJob, FinishStep};
 
 use crate::shader;
 
-type Rgb = [f32; 3];
+/// Red, green and blue. The fourth number is always zero. With it a color fills
+/// a register, and the processor works on all of it at once.
+type Rgb = [f32; 4];
 
 /// `scale` is output pixels per document unit.
 pub(crate) fn apply(pixmap: &mut Pixmap, job: &FinishJob, scale: f64) -> Result<(), String> {
@@ -72,8 +74,8 @@ fn to_srgb(value: f32) -> f32 {
 
 /// A function of brightness, worked out once and looked up for every pixel.
 /// Indexing by the square root spreads the table evenly over what the eye sees,
-/// so 1024 steps are exact to a tenth of a displayed level. Light brighter than
-/// white is rare and gets the exact answer.
+/// so 1024 steps up to white are exact to a tenth of a displayed level. Light more
+/// than four times as bright as white is rare and gets the exact answer.
 struct Curve<F> {
     table: Vec<f32>,
     exact: F,
@@ -81,9 +83,12 @@ struct Curve<F> {
 
 impl<F: Fn(f32) -> f32> Curve<F> {
     const STEPS: usize = 1024;
+    /// How many times brighter than white the table goes.
+    const TOP: f32 = 4.0;
 
     fn new(exact: F) -> Self {
-        let table = (0..=Self::STEPS + 1)
+        let last = Self::STEPS as f32 * Self::TOP.sqrt();
+        let table = (0..=last as usize + 1)
             .map(|i| {
                 let root = i as f32 / Self::STEPS as f32;
                 exact(root * root)
@@ -93,13 +98,17 @@ impl<F: Fn(f32) -> f32> Curve<F> {
     }
 
     fn at(&self, value: f32) -> f32 {
-        if value > 1.0 {
+        if value > Self::TOP {
             return (self.exact)(value);
         }
         let at = value.max(0.0).sqrt() * Self::STEPS as f32;
         let i = at as usize;
         let (a, b) = (self.table[i], self.table[i + 1]);
         a + (b - a) * (at - i as f32)
+    }
+
+    fn color(&self, c: Rgb) -> Rgb {
+        [self.at(c[0]), self.at(c[1]), self.at(c[2]), 0.0]
     }
 }
 
@@ -127,13 +136,14 @@ impl Light {
         let pixels = source
             .iter()
             .map(|p| match p[3] {
-                0 => [0.0; 3],
+                0 => [0.0; 4],
                 255 => [
                     table[p[0] as usize],
                     table[p[1] as usize],
                     table[p[2] as usize],
+                    0.0,
                 ],
-                a => [p[0], p[1], p[2]].map(|c| to_linear((c as f32 / a as f32).min(1.0))),
+                a => [p[0], p[1], p[2], 0].map(|c| to_linear((c as f32 / a as f32).min(1.0))),
             })
             .collect();
         Self {
@@ -149,11 +159,18 @@ impl Light {
     fn encode(&self) -> Vec<u8> {
         // The displayed level, 0 to 255, before rounding.
         let level = Curve::new(|v| to_srgb(v.min(1.0)) * 255.0);
-        let mut out = Vec::with_capacity(self.pixels.len() * 4);
-        for (i, (pixel, alpha)) in self.pixels.iter().zip(&self.alpha).enumerate() {
-            let noise = random(i % self.width, i / self.width, 0);
-            out.extend(pixel.map(|c| (level.at(c) + noise) as u8));
-            out.push(*alpha);
+        let mut out = vec![0; self.pixels.len() * 4];
+        let rows = self
+            .pixels
+            .chunks(self.width)
+            .zip(self.alpha.chunks(self.width));
+        for ((y, (pixels, alpha)), out) in rows.enumerate().zip(out.chunks_mut(self.width * 4)) {
+            let out = out.as_chunks_mut::<4>().0.iter_mut();
+            for ((x, (pixel, alpha)), out) in pixels.iter().zip(alpha).enumerate().zip(out) {
+                let noise = random(x, y, 0);
+                *out = level.color(*pixel).map(|c| (c + noise) as u8);
+                out[3] = *alpha;
+            }
         }
         out
     }
@@ -183,7 +200,7 @@ impl Light {
     fn blend(&mut self, rgba: &[u8]) {
         for (pixel, p) in self.pixels.iter_mut().zip(rgba.as_chunks::<4>().0) {
             let a = f32::from(p[3]) / 255.0;
-            for (c, v) in pixel.iter_mut().zip(p) {
+            for (c, v) in pixel.iter_mut().zip(&p[..3]) {
                 *c += (to_linear(f32::from(*v) / 255.0) - *c) * a;
             }
         }
@@ -218,7 +235,7 @@ impl Light {
         for pixel in &mut self.pixels {
             let mut c = pixel.map(|v| v * gain);
             if contrast != 1.0 {
-                c = c.map(|v| curve.at(v));
+                c = curve.color(c);
             }
             let grey = luma(c);
             *pixel = c.map(|v| (grey + (v - grey) * saturation).max(0.0));
@@ -228,12 +245,14 @@ impl Light {
     fn vignette(&mut self, amount: f32) {
         let (cx, cy) = (self.width as f32 / 2.0, self.height as f32 / 2.0);
         let corner = (cx * cx + cy * cy).sqrt();
-        for (i, pixel) in self.pixels.iter_mut().enumerate() {
-            let dx = (i % self.width) as f32 + 0.5 - cx;
-            let dy = (i / self.width) as f32 + 0.5 - cy;
-            let edge = (dx * dx + dy * dy).sqrt() / corner;
-            let keep = 1.0 - amount * smoothstep(0.3, 1.1, edge);
-            *pixel = pixel.map(|c| c * keep);
+        for (y, row) in self.pixels.chunks_mut(self.width).enumerate() {
+            let dy = y as f32 + 0.5 - cy;
+            for (x, pixel) in row.iter_mut().enumerate() {
+                let dx = x as f32 + 0.5 - cx;
+                let edge = (dx * dx + dy * dy).sqrt() / corner;
+                let keep = 1.0 - amount * smoothstep(0.3, 1.1, edge);
+                *pixel = pixel.map(|c| c * keep);
+            }
         }
     }
 
@@ -254,20 +273,26 @@ impl Light {
             .collect();
         // Interpolating between grains averages them, so make up for it.
         let gain = amount * if size > 1.0 { 3.0 } else { 2.2 };
-        for (i, pixel) in self.pixels.iter_mut().enumerate() {
-            let x = (i % self.width) as f32 / size;
-            let y = (i / self.width) as f32 / size;
-            let (x0, y0) = (x as usize, y as usize);
-            let (fx, fy) = (x - x0 as f32, y - y0 as f32);
-            let at = y0 * columns + x0;
-            let top = lattice[at] + (lattice[at + 1] - lattice[at]) * fx;
-            let below = at + columns;
-            let bottom = lattice[below] + (lattice[below + 1] - lattice[below]) * fx;
-            let n = (top + (bottom - top) * fy) * gain;
-            // Film responds to the logarithm of light, so grain scales it. The
-            // small constant keeps deep shadows from being perfectly clean.
-            let factor = 1.0 + n + n * n * 0.5;
-            *pixel = pixel.map(|c| (c * factor + n * 0.001).max(0.0));
+        let mut line = vec![0.0; columns];
+        for (y, row) in self.pixels.chunks_mut(self.width).enumerate() {
+            let y = y as f32 / size;
+            let (y0, fy) = (y as usize, y.fract());
+            let above = &lattice[y0 * columns..][..columns];
+            let below = &lattice[(y0 + 1) * columns..][..columns];
+            for ((out, a), b) in line.iter_mut().zip(above).zip(below) {
+                *out = a + (b - a) * fy;
+            }
+            for (x, pixel) in row.iter_mut().enumerate() {
+                let x = x as f32 / size;
+                let (x0, fx) = (x as usize, x.fract());
+                let n = (line[x0] + (line[x0 + 1] - line[x0]) * fx) * gain;
+                // Film responds to the logarithm of light, so grain scales it.
+                // The small constant keeps deep shadows from being perfectly
+                // clean.
+                let factor = 1.0 + n + n * n * 0.5;
+                *pixel = pixel.map(|c| (c * factor + n * 0.001).max(0.0));
+                pixel[3] = 0.0;
+            }
         }
     }
 }
@@ -285,12 +310,13 @@ impl Glow {
     fn spread(source: &[Rgb], width: usize, height: usize, radius: f32) -> Self {
         let step = ((radius / 6.0) as usize).clamp(1, 64);
         let (w, h) = (width.div_ceil(step), height.div_ceil(step));
-        let mut pixels = vec![[0.0; 3]; w * h];
-        for (y, row) in source.chunks(width).enumerate() {
-            for (x, c) in row.iter().enumerate() {
-                let out = &mut pixels[(y / step) * w + x / step];
-                for (o, v) in out.iter_mut().zip(c) {
-                    *o += v;
+        let mut pixels = vec![[0.0; 4]; w * h];
+        for (rows, out) in source.chunks(width * step).zip(pixels.chunks_mut(w)) {
+            for row in rows.chunks(width) {
+                for (block, out) in row.chunks(step).zip(&mut *out) {
+                    for c in block {
+                        *out = std::array::from_fn(|i| out[i] + c[i]);
+                    }
                 }
             }
         }
@@ -323,19 +349,20 @@ impl Glow {
             (i, (i + 1).min(len - 1), p - i as f32)
         };
         let columns: Vec<_> = (0..width).map(|x| place(x, self.width)).collect();
-        let mut line = vec![[0.0; 3]; self.width];
+        let mut line = vec![[0.0; 4]; self.width];
+        let between = |a: &Rgb, b: &Rgb, share: f32| -> Rgb {
+            std::array::from_fn(|i| a[i] + (b[i] - a[i]) * share)
+        };
         for (y, row) in pixels.chunks_mut(width).enumerate() {
             let (y0, y1, fy) = place(y, self.height);
             let above = &self.pixels[y0 * self.width..][..self.width];
             let below = &self.pixels[y1 * self.width..][..self.width];
             for ((out, a), b) in line.iter_mut().zip(above).zip(below) {
-                *out = std::array::from_fn(|i| (a[i] + (b[i] - a[i]) * fy) * gain);
+                *out = between(a, b, fy).map(|v| v * gain);
             }
             for (pixel, &(x0, x1, fx)) in row.iter_mut().zip(&columns) {
-                let (a, b) = (line[x0], line[x1]);
-                for (i, c) in pixel.iter_mut().enumerate() {
-                    *c += a[i] + (b[i] - a[i]) * fx;
-                }
+                let glow = between(&line[x0], &line[x1], fx);
+                *pixel = std::array::from_fn(|i| pixel[i] + glow[i]);
             }
         }
     }
@@ -346,12 +373,10 @@ impl Glow {
 fn box_blur(source: &[Rgb], out: &mut [Rgb], width: usize, height: usize, reach: usize) {
     let share = 1.0 / (2 * reach + 1) as f32;
     for (y, row) in source.chunks(width).enumerate() {
-        let mut sum = [0.0_f32; 3];
+        let mut sum = [0.0_f32; 4];
         let add = |sum: &mut Rgb, i: usize, sign: f32| {
             if let Some(c) = row.get(i) {
-                for (s, v) in sum.iter_mut().zip(c) {
-                    *s += v * sign;
-                }
+                *sum = std::array::from_fn(|k| sum[k] + c[k] * sign);
             }
         };
         for i in 0..reach {
