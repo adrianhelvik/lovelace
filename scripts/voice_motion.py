@@ -41,10 +41,19 @@ _CONTROLS = (
 NAMES, _LOW, _HIGH = zip(*_CONTROLS)
 MINIMUM = np.asarray(_LOW, dtype=np.float32)
 MAXIMUM = np.asarray(_HIGH, dtype=np.float32)
-_COLUMNS = len(_CONTROLS)
+_COLUMNS = len(NAMES)
+_MEDIAL_NAMES = ("medial_depth_ratio", "medial_rounding_ratio")
+_MEDIAL_COLUMNS = _COLUMNS + len(_MEDIAL_NAMES)
+_LAYOUTS = {
+    _COLUMNS: (NAMES, MINIMUM, MAXIMUM),
+    _MEDIAL_COLUMNS: (
+        (*NAMES, *_MEDIAL_NAMES),
+        np.concatenate((MINIMUM, np.array([.75, .70], dtype=np.float32))),
+        np.concatenate((MAXIMUM, np.array([1.25, 1.15], dtype=np.float32))),
+    ),
+}
 _WIRE = np.dtype("<f4")
-_HEADER = "\t".join(("time_ms", *NAMES))
-_MAGIC = re.compile(r"# voice-motion-v1\tprofile=(\w+)\tsamples=([0-9]{1,6})", re.ASCII)
+_MAGIC = re.compile(r"# voice-motion-v([12])\tprofile=(\w+)\tsamples=([0-9]{1,6})", re.ASCII)
 _DECIMAL = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
 _MAX_FILE_BYTES = 5_000_000
 
@@ -82,17 +91,18 @@ def _floats(values) -> tuple[np.ndarray, np.ndarray]:
 
 def _poses(values, samples: int, dimensions: int) -> np.ndarray:
     source, poses = _floats(values)
-    if poses.ndim != dimensions or poses.shape[-1] != _COLUMNS:
-        raise ValueError(f"motion must have {dimensions} dimensions and {_COLUMNS} controls per row")
+    if poses.ndim != dimensions or poses.shape[-1] not in _LAYOUTS:
+        raise ValueError(f"motion must have {dimensions} dimensions and 39 or 41 controls per row")
+    names, low, high = _LAYOUTS[poses.shape[-1]]
     if not _hops(samples + RESPONSE) <= poses.shape[-2] <= _hops(samples) + TAIL:
         raise ValueError("motion does not contain a valid number of hops for this duration")
     if dimensions == 3 and poses.shape[0] == 0:
         raise ValueError("batch must contain at least one take")
-    bad = (poses < MINIMUM) | (poses > MAXIMUM)
+    bad = (poses < low) | (poses > high)
     if bad.any():
         column = np.nonzero(bad)[-1][0]
-        raise ValueError(f"{NAMES[column]} is outside the physical limits")
-    discrete = source[..., -2:]
+        raise ValueError(f"{names[column]} is outside the physical limits")
+    discrete = source[..., _COLUMNS - 2:_COLUMNS]
     if np.any(discrete != np.trunc(discrete)):
         raise ValueError("constriction section and release must be integers")
     return poses
@@ -174,6 +184,8 @@ class Renderer:
     def _replay(self, poses: np.ndarray, batched: bool) -> np.ndarray:
         takes, frames = poses.shape[:2]
         args = ["--replay"]
+        if poses.shape[-1] == _MEDIAL_COLUMNS:
+            args.append("--medial")
         if self.profile is not None:
             args += ["--profile", self.profile]
         if batched:
@@ -195,7 +207,11 @@ def encode_motion(poses, samples: int, profile: str | None) -> bytes:
     samples = _sample_count(samples)
     profile = _profile_name(profile)
     poses = _poses(poses, samples, 2)[:_hops(samples + RESPONSE)]
-    lines = [f"# voice-motion-v1\tprofile={profile or 'generic'}\tsamples={samples}", _HEADER]
+    columns = poses.shape[-1]
+    version = 2 if columns == _MEDIAL_COLUMNS else 1
+    names = _LAYOUTS[columns][0]
+    lines = [f"# voice-motion-v{version}\tprofile={profile or 'generic'}\tsamples={samples}",
+             "\t".join(("time_ms", *names))]
     for hop, row in enumerate(poses):
         fields = "\t".join(format(float(value), ".9g") for value in row)
         lines.append(f"{hop * 5}\t{fields}")
@@ -203,26 +219,29 @@ def encode_motion(poses, samples: int, profile: str | None) -> bytes:
 
 
 def read_motion(path: Path) -> tuple[np.ndarray, int, str | None]:
-    """Read a bounded version-1 gesture file without external metadata."""
+    """Read a bounded v1 or v2 gesture file without external metadata."""
     with Path(path).open("rb") as stream:
         data = stream.read(_MAX_FILE_BYTES + 1)
     if len(data) > _MAX_FILE_BYTES:
         raise ValueError("motion file is too large")
     lines = data.decode("ascii").splitlines()
     version = _MAGIC.fullmatch(lines[0]) if lines else None
-    if version is None or len(lines) < 2 or lines[1] != _HEADER:
+    if version is None or len(lines) < 2:
         raise ValueError("invalid voice-motion version or column header")
-    name, count = version.groups()
+    version_number, name, count = version.groups()
+    columns = _COLUMNS if version_number == "1" else _MEDIAL_COLUMNS
+    if lines[1] != "\t".join(("time_ms", *_LAYOUTS[columns][0])):
+        raise ValueError("invalid voice-motion version or column header")
     profile = _profile_name(None if name == "generic" else name)
     samples = _sample_count(int(count))
     frames = _hops(samples + RESPONSE)
     if len(lines) != frames + 2:
         raise ValueError("motion file has the wrong number of rows for its duration")
-    values = np.empty((frames, _COLUMNS), dtype=np.float64)
+    values = np.empty((frames, columns), dtype=np.float64)
     for hop, line in enumerate(lines[2:]):
         time_ms, *fields = line.split("\t")
-        if time_ms != str(hop * 5) or len(fields) != _COLUMNS:
-            raise ValueError(f"motion row {hop + 1} must contain its 5 ms timestamp and 39 controls")
+        if time_ms != str(hop * 5) or len(fields) != columns:
+            raise ValueError(f"motion row {hop + 1} must contain its 5 ms timestamp and {columns} controls")
         if not all(_DECIMAL.fullmatch(field) for field in fields):
             raise ValueError(f"motion row {hop + 1} contains an invalid number")
         values[hop] = [float(field) for field in fields]

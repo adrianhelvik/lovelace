@@ -593,7 +593,7 @@ The second command uses only the control stream. Pitch and timing
 stay in that stream when changing anatomy. A different anatomy can
 move the resonances and change which syllables are clear.
 
-**Binary format.** Each row is 39 little-endian 32-bit floats
+**Binary format.** Each capture row is 39 little-endian 32-bit floats
 without a header. The two estimators share the row format.
 
 - `--model … --capture` needs complete blocks of 120 mono samples.
@@ -703,6 +703,51 @@ Play it directly to hear this version without a search or audio input.
 uv run scripts/trace_voice.py render examples/voice/imitation/continuum.motion.tsv bare.wav \
   --renderer "$mirror"
 ```
+
+#### Change the shape of the vocal folds
+
+[Listen to “Far beyond the sea”](../examples/voice/imitation/sea.wav).
+The [movement file](../examples/voice/imitation/sea.motion.tsv) plays
+on the generic instrument without a model file or reference recording.
+Kokoro supplied the performance for the offline fit. We marked the
+long vowel by hand for this experiment.
+
+```sh
+uv run scripts/trace_voice.py render examples/voice/imitation/sea.motion.tsv sea.wav \
+  --renderer "$mirror"
+```
+
+Two extra columns in `voice-motion-v2` let you change the sound as a
+note develops. A ratio of 1 leaves that property unchanged.
+
+| Column | Range | Effect |
+| --- | ---: | --- |
+| `medial_depth_ratio` | 0.75–1.25 | Scale the effective vertical thickness of the inner face of the folds. |
+| `medial_rounding_ratio` | 0.70–1.15 | Change how the two rounded edges narrow the opening and interact with airflow. |
+
+Try moving both ratios toward 1 between 1400 and 2600 ms. Ease in and
+out over about 80 ms. Listen for changes in the higher harmonics of
+the vowel. Large changes can also affect pitch or stop the vibration.
+The [measurements](voice-lab-notebook.md#22-december--where-the-ring-in-sea-comes-from)
+explain why the mouth shape matters too.
+
+The Rust method `PhysicalVoice::set_medial_surface(depth, rounding, samples)`
+ramps these controls alongside other movements. A new command starts
+from the current values and preserves the motion of the folds and air.
+A zero duration applies the change immediately. For binary replay,
+append the two ratios in table order to each row and pass `--medial`
+to `voice_mirror --replay`. The two capture methods still write the
+original 39 controls.
+
+For analysis, `voice_mirror --tract-slopes K` takes a row of 22 oral
+areas and a velum area in mm² followed by K frequencies in Hz. Use
+1–64 frequencies from 0 to 24,000 Hz on the internal 48 kHz clock.
+For each frequency the reply gives 22 magnitude slopes in dB per
+natural log of effective oral width, then one slope in dB per square
+root of velum area in cm². Both directions use little-endian float32.
+Match the playback profile with `--profile`. These slopes assume a
+stationary tract and fixed flow. Always check the result by replaying
+the moving instrument.
 
 #### Change the performance
 

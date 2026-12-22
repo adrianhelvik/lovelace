@@ -69,6 +69,18 @@ impl Renderer {
         Ok(())
     }
 
+    /// Ramp the medial fold depth and rounding ratios over one hop.
+    ///
+    /// Neutral ratios are 1.0. Depth accepts 0.75–1.25 and rounding 0.70–1.15.
+    pub fn set_medial_surface(
+        &mut self,
+        depth_ratio: f32,
+        rounding_ratio: f32,
+    ) -> Result<(), PhysicalControlError> {
+        self.voice
+            .set_medial_surface(depth_ratio, rounding_ratio, HOP as u32)
+    }
+
     /// Fill a mono buffer at [`crate::synthesis::SAMPLE_RATE`]. A buffer
     /// can straddle a ramp endpoint. The last target continues to sound.
     pub fn render(&mut self, output: &mut [f32]) {

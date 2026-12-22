@@ -329,6 +329,10 @@ pub(super) struct Airway {
 }
 
 impl Airway {
+    pub(super) fn folds_mut(&mut self) -> &mut Folds {
+        &mut self.folds
+    }
+
     pub(super) fn folds(&self) -> &Folds {
         &self.folds
     }

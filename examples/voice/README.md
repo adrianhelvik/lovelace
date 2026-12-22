@@ -124,6 +124,8 @@ For a stream of microphone samples, [follow the voice with the physical instrume
 To skip the learned observer entirely, try [starting from geometry](../../docs/voice-physics.md#start-from-geometry-alone).
 [This example](imitation/continuum.motion.tsv) stores just the resulting
 movements and plays on the generic physical instrument.
+Listen to [“Far beyond the sea”](imitation/sea.wav) and try
+[changing the fold shape during the held vowel](../../docs/voice-physics.md#change-the-shape-of-the-vocal-folds).
 
 ### Give the singer a vowel
 

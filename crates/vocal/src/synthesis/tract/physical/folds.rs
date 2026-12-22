@@ -52,8 +52,24 @@ impl Default for Tissue {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct MedialSurface {
+    pub depth: f32,
+    pub rounding: f32,
+}
+
+impl Default for MedialSurface {
+    fn default() -> Self {
+        Self {
+            depth: 1.0,
+            rounding: 1.0,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Folds {
+    surface: MedialSurface,
     lower: f32,
     upper: f32,
     lower_velocity: f32,
@@ -74,6 +90,7 @@ struct Posture {
     thickness: f32,
     width_scale: f32,
     edge_scale: f32,
+    rounding: f32,
     longitudinal_spread: f32,
     rest: f32,
     convergence: f32,
@@ -86,7 +103,26 @@ struct Posture {
 }
 
 impl Posture {
+    #[cfg(test)]
     fn new(hz: f32, adduction: f32, tension: f32, tissue: Tissue, stiffness_trim: f32) -> Self {
+        Self::with_surface(
+            hz,
+            adduction,
+            tension,
+            tissue,
+            stiffness_trim,
+            MedialSurface::default(),
+        )
+    }
+
+    fn with_surface(
+        hz: f32,
+        adduction: f32,
+        tension: f32,
+        tissue: Tissue,
+        stiffness_trim: f32,
+        surface: MedialSurface,
+    ) -> Self {
         let weight = tissue.weight.clamp(-1.0, 1.0);
         let neutral_length = tissue.length.clamp(0.009, 0.022);
         let relative_pitch = hz * (neutral_length / 0.014);
@@ -96,7 +132,8 @@ impl Posture {
         let medial_depth = 1.0 - 0.32 * high;
         let length = neutral_length * (elongation - 0.062 * weight);
         let spread = tissue.spread.clamp(0.0, 1.0);
-        let thickness = (medial_depth + 0.21 * weight + 0.10 * tension) * (1.0 - 0.10 * spread);
+        let thickness =
+            (medial_depth + 0.21 * weight + 0.10 * tension) * (1.0 - 0.10 * spread) * surface.depth;
 
         // Increasing longitudinal strain stiffens the folds. At higher
         // registers less of the deep tissue moves with the cover. The two
@@ -129,7 +166,8 @@ impl Posture {
             // Model less rounding along the contact edge as the cover
             // stretches and thins. Extra body participation changes the
             // collision force independently of this register adjustment.
-            edge_scale: medial_depth / elongation,
+            edge_scale: medial_depth / elongation * surface.rounding,
+            rounding: surface.rounding,
             longitudinal_spread,
             rest,
             convergence,
@@ -153,6 +191,19 @@ struct PreparedStep {
 }
 
 impl Folds {
+    pub(super) fn medial_surface(&self) -> MedialSurface {
+        self.surface
+    }
+
+    pub(super) fn set_medial_surface(&mut self, surface: MedialSurface) {
+        if self.surface != surface {
+            self.surface = surface;
+            // The aperture changed, but displacement, velocity, flow and the
+            // stiffness tracker remain in their existing physical units.
+            self.prepared = None;
+        }
+    }
+
     fn prepare(
         &mut self,
         hz: f32,
@@ -184,7 +235,8 @@ impl Folds {
         let hz = hz.clamp(32.0, 2_100.0);
         let adduction = adduction.clamp(0.0, 1.0);
         let tension = tension.clamp(-1.0, 1.0);
-        let pose = Posture::new(hz, adduction, tension, tissue, stiffness_trim);
+        let pose =
+            Posture::with_surface(hz, adduction, tension, tissue, stiffness_trim, self.surface);
 
         // Bound the step by the mechanical frequency. Even with subdivision,
         // both air and tissue advance by exactly one 48 kHz sample.
@@ -369,7 +421,8 @@ fn smooth(x: f32) -> f32 {
 /// Average the positive opening around the rounded medial edges.
 fn opening(lower: f32, upper: f32, pose: Posture) -> f32 {
     let taper = TAPER * pose.width_scale * pose.edge_scale;
-    let separation = ((lower - upper).powi(2) + (LIP_RADIUS * pose.width_scale).powi(2)).sqrt();
+    let separation =
+        ((lower - upper).powi(2) + (LIP_RADIUS * pose.width_scale * pose.rounding).powi(2)).sqrt();
     let gap = 0.5 * (lower + upper - separation);
     if pose.longitudinal_spread > 0.0 {
         // The local opening f obeys f(g) = g + f(-g). Integrate only

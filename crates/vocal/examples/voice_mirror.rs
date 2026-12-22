@@ -18,6 +18,8 @@ mod follower;
 mod model;
 #[path = "voice_mirror/observer.rs"]
 mod observer;
+#[path = "voice_mirror/slopes.rs"]
+mod slopes;
 #[path = "voice_mirror/wire.rs"]
 mod wire;
 
@@ -40,7 +42,8 @@ Usage:
   voice_mirror --geometry PASSES [--timing MODE] [--capture] [--profile NAME] [--semitones N]
   voice_mirror --model PATH [--profile NAME] [--semitones N] [--analysis-scale FACTOR]
   voice_mirror --capture --model PATH [--semitones N] [--analysis-scale FACTOR]
-  voice_mirror --replay [--profile NAME] [--batch-frames COUNT]
+  voice_mirror --replay [--medial] [--profile NAME] [--batch-frames COUNT]
+  voice_mirror --tract-slopes COUNT [--profile NAME]
 
 Audio is mono 24 kHz f32le. Captures are 39-float f32le movement rows.
 
@@ -58,7 +61,14 @@ Audio is mono 24 kHz f32le. Captures are 39-float f32le movement rows.
   --replay               Read movements and write 120 samples per row.
                          Replay a geometry capture with the same profile.
                          Skip the first 96 samples and keep the input length.
+  --medial               Replay 41-float rows with depth and rounding ratios appended.
   --batch-frames COUNT   Reset replay for each take of COUNT rows.
+  --tract-slopes COUNT   Read f32le rows of 22 oral areas and velum area (mm²),
+                         then COUNT frequencies (1 to 64, each 0 to 24000 Hz).
+                         Return 23 f32le values per frequency in row order:
+                         dB per ln(effective oral width) and dB per sqrt(cm²)
+                         of velum area. DC gives zeros; the squared transfer
+                         magnitude in the denominator is floored at 1e-18.
   --profile NAME         Voice anatomy such as af_heart, default generic
   --semitones N          Pitch interval from -24 to +24, default 0
   --analysis-scale N     Input formant scale from 0.65 to 1.45, default 1
@@ -86,8 +96,10 @@ enum Action {
     },
     Live(Analysis),
     Capture(Analysis),
+    TractSlopes(usize),
     Replay {
         batch_frames: Option<NonZeroUsize>,
+        medial: bool,
     },
 }
 
@@ -101,10 +113,19 @@ impl Options {
         let mut args = args.into_iter();
         let (mut model, mut profile, mut semitones, mut analysis_scale) = (None, None, None, None);
         let (mut mode, mut batch_frames, mut geometry, mut timing) = (None, None, None, None);
+        let mut medial = false;
+        let mut tract_slopes = None;
         while let Some(flag) = args.next() {
             let flag = flag.to_str().ok_or("expected an option name")?;
             if matches!(flag, "-h" | "--help") {
                 return Ok(None);
+            }
+            if flag == "--medial" {
+                if medial {
+                    return Err("--medial can be supplied only once".into());
+                }
+                medial = true;
+                continue;
             }
             let selected = match flag {
                 "--capture" => Some(Mode::Capture),
@@ -126,6 +147,7 @@ impl Options {
                     | "--semitones"
                     | "--analysis-scale"
                     | "--batch-frames"
+                    | "--tract-slopes"
             ) {
                 return Err(format!("unknown option {flag}"));
             }
@@ -148,6 +170,14 @@ impl Options {
                         .filter(|n| *n <= 3)
                         .ok_or("--geometry expects a correction count from 0 to 3")?;
                     geometry.replace(count).is_some()
+                }
+                "--tract-slopes" => {
+                    let count = value
+                        .to_str()
+                        .and_then(|s| s.parse::<usize>().ok())
+                        .filter(|n| (1..=slopes::MAX_FREQUENCIES).contains(n))
+                        .ok_or("--tract-slopes expects a frequency count from 1 to 64")?;
+                    tract_slopes.replace(count).is_some()
                 }
                 "--model" => model.replace(PathBuf::from(value)).is_some(),
                 "--profile" => {
@@ -173,10 +203,30 @@ impl Options {
                 return Err(format!("{flag} can be supplied only once"));
             }
         }
+        if let Some(count) = tract_slopes {
+            if mode.is_some()
+                || model.is_some()
+                || geometry.is_some()
+                || timing.is_some()
+                || medial
+                || batch_frames.is_some()
+                || semitones.is_some()
+                || analysis_scale.is_some()
+            {
+                return Err("--tract-slopes accepts only --profile".into());
+            }
+            return Ok(Some(Self {
+                profile,
+                action: Action::TractSlopes(count),
+            }));
+        }
         if timing.is_some() && geometry.is_none() {
             return Err("--timing requires --geometry".into());
         }
         let mode = mode.unwrap_or(Mode::Live);
+        if medial && mode != Mode::Replay {
+            return Err("--medial requires --replay".into());
+        }
         let action = if let Some(corrections) = geometry {
             if mode == Mode::Replay
                 || model.is_some()
@@ -199,7 +249,10 @@ impl Options {
                     "--replay uses recorded controls without model, pitch, or scale options".into(),
                 );
             }
-            Action::Replay { batch_frames }
+            Action::Replay {
+                batch_frames,
+                medial,
+            }
         } else {
             if batch_frames.is_some() {
                 return Err("--batch-frames requires --replay".into());
@@ -326,9 +379,14 @@ fn main() -> Result<(), Box<dyn Error>> {
             wire::capture(input, output, predictor)?;
             Ok(())
         }
-        Action::Replay { batch_frames } => {
-            wire::replay(input, output, options.profile, batch_frames)
+        Action::TractSlopes(count) => {
+            slopes::run(input, output, count, options.profile)?;
+            Ok(())
         }
+        Action::Replay {
+            batch_frames,
+            medial,
+        } => wire::replay(input, output, options.profile, batch_frames, medial),
     }
 }
 
@@ -444,8 +502,17 @@ mod tests {
             .unwrap();
         assert_eq!(options.profile, Some(PhysicalProfile::Heart));
         assert!(
-            matches!(options.action, Action::Replay { batch_frames: Some(count) } if count.get() == 19)
+            matches!(options.action, Action::Replay { batch_frames: Some(count), medial: false } if count.get() == 19)
         );
+
+        let options = parse(&["--medial", "--replay"]).unwrap().unwrap();
+        assert!(matches!(
+            options.action,
+            Action::Replay {
+                batch_frames: None,
+                medial: true
+            },
+        ));
 
         for bad in [
             vec!["--capture"],
@@ -453,6 +520,11 @@ mod tests {
             vec!["--capture", "--model", "x", "--replay"],
             vec!["--capture", "--model", "x", "--batch-frames", "1"],
             vec!["--replay", "--replay"],
+            vec!["--medial"],
+            vec!["--capture", "--model", "x", "--medial"],
+            vec!["--model", "x", "--medial"],
+            vec!["--geometry", "0", "--medial"],
+            vec!["--replay", "--medial", "--medial"],
             vec!["--replay", "--model", "x"],
             vec!["--replay", "--semitones", "0"],
             vec!["--replay", "--analysis-scale", "1"],
@@ -462,6 +534,38 @@ mod tests {
             vec!["--model", "x", "--batch-frames", "4"],
         ] {
             assert!(parse(&bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn tract_slopes_accepts_only_a_bounded_count_and_profile() {
+        for (count, name) in [(1, "1"), (64, "64")] {
+            let options = parse(&["--profile", "am_michael", "--tract-slopes", name])
+                .unwrap()
+                .unwrap();
+            assert!(matches!(options.action, Action::TractSlopes(n) if n == count));
+            assert_eq!(options.profile, Some(PhysicalProfile::Michael));
+        }
+        for invalid in ["0", "-1", "65", "1.2", "NaN", "--profile"] {
+            assert!(parse(&["--tract-slopes", invalid]).is_err());
+        }
+        assert!(parse(&["--tract-slopes"]).is_err());
+        for extra in [
+            &["--capture"][..],
+            &["--replay"],
+            &["--medial"],
+            &["--model", "voice.bin"],
+            &["--geometry", "1"],
+            &["--timing", "responsive"],
+            &["--batch-frames", "2"],
+            &["--semitones", "0"],
+            &["--analysis-scale", "1.0"],
+            &["--tract-slopes", "3"],
+            &["--profile", "unknown"],
+        ] {
+            let mut command = vec!["--tract-slopes", "2"];
+            command.extend_from_slice(extra);
+            assert!(parse(&command).is_err(), "{command:?}");
         }
     }
 

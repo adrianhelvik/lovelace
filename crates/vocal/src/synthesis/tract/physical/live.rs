@@ -14,6 +14,7 @@ pub use impulse::{physical_tract_impulse, PhysicalTractRadiation, PHYSICAL_TRACT
 pub use jet::{PhysicalJet, PhysicalJetTarget};
 
 use super::areas::{target, Shape, POINTS};
+use super::folds::MedialSurface;
 use super::waveguide::LENGTH;
 use super::{mix, Airway, BreathNoise, Dimensions, Geometry, Noise, Radiation};
 
@@ -235,6 +236,13 @@ struct Ramp {
     elapsed: u32,
 }
 
+struct SurfaceRamp {
+    start: MedialSurface,
+    target: MedialSurface,
+    length: u32,
+    elapsed: u32,
+}
+
 /// A causal 24 kHz voice with persistent fold, airflow and waveguide state.
 ///
 /// Hold or ramp between control points with [`Self::set_target`] and render
@@ -270,6 +278,7 @@ pub struct PhysicalVoice {
     profile: Option<PhysicalProfile>,
     current: Point,
     ramp: Option<Ramp>,
+    surface_ramp: Option<SurfaceRamp>,
     undriven: u32,
     tail_gain: f32,
 }
@@ -321,6 +330,7 @@ impl PhysicalVoice {
             profile: voice.profile,
             current,
             ramp: None,
+            surface_ramp: None,
             undriven: 0,
             tail_gain: 1.0,
             radiation: Radiation::default(),
@@ -441,6 +451,63 @@ impl PhysicalVoice {
         Ok(())
     }
 
+    /// Change two experimental dimensions of the vocal folds' medial surface.
+    ///
+    /// The depth scale (0.75–1.25) multiplies the model's effective vertical
+    /// medial depth. The rounding scale (0.70–1.15) multiplies the aerodynamic
+    /// aperture rounding at the edge. Both ranges are inclusive and 1.0 is
+    /// neutral. These are model factors, not anatomical measurements.
+    ///
+    /// A positive duration in output samples follows a smooth curve from the
+    /// current surface and holds the target after its final sample. A new
+    /// command starts at the current surface, including during another ramp.
+    /// Use zero samples for an immediate change. This command preserves the
+    /// mechanical and acoustic state and runs independently of articulator
+    /// targets. It can change actual pitch and voicing even at a fixed pitch
+    /// target. An invalid command leaves the surface and ramp untouched.
+    ///
+    /// ```rust
+    /// use lovelace_vocal::synthesis::{PhysicalVoice, Voice, SAMPLE_RATE};
+    ///
+    /// let mut voice = PhysicalVoice::new(&Voice {
+    ///     model: "physical".into(),
+    ///     ..Voice::default()
+    /// })?;
+    /// voice.set_target(voice.vowel('i').unwrap(), SAMPLE_RATE / 20)?;
+    /// let mut sound = [0.0; 2400];
+    /// voice.render(&mut sound);
+    /// voice.set_medial_surface(1.10, 0.85, SAMPLE_RATE / 100)?;
+    /// voice.render(&mut sound);
+    /// voice.set_medial_surface(1.0, 1.0, SAMPLE_RATE / 100)?;
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn set_medial_surface(
+        &mut self,
+        depth_scale: f32,
+        rounding_scale: f32,
+        samples: u32,
+    ) -> Result<(), PhysicalControlError> {
+        PhysicalControlError::check("medial_depth_scale", None, depth_scale, 0.75, 1.25)?;
+        PhysicalControlError::check("medial_rounding_scale", None, rounding_scale, 0.70, 1.15)?;
+        let target = MedialSurface {
+            depth: depth_scale,
+            rounding: rounding_scale,
+        };
+        let start = self.airway.folds().medial_surface();
+        self.surface_ramp = if samples == 0 || start == target {
+            self.airway.folds_mut().set_medial_surface(target);
+            None
+        } else {
+            Some(SurfaceRamp {
+                start,
+                target,
+                length: samples,
+                elapsed: 0,
+            })
+        };
+        Ok(())
+    }
+
     fn ramp_to(&mut self, target: Point, samples: u32) {
         self.ramp = if samples == 0 {
             self.current = target;
@@ -456,7 +523,7 @@ impl PhysicalVoice {
     }
 
     /// Advance through a silent pause in output samples. The caller supplies
-    /// the silence. A pause cancels the ramp, stops the pressure and clears
+    /// the silence. A pause cancels both ramps, stops the pressure and clears
     /// ringing while retaining the current articulator positions. With a
     /// finite air supply the singer inhales for the duration of the pause.
     /// Set the next target to resume. A pause of zero samples does nothing.
@@ -465,6 +532,7 @@ impl PhysicalVoice {
             return;
         }
         self.ramp = None;
+        self.surface_ramp = None;
         self.current.pressure = 0.0;
         self.undriven = UNDRIVEN_TAIL;
         self.tail_gain = 1.0;
@@ -473,6 +541,9 @@ impl PhysicalVoice {
         self.jet = jet::Jet::new(self.scale);
         let mut airway = Airway::new(self.larynx, self.scale, None);
         airway.breathe(&self.airway, samples as f32 / SAMPLE_RATE as f32);
+        airway
+            .folds_mut()
+            .set_medial_surface(self.airway.folds().medial_surface());
         let geometry = &self.current.geometry;
         airway.shape(&geometry.width, geometry.velum, true);
         self.airway = airway;
@@ -505,6 +576,7 @@ impl PhysicalVoice {
 
     fn render_sample(&mut self) -> [f32; 2] {
         self.advance_target();
+        self.advance_surface();
         let point = self.current;
         if point.pressure == 0.0 {
             if self.undriven == UNDRIVEN_TAIL {
@@ -569,6 +641,9 @@ impl PhysicalVoice {
         // chest state and keep advancing the control clock while silent.
         let mut airway = Airway::new(self.larynx, self.scale, None);
         airway.preserve_air(&self.airway);
+        airway
+            .folds_mut()
+            .set_medial_surface(self.airway.folds().medial_surface());
         let geometry = &self.current.geometry;
         airway.shape(&geometry.width, geometry.velum, true);
         self.airway = airway;
@@ -591,6 +666,26 @@ impl PhysicalVoice {
             oral_jet_m_s: mouth.speed(),
             fold_displacement_m: folds.displacement(),
         }
+    }
+
+    fn advance_surface(&mut self) {
+        let Some(ramp) = &mut self.surface_ramp else {
+            return;
+        };
+        ramp.elapsed += 1;
+        let surface = if ramp.elapsed == ramp.length {
+            let target = ramp.target;
+            self.surface_ramp = None;
+            target
+        } else {
+            let t = ramp.elapsed as f32 / ramp.length as f32;
+            let progress = (t * t * (3.0 - 2.0 * t)).min(1.0);
+            MedialSurface {
+                depth: mix(ramp.start.depth, ramp.target.depth, progress),
+                rounding: mix(ramp.start.rounding, ramp.target.rounding, progress),
+            }
+        };
+        self.airway.folds_mut().set_medial_surface(surface);
     }
 
     fn advance_target(&mut self) {
@@ -649,6 +744,165 @@ mod tests {
             release: false,
         };
         (controls, jet)
+    }
+
+    #[test]
+    fn medial_surface_uses_the_sample_clock_and_eases_both_ends() {
+        let mut voice = instrument();
+        voice.set_medial_surface(1.25, 0.70, 120).unwrap();
+        let mut sample = [0.0];
+        let mut previous = voice.airway.folds().medial_surface();
+        assert_eq!(previous.depth, 1.0);
+        assert_eq!(previous.rounding, 1.0);
+        for elapsed in 1..=120 {
+            voice.render(&mut sample);
+            let current = voice.airway.folds().medial_surface();
+            assert!((previous.depth..=1.25).contains(&current.depth));
+            assert!((0.70..=previous.rounding).contains(&current.rounding));
+            if elapsed == 1 || elapsed == 120 {
+                assert!(current.depth - previous.depth < 0.0001);
+                assert!(previous.rounding - current.rounding < 0.0001);
+            }
+            if elapsed == 60 {
+                assert_eq!(current.depth, 1.125);
+                assert_eq!(current.rounding, 0.85);
+            }
+            previous = current;
+        }
+        assert_eq!(previous.depth, 1.25);
+        assert_eq!(previous.rounding, 0.70);
+        assert!(voice.surface_ramp.is_none());
+        assert_eq!(sample, [0.0]);
+        let probe = voice.probe();
+        assert_eq!(probe.fold_displacement_m, [0.0; 2]);
+        assert_eq!(probe.glottal_flow_m3_s, 0.0);
+    }
+
+    #[test]
+    fn medial_surface_rejections_preserve_active_motion_and_chunking() {
+        let prepare = || {
+            let mut voice = instrument();
+            let mut target = voice.vowel_at('i', 261.28).unwrap();
+            target.pressure_pa = 800.0;
+            target.adduction = 0.86;
+            voice.set_target(target, 960).unwrap();
+            voice.render(&mut [0.0; 1920]);
+            voice.set_medial_surface(1.25, 0.70, 311).unwrap();
+            voice.render(&mut [0.0; 73]);
+            voice
+        };
+        let mut whole = prepare();
+        let mut split = prepare();
+        let surface = split.airway.folds().medial_surface();
+        let before = split.probe();
+        for (depth, rounding, field) in [
+            (0.749, 1.0, "medial_depth_scale"),
+            (1.251, 1.0, "medial_depth_scale"),
+            (f32::NAN, 1.0, "medial_depth_scale"),
+            (f32::INFINITY, 1.0, "medial_depth_scale"),
+            (0.75, 0.699, "medial_rounding_scale"),
+            (0.75, 1.151, "medial_rounding_scale"),
+            (0.75, f32::NAN, "medial_rounding_scale"),
+            (0.75, f32::NEG_INFINITY, "medial_rounding_scale"),
+        ] {
+            let err = split.set_medial_surface(depth, rounding, 0).unwrap_err();
+            assert_eq!(err.field, field);
+        }
+        assert!(split.airway.folds().medial_surface() == surface);
+        assert_eq!(split.probe(), before);
+        let mut unbroken = [[0.0; 2]; 2048];
+        let mut chunks = [[0.0; 2]; 2048];
+        whole.render_sources(&mut unbroken[..177]);
+        for block in chunks[..177].chunks_mut(19) {
+            split.render_sources(block);
+        }
+        // Interrupt the ramp before its end. Retargeting does not advance the
+        // surface, reset the folds, or advance either oscillator.
+        let surface = split.airway.folds().medial_surface();
+        let before = split.probe();
+        for voice in [&mut whole, &mut split] {
+            voice.set_medial_surface(0.75, 1.15, 120).unwrap();
+        }
+        assert!(split.airway.folds().medial_surface() == surface);
+        assert_eq!(split.probe(), before);
+        whole.render_sources(&mut unbroken[177..]);
+        for block in chunks[177..].chunks_mut(79) {
+            split.render_sources(block);
+        }
+        assert_eq!(unbroken, chunks);
+        assert_eq!(whole.probe(), split.probe());
+        assert!(unbroken.iter().flatten().all(|sample| sample.is_finite()));
+        assert!(unbroken.iter().any(|sample| sample[0].abs() > 1e-5));
+    }
+
+    #[test]
+    fn medial_surface_persists_through_a_pause_and_advances_in_silence() {
+        let mut voice = instrument();
+        let target = voice.vowel('ɑ').unwrap();
+        voice.set_target(target, 120).unwrap();
+        voice.render(&mut [0.0; 1200]);
+        voice.set_medial_surface(1.20, 0.80, 120).unwrap();
+        voice.render(&mut [0.0; 60]);
+        let halfway = voice.airway.folds().medial_surface();
+        voice.rest(0);
+        assert!(voice.surface_ramp.is_some());
+        voice.rest(120);
+        assert!(voice.airway.folds().medial_surface() == halfway);
+        assert!(voice.surface_ramp.is_none());
+        let mut output = [1.0; 120];
+        voice.render(&mut output);
+        assert_eq!(output, [0.0; 120]);
+
+        voice.set_target(target, 0).unwrap();
+        voice.render(&mut [0.0; 1200]);
+        voice
+            .set_target(
+                PhysicalControls {
+                    pressure_pa: 0.0,
+                    ..target
+                },
+                0,
+            )
+            .unwrap();
+        voice
+            .set_medial_surface(0.75, 1.15, UNDRIVEN_TAIL + 120)
+            .unwrap();
+        let mut tail = [0.0; UNDRIVEN_TAIL as usize];
+        voice.render(&mut tail);
+        let at_quiescence = voice.airway.folds().medial_surface();
+        assert!((0.75..halfway.depth).contains(&at_quiescence.depth));
+        assert!((halfway.rounding..1.15).contains(&at_quiescence.rounding));
+        voice.render(&mut output);
+        assert_eq!(output, [0.0; 120]);
+        assert_eq!(voice.airway.folds().medial_surface().depth, 0.75);
+        assert_eq!(voice.airway.folds().medial_surface().rounding, 1.15);
+    }
+
+    #[test]
+    fn medial_surface_extremes_keep_audio_and_flow_finite() {
+        let mut voice = instrument();
+        let (mut controls, jet) = driven_controls();
+        controls.pressure_pa = 2000.0;
+        controls.adduction = 1.0;
+        controls.spread = 1.0;
+        controls.velum_area_mm2 = 400.0;
+        controls.oral_areas_mm2 = std::array::from_fn(|i| if i % 2 == 0 { 0.0 } else { 2500.0 });
+        for pitch in [32.0, 261.28, 2100.0] {
+            controls.pitch_hz = pitch;
+            voice
+                .set_waveguide_target(controls, Some(jet), 120)
+                .unwrap();
+            for (depth, rounding) in [(0.75, 1.15), (1.25, 0.70), (1.25, 1.15), (0.75, 0.70)] {
+                voice.set_medial_surface(depth, rounding, 120).unwrap();
+                let mut samples = [[0.0; 2]; 480];
+                voice.render_sources(&mut samples);
+                let p = voice.probe();
+                assert!(samples.iter().flatten().all(|sample| sample.is_finite()));
+                assert!(p.glottal_flow_m3_s.is_finite());
+                assert!(p.glottal_area_mm2.is_finite());
+                assert!(p.fold_displacement_m.iter().all(|x| x.is_finite()));
+            }
+        }
     }
 
     #[test]

@@ -1273,3 +1273,78 @@ semitone intervals and the last target. All 48 comparisons matched
 exactly. The allocator recorded no allocations while pushing or
 draining those streams or 40 short and empty requests. Startup
 and device buffers are outside that test.
+
+## 22 December · Where the ring in “sea” comes from
+
+In “Far beyond the sea” we could hear a hiss and a soft, hollow vowel
+at the same time. A broad band of a spectrum includes both the
+harmonics and the energy between them. Matching the total left the
+balance wrong. We tried changing the air noise, the source of the
+vibration and the shape of the tract separately.
+
+Our reference here is a Kokoro performance using `af_heart`.
+It supplies an acoustic target. Its audio cannot tell us the geometry of
+a larynx. The idea to vary the inner face of each fold comes from
+[simulations using MRI geometry](https://pubmed.ncbi.nlm.nih.gov/31893687/)
+and [a review of vocal fold thickness](https://pmc.ncbi.nlm.nih.gov/articles/PMC10514229/).
+The effects depend on the rest of the larynx. The two ratios in our
+simplified instrument are experimental controls.
+
+Closing the posterior leak and suppressing aspiration removed much
+of the hiss. The upper harmonics were still about 7 dB too soft.
+Varying pressure, weight and the inner edge of the folds could
+restore that power, but also raised the wrong harmonics. In a search
+of 1,280 settings at fixed geometry, 229 passed our stricter checks.
+None gained the desired 4 dB while limiting additional overshoot on
+H2–H8 and the 1.1–2.3 kHz band to 3 dB.
+
+We then adjusted the mouth *with* the new fold shape. We began with
+three live corrections on the generic instrument and six offline
+iterations. For this take only, we selected 1.17–2.81 s by hand and
+blended the changes in and out. We raised pressure by about 144 Pa
+and weight by 0.44, used depth 1.25 and rounding 0.70, and set
+aspiration and leakage to 0.006 and 0.0006. We smoothed the starting
+posture within the vowel and kept the original jet commands.
+
+The search measured the first 22 harmonics on a local pitch clock
+over ten periods. We evaluated tract derivatives at the actual
+harmonic frequencies, then proposed smooth edits to log width using
+13 cosine modes along the mouth and cubic splines with knots about
+100 ms apart. We corrected pitch and level too. We replayed the
+complete physical phrase to decide which edits to keep.
+
+### Listening check
+
+[Play the result](../examples/voice/imitation/sea.wav) or
+[change its movements](../examples/voice/imitation/sea.motion.tsv).
+Replaying the saved rows reproduced all 74,103 samples exactly on
+the test machine. The renderer received no reference sound.
+
+For the table we remeasured 1.42–2.64 s with an eight-period Hann
+window every 10 ms. Each recording had its own autocorrelation pitch
+track. We summed three bins per harmonic and subtracted a local
+estimate from bins between harmonics. Levels are median dB relative
+to the fundamental. The error column averages absolute differences
+in the upper harmonic level at matched times.
+
+| Stage | 2.3–4.7 kHz harmonics | Between harmonics | H10 | Upper error |
+| --- | ---: | ---: | ---: | ---: |
+| Live | −21.03 | −22.12 | −29.95 | 6.59 |
+| Six offline corrections | −17.04 | −22.59 | −20.86 | 2.56 |
+| Moving folds and tract | −14.62 | −50.86 | −18.06 | 0.69 |
+| Kokoro | −14.55 | −42.46 | −18.35 | 0.00 |
+
+The vowel is clearer, though the middle words still run together.
+We removed too much of the energy between harmonics. After subtracting
+a 30 ms Gaussian smooth, the standard deviation of the upper level
+was 0.08 dB against 0.33 dB in the reference. That difference could
+include noise as well as actual movement. These are same-take results.
+The same fold change made “rise” too bright and disturbed lower
+harmonics in “home”.
+
+We also replayed the same movements at 0, ±3, ±5, ±7 and ±12 semitones.
+All measured pitches on the sustained vowel were within 50 cents
+of the transposed original. At +12 the median level fell from −20.15
+to −30.70 dBFS and the upper harmonics rose from −14.62 to +8.86 dB
+relative to the fundamental. The key change exposed a weakness in
+resonance tuning that pitch accuracy missed.

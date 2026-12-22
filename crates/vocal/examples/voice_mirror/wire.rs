@@ -19,6 +19,7 @@ use crate::{
 };
 
 const COLUMNS: usize = PHYSICAL_WAVEGUIDE_SECTIONS + 17;
+const MEDIAL_COLUMNS: usize = COLUMNS + 2;
 type Row = [f32; COLUMNS];
 
 fn encode(target: Target) -> Row {
@@ -172,18 +173,21 @@ pub(super) fn replay(
     mut output: impl Write,
     profile: Option<PhysicalProfile>,
     batch_frames: Option<NonZeroUsize>,
+    medial: bool,
 ) -> Result<(), Box<dyn Error>> {
-    let mut row_bytes = [0; 4 * COLUMNS];
+    let columns = if medial { MEDIAL_COLUMNS } else { COLUMNS };
+    let mut bytes = [0; 4 * MEDIAL_COLUMNS];
+    let row_bytes = &mut bytes[..4 * columns];
     let mut samples = [0.0; HOP];
     let mut audio_bytes = [0; 4 * HOP];
     let mut renderer = Renderer::primed(profile)?;
     let mut in_take = 0;
     let mut row_number = 0_u64;
     loop {
-        match read_bytes(&mut input, &mut row_bytes)? {
+        match read_bytes(&mut input, row_bytes)? {
             0 => break,
             n if n == row_bytes.len() => {}
-            _ => return Err(invalid("incomplete 39-float replay row").into()),
+            _ => return Err(invalid(&format!("incomplete {columns}-float replay row")).into()),
         }
         row_number += 1;
         let fields = row_bytes.as_chunks::<4>().0;
@@ -196,6 +200,13 @@ pub(super) fn replay(
         renderer
             .set_target(target)
             .map_err(|err| format!("replay row {row_number}: {err}"))?;
+        if medial {
+            let [depth, rounding] =
+                std::array::from_fn(|i| f32::from_le_bytes(fields[COLUMNS + i]));
+            renderer
+                .set_medial_surface(depth, rounding)
+                .map_err(|err| format!("replay row {row_number}: {err}"))?;
+        }
         renderer.render(&mut samples);
         write_floats(&mut output, &mut audio_bytes, &samples)?;
         in_take += 1;
@@ -314,7 +325,7 @@ mod tests {
             )
             .unwrap();
             let mut wave = Vec::new();
-            replay(chopped(&expected, 23), &mut wave, profile, None).unwrap();
+            replay(chopped(&expected, 23), &mut wave, profile, None, false).unwrap();
             assert_eq!(wave.len(), (35 + 1 - LOOKBACK) * HOP * 4);
             let reference = &live[LOOKBACK * HOP * 4..];
             assert!(reference == &wave[..reference.len()]);
@@ -356,7 +367,7 @@ mod tests {
             }
             assert_eq!(motion.len(), (length.div_ceil(HOP) + 1) * 4 * COLUMNS);
             let mut wave = Vec::new();
-            replay(chopped(&motion, 31), &mut wave, None, None).unwrap();
+            replay(chopped(&motion, 31), &mut wave, None, None, false).unwrap();
             assert_eq!(&wave[4 * RESPONSE..][..input.len()], live);
         }
 
@@ -371,13 +382,13 @@ mod tests {
     fn replay_rejects_bad_rows_and_accepts_physical_limits() {
         let valid = sample_row();
         let mut output = Vec::new();
-        replay(bytes(valid).as_slice(), &mut output, None, None).unwrap();
+        replay(bytes(valid).as_slice(), &mut output, None, None, false).unwrap();
         assert_eq!(output.len(), HOP * 4);
         let mut released = valid;
         released[33] = (PHYSICAL_WAVEGUIDE_SECTIONS - 1) as f32;
         released[37] = 0.0;
         released[38] = 1.0;
-        replay(bytes(released).as_slice(), &mut output, None, None).unwrap();
+        replay(bytes(released).as_slice(), &mut output, None, None, false).unwrap();
         for (field, value) in [
             (0, f32::NAN),
             (23, -1.0),
@@ -392,10 +403,113 @@ mod tests {
             let mut invalid = valid;
             invalid[field] = value;
             let mut audio = Vec::new();
-            assert!(replay(bytes(invalid).as_slice(), &mut audio, None, None).is_err());
+            assert!(replay(bytes(invalid).as_slice(), &mut audio, None, None, false).is_err());
             assert!(audio.is_empty());
         }
-        assert!(replay(&bytes(valid)[..4 * COLUMNS - 1], Vec::new(), None, None).is_err());
+        assert!(replay(
+            &bytes(valid)[..4 * COLUMNS - 1],
+            Vec::new(),
+            None,
+            None,
+            false
+        )
+        .is_err());
+    }
+
+    fn medial_row(row: Row, depth: f32, rounding: f32) -> Vec<u8> {
+        let mut encoded = bytes(row);
+        encoded.extend(depth.to_le_bytes());
+        encoded.extend(rounding.to_le_bytes());
+        encoded
+    }
+
+    #[test]
+    fn medial_replay_is_invariant_to_input_boundaries_and_resets_per_take() {
+        let target = decode(sample_row()).unwrap();
+        let mut sounding = target;
+        sounding.voice.pressure_pa = 830.0;
+        sounding.voice.velum_area_mm2 = 0.0;
+        sounding.voice.aspiration = 0.04;
+        sounding.voice.leakage = 0.02;
+        sounding.gains = [0.8, 0.0];
+        let target = encode(sounding);
+        let frames = NonZeroUsize::new(35).unwrap();
+
+        let mut legacy = Vec::new();
+        replay(
+            bytes(target).repeat(frames.get()).as_slice(),
+            &mut legacy,
+            None,
+            None,
+            false,
+        )
+        .unwrap();
+
+        let neutral = medial_row(target, 1.0, 1.0).repeat(frames.get());
+        let mut same = Vec::new();
+        replay(chopped(&neutral, 13), &mut same, None, None, true).unwrap();
+        assert_eq!(same, legacy);
+
+        let mut moved = medial_row(target, 0.75, 1.15).repeat(17);
+        moved.extend(medial_row(target, 1.25, 0.70).repeat(18));
+        let mut voiced = Vec::new();
+        replay(chopped(&moved, 23), &mut voiced, None, None, true).unwrap();
+        assert_eq!(voiced.len(), same.len());
+        assert_ne!(voiced, same);
+
+        let batched = [moved, neutral].concat();
+        let mut independent = Vec::new();
+        replay(
+            chopped(&batched, 73),
+            &mut independent,
+            None,
+            Some(frames),
+            true,
+        )
+        .unwrap();
+        assert_eq!(independent, [voiced, same].concat());
+        assert!(replay(
+            &batched[..batched.len() - 4 * MEDIAL_COLUMNS],
+            Vec::new(),
+            None,
+            Some(frames),
+            true
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn medial_replay_rejects_missing_or_invalid_ratios() {
+        let target = sample_row();
+        for (depth, rounding) in [
+            (0.74, 1.0),
+            (1.26, 1.0),
+            (1.0, 0.69),
+            (1.0, 1.16),
+            (f32::NAN, 1.0),
+            (1.0, f32::INFINITY),
+        ] {
+            let mut output = Vec::new();
+            assert!(replay(
+                medial_row(target, depth, rounding).as_slice(),
+                &mut output,
+                None,
+                None,
+                true
+            )
+            .is_err());
+            assert!(output.is_empty());
+        }
+        assert!(replay(bytes(target).as_slice(), Vec::new(), None, None, true).is_err());
+        let incomplete = medial_row(target, 1.0, 1.0);
+        assert!(replay(
+            &incomplete[..incomplete.len() - 1],
+            Vec::new(),
+            None,
+            None,
+            true
+        )
+        .is_err());
     }
 
     #[test]
@@ -404,13 +518,20 @@ mod tests {
         let length = NonZeroUsize::new(captured.len() / (4 * COLUMNS)).unwrap();
         let mut take = Vec::new();
         let profile = Some(PhysicalProfile::Heart);
-        replay(captured.as_slice(), &mut take, profile, None).unwrap();
+        replay(captured.as_slice(), &mut take, profile, None, false).unwrap();
         let mut replayed = Vec::new();
         let repeated = captured.repeat(2);
-        replay(chopped(&repeated, 73), &mut replayed, profile, Some(length)).unwrap();
+        replay(
+            chopped(&repeated, 73),
+            &mut replayed,
+            profile,
+            Some(length),
+            false,
+        )
+        .unwrap();
         assert!(replayed == take.repeat(2));
         let partial = &repeated[..repeated.len() - 4 * COLUMNS];
-        assert!(replay(partial, Vec::new(), profile, Some(length)).is_err());
-        assert!(replay([].as_slice(), Vec::new(), profile, Some(length)).is_ok());
+        assert!(replay(partial, Vec::new(), profile, Some(length), false).is_err());
+        assert!(replay([].as_slice(), Vec::new(), profile, Some(length), false).is_ok());
     }
 }

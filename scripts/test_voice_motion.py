@@ -17,6 +17,14 @@ def valid_poses(frames):
     return np.tile(row, (frames, 1))
 
 
+def medial_poses(frames):
+    ratios = np.column_stack((
+        np.linspace(.75, 1.25, frames, dtype=np.float32),
+        np.linspace(1.15, .70, frames, dtype=np.float32),
+    ))
+    return np.column_stack((valid_poses(frames), ratios))
+
+
 class MotionTests(unittest.TestCase):
     samples = 1223
 
@@ -52,6 +60,51 @@ class MotionTests(unittest.TestCase):
             for data in broken:
                 path.write_bytes(data)
                 with self.assertRaises(ValueError):
+                    read_motion(path)
+
+    def test_medial_file_round_trips_and_requires_its_own_columns(self):
+        poses = medial_poses(23)
+        poses[2, 39] = np.nextafter(np.float32(1), np.float32(0))
+        encoded = encode_motion(poses, self.samples, "af_heart")
+        self.assertTrue(encoded.startswith(b"# voice-motion-v2\t"))
+        self.assertTrue(encoded.splitlines()[1].endswith(
+            b"\tmedial_depth_ratio\tmedial_rounding_ratio",
+        ))
+        short = encoded.splitlines()
+        short[2] = short[2].rsplit(b"\t", 1)[0]
+        broken = (
+            encoded.replace(b"voice-motion-v2", b"voice-motion-v1"),
+            encoded.replace(b"medial_depth_ratio", b"medial_rounding_ratio"),
+            b"\n".join(short) + b"\n",
+        )
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "take.tsv"
+            path.write_bytes(encoded)
+            restored, samples, body = read_motion(path)
+            self.assertEqual((samples, body), (self.samples, "af_heart"))
+            self.assertEqual(restored.shape, (11, 41))
+            self.assertEqual(restored.tobytes(), poses[:11].tobytes())
+            for data in broken:
+                path.write_bytes(data)
+                with self.assertRaises(ValueError):
+                    read_motion(path)
+
+    def test_medial_ranges_and_legacy_discrete_fields_are_checked(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "take.tsv"
+            good = encode_motion(medial_poses(11), self.samples, None).decode("ascii")
+            for field, value in ((37, 1.5), (38, .999999999), (39, .74), (39, 1.26),
+                                 (40, .69), (40, 1.16), (40, float("nan"))):
+                poses = medial_poses(11).astype(np.float64)
+                poses[0, field] = value
+                with self.subTest(field=field, value=value), self.assertRaises(ValueError):
+                    encode_motion(poses, self.samples, None)
+                lines = good.splitlines()
+                first = lines[2].split("\t")
+                first[field + 1] = str(value)
+                lines[2] = "\t".join(first)
+                path.write_text("\n".join(lines) + "\n", encoding="ascii")
+                with self.subTest(file_field=field, value=value), self.assertRaises(ValueError):
                     read_motion(path)
 
     def test_limiting_and_discrete_controls(self):
@@ -134,6 +187,23 @@ class TransportTests(unittest.TestCase):
             self.assertEqual(run.call_args.args[0][1:], ["--replay", "--profile", "af_heart"])
         np.testing.assert_array_equal(take, takes[0])
         self.assertEqual(take.dtype, np.float32)
+
+    def test_medial_dispatches_extended_rows_without_changing_audio_framing(self):
+        poses = medial_poses(11)
+        renderer = self.make_renderer()
+        stream = np.arange(11 * HOP, dtype="<f4")
+        with patch("voice_motion.subprocess.run") as run:
+            run.return_value.stdout = stream.tobytes()
+            wave = renderer.render(poses)
+            self.assertEqual(run.call_args.args[0][1:], ["--replay", "--medial", "--profile", "af_heart"])
+            self.assertEqual(run.call_args.kwargs["input"], poses.astype("<f4").tobytes())
+            run.return_value.stdout = stream.tobytes() * 2
+            takes = renderer.batch(np.stack((poses, poses)))
+            self.assertEqual(run.call_args.args[0][1:], [
+                "--replay", "--medial", "--profile", "af_heart", "--batch-frames", "11",
+            ])
+        np.testing.assert_array_equal(wave, stream[RESPONSE:RESPONSE + self.samples])
+        np.testing.assert_array_equal(takes, np.stack((wave, wave)))
 
     def test_rejects_partial_nonfinite_and_failed_replay(self):
         poses = valid_poses(11)
