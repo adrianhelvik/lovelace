@@ -11,6 +11,8 @@
 //!
 //!     voice_imitation capture af_heart examples/voice/imitation/rain.tsv rain
 //!     voice_imitation render examples/voice/imitation/rain.tsv rain/timing.txt < frames.tsv > physical.f32le
+//!     voice_imitation plan af_heart examples/voice/imitation/rain.tsv [timing.txt]
+//!     voice_imitation play af_heart examples/voice/imitation/rain.tsv timing.txt < frames.tsv > physical.f32le
 //!
 //! Capture writes one duration in samples per internal gesture to
 //! `timing.txt` and 24 kHz mono little-endian f32 samples to
@@ -26,6 +28,10 @@
 //! in mm², voice and jet levels in dB, and posterior spread offset. Older rows
 //! without the spread column default to zero offset. Provide one frame every
 //! 120 samples, starting at zero, through the endpoint rounded up to a frame.
+//! Plan and play need no voice pack. Plan prints a versioned header followed
+//! by the phone table and one pitch/sung pair per frame. Play accepts zero
+//! pitch to follow the score. Both commands accept generic or a named
+//! physical profile.
 
 use std::error::Error;
 use std::ffi::OsStr;
@@ -35,8 +41,9 @@ use std::num::NonZeroU32;
 use std::path::Path;
 
 use lovelace_vocal::synthesis::{
-    articulation_guide, render, render_motion_with_options, Length, MotionRenderOptions,
-    PhysicalFrame, Score, Segment, Syllable, Voice, SAMPLE_RATE,
+    articulation_guide, physical_score_guide, render, render_guided_motion_with_options,
+    render_motion_with_options, Length, MotionRenderOptions, PhysicalFrame, Score, Segment,
+    Syllable, Voice, PHYSICAL_STEP, SAMPLE_RATE,
 };
 use lovelace_vocal::Curve;
 
@@ -48,7 +55,9 @@ const MAX_SECONDS: f64 = 20.0;
 const MAX_SAMPLES: usize = SAMPLE_RATE as usize * MAX_SECONDS as usize;
 const MOTION_COLUMNS: usize = 24;
 const USAGE: &str = "usage: voice_imitation capture MODEL SCORE.tsv NEW_DIR
-       voice_imitation render SCORE.tsv timing.txt [SEED] [--motor-noise N]";
+       voice_imitation render SCORE.tsv timing.txt [SEED] [--motor-noise N]
+       voice_imitation plan PROFILE SCORE.tsv [TIMING.txt]
+       voice_imitation play PROFILE SCORE.tsv TIMING.txt [SEED] [--motor-noise N]";
 
 fn read_text(input: impl Read, max_bytes: usize, name: &str) -> Result<String> {
     let mut bytes = Vec::new();
@@ -329,17 +338,72 @@ fn render_options<'a>(args: impl IntoIterator<Item = &'a OsStr>) -> Result<Motio
     Ok(options)
 }
 
+fn load_physical_score(path: &Path, profile: &OsStr) -> Result<Score> {
+    let mut score = load_score(path, "physical")?;
+    let profile = profile.to_str().ok_or("physical profile must be UTF-8")?;
+    if profile != "generic" {
+        score.voice.profile = Some(profile.parse()?);
+    }
+    Ok(score)
+}
+
+fn load_timing(path: &Path) -> Result<Vec<usize>> {
+    let timing = read_text(File::open(path)?, MAX_TEXT_BYTES, "timing file")?;
+    parse_timing(&timing)
+}
+
+fn plan_score(profile: &OsStr, score_path: &Path, timing_path: Option<&Path>) -> Result<()> {
+    let score = load_physical_score(score_path, profile)?;
+    let timing = timing_path.map(load_timing).transpose()?;
+    let guide = physical_score_guide(&score, timing.as_deref())?;
+    if guide.samples > MAX_SAMPLES {
+        return Err(format!("performance exceeds {MAX_SAMPLES} samples").into());
+    }
+
+    let mut output = BufWriter::new(io::stdout().lock());
+    writeln!(
+        output,
+        "physical-score-v1\t{SAMPLE_RATE}\t{PHYSICAL_STEP}\t{}\t{}\t{}",
+        guide.samples,
+        guide.phones.len(),
+        guide.frames.len()
+    )?;
+    for phone in guide.phones {
+        writeln!(
+            output,
+            "phone\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            phone.symbol,
+            phone.start,
+            phone.end,
+            phone.block,
+            phone.stress,
+            u8::from(phone.word_start),
+            u8::from(phone.nucleus),
+            u8::from(phone.aspiration),
+            phone.offglide_samples
+        )?;
+    }
+    for frame in guide.frames {
+        writeln!(output, "pitch\t{}\t{}", frame.pitch_hz, frame.sung)?;
+    }
+    output.flush()?;
+    Ok(())
+}
+
 fn render_with_motion(
-    score_path: &Path,
+    score: &Score,
     timing_path: &Path,
     options: MotionRenderOptions,
+    guided: bool,
 ) -> Result<()> {
-    let score = load_score(score_path, "physical")?;
-    let timing = read_text(File::open(timing_path)?, MAX_TEXT_BYTES, "timing file")?;
-    let timing = parse_timing(&timing)?;
+    let timing = load_timing(timing_path)?;
     let motion = read_text(io::stdin().lock(), MAX_MOTION_BYTES, "motion stream")?;
     let motion = parse_motion(&motion)?;
-    let audio = render_motion_with_options(&score, &timing, &motion, options)?;
+    let audio = if guided {
+        render_guided_motion_with_options(score, &timing, &motion, options)?
+    } else {
+        render_motion_with_options(score, &timing, &motion, options)?
+    };
     write_audio(io::stdout().lock(), &audio)?;
     Ok(())
 }
@@ -349,7 +413,13 @@ fn main() -> Result<()> {
     let help = |value: &OsStr| value == "--help" || value == "-h";
     if match args.as_slice() {
         [option] => help(option),
-        [command, option] if command == "capture" || command == "render" => help(option),
+        [command, option]
+            if ["capture", "render", "plan", "play"]
+                .iter()
+                .any(|name| command == *name) =>
+        {
+            help(option)
+        }
         _ => false,
     } {
         println!("{USAGE}");
@@ -362,10 +432,22 @@ fn main() -> Result<()> {
             Path::new(score),
             Path::new(output),
         ),
-        [command, score, timing, options @ ..] if command == "render" => render_with_motion(
-            Path::new(score),
+        [command, score, timing, options @ ..] if command == "render" => {
+            let options = render_options(options.iter().map(|value| value.as_os_str()))?;
+            let score = load_score(Path::new(score), "physical")?;
+            render_with_motion(&score, Path::new(timing), options, false)
+        }
+        [command, profile, score] if command == "plan" => {
+            plan_score(profile, Path::new(score), None)
+        }
+        [command, profile, score, timing] if command == "plan" => {
+            plan_score(profile, Path::new(score), Some(Path::new(timing)))
+        }
+        [command, profile, score, timing, options @ ..] if command == "play" => render_with_motion(
+            &load_physical_score(Path::new(score), profile)?,
             Path::new(timing),
             render_options(options.iter().map(|value| value.as_os_str()))?,
+            true,
         ),
         _ => Err(USAGE.into()),
     }

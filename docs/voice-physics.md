@@ -130,6 +130,56 @@ attacks at the same pitch and posture. A boost can sound quite loud.
 Use this explicitly for a new attack that needs help. Scores and
 continuous transitions keep their existing pressure gestures.
 
+## Move the singer without a recording
+
+The [room score](../examples/voice/imitation/continuum.tsv) goes
+from speech into a melody, holds one vowel across three pitches and
+returns to speech. Ask the physical instrument when each phone begins,
+then give it a row of movements every 5 ms. This works without a voice
+pack or a recording. Use the repository root and a fresh directory.
+The last line uses FFmpeg to put the samples in a WAV file.
+
+```sh
+cargo build --release -p lovelace-vocal --example voice_imitation
+score=examples/voice/imitation/continuum.tsv
+renderer=target/release/examples/voice_imitation
+mkdir room
+"$renderer" plan af_heart "$score" > room/plan.tsv
+awk -F '\t' '$1=="phone" {print $4 - $3}' room/plan.tsv > room/timing.txt
+awk -F '\t' 'BEGIN {OFS="\t"} $1=="pitch" {
+    print 0, 0, 1, 0, 0, 0, 1, 0, 1,1,1,1,1,1,1,1,1,1,1,1, 0, 0, 0, 0
+}' room/plan.tsv > room/frames.tsv
+"$renderer" play af_heart "$score" room/timing.txt \
+  < room/frames.tsv > room/voice.f32le
+ffmpeg -v error -f f32le -ar 24000 -ac 1 -i room/voice.f32le room/voice.wav
+```
+
+This example makes a neutral performance. In `room/frames.tsv`,
+raise column 3 from 1 to 1.1 over a vowel to try more breath pressure.
+Column 4 moves the folds together. Columns 9–20 scale the area of
+the airway from the throat to the lips. Change column 1 to give a
+pitch in Hz. Zero follows the native pitch at each sample, including
+glides between notes. Between an edited and an unedited frame the
+voice blends the requested Hz with the native pitch as it moves.
+The older `render` command still requires an explicit pitch on every
+frame.
+
+`plan` writes tab-separated rows. The first gives the format
+`physical-score-v1`, sample rate, frame spacing in samples, total
+samples, phone count and frame count. A `phone` row holds the internal
+symbol, first sample, exclusive end sample, zero-based score segment,
+stress, word start, vowel nucleus, separate aspiration and offglide
+length in samples. A rest has a literal space for its symbol. A
+`pitch` row holds Hz and the fraction sung. The last row covers the
+endpoint rounded up to a frame. Both values are zero during rests.
+
+To change the rhythm, edit the positive integer sample counts in
+`timing.txt` and pass that file as the last argument of `plan`. Use
+the new frame count and the same timing file for `play`. Both
+commands take `generic` or a named physical profile. Rust callers can
+use `physical_score_guide`, `PhysicalFrame::follow_score` and
+`render_guided_motion_with_options` directly.
+
 ## Imitate one take
 
 Install the [voice pack](../examples/voice/README.md#voices) once for the

@@ -191,7 +191,8 @@ fn perform<I: Instrument>(
             };
             let index = span.start + offset;
             let mut controls = plan.controls(index);
-            let mut direction = frames.map(|targets| PhysicalFrame::at(targets, index));
+            let mut direction =
+                frames.and_then(|targets| PhysicalFrame::at(targets, index, controls.hz));
             if let Some(frame) = &direction {
                 controls.hz = frame.pitch_hz;
             }

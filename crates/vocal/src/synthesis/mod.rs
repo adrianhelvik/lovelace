@@ -369,8 +369,10 @@ mod tests;
 
 pub use landmarks::{Landmarks, Performance, RowTimes};
 pub use motion::{
-    articulation_guide, articulation_samples, render_motion, render_motion_with_options,
-    render_motion_with_seed, ArticulationGuide, MotionRenderOptions, PhysicalFrame, PHYSICAL_STEP,
+    articulation_guide, articulation_samples, physical_score_guide,
+    render_guided_motion_with_options, render_motion, render_motion_with_options,
+    render_motion_with_seed, ArticulationGuide, MotionRenderOptions, PhysicalFrame,
+    PhysicalScoreFrame, PhysicalScoreGuide, PhysicalScorePhone, PHYSICAL_STEP,
 };
 pub use movements::{ResolvedControl, ResolvedMovement};
 pub use neural::voice_pack_dir;

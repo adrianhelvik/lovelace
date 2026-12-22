@@ -2412,3 +2412,28 @@ stayed clear. There were still 27 voiced positions in 367 diffuse
 releases. Mechanical sounds still triggered the pitch tracker. These
 are development results after inspection. The first failure remains
 in the record.
+
+## 22 December · An editable score clock
+
+A performance study needs to vary the movement of the larynx or
+mouth while keeping the melody identical. Sampling the score at
+5 ms and interpolating those pitches back into the voice approximates
+a bend. It also loses the distinction between a written frequency
+and a moving speech target. A zero on the new guided path keeps
+the instantaneous request. The phone boundaries and pitch guide can
+be inspected before simulating the first breath.
+
+We compared this interface with a separately compiled research
+renderer. The generic body and four physical profiles played the
+same mixed phrase, with and without a timing change. Each pair
+used native pitch, alternating native and edited pitch, then fully
+specified pitch. All 30 waveforms were identical to their respective
+reference simulations. We checked invalid timings and profiles,
+malformed movement rows and rejection of zero Hz by the original
+absolute-pitch path. These are compatibility checks. They say
+nothing about the tone of the voice.
+
+The [worked score](voice-physics.md#move-the-singer-without-a-recording)
+gave 34 consecutive articulations and 999 movement frames in
+119,760 samples. The neutral performance still sounds reedy on
+“rise”. It is a useful control for comparing new movement policies.
