@@ -2437,3 +2437,37 @@ The [worked score](voice-physics.md#move-the-singer-without-a-recording)
 gave 34 consecutive articulations and 999 movement frames in
 119,760 samples. The neutral performance still sounds reedy on
 “rise”. It is a useful control for comparing new movement policies.
+
+## 22 December · Playing from the alphabet alone
+
+Can we predict a sound from the written phones and let the singer
+practise it before performing? We kept 19 English lines aside for
+development, seven spoken, six sung and six moving between the two.
+Two voices give 38 performances and 256 words. We ran one English
+speech recognizer without a prompt on each complete phrase. Word
+edits count substitutions, insertions and deletions. The recognizer
+made nine edits on the corresponding Kokoro performances, including
+its errors on melody. These are machine transcriptions on familiar
+development material. A listener can hear a distracting change of
+vowel or register even when every word is recognized.
+
+An initial calibration learned movement changes from 63 training
+lines for both bodies. The physical voice went from 100 edits to
+82. A first estimate of 31 spectral bands plus level, followed by
+three rounds of listening to the simulated body, brought that to
+69 when we applied half the adjustment. We then expanded the
+training inventory and included harmonic strengths and periodicity
+among the auditory targets. In the first run with the expanded
+inventory the half adjustment gave 59 edits, split into 23 in speech,
+19 in song and 17 in the transitions. The full adjustment gave 68
+edits despite a smaller error in local spectral shape, 7.08 dB
+against 7.70 dB. We kept both versions for listening.
+
+The inference input is a score and a profile. Kokoro provides
+synthetic training performances. It cannot establish what a person's
+tongue or folds actually did. The physical instrument supplies every
+audio sample. Its unassisted [score player](voice-physics.md#move-the-singer-without-a-recording)
+remains the reproducible baseline. Saving and replaying the worked
+example produced byte-identical WAV files with no voice pack. The
+same check passed after changing pitch, pressure and area and deleting
+the preview before replay.

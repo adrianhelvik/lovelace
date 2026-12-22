@@ -137,32 +137,53 @@ from speech into a melody, holds one vowel across three pitches and
 returns to speech. Ask the physical instrument when each phone begins,
 then give it a row of movements every 5 ms. This works without a voice
 pack or a recording. Use the repository root and a fresh directory.
-The last line uses FFmpeg to put the samples in a WAV file.
 
 ```sh
 cargo build --release -p lovelace-vocal --example voice_imitation
-score=examples/voice/imitation/continuum.tsv
-renderer=target/release/examples/voice_imitation
-mkdir room
-"$renderer" plan af_heart "$score" > room/plan.tsv
-awk -F '\t' '$1=="phone" {print $4 - $3}' room/plan.tsv > room/timing.txt
-awk -F '\t' 'BEGIN {OFS="\t"} $1=="pitch" {
-    print 0, 0, 1, 0, 0, 0, 1, 0, 1,1,1,1,1,1,1,1,1,1,1,1, 0, 0, 0, 0
-}' room/plan.tsv > room/frames.tsv
-"$renderer" play af_heart "$score" room/timing.txt \
-  < room/frames.tsv > room/voice.f32le
-ffmpeg -v error -f f32le -ar 24000 -ac 1 -i room/voice.f32le room/voice.wav
+uv run --script scripts/voice_score.py render examples/voice/imitation/continuum.tsv room --profile af_heart
 ```
 
-This example makes a neutral performance. In `room/frames.tsv`,
+Listen to `room/physical.wav`. To play your changes, edit
+`room/gestures.tsv` and run the following command.
+
+```sh
+uv run --script scripts/voice_score.py replay room room-edited.wav
+```
+
+The bundle holds the IPA score, phone lengths, named gesture columns
+and a record of the voice and noise seed. Replay works even if you
+delete the preview. Use a fresh output path for each take.
+
+The first performance follows the score. In the numbered data columns,
 raise column 3 from 1 to 1.1 over a vowel to try more breath pressure.
 Column 4 moves the folds together. Columns 9–20 scale the area of
 the airway from the throat to the lips. Change column 1 to give a
 pitch in Hz. Zero follows the native pitch at each sample, including
 glides between notes. Between an edited and an unedited frame the
 voice blends the requested Hz with the native pitch as it moves.
-The older `render` command still requires an explicit pitch on every
-frame.
+The Rust example's older `render` command still requires an explicit
+pitch on every frame.
+
+With `scripts` on your Python path, use [`Score`](../scripts/voice_score.py) to inspect
+`phones`, `pitch_hz` and `sung` before rendering. This example narrows
+the front of the mouth during a long vowel. Each row represents 120
+samples. The final row supplies the endpoint for interpolation.
+
+```python
+from pathlib import Path
+from voice_score import Score, create_bundle
+
+text = Path("examples/voice/imitation/continuum.tsv").read_text()
+score = Score(text, profile="af_heart")
+vowel = max((p for p in score.phones if p.nucleus), key=lambda p: p.end - p.start)
+movement = score.neutral_motion()
+movement[(vowel.start + 119) // 120 : vowel.end // 120, 18:20] = 0.82
+create_bundle("rounder", score, movement, seed=47, motor_noise=0.65)
+```
+
+The Rust example also exposes the plan. Run
+`target/release/examples/voice_imitation plan af_heart room/score.tsv`
+to see each transition.
 
 `plan` writes tab-separated rows. The first gives the format
 `physical-score-v1`, sample rate, frame spacing in samples, total
