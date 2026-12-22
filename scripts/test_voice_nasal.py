@@ -196,6 +196,55 @@ class ShapeCommandTests(unittest.TestCase):
         trace.main(["render", str(self.output / "motion.tsv"), str(replay), "--renderer", str(self.binary)])
         self.assertEqual(replay.read_bytes(), (self.output / "physical.wav").read_bytes())
 
+    def test_vibrato_precedes_the_murmur_and_failed_edits_publish_nothing(self):
+        self.save_source(medial=True)
+        before = self.motion.read_bytes()
+        args = ["shape", str(self.motion), str(self.output), "--renderer", str(self.binary),
+                "--vibrato", ".075", ".39", "35", "--vibrato-variation", "0", "--vibrato-lead", "0"]
+
+        def motion(rate, variation, seed, count):
+            return np.sin(np.arange(count) * HOP * rate * 2. * np.pi / RATE).astype("<f4")
+
+        with patch.object(VowelRenderer, "reflex", side_effect=motion, create=True) as motor:
+            with redirect_stderr(StringIO()), self.assertRaises(SystemExit):
+                trace.main([*args, "--terminal-nasal", "m", ".01"])
+            self.assertFalse(self.output.exists())
+            with redirect_stdout(StringIO()):
+                trace.main([*args, "--terminal-nasal", "m", str(ONSET)])
+        self.assertEqual(motor.call_args.args[:3], (5.4, 0., 722))
+        self.assertEqual(self.motion.read_bytes(), before)
+        metrics = json.loads((self.output / "metrics.json").read_text())
+        self.assertEqual(metrics["vibrato"][0]["lead_seconds"], 0.)
+        self.assertEqual(metrics["terminal_nasal"]["phoneme"], "m")
+        rows, _, _ = read_motion(self.output / "motion.tsv")
+        self.assertGreater(np.ptp(rows[20:64, PITCH]), 3.)
+        self.assertGreater(rows[98, VELUM], 90.)
+
+    def test_each_note_records_its_motor_seed_and_no_gesture_is_an_error(self):
+        self.save_source()
+        with self.assertRaisesRegex(ValueError, "supply"):
+            trace.shape(self.motion, self.output, self.binary)
+        with self.assertRaisesRegex(ValueError, "require"):
+            trace.shape(self.motion, self.output, self.binary, vibrato_rate=6.,
+                        terminal_nasal=("n", ONSET))
+
+        renderer = VowelRenderer()
+        rows, _ = movement(renderer, vowel_end=.78)
+        self.motion.write_bytes(encode_motion(rows, renderer.samples, None))
+
+        def motion(rate, variation, seed, count):
+            return np.zeros(count, dtype="<f4")
+
+        with patch.object(VowelRenderer, "reflex", side_effect=motion, create=True), redirect_stdout(StringIO()):
+            trace.main(["shape", str(self.motion), str(self.output), "--renderer", str(self.binary),
+                        "--vibrato", ".07", ".37", "30", "--vibrato", ".37", ".70", "50",
+                        "--vibrato-seed", "4294967295"])
+        metrics = json.loads((self.output / "metrics.json").read_text())
+        notes = metrics["vibrato"]
+        self.assertEqual([n["seed"] for n in notes], [2**32 - 1, 1])
+        self.assertEqual([n["depth_cents"] for n in notes], [30., 50.])
+        self.assertTrue(all(n["first_changed_row"] == -1 for n in notes))
+
     def test_rejects_without_publishing(self):
         self.save_source(attack=True)
         with self.assertRaisesRegex(ValueError, "later attack"):

@@ -841,6 +841,58 @@ slopes separately and accepts either a shared frequency grid or one
 per row. These calculations assume a stationary tract and fixed flow.
 Always check the result by replaying the moving instrument.
 
+#### Let vibrato build on a note
+
+Compare [the fitted “sea”](../examples/voice/imitation/sea.wav)
+with [the same take with vibrato](../examples/voice/imitation/sea-reflex.wav).
+The syllables, breath, timing, and all the oral movements are the same.
+The edit changes how the folds are loaded for pitch.
+
+```sh
+mirror=target/release/examples/voice_mirror
+motion=examples/voice/imitation/sea.motion.tsv
+uv run scripts/trace_voice.py shape "$motion" singing --renderer "$mirror" \
+  --vibrato 1.08 2.88 60
+```
+
+Mark the start and end in seconds inside a voiced note. The third
+number is the nominal peak excursion from its pitch centre in cents.
+Try 35 for a lighter shimmer, 95 for a broad swing, or 0 to ease out
+existing vibrato. A slow bend can continue through the gesture.
+Select at least 230 ms to allow for the two 115 ms fades. For several
+audible cycles give the motor a longer vowel.
+
+| Option | Default | Effect |
+| --- | ---: | --- |
+| `--vibrato START END CENTS` | | Set the depth from 0 to 120 cents. Repeat for successive notes. |
+| `--vibrato-rate HZ` | 5.4 | Tune the feedback delay for 3.5–8.25 Hz. |
+| `--vibrato-lead SECONDS` | 0.22 | Give the motor up to 0.55 s to build before the note. Use 0 to hear its entrance. |
+| `--vibrato-variation AMOUNT` | 0.18 | Set the strength of the motor disturbance from 0 to 0.35. At 0 only the starting impulse remains. |
+| `--vibrato-seed N` | 722 | Start a repeatable sequence with an integer from 1 to 4294967295. Each further note advances the seed by one, wrapping to 1. |
+
+The motor sets a tendency. Individual cycles can exceed the requested
+depth, and short notes can end before they reach it. Each edit uses a
+preview to check the input and the resulting pitch. A gap in voicing,
+a sharp pitch step, or a full-scale peak in the new sound can prevent
+an edit. The operation writes the verified performance to a new
+directory only when all the gestures succeed. It applies the notes in
+the order supplied, then any `--terminal-nasal` so the murmur can
+follow the last pitch. To change the motor settings from one note
+to the next, run `shape` again on the new `motion.tsv`.
+
+For a live host use [`ReflexVibrato`](../crates/vocal/src/synthesis/tract/reflex.rs).
+Create it once per performer. Multiply `advance()` by the current
+depth in semitones once per 5 ms input block. Add that interval to
+the transposition passed to `Revoicer::push`, keeping the sum within
+±24 semitones. This adds to any vibrato in the microphone signal.
+The offline edit above first estimates the slower trend within the note.
+
+To inspect the motor in isolation, `voice_mirror --reflex 5.4 0.18 722 400`
+writes two seconds of control movement. Each little-endian float32 is
+a normalized excursion at 5 ms spacing. It takes no audio input.
+See [the experiments](voice-lab-notebook.md#22-december--a-vibrato-that-starts-with-a-push)
+for timing, calibration and limits.
+
 #### Shape the last consonant
 
 Try a final /ŋ/ on “And the bells will ring”. The [input motion](../examples/voice/imitation/bells.motion.tsv)

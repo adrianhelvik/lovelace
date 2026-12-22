@@ -367,19 +367,31 @@ def render(motion, destination, executable, *, transpose=0., curve=None, profile
     write_wave(destination, wave)
 
 
-def shape(motion, destination, executable, *, terminal_nasal):
-    """Shape an existing motion and publish a verified physical replay."""
-    from voice_nasal import terminal_nasal as apply_nasal
-
-    if destination.exists() or destination.is_symlink():
-        raise ValueError(f"{destination} already exists")
+def nasal_mark(terminal_nasal):
+    """Accept the phoneme and its onset as written on the command line."""
     phoneme, onset = terminal_nasal
     if isinstance(onset, (bool, np.bool_)):
         raise ValueError("set the nasal onset in seconds, for example 2.5925")
     try:
-        onset = float(onset)
+        return phoneme, float(onset)
     except (TypeError, ValueError, OverflowError) as error:
         raise ValueError("set the nasal onset in seconds, for example 2.5925") from error
+
+
+def shape(motion, destination, executable, *, terminal_nasal=None, vibrato=(),
+          vibrato_rate=None, vibrato_variation=None, vibrato_seed=None, vibrato_lead=None):
+    """Shape the notes first so a final nasal can carry their new pitch."""
+    from voice_nasal import terminal_nasal as apply_nasal
+    from voice_vibrato import vibrato as apply_vibrato
+
+    if destination.exists() or destination.is_symlink():
+        raise ValueError(f"{destination} already exists")
+    options = (vibrato_rate, vibrato_variation, vibrato_seed, vibrato_lead)
+    if not vibrato and any(value is not None for value in options):
+        raise ValueError("motor settings require --vibrato START END CENTS")
+    if not vibrato and terminal_nasal is None:
+        raise ValueError("supply --vibrato or --terminal-nasal to shape the motion")
+
     source = read_fit_file(motion, MAX_MOTION_BYTES)
     controls, samples, profile = decode_motion(source)
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -388,15 +400,33 @@ def shape(motion, destination, executable, *, terminal_nasal):
         renderer = Renderer(executable, profile, samples)
         inputs = {"renderer": renderer.executable, "source_motion": motion}
         hashes = {"renderer": digest(renderer.executable), "source_motion": hashlib.sha256(source).hexdigest()}
-        controls, wave, (first, last) = apply_nasal(renderer, controls, phoneme, onset)
+        metrics = {"action": "shape", "rate": RATE, "samples": samples, "output_profile": profile or "generic"}
+
+        if vibrato:
+            rate = 5.4 if vibrato_rate is None else vibrato_rate
+            variation = .18 if vibrato_variation is None else vibrato_variation
+            seed = 722 if vibrato_seed is None else vibrato_seed
+            lead = .22 if vibrato_lead is None else vibrato_lead
+            metrics["vibrato"] = []
+            for start, end, cents in vibrato:
+                controls, wave, (first, last) = apply_vibrato(
+                    renderer, controls, start, end, cents, rate=rate, variation=variation, seed=seed, lead=lead,
+                )
+                metrics["vibrato"].append({
+                    "start_seconds": start, "end_seconds": end, "depth_cents": cents, "rate_hz": rate,
+                    "variation": variation, "seed": seed, "lead_seconds": lead,
+                    "first_changed_row": first, "last_changed_row": last,
+                })
+                # Give each new phrase a fresh motor disturbance while keeping the take repeatable.
+                seed = seed % (2**32 - 1) + 1
+        if terminal_nasal is not None:
+            phoneme, onset = nasal_mark(terminal_nasal)
+            controls, wave, (first, last) = apply_nasal(renderer, controls, phoneme, onset)
+            metrics["terminal_nasal"] = {
+                "phoneme": phoneme, "onset_seconds": onset, "first_changed_row": first, "last_changed_row": last,
+            }
         if digest(motion) != hashes["source_motion"]:
             raise RuntimeError("the source motion changed during shaping")
-        metrics = {
-            "action": "shape", "rate": RATE, "samples": samples, "output_profile": profile or "generic",
-            "terminal_nasal": {
-                "phoneme": phoneme, "onset_seconds": onset, "first_changed_row": first, "last_changed_row": last,
-            },
-        }
         return save_fit(folder, destination, renderer, controls, wave, metrics, inputs, hashes)
 
 
@@ -436,7 +466,17 @@ def main(argv=None):
     shaping.add_argument("motion", type=Path, help="saved motion.tsv")
     shaping.add_argument("directory", type=Path, help="new directory for the shaped motion and replay")
     shaping.add_argument("--renderer", type=Path, required=True, help="voice_mirror executable")
-    shaping.add_argument("--terminal-nasal", nargs=2, metavar=("PHONEME", "ONSET_SECONDS"), required=True,
+    shaping.add_argument("--vibrato", nargs=3, metavar=("START", "END", "CENTS"), type=float, action="append",
+                         default=[], help="shape one held note in seconds, depth 0–120 cents (repeat for more notes)")
+    shaping.add_argument("--vibrato-rate", type=float, metavar="HZ",
+                         help="nominal rate from 3.5 to 8.25 Hz (default 5.4)")
+    shaping.add_argument("--vibrato-variation", type=float, metavar="AMOUNT",
+                         help="motor disturbance from 0 to 0.35 (default 0.18)")
+    shaping.add_argument("--vibrato-seed", type=int, metavar="N",
+                         help="first nonzero 32-bit seed, incremented per note (default 722)")
+    shaping.add_argument("--vibrato-lead", type=float, metavar="SECONDS",
+                         help="run the motor 0 to 0.55 seconds before the gesture (default 0.22)")
+    shaping.add_argument("--terminal-nasal", nargs=2, metavar=("PHONEME", "ONSET_SECONDS"),
                          help="shape the final m, n or ŋ at the supplied score onset")
 
     playback = commands.add_parser("render", help="play or reshape the saved movements")
@@ -461,7 +501,11 @@ def main(argv=None):
             print(json.dumps(metrics, indent=2))
             return
         if args.action == "shape":
-            metrics = shape(args.motion, args.directory, args.renderer, terminal_nasal=args.terminal_nasal)
+            metrics = shape(
+                args.motion, args.directory, args.renderer, terminal_nasal=args.terminal_nasal,
+                vibrato=args.vibrato, vibrato_rate=args.vibrato_rate, vibrato_variation=args.vibrato_variation,
+                vibrato_seed=args.vibrato_seed, vibrato_lead=args.vibrato_lead,
+            )
             print(json.dumps(metrics, indent=2))
             return
 

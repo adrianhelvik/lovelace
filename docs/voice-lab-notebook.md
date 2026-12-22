@@ -1663,3 +1663,80 @@ pitch and later attacks without changing a sample. A separate
 check also blocked one new “home” fit where the synthetic release
 itself contained a gap and loud burst. A score mark alone cannot
 resolve that ambiguity.
+
+## 22 December · A vibrato that starts with a push
+
+Can a singer's pitch keep moving after the command to move has ended?
+[Titze, Story, Smith and Long](https://pubmed.ncbi.nlm.nih.gov/12051447/)
+describe one hypothesis. Opposing laryngeal muscles receive delayed
+information about strain. A sufficiently strong correction arrives
+late enough to reinforce the next movement. [Brajot and Neiman](https://arxiv.org/pdf/1909.03335#page=2)
+give time constants for a model of this system.
+
+I used a common 10 ms activation time and contraction times of 90 ms
+for the cricothyroid and 44 ms for the thyroarytenoid. In the
+[reduced model](../crates/vocal/src/synthesis/tract/reflex.rs), reciprocal
+commands drive a joint with 10 ms relaxation. The joint combines the
+two responses in a 62 to 38 proportion. Its angle and a velocity term
+with 14 ms lead return through a fractional delay. I chose that
+balance and joint law. Neither was measured from one of these voices.
+
+On a 1 ms clock we can evaluate the linear response of this chain
+at the requested rate. Choose a delay that brings the loop to half
+a turn, then estimate the gain at which the returning correction
+will just sustain motion. At 5.4 Hz the delay is 55.0 ms and the
+threshold is about 2.50. A bounded activation command limits growth.
+The code uses the joint excursion to set a pitch target for the
+pressure-driven folds. The joint does not measure the vibrating
+tissue's displacement. This leaves the feedback model open to tests
+against real muscle recordings and alternative explanations.
+
+### Try to make it fail
+
+Start at rest, disable the random drive, and push for 25 ms once.
+On a grid of 20 rates from 3.5 to 8.25 Hz, the response decayed at
+0.86 times the threshold. At 1.45 times threshold it continued and
+the largest fitted rate error was 0.022 Hz. With no push or noise
+the equilibrium stayed still. At the higher gain, the first ten
+seconds of the Rust controller and an independent Python array
+simulation agreed to within 0.00000006 normalized units over 40,000
+outputs. The check covers the noiseless case. Rust uses its own
+seeded uniform generator feeding a third-order 15 Hz low-pass filter.
+The Python trial used filtered Gaussian noise.
+
+### What the singer does with it
+
+An 800 ms analysis window fits the slow trend and a periodic
+component together. The latter gives an estimate of peak depth in
+cents. This periodic fit measures output. It supplies no sound to
+the instrument. In [VocalSet](https://zenodo.org/records/1203819)
+we used six development singers, three vowels and the available
+straight, soft and forte long notes at two pitches. Each singer
+contributes one median to each summary. The 107 usable windows give
+about 7, 70 and 78 cents respectively at C4 and 6, 96 and 116 at C5.
+The observed depths depend on this repertoire and these singers.
+
+The first feedback study played eleven variants of ten previously
+fitted movements. For the Rust implementation we checked these ten
+inputs plus the published “sea” in two motion formats. The inputs
+share voices and phrases. They are useful tests of the instrument
+and do not represent twelve independent singers.
+
+| Requested depth | Median fitted peak over 12 inputs |
+| --- | ---: |
+| Before editing | 17.3 cents |
+| Straighten | 2.4 cents |
+| 60 cents | 53.0 cents |
+| 98 cents | 86.5 cents |
+| 120 cents | 106.1 cents |
+
+All 48 edits preserved the nonpitch columns, preserved the controls
+outside the mark and reproduced the audio from saved movements.
+The default 60-cent trials measured 5.35–5.55 Hz. The [fitted
+vowel](../examples/voice/imitation/sea.wav) and the [60-cent
+edit](../examples/voice/imitation/sea-reflex.wav) illustrate the
+difference. I preferred the moderate swing here. A wide one could
+sound exaggerated on the same vowel. A quick puff remained at the
+end of “home” until we added the timed /m/ gesture. The test is a
+listening observation and a check on control, with no blinded
+preference or identity result.

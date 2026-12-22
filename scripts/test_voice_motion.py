@@ -125,6 +125,26 @@ class TransportTests(unittest.TestCase):
     def make_renderer(self):
         return Renderer(Path("voice_mirror"), "af_heart", self.samples)
 
+    def test_reflex_returns_normalized_motion_without_an_audio_input(self):
+        expected = np.array([.17, -.25, 1.14], dtype="<f4")
+        with patch("voice_motion.subprocess.run") as run:
+            run.return_value.stdout = expected.tobytes()
+            actual = self.make_renderer().reflex(5.4, .18, 722, 3)
+            np.testing.assert_array_equal(actual, expected)
+            self.assertEqual(run.call_args.args[0][1:], ["--reflex", "5.4", "0.18", "722", "3"])
+            self.assertEqual(run.call_args.kwargs["input"], b"")
+            with self.assertRaisesRegex(RuntimeError, "length"):
+                self.make_renderer().reflex(5.4, .18, 3, 2)
+
+    def test_reflex_rejects_bad_rates_seeds_and_lengths_before_starting(self):
+        with patch("voice_motion.subprocess.run") as run:
+            for args in ((np.nan, 0., 1, 1), (5., np.inf, 1, 1), (5., 0., 0, 1),
+                         (5., .18, 2**32, 20), (4., 0., True, 2), (3.5, 0., 4, 3.5),
+                         (8.25, .35, 1, 0), (6., .18, 423, 4201)):
+                with self.subTest(args=args), self.assertRaises(ValueError):
+                    self.make_renderer().reflex(*args)
+            run.assert_not_called()
+
     def test_tract_response_returns_the_gain_and_slopes_of_each_bin(self):
         areas = valid_poses(3)[:, :23]
         areas[1, 22] = 0.

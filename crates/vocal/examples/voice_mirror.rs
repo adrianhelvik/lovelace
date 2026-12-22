@@ -27,7 +27,7 @@ use std::{
     error::Error,
     ffi::OsString,
     io::{self, Read, Write},
-    num::NonZeroUsize,
+    num::{NonZeroU32, NonZeroUsize},
     path::PathBuf,
 };
 
@@ -45,9 +45,14 @@ Usage:
   voice_mirror --capture --model PATH [--semitones N] [--analysis-scale FACTOR]
   voice_mirror --replay [--medial] [--profile NAME] [--batch-frames COUNT]
   voice_mirror --tract-slopes COUNT [--with-gain] [--profile NAME]
+  voice_mirror --reflex HZ VARIATION SEED COUNT
 
 Audio is mono 24 kHz f32le. Captures are 39-float f32le movement rows.
 
+  --reflex               Generate a laryngeal vibrato control without audio input.
+                         Rate 3.5 to 8.25 Hz, variation 0 to 0.35, nonzero u32
+                         seed and 1 to 4200 hops. Return one f32le excursion
+                         per 5 ms, with a typical settled peak near 1.
   --geometry PASSES      Estimate gestures without a model. Use 0 to 3 correction
                          passes. Preparation takes seconds. Audio is aligned and
                          drained at EOF. Capture writes one row per hop plus a
@@ -95,6 +100,10 @@ struct Analysis {
 }
 
 enum Action {
+    Reflex {
+        motor: Box<renderer::ReflexVibrato>,
+        count: usize,
+    },
     Geometry {
         corrections: usize,
         timing: renderer::Timing,
@@ -121,8 +130,38 @@ struct Options {
 }
 
 impl Options {
+    fn reflex(args: impl Iterator<Item = OsString>) -> Result<Self, String> {
+        let values: Vec<_> = args.collect();
+        let [rate, variation, seed, count] = values.as_slice() else {
+            return Err("expected --reflex HZ VARIATION SEED COUNT on its own".into());
+        };
+        let rate = number(rate, "rate", 3.5, 8.25)?;
+        let variation = number(variation, "variation", 0.0, 0.35)?;
+        let seed = seed
+            .to_str()
+            .and_then(|s| s.parse::<NonZeroU32>().ok())
+            .ok_or("seed must be a nonzero unsigned 32-bit integer")?;
+        let count = count
+            .to_str()
+            .and_then(|s| s.parse::<usize>().ok())
+            .filter(|n| (1..=4200).contains(n))
+            .ok_or("count must be a number of hops from 1 to 4200")?;
+        let motor =
+            renderer::ReflexVibrato::new(rate, variation, seed).map_err(|e| e.to_string())?;
+        Ok(Self {
+            profile: None,
+            action: Action::Reflex {
+                motor: Box::new(motor),
+                count,
+            },
+        })
+    }
+
     fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Option<Self>, String> {
-        let mut args = args.into_iter();
+        let mut args = args.into_iter().peekable();
+        if args.peek().is_some_and(|arg| arg == "--reflex") {
+            return Self::reflex(args.skip(1)).map(Some);
+        }
         let (mut model, mut profile, mut semitones, mut analysis_scale) = (None, None, None, None);
         let (mut mode, mut batch_frames, mut geometry, mut timing) = (None, None, None, None);
         let mut medial = false;
@@ -393,6 +432,13 @@ fn main() -> Result<(), Box<dyn Error>> {
     let input = io::stdin().lock();
     let output = io::stdout().lock();
     match options.action {
+        Action::Reflex { mut motor, count } => {
+            let mut out = io::BufWriter::new(output);
+            for _ in 0..count {
+                out.write_all(&motor.advance().to_le_bytes())?;
+            }
+            Ok(out.flush()?)
+        }
         Action::Geometry {
             corrections,
             timing,
@@ -443,6 +489,33 @@ mod tests {
 
     fn parse(words: &[&str]) -> Result<Option<Options>, String> {
         Options::parse(words.iter().map(OsString::from))
+    }
+
+    #[test]
+    fn reflex_runs_without_an_audio_input_or_profile() {
+        let args = ["--reflex", "5.4", "0.18", "722", "400"];
+        let Action::Reflex { mut motor, count } = parse(&args).unwrap().unwrap().action else {
+            panic!("expected a vibrato response");
+        };
+        assert_eq!(count, 400);
+        let mut same =
+            renderer::ReflexVibrato::new(5.4, 0.18, NonZeroU32::new(722).unwrap()).unwrap();
+        for _ in 0..count {
+            assert_eq!(motor.advance(), same.advance());
+        }
+        for bad in [
+            &args[..4],
+            &["--reflex", "3", "0", "1", "1"],
+            &["--reflex", "NaN", "0", "1", "1"],
+            &["--reflex", "6", "-0.1", "1", "1"],
+            &["--reflex", "6", "0", "0", "1"],
+            &["--reflex", "6", "0", "1", "0"],
+            &["--reflex", "6", "0", "1", "4201"],
+            &["--reflex", "6", "0", "1", "4200", "--replay"],
+            &["--capture", "--reflex", "6", "0", "1", "1"],
+        ] {
+            assert!(parse(bad).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

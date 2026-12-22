@@ -51,6 +51,7 @@ use correction::Correction;
 use std::{error::Error, fmt, sync::Arc};
 use tracker::Tracker;
 
+pub use super::tract::reflex::ReflexVibrato;
 pub use renderer::{Renderer, Target};
 
 const RATE: usize = super::SAMPLE_RATE as usize;

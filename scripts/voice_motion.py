@@ -193,6 +193,18 @@ class Renderer:
         rows = self._run(args, audio, (frames, _COLUMNS), timeout=timeout)
         return _poses(rows, self.samples, 2).astype(np.float32, copy=True)
 
+    def reflex(self, rate: float, variation: float, seed: int, count: int) -> np.ndarray:
+        """Return one normalized laryngeal excursion for each requested 5 ms hop."""
+        if (isinstance(rate, (bool, np.bool_)) or not 3.5 <= rate <= 8.25
+                or isinstance(variation, (bool, np.bool_)) or not 0. <= variation <= .35):
+            raise ValueError("expected a rate of 3.5–8.25 Hz and motor variation from 0 to 0.35")
+        for value, label, limit in ((seed, "seed", 2**32 - 1), (count, "hop count", 4200)):
+            if (not isinstance(value, (int, np.integer)) or isinstance(value, (bool, np.bool_))
+                    or not 1 <= value <= limit):
+                raise ValueError(f"motor {label} must be an integer from 1 to {limit}")
+        args = ["--reflex", str(rate), str(variation), str(seed), str(count)]
+        return self._run(args, np.empty(0, dtype=_WIRE), (count,))
+
     def tract_response(self, areas, frequencies) -> tuple[np.ndarray, np.ndarray]:
         """Return fixed-flow radiation in dB and its 23 width derivatives.
 

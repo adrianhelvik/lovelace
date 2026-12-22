@@ -9,6 +9,7 @@ mod articulation;
 mod consonants;
 mod glottis;
 mod physical;
+pub(super) mod reflex;
 mod resonance;
 mod vowels;
 
