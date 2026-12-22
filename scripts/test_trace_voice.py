@@ -47,11 +47,33 @@ class MotionSearchTests(unittest.TestCase):
         np.testing.assert_allclose(pitch[8:36], 246., atol=2.)
         self.assertGreater(np.mean(confidence[8:36]), .95)
 
+    def test_singing_track_preserves_clear_tones_including_bass(self):
+        for hz in (82., 105., 217., 397.):
+            with self.subTest(hz=hz):
+                wave = sum(tone(hz * k) / k**.3 for k in range(1, 7))
+                times = np.arange(0, len(wave), HOP) / RATE
+                pitch, confidence = inverse.singing_melody(wave, times)
+                expected, voiced = inverse.melody(wave, times)
+                np.testing.assert_array_equal(pitch, expected)
+                np.testing.assert_array_equal(confidence, voiced)
+                self.assertAlmostEqual(np.median(pitch), hz, delta=.6)
+
+    def test_singing_track_recovers_a_voice_over_low_interference(self):
+        note = sum(tone(215. * k, 1.) / k**.3 for k in range(1, 7))
+        wave = note + .55 * tone(76., 1.)
+        times = np.arange(0, len(wave), HOP) / RATE
+        standard, voiced = inverse.melody(wave, times)
+        pitch, confidence = inverse.singing_melody(wave, times)
+        self.assertLess(np.median(standard), 100.)
+        self.assertAlmostEqual(np.median(pitch), 215., delta=1.)
+        np.testing.assert_array_equal(confidence, voiced)
+
     def test_short_aperiodic_input_has_finite_pitch_and_no_voiced_targets(self):
         silence = np.zeros(RATE // 20)
-        pitch, confidence = inverse.melody(silence, np.arange(10) * .005)
-        self.assertTrue(np.all(np.isfinite(pitch)))
-        np.testing.assert_array_equal(confidence, np.zeros(10))
+        for track in (inverse.melody, inverse.singing_melody):
+            pitch, confidence = track(silence, np.arange(10) * .005)
+            self.assertTrue(np.all(np.isfinite(pitch)))
+            np.testing.assert_array_equal(confidence, np.zeros(10))
 
     def test_banded_solve_responds_locally_and_in_the_correct_direction(self):
         count = 16
@@ -158,14 +180,20 @@ class TraceTests(unittest.TestCase):
         for iterations, passes, timing in [(0, None, None), (1, 3, "responsive")]:
             directory = self.folder / str(iterations)
             info = trace.fit(source, directory, executable, initial="stream", passes=passes,
-                             timing=timing, profile="af_heart", iterations=iterations)
+                             timing=timing, profile="af_heart", iterations=iterations,
+                             pitch_track="singing" if iterations else "standard")
+            if iterations:
+                self.assertEqual(info["pitch_track"], "singing")
+            else:
+                self.assertNotIn("pitch_track", info)
             self.assertEqual(info["timing"], timing or "standard")
             self.assertEqual(info["initialization"], "stream")
             self.assertEqual(info["correction_passes"], 2 if passes is None else passes)
             self.assertNotIn("model", info["sha256"])
             self.assertNotIn("analysis_scale", info)
             self.assertEqual(info["sha256"]["physical.wav"], trace.digest(directory / "physical.wav"))
-        for invalid in [{"passes": 2}, {"timing": "standard"}, {"initial": "geometry", "passes": 0},
+        for invalid in [{"pitch_track": "singing", "iterations": 0}, {"pitch_track": "other"},
+                        {"passes": 2}, {"timing": "standard"}, {"initial": "geometry", "passes": 0},
                         {"initial": "stream", "model": source}, {"initial": "stream", "scale": 1.}]:
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 trace.fit(source, self.folder / "bad", executable, **invalid)

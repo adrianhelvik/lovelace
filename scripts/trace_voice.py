@@ -146,7 +146,8 @@ def publish(folder, destination):
 
 
 def fit(source, destination, executable, model=None, *, profile=None, scale=None,
-        iterations=6, jobs=2, progress=None, initial="observer", passes=None, timing=None):
+        iterations=6, jobs=2, progress=None, initial="observer", passes=None,
+        timing=None, pitch_track="standard"):
     """Initialize and improve one motion trajectory, checking replay from disk."""
     if initial not in ("observer", "geometry", "stream"):
         raise ValueError("initialization must be observer, geometry or stream")
@@ -157,6 +158,10 @@ def fit(source, destination, executable, model=None, *, profile=None, scale=None
         timing = "standard" if timing is None else timing
     elif passes is not None or timing is not None:
         raise ValueError("--passes and --timing require --initial stream")
+    if pitch_track not in ("standard", "singing"):
+        raise ValueError("expected standard or singing pitch analysis")
+    if pitch_track == "singing" and not iterations:
+        raise ValueError("--pitch-track singing requires at least one fit iteration")
     if destination.exists() or destination.is_symlink():
         raise ValueError(f"{destination} already exists")
     if not 0 <= iterations <= MAX_ITERATIONS or not 1 <= jobs <= MAX_JOBS:
@@ -177,7 +182,7 @@ def fit(source, destination, executable, model=None, *, profile=None, scale=None
     else:
         captured = renderer.capture(reference, inputs["model"], scale)
     if iterations:
-        solver = Inversion(renderer, reference, captured)
+        solver = Inversion(renderer, reference, captured, pitch_track=pitch_track)
         best, history = solver.solve(iterations, jobs, progress)
         controls, wave = best.controls, best.wave
         starting_wave = solver.initial.wave
@@ -211,6 +216,7 @@ def fit(source, destination, executable, model=None, *, profile=None, scale=None
             **({"analysis_scale": scale} if initial == "observer" else {}),
             **({"correction_passes": int(passes), "timing": timing} if initial == "stream" else {}),
             "iterations": iterations,
+            **({"pitch_track": pitch_track} if pitch_track == "singing" else {}),
             "initial_error_db": history[0] if history else None,
             "prepared_error_db": history[1] if history else None,
             "iteration_errors_db": history[2:],
@@ -253,6 +259,8 @@ def main(argv=None):
     fitting.add_argument("--profile", choices=PROFILES, help="physical anatomy for playback")
     fitting.add_argument("--analysis-scale", type=float, help="observer input formant scale, 0.65 to 1.45")
     fitting.add_argument("--iterations", type=int, default=6, help="refinement steps, 0 to replay the initial controls")
+    fitting.add_argument("--pitch-track", choices=("standard", "singing"), default="standard",
+                         help="check for higher sung notes masked by low-frequency noise")
     fitting.add_argument("--jobs", type=int, default=2, help="parallel renderer processes, 1 to 4")
 
     playback = commands.add_parser("render", help="play or reshape the saved movements")
@@ -276,6 +284,7 @@ def main(argv=None):
             args.source, args.directory, args.renderer, args.model,
             profile=args.profile, scale=args.analysis_scale, iterations=args.iterations,
             jobs=args.jobs, progress=progress, initial=args.initial, passes=args.passes, timing=args.timing,
+            pitch_track=args.pitch_track,
         )
         print(json.dumps(metrics, indent=2))
     except (OSError, RuntimeError, ValueError, np.linalg.LinAlgError) as error:

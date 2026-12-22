@@ -9,8 +9,9 @@ import numpy as np
 import parselmouth
 from scipy.fft import rfft
 from scipy.linalg import solveh_banded
+from scipy.ndimage import binary_closing, uniform_filter1d
 from scipy.ndimage import gaussian_filter1d as smooth
-from scipy.signal import butter, sosfilt
+from scipy.signal import butter, resample_poly, sosfilt, sosfiltfilt
 from scipy.sparse import diags
 
 from voice_motion import HOP, MAXIMUM, MINIMUM, NAMES, RATE, Renderer
@@ -78,9 +79,13 @@ def ease(value, start, end):
 def melody(wave, clock):
     """Estimate the fundamental offline. Filter only the pitch analysis path."""
     sigma = RATE * math.sqrt(-2 * math.log(.034)) / (2 * math.pi * 940.)
-    filtered = smooth(wave, sigma)
+    return pitch_periodicity(smooth(wave, sigma), clock)
+
+
+def pitch_periodicity(filtered, clock):
+    """Interpolate voiced autocorrelation peaks onto the movement clock."""
     # Three periods of the lowest pitch must fit inside Praat's input.
-    padding = max(0, math.ceil((.075 * RATE - len(wave)) / 2))
+    padding = max(0, math.ceil((.075 * RATE - len(filtered)) / 2))
     sound = parselmouth.Sound(np.pad(filtered, padding), RATE)
     pitch = sound.to_pitch_ac(
         time_step=.004, pitch_floor=56, pitch_ceiling=855, silence_threshold=.02,
@@ -94,6 +99,57 @@ def melody(wave, clock):
     log_hz = np.interp(clock, centers[usable], np.log(frequencies[usable]))
     confidence = np.interp(clock, centers, usable, left=0., right=0.)
     return np.exp(smooth(log_hz, .76)), smooth(confidence, 1.)
+
+
+RIVAL_HIGH_PASS = butter(2, 95., btype="highpass", fs=RATE, output="sos")
+PERIOD_BAND = butter(2, (100., 2500.), btype="bandpass", fs=RATE // 4, output="sos")
+
+
+def supported_periods(wave, clock, low, high):
+    """Compare trial periods on short, band-limited samples near disputed frames."""
+    working_rate = RATE // 4
+    filtered = sosfiltfilt(PERIOD_BAND, resample_poly(wave, 1, 4))
+    centers = np.rint(clock * working_rate).astype(int)
+    radius = round(.018 * working_rate)
+    indices = centers[:, None] + np.arange(-radius, radius + 1)
+    present = filtered[indices.clip(0, len(filtered) - 1)]
+    power = np.mean(present**2, axis=1)
+    scores = []
+    for pitch in (low, high):
+        delayed = indices - (working_rate / pitch)[:, None]
+        begin = np.floor(delayed).astype(int)
+        phase = delayed - begin
+        before = ((1. - phase) * filtered[begin.clip(0, len(filtered) - 1)]
+                  + phase * filtered[(begin + 1).clip(0, len(filtered) - 1)])
+        scores.append(np.mean(present * before, axis=1)
+                      / np.sqrt(power * np.mean(before**2, axis=1) + 1.e-16))
+    return scores
+
+
+def singing_melody(wave, clock):
+    """Check for a sung note masked by a persistent low-frequency sound."""
+    pitch, voice = melody(wave, clock)
+    low = (pitch < 135.) & (voice > .75)
+    if not low.any():
+        return pitch, voice
+
+    # The alternate observation can also suppress a genuine bass note.
+    # Require local periodicity in a wider band before trusting the change.
+    alternate, confidence = pitch_periodicity(sosfiltfilt(RIVAL_HIGH_PASS, wave), clock)
+    disputed = low & (alternate > 1.43 * pitch) & (confidence > .8)
+    if not disputed.any():
+        return pitch, voice
+
+    original, higher = supported_periods(
+        wave, clock[disputed], pitch[disputed], alternate[disputed],
+    )
+    strong = np.zeros(len(clock), dtype=bool)
+    strong[disputed] = (higher > .65) & (higher >= original - .035)
+    # At least five of seven 5 ms hops must agree. Close gaps of up to
+    # two hops inside a run, retaining only voiced, disputed estimates.
+    local = uniform_filter1d(strong.astype(float), 7, mode="constant") >= .63
+    accept = disputed & binary_closing(local, structure=np.ones(3))
+    return np.where(accept, alternate, pitch), voice
 
 
 HIGH_PASS = butter(2, 55, fs=RATE, btype="high", output="sos")
@@ -213,13 +269,16 @@ class Performance:
 class Inversion:
     """Estimate movements at 5 ms intervals, solving for corrections every 10 ms."""
 
-    def __init__(self, renderer: Renderer, reference, captured):
+    def __init__(self, renderer: Renderer, reference, captured, *, pitch_track="standard"):
         self.renderer = renderer
         self.clock = np.arange(len(captured))
         self.grid = self.clock[::2]
         self.samples = self.clock * HOP
         self.reference = reference
-        pitch, voicing = melody(reference, self.samples / RATE)
+        if pitch_track not in ("standard", "singing"):
+            raise ValueError("expected standard or singing pitch analysis")
+        analysis = singing_melody if pitch_track == "singing" else melody
+        pitch, voicing = analysis(reference, self.samples / RATE)
         self.measure = Measurements(reference, self.samples[self.grid], pitch[self.grid], voicing[self.grid])
         self.envelope = level(reference, self.samples)
         self.activity = ease(self.envelope, -61., -38.)

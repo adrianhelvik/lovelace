@@ -1188,6 +1188,85 @@ arrived one hop earlier. This timing was chosen after listening and
 examining measurements on these inputs. The small median change
 says little about individual consonants or live monitoring comfort.
 
+## 22 December · Following people through complete takes
+
+We kept every development recording, including breaths, quiet words
+and tracking failures. There were 20 [LibriSpeech](https://www.openslr.org/12/)
+readers and 22 [vocadito](https://arxiv.org/abs/2110.05580) recordings
+from 15 singers. Each method saw the same microphone recording. A generic
+physical voice played the movements. No words or pitch labels entered
+the controller. Whisper small.en Q5_1 transcribed the entire output
+without a prompt. We counted word substitutions, deletions and insertions
+against the English text. Recognizer errors are one proxy for diction.
+
+| Method | Read speech, errors / 651 | Sung English, errors / 444 | Song pitch within 50 cents |
+| --- | ---: | ---: | ---: |
+| Microphone | 15 | 33 | 95.2% |
+| Earlier live observer | 507 | 320 | 95.8% |
+| Physical postures only | 623 | 432 | 95.3% |
+| One correction | 416 | 293 | 95.0% |
+| Two corrections | 276 | 226 | 94.9% |
+| Three corrections | 197 | 175 | 94.5% |
+| Six offline iterations from the earlier observer | 89 | 69 | 90.1% |
+
+The physical stream used standard timing. Across 10,000 paired draws
+resampling people, the decrease in word error rate from two to three
+corrections was 12.1 percentage points for speech (95% interval
+9.5–15.0) and 11.5 for singing (−0.9 to 27.7). Keeping only recordings
+outside our earlier pilot gave 160 errors on 457 spoken words and 146
+on 349 sung words after three corrections. These are development data.
+Different recordings from one singer stay together in the resampling.
+
+Pitch uses every annotated voiced frame across all songs, with
+missing output counted as a miss. We measured each output with a
+separate autocorrelation analysis. This readout sometimes picks a
+subharmonic even on the microphone signal. A physical reconstruction
+can score higher simply by giving the detector a clearer periodic
+signal. Raising the three-pass stream by three semitones kept 94.7%
+agreement with the shifted melody but cost 72 more English word
+errors. Pitch accuracy alone missed that loss of diction.
+
+### A low sound can hide a sung note
+
+The offline fit sets the requested fundamental before the first
+correction and keeps it fixed. On one recording, the analysis
+repeatedly chose a low frequency below the annotated melody. Applying
+more tract corrections could never change that request. Comparing
+the requested pitch, the fold displacement and the radiated signal
+located most of the large errors in the pitch estimate.
+
+The optional `--pitch-track singing` method checks a second version
+of the signal with a 95 Hz high-pass filter. If both analyses support
+voicing and the second fundamental is more than 1.43 times
+the first, we compare their periods in a 100–2500 Hz band.
+We require a persistent advantage or near tie for the higher candidate
+and only challenge notes below 135 Hz. The pitch decision uses a 5 ms
+clock. The original recording still guides the spectral fit.
+
+The method changed 3,444 voiced frames on the 22 songs. Of those,
+3,436 moved into the 50-cent tolerance and none moved out. Agreement
+on this preparation clock rose from 92.31% to 98.30% on 57,332
+annotated frames. One take contributed 3,240 recoveries. The low
+frequencies of two speakers caused problems on speech. Agreement
+against a filtered microphone estimate fell from 96.24% to 94.93%
+on the reader panel. We kept the original estimator as the default.
+
+We then fitted six seconds from the start of three development
+recordings with the generic two-pass physical stream and six offline
+iterations. These are results from rendered audio on a separate pitch
+clock. The two difficult cases were selected because of their errors.
+
+| Passage | Two-pass stream | Standard fit | Singing fit |
+| --- | ---: | ---: | ---: |
+| Strong interference | 59.3% | 0.0% | 79.8% |
+| Second pitch disagreement | 95.4% | 86.5% | 89.5% |
+| Originally accurate | 98.4% | 99.6% | 99.6% |
+
+In the second case the live estimate remained best. On the hardest
+passage the new preparation reached 84.0% before the six corrections.
+The same pitch requests can be harder to detect in the resulting
+audio as the source and resonances change.
+
 A separate integration check compared every control and sample
 with the original and the experimental clocks, including changing
 semitone intervals and the last target. All 48 comparisons matched

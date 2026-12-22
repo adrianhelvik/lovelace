@@ -659,6 +659,15 @@ directory for each fit. The default six iterations each run the physical
 voice many times. Use `--iterations 0` to save the initial movements
 immediately or `--jobs 1` to limit the search to one renderer at a time.
 
+If a sung passage comes back an octave low, try adding
+`--pitch-track singing` to `fit`. Low-frequency interference can mask a
+note. This option compares a second pitch estimate after removing some
+of that low energy. It requires at least one offline iteration and can
+be used with any starting method. Keep the standard track for low
+speaking voices. The second estimate can mistake a higher harmonic for
+the fundamental there. The option changes which pitches the fitter
+requests. Transposition during replay remains independent.
+
 #### Start from geometry alone
 
 To leave out the learned movement estimator, use `--initial geometry`.
