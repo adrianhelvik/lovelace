@@ -5,7 +5,7 @@ use image::ImageEncoder;
 use strok_core::document::Document;
 use strok_core::emit;
 use strok_core::shader::{FinishJob, ShaderJob, SHADER_HREF};
-use strok_core::world::WorldJob;
+use strok_core::world::{WorldJob, WORLD_HREF};
 use thiserror::Error;
 
 use crate::opacity::Painted;
@@ -180,8 +180,11 @@ impl RenderContext {
         doc_h: f64,
         opts: &RenderOptions,
     ) -> Result<resvg::tiny_skia::Pixmap, RenderError> {
-        // Only the full SVG renderer knows patterns, and it reads encoded files.
-        let in_files = svg.contains("<pattern");
+        // Only the full SVG renderer knows photos, and it reads encoded files.
+        // Finding out first saves painting the other pictures twice.
+        let count = |part: &str| svg.matches(part).count();
+        let painted = count(SHADER_HREF) + count(WORLD_HREF);
+        let in_files = painted > 0 && count("<image") > painted;
         let draw = |in_files| self.draw_svg(svg, target_w, target_h, doc_w, doc_h, opts, in_files);
         match draw(in_files)? {
             Some(pixmap) => Ok(pixmap),

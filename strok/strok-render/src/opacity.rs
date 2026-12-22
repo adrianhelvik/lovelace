@@ -79,13 +79,26 @@ pub(crate) fn render(
             visible: page,
             pixels: target,
         };
-        draw_children(tree.root(), transform, limits, painted, &mut canvas);
+        draw_children(
+            tree.root(),
+            transform,
+            Scene { limits, painted },
+            &mut canvas,
+        );
     } else if painted.pictures.is_empty() {
         resvg::render(tree, transform, &mut target.as_mut());
     } else {
         return false;
     }
     true
+}
+
+/// What stays the same for every part of a scene.
+#[derive(Clone, Copy)]
+struct Scene<'a> {
+    /// No layer is larger than this.
+    limits: IntRect,
+    painted: &'a Painted,
 }
 
 /// Something to draw on, and the part of it that ends up on the page.
@@ -109,12 +122,12 @@ fn supported(group: &Group, painted: &Painted) -> bool {
                     .root()
                     .children()
                     .iter()
-                    .all(|child| matches!(child, Node::Path(path) if supported_path(path)))
+                    .all(|child| matches!(child, Node::Path(path) if supported_path(path, painted)))
         })
         && group.children().iter().all(|child| match child {
             Node::Group(group) => supported(group, painted),
             Node::Text(text) => supported(text.flattened(), painted),
-            Node::Path(path) => supported_path(path),
+            Node::Path(path) => supported_path(path, painted),
             Node::Image(image) => painted.get(image).is_some(),
         })
 }
@@ -140,33 +153,28 @@ fn blur_of(filter: &usvg::filter::Filter) -> Option<(&usvg::filter::GaussianBlur
     }
 }
 
-fn supported_path(path: &Path) -> bool {
-    path.fill()
-        .is_none_or(|f| !matches!(f.paint(), usvg::Paint::Pattern(_)))
-        && path
-            .stroke()
-            .is_none_or(|s| !matches!(s.paint(), usvg::Paint::Pattern(_)))
+fn supported_path(path: &Path, painted: &Painted) -> bool {
+    let fill = path.fill().map(|fill| fill.paint());
+    let stroke = path.stroke().map(|stroke| stroke.paint());
+    fill.into_iter().chain(stroke).all(|paint| match paint {
+        usvg::Paint::Pattern(pattern) => supported(pattern.root(), painted),
+        _ => true,
+    })
 }
 
-fn draw_children(
-    parent: &Group,
-    transform: Transform,
-    limits: IntRect,
-    painted: &Painted,
-    target: &mut Canvas<'_>,
-) {
+fn draw_children(parent: &Group, transform: Transform, scene: Scene<'_>, target: &mut Canvas<'_>) {
     for node in parent.children() {
         let group = match node {
             Node::Group(group) => group.as_ref(),
             Node::Text(text) => text.flattened(),
             Node::Path(path) => {
                 if path.is_visible() {
-                    draw_path(path, transform, target);
+                    draw_path(path, transform, scene, target);
                 }
                 continue;
             }
             Node::Image(image) => {
-                if let Some(picture) = painted.get(image).filter(|_| image.is_visible()) {
+                if let Some(picture) = scene.painted.get(image).filter(|_| image.is_visible()) {
                     draw_picture(picture, transform, target.pixels);
                 }
                 continue;
@@ -174,9 +182,9 @@ fn draw_children(
         };
         let local = transform.pre_concat(group.transform());
         if !group.should_isolate() {
-            draw_children(group, local, limits, painted, target);
+            draw_children(group, local, scene, target);
         } else if group.opacity().get() > 0.0 {
-            draw_layer(group, local, limits, painted, target);
+            draw_layer(group, local, scene, target);
         }
     }
 }
@@ -184,8 +192,7 @@ fn draw_children(
 fn draw_layer(
     group: &Group,
     transform: Transform,
-    limits: IntRect,
-    painted: &Painted,
+    scene: Scene<'_>,
     target: &mut Canvas<'_>,
 ) -> Option<()> {
     // Match the reference renderer's 2px AA padding and layer origin. Cropping
@@ -203,7 +210,7 @@ fn draw_layer(
             (bounds.height().ceil() as u32).checked_add(4)?,
         )?
     }
-    .intersect(&limits)?;
+    .intersect(&scene.limits)?;
     let visible = target.visible.intersect(&rect)?;
     let dx = bounds.x() - (bounds.x() - rect.x() as f32);
     let dy = bounds.y() - (bounds.y() - rect.y() as f32);
@@ -235,7 +242,7 @@ fn draw_layer(
         },
         pixels: &mut layer,
     };
-    draw_children(group, local, limits, painted, &mut canvas);
+    draw_children(group, local, scene, &mut canvas);
     if let Some(blur) = blur {
         blur.apply(&mut layer, shown);
     }
@@ -244,7 +251,7 @@ fn draw_layer(
         cut(&mut layer, &window, shown);
     }
     if let Some(mask) = group.mask() {
-        apply_mask(mask, local, limits, painted, &mut layer, shown)?;
+        apply_mask(mask, local, scene, &mut layer, shown)?;
     }
     let mode = blend_mode(group.blend_mode());
     let opacity = group.opacity().get();
@@ -310,8 +317,7 @@ fn cut(layer: &mut Pixmap, mask: &sk::Mask, shown: IntRect) {
 fn apply_mask(
     mask: &usvg::Mask,
     transform: Transform,
-    limits: IntRect,
-    painted: &Painted,
+    scene: Scene<'_>,
     layer: &mut Pixmap,
     shown: IntRect,
 ) -> Option<()> {
@@ -324,13 +330,13 @@ fn apply_mask(
         visible: shown,
         pixels: &mut picture,
     };
-    draw_children(mask.root(), transform, limits, painted, &mut canvas);
+    draw_children(mask.root(), transform, scene, &mut canvas);
     let mut area = sk::Mask::new(layer.width(), layer.height())?;
     let edge = sk::PathBuilder::from_rect(mask.rect().to_rect());
     area.fill_path(&edge, sk::FillRule::Winding, true, transform);
     cut(&mut picture, &area, shown);
     if let Some(mask) = mask.mask() {
-        apply_mask(mask, transform, limits, painted, layer, shown)?;
+        apply_mask(mask, transform, scene, layer, shown)?;
     }
     let mut keep = area;
     let mut last = ([0; 4], 0);
@@ -420,24 +426,25 @@ fn draw_picture(picture: &Pixmap, transform: Transform, target: &mut Pixmap) {
     target.draw_pixmap(0, 0, picture.as_ref(), &paint, transform, None);
 }
 
-fn draw_path(path: &Path, transform: Transform, target: &mut Canvas<'_>) {
+fn draw_path(path: &Path, transform: Transform, scene: Scene<'_>, target: &mut Canvas<'_>) {
     let fill_first = path.paint_order() == usvg::PaintOrder::FillAndStroke;
     if fill_first {
-        fill_path(path, transform, target);
+        fill_path(path, transform, scene, target);
     }
     if let Some(stroke) = path.stroke() {
-        if let Some(paint) = paint(path, stroke.paint(), stroke.opacity()) {
+        let tile = tile(stroke.paint(), transform, scene);
+        if let Some(paint) = paint(path, stroke.paint(), stroke.opacity(), &tile) {
             let line = stroke.to_tiny_skia();
             let pixels = &mut target.pixels;
             pixels.stroke_path(path.data(), &paint, &line, transform, None);
         }
     }
     if !fill_first {
-        fill_path(path, transform, target);
+        fill_path(path, transform, scene, target);
     }
 }
 
-fn fill_path(path: &Path, transform: Transform, target: &mut Canvas<'_>) {
+fn fill_path(path: &Path, transform: Transform, scene: Scene<'_>, target: &mut Canvas<'_>) {
     let Some((fill, rule)) = filling(path) else {
         return;
     };
@@ -448,10 +455,40 @@ fn fill_path(path: &Path, transform: Transform, target: &mut Canvas<'_>) {
             return;
         }
     }
-    if let Some(paint) = paint(path, fill.paint(), fill.opacity()) {
+    let tile = tile(fill.paint(), transform, scene);
+    if let Some(paint) = paint(path, fill.paint(), fill.opacity(), &tile) {
         let pixels = &mut target.pixels;
         pixels.fill_path(path.data(), &paint, rule, transform, None);
     }
+}
+
+/// The picture that a pattern repeats.
+struct Tile {
+    picture: Pixmap,
+    /// From the picture to the drawing.
+    transform: Transform,
+}
+
+fn tile(source: &usvg::Paint, transform: Transform, scene: Scene<'_>) -> Option<Tile> {
+    let usvg::Paint::Pattern(pattern) = source else {
+        return None;
+    };
+    let (sx, sy) = transform.pre_concat(pattern.transform()).get_scale();
+    let rect = pattern.rect();
+    let width = (rect.width() * sx).round() as u32;
+    let height = (rect.height() * sy).round() as u32;
+    let mut picture = Pixmap::new(width, height)?;
+    let mut canvas = Canvas {
+        visible: IntRect::from_xywh(0, 0, width, height)?,
+        pixels: &mut picture,
+    };
+    let scale = Transform::from_scale(sx, sy);
+    draw_children(pattern.root(), scale, scene, &mut canvas);
+    let transform = pattern
+        .transform()
+        .pre_translate(rect.x(), rect.y())
+        .pre_scale(1.0 / sx, 1.0 / sy);
+    Some(Tile { picture, transform })
 }
 
 fn filling(path: &Path) -> Option<(&usvg::Fill, sk::FillRule)> {
@@ -507,7 +544,12 @@ fn gradient(
     Gradient::new(shape, &stops, transform.pre_concat(base.transform()))
 }
 
-fn paint(path: &Path, source: &usvg::Paint, opacity: usvg::Opacity) -> Option<sk::Paint<'static>> {
+fn paint<'a>(
+    path: &Path,
+    source: &usvg::Paint,
+    opacity: usvg::Opacity,
+    tile: &'a Option<Tile>,
+) -> Option<sk::Paint<'a>> {
     let stops = |g: &usvg::BaseGradient| {
         g.stops()
             .iter()
@@ -539,7 +581,16 @@ fn paint(path: &Path, source: &usvg::Paint, opacity: usvg::Opacity) -> Option<sk
             spread(g),
             g.transform(),
         )?,
-        usvg::Paint::Pattern(_) => return None,
+        usvg::Paint::Pattern(_) => {
+            let tile = tile.as_ref()?;
+            sk::Pattern::new(
+                tile.picture.as_ref(),
+                sk::SpreadMode::Repeat,
+                sk::FilterQuality::Bicubic,
+                opacity.get(),
+                tile.transform,
+            )
+        }
     };
     Some(sk::Paint {
         shader,
@@ -685,6 +736,25 @@ mod tests {
     }
 
     #[test]
+    fn patterned_scenes_match_resvg() {
+        compare_scene(
+            r##"
+            <pattern id="dots" width="0.25" height="0.3"><circle cx="9" cy="9" r="6" fill="#c36"/>
+              <rect x="3" y="4" width="9" height="5" fill="#fd8" opacity=".6"/></pattern>
+            <pattern id="turned" patternUnits="userSpaceOnUse" x="3" y="2.5" width="13" height="11"
+                     patternTransform="rotate(20) scale(1.3)">
+              <rect width="7" height="11" fill="#27a"/></pattern>
+            <pattern id="inner" patternUnits="userSpaceOnUse" width="40" height="30">
+              <rect width="33" height="22" fill="url(#turned)"/></pattern>
+            <rect x="5" width="90" height="80" fill="url(#dots)" opacity=".9"/>
+            <circle cx="70" cy="50" r="25" fill="url(#turned)" fill-opacity=".7"
+                    stroke="url(#dots)" stroke-width="6"/>
+            <rect x="10" y="40" width="80" height="40" fill="url(#inner)" transform="rotate(5)"/>"##,
+            true,
+        );
+    }
+
+    #[test]
     fn blended_scenes_match_resvg() {
         for mode in ["multiply", "screen", "soft-light", "color-dodge", "hue"] {
             compare_scene(
@@ -715,8 +785,6 @@ mod tests {
             r#"<filter id="f"><feMorphology radius="2"/></filter>
                <mask id="m"><circle cx="40" cy="40" r="25" fill="white" filter="url(#f)"/></mask>
                <rect width="90" height="80" mask="url(#m)"/>"#,
-            r#"<pattern id="p" width="0.25" height="0.25"><circle cx="9" cy="9" r="6"/></pattern>
-               <rect width="90" height="80" fill="url(#p)"/>"#,
         ] {
             compare_scene(contents, false);
         }
