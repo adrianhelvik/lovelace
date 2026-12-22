@@ -180,10 +180,8 @@ impl RenderContext {
         doc_h: f64,
         opts: &RenderOptions,
     ) -> Result<resvg::tiny_skia::Pixmap, RenderError> {
-        // Only the full SVG renderer knows these, and it reads encoded files.
-        let in_files = ["<filter", "<mask", "<pattern", "mix-blend-mode"]
-            .iter()
-            .any(|feature| svg.contains(feature));
+        // Only the full SVG renderer knows patterns, and it reads encoded files.
+        let in_files = svg.contains("<pattern");
         let draw = |in_files| self.draw_svg(svg, target_w, target_h, doc_w, doc_h, opts, in_files);
         match draw(in_files)? {
             Some(pixmap) => Ok(pixmap),

@@ -9,9 +9,11 @@
     deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
 )]
 
+mod blur;
 mod diff;
 mod finish;
 mod gradient;
+mod mix;
 mod opacity;
 mod render;
 pub mod shader;

@@ -1,17 +1,22 @@
-//! Fast source-over compositing for vector scenes. A thin diagonal stroke
-//! can occupy a handful of pixels in a multi-megapixel opacity layer. A
-//! general-purpose texture sampler blends every pixel in that rectangle.
-//! Here the layers are pixel-aligned, so we can skip transparent pixels and avoid
-//! both coordinate transforms and texture gathers during composition.
+//! Draws vector scenes: paths, and the layers they are gathered in.
 //!
-//! Layer geometry and paint conversion follow resvg 0.47 (see LICENSE-resvg).
-//! Use its reference renderer for the entire scene on unsupported SVG features.
+//! A thin diagonal stroke can occupy a handful of pixels in a layer of several
+//! megapixels. A general renderer works on every pixel in that rectangle. Here
+//! the layers lie pixel on pixel, so what is empty or outside the page costs
+//! next to nothing, and each step has a loop of its own: `gradient`, `blur` and
+//! `mix`.
+//!
+//! Layer geometry and paint conversion follow resvg 0.47 (see LICENSE-resvg),
+//! and the pixels are the same. A scene with anything that is missing here is
+//! drawn by resvg from start to end.
 
 use resvg::tiny_skia::{self as sk, IntRect, Pixmap, Transform};
 use resvg::usvg::{self, Group, Node, Path};
 use std::sync::Arc;
 
+use crate::blur::{self, Blur};
 use crate::gradient::{Gradient, Shape};
+use crate::mix;
 
 /// Pictures that the graphics card made for a scene. The scene itself only
 /// holds the header of a PNG for each, which tells its size, so that nothing
@@ -90,9 +95,14 @@ struct Canvas<'a> {
 }
 
 fn supported(group: &Group, painted: &Painted) -> bool {
-    group.blend_mode() == usvg::BlendMode::Normal
-        && group.mask().is_none()
-        && group.filters().is_empty()
+    group
+        .mask()
+        .is_none_or(|mask| supported_mask(mask, painted))
+        && match group.filters() {
+            [] => true,
+            [filter] => blur_of(filter).is_some(),
+            _ => false,
+        }
         && group.clip_path().is_none_or(|clip| {
             clip.clip_path().is_none()
                 && clip
@@ -107,6 +117,27 @@ fn supported(group: &Group, painted: &Painted) -> bool {
             Node::Path(path) => supported_path(path),
             Node::Image(image) => painted.get(image).is_some(),
         })
+}
+
+fn supported_mask(mask: &usvg::Mask, painted: &Painted) -> bool {
+    supported(mask.root(), painted) && mask.mask().is_none_or(|mask| supported_mask(mask, painted))
+}
+
+/// The blur in a filter that does nothing else.
+fn blur_of(filter: &usvg::filter::Filter) -> Option<(&usvg::filter::GaussianBlur, bool)> {
+    use usvg::filter::{ColorInterpolation, Input, Kind};
+    let [step] = filter.primitives() else {
+        return None;
+    };
+    let linear = step.color_interpolation() == ColorInterpolation::LinearRGB;
+    match step.kind() {
+        Kind::GaussianBlur(blur)
+            if *blur.input() == Input::SourceGraphic && step.rect() == filter.rect() =>
+        {
+            Some((blur, linear))
+        }
+        _ => None,
+    }
 }
 
 fn supported_path(path: &Path) -> bool {
@@ -158,14 +189,20 @@ fn draw_layer(
     target: &mut Canvas<'_>,
 ) -> Option<()> {
     // Match the reference renderer's 2px AA padding and layer origin. Cropping
-    // the rasterization itself changes subpixel rounding near the viewport.
+    // the rasterization itself changes subpixel rounding near the viewport. The
+    // area of a filter has no padding, because it cuts off what is outside.
     let bounds = group.layer_bounding_box().transform(transform)?;
-    let rect = IntRect::from_xywh(
-        (bounds.x().floor() as i32).checked_sub(2)?,
-        (bounds.y().floor() as i32).checked_sub(2)?,
-        (bounds.width().ceil() as u32).checked_add(4)?,
-        (bounds.height().ceil() as u32).checked_add(4)?,
-    )?
+    let filter = group.filters().first();
+    let rect = if filter.is_some() {
+        bounds.to_int_rect()
+    } else {
+        IntRect::from_xywh(
+            (bounds.x().floor() as i32).checked_sub(2)?,
+            (bounds.y().floor() as i32).checked_sub(2)?,
+            (bounds.width().ceil() as u32).checked_add(4)?,
+            (bounds.height().ceil() as u32).checked_add(4)?,
+        )?
+    }
     .intersect(&limits)?;
     let visible = target.visible.intersect(&rect)?;
     let dx = bounds.x() - (bounds.x() - rect.x() as f32);
@@ -173,33 +210,178 @@ fn draw_layer(
     let local = Transform::from_translate(-dx, -dy).pre_concat(transform);
 
     let mut layer = Pixmap::new(rect.width(), rect.height())?;
+    let shown = IntRect::from_xywh(
+        visible.x() - rect.x(),
+        visible.y() - rect.y(),
+        visible.width(),
+        visible.height(),
+    )?;
+    let blur = filter
+        .and_then(|filter| blur_of(filter))
+        .and_then(|(blur, linear)| {
+            let deviation = [blur.std_dev_x().get(), blur.std_dev_y().get()];
+            Blur::new(deviation, linear, local)
+        });
     let mut canvas = Canvas {
-        visible: IntRect::from_xywh(
-            visible.x() - rect.x(),
-            visible.y() - rect.y(),
-            visible.width(),
-            visible.height(),
-        )?,
+        visible: match &blur {
+            // What is outside the page can be smeared into it.
+            Some(blur) => blur::grow(shown, blur.reach())?.intersect(&IntRect::from_xywh(
+                0,
+                0,
+                rect.width(),
+                rect.height(),
+            )?)?,
+            None => shown,
+        },
         pixels: &mut layer,
     };
     draw_children(group, local, limits, painted, &mut canvas);
+    if let Some(blur) = blur {
+        blur.apply(&mut layer, shown);
+    }
     if let Some(clip) = group.clip_path() {
-        let mut stencil = Pixmap::new(rect.width(), rect.height())?;
-        stencil.fill(sk::Color::BLACK);
-        let clip_transform = local.pre_concat(clip.transform());
-        for node in clip.root().children() {
-            if let Node::Path(path) = node {
-                if path.is_visible() {
-                    cut_path(path, clip_transform, &mut stencil);
+        let window = window(clip, local, &layer)?;
+        cut(&mut layer, &window, shown);
+    }
+    if let Some(mask) = group.mask() {
+        apply_mask(mask, local, limits, painted, &mut layer, shown)?;
+    }
+    let mode = blend_mode(group.blend_mode());
+    let opacity = group.opacity().get();
+    mix::stack(target.pixels, &layer, rect, visible, opacity, mode);
+    Some(())
+}
+
+/// How much of each pixel is inside the paths of a clip.
+fn window(clip: &usvg::ClipPath, transform: Transform, layer: &Pixmap) -> Option<sk::Mask> {
+    let transform = transform.pre_concat(clip.transform());
+    let mut whole: Option<sk::Mask> = None;
+    for node in clip.root().children() {
+        let Node::Path(path) = node else { continue };
+        let Some((_, rule)) = filling(path).filter(|_| path.is_visible()) else {
+            continue;
+        };
+        let mut mask = sk::Mask::new(layer.width(), layer.height())?;
+        let smooth = path.rendering_mode().use_shape_antialiasing();
+        mask.fill_path(path.data(), rule, smooth, transform);
+        match &mut whole {
+            None => whole = Some(mask),
+            Some(whole) => {
+                for (whole, part) in whole.data_mut().iter_mut().zip(mask.data()) {
+                    *whole = 255 - share(255 - *whole, 255 - *part);
                 }
             }
         }
-        let mut mask = sk::Mask::from_pixmap(stencil.as_ref(), sk::MaskType::Alpha);
-        mask.invert();
-        layer.apply_mask(&mask);
     }
-    composite(target.pixels, &layer, rect, visible, group.opacity().get());
+    whole.or_else(|| sk::Mask::new(layer.width(), layer.height()))
+}
+
+/// `a * b / 255`, the way tiny-skia rounds it.
+#[inline(always)]
+fn share(a: u8, b: u8) -> u8 {
+    ((u16::from(a) * u16::from(b) + 255) >> 8) as u8
+}
+
+/// Keep as much of each pixel as the mask says.
+fn cut(layer: &mut Pixmap, mask: &sk::Mask, shown: IntRect) {
+    const PIXELS: usize = 16;
+    let width = layer.width() as usize;
+    let columns = shown.x() as usize..shown.right() as usize;
+    let rows = layer.data_mut().chunks_exact_mut(4 * width);
+    let rows = rows.zip(mask.data().chunks_exact(width));
+    for (row, keep) in rows.skip(shown.y() as usize).take(shown.height() as usize) {
+        let row = &mut row[4 * columns.start..4 * columns.end];
+        for (pixels, keep) in row
+            .chunks_mut(4 * PIXELS)
+            .zip(keep[columns.clone()].chunks(PIXELS))
+        {
+            if keep.iter().all(|keep| *keep == 0) {
+                pixels.fill(0);
+            } else if keep.iter().any(|keep| *keep != 255) {
+                for (pixel, keep) in pixels.as_chunks_mut::<4>().0.iter_mut().zip(keep) {
+                    *pixel = pixel.map(|v| share(v, *keep));
+                }
+            }
+        }
+    }
+}
+
+/// Keep what is under the light parts of a mask, or under the solid ones.
+fn apply_mask(
+    mask: &usvg::Mask,
+    transform: Transform,
+    limits: IntRect,
+    painted: &Painted,
+    layer: &mut Pixmap,
+    shown: IntRect,
+) -> Option<()> {
+    if mask.root().children().is_empty() {
+        layer.fill(sk::Color::TRANSPARENT);
+        return Some(());
+    }
+    let mut picture = Pixmap::new(layer.width(), layer.height())?;
+    let mut canvas = Canvas {
+        visible: shown,
+        pixels: &mut picture,
+    };
+    draw_children(mask.root(), transform, limits, painted, &mut canvas);
+    let mut area = sk::Mask::new(layer.width(), layer.height())?;
+    let edge = sk::PathBuilder::from_rect(mask.rect().to_rect());
+    area.fill_path(&edge, sk::FillRule::Winding, true, transform);
+    cut(&mut picture, &area, shown);
+    if let Some(mask) = mask.mask() {
+        apply_mask(mask, transform, limits, painted, layer, shown)?;
+    }
+    let mut keep = area;
+    let mut last = ([0; 4], 0);
+    for (keep, pixel) in keep
+        .data_mut()
+        .iter_mut()
+        .zip(picture.data().as_chunks::<4>().0)
+    {
+        // Neighbours are often the same.
+        if *pixel != last.0 {
+            let value = match mask.kind() {
+                usvg::MaskType::Luminance => brightness(*pixel),
+                usvg::MaskType::Alpha => pixel[3],
+            };
+            last = (*pixel, value);
+        }
+        *keep = last.1;
+    }
+    cut(layer, &keep, shown);
     Some(())
+}
+
+fn brightness([r, g, b, a]: [u8; 4]) -> u8 {
+    if a == 0 {
+        return 0;
+    }
+    let alpha = f32::from(a) / 255.0;
+    let [r, g, b] = [r, g, b].map(|v| f32::from(v) / 255.0 / alpha);
+    let light = r * 0.2126 + g * 0.7152 + b * 0.0722;
+    ((light * alpha) * 255.0).clamp(0.0, 255.0).ceil() as u8
+}
+
+fn blend_mode(mode: usvg::BlendMode) -> sk::BlendMode {
+    match mode {
+        usvg::BlendMode::Normal => sk::BlendMode::SourceOver,
+        usvg::BlendMode::Multiply => sk::BlendMode::Multiply,
+        usvg::BlendMode::Screen => sk::BlendMode::Screen,
+        usvg::BlendMode::Overlay => sk::BlendMode::Overlay,
+        usvg::BlendMode::Darken => sk::BlendMode::Darken,
+        usvg::BlendMode::Lighten => sk::BlendMode::Lighten,
+        usvg::BlendMode::ColorDodge => sk::BlendMode::ColorDodge,
+        usvg::BlendMode::ColorBurn => sk::BlendMode::ColorBurn,
+        usvg::BlendMode::HardLight => sk::BlendMode::HardLight,
+        usvg::BlendMode::SoftLight => sk::BlendMode::SoftLight,
+        usvg::BlendMode::Difference => sk::BlendMode::Difference,
+        usvg::BlendMode::Exclusion => sk::BlendMode::Exclusion,
+        usvg::BlendMode::Hue => sk::BlendMode::Hue,
+        usvg::BlendMode::Saturation => sk::BlendMode::Saturation,
+        usvg::BlendMode::Color => sk::BlendMode::Color,
+        usvg::BlendMode::Luminosity => sk::BlendMode::Luminosity,
+    }
 }
 
 fn draw_picture(picture: &Pixmap, transform: Transform, target: &mut Pixmap) {
@@ -219,7 +401,14 @@ fn draw_picture(picture: &Pixmap, transform: Transform, target: &mut Pixmap) {
         let page = IntRect::from_xywh(0, 0, target.width(), target.height());
         if let (Some(rect), Some(page)) = (rect, page) {
             if let Some(visible) = page.intersect(&rect) {
-                composite(target, picture, rect, visible, 1.0);
+                mix::stack(
+                    target,
+                    picture,
+                    rect,
+                    visible,
+                    1.0,
+                    sk::BlendMode::SourceOver,
+                );
             }
             return;
         }
@@ -229,75 +418,6 @@ fn draw_picture(picture: &Pixmap, transform: Transform, target: &mut Pixmap) {
         ..Default::default()
     };
     target.draw_pixmap(0, 0, picture.as_ref(), &paint, transform, None);
-}
-
-fn composite(target: &mut Pixmap, layer: &Pixmap, rect: IntRect, visible: IntRect, opacity: f32) {
-    let stride = 4 * target.width() as usize;
-    let src_stride = 4 * layer.width() as usize;
-    let bytes = 4 * visible.width() as usize;
-    let dst_start = visible.y() as usize * stride + 4 * visible.x() as usize;
-    let src_start =
-        (visible.y() - rect.y()) as usize * src_stride + 4 * (visible.x() - rect.x()) as usize;
-    let dst = target.data_mut()[dst_start..].chunks_mut(stride);
-    let src = layer.data()[src_start..].chunks(src_stride);
-    for (dst, src) in dst.zip(src).take(visible.height() as usize) {
-        let (blocks, rest) = dst[..bytes].as_chunks_mut::<BLOCK>();
-        let (src_blocks, src_rest) = src[..bytes].as_chunks::<BLOCK>();
-        for (out, block) in blocks.iter_mut().zip(src_blocks) {
-            blend(out, block, opacity);
-        }
-        if !rest.is_empty() {
-            let (mut out, mut block) = ([0; BLOCK], [0; BLOCK]);
-            out[..rest.len()].copy_from_slice(rest);
-            block[..rest.len()].copy_from_slice(src_rest);
-            blend(&mut out, &block, opacity);
-            rest.copy_from_slice(&out[..rest.len()]);
-        }
-    }
-}
-
-/// Sixteen pixels, which the compiler turns into a few vector instructions.
-const BLOCK: usize = 64;
-
-fn blend(out: &mut [u8; BLOCK], src: &[u8; BLOCK], opacity: f32) {
-    if *src == [0; BLOCK] {
-        return;
-    }
-    let mut alpha = [0; BLOCK / 4];
-    for (alpha, pixel) in alpha.iter_mut().zip(src.as_chunks::<4>().0) {
-        *alpha = u32::from_le_bytes(*pixel) >> 24;
-    }
-    if opacity == 1.0 {
-        if alpha == [255; BLOCK / 4] {
-            *out = *src;
-            return;
-        }
-        let left = alpha.map(|alpha| (255 - alpha) * 0x0101_0101);
-        let left: [u8; BLOCK] = bytemuck::cast(left);
-        for i in 0..BLOCK {
-            out[i] = (u16::from(src[i]) + nearest(u16::from(out[i]) * u16::from(left[i]))) as u8;
-        }
-        return;
-    }
-    // Match tiny-skia's high precision pipeline, including ties-to-even.
-    const SCALE: f32 = 1.0 / 255.0;
-    // A number this large has no room for a fraction. Adding it rounds to the
-    // nearest whole number, ties to even, and leaves that in the lowest bits.
-    const WHOLE: f32 = (1 << 23) as f32;
-    let alpha: [u8; BLOCK] = bytemuck::cast(alpha.map(|alpha| alpha * 0x0101_0101));
-    for i in 0..BLOCK {
-        let left = 1.0 - f32::from(alpha[i]) * SCALE * opacity;
-        let value = f32::from(out[i]) * SCALE * left + f32::from(src[i]) * SCALE * opacity;
-        out[i] = (value * 255.0 + WHOLE).to_bits() as u8;
-    }
-}
-
-/// `v / 255` to the nearest whole number, for the product of two bytes. There
-/// are no ties, since 255 is odd.
-#[inline(always)]
-fn nearest(v: u16) -> u16 {
-    let v = v + 128;
-    (v + (v >> 8)) >> 8
 }
 
 fn draw_path(path: &Path, transform: Transform, target: &mut Canvas<'_>) {
@@ -331,16 +451,6 @@ fn fill_path(path: &Path, transform: Transform, target: &mut Canvas<'_>) {
     if let Some(paint) = paint(path, fill.paint(), fill.opacity()) {
         let pixels = &mut target.pixels;
         pixels.fill_path(path.data(), &paint, rule, transform, None);
-    }
-}
-
-/// Make the inside of a path see-through.
-fn cut_path(path: &Path, transform: Transform, target: &mut Pixmap) {
-    if let Some((fill, rule)) = filling(path) {
-        if let Some(mut paint) = paint(path, fill.paint(), fill.opacity()) {
-            paint.blend_mode = sk::BlendMode::Clear;
-            target.fill_path(path.data(), &paint, rule, transform, None);
-        }
     }
 }
 
@@ -460,36 +570,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn source_over_matches_tiny_skia_for_every_alpha_pair() {
-        let mut layer = Pixmap::new(256, 256).unwrap();
-        let mut backdrop = layer.clone();
-        for (index, (src, dst)) in layer
-            .pixels_mut()
-            .iter_mut()
-            .zip(backdrop.pixels_mut())
-            .enumerate()
-        {
-            let x = index as u8;
-            let y = (index >> 8) as u8;
-            *src = sk::ColorU8::from_rgba(x, 255, y, x).premultiply();
-            *dst = sk::ColorU8::from_rgba(39, x, 255, y).premultiply();
-        }
-
-        let rect = IntRect::from_xywh(0, 0, 256, 256).unwrap();
-        for opacity in [0.01, 0.375, 0.5, 0.99, 1.0] {
-            let mut actual = backdrop.clone();
-            let mut reference = backdrop.clone();
-            composite(&mut actual, &layer, rect, rect, opacity);
-            let paint = sk::PixmapPaint {
-                opacity,
-                ..Default::default()
-            };
-            reference.draw_pixmap(0, 0, layer.as_ref(), &paint, Transform::identity(), None);
-            assert_same_pixels(&actual, &reference);
-        }
-    }
-
     fn compare_scene(contents: &str, expect_fast_path: bool) {
         let svg = format!(
             r#"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="90">{contents}</svg>"#
@@ -546,15 +626,97 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_effects_fall_back_for_the_whole_scene() {
+    fn blurred_scenes_match_resvg() {
+        for (deviation, colors) in [
+            ("0.02", "linearRGB"),
+            ("0.7", "linearRGB"),
+            ("1.1 0", "sRGB"),
+            ("0 1.3", "sRGB"),
+            ("2", "sRGB"),
+            ("0.4 3", "linearRGB"),
+            ("9", "linearRGB"),
+            ("60", "sRGB"),
+        ] {
+            compare_scene(
+                &format!(
+                    r##"
+                    <filter id="soft" color-interpolation-filters="{colors}">
+                      <feGaussianBlur stdDeviation="{deviation}"/>
+                    </filter>
+                    <filter id="wide" x="-1" y="-1" width="3" height="3">
+                      <feGaussianBlur stdDeviation="{deviation}"/>
+                    </filter>
+                    <linearGradient id="g"><stop stop-color="#e05"/>
+                      <stop offset="1" stop-color="#5cf" stop-opacity=".3"/></linearGradient>
+                    <rect width="120" height="90" fill="#efe6d0"/>
+                    <circle cx="30.3" cy="35" r="17" fill="#c83a6c" filter="url(#soft)"/>
+                    <g filter="url(#wide)" opacity=".8" transform="rotate(12)">
+                      <rect x="60" y="20" width="40" height="33" fill="url(#g)"/>
+                      <circle cx="118" cy="80" r="9" fill="#28f" opacity=".6"/>
+                    </g>
+                    <circle cx="60" cy="-20" r="15" fill="#092" filter="url(#wide)"/>"##
+                ),
+                true,
+            );
+        }
+    }
+
+    #[test]
+    fn masked_scenes_match_resvg() {
+        compare_scene(
+            r##"
+            <linearGradient id="fade"><stop stop-color="#fff"/>
+              <stop offset="1" stop-color="#36a" stop-opacity=".5"/></linearGradient>
+            <mask id="oval"><ellipse cx="45" cy="40" rx="37" ry="28.5" fill="white"/></mask>
+            <mask id="solid" mask-type="alpha" x="0.05" width="0.6">
+              <rect width="120" height="70" fill="url(#fade)"/></mask>
+            <mask id="both" mask="url(#oval)">
+              <rect width="120" height="90" fill="url(#fade)"/>
+              <circle cx="40" cy="30" r="12" fill="#d42" opacity=".7"/></mask>
+            <mask id="empty"/>
+            <rect width="90" height="80" fill="#4488cc" mask="url(#oval)"/>
+            <g mask="url(#solid)" opacity=".8" transform="rotate(9)">
+              <rect x="20" y="30" width="90" height="50" fill="#c83"/>
+              <circle cx="70" cy="50" r="20" fill="#2d5" mask="url(#both)"/></g>
+            <rect width="70" height="80" fill="#f0f" mask="url(#both)"/>
+            <rect width="90" height="80" fill="#000" mask="url(#empty)"/>"##,
+            true,
+        );
+    }
+
+    #[test]
+    fn blended_scenes_match_resvg() {
+        for mode in ["multiply", "screen", "soft-light", "color-dodge", "hue"] {
+            compare_scene(
+                &format!(
+                    r##"
+                    <filter id="soft"><feGaussianBlur stdDeviation="3"/></filter>
+                    <clipPath id="c"><circle cx="60" cy="40" r="30"/></clipPath>
+                    <mask id="m"><circle cx="50" cy="45" r="33" fill="#ddd"/></mask>
+                    <rect width="100" height="70" fill="#4488cc"/>
+                    <rect x="10" y="20" width="100" height="50" fill="#c83a6c" opacity=".7"
+                          filter="url(#soft)" style="mix-blend-mode:{mode}"/>
+                    <g filter="url(#soft)" clip-path="url(#c)" mask="url(#m)" opacity=".9"
+                       style="mix-blend-mode:{mode}">
+                      <rect width="75" height="80" fill="#fb4"/>
+                      <circle cx="70" cy="50" r="14" style="mix-blend-mode:{mode}" fill="#83f"/>
+                    </g>"##
+                ),
+                true,
+            );
+        }
+    }
+
+    #[test]
+    fn effects_that_are_missing_leave_the_whole_scene_to_resvg() {
         for contents in [
-            r#"<mask id="m"><circle cx="40" cy="40" r="25" fill="white"/></mask>
-               <rect width="90" height="80" mask="url(#m)"/>"#,
-            r#"<filter id="f"><feGaussianBlur stdDeviation="2"/></filter>
+            r#"<filter id="f"><feGaussianBlur stdDeviation="2"/><feOffset dx="3"/></filter>
                <rect width="90" height="80" filter="url(#f)"/>"#,
+            r#"<filter id="f"><feMorphology radius="2"/></filter>
+               <mask id="m"><circle cx="40" cy="40" r="25" fill="white" filter="url(#f)"/></mask>
+               <rect width="90" height="80" mask="url(#m)"/>"#,
             r#"<pattern id="p" width="0.25" height="0.25"><circle cx="9" cy="9" r="6"/></pattern>
                <rect width="90" height="80" fill="url(#p)"/>"#,
-            r#"<g style="mix-blend-mode:multiply"><rect width="90" height="80"/></g>"#,
         ] {
             compare_scene(contents, false);
         }
