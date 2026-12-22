@@ -125,6 +125,35 @@ class TransportTests(unittest.TestCase):
     def make_renderer(self):
         return Renderer(Path("voice_mirror"), "af_heart", self.samples)
 
+    def test_tract_response_returns_the_gain_and_slopes_of_each_bin(self):
+        areas = valid_poses(3)[:, :23]
+        areas[1, 22] = 0.
+        hz = np.array([0., 251., 24000.])
+        grids = np.broadcast_to(hz, (3, len(hz)))
+        reply = np.arange(3 * len(hz) * 24, dtype="<f4").reshape(3, len(hz), 24)
+        with patch("voice_motion.subprocess.run") as run:
+            run.return_value.stdout = reply.tobytes()
+            for frequencies in (hz, grids, grids / np.arange(1, 4)[:, None]):
+                gain, slopes = self.make_renderer().tract_response(areas, frequencies)
+                np.testing.assert_array_equal(gain, reply[..., -1])
+                np.testing.assert_array_equal(slopes, reply[..., :-1])
+                self.assertEqual(run.call_args.args[0][1:],
+                                 ["--tract-slopes", "3", "--with-gain", "--profile", "af_heart"])
+                grid = np.broadcast_to(frequencies, grids.shape)
+                request = np.column_stack((areas, grid)).astype("<f4")
+                self.assertEqual(run.call_args.kwargs["input"], request.tobytes())
+
+    def test_invalid_tract_requests_do_not_reach_the_process(self):
+        areas = valid_poses(2)[:, :23]
+        with patch("voice_motion.subprocess.run") as run:
+            for bad in (areas[0], areas[:0], areas[:, :-1], areas * 32, -areas, areas * np.nan):
+                with self.assertRaises(ValueError):
+                    self.make_renderer().tract_response(bad, [110.])
+            for bad in ([], 100., [np.inf], [-1.], [24001.], [[80., 155.]], np.ones(65)):
+                with self.assertRaises(ValueError):
+                    self.make_renderer().tract_response(areas, bad)
+            run.assert_not_called()
+
     def test_stream_uses_the_playback_anatomy_and_supplies_its_own_tail(self):
         audio = np.full(self.samples, .21, dtype="<f4")
         frames = (self.samples + HOP - 1) // HOP + 1

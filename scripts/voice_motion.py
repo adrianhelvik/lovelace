@@ -189,6 +189,33 @@ class Renderer:
         rows = self._run(args, audio, (frames, _COLUMNS), timeout=timeout)
         return _poses(rows, self.samples, 2).astype(np.float32, copy=True)
 
+    def tract_response(self, areas, frequencies) -> tuple[np.ndarray, np.ndarray]:
+        """Return fixed-flow radiation in dB and its 23 width derivatives.
+
+        Each row holds the 22 oral areas and the velum area in mm². Supply
+        one frequency grid per row or one shared grid. Slopes use log oral
+        widths and the square root of the velum area in cm².
+        """
+        _, geometry = _floats(areas)
+        _, hz = _floats(frequencies)
+        if geometry.ndim != 2 or geometry.shape[1] != 23 or not len(geometry):
+            raise ValueError("expected one or more rows of 23 tract areas")
+        if (geometry < 0).any() or (geometry > MAXIMUM[:23]).any():
+            raise ValueError("tract area is outside the physical limits")
+        if hz.ndim == 1:
+            hz = np.broadcast_to(hz, (len(geometry), len(hz)))
+        if hz.ndim != 2 or len(hz) != len(geometry) or not 1 <= hz.shape[1] <= 64:
+            raise ValueError("expected 1 to 64 frequencies per tract row")
+        if (hz < 0).any() or (hz > RATE).any():
+            raise ValueError("tract frequencies must be from 0 to 24000 Hz")
+
+        args = ["--tract-slopes", str(hz.shape[1]), "--with-gain"]
+        if self.profile is not None:
+            args += ["--profile", self.profile]
+        rows = np.column_stack((geometry, hz)).astype(_WIRE, copy=False)
+        response = self._run(args, rows, (*hz.shape, 24))
+        return response[..., -1], response[..., :-1]
+
     def _replay(self, poses: np.ndarray, batched: bool) -> np.ndarray:
         takes, frames = poses.shape[:2]
         args = ["--replay"]

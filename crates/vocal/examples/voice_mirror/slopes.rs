@@ -3,6 +3,7 @@
 //! frequencies in Hz. Each frequency returns the 22 derivatives in dB per
 //! natural logarithm of effective oral width (after the 0.05 mm² leakage
 //! floor), then the derivative in dB per square root of velum area in cm².
+//! With `--with-gain` the transfer magnitude in dB follows each group.
 //! Rows and output values are little-endian float32 in input frequency order.
 
 use std::{
@@ -34,6 +35,7 @@ pub(super) fn run(
     mut output: impl Write,
     count: usize,
     profile: Option<PhysicalProfile>,
+    with_gain: bool,
 ) -> io::Result<()> {
     let scale = Voice {
         profile,
@@ -41,9 +43,10 @@ pub(super) fn run(
     }
     .tract_scale();
     let mut row = [0; 4 * (GEOMETRY + MAX_FREQUENCIES)];
-    let mut reply = [0; 4 * GEOMETRY * MAX_FREQUENCIES];
+    let bytes_per_bin = 4 * (GEOMETRY + usize::from(with_gain));
+    let mut reply = [0; 4 * (GEOMETRY + 1) * MAX_FREQUENCIES];
     let row = &mut row[..4 * (GEOMETRY + count)];
-    let reply = &mut reply[..4 * GEOMETRY * count];
+    let reply = &mut reply[..bytes_per_bin * count];
     for index in 1.. {
         match read_bytes(&mut input, row)? {
             0 => break,
@@ -56,7 +59,7 @@ pub(super) fn run(
 
         for (bin, target) in fields[GEOMETRY..]
             .iter()
-            .zip(reply.as_chunks_mut::<{ 4 * GEOMETRY }>().0.iter_mut())
+            .zip(reply.chunks_exact_mut(bytes_per_bin))
         {
             let hz = f32::from_le_bytes(*bin);
             let result = PhysicalTractResponse::new(hz, scale)
@@ -65,7 +68,12 @@ pub(super) fn run(
             // A fixed denominator floor keeps the relative slope bounded
             // near cancellation. DC has zero transfer and zero slope.
             let gain = result.value;
-            let inverse = gain.conj() * (DECIBELS_PER_NEPER / gain.norm_sqr().max(POWER_FLOOR));
+            let power = gain.norm_sqr().max(POWER_FLOOR);
+            let inverse = gain.conj() * (DECIBELS_PER_NEPER / power);
+            if with_gain {
+                let level = (10.0 * power.log10()) as f32;
+                target[4 * GEOMETRY..].copy_from_slice(&level.to_le_bytes());
+            }
             let derivatives = result.d_log_width.into_iter().chain([result.d_velum_width]);
             for (bytes, derivative) in target.as_chunks_mut::<4>().0.iter_mut().zip(derivatives) {
                 let slope = (derivative * inverse).re as f32;
@@ -122,7 +130,7 @@ mod tests {
             .flat_map(|(frequencies, (a, v))| row(&a, v, frequencies))
             .collect();
         let mut out = Vec::new();
-        run(source.as_slice(), &mut out, hz[0].len(), profile).unwrap();
+        run(source.as_slice(), &mut out, hz[0].len(), profile, false).unwrap();
         assert_eq!(out.len(), hz.len() * hz[0].len() * GEOMETRY * 4);
         for ((frequencies, (a, v)), actual) in hz.iter().zip(geometries).zip(values(&out).chunks(4))
         {
@@ -157,6 +165,36 @@ mod tests {
     }
 
     #[test]
+    fn optional_gain_follows_each_set_of_slopes_without_changing_it() {
+        let hz = [0.0, 137.5, 2450.0, 2113.0];
+        let oral = [114.0; ORAL];
+        let input = [row(&oral, 0., &hz), row(&oral, 50., &hz)].concat();
+        let mut plain = Vec::new();
+        let mut extended = Vec::new();
+        let profile = Some(PhysicalProfile::Heart);
+        let scale = Voice {
+            profile,
+            ..Voice::default()
+        }
+        .tract_scale();
+        run(input.as_slice(), &mut plain, hz.len(), profile, false).unwrap();
+        run(input.as_slice(), &mut extended, hz.len(), profile, true).unwrap();
+
+        let stride = 4 * GEOMETRY;
+        assert_eq!(extended.len(), 2 * hz.len() * (stride + 4));
+        for (i, bin) in extended.chunks_exact(stride + 4).enumerate() {
+            assert_eq!(bin[..stride], plain[i * stride..(i + 1) * stride]);
+            let measured = f32::from_le_bytes(bin[stride..].try_into().unwrap());
+            let f = hz[i % hz.len()];
+            let port = if i < hz.len() { 0. } else { 50. };
+            let probe = PhysicalTractResponse::new(f, scale).unwrap();
+            let amplitude = probe.evaluate(&oral, port).unwrap().value.norm();
+            let expected = 20.0 * amplitude.max(1.0e-9).log10();
+            assert!((f64::from(measured) - expected).abs() < 1.0e-5);
+        }
+    }
+
+    #[test]
     fn malformed_rows_leave_only_complete_output() {
         let areas = [110.0; ORAL];
         let good = row(&areas, 0.0, &[440.0, 1200.0]);
@@ -174,7 +212,7 @@ mod tests {
         ] {
             let mut out = Vec::new();
             let source = [good.clone(), bad].concat();
-            let error = run(source.as_slice(), &mut out, 2, None).unwrap_err();
+            let error = run(source.as_slice(), &mut out, 2, None, false).unwrap_err();
             assert!(error.to_string().starts_with("tract row 2:"));
             assert_eq!(out.len(), 2 * GEOMETRY * 4);
         }
@@ -189,7 +227,7 @@ mod tests {
         let hz = [3200.0, 1.0e-9, 24000.0];
         let input = [row(&closed, 0.0, &hz), row(&floored, 0.0, &hz)].concat();
         let mut output = Vec::new();
-        run(input.as_slice(), &mut output, hz.len(), None).unwrap();
+        run(input.as_slice(), &mut output, hz.len(), None, false).unwrap();
         let values = values(&output);
         assert_eq!(values[..3], values[3..]);
         assert!(values

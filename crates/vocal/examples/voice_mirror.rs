@@ -43,7 +43,7 @@ Usage:
   voice_mirror --model PATH [--profile NAME] [--semitones N] [--analysis-scale FACTOR]
   voice_mirror --capture --model PATH [--semitones N] [--analysis-scale FACTOR]
   voice_mirror --replay [--medial] [--profile NAME] [--batch-frames COUNT]
-  voice_mirror --tract-slopes COUNT [--profile NAME]
+  voice_mirror --tract-slopes COUNT [--with-gain] [--profile NAME]
 
 Audio is mono 24 kHz f32le. Captures are 39-float f32le movement rows.
 
@@ -71,6 +71,8 @@ Audio is mono 24 kHz f32le. Captures are 39-float f32le movement rows.
                          dB per ln(effective oral width) and dB per sqrt(cm²)
                          of velum area. DC gives zeros; the squared transfer
                          magnitude in the denominator is floored at 1e-18.
+  --with-gain            Tract slopes only. Append the transfer magnitude in
+                         dB to each frequency's reply, with a floor of -180 dB.
   --profile NAME         Voice anatomy such as af_heart, default generic
   --semitones N          Pitch interval from -24 to +24, default 0
   --analysis-scale N     Input formant scale from 0.65 to 1.45, default 1
@@ -99,7 +101,10 @@ enum Action {
     },
     Live(Analysis),
     Capture(Analysis),
-    TractSlopes(usize),
+    TractSlopes {
+        count: usize,
+        with_gain: bool,
+    },
     Replay {
         batch_frames: Option<NonZeroUsize>,
         medial: bool,
@@ -119,10 +124,18 @@ impl Options {
         let mut medial = false;
         let mut frication = false;
         let mut tract_slopes = None;
+        let mut with_gain = false;
         while let Some(flag) = args.next() {
             let flag = flag.to_str().ok_or("expected an option name")?;
             if matches!(flag, "-h" | "--help") {
                 return Ok(None);
+            }
+            if flag == "--with-gain" {
+                if with_gain {
+                    return Err("--with-gain can be supplied only once".into());
+                }
+                with_gain = true;
+                continue;
             }
             if flag == "--medial" {
                 if medial {
@@ -225,12 +238,15 @@ impl Options {
                 || semitones.is_some()
                 || analysis_scale.is_some()
             {
-                return Err("--tract-slopes accepts only --profile".into());
+                return Err("--tract-slopes accepts only --profile and --with-gain".into());
             }
             return Ok(Some(Self {
                 profile,
-                action: Action::TractSlopes(count),
+                action: Action::TractSlopes { count, with_gain },
             }));
+        }
+        if with_gain {
+            return Err("--with-gain requires --tract-slopes".into());
         }
         if timing.is_some() && geometry.is_none() {
             return Err("--timing requires --geometry".into());
@@ -400,8 +416,8 @@ fn main() -> Result<(), Box<dyn Error>> {
             wire::capture(input, output, predictor)?;
             Ok(())
         }
-        Action::TractSlopes(count) => {
-            slopes::run(input, output, count, options.profile)?;
+        Action::TractSlopes { count, with_gain } => {
+            slopes::run(input, output, count, options.profile, with_gain)?;
             Ok(())
         }
         Action::Replay {
@@ -565,18 +581,32 @@ mod tests {
     }
 
     #[test]
-    fn tract_slopes_accepts_only_a_bounded_count_and_profile() {
+    fn tract_slopes_accepts_a_bounded_count_profile_and_optional_gain() {
         for (count, name) in [(1, "1"), (64, "64")] {
             let options = parse(&["--profile", "am_michael", "--tract-slopes", name])
                 .unwrap()
                 .unwrap();
-            assert!(matches!(options.action, Action::TractSlopes(n) if n == count));
+            assert!(
+                matches!(options.action, Action::TractSlopes {count:n, with_gain:false} if n == count)
+            );
             assert_eq!(options.profile, Some(PhysicalProfile::Michael));
         }
         for invalid in ["0", "-1", "65", "1.2", "NaN", "--profile"] {
             assert!(parse(&["--tract-slopes", invalid]).is_err());
         }
         assert!(parse(&["--tract-slopes"]).is_err());
+        let settings = parse(&["--with-gain", "--tract-slopes", "64"])
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            settings.action,
+            Action::TractSlopes {
+                count: 64,
+                with_gain: true
+            }
+        ));
+        assert!(parse(&["--with-gain", "--replay"]).is_err());
+        assert!(parse(&["--geometry", "1", "--with-gain"]).is_err());
         for extra in [
             &["--capture"][..],
             &["--replay"],
@@ -589,6 +619,7 @@ mod tests {
             &["--semitones", "0"],
             &["--analysis-scale", "1.0"],
             &["--tract-slopes", "3"],
+            &["--with-gain", "--with-gain"],
             &["--profile", "unknown"],
         ] {
             let mut command = vec!["--tract-slopes", "2"];

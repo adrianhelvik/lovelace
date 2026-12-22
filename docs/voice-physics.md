@@ -760,9 +760,13 @@ areas and a velum area in mm² followed by K frequencies in Hz. Use
 For each frequency the reply gives 22 magnitude slopes in dB per
 natural log of effective oral width, then one slope in dB per square
 root of velum area in cm². Both directions use little-endian float32.
-Match the playback profile with `--profile`. These slopes assume a
-stationary tract and fixed flow. Always check the result by replaying
-the moving instrument.
+Use `--with-gain` to append the radiation magnitude in dB per unit
+glottal flow after each set of 23 slopes. The floor is −180 dB.
+Match the playback profile with `--profile`. In Python,
+`Renderer.tract_response(areas, frequencies)` returns the gain and
+slopes separately and accepts either a shared frequency grid or one
+per row. These calculations assume a stationary tract and fixed flow.
+Always check the result by replaying the moving instrument.
 
 #### Change the performance
 
