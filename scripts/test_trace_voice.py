@@ -157,6 +157,8 @@ class TraceTests(unittest.TestCase):
             directory = self.folder / str(count)
             info = trace.fit(source, directory, executable, model, profile="af_heart", iterations=count)
             self.assertEqual(info, json.loads((directory / "metrics.json").read_text()))
+            self.assertEqual(info["initialization"], "observer")
+            self.assertIn("model", info["sha256"])
             if count:
                 self.assertLess(info["selected_error_db"], info["initial_error_db"])
                 self.assertEqual(len(info["iteration_errors_db"]), count)
@@ -174,6 +176,8 @@ class TraceTests(unittest.TestCase):
         destination = self.folder / "render.wav"
         trace.render(motion, destination, executable)
         np.testing.assert_array_equal(sf.read(destination)[0], sf.read(directory / "physical.wav")[0])
+        self.assertEqual(trace.digest(destination), info["sha256"]["physical.wav"])
+        self.assertNotIn(b"PEAK", destination.read_bytes()[:80])
         with self.assertRaises(ValueError):
             trace.render(motion, destination, executable)
 

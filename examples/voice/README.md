@@ -120,6 +120,9 @@ The [voice lab](../../docs/voice-physics.md) explains how to make and
 listen to a closer imitation of a particular take. If you only have a
 recording, [recover editable movements from the sound](../../docs/voice-physics.md#fit-a-performance-from-sound-alone)
 and bend the melody with [a few keyframes](imitation/rise.tsv).
+To skip the learned observer entirely, try [starting from geometry](../../docs/voice-physics.md#start-from-geometry-alone).
+[This example](imitation/continuum.motion.tsv) stores just the resulting
+movements and plays on the generic physical instrument.
 
 ### Give the singer a vowel
 

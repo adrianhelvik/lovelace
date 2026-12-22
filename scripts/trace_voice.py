@@ -5,8 +5,8 @@
 # ///
 """Turn a dry voice recording into editable movements of the physical instrument.
 
-Fit needs the small movement estimator. Render needs only motion.tsv and
-the voice_mirror executable. Both work without a Kokoro voice pack.
+Fit can start with the movement observer or generated physical postures.
+Render needs only motion.tsv and the voice_mirror executable.
 """
 
 import argparse
@@ -24,6 +24,7 @@ if __name__ == "__main__":
 
 import numpy as np
 import soundfile as sf
+from scipy.io import wavfile
 from scipy.signal import resample_poly
 
 from voice_inversion import GAINS, PITCH, Inversion
@@ -122,7 +123,9 @@ def digest(path):
 
 def write_wave(path, samples):
     with path.open("xb") as stream:
-        sf.write(stream, samples, RATE, format="WAV", subtype="FLOAT")
+        # Avoid timestamped PEAK chunks. Replaying a take should reproduce
+        # the SHA-256 digest in the fit report, down to the WAV header.
+        wavfile.write(stream, RATE, np.asarray(samples, dtype=np.float32))
 
 
 def publish(folder, destination):
@@ -142,25 +145,38 @@ def publish(folder, destination):
         raise
 
 
-def fit(source, destination, executable, model=MODEL, *, profile=None, scale=1.,
-        iterations=6, jobs=2, progress=None):
-    """Capture and improve one motion trajectory, checking replay from disk."""
+def fit(source, destination, executable, model=None, *, profile=None, scale=None,
+        iterations=6, jobs=2, progress=None, initial="observer"):
+    """Initialize and improve one motion trajectory, checking replay from disk."""
+    if initial not in ("observer", "geometry"):
+        raise ValueError("initialization must be observer or geometry")
+    if initial == "geometry" and (model is not None or scale is not None):
+        raise ValueError("--model and --analysis-scale are only for observer initialization")
     if destination.exists() or destination.is_symlink():
         raise ValueError(f"{destination} already exists")
     if not 0 <= iterations <= MAX_ITERATIONS or not 1 <= jobs <= MAX_JOBS:
         raise ValueError(f"expected 0–{MAX_ITERATIONS} iterations and 1–{MAX_JOBS} jobs")
     reference, gain = load_audio(source)
     renderer = Renderer(executable, profile, len(reference))
-    hashes = {"renderer": digest(renderer.executable), "model": digest(model)}
-    captured = renderer.capture(reference, model, scale)
+    inputs = {"renderer": renderer.executable}
+    if initial == "observer":
+        inputs["model"] = MODEL if model is None else model
+        scale = 1. if scale is None else scale
+    hashes = {name: digest(path) for name, path in inputs.items()}
+    if initial == "geometry":
+        from voice_geometry import initialize
+
+        captured = initialize(reference, renderer)
+    else:
+        captured = renderer.capture(reference, inputs["model"], scale)
     if iterations:
         solver = Inversion(renderer, reference, captured)
         best, history = solver.solve(iterations, jobs, progress)
         controls, wave = best.controls, best.wave
-        initial = solver.initial.wave
+        starting_wave = solver.initial.wave
     else:
         controls = captured
-        initial = wave = renderer.render(captured)
+        starting_wave = wave = renderer.render(captured)
         history = []
     if not np.any(wave):
         raise ValueError("no sound from the physical instrument")
@@ -174,9 +190,9 @@ def fit(source, destination, executable, model=MODEL, *, profile=None, scale=1.,
         replay = Renderer(executable, body, count).render(restored)
         if not np.array_equal(replay, wave):
             raise RuntimeError("the saved movements did not reproduce the selected waveform")
-        if hashes != {"renderer": digest(renderer.executable), "model": digest(model)}:
+        if hashes != {name: digest(path) for name, path in inputs.items()}:
             raise RuntimeError("the renderer or observer changed during fitting")
-        for label, samples in (("reference", reference), ("start", initial), ("physical", wave)):
+        for label, samples in (("reference", reference), ("start", starting_wave), ("physical", wave)):
             write_wave(folder / f"{label}.wav", samples)
         metrics = {
             "reference_voice": source.stem or "Recording",
@@ -184,7 +200,8 @@ def fit(source, destination, executable, model=MODEL, *, profile=None, scale=1.,
             "samples": len(reference),
             "input_gain": gain,
             "output_profile": profile or "generic",
-            "analysis_scale": scale,
+            "initialization": initial,
+            **({"analysis_scale": scale} if initial == "observer" else {}),
             "iterations": iterations,
             "initial_error_db": history[0] if history else None,
             "prepared_error_db": history[1] if history else None,
@@ -218,10 +235,12 @@ def main(argv=None):
     fitting.add_argument("source", type=Path, help="mono audio, 0.05 to 20 seconds")
     fitting.add_argument("directory", type=Path, help="new directory for movements, measurements and audio")
     fitting.add_argument("--renderer", type=Path, required=True, help="voice_mirror executable")
-    fitting.add_argument("--model", type=Path, default=MODEL, help="PHYS49A observer")
+    fitting.add_argument("--initial", choices=("observer", "geometry"), default="observer",
+                         help="use the movement observer or generated physical postures")
+    fitting.add_argument("--model", type=Path, help="PHYS49A model for observer initialization")
     fitting.add_argument("--profile", choices=PROFILES, help="physical anatomy for playback")
-    fitting.add_argument("--analysis-scale", type=float, default=1., help="input formant scale, 0.65 to 1.45")
-    fitting.add_argument("--iterations", type=int, default=6, help="refinement steps, 0 for live capture only")
+    fitting.add_argument("--analysis-scale", type=float, help="observer input formant scale, 0.65 to 1.45")
+    fitting.add_argument("--iterations", type=int, default=6, help="refinement steps, 0 to replay the initial controls")
     fitting.add_argument("--jobs", type=int, default=2, help="parallel renderer processes, 1 to 4")
 
     playback = commands.add_parser("render", help="play or reshape the saved movements")
@@ -244,7 +263,7 @@ def main(argv=None):
         metrics = fit(
             args.source, args.directory, args.renderer, args.model,
             profile=args.profile, scale=args.analysis_scale, iterations=args.iterations,
-            jobs=args.jobs, progress=progress,
+            jobs=args.jobs, progress=progress, initial=args.initial,
         )
         print(json.dumps(metrics, indent=2))
     except (OSError, RuntimeError, ValueError, np.linalg.LinAlgError) as error:

@@ -402,7 +402,8 @@ before using the result.
 ### Fit a performance from sound alone
 
 [Trace a voice](../scripts/trace_voice.py) takes one dry mono recording.
-The words and melody can be unknown. The bundled [movement estimator](../examples/voice/imitation/two-voices.model)
+The words and melody can be unknown. By default the bundled
+[movement estimator](../examples/voice/imitation/two-voices.model)
 makes a first pass. An offline search plays candidate movements through
 the physical instrument and compares them with the recording. It can use
 later sounds to revise earlier movements. Use the live observer above
@@ -431,10 +432,45 @@ For your own audio, omit `--profile` to start with the generic instrument.
 The fitter accepts 0.05 to 20 seconds at 8–192 kHz. It resamples to
 24 kHz, raises quiet takes toward an RMS of 0.05 within the available
 headroom and records the gain in `metrics.json`. Use a new output
-directory for each fit. The first pass is fast. The default six
-iterations each run the physical voice many times. Use `--iterations 0`
-to save the observer's movements immediately or `--jobs 1` to limit the
-search to one renderer at a time.
+directory for each fit. The default six iterations each run the physical
+voice many times. Use `--iterations 0` to save the initial movements
+immediately or `--jobs 1` to limit the search to one renderer at a time.
+
+#### Start from geometry alone
+
+To leave out the learned movement estimator, use `--initial geometry`.
+This also works without a voice profile. It takes a few seconds to play
+the candidate mouth shapes on the instrument, even on a short recording.
+
+```sh
+uv run scripts/trace_voice.py fit examples/voice/imitation/continuum.wav bare \
+  --renderer "$mirror" --initial geometry --iterations 8
+uv run scripts/trace_voice.py render bare/motion.tsv bare-higher.wav \
+  --renderer "$mirror" --curve examples/voice/imitation/rise.tsv
+```
+
+The first pass tries 79 combinations of jaw, tongue, lips and nasal
+opening at 15 pitches, plus 22 sources of turbulent sound. It follows
+a path through those postures, then refines the individual movements
+using the same solver as the default fit. Listen to `start.wav` beside
+`physical.wav`. The first pass can miss entire words. `--model` and
+`--analysis-scale` apply only to `--initial observer`, the default.
+
+Both methods record their starting method and input hashes in
+`metrics.json`. Given the same renderer and environment, replay with
+no edits should match the SHA-256 of `physical.wav`. Fitting always
+uses the input recording, including in the geometry experiment.
+[The comparison](voice-lab-notebook.md#22-december--can-the-instrument-teach-itself-the-mouth-shapes)
+covers the two approaches on the same phrases.
+
+[The saved example](../examples/voice/imitation/continuum.motion.tsv)
+contains the generic instrument's fitted movements for this line.
+Play it directly to hear this version without a search or audio input.
+
+```sh
+uv run scripts/trace_voice.py render examples/voice/imitation/continuum.motion.tsv bare.wav \
+  --renderer "$mirror"
+```
 
 #### Change the performance
 

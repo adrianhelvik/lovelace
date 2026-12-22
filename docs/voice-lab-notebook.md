@@ -802,3 +802,66 @@ Lip agreement rose from 0.49 to 0.56. Posterior tongue agreement fell
 from 0.26 to 0.21. The two speakers read the same sentences. The
 sample is small and the results are exploratory. We keep acoustic,
 word and movement checks separate.
+
+## 22 December · Can the instrument teach itself the mouth shapes?
+
+The default estimator learned from earlier Kokoro experiments. We
+removed it from the entire chain, including the first guess. The
+[alternative](../scripts/voice_geometry.py) plays the instrument to
+find out what each posture sounds like at a range of pitches. It needs
+the recording to imitate. It receives no words, phonetic boundaries,
+learned weights or other recordings.
+
+Our candidate shapes vary jaw opening, a broad tongue constriction
+with compensating expansion behind it, and lip rounding. A second
+family pairs a narrower oral constriction with an open nasal port.
+They are hypotheses inspired by
+[MRI area functions](https://pubmed.ncbi.nlm.nih.gov/8675847/)
+and [constrictions superimposed on vowels](https://bpb-us-e2.wpmucdn.com/sites.arizona.edu/dist/f/80/files/2023/10/StoryBuntonJSLHR2010-1.pdf).
+They do not enforce tongue volume or fit a human MRI. The turbulent
+cases change constriction site, depth and obstacle position, with a
+separate glottal aspiration case. The
+[acoustic cues to fricative place](https://www.isca-archive.org/icslp_2000/jongman00b_icslp.html)
+suggest checking noise level and spectral shape separately.
+
+A minimum-cost path trades the spectrum match against movement from
+one posture to another. There is one path for voiced postures and
+one for noise. During a poorly observed interval a path can borrow
+evidence from either side. We interpolate areas in log space. The
+regular physical solver then has six iterations to move beyond the
+initial shapes. A control condition started from one neutral voiced
+posture but kept the pitch, level and turbulent source search.
+
+We fixed the three methods before comparing Heart and Michael on two
+spoken and two sung lines each. The eight takes are development material.
+Each pair of lines for a voice and style went to Whisper small.en q5_1
+as one unprompted group. Errors are edits relative to the written words.
+The references gave zero edits here. The dB columns are arithmetic
+means of the weighted fit error across four takes.
+
+| First guess | Speech, dB | Speech edits, before → after | Song, dB | Lyric edits, before → after |
+| --- | ---: | ---: | ---: | ---: |
+| Neutral | 3.12 | 38 → 1 of 38 | 2.85 | 18 → 13 of 18 |
+| Geometry | 2.82 | 25 → 0 of 38 | 1.75 | 13 → 4 of 18 |
+| Observer | 2.71 | 3 → 0 of 38 | 1.38 | 8 → 6 of 18 |
+
+The geometry fit made all four lyric errors on Michael. The observer
+made one on Michael and five on Heart. The acoustic error favored
+the observer on all four songs. This small comparison cannot settle
+which sounds more natural. All 24 saved performances replayed exactly.
+
+On [the line that moves into song](../examples/voice/imitation/continuum.wav),
+the geometry fit using Heart fell from 5.15 to 2.05 dB in eight steps.
+We could hear “rise” clearly. The final vowel of “did you hear it”
+drifted toward “at”. The same line with the learned start reached
+1.53 dB. A file comparison initially disagreed at byte 61 despite
+119,760 identical float samples. The WAV writer had included a timestamp
+in the peak metadata. Trace now writes float WAVs without this timestamp.
+
+We repeated the eight-step fit with the generic instrument in a separate
+folder with the observer and voice pack absent. Its error went from
+5.14 to 2.10 dB. [The saved movements](../examples/voice/imitation/continuum.motion.tsv)
+replayed to a file with the same SHA-256 as the selected physical WAV
+in that environment. The search took about 99 s on one worker for
+the 4.99 s take. The cost is incurred during the search, once per
+performance. The saved movements can be played at other pitches.
