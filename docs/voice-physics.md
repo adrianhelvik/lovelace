@@ -177,6 +177,13 @@ Only the movement and the simulator are needed for replay.
   0.86 also uses the learned inflection in speech. Fully sung notes
   follow their written contour. A pitch command changes the tissue
   loading. It cannot guarantee a sounding note.
+- **Long notes.** `--hold` keeps the main vowel of a long note and
+  moves the glide in “stay” or “light” closer to its end. It applies
+  to fully sung rows of at least 1.05 seconds with a single pitch.
+  Pitch and timing stay the same. A note whose shorter version needs
+  a very different mouth shape or pressure keeps its original
+  movement. `metrics.json` lists each changed vowel under `holds`.
+  The middle of a held vowel can sound too still.
 - **Movement.** Edit `motion.tsv` for individual gestures, or use
   `shape` for a [continuous curve](#imitate-one-take). This file
   gives absolute positions and pressures. The

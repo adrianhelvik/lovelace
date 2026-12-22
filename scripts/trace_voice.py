@@ -21,6 +21,7 @@ import math
 import os
 import sys
 import tempfile
+from dataclasses import asdict
 from numbers import Real
 from pathlib import Path
 
@@ -390,7 +391,7 @@ def fit(source, destination, executable, model=None, *, profile=None, scale=None
 
 
 def score(source, destination, planner, renderer, *, profile="af_heart", intonation=.86,
-          timing=None, native_time=False):
+          timing=None, native_time=False, hold=False):
     """Perform IPA with a learned movement controller and a physical body."""
     from voice_coach import DEFAULT_MODEL, Coach
     from voice_score import MAX_SCORE_BYTES, load_durations, read_limited, timing_bytes
@@ -401,8 +402,14 @@ def score(source, destination, planner, renderer, *, profile="af_heart", intonat
     hashes = {name: digest(path) for name, path in inputs.items()}
     document = read_limited(source, MAX_SCORE_BYTES)
     lengths = load_durations(timing) if timing is not None else None
-    take = Coach().plan(document.decode("utf-8"), planner, profile, timing=lengths,
-                        native_time=native_time, intonation=intonation)
+    text = document.decode("utf-8")
+    clock = dict(timing=lengths, native_time=native_time, intonation=intonation)
+    if hold:
+        from voice_hold import plan_held
+
+        take, holds = plan_held(Coach(), text, planner, profile, **clock)
+    else:
+        take = Coach().plan(text, planner, profile, **clock)
     body = Renderer(renderer, profile, take.score.samples)
     wave = body.render(take.controls)
     metrics = {
@@ -414,6 +421,8 @@ def score(source, destination, planner, renderer, *, profile="af_heart", intonat
         "timing": "explicit" if lengths is not None else "native" if native_time else "learned",
         "intonation": float(intonation),
     }
+    if hold:
+        metrics["holds"] = [asdict(item) for item in holds]
     with tempfile.TemporaryDirectory(dir=destination.parent) as stage:
         folder = Path(stage)
         (folder / "score.tsv").write_bytes(document)
@@ -590,6 +599,8 @@ def main(argv=None):
     scoring.add_argument("--profile", choices=("af_heart", "am_michael"), default="af_heart")
     scoring.add_argument("--intonation", type=float, default=.86, metavar="AMOUNT",
                          help="speech inflection from 0 (native pitch) to 1, preserving the melody")
+    scoring.add_argument("--hold", action="store_true",
+                         help="sustain the main vowel of a long single note and delay its glide")
     timing = scoring.add_mutually_exclusive_group()
     timing.add_argument("--timing", type=Path, help="one positive sample count per phone")
     timing.add_argument("--native-time", action="store_true", help="keep all native phone lengths")
@@ -676,7 +687,7 @@ def main(argv=None):
         if args.action == "score":
             metrics = score(args.source, args.directory, args.planner, args.renderer,
                             profile=args.profile, intonation=args.intonation,
-                            timing=args.timing, native_time=args.native_time)
+                            timing=args.timing, native_time=args.native_time, hold=args.hold)
             print(json.dumps(metrics, indent=2))
             return
         if args.action == "listen":

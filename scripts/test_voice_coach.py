@@ -94,6 +94,37 @@ class PhysicalPerformance(unittest.TestCase):
         middle = wave[rest.start + RATE // 40 : rest.end - RATE // 40]
         self.assertLess(np.sqrt(np.mean(middle**2)), 1.0e-4)
 
+    def test_cli_can_hold_a_single_vowel_without_changing_the_recorded_clock(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "line.tsv"
+            source.write_text("deɪ\t2.5\t64\t1\n_\t.25\n", encoding="utf-8")
+            plain, held = root / "plain", root / "held"
+            report = trace_voice.score(source, plain, PLANNER, BODY)
+            self.assertNotIn("holds", report)
+            timing = plain / "timing.txt"
+            with patch("builtins.print"):
+                trace_voice.main([
+                    "score", str(source), str(held), "--hold", "--timing", str(timing),
+                    "--planner", str(PLANNER), "--renderer", str(BODY),
+                ])
+            receipt = json.loads((held / "metrics.json").read_text())
+            self.assertEqual(receipt["timing"], "explicit")
+            self.assertEqual((held / "timing.txt").read_bytes(), timing.read_bytes())
+            self.assertEqual((held / "score.tsv").read_bytes(), source.read_bytes())
+            self.assertEqual([mark["block"] for mark in receipt["holds"]], [0])
+            start, end = (receipt["holds"][0][name] for name in ("start", "end"))
+            before, _, _ = read_motion(plain / "motion.tsv")
+            after, _, _ = read_motion(held / "motion.tsv")
+            np.testing.assert_array_equal(before[:, 25], after[:, 25])
+            changed = np.any(before != after, axis=1)
+            positions = np.flatnonzero(changed) * HOP
+            self.assertGreater(len(positions), 0)
+            self.assertGreaterEqual(positions.min(), start)
+            self.assertLess(positions.max(), end)
+            trace_voice.render(held / "motion.tsv", root / "again.wav", BODY)
+            self.assertEqual((root / "again.wav").read_bytes(), (held / "physical.wav").read_bytes())
+
     def test_cli_and_replay_without_score_pack_or_preview(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
