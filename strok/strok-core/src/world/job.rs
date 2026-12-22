@@ -23,6 +23,10 @@ pub struct WorldJob {
     pub backdrop: Backdrop,
     pub floor: Option<Floor>,
     pub things: Vec<Thing>,
+    /// The middle of all things at rest, and how far they reach from there.
+    /// The lamps of a studio hang around it.
+    pub middle: Vec3,
+    pub reach: f64,
     /// Drawings used as surfaces. Materials refer to them by index.
     pub pictures: Vec<Picture>,
 }

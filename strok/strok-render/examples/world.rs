@@ -103,6 +103,8 @@ fn main() {
             shadow_only: false,
         }),
         things,
+        middle: [0.0, 0.4, 0.0],
+        reach: 1.2,
         pictures: Vec::new(),
     };
     let context = RenderContext::new();

@@ -1132,6 +1132,18 @@ pub fn apply_timeline_and_scheme(scene: &Scene, t: f64, scheme: Option<&str>) ->
     resolve::apply_scheme(&out, final_scheme)
 }
 
+fn world_mut<'a>(
+    nodes: &'a mut [SceneNode],
+    name: &str,
+) -> Option<&'a mut crate::world::model::World> {
+    nodes.iter_mut().find_map(|node| match node {
+        SceneNode::World(w) if w.name == name => Some(&mut **w),
+        SceneNode::Group(g) => world_mut(&mut g.children, name),
+        SceneNode::Frame(f) => world_mut(&mut f.children, name),
+        _ => None,
+    })
+}
+
 fn apply_world_track(
     nodes: &mut [SceneNode],
     world: &str,
@@ -1146,18 +1158,13 @@ fn apply_world_track(
         }
         StrokError::ParseError(message)
     };
-    let names: Vec<String> = nodes
-        .iter()
-        .filter_map(|n| match n {
-            SceneNode::World(w) => Some(w.name.clone()),
-            _ => None,
-        })
-        .collect();
-    let found = nodes.iter_mut().find_map(|n| match n {
-        SceneNode::World(w) if w.name == world => Some(w),
-        _ => None,
+    let mut names: Vec<String> = Vec::new();
+    crate::scene::visit_nodes(nodes, &mut |node| {
+        if let SceneNode::World(w) = node {
+            names.push(w.name.clone());
+        }
     });
-    let Some(found) = found else {
+    let Some(found) = world_mut(nodes, world) else {
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
         let message = format!("the timeline refers to a world '{world}', which does not exist");
         return Err(missing(message, world, &names));

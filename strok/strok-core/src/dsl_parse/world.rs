@@ -384,6 +384,9 @@ pub(super) fn parse_world(line: &Line, body: &[Line], env: &Env) -> Result<World
         positive(line, &attrs, "samples", env)?.map(|n| n.round().clamp(1.0, 65536.0) as u32);
     world.exposure = number(line, &attrs, "exposure", env)?;
     add_lines(&mut world, body, env, None)?;
+    let mut still = World::new(world.name.clone());
+    add_lines(&mut still, body, &env.at_rest(), None)?;
+    world.rest = still.things;
     Ok(world)
 }
 

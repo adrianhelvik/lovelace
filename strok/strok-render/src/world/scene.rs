@@ -244,42 +244,6 @@ fn surface(m: &Material, paper_white: f64) -> Surface {
     }
 }
 
-/// Half extents and center, in the thing's own axes.
-fn extent(form: &Form) -> (Vec3, Vec3) {
-    let size = match form {
-        Form::Box { size, .. }
-        | Form::Sphere { size }
-        | Form::Cylinder { size, .. }
-        | Form::Cone { size, .. }
-        | Form::Torus { size }
-        | Form::Capsule { size }
-        | Form::Extrude { size, .. }
-        | Form::Lathe { size, .. } => *size,
-        Form::Card { width, height, .. } => [*width, *height, 0.0],
-        Form::Model { size, .. } => size.unwrap_or([1.0; 3]),
-    };
-    (scale(size, 0.5), [0.0, size[1] / 2.0, 0.0])
-}
-
-/// The box around everything that was placed, as center and radius.
-fn bounds(job: &WorldJob) -> (Vec3, f64) {
-    let (mut low, mut high) = ([f64::MAX; 3], [f64::MIN; 3]);
-    for thing in &job.things {
-        let (half, center) = extent(&thing.form);
-        let c = add(turn(&thing.turn, center), thing.at);
-        for i in 0..3 {
-            let r: f64 = (0..3).map(|k| (thing.turn[k][i] * half[k]).abs()).sum();
-            low[i] = low[i].min(c[i] - r);
-            high[i] = high[i].max(c[i] + r);
-        }
-    }
-    if job.things.is_empty() {
-        return ([0.0, 0.5, 0.0], 1.0);
-    }
-    let center = scale(add(low, high), 0.5);
-    (center, (length(sub(high, low)) / 2.0).max(1e-3))
-}
-
 /// A lamp of a studio: where it hangs, its size, and the light it gives at the
 /// center of the scene. Lengths are in scene radii.
 struct Panel {
@@ -330,7 +294,7 @@ fn aim(from: Vec3, to: Vec3) -> [Vec3; 3] {
 }
 
 pub fn lay_out(job: &WorldJob) -> Layout {
-    let (center, radius) = bounds(job);
+    let (center, radius) = (job.middle, job.reach);
     let mut items = Vec::new();
     let mut lamp_level = 0.0;
     let (sky, strength) = match job.light {

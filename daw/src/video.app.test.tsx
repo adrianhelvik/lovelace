@@ -102,3 +102,15 @@ it("moves an animated object and its entire path together without changing timin
   expect(moved).toContain("at=40,68 size=96x96");
   expect(moved).toContain("0s..3s disc at 40,68 -> 62,48 ease=in");
 });
+
+it("draws a room roughly while it plays, and clearer and clearer when it rests", async () => {
+  tauri.respond("video_prepare", { id: 1, info: { width: 1280, height: 720, duration: 12, fps: 30, shots: [], has_audio: false, has_world: true } });
+  await openWorkspace();
+  const frames = () => tauri.calls("video_frame").map(([, args]) => args as { time: number; width: number; quality: number });
+  await waitFor(() => expect(frames().map((f) => f.quality)).toEqual([0.03, 0.2, 1]));
+  // The layers do not depend on the light.
+  expect(tauri.calls("video_layers")).toHaveLength(1);
+  fireEvent.click(button("Next frame"));
+  await waitFor(() => expect(frames().slice(3).map((f) => f.quality)).toEqual([0.03, 0.2, 1]));
+  expect(new Set(frames().slice(3).map((f) => f.time))).toEqual(new Set([1 / 30]));
+});

@@ -807,7 +807,11 @@ fn emit_node(node: &SceneNode, indent: usize, out: &mut String) {
         }
         SceneNode::Frame(fr) => emit_frame(fr, indent, out),
         SceneNode::Instance(i) => emit_instance(i, indent, out),
-        SceneNode::World(w) => out.push_str(&crate::world::emit_world(w)),
+        SceneNode::World(w) => {
+            for line in crate::world::emit_world(w).lines() {
+                out.push_str(&format!("{prefix}{line}\n"));
+            }
+        }
     }
 }
 

@@ -706,7 +706,8 @@ impl LineParser {
                 let line = self.advance().clone();
                 self.collect_body(base_indent); // `let` is single-line; ignore stray body
                 let (name, source, value) = parse_let_line(&line, &self.env, scene)?;
-                self.env.set(name.clone(), value);
+                let (_, _, at_rest) = parse_let_line(&line, &self.env.at_rest(), scene)?;
+                self.env.set_moving(name.clone(), value, at_rest);
                 scene.lets.push((name, source, value));
             }
             "shape" => {
@@ -2372,12 +2373,16 @@ fn parse_container_body(
                 body_line, &sub_body, env,
             )?)),
             "instance" => children.push(SceneNode::Instance(parse_instance_line(body_line, env)?)),
+            "world" => {
+                let world = world::parse_world(body_line, &sub_body, env)?;
+                children.push(SceneNode::World(Box::new(world)));
+            }
             _ => {
                 return Err(parse_err(
                     body_line,
                     &format!(
                         "unexpected '{}' in frame/component (allowed: fill, round-corners, \
-                         opacity, place, group, frame, instance)",
+                         opacity, place, group, frame, instance, world)",
                         keyword
                     ),
                 ));
@@ -3664,13 +3669,18 @@ fn eval_rotation(line: &Line, v: &str, env: &Env) -> Result<Rotation> {
 /// be a valid identifier and must not shadow a design-token / palette name; the
 /// expression is evaluated against `env` (earlier lets are already bound).
 fn parse_let_line(line: &Line, env: &Env, scene: &Scene) -> Result<(String, String, f64)> {
-    if line.tokens.len() < 3 {
+    // `let col 310`, `let col = 310` and `let col=310` all say the same.
+    let rest = line.tokens[1..].join(" ").replacen('=', " ", 1);
+    let mut words = rest.split_whitespace();
+    let name = words.next().unwrap_or_default().to_string();
+    // Expressions are space-free, so what is left is one expression.
+    let source: String = words.collect();
+    if source.is_empty() {
         return Err(parse_err(
             line,
             "let requires a name and an expression (e.g. `let col 310`)",
         ));
     }
-    let name = line.tokens[1].clone();
     validate_ident(&name).map_err(|e| parse_err(line, &format!("invalid let name: {e}")))?;
 
     // A `let` must not shadow a design-token / palette entry name — a `$name`
@@ -3682,9 +3692,6 @@ fn parse_let_line(line: &Line, env: &Env, scene: &Scene) -> Result<(String, Stri
         ));
     }
 
-    // Expressions are space-free; the tokenizer split on spaces, so re-join any
-    // stray-spaced remainder into one source string.
-    let source = line.tokens[2..].join("");
     let value = eval_scalar_l(line, &source, env)?;
     Ok((name, source, value))
 }
@@ -3863,6 +3870,14 @@ fn expand_node(line: &Line, body: &[Line], context: &mut ExpansionContext<'_>) -
             }
             context.out_nodes.push(SceneNode::Instance(instance));
         }
+        "world" => {
+            let mut world = world::parse_world(line, body, context.env)?;
+            world.name.push_str(context.suffix);
+            if context.in_repeat {
+                context.repeat_expanded.insert(world.name.clone());
+            }
+            context.out_nodes.push(SceneNode::World(Box::new(world)));
+        }
         "group" => {
             let mut group = parse_group_header(line, context.env)?;
             let mut children = Vec::new();
@@ -3909,7 +3924,7 @@ fn expand_node(line: &Line, body: &[Line], context: &mut ExpansionContext<'_>) -
             return Err(parse_err(
                 line,
                 &format!(
-                    "unexpected '{}' in group or repeat body (allowed: place, instance, group, createlink, repeat)",
+                    "unexpected '{}' in group or repeat body (allowed: place, instance, group, world, createlink, repeat)",
                     keyword
                 ),
             ));

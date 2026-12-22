@@ -24,6 +24,21 @@ const MOTION_WIDTH: u32 = 640;
 const MOTION_SECONDS: f64 = 4.;
 const MAX_MOTION_SECONDS: f64 = 10.;
 const MAX_MOTION_FRAMES: u32 = 600;
+/// Enough light to judge a room by, in about a second for a small frame.
+const FRAME_QUALITY: f64 = 0.15;
+const MOTION_QUALITY: f64 = 0.06;
+
+fn quality_schema(default: f64) -> Value {
+    json!({"type": "number", "exclusiveMinimum": 0, "maximum": 1, "default": default, "description": "How much light a `world` gets. Low values are quick and a little blotchy, and 1 is for the finished film. Flat drawings always look the same."})
+}
+
+fn quality(args: &Args, default: f64) -> Result<f64, String> {
+    match number(args, "quality")? {
+        Some(q) if q > 0. && q <= 1. => Ok(q),
+        Some(_) => Err("`quality` must be greater than 0 and at most 1.".into()),
+        None => Ok(default),
+    }
+}
 
 pub(super) fn definitions() -> Vec<Value> {
     let drawing = with(
@@ -59,6 +74,7 @@ pub(super) fn definitions() -> Vec<Value> {
             "inputSchema": schema(with(drawing.clone(), json!({
                 "at": {"type": "array", "items": {"oneOf": [{"type": "number", "minimum": 0},{"type": "string"}]}, "maxItems": MAX_FRAMES, "default": [0], "description": "Zero-based positions, e.g. [0, 1.25, \"4beats\", \"2bars\"]. Use [] for timeline only."},
                 "width": {"type": "integer", "minimum": 1, "maximum": MAX_WIDTH, "default": DEFAULT_WIDTH, "description": "PNG width. Up to four megapixels across all frames."},
+                "quality": quality_schema(FRAME_QUALITY),
                 "layers": {"type": "boolean", "default": false, "description": "Include names and bounds in document coordinates at the first frame of a single scene."},
                 "audio_duration_s": {"type": "number", "exclusiveMinimum": 0, "maximum": 10, "description": "Also return this many seconds of WAV from the first position."}
             })), &[]),
@@ -70,6 +86,7 @@ pub(super) fn definitions() -> Vec<Value> {
             "description": "Render a short playable MP4 to a fresh temporary file and return its path in saved. Uses the same timeline, linked footage and soundtrack as render_video. Open the file locally to judge motion and music together, then remove it when done. Requires ffmpeg.",
             "inputSchema": schema(with(drawing.clone(), json!({
                 "range": {"type": "string", "description": format!("Zero-based start..end, e.g. 1s..4s or 2beats..2bars. Defaults to the first {MOTION_SECONDS} seconds or less for shorter films. Up to {MAX_MOTION_SECONDS} seconds and {MAX_MOTION_FRAMES} frames.")},
+                "quality": quality_schema(MOTION_QUALITY),
                 "width": {"type": "integer", "minimum": 1, "maximum": MAX_WIDTH, "description": format!("Width in pixels. Defaults to the document width up to {MOTION_WIDTH} pixels.")}
             })), &[]),
             "annotations": {"readOnlyHint": false, "destructiveHint": false}
@@ -82,6 +99,7 @@ pub(super) fn definitions() -> Vec<Value> {
                 "save_to": {"type": "string", "description": "Destination .mp4 path."},
                 "overwrite": {"type": "boolean", "description": OVERWRITE},
                 "range": {"type": "string", "description": "Optional start..end, e.g. 1s..4s or 0bars..2bars. Positions count from zero."},
+                "quality": quality_schema(1.),
                 "width": {"type": "integer", "minimum": 1, "maximum": 4096, "description": "Output width, preserving aspect ratio. Defaults to the document width."}
             })), &["save_to"]),
             "annotations": {"readOnlyHint": false, "destructiveHint": true}
@@ -296,6 +314,7 @@ pub(super) fn preview_video(args: &Args, cache: &mut AudioCache) -> Result<Outpu
     let positions = positions(args)?;
     let width = width(args, MAX_WIDTH)?.unwrap_or(DEFAULT_WIDTH);
     let layers = args.flag("layers", false)?;
+    let quality = quality(args, FRAME_QUALITY)?;
     let audio_duration = number(args, "audio_duration_s")?;
     if audio_duration.is_some_and(|s| s <= 0. || s > 10.) {
         return Err("`audio_duration_s` must be greater than zero and at most 10 seconds.".into());
@@ -337,7 +356,7 @@ pub(super) fn preview_video(args: &Args, cache: &mut AudioCache) -> Result<Outpu
     let mut media = Vec::with_capacity(times.len() + usize::from(clip.is_some()));
     for time in times {
         let png = preview
-            .frame(time, width)
+            .frame_with_draft(time, width, quality, None)
             .map_err(|e| format!("At {time}s: {e:#}"))?;
         media.push(media_block("image", "image/png", &png));
     }
@@ -354,6 +373,7 @@ pub(super) fn preview_video(args: &Args, cache: &mut AudioCache) -> Result<Outpu
 
 pub(super) fn preview_motion(args: &Args, cache: &mut AudioCache) -> Result<Output, String> {
     let width = width(args, MAX_WIDTH)?;
+    let quality = quality(args, MOTION_QUALITY)?;
     let passage = args.maybe_text("range")?.map(str::parse).transpose()?;
     let composition = Composition::prepare(args, cache)?;
     let info = composition.preview.info();
@@ -383,7 +403,7 @@ pub(super) fn preview_motion(args: &Args, cache: &mut AudioCache) -> Result<Outp
         .tempfile()
         .map_err(|e| e.to_string())?
         .into_temp_path();
-    let result = movie(composition, &path, Some(width), Some(passage), true)?;
+    let result = movie(composition, &path, Some(width), Some(passage), quality, true)?;
     path.keep().map_err(|e| e.to_string())?;
     Ok(result)
 }
@@ -396,9 +416,17 @@ pub(super) fn render_video(args: &Args, cache: &mut AudioCache) -> Result<Output
     }
     song::writable(save_to, overwrite)?;
     let width = width(args, 4096)?;
+    let quality = quality(args, 1.)?;
     let passage = args.maybe_text("range")?.map(str::parse).transpose()?;
     let composition = Composition::prepare(args, cache)?;
-    movie(composition, Path::new(save_to), width, passage, overwrite)
+    movie(
+        composition,
+        Path::new(save_to),
+        width,
+        passage,
+        quality,
+        overwrite,
+    )
 }
 
 fn movie(
@@ -406,6 +434,7 @@ fn movie(
     path: &Path,
     width: Option<u32>,
     passage: Option<Passage>,
+    quality: f64,
     overwrite: bool,
 ) -> Result<Output, String> {
     let info = composition.preview.info();
@@ -425,6 +454,7 @@ fn movie(
         path,
         width,
         passage,
+        quality,
         overwrite,
     )?;
     let meta = json!({

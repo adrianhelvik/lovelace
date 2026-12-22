@@ -28,22 +28,21 @@ use std::collections::HashMap;
 #[derive(Debug, Clone, Default)]
 pub struct Env {
     vars: HashMap<String, f64>,
+    /// What moving variables are when the clock stands at zero.
+    resting: HashMap<String, f64>,
     time: TimeContext,
 }
 
 impl Env {
     pub fn new() -> Self {
-        Env {
-            vars: HashMap::new(),
-            time: TimeContext::default(),
-        }
+        Env::default()
     }
 
     /// Create an environment seeded with a [`TimeContext`] for animated frame evaluation.
     pub fn with_time(time: TimeContext) -> Self {
         Env {
-            vars: HashMap::new(),
             time,
+            ..Env::default()
         }
     }
 
@@ -59,7 +58,27 @@ impl Env {
 
     /// Bind (or rebind) `name` to `value`.
     pub fn set(&mut self, name: impl Into<String>, value: f64) {
-        self.vars.insert(name.into(), value);
+        let name = name.into();
+        self.resting.remove(&name);
+        self.vars.insert(name, value);
+    }
+
+    /// Like [`Env::set`], for a variable with another value at the start.
+    pub fn set_moving(&mut self, name: impl Into<String>, value: f64, at_rest: f64) {
+        let name = name.into();
+        self.vars.insert(name.clone(), value);
+        self.resting.insert(name, at_rest);
+    }
+
+    /// The same variables at time zero, and in silence.
+    pub fn at_rest(&self) -> Self {
+        let mut vars = self.vars.clone();
+        vars.extend(self.resting.iter().map(|(k, v)| (k.clone(), *v)));
+        Env {
+            vars,
+            resting: HashMap::new(),
+            time: TimeContext::at_seconds(0.0, self.time.duration, self.time.fps),
+        }
     }
 
     /// Look up `name`, preferring explicit user bindings and falling back to

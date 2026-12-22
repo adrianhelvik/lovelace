@@ -215,6 +215,10 @@ pub struct World {
     pub floor: Option<FloorSpec>,
     pub backdrop: Option<BackdropSpec>,
     pub things: Vec<ThingSpec>,
+    /// The same things at time zero, before any timeline. The lamps hang around
+    /// them, and a camera without a target shows them, so that neither follows
+    /// something that moves.
+    pub rest: Vec<ThingSpec>,
     pub cameras: Vec<CameraSpec>,
     /// What a timeline has chosen for this moment. The first camera otherwise.
     pub view: Option<View>,
@@ -234,6 +238,7 @@ impl World {
             floor: None,
             backdrop: None,
             things: Vec::new(),
+            rest: Vec::new(),
             cameras: Vec::new(),
             view: None,
         }

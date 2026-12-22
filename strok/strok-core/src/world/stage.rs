@@ -38,7 +38,18 @@ pub fn stage(scene: &Scene, world: &World) -> Stage {
         pictures: Vec::new(),
         drawings: HashMap::new(),
     };
-    let placed = props.place_all(world);
+    let placed = props.place_all(&world.things);
+    let rest = if world.rest == world.things {
+        None
+    } else {
+        // Only their places matter, so their pictures are thrown away.
+        let mut props = Props {
+            scene,
+            pictures: Vec::new(),
+            drawings: std::mem::take(&mut props.drawings),
+        };
+        Some(props.place_all(&world.rest))
+    };
 
     let light = light(world.light.as_ref());
     let studio = matches!(light, Light::Studio { .. } | Light::Dark);
@@ -73,9 +84,12 @@ pub fn stage(scene: &Scene, world: &World) -> Stage {
     let set = Set {
         world,
         placed: &placed,
+        rest: rest.as_deref().unwrap_or(&placed),
         aspect: area.w / area.h.max(1e-9),
     };
     let shot = set.shot();
+    let still: Vec<Vec3> = set.rest.iter().flat_map(corners).collect();
+    let (middle, reach) = extent(&still);
     let lens = Lens {
         eye: shot.eye(),
         forward: shot.forward,
@@ -102,6 +116,8 @@ pub fn stage(scene: &Scene, world: &World) -> Stage {
             backdrop,
             floor,
             things: placed.into_iter().map(|p| p.thing).collect(),
+            middle,
+            reach,
             pictures: props.pictures,
         },
         seen,
@@ -505,17 +521,13 @@ fn reach(form: &Form, turn: &[Vec3; 3], half: Vec3) -> f64 {
 }
 
 impl Props<'_> {
-    fn place_all(&mut self, world: &World) -> Vec<Placed> {
-        let mut built: Vec<Placed> = world
-            .things
-            .iter()
-            .filter_map(|spec| self.build(spec))
-            .collect();
+    fn place_all(&mut self, things: &[ThingSpec]) -> Vec<Placed> {
+        let mut built: Vec<Placed> = things.iter().filter_map(|spec| self.build(spec)).collect();
         // Things can stand on each other in any order.
         let index = |name: &str, built: &[Placed]| built.iter().position(|p| p.thing.name == name);
         let mut done: Vec<bool> = vec![false; built.len()];
-        for _ in 0..world.things.len() {
-            for spec in &world.things {
+        for _ in 0..things.len() {
+            for spec in things {
                 let Some(i) = index(&spec.name, &built).filter(|i| !done[*i]) else {
                     continue;
                 };
@@ -765,6 +777,8 @@ fn swing(a: Vec3, b: Vec3, t: f64) -> Vec3 {
 struct Set<'a> {
     world: &'a World,
     placed: &'a [Placed],
+    /// The same things before anything moves.
+    rest: &'a [Placed],
     aspect: f64,
 }
 
@@ -821,26 +835,37 @@ impl Set<'_> {
             };
         }
 
-        let aimed: Vec<&Placed> = match &camera.look {
-            Some(Target::Thing(name)) => self.find(name).into_iter().collect(),
-            Some(Target::Point(_)) => Vec::new(),
-            None => self.placed.iter().collect(),
+        // A camera follows the thing it looks at. How much it shows is decided
+        // at rest, so that it does not zoom while something turns or grows.
+        let target = match &camera.look {
+            Some(Target::Thing(name)) => self.find(name),
+            _ => None,
         };
-        let framed: Vec<Vec3> = if aimed.is_empty() {
-            self.placed.iter().flat_map(corners).collect()
-        } else {
-            aimed.iter().flat_map(|p| corners(p)).collect()
+        let aimed: Vec<&Placed> = match target {
+            Some(found) => {
+                let name = &found.thing.name;
+                self.rest.iter().filter(|p| p.thing.name == *name).collect()
+            }
+            None => self.rest.iter().collect(),
         };
-        let pivot = match &camera.look {
-            Some(Target::Point(point)) => *point,
-            _ => middle(&framed),
+        let framed: Vec<Vec3> = aimed.iter().flat_map(|p| corners(p)).collect();
+        let (still, _) = extent(&framed);
+        let pivot = match (&camera.look, target) {
+            (Some(Target::Point(point)), _) => *point,
+            (_, Some(found)) => found.center,
+            _ => still,
+        };
+        let still = match camera.look {
+            Some(Target::Point(_)) => pivot,
+            _ => still,
         };
 
         let forward = match camera.from {
             Some(from) => unit(sub(pivot, from)),
             None => {
                 // Straight on for flat pages, and from the side for solids.
-                let flat = !aimed.is_empty() && aimed.iter().all(|p| p.flat);
+                let pointed = matches!(camera.look, Some(Target::Point(_)));
+                let flat = !pointed && !aimed.is_empty() && aimed.iter().all(|p| p.flat);
                 let usual = if flat { (0.0, 0.0) } else { (24.0, 14.0) };
                 let (right, above) = camera.orbit.unwrap_or(usual);
                 let (sr, cr) = right.to_radians().sin_cos();
@@ -865,7 +890,7 @@ impl Set<'_> {
             (None, None) => framed
                 .iter()
                 .map(|p| {
-                    let v = sub(*p, pivot);
+                    let v = sub(*p, still);
                     let x = dot(v, right).abs() / (half_width * 0.84);
                     let y = dot(v, up).abs() / (half_width / self.aspect * 0.84);
                     x.max(y) - dot(v, forward)
@@ -899,20 +924,18 @@ fn opening(focus: f64, lens: f64, aperture: f64) -> f64 {
     focus * 0.008 * (lens / 50.0) * (2.8 / aperture)
 }
 
-fn middle(points: &[Vec3]) -> Vec3 {
+/// The middle of the box around some points, and half its diagonal.
+fn extent(points: &[Vec3]) -> (Vec3, f64) {
     if points.is_empty() {
-        return [0.0, 0.5, 0.0];
+        return ([0.0, 0.5, 0.0], 1.0);
     }
     let edge = |pick: fn(f64, f64) -> f64, from: f64| -> Vec3 {
         std::array::from_fn(|i| points.iter().map(|p| p[i]).fold(from, pick))
     };
-    scale(
-        add(
-            edge(f64::min, f64::INFINITY),
-            edge(f64::max, f64::NEG_INFINITY),
-        ),
-        0.5,
-    )
+    let low = edge(f64::min, f64::INFINITY);
+    let high = edge(f64::max, f64::NEG_INFINITY);
+    let reach = length(sub(high, low)) / 2.0;
+    (scale(add(low, high), 0.5), reach.max(1e-3))
 }
 
 /// The rectangle in the document that a thing is seen in.

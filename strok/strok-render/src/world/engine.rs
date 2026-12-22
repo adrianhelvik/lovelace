@@ -912,6 +912,8 @@ mod tests {
                 turn: rotation([0.0; 3]),
                 at: [0.0; 3],
             }],
+            middle: [0.0, 0.5, 0.0],
+            reach: 0.9,
             pictures: Vec::new(),
         }
     }

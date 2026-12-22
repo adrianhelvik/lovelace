@@ -35,6 +35,9 @@ pub struct PreviewInfo {
     /// Something the author should know, such as why the picture is empty.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// Whether the film has a room with depth. Ask for a low quality first, and
+    /// for the full quality when the picture stands still.
+    pub has_world: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -138,6 +141,7 @@ impl Preview {
             clock,
             shots,
             note: self.plan.note().map(str::to_owned),
+            has_world: self.plan.has_world(),
         }
     }
 
@@ -159,9 +163,11 @@ impl Preview {
         width: Option<u32>,
         passage: Option<Passage>,
         fallback_audio: Option<PathBuf>,
+        quality: f64,
     ) -> Result<crate::VideoReport> {
         let options = AnimateOptions {
             width,
+            world_samples: Some(quality),
             passage,
             fallback_audio,
             background: self.render_options.background.clone(),
@@ -181,12 +187,19 @@ impl Preview {
 
     /// Render an absolute document timestamp to PNG, preserving its aspect ratio.
     pub fn frame(&self, time: f64, width: u32) -> Result<Vec<u8>> {
-        self.frame_with_draft(time, width, None)
+        self.frame_with_draft(time, width, 1.0, None)
     }
 
     /// During direct manipulation only the single scene's geometry changes.
     /// Reuse its score, resources and clock until the pointer is released.
-    pub fn frame_with_draft(&self, time: f64, width: u32, draft: Option<&str>) -> Result<Vec<u8>> {
+    /// `quality` is the share of their light that worlds get, up to 1.
+    pub fn frame_with_draft(
+        &self,
+        time: f64,
+        width: u32,
+        quality: f64,
+        draft: Option<&str>,
+    ) -> Result<Vec<u8>> {
         let time = self.clamped_time(time)?;
         if width == 0 {
             bail!("preview width must be greater than 0");
@@ -198,7 +211,10 @@ impl Preview {
             time,
             width,
             height,
-            &self.render_options,
+            &RenderOptions {
+                world_samples: Some(quality),
+                ..self.render_options.clone()
+            },
             self.scheme.as_deref(),
             false,
             draft,
@@ -299,6 +315,37 @@ group fixed at=30,4
 ";
 
     #[test]
+    fn a_film_tells_whether_it_has_a_world_wherever_that_is() {
+        let has_world = |source: &str| {
+            Preview::new(source, None, &AnimateOptions::default())
+                .unwrap()
+                .info()
+                .has_world
+        };
+        let world = "world room\n  place ball solid=sphere at=0,0,0 size=1\n";
+        let inside = world.replace('\n', "\n  ");
+        assert!(!has_world("documentsize 64x32\n"));
+        assert!(has_world(&format!("documentsize 64x32\n{world}")));
+        assert!(has_world(&format!(
+            "documentsize 64x32\ncomponent stage\n  {inside}\ninstance one from=stage\n"
+        )));
+    }
+
+    #[test]
+    fn low_quality_only_changes_worlds() {
+        let flat = Preview::new(CARD, None, &AnimateOptions::default()).unwrap();
+        let frame = |preview: &Preview, quality| preview.frame_with_draft(0.0, 64, quality, None);
+        assert_eq!(frame(&flat, 0.01).unwrap(), frame(&flat, 1.0).unwrap());
+        if !strok_render::world::available() {
+            eprintln!("skipped: worlds need a graphics card with ray tracing");
+            return;
+        }
+        let world = "documentsize 64x32\nworld room\n  place ball solid=sphere size=1\n";
+        let world = Preview::new(world, None, &AnimateOptions::default()).unwrap();
+        assert_ne!(frame(&world, 0.01).unwrap(), frame(&world, 1.0).unwrap());
+    }
+
+    #[test]
     fn preview_owns_its_plan_and_renders_the_same_frames_as_export() {
         fn assert_send_sync<T: Send + Sync>() {}
         assert_send_sync::<Preview>();
@@ -319,7 +366,9 @@ group fixed at=30,4
             (64.0, 32.0, 2.0, 2.0)
         );
         let moved = CARD.replace("30,4", "18,8");
-        let draft = preview.frame_with_draft(1.5, 64, Some(&moved)).unwrap();
+        let draft = preview
+            .frame_with_draft(1.5, 64, 1.0, Some(&moved))
+            .unwrap();
         assert_eq!(
             draft,
             Preview::new(&moved, None, &options)

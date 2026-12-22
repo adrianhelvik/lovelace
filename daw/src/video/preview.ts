@@ -9,6 +9,8 @@ export interface PreviewInfo {
   fps: number;
   shots: { name: string; path: string; start: number; end: number }[];
   has_audio: boolean;
+  /** The film has a room with depth, which takes a while to light. */
+  has_world?: boolean;
   clock?: { bpm: number; beats_per_bar: number; changes: [number, number][] };
 }
 
@@ -35,8 +37,13 @@ interface Frame {
   time: number;
   width: number;
   playing: boolean;
+  /** Shares of the light to draw with, one after the other. */
+  qualities: number[];
   draft?: string;
 }
+
+const MOVING = [0.03];
+const RESTING = [0.03, 0.2, 1];
 
 /** One render in flight, one replaceable request. Never queue a movie's
  * worth of frames when the renderer is slower than the audio callback. */
@@ -95,20 +102,25 @@ export function createVideoPreview(
       const frame = pending;
       const edit = generation;
       pending = undefined;
-      try {
-        const [pixels, bounds] = await Promise.all([
-          invoke<ArrayBuffer>("video_frame", { id: frame.id, time: frame.time, width: frame.width, draft: frame.draft }),
-          frame.playing || frame.draft ? [] : invoke<LayerBounds[]>("video_layers", { id: frame.id, time: frame.time }),
-        ]);
-        if (edit !== generation || disposed || (!frame.playing && !frame.draft && pending)) continue;
-        const previous = url;
-        url = URL.createObjectURL(new Blob([pixels], { type: "image/png" }));
-        setImage(url);
-        if (!frame.draft) setLayers(bounds);
-        setError(undefined);
-        if (previous) URL.revokeObjectURL(previous);
-      } catch (e) {
-        if (edit === generation && !disposed && !frame.draft) setError(String(e));
+      for (const [step, quality] of frame.qualities.entries()) {
+        // A room gets clearer for as long as nobody asks for another picture.
+        if (step > 0 && (pending || edit !== generation || disposed)) break;
+        try {
+          const [pixels, bounds] = await Promise.all([
+            invoke<ArrayBuffer>("video_frame", { id: frame.id, time: frame.time, width: frame.width, quality, draft: frame.draft }),
+            step > 0 || frame.playing || frame.draft ? undefined : invoke<LayerBounds[]>("video_layers", { id: frame.id, time: frame.time }),
+          ]);
+          if (edit !== generation || disposed || (!frame.playing && !frame.draft && pending)) break;
+          const previous = url;
+          url = URL.createObjectURL(new Blob([pixels], { type: "image/png" }));
+          setImage(url);
+          if (step === 0 && !frame.draft) setLayers(bounds ?? []);
+          setError(undefined);
+          if (previous) URL.revokeObjectURL(previous);
+        } catch (e) {
+          if (edit === generation && !disposed && !frame.draft) setError(String(e));
+          break;
+        }
       }
     }
     rendering = false;
@@ -117,11 +129,14 @@ export function createVideoPreview(
   const frame = createMemo((): Frame | undefined => {
     const plan = ready();
     if (!plan || busy() || error()) return;
-    const { duration, fps } = plan.info;
+    const { duration, fps, has_world } = plan.info;
     const running = playing();
+    const moving = running || !!draft();
+    const most = !moving ? 1920 : has_world ? 640 : 864;
     const seconds = Math.min(duration, Math.max(0, time()));
     return {
-      id: plan.id, playing: running, draft: draft(), width: Math.min(width(), running || draft() ? 864 : 1920),
+      id: plan.id, playing: running, draft: draft(), width: Math.min(width(), most),
+      qualities: !has_world ? [1] : moving ? MOVING : RESTING,
       time: running ? Math.floor(seconds * fps) / fps : seconds,
     };
   }, undefined, { equals: (a, b) => a?.id === b?.id && a?.time === b?.time && a?.width === b?.width && a?.playing === b?.playing && a?.draft === b?.draft });

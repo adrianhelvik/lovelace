@@ -404,3 +404,128 @@ timeline duration=4s fps=30
     assert_ne!(half.noise, first.noise);
     assert_eq!(half, at(still, 8.5 / 30.0).job);
 }
+
+#[test]
+fn a_world_can_stand_anywhere_a_shape_can() {
+    let source = format!(
+        "{CARDS}component phone
+  place back shape=red at=0,0 size=100x200
+  world inside at=10,10 size=80x180
+    place ball solid=sphere at=0,0,0 size=1
+group row at=200,0
+  world left size=100x100
+    place cube solid=box at=0,0,0 size=0.5
+frame card at=0,100 size=100x100
+  world deep size=100x100
+    place cube solid=box at=0,0,0 size=0.5
+instance one from=phone
+"
+    );
+    let scene = parse_file(&source).unwrap();
+    assert!(scene.has_world());
+    validate_references(&scene).unwrap();
+    let svg = strok_core::resolve::resolve_scene(&scene);
+    assert_eq!(svg.matches("strok-world:").count(), 3);
+    let boxes = element_bboxes(&scene);
+    near(
+        &[boxes["left"].0, boxes["left"].1, boxes["left"].2],
+        &[200.0, 0.0, 300.0],
+    );
+    let again = parse_file(&emit_scene(&scene)).unwrap();
+    assert_eq!(strok_core::resolve::resolve_scene(&again), svg);
+}
+
+#[test]
+fn a_timeline_reaches_a_world_in_a_group() {
+    let source = format!(
+        "{CARDS}group row at=100,0
+  world room size=100x100
+    place ball solid=sphere at=0,0,0 size=0.5
+timeline duration=2s
+  0s..2s room.ball at 0,0,0 -> 0,1,0
+"
+    );
+    let height = |t: f64| {
+        let scene =
+            evaluate_source_at(&source, None, TimeContext::at_seconds(t, 2.0, 30.0), None).unwrap();
+        element_bboxes(&scene)["room.ball"].1
+    };
+    assert!(height(1.9) < height(0.1) - 5.0);
+}
+
+#[test]
+fn mistakes_in_a_world_inside_a_component_are_found_too() {
+    let source = format!(
+        "{CARDS}component phone
+  world inside
+    place ball solid=sfere at=0,0,0 size=1
+instance one from=phone
+"
+    );
+    let message = validate_references(&parse_file(&source).unwrap()).unwrap_err();
+    mentions(&message.to_string(), &["sfere", "sphere"]);
+}
+
+#[test]
+fn a_component_that_contains_itself_is_an_error() {
+    for body in [
+        "component a\n  instance b from=a\ninstance x from=a\n",
+        "component a\n  instance b from=c\ncomponent c\n  instance d from=a\ninstance x from=a\n",
+        "component a\n  world room\n    place screen shape=a at=0,0,0 size=1\ninstance x from=a\n",
+    ] {
+        let scene = parse_file(&format!("{CARDS}{body}")).unwrap();
+        let message = validate_references(&scene).unwrap_err().to_string();
+        mentions(&message, &["component 'a' contains itself"]);
+    }
+}
+
+#[test]
+fn the_camera_and_the_lamps_stay_where_they_are_while_things_move() {
+    let still = "world room\n  place floor-box solid=box at=0,0,0 size=0.4\n";
+    let moving = [
+        // A timeline, an expression, and a variable.
+        "  place ball solid=sphere at=1,0,0 size=0.3\ntimeline duration=2s\n  0s..2s room.ball at 1,0,0 -> 1,1,0\n",
+        "  place ball solid=sphere at=1,$t/2,0 size=0.3\ntimeline duration=2s\n",
+    ];
+    let mut films: Vec<String> = moving.iter().map(|m| format!("{still}{m}")).collect();
+    films.push(format!(
+        "let up = $t/2\n{still}{}",
+        moving[1].replace("$t/2", "$up")
+    ));
+    for film in films {
+        let [first, later] = [0.0, 1.5].map(|t| at(&film, t).job);
+        assert!(
+            later.things[1].at[1] > first.things[1].at[1] + 0.3,
+            "{film}"
+        );
+        assert_eq!(later.lens, first.lens, "{film}");
+        assert_eq!(
+            (later.middle, later.reach),
+            (first.middle, first.reach),
+            "{film}"
+        );
+    }
+}
+
+#[test]
+fn a_camera_follows_what_it_looks_at_and_does_not_zoom_while_it_turns() {
+    let film = "world room
+  place card solid=box at=0,0,0 size=1x0.2x0.2
+  camera main look=card
+timeline duration=2s
+  0s..2s room.card at 0,0,0 -> 2,0,0
+  0s..2s room.card rotation 0 -> 90
+";
+    let [first, later] = [0.0, 1.0].map(|t| at(film, t).job);
+    let far = |job: &strok_core::world::WorldJob| job.lens.focus;
+    near(&[far(&later)], &[far(&first)]);
+    assert!((later.lens.eye[0] - first.lens.eye[0] - 1.0).abs() < 0.05);
+}
+
+#[test]
+fn a_variable_can_be_written_with_or_without_an_equals_sign() {
+    for line in ["let up 3*2", "let up = 3*2", "let up=3*2", "let up = 3 * 2"] {
+        let scene = scene(&format!("{line}\n"));
+        assert_eq!(scene.lets, [("up".into(), "3*2".into(), 6.0)], "{line}");
+    }
+}

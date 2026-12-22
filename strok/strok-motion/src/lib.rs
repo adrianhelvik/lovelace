@@ -212,6 +212,7 @@ struct LoadedShot {
     section: Option<String>,
     transition_in: Transition,
     scheme: Option<String>,
+    has_world: bool,
 }
 
 /// Either a single animated `.strok` scene or a multi-shot `sequence` movie.
@@ -225,6 +226,7 @@ enum RenderPlan {
         doc_h: f64,
         track: Soundtrack,
         note: Option<String>,
+        has_world: bool,
     },
     Sequence {
         shots: Vec<LoadedShot>,
@@ -299,6 +301,7 @@ impl RenderPlan {
             doc_w: base_scene.document_size.w,
             doc_h: base_scene.document_size.h,
             note: base_scene.empty_picture_note(),
+            has_world: base_scene.has_world(),
             track,
         })
     }
@@ -433,6 +436,7 @@ impl RenderPlan {
                 section: shot.section,
                 transition_in: shot.transition,
                 scheme: shot.scheme,
+                has_world: parsed_shot.has_world(),
             });
         }
 
@@ -472,6 +476,13 @@ impl RenderPlan {
     }
 
     /// Something the author should know about the picture.
+    fn has_world(&self) -> bool {
+        match self {
+            Self::Single { has_world, .. } => *has_world,
+            Self::Sequence { shots, .. } => shots.iter().any(|shot| shot.has_world),
+        }
+    }
+
     fn note(&self) -> Option<&str> {
         match self {
             Self::Single { note, .. } => note.as_deref(),

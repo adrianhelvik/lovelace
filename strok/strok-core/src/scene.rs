@@ -328,6 +328,26 @@ impl Scene {
         })
     }
 
+    /// Whether any part of the document is a room with depth. Its light takes
+    /// far longer to draw than anything flat.
+    pub fn has_world(&self) -> bool {
+        !self.worlds().is_empty()
+    }
+
+    /// All rooms, including those in groups, frames and components.
+    pub(crate) fn worlds(&self) -> Vec<&crate::world::model::World> {
+        let roots = self.components.iter().map(|c| c.children.as_slice());
+        let mut out = Vec::new();
+        for nodes in roots.chain([self.nodes.as_slice()]) {
+            visit_nodes(nodes, &mut |node| {
+                if let SceneNode::World(world) = node {
+                    out.push(&**world);
+                }
+            });
+        }
+        out
+    }
+
     pub fn new(size: Dimension) -> Self {
         Scene {
             document_size: size,
@@ -442,6 +462,22 @@ impl Scene {
         }
         // Unreachable in practice; return a UUID-free deterministic last resort.
         format!("{}{}", base, usize::MAX)
+    }
+}
+
+/// Visit all nodes in document order, parents before their children.
+pub(crate) fn visit_nodes<'a>(nodes: &'a [SceneNode], visit: &mut dyn FnMut(&'a SceneNode)) {
+    for node in nodes {
+        visit(node);
+        match node {
+            SceneNode::Group(g) => visit_nodes(&g.children, visit),
+            SceneNode::Boolean(b) => visit_nodes(&b.children, visit),
+            SceneNode::Frame(f) => visit_nodes(&f.children, visit),
+            SceneNode::Place(_)
+            | SceneNode::Link(_)
+            | SceneNode::Instance(_)
+            | SceneNode::World(_) => {}
+        }
     }
 }
 

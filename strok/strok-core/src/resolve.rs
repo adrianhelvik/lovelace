@@ -2564,20 +2564,49 @@ pub fn validate_references(scene: &Scene) -> Result<()> {
             }
         }
     }
-    let worlds = scene.nodes.iter().filter_map(|n| match n {
-        SceneNode::World(world) => crate::world::stage::missing_name(scene, world),
-        _ => None,
-    });
+    let worlds = scene.worlds().into_iter();
+    let worlds = worlds.filter_map(|world| crate::world::stage::missing_name(scene, world));
     let solids = scene
         .solids
         .iter()
         .map(|s| &s.material)
         .chain(scene.materials.iter().map(|m| &m.spec))
         .filter_map(|spec| crate::world::stage::missing_material(scene, spec));
-    match worlds.chain(solids).next() {
-        Some((message, guess)) => Err(reference_error(message, guess.as_deref())),
+    if let Some((message, guess)) = worlds.chain(solids).next() {
+        return Err(reference_error(message, guess.as_deref()));
+    }
+    let endless = scene.components.iter().find(|c| contains_itself(scene, c));
+    match endless {
+        Some(component) => Err(StrokError::ParseError(format!(
+            "component '{}' contains itself, so it would never end",
+            component.name
+        ))),
         None => Ok(()),
     }
+}
+
+/// Whether drawing a component leads back to it, through the components inside
+/// it and the drawings that stand in its worlds.
+fn contains_itself(scene: &Scene, component: &Component) -> bool {
+    let mut waiting = vec![component];
+    let mut known = std::collections::HashSet::new();
+    while let Some(next) = waiting.pop() {
+        let mut inside: Vec<&str> = Vec::new();
+        crate::scene::visit_nodes(&next.children, &mut |node| match node {
+            SceneNode::Instance(i) => inside.push(&i.component),
+            SceneNode::World(w) => inside.extend(w.things.iter().filter_map(|t| match &t.what {
+                crate::world::model::What::Shape(name) => Some(name.as_str()),
+                crate::world::model::What::Solid(_) => None,
+            })),
+            _ => {}
+        });
+        if inside.contains(&component.name.as_str()) {
+            return true;
+        }
+        let new = inside.into_iter().filter(|name| known.insert(*name));
+        waiting.extend(new.filter_map(|name| scene.find_component(name)));
+    }
+    false
 }
 
 /// The anchor-target names a place depends on for positioning (target name +
