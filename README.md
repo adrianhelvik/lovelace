@@ -4,6 +4,16 @@ Lovelace is a desktop studio for music and moving pictures. Write music in
 [`.lace`](SPEC.md), draw and animate in [Strøk](strok/DSL_SPEC.md), or edit
 both in the DAW. A project keeps the song and its picture together.
 
+## Install
+
+On a Mac, [Homebrew](https://brew.sh) builds the desktop app and the command line
+tools from source.
+
+```sh
+brew install adhvfed/tap/lovelace   # the app, `lovelace` and `lovelace-daw`
+brew install adhvfed/tap/strok      # `strok`, for drawings and films
+```
+
 ## Quick Start
 
 Render [Paper Sun](examples/paper-sun/), a 36-bar instrumental with a

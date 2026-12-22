@@ -1,3 +1,8 @@
 # Supply-chain guard: never resolve a version published less than 3 days ago
 # (in minutes). Most hijacked releases are caught and yanked within that window.
 minimumReleaseAge: 4320
+
+# Which packages may run their own scripts when they are installed. esbuild
+# works without its script.
+allowBuilds:
+  esbuild: false

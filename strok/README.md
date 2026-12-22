@@ -16,7 +16,11 @@ keeps the editable drawing in the song project.
 
 ## Install
 
-Build the CLI from this directory in the Lovelace checkout.
+```sh
+brew install adhvfed/tap/strok
+```
+
+Or build the CLI from this directory in the Lovelace checkout.
 
 ```sh
 cargo install --locked --path strok-cli
