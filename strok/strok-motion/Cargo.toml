@@ -13,6 +13,7 @@ description = "Native preview and video rendering for Strøk Motion"
 anyhow = "1.0.103"
 lovelace = { path = "../..", default-features = false }
 serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
 strok-core = { version = "0.2.0", path = "../strok-core" }
 strok-render = { version = "0.2.0", path = "../strok-render" }
 

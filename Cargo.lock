@@ -4531,6 +4531,7 @@ dependencies = [
  "anyhow",
  "lovelace",
  "serde",
+ "serde_json",
  "strok-core",
  "strok-render",
 ]

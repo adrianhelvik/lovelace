@@ -4,6 +4,7 @@
 
 pub mod media;
 mod preview;
+mod shelf;
 mod soundtrack;
 mod watch;
 
@@ -23,7 +24,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use anyhow::{bail, Context, Result};
 use lovelace::audio::beat_map::BeatMap;
 use lovelace::audition::{Passage, Position};
-use lovelace::video::{analyze_wav_for_video, render_file_for_video, VideoAudioBundle};
+use lovelace::video::{analyze_wav_for_video, render_source_for_video, VideoAudioBundle};
 use strok_core::animate::{evaluate_source_at, Sequence, TimeContext, TimeValue, Transition};
 use strok_core::{dsl_parse, resolve, scene::Scene};
 use strok_render::{
@@ -151,10 +152,9 @@ fn load_audio_bundle(
         bail!("audio file '{}' not found", path.display());
     }
     if is_lovelace_path(path) {
-        let bundle = render_file_for_video(path, fps, None).map_err(|e| {
-            anyhow::anyhow!("failed to render Lovelace score '{}': {e}", path.display())
-        })?;
-        return Ok(Some(Arc::new(bundle)));
+        let source = std::fs::read_to_string(path)
+            .with_context(|| format!("failed to read Lovelace score '{}'", path.display()))?;
+        return Ok(Some(Arc::new(load_score(path, &source, fps)?)));
     }
     if is_wav_path(path) {
         let bundle = analyze_wav_for_video(path, fps, bpm_hint).map_err(|e| {
@@ -163,6 +163,17 @@ fn load_audio_bundle(
         return Ok(Some(Arc::new(bundle)));
     }
     Ok(None)
+}
+
+/// Render the text of the score that is saved at `path`.
+fn load_score(path: &Path, source: &str, fps: f64) -> Result<VideoAudioBundle> {
+    let base = path.parent().map(Path::to_owned);
+    let made = if watch::self_contained(source) {
+        shelf::song(source, base, fps)
+    } else {
+        render_source_for_video(source, base, fps, None)
+    };
+    made.with_context(|| format!("failed to render Lovelace score '{}'", path.display()))
 }
 
 /// Removes temporary materialized `.wav` files (rendered from `.lace`) on drop.

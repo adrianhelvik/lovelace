@@ -10,12 +10,12 @@ use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{bail, Context, Result};
 use lovelace::lexer::{Lexer, TokenKind};
-use lovelace::video::{render_source_for_video, VideoAudioBundle};
+use lovelace::video::VideoAudioBundle;
 use strok_core::{dsl_parse, stdlib};
 
 use super::{
-    load_audio_bundle, render_filmstrip_png, render_video, AnimateOptions, TempFileGuard,
-    VideoFormat,
+    load_audio_bundle, load_score, render_filmstrip_png, render_video, AnimateOptions,
+    TempFileGuard, VideoFormat,
 };
 
 type Stamp = Option<(SystemTime, u64)>;
@@ -39,14 +39,22 @@ enum Revision {
     Wave(SystemTime, u64),
 }
 
-// Imported modules and audio files can change independently of the root
-// score. Until their resolved inputs are tracked, re-evaluate those scores.
-fn self_contained(source: &str) -> bool {
+/// Whether a score reads no other files. Imported scores and audio files can
+/// change while the text that asks for them stays the same. What comes from
+/// `std/` is a part of the program.
+pub(super) fn self_contained(source: &str) -> bool {
     let mut lexer = Lexer::new(source);
+    let (mut imports, mut built_in) = (0, 0);
     loop {
         match lexer.next_token().kind {
-            TokenKind::Eof => return true,
-            TokenKind::Import => return false,
+            TokenKind::Eof => return imports == built_in,
+            TokenKind::Import => imports += 1,
+            TokenKind::From => {
+                let origin = lexer.next_token().kind;
+                if matches!(origin, TokenKind::String(path) if path.starts_with("std/")) {
+                    built_in += 1;
+                }
+            }
             TokenKind::Ident(name) if name == "file" => return false,
             _ => {}
         }
@@ -89,11 +97,7 @@ impl AudioCache {
             Revision::Score(source) => {
                 // Render the exact bytes used for the comparison, even when
                 // the file is saved again while synthesis is running.
-                let base = file.parent().map(Path::to_owned);
-                let audio =
-                    render_source_for_video(source, base, fps, None).with_context(|| {
-                        format!("failed to render Lovelace score '{}'", file.display())
-                    })?;
+                let audio = load_score(file, source, fps)?;
                 let audio = Arc::new(audio);
                 if !self_contained(source) {
                     return Ok(Some(audio));
@@ -226,7 +230,11 @@ mod tests {
         assert!(self_contained(
             "synth bell = sine(440hz) // file and import"
         ));
+        assert!(self_contained(r#"from "std/osc" import { saw, sine }"#));
         assert!(!self_contained(r#"from "./synth" import { bell }"#));
+        assert!(!self_contained(
+            "from \"std/osc\" import { saw }\nfrom \"./synth\" import { bell }"
+        ));
         assert!(!self_contained(r#"sample voice = file("voice.wav")"#));
     }
 
