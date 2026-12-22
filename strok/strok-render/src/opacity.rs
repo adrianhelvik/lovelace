@@ -11,6 +11,8 @@ use resvg::tiny_skia::{self as sk, IntRect, Pixmap, Transform};
 use resvg::usvg::{self, Group, Node, Path};
 use std::sync::Arc;
 
+use crate::gradient::{Gradient, Shape};
+
 /// Pictures that the graphics card made for a scene. The scene itself only
 /// holds the header of a PNG for each, which tells its size, so that nothing
 /// has to be packed into a file and unpacked again.
@@ -66,14 +68,25 @@ pub(crate) fn render(
     // resvg limits layers to a two-canvas margin on every side. Keep this
     // global limit even inside a nested layer so clipping and AA stay exact.
     let limits = IntRect::from_xywh(-2 * width as i32, -2 * height as i32, 5 * width, 5 * height);
-    if let Some(limits) = limits.filter(|_| supported(tree.root(), painted)) {
-        draw_children(tree.root(), transform, limits, painted, target);
+    let page = IntRect::from_xywh(0, 0, width, height);
+    if let (Some(limits), Some(page), true) = (limits, page, supported(tree.root(), painted)) {
+        let mut canvas = Canvas {
+            visible: page,
+            pixels: target,
+        };
+        draw_children(tree.root(), transform, limits, painted, &mut canvas);
     } else if painted.pictures.is_empty() {
         resvg::render(tree, transform, &mut target.as_mut());
     } else {
         return false;
     }
     true
+}
+
+/// Something to draw on, and the part of it that ends up on the page.
+struct Canvas<'a> {
+    visible: IntRect,
+    pixels: &'a mut Pixmap,
 }
 
 fn supported(group: &Group, painted: &Painted) -> bool {
@@ -109,7 +122,7 @@ fn draw_children(
     transform: Transform,
     limits: IntRect,
     painted: &Painted,
-    target: &mut Pixmap,
+    target: &mut Canvas<'_>,
 ) {
     for node in parent.children() {
         let group = match node {
@@ -123,7 +136,7 @@ fn draw_children(
             }
             Node::Image(image) => {
                 if let Some(picture) = painted.get(image).filter(|_| image.is_visible()) {
-                    draw_picture(picture, transform, target);
+                    draw_picture(picture, transform, target.pixels);
                 }
                 continue;
             }
@@ -142,7 +155,7 @@ fn draw_layer(
     transform: Transform,
     limits: IntRect,
     painted: &Painted,
-    target: &mut Pixmap,
+    target: &mut Canvas<'_>,
 ) -> Option<()> {
     // Match the reference renderer's 2px AA padding and layer origin. Cropping
     // the rasterization itself changes subpixel rounding near the viewport.
@@ -154,13 +167,22 @@ fn draw_layer(
         (bounds.height().ceil() as u32).checked_add(4)?,
     )?
     .intersect(&limits)?;
-    let visible = IntRect::from_xywh(0, 0, target.width(), target.height())?.intersect(&rect)?;
+    let visible = target.visible.intersect(&rect)?;
     let dx = bounds.x() - (bounds.x() - rect.x() as f32);
     let dy = bounds.y() - (bounds.y() - rect.y() as f32);
     let local = Transform::from_translate(-dx, -dy).pre_concat(transform);
 
     let mut layer = Pixmap::new(rect.width(), rect.height())?;
-    draw_children(group, local, limits, painted, &mut layer);
+    let mut canvas = Canvas {
+        visible: IntRect::from_xywh(
+            visible.x() - rect.x(),
+            visible.y() - rect.y(),
+            visible.width(),
+            visible.height(),
+        )?,
+        pixels: &mut layer,
+    };
+    draw_children(group, local, limits, painted, &mut canvas);
     if let Some(clip) = group.clip_path() {
         let mut stencil = Pixmap::new(rect.width(), rect.height())?;
         stencil.fill(sk::Color::BLACK);
@@ -168,7 +190,7 @@ fn draw_layer(
         for node in clip.root().children() {
             if let Node::Path(path) = node {
                 if path.is_visible() {
-                    fill_path(path, clip_transform, sk::BlendMode::Clear, &mut stencil);
+                    cut_path(path, clip_transform, &mut stencil);
                 }
             }
         }
@@ -176,7 +198,7 @@ fn draw_layer(
         mask.invert();
         layer.apply_mask(&mask);
     }
-    composite(target, &layer, rect, visible, group.opacity().get());
+    composite(target.pixels, &layer, rect, visible, group.opacity().get());
     Some(())
 }
 
@@ -241,62 +263,141 @@ fn blend(out: &mut [u8; BLOCK], src: &[u8; BLOCK], opacity: f32) {
     if *src == [0; BLOCK] {
         return;
     }
-    if opacity == 1.0 && src.iter().skip(3).step_by(4).all(|alpha| *alpha == 255) {
-        *out = *src;
+    let mut alpha = [0; BLOCK / 4];
+    for (alpha, pixel) in alpha.iter_mut().zip(src.as_chunks::<4>().0) {
+        *alpha = u32::from_le_bytes(*pixel) >> 24;
+    }
+    if opacity == 1.0 {
+        if alpha == [255; BLOCK / 4] {
+            *out = *src;
+            return;
+        }
+        let left = alpha.map(|alpha| (255 - alpha) * 0x0101_0101);
+        let left: [u8; BLOCK] = bytemuck::cast(left);
+        for i in 0..BLOCK {
+            out[i] = (u16::from(src[i]) + nearest(u16::from(out[i]) * u16::from(left[i]))) as u8;
+        }
         return;
     }
     // Match tiny-skia's high precision pipeline, including ties-to-even.
     const SCALE: f32 = 1.0 / 255.0;
-    let mut inv_alpha = [0.0; BLOCK];
-    for (inv, pixel) in inv_alpha
-        .as_chunks_mut::<4>()
-        .0
-        .iter_mut()
-        .zip(src.as_chunks::<4>().0)
-    {
-        *inv = [1.0 - pixel[3] as f32 * SCALE * opacity; 4];
-    }
+    // A number this large has no room for a fraction. Adding it rounds to the
+    // nearest whole number, ties to even, and leaves that in the lowest bits.
+    const WHOLE: f32 = (1 << 23) as f32;
+    let alpha: [u8; BLOCK] = bytemuck::cast(alpha.map(|alpha| alpha * 0x0101_0101));
     for i in 0..BLOCK {
-        let value = out[i] as f32 * SCALE * inv_alpha[i] + src[i] as f32 * SCALE * opacity;
-        out[i] = (value * 255.0).round_ties_even() as u8;
+        let left = 1.0 - f32::from(alpha[i]) * SCALE * opacity;
+        let value = f32::from(out[i]) * SCALE * left + f32::from(src[i]) * SCALE * opacity;
+        out[i] = (value * 255.0 + WHOLE).to_bits() as u8;
     }
 }
 
-fn draw_path(path: &Path, transform: Transform, target: &mut Pixmap) {
+/// `v / 255` to the nearest whole number, for the product of two bytes. There
+/// are no ties, since 255 is odd.
+#[inline(always)]
+fn nearest(v: u16) -> u16 {
+    let v = v + 128;
+    (v + (v >> 8)) >> 8
+}
+
+fn draw_path(path: &Path, transform: Transform, target: &mut Canvas<'_>) {
     let fill_first = path.paint_order() == usvg::PaintOrder::FillAndStroke;
     if fill_first {
-        fill_path(path, transform, sk::BlendMode::SourceOver, target);
+        fill_path(path, transform, target);
     }
     if let Some(stroke) = path.stroke() {
         if let Some(paint) = paint(path, stroke.paint(), stroke.opacity()) {
-            target.stroke_path(path.data(), &paint, &stroke.to_tiny_skia(), transform, None);
+            let line = stroke.to_tiny_skia();
+            let pixels = &mut target.pixels;
+            pixels.stroke_path(path.data(), &paint, &line, transform, None);
         }
     }
     if !fill_first {
-        fill_path(path, transform, sk::BlendMode::SourceOver, target);
+        fill_path(path, transform, target);
     }
 }
 
-fn fill_path(path: &Path, transform: Transform, blend_mode: sk::BlendMode, target: &mut Pixmap) {
-    let bounds = path.data().bounds();
-    if bounds.width() == 0.0 || bounds.height() == 0.0 {
-        return;
-    }
-    let Some(fill) = path.fill() else { return };
-    let Some(mut paint) = paint(path, fill.paint(), fill.opacity()) else {
+fn fill_path(path: &Path, transform: Transform, target: &mut Canvas<'_>) {
+    let Some((fill, rule)) = filling(path) else {
         return;
     };
-    paint.blend_mode = blend_mode;
+    if let Some(gradient) = gradient(fill.paint(), fill.opacity(), transform) {
+        let smooth = path.rendering_mode().use_shape_antialiasing();
+        let (visible, pixels) = (target.visible, &mut *target.pixels);
+        if gradient.fill(path.data(), rule, smooth, transform, visible, pixels) {
+            return;
+        }
+    }
+    if let Some(paint) = paint(path, fill.paint(), fill.opacity()) {
+        let pixels = &mut target.pixels;
+        pixels.fill_path(path.data(), &paint, rule, transform, None);
+    }
+}
+
+/// Make the inside of a path see-through.
+fn cut_path(path: &Path, transform: Transform, target: &mut Pixmap) {
+    if let Some((fill, rule)) = filling(path) {
+        if let Some(mut paint) = paint(path, fill.paint(), fill.opacity()) {
+            paint.blend_mode = sk::BlendMode::Clear;
+            target.fill_path(path.data(), &paint, rule, transform, None);
+        }
+    }
+}
+
+fn filling(path: &Path) -> Option<(&usvg::Fill, sk::FillRule)> {
+    let bounds = path.data().bounds();
+    if bounds.width() == 0.0 || bounds.height() == 0.0 {
+        return None;
+    }
+    let fill = path.fill()?;
     let rule = match fill.rule() {
         usvg::FillRule::NonZero => sk::FillRule::Winding,
         usvg::FillRule::EvenOdd => sk::FillRule::EvenOdd,
     };
-    target.fill_path(path.data(), &paint, rule, transform, None);
+    Some((fill, rule))
+}
+
+fn color(c: usvg::Color, a: usvg::Opacity) -> sk::Color {
+    sk::Color::from_rgba8(c.red, c.green, c.blue, a.to_u8())
+}
+
+/// The gradients that `gradient.rs` can draw, which is nearly all of them.
+fn gradient(
+    source: &usvg::Paint,
+    opacity: usvg::Opacity,
+    transform: Transform,
+) -> Option<Gradient> {
+    let (shape, base): (_, &usvg::BaseGradient) = match source {
+        usvg::Paint::LinearGradient(g) => (
+            Shape::Linear {
+                from: [g.x1(), g.y1()],
+                to: [g.x2(), g.y2()],
+            },
+            g,
+        ),
+        usvg::Paint::RadialGradient(g)
+            if g.fr().get() == 0.0 && (g.fx(), g.fy()) == (g.cx(), g.cy()) =>
+        {
+            let shape = Shape::Radial {
+                centre: [g.cx(), g.cy()],
+                radius: g.r().get(),
+            };
+            (shape, g)
+        }
+        _ => return None,
+    };
+    if base.spread_method() != usvg::SpreadMethod::Pad {
+        return None;
+    }
+    let stops: Vec<_> = base
+        .stops()
+        .iter()
+        .map(|s| (s.offset().get(), color(s.color(), s.opacity() * opacity)))
+        .collect();
+    Gradient::new(shape, &stops, transform.pre_concat(base.transform()))
 }
 
 fn paint(path: &Path, source: &usvg::Paint, opacity: usvg::Opacity) -> Option<sk::Paint<'static>> {
-    let color =
-        |c: usvg::Color, a: usvg::Opacity| sk::Color::from_rgba8(c.red, c.green, c.blue, a.to_u8());
     let stops = |g: &usvg::BaseGradient| {
         g.stops()
             .iter()

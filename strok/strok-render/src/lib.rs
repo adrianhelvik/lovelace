@@ -11,6 +11,7 @@
 
 mod diff;
 mod finish;
+mod gradient;
 mod opacity;
 mod render;
 pub mod shader;
