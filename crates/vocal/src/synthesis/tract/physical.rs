@@ -23,6 +23,7 @@ pub use live::{
     PHYSICAL_TRACT_SAMPLE_RATE, PHYSICAL_WAVEGUIDE_SECTIONS,
 };
 use oral_jet::OralJet;
+pub use waveguide::response::{PhysicalTractResponse, PhysicalTractSensitivity};
 use waveguide::Airway;
 
 const RATE: f32 = 2.0 * super::RATE;

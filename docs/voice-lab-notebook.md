@@ -960,3 +960,43 @@ It measured 695.0 Hz, yet took 350 ms to reach the target after
 pressure began. Only 51% of the steady frames were in tune. In a
 separate open-fold control using the “rise” geometry, 68 notes were
 unvoiced and 17 fell below the floor. No note passed.
+
+## 22 December · Predicting a small movement of the tract
+
+Could a controller estimate what to move without replaying a whole
+singer for every oral section? Starting from
+[analysis by synthesis with chain matrices](https://pmc.ncbi.nlm.nih.gov/articles/PMC3188964/),
+we reduced each tube to two complex quantities. At each inlet we
+store flow into the tube and total radiated flow, both per unit
+pressure. At a junction, parallel paths share pressure and their
+flows add. This includes the radiation from tissue and the wave
+returning from the nose.
+
+A sweep from the outlets to the glottis computes the response. A
+second sweep towards the lips distributes its derivative through
+the branches. The [implementation](../crates/vocal/src/synthesis/tract/physical/waveguide/response.rs)
+shares its dimensions, propagation losses, reflection law parameters
+and side loads with the time-domain solver. For the prototype we
+also implemented a separate calculation in travelling pressure
+waves. In double precision, at 90 frequencies on each of 100 shapes,
+the difference divided by one plus the larger magnitude stayed below
+7 × 10⁻¹³ for the response and every width derivative.
+
+For the public version we compared the complex result with an FFT
+of the actual 48 kHz waveguide. We took 16,384 samples at each of 100
+synthetic shapes, half with one nearly closed section. We varied
+the frequency scale from 0.5 to 2 and included both closed and open
+nasal passages. We rounded 82 log-spaced frequencies from 29 Hz to
+11.7 kHz to 81 distinct FFT bins, counting one twice. The worst relative
+RMS error per shape was just under 0.001%. We moved all oral sections
+together along a smooth direction by up to 0.001 in log width, and
+included a change in nasal aperture on the open shapes. The median
+relative RMS difference between the predicted slope and a pair
+of new impulse measurements was 0.050%. The worst was 0.497%, at a
+scale of 2 with a 0.0729 mm² oral constriction.
+
+The derivative describes the passive tract with the glottal flow
+held fixed. In moving speech, a tighter constriction also changes
+the jet and the pressure on the folds. Testing against a running
+singer is a separate experiment. In particular, the derivative at
+one geometry cannot decide whether a high note will start.

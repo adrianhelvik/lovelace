@@ -5,21 +5,20 @@
 //! that reaction and the outgoing wave at the same instant. Delaying only
 //! the outgoing flow can make a motionless constriction supply energy.
 
-use super::{IMPEDANCE, RATE};
+use super::{IMPEDANCE, RATE, SOUND_SPEED};
 
 // Effective dimensions of the reduced circuit, in SI units. These describe
 // a single fixed posture. R includes friction and losses at the expansion.
 const DENSITY: f32 = 1.2;
-const SOUND_SPEED: f32 = 350.0;
 const VOLUME: f32 = 0.45e-6;
 const LENGTH: f32 = 0.004;
 const AREA: f32 = 64.0e-6;
-const RESISTANCE: f32 = 250_000.0;
+pub(super) const RESISTANCE: f32 = 250_000.0;
 
 // Backward Euler admittance of the enclosed air and impedance of the slug
 // moving through the outlet. Pressure is in Pa and volume flow in m³/s.
-const STORAGE: f32 = RATE * VOLUME / (DENSITY * SOUND_SPEED * SOUND_SPEED);
-const INERTANCE: f32 = RATE * DENSITY * LENGTH / AREA;
+pub(super) const STORAGE: f32 = RATE * VOLUME / (DENSITY * SOUND_SPEED * SOUND_SPEED);
+pub(super) const INERTANCE: f32 = RATE * DENSITY * LENGTH / AREA;
 
 pub(super) struct Ventricle {
     pressure: f32,

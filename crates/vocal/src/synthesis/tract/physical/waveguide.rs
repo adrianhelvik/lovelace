@@ -9,6 +9,7 @@ use super::chest::Chest;
 use super::folds::{Folds, Tissue};
 use trachea::{Trachea, LOAD};
 
+pub(super) mod response;
 mod trachea;
 mod ventricle;
 use super::{mix, RATE};
@@ -29,6 +30,15 @@ const NASAL_AREAS: [f32; NOSE] = [
 // Characteristic impedance of air for a 1 cm² tube, in Pa s/m³. Areas
 // throughout the waveguide are in cm², volume velocities in m³/s.
 const IMPEDANCE: f32 = 4_180_000.0;
+const SOUND_SPEED: f32 = 350.0;
+const ORAL_LOSS: f32 = 0.997;
+const NASAL_LOSS: f32 = 0.991;
+const END_CORRECTION: f32 = 0.95;
+const OUTLET_REFLECTION: f32 = -0.985;
+const RADIATION_GAIN: f32 = 0.19;
+
+// Area changes in the first three nasal sections per cm² of velum opening.
+const VELUM_EXPANSION: [f32; 3] = [1.0, 0.68, 0.32];
 
 #[derive(Clone, Copy)]
 struct Junction {
@@ -115,7 +125,7 @@ impl<const N: usize> Tube<N> {
         }
         // An open tube behaves as if it extends past the opening by
         // about 0.61 radii. The one-pole reflection supplies this delay.
-        let delay = 0.95 * self.width[N - 1];
+        let delay = END_CORRECTION * self.width[N - 1];
         self.radiation = 1.0 / (1.0 + delay);
     }
 
@@ -166,7 +176,11 @@ impl<const N: usize> Tube<N> {
     }
 
     fn radiate(&mut self, incident: f32) -> f32 {
-        self.reflection = mix(self.reflection, -0.985 * incident, self.radiation);
+        self.reflection = mix(
+            self.reflection,
+            OUTLET_REFLECTION * incident,
+            self.radiation,
+        );
         self.backward[N - 1] = self.reflection;
         let flow = (incident - self.reflection) * self.width[N - 1] / IMPEDANCE;
         let change = flow - self.previous_flow;
@@ -225,6 +239,16 @@ fn branch(width: [f32; 3], waves: [f32; 3]) -> [f32; 3] {
     [pressure * a - x, pressure * b - y, pressure * c - z]
 }
 
+// Mass, stiffness and resistance of each side branch in discrete time.
+// Sinus after Maeda (1982), with centimetre units and flow normalized
+// by the impedance of a 1 cm² tube. Wall parameters are in the range
+// studied by Birkholz (Interspeech 2025).
+const SINUS_LOAD: [f32; 3] = {
+    const STEP: f32 = 100.0 * SOUND_SPEED / RATE;
+    [0.57 / (0.128 * STEP), STEP / 16.3, 0.13]
+};
+const WALL_LOAD: [f32; 3] = [18.0 * RATE, 900_000.0 / RATE, 14_000.0];
+
 /// A damped mass on a spring attached to the side of a duct. The same
 /// equations describe tissue moving under pressure and air moving through
 /// the neck of a cavity. Integrate the load and the junction together so
@@ -251,23 +275,20 @@ impl SideBranch {
     }
 
     fn sinus() -> Self {
-        // After Maeda (1982). Normalize volume flow by the impedance
-        // of a 1 cm² tube. Neck length, area and volume use cm units.
-        const STEP: f32 = 35_000.0 / RATE;
-        Self::new(0.57 / (0.128 * STEP), STEP / 16.3, 0.13)
+        let [mass, spring, resistance] = SINUS_LOAD;
+        Self::new(mass, spring, resistance)
     }
 
     fn wall() -> Self {
-        // Wall mass (kg/m²), stiffness (Pa/m) and damping (Pa s/m) in
-        // the range studied by Birkholz (Interspeech 2025).
-        Self::new(18.0 * RATE, 900_000.0 / RATE, 14_000.0)
+        let [mass, spring, resistance] = WALL_LOAD;
+        Self::new(mass, spring, resistance)
     }
 
     fn cover(&mut self, widths: &[f32]) {
         // One effective patch on each side of the velum. Sum the areas
         // of the cylindrical walls and attach the mass midway along it.
         let perimeter = 2.0 * std::f32::consts::PI.sqrt() * 0.01 * widths.iter().sum::<f32>();
-        let area = perimeter * 350.0 / RATE;
+        let area = perimeter * SOUND_SPEED / RATE;
         self.coupling = (IMPEDANCE * area).sqrt();
     }
 
@@ -344,10 +365,10 @@ impl Airway {
     }
 
     pub(super) fn new(larynx: Larynx, scale: f32, lungs: Option<Lungs>) -> Self {
-        let mut nose = Tube::new(0.991, scale);
+        let mut nose = Tube::new(NASAL_LOSS, scale);
         nose.tune(&NASAL_AREAS.map(f32::sqrt), 1.0);
         Self {
-            mouth: Tube::new(0.997, scale),
+            mouth: Tube::new(ORAL_LOSS, scale),
             nose,
             nose_opened: false,
             sinus: SideBranch::sinus(),
@@ -386,8 +407,8 @@ impl Airway {
         }
         if nasal_moved {
             nose.width[0] = aperture;
-            nose.width[1] = (NASAL_AREAS[1] + 0.68 * area).sqrt();
-            nose.width[2] = (NASAL_AREAS[2] + 0.32 * area).sqrt();
+            nose.width[1] = (NASAL_AREAS[1] + VELUM_EXPANSION[1] * area).sqrt();
+            nose.width[2] = (NASAL_AREAS[2] + VELUM_EXPANSION[2] * area).sqrt();
             for i in 1..=3 {
                 nose.joints[i] = Junction::new(nose.width[i - 1], nose.width[i]);
             }
@@ -504,7 +525,7 @@ impl Airway {
 
 /// Convert the change in radiated flow into the solver's output units.
 pub(super) fn radiation(difference: f32) -> f32 {
-    difference * RATE * 0.19
+    difference * RATE * RADIATION_GAIN
 }
 
 #[cfg(test)]

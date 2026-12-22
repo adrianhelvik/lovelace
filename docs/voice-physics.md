@@ -390,6 +390,42 @@ resampling. A strong peak reveals where the tract can reinforce sound.
 Whether a sung note actually excites that peak depends on its source
 and the interaction with the moving folds.
 
+### Predict a small change in the airway
+
+[`PhysicalTractResponse`](../crates/vocal/src/synthesis/tract/physical/waveguide/response.rs)
+measures one frequency and all 23 local derivatives in two sweeps of the
+same fixed tract. Construct a probe once for each frequency of interest.
+Each new frame of geometry can reuse those probes without allocation.
+
+```rust
+use lovelace_vocal::synthesis::{PhysicalControlError, PhysicalTractResponse};
+
+fn lip_motion() -> Result<(), PhysicalControlError> {
+    let probe = PhysicalTractResponse::new(880.0, 1.0)?;
+    let mut areas = [110.0; 22];
+    let before = probe.evaluate(&areas, 16.0)?;
+    let estimate = before.value + 1.01_f64.ln() * before.d_log_width[21];
+    areas[21] *= 1.01 * 1.01;
+    let after = probe.evaluate(&areas, 16.0)?;
+    println!("predicted {estimate}, measured {}", after.value);
+    Ok(())
+}
+```
+
+Here a 1% increase in width means a 2.01% increase in area.
+The complex result uses the forward FFT convention and includes
+interference between the oral, nasal and wall paths. For an oral
+section above the leakage floor, divide its derivative by twice its
+area in mm² to get the change per mm². The soft palate uses the
+square root of area in cm² as its coordinate. Its first derivative
+with respect to that width is zero at closure. Test a small finite
+opening when searching for a way out of a fully closed port.
+
+These slopes assume fixed geometry and imposed glottal flow. In a
+playing instrument the acoustic load can also change contact between
+the folds. Check proposed edits by replaying the performance, especially
+near a register change, stop release or first attack.
+
 ### Sweep pitch and pressure
 
 A change in register can make the same mouth shape sound very different.

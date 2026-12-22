@@ -89,7 +89,7 @@ impl fmt::Display for PhysicalControlError {
 impl Error for PhysicalControlError {}
 
 impl PhysicalControlError {
-    fn check(
+    pub(super) fn check(
         field: &'static str,
         section: Option<usize>,
         value: f32,
@@ -110,15 +110,20 @@ impl PhysicalControlError {
     }
 }
 
-fn validate_tract(oral_areas_mm2: &[f32], velum_area_mm2: f32) -> Result<(), PhysicalControlError> {
+pub(super) fn validate_tract(
+    oral_areas_mm2: &[f32],
+    velum_area_mm2: f32,
+) -> Result<(), PhysicalControlError> {
     for (section, &area) in oral_areas_mm2.iter().enumerate() {
         PhysicalControlError::check("oral_areas_mm2", Some(section), area, 0.0, 2500.0)?;
     }
     PhysicalControlError::check("velum_area_mm2", None, velum_area_mm2, 0.0, 400.0)
 }
 
+pub(super) const MIN_ORAL_AREA: f32 = 0.05;
+
 fn oral_width(area_mm2: f32) -> f32 {
-    area_mm2.max(0.05).sqrt() * 0.1
+    area_mm2.max(MIN_ORAL_AREA).sqrt() * 0.1
 }
 
 impl<const SECTIONS: usize> PhysicalControls<SECTIONS> {
